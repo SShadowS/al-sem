@@ -1977,6 +1977,58 @@ by Fable).
   leftovers card (`--routes`, per-route literal check, an isolated event's own commit, Windows
   confirmation, `case` labels in the control-flow tree).
 
+### Fixed (ENG-179: d11 and d21 share one "does this record need a load here?" answer; d21's default-scope findings were nearly all false)
+
+- **Why.** On CDO, d21 (read without load) reported 150 findings at the default scope; every one sampled was
+  false (CalcFields 22/22, CalcSums 15/15). d11 (Modify without Get) and d21 kept their own copies of the
+  "this record needs no load" rules and had drifted: d21 never got d11's caller-owned `Rec` (#299), so a table
+  procedure's own `Rec` was "never loaded". Both now ask ONE answer, `l5::detectors::record_loaded`.
+- **The answer** (the first that holds; the last ones counted only for operations otherwise reported):
+  - a parameter, by-var or by-value, a RecordRef included;
+  - a `Rec` the platform loaded: the existing page and table trigger rule, a report or XMLport dataitem's
+    `OnAfterGetRecord` (the fetched row), a page's `OnNewRecord` (a new, initialised record). Those two are not
+    in d37's trigger rule (the platform does not persist them);
+  - a load that reaches the operation: the textual signals AND ENG-177's path walk;
+  - the caller's `Rec`: a table routine's (#299), a page procedure's (the page's current record), a `TableNo`
+    codeunit's `OnRun` (the record handed to `Codeunit.Run`), unless the routine replaced it (`Rec := Other`);
+  - a global some routine of its object loads, assigns, passes on or calls a procedure on (object-wide; a
+    global nothing in its object loads is still reported). A blanket "skip every global" measured the same on
+    CDO (same fingerprints both scopes) and was not taken: it would hide "nobody ever loads this global".
+- **Load signals, for both detectors:**
+  - one load summary per run replaces the 3-hop bound on wrapper chains (CDO's `FindTemplate` load is 4
+    calls deep): a worklist over by-var bindings and procedures called on a record, cycle-safe, no depth
+    guess;
+  - a table procedure called ON a record that loads its own `Rec` is a loading call;
+  - a copy's source asks the same answer (`Cust := Rec` on a page);
+  - a `var RecordRef` argument reaches the summary (its binding carries no record variable, so the argument
+    text names it, and the callee's declaration says `var`);
+  - `RecRef.GetTable(X)` loads the RecordRef and `RecRef.SetTable(X)` loads `X`.
+- **d21 no longer reads `CalcSums`.** It totals the filtered set into the record's fields; there is no current
+  record to load.
+- **CDO (pinned `bc3ccb18`, `cdo-before-after` ENG-177's f8dcb471 against the head):** 0 findings added;
+  every removed finding is d11 or d21.
+
+  | scope | d11 | d21 | fingerprints removed |
+  |---|---|---|---|
+  | `--scope primary` | 19 -> 3 (16 removed) | 150 -> 1 (149 removed) | 165 |
+  | `--scope all` | 283 -> 119 (164 removed: 16 workspace, 148 dependency) | 937 -> 67 (870 removed: 149 workspace, 721 dependency) | 1,034 |
+
+  The full lists (detector, fingerprint, file, line, routine) are in
+  `/work/.al-sem/engine-notes/eng179/removed-{primary,all}.tsv`. Triage, every removal class sampled against
+  source: all false. What remains at the default scope: d21 1 (real: `CalcFields` on a never-loaded local's
+  BLOB), d11 3 (false, filed: ENG-184, the detectors' edge map gives no dependency callee a `to`, so a load
+  through Microsoft code is not seen; ENG-185, d11's build-then-insert `Validate`). A `--scope all` sample of
+  10 of the Base App findings left one head earlier (205; 170 now) was all false: 6 ENG-184, 3 ENG-185, and
+  1 `SetTable`, which this change then fixed.
+- **Speed (cdo-speed, f8dcb471 against the head):** PASS; instructions build x0.9979, round total x0.9980;
+  peak memory x0.956.
+- **Tests and red proofs.** `cli_d21_record_loaded` (new) runs `alsem analyze` over every shape above, each
+  rule broken once (its doc comment lists the 14 proofs). Moved controls: `cli_caller_owned_rec`'s d11
+  helper-load controls (from page procedures, now the page's own `Rec`, to local records in the fixture's new
+  codeunit), `cli_implicit_rec_bindings`' d21 control (to `HelperLoadsOther`), and `gap_g16_deep_wrappers`'
+  hop-bound control (a load 4 calls deep now loads).
+- **Goldens.** None moved.
+
 ### Fixed (ENG-177: d11 and d21 need a load that reaches the operation; parens-less record operations in the statement tree)
 
 - **d11 (Modify without Get) and d21 (read without load) now follow paths.** Both report an
