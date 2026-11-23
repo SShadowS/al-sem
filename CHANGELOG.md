@@ -2025,13 +2025,15 @@ by Fable).
   1 `SetTable`, which this change then fixed. Fable's review added ENG-186 (a dataitem's row reached by its
   name; a table procedure loading through a bare self-call) and the owner's call ENG-187 (a "well-defined"
   record, `GetTable` from a never-loaded record or `OnNewRecord`'s new record, still counts as loaded here,
-  as `Init` and `Copy` do; telling "from the database" from "new" is ENG-187's).
-- **Speed (cdo-speed, f8dcb471 against the head):** PASS; instructions build x0.9998, round total x1.0004;
-  peak memory x0.970. The detectors' own cost: the load summary and the global index are each built once
-  per run; `analyze` on CDO took 16.7 -> 16.6 s (primary) and 17.8 -> 17.2 s (`--scope all`) in the
+  as `Init` and `Copy` do; telling "from the database" from "new" is ENG-187's). Its r2 added ENG-188: the
+  global rule's own-evidence check reads text order, not paths (a `Clear` on one branch), and three narrower
+  copy-source gaps; none is worse than before this change.
+- **Speed (cdo-speed, f8dcb471 against the head):** PASS; instructions build x0.9993, round total x0.9980;
+  peak memory x0.989. The detectors' own cost: the load summary and the global index are each built once
+  per run; `analyze` on CDO took 18.5 -> 18.6 s (primary) and 18.7 -> 18.8 s (`--scope all`) in the
   before-after run (one run each, wall time on a loaded host: indicative only).
 - **Tests and red proofs.** `cli_d21_record_loaded` (new) runs `alsem analyze` over every shape above, each
-  rule broken once (its doc comment lists the 23 proofs). Moved controls: `cli_caller_owned_rec`'s d11
+  rule broken once (its doc comment lists the 26 proofs). Moved controls: `cli_caller_owned_rec`'s d11
   helper-load controls (from page procedures, now the page's own `Rec`, to local records in the fixture's new
   codeunit), `cli_implicit_rec_bindings`' d21 control (to `HelperLoadsOther`), and `gap_g16_deep_wrappers`'
   hop-bound control (a load 4 calls deep now loads).
