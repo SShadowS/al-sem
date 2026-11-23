@@ -282,6 +282,12 @@ fn shapes_d40_still_skips_the_implicit_rec() {
 /// the page copies of these routines in `tests/fixtures/issue-299/ws-owned`
 /// (`cli_caller_owned_rec`). This fixture now also pins the receiver skip; it is
 /// left byte-unchanged because `r3a2_implicit_rec_pin` pins it.
+///
+/// ENG-179 removed the last d21 row (`D21WrongVar`): d21 now asks the same
+/// record-loaded answer as d11 (`detectors::record_loaded`), so it skips this
+/// table's `Rec` too. Its helper-load control (a helper that loads ANOTHER record
+/// proves nothing) lives on a local record in `cli_d21_record_loaded`
+/// (`HelperLoadsOther`).
 #[test]
 fn readers_see_the_implicit_rec() {
     let fs = analyze(
@@ -297,7 +303,6 @@ d37-validate-without-persist",
     assert_eq!(
         got,
         sorted(&[
-            "d21 | R Cust | D21WrongVar | L93",
             "d33 | R Cust | D33ByValue | L108",
             "d33 | R Cust | D33Unfiltered | L113",
         ])

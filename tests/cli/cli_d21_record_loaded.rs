@@ -155,6 +155,15 @@ codeunit 50523 "R Mgt"
         E.TestField(V);
     end;
 
+    // Reported: a helper that loads ANOTHER record proves nothing for this one (the d21
+    // helper-load control `cli_implicit_rec_bindings`'s `D21WrongVar` was, on a table's `Rec`).
+    procedure HelperLoadsOther()
+    var E, Other: Record "R Entry";
+    begin
+        Hop4(Other);
+        E.TestField(V);
+    end;
+
     // Silent for d11: a RecordRef parameter is the caller's (ENG-179 (ii)).
     procedure RefParam(RR: RecordRef)
     begin
@@ -285,6 +294,7 @@ fn d11_and_d21_share_one_record_loaded_answer() {
             "ChainNoLoad",
             "CycleNoLoad",
             "GlobalNever",
+            "HelperLoadsOther",
             "LocalCheck",
             "LocalTotal",
             "OnOpenPage",
