@@ -41,6 +41,15 @@ const SOURCE: &str = r#"table 50520 "R Entry"
     begin
         Modify();
     end;
+
+    procedure LoadSelf()
+    begin
+        Get(1);
+    end;
+
+    procedure NoLoad()
+    begin
+    end;
 }
 
 page 50521 "R Card"
@@ -52,6 +61,15 @@ page 50521 "R Card"
     begin
         Rec.CalcFields(Total);
         exit(Rec.Total);
+    end;
+
+    // Silent: a copy of the page's `Rec` (ENG-179 (a)).
+    procedure PageCopy(): Integer
+    var E: Record "R Entry";
+    begin
+        E := Rec;
+        E.CalcFields(Total);
+        exit(E.Total);
     end;
 
     // Reported: a page trigger that runs before any record is loaded is not covered.
@@ -79,6 +97,43 @@ report 50522 "R Report"
 
 codeunit 50523 "R Mgt"
 {
+    var
+        Loaded: Record "R Entry";
+        NeverLoaded: Record "R Entry";
+
+    procedure SetUp()
+    begin
+        Loaded.Get(1);
+    end;
+
+    // Silent: a global another routine of the object loads (ENG-179 (c)).
+    procedure GlobalElsewhere()
+    begin
+        Loaded.TestField(V);
+    end;
+
+    // Reported: a global nothing in the object ever loads.
+    procedure GlobalNever()
+    begin
+        NeverLoaded.TestField(V);
+    end;
+
+    // Silent: a table procedure called on the record loads its `Rec` (ENG-179 (b)).
+    procedure ReceiverLoaded()
+    var E: Record "R Entry";
+    begin
+        E.LoadSelf();
+        E.TestField(V);
+    end;
+
+    // Reported: the table procedure called on it loads nothing.
+    procedure ReceiverNoLoad()
+    var E: Record "R Entry";
+    begin
+        E.NoLoad();
+        E.TestField(V);
+    end;
+
     // Silent: `CalcSums` totals the filtered set; it reads no current record.
     procedure FilteredSum(): Integer
     var E: Record "R Entry";
@@ -130,7 +185,10 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// Discrimination (2026-11-23): d21 not asking the shared answer's caller-owned rule fails it
 /// (`OwnTotal`, `OwnCheck` reported); the page-procedure `Rec` rule off fails `PageTotal`; the
 /// dataitem `OnAfterGetRecord` rule off fails the report's trigger; `CalcSums` back
-/// in d21's reads fails `FilteredSum`. Each restored, passes.
+/// in d21's reads fails `FilteredSum`; the copy rule not asking about its source fails
+/// `PageCopy`; a table procedure on the record that loads its `Rec` not counted as a load fails
+/// `ReceiverLoaded`; the object-wide global rule off fails `GlobalElsewhere`. Each restored,
+/// passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
     let t = tempfile::tempdir().unwrap();
@@ -145,7 +203,14 @@ fn d11_and_d21_share_one_record_loaded_answer() {
     let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     assert_eq!(
         reported(t.path(), "d21-read-without-load"),
-        set(&["LocalCheck", "LocalTotal", "OnOpenPage", "ReplacedRec"])
+        set(&[
+            "GlobalNever",
+            "LocalCheck",
+            "LocalTotal",
+            "OnOpenPage",
+            "ReceiverNoLoad",
+            "ReplacedRec",
+        ])
     );
     assert_eq!(reported(t.path(), "d11-modify-without-get"), set(&[]));
 }

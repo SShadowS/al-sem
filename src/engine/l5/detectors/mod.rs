@@ -843,16 +843,31 @@ pub(crate) fn record_loaded_by_call_before(
 
 /// Whether call site `cs` loads the record variable `var_lc` (lowercased): tier 1, a platform
 /// built-in loader called ON the record; tier 2, a by-var argument into a resolved callee that
-/// loads it. One call's answer, for [`record_loaded_by_call_before`] and the path walk
-/// ([`may_load`]).
+/// loads it; tier 3 (ENG-179), a resolved procedure called ON the record (a table procedure runs
+/// on the caller's record) whose body loads its own `Rec` (`DocumentTemplateLine.FindTemplate(..)`,
+/// `TransferLine.FindLinesWithItemToPlan(..)`). One call's answer, for
+/// [`record_loaded_by_call_before`] and the path walk ([`may_load`]).
 pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
     if let PCallee::Member { receiver, method } = &cs.callee
         && receiver.fold_identifier() == var_lc
-        && PLATFORM_LOADER_METHODS
+    {
+        if PLATFORM_LOADER_METHODS
             .iter()
             .any(|m| m.eq_fold_identifier(method))
-    {
-        return true;
+        {
+            return true;
+        }
+        if let Some(callee) = ctx
+            .resolved_call_edge_by_callsite
+            .get(&cs.id)
+            .and_then(|e| e.to.as_deref())
+            .and_then(|to| ctx.routine_by_id.get(to))
+            && callee.body_available
+            && !callee.parse_incomplete
+            && callee_loads_param(ctx, callee, "rec", MAX_LOAD_WRAPPER_HOPS - 1)
+        {
+            return true;
+        }
     }
     callee_loads_by_var_arg(ctx, cs, var_lc)
 }
@@ -1001,6 +1016,7 @@ pub(crate) fn record_loaded_by_assignment_before(
     ctx: &DetectorContext,
     record_variable_name: &str,
     op_anchor: &PAnchor,
+    owned: &dyn Fn(&str) -> bool,
 ) -> bool {
     assigned_from_loaded_var_before(
         routine,
@@ -1008,6 +1024,7 @@ pub(crate) fn record_loaded_by_assignment_before(
         &al_syntax::fold_identifier(record_variable_name),
         op_anchor,
         MAX_ASSIGN_CHAIN_DEPTH,
+        owned,
     )
 }
 
@@ -1020,6 +1037,7 @@ fn assigned_from_loaded_var_before(
     var_lc: &str,
     anchor: &PAnchor,
     depth: u32,
+    owned: &dyn Fn(&str) -> bool,
 ) -> bool {
     if depth == 0 {
         return false;
@@ -1030,7 +1048,14 @@ fn assigned_from_loaded_var_before(
         asg.lhs_name == var_lc
             && before_anchor(&asg.source_anchor, anchor)
             && asg.rhs_identifier.as_deref().is_some_and(|rhs_lc| {
-                variable_proven_loaded_before(routine, ctx, rhs_lc, &asg.source_anchor, depth - 1)
+                variable_proven_loaded_before(
+                    routine,
+                    ctx,
+                    rhs_lc,
+                    &asg.source_anchor,
+                    depth - 1,
+                    owned,
+                )
             })
     })
 }
@@ -1048,8 +1073,11 @@ fn variable_proven_loaded_before(
     var_lc: &str,
     anchor: &PAnchor,
     depth: u32,
+    owned: &dyn Fn(&str) -> bool,
 ) -> bool {
-    if is_platform_loaded_trigger_rec(routine, var_lc) {
+    // ENG-179: a record whose state is not this routine's own (the caller's `Rec`, a page's
+    // `Rec`, a platform-loaded row, a global its object loads) may be loaded, as a parameter.
+    if is_platform_loaded_trigger_rec(routine, var_lc) || owned(var_lc) {
         return true;
     }
     if routine
@@ -1069,7 +1097,7 @@ fn variable_proven_loaded_before(
     if record_loaded_by_call_before(routine, ctx, var_lc, anchor) {
         return true;
     }
-    assigned_from_loaded_var_before(routine, ctx, var_lc, anchor, depth)
+    assigned_from_loaded_var_before(routine, ctx, var_lc, anchor, depth, owned)
 }
 
 /// The narrowing-filter op names d33 recognizes intraprocedurally. Shared so

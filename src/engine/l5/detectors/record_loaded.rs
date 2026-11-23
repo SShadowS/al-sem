@@ -19,11 +19,20 @@
 //!   routine (#299, [`is_table_receiver_rec`]) or of a Page / PageExtension procedure (the page's
 //!   current record, handed by the page's own triggers and actions), unless the routine replaced
 //!   it itself (a bare `Rec := Other`, [`bare_rec_assignments`]) before the operation.
+//! - [`NoLoadNeeded::GlobalLoadedElsewhere`]: a global record some routine of its object may load
+//!   ([`GlobalLoads`], the object-wide rule): its state is the object's. A global nothing in its
+//!   object ever loads is still reported.
+//!
+//! The copy rule asks the same question of a copy's source (`Cust := Rec` on a page, a copy of a
+//! global its object loads), and a table procedure called ON the record that loads its own `Rec`
+//! is a loading call (`detectors::call_site_loads`).
+
+use std::collections::HashSet;
 
 use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::may_load::record_may_be_loaded_at;
+use crate::engine::l5::detectors::may_load::{call_may_load, record_may_be_loaded_at};
 use crate::engine::l5::detectors::{
     RECORD_LOAD_OPS, bare_rec_assignments, before_anchor, is_platform_loaded_trigger_rec,
     is_table_receiver_rec, record_loaded_by_assignment_before, record_loaded_by_call_before,
@@ -37,6 +46,52 @@ pub(crate) enum NoLoadNeeded {
     PlatformLoaded,
     Loaded,
     CallerOwned,
+    /// A global record some routine of its object loads, assigns, passes on or calls a
+    /// procedure on: its state here is the object's, not "never loaded".
+    GlobalLoadedElsewhere,
+}
+
+/// The globals each object touches in a way that may leave them loaded (ENG-179 (c), the
+/// object-wide rule): a load or `TransferFields` on it, a whole assignment to it, a call that is
+/// handed it or is called on it, in ANY routine of the object. A global nothing in its object
+/// ever loads stays a finding ("nobody ever loads this global"). Built once per detector run.
+pub(crate) struct GlobalLoads(HashSet<(String, String)>);
+
+impl GlobalLoads {
+    pub(crate) fn build(routines: &[ModelRoutine], ctx: &DetectorContext) -> Self {
+        let mut set = HashSet::new();
+        for r in routines {
+            for g in r
+                .variables
+                .iter()
+                .filter(|v| v.scope.as_deref() == Some("global"))
+            {
+                let g = g.name.fold_identifier();
+                let touched = r.record_operations.iter().any(|o| {
+                    (RECORD_LOAD_OPS.contains(&o.op.as_str()) || o.op == "TransferFields")
+                        && o.record_variable_name.fold_identifier() == g
+                }) || r
+                    .var_assignments
+                    .iter()
+                    .any(|a| a.lhs_name == g && !a.lhs_is_member)
+                    || r.call_sites.iter().any(|c| call_may_load(ctx, c, &g));
+                if touched {
+                    set.insert((r.object_id.clone(), g));
+                }
+            }
+        }
+        Self(set)
+    }
+
+    /// Whether `v` (lowercased) names a global of `routine`'s object (no parameter or local
+    /// shadows it) that its object may load.
+    fn loaded_elsewhere(&self, routine: &ModelRoutine, v: &str) -> bool {
+        routine
+            .variables
+            .iter()
+            .any(|mv| mv.scope.as_deref() == Some("global") && mv.name.fold_identifier() == v)
+            && self.0.contains(&(routine.object_id.clone(), v.to_string()))
+    }
 }
 
 /// See the module doc. `None`: the record may never have been loaded where `op` runs.
@@ -44,6 +99,7 @@ pub(crate) fn no_load_needed(
     routine: &ModelRoutine,
     ctx: &DetectorContext,
     op: &ModelRecordOperation,
+    globals: &GlobalLoads,
 ) -> Option<NoLoadNeeded> {
     let name = op.record_variable_name.as_str();
     let var = name.fold_identifier();
@@ -57,13 +113,20 @@ pub(crate) fn no_load_needed(
     if is_platform_loaded_trigger_rec(routine, name) || is_dataitem_row_rec(routine, name) {
         return Some(NoLoadNeeded::PlatformLoaded);
     }
+    // ENG-179 (a): a copy's source asks the same question (`Cust := Rec` on a page).
+    let owned = |v: &str| {
+        is_dataitem_row_rec(routine, v)
+            || ((is_table_receiver_rec(routine, v) || is_page_procedure_rec(routine, v))
+                && bare_rec_assignments(routine).next().is_none())
+            || globals.loaded_elsewhere(routine, v)
+    };
     let loaded_textually =
         routine.record_operations.iter().any(|other| {
             RECORD_LOAD_OPS.contains(&other.op.as_str())
                 && other.record_variable_name.fold_identifier() == var
                 && before_anchor(&other.source_anchor, &op.source_anchor)
         }) || record_loaded_by_call_before(routine, ctx, name, &op.source_anchor)
-            || record_loaded_by_assignment_before(routine, ctx, name, &op.source_anchor);
+            || record_loaded_by_assignment_before(routine, ctx, name, &op.source_anchor, &owned);
     if loaded_textually && record_may_be_loaded_at(routine, ctx, op) {
         return Some(NoLoadNeeded::Loaded);
     }
@@ -71,6 +134,9 @@ pub(crate) fn no_load_needed(
         && !bare_rec_assignments(routine).any(|a| before_anchor(a, &op.source_anchor))
     {
         return Some(NoLoadNeeded::CallerOwned);
+    }
+    if globals.loaded_elsewhere(routine, &var) {
+        return Some(NoLoadNeeded::GlobalLoadedElsewhere);
     }
     None
 }

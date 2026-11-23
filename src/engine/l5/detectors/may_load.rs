@@ -424,46 +424,9 @@ impl<'a> Walk<'a> {
             .flatten()
     }
 
-    /// Whether the call may leave the record `v` (lowercased) loaded: it loads it
-    /// (`GetBySystemId` on it, a by-var loader), runs on it (a procedure, a resolved routine,
-    /// called ON the record: a table procedure works on the caller's record, Fable r1; never a
-    /// platform method, Fable r2), or is handed it other than by a
-    /// resolved by-value parameter (`Clear` leaves a well-defined state, as `Init`; a by-var out
-    /// parameter, `GetCriterion(Edited)`, the callee's, unknown).
+    /// [`call_may_load`] with this walk's context.
     fn call_may_load(&self, cs: &PCallSite, v: &str) -> bool {
-        let named = |t: &str| {
-            crate::record_ops::receiver_key_text(t)
-                .trim_matches('"')
-                .fold_identifier()
-                == v
-        };
-        // A procedure (a resolved routine) called ON the record; a platform method such as
-        // `SetRecFilter` resolves to no routine and loads nothing (Fable r2).
-        if let PCallee::Member { receiver, .. } = &cs.callee
-            && named(receiver)
-            && self.ctx.resolved_call_edge_by_callsite.contains_key(&cs.id)
-        {
-            return true;
-        }
-        if cs.argument_texts.iter().any(|a| named(a)) {
-            let upgraded = self.ctx.upgraded_bindings_by_callsite.get(&cs.id);
-            let mut bound = false;
-            for (i, b) in cs.argument_bindings.iter().enumerate() {
-                if b.source_variable_name.as_deref() != Some(v) {
-                    continue;
-                }
-                bound = true;
-                match upgraded.and_then(|u| u.get(i)) {
-                    Some(up)
-                        if up.binding_resolution == "resolved" && !up.callee_parameter_is_var => {}
-                    _ => return true,
-                }
-            }
-            if !bound {
-                return true;
-            }
-        }
-        call_site_loads(self.ctx, cs, v)
+        call_may_load(self.ctx, cs, v)
     }
 
     /// The assignment at `pos` (one row per value it may take: ENG-175's conditional leaves).
@@ -543,4 +506,46 @@ impl<'a> Walk<'a> {
         }
         join(after, &frame.breaks)
     }
+}
+
+/// Whether the call may leave the record `v` (lowercased) loaded: it loads it
+/// (`GetBySystemId` on it, a by-var loader, a table procedure that loads its `Rec`), runs on it
+/// (a procedure, a resolved routine, called ON the record: a table procedure works on the
+/// caller's record, Fable r1; never a platform method, Fable r2), or is handed it other than by
+/// a resolved by-value parameter (`Clear` leaves a well-defined state, as `Init`; a by-var out
+/// parameter, `GetCriterion(Edited)`, the callee's, unknown). Shared with the object-wide
+/// global rule ([`super::record_loaded::GlobalLoads`], ENG-179).
+pub(crate) fn call_may_load(ctx: &DetectorContext, cs: &PCallSite, v: &str) -> bool {
+    let named = |t: &str| {
+        crate::record_ops::receiver_key_text(t)
+            .trim_matches('"')
+            .fold_identifier()
+            == v
+    };
+    // A procedure (a resolved routine) called ON the record; a platform method such as
+    // `SetRecFilter` resolves to no routine and loads nothing (Fable r2).
+    if let PCallee::Member { receiver, .. } = &cs.callee
+        && named(receiver)
+        && ctx.resolved_call_edge_by_callsite.contains_key(&cs.id)
+    {
+        return true;
+    }
+    if cs.argument_texts.iter().any(|a| named(a)) {
+        let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
+        let mut bound = false;
+        for (i, b) in cs.argument_bindings.iter().enumerate() {
+            if b.source_variable_name.as_deref() != Some(v) {
+                continue;
+            }
+            bound = true;
+            match upgraded.and_then(|u| u.get(i)) {
+                Some(up) if up.binding_resolution == "resolved" && !up.callee_parameter_is_var => {}
+                _ => return true,
+            }
+        }
+        if !bound {
+            return true;
+        }
+    }
+    call_site_loads(ctx, cs, v)
 }
