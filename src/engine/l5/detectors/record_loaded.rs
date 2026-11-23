@@ -151,8 +151,11 @@ fn loaded_elsewhere(globals: &GlobalLoads, routine: &ModelRoutine, v: &str) -> b
             .is_some_and(|rs| rs.iter().any(|id| *id != routine.id))
 }
 
-/// Whether the routine itself loads, copies into, clears or hands on the variable `v`
-/// (lowercased) before `anchor`: then its own path decides, not the object-wide rule.
+/// Whether the routine itself sets the variable `v` (lowercased) before `anchor` -- loads it,
+/// copies into it, or `Clear`s it: then its own path decides, not the object-wide rule. Handing
+/// it to a call is no such evidence: a call cannot unload it (CDO's Base App
+/// `FinChrgMemoIssue.OnRun` hands its global to an event and to `CheckVATDate(..)` by value
+/// before reading it; another routine, `Set`, fills it).
 fn own_evidence_before(routine: &ModelRoutine, v: &str, anchor: &PAnchor) -> bool {
     routine.record_operations.iter().any(|o| {
         o.record_variable_name.fold_identifier() == v
@@ -164,6 +167,7 @@ fn own_evidence_before(routine: &ModelRoutine, v: &str, anchor: &PAnchor) -> boo
         .any(|a| a.lhs_name == v && !a.lhs_is_member && before_anchor(&a.source_anchor, anchor))
         || routine.call_sites.iter().any(|c| {
             before_anchor(&c.source_anchor, anchor)
+                && matches!(&c.callee, PCallee::Bare { name } if name.eq_fold_identifier("clear"))
                 && c.argument_texts.iter().any(|t| {
                     crate::record_ops::receiver_key_text(t)
                         .trim_matches('"')

@@ -191,6 +191,25 @@ codeunit 50523 "R Mgt"
         OnlyCleared.TestField(V);
     end;
 
+    // Silent: handing the global to a call (here by value) is no evidence the routine unloaded it;
+    // another routine loads it (CDO's Base App `FinChrgMemoIssue.OnRun` shape).
+    procedure GlobalHandedThenRead()
+    begin
+        Inspect(Loaded);
+        Loaded.TestField(V);
+    end;
+
+    // Reported: the routine itself clears it before the read.
+    procedure GlobalClearedHere()
+    begin
+        Clear(Killed);
+        Killed.TestField(V);
+    end;
+
+    local procedure Inspect(R: Record "R Entry")
+    begin
+    end;
+
     // Silent: another routine copies a loaded record into it, or hands it to a by-var loader.
     procedure GlobalAssignedElsewhere()
     begin
@@ -448,7 +467,9 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// `GlobalOnlyCleared`; the receiver rule without the seeded `Rec` row fails `LocalRecCallee`;
 /// platform names matched on a resolved user call fail `FakeSetTable` and `FakeGetTable`; the
 /// global index without its assignment arm fails `GlobalAssignedElsewhere`, without its call arm
-/// `GlobalPassedElsewhere`. Each restored, passes.
+/// `GlobalPassedElsewhere`; any call handed the global counted as the routine's own evidence
+/// fails `GlobalHandedThenRead`; `Clear` not counted as own evidence fails `GlobalClearedHere`.
+/// Each restored, passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
     let t = tempfile::tempdir().unwrap();
@@ -468,6 +489,7 @@ fn d11_and_d21_share_one_record_loaded_answer() {
             "CycleNoLoad",
             "FakeGetTable",
             "FakeSetTable",
+            "GlobalClearedHere",
             "GlobalKilledHere",
             "GlobalNever",
             "GlobalOnlyCleared",
