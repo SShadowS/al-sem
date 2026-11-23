@@ -809,8 +809,11 @@ pub(crate) const RECORD_LOAD_OPS: &[&str] = &[
 /// for the "record is loaded" precondition. EXACT method names, matched
 /// case-insensitively. Deliberately conservative: only platform built-ins that
 /// load the full current record are listed; custom `FindXxx`/`GetXxx` wrappers
-/// are covered by the tier-2 one-hop callee summary instead.
-const PLATFORM_LOADER_METHODS: &[&str] = &["GetBySystemId"];
+/// are covered by the tier-2 one-hop callee summary instead. ENG-179 (r3):
+/// `RecRef.GetTable(X)` points the RecordRef at a record's current row, a
+/// well-defined state as `Copy` gives a record (`RecRef.GetTable(Variant);
+/// ... RecRef.Modify()`).
+const PLATFORM_LOADER_METHODS: &[&str] = &["GetBySystemId", "GetTable"];
 
 /// G-10 suppression signal: true iff a CALL SITE strictly before `op_anchor`
 /// in `routine` provably loaded the record variable `record_variable_name`
@@ -875,8 +878,23 @@ pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &st
 /// (resolved callee, by-`var` record parameter); how deep the load lands is the summary's
 /// business ([`callee_loads_param`]). Every uncertainty returns `false`.
 fn callee_loads_by_var_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
-    callee_applies_op_to_by_var_arg(ctx, cs, var_lc, |callee, param_lc| {
-        callee_loads_param(ctx, callee, param_lc)
+    let Some(callee) = ctx
+        .resolved_call_edge_by_callsite
+        .get(&cs.id)
+        .and_then(|e| e.to.as_deref())
+        .and_then(|to| ctx.routine_by_id.get(to))
+    else {
+        return false;
+    };
+    cs.argument_bindings.iter().enumerate().any(|(i, b)| {
+        binding_source(cs, i).as_deref() == Some(var_lc)
+            && takes_by_var(callee, b)
+            // Any parameter, a `var RecordRef` included (ENG-179 (r1)), as the summary maps it.
+            && callee.variables.own().iter().any(|p| {
+                p.is_parameter
+                    && p.parameter_index == Some(b.parameter_index)
+                    && callee_loads_param(ctx, callee, &p.name.fold_identifier())
+            })
     })
 }
 
@@ -889,6 +907,34 @@ fn callee_loads_by_var_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) 
 /// intraprocedural scan ignores it (`if not R.Get(..) then begin R.Init(); R.Insert(); end`).
 fn callee_loads_param(ctx: &DetectorContext, callee: &ModelRoutine, param_lc: &str) -> bool {
     param_loads(ctx).contains(&(callee.id.clone(), param_lc.to_string()))
+}
+
+/// The caller variable (lowercased) that argument `i` of `cs` binds: the binding's own record
+/// variable, else (a RecordRef or other non-record local, which the body walk classes "unknown")
+/// the argument's text when it spells one variable (ENG-179 (r1)).
+fn binding_source(cs: &PCallSite, i: usize) -> Option<String> {
+    if let Some(s) = cs.argument_bindings.get(i)?.source_variable_name.as_deref() {
+        return Some(s.to_string());
+    }
+    let t = crate::record_ops::receiver_key_text(cs.argument_texts.get(i)?);
+    let t = t.trim_matches('"');
+    (!t.is_empty()
+        && t.chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == ' '))
+    .then(|| t.fold_identifier())
+}
+
+/// Whether the resolved `callee` takes argument `i` by `var` (its declaration says so). The
+/// call-graph's upgraded bindings say it for record arguments only (a RecordRef argument stays
+/// "non-record-arg"); the callee's parameter list says it for every argument (ENG-179 (r1)).
+fn takes_by_var(
+    callee: &ModelRoutine,
+    b: &crate::program::body::features::PCallArgumentBinding,
+) -> bool {
+    callee
+        .parameters
+        .get(b.parameter_index as usize)
+        .is_some_and(|p| p.is_var)
 }
 
 /// The (routine id, record variable) pairs each routine loads, built once per run: seeded by
@@ -931,26 +977,25 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
                     }
                 }
                 let Some(c) = callee else { continue };
-                let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
                 for (i, b) in cs.argument_bindings.iter().enumerate() {
-                    let Some(source) = b.source_variable_name.as_deref() else {
+                    let Some(source) = binding_source(cs, i) else {
                         continue;
                     };
-                    let Some(up) = upgraded.and_then(|u| u.get(i)) else {
-                        continue;
-                    };
-                    if up.binding_resolution != "resolved" || !up.callee_parameter_is_var {
+                    if !takes_by_var(c, b) {
                         continue;
                     }
-                    if let Some(p) = c
-                        .record_variables
-                        .iter()
-                        .find(|rv| rv.is_parameter && rv.parameter_index == Some(b.parameter_index))
+                    // Any parameter, a `var RecordRef` included (ENG-179 (r1): CDO's
+                    // `CreateETableFromXML(.., eTableRef, ..)`): the variable list holds every
+                    // parameter, the record rows only the record ones.
+                    if let Some(p) =
+                        c.variables.own().iter().find(|v| {
+                            v.is_parameter && v.parameter_index == Some(b.parameter_index)
+                        })
                     {
                         callers
                             .entry((c.id.clone(), p.name.fold_identifier()))
                             .or_default()
-                            .push((r.id.clone(), source.to_string()));
+                            .push((r.id.clone(), source));
                     }
                 }
             }

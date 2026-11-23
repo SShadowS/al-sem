@@ -101,6 +101,18 @@ report 50522 "R Report"
     }
 }
 
+// Silent for d11: a `TableNo` codeunit's `OnRun` gets the record the caller handed to
+// `Codeunit.Run` (ENG-179 (r2)).
+codeunit 50524 "R Run"
+{
+    TableNo = "R Entry";
+
+    trigger OnRun()
+    begin
+        Rec.Modify();
+    end;
+}
+
 codeunit 50523 "R Mgt"
 {
     var
@@ -162,6 +174,49 @@ codeunit 50523 "R Mgt"
     begin
         Hop4(Other);
         E.TestField(V);
+    end;
+
+    // Silent for d11: a `var RecordRef` helper loads it (ENG-179 (r1)); reported: one that only
+    // opens it.
+    procedure RefFilled()
+    var RR: RecordRef;
+    begin
+        FillRef(RR);
+        RR.Modify();
+    end;
+
+    procedure RefNotFilled()
+    var RR: RecordRef;
+    begin
+        OpenRef(RR);
+        RR.Modify();
+    end;
+
+    // Silent for d11: `GetTable` points the RecordRef at a record's row (ENG-179 (r3));
+    // reported: `Open` alone loads nothing.
+    procedure GetTableLoads(V: Variant)
+    var RR: RecordRef;
+    begin
+        RR.GetTable(V);
+        RR.Modify();
+    end;
+
+    procedure OpenNoLoad()
+    var RR: RecordRef;
+    begin
+        RR.Open(50520);
+        RR.Modify();
+    end;
+
+    local procedure FillRef(var R: RecordRef)
+    begin
+        R.Open(50520);
+        R.FindFirst();
+    end;
+
+    local procedure OpenRef(var R: RecordRef)
+    begin
+        R.Open(50520);
     end;
 
     // Silent for d11: a RecordRef parameter is the caller's (ENG-179 (ii)).
@@ -274,8 +329,10 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// `PageCopy`; a table procedure on the record that loads its `Rec` not counted as a load fails
 /// `ReceiverLoaded`; the object-wide global rule off fails `GlobalElsewhere`; the load summary not
 /// propagating to callers fails `DeepLoaded`; a RecordRef parameter not counted as a parameter
-/// fails `RefParam` (d11); the `OnNewRecord` rule off fails `OnNewRecord` (d11). Each restored,
-/// passes.
+/// fails `RefParam` (d11); the `OnNewRecord` rule off fails `OnNewRecord` (d11); a RecordRef
+/// argument binding no name (no fallback to its text) fails `RefFilled` (d11); the `TableNo`
+/// codeunit `OnRun` rule off fails `OnRun` (d11); `GetTable` not a loader fails `GetTableLoads`
+/// (d11). Each restored, passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
     let t = tempfile::tempdir().unwrap();
@@ -302,5 +359,8 @@ fn d11_and_d21_share_one_record_loaded_answer() {
             "ReplacedRec",
         ])
     );
-    assert_eq!(reported(t.path(), "d11-modify-without-get"), set(&[]));
+    assert_eq!(
+        reported(t.path(), "d11-modify-without-get"),
+        set(&["OpenNoLoad", "RefNotFilled"])
+    );
 }

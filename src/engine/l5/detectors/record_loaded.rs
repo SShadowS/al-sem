@@ -18,8 +18,9 @@
 //!   before the operation ([`record_loaded_by_call_before`], [`record_loaded_by_assignment_before`])
 //!   that reaches it on some path ([`record_may_be_loaded_at`], ENG-177).
 //! - [`NoLoadNeeded::CallerOwned`]: the implicit receiver `Rec` of a Table / TableExtension
-//!   routine (#299, [`is_table_receiver_rec`]) or of a Page / PageExtension procedure (the page's
-//!   current record, handed by the page's own triggers and actions), unless the routine replaced
+//!   routine (#299, [`is_table_receiver_rec`]), of a Page / PageExtension procedure (the page's
+//!   current record, handed by the page's own triggers and actions) or of a `TableNo` codeunit's
+//!   `OnRun` (the record handed to `Codeunit.Run`), unless the routine replaced
 //!   it itself (a bare `Rec := Other`, [`bare_rec_assignments`]) before the operation.
 //! - [`NoLoadNeeded::GlobalLoadedElsewhere`]: a global record some routine of its object may load
 //!   ([`GlobalLoads`], the object-wide rule): its state is the object's. A global nothing in its
@@ -128,7 +129,9 @@ pub(crate) fn no_load_needed(
     // ENG-179 (a): a copy's source asks the same question (`Cust := Rec` on a page).
     let owned = |v: &str| {
         is_dataitem_row_rec(routine, v)
-            || ((is_table_receiver_rec(routine, v) || is_page_procedure_rec(routine, v))
+            || ((is_table_receiver_rec(routine, v)
+                || is_page_procedure_rec(routine, v)
+                || is_run_rec(routine, v))
                 && bare_rec_assignments(routine).next().is_none())
             || globals.loaded_elsewhere(routine, v)
     };
@@ -142,7 +145,9 @@ pub(crate) fn no_load_needed(
     if loaded_textually && record_may_be_loaded_at(routine, ctx, op) {
         return Some(NoLoadNeeded::Loaded);
     }
-    if (is_table_receiver_rec(routine, name) || is_page_procedure_rec(routine, name))
+    if (is_table_receiver_rec(routine, name)
+        || is_page_procedure_rec(routine, name)
+        || is_run_rec(routine, name))
         && !bare_rec_assignments(routine).any(|a| before_anchor(a, &op.source_anchor))
     {
         return Some(NoLoadNeeded::CallerOwned);
@@ -174,6 +179,17 @@ fn is_new_record_rec(routine: &ModelRoutine, name: &str) -> bool {
         && routine.kind == "trigger"
         && matches!(routine.object_type.as_str(), "Page" | "PageExtension")
         && routine.name.eq_fold_identifier("OnNewRecord")
+        && implicit_rec(routine)
+}
+
+/// The implicit `Rec` of a codeunit's `OnRun` (a codeunit with `TableNo`): the record the caller
+/// handed to `Codeunit.Run`, its state the caller's, as a table method's `Rec` is (ENG-179 (r2)).
+/// Only a seeded implicit row: a codeunit without `TableNo` has none.
+fn is_run_rec(routine: &ModelRoutine, name: &str) -> bool {
+    name.eq_fold_identifier("rec")
+        && routine.kind == "trigger"
+        && routine.object_type == "Codeunit"
+        && routine.name.eq_fold_identifier("OnRun")
         && implicit_rec(routine)
 }
 
