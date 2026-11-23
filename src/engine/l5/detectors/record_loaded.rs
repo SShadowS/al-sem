@@ -98,6 +98,9 @@ pub(crate) fn global_loads<'a>(ctx: &'a DetectorContext) -> &'a GlobalLoads {
                     RECORD_LOAD_OPS.contains(&o.op.as_str())
                         && o.record_variable_name.fold_identifier() == x
                 })
+                    // Loaded through a call (a `var` helper, a table procedure on it,
+                    // `SetTable`): Fable r2 on ENG-179.
+                    && !r.call_sites.iter().any(|c| call_may_load(ctx, c, x))
             };
             for a in &r.var_assignments {
                 if globals.contains(&a.lhs_name)
@@ -152,29 +155,33 @@ fn loaded_elsewhere(globals: &GlobalLoads, routine: &ModelRoutine, v: &str) -> b
 }
 
 /// Whether the routine itself sets the variable `v` (lowercased) before `anchor` -- loads it,
-/// copies into it, or `Clear`s it: then its own path decides, not the object-wide rule. Handing
-/// it to a call is no such evidence: a call cannot unload it (CDO's Base App
+/// copies another variable into it, or `Clear`s it: then its own path decides, not the
+/// object-wide rule. Text order, not paths: a `Clear` on one branch counts for the other too
+/// (ENG-188). Handing it to a call is no such evidence: a call cannot unload it (CDO's Base App
 /// `FinChrgMemoIssue.OnRun` hands its global to an event and to `CheckVATDate(..)` by value
 /// before reading it; another routine, `Set`, fills it).
 fn own_evidence_before(routine: &ModelRoutine, v: &str, anchor: &PAnchor) -> bool {
     routine.record_operations.iter().any(|o| {
         o.record_variable_name.fold_identifier() == v
             && before_anchor(&o.source_anchor, anchor)
-            && (RECORD_LOAD_OPS.contains(&o.op.as_str()) || o.op == "TransferFields")
-    }) || routine
-        .var_assignments
-        .iter()
-        .any(|a| a.lhs_name == v && !a.lhs_is_member && before_anchor(&a.source_anchor, anchor))
-        || routine.call_sites.iter().any(|c| {
-            before_anchor(&c.source_anchor, anchor)
-                && matches!(&c.callee, PCallee::Bare { name } if name.eq_fold_identifier("clear"))
-                && c.argument_texts.iter().any(|t| {
-                    crate::record_ops::receiver_key_text(t)
-                        .trim_matches('"')
-                        .fold_identifier()
-                        == v
-                })
-        })
+            && RECORD_LOAD_OPS.contains(&o.op.as_str())
+    }) || routine.var_assignments.iter().any(|a| {
+        // A copy from a variable (whose state the path walk can judge); a function result or an
+        // expression is unknown, no evidence (Fable r2 on ENG-179: `G := GetIt()`).
+        a.lhs_name == v
+            && !a.lhs_is_member
+            && a.rhs_identifier.is_some()
+            && before_anchor(&a.source_anchor, anchor)
+    }) || routine.call_sites.iter().any(|c| {
+        before_anchor(&c.source_anchor, anchor)
+            && matches!(&c.callee, PCallee::Bare { name } if name.eq_fold_identifier("clear"))
+            && c.argument_texts.iter().any(|t| {
+                crate::record_ops::receiver_key_text(t)
+                    .trim_matches('"')
+                    .fold_identifier()
+                    == v
+            })
+    })
 }
 
 /// See the module doc. `None`: the record may never have been loaded where `op` runs.

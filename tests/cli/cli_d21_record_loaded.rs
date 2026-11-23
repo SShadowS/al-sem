@@ -154,6 +154,7 @@ codeunit 50523 "R Mgt"
         OnlyCleared: Record "R Entry";
         Assigned: Record "R Entry";
         Passed: Record "R Entry";
+        ViaHelper: Record "R Entry";
 
     procedure SetUp()
     var Src: Record "R Entry";
@@ -197,6 +198,39 @@ codeunit 50523 "R Mgt"
     begin
         Inspect(Loaded);
         Loaded.TestField(V);
+    end;
+
+    // Silent (Fable r2): another routine copies a local a `var` helper loaded into the global.
+    procedure SetViaHelper()
+    var L: Record "R Entry";
+    begin
+        Hop4(L);
+        ViaHelper := L;
+    end;
+
+    procedure ReadViaHelper()
+    begin
+        ViaHelper.TestField(V);
+    end;
+
+    // Silent (Fable r2): a function result or `TransferFields` here is no evidence that the routine
+    // unloaded a global another routine loads.
+    procedure AssignFunc()
+    begin
+        Loaded := MakeOne();
+        Loaded.TestField(V);
+    end;
+
+    procedure TransferOwn(P: Record "R Entry")
+    begin
+        Loaded.TransferFields(P);
+        Loaded.TestField(V);
+    end;
+
+    local procedure MakeOne(): Record "R Entry"
+    var R: Record "R Entry";
+    begin
+        exit(R);
     end;
 
     // Reported: the routine itself clears it before the read.
@@ -469,7 +503,9 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// global index without its assignment arm fails `GlobalAssignedElsewhere`, without its call arm
 /// `GlobalPassedElsewhere`; any call handed the global counted as the routine's own evidence
 /// fails `GlobalHandedThenRead`; `Clear` not counted as own evidence fails `GlobalClearedHere`.
-/// Each restored, passes.
+/// Fable r2: a local loaded through a call counted as never loaded fails `ReadViaHelper`; any
+/// assignment (a function result too) counted as own evidence fails `AssignFunc`;
+/// `TransferFields` counted as own evidence fails `TransferOwn`. Each restored, passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
     let t = tempfile::tempdir().unwrap();
