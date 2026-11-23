@@ -50,6 +50,28 @@ const SOURCE: &str = r#"table 50520 "R Entry"
     procedure NoLoad()
     begin
     end;
+
+    // A user procedure named like the platform's `GetTable`: loads nothing (Fable r1).
+    procedure GetTable()
+    begin
+    end;
+
+    // A LOCAL named `Rec` is not the receiver (Fable r1).
+    procedure LocalNamedRec()
+    var Rec: Record "R Other";
+    begin
+        Rec.FindFirst();
+    end;
+}
+
+table 50525 "R Other" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+
+codeunit 50526 "R Fake"
+{
+    // A user procedure named like the platform's `SetTable`: loads nothing (Fable r1).
+    procedure SetTable(var R: Record "R Entry")
+    begin
+    end;
 }
 
 page 50521 "R Card"
@@ -59,6 +81,15 @@ page 50521 "R Card"
     // Silent: a page procedure's `Rec` is the page's current record.
     procedure PageTotal(): Integer
     begin
+        Rec.CalcFields(Total);
+        exit(Rec.Total);
+    end;
+
+    // Reported: the procedure replaced the page's `Rec` with a record no path loaded.
+    procedure PageReplaced(): Integer
+    var N: Record "R Entry";
+    begin
+        Rec := N;
         Rec.CalcFields(Total);
         exit(Rec.Total);
     end;
@@ -118,10 +149,81 @@ codeunit 50523 "R Mgt"
     var
         Loaded: Record "R Entry";
         NeverLoaded: Record "R Entry";
+        Killed: Record "R Entry";
+        ReadFirst: Record "R Entry";
+        OnlyCleared: Record "R Entry";
+        Assigned: Record "R Entry";
+        Passed: Record "R Entry";
 
     procedure SetUp()
+    var Src: Record "R Entry";
     begin
         Loaded.Get(1);
+        Killed.Get(1);
+        Src.Get(1);
+        Assigned := Src;
+        Hop1(Passed);
+    end;
+
+    procedure Reset()
+    begin
+        Clear(OnlyCleared);
+    end;
+
+    // Reported (Fable r1): the routine itself unloads a global another routine loads.
+    procedure GlobalKilledHere()
+    var L: Record "R Entry";
+    begin
+        Killed := L;
+        Killed.TestField(V);
+    end;
+
+    // Reported: a global read before this routine's own load, nothing else loads it.
+    procedure GlobalReadThenLoad()
+    begin
+        ReadFirst.TestField(V);
+        ReadFirst.Get(1);
+    end;
+
+    // Reported: `Clear` in another routine leaves it empty, not loaded.
+    procedure GlobalOnlyCleared()
+    begin
+        OnlyCleared.TestField(V);
+    end;
+
+    // Silent: another routine copies a loaded record into it, or hands it to a by-var loader.
+    procedure GlobalAssignedElsewhere()
+    begin
+        Assigned.TestField(V);
+    end;
+
+    procedure GlobalPassedElsewhere()
+    begin
+        Passed.TestField(V);
+    end;
+
+    // Reported (Fable r1): user procedures named `SetTable` / `GetTable` load nothing, and a
+    // callee's local named `Rec` is not the receiver.
+    procedure FakeSetTable()
+    var E: Record "R Entry";
+        M: Codeunit "R Fake";
+    begin
+        M.SetTable(E);
+        E.TestField(V);
+    end;
+
+    procedure FakeGetTable()
+    var E: Record "R Entry";
+    begin
+        E.GetTable();
+        E.TestField(V);
+    end;
+
+    procedure LocalRecCallee()
+    var E: Record "R Entry";
+    begin
+        E.LocalNamedRec();
+        E.TestField(V);
     end;
 
     // Silent: a global another routine of the object loads (ENG-179 (c)).
@@ -340,8 +442,13 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// fails `RefParam` (d11); the `OnNewRecord` rule off fails `OnNewRecord` (d11); a RecordRef
 /// argument binding no name (no fallback to its text) fails `RefFilled` (d11); the `TableNo`
 /// codeunit `OnRun` rule off fails `OnRun` (d11); `GetTable` not a loader fails `GetTableLoads`
-/// (d11); `SetTable` not loading its record argument fails `SetTableLoads`. Each restored,
-/// passes.
+/// (d11); `SetTable` not loading its record argument fails `SetTableLoads`. Fable r1: the global
+/// rule overriding the routine's own evidence fails `GlobalKilledHere`; the routine's own touches
+/// counted as "elsewhere" fail `GlobalReadThenLoad`; `Clear` counted as a load fails
+/// `GlobalOnlyCleared`; the receiver rule without the seeded `Rec` row fails `LocalRecCallee`;
+/// platform names matched on a resolved user call fail `FakeSetTable` and `FakeGetTable`; the
+/// global index without its assignment arm fails `GlobalAssignedElsewhere`, without its call arm
+/// `GlobalPassedElsewhere`. Each restored, passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
     let t = tempfile::tempdir().unwrap();
@@ -359,11 +466,18 @@ fn d11_and_d21_share_one_record_loaded_answer() {
         set(&[
             "ChainNoLoad",
             "CycleNoLoad",
+            "FakeGetTable",
+            "FakeSetTable",
+            "GlobalKilledHere",
             "GlobalNever",
+            "GlobalOnlyCleared",
+            "GlobalReadThenLoad",
             "HelperLoadsOther",
             "LocalCheck",
+            "LocalRecCallee",
             "LocalTotal",
             "OnOpenPage",
+            "PageReplaced",
             "ReceiverNoLoad",
             "ReplacedRec",
         ])

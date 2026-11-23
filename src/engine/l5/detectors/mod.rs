@@ -819,18 +819,15 @@ const PLATFORM_LOADER_METHODS: &[&str] = &["GetBySystemId", "GetTable"];
 /// in `routine` provably loaded the record variable `record_variable_name`
 /// (docs/engine-gaps.md G-10). Two exact, structural tiers:
 ///
-/// - Tier 1 (platform built-in): a member call `<var>.GetBySystemId(...)` —
-///   receiver text matches the record variable exactly (case-insensitive).
-/// - Tier 2 (one-hop callee summary): the record variable is passed as an
-///   argument whose binding RESOLVED to a by-`var` record parameter of a
-///   workspace callee, and that callee performs a recognized load op
-///   (`RECORD_LOAD_OPS`) on that parameter. The check mirrors the detectors'
-///   own intraprocedural semantics (any load op in the callee body counts,
-///   regardless of branching — same as the in-routine `loaded_before` scan).
+/// Each call site is judged by [`call_site_loads`]: a platform loader on the
+/// record, a by-`var` argument into a resolved callee that loads it (at any
+/// depth, the ENG-179 summary), or a table procedure called on it that loads its
+/// own `Rec`. Any load op in a callee body counts, regardless of branching, the
+/// same as the in-routine `loaded_before` scan.
 ///
 /// Anything uncertain (unresolved callee, by-value binding, different
-/// variable, non-loading callee, cross-app context with no resolved-edge
-/// index) returns `false` — the detectors keep firing.
+/// variable, non-loading callee, a dependency callee the detectors' edge map
+/// gives no `to`, ENG-184) returns `false` — the detectors keep firing.
 pub(crate) fn record_loaded_by_call_before(
     routine: &ModelRoutine,
     ctx: &DetectorContext,
@@ -851,29 +848,40 @@ pub(crate) fn record_loaded_by_call_before(
 /// `TransferLine.FindLinesWithItemToPlan(..)`). One call's answer, for
 /// [`record_loaded_by_call_before`] and the path walk ([`may_load`]).
 pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
-    if set_table_target(cs).as_deref() == Some(var_lc) {
+    // A platform method only when no user routine of that name took the call (Fable r1 on
+    // ENG-179: a user `SetTable(R)` or table `GetTable()` loads nothing).
+    let platform = !ctx.resolved_call_edge_by_callsite.contains_key(&cs.id);
+    if platform && set_table_target(cs).as_deref() == Some(var_lc) {
         return true;
     }
     if let PCallee::Member { receiver, method } = &cs.callee
         && receiver.fold_identifier() == var_lc
     {
-        if PLATFORM_LOADER_METHODS
-            .iter()
-            .any(|m| m.eq_fold_identifier(method))
+        if platform
+            && PLATFORM_LOADER_METHODS
+                .iter()
+                .any(|m| m.eq_fold_identifier(method))
         {
             return true;
         }
-        if let Some(callee) = ctx
-            .resolved_call_edge_by_callsite
-            .get(&cs.id)
-            .and_then(|e| e.to.as_deref())
-            .and_then(|to| ctx.routine_by_id.get(to))
+        if let Some(callee) = receiver_procedure(ctx, cs)
             && callee_loads_param(ctx, callee, "rec")
         {
             return true;
         }
     }
     callee_loads_by_var_arg(ctx, cs, var_lc)
+}
+
+/// The resolved table procedure a member call runs ON its receiver: a routine with the seeded
+/// receiver `Rec` row, so its `rec` is the caller's record (Fable r1 on ENG-179: a callee's LOCAL
+/// named `Rec` is not).
+fn receiver_procedure<'a>(ctx: &DetectorContext<'a>, cs: &PCallSite) -> Option<&'a ModelRoutine> {
+    ctx.resolved_call_edge_by_callsite
+        .get(&cs.id)
+        .and_then(|e| e.to.as_deref())
+        .and_then(|to| ctx.routine_by_id.get(to).copied())
+        .filter(|c| is_table_receiver_rec(c, "rec"))
 }
 
 /// G-10/G-16 tier 2: does the RESOLVED callee of `cs` load the by-`var` record parameter bound
@@ -978,17 +986,21 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
                     .and_then(|e| e.to.as_deref())
                     .and_then(|to| ctx.routine_by_id.get(to))
                     .filter(|c| usable(c));
-                if let Some(target) = set_table_target(cs) {
+                // Platform methods only when no user routine took the call (as
+                // `call_site_loads`).
+                let platform = !ctx.resolved_call_edge_by_callsite.contains_key(&cs.id);
+                if platform && let Some(target) = set_table_target(cs) {
                     queue.push((r.id.clone(), target));
                 }
                 if let PCallee::Member { receiver, method } = &cs.callee {
                     let recv = receiver.fold_identifier();
-                    if PLATFORM_LOADER_METHODS
-                        .iter()
-                        .any(|m| m.eq_fold_identifier(method))
+                    if platform
+                        && PLATFORM_LOADER_METHODS
+                            .iter()
+                            .any(|m| m.eq_fold_identifier(method))
                     {
                         queue.push((r.id.clone(), recv));
-                    } else if let Some(c) = callee {
+                    } else if let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c)) {
                         callers
                             .entry((c.id.clone(), "rec".to_string()))
                             .or_default()

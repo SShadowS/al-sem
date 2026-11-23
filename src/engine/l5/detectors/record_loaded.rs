@@ -4,8 +4,8 @@
 //! CDO its default-scope findings were mostly the implicit `Rec` of a table procedure (the caller's
 //! record) -- 16 of 22 sampled `CalcFields` findings.
 //!
-//! The answer, checked in this order (the last one only for operations that would otherwise be
-//! reported, so its counter means what it says):
+//! The answer, checked in this order (the last two only for operations that would otherwise be
+//! reported, so their counters mean what they say):
 //! - [`NoLoadNeeded::Parameter`]: a parameter, by-var or by-value, a RecordRef included: the
 //!   caller loaded it.
 //! - [`NoLoadNeeded::PlatformLoaded`]: the implicit `Rec` the platform loaded before the trigger
@@ -22,15 +22,17 @@
 //!   current record, handed by the page's own triggers and actions) or of a `TableNo` codeunit's
 //!   `OnRun` (the record handed to `Codeunit.Run`), unless the routine replaced
 //!   it itself (a bare `Rec := Other`, [`bare_rec_assignments`]) before the operation.
-//! - [`NoLoadNeeded::GlobalLoadedElsewhere`]: a global record some routine of its object may load
-//!   ([`GlobalLoads`], the object-wide rule): its state is the object's. A global nothing in its
-//!   object ever loads is still reported.
+//! - [`NoLoadNeeded::GlobalLoadedElsewhere`]: a global record ANOTHER routine of its object may
+//!   load ([`GlobalLoads`], the object-wide rule), when this routine has no evidence of its own
+//!   before the operation (a load, a copy, a call handed it): its state is the object's. A global
+//!   nothing else in its object loads (a `Clear` or a copy of a never-loaded local does not count)
+//!   is still reported, and so is one this routine itself unloads.
 //!
 //! The copy rule asks the same question of a copy's source (`Cust := Rec` on a page, a copy of a
 //! global its object loads), and a table procedure called ON the record that loads its own `Rec`
 //! is a loading call (`detectors::call_site_loads`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use al_syntax::IdentifierFoldExt;
 
@@ -40,6 +42,7 @@ use crate::engine::l5::detectors::{
     RECORD_LOAD_OPS, bare_rec_assignments, before_anchor, is_platform_loaded_trigger_rec,
     is_table_receiver_rec, record_loaded_by_assignment_before, record_loaded_by_call_before,
 };
+use crate::program::body::features::{PAnchor, PCallee};
 use crate::program::model::workspace::{ModelRecordOperation, ModelRoutine};
 
 /// Why the record of an operation needs no load of its own here.
@@ -54,47 +57,120 @@ pub(crate) enum NoLoadNeeded {
     GlobalLoadedElsewhere,
 }
 
-/// The globals each object touches in a way that may leave them loaded (ENG-179 (c), the
-/// object-wide rule): a load or `TransferFields` on it, a whole assignment to it, a call that is
-/// handed it or is called on it, in ANY routine of the object. A global nothing in its object
-/// ever loads stays a finding ("nobody ever loads this global"). Built once per detector run.
-pub(crate) struct GlobalLoads(HashSet<(String, String)>);
+/// The routines of each object that may leave one of its globals loaded (ENG-179 (c), the
+/// object-wide rule), keyed by (object id, global): a load or `TransferFields` on it, a whole
+/// assignment to it from a value that may be loaded (not a local that routine never loads), a
+/// call that may load it ([`call_may_load`]: handed it by `var`, called on it; not `Clear`, which
+/// empties it). A global nothing in its object loads stays a finding ("nobody ever loads this
+/// global"). Built once per run, on the context.
+pub(crate) type GlobalLoads = HashMap<(String, String), HashSet<String>>;
 
-impl GlobalLoads {
-    pub(crate) fn build(routines: &[ModelRoutine], ctx: &DetectorContext) -> Self {
-        let mut set = HashSet::new();
-        for r in routines {
-            for g in r
+/// The run's [`GlobalLoads`], built on first use (Fable r1 on ENG-179: it was built per
+/// detector, and scanned every call site once per global).
+pub(crate) fn global_loads<'a>(ctx: &'a DetectorContext) -> &'a GlobalLoads {
+    ctx.global_loads.get_or_init(|| {
+        let mut out: GlobalLoads = HashMap::new();
+        for r in ctx.routine_by_id.values() {
+            let globals: HashSet<String> = r
                 .variables
                 .iter()
                 .filter(|v| v.scope.as_deref() == Some("global"))
-            {
-                let g = g.name.fold_identifier();
-                let touched = r.record_operations.iter().any(|o| {
-                    (RECORD_LOAD_OPS.contains(&o.op.as_str()) || o.op == "TransferFields")
-                        && o.record_variable_name.fold_identifier() == g
-                }) || r
-                    .var_assignments
-                    .iter()
-                    .any(|a| a.lhs_name == g && !a.lhs_is_member)
-                    || r.call_sites.iter().any(|c| call_may_load(ctx, c, &g));
-                if touched {
-                    set.insert((r.object_id.clone(), g));
+                .map(|v| v.name.fold_identifier())
+                .collect();
+            if globals.is_empty() {
+                continue;
+            }
+            let mut touched: HashSet<String> = HashSet::new();
+            for o in &r.record_operations {
+                let n = o.record_variable_name.fold_identifier();
+                if globals.contains(&n)
+                    && (RECORD_LOAD_OPS.contains(&o.op.as_str()) || o.op == "TransferFields")
+                {
+                    touched.insert(n);
                 }
             }
+            let unloaded_local = |x: &str| {
+                r.variables.own().iter().any(|v| {
+                    !v.is_parameter
+                        && v.scope.as_deref() == Some("local")
+                        && v.name.fold_identifier() == x
+                }) && !r.record_operations.iter().any(|o| {
+                    RECORD_LOAD_OPS.contains(&o.op.as_str())
+                        && o.record_variable_name.fold_identifier() == x
+                })
+            };
+            for a in &r.var_assignments {
+                if globals.contains(&a.lhs_name)
+                    && !a.lhs_is_member
+                    && !a.rhs_identifier.as_deref().is_some_and(unloaded_local)
+                {
+                    touched.insert(a.lhs_name.clone());
+                }
+            }
+            for c in &r.call_sites {
+                if matches!(&c.callee, PCallee::Bare { name } if name.eq_fold_identifier("clear")) {
+                    continue;
+                }
+                // Only the names this call can touch: its receiver and its arguments.
+                let receiver = match &c.callee {
+                    PCallee::Member { receiver, .. } => Some(receiver.as_str()),
+                    _ => None,
+                };
+                for t in receiver
+                    .into_iter()
+                    .chain(c.argument_texts.iter().map(String::as_str))
+                {
+                    let n = crate::record_ops::receiver_key_text(t)
+                        .trim_matches('"')
+                        .fold_identifier();
+                    if globals.contains(&n) && !touched.contains(&n) && call_may_load(ctx, c, &n) {
+                        touched.insert(n);
+                    }
+                }
+            }
+            for g in touched {
+                out.entry((r.object_id.clone(), g))
+                    .or_default()
+                    .insert(r.id.clone());
+            }
         }
-        Self(set)
-    }
+        out
+    })
+}
 
-    /// Whether `v` (lowercased) names a global of `routine`'s object (no parameter or local
-    /// shadows it) that its object may load.
-    fn loaded_elsewhere(&self, routine: &ModelRoutine, v: &str) -> bool {
-        routine
-            .variables
-            .iter()
-            .any(|mv| mv.scope.as_deref() == Some("global") && mv.name.fold_identifier() == v)
-            && self.0.contains(&(routine.object_id.clone(), v.to_string()))
-    }
+/// Whether `v` (lowercased) names a global of `routine`'s object (no parameter or local shadows
+/// it) that ANOTHER routine of the object may load: this routine's own evidence is the path
+/// walk's to judge (Fable r1: `B.Get(1); B := Unloaded; B.TestField(..)` stays a finding).
+fn loaded_elsewhere(globals: &GlobalLoads, routine: &ModelRoutine, v: &str) -> bool {
+    routine
+        .variables
+        .iter()
+        .any(|mv| mv.scope.as_deref() == Some("global") && mv.name.fold_identifier() == v)
+        && globals
+            .get(&(routine.object_id.clone(), v.to_string()))
+            .is_some_and(|rs| rs.iter().any(|id| *id != routine.id))
+}
+
+/// Whether the routine itself loads, copies into, clears or hands on the variable `v`
+/// (lowercased) before `anchor`: then its own path decides, not the object-wide rule.
+fn own_evidence_before(routine: &ModelRoutine, v: &str, anchor: &PAnchor) -> bool {
+    routine.record_operations.iter().any(|o| {
+        o.record_variable_name.fold_identifier() == v
+            && before_anchor(&o.source_anchor, anchor)
+            && (RECORD_LOAD_OPS.contains(&o.op.as_str()) || o.op == "TransferFields")
+    }) || routine
+        .var_assignments
+        .iter()
+        .any(|a| a.lhs_name == v && !a.lhs_is_member && before_anchor(&a.source_anchor, anchor))
+        || routine.call_sites.iter().any(|c| {
+            before_anchor(&c.source_anchor, anchor)
+                && c.argument_texts.iter().any(|t| {
+                    crate::record_ops::receiver_key_text(t)
+                        .trim_matches('"')
+                        .fold_identifier()
+                        == v
+                })
+        })
 }
 
 /// See the module doc. `None`: the record may never have been loaded where `op` runs.
@@ -102,8 +178,8 @@ pub(crate) fn no_load_needed(
     routine: &ModelRoutine,
     ctx: &DetectorContext,
     op: &ModelRecordOperation,
-    globals: &GlobalLoads,
 ) -> Option<NoLoadNeeded> {
+    let globals = global_loads(ctx);
     let name = op.record_variable_name.as_str();
     let var = name.fold_identifier();
     // Any parameter, a RecordRef included (ENG-179 (ii): `RecRef.Modify()` on the caller's
@@ -133,7 +209,7 @@ pub(crate) fn no_load_needed(
                 || is_page_procedure_rec(routine, v)
                 || is_run_rec(routine, v))
                 && bare_rec_assignments(routine).next().is_none())
-            || globals.loaded_elsewhere(routine, v)
+            || loaded_elsewhere(globals, routine, v)
     };
     let loaded_textually =
         routine.record_operations.iter().any(|other| {
@@ -152,7 +228,9 @@ pub(crate) fn no_load_needed(
     {
         return Some(NoLoadNeeded::CallerOwned);
     }
-    if globals.loaded_elsewhere(routine, &var) {
+    if loaded_elsewhere(globals, routine, &var)
+        && !own_evidence_before(routine, &var, &op.source_anchor)
+    {
         return Some(NoLoadNeeded::GlobalLoadedElsewhere);
     }
     None

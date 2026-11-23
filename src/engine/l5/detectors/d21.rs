@@ -13,7 +13,7 @@
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::anchor_of;
-use crate::engine::l5::detectors::record_loaded::{GlobalLoads, NoLoadNeeded, no_load_needed};
+use crate::engine::l5::detectors::record_loaded::{NoLoadNeeded, no_load_needed};
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, id_list,
 };
@@ -40,7 +40,6 @@ pub fn detect_d21(
     let mut skipped_trigger_rec = 0u64;
     let mut skipped_caller_owned_rec = 0u64;
     let mut skipped_global_loaded_elsewhere = 0u64;
-    let globals = GlobalLoads::build(&ws.routines, ctx);
 
     for routine in &ws.routines {
         // roleOf(routine) !== "primary" → skip. Source-only: every routine is
@@ -60,7 +59,7 @@ pub fn detect_d21(
             }
             // ENG-179: the one answer d11 and d21 share (`record_loaded`); d21
             // used to lack the caller-owned `Rec` (#299).
-            match no_load_needed(routine, ctx, op, &globals) {
+            match no_load_needed(routine, ctx, op) {
                 Some(NoLoadNeeded::Parameter) => {
                     skipped_parameter += 1;
                     continue;
