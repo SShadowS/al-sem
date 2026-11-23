@@ -862,9 +862,7 @@ pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &st
             .get(&cs.id)
             .and_then(|e| e.to.as_deref())
             .and_then(|to| ctx.routine_by_id.get(to))
-            && callee.body_available
-            && !callee.parse_incomplete
-            && callee_loads_param(ctx, callee, "rec", MAX_LOAD_WRAPPER_HOPS - 1)
+            && callee_loads_param(ctx, callee, "rec")
         {
             return true;
         }
@@ -872,70 +870,101 @@ pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &st
     callee_loads_by_var_arg(ctx, cs, var_lc)
 }
 
-/// G-16: the BOUND on the callee-load summary's wrapper-chain depth. A callee
-/// counts as loading the by-var arg if the load op lands in its own body
-/// (1 hop) or in a callee it forwards the same by-var arg to, up to this many
-/// callee hops total — `FindTemplate` -> `FindTemplateWithReportID` ->
-/// `FindSet` is 2 hops. A load any deeper proves nothing (no unbounded
-/// recursion; the detectors keep firing).
-const MAX_LOAD_WRAPPER_HOPS: u32 = 3;
-
-/// G-10/G-16 tier 2: does the RESOLVED callee of `cs` perform a recognized
-/// load op on the by-`var` record parameter bound to caller variable `var_lc`
-/// (lowercased)? G-16 extends G-10's one-hop summary to a BOUNDED multi-hop
-/// chain (`MAX_LOAD_WRAPPER_HOPS`): every hop must be the SAME
-/// resolved-binding join (resolved callee, by-`var` record parameter), and the
-/// recognized load op must land on the forwarded parameter within the bound.
-/// Every uncertainty returns `false`.
+/// G-10/G-16 tier 2: does the RESOLVED callee of `cs` load the by-`var` record parameter bound
+/// to caller variable `var_lc` (lowercased)? Every hop is the same resolved-binding join
+/// (resolved callee, by-`var` record parameter); how deep the load lands is the summary's
+/// business ([`callee_loads_param`]). Every uncertainty returns `false`.
 fn callee_loads_by_var_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
     callee_applies_op_to_by_var_arg(ctx, cs, var_lc, |callee, param_lc| {
-        callee_loads_param(ctx, callee, param_lc, MAX_LOAD_WRAPPER_HOPS - 1)
+        callee_loads_param(ctx, callee, param_lc)
     })
 }
 
-/// Does `callee`'s body prove its record parameter `param_lc` (lowercased)
-/// loaded — directly (a recognized `RECORD_LOAD_OPS` op or a tier-1 platform
-/// loader call on it), or by forwarding it by-`var` into a deeper resolved
-/// callee that loads it within `remaining_hops` further hops? `remaining_hops`
-/// strictly decreases per hop, so recursion is bounded even across mutually
-/// recursive wrappers.
-fn callee_loads_param(
-    ctx: &DetectorContext,
-    callee: &ModelRoutine,
-    param_lc: &str,
-    remaining_hops: u32,
-) -> bool {
-    // Direct load op on the parameter anywhere in the callee body (same
-    // semantics as the detectors' intraprocedural scan — branching ignored,
-    // e.g. `if not R.Get(..) then begin R.Init(); R.Insert(); end` leaves the
-    // record loaded-or-inserted either way).
-    if callee.record_operations.iter().any(|op| {
-        RECORD_LOAD_OPS.contains(&op.op.as_str())
-            && op.record_variable_name.fold_identifier() == param_lc
-    }) {
-        return true;
-    }
-    for cs in &callee.call_sites {
-        // Tier 1 inside the wrapper: `<param>.GetBySystemId(...)`.
-        if let PCallee::Member { receiver, method } = &cs.callee
-            && receiver.fold_identifier() == param_lc
-            && PLATFORM_LOADER_METHODS
-                .iter()
-                .any(|m| m.eq_fold_identifier(method))
-        {
-            return true;
+/// Does `callee`'s body load its record `param_lc` (lowercased: a parameter, or `rec` for a
+/// table procedure's own record) -- directly (a recognised `RECORD_LOAD_OPS` op or a tier-1
+/// platform loader call on it), or through resolved callees it hands it to by `var` or calls ON
+/// it, at any depth? ENG-179: one summary per run ([`param_loads`]) replaced the 3-hop bound
+/// (`FindTemplate` -> `FindTemplateLineWithReportID` -> `FindTemplateLineWithCode` ->
+/// `FindMatchingTemplateLine` is 4 deep on CDO). Branching is ignored, as the detectors'
+/// intraprocedural scan ignores it (`if not R.Get(..) then begin R.Init(); R.Insert(); end`).
+fn callee_loads_param(ctx: &DetectorContext, callee: &ModelRoutine, param_lc: &str) -> bool {
+    param_loads(ctx).contains(&(callee.id.clone(), param_lc.to_string()))
+}
+
+/// The (routine id, record variable) pairs each routine loads, built once per run: seeded by
+/// the direct loads (a recognised load op, a tier-1 loader call on it), then propagated
+/// backwards over two kinds of edge -- a resolved by-`var` binding (the caller's variable
+/// loaded when the callee's parameter is) and a resolved procedure called ON a record (loaded
+/// when the callee loads its own `rec`). A worklist, so each pair is visited once: cycle-safe,
+/// no depth bound. Routines without a body or with an incomplete parse load nothing.
+fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
+    ctx.param_loads.get_or_init(|| {
+        let mut loaded: HashSet<(String, String)> = HashSet::new();
+        let mut callers: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+        let mut queue: Vec<(String, String)> = Vec::new();
+        let usable = |r: &ModelRoutine| r.body_available && !r.parse_incomplete;
+        for r in ctx.routine_by_id.values().filter(|r| usable(r)) {
+            for op in &r.record_operations {
+                if RECORD_LOAD_OPS.contains(&op.op.as_str()) {
+                    queue.push((r.id.clone(), op.record_variable_name.fold_identifier()));
+                }
+            }
+            for cs in &r.call_sites {
+                let callee = ctx
+                    .resolved_call_edge_by_callsite
+                    .get(&cs.id)
+                    .and_then(|e| e.to.as_deref())
+                    .and_then(|to| ctx.routine_by_id.get(to))
+                    .filter(|c| usable(c));
+                if let PCallee::Member { receiver, method } = &cs.callee {
+                    let recv = receiver.fold_identifier();
+                    if PLATFORM_LOADER_METHODS
+                        .iter()
+                        .any(|m| m.eq_fold_identifier(method))
+                    {
+                        queue.push((r.id.clone(), recv));
+                    } else if let Some(c) = callee {
+                        callers
+                            .entry((c.id.clone(), "rec".to_string()))
+                            .or_default()
+                            .push((r.id.clone(), recv));
+                    }
+                }
+                let Some(c) = callee else { continue };
+                let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
+                for (i, b) in cs.argument_bindings.iter().enumerate() {
+                    let Some(source) = b.source_variable_name.as_deref() else {
+                        continue;
+                    };
+                    let Some(up) = upgraded.and_then(|u| u.get(i)) else {
+                        continue;
+                    };
+                    if up.binding_resolution != "resolved" || !up.callee_parameter_is_var {
+                        continue;
+                    }
+                    if let Some(p) = c
+                        .record_variables
+                        .iter()
+                        .find(|rv| rv.is_parameter && rv.parameter_index == Some(b.parameter_index))
+                    {
+                        callers
+                            .entry((c.id.clone(), p.name.fold_identifier()))
+                            .or_default()
+                            .push((r.id.clone(), source.to_string()));
+                    }
+                }
+            }
         }
-        // Deeper wrapper hop: the parameter forwarded by-`var` into a
-        // resolved callee that loads it (bounded).
-        if remaining_hops > 0
-            && callee_applies_op_to_by_var_arg(ctx, cs, param_lc, |inner, inner_param_lc| {
-                callee_loads_param(ctx, inner, inner_param_lc, remaining_hops - 1)
-            })
-        {
-            return true;
+        while let Some(k) = queue.pop() {
+            if !loaded.insert(k.clone()) {
+                continue;
+            }
+            if let Some(cs) = callers.get(&k) {
+                queue.extend(cs.iter().filter(|c| !loaded.contains(*c)).cloned());
+            }
         }
-    }
-    false
+        loaded
+    })
 }
 
 /// Shared G-10/G-3 one-hop callee-summary join: does the RESOLVED callee of

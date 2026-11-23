@@ -6,12 +6,14 @@
 //!
 //! The answer, checked in this order (the last one only for operations that would otherwise be
 //! reported, so its counter means what it says):
-//! - [`NoLoadNeeded::Parameter`]: a parameter record, by-var or by-value: the caller loaded it.
+//! - [`NoLoadNeeded::Parameter`]: a parameter, by-var or by-value, a RecordRef included: the
+//!   caller loaded it.
 //! - [`NoLoadNeeded::PlatformLoaded`]: the implicit `Rec` the platform loaded before the trigger
 //!   ran ([`is_platform_loaded_trigger_rec`]: page triggers, table field and table-level
-//!   triggers), and a report or XMLport dataitem's `OnAfterGetRecord` (the platform fetched the
-//!   row; it does not persist it, so this rule is NOT in `is_platform_loaded_trigger_rec`, which
-//!   d37's "never persisted" question reads too).
+//!   triggers), a report or XMLport dataitem's `OnAfterGetRecord` (the platform fetched the row)
+//!   and a page's `OnNewRecord` (the platform hands it a new, initialised record). Those two are
+//!   NOT in `is_platform_loaded_trigger_rec`, which d37's "persisted by the platform" question
+//!   reads too.
 //! - [`NoLoadNeeded::Loaded`]: a recognised load, a loading call or a copy of a loaded record
 //!   before the operation ([`record_loaded_by_call_before`], [`record_loaded_by_assignment_before`])
 //!   that reaches it on some path ([`record_may_be_loaded_at`], ENG-177).
@@ -103,14 +105,24 @@ pub(crate) fn no_load_needed(
 ) -> Option<NoLoadNeeded> {
     let name = op.record_variable_name.as_str();
     let var = name.fold_identifier();
+    // Any parameter, a RecordRef included (ENG-179 (ii): `RecRef.Modify()` on the caller's
+    // RecordRef): the record rows hold only record parameters, the variable list every one.
     if routine
         .record_variables
         .iter()
         .any(|rv| rv.is_parameter && rv.name.fold_identifier() == var)
+        || routine
+            .variables
+            .own()
+            .iter()
+            .any(|mv| mv.is_parameter && mv.name.fold_identifier() == var)
     {
         return Some(NoLoadNeeded::Parameter);
     }
-    if is_platform_loaded_trigger_rec(routine, name) || is_dataitem_row_rec(routine, name) {
+    if is_platform_loaded_trigger_rec(routine, name)
+        || is_dataitem_row_rec(routine, name)
+        || is_new_record_rec(routine, name)
+    {
         return Some(NoLoadNeeded::PlatformLoaded);
     }
     // ENG-179 (a): a copy's source asks the same question (`Cust := Rec` on a page).
@@ -151,6 +163,17 @@ fn is_dataitem_row_rec(routine: &ModelRoutine, name: &str) -> bool {
             "Report" | "ReportExtension" | "XmlPort"
         )
         && routine.name.eq_fold_identifier("OnAfterGetRecord")
+        && implicit_rec(routine)
+}
+
+/// A page's `OnNewRecord`: the platform hands the trigger a new record, initialised (as `Init`
+/// leaves it), before the user fills it (ENG-179 (iii)). Not in `is_platform_loaded_trigger_rec`,
+/// which d37's "persisted by the platform" question reads too.
+fn is_new_record_rec(routine: &ModelRoutine, name: &str) -> bool {
+    name.eq_fold_identifier("rec")
+        && routine.kind == "trigger"
+        && matches!(routine.object_type.as_str(), "Page" | "PageExtension")
+        && routine.name.eq_fold_identifier("OnNewRecord")
         && implicit_rec(routine)
 }
 

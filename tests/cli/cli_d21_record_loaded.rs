@@ -72,6 +72,12 @@ page 50521 "R Card"
         exit(E.Total);
     end;
 
+    // Silent for d11: the platform hands `OnNewRecord` a new, initialised record (ENG-179 (iii)).
+    trigger OnNewRecord(BelowxRec: Boolean)
+    begin
+        Validate(V, 1);
+    end;
+
     // Reported: a page trigger that runs before any record is loaded is not covered.
     trigger OnOpenPage()
     begin
@@ -124,6 +130,76 @@ codeunit 50523 "R Mgt"
     begin
         E.LoadSelf();
         E.TestField(V);
+    end;
+
+    // Silent: a load four calls deep (ENG-179 (i): the summary has no depth bound).
+    procedure DeepLoaded()
+    var E: Record "R Entry";
+    begin
+        Hop1(E);
+        E.TestField(V);
+    end;
+
+    // Reported: a chain that never loads, and a cycle that never loads (the summary ends).
+    procedure ChainNoLoad()
+    var E: Record "R Entry";
+    begin
+        NoHop1(E);
+        E.TestField(V);
+    end;
+
+    procedure CycleNoLoad()
+    var E: Record "R Entry";
+    begin
+        Cyc1(E);
+        E.TestField(V);
+    end;
+
+    // Silent for d11: a RecordRef parameter is the caller's (ENG-179 (ii)).
+    procedure RefParam(RR: RecordRef)
+    begin
+        RR.Modify();
+    end;
+
+    local procedure Hop1(var R: Record "R Entry")
+    begin
+        Hop2(R);
+    end;
+
+    local procedure Hop2(var R: Record "R Entry")
+    begin
+        Hop3(R);
+    end;
+
+    local procedure Hop3(var R: Record "R Entry")
+    begin
+        Hop4(R);
+    end;
+
+    local procedure Hop4(var R: Record "R Entry")
+    begin
+        R.Get(1);
+    end;
+
+    local procedure NoHop1(var R: Record "R Entry")
+    begin
+        NoHop2(R);
+    end;
+
+    local procedure NoHop2(var R: Record "R Entry")
+    begin
+        R.SetRange(K, 1);
+    end;
+
+    local procedure Cyc1(var R: Record "R Entry")
+    begin
+        Cyc2(R);
+    end;
+
+    local procedure Cyc2(var R: Record "R Entry")
+    begin
+        if R.K > 0 then
+            Cyc1(R);
     end;
 
     // Reported: the table procedure called on it loads nothing.
@@ -187,7 +263,9 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// dataitem `OnAfterGetRecord` rule off fails the report's trigger; `CalcSums` back
 /// in d21's reads fails `FilteredSum`; the copy rule not asking about its source fails
 /// `PageCopy`; a table procedure on the record that loads its `Rec` not counted as a load fails
-/// `ReceiverLoaded`; the object-wide global rule off fails `GlobalElsewhere`. Each restored,
+/// `ReceiverLoaded`; the object-wide global rule off fails `GlobalElsewhere`; the load summary not
+/// propagating to callers fails `DeepLoaded`; a RecordRef parameter not counted as a parameter
+/// fails `RefParam` (d11); the `OnNewRecord` rule off fails `OnNewRecord` (d11). Each restored,
 /// passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
@@ -204,6 +282,8 @@ fn d11_and_d21_share_one_record_loaded_answer() {
     assert_eq!(
         reported(t.path(), "d21-read-without-load"),
         set(&[
+            "ChainNoLoad",
+            "CycleNoLoad",
             "GlobalNever",
             "LocalCheck",
             "LocalTotal",
