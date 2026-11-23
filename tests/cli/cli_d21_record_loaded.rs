@@ -201,6 +201,14 @@ codeunit 50523 "R Mgt"
         RR.Modify();
     end;
 
+    // Silent: `SetTable` fills the record from the RecordRef's row (the mirror of `GetTable`).
+    procedure SetTableLoads(RR: RecordRef)
+    var E: Record "R Entry";
+    begin
+        RR.SetTable(E);
+        E.TestField(V);
+    end;
+
     procedure OpenNoLoad()
     var RR: RecordRef;
     begin
@@ -332,7 +340,8 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// fails `RefParam` (d11); the `OnNewRecord` rule off fails `OnNewRecord` (d11); a RecordRef
 /// argument binding no name (no fallback to its text) fails `RefFilled` (d11); the `TableNo`
 /// codeunit `OnRun` rule off fails `OnRun` (d11); `GetTable` not a loader fails `GetTableLoads`
-/// (d11). Each restored, passes.
+/// (d11); `SetTable` not loading its record argument fails `SetTableLoads`. Each restored,
+/// passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
     let t = tempfile::tempdir().unwrap();

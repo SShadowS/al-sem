@@ -851,6 +851,9 @@ pub(crate) fn record_loaded_by_call_before(
 /// `TransferLine.FindLinesWithItemToPlan(..)`). One call's answer, for
 /// [`record_loaded_by_call_before`] and the path walk ([`may_load`]).
 pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
+    if set_table_target(cs).as_deref() == Some(var_lc) {
+        return true;
+    }
     if let PCallee::Member { receiver, method } = &cs.callee
         && receiver.fold_identifier() == var_lc
     {
@@ -909,6 +912,19 @@ fn callee_loads_param(ctx: &DetectorContext, callee: &ModelRoutine, param_lc: &s
     param_loads(ctx).contains(&(callee.id.clone(), param_lc.to_string()))
 }
 
+/// `RecRef.SetTable(X)`: the record `X` (lowercased) the call fills with the RecordRef's current
+/// row, the mirror of `GetTable` (ENG-179; Base App `SourceRecordRef.SetTable(RequisitionLine);
+/// RequisitionLine.TestField(..)`).
+fn set_table_target(cs: &PCallSite) -> Option<String> {
+    match &cs.callee {
+        PCallee::Member { method, .. } if method.eq_fold_identifier("SetTable") => {
+            let t = crate::record_ops::receiver_key_text(cs.argument_texts.first()?);
+            Some(t.trim_matches('"').fold_identifier())
+        }
+        _ => None,
+    }
+}
+
 /// The caller variable (lowercased) that argument `i` of `cs` binds: the binding's own record
 /// variable, else (a RecordRef or other non-record local, which the body walk classes "unknown")
 /// the argument's text when it spells one variable (ENG-179 (r1)).
@@ -962,6 +978,9 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
                     .and_then(|e| e.to.as_deref())
                     .and_then(|to| ctx.routine_by_id.get(to))
                     .filter(|c| usable(c));
+                if let Some(target) = set_table_target(cs) {
+                    queue.push((r.id.clone(), target));
+                }
                 if let PCallee::Member { receiver, method } = &cs.callee {
                     let recv = receiver.fold_identifier();
                     if PLATFORM_LOADER_METHODS
