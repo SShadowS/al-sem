@@ -1,0 +1,151 @@
+//! ENG-179: d11 and d21 ask ONE question (`detectors::record_loaded`): does this record need a
+//! load of its own here? d21 used to lack d11's caller-owned `Rec` (#299), and read `CalcSums`
+//! as a read of the current record; on CDO its default-scope findings were mostly those.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+
+const SOURCE: &str = r#"table 50520 "R Entry"
+{
+    fields
+    {
+        field(1; K; Integer) { }
+        field(2; V; Integer) { }
+        field(3; Total; Integer) { FieldClass = FlowField; CalcFormula = sum("R Entry".V where(K = field(K))); }
+    }
+    keys { key(PK; K) { } }
+
+    // Silent: a table procedure's `Rec` is the caller's record (#299, now d21 too).
+    procedure OwnTotal(): Integer
+    begin
+        CalcFields(Total);
+        exit(Total);
+    end;
+
+    procedure OwnCheck()
+    begin
+        TestField(V);
+    end;
+
+    // Reported: the procedure replaced `Rec` with a record no path loaded.
+    procedure ReplacedRec()
+    var N: Record "R Entry";
+    begin
+        Rec := N;
+        TestField(V);
+    end;
+
+    // d11 the same way: the caller's record, and a replaced one.
+    procedure OwnModify()
+    begin
+        Modify();
+    end;
+}
+
+page 50521 "R Card"
+{
+    SourceTable = "R Entry";
+
+    // Silent: a page procedure's `Rec` is the page's current record.
+    procedure PageTotal(): Integer
+    begin
+        Rec.CalcFields(Total);
+        exit(Rec.Total);
+    end;
+
+    // Reported: a page trigger that runs before any record is loaded is not covered.
+    trigger OnOpenPage()
+    begin
+        Rec.TestField(V);
+    end;
+}
+
+report 50522 "R Report"
+{
+    dataset
+    {
+        dataitem(Entry; "R Entry")
+        {
+            // Silent: the platform fetched the row.
+            trigger OnAfterGetRecord()
+            begin
+                CalcFields(Total);
+                Modify();
+            end;
+        }
+    }
+}
+
+codeunit 50523 "R Mgt"
+{
+    // Silent: `CalcSums` totals the filtered set; it reads no current record.
+    procedure FilteredSum(): Integer
+    var E: Record "R Entry";
+    begin
+        E.SetRange(K, 1);
+        E.CalcSums(V);
+        exit(E.V);
+    end;
+
+    // Reported: a local no path loaded.
+    procedure LocalCheck()
+    var E: Record "R Entry";
+    begin
+        E.TestField(V);
+    end;
+
+    procedure LocalTotal(): Integer
+    var E: Record "R Entry";
+    begin
+        E.CalcFields(Total);
+        exit(E.Total);
+    end;
+}
+"#;
+
+fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["analyze", "ws", "--single-app", "--format", "json"])
+        .current_dir(dir)
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}; stderr: {}", String::from_utf8_lossy(&out.stderr)));
+    v["payload"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["detector"] == detector)
+        .map(|f| {
+            f["primaryLocation"]["routineName"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Discrimination (2026-11-23): d21 not asking the shared answer's caller-owned rule fails it
+/// (`OwnTotal`, `OwnCheck` reported); the page-procedure `Rec` rule off fails `PageTotal`; the
+/// dataitem `OnAfterGetRecord` rule off fails the report's trigger; `CalcSums` back
+/// in d21's reads fails `FilteredSum`. Each restored, passes.
+#[test]
+fn d11_and_d21_share_one_record_loaded_answer() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e179e179-0000-4000-8000-000000000179","name":"E179","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/a.al"), SOURCE).unwrap();
+    let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(
+        reported(t.path(), "d21-read-without-load"),
+        set(&["LocalCheck", "LocalTotal", "OnOpenPage", "ReplacedRec"])
+    );
+    assert_eq!(reported(t.path(), "d11-modify-without-get"), set(&[]));
+}
