@@ -122,8 +122,9 @@ pub fn strip_parens(raw: &str) -> &str {
 /// Whether call `cs` in `r` may keep (or rebind) a RecordRef or Variant passed to it, so the
 /// holder escapes (ENG-145). A platform method cannot: a method of a RecordRef, FieldRef or
 /// record variable, or a platform keyword's method (`Report.SaveAs(Id, …, RecRef)`: the report's
-/// triggers get their own record, B6). Anything else may (a procedure, an object's method, a
-/// List or Dictionary storing a Variant, anything unresolved).
+/// triggers get their own record, B6), or a pure platform function ([`PURE_GLOBALS`], ENG-191).
+/// Anything else may (a procedure, an object's method, a List or Dictionary storing a Variant,
+/// anything unresolved).
 #[must_use]
 pub fn may_keep_argument(
     r: &ModelRoutine,
@@ -132,7 +133,7 @@ pub fn may_keep_argument(
 ) -> bool {
     use crate::program::body::features::PCallee;
     let PCallee::Member { receiver, method } = &cs.callee else {
-        return true;
+        return !pure_global(&cs.callee, shadowed);
     };
     // ENG-176: the receiver by the routine's scope (`this.X` is the global).
     let scope = HolderScope::of(r);
@@ -172,7 +173,9 @@ fn record_like_builtin(ty: &str, method: &str, shadowed: &ShadowedBuiltins) -> O
         "recordref" => MemberCatalogKind::RecordRef,
         "fieldref" => MemberCatalogKind::FieldRef,
         t if t.starts_with("record ") => {
-            return Some(member_builtin(MemberCatalogKind::Record, &m) && !shadowed.0.contains(&m));
+            return Some(
+                member_builtin(MemberCatalogKind::Record, &m) && !shadowed.record.contains(&m),
+            );
         }
         _ => return None,
     };
@@ -183,38 +186,138 @@ fn record_like_builtin(ty: &str, method: &str, shadowed: &ShadowedBuiltins) -> O
 /// its own procedure (alc binds `T.RecordId()` to the procedure, with warning AL0524; sol on
 /// ENG-159). On a record, such a name may run that procedure: user code, which may keep an
 /// argument. Built from every routine of the model, dependency routines from symbols included.
+/// Also the [`PURE_GLOBALS`] names any routine of the program declares (ENG-191): a bare call of
+/// such a name may be that procedure (its own object's, or a record's through an implicit `with`).
 #[derive(Debug, Clone, Default)]
-pub struct ShadowedBuiltins(std::collections::HashSet<String>);
+pub struct ShadowedBuiltins {
+    record: std::collections::HashSet<String>,
+    globals: std::collections::HashSet<String>,
+}
 
 impl ShadowedBuiltins {
-    /// The names among `routines`' table and table extension procedures.
+    /// The names among `routines`' table and table extension procedures, and the pure global
+    /// names among all of `routines`.
     #[must_use]
     pub fn of<'a>(routines: impl IntoIterator<Item = &'a ModelRoutine>) -> Self {
         use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
-        Self(
-            routines
-                .into_iter()
-                .filter(|r| {
-                    matches!(
-                        r.object_type.fold_identifier().as_str(),
-                        "table" | "tableextension"
-                    )
-                })
-                .map(|r| r.name.fold_identifier())
-                .filter(|n| member_builtin(MemberCatalogKind::Record, n))
-                .collect(),
-        )
+        let mut s = Self::default();
+        for r in routines {
+            let n = r.name.fold_identifier();
+            if PURE_GLOBALS.contains(&n.as_str()) {
+                s.globals.insert(n.clone());
+            }
+            if matches!(
+                r.object_type.fold_identifier().as_str(),
+                "table" | "tableextension"
+            ) && member_builtin(MemberCatalogKind::Record, &n)
+            {
+                s.record.insert(n);
+            }
+        }
+        s
     }
 
-    /// No name is shadowed: for a caller that states no table declares one.
+    /// No name is shadowed: for a caller that states no routine declares one.
     #[must_use]
     pub fn none() -> Self {
         Self::default()
     }
 
     fn contains(&self, name: &str) -> bool {
-        self.0.contains(&name.fold_identifier())
+        self.record.contains(&name.fold_identifier())
     }
+}
+
+/// ENG-191: the platform functions a bare call may name that run no user code (no trigger, no
+/// event, no method of an interface or a record that runs either) and keep no argument. A POSITIVE
+/// list: a name is here only when it provably runs none. Measured on BC 28.4
+/// (/work/.al-sem/engine-notes/eng191-probe/RESULTS.md): `StrSubstNo` and `Error` formatting a
+/// field with `AutoFormatType`, `Clear`/`ClearAll` of a record, temporary record, codeunit or
+/// RecordRef, `Evaluate` into fields, a `WorkDate` set, `TableCaption`. The rest are plain
+/// functions of text, numbers, dates, the session, the last error and arrays, and a bare record
+/// method that reads the implicit `Rec` (`FieldNo`, `GetFilter`, `GetRangeMin`, …).
+/// NOT here: `Format` (its one-argument form on a field with `AutoFormatType` raises
+/// `OnResolveAutoFormat`, measured), `Message`/`Confirm`/`StrMenu` (test handlers),
+/// `FieldCaption`/`FieldError`/`CaptionClassTranslate`/`TestField` (the caption class event), a
+/// bare `Insert`/`Modify`/`Validate`/… (the implicit `Rec` fires triggers), `Run`/`RunModal`/
+/// `SaveAs*`/`Update` (object triggers), `GlobalLanguage` (its set is not measured).
+const PURE_GLOBALS: &[&str] = &[
+    "abs",
+    "arraylen",
+    "calcdate",
+    "clear",
+    "clearall",
+    "clearlasterror",
+    "closingdate",
+    "companyname",
+    "compressarray",
+    "convertstr",
+    "copyarray",
+    "copystr",
+    "createdatetime",
+    "createguid",
+    "currentclienttype",
+    "currentdatetime",
+    "date2dmy",
+    "date2dwy",
+    "defaultclienttype",
+    "delchr",
+    "delstr",
+    "dmy2date",
+    "dt2date",
+    "dt2time",
+    "dwy2date",
+    "error",
+    "evaluate",
+    "fieldno",
+    "filtergroup",
+    "getfilter",
+    "getfilters",
+    "getlasterrorcallstack",
+    "getlasterrorcode",
+    "getlasterrortext",
+    "getrangemax",
+    "getrangemin",
+    "guiallowed",
+    "incstr",
+    "insstr",
+    "isinwritetransaction",
+    "isnullguid",
+    "lowercase",
+    "maxstrlen",
+    "normaldate",
+    "padstr",
+    "power",
+    "round",
+    "secretstrsubstno",
+    "selectstr",
+    "serviceinstanceid",
+    "sessionid",
+    "setview",
+    "strlen",
+    "strpos",
+    "strsubstno",
+    "tablecaption",
+    "tablename",
+    "tenantid",
+    "time",
+    "today",
+    "uppercase",
+    "userid",
+    "usersecurityid",
+    "workdate",
+];
+
+/// Whether `callee` is a bare call of a [`PURE_GLOBALS`] name no routine of the program declares.
+fn pure_global(
+    callee: &crate::program::body::features::PCallee,
+    shadowed: &ShadowedBuiltins,
+) -> bool {
+    let crate::program::body::features::PCallee::Bare { name } = callee else {
+        return false;
+    };
+    let n = name.trim().trim_matches('"').fold_identifier();
+    PURE_GLOBALS.contains(&n.as_str()) && !shadowed.globals.contains(&n)
 }
 
 /// The record methods that may run user code: they fire a table trigger or a table event (the
@@ -340,9 +443,11 @@ impl UserCodePoint<'_> {
 /// subscriber, a table trigger), which may rebind a RecordRef retained elsewhere (ENG-145, sol
 /// round 2). Only a method of a variable of a type whose methods run no user code says no: a
 /// RecordRef, FieldRef or record method that fires no trigger or table event, or a method of a
-/// value type (Text, List, Json…). A bare call, an object's method, an interface, an implicit
-/// `Rec`, `Insert`/`Modify`/`Delete`/`Rename`/`ModifyAll`/`DeleteAll`/`Validate`/`Init` (triggers
-/// and table events fire even with `RunTrigger` false) and anything unresolved say yes.
+/// value type (Text, List, Json…), or a bare call of a pure platform function ([`PURE_GLOBALS`],
+/// ENG-191: `StrSubstNo`, `CopyStr`, `Error`, …). Any other bare call, an object's method, an
+/// interface, an implicit `Rec`, `Insert`/`Modify`/`Delete`/`Rename`/`ModifyAll`/`DeleteAll`/
+/// `Validate`/`Init` (triggers and table events fire even with `RunTrigger` false) and anything
+/// unresolved say yes.
 #[must_use]
 pub fn may_run_user_code(
     r: &ModelRoutine,
@@ -351,7 +456,7 @@ pub fn may_run_user_code(
 ) -> bool {
     use crate::program::body::features::PCallee;
     let PCallee::Member { receiver, method } = &cs.callee else {
-        return true;
+        return !pure_global(&cs.callee, shadowed);
     };
     // ENG-176: the receiver by the routine's scope (`this.X` is the global).
     let scope = HolderScope::of(r);
