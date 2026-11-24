@@ -2516,8 +2516,23 @@ is not a read, a `TableRelation` target is not a write.
   to `IR_FORMAT = 2`. Symbol-only dependencies are not parsed (card F2) and are named in
   `notSearched` with their app count.
 - **`field-list-incomplete`** is given when a name resolves only to a table-extension stub, or
-  when the build reports a dependency package it could not load (missing or unreadable): then
-  a `T.F` reading that fails only on T's field list does not let the other reading decide.
+  when the build could not load a dependency package (missing, unreadable, failed to ingest, or a
+  package whose manifest cannot be read; `FreshCoverage::a_package_not_loaded`, kept on the
+  model as `Model::dependency_package_not_loaded`): then a `T.F` reading that fails only on T's
+  field list does not let the other reading decide, and a one-segment relation to a stub-only
+  table is a candidate.
+- **Code review r1 (Fable) fixes.** A part whose page name starts with an object-kind word
+  (`part(P; "Report Lines")`) is a page: the kind word is stripped only from a `RunObject`. A
+  column `X.Method` where `X` is no global (`Pic.HasValue`) names the host field `X`, under the
+  bare-name rule. `Recs[i].F` on an `array[n] of Record T` global names `T.F` (the lowerer reads
+  the subscript's array, the model the array's element type). A one-segment `TableRelation` to a
+  table name two apps declare is a `table-ambiguous` candidate when one of them has the field in
+  its key. A table's host lookup takes the real table, never an extension's stub. Every model
+  assembly sets `NoImplicitWith` through one `settle_object_rows`. JSON: the
+  `dependency-declarations` entry says "single-app, or no dependency" as the human text does, and
+  the `declaration-consumers-not-searched` reason's `kinds` is an array.
+  `aldump --declared-refs-bytes <ws> [--low-mem]` prints the byte census below. Not changed:
+  a split table field's shared body is still marked as in an `#if` arm as a whole (display only).
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for
@@ -2550,15 +2565,19 @@ is not a read, a `TableRelation` target is not a write.
   is kept; the session tests compare each refresh with a cold build in both modes.
 - **Stage-A cost on CDO (spec §7, §9.3), master `c6f61f04` against this branch, two runs per
   side.** `aldump --session-refresh <copy> --verify` resident set on the steps where two runs of
-  one binary agree within 0.4 %: cold +0.97 %, noop +1.06 %, body edit +0.87 % (about +26 MiB, the
-  census' 18.8 MiB plus allocator overhead); the later steps move up to 4.4 % between two runs of
-  the same binary and decide nothing. Every step equals a cold build. Refresh peak 6,315,882 ->
-  6,401,782 KiB (means, +1.4 %, inside base's own 3.3 % spread). `aldump --snapshot-memory` peak,
-  warm 3,781,774 -> 3,804,668 KiB (means, +0.6 %); the parse phase +20-24 MiB (the kept
-  dependency trees' rows). ENG-110 IR cache on disk 151,276,520 -> 156,631,322 bytes (+3.5 %).
-  What is left is the kept trees' own copy (`FULL` keeps every dependency tree); the
-  view-need gate of the spec's stop rule was not added (owner question Q1, recommendation keep
-  by default).
+  one binary agree within 0.4 %: body edit +0.87 %, cold +0.97 %, noop +1.06 % (about +26 MiB, the
+  census' 18.8 MiB plus allocator overhead): at the spec's 1 % limit, with the noop step over it.
+  The later steps move up to 4.4 % between two runs of the same binary and decide nothing. Every
+  step equals a cold build. Refresh peak 6,315,882 -> 6,401,782 KiB (means, +1.4 %, inside base's
+  own 3.3 % spread). `aldump --snapshot-memory` peak: warm 3,781,774 -> 3,804,668 KiB (means,
+  +0.6 %), cold 3,842,030 -> 3,935,820 KiB (means, +2.4 %; one head run, 3,992,648, is an
+  outlier); the parse phase +20-24 MiB (the kept dependency trees' rows). ENG-110 IR cache on
+  disk 151,276,520 -> 156,631,322 bytes (+3.5 %). What is left is the kept trees' own copy
+  (`FULL` keeps every dependency tree). **Decision (owner question Q1, settled 2026-11-24 from
+  the owner's design mantra):** the rows are kept by default (principle 17) and no slim switch
+  is built now: at about +1 % resident memory, with the peak under the 8 GiB cross-app budget,
+  there is no measured need; an opt-in switch is added only when a measured memory limit asks
+  for it.
 - **Ten sampled CDO fields (spec §9.2), hand counts written first.** Nine equal the hand count
   in rows and kinds (CalcFormula sources, page columns, a column commented out giving none, a
   workspace table-extension field on a Base Application table shown by three pages, a field
