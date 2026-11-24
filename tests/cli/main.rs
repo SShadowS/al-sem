@@ -233,6 +233,7 @@ mod cli_dataitem_name_arg;
 mod cli_dataitem_record_ops;
 mod cli_dataset_operations;
 mod cli_decision7_precedence;
+mod cli_declared_refs;
 mod cli_dependency_callers;
 mod cli_dependency_diagnostics;
 mod cli_dependency_lookup_page_run;

@@ -385,6 +385,7 @@ mod tests {
             declaration_only_routines: Vec::new(),
             run_actions: None,
             enum_impls: None,
+            declared_refs: None,
         }
     }
 

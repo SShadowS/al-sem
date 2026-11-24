@@ -71,6 +71,8 @@ pub(crate) fn dep_object_to_l3(o: &ProjectedObject) -> ModelObject {
         run_actions: None,
         // A symbol-only enum: its values' implementations are not read.
         enum_impls: None,
+        // ENG-163: a symbol-only object's declarations are not parsed (spec §4.7).
+        declared_refs: None,
     }
 }
 

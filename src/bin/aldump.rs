@@ -226,12 +226,18 @@ fn field_census_cmd(args: &[String]) -> ExitCode {
     let t1 = std::time::Instant::now();
     let census = al_sem::engine::l4::field_touches::census(target.resolved());
     let census_ms = t1.elapsed().as_millis();
+    // ENG-163 spec §9.1: the declared references, per role.
+    let t2 = std::time::Instant::now();
+    let declared = al_sem::engine::l4::declared_refs::census(target.resolved());
+    let declared_ms = t2.elapsed().as_millis();
     let out = serde_json::json!({
         "workspace": ws,
         "singleApp": single_app,
         "buildMs": built_ms,
         "censusMs": census_ms,
         "byRole": census,
+        "declaredReferencesMs": declared_ms,
+        "declaredReferencesByRole": declared,
     });
     println!("{}", serde_json::to_string_pretty(&out).expect("json"));
     ExitCode::SUCCESS

@@ -1,0 +1,752 @@
+{
+  "alsemVersion": "cli-query-v1",
+  "deterministic": true,
+  "generatedAt": "1970-01-01T00:00:00Z",
+  "kind": "query.touches",
+  "payload": {
+    "absence": {
+      "answer": "unknown",
+      "declared": {
+        "candidates": 2,
+        "references": 30
+      },
+      "reasons": [
+        {
+          "kind": "declaration-consumers-not-searched",
+          "kinds": "report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass"
+        }
+      ],
+      "statement": "no indexed consumer observed"
+    },
+    "declaredKeys": [
+      {
+        "fields": [
+          "Code"
+        ],
+        "id": "16316316-0000-4000-8000-000000000163/table/50200/key/0"
+      }
+    ],
+    "declaredReferences": {
+      "counts": {
+        "byKind": {
+          "calc-formula-filter-value": 10,
+          "column": 11,
+          "link-value": 4,
+          "request-page-column": 1,
+          "table-relation-target": 4
+        },
+        "candidates": 2,
+        "candidatesByReason": {
+          "source-table-differs-by-arm": 1,
+          "table-not-resolved": 1
+        },
+        "notRead": 0,
+        "objects": 7,
+        "references": 30
+      },
+      "notSearched": [
+        {
+          "kind": "declared-kinds-not-searched",
+          "what": "report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass"
+        },
+        {
+          "kind": "dependency-declarations",
+          "what": "single-app: dependency objects are not in the model"
+        }
+      ],
+      "rows": [
+        {
+          "candidate": {
+            "reason": "source-table-differs-by-arm",
+            "tables": [
+              "DR Item",
+              "DR Entry"
+            ]
+          },
+          "conditional": false,
+          "detail": {},
+          "holder": "ArmCol",
+          "kind": "column",
+          "object": "Page \"DR Arms\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50213",
+          "role": "primary",
+          "site": {
+            "column": 43,
+            "file": "ws:src/DRPages.al",
+            "line": 62,
+            "role": "declaration"
+          },
+          "via": "rec"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "C1",
+          "kind": "column",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 22,
+            "file": "ws:src/DRPages.al",
+            "line": 11,
+            "role": "declaration"
+          },
+          "via": "rec"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "C2",
+          "kind": "column",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 22,
+            "file": "ws:src/DRPages.al",
+            "line": 12,
+            "role": "declaration"
+          },
+          "via": "bare"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "C4",
+          "kind": "column",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 22,
+            "file": "ws:src/DRPages.al",
+            "line": 14,
+            "role": "declaration"
+          },
+          "via": "variable"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "C5",
+          "kind": "column",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 22,
+            "file": "ws:src/DRPages.al",
+            "line": 15,
+            "role": "declaration"
+          },
+          "via": "in-expression"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "C6",
+          "kind": "column",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 29,
+            "file": "ws:src/DRPages.al",
+            "line": 16,
+            "role": "declaration"
+          },
+          "via": "in-call-argument"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "C7",
+          "kind": "column",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 31,
+            "file": "ws:src/DRPages.al",
+            "line": 17,
+            "role": "declaration"
+          },
+          "via": "in-call-argument"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "C8",
+          "kind": "column",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 29,
+            "file": "ws:src/DRPages.al",
+            "line": 18,
+            "role": "declaration"
+          },
+          "via": "in-call-argument"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "C10",
+          "kind": "table-relation-target",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 51,
+            "file": "ws:src/DRPages.al",
+            "line": 20,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "link": "SubPageLink"
+          },
+          "holder": "Lines",
+          "kind": "link-value",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 72,
+            "file": "ws:src/DRPages.al",
+            "line": 21,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "filter",
+            "link": "SubPageLink"
+          },
+          "holder": "Lines",
+          "kind": "link-value",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 100,
+            "file": "ws:src/DRPages.al",
+            "line": 21,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "link": "RunPageLink"
+          },
+          "holder": "A1",
+          "kind": "link-value",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 88,
+            "file": "ws:src/DRPages.al",
+            "line": 28,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "link": "RunPageLink"
+          },
+          "holder": "A2",
+          "kind": "link-value",
+          "object": "Page \"DR Card\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50210",
+          "role": "primary",
+          "site": {
+            "column": 90,
+            "file": "ws:src/DRPages.al",
+            "line": 29,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": true,
+          "detail": {},
+          "holder": "K1",
+          "kind": "column",
+          "object": "Page \"DR Cond\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50215",
+          "role": "primary",
+          "site": {
+            "column": 22,
+            "file": "ws:src/DRPages.al",
+            "line": 79,
+            "role": "declaration"
+          },
+          "via": "rec"
+        },
+        {
+          "candidate": {
+            "reason": "table-not-resolved",
+            "tables": [
+              "\"DR Absent\""
+            ]
+          },
+          "conditional": false,
+          "detail": {},
+          "holder": "N1",
+          "kind": "column",
+          "object": "Page \"DR Nowhere\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50214",
+          "role": "primary",
+          "site": {
+            "column": 39,
+            "file": "ws:src/DRPages.al",
+            "line": 68,
+            "role": "declaration"
+          },
+          "via": "rec"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "P1",
+          "kind": "column",
+          "object": "Page \"DR Plain\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Page/50211",
+          "role": "primary",
+          "site": {
+            "column": 39,
+            "file": "ws:src/DRPages.al",
+            "line": 45,
+            "role": "declaration"
+          },
+          "via": "bare"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "E1",
+          "kind": "column",
+          "object": "PageExtension \"DR Card Ext\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/PageExtension/50220",
+          "role": "primary",
+          "site": {
+            "column": 22,
+            "file": "ws:src/DRPages.al",
+            "line": 91,
+            "role": "declaration"
+          },
+          "via": "rec"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "E2",
+          "kind": "column",
+          "object": "PageExtension \"DR Card Ext\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/PageExtension/50220",
+          "role": "primary",
+          "site": {
+            "column": 22,
+            "file": "ws:src/DRPages.al",
+            "line": 92,
+            "role": "declaration"
+          },
+          "via": "bare"
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "R2",
+          "kind": "request-page-column",
+          "object": "Report \"DR Report2\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Report/50231",
+          "role": "primary",
+          "site": {
+            "column": 43,
+            "file": "ws:src/DRPages.al",
+            "line": 116,
+            "role": "declaration"
+          },
+          "via": "rec"
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "function": "sum"
+          },
+          "holder": "Total",
+          "kind": "calc-formula-filter-value",
+          "object": "Table \"DR Item\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50200",
+          "role": "primary",
+          "site": {
+            "column": 74,
+            "file": "ws:src/DRTables.al",
+            "line": 39,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "filter",
+            "function": "sum"
+          },
+          "holder": "Total",
+          "kind": "calc-formula-filter-value",
+          "object": "Table \"DR Item\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50200",
+          "role": "primary",
+          "site": {
+            "column": 102,
+            "file": "ws:src/DRTables.al",
+            "line": 39,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "function": "count"
+          },
+          "holder": "Cnt",
+          "kind": "calc-formula-filter-value",
+          "object": "Table \"DR Item\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50200",
+          "role": "primary",
+          "site": {
+            "column": 114,
+            "file": "ws:src/DRTables.al",
+            "line": 41,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "function": "exist"
+          },
+          "holder": "Ex",
+          "kind": "calc-formula-filter-value",
+          "object": "Table \"DR Item\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50200",
+          "role": "primary",
+          "site": {
+            "column": 113,
+            "file": "ws:src/DRTables.al",
+            "line": 42,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "function": "max"
+          },
+          "holder": "Mx",
+          "kind": "calc-formula-filter-value",
+          "object": "Table \"DR Item\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50200",
+          "role": "primary",
+          "site": {
+            "column": 118,
+            "file": "ws:src/DRTables.al",
+            "line": 43,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "function": "min"
+          },
+          "holder": "Mn",
+          "kind": "calc-formula-filter-value",
+          "object": "Table \"DR Item\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50200",
+          "role": "primary",
+          "site": {
+            "column": 118,
+            "file": "ws:src/DRTables.al",
+            "line": 44,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "function": "average"
+          },
+          "holder": "Av",
+          "kind": "calc-formula-filter-value",
+          "object": "Table \"DR Item\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50200",
+          "role": "primary",
+          "site": {
+            "column": 122,
+            "file": "ws:src/DRTables.al",
+            "line": 45,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "function": "lookup"
+          },
+          "holder": "Lk",
+          "kind": "calc-formula-filter-value",
+          "object": "Table \"DR Item\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50200",
+          "role": "primary",
+          "site": {
+            "column": 122,
+            "file": "ws:src/DRTables.al",
+            "line": 46,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "function": "sum"
+          },
+          "holder": "NsSum",
+          "kind": "calc-formula-filter-value",
+          "object": "Table \"DR Item\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50200",
+          "role": "primary",
+          "site": {
+            "column": 125,
+            "file": "ws:src/DRTables.al",
+            "line": 47,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "form": "field",
+            "function": "count"
+          },
+          "holder": "NsCnt",
+          "kind": "calc-formula-filter-value",
+          "object": "Table \"DR Item\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50200",
+          "role": "primary",
+          "site": {
+            "column": 120,
+            "file": "ws:src/DRTables.al",
+            "line": 48,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {},
+          "holder": "Item No.",
+          "kind": "table-relation-target",
+          "object": "Table \"DR Line\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50203",
+          "role": "primary",
+          "site": {
+            "column": 57,
+            "file": "ws:src/DRTables.al",
+            "line": 93,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "implied": "primary-key"
+          },
+          "holder": "Item Ref",
+          "kind": "table-relation-target",
+          "object": "Table \"DR Line\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50203",
+          "role": "primary",
+          "site": {
+            "column": 57,
+            "file": "ws:src/DRTables.al",
+            "line": 94,
+            "role": "declaration"
+          }
+        },
+        {
+          "conditional": false,
+          "detail": {
+            "branch": 3,
+            "branches": 3
+          },
+          "holder": "No.",
+          "kind": "table-relation-target",
+          "object": "Table \"DR Line\"",
+          "objectId": "16316316-0000-4000-8000-000000000163/Table/50203",
+          "role": "primary",
+          "site": {
+            "column": 148,
+            "file": "ws:src/DRTables.al",
+            "line": 100,
+            "role": "declaration"
+          }
+        }
+      ],
+      "searched": {
+        "dependencyObjects": {},
+        "dependencySourceApps": 0,
+        "kinds": [
+          "column",
+          "request-page-column",
+          "calc-formula-source",
+          "calc-formula-filter",
+          "calc-formula-filter-value",
+          "table-relation-target",
+          "table-relation-filter",
+          "table-relation-filter-value",
+          "table-relation-condition",
+          "link-filter",
+          "link-value"
+        ],
+        "workspaceObjects": {
+          "Page": 6,
+          "PageExtension": 1,
+          "Report": 2,
+          "Table": 4,
+          "TableExtension": 1
+        }
+      },
+      "statement": "declared references are metadata (page columns, CalcFormula, TableRelation, page links): not runtime reads or writes"
+    },
+    "dependencies": {
+      "mode": "crossApp"
+    },
+    "dependencyCount": 0,
+    "dependencyFingerprint": "apps-v1:af1349b9f5f9a1a6",
+    "direction": "both",
+    "field": {
+      "dataType": "Code[20]",
+      "fieldClass": "Normal",
+      "id": "16316316-0000-4000-8000-000000000163/table/50200/1",
+      "name": "Code",
+      "number": 1,
+      "resolution": "resolved",
+      "selector": "Code"
+    },
+    "fieldSummary": {
+      "byNumberNotLiteral": 0,
+      "candidateSites": 0,
+      "candidates": 0,
+      "candidatesByReason": {},
+      "confirmed": {
+        "sites": 0
+      },
+      "confirmedSites": 0,
+      "declaredKeys": 1,
+      "fieldIndexSites": 0,
+      "numericCandidates": {
+        "sites": 0
+      },
+      "objects": 0,
+      "readWriteSites": 0,
+      "routines": 0,
+      "sites": 0,
+      "sitesByTempState": {},
+      "uses": {}
+    },
+    "fieldTouches": [],
+    "filters": {
+      "sites": 0
+    },
+    "lineBase": 1,
+    "reasons": [
+      {
+        "kind": "declaration-consumers-not-searched",
+        "kinds": "report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass"
+      }
+    ],
+    "result": {
+      "scope": {
+        "analysis": "complete",
+        "assumptions": [
+          "loaded program; unloaded implementations and subscribers are not enumerated"
+        ],
+        "limits": [],
+        "reasons": [],
+        "scope": "dependencies: 0 apps",
+        "universe": "cross-app"
+      }
+    },
+    "searched": {
+      "dependencyRoutineBodies": 0,
+      "kinds": [
+        "read",
+        "write",
+        "validate",
+        "filter",
+        "key-use",
+        "load",
+        "calc",
+        "rule",
+        "metadata",
+        "copy-candidate",
+        "by-number",
+        "declared-key"
+      ],
+      "notSearched": [
+        {
+          "kind": "calcformula",
+          "what": "CalcFormula of FlowFields in dependency objects (none in the model: single-app, or no dependency)"
+        },
+        {
+          "kind": "tablerelation",
+          "what": "TableRelation properties in dependency objects (none in the model: single-app, or no dependency)"
+        },
+        {
+          "kind": "columns",
+          "what": "report, query and XMLport columns (page and request-page columns are searched)"
+        },
+        {
+          "kind": "dependency-code",
+          "what": "no dependency code is loaded (single-app, or no dependency)"
+        },
+        {
+          "kind": "declared-kinds-not-searched",
+          "what": "report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass"
+        },
+        {
+          "kind": "dependency-declarations",
+          "what": "single-app: dependency objects are not in the model"
+        }
+      ],
+      "scope": "every routine body",
+      "workspaceRoutineBodies": 1
+    },
+    "table": {
+      "id": "16316316-0000-4000-8000-000000000163/table/50200",
+      "isUnknownBucket": false,
+      "name": "DR Item",
+      "resolution": "resolved",
+      "selector": "DR Item"
+    }
+  },
+  "schemaVersion": "5.0.0"
+}

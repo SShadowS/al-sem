@@ -1,6 +1,6 @@
 explain field Explain Order."Status"   [cross-app]
 answer: the field is assigned or validated by 3 routines
-analysis partial (not searched: CalcFormula, TableRelation, page/report/query/XMLport columns (declaration-level); dependency code (none loaded)) · assumptions: loaded program; unloaded implementations and subscribers are not enumerated · limits: none · scope: the writer cards' effects: dependency code followed through every resolved call with literal arguments; no lock facts; dependencies: 0 apps
+analysis partial (not searched: report/query/XMLport columns and other declarations (declaration-level); dependency code (none loaded)) · assumptions: loaded program; unloaded implementations and subscribers are not enumerated · limits: none · scope: the writer cards' effects: dependency code followed through every resolved call with literal arguments; no lock facts; dependencies: 0 apps
 more: --detail lists every list in full; --format json for every row
 field: "Explain Order".Status (field 2 declared at ws:src/order.al:11, caption "Order Status")
   confirmed field writers (assignment or validation): 3
@@ -11,7 +11,8 @@ field: "Explain Order".Status (field 2 declared at ws:src/order.al:11, caption "
     Codeunit "Explain Post"::ReopenAll — ModifyAll (a set-based write to the database) at ws:src/post.al:35
   references that may write, not confirmed (RecordRef.Field by number 0, TransferFields copies 0): none observed (search below)
   writer kinds searched: assignment, Validate, ModifyAll
-  searched: 10 workspace routine bodies, 0 dependency routine bodies; not searched: CalcFormula, TableRelation, page/report/query/XMLport columns (declaration-level); dependency code (none loaded)
+  searched: 10 workspace routine bodies, 0 dependency routine bodies; not searched: report/query/XMLport columns and other declarations (declaration-level); dependency code (none loaded)
+  declared references (metadata, not code): no declared reference observed (searched: 1 workspace page or page extension, 1 table or table extension, 0 report request pages; not searched: dependency objects (none in the model: single-app, or no dependency); report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass)
   the writers' cards: alsem explain --routine 'Codeunit "Explain Post"::Archive' --routine 'Codeunit "Explain Post"::ReopenAll' --routine 'Codeunit "Explain Post"::PostOrder'
   reads, filters and validations: alsem query touches --field Status --table 'Explain Order'
 

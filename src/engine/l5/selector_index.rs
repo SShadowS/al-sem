@@ -1842,6 +1842,7 @@ mod tests {
             declaration_only_routines: Vec::new(),
             run_actions: None,
             enum_impls: None,
+            declared_refs: None,
         };
         m.workspace.objects = vec![
             object("ws/Codeunit/1", "ws", "Send Mail Mgt", 1),

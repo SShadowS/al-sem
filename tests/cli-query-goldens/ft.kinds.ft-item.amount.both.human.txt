@@ -3,12 +3,16 @@ answer: consumers: 19 sites, 0 candidates (19 sites in 2 routines of 2 objects) 
 analysis complete · assumptions: loaded program; unloaded implementations and subscribers are not enumerated · limits: none · scope: dependencies: 0 apps
 more: --all lists every witness, no fold; --format json for every row
   field: Decimal, Normal
-  searched: 6 workspace routine bodies, 0 dependency routine bodies (scope: Codeunit "FT Consumers"::Kinds's cone by the execution graph, dependency code included (2 routines) and its callers by the reverse walk (4 routines with a body, by tier: local 4, via-dependency 0, via-hub 0; 0 more without a body in the model)); not searched: CalcFormula, TableRelation, page/report/query/XMLport columns (declaration-level); dependency code (none loaded)
+  searched: 6 workspace routine bodies, 0 dependency routine bodies (scope: Codeunit "FT Consumers"::Kinds's cone by the execution graph, dependency code included (2 routines) and its callers by the reverse walk (4 routines with a body, by tier: local 4, via-dependency 0, via-hub 0; 0 more without a body in the model)); not searched: report/query/XMLport columns and other declarations (declaration-level); dependency code (none loaded)
   consumers (as in answer):
     confirmed named references: 18 sites; numeric candidates (RecordRef.Field by number): 1 site — a numeric reference does not break on a rename (it may on a renumbering)
   filters: 2 sites
   declared keys: key 2 (Amount, Unit Price)
-  not a complete rename inventory: page and report columns, CalcFormula and TableRelation are not searched (the compiler finds them); keys holding the field are listed above
+  declared references (metadata, not runtime reads or writes): 1 in 1 object — CalcFormula source 1
+    Table "FT Item": field "Total" CalcFormula sum source ws:src/FTFields.al:27
+  declared references searched: 1 workspace page or page extension, 3 tables and table extensions, 0 report request pages; not searched: dependency objects (none in the model: single-app, or no dependency); report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass
+  declared references are not scoped by --from: declarations are not code
+  not a complete rename inventory: report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass are not searched (the compiler finds them); keys holding the field are listed above
   legend: access: a field named on a record (Rec.Field); caller-dependent: the record is a parameter: temporary or not as its caller passes it; implicit-access: a bare field name inside the table's own code; temporary: a temporary record; unknown: the record's temp state is not resolved; a method name (Field, SetRange, …): the record method that names the field
   Codeunit "FT Consumers": 16 sites in 1 routine (read 2, field assignment 2, record write (ModifyAll) 1, validate 1, filter 2, key-use 1, load 1, calc 1, rule 2, metadata 1, copy-candidate 2, by-number 1)
     Kinds ws:src/FTFields.al:68 read+field assignment [caller-dependent, access, down]

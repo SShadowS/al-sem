@@ -142,6 +142,40 @@ pub struct ModelObject {
     /// reach narrows an interface call on a variable assigned from a known
     /// enum value to that value's implementation.
     pub enum_impls: Option<ModelEnumImpls>,
+    /// ENG-163: the object's declared field references (page columns,
+    /// `CalcFormula`, `TableRelation`, page links), raw and unresolved, projected
+    /// from `ObjectDecl::declared_refs` for every source object (workspace and, in
+    /// cross-app mode, every object of a required dependency source app). `None`
+    /// when the object declares none, and for a symbol-only object (its
+    /// declarations are not parsed, spec §4.7). Resolved only on the `--field`
+    /// path (`engine::l4::declared_refs`).
+    pub declared_refs: Option<Box<ModelDeclaredRefs>>,
+}
+
+/// ENG-163: one object's declared field references ([`ModelObject::declared_refs`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelDeclaredRefs {
+    pub rows: Vec<ModelDeclaredRef>,
+    /// The host table of a page's (`SourceTable`) or a report's request page
+    /// (its `SourceTable`) columns, unquoted, one per `#if` arm; empty when none
+    /// is declared. A table, table extension or page extension finds its host
+    /// from the object itself.
+    pub host_tables: Vec<String>,
+    /// The declaring app lists `NoImplicitWith` (spec §4.2.4, N1): a bare column
+    /// name never binds to `Rec`.
+    pub no_implicit_with: bool,
+}
+
+/// ENG-163: one declared reference with its source site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelDeclaredRef {
+    pub row: al_syntax::ir::DeclaredFieldRef,
+    pub anchor: crate::program::body::features::PAnchor,
+    /// `Variable` rows: the table of each object global named like the variable
+    /// (`Some(name)` for a `Record`, `None` for any other type), every `#if`
+    /// arm's; a report's dataitem of that name counts as a `Record` of its table.
+    /// Empty when the object declares no such name.
+    pub var_tables: Vec<Option<String>>,
 }
 
 /// One interface implementation as an enum names it: (interface, folded,
@@ -1313,6 +1347,99 @@ fn signature_hash(
     crate::engine::ids::normalized_signature_hash(name, &specs, return_type)
 }
 
+/// ENG-163: an object's declared references as model rows
+/// ([`ModelObject::declared_refs`]); `None` when it declares none. Raw: the
+/// resolver (`engine::l4::declared_refs`) reads them on the `--field` path only.
+/// `no_implicit_with` is set later from the app (`mark_no_implicit_with`).
+fn project_declared_refs(
+    o: &al_syntax::ir::ObjectDecl,
+    source_unit_id: &str,
+    cols: &Utf16Cols,
+) -> Option<Box<ModelDeclaredRefs>> {
+    use al_syntax::ir::{ObjectKind as K, RefTarget};
+    if o.declared_refs.is_empty() {
+        return None;
+    }
+    let host_tables = match o.kind {
+        K::Page | K::PageExtension => o
+            .properties
+            .iter()
+            .filter(|p| p.name == "sourcetable" && !p.value.is_empty())
+            .map(|p| p.value.clone())
+            .collect(),
+        K::Report | K::ReportExtension => o.request_page_tables.clone(),
+        _ => Vec::new(),
+    };
+    // A variable's table: each global of that name (`Record X` → `Some(X)`, any other
+    // type `None`), then each report dataitem of that name.
+    let var_tables = |var: &str| -> Vec<Option<String>> {
+        let mut out: Vec<Option<String>> = o
+            .globals
+            .iter()
+            .filter(|g| g.name.eq_fold_identifier(var))
+            .map(|g| {
+                let ty = g.ty.as_deref().unwrap_or("").trim();
+                let (head, rest) = ty.split_once(char::is_whitespace).unwrap_or((ty, ""));
+                head.eq_fold_identifier("record").then(|| {
+                    let rest = rest.trim();
+                    // `Record "T" temporary`, any case.
+                    match rest.rsplit_once(char::is_whitespace) {
+                        Some((t, w)) if w.eq_fold_identifier("temporary") => t.trim(),
+                        _ => rest,
+                    }
+                    .to_string()
+                })
+            })
+            .collect();
+        out.extend(
+            o.dataitems
+                .iter()
+                .filter(|(n, _)| n.eq_fold_identifier(var))
+                .map(|(_, t)| Some(t.clone())),
+        );
+        out
+    };
+    let rows = o
+        .declared_refs
+        .iter()
+        .map(|r| ModelDeclaredRef {
+            var_tables: match &r.target {
+                RefTarget::Variable { var, .. } => var_tables(var),
+                _ => Vec::new(),
+            },
+            anchor: anchor_from_origin(&r.origin, source_unit_id, cols),
+            row: r.clone(),
+        })
+        .collect();
+    Some(Box::new(ModelDeclaredRefs {
+        rows,
+        host_tables,
+        no_implicit_with: false,
+    }))
+}
+
+/// ENG-163: set each object's [`ModelDeclaredRefs::no_implicit_with`] from its
+/// app's manifest (`app.json` `features`, a dependency's `<Features>`). Every
+/// assembly sets it again on every object, so a row reused from the session's row
+/// cache never keeps an older value.
+fn mark_no_implicit_with(
+    ws: &mut ModelEntities,
+    ctx: &crate::program::resolve::full::ProgramContext,
+) {
+    let apps: std::collections::HashSet<String> = ctx
+        .snapshot()
+        .apps
+        .iter()
+        .filter(|u| u.compilation.no_implicit_with)
+        .map(|u| u.id.guid.to_ascii_lowercase())
+        .collect();
+    for o in &mut ws.objects {
+        if let Some(d) = o.declared_refs.as_deref_mut() {
+            d.no_implicit_with = apps.contains(&o.app_guid.to_ascii_lowercase());
+        }
+    }
+}
+
 /// PAnchor from an owned-IR `Origin` — byte-identical to the legacy node anchor on the
 /// node the origin came from (same row + utf16 column basis + raw `kind_text`).
 fn anchor_from_origin(
@@ -1727,6 +1854,7 @@ fn project_ir(
                     .collect()
             }),
             enum_impls: crate::program::node_extract::enum_value_impls(o),
+            declared_refs: project_declared_refs(o, source_unit_id, cols),
         });
 
         if object_type == "Table" || object_type == "TableExtension" {
@@ -2760,6 +2888,7 @@ pub fn assemble_and_resolve_workspace_from_program(
 ) -> Option<ModelRows> {
     let (mut ws, node_of) =
         assemble_l3_workspace_from_program(inputs, ctx, parenless, needs, None)?;
+    mark_no_implicit_with(&mut ws, ctx);
     join_alternative_declarations(&mut ws, &node_of, &ctx.graph().workspace_rows.declarations);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     let scope = super::symbol_table::TableScope::of(ctx.graph());
@@ -2818,6 +2947,7 @@ pub fn assemble_and_resolve_workspace_from_program_edited(
 ) -> Option<ModelRows> {
     let (mut ws, mut node_of) =
         assemble_l3_workspace_from_program(inputs, ctx, parenless, needs, None)?;
+    mark_no_implicit_with(&mut ws, ctx);
     join_alternative_declarations(&mut ws, &node_of, &ctx.graph().workspace_rows.declarations);
     edit(&mut ws, &mut node_of);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
@@ -3203,6 +3333,7 @@ pub(crate) fn assemble_and_resolve_cross_app_from_program_cached(
         let _s = pt::span("l3", "l3.dependency_rows");
         append_dependency_rows(&mut ws, &mut node_of, ctx, demand, parenless, needs, cache)
     };
+    mark_no_implicit_with(&mut ws, ctx);
     join_alternative_declarations(&mut ws, &node_of, &ctx.graph().workspace_rows.declarations);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     Some((

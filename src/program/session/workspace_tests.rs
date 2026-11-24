@@ -287,6 +287,67 @@ fn model_fingerprint_sees_background_starts_and_loaded_only_tables() {
     assert_ne!(fp, model_fingerprint(&c), "one more loaded-only routine");
 }
 
+const DR_TABLE: &str = "table 50170 \"SR Item\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Other; Code[20]) { }\n        field(3; Rel; Code[20]) { TableRelation = \"SR Item\".Code; }\n    }\n}\n";
+const DR_PAGE: &str = "page 50171 \"SR Card\"\n{\n    SourceTable = \"SR Item\";\n    layout { area(Content) { field(C1; Rec.Code) { } } }\n}\n";
+
+/// ENG-163 (spec §7, "Incremental session"): after a column edit and a
+/// `TableRelation` edit the refreshed model carries the new declared references (the model text prints each object's
+/// `declared_refs`); an edit elsewhere reuses the page's rows from the row
+/// cache, and they equal a cold build's. Stated precondition: the cold model
+/// holds the page's and the table's rows.
+///
+/// DISCRIMINATION (session, proof 10, 2026-11-24): `CachedFile::rows_for`
+/// dropping every reused object's `declared_refs`: both modes fail at "an
+/// unrelated edit reuses the page's rows: model differs from cold"; reverted,
+/// passes.
+fn declared_refs_follow_column_and_relation_edits(mode: MemoryMode) {
+    let ws = Ws::new(&[
+        ("Callee.Codeunit.al", CALLEE),
+        ("SrItem.Table.al", DR_TABLE),
+        ("SrCard.Page.al", DR_PAGE),
+    ]);
+    let refs = |ws: &Ws, object: &str| -> Vec<String> {
+        let x = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+            .expect("cold model");
+        x.resolved
+            .workspace
+            .objects
+            .iter()
+            .filter(|o| o.name == object)
+            .flat_map(|o| o.declared_refs.iter().flat_map(|d| d.rows.iter()))
+            .map(|r| format!("{:?}", r.row.target))
+            .collect()
+    };
+    assert_eq!(
+        refs(&ws, "SR Card").len(),
+        1,
+        "precondition: the column's row"
+    );
+    assert_eq!(
+        refs(&ws, "SR Item").len(),
+        1,
+        "precondition: the relation's row"
+    );
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.edit(
+        "Callee.Codeunit.al",
+        "        exit(X);",
+        "        X += 1;\n        exit(X);",
+    );
+    refresh_and_compare(&mut s, &ws, "an unrelated edit reuses the page's rows");
+    // The class is not asserted: the declaration projection hashes the
+    // resolver's nodes, which hold no column, so a column edit may classify B.
+    // The model is right either way: a file's rows are reused only for equal
+    // text (`row_cache`).
+    ws.edit("SrCard.Page.al", "Rec.Code", "Rec.Other");
+    refresh_and_compare(&mut s, &ws, "a column edit");
+    assert!(refs(&ws, "SR Card")[0].contains("Other"));
+    ws.edit("SrItem.Table.al", "\"SR Item\".Code", "\"SR Item\".Other");
+    refresh_and_compare(&mut s, &ws, "a relation edit");
+    assert!(refs(&ws, "SR Item")[0].contains("Other"));
+}
+
 const BG_JOB: &str = "codeunit 50160 \"BG Job\"\n{\n    trigger OnRun()\n    begin\n    end;\n}\ncodeunit 50162 \"BG Other\"\n{\n    trigger OnRun()\n    begin\n    end;\n}\n";
 const BG_USE: &str = "codeunit 50161 \"BG Use\"\n{\n    procedure Go()\n    var\n        S: Integer;\n    begin\n        StartSession(S, Codeunit::\"BG Job\");\n        StartSession(S, Codeunit::\"BG Job\");\n    end;\n\n    procedure Touch(var RR: RecordRef)\n    begin\n        RR.Modify(true);\n    end;\n}\n";
 
@@ -1929,4 +1990,5 @@ in_both_modes!(
     dependency_rows_keep_their_control_flow_trees,
     dependency_text_is_extracted_once_per_package,
     background_starts_and_loaded_only_tables_follow_edits,
+    declared_refs_follow_column_and_relation_edits,
 );

@@ -327,8 +327,12 @@ pub fn tag_location_roles(v: &mut Value) {
                 let reference = ["stableId", "display", "name", "qualifiedDisplay"]
                     .iter()
                     .any(|k| m.contains_key(*k));
+                // ENG-163: a declared reference (`holder`) is sited at the
+                // declaration that names the field, not at a call.
+                let declared_ref = m.contains_key("holder");
                 for (k, x) in m.iter_mut() {
                     let role = match k.as_str() {
+                        "site" if declared_ref => Some("declaration"),
                         "anchor" if operation_row => Some("operation"),
                         "anchor" if blocker => Some("callSite"),
                         "anchor" if reference => Some("definition"),

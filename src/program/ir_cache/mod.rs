@@ -29,7 +29,8 @@ pub(crate) use seam::parse_package;
 
 /// The IR format, in every key and entry header. Bump it when the codec's bytes for an
 /// unchanged IR change (the image key changes with any code change anyway).
-pub(crate) const IR_FORMAT: u32 = 1;
+/// 2: ENG-163's `ObjectDecl::declared_refs` and `request_page_tables`.
+pub(crate) const IR_FORMAT: u32 = 2;
 
 /// One process's IR cache: where it lives, whether it reads and writes, and its counters.
 pub struct IrCache {

@@ -45,10 +45,11 @@
 //!
 //! ## What is not searched (v1)
 //!
-//! Declaration-level consumers (CalcFormula, TableRelation, page / report /
-//! query / XMLport columns) and dependency routines the model holds without a
-//! body. [`FieldAnswer::not_searched`] states them; an answer with no site
-//! says "no indexed consumer observed", never "no".
+//! Declaration-level consumers and dependency routines the model holds without
+//! a body. Page columns, CalcFormula, TableRelation and page links are listed
+//! apart, as declared references ([`super::declared_refs`], ENG-163), never
+//! mixed with these code sites; [`not_searched_kinds`] names the rest. An
+//! answer with no site says "no indexed consumer observed", never "no".
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -184,21 +185,43 @@ pub struct FieldAnswer<'m> {
     pub coverage: Coverage,
 }
 
-/// The kinds no v1 answer searches, with why (design §7.4, D-8).
-pub const NOT_SEARCHED: &[(&str, &str)] = &[
-    (
-        "calcformula",
-        "CalcFormula of FlowFields (declaration-level, D2)",
-    ),
-    (
-        "tablerelation",
-        "TableRelation properties (declaration-level, D2)",
-    ),
-    (
+/// The declaration kinds and scopes the field answer does not search, with why
+/// (design §7.4, D-8). ENG-163 searches page and request-page columns,
+/// CalcFormula, TableRelation and page links (the `declaredReferences` section):
+/// `columns` names the columns still not searched, and `calcformula` /
+/// `tablerelation` appear only for a scope not searched (symbol-only dependency
+/// apps; single-app, dependency objects). No entry kind is removed (spec §5.1).
+#[must_use]
+pub fn not_searched_kinds(
+    decl: &super::declared_refs::DeclSearch,
+    cross_app: bool,
+) -> Vec<(&'static str, String)> {
+    let mut v = Vec::new();
+    let scope = if !cross_app {
+        Some("in dependency objects (none in the model: single-app, or no dependency)".to_string())
+    } else if decl.symbol_only_apps > 0 {
+        Some(format!(
+            "in {} known by symbols only (not parsed yet)",
+            crate::engine::l5::routine_rollup::plural(
+                decl.symbol_only_apps,
+                "dependency app",
+                "dependency apps"
+            )
+        ))
+    } else {
+        None
+    };
+    if let Some(scope) = scope {
+        v.push(("calcformula", format!("CalcFormula of FlowFields {scope}")));
+        v.push(("tablerelation", format!("TableRelation properties {scope}")));
+    }
+    v.push((
         "columns",
-        "page, report, query and XMLport columns and controls (declaration-level, D2)",
-    ),
-];
+        "report, query and XMLport columns (page and request-page columns are searched)"
+            .to_string(),
+    ));
+    v
+}
 
 /// The searched / not-searched sentence of a field answer (output
 /// validation V2, §4.2, §9.3): one helper for `query touches --field` and
@@ -228,10 +251,10 @@ pub fn search_words(cov: &Coverage, cross_app: bool) -> (String, String) {
             "dependency routine bodies"
         )
     );
-    let mut not = vec![
-        "CalcFormula, TableRelation, page/report/query/XMLport columns (declaration-level)"
-            .to_string(),
-    ];
+    // ENG-163: page columns, CalcFormula, TableRelation and page links are the
+    // declared references' search; only what neither search reads is named here.
+    let mut not =
+        vec!["report/query/XMLport columns and other declarations (declaration-level)".to_string()];
     not.push(if cross_app {
         "dependency code the workspace does not call (not loaded)".to_string()
     } else {

@@ -751,11 +751,54 @@
   "field": {
     "caption": "Order Status",
     "captionArms": [],
+    "declaredReferences": {
+      "counts": {
+        "byKind": {},
+        "candidates": 0,
+        "candidatesByReason": {},
+        "notRead": 0,
+        "objects": 0,
+        "references": 0
+      },
+      "notSearched": [
+        {
+          "kind": "declared-kinds-not-searched",
+          "what": "report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass"
+        },
+        {
+          "kind": "dependency-declarations",
+          "what": "single-app: dependency objects are not in the model"
+        }
+      ],
+      "rows": [],
+      "searched": {
+        "dependencyObjects": {},
+        "dependencySourceApps": 0,
+        "kinds": [
+          "column",
+          "request-page-column",
+          "calc-formula-source",
+          "calc-formula-filter",
+          "calc-formula-filter-value",
+          "table-relation-target",
+          "table-relation-filter",
+          "table-relation-filter-value",
+          "table-relation-condition",
+          "link-filter",
+          "link-value"
+        ],
+        "workspaceObjects": {
+          "Page": 1,
+          "Table": 1
+        }
+      },
+      "statement": "declared references are metadata (page columns, CalcFormula, TableRelation, page links): not runtime reads or writes"
+    },
     "field": "Status",
     "fieldNumber": 2,
     "referenceCandidates": [],
     "searched": {
-      "notSearched": "CalcFormula, TableRelation, page/report/query/XMLport columns (declaration-level); dependency code (none loaded)",
+      "notSearched": "report/query/XMLport columns and other declarations (declaration-level); dependency code (none loaded)",
       "searched": "10 workspace routine bodies, 0 dependency routine bodies"
     },
     "table": "Explain Order",
@@ -912,7 +955,7 @@
       ],
       "limits": [],
       "reasons": [
-        "not searched: CalcFormula, TableRelation, page/report/query/XMLport columns (declaration-level); dependency code (none loaded)"
+        "not searched: report/query/XMLport columns and other declarations (declaration-level); dependency code (none loaded)"
       ],
       "scope": "the writer cards' effects: dependency code followed through every resolved call with literal arguments; no lock facts; dependencies: 0 apps",
       "universe": "cross-app"

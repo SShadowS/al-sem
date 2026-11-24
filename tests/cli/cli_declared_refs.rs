@@ -1,0 +1,758 @@
+//! ENG-163: declared field references in `alsem query touches --field` and
+//! `alsem explain --field` (spec
+//! `docs/superpowers/specs/2026-11-24-eng163-declared-field-references-design.md`
+//! §8), through the shipped binary so the production use is pinned, not the
+//! resolver alone. Fixtures: `tests/fixtures/declared-refs/ws` (its
+//! `DRTables.al` header holds the hand counts), `.../ws-niw` (an app declaring
+//! `NoImplicitWith`), and a temporary workspace with an embedded-source and a
+//! symbol-only dependency (the dependency cases).
+//!
+//! DISCRIMINATIONS (re-run 2026-11-24 15:50-16:30 UTC after the restart; each
+//! break made with Edit, run with `cargo test --test cli cli_declared_refs::`,
+//! reverted with Edit and passing again; outcomes recorded beside each test
+//! below; logs `/work/.al-sem/tools-notes/eng163/proof{A,A2,B,C,D}.log`).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+use crate::dep_dispatch_fixture as dd;
+
+fn fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/declared-refs/ws")
+}
+
+fn run(args: &[&str]) -> (String, i32) {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(args)
+        .output()
+        .expect("spawn alsem");
+    (
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+/// `alsem query touches <ws> --table T --field F <extra> --format json`'s payload.
+fn touches(ws: &Path, table: &str, field: &str, extra: &[&str]) -> Value {
+    let w = ws.to_str().unwrap();
+    let mut a = vec!["query", "touches", w, "--table", table, "--field", field];
+    a.extend(extra);
+    a.extend(["--format", "json", "--deterministic"]);
+    let (text, code) = run(&a);
+    assert_eq!(code, 0, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    crate::as_v3(v)["payload"].clone()
+}
+
+fn declared(p: &Value) -> &Value {
+    &p["declaredReferences"]
+}
+
+fn rows(p: &Value) -> &Vec<Value> {
+    declared(p)["rows"].as_array().unwrap()
+}
+
+/// The 1-based line of `file` (under the fixture's `src/`) holding `snippet`.
+fn line_of(file: &str, snippet: &str) -> u64 {
+    let text = std::fs::read_to_string(fixture().join("src").join(file)).unwrap();
+    let hits: Vec<u64> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains(snippet))
+        .map(|(i, _)| i as u64 + 1)
+        .collect();
+    assert_eq!(hits.len(), 1, "{file} line {snippet:?}: {hits:?}");
+    hits[0]
+}
+
+/// The 0-based column of `needle` on that line.
+fn column_of(file: &str, snippet: &str, needle: &str) -> u64 {
+    let text = std::fs::read_to_string(fixture().join("src").join(file)).unwrap();
+    let l = text.lines().find(|l| l.contains(snippet)).unwrap();
+    l.find(needle).unwrap() as u64
+}
+
+/// The rows at `line` of `file`, as (kind, via, candidate reason).
+fn at(p: &Value, file: &str, line: u64) -> Vec<(String, String, String)> {
+    rows(p)
+        .iter()
+        .filter(|r| {
+            r["site"]["line"].as_u64() == Some(line)
+                && r["site"]["file"].as_str() == Some(&format!("ws:src/{file}"))
+        })
+        .map(|r| {
+            (
+                r["kind"].as_str().unwrap().to_string(),
+                r["via"].as_str().unwrap_or("").to_string(),
+                r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn one(kind: &str, via: &str, reason: &str) -> Vec<(String, String, String)> {
+    vec![(kind.to_string(), via.to_string(), reason.to_string())]
+}
+
+/// The hand counts of `DRTables.al`'s header for `"DR Item".Code`.
+///
+/// DISCRIMINATION (separation, proof 8): the code sites of `fieldTouches` and
+/// the declared rows never mix: no declared site is a code site and the code
+/// count is untouched. Break: `section_json`'s rows also appended to
+/// `fieldTouches` in `render_field_touches`: fails at "no declared row among
+/// the code sites"; reverted, passes.
+#[test]
+fn hand_counts_and_separation() {
+    let p = touches(&fixture(), "DR Item", "Code", &[]);
+    let c = &declared(&p)["counts"];
+    assert_eq!(c["references"], 30, "{c}");
+    assert_eq!(c["candidates"], 2, "{c}");
+    assert_eq!(c["objects"], 7, "{c}");
+    assert_eq!(
+        c["byKind"],
+        serde_json::json!({"column": 11, "request-page-column": 1,
+            "calc-formula-filter-value": 10, "table-relation-target": 4, "link-value": 4})
+    );
+    assert_eq!(
+        c["candidatesByReason"],
+        serde_json::json!({"source-table-differs-by-arm": 1, "table-not-resolved": 1})
+    );
+    // Separation: no declared row among the code sites, no code site among the
+    // declared rows, and the code count is the code's alone.
+    let code: Vec<(String, u64)> = p["fieldTouches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["site"]["file"].as_str().unwrap().to_string(),
+                s["site"]["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    for r in rows(&p) {
+        let k = (
+            r["site"]["file"].as_str().unwrap().to_string(),
+            r["site"]["line"].as_u64().unwrap(),
+        );
+        assert!(
+            !code.contains(&k),
+            "no declared row among the code sites: {k:?}"
+        );
+    }
+    assert!(
+        p["fieldTouches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s.get("holder").is_none()),
+        "no code site carries a declared row's keys"
+    );
+    assert_eq!(p["fieldSummary"]["sites"], code.len());
+    assert_eq!(p["absence"]["declared"]["references"], 30, "{p}");
+}
+
+/// Every column shape at its line (spec §4.2.4, §4.2.10), and one row's column.
+///
+/// DISCRIMINATION (column precedence, proof 1): break: `on_host` returns no
+/// row for a bare `Code` (as if the page global `Code` shadowed the field, the
+/// code walk's `declared_names` rule): fails at `C2` (the P1a case); reverted,
+/// passes.
+/// DISCRIMINATION (call arguments, proof 5): break: `column`'s
+/// `CallExpression` arm skips the arguments: fails at `C6`
+/// (`Format(Rec.Code)`); reverted, passes.
+#[test]
+fn every_column_shape() {
+    let p = touches(&fixture(), "DR Item", "Code", &[]);
+    let f = "DRPages.al";
+    let l = |s: &str| line_of(f, s);
+    assert_eq!(
+        at(&p, f, l("field(C1; Rec.Code)")),
+        one("column", "rec", "")
+    );
+    // A bare name binds the field over the page global `Code` (P1a).
+    assert_eq!(at(&p, f, l("field(C2; Code)")), one("column", "bare", ""));
+    // A procedure named without brackets is a call, not a field.
+    assert!(at(&p, f, l("field(C3; DoIt)")).is_empty());
+    assert_eq!(
+        at(&p, f, l("field(C4; V.Code)")),
+        one("column", "variable", "")
+    );
+    assert_eq!(
+        at(&p, f, l("field(C5; Code + '')")),
+        one("column", "in-expression", "")
+    );
+    assert_eq!(
+        at(&p, f, l("field(C6; Format(Rec.Code))")),
+        one("column", "in-call-argument", "")
+    );
+    assert_eq!(
+        at(&p, f, l("field(C7; Rec.Calc(Rec.Code))")),
+        one("column", "in-call-argument", "")
+    );
+    // A bare name in a call argument binds the field over the global (P1c).
+    assert_eq!(
+        at(&p, f, l("field(C8; Format(Code))")),
+        one("column", "in-call-argument", "")
+    );
+    assert_eq!(at(&p, f, l("field(P1; Code)")), one("column", "bare", ""));
+    // A page extension's columns, one bare over its own Codeunit global `Code`.
+    assert_eq!(
+        at(&p, f, l("field(E1; Rec.Code)")),
+        one("column", "rec", "")
+    );
+    assert_eq!(at(&p, f, l("field(E2; Code)")), one("column", "bare", ""));
+    // A request page: no SourceTable, no row (P1f); with one, a row.
+    assert!(at(&p, f, l("field(R1; Code)")).is_empty());
+    assert_eq!(
+        at(&p, f, l("field(R2; Rec.Code)")),
+        one("request-page-column", "rec", "")
+    );
+    // Unknown is not no: an #if-arm SourceTable and a table not loaded.
+    assert_eq!(
+        at(&p, f, l("field(ArmCol; Rec.Code)")),
+        one("column", "rec", "source-table-differs-by-arm")
+    );
+    assert_eq!(
+        at(&p, f, l("field(N1; Rec.Code)")),
+        one("column", "rec", "table-not-resolved")
+    );
+    // A row in an #if arm says so.
+    let k1 = rows(&p)
+        .iter()
+        .find(|r| r["holder"] == "K1")
+        .expect("K1's row");
+    assert_eq!(k1["conditional"], true);
+    // One row's site, column included (the naming node: the member expression).
+    let c1 = rows(&p).iter().find(|r| r["holder"] == "C1").unwrap();
+    assert_eq!(c1["site"]["line"], l("field(C1; Rec.Code)"));
+    assert_eq!(
+        c1["site"]["column"],
+        column_of(f, "field(C1; Rec.Code)", "Rec.Code")
+    );
+    assert_eq!(c1["role"], "workspace".replace("workspace", "primary"));
+}
+
+/// CalcFormula: every function's source, the `where` sides and every value
+/// form (spec §4.2.2, §4.2.6).
+///
+/// DISCRIMINATION (where sides, proof 2): break: `where_rows` pushes the
+/// left side as a host field (`RefTarget::Host`): fails at the `"DR
+/// Entry"."Item Code"` filter count (9; got none); reverted, passes.
+/// DISCRIMINATION (value forms, proof 3): break: `value_row` returns early
+/// when the condition holds the `filter` keyword (no unwrap of
+/// `field(filter(Y))`): fails at "Total's field(filter(Code))"; reverted,
+/// passes.
+#[test]
+fn calc_formula_sources_filters_and_value_forms() {
+    let f = "DRTables.al";
+    let total = line_of(
+        f,
+        "CalcFormula = sum(\"DR Entry\".Amount where(\"Item Code\"",
+    );
+    let p = touches(&fixture(), "DR Item", "Code", &[]);
+    let forms: Vec<&str> = rows(&p)
+        .iter()
+        .filter(|r| r["site"]["line"].as_u64() == Some(total))
+        .map(|r| r["detail"]["form"].as_str().unwrap())
+        .collect();
+    assert_eq!(forms, ["field", "filter"], "Total's field(filter(Code))");
+    // The FlowFilter forms name "Code Filter".
+    let p = touches(&fixture(), "DR Item", "Code Filter", &[]);
+    let forms: Vec<&str> = rows(&p)
+        .iter()
+        .map(|r| r["detail"]["form"].as_str().unwrap())
+        .collect();
+    assert_eq!(forms, ["upperlimit", "upperlimit-filter"]);
+    // The left sides are fields of the target table.
+    let p = touches(&fixture(), "DR Entry", "Item Code", &[]);
+    assert_eq!(declared(&p)["counts"]["byKind"]["calc-formula-filter"], 9);
+    // const(…) and a literal filter(…) name only their left side (Code5 is
+    // also the left side of DR Card's `SubPageLink … Code5 = const('A')`).
+    for (f5, kinds) in [
+        // Rows sort by object display: `Page "DR Card"` before `Table "DR Item"`.
+        ("Code5", vec!["link-filter", "calc-formula-filter"]),
+        ("Code6", vec!["calc-formula-filter"]),
+    ] {
+        let p = touches(&fixture(), "DR Entry", f5, &[]);
+        let got: Vec<&str> = rows(&p)
+            .iter()
+            .map(|r| r["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, kinds, "{f5}");
+    }
+    // The source of every field-reading function, a namespace-qualified one too;
+    // count / exist name a table.
+    let p = touches(&fixture(), "DR Entry", "Amount", &[]);
+    let fns: Vec<&str> = rows(&p)
+        .iter()
+        .map(|r| r["detail"]["function"].as_str().unwrap())
+        .collect();
+    assert_eq!(fns, ["sum", "max", "min", "average", "lookup", "sum"]);
+    assert!(
+        rows(&p)
+            .iter()
+            .all(|r| r["kind"] == "calc-formula-source" && r["candidate"].is_null())
+    );
+}
+
+/// TableRelation: a field target, a one-field key, a two-field key, three
+/// branches with their conditions and `where`, a namespace-qualified table,
+/// a page control, a table-extension `modify`, and a `T.F` whose field is
+/// also a table's name (spec §4.2.2, §4.2.5, §4.2.8, §4.2.9).
+///
+/// DISCRIMINATION (dotted targets, proof 4): break: the Dotted arm always
+/// reads the last segment as the field (`true || ends_in_field`): fails at the
+/// first relation list (labelled "branch 3 of 3": `"Item Ref"`'s one-segment
+/// relation to the table's key is gone); reverted, passes.
+/// DISCRIMINATION (branches, proof 6): break: `table_relation` keeps the
+/// first branch only: fails at "branch 3 of 3"; reverted, passes.
+#[test]
+fn table_relation_shapes() {
+    let f = "DRTables.al";
+    let p = touches(&fixture(), "DR Item", "Code", &[]);
+    let rel: Vec<(String, Value, bool)> = rows(&p)
+        .iter()
+        .filter(|r| r["kind"] == "table-relation-target")
+        .map(|r| {
+            (
+                r["holder"].as_str().unwrap().to_string(),
+                r["detail"]["branch"].clone(),
+                r["detail"]["implied"] == "primary-key",
+            )
+        })
+        .collect();
+    assert_eq!(
+        rel,
+        vec![
+            ("C10".to_string(), Value::Null, false),
+            ("Item No.".to_string(), Value::Null, false),
+            ("Item Ref".to_string(), Value::Null, true),
+            ("No.".to_string(), serde_json::json!(3), false),
+        ],
+        "branch 3 of 3"
+    );
+    let b3 = rows(&p).iter().find(|r| r["holder"] == "No.").unwrap();
+    assert_eq!(b3["detail"]["branches"], 3);
+    assert_eq!(
+        b3["site"]["line"],
+        line_of(f, "TableRelation = if (Type = const(A))")
+    );
+    // Ns."DR Entry" (a namespace-qualified table) and the table extension's
+    // modify name DR Entry's one-field key.
+    let p = touches(&fixture(), "DR Entry", "Entry No.", &[]);
+    let holders: Vec<(&str, &str)> = rows(&p)
+        .iter()
+        .map(|r| (r["object"].as_str().unwrap(), r["holder"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        holders,
+        [
+            ("Table \"DR Line\"", "Entry Ref"),
+            ("TableExtension \"DR Item Ext\"", "Name")
+        ],
+        "Ns.\"DR Entry\" names the table's key"
+    );
+    // A two-field key: a candidate; branch 2 a match; the T.F reading a
+    // candidate too (read as the table "DR Pair", it names its key).
+    let p = touches(&fixture(), "DR Pair", "A", &[]);
+    assert_eq!(declared(&p)["counts"]["references"], 1);
+    assert_eq!(
+        declared(&p)["counts"]["candidatesByReason"],
+        serde_json::json!({"relation-key-field-not-decided": 1, "target-reading-ambiguous": 1})
+    );
+    // N3: "DR Item"."DR Pair" resolves both ways.
+    let p = touches(&fixture(), "DR Item", "DR Pair", &[]);
+    assert_eq!(
+        at(&p, f, line_of(f, "TableRelation = \"DR Item\".\"DR Pair\"")),
+        one("table-relation-target", "", "target-reading-ambiguous")
+    );
+    // The branch conditions and a branch's where are host / target fields.
+    let p = touches(&fixture(), "DR Line", "Type", &[]);
+    assert_eq!(
+        declared(&p)["counts"]["byKind"],
+        serde_json::json!({"table-relation-condition": 2})
+    );
+    let p = touches(&fixture(), "DR Item", "Name", &[]);
+    assert_eq!(
+        declared(&p)["counts"]["byKind"],
+        serde_json::json!({"column": 1, "table-relation-filter": 1})
+    );
+}
+
+/// SubPageLink and RunPageLink: the left side a field of the linked page's
+/// table, the value a host field; a `RunObject` page not loaded is a candidate.
+#[test]
+fn page_links() {
+    let p = touches(&fixture(), "DR Entry", "Item Code", &[]);
+    let c = &declared(&p)["counts"];
+    assert_eq!(c["references"], 13, "{c}");
+    assert_eq!(c["byKind"]["link-filter"], 2, "{c}");
+    assert_eq!(
+        c["candidatesByReason"],
+        serde_json::json!({"linked-page-not-resolved": 1})
+    );
+    let p = touches(&fixture(), "DR Item", "Code", &[]);
+    let links: Vec<(&str, &str)> = rows(&p)
+        .iter()
+        .filter(|r| r["kind"] == "link-value")
+        .map(|r| {
+            (
+                r["detail"]["link"].as_str().unwrap(),
+                r["detail"]["form"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("SubPageLink", "field"),
+            ("SubPageLink", "filter"),
+            ("RunPageLink", "field"),
+            ("RunPageLink", "field")
+        ]
+    );
+}
+
+/// A table extension's field is a field of the table (merged): a column shows
+/// it, and a `T.F` relation target names it (the `T.F` reading needs the
+/// merged field list).
+///
+/// DISCRIMINATION (extension fields, proof 9, 2026-11-24): break: `has_field`
+/// skips fields whose `declaring_object_id` is not the table's own: fails at
+/// "the extension field's T.F relation" (the row is gone); reverted, passes.
+#[test]
+fn an_extension_field_column() {
+    let p = touches(&fixture(), "DR Item", "Ext Code", &[]);
+    assert_eq!(
+        at(
+            &p,
+            "DRPages.al",
+            line_of("DRPages.al", "field(C9; Rec.\"Ext Code\")")
+        ),
+        one("column", "rec", ""),
+        "the extension field's column"
+    );
+    assert_eq!(
+        at(
+            &p,
+            "DRTables.al",
+            line_of("DRTables.al", "TableRelation = \"DR Item\".\"Ext Code\"")
+        ),
+        one("table-relation-target", "", ""),
+        "the extension field's T.F relation"
+    );
+}
+
+/// `NoImplicitWith` (P1e): a bare column name never binds to Rec.
+#[test]
+fn no_implicit_with_bare_name_gives_no_row() {
+    let ws = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/declared-refs/ws-niw");
+    let p = touches(&ws, "NW Item", "Code", &[]);
+    let holders: Vec<&str> = rows(&p)
+        .iter()
+        .map(|r| r["holder"].as_str().unwrap())
+        .collect();
+    assert_eq!(holders, ["N2"]);
+}
+
+/// What is searched and not, per mode, and the narrowed code-side entries
+/// (spec §5.1: no entry kind removed).
+#[test]
+fn not_searched_per_mode() {
+    let p = touches(&fixture(), "DR Item", "Code", &[]);
+    let kinds = |p: &Value| -> Vec<String> {
+        p["searched"]["notSearched"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["kind"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let k = kinds(&p);
+    for want in [
+        "calcformula",
+        "tablerelation",
+        "columns",
+        "declared-kinds-not-searched",
+        "dependency-declarations",
+    ] {
+        assert!(k.iter().any(|x| x == want), "{want} in {k:?}");
+    }
+    let columns = p["searched"]["notSearched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "columns")
+        .unwrap();
+    assert!(
+        columns["what"]
+            .as_str()
+            .unwrap()
+            .contains("page and request-page columns are searched")
+    );
+    assert_eq!(
+        declared(&p)["notSearched"],
+        serde_json::json!(
+            p["searched"]["notSearched"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(
+                    |n| ["declared-kinds-not-searched", "dependency-declarations"]
+                        .contains(&n["kind"].as_str().unwrap())
+                )
+                .cloned()
+                .collect::<Vec<_>>()
+        )
+    );
+}
+
+/// The dependency cases (spec §8): a dependency page's column (a dependency
+/// row), a base page two apps declare (`base-page-ambiguous`), a symbol-only
+/// dependency whose FlowField names the field (not in the rows; named in
+/// `notSearched`), and `--single-app` (dependency objects not in the model).
+#[test]
+fn dependency_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = format!(
+        "{}\npage 12 \"Dep Cust Card\"\n{{\n    SourceTable = Customer;\n    layout {{ area(Content) {{ field(DepNo; Rec.\"No.\") {{ }} }} }}\n}}\n\
+         table 13 \"Dep Twin\"\n{{\n    fields {{ field(1; K; Code[10]) {{ }} }}\n}}\n\
+         page 14 \"Twin Card\"\n{{\n    SourceTable = \"Dep Twin\";\n    layout {{ area(Content) {{ field(TwinK; Rec.K) {{ }} }} }}\n}}\n",
+        DEP_LIB_AL_FOR_TEST
+    );
+    let extra = r#"page 50180 "Dep Cust Card"
+{
+    SourceTable = Customer;
+    layout { area(Content) { field(WsNo; Rec."No.") { } } }
+}
+
+table 50182 "Dep Twin"
+{
+    fields { field(1; K; Code[10]) { } }
+}
+
+pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
+{
+    layout { addlast(Content) { field(ExtNo; Rec."No.") { } } }
+}
+"#;
+    dd::write_own_lib(tmp.path(), extra, &lib);
+    // A symbol-only dependency: its FlowField's formula names Customer."No.".
+    const SYM_GUID: &str = "cccc1630-0000-0000-0000-000000000163";
+    let sym = format!(
+        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70000,"Name":"Sym Stats","Fields":[{{"Id":1,"Name":"N","TypeDefinition":{{"Name":"Integer"}},"Properties":[{{"Name":"FieldClass","Value":"FlowField"}},{{"Name":"CalcFormula","Value":"count(Customer where(\"No.\" = field(N)))"}}]}}]}}],"AppId":"{SYM_GUID}","Name":"SymOnly","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    crate::symbol_app::write_symbol_app(
+        &tmp.path().join(".alpackages/probe_SymOnly_1.0.0.0.app"),
+        SYM_GUID,
+        "SymOnly",
+        "1.0.0.0",
+        &sym,
+    );
+    let app = std::fs::read_to_string(tmp.path().join("app.json")).unwrap();
+    let app = app.replacen(
+        "\"dependencies\":[",
+        &format!(
+            "\"dependencies\":[{{\"id\":\"{SYM_GUID}\",\"name\":\"SymOnly\",\"publisher\":\"probe\",\"version\":\"1.0.0.0\"}},"
+        ),
+        1,
+    );
+    assert!(
+        app.contains(SYM_GUID),
+        "fixture: the symbol-only dependency is declared"
+    );
+    std::fs::write(tmp.path().join("app.json"), app).unwrap();
+
+    let p = touches(tmp.path(), "Customer", "No.", &[]);
+    let got: Vec<(String, String, String)> = rows(&p)
+        .iter()
+        .map(|r| {
+            (
+                r["holder"].as_str().unwrap().to_string(),
+                r["role"].as_str().unwrap().to_string(),
+                r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            // Both pages display as `Page "Dep Cust Card"`; `dep:` sorts first.
+            ("DepNo".to_string(), "dependency".to_string(), String::new()),
+            ("WsNo".to_string(), "primary".to_string(), String::new()),
+            (
+                "ExtNo".to_string(),
+                "primary".to_string(),
+                "base-page-ambiguous".to_string()
+            ),
+        ]
+    );
+    let ns = &declared(&p)["notSearched"];
+    let sym_entry = ns
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "symbol-only-dependency-declarations")
+        .unwrap_or_else(|| panic!("the symbol-only app is named: {ns}"));
+    assert_eq!(sym_entry["apps"], 1);
+    assert_eq!(declared(&p)["searched"]["dependencySourceApps"], 1);
+    // A table name two apps declare: the dependency page's `SourceTable = "Dep
+    // Twin"` may mean either, so its column is a candidate, never a match.
+    //
+    // DISCRIMINATION (candidates, proof 7): break: `Tables::lookup` resolves an
+    // ambiguous name to its first table: fails here (the column becomes a
+    // match); reverted, passes.
+    let p = touches(tmp.path(), "50182", "K", &[]);
+    let twin: Vec<(&str, &str)> = rows(&p)
+        .iter()
+        .map(|r| {
+            (
+                r["holder"].as_str().unwrap(),
+                r["candidate"]["reason"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(twin, [("TwinK", "table-ambiguous")]);
+    // Single-app: the workspace's rows only, and the dependency objects named.
+    let p = touches(tmp.path(), "Ws Flag", "Entry No.", &["--single-app"]);
+    assert!(
+        declared(&p)["notSearched"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "dependency-declarations")
+    );
+}
+
+/// `field-list-incomplete` (spec §4.4): `"MI Item"."MI Key"` reads as the table
+/// "MI Key" (its one-field key `K`) only because "MI Item" has no field "MI
+/// Key". With a declared dependency the build could not load, an extension
+/// there may add that field, so the row is a candidate, not a match.
+///
+/// DISCRIMINATION (field-list-incomplete): break: the Dotted arm's
+/// `ask.incomplete` guard removed (always `read_a`): fails at "a missing
+/// package makes it a candidate"; reverted, passes.
+#[test]
+fn a_missing_dependency_makes_the_field_list_incomplete() {
+    let al = "table 50290 \"MI Item\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Ref; Code[20]) { TableRelation = \"MI Item\".\"MI Key\"; }\n    }\n    keys { key(PK; Code) { } }\n}\n\ntable 50291 \"MI Key\"\n{\n    fields { field(1; K; Code[20]) { } }\n    keys { key(PK; K) { } }\n}\n";
+    let ws = |deps: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(tmp.path().join("src/MI.al"), al).unwrap();
+        std::fs::write(
+            tmp.path().join("app.json"),
+            format!(
+                r#"{{"id":"16316316-0000-4000-8000-0000000001b1","name":"MI","publisher":"DR","version":"1.0.0.0","dependencies":[{deps}]}}"#
+            ),
+        )
+        .unwrap();
+        tmp
+    };
+    let reason = |tmp: &tempfile::TempDir| -> Vec<(String, String)> {
+        let p = touches(tmp.path(), "MI Key", "K", &[]);
+        rows(&p)
+            .iter()
+            .map(|r| {
+                (
+                    r["holder"].as_str().unwrap().to_string(),
+                    r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect()
+    };
+    let complete = ws("");
+    assert_eq!(
+        reason(&complete),
+        [("Ref".to_string(), String::new())],
+        "precondition: with every package loaded, the key reading is a match"
+    );
+    let missing = ws(
+        r#"{"id":"16316316-0000-4000-8000-0000000001b2","name":"MI Missing","publisher":"DR","version":"1.0.0.0"}"#,
+    );
+    assert_eq!(
+        reason(&missing),
+        [("Ref".to_string(), "field-list-incomplete".to_string())],
+        "a missing package makes it a candidate"
+    );
+}
+
+/// The dependency's `Lib.al` (`dd`'s, which the workspace calls).
+const DEP_LIB_AL_FOR_TEST: &str = r#"codeunit 10 "Dep Lib"
+{
+    procedure Outer()
+    begin
+        Inner();
+    end;
+
+    procedure Inner()
+    var
+        Cust: Record Customer;
+    begin
+        Cust.Insert();
+        Commit();
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnDepEvent()
+    begin
+    end;
+}
+"#;
+
+/// `explain --field`: the summary line after the writers, the rows only under
+/// `--detail`, and the JSON object the query's builder makes.
+#[test]
+fn explain_field_lists_declared_references() {
+    let w = fixture();
+    let w = w.to_str().unwrap();
+    let base = ["explain", "--table", "DR Item", "--field", "Code"];
+    let (text, code) = run(&[&base[..], &[w]].concat());
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains(
+            "  declared references (metadata, not code): 30 in 7 objects — column 11, \
+             request-page column 1, CalcFormula filter value 10, TableRelation target 4, link \
+             value 4; candidates: 2 (table-not-resolved 1, source-table-differs-by-arm 1) (all: \
+             --detail"
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("column \"C1\""),
+        "rows only under --detail: {text}"
+    );
+    let (detail, _) = run(&[&base[..], &[w, "--detail"]].concat());
+    assert!(
+        detail.contains("Page \"DR Card\": column \"C1\""),
+        "{detail}"
+    );
+    let (json, code) = run(&[&base[..], &["--format", "json", "--", w]].concat());
+    assert_eq!(code, 0, "{json}");
+    let v: Value = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    let e = &v["field"]["declaredReferences"];
+    let q = touches(&fixture(), "DR Item", "Code", &[]);
+    assert_eq!(e["counts"], declared(&q)["counts"]);
+    // The query document drops null keys and explain keeps them; the rows are
+    // the same rows.
+    let key = |v: &Value| -> Vec<(String, String, Value, Value)> {
+        v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["holder"].as_str().unwrap().to_string(),
+                    r["kind"].as_str().unwrap().to_string(),
+                    r["site"].clone(),
+                    r["candidate"].clone(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(key(e), key(declared(&q)));
+    // A declared reference is never a writer.
+    assert!(v["field"]["writers"].as_array().unwrap().is_empty());
+}

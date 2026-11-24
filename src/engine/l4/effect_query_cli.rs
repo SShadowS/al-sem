@@ -119,7 +119,12 @@ use crate::program::resolve::full::LoadedDependencies;
 /// 3.11.0 (ENG-217, additive): a field-mode `declaredKeys[]` entry whose key
 /// has a member naming no field adds `unresolved` (those members' declared
 /// names); `fields` still holds every member by name.
-const QUERY_SCHEMA_VERSION: &str = "3.11.0";
+/// 3.12.0 (ENG-163, additive): field mode adds `declaredReferences` (page
+/// columns, CalcFormula, TableRelation, page links) and `absence.declared`;
+/// `search.notSearched` narrows the `columns` / `calcformula` /
+/// `tablerelation` entries to what is still not searched and adds the
+/// declaration entries.
+const QUERY_SCHEMA_VERSION: &str = "3.12.0";
 
 /// Which direction(s) a `query touches` run reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6690,7 +6695,10 @@ fn render_field_touches(
     // What was searched.
     let cov = &answer.coverage;
     let cross_app = !deps.apps.is_empty();
-    let mut not_searched: Vec<Value> = ft::NOT_SEARCHED
+    // ENG-163: the declared references, a section of their own; never scoped
+    // by `--from` (declarations are not code).
+    let declared = super::declared_refs::declared_refs(model, table, field);
+    let mut not_searched: Vec<Value> = ft::not_searched_kinds(&declared.search, cross_app)
         .iter()
         .map(|(k, w)| json!({"kind": k, "what": w}))
         .collect();
@@ -6707,6 +6715,10 @@ fn render_field_touches(
         not_searched.push(json!({"kind": "routines-without-body",
             "routines": cov.dependency_without_body}));
     }
+    not_searched.extend(super::declared_refs::not_searched_entries(
+        &declared.search,
+        cross_app,
+    ));
     let scope_label = match &scope {
         None => "every routine body".to_string(),
         Some(sc) => {
@@ -6751,10 +6763,16 @@ fn render_field_touches(
     };
 
     // Why an answer is not a whole "no" (and what may hide more).
+    // ENG-163: still true until F1 and F2 land (report/query/XMLport columns,
+    // symbol-only apps' declarations); about code consumers.
     let mut reasons: Vec<(Value, String)> = vec![(
-        json!({"kind": "declaration-consumers-not-searched"}),
-        "declaration-level consumers (CalcFormula, TableRelation, columns) are not searched"
-            .to_string(),
+        json!({"kind": "declaration-consumers-not-searched",
+            "kinds": super::declared_refs::KINDS_NOT_SEARCHED}),
+        format!(
+            "declaration-level consumers are listed apart (declared references below); not \
+             searched: {}",
+            super::declared_refs::KINDS_NOT_SEARCHED
+        ),
     )];
     if cross_app {
         reasons.push((
@@ -7029,6 +7047,10 @@ fn render_field_touches(
     payload.insert("fieldTouches".into(), Value::Array(site_json));
     payload.insert("declaredKeys".into(), Value::Array(keys_json));
     payload.insert(
+        "declaredReferences".into(),
+        super::declared_refs::section_json(&declared, cross_app, scope.is_some()),
+    );
+    payload.insert(
         "reasons".into(),
         Value::Array(reasons.iter().map(|r| r.0.clone()).collect()),
     );
@@ -7039,6 +7061,10 @@ fn render_field_touches(
                 "answer": "unknown",
                 "statement": "no indexed consumer observed",
                 "reasons": reasons.iter().map(|r| r.0.clone()).collect::<Vec<_>>(),
+                "declared": {
+                    "references": declared.rows.iter().filter(|r| r.candidate.is_none()).count(),
+                    "candidates": declared.rows.iter().filter(|r| r.candidate.is_some()).count(),
+                },
             }),
         );
     }
@@ -7160,11 +7186,31 @@ fn render_field_touches(
         format!("  declared keys: {}\n", keys.join("; "))
     };
     human.push_str(&keys_line);
-    human.push_str(
-        "  not a complete rename inventory: page and report columns, CalcFormula and \
-         TableRelation are not searched (the compiler finds them); keys holding the field are \
-         listed above\n",
-    );
+    // ENG-163 (spec §5.2): the declared references, apart from the code sites,
+    // folded (text only), then what their search read.
+    human.push_str(&format!(
+        "  declared references (metadata, not runtime reads or writes): {}\n",
+        super::declared_refs::summary_words(&declared, cross_app)
+    ));
+    for row in super::declared_refs::folded_rows(&declared) {
+        human.push_str(&format!("    {row}\n"));
+    }
+    if !declared.rows.is_empty() {
+        let (s, n) = super::declared_refs::search_words(&declared, cross_app);
+        human.push_str(&format!(
+            "  declared references searched: {s}; not searched: {n}\n"
+        ));
+    }
+    if scope.is_some() {
+        human.push_str(
+            "  declared references are not scoped by --from: declarations are not code\n",
+        );
+    }
+    human.push_str(&format!(
+        "  not a complete rename inventory: {} are not searched (the compiler finds them); keys \
+         holding the field are listed above\n",
+        super::declared_refs::KINDS_NOT_SEARCHED
+    ));
     // Output validation §8.2 (F54): what each tag on a site row means, for
     // the tags the rows carry, printed once under the first row.
     let legend: Option<String> = {
@@ -7560,6 +7606,7 @@ tableextension 50101 \"Cust Ext\" extends Cust
                 .collect(),
             run_actions: None,
             enum_impls: None,
+            declared_refs: None,
         }
     }
 
