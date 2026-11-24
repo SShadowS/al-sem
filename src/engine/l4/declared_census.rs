@@ -1,4 +1,4 @@
-//! ENG-163 byte census (`declprobe`, a scratch probe): the heap bytes and
+//! ENG-163 byte census (`aldump --declared-refs-bytes`): the heap bytes and
 //! allocations of the declared-reference rows per holder, by walk (each string
 //! and slice at its length, recursed; allocator overhead excluded). A buffer
 //! counts once, in the first holder that reaches it; a later holder reaching it
