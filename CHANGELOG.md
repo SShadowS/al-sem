@@ -2468,6 +2468,75 @@ by Fable).
 - **Speed (cdo-speed, 9300584d against c6f61f04):** PASS; instructions build x1.0003, round total
   x0.9991; peak memory x0.979.
 
+### Added (ENG-163: declared field references in `query touches --field` and `explain --field`)
+
+Spec `docs/superpowers/specs/2026-11-24-eng163-declared-field-references-design.md`
+(revision 3), first landing. Both answers now list the places outside code that name the
+field, in a section of their own, never counted or merged with the code sites: a page column
+is not a read, a `TableRelation` target is not a write.
+- **What is searched.** Page, page-extension and report request-page columns (their source
+  expression walked: `Rec.F`, a bare `F`, `V.F`, a field inside an expression, a field passed
+  to a call or used as its receiver); `CalcFormula` (the source field of
+  sum/average/min/max/lookup, every `where` left side and every `field(…)` value form:
+  `field(Y)`, `field(upperlimit(Y))`, `field(filter(Y))`, `field(upperlimit(filter(Y)))`);
+  `TableRelation` on table fields, table-extension `modify` blocks and page controls, every
+  branch of a conditional relation (`branch k of n`), its `if (C = …)` condition and its
+  `where`; `SubPageLink` and `RunPageLink` (the left side a field of the linked page's source
+  table, the value one of the host page's). Every `#if` arm's rows are kept and marked.
+- **How a reference resolves** (one resolver, `engine::l4::declared_refs`). A bare column name
+  binds the source table's field whenever the table has one, over a same-named global,
+  procedure or built-in (alc 18.0.41 probes P1a, P1c; the code walk's own rule differs and is
+  filed as F3, not changed here), and never in an app whose manifest lists `NoImplicitWith`
+  (P1e; `app.json` `features` and a dependency's `<Features>` are now read for this). A dotted
+  `count`/`exist`/`TableRelation` target is read both ways (all segments a table, or `T.F`);
+  one reading resolving decides, both give a candidate. A relation to a table alone names its
+  primary key (one field: that field, `implied: primary-key`; more: a candidate for each).
+- **Unknown is not no.** A reference the engine cannot decide is a candidate with its reason
+  (`table-not-resolved`, `source-table-differs-by-arm`, `base-page-ambiguous`,
+  `table-ambiguous`, `target-reading-ambiguous`, `variable-type-not-resolved`,
+  `linked-page-not-resolved`, `linked-page-ambiguous`, `linked-page-differs-by-arm`,
+  `relation-key-field-not-decided`, `field-list-incomplete`), counted apart, never dropped.
+- **Output.** `query touches --field` (query schema 3.10.0 → 3.11.0, additive):
+  `payload.declaredReferences` (statement, searched, notSearched, counts, rows with kind,
+  object, holder, via, site, conditional, candidate and detail), `absence.declared`, and a
+  human block after the code consumers folded to 10 rows per object and 30 in all (text only).
+  `explain --field`: one summary line after the writers, the rows under `--detail`, and
+  `field.declaredReferences` (the same builder; additive within `al-sem.explain/4`). A declared
+  row's `site` carries `role: declaration`. `search.notSearched` keeps every entry kind: `columns`
+  now names report, query and XMLport columns; `calcformula` and `tablerelation` appear only for
+  a scope still not searched (symbol-only dependency apps; dependency objects when the model
+  holds none); new entries `declared-kinds-not-searched`, `symbol-only-dependency-declarations`,
+  `dependency-declarations` and `declarations-not-read`. The code consumers' `not searched`
+  sentence and `not a complete rename inventory` name only what is still not searched.
+- **Where the rows live.** The lowerer records each reference as written
+  (`ObjectDecl::declared_refs`, `request_page_tables`); model assembly copies them onto
+  `ModelObject::declared_refs` for every source object (workspace and, cross-app, every object
+  of a required dependency source app), and the session's row cache keeps them with the other
+  projected rows. The pack is untouched (`PACK_SCHEMA` stays 24); the IR cache's format moves
+  to `IR_FORMAT = 2`. Symbol-only dependencies are not parsed (card F2) and are named in
+  `notSearched` with their app count.
+- **`field-list-incomplete`** is given when a name resolves only to a table-extension stub, or
+  when the build reports a dependency package it could not load (missing or unreadable): then
+  a `T.F` reading that fails only on T's field list does not let the other reading decide.
+- **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
+  a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
+  no column; the refreshed model is still the cold build's (a file's rows are reused only for
+  equal text; the session test compares both modes). No LIGHT-vs-FULL test was added: no
+  profile field gates the rows and the lowerer takes no profile, so the lowered `AlFile` is the
+  same under every profile, and the existing `full_and_light_profiles_give_the_same_report`
+  still guards every other fact. `X = upperlimit(Y)` without `field(` is not a form: alc
+  18.0.41 rejects it (AL0104 / AL0292, probe P8). A page extension's `modify(Action)` is out
+  with `modify(Control)`. A link `F = DataItem.Field` is a query/report `DataItemLink` (card
+  F1).
+- **Lowerer review (r2) fixes.** Columns inside a `preproc_split_*` brace close or container
+  reopen are marked as in an `#if` arm; an `#if` group as an `if`'s `then` relation keeps the
+  `if`'s condition (its condition row and `branch` detail); an `#if` inside a column's call
+  arguments gives each arm's field instead of one unread value; a field named like a keyword
+  (`field(K; Action)`) is a bare column; a property recovery left without a value is counted
+  as not read.
+- Note: Base Application 28.1's manifest lists `NOIMPLICITWITH` (the spec's §4.2.4 said no CDO
+  dependency did), so its bare column names give no row.
+
 ### Fixed (ENG-178: table procedures named like record built-ins: four follow-ups from ENG-173)
 
 From Fable's second review of ENG-173 (`/work/.al-sem/engine-notes/eng173/fable-eng173-r2.md`).
