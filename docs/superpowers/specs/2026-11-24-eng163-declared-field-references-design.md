@@ -1,7 +1,8 @@
 # ENG-163: declared field references in `query touches --field` and `explain --field`
 
-Status: revision 2, after review r1 (Fable, relayed by the orchestrator, 2026-11-24). Spec only;
-nothing is implemented. Task card: `/coord/tasks/ENG-163/task.md`. Owner session on DO,
+Status: revision 3, after review r2 (Fable: ready to implement after edits N1–N4, the minor
+points and re-run probes with raw output). Revision 2 answered review r1. Spec only; nothing is
+implemented. Task card: `/coord/tasks/ENG-163/task.md`. Owner session on DO,
 2026-11-20.
 
 Design principles applied (owner's design mantra, by number): 1, 4, 5, 6, 7, 8, 9, 13, 14, 16,
@@ -209,29 +210,48 @@ RefTarget =
    field. Exactly one reading resolves → that one. Both resolve → a candidate
    (`target-reading-ambiguous`), both listed. Neither → no row for `F` unless a reading names a
    field spelled like `F` on a table not loaded (candidate, 4.4). Table lookup by number or name
-   reuses `flow_fields`' `Tables` (its namespace rule and its "more than one loaded table"
-   reason).
+   reuses `flow_fields`' `Tables` (its "more than one loaded table" reason).
+
+   **What that lookup can and cannot tell (N3).** `Tables` keeps no namespace: a qualified name
+   is looked up by its table segment alone. So the "all segments as a table" reading resolves
+   whenever the **last** segment names a loaded table, whatever the leading segments are. A
+   `T.F` target whose field name `F` is also the name of some loaded table therefore resolves
+   both ways and is reported `target-reading-ambiguous`, although the compiler reads it as
+   `T.F` (probe P6c: a leading segment is a namespace only when it is a whole declared
+   namespace; `Ns."P One"` under `namespace Probe.Ns` is AL0185 "Table 'Ns' is missing"). This
+   is a candidate, never a wrong match (principle 5). The engine census (9.1) counts this reason
+   on CDO; if it is not rare, the fix is to keep each table's declared namespace in the model
+   and accept the namespace reading only when the leading segments equal it, filed as its own
+   task with the count.
 3. **The field.** By name on the resolved table, compared the AL way (`field_touches::field_key`),
    over the table's fields with **extension fields merged** (`merge_extension_fields`), system
    fields included.
 4. **A bare column name** (probes P1a–P1f, alc 18.0.41; Windows confirmation pending):
    - in a page or page extension, a bare name in a column binds the source table's field when
      the table has one, even when the object declares a global or procedure of that name and
-     even over a built-in (`Today`, `UserId`); the AL0604 warning confirms the `Rec` binding;
+     even over a built-in (`Today`, `UserId`); the AL0604 warning on the column's own line
+     confirms the `Rec` binding (P1a line 33; P1c line 31, with the extension's global a
+     Codeunit, so no other binding could compile);
    - a bare name that is no field of the source table is a variable, procedure or built-in: no
      row (a procedure named without brackets is a call, probe P1b, so its body is code);
-   - in a request page with no `SourceTable`, a bare name is never a field;
-   - with the app feature **`NoImplicitWith`** (read from the app manifest), a bare name never
-     binds to `Rec` (probe P1e); none of CDO, DO Cloud or the 11 CDO dependency manifests
-     declares it, and the engine does not read it today (finding F4).
+   - in a request page with no `SourceTable`, a bare name is never a field (P1f);
+   - **`NoImplicitWith` is read in this landing, for this resolver only (N1).** The resolver
+     reads one key, the app's `features` list, from the workspace `app.json` and from each
+     dependency's manifest. When the app declaring the column lists `NoImplicitWith`, a bare
+     column name gives **no row**: it never binds to `Rec` (P1e: a bare field name is AL0118, a
+     bare name equal to a global binds the global). Without the key the rules above apply.
+     Reading it avoids a false row at the cost of one manifest key. The code walk is not
+     changed here: card F4 applies the same reading there. None of CDO, DO Cloud or the 11 CDO
+     dependency manifests declares it, so CDO moves nothing.
 
    This is NOT the code walk's rule: `ir_walk.rs` `declared_names` lets every global and
-   procedure shadow the field. alc says the field wins in a page's code and in a `TableNo`
-   codeunit's `OnRun`, and the global wins in a table's code and in a page extension's own code
-   (P1a, P1c, P1d). That is a code-side defect, filed as finding F3, not fixed here. The
-   resolver introduces one precedence function per object kind and context (column, code),
-   written from the probes, which F3 then reuses (principle 19); this task changes no code-side
-   answer.
+   procedure shadow the field. alc says the field beats a same-named global in a page's code, a
+   page extension's code and a `TableNo` codeunit's `OnRun`, and beats a procedure in a page's
+   code; the table global wins in a table's code; a routine's local beats the field (P1a,
+   P1a-local, P1c, P1d). So the walk is right for locals and for table globals and wrong for the
+   other three contexts: a code-side defect, filed as finding F3, not fixed here. The resolver
+   introduces one precedence function per object kind and context (column, code), written from
+   the probes, which F3 then reuses (principle 19); this task changes no code-side answer.
 5. **`TableRelation` to a table only.** The relation is to the target table's primary key. With
    a one-field key the row is the key field, `detail.implied = primary-key`. With a key of two or
    more fields the row is a **candidate** (`relation-key-field-not-decided`) for every key field:
@@ -258,7 +278,10 @@ RefTarget =
     lowerer. The walk records every field access in it: the whole expression a field
     (`via = Rec | Bare | Variable`), a field inside a larger expression (`InExpression`), a field
     passed to a call or used as its receiver (`InCallArgument`: `Format(Rec.Amount)`,
-    `Rec.Calc(Rec.F)`, probe P7). Only the callee itself is out; its body is code.
+    `Rec.Calc(Rec.F)`, probe P7). Only the callee itself is out; its body is code. A **bare**
+    name anywhere inside the expression follows rule 4 exactly as a whole-column bare name does
+    (P1c line 32: `Format(Amount)` binds the field over the extension's Codeunit global,
+    AL0604), `NoImplicitWith` included.
 
 ### 4.3 Kinds (JSON `kind`, human word)
 
@@ -282,10 +305,18 @@ field spelled like `F` and:
   (`target-reading-ambiguous`);
 - `V` of `V.F` is declared in two `#if` arms with different types, or its type does not resolve
   (`variable-type-not-resolved`);
+- the **linked page** of a `SubPageLink` (the part's target) or `RunPageLink` (the action's
+  `RunObject`) is not resolved or not loaded (`linked-page-not-resolved`), its name matches two
+  pages (`linked-page-ambiguous`), or it or its `SourceTable` differs between `#if` arms
+  (`linked-page-differs-by-arm`); a `RunObject` that is not a page gives no row (there is no
+  page to link);
 - a relation to a multi-field primary key (`relation-key-field-not-decided`, rule 4.2.5);
-- the resolved table's field list is not complete: an extension of `T` sits in an app that is
-  not loaded, or the table comes from symbols with fields missing (`field-list-incomplete`).
-  "Names no field of the table, so not `F`" is concluded only when the list is complete.
+- the resolved table's field list may be incomplete (`field-list-incomplete`), judged only by
+  what the engine can see: the name resolves to a table-extension stub
+  (`ModelTable::is_extension_stub`) and no real table of that name is loaded, or the snapshot
+  reports a package the workspace depends on that it could not load (an extension of `T` there
+  would be invisible). "Names no field of the table, so not `F`" is concluded only when neither
+  holds.
 
 Values the lowerer cannot read (`RefTarget::Unread`: an `#if` inside a value, an unknown shape)
 and column expressions it cannot lower are counted (`not read`) and named in `notSearched`. An
@@ -432,9 +463,16 @@ Estimates here are for planning only; the numbers that decide are measured (prin
   before and after, the cdo-speed memory ratio, the IR cache's size on disk, and model build
   instructions.
 - **Stop rule (my call).** If the resident CDO model grows by more than 1 % or the cdo-speed
-  memory ratio passes x1.01, the model copy for dependency objects moves behind a level-1 view
-  need (`ViewNeeds::declared_refs`, set only by `query touches --field` and `explain --field`),
-  not deleted (principle 17), and Q1 goes to the owner with the numbers.
+  memory ratio passes x1.01, two steps, each measured again (N4):
+  1. the model copy for dependency objects moves behind a level-1 view need
+     (`ViewNeeds::declared_refs`, set only by `query touches --field` and `explain --field`), not
+     deleted (principle 17). Under `FULL` this recovers **at most about half** of the growth: the
+     rows in the kept dependency trees stay;
+  2. if that is not enough, a lowerer switch (a `BuildProfile` field joining the IR cache key)
+     skips lowering dependency rows for the profiles and views that do not ask for them, so the
+     kept trees carry none.
+
+  Q1 goes to the owner with the numbers before step 1 lands.
 - **Declared-needs rule 4 for `LIGHT` (lowered, then dropped with the tree): measure and
   accept.** The rows are lowered only on a pack miss (a cold or changed dependency), and the
   cost is lowering time plus short-lived memory. Accept if a cold dependency parse's
@@ -462,16 +500,21 @@ Estimates here are for planning only; the numbers that decide are measured (prin
   - columns: `Rec.Code`; bare `Code`; bare `Code` with a page global `Code` (expected: the field,
     P1a); a bare name equal to a procedure and no field (no row); `V.Code` on a record global;
     `Code + ''` (in an expression); `Format(Rec.Code)` and `Rec.Calc(Rec.Code)` (in a call
-    argument); a page-extension column; a page-extension column with an own global `Code`
-    (expected: the field, P1c); a request-page column with no `SourceTable` (no row) and one
-    with `SourceTable`;
+    argument); `Format(Code)` with a page global `Code` (a bare name in a call argument:
+    expected the field, P1c line 32); a page-extension column; a page-extension column with an
+    own global `Code` (expected: the field, P1c); a request-page column with no `SourceTable`
+    (no row) and one with `SourceTable`; a second fixture app declaring `NoImplicitWith` with a
+    bare column `Code` and a global `Code` (no row, P1e);
   - `CalcFormula`: one per function; `where` with all four `field(…)` forms (`Y` a FlowFilter
     in two of them), `const` and literal `filter(<> '')`; a namespace-qualified target
     (`Ns."DR Entry".Amount`) and a `count(Ns."DR Entry" …)`;
   - `TableRelation`: a field target; a one-field-key table only; a two-field-key table only
     (candidate); a three-branch conditional with `where`; a two-segment target that is a
     namespace-qualified table; a page-control relation; a table-extension `modify` relation;
-  - links: `SubPageLink` and `RunPageLink` with `field(Y)`, `field(filter(Y))`, `const`;
+  - links: `SubPageLink` and `RunPageLink` with `field(Y)`, `field(filter(Y))`, `const`; a
+    `RunPageLink` whose `RunObject` page is not loaded (candidate `linked-page-not-resolved`);
+  - a `T.F` relation target whose field name is also a loaded table's name (expected
+    `target-reading-ambiguous`, rule 4.2.2, N3);
   - unknown: `SourceTable` differing by `#if` arm; two same-named base pages in two apps (needs
     an embedded-source dependency, as `cli_query_field`'s D-4); a table not loaded; a table name
     two apps declare; a row in an `#if` arm;
@@ -509,7 +552,9 @@ Estimates here are for planning only; the numbers that decide are measured (prin
 
 1. **Engine census**: `aldump`'s `field_touches::census` gains a declared-reference census: rows
    per kind, resolved / candidate (by reason) / naming no field / not read, per role. Run in the
-   CDO slot. Each number is compared with section 3; the text scan now counts target segments,
+   CDO slot. Candidate reasons are counted one by one, `target-reading-ambiguous` (rule 4.2.2)
+   and `field-list-incomplete` among them, so a reason that is not rare is seen. Each number is
+   compared with section 3; the text scan now counts target segments,
    the `field(…)` value forms and `Rec` members inside calls, and every remaining difference is
    explained in the CHANGELOG.
 2. **Ten sampled fields** covering the kinds (a workspace field on pages and a page extension, a
@@ -524,24 +569,33 @@ Estimates here are for planning only; the numbers that decide are measured (prin
 
 ## 10. Probes (alc 18.0.41.62505 at `/opt/al-tool`, System 28.0 symbols; Linux; Windows confirmation pending)
 
-Probe apps and outputs: `/work/.al-sem/tools-notes/eng163/` (`results.txt` lists each with its
-file). No BC runtime probe ran: the owner's wind-down (2026-11-24) forbids starting the sidecar.
+Each probe source is compiled **alone** by `run-probe.sh`; its raw alc output (diagnostics with
+line and column, last line `exit <code>`) is saved as `probes/<name>.out` under
+`/work/.al-sem/tools-notes/eng163/`, line numbers referring to `<name>.al` beside it;
+`results.txt` maps each. Reading rule: only a diagnostic that is **present** is evidence of a
+binding; "no diagnostic" counts only in a file that exits 0 or whose only errors are the probed
+ones. Round 2's P1c code result broke that rule (an absent diagnostic in a file with unrelated
+errors) and was wrong; round 3 corrects it. No BC runtime probe ran: the owner's wind-down
+(2026-11-24) forbids starting the sidecar.
 
-| Probe | Result | Rule |
+| Probe (raw output) | Result | Rule |
 |---|---|---|
-| P1a page: bare name vs same-named global, built-in, procedure | the source table's field wins in columns (AL0604) and in the page's code (AL0122 names the field's type); a local beats the field | 4.2.4 |
-| P1b column naming a procedure without brackets | compiles: a call | 4.2.4 |
-| P1c page extension with an own global of a base field's name | the column binds the field (AL0604); the extension's own code binds the global | 4.2.4; F3 |
-| P1d table code; `TableNo` codeunit `OnRun` | table: the global wins; codeunit: the field wins (AL0558) | F3 (code side) |
-| P1e `NoImplicitWith` feature | a bare field name is AL0118; a bare global binds the global | 4.2.4; F4 |
-| P1f request page without `SourceTable` | a bare name that is no global is AL0118 | 4.2.1 |
-| P2 report nested dataitems | a bare column naming only the outer dataitem's field is AL0118: innermost only; `Outer.F` compiles | F1 |
-| P3 `TableRelation = T`, two-field key | alc accepts it on Code, Date and Integer fields: undecidable at compile time | 4.2.5 candidate; BC pending (F6) |
-| P4 table-extension `modify` relation; page-control relation over a table field's | both compile | 4.2.9 (both reported); runtime pending (F6) |
-| P5 where value forms | `field(Y)`, `field(upperlimit(Y))`, `field(filter(Y))`, `field(upperlimit(filter(Y)))`, `filter(<> '')`, `const` all compile; symbols keep the text | 4.2.6 |
-| P6 namespace-qualified targets | `sum(Ns."T".F …)`, `count(Ns."T" …)`, `TableRelation = Ns."T".F` compile | 4.2.2 |
-| P7 column bound to `Format(Rec.Amount)` | compiles; symbols keep `SourceExpression` text | 4.2.10; 2.4 |
-| query `DataItemLink = "F" = Dataitem.G` | compiles (value is dataitem-qualified) | F1 |
+| P1a page: bare name vs same-named global, built-in, procedure (`p1a-page.out`) | AL0604 on the column lines 33 (`Ctl1`, page global `Amount: Text`), 35 (`Today`), 36 (`UserId`), 37 (`DoIt`, also a procedure): the field. Page code line 43: AL0604 + AL0122 Text→Decimal: the field over the global. Line 47: the field over the procedure | 4.2.4 |
+| P1a-local: a page procedure's local named like a field (`p1a-page-local.out`, exit 0) | line 17 (local `Amount: Boolean := true`): no diagnostic in an exit-0 file: the local wins; line 21 (no local): AL0604 | F3 |
+| P1b column naming a procedure without brackets (`p1a-page.out` line 38) | compiles: a call | 4.2.4 |
+| P1c page extension whose global (a Codeunit) is named like a base field (`p1c-pageext.out`) | column line 31: AL0604 (the field); column `Format(Amount)` line 32: AL0604 (bare name in a call argument: the field); extension code `Amount.Run()` line 37: AL0604 + AL0132 "'Decimal' does not contain a definition for 'Run'": the extension's code binds the field too. Text-global variant `p1c-pageext-text.out`: AL0122 Text→Decimal on line 37 | 4.2.4, 4.2.10; F3 |
+| P1d table code (`p1d-table.out`, exit 0) | line 11: the table global wins; line 17: the local wins | F3 |
+| `TableNo` codeunit `OnRun` (`p1a-page.out` line 65) | AL0558 + AL0604 + AL0122: the field over the codeunit global | F3 |
+| P1e `NoImplicitWith` (`p1e-noimplicitwith.out`, `p1e-noimplicitwith-global.out` exit 0, control `p1e-control-without-feature.out`) | with the feature: bare field name AL0118; a bare name equal to a global binds the global in column and code; the same file without the feature: AL0604 on both, AL0122 in code | 4.2.4 (N1); F4 |
+| P1f request page without `SourceTable` (`p1f-requestpage.out`) | line 24: AL0118 | 4.2.1 |
+| P2 report nested dataitems (`p2-report-nested.out`) | line 33 (only the outer table has the field): AL0118: innermost only; `Outer.F` lines 28, 34 compile | F1 |
+| P3 `TableRelation = T`, two-field key (`p3-code.out`, `p3-date.out`, `p3-integer.out`, each exit 0) | accepted on Code, Date and Integer fields: undecidable at compile time | 4.2.5 candidate; BC pending (F6) |
+| P4 table-extension `modify` relation; page-control relation over a table field's (`p4-modify-and-control.out`, exit 0) | both compile | 4.2.9 (both reported); runtime pending (F6) |
+| P5 where value forms (`p5-whereforms.out`, exit 0; `p5-whereforms.SymbolReference.json`) | all four `field(…)` forms, `filter(<> '')`, `const` and a three-branch relation compile; symbols keep the text | 4.2.6 |
+| P6 namespace-qualified targets (`p6-namespace.out`, `p6-namespace-1seg.out`, both exit 0) | `sum(Ns."T".F …)`, `count(Ns."T" …)`, `TableRelation = Ns."T".F` compile; with a one-segment namespace `NsX."P One"` (namespace.table) and `"P One".Code` (table.field) both compile | 4.2.2 |
+| P6c partial namespace (`p6-partial-namespace.out`) | `Ns."P One"` under `namespace Probe.Ns`: AL0185 "Table 'Ns' is missing" | 4.2.2 (N3) |
+| P7 column bound to `Format(Rec.Amount)` (`p4-modify-and-control.out`, `p1-p4.al` line 37) | compiles; symbols keep `SourceExpression` text | 4.2.10; 2.4 |
+| query `DataItemLink = "F" = Dataitem.G` (first-round file, superseded) | compiles (value is dataitem-qualified) | F1 |
 
 ## 11. Review r1 findings and how each is handled
 
@@ -560,6 +614,23 @@ file). No BC runtime probe ran: the owner's wind-down (2026-11-24) forbids start
 | 11 | P3 on BC, Windows confirmation; P4 page-control | P3 compile result recorded, runtime pending with the Windows rule stated; P4 covers both; F6 |
 | 12 | query `DataItemLink` value; report dataitem-qualified column; P2 | P2 run and the query form probed; both kinds go to F1 with the rules recorded there |
 | scope | first landing reduced | 1, 3.2; follow-up card F1 written |
+
+Review r2 (revision 3):
+
+| Point | Handling |
+|---|---|
+| raw probe output | every probe re-run alone; `probes/<name>.out` beside each source (10) |
+| P1a AL0604 line | on the `Ctl1` column line 33 (10) |
+| P1c second discriminator | the extension's global made a Codeunit: AL0604 on the `ExtCtl1` line 31; extension code binds the field too (AL0132), which corrects round 2 (10, 4.2.4, F3 card) |
+| page local probe | P1a-local: the local wins in a page (10) |
+| P3 variants | `p3-code.al`, `p3-date.al`, `p3-integer.al` saved with outputs (10) |
+| bare name in an expression | P1c line 32; rule 4.2.4 applies inside expressions (4.2.10); fixture case `Format(Code)` (8) |
+| N1 `NoImplicitWith` | read in this landing for the resolver only; F4 keeps the code walk (4.2.4; F4 card) |
+| N2 "a local beats the field" | wording fixed in 10 and in the F3 card to what P1a-local and P1d show |
+| N3 namespace-blind lookup | stated in 4.2.2; `T.F` with `F` a table name → `target-reading-ambiguous`; counted in the census (9.1); fixture case (8) |
+| N4 stop rule | step 1 (view need) recovers at most about half under `FULL`; step 2 the lowerer switch (7) |
+| minor: linked page reasons | `linked-page-not-resolved`, `linked-page-ambiguous`, `linked-page-differs-by-arm` (4.4); fixture case (8) |
+| minor: `field-list-incomplete` | defined by what the engine sees: an extension stub with no real table, or a dependency package the snapshot could not load (4.4) |
 
 ## 12. Open questions
 
