@@ -673,7 +673,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     if !ask.names_f(name) {
                         Verdict::No
                     } else {
-                        linked_page(&ask, &tables, texts, name, &find_page, &page_tables)
+                        linked_page(ask, &tables, texts, name, &find_page, &page_tables)
                     }
                 }
             };
@@ -726,7 +726,7 @@ fn linked_page<'m>(
         let (head, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
         if head.eq_fold_identifier("page") && !rest.is_empty() {
             names.insert(rest.trim().to_string());
-        } else if !(OTHER_KINDS.iter().any(|k| head.eq_fold_identifier(k)) && !rest.is_empty()) {
+        } else if !OTHER_KINDS.iter().any(|k| head.eq_fold_identifier(k)) || rest.is_empty() {
             names.insert(t.to_string());
         }
         // Another object kind: there is no page to link (spec §4.4).
