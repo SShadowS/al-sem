@@ -12,6 +12,20 @@ const SOURCE: &str = r#"table 50000 "PA Doc"
 {
     fields { field(1; Code; Code[20]) { } }
     keys { key(PK; Code) { } }
+
+    // A table's procedure may be a bare call's target anywhere (an implicit `Rec` or `with`).
+    procedure Abs(X: Decimal): Decimal
+    begin
+        exit(X);
+    end;
+}
+// Another codeunit's procedure is a bare call's target only inside that codeunit.
+codeunit 50011 "PA Other"
+{
+    procedure CopyStr(S: Text; P: Integer; L: Integer): Text
+    begin
+        exit(S);
+    end;
 }
 table 50001 "PA Entry"
 {
@@ -23,8 +37,72 @@ table 50002 "PA Log"
     fields { field(1; Code; Code[20]) { } }
     keys { key(PK; Code) { } }
 }
+page 50020 "PA Card"
+{
+    SourceTable = "PA Doc";
+}
 codeunit 50010 "PA"
 {
+    // Controls (BC 28.4: clearing an open page variable runs its close triggers).
+    procedure RootClearPage()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        VClearPage(R);
+    end;
+
+    procedure RootClearAll()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        VClearAll(R);
+    end;
+
+    local procedure VClearPage(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+        P: Page "PA Card";
+    begin
+        Clear(P);
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
+
+    procedure RootTableShadowed()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        VTableShadowed(R);
+    end;
+
+    local procedure VTableShadowed(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+        D: Decimal;
+    begin
+        D := Abs(-1);
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
+
+    local procedure VClearAll(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+    begin
+        ClearAll();
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
+
     // Each root puts R on PA Entry and hands it to a victim. The victim's A is a parameter: a
     // caller or a store may hold its record, so a place that may run user code before the guard
     // may move it to PA Doc (ENG-159), and the write to PA Log becomes reachable.
@@ -115,6 +193,18 @@ codeunit 50010 "PA"
         if A.Number <> Database::"PA Doc" then
             exit;
         Log.Insert();
+    end;
+
+    // `Clear(R)` rebinds R: the temp pass must not give the later temporary `Open` to the
+    // physical `Insert` before it (Fable r1 on ENG-191, F1). The write reaches PA Log.
+    procedure RootTempAfterClear()
+    var
+        R: RecordRef;
+    begin
+        R.Open(Database::"PA Log");
+        R.Insert();
+        Clear(R);
+        R.Open(Database::"PA Log", true);
     end;
 
     local procedure VStrSubstNo(var A: RecordRef)
@@ -220,7 +310,11 @@ fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
 /// pure functions (a bare call always user code) fails `RootStrSubstNo` (`yes`); `Format` in
 /// `PURE_GLOBALS` fails `RootFormat` (`no`); the program's own `SelectStr` not shadowing the list
 /// fails `RootShadowed` (`no`); `may_keep_argument` without the pure functions fails
-/// `RootLocalPassed` (`yes`).
+/// `RootLocalPassed` (`yes`); `may_keep_argument` exempting `Clear` too fails
+/// `RootTempAfterClear` (`no`); `Clear` pure whatever its argument's type fails `RootClearPage`
+/// (`no`); a codeunit's own name shadowing program-wide (`in_object` read as `globals`) fails
+/// `RootStrSubstNo` (`yes`, `PA Other` declares `CopyStr`); a table's name shadowing only its own
+/// object fails `RootTableShadowed` (`no`).
 #[test]
 fn a_pure_platform_function_is_no_user_code_place() {
     let t = tempfile::tempdir().unwrap();
@@ -261,10 +355,18 @@ fn a_pure_platform_function_is_no_user_code_place() {
         "RootProcedure",
         "RootShadowed",
         "RootLocalKept",
+        "RootClearPage",
+        "RootClearAll",
+        "RootTableShadowed",
     ] {
         assert_eq!(answer(root), "yes", "control: {root}");
     }
     for root in ["RootStrSubstNo", "RootClearEvaluate", "RootLocalPassed"] {
         assert_eq!(answer(root), "no", "{root}");
     }
+    assert_ne!(
+        answer("RootTempAfterClear"),
+        "no",
+        "Clear rebinds its argument"
+    );
 }

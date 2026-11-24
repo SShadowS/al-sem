@@ -133,7 +133,10 @@ pub fn may_keep_argument(
 ) -> bool {
     use crate::program::body::features::PCallee;
     let PCallee::Member { receiver, method } = &cs.callee else {
-        return !pure_global(&cs.callee, shadowed);
+        // `Clear(R)` runs no user code but rebinds (detaches) its argument: readers of this
+        // answer take it as "R may be rebound here" (record_types' temp pass; Fable r1 on ENG-191).
+        let clear = matches!(&cs.callee, PCallee::Bare { name } if name.trim().trim_matches('"').eq_fold_identifier("clear"));
+        return clear || !pure_global(r, cs, shadowed);
     };
     // ENG-176: the receiver by the routine's scope (`this.X` is the global).
     let scope = HolderScope::of(r);
@@ -186,12 +189,19 @@ fn record_like_builtin(ty: &str, method: &str, shadowed: &ShadowedBuiltins) -> O
 /// its own procedure (alc binds `T.RecordId()` to the procedure, with warning AL0524; sol on
 /// ENG-159). On a record, such a name may run that procedure: user code, which may keep an
 /// argument. Built from every routine of the model, dependency routines from symbols included.
-/// Also the [`PURE_GLOBALS`] names any routine of the program declares (ENG-191): a bare call of
-/// such a name may be that procedure (its own object's, or a record's through an implicit `with`).
+/// Also the [`PURE_GLOBALS`] names (and `Clear`) a routine of the program declares (ENG-191): a
+/// bare call of such a name may be that procedure. Declared by a table, page or report or an
+/// extension of one, the name may be reached from anywhere (an implicit `Rec` or `with`, a
+/// dataitem's record, an extension calling its base), so it is never pure; declared by another
+/// object (a codeunit, an xmlport, a query), only a bare call in that object may reach it (Fable r1
+/// on ENG-191: CDO's dependencies declare 10 codeunit procedures named `Clear`). A control add-in's
+/// or an interface's method is never a bare call's target.
 #[derive(Debug, Clone, Default)]
 pub struct ShadowedBuiltins {
     record: std::collections::HashSet<String>,
     globals: std::collections::HashSet<String>,
+    /// (object id, name): a name an object of another kind declares.
+    in_object: std::collections::HashSet<(String, String)>,
 }
 
 impl ShadowedBuiltins {
@@ -203,8 +213,16 @@ impl ShadowedBuiltins {
         let mut s = Self::default();
         for r in routines {
             let n = r.name.fold_identifier();
-            if PURE_GLOBALS.contains(&n.as_str()) {
-                s.globals.insert(n.clone());
+            if PURE_GLOBALS.contains(&n.as_str()) || n == "clear" {
+                match r.object_type.fold_identifier().as_str() {
+                    "controladdin" | "interface" => {}
+                    "codeunit" | "xmlport" | "query" | "enum" | "enumextension" => {
+                        s.in_object.insert((r.object_id.clone(), n.clone()));
+                    }
+                    _ => {
+                        s.globals.insert(n.clone());
+                    }
+                }
             }
             if matches!(
                 r.object_type.fold_identifier().as_str(),
@@ -232,21 +250,22 @@ impl ShadowedBuiltins {
 /// event, no method of an interface or a record that runs either) and keep no argument. A POSITIVE
 /// list: a name is here only when it provably runs none. Measured on BC 28.4
 /// (/work/.al-sem/engine-notes/eng191-probe/RESULTS.md): `StrSubstNo` and `Error` formatting a
-/// field with `AutoFormatType`, `Clear`/`ClearAll` of a record, temporary record, codeunit or
-/// RecordRef, `Evaluate` into fields, a `WorkDate` set, `TableCaption`. The rest are plain
-/// functions of text, numbers, dates, the session, the last error and arrays, and a bare record
-/// method that reads the implicit `Rec` (`FieldNo`, `GetFilter`, `GetRangeMin`, …).
+/// field with `AutoFormatType`, `Evaluate` into fields, a `WorkDate` set, and, with a caption class
+/// field filtered and a caption class subscriber shown to fire, `GetFilters`, `GetFilter`,
+/// `SetView`, `GetRangeMin`, `TableCaption`, `FilterGroup`, `FieldNo`. The rest are plain functions
+/// of text, numbers, dates, the session, the last error and arrays, and read methods of the
+/// implicit `Rec`. `Clear` is pure only of a variable that holds no page-like object
+/// ([`clears_no_object`]).
 /// NOT here: `Format` (its one-argument form on a field with `AutoFormatType` raises
-/// `OnResolveAutoFormat`, measured), `Message`/`Confirm`/`StrMenu` (test handlers),
-/// `FieldCaption`/`FieldError`/`CaptionClassTranslate`/`TestField` (the caption class event), a
-/// bare `Insert`/`Modify`/`Validate`/… (the implicit `Rec` fires triggers), `Run`/`RunModal`/
-/// `SaveAs*`/`Update` (object triggers), `GlobalLanguage` (its set is not measured).
+/// `OnResolveAutoFormat`, measured), `Clear` as a bare name and `ClearAll` (clearing an open
+/// `TestPage` ran its close triggers, measured), `Message`/`Confirm`/`StrMenu` (test handlers),
+/// `FieldCaption` (raises `OnResolveCaptionClass`, measured), `FieldError`/`CaptionClassTranslate`/
+/// `TestField`, a bare `Insert`/`Modify`/`Validate`/… (the implicit `Rec` fires triggers), `Run`/
+/// `RunModal`/`SaveAs*`/`Update` (object triggers), `GlobalLanguage` (its set is not measured).
 const PURE_GLOBALS: &[&str] = &[
     "abs",
     "arraylen",
     "calcdate",
-    "clear",
-    "clearall",
     "clearlasterror",
     "closingdate",
     "companyname",
@@ -309,15 +328,78 @@ const PURE_GLOBALS: &[&str] = &[
 ];
 
 /// Whether `callee` is a bare call of a [`PURE_GLOBALS`] name no routine of the program declares.
-fn pure_global(
-    callee: &crate::program::body::features::PCallee,
-    shadowed: &ShadowedBuiltins,
-) -> bool {
-    let crate::program::body::features::PCallee::Bare { name } = callee else {
+fn pure_global(r: &ModelRoutine, cs: &PCallSite, shadowed: &ShadowedBuiltins) -> bool {
+    let PCallee::Bare { name } = &cs.callee else {
         return false;
     };
     let n = name.trim().trim_matches('"').fold_identifier();
-    PURE_GLOBALS.contains(&n.as_str()) && !shadowed.globals.contains(&n)
+    // In a routine with a `with`, a bare name may be the `with` receiver's procedure.
+    if shadowed.globals.contains(&n)
+        || shadowed
+            .in_object
+            .contains(&(r.object_id.clone(), n.clone()))
+        || crate::program::body::features::names_opaque(
+            r.statement_tree.as_deref(),
+            r.body_available,
+        )
+    {
+        return false;
+    }
+    PURE_GLOBALS.contains(&n.as_str()) || (n == "clear" && clears_no_object(r, cs))
+}
+
+/// `Clear(X)` of a variable whose type runs no trigger when cleared: a record, RecordRef, FieldRef,
+/// enum or value type (an array of one included). Clearing an open page, test page, report or
+/// xmlport variable closes it and runs its triggers (BC 28.4: `Clear(TP)` of an open `TestPage`
+/// ran `OnQueryClosePage` and `OnClosePage`), so any other or unknown type is user code.
+fn clears_no_object(r: &ModelRoutine, cs: &PCallSite) -> bool {
+    let [arg] = cs.argument_texts.as_slice() else {
+        return false;
+    };
+    let scope = HolderScope::of(r);
+    let Some(h) = scope.text(arg).filter(|h| !h.indexed) else {
+        return false;
+    };
+    let ty = scope.variable(h.key).declared_type.trim().fold_identifier();
+    let ty = match ty.strip_prefix("array") {
+        Some(rest) => rest
+            .split_once(" of ")
+            .map_or("", |(_, t)| t)
+            .trim()
+            .to_string(),
+        None => ty,
+    };
+    if ty.starts_with("record ") || ty.starts_with("enum ") {
+        return true;
+    }
+    const SAFE: &[&str] = &[
+        "recordref",
+        "fieldref",
+        "text",
+        "code",
+        "integer",
+        "biginteger",
+        "decimal",
+        "boolean",
+        "date",
+        "time",
+        "datetime",
+        "duration",
+        "guid",
+        "char",
+        "byte",
+        "option",
+        "label",
+        "bigtext",
+        "textbuilder",
+        "secrettext",
+        "jsonobject",
+        "jsonarray",
+        "jsontoken",
+        "jsonvalue",
+    ];
+    let base = ty.split(['[', ' ', '(']).next().unwrap_or(&ty);
+    SAFE.contains(&base)
 }
 
 /// The record methods that may run user code: they fire a table trigger or a table event (the
@@ -456,7 +538,7 @@ pub fn may_run_user_code(
 ) -> bool {
     use crate::program::body::features::PCallee;
     let PCallee::Member { receiver, method } = &cs.callee else {
-        return !pure_global(&cs.callee, shadowed);
+        return !pure_global(r, cs, shadowed);
     };
     // ENG-176: the receiver by the routine's scope (`this.X` is the global).
     let scope = HolderScope::of(r);
@@ -812,6 +894,71 @@ fn whole_variable(scope: HolderScope<'_>, text: &str) -> Option<HolderKey> {
 mod tests {
     use super::*;
     use crate::program::body::features::PAnchor;
+
+    /// ENG-191 (Fable r1, F4): names that may run user code or rebind a record never enter
+    /// [`PURE_GLOBALS`]. `Format` raises `OnResolveAutoFormat` (measured); the caption calls raise
+    /// the caption class event; the record operations fire triggers through the implicit `Rec`;
+    /// the runs run object triggers; the dialogs run test handlers. Discrimination: adding
+    /// `"fieldcaption"` to the list fails this test (recorded in the CHANGELOG).
+    #[test]
+    fn pure_globals_hold_no_name_that_may_run_user_code() {
+        const NEVER: &[&str] = &[
+            "format",
+            "clear",
+            "clearall",
+            "message",
+            "confirm",
+            "strmenu",
+            "fieldcaption",
+            "fielderror",
+            "captionclasstranslate",
+            "testfield",
+            "insert",
+            "modify",
+            "delete",
+            "rename",
+            "modifyall",
+            "deleteall",
+            "validate",
+            "init",
+            "get",
+            "find",
+            "findfirst",
+            "findlast",
+            "findset",
+            "next",
+            "calcfields",
+            "calcsums",
+            "run",
+            "runmodal",
+            "update",
+            "saveas",
+            "saveaspdf",
+            "print",
+            "execute",
+            "close",
+            "open",
+            "gettable",
+            "settable",
+            "copy",
+            "transferfields",
+            "globallanguage",
+            "hyperlink",
+            "commit",
+            "selectlatestversion",
+            "sleep",
+            "startsession",
+            "bindsubscription",
+            "unbindsubscription",
+        ];
+        for n in NEVER {
+            assert!(!PURE_GLOBALS.contains(n), "{n} may run user code");
+        }
+        let mut sorted = PURE_GLOBALS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), PURE_GLOBALS.len(), "no name twice");
+    }
 
     fn assign(l: &str, r: Option<&str>, line: u32) -> PVarAssignment {
         PVarAssignment {
