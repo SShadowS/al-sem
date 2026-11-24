@@ -26,6 +26,13 @@ codeunit 50011 "PA Other"
     begin
         exit(S);
     end;
+
+    // Reached bare only through `with H do` (Fable r2 on ENG-191): it reopens R physical.
+    procedure Evaluate(var R: RecordRef)
+    begin
+        R.Close();
+        R.Open(Database::"PA Log");
+    end;
 }
 table 50001 "PA Entry"
 {
@@ -71,6 +78,19 @@ codeunit 50010 "PA"
         if A.Number <> Database::"PA Doc" then
             exit;
         Log.Insert();
+    end;
+
+    // Old runtime `with`: the bare `Evaluate` is PA Other's, so the `Insert` may reach the
+    // physical PA Log (the temp pass must not take the temporary `Open` for it).
+    procedure RootWith()
+    var
+        R: RecordRef;
+        H: Codeunit "PA Other";
+    begin
+        R.Open(Database::"PA Log", true);
+        with H do
+            Evaluate(R);
+        R.Insert();
     end;
 
     procedure RootTableShadowed()
@@ -314,7 +334,9 @@ fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
 /// `RootTempAfterClear` (`no`); `Clear` pure whatever its argument's type fails `RootClearPage`
 /// (`no`); a codeunit's own name shadowing program-wide (`in_object` read as `globals`) fails
 /// `RootStrSubstNo` (`yes`, `PA Other` declares `CopyStr`); a table's name shadowing only its own
-/// object fails `RootTableShadowed` (`no`).
+/// object fails `RootTableShadowed` (`no`). `RootWith` is held by the readers' own handling of a
+/// routine with a `with` (opaque to names), not by `pure_global`: a `with` check there made no row
+/// fail when removed, so it is not kept.
 #[test]
 fn a_pure_platform_function_is_no_user_code_place() {
     let t = tempfile::tempdir().unwrap();
@@ -368,5 +390,10 @@ fn a_pure_platform_function_is_no_user_code_place() {
         answer("RootTempAfterClear"),
         "no",
         "Clear rebinds its argument"
+    );
+    assert_ne!(
+        answer("RootWith"),
+        "no",
+        "under a `with` a bare name may be the receiver's procedure"
     );
 }

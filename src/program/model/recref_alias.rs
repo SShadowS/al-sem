@@ -205,8 +205,9 @@ pub struct ShadowedBuiltins {
 }
 
 impl ShadowedBuiltins {
-    /// The names among `routines`' table and table extension procedures, and the pure global
-    /// names among all of `routines`.
+    /// The record built-in names among `routines`' table and table extension procedures, and the
+    /// pure global names (and `Clear`) `routines` declare: program-wide for a table, page or
+    /// report or an extension of one, by object for a codeunit, xmlport, query or enum.
     #[must_use]
     pub fn of<'a>(routines: impl IntoIterator<Item = &'a ModelRoutine>) -> Self {
         use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
@@ -327,21 +328,22 @@ const PURE_GLOBALS: &[&str] = &[
     "workdate",
 ];
 
-/// Whether `callee` is a bare call of a [`PURE_GLOBALS`] name no routine of the program declares.
+/// Whether `cs` in `r` is a bare call of a [`PURE_GLOBALS`] name (or a `Clear` of a variable that
+/// holds no page-like object, [`clears_no_object`]) that no procedure the call may reach declares
+/// ([`ShadowedBuiltins`]). Under a `with` a bare name may be the receiver's procedure: such a
+/// routine is opaque to names (`features::names_opaque`), and every reader of this answer already
+/// reads nothing in it by name (the RecordRef flow's facts are `top`, the exit and field guards
+/// take none, record_types' temp state is unknown), so no check here (Fable r2 on ENG-191: one made
+/// no test fail; `cli_recref_pure_globals`' `RootWith` pins the outcome).
 fn pure_global(r: &ModelRoutine, cs: &PCallSite, shadowed: &ShadowedBuiltins) -> bool {
     let PCallee::Bare { name } = &cs.callee else {
         return false;
     };
     let n = name.trim().trim_matches('"').fold_identifier();
-    // In a routine with a `with`, a bare name may be the `with` receiver's procedure.
     if shadowed.globals.contains(&n)
         || shadowed
             .in_object
             .contains(&(r.object_id.clone(), n.clone()))
-        || crate::program::body::features::names_opaque(
-            r.statement_tree.as_deref(),
-            r.body_available,
-        )
     {
         return false;
     }
