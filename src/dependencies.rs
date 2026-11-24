@@ -1201,6 +1201,7 @@ mod tests {
                 application: String::new(),
                 dependencies: vec![],
                 internals_visible_to: vec![],
+                features: vec![],
             },
         }
     }

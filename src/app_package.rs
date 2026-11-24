@@ -42,6 +42,9 @@ pub struct AppMetadata {
     /// the declaring app lists here — one-directional, declared BY the app
     /// exposing the internals, not by the caller (Task 1.5).
     pub internals_visible_to: Vec<FriendApp>,
+    /// The manifest's `<Features><Feature>…</Feature></Features>` texts, as written
+    /// (`NOIMPLICITWITH`, `TRANSLATIONFILE`, …). ENG-163 reads `NoImplicitWith`.
+    pub features: Vec<String>,
 }
 
 /// A friend app declared in this app's manifest `<InternalsVisibleTo>` —
@@ -432,6 +435,12 @@ fn parse_manifest_xml(content: &str) -> Result<AppMetadata> {
         application: attr("Application"),
         dependencies,
         internals_visible_to,
+        features: doc
+            .descendants()
+            .filter(|n| n.has_tag_name("Feature"))
+            .filter_map(|n| n.text())
+            .map(|t| t.trim().to_string())
+            .collect(),
     })
 }
 

@@ -16,6 +16,16 @@ pub struct CompilationContext {
     pub runtime: Option<String>,
     pub platform: Option<String>,
     pub application: Option<String>,
+    /// The app declares the `NoImplicitWith` feature (`app.json` `features`, a
+    /// manifest's `<Features>`): a bare name in its code or columns never binds to
+    /// `Rec` (alc 18.0.41, ENG-163 probe P1e). Read only by ENG-163's
+    /// declared-reference resolver.
+    pub no_implicit_with: bool,
+}
+
+/// Whether a `features` list names `NoImplicitWith` (any case).
+fn names_no_implicit_with<'a>(mut features: impl Iterator<Item = &'a str>) -> bool {
+    features.any(|f| f.trim().eq_ignore_ascii_case("noimplicitwith"))
 }
 
 pub fn context_from_app_json(app_json: &serde_json::Value) -> CompilationContext {
@@ -34,6 +44,10 @@ pub fn context_from_app_json(app_json: &serde_json::Value) -> CompilationContext
         runtime: get("runtime"),
         platform: get("platform"),
         application: get("application"),
+        no_implicit_with: app_json
+            .get("features")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| names_no_implicit_with(a.iter().filter_map(|v| v.as_str()))),
     }
 }
 
@@ -49,6 +63,7 @@ pub fn context_from_metadata(meta: &crate::app_package::AppMetadata) -> Compilat
         runtime: non_empty(&meta.runtime),
         platform: non_empty(&meta.platform),
         application: non_empty(&meta.application),
+        no_implicit_with: names_no_implicit_with(meta.features.iter().map(String::as_str)),
     }
 }
 
