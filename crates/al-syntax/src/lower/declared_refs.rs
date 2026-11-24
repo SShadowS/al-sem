@@ -794,11 +794,32 @@ impl<'s> Walk<'s> {
                 else {
                     return;
                 };
-                if !matches!(obj.kind(), RawKind::Identifier | RawKind::QuotedIdentifier) {
-                    // `Rec.F.Member`, `X().F`: the receiver holds the field.
-                    self.column(obj, kind, false, in_call, ctx);
-                    return;
-                }
+                let is_name = |n: RawNode| {
+                    matches!(n.kind(), RawKind::Identifier | RawKind::QuotedIdentifier)
+                };
+                // `Recs[i].F`: field `F` of the array variable `Recs`; the index is
+                // an expression of its own (review r1, finding 3).
+                let index = (obj.kind() == RawKind::SubscriptExpression)
+                    .then(|| obj.field(FieldName::Index))
+                    .flatten();
+                let array = index.and_then(|i| {
+                    structural_children(obj)
+                        .into_iter()
+                        .find(|c| c.byte_range() != i.byte_range())
+                        .filter(|b| is_name(*b))
+                });
+                let obj = match (array, index) {
+                    (Some(base), Some(i)) => {
+                        self.column(i, kind, false, in_call, ctx);
+                        base
+                    }
+                    _ if is_name(obj) => obj,
+                    _ => {
+                        // `Rec.F.Member`, `X().F`: the receiver holds the field.
+                        self.column(obj, kind, false, in_call, ctx);
+                        return;
+                    }
+                };
                 let on = self.text(obj);
                 let field = self.text(mem);
                 let (target, via) = if on.eq_fold_identifier("rec") || on.eq_fold_identifier("xrec")

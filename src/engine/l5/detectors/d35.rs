@@ -413,6 +413,7 @@ mod tests {
             infra_diagnostics: Vec::new(),
             workspace_diagnostics: Vec::new(),
             dependency_diagnostics: Vec::new(),
+            dependency_package_not_loaded: false,
             calls: Default::default(),
             events: Default::default(),
             page_ui_blocked: Default::default(),

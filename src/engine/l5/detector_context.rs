@@ -2627,6 +2627,7 @@ mod tests {
             infra_diagnostics: Vec::new(),
             workspace_diagnostics: Vec::new(),
             dependency_diagnostics: Vec::new(),
+            dependency_package_not_loaded: false,
             calls: std::sync::Arc::new(ResolvedCalls {
                 edges: vec![edge],
                 upgraded_bindings: HashMap::new(),

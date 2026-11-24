@@ -652,6 +652,7 @@ fn attach_program_calls_with(
                 Some(&meta.coverage.files_without_object),
             ),
         dependency_diagnostics: meta.coverage.dependency_diagnostics(),
+        dependency_package_not_loaded: meta.coverage.a_package_not_loaded(),
         calls: std::sync::Arc::new(calls),
         events: std::sync::Arc::new(events),
         page_ui_blocked,
@@ -3852,6 +3853,7 @@ mod tests {
                 n
             ],
             dependency_diagnostics: vec![],
+            dependency_package_not_loaded: false,
             calls: Default::default(),
             events: Default::default(),
             page_ui_blocked: Default::default(),

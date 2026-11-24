@@ -767,7 +767,7 @@
         },
         {
           "kind": "dependency-declarations",
-          "what": "single-app: dependency objects are not in the model"
+          "what": "dependency objects (none in the model: single-app, or no dependency)"
         }
       ],
       "rows": [],

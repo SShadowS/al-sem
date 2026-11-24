@@ -384,6 +384,11 @@ fn table_relation_shapes() {
 
 /// SubPageLink and RunPageLink: the left side a field of the linked page's
 /// table, the value a host field; a `RunObject` page not loaded is a candidate.
+///
+/// DISCRIMINATION (link sides, review r1 finding 5, 2026-11-24): break: a
+/// link's left side judged on the host page's table (`on_host`) instead of the
+/// linked page's: fails at the `"DR Entry"."Item Code"` reference count (13);
+/// reverted, passes.
 #[test]
 fn page_links() {
     let p = touches(&fixture(), "DR Entry", "Item Code", &[]);
@@ -446,16 +451,162 @@ fn an_extension_field_column() {
     );
 }
 
-/// `NoImplicitWith` (P1e): a bare column name never binds to Rec.
+/// `NoImplicitWith` (P1e): a bare column name never binds to Rec, in the
+/// default (cross-app) model and the `--single-app` one. Every assembly entry
+/// (single-app, its edited form, cross-app and the session's cached cross-app)
+/// marks the flag through the one `settle_object_rows`, so these two runs reach
+/// both assembly families; the engine-host test reaches the session's.
+///
+/// DISCRIMINATION (NoImplicitWith, review r1 finding 5, 2026-11-24): break:
+/// `on_host` ignores `d.no_implicit_with`: fails at "cross-app" (`N1` is
+/// listed); reverted, passes.
 #[test]
 fn no_implicit_with_bare_name_gives_no_row() {
     let ws = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/declared-refs/ws-niw");
-    let p = touches(&ws, "NW Item", "Code", &[]);
-    let holders: Vec<&str> = rows(&p)
-        .iter()
-        .map(|r| r["holder"].as_str().unwrap())
-        .collect();
-    assert_eq!(holders, ["N2"]);
+    for (mode, extra) in [
+        ("cross-app", &[][..]),
+        ("single-app", &["--single-app"][..]),
+    ] {
+        let p = touches(&ws, "NW Item", "Code", extra);
+        let holders: Vec<&str> = rows(&p)
+            .iter()
+            .map(|r| r["holder"].as_str().unwrap())
+            .collect();
+        assert_eq!(holders, ["N2"], "{mode}");
+    }
+}
+
+/// `aldump --declared-refs-bytes` (the byte census behind the CHANGELOG's
+/// figures): one JSON document; with no dependency the workspace trees hold the
+/// rows and the row cache and the model share them (no second copy).
+#[test]
+fn declared_refs_bytes_reports_each_holder_once() {
+    let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
+        .arg("--declared-refs-bytes")
+        .arg(fixture())
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).expect("one JSON document");
+    let holder = |name: &str| -> &Value {
+        v["holders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["holder"] == name)
+            .unwrap_or_else(|| panic!("{name} in {v:#}"))
+    };
+    let trees = holder("retained: workspace trees");
+    let n = trees["rows"].as_u64().unwrap();
+    assert!(n > 0, "{v:#}");
+    for shared in ["row cache: workspace files", "model (workspace objects)"] {
+        assert_eq!(holder(shared)["rows"], 0, "{shared}: {v:#}");
+        assert_eq!(holder(shared)["sharedRows"], n, "{shared}: {v:#}");
+    }
+    assert!(v["totalBytes"].as_u64().unwrap() > 0);
+}
+
+/// Review r1, findings 1-3: a part whose page name starts with an object-kind
+/// word (`"Report Lines"`) is a page, not a report; `Pic.HasValue` with no
+/// global `Pic` names the field `Pic` (a method follows it); `Recs[1].Name` on
+/// an `array of Record` global names that table's field.
+///
+/// DISCRIMINATION (part target, finding 1, 2026-11-24): break: `linked_page`
+/// strips the kind word for parts too (`run_object` always true): fails at
+/// "the Report Lines part"; reverted, passes.
+/// DISCRIMINATION (undeclared variable, finding 2): break: the resolver's
+/// `Variable`-with-no-global arm removed: fails at "Pic.HasValue"; reverted,
+/// passes.
+/// DISCRIMINATION (array receiver, finding 3): break: the lowerer's subscript
+/// arm off (`array` always `None`): fails at "Recs[1].Name"; reverted, passes.
+/// Break: the model's `array[n] of` element-type strip off: fails at
+/// "Recs[1].Name"; reverted, passes.
+#[test]
+fn kind_word_page_names_undeclared_receivers_and_record_arrays() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+    let al = r#"table 50300 "RV Item"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Pic; Media) { }
+    }
+    keys { key(PK; Code) { } }
+}
+
+table 50301 "RV Line"
+{
+    fields
+    {
+        field(1; "Item Code"; Code[20]) { }
+        field(2; Name; Text[50]) { }
+    }
+    keys { key(PK; "Item Code") { } }
+}
+
+page 50302 "Report Lines"
+{
+    PageType = ListPart;
+    SourceTable = "RV Line";
+    layout { area(Content) { field(L1; Rec.Name) { } } }
+}
+
+page 50303 "RV Card"
+{
+    SourceTable = "RV Item";
+    layout
+    {
+        area(Content)
+        {
+            field(C2; Pic.HasValue) { }
+            field(C3; Recs[1].Name) { }
+            part(P1; "Report Lines") { SubPageLink = "Item Code" = field(Code); }
+        }
+    }
+    var
+        Recs: array[2] of Record "RV Line";
+}
+"#;
+    std::fs::write(tmp.path().join("src/RV.al"), al).unwrap();
+    std::fs::write(
+        tmp.path().join("app.json"),
+        r#"{"id":"16316316-0000-4000-8000-0000000001c1","name":"RV","publisher":"DR","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    let holders = |table: &str, field: &str| -> Vec<(String, String)> {
+        let p = touches(tmp.path(), table, field, &[]);
+        rows(&p)
+            .iter()
+            .map(|r| {
+                (
+                    r["holder"].as_str().unwrap().to_string(),
+                    r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect()
+    };
+    let one = |h: &str| vec![(h.to_string(), String::new())];
+    assert_eq!(
+        holders("RV Line", "Item Code"),
+        one("P1"),
+        "the Report Lines part"
+    );
+    assert_eq!(holders("RV Item", "Pic"), one("C2"), "Pic.HasValue");
+    assert_eq!(
+        holders("RV Line", "Name"),
+        // Rows sort by object display: `Page "RV Card"` before `Page "Report Lines"`.
+        [
+            ("C3".to_string(), String::new()),
+            ("L1".to_string(), String::new())
+        ],
+        "Recs[1].Name"
+    );
 }
 
 /// What is searched and not, per mode, and the narrowed code-side entries
@@ -519,7 +670,7 @@ fn dependency_cases() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = format!(
         "{}\npage 12 \"Dep Cust Card\"\n{{\n    SourceTable = Customer;\n    layout {{ area(Content) {{ field(DepNo; Rec.\"No.\") {{ }} }} }}\n}}\n\
-         table 13 \"Dep Twin\"\n{{\n    fields {{ field(1; K; Code[10]) {{ }} }}\n}}\n\
+         table 13 \"Dep Twin\"\n{{\n    fields {{ field(1; K; Code[10]) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n\
          page 14 \"Twin Card\"\n{{\n    SourceTable = \"Dep Twin\";\n    layout {{ area(Content) {{ field(TwinK; Rec.K) {{ }} }} }}\n}}\n",
         DEP_LIB_AL_FOR_TEST
     );
@@ -532,6 +683,12 @@ fn dependency_cases() {
 table 50182 "Dep Twin"
 {
     fields { field(1; K; Code[10]) { } }
+    keys { key(PK; K) { } }
+}
+
+table 50183 "Ws Rel"
+{
+    fields { field(1; R; Code[10]) { TableRelation = "Dep Twin"; } }
 }
 
 pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
@@ -602,9 +759,15 @@ pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
     // A table name two apps declare: the dependency page's `SourceTable = "Dep
     // Twin"` may mean either, so its column is a candidate, never a match.
     //
+    // The same for a one-segment relation to that name, which names the
+    // table's key `K` (review r1, finding 4).
+    //
     // DISCRIMINATION (candidates, proof 7): break: `Tables::lookup` resolves an
     // ambiguous name to its first table: fails here (the column becomes a
     // match); reverted, passes.
+    // DISCRIMINATION (one-segment ambiguous relation, review r1 finding 4,
+    // 2026-11-24): break: the `(false, false)` arm's `read_a` candidate
+    // removed: fails here (the `R` row is gone); reverted, passes.
     let p = touches(tmp.path(), "50182", "K", &[]);
     let twin: Vec<(&str, &str)> = rows(&p)
         .iter()
@@ -615,7 +778,10 @@ pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
             )
         })
         .collect();
-    assert_eq!(twin, [("TwinK", "table-ambiguous")]);
+    assert_eq!(
+        twin,
+        [("TwinK", "table-ambiguous"), ("R", "table-ambiguous")]
+    );
     // Single-app: the workspace's rows only, and the dependency objects named.
     let p = touches(tmp.path(), "Ws Flag", "Entry No.", &["--single-app"]);
     assert!(
@@ -632,9 +798,20 @@ pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
 /// Key". With a declared dependency the build could not load, an extension
 /// there may add that field, so the row is a candidate, not a match.
 ///
+/// The three ways a package is not loaded, each from the typed ledger flag
+/// (`FreshCoverage::a_package_not_loaded`, review r1 finding 6): a declared
+/// dependency with no package ("is missing"), a declared one whose package's
+/// symbols cannot be read ("could not be read"), and a package whose manifest
+/// cannot be read (an unidentified package).
+///
 /// DISCRIMINATION (field-list-incomplete): break: the Dotted arm's
 /// `ask.incomplete` guard removed (always `read_a`): fails at "a missing
 /// package makes it a candidate"; reverted, passes.
+/// DISCRIMINATION (the flag's two sources, 2026-11-24): break: the ledger part
+/// of `FreshCoverage::a_package_not_loaded` off: fails at "a missing package";
+/// break: its `unidentified_packages` part off: fails at "an unidentified
+/// package" only (so the unreadable package comes through the ledger); each
+/// reverted, passes.
 #[test]
 fn a_missing_dependency_makes_the_field_list_incomplete() {
     let al = "table 50290 \"MI Item\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Ref; Code[20]) { TableRelation = \"MI Item\".\"MI Key\"; }\n    }\n    keys { key(PK; Code) { } }\n}\n\ntable 50291 \"MI Key\"\n{\n    fields { field(1; K; Code[20]) { } }\n    keys { key(PK; K) { } }\n}\n";
@@ -676,6 +853,36 @@ fn a_missing_dependency_makes_the_field_list_incomplete() {
         reason(&missing),
         [("Ref".to_string(), "field-list-incomplete".to_string())],
         "a missing package makes it a candidate"
+    );
+    // A declared package whose symbols are not JSON.
+    const BAD: &str = "16316316-0000-4000-8000-0000000001b3";
+    let unreadable = ws(&format!(
+        r#"{{"id":"{BAD}","name":"MI Bad","publisher":"DR","version":"1.0.0.0"}}"#
+    ));
+    crate::symbol_app::write_symbol_app(
+        &unreadable.path().join(".alpackages/DR_MI Bad_1.0.0.0.app"),
+        BAD,
+        "MI Bad",
+        "1.0.0.0",
+        "{ this is not json",
+    );
+    assert_eq!(
+        reason(&unreadable),
+        [("Ref".to_string(), "field-list-incomplete".to_string())],
+        "an unreadable package makes it a candidate"
+    );
+    // A package whose manifest cannot be read at all.
+    let unidentified = ws("");
+    std::fs::create_dir_all(unidentified.path().join(".alpackages")).unwrap();
+    std::fs::write(
+        unidentified.path().join(".alpackages/junk.app"),
+        b"not a package",
+    )
+    .unwrap();
+    assert_eq!(
+        reason(&unidentified),
+        [("Ref".to_string(), "field-list-incomplete".to_string())],
+        "an unidentified package makes it a candidate"
     );
 }
 

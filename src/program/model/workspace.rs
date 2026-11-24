@@ -1433,6 +1433,20 @@ fn project_declared_refs(
             .filter(|g| g.name.eq_fold_identifier(var))
             .map(|g| {
                 let ty = g.ty.as_deref().unwrap_or("").trim();
+                // `array[n] of Record "T"`: its element type (review r1, finding 3).
+                let ty = match ty.split_once(']') {
+                    Some((h, t))
+                        if h.trim_start()
+                            .get(..5)
+                            .is_some_and(|a| a.eq_fold_identifier("array")) =>
+                    {
+                        match t.trim_start().split_once(char::is_whitespace) {
+                            Some((of, elem)) if of.eq_fold_identifier("of") => elem.trim(),
+                            _ => ty,
+                        }
+                    }
+                    _ => ty,
+                };
                 let (head, rest) = ty.split_once(char::is_whitespace).unwrap_or((ty, ""));
                 head.eq_fold_identifier("record").then(|| {
                     let rest = rest.trim();
@@ -1479,6 +1493,19 @@ fn project_declared_refs(
         }),
         no_implicit_with: false,
     }))
+}
+
+/// The model-level passes every assembly entry (single-app, single-app edited,
+/// cross-app and the session's cached cross-app) runs on its rows, in one place so
+/// none can skip one: each object's `NoImplicitWith` (ENG-163), then the join of
+/// an id's alternative declarations.
+fn settle_object_rows(
+    ws: &mut ModelEntities,
+    node_of: &[Option<crate::program::node::RoutineNodeId>],
+    ctx: &crate::program::resolve::full::ProgramContext,
+) {
+    mark_no_implicit_with(ws, ctx);
+    join_alternative_declarations(ws, node_of, &ctx.graph().workspace_rows.declarations);
 }
 
 /// ENG-163: set each object's [`ModelDeclaredRefs::no_implicit_with`] from its
@@ -2951,8 +2978,7 @@ pub fn assemble_and_resolve_workspace_from_program(
 ) -> Option<ModelRows> {
     let (mut ws, node_of) =
         assemble_l3_workspace_from_program(inputs, ctx, parenless, needs, None)?;
-    mark_no_implicit_with(&mut ws, ctx);
-    join_alternative_declarations(&mut ws, &node_of, &ctx.graph().workspace_rows.declarations);
+    settle_object_rows(&mut ws, &node_of, ctx);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     let scope = super::symbol_table::TableScope::of(ctx.graph());
     finish_resolved(ws, inputs, skip_roots_config, row_nodes, &scope, needs)
@@ -3010,8 +3036,7 @@ pub fn assemble_and_resolve_workspace_from_program_edited(
 ) -> Option<ModelRows> {
     let (mut ws, mut node_of) =
         assemble_l3_workspace_from_program(inputs, ctx, parenless, needs, None)?;
-    mark_no_implicit_with(&mut ws, ctx);
-    join_alternative_declarations(&mut ws, &node_of, &ctx.graph().workspace_rows.declarations);
+    settle_object_rows(&mut ws, &node_of, ctx);
     edit(&mut ws, &mut node_of);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     let scope = super::symbol_table::TableScope::of(ctx.graph());
@@ -3396,8 +3421,7 @@ pub(crate) fn assemble_and_resolve_cross_app_from_program_cached(
         let _s = pt::span("l3", "l3.dependency_rows");
         append_dependency_rows(&mut ws, &mut node_of, ctx, demand, parenless, needs, cache)
     };
-    mark_no_implicit_with(&mut ws, ctx);
-    join_alternative_declarations(&mut ws, &node_of, &ctx.graph().workspace_rows.declarations);
+    settle_object_rows(&mut ws, &node_of, ctx);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     Some((
         finish_resolved(
@@ -4576,6 +4600,11 @@ pub struct Model {
     /// on the model so every command's analyzer diagnostics carry them, as
     /// `alsem analyze`'s do (#91). Empty for a model built without a program build.
     pub dependency_diagnostics: Vec<crate::engine::l5::registry::Diagnostic>,
+    /// ENG-163: the program build could not load a dependency package the
+    /// primary app's closure asks for (`FreshCoverage::a_package_not_loaded`), so a
+    /// table's field list may lack an extension's fields (`field-list-incomplete`).
+    /// `false` for a model built without a program build.
+    pub dependency_package_not_loaded: bool,
     /// The program engine's calls, adapted to the model's call shape
     /// (`program_calls::attach_program_calls`).
     pub calls: std::sync::Arc<super::calls::ResolvedCalls>,

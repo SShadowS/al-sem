@@ -130,7 +130,7 @@ enum Lookup<'m> {
 }
 
 /// A verdict for one row.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum Verdict {
     Match { implied: bool },
     No,
@@ -193,21 +193,10 @@ fn has_field(t: &ModelTable, name: &str) -> bool {
 struct Ask<'m> {
     target: Option<(&'m ModelTable, &'m ModelField)>,
     fkey: Option<String>,
-    /// A dependency package was not loaded ([`a_package_not_loaded`]): a table's
-    /// field list may lack an extension's fields, so "names no field of the
-    /// table" is not concluded (spec §4.4 `field-list-incomplete`).
+    /// A dependency package was not loaded (`Model::dependency_package_not_loaded`):
+    /// a table's field list may lack an extension's fields, so "names no field of
+    /// the table" is not concluded (spec §4.4 `field-list-incomplete`).
     incomplete: bool,
-}
-
-/// Spec §4.4: the build reports a dependency package it could not load (missing
-/// or unreadable); an extension of a table there would be invisible.
-// shortcut: reads `FreshCoverage::dependency_diagnostics`' message words; a typed
-// ledger flag on the model would be firmer if a second reader appears.
-fn a_package_not_loaded(model: &Model) -> bool {
-    model
-        .dependency_diagnostics
-        .iter()
-        .any(|d| d.message.ends_with(", is missing") || d.message.contains("could not be read"))
 }
 
 impl Ask<'_> {
@@ -349,7 +338,7 @@ pub fn declared_refs<'m>(
         &Ask {
             target: Some((table, field)),
             fkey: Some(field_key(&field.name)),
-            incomplete: a_package_not_loaded(model),
+            incomplete: model.dependency_package_not_loaded,
         },
     )
 }
@@ -378,7 +367,7 @@ pub fn census(model: &Model) -> Value {
         &Ask {
             target: None,
             fkey: None,
-            incomplete: a_package_not_loaded(model),
+            incomplete: model.dependency_package_not_loaded,
         },
     );
     let mut sides: BTreeMap<&'static str, Side> = BTreeMap::new();
@@ -488,7 +477,14 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
             continue;
         };
         let host: Host<'m> = match o.object_type.as_str() {
-            "Table" => match model.workspace.tables.iter().find(|t| t.id == o.id) {
+            // The real table, never an extension's stub of it.
+            "Table" => match model
+                .workspace
+                .tables
+                .iter()
+                .filter(|t| t.id == o.id)
+                .min_by_key(|t| t.is_extension_stub)
+            {
                 Some(t) => Host::Arms(vec![Lookup::One(t)]),
                 None => arms(vec![o.name.clone()]),
             },
@@ -551,6 +547,14 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     continue;
                 }
                 RefTarget::Host { field: name, bare } => on_host(name, *bare),
+                // No global or dataitem of that name: `V` itself is a bare name of
+                // the host table (`Pic.HasValue` names the field `Pic`; a method
+                // follows it), under the bare-name rule (review r1, finding 2).
+                RefTarget::Variable { var, .. }
+                    if r.var_tables.is_empty() && !matches!(on_host(var, true), Verdict::No) =>
+                {
+                    on_host(var, true)
+                }
                 RefTarget::Variable { field: name, .. } => {
                     if !ask.names_f(name) {
                         Verdict::No
@@ -590,6 +594,27 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         // Reading A: the target is a table (a relation: its key).
                         let read_a = |a: &Lookup<'m>| match a {
                             Lookup::One(t) if is_relation => ask.primary_key(t),
+                            // A table name two apps declare: a candidate when one of
+                            // them is the asked table and its key holds the field.
+                            Lookup::Ambiguous(ts)
+                                if is_relation
+                                    && ts.iter().any(|t| ask.primary_key(t) != Verdict::No) =>
+                            {
+                                Verdict::Candidate(
+                                    DeclCandidate::TableAmbiguous,
+                                    ts.iter().map(|t| t.name.clone()).collect(),
+                                )
+                            }
+                            // Only a table extension's stub carries the name: its key
+                            // is not known.
+                            Lookup::StubOnly
+                                if is_relation
+                                    && ask.target.is_none_or(|(t, _)| {
+                                        field_key(&t.name) == field_key(&segments[n - 1])
+                                    }) =>
+                            {
+                                Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![])
+                            }
                             _ => Verdict::No,
                         };
                         match (a_ok, b_ok) {
@@ -630,6 +655,8 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                                     Verdict::Candidate(DeclCandidate::TargetReadingAmbiguous, names)
                                 }
                             }
+                            // The table reading is ambiguous or a stub's: a candidate.
+                            (false, false) if read_a(&a) != Verdict::No => read_a(&a),
                             (false, false) => match &b {
                                 // Neither resolves: it may be field F of a table
                                 // not loaded.
@@ -681,7 +708,17 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     if !ask.names_f(name) {
                         Verdict::No
                     } else {
-                        linked_page(ask, &tables, texts, name, &find_page, &page_tables)
+                        let run_object =
+                            r.row.detail.link == Some(al_syntax::ir::LinkKind::RunPageLink);
+                        linked_page(
+                            ask,
+                            &tables,
+                            texts,
+                            run_object,
+                            name,
+                            &find_page,
+                            &page_tables,
+                        )
                     }
                 }
             };
@@ -721,18 +758,22 @@ fn linked_page<'m>(
     ask: &Ask<'_>,
     tables: &Tables<'m>,
     texts: &[Box<str>],
+    run_object: bool,
     name: &str,
     find_page: &dyn Fn(&str) -> Result<&'m ModelObject, DeclCandidate>,
     page_tables: &dyn Fn(&ModelObject) -> Vec<String>,
 ) -> Verdict {
-    // A `RunObject` names its kind (`Page "X"`); a part target is a page name
-    // (which may hold spaces: `"DR Lines"` arrives unquoted).
+    // A `RunObject` (`run_object`) names its kind (`Page "X"`); a part target is a
+    // page name only, which may hold spaces and start with a kind word (`"Report
+    // Lines"` arrives unquoted): never split.
     const OTHER_KINDS: &[&str] = &["codeunit", "report", "xmlport", "query", "table"];
     let mut names: BTreeSet<String> = BTreeSet::new();
     for t in texts {
         let t = t.trim();
         let (head, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
-        if head.eq_fold_identifier("page") && !rest.is_empty() {
+        if !run_object {
+            names.insert(t.to_string());
+        } else if head.eq_fold_identifier("page") && !rest.is_empty() {
             names.insert(rest.trim().to_string());
         } else if !OTHER_KINDS.iter().any(|k| head.eq_fold_identifier(k)) || rest.is_empty() {
             names.insert(t.to_string());
@@ -777,6 +818,18 @@ pub const DECLARED_KINDS: &[&str] = &[
 pub const KINDS_NOT_SEARCHED: &str = "report, query and XMLport columns and links, table views, \
      field groups, DataCaptionFields, SumIndexFields, CaptionClass";
 
+/// [`KINDS_NOT_SEARCHED`] as a list (the JSON `kinds` arrays).
+pub const KINDS_NOT_SEARCHED_LIST: &[&str] = &[
+    "report columns and links",
+    "query columns and links",
+    "XMLport columns",
+    "table views",
+    "field groups",
+    "DataCaptionFields",
+    "SumIndexFields",
+    "CaptionClass",
+];
+
 /// The `notSearched` entries of the declared section, also appended to
 /// `payload.search.notSearched` (spec §5.1). `cross_app`: dependency source is
 /// in the model.
@@ -789,7 +842,7 @@ pub fn not_searched_entries(search: &DeclSearch, cross_app: bool) -> Vec<Value> 
     if !cross_app {
         v.push(json!({
             "kind": "dependency-declarations",
-            "what": "single-app: dependency objects are not in the model",
+            "what": "dependency objects (none in the model: single-app, or no dependency)",
         }));
     } else if search.symbol_only_apps > 0 {
         v.push(json!({

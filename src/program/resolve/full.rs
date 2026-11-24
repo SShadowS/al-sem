@@ -4449,6 +4449,19 @@ pub struct FileWithoutObject {
 }
 
 impl FreshCoverage {
+    /// ENG-163: a dependency package the closure asks for was not loaded: missing,
+    /// unreadable, failed to ingest, or a package whose manifest could not be read
+    /// (one present only at an older version IS loaded). The same ledger
+    /// [`Self::dependency_diagnostics`] words.
+    #[must_use]
+    pub fn a_package_not_loaded(&self) -> bool {
+        !self.unidentified_packages.is_empty()
+            || self
+                .ledger
+                .iter()
+                .any(|e| e.found.as_ref().is_none_or(|f| f.ingest_error.is_some()))
+    }
+
     /// One `dependencies`-stage warning per problem in the program build's dependency
     /// ledger (engine-switch S5.2b, spec G14), in ledger (guid) order, then one per
     /// package whose manifest could not be read. Missing and older dependencies do not

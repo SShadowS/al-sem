@@ -6767,7 +6767,7 @@ fn render_field_touches(
     // symbol-only apps' declarations); about code consumers.
     let mut reasons: Vec<(Value, String)> = vec![(
         json!({"kind": "declaration-consumers-not-searched",
-            "kinds": super::declared_refs::KINDS_NOT_SEARCHED}),
+            "kinds": super::declared_refs::KINDS_NOT_SEARCHED_LIST}),
         format!(
             "declaration-level consumers are listed apart (declared references below); not \
              searched: {}",
