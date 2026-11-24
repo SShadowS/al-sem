@@ -2578,6 +2578,16 @@ is not a read, a `TableRelation` target is not a write.
   is built now: at about +1 % resident memory, with the peak under the 8 GiB cross-app budget,
   there is no measured need; an opt-in switch is added only when a measured memory limit asks
   for it.
+- **The rest of spec §9.3, on the committed head `811957623` (one run each).** `scripts/cdo-speed`
+  against `c6f61f04`: PASS (labelled CLOCK: the sides' clocks differed x0.74-0.85, so its CPU and
+  wall ratios are not readable); peak memory 6,758 -> 6,936 MiB x1.026 (every server's VmHWM
+  summed); the model build's instructions x1.0032 (IR cache warm), the rounds' x0.9998. The
+  session refresh again: cold +0.83 %, noop +1.14 %, body edit +1.38 %; `--snapshot-memory` cold
+  +1.5 %, warm +0.4 %. The `LIGHT` rule's cold dependency parse (spec §7): `aldump
+  --program-call-graph-stats` with an empty cache home and the IR cache off, user instructions
+  on the P-cores, two runs per side agreeing within 0.01 %: 172.98e9 -> 176.78e9, +2.2 %, over the
+  spec's 1 % accept line for an ungated lowering; the lowerer switch the spec names for that
+  case is not built in this change (open, with the coordinator).
 - **Ten sampled CDO fields (spec §9.2), hand counts written first.** Nine equal the hand count
   in rows and kinds (CalcFormula sources, page columns, a column commented out giving none, a
   workspace table-extension field on a Base Application table shown by three pages, a field
@@ -2586,8 +2596,9 @@ is not a read, a `TableRelation` target is not a write.
   relation filters, 2 columns), found 4 more `CalcFormula` filter rows than the hand count's 8;
   each was read and is a real `lookup(Field.… where(… "No." = field(…)))` the hand count missed.
   `explain --field` gives the query's counts for all ten.
-- **Fingerprints (`scripts/cdo-before-after c6f61f04 .`).** 0 added, 0 removed, no detector
-  moved (primary 2,306 findings, `--scope all` 32,429), call-graph numbers unchanged.
+- **Fingerprints (`scripts/cdo-before-after c6f61f04 .`, on `d20132422` and again on
+  `811957623` after the review r1 fixes).** 0 added, 0 removed, no detector moved (primary 2,306
+  findings, `--scope all` 32,429), call-graph numbers unchanged.
 - **CDO census (`aldump --field-census`, `declaredReferencesByRole`) against the spec's §3 text
   scan.** Workspace rows (resolved): columns 1,664 (1,257; the scan counted 1,669 columns, and a
   column naming no identifier gives no row while one naming two gives two; the 5 were not traced
