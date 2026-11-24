@@ -8173,7 +8173,8 @@ codeunit 50111 "Cell Calls"
         // 67: + `tls117/ws` (TLS-117 review r1, 2026-11-23: the release key check's workspace).
         // 70: + `table-events/{ws,dep-src,dep-sym}` (ENG-167, 2026-11-25).
         // 72: + `table-events-lookalike/{ws,dep}` (ENG-167 sol r9, 2026-11-26).
-        ("fixtures", 72),
+        // 74: + `declared-refs/ws`, `declared-refs/ws-niw` (ENG-163, 2026-11-24).
+        ("fixtures", 74),
         ("r3a4-fixtures", 1),
         ("r3a5-fixtures", 1),
         ("r2-5b-fixtures", 1),
