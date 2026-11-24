@@ -155,27 +155,77 @@ pub struct ModelObject {
 /// ENG-163: one object's declared field references ([`ModelObject::declared_refs`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelDeclaredRefs {
-    pub rows: Vec<ModelDeclaredRef>,
+    /// Shared: the session's row cache and every model of an unchanged file hold
+    /// the same rows (the byte census found four copies before).
+    pub rows: std::sync::Arc<ModelDeclRows>,
+    /// The declaring app lists `NoImplicitWith` (spec §4.2.4, N1): a bare column
+    /// name never binds to `Rec`. Set per assembly from the app, outside the
+    /// shared rows.
+    pub no_implicit_with: bool,
+}
+
+/// The table of each global (or dataitem) a `Variable` row's variable may be:
+/// `Some(table)` for a `Record`, `None` for another type.
+pub type VarTables = Box<[Option<Box<str>>]>;
+
+/// ENG-163: an object's declared rows with their sites, projected once per file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ModelDeclRows {
+    /// The syntax tree's own rows (the same allocation as
+    /// `ObjectDecl::declared_refs`).
+    pub refs: std::sync::Arc<[al_syntax::ir::DeclaredFieldRef]>,
+    /// Each row's site, in `refs` order.
+    pub anchors: Box<[crate::program::body::features::PAnchor]>,
+    /// `Variable` rows (by index into `refs`): the table of each object global
+    /// named like the variable (`Some(name)` for a `Record`, `None` for any other
+    /// type), every `#if` arm's; a report's dataitem of that name counts as a
+    /// `Record` of its table. A `Variable` row absent here: no such name.
+    pub var_tables: Box<[(u32, VarTables)]>,
     /// The host table of a page's (`SourceTable`) or a report's request page
     /// (its `SourceTable`) columns, unquoted, one per `#if` arm; empty when none
     /// is declared. A table, table extension or page extension finds its host
     /// from the object itself.
-    pub host_tables: Vec<String>,
-    /// The declaring app lists `NoImplicitWith` (spec §4.2.4, N1): a bare column
-    /// name never binds to `Rec`.
-    pub no_implicit_with: bool,
+    pub host_tables: Box<[Box<str>]>,
 }
 
-/// ENG-163: one declared reference with its source site.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelDeclaredRef {
-    pub row: al_syntax::ir::DeclaredFieldRef,
-    pub anchor: crate::program::body::features::PAnchor,
-    /// `Variable` rows: the table of each object global named like the variable
-    /// (`Some(name)` for a `Record`, `None` for any other type), every `#if`
-    /// arm's; a report's dataitem of that name counts as a `Record` of its table.
-    /// Empty when the object declares no such name.
-    pub var_tables: Vec<Option<String>>,
+/// ENG-163: one declared reference with its source site (a view of
+/// [`ModelDeclRows`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ModelDeclaredRef<'a> {
+    pub row: &'a al_syntax::ir::DeclaredFieldRef,
+    pub anchor: &'a crate::program::body::features::PAnchor,
+    /// See [`ModelDeclRows::var_tables`]; empty when the object declares no such
+    /// name (or the row is not a `Variable` row).
+    pub var_tables: &'a [Option<Box<str>>],
+}
+
+impl ModelDeclRows {
+    /// Every row with its site, in document order.
+    pub fn iter(&self) -> impl Iterator<Item = ModelDeclaredRef<'_>> {
+        self.refs
+            .iter()
+            .zip(self.anchors.iter())
+            .enumerate()
+            .map(|(i, (row, anchor))| ModelDeclaredRef {
+                row,
+                anchor,
+                var_tables: self
+                    .var_tables
+                    .iter()
+                    .find(|(j, _)| *j as usize == i)
+                    .map_or(&[][..], |(_, t)| t),
+            })
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.refs.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.refs.is_empty()
+    }
 }
 
 /// One interface implementation as an enum names it: (interface, folded,
@@ -1360,20 +1410,24 @@ fn project_declared_refs(
     if o.declared_refs.is_empty() {
         return None;
     }
-    let host_tables = match o.kind {
+    let host_tables: Box<[Box<str>]> = match o.kind {
         K::Page | K::PageExtension => o
             .properties
             .iter()
             .filter(|p| p.name == "sourcetable" && !p.value.is_empty())
-            .map(|p| p.value.clone())
+            .map(|p| p.value.as_str().into())
             .collect(),
-        K::Report | K::ReportExtension => o.request_page_tables.clone(),
-        _ => Vec::new(),
+        K::Report | K::ReportExtension => o
+            .request_page_tables
+            .iter()
+            .map(|t| t.as_str().into())
+            .collect(),
+        _ => Box::default(),
     };
     // A variable's table: each global of that name (`Record X` → `Some(X)`, any other
     // type `None`), then each report dataitem of that name.
-    let var_tables = |var: &str| -> Vec<Option<String>> {
-        let mut out: Vec<Option<String>> = o
+    let var_tables = |var: &str| -> Box<[Option<Box<str>>]> {
+        let mut out: Vec<Option<Box<str>>> = o
             .globals
             .iter()
             .filter(|g| g.name.eq_fold_identifier(var))
@@ -1387,7 +1441,7 @@ fn project_declared_refs(
                         Some((t, w)) if w.eq_fold_identifier("temporary") => t.trim(),
                         _ => rest,
                     }
-                    .to_string()
+                    .into()
                 })
             })
             .collect();
@@ -1395,25 +1449,34 @@ fn project_declared_refs(
             o.dataitems
                 .iter()
                 .filter(|(n, _)| n.eq_fold_identifier(var))
-                .map(|(_, t)| Some(t.clone())),
+                .map(|(_, t)| Some(t.as_str().into())),
         );
-        out
+        out.into()
     };
-    let rows = o
+    let anchors = o
         .declared_refs
         .iter()
-        .map(|r| ModelDeclaredRef {
-            var_tables: match &r.target {
-                RefTarget::Variable { var, .. } => var_tables(var),
-                _ => Vec::new(),
-            },
-            anchor: anchor_from_origin(&r.origin, source_unit_id, cols),
-            row: r.clone(),
+        .map(|r| anchor_from_origin(&r.origin, source_unit_id, cols))
+        .collect();
+    let var_tables = o
+        .declared_refs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match &r.target {
+            RefTarget::Variable { var, .. } => {
+                let t = var_tables(var);
+                (!t.is_empty()).then(|| (u32::try_from(i).unwrap_or(u32::MAX), t))
+            }
+            _ => None,
         })
         .collect();
     Some(Box::new(ModelDeclaredRefs {
-        rows,
-        host_tables,
+        rows: std::sync::Arc::new(ModelDeclRows {
+            refs: std::sync::Arc::clone(&o.declared_refs),
+            anchors,
+            var_tables,
+            host_tables,
+        }),
         no_implicit_with: false,
     }))
 }

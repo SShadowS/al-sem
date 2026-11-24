@@ -88,7 +88,7 @@ impl DeclCandidate {
 #[derive(Debug, Clone)]
 pub struct DeclRow<'m> {
     pub object: &'m ModelObject,
-    pub r: &'m ModelDeclaredRef,
+    pub r: ModelDeclaredRef<'m>,
     pub role: Role,
     /// `None`: a match. `Some`: a candidate, with the tables it may mean.
     pub candidate: Option<(DeclCandidate, Vec<String>)>,
@@ -287,7 +287,7 @@ fn ends_in_field(function: Option<&str>) -> bool {
 /// rows: `Ok(lookup)`, or a candidate reason with tables when it cannot say.
 fn target_table<'m>(
     tables: &Tables<'m>,
-    segments: &[String],
+    segments: &[Box<str>],
     function: Option<&str>,
     incomplete: bool,
 ) -> Result<Lookup<'m>, (DeclCandidate, Vec<String>)> {
@@ -382,10 +382,10 @@ pub fn census(model: &Model) -> Value {
         },
     );
     let mut sides: BTreeMap<&'static str, Side> = BTreeMap::new();
-    let mut decided: std::collections::HashSet<*const ModelDeclaredRef> =
+    let mut decided: std::collections::HashSet<*const al_syntax::ir::DeclaredFieldRef> =
         std::collections::HashSet::new();
     for d in &all.rows {
-        decided.insert(d.r as *const _);
+        decided.insert(std::ptr::from_ref(d.r.row));
         let s = sides.entry(d.role.as_str()).or_default();
         match &d.candidate {
             None => {
@@ -400,13 +400,13 @@ pub fn census(model: &Model) -> Value {
             continue;
         };
         let s = sides.entry(model.object_role(o).as_str()).or_default();
-        for r in &d.rows {
+        for r in d.rows.refs.iter() {
             s.rows += 1;
-            *s.rows_by_kind.entry(r.row.kind.as_str()).or_insert(0) += 1;
-            s.conditional += usize::from(r.row.conditional);
-            if matches!(r.row.target, RefTarget::Unread { .. }) {
+            *s.rows_by_kind.entry(r.kind.as_str()).or_insert(0) += 1;
+            s.conditional += usize::from(r.conditional);
+            if matches!(r.target, RefTarget::Unread { .. }) {
                 s.not_read += 1;
-            } else if !decided.contains(&(r as *const _)) {
+            } else if !decided.contains(&std::ptr::from_ref(r)) {
                 s.no_field += 1;
             }
         }
@@ -432,7 +432,9 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
     // A page's source table(s), each `#if` arm's.
     let page_tables = |p: &ModelObject| -> Vec<String> {
         match p.declared_refs.as_deref() {
-            Some(d) if !d.host_tables.is_empty() => d.host_tables.clone(),
+            Some(d) if !d.rows.host_tables.is_empty() => {
+                d.rows.host_tables.iter().map(|t| t.to_string()).collect()
+            }
             _ => p.source_table_name.iter().cloned().collect(),
         }
     };
@@ -491,7 +493,9 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                 None => arms(vec![o.name.clone()]),
             },
             "TableExtension" => arms(o.extends_target_name.iter().cloned().collect()),
-            "Page" | "Report" | "ReportExtension" => arms(d.host_tables.clone()),
+            "Page" | "Report" | "ReportExtension" => {
+                arms(d.rows.host_tables.iter().map(|t| t.to_string()).collect())
+            }
             "PageExtension" => match o.extends_target_name.as_deref() {
                 None => Host::Unresolved(DeclCandidate::TableNotResolved),
                 Some(base) => match pages.get(&field_key(base)).map(Vec::as_slice) {
@@ -535,8 +539,12 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                 }
             }
         };
-        for r in &d.rows {
-            let function = r.row.detail.function.as_deref();
+        for r in d.rows.iter() {
+            let function = r
+                .row
+                .detail
+                .function
+                .map(al_syntax::ir::CalcFunction::as_str);
             let verdict = match &r.row.target {
                 RefTarget::Unread { .. } => {
                     search.not_read += 1;
@@ -712,7 +720,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
 fn linked_page<'m>(
     ask: &Ask<'_>,
     tables: &Tables<'m>,
-    texts: &[String],
+    texts: &[Box<str>],
     name: &str,
     find_page: &dyn Fn(&str) -> Result<&'m ModelObject, DeclCandidate>,
     page_tables: &dyn Fn(&ModelObject) -> Vec<String>,
@@ -884,13 +892,13 @@ pub fn section_json(a: &DeclAnswer<'_>, cross_app: bool, from_scoped: bool) -> V
                 "conditional": r.conditional,
                 "candidate": d.candidate.as_ref().map(|(c, t)| json!({"reason": c.as_str(), "tables": t})),
                 "detail": {
-                    "function": r.detail.function,
+                    "function": r.detail.function.map(al_syntax::ir::CalcFunction::as_str),
                     "branch": r.detail.branch.map(|b| b.0),
                     "branches": r.detail.branch.map(|b| b.1),
                     "condition": r.detail.condition,
                     "implied": d.implied_primary_key.then_some("primary-key"),
-                    "form": r.detail.form,
-                    "link": r.detail.link,
+                    "form": r.detail.form.map(al_syntax::ir::ValueForm::as_str),
+                    "link": r.detail.link.map(al_syntax::ir::LinkKind::as_str),
                 },
             })
         })
@@ -1024,7 +1032,9 @@ pub fn row_words(d: &DeclRow<'_>) -> String {
         }
         DeclRefKind::LinkFilter | DeclRefKind::LinkValue => format!(
             "{obj}: {} \"{}\" {}",
-            r.detail.link.as_deref().unwrap_or("link"),
+            r.detail
+                .link
+                .map_or("link", al_syntax::ir::LinkKind::as_str),
             r.holder,
             kind_words(r.kind).trim_start_matches("link ")
         ),
@@ -1035,8 +1045,7 @@ pub fn row_words(d: &DeclRow<'_>) -> String {
             r.holder,
             r.detail
                 .function
-                .as_deref()
-                .map(|f| format!("{f} "))
+                .map(|f| format!("{} ", f.as_str()))
                 .unwrap_or_default(),
             kind_words(r.kind).trim_start_matches("CalcFormula ")
         ),
@@ -1055,8 +1064,12 @@ pub fn row_words(d: &DeclRow<'_>) -> String {
     if d.implied_primary_key {
         s += " (the table's primary key)";
     }
-    if let Some(f) = r.detail.form.as_deref().filter(|f| *f != "field") {
-        s += &format!(" [field({f})]");
+    if let Some(f) = r
+        .detail
+        .form
+        .filter(|f| *f != al_syntax::ir::ValueForm::Field)
+    {
+        s += &format!(" [field({})]", f.as_str());
     }
     s += &format!(
         " {}:{}",
@@ -1065,7 +1078,7 @@ pub fn row_words(d: &DeclRow<'_>) -> String {
     );
     if let Some(v) = r.via {
         let var = match &r.target {
-            RefTarget::Variable { var, .. } => Some(var.as_str()),
+            RefTarget::Variable { var, .. } => Some(&**var),
             _ => None,
         };
         s += &format!(" {}", via_words(v, var));

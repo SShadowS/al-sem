@@ -671,7 +671,7 @@ fn lower_object(
         run_objects,
         enum_values,
         actions,
-        declared_refs,
+        declared_refs: declared_refs.into(),
         request_page_tables,
         origin: origin_of(node),
     }

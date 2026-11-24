@@ -46,6 +46,9 @@ pub mod field_touches;
 // TableRelation, page links), resolved from the model's raw rows on the
 // `--field` path only.
 pub mod declared_refs;
+// ENG-163: the declared rows' byte census (`tools/census-probe declared`).
+#[doc(hidden)]
+pub mod declared_census;
 // #160 step 4: the one execution relation a view builds (graph, SCC, the
 // dependency half's uncertainty), from one call split.
 pub mod exec_relation;

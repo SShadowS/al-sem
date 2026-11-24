@@ -26,8 +26,8 @@ fn row(r: &DeclaredFieldRef) -> String {
         s += " [cond]";
     }
     let d = &r.detail;
-    if let Some(f) = &d.function {
-        s += &format!(" fn={f}");
+    if let Some(f) = d.function {
+        s += &format!(" fn={}", f.as_str());
     }
     if let Some((k, n)) = d.branch {
         s += &format!(" branch={k}/{n}");
@@ -35,11 +35,11 @@ fn row(r: &DeclaredFieldRef) -> String {
     if let Some(c) = &d.condition {
         s += &format!(" if=({c})");
     }
-    if let Some(f) = &d.form {
-        s += &format!(" form={f}");
+    if let Some(f) = d.form {
+        s += &format!(" form={}", f.as_str());
     }
-    if let Some(l) = &d.link {
-        s += &format!(" link={l}");
+    if let Some(l) = d.link {
+        s += &format!(" link={}", l.as_str());
     }
     s + &format!(" @{}:{}", r.origin.start.row + 1, r.origin.start.column)
 }

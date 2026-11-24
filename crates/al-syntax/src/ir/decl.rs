@@ -92,8 +92,10 @@ pub struct ObjectDecl {
     /// walked), `CalcFormula` (target and `where`), `TableRelation` (every branch,
     /// its condition and `where`; on table fields, table-extension `modify` blocks
     /// and page controls), `SubPageLink` and `RunPageLink`. The engine resolves
-    /// them for `query touches --field` and `explain --field`.
-    pub declared_refs: Vec<DeclaredFieldRef>,
+    /// them for `query touches --field` and `explain --field`. Shared (`Arc`): the
+    /// model's rows and the session's row cache hold this same allocation (ENG-163
+    /// byte census: four copies before).
+    pub declared_refs: std::sync::Arc<[DeclaredFieldRef]>,
     /// ENG-163: a report's or report extension's request-page `SourceTable`
     /// value(s), unquoted, one per `#if` arm (the host table of its columns).
     /// Empty when no request page declares one.
@@ -109,7 +111,7 @@ pub struct DeclaredFieldRef {
     pub kind: DeclRefKind,
     pub target: RefTarget,
     /// The table field, control, part or action that declares it, unquoted.
-    pub holder: String,
+    pub holder: Box<str>,
     pub detail: DeclRefDetail,
     /// Columns only: how the column's source expression names the field.
     pub via: Option<Via>,
@@ -175,42 +177,134 @@ pub enum RefTarget {
     /// A field of the declaration's own (host) table: the table field's table, the
     /// page's source table. `bare`: a column names it without `Rec.` (AL binds a
     /// bare name to the field only when the host table has one).
-    Host { field: String, bare: bool },
+    Host { field: Box<str>, bare: bool },
     /// A `CalcFormula` / `TableRelation` target: every segment, unquoted, nothing
     /// split (`T.F` and `Ns.T` look alike).
-    Dotted { segments: Vec<String> },
+    Dotted { segments: Box<[Box<str>]> },
     /// A `where` condition's left side: field `field` of the table the target
     /// `segments` name (the same segments as the target's row).
     InTarget {
-        segments: Vec<String>,
-        field: String,
+        segments: Box<[Box<str>]>,
+        field: Box<str>,
     },
     /// `V.F` in a column.
-    Variable { var: String, field: String },
+    Variable { var: Box<str>, field: Box<str> },
     /// A link's left side: field `field` of the linked page's source table.
     /// `pages`: the part's target, or the action's `RunObject` value(s) as written
     /// (`Page "X"`), one per `#if` arm.
-    LinkedPage { pages: Vec<String>, field: String },
+    LinkedPage {
+        pages: Box<[Box<str>]>,
+        field: Box<str>,
+    },
     /// A value the lowerer cannot read (a parse error inside it, an unknown
     /// shape): counted, never dropped.
-    Unread { text: String },
+    Unread { text: Box<str> },
 }
 
 /// Per-kind detail of a [`DeclaredFieldRef`]. Unused parts stay `None`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeclRefDetail {
-    /// `CalcFormula` rows: the function (`sum`, `lookup`, `count`, …), lowercase.
-    pub function: Option<String>,
+    /// `CalcFormula` rows: the function (`None` for one the grammar names but
+    /// this list does not).
+    pub function: Option<CalcFunction>,
     /// `TableRelation` rows of a relation with more than one branch, or with a
     /// condition: (branch k, of n), 1-based.
     pub branch: Option<(u32, u32)>,
     /// The branch's `if (…)` condition text, as written.
-    pub condition: Option<String>,
-    /// `*-filter-value` / `link-value` rows: the value form, `field`,
-    /// `upperlimit`, `filter` or `upperlimit-filter`.
-    pub form: Option<String>,
+    pub condition: Option<Box<str>>,
+    /// `*-filter-value` / `link-value` rows: the value form.
+    pub form: Option<ValueForm>,
     /// Link rows: `SubPageLink` or `RunPageLink`.
-    pub link: Option<String>,
+    pub link: Option<LinkKind>,
+}
+
+/// A `CalcFormula` function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CalcFunction {
+    Sum,
+    Average,
+    Min,
+    Max,
+    Lookup,
+    Count,
+    Exist,
+}
+
+impl CalcFunction {
+    /// From the formula's keyword, any case.
+    #[must_use]
+    pub fn from_keyword(k: &str) -> Option<Self> {
+        use crate::casing::IdentifierFoldExt;
+        [
+            CalcFunction::Sum,
+            CalcFunction::Average,
+            CalcFunction::Min,
+            CalcFunction::Max,
+            CalcFunction::Lookup,
+            CalcFunction::Count,
+            CalcFunction::Exist,
+        ]
+        .into_iter()
+        .find(|f| k.trim().eq_fold_identifier(f.as_str()))
+    }
+
+    /// The keyword, lowercase (the JSON word).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CalcFunction::Sum => "sum",
+            CalcFunction::Average => "average",
+            CalcFunction::Min => "min",
+            CalcFunction::Max => "max",
+            CalcFunction::Lookup => "lookup",
+            CalcFunction::Count => "count",
+            CalcFunction::Exist => "exist",
+        }
+    }
+}
+
+/// The `field(…)` form of a `where` or link value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ValueForm {
+    /// `field(Y)`
+    Field,
+    /// `field(upperlimit(Y))`
+    Upperlimit,
+    /// `field(filter(Y))`
+    Filter,
+    /// `field(upperlimit(filter(Y)))`
+    UpperlimitFilter,
+}
+
+impl ValueForm {
+    /// The JSON word.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ValueForm::Field => "field",
+            ValueForm::Upperlimit => "upperlimit",
+            ValueForm::Filter => "filter",
+            ValueForm::UpperlimitFilter => "upperlimit-filter",
+        }
+    }
+}
+
+/// Which page link a link row is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LinkKind {
+    SubPageLink,
+    RunPageLink,
+}
+
+impl LinkKind {
+    /// The property name (the JSON word).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkKind::SubPageLink => "SubPageLink",
+            LinkKind::RunPageLink => "RunPageLink",
+        }
+    }
 }
 
 /// How a column's source expression names a field.
@@ -767,12 +861,12 @@ impl ObjectDecl {
             run_objects,
             enum_values,
             actions,
-            declared_refs,
+            // An `Arc<[_]>`: built exact.
+            declared_refs: _,
             request_page_tables,
             origin: _,
         } = self;
         routines.iter_mut().for_each(RoutineDecl::exact_size);
-        exact_size(declared_refs);
         exact_size(request_page_tables);
         globals.iter_mut().for_each(VarDecl::exact_size);
         actions.iter_mut().for_each(ActionDecl::exact_size);

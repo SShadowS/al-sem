@@ -271,6 +271,41 @@ impl WorkspaceSession {
         parts
     }
 
+    /// ENG-163 byte census: the declared-reference rows the session keeps, per
+    /// holder (the tier's dependency trees, the workspace trees, the row cache),
+    /// into `c` ([`crate::engine::l4::declared_census`]).
+    #[doc(hidden)]
+    pub fn declared_refs_census(&self, c: &mut crate::engine::l4::declared_census::DeclCensus) {
+        if let Some(r) = &self.retained {
+            if let Some(bodies) = &r._tier.bodies {
+                for f in bodies.iter().flat_map(|u| u.files.iter()) {
+                    for o in &f.file.objects {
+                        c.ir("tier: dependency trees", &o.declared_refs);
+                    }
+                }
+            }
+            for f in r.files.values() {
+                for o in &f.tree.objects {
+                    c.ir("retained: workspace trees", &o.declared_refs);
+                }
+            }
+        }
+        for f in self.rows.workspace.values() {
+            for o in &f.rows.objects {
+                if let Some(d) = o.declared_refs.as_deref() {
+                    c.model("row cache: workspace files", d);
+                }
+            }
+        }
+        for f in self.rows.dependency.values() {
+            for o in &f.rows.objects {
+                if let Some(d) = o.declared_refs.as_deref() {
+                    c.model("row cache: dependency files", d);
+                }
+            }
+        }
+    }
+
     /// The next revision's cross-app model from `inputs` (the whole refresh,
     /// under the `revision.refresh` span): the program
     /// ([`Self::refresh_program`]), then the cold model pipeline over it.

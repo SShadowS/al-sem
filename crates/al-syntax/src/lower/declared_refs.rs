@@ -17,7 +17,10 @@
 
 use super::{collect_properties, ident_text, is_preproc_wrapper, origin_of, structural_children};
 use crate::casing::IdentifierFoldExt;
-use crate::ir::{DeclRefDetail, DeclRefKind, DeclaredFieldRef, ObjectKind, RefTarget, Via};
+use crate::ir::{
+    CalcFunction, DeclRefDetail, DeclRefKind, DeclaredFieldRef, LinkKind, ObjectKind, RefTarget,
+    ValueForm, Via,
+};
 use crate::raw::{FieldName, RawKind, RawNode};
 
 /// The rows of one object, and its request pages' `SourceTable` values.
@@ -72,11 +75,16 @@ fn is_scope_word(name: &str) -> bool {
 }
 
 impl<'s> Walk<'s> {
-    fn text(&self, n: RawNode) -> String {
-        ident_text(n, self.source)
+    fn text(&self, n: RawNode) -> Box<str> {
+        ident_text(n, self.source).into()
     }
 
-    fn holder(&self, ctx: Ctx) -> String {
+    /// `n`'s text as written, trimmed.
+    fn raw(&self, n: RawNode) -> Box<str> {
+        n.text(self.source).trim().into()
+    }
+
+    fn holder(&self, ctx: Ctx) -> Box<str> {
         ctx.holder.map(|h| self.text(h)).unwrap_or_default()
     }
 
@@ -300,9 +308,9 @@ impl<'s> Walk<'s> {
 
     /// The pages a link names: a part's target, or the action's `RunObject`
     /// value(s), one per `#if` arm.
-    fn linked_pages(&self, ctx: Ctx) -> Vec<String> {
+    fn linked_pages(&self, ctx: Ctx) -> Box<[Box<str>]> {
         let Some(l) = ctx.linker else {
-            return Vec::new();
+            return Box::default();
         };
         if matches!(l.kind(), RawKind::PartSection | RawKind::PreprocSplitPart) {
             // A split part: one target per arm.
@@ -321,7 +329,7 @@ impl<'s> Walk<'s> {
         props
             .into_iter()
             .filter(|p| p.name == "runobject" && !p.value.is_empty())
-            .map(|p| p.value)
+            .map(|p| p.value.into_boxed_str())
             .collect()
     }
 
@@ -377,11 +385,11 @@ impl<'s> Walk<'s> {
         };
         if !expected || broken || v.has_error() {
             let link = match which {
-                "subpagelink" => Some("SubPageLink".to_string()),
-                "runpagelink" => Some("RunPageLink".to_string()),
+                "subpagelink" => Some(LinkKind::SubPageLink),
+                "runpagelink" => Some(LinkKind::RunPageLink),
                 _ => None,
             };
-            let text = v.text(self.source).trim().to_string();
+            let text = self.raw(v);
             self.push(
                 unread_kind,
                 RefTarget::Unread { text },
@@ -398,13 +406,13 @@ impl<'s> Walk<'s> {
         match which {
             "calcformula" => self.calc_formula(v, ctx),
             "tablerelation" => self.table_relation(v, ctx),
-            "subpagelink" => self.links(v, "SubPageLink", ctx),
-            _ => self.links(v, "RunPageLink", ctx),
+            "subpagelink" => self.links(v, LinkKind::SubPageLink, ctx),
+            _ => self.links(v, LinkKind::RunPageLink, ctx),
         }
     }
 
     fn unread(&mut self, kind: DeclRefKind, v: RawNode, ctx: Ctx) {
-        let text = v.text(self.source).trim().to_string();
+        let text = self.raw(v);
         self.push(
             kind,
             RefTarget::Unread { text },
@@ -415,23 +423,22 @@ impl<'s> Walk<'s> {
         );
     }
 
-    fn segments(&self, n: RawNode) -> Vec<String> {
+    fn segments(&self, n: RawNode) -> Box<[Box<str>]> {
         match n.kind() {
             RawKind::QualifiedName | RawKind::CalcFieldReference => structural_children(n)
                 .into_iter()
                 .map(|s| self.text(s))
                 .collect(),
-            _ => vec![self.text(n)],
+            _ => Box::new([self.text(n)]),
         }
     }
 
     fn calc_formula<'n>(&mut self, v: RawNode<'n>, ctx: Ctx<'n>) {
         let function = match v.kind() {
-            RawKind::LookupFormula => "lookup".to_string(),
+            RawKind::LookupFormula => Some(CalcFunction::Lookup),
             _ => v
                 .field(FieldName::Function)
-                .map(|f| f.text(self.source).trim().fold_identifier())
-                .unwrap_or_default(),
+                .and_then(|f| CalcFunction::from_keyword(f.text(self.source))),
         };
         let Some(target) = v.field(FieldName::Target) else {
             self.unread(DeclRefKind::CalcFormulaSource, v, ctx);
@@ -439,7 +446,7 @@ impl<'s> Walk<'s> {
         };
         let segments = self.segments(target);
         let detail = DeclRefDetail {
-            function: Some(function),
+            function,
             ..DeclRefDetail::default()
         };
         self.push(
@@ -473,7 +480,7 @@ impl<'s> Walk<'s> {
     fn where_rows<'n>(
         &mut self,
         n: RawNode<'n>,
-        segments: &[String],
+        segments: &[Box<str>],
         kinds: (DeclRefKind, DeclRefKind),
         detail: &DeclRefDetail,
         ctx: Ctx<'n>,
@@ -499,7 +506,7 @@ impl<'s> Walk<'s> {
                         self.push(
                             kinds.0,
                             RefTarget::InTarget {
-                                segments: segments.to_vec(),
+                                segments: segments.into(),
                                 field,
                             },
                             detail.clone(),
@@ -534,24 +541,25 @@ impl<'s> Walk<'s> {
             return;
         };
         let form = match (has(RawKind::UpperlimitKeyword), has(RawKind::FilterKeyword)) {
-            (false, false) => "field",
-            (true, false) => "upperlimit",
-            (false, true) => "filter",
-            (true, true) => "upperlimit-filter",
+            (false, false) => ValueForm::Field,
+            (true, false) => ValueForm::Upperlimit,
+            (false, true) => ValueForm::Filter,
+            (true, true) => ValueForm::UpperlimitFilter,
         };
         let detail = DeclRefDetail {
-            form: Some(form.to_string()),
+            form: Some(form),
             ..detail.clone()
         };
-        let target = if matches!(y.kind(), RawKind::Identifier | RawKind::QuotedIdentifier) {
+        let target = if matches!(
+            y.kind(),
+            RawKind::Identifier | RawKind::QuotedIdentifier | RawKind::KeywordIdentifier
+        ) {
             RefTarget::Host {
                 field: self.text(y),
                 bare: false,
             }
         } else {
-            RefTarget::Unread {
-                text: y.text(self.source).trim().to_string(),
-            }
+            RefTarget::Unread { text: self.raw(y) }
         };
         self.push(kind, target, detail, None, ctx, y);
     }
@@ -628,7 +636,7 @@ impl<'s> Walk<'s> {
             let k = u32::try_from(k).unwrap_or(u32::MAX) + 1;
             let detail = DeclRefDetail {
                 branch: (n > 1 || condition.is_some()).then_some((k, n)),
-                condition: condition.map(|c| c.text(self.source).trim().to_string()),
+                condition: condition.map(|c| self.raw(c)),
                 ..DeclRefDetail::default()
             };
             let Some(target) = simple.field(FieldName::Target) else {
@@ -695,9 +703,9 @@ impl<'s> Walk<'s> {
         }
     }
 
-    fn links<'n>(&mut self, n: RawNode<'n>, link: &str, ctx: Ctx<'n>) {
+    fn links<'n>(&mut self, n: RawNode<'n>, link: LinkKind, ctx: Ctx<'n>) {
         let detail = DeclRefDetail {
-            link: Some(link.to_string()),
+            link: Some(link),
             ..DeclRefDetail::default()
         };
         for c in n.named_children() {

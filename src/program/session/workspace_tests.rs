@@ -299,7 +299,8 @@ const DR_PAGE: &str = "page 50171 \"SR Card\"\n{\n    SourceTable = \"SR Item\";
 /// DISCRIMINATION (session, proof 10, 2026-11-24): `CachedFile::rows_for`
 /// dropping every reused object's `declared_refs`: both modes fail at "an
 /// unrelated edit reuses the page's rows: model differs from cold"; reverted,
-/// passes.
+/// passes. Re-run on the shared-rows layout (`ModelDeclRows` behind an `Arc`):
+/// the same failure, both modes; reverted, passes.
 fn declared_refs_follow_column_and_relation_edits(mode: MemoryMode) {
     let ws = Ws::new(&[
         ("Callee.Codeunit.al", CALLEE),
