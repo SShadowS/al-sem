@@ -37,6 +37,7 @@
 5 src/engine/impact/scan.rs
 1 src/engine/l4/capability_cone.rs
 1 src/engine/l4/combined_graph.rs
+1 src/engine/l4/declared_refs.rs
 1 src/engine/l4/effect_query_cli.rs
 2 src/engine/l4/query_v5.rs
 1 src/engine/l5/callers_context.rs
@@ -97,7 +98,7 @@
 3 src/program/model/projection.rs
 1 src/program/model/record_types.rs
 2 src/program/model/role.rs
-1 src/program/model/workspace.rs
+3 src/program/model/workspace.rs
 1 src/program/model/rules_tests.rs
 1 src/program/node.rs
 11 src/program/node_extract.rs
