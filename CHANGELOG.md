@@ -2536,6 +2536,47 @@ is not a read, a `TableRelation` target is not a write.
   as not read.
 - Note: Base Application 28.1's manifest lists `NOIMPLICITWITH` (the spec's §4.2.4 said no CDO
   dependency did), so its bare column names give no row.
+- **One copy of the rows, compact (spec §7 stop rule).** The first build kept the rows four
+  times in a resident session (the dependency trees, the model, the row cache's copy of the
+  model rows, the workspace trees) and the session's resident set grew 3.0-5.4 % on CDO, over
+  the 1 % limit. Now `ObjectDecl::declared_refs` is an `Arc<[DeclaredFieldRef]>` that the model
+  (`ModelDeclRows::refs`) and the row cache share, the sites and variable tables are projected
+  once per file into a shared `ModelDeclRows`, `NoImplicitWith` stays outside the shared part,
+  and a row is 120 bytes instead of 224 (boxed strings, `CalcFunction` / `ValueForm` /
+  `LinkKind` enums for the function, value form and link). Byte census on CDO (walk of every
+  holder, each buffer once, allocator overhead excluded; one run each): 85.3 MiB in 891,670
+  allocations before, 18.8 MiB in 282,305 after (`--low-mem`: 60.6 MiB in 614,624 before, 18.8
+  MiB after); live heap after a session build 2,136.3 MiB before, 2,069.8 MiB after. Every fact
+  is kept; the session tests compare each refresh with a cold build in both modes.
+- **Stage-A cost on CDO (spec §7, §9.3), master `c6f61f04` against this branch, two runs per
+  side.** `aldump --session-refresh <copy> --verify` resident set on the steps where two runs of
+  one binary agree within 0.4 %: cold +0.97 %, noop +1.06 %, body edit +0.87 % (about +26 MiB, the
+  census' 18.8 MiB plus allocator overhead); the later steps move up to 4.4 % between two runs of
+  the same binary and decide nothing. Every step equals a cold build. Refresh peak 6,315,882 ->
+  6,401,782 KiB (means, +1.4 %, inside base's own 3.3 % spread). `aldump --snapshot-memory` peak,
+  warm 3,781,774 -> 3,804,668 KiB (means, +0.6 %); the parse phase +20-24 MiB (the kept
+  dependency trees' rows). ENG-110 IR cache on disk 151,276,520 -> 156,631,322 bytes (+3.5 %).
+  What is left is the kept trees' own copy (`FULL` keeps every dependency tree); the
+  view-need gate of the spec's stop rule was not added (owner question Q1, recommendation keep
+  by default).
+- **CDO census (`aldump --field-census`, `declaredReferencesByRole`) against the spec's §3 text
+  scan.** Workspace rows (resolved): columns 1,664 (1,257; the scan counted 1,669 columns, and a
+  column naming no identifier gives no row while one naming two gives two; the 5 were not traced
+  one by one), request-page columns 84 (0: no CDO request page has a `SourceTable`; the scan
+  said 86, not traced), CalcFormula sources 101
+  (66: the 35 `count`/`exist` targets are tables), where left sides 188 (= 124 `field` + 64
+  `const`), filter values 124 (exact), TableRelation targets 218, conditions 41 (exact),
+  filters 132 (the scan's 173 counted the 41 `if (C = const(V))` conditions as well), filter
+  values 40 (exact), link values 296 (= 198 + 98), link filters 421. Candidates: 24, all
+  `relation-key-field-not-decided`. Dependency source rows: columns 40,411 (scan 40,497),
+  request-page columns 1,962 (1,963), CalcFormula sources 2,285 (exact), filter values 4,903
+  (= 4,798 + 78 + 27), TableRelation filter values 1,715 (exact), conditions 2,036 (the scan's
+  1,949 if-branches: a condition may name several fields), link values 4,225 (4,226);
+  candidates `relation-key-field-not-decided` 379, `table-ambiguous` 167,
+  `variable-type-not-resolved` 24, `target-reading-ambiguous` 15 (rare, so no namespace task),
+  `linked-page-not-resolved` 4, `linked-page-differs-by-arm` 3. No value was left unread. No
+  `SourceTable` on CDO (workspace or the 2,803 in the dependency source) is
+  namespace-qualified, so the namespace-blind table lookup misreads none there.
 
 ### Fixed (ENG-178: table procedures named like record built-ins: four follow-ups from ENG-173)
 
