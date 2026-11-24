@@ -2559,6 +2559,16 @@ is not a read, a `TableRelation` target is not a write.
   What is left is the kept trees' own copy (`FULL` keeps every dependency tree); the
   view-need gate of the spec's stop rule was not added (owner question Q1, recommendation keep
   by default).
+- **Ten sampled CDO fields (spec §9.2), hand counts written first.** Nine equal the hand count
+  in rows and kinds (CalcFormula sources, page columns, a column commented out giving none, a
+  workspace table-extension field on a Base Application table shown by three pages, a field
+  named by three `SubPageLink`s, a `count` filter and a column). The tenth, the system table
+  `Field`'s `"No."` (19 relation targets from two conditional relations and ten plain ones, 5
+  relation filters, 2 columns), found 4 more `CalcFormula` filter rows than the hand count's 8;
+  each was read and is a real `lookup(Field.… where(… "No." = field(…)))` the hand count missed.
+  `explain --field` gives the query's counts for all ten.
+- **Fingerprints (`scripts/cdo-before-after c6f61f04 .`).** 0 added, 0 removed, no detector
+  moved (primary 2,306 findings, `--scope all` 32,429), call-graph numbers unchanged.
 - **CDO census (`aldump --field-census`, `declaredReferencesByRole`) against the spec's §3 text
   scan.** Workspace rows (resolved): columns 1,664 (1,257; the scan counted 1,669 columns, and a
   column naming no identifier gives no row while one naming two gives two; the 5 were not traced
