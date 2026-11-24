@@ -1,0 +1,530 @@
+//! ENG-163: the declared field references the lowerer records, one test per node
+//! shape (spec §8, "Lowerer"). Each row is shown as one line:
+//! `kind target holder [via] [cond] [detail] @line:col` (1-based line, 0-based column).
+
+use crate::ir::{DeclaredFieldRef, RefTarget};
+use crate::parse;
+
+fn row(r: &DeclaredFieldRef) -> String {
+    let target = match &r.target {
+        RefTarget::Host { field, bare } => {
+            format!("host:{field}{}", if *bare { "(bare)" } else { "" })
+        }
+        RefTarget::Dotted { segments } => format!("dotted:{}", segments.join("|")),
+        RefTarget::InTarget { segments, field } => {
+            format!("in:{}:{field}", segments.join("|"))
+        }
+        RefTarget::Variable { var, field } => format!("var:{var}.{field}"),
+        RefTarget::LinkedPage { pages, field } => format!("page:{}:{field}", pages.join("|")),
+        RefTarget::Unread { text } => format!("unread:{text}"),
+    };
+    let mut s = format!("{} {target} {}", r.kind.as_str(), r.holder);
+    if let Some(v) = r.via {
+        s += &format!(" [{}]", v.as_str());
+    }
+    if r.conditional {
+        s += " [cond]";
+    }
+    let d = &r.detail;
+    if let Some(f) = &d.function {
+        s += &format!(" fn={f}");
+    }
+    if let Some((k, n)) = d.branch {
+        s += &format!(" branch={k}/{n}");
+    }
+    if let Some(c) = &d.condition {
+        s += &format!(" if=({c})");
+    }
+    if let Some(f) = &d.form {
+        s += &format!(" form={f}");
+    }
+    if let Some(l) = &d.link {
+        s += &format!(" link={l}");
+    }
+    s + &format!(" @{}:{}", r.origin.start.row + 1, r.origin.start.column)
+}
+
+fn rows(src: &str) -> Vec<String> {
+    let af = parse(src);
+    af.objects
+        .iter()
+        .flat_map(|o| o.declared_refs.iter().map(row))
+        .collect()
+}
+
+#[test]
+fn page_columns_by_expression_shape() {
+    let src = r#"page 50100 "P Card"
+{
+    SourceTable = "P Item";
+    layout
+    {
+        area(Content)
+        {
+            field(C1; Rec.Code) { }
+            field(C2; Code) { }
+            field(C3; Format(Rec.Code)) { }
+            field(C4; Code + '') { }
+            field(C5; V.Code) { }
+            field(C6; Rec.Calc(Rec.Code)) { }
+            field(C7; Format(Code)) { }
+            field(C8; 'x') { }
+            field(C9; CurrPage.Caption) { }
+        }
+    }
+    var V: Record "P Item";
+}
+"#;
+    assert_eq!(
+        rows(src),
+        vec![
+            "column host:Code C1 [rec] @8:22",
+            "column host:Code(bare) C2 [bare] @9:22",
+            "column host:Code C3 [in-call-argument] @10:29",
+            "column host:Code(bare) C4 [in-expression] @11:22",
+            "column var:V.Code C5 [variable] @12:22",
+            "column host:Code C6 [in-call-argument] @13:31",
+            "column host:Code(bare) C7 [in-call-argument] @14:29",
+        ]
+    );
+}
+
+#[test]
+fn request_page_columns_and_their_source_table() {
+    let src = r#"report 50104 R
+{
+    requestpage
+    {
+        SourceTable = "P Item";
+        layout { area(Content) { field(RC; Rec.Code) { } } }
+    }
+}
+"#;
+    let af = parse(src);
+    assert_eq!(
+        af.objects[0].request_page_tables,
+        vec!["P Item".to_string()]
+    );
+    assert_eq!(
+        rows(src),
+        vec!["request-page-column host:Code RC [rec] @6:43"]
+    );
+}
+
+#[test]
+fn calc_formula_target_and_where_value_forms() {
+    let src = r#"table 50100 "P Item"
+{
+    fields
+    {
+        field(3; Total; Decimal)
+        {
+            FieldClass = FlowField;
+            CalcFormula = sum("P Entry".Amount where("Item Code" = field(Code), "Date" = field(upperlimit("Date Filter")), Code2 = field(filter("Code Filter")), Code3 = field(upperlimit(filter("Code Filter"))), Code4 = filter(<> ''), Code5 = const('X')));
+        }
+        field(4; N; Integer) { FieldClass = FlowField; CalcFormula = count(Ns."P Entry" where("Item Code" = field(Code))); }
+        field(5; L; Code[20]) { FieldClass = FlowField; CalcFormula = lookup(Ns."P Entry".Amount); }
+    }
+}
+"#;
+    let s = "P Entry|Amount";
+    assert_eq!(
+        rows(src),
+        vec![
+            format!("calc-formula-source dotted:{s} Total fn=sum @8:30"),
+            format!("calc-formula-filter in:{s}:Item Code Total fn=sum @8:53"),
+            "calc-formula-filter-value host:Code Total fn=sum form=field @8:73".to_string(),
+            format!("calc-formula-filter in:{s}:Date Total fn=sum @8:80"),
+            "calc-formula-filter-value host:Date Filter Total fn=sum form=upperlimit @8:106"
+                .to_string(),
+            format!("calc-formula-filter in:{s}:Code2 Total fn=sum @8:123"),
+            "calc-formula-filter-value host:Code Filter Total fn=sum form=filter @8:144"
+                .to_string(),
+            format!("calc-formula-filter in:{s}:Code3 Total fn=sum @8:161"),
+            "calc-formula-filter-value host:Code Filter Total fn=sum form=upperlimit-filter @8:193"
+                .to_string(),
+            format!("calc-formula-filter in:{s}:Code4 Total fn=sum @8:211"),
+            format!("calc-formula-filter in:{s}:Code5 Total fn=sum @8:234"),
+            "calc-formula-source dotted:Ns|P Entry N fn=count @10:75".to_string(),
+            "calc-formula-filter in:Ns|P Entry:Item Code N fn=count @10:94".to_string(),
+            "calc-formula-filter-value host:Code N fn=count form=field @10:114".to_string(),
+            "calc-formula-source dotted:Ns|P Entry|Amount L fn=lookup @11:77".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn table_relation_branches_conditions_and_where() {
+    let src = r#"table 50100 "P Item"
+{
+    fields
+    {
+        field(6; Rel; Code[20]) { TableRelation = "P Entry"; }
+        field(8; Rel2; Code[20]) { TableRelation = if (Kind = const(A)) "P Entry"."Item Code" where(Code2 = field(Code)) else if (Kind = const(B)) "P Item".Code else "P Item"; }
+    }
+}
+"#;
+    assert_eq!(
+        rows(src),
+        vec![
+            "table-relation-target dotted:P Entry Rel @5:50",
+            "table-relation-target dotted:P Entry|Item Code Rel2 branch=1/3 if=(Kind = const(A)) @6:72",
+            "table-relation-condition host:Kind Rel2 branch=1/3 if=(Kind = const(A)) @6:55",
+            "table-relation-filter in:P Entry|Item Code:Code2 Rel2 branch=1/3 if=(Kind = const(A)) @6:100",
+            "table-relation-filter-value host:Code Rel2 branch=1/3 if=(Kind = const(A)) form=field @6:114",
+            "table-relation-target dotted:P Item|Code Rel2 branch=2/3 if=(Kind = const(B)) @6:147",
+            "table-relation-condition host:Kind Rel2 branch=2/3 if=(Kind = const(B)) @6:130",
+            "table-relation-target dotted:P Item Rel2 branch=3/3 @6:166",
+        ]
+    );
+}
+
+#[test]
+fn page_control_relation_table_extension_modify_and_links() {
+    let src = r#"page 50100 "P Card"
+{
+    SourceTable = "P Item";
+    layout
+    {
+        area(Content)
+        {
+            field(C1; Rec.Code) { TableRelation = "P Entry"."Item Code" where(Code2 = const('X')); }
+            part(Lines; "P Lines") { SubPageLink = "Item Code" = field(Code), Code2 = field(filter(Code)), Code3 = const('A'); }
+        }
+    }
+    actions
+    {
+        area(Processing)
+        {
+            action(A1) { RunObject = page "P Lines"; RunPageLink = "Item Code" = field(Code); }
+        }
+    }
+}
+tableextension 50103 TX extends "P Item"
+{
+    fields
+    {
+        modify(Code) { TableRelation = "P Entry"; }
+    }
+}
+pageextension 50104 PX extends "P Card"
+{
+    layout
+    {
+        modify(C1) { TableRelation = "P Other"; }
+    }
+}
+"#;
+    assert_eq!(
+        rows(src),
+        vec![
+            "column host:Code C1 [rec] @8:22",
+            "table-relation-target dotted:P Entry|Item Code C1 @8:50",
+            "table-relation-filter in:P Entry|Item Code:Code2 C1 @8:78",
+            "link-filter page:P Lines:Item Code Lines link=SubPageLink @9:51",
+            "link-value host:Code Lines form=field link=SubPageLink @9:71",
+            "link-filter page:P Lines:Code2 Lines link=SubPageLink @9:78",
+            "link-value host:Code Lines form=filter link=SubPageLink @9:99",
+            "link-filter page:P Lines:Code3 Lines link=SubPageLink @9:107",
+            "link-filter page:page \"P Lines\":Item Code A1 link=RunPageLink @16:67",
+            "link-value host:Code A1 form=field link=RunPageLink @16:87",
+            "table-relation-target dotted:P Entry Code @24:39",
+        ]
+    );
+}
+
+#[test]
+fn preproc_conditional_table_relation() {
+    let src = r#"table 50100 "P Item"
+{
+    fields
+    {
+        field(1; A; Code[20])
+        {
+            TableRelation =
+#if X
+                "P Entry"
+#else
+                "P Other"
+#endif
+                ;
+        }
+        field(2; B; Code[20])
+        {
+            TableRelation = if (Kind = const(A)) "P Entry"
+#if X
+            else if (Kind = const(B)) "P Item".Code
+#endif
+            else "P Item";
+        }
+    }
+}
+"#;
+    assert_eq!(
+        rows(src),
+        vec![
+            "table-relation-target dotted:P Entry A [cond] @9:16",
+            "table-relation-target dotted:P Other A [cond] @11:16",
+            "table-relation-target dotted:P Entry B branch=1/3 if=(Kind = const(A)) @17:49",
+            "table-relation-condition host:Kind B branch=1/3 if=(Kind = const(A)) @17:32",
+            "table-relation-target dotted:P Item|Code B [cond] branch=2/3 if=(Kind = const(B)) @19:38",
+            "table-relation-condition host:Kind B [cond] branch=2/3 if=(Kind = const(B)) @19:21",
+            "table-relation-target dotted:P Item B branch=3/3 @21:17",
+        ]
+    );
+}
+
+#[test]
+fn preproc_conditional_where_and_link_values() {
+    let src = r#"table 50100 "P Item"
+{
+    fields
+    {
+        field(3; C; Decimal)
+        {
+            CalcFormula = sum("P Entry".Amount where("Item Code" = field(Code)
+#if X
+            , Code2 = const('X')
+#endif
+            ));
+        }
+    }
+}
+page 50101 P
+{
+    layout { area(Content) { part(L; "P Lines") { SubPageLink = A = field(A)
+#if X
+        , B = field(B)
+#endif
+        ; } } }
+}
+"#;
+    assert_eq!(
+        rows(src),
+        vec![
+            "calc-formula-source dotted:P Entry|Amount C fn=sum @7:30",
+            "calc-formula-filter in:P Entry|Amount:Item Code C fn=sum @7:53",
+            "calc-formula-filter-value host:Code C fn=sum form=field @7:73",
+            "calc-formula-filter in:P Entry|Amount:Code2 C [cond] fn=sum @9:14",
+            "link-filter page:P Lines:A L link=SubPageLink @17:64",
+            "link-value host:A L form=field link=SubPageLink @17:74",
+            "link-filter page:P Lines:B L [cond] link=SubPageLink @19:10",
+            "link-value host:B L [cond] form=field link=SubPageLink @19:20",
+        ]
+    );
+}
+
+#[test]
+fn a_column_in_an_if_arm_and_an_unread_value() {
+    let src = r#"page 50100 "P Card"
+{
+    SourceTable = "P Item";
+    layout
+    {
+        area(Content)
+        {
+#if X
+            field(C5; V.Code) { }
+#endif
+            field(C6; Enum::"X Kind"::A) { }
+            field(C7; Rec.Code) { TableRelation = "P Entry" where(Code2 = ; }
+        }
+    }
+}
+"#;
+    let got = rows(src);
+    // An enum literal names no field: no row, not an unread one (lowerer review).
+    assert_eq!(got[0], "column var:V.Code C5 [variable] [cond] @9:22");
+    assert_eq!(got[1], "column host:Code C7 [rec] @12:22");
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(
+        got[2].starts_with("table-relation-target unread:"),
+        "a value holding a parse error is unread: {got:?}"
+    );
+}
+
+/// Lowerer review (ENG-163): headers chosen per `#if` arm with one shared body
+/// (`preproc_split_field`, `preproc_split_part`, `preproc_split_table_field`):
+/// every arm's column, the body's properties under the first arm's name, all
+/// conditional; a split part links to each arm's target.
+#[test]
+fn split_headers_give_every_arm() {
+    let src = r#"page 50100 "P Card"
+{
+    SourceTable = "P Item";
+    layout
+    {
+        area(Content)
+        {
+#if A
+            field(F1; Rec.NameA)
+#else
+            field(F2; Rec.NameB)
+#endif
+            { TableRelation = Item; }
+#if A
+            part(P1; "Pg A")
+#else
+            part(P2; "Pg B")
+#endif
+            { SubPageLink = K = field(Code); }
+        }
+    }
+}
+table 50101 T
+{
+    fields
+    {
+#if A
+        field(1; F1; Code[20])
+#else
+        field(1; F2; Code[20])
+#endif
+        { TableRelation = Item; }
+    }
+}
+"#;
+    assert_eq!(
+        rows(src),
+        vec![
+            "column host:NameA F1 [rec] [cond] @9:22",
+            "column host:NameB F2 [rec] [cond] @11:22",
+            "table-relation-target dotted:Item F1 [cond] @13:30",
+            "link-filter page:Pg A|Pg B:K P1 [cond] link=SubPageLink @19:28",
+            "link-value host:Code P1 [cond] form=field link=SubPageLink @19:38",
+            "table-relation-target dotted:Item F1 [cond] @32:26",
+        ]
+    );
+}
+
+/// Lowerer review (ENG-163): a `where` an `#if` group adds after a relation's
+/// target belongs to that branch, conditional.
+#[test]
+fn a_where_added_by_an_if_group() {
+    let src = r#"table 50101 T
+{
+    fields
+    {
+        field(1; A; Code[20])
+        {
+            TableRelation = Customer
+#if Q
+                where (X = field(Y))
+#endif
+                ;
+        }
+    }
+}
+"#;
+    assert_eq!(
+        rows(src),
+        vec![
+            "table-relation-target dotted:Customer A @7:28",
+            "table-relation-filter in:Customer:X A [cond] @9:23",
+            "table-relation-filter-value host:Y A [cond] form=field @9:33",
+        ]
+    );
+}
+
+/// Lowerer review r2 (ENG-163), findings 1, 3-5: columns inside a split brace
+/// close are in an arm; a page extension's `modify(Action)` gives no row; an
+/// `#if` inside a column's call arguments gives each arm's field; a field named
+/// like a keyword is a bare column.
+///
+/// DISCRIMINATION (2026-11-24): break: `walk_split` never sets `conditional`
+/// (`ctx.conditional` alone): fails here (B and C lose `[cond]`); reverted,
+/// passes.
+#[test]
+fn split_brace_close_action_modify_if_arguments_and_keyword_names() {
+    let src = r#"page 50000 P
+{
+    layout
+    {
+        area(Content)
+        {
+            field(A; Rec.A) { }
+#if X
+            field(B; Rec.B) { }
+        }
+#else
+            field(C; Rec.C) { }
+        }
+#endif
+        area(FactBoxes) { }
+    }
+}
+page 50001 Q
+{
+    layout
+    {
+        area(Content)
+        {
+            field(D; Foo(
+#if X
+                Rec.D
+#else
+                Rec.E
+#endif
+                )) { }
+            field(K; Action) { }
+        }
+    }
+}
+pageextension 50002 PE extends P
+{
+    actions
+    {
+        modify(Act) { RunPageLink = A = field(B); }
+    }
+}
+"#;
+    assert_eq!(
+        rows(src),
+        vec![
+            "column host:A A [rec] @7:21",
+            "column host:B B [rec] [cond] @9:21",
+            "column host:C C [rec] [cond] @12:21",
+            "column host:D D [in-call-argument] [cond] @26:16",
+            "column host:E D [in-call-argument] [cond] @28:16",
+            "column host:Action(bare) K [bare] @31:21",
+        ]
+    );
+}
+
+/// Lowerer review r2 (ENG-163), finding 2: an `#if` group as an `if`'s `then`
+/// relation keeps the `if`'s condition on each arm.
+///
+/// DISCRIMINATION (2026-11-24): break: the `then` relation walked with no
+/// condition (`walk(then, cond, None, out)`): fails here, and in
+/// `table_relation_branches_conditions_and_where` and
+/// `preproc_conditional_table_relation`; reverted, passes.
+#[test]
+fn an_if_group_as_then_relation_keeps_the_condition() {
+    let src = r#"table 50000 T
+{
+    fields
+    {
+        field(1; A; Code[20])
+        {
+            TableRelation = if (T = const(1))
+#if X
+              U.X
+#else
+              U.Y
+#endif
+              else V;
+        }
+    }
+}
+"#;
+    assert_eq!(
+        rows(src),
+        vec![
+            "table-relation-target dotted:U|X A [cond] branch=1/3 if=(T = const(1)) @9:14",
+            "table-relation-condition host:T A [cond] branch=1/3 if=(T = const(1)) @7:32",
+            "table-relation-target dotted:U|Y A [cond] branch=2/3 if=(T = const(1)) @11:14",
+            "table-relation-condition host:T A [cond] branch=2/3 if=(T = const(1)) @7:32",
+            "table-relation-target dotted:V A branch=3/3 @13:19",
+        ]
+    );
+}

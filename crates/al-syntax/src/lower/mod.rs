@@ -646,6 +646,7 @@ fn lower_object(
         collect_actions(node, source, &mut actions);
         link_action_triggers(&mut actions, &routines);
     }
+    let (declared_refs, request_page_tables) = declared_refs::collect(node, source, kind);
 
     ObjectDecl {
         kind,
@@ -670,6 +671,8 @@ fn lower_object(
         run_objects,
         enum_values,
         actions,
+        declared_refs,
+        request_page_tables,
         origin: origin_of(node),
     }
 }
@@ -5507,6 +5510,9 @@ pub(crate) fn origin_of(n: RawNode) -> Origin {
     )
 }
 
+mod declared_refs;
+#[cfg(test)]
+mod declared_refs_tests;
 #[cfg(test)]
 mod grammar_v4_tests;
 #[cfg(test)]

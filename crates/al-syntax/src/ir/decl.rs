@@ -86,7 +86,160 @@ pub struct ObjectDecl {
     /// blocks, in `#if` arms (every arm) and in a report's request page. A
     /// page-extension `modify(X)` block is not a declaration and gives no entry.
     pub actions: Vec<ActionDecl>,
+    /// ENG-163: every place outside code that names a table field, as written and
+    /// unresolved, document order, every `#if` arm's (see [`DeclaredFieldRef`]):
+    /// page, page-extension and request-page columns (their source expressions
+    /// walked), `CalcFormula` (target and `where`), `TableRelation` (every branch,
+    /// its condition and `where`; on table fields, table-extension `modify` blocks
+    /// and page controls), `SubPageLink` and `RunPageLink`. The engine resolves
+    /// them for `query touches --field` and `explain --field`.
+    pub declared_refs: Vec<DeclaredFieldRef>,
+    /// ENG-163: a report's or report extension's request-page `SourceTable`
+    /// value(s), unquoted, one per `#if` arm (the host table of its columns).
+    /// Empty when no request page declares one.
+    pub request_page_tables: Vec<String>,
     pub origin: Origin,
+}
+
+/// ENG-163: one declared reference to a table field (see
+/// [`ObjectDecl::declared_refs`]). Syntax only: the lowerer records how the field is
+/// named, relative to its declaration; the engine decides which table and field.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeclaredFieldRef {
+    pub kind: DeclRefKind,
+    pub target: RefTarget,
+    /// The table field, control, part or action that declares it, unquoted.
+    pub holder: String,
+    pub detail: DeclRefDetail,
+    /// Columns only: how the column's source expression names the field.
+    pub via: Option<Via>,
+    /// In an `#if` arm (or a whole-value `#if`): only some builds have it.
+    pub conditional: bool,
+    /// The node that names the field (a `where_condition`'s field or value, a
+    /// `link_value` side, the column's identifier or member expression, the
+    /// `calc_field_reference`, the relation's `qualified_name`).
+    pub origin: Origin,
+}
+
+/// What a [`DeclaredFieldRef`] is.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub enum DeclRefKind {
+    /// A page or page-extension column.
+    Column,
+    /// A report or report-extension request-page column.
+    RequestPageColumn,
+    /// The target of a `CalcFormula` (the field a sum/lookup/… reads; for
+    /// `count`/`exist` a table or, read the other way, a field).
+    CalcFormulaSource,
+    /// A `CalcFormula` `where` condition's left side (a field of the target table).
+    CalcFormulaFilter,
+    /// A `CalcFormula` `where` value `field(Y)` (a field of the host table).
+    CalcFormulaFilterValue,
+    /// A `TableRelation` branch's target.
+    TableRelationTarget,
+    TableRelationFilter,
+    TableRelationFilterValue,
+    /// The `if (C = …)` condition field of a conditional relation (host table).
+    TableRelationCondition,
+    /// A `SubPageLink` / `RunPageLink` left side (the linked page's source table).
+    LinkFilter,
+    /// A `SubPageLink` / `RunPageLink` value `field(Y)` (the host page's table).
+    LinkValue,
+}
+
+impl DeclRefKind {
+    /// The JSON `kind` word.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeclRefKind::Column => "column",
+            DeclRefKind::RequestPageColumn => "request-page-column",
+            DeclRefKind::CalcFormulaSource => "calc-formula-source",
+            DeclRefKind::CalcFormulaFilter => "calc-formula-filter",
+            DeclRefKind::CalcFormulaFilterValue => "calc-formula-filter-value",
+            DeclRefKind::TableRelationTarget => "table-relation-target",
+            DeclRefKind::TableRelationFilter => "table-relation-filter",
+            DeclRefKind::TableRelationFilterValue => "table-relation-filter-value",
+            DeclRefKind::TableRelationCondition => "table-relation-condition",
+            DeclRefKind::LinkFilter => "link-filter",
+            DeclRefKind::LinkValue => "link-value",
+        }
+    }
+}
+
+/// How a [`DeclaredFieldRef`] names its table and field, as written.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RefTarget {
+    /// A field of the declaration's own (host) table: the table field's table, the
+    /// page's source table. `bare`: a column names it without `Rec.` (AL binds a
+    /// bare name to the field only when the host table has one).
+    Host { field: String, bare: bool },
+    /// A `CalcFormula` / `TableRelation` target: every segment, unquoted, nothing
+    /// split (`T.F` and `Ns.T` look alike).
+    Dotted { segments: Vec<String> },
+    /// A `where` condition's left side: field `field` of the table the target
+    /// `segments` name (the same segments as the target's row).
+    InTarget {
+        segments: Vec<String>,
+        field: String,
+    },
+    /// `V.F` in a column.
+    Variable { var: String, field: String },
+    /// A link's left side: field `field` of the linked page's source table.
+    /// `pages`: the part's target, or the action's `RunObject` value(s) as written
+    /// (`Page "X"`), one per `#if` arm.
+    LinkedPage { pages: Vec<String>, field: String },
+    /// A value the lowerer cannot read (a parse error inside it, an unknown
+    /// shape): counted, never dropped.
+    Unread { text: String },
+}
+
+/// Per-kind detail of a [`DeclaredFieldRef`]. Unused parts stay `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeclRefDetail {
+    /// `CalcFormula` rows: the function (`sum`, `lookup`, `count`, …), lowercase.
+    pub function: Option<String>,
+    /// `TableRelation` rows of a relation with more than one branch, or with a
+    /// condition: (branch k, of n), 1-based.
+    pub branch: Option<(u32, u32)>,
+    /// The branch's `if (…)` condition text, as written.
+    pub condition: Option<String>,
+    /// `*-filter-value` / `link-value` rows: the value form, `field`,
+    /// `upperlimit`, `filter` or `upperlimit-filter`.
+    pub form: Option<String>,
+    /// Link rows: `SubPageLink` or `RunPageLink`.
+    pub link: Option<String>,
+}
+
+/// How a column's source expression names a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Via {
+    /// The whole expression is `Rec.F`.
+    Rec,
+    /// The whole expression is a bare `F`.
+    Bare,
+    /// The whole expression is `V.F`.
+    Variable,
+    /// A field inside a larger expression.
+    InExpression,
+    /// A field passed to a call, or a call's receiver.
+    InCallArgument,
+}
+
+impl Via {
+    /// The JSON word.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Via::Rec => "rec",
+            Via::Bare => "bare",
+            Via::Variable => "variable",
+            Via::InExpression => "in-expression",
+            Via::InCallArgument => "in-call-argument",
+        }
+    }
 }
 
 /// What declares a [`DatasetItemDecl`].
@@ -614,9 +767,13 @@ impl ObjectDecl {
             run_objects,
             enum_values,
             actions,
+            declared_refs,
+            request_page_tables,
             origin: _,
         } = self;
         routines.iter_mut().for_each(RoutineDecl::exact_size);
+        exact_size(declared_refs);
+        exact_size(request_page_tables);
         globals.iter_mut().for_each(VarDecl::exact_size);
         actions.iter_mut().for_each(ActionDecl::exact_size);
         fields.iter_mut().for_each(FieldDecl::exact_size);
