@@ -2523,14 +2523,17 @@ is not a read, a `TableRelation` target is not a write.
   table is a candidate.
 - **Code review r1 (Fable) fixes.** A part whose page name starts with an object-kind word
   (`part(P; "Report Lines")`) is a page: the kind word is stripped only from a `RunObject`. A
-  column `X.Method` where `X` is no global (`Pic.HasValue`) names the host field `X`, under the
-  bare-name rule. `Recs[i].F` on an `array[n] of Record T` global names `T.F` (the lowerer reads
-  the subscript's array, the model the array's element type). A one-segment `TableRelation` to a
+  column `X.Method` where `X` binds a host field names that field, under the bare-name rule:
+  when `X` is no global (`Pic.HasValue`), and also when a global `X` exists (probe P1a: the
+  field wins in a page), so `X.HasValue` with a Blob field `X` and a global `X` is the field.
+  `Recs[i, j].F` on an `array[n] of Record T` global names `T.F` (the lowerer reads the
+  subscript's array and walks every index, the model the array's element type). A one-segment `TableRelation` to a
   table name two apps declare is a `table-ambiguous` candidate when one of them has the field in
   its key. A table's host lookup takes the real table, never an extension's stub. Every model
   assembly sets `NoImplicitWith` through one `settle_object_rows`. JSON: the
   `dependency-declarations` entry says "single-app, or no dependency" as the human text does, and
-  the `declaration-consumers-not-searched` reason's `kinds` is an array.
+  the `declaration-consumers-not-searched` reason's `kinds` is an array (the one list the
+  human phrase is joined from).
   `aldump --declared-refs-bytes <ws> [--low-mem]` prints the byte census below. Not changed:
   a split table field's shared body is still marked as in an `#if` arm as a whole (display only).
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
@@ -2573,11 +2576,14 @@ is not a read, a `TableRelation` target is not a write.
   +0.6 %), cold 3,842,030 -> 3,935,820 KiB (means, +2.4 %; one head run, 3,992,648, is an
   outlier); the parse phase +20-24 MiB (the kept dependency trees' rows). ENG-110 IR cache on
   disk 151,276,520 -> 156,631,322 bytes (+3.5 %). What is left is the kept trees' own copy
-  (`FULL` keeps every dependency tree). **Decision (owner question Q1, settled 2026-11-24 from
-  the owner's design mantra):** the rows are kept by default (principle 17) and no slim switch
-  is built now: at about +1 % resident memory, with the peak under the 8 GiB cross-app budget,
-  there is no measured need; an opt-in switch is added only when a measured memory limit asks
-  for it.
+  (`FULL` keeps every dependency tree). **Both stop-rule lines are passed:** the resident set
+  (refresh noop +1.06 % in round 2; noop +1.14 % and body edit +1.38 % in round 3, against 1 %)
+  and the cdo-speed peak-memory ratio (x1.026 against the spec's x1.01; one run, CLOCK-labelled,
+  under cdo-speed's own 1.10 limit). **The rows are kept anyway. Decision on question Q1, settled
+  2026-11-24 by the coordinator (kraken) applying the owner's principle 17, not by the owner
+  directly:** keep everything by default and build no slim switch now: at about +1 % resident
+  memory, with the peak under the 8 GiB cross-app budget, there is no measured need; an opt-in
+  switch is added only when a measured memory limit asks for it.
 - **The rest of spec §9.3, on the committed head `811957623` (one run each).** `scripts/cdo-speed`
   against `c6f61f04`: PASS (labelled CLOCK: the sides' clocks differed x0.74-0.85, so its CPU and
   wall ratios are not readable); peak memory 6,758 -> 6,936 MiB x1.026 (every server's VmHWM
@@ -2603,8 +2609,8 @@ is not a read, a `TableRelation` target is not a write.
 - **Fingerprints (`scripts/cdo-before-after c6f61f04 .`, on `d20132422` and again on
   `811957623` after the review r1 fixes).** 0 added, 0 removed, no detector moved (primary 2,306
   findings, `--scope all` 32,429), call-graph numbers unchanged.
-- **CDO census (`aldump --field-census`, `declaredReferencesByRole`) against the spec's §3 text
-  scan.** Workspace rows (resolved): columns 1,664 (1,257; the scan counted 1,669 columns, and a
+- **CDO census (`aldump --field-census`, `declaredReferencesByRole`, re-run on `ed40ebd72`, after
+  the review fixes) against the spec's §3 text scan.** Workspace rows (resolved): columns 1,664 (1,257; the scan counted 1,669 columns, and a
   column naming no identifier gives no row while one naming two gives two; the 5 were not traced
   one by one), request-page columns 84 (0: no CDO request page has a `SourceTable`; the scan
   said 86, not traced), CalcFormula sources 101
@@ -2616,9 +2622,16 @@ is not a read, a `TableRelation` target is not a write.
   request-page columns 1,962 (1,963), CalcFormula sources 2,285 (exact), filter values 4,903
   (= 4,798 + 78 + 27), TableRelation filter values 1,715 (exact), conditions 2,036 (the scan's
   1,949 if-branches: a condition may name several fields), link values 4,225 (4,226);
-  candidates `relation-key-field-not-decided` 379, `table-ambiguous` 167,
+  candidates `relation-key-field-not-decided` 379, `table-ambiguous` 961,
   `variable-type-not-resolved` 24, `target-reading-ambiguous` 15 (rare, so no namespace task),
-  `linked-page-not-resolved` 4, `linked-page-differs-by-arm` 3. No value was left unread. No
+  `linked-page-not-resolved` 4, `linked-page-differs-by-arm` 3. Against the census of
+  `868dd935b` (before the review fixes) the workspace numbers are unchanged; in the dependency
+  source resolved rows 73,203 -> 73,472 (columns 32,618 -> 32,868 and request-page columns 212
+  -> 230, link filters 5,114 -> 5,115), `table-ambiguous` 167 -> 961, rows naming no field
+  11,004 -> 9,941: the review fixes' shapes (`X.Method` on a host field, `Recs[i].F`, a part named
+  like a kind word, one-segment relations to a table name two apps declare), attributed by kind,
+  not traced row by row. No value was left
+  unread. No
   `SourceTable` on CDO (workspace or the 2,803 in the dependency source) is
   namespace-qualified, so the namespace-blind table lookup misreads none there.
 
