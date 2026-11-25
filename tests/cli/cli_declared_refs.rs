@@ -521,7 +521,11 @@ fn declared_refs_bytes_reports_each_holder_once() {
 /// "the Report Lines part"; reverted, passes.
 /// DISCRIMINATION (undeclared variable, finding 2): break: the resolver's
 /// `Variable`-with-no-global arm removed: fails at "Pic.HasValue"; reverted,
-/// passes.
+/// passes (run before the `binds_host_field` arm existed; that arm now also
+/// reaches `C2`).
+/// DISCRIMINATION (field before global, confirmation 5b, 2026-11-25): break:
+/// the `binds_host_field` arm removed: fails at "Pic.HasValue" (`C4` gone: read
+/// as field `HasValue` of the global's table); reverted, passes.
 /// DISCRIMINATION (array receiver, finding 3): break: the lowerer's subscript
 /// arm off (`array` always `None`): fails at "Recs[1].Name"; reverted, passes.
 /// Break: the model's `array[n] of` element-type strip off: fails at
@@ -572,6 +576,14 @@ page 50303 "RV Card"
     var
         Recs: array[2] of Record "RV Line";
 }
+
+page 50304 "RV Card2"
+{
+    SourceTable = "RV Item";
+    layout { area(Content) { field(C4; Pic.HasValue) { } } }
+    var
+        Pic: Record "RV Line";
+}
 "#;
     std::fs::write(tmp.path().join("src/RV.al"), al).unwrap();
     std::fs::write(
@@ -597,7 +609,15 @@ page 50303 "RV Card"
         one("P1"),
         "the Report Lines part"
     );
-    assert_eq!(holders("RV Item", "Pic"), one("C2"), "Pic.HasValue");
+    // `RV Card2` also declares a global `Pic`: the host field wins (P1a).
+    assert_eq!(
+        holders("RV Item", "Pic"),
+        [
+            ("C2".to_string(), String::new()),
+            ("C4".to_string(), String::new())
+        ],
+        "Pic.HasValue"
+    );
     assert_eq!(
         holders("RV Line", "Name"),
         // Rows sort by object display: `Page "RV Card"` before `Page "Report Lines"`.

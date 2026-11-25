@@ -562,9 +562,7 @@
       {
         "kind": "declaration-consumers-not-searched",
         "kinds": [
-          "report columns and links",
-          "query columns and links",
-          "XMLport columns",
+          "report, query and XMLport columns and links",
           "table views",
           "field groups",
           "DataCaptionFields",

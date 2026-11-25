@@ -6771,7 +6771,7 @@ fn render_field_touches(
         format!(
             "declaration-level consumers are listed apart (declared references below); not \
              searched: {}",
-            super::declared_refs::KINDS_NOT_SEARCHED
+            super::declared_refs::kinds_not_searched()
         ),
     )];
     if cross_app {
@@ -7209,7 +7209,7 @@ fn render_field_touches(
     human.push_str(&format!(
         "  not a complete rename inventory: {} are not searched (the compiler finds them); keys \
          holding the field are listed above\n",
-        super::declared_refs::KINDS_NOT_SEARCHED
+        super::declared_refs::kinds_not_searched()
     ));
     // Output validation §8.2 (F54): what each tag on a site row means, for
     // the tags the rows carry, printed once under the first row.

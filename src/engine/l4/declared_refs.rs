@@ -504,6 +504,13 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
             },
             _ => Host::None,
         };
+        // A bare `name` binds a field of the host table (whatever field is asked):
+        // the host table has one and the app does not list `NoImplicitWith`.
+        let binds_host_field = |name: &str| -> bool {
+            !d.no_implicit_with
+                && matches!(&host, Host::Arms(looks)
+                    if looks.iter().any(|l| matches!(l, Lookup::One(t) if has_field(t, name))))
+        };
         // Field `name` of the host table (spec §4.2.1, §4.2.4).
         let on_host = |name: &str, bare: bool| -> Verdict {
             if !ask.names_f(name) || (bare && d.no_implicit_with) {
@@ -547,9 +554,12 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     continue;
                 }
                 RefTarget::Host { field: name, bare } => on_host(name, *bare),
-                // No global or dataitem of that name: `V` itself is a bare name of
-                // the host table (`Pic.HasValue` names the field `Pic`; a method
-                // follows it), under the bare-name rule (review r1, finding 2).
+                // `V` binds a host field before a global of that name (probe P1a,
+                // the bare-name rule; `Pic.HasValue` with a Blob field `Pic` and a
+                // global `Pic`), or there is no global or dataitem `V` at all: `V`
+                // itself names the host field and a method follows it (review r1,
+                // finding 2 and confirmation 5b).
+                RefTarget::Variable { var, .. } if binds_host_field(var) => on_host(var, true),
                 RefTarget::Variable { var, .. }
                     if r.var_tables.is_empty() && !matches!(on_host(var, true), Verdict::No) =>
                 {
@@ -814,21 +824,22 @@ pub const DECLARED_KINDS: &[&str] = &[
     "link-value",
 ];
 
-/// The declared kinds the first landing does not search (spec §3.2, card F1).
-pub const KINDS_NOT_SEARCHED: &str = "report, query and XMLport columns and links, table views, \
-     field groups, DataCaptionFields, SumIndexFields, CaptionClass";
-
-/// [`KINDS_NOT_SEARCHED`] as a list (the JSON `kinds` arrays).
+/// The declared kinds the first landing does not search (spec §3.2, card F1): the
+/// JSON `kinds` arrays; [`kinds_not_searched`] is the same list as text.
 pub const KINDS_NOT_SEARCHED_LIST: &[&str] = &[
-    "report columns and links",
-    "query columns and links",
-    "XMLport columns",
+    "report, query and XMLport columns and links",
     "table views",
     "field groups",
     "DataCaptionFields",
     "SumIndexFields",
     "CaptionClass",
 ];
+
+/// [`KINDS_NOT_SEARCHED_LIST`] as one phrase (the human texts, the `what` words).
+#[must_use]
+pub fn kinds_not_searched() -> String {
+    KINDS_NOT_SEARCHED_LIST.join(", ")
+}
 
 /// The `notSearched` entries of the declared section, also appended to
 /// `payload.search.notSearched` (spec §5.1). `cross_app`: dependency source is
@@ -837,7 +848,7 @@ pub const KINDS_NOT_SEARCHED_LIST: &[&str] = &[
 pub fn not_searched_entries(search: &DeclSearch, cross_app: bool) -> Vec<Value> {
     let mut v = vec![json!({
         "kind": "declared-kinds-not-searched",
-        "what": KINDS_NOT_SEARCHED,
+        "what": kinds_not_searched(),
     })];
     if !cross_app {
         v.push(json!({
@@ -1028,7 +1039,7 @@ pub fn search_words(a: &DeclAnswer<'_>, cross_app: bool) -> (String, String) {
             )
         ));
     }
-    not.push(KINDS_NOT_SEARCHED.to_string());
+    not.push(kinds_not_searched());
     if s.not_read > 0 {
         not.push(format!("{} not read", n(s.not_read, "value", "values")));
     }

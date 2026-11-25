@@ -528,3 +528,27 @@ fn an_if_group_as_then_relation_keeps_the_condition() {
         ]
     );
 }
+
+/// Code review r1 (finding 3, confirmation 5c): `Recs[i, j].F` names field `F`
+/// of the array variable `Recs`, and every index is an expression of its own.
+///
+/// DISCRIMINATION (2026-11-25): break: only the first index walked (the loop
+/// over the subscript's children `take(2)`: the array and one index): fails here
+/// (`Rec.B`'s row gone); reverted, passes.
+#[test]
+fn a_subscripted_receiver_walks_every_index() {
+    let src = r#"page 50000 P
+{
+    SourceTable = T;
+    layout { area(Content) { field(X; Recs[Rec.A, Rec.B].Name) { } } }
+}
+"#;
+    assert_eq!(
+        rows(src),
+        vec![
+            "column host:A X [in-expression] @4:43",
+            "column host:B X [in-expression] @4:50",
+            "column var:Recs.Name X [variable] @4:38",
+        ]
+    );
+}

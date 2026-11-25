@@ -797,20 +797,19 @@ impl<'s> Walk<'s> {
                 let is_name = |n: RawNode| {
                     matches!(n.kind(), RawKind::Identifier | RawKind::QuotedIdentifier)
                 };
-                // `Recs[i].F`: field `F` of the array variable `Recs`; the index is
-                // an expression of its own (review r1, finding 3).
-                let index = (obj.kind() == RawKind::SubscriptExpression)
-                    .then(|| obj.field(FieldName::Index))
-                    .flatten();
-                let array = index.and_then(|i| {
-                    structural_children(obj)
-                        .into_iter()
-                        .find(|c| c.byte_range() != i.byte_range())
-                        .filter(|b| is_name(*b))
-                });
-                let obj = match (array, index) {
-                    (Some(base), Some(i)) => {
-                        self.column(i, kind, false, in_call, ctx);
+                // `Recs[i, j].F`: field `F` of the array variable `Recs`; each
+                // index is an expression of its own (review r1, finding 3).
+                let array = (obj.kind() == RawKind::SubscriptExpression)
+                    .then(|| obj.field(FieldName::Object))
+                    .flatten()
+                    .filter(|b| is_name(*b));
+                let obj = match array {
+                    Some(base) => {
+                        for i in structural_children(obj) {
+                            if i.byte_range() != base.byte_range() {
+                                self.column(i, kind, false, in_call, ctx);
+                            }
+                        }
                         base
                     }
                     _ if is_name(obj) => obj,
