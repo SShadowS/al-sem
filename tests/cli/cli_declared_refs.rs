@@ -476,6 +476,120 @@ fn no_implicit_with_bare_name_gives_no_row() {
     }
 }
 
+/// Review sol r1, findings 2 and 3. A column receiver that names a source-table
+/// field in one `#if` arm and a global in the other is a candidate for both
+/// (`source-table-differs-by-arm`), never dropped on one side; `(Rec).F` and
+/// `(V).F` report what `Rec.F` and `V.F` report.
+///
+/// DISCRIMINATION (per-arm precedence, finding 2, 2026-11-25): break: the
+/// multi-arm `Variable` case reads only the first arm (`arm(&looks[0])` for
+/// every arm count): fails at "PA G.HasValue" (no row); reverted, passes.
+/// DISCRIMINATION (parentheses, finding 3, 2026-11-25): break: the lowerer's
+/// parenthesis unwrap removed: fails at "(Rec).Code" (`C6` gone); reverted,
+/// passes.
+#[test]
+fn arm_precedence_and_parenthesized_receivers() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+    let al = r#"table 50310 "PA Item"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Pic; Media) { }
+    }
+    keys { key(PK; Code) { } }
+}
+
+table 50311 "PA Other"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50312 "PA G"
+{
+    fields
+    {
+        field(1; Id; Code[20]) { }
+        field(2; HasValue; Boolean) { }
+    }
+    keys { key(PK; Id) { } }
+}
+
+page 50313 "PA Arms"
+{
+#if X
+    SourceTable = "PA Item";
+#else
+    SourceTable = "PA Other";
+#endif
+    layout { area(Content) { field(C5; Pic.HasValue) { } } }
+    var
+        Pic: Record "PA G";
+}
+
+page 50314 "PA Paren"
+{
+    SourceTable = "PA Item";
+    layout
+    {
+        area(Content)
+        {
+            field(C6; (Rec).Code) { }
+            field(C7; (V).Code) { }
+            field(C8; Rec.Code) { }
+            field(C9; V.Code) { }
+        }
+    }
+    var
+        V: Record "PA Other";
+}
+"#;
+    std::fs::write(tmp.path().join("src/PA.al"), al).unwrap();
+    std::fs::write(
+        tmp.path().join("app.json"),
+        r#"{"id":"16316316-0000-4000-8000-0000000001d1","name":"PA","publisher":"DR","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    let rows_of = |table: &str, field: &str| -> Vec<(String, String, String)> {
+        let p = touches(tmp.path(), table, field, &[]);
+        rows(&p)
+            .iter()
+            .map(|r| {
+                (
+                    r["holder"].as_str().unwrap().to_string(),
+                    r["via"].as_str().unwrap_or("").to_string(),
+                    r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect()
+    };
+    let row =
+        |h: &str, via: &str, reason: &str| (h.to_string(), via.to_string(), reason.to_string());
+    let arms = "source-table-differs-by-arm";
+    assert_eq!(
+        rows_of("PA G", "HasValue"),
+        [row("C5", "variable", arms)],
+        "PA G.HasValue"
+    );
+    assert_eq!(
+        rows_of("PA Item", "Pic"),
+        [row("C5", "variable", arms)],
+        "PA Item.Pic"
+    );
+    assert_eq!(
+        rows_of("PA Item", "Code"),
+        [row("C6", "rec", ""), row("C8", "rec", "")],
+        "(Rec).Code"
+    );
+    assert_eq!(
+        rows_of("PA Other", "Code"),
+        [row("C7", "variable", ""), row("C9", "variable", "")],
+        "(V).Code"
+    );
+}
+
 /// `aldump --declared-refs-bytes` (the byte census behind the CHANGELOG's
 /// figures): one JSON document; with no dependency the workspace trees hold the
 /// rows and the row cache and the model share them (no second copy).
@@ -521,11 +635,12 @@ fn declared_refs_bytes_reports_each_holder_once() {
 /// "the Report Lines part"; reverted, passes.
 /// DISCRIMINATION (undeclared variable, finding 2): break: the resolver's
 /// `Variable`-with-no-global arm removed: fails at "Pic.HasValue"; reverted,
-/// passes (run before the `binds_host_field` arm existed; that arm now also
+/// passes (run before the field-before-global rule existed; that rule now also
 /// reaches `C2`).
-/// DISCRIMINATION (field before global, confirmation 5b, 2026-11-25): break:
-/// the `binds_host_field` arm removed: fails at "Pic.HasValue" (`C4` gone: read
-/// as field `HasValue` of the global's table); reverted, passes.
+/// DISCRIMINATION (field before global, confirmation 5b, 2026-11-25; re-run on
+/// the per-arm form after sol r1): break: the arm closure's `binds` forced
+/// false: fails at "Pic.HasValue" (`C4` gone: read as field `HasValue` of the
+/// global's table); reverted, passes.
 /// DISCRIMINATION (array receiver, finding 3): break: the lowerer's subscript
 /// arm off (`array` always `None`): fails at "Recs[1].Name"; reverted, passes.
 /// Break: the model's `array[n] of` element-type strip off: fails at
@@ -708,7 +823,21 @@ table 50182 "Dep Twin"
 
 table 50183 "Ws Rel"
 {
-    fields { field(1; R; Code[10]) { TableRelation = "Dep Twin"; } }
+    fields
+    {
+        field(1; R; Code[10]) { TableRelation = "Dep Twin"; }
+        field(2; R2; Code[10]) { TableRelation = "Dep Twin".K where(Active = const(true)); }
+    }
+}
+
+table 50184 K
+{
+    fields
+    {
+        field(1; Id; Code[10]) { }
+        field(2; Active; Boolean) { }
+    }
+    keys { key(PK; Id) { } }
 }
 
 pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
@@ -787,7 +916,33 @@ pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
     // match); reverted, passes.
     // DISCRIMINATION (one-segment ambiguous relation, review r1 finding 4,
     // 2026-11-24): break: the `(false, false)` arm's `read_a` candidate
-    // removed: fails here (the `R` row is gone); reverted, passes.
+    // removed: fails here (the `R` row is gone); reverted, passes. (Since sol r1
+    // an ambiguous table reading is in play, so this shape reaches `read_a`'s
+    // `Ambiguous` arm through `(true, false)`.)
+    //
+    // `"Dep Twin".K where(Active = …)` (sol r1, finding 1): read as the table
+    // `K` (key `Id`) or as field `K` of the twice-declared `"Dep Twin"`; both
+    // readings are in play, so the target and its filter are candidates for
+    // both, never a confirmed `K.Id` / `K.Active`.
+    //
+    // DISCRIMINATION (sol r1 finding 1, 2026-11-25): break: `readings` treats
+    // an ambiguous lookup as a failed reading again (`b_ok` only for one
+    // table): fails at "R2 on K.Id" (a confirmed match); reverted, passes.
+    let cand = |table: &str, field: &str| -> Vec<(String, String)> {
+        let p = touches(tmp.path(), table, field, &[]);
+        rows(&p)
+            .iter()
+            .map(|r| {
+                (
+                    r["holder"].as_str().unwrap().to_string(),
+                    r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect()
+    };
+    let r2 = || vec![("R2".to_string(), "target-reading-ambiguous".to_string())];
+    assert_eq!(cand("50184", "Id"), r2(), "R2 on K.Id");
+    assert_eq!(cand("50184", "Active"), r2(), "R2's filter on K.Active");
     let p = touches(tmp.path(), "50182", "K", &[]);
     let twin: Vec<(&str, &str)> = rows(&p)
         .iter()
@@ -800,7 +955,11 @@ pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
         .collect();
     assert_eq!(
         twin,
-        [("TwinK", "table-ambiguous"), ("R", "table-ambiguous")]
+        [
+            ("TwinK", "table-ambiguous"),
+            ("R", "table-ambiguous"),
+            ("R2", "target-reading-ambiguous")
+        ]
     );
     // Single-app: the workspace's rows only, and the dependency objects named.
     let p = touches(tmp.path(), "Ws Flag", "Entry No.", &["--single-app"]);

@@ -141,6 +141,8 @@ struct Tables<'m> {
     by_name: HashMap<String, Vec<&'m ModelTable>>,
     by_number: HashMap<i64, Vec<&'m ModelTable>>,
     stub_names: BTreeSet<String>,
+    /// By id, a real table before an extension's stub of it.
+    by_id: HashMap<&'m str, &'m ModelTable>,
 }
 
 impl<'m> Tables<'m> {
@@ -148,9 +150,8 @@ impl<'m> Tables<'m> {
         let mut by_name: HashMap<String, Vec<&ModelTable>> = HashMap::new();
         let mut by_number: HashMap<i64, Vec<&ModelTable>> = HashMap::new();
         let mut stub_names = BTreeSet::new();
-        let mut real: Vec<&ModelTable> = table_by_id_preferring_real(&model.workspace.tables)
-            .into_values()
-            .collect();
+        let by_id = table_by_id_preferring_real(&model.workspace.tables);
+        let mut real: Vec<&ModelTable> = by_id.values().copied().collect();
         real.sort_by(|a, b| a.id.cmp(&b.id));
         for t in real {
             if t.is_extension_stub {
@@ -164,6 +165,7 @@ impl<'m> Tables<'m> {
             by_name,
             by_number,
             stub_names,
+            by_id,
         }
     }
 
@@ -291,39 +293,64 @@ fn target_table<'m>(
             Lookup::None(String::new())
         });
     }
-    let a = tables.lookup(&segments[n - 1]);
-    let b = (n >= 2).then(|| tables.lookup(&segments[n - 2]));
-    let a_ok = matches!(a, Lookup::One(_));
-    let b_ok = matches!(&b, Some(Lookup::One(t)) if has_field(t, &segments[n - 1]));
+    let Readings { a, b, a_ok, b_ok } = readings(tables, segments);
     match (a_ok, b_ok) {
         // The `T.F` reading fails only on T's field list: with a package not
         // loaded, that list may be incomplete (spec §4.4).
-        (true, false) if incomplete && matches!(b, Some(Lookup::One(_))) => {
-            let names = [&a, b.as_ref().expect("one")]
-                .iter()
-                .filter_map(|l| match l {
-                    Lookup::One(t) => Some(t.name.clone()),
-                    _ => None,
-                })
-                .collect();
-            Err((DeclCandidate::FieldListIncomplete, names))
-        }
+        (true, false) if incomplete && matches!(b, Some(Lookup::One(_))) => Err((
+            DeclCandidate::FieldListIncomplete,
+            lookup_names(&[&a, b.as_ref().expect("one")]),
+        )),
         (true, false) => Ok(a),
         (false, true) => Ok(b.expect("b_ok")),
-        (true, true) => {
-            let names = [&a, b.as_ref().expect("b_ok")]
-                .iter()
-                .filter_map(|l| match l {
-                    Lookup::One(t) => Some(t.name.clone()),
-                    _ => None,
-                })
-                .collect();
-            Err((DeclCandidate::TargetReadingAmbiguous, names))
-        }
+        (true, true) => Err((
+            DeclCandidate::TargetReadingAmbiguous,
+            lookup_names(&[&a, b.as_ref().expect("b_ok")]),
+        )),
         // Neither reading resolves: `T.F`'s table lookup (else the table
         // reading's) says why.
         (false, false) => Ok(b.unwrap_or(a)),
     }
+}
+
+/// The two readings of a dotted `count` / `exist` / `TableRelation` target (spec
+/// §4.2.2), decided by this one function for the target's row and its `where`
+/// rows alike: A, every segment names a table (its last); B, all but the last
+/// name a table (its next-to-last) and the last is that table's field. A reading
+/// is in play when its lookup is one table or a set two apps declare (for B, one
+/// of them with the field): an ambiguous lookup is never a failed reading (review
+/// sol r1, finding 1).
+struct Readings<'m> {
+    a: Lookup<'m>,
+    b: Option<Lookup<'m>>,
+    a_ok: bool,
+    b_ok: bool,
+}
+
+fn readings<'m>(tables: &Tables<'m>, segments: &[Box<str>]) -> Readings<'m> {
+    let n = segments.len();
+    let last = &segments[n - 1];
+    let a = tables.lookup(last);
+    let b = (n >= 2).then(|| tables.lookup(&segments[n - 2]));
+    let a_ok = matches!(a, Lookup::One(_) | Lookup::Ambiguous(_));
+    let b_ok = match &b {
+        Some(Lookup::One(t)) => has_field(t, last),
+        Some(Lookup::Ambiguous(ts)) => ts.iter().any(|t| has_field(t, last)),
+        _ => false,
+    };
+    Readings { a, b, a_ok, b_ok }
+}
+
+/// Every table name the lookups hold.
+fn lookup_names(looks: &[&Lookup<'_>]) -> Vec<String> {
+    looks
+        .iter()
+        .flat_map(|l| match l {
+            Lookup::One(t) => vec![t.name.clone()],
+            Lookup::Ambiguous(ts) => ts.iter().map(|t| t.name.clone()).collect(),
+            _ => Vec::new(),
+        })
+        .collect()
 }
 
 /// Every declared reference to `field` of `table` in `model`.
@@ -477,14 +504,8 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
             continue;
         };
         let host: Host<'m> = match o.object_type.as_str() {
-            // The real table, never an extension's stub of it.
-            "Table" => match model
-                .workspace
-                .tables
-                .iter()
-                .filter(|t| t.id == o.id)
-                .min_by_key(|t| t.is_extension_stub)
-            {
+            // The real table, never an extension's stub of it (one index lookup).
+            "Table" => match tables.by_id.get(o.id.as_str()) {
                 Some(t) => Host::Arms(vec![Lookup::One(t)]),
                 None => arms(vec![o.name.clone()]),
             },
@@ -506,10 +527,8 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
         };
         // A bare `name` binds a field of the host table (whatever field is asked):
         // the host table has one and the app does not list `NoImplicitWith`.
-        let binds_host_field = |name: &str| -> bool {
-            !d.no_implicit_with
-                && matches!(&host, Host::Arms(looks)
-                    if looks.iter().any(|l| matches!(l, Lookup::One(t) if has_field(t, name))))
+        let binds_host_field_in = |look: &Lookup<'_>, name: &str| -> bool {
+            !d.no_implicit_with && matches!(look, Lookup::One(t) if has_field(t, name))
         };
         // Field `name` of the host table (spec §4.2.1, §4.2.4).
         let on_host = |name: &str, bare: bool| -> Verdict {
@@ -559,16 +578,14 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                 // global `Pic`), or there is no global or dataitem `V` at all: `V`
                 // itself names the host field and a method follows it (review r1,
                 // finding 2 and confirmation 5b).
-                RefTarget::Variable { var, .. } if binds_host_field(var) => on_host(var, true),
-                RefTarget::Variable { var, .. }
-                    if r.var_tables.is_empty() && !matches!(on_host(var, true), Verdict::No) =>
-                {
-                    on_host(var, true)
-                }
-                RefTarget::Variable { field: name, .. } => {
-                    if !ask.names_f(name) {
-                        Verdict::No
-                    } else {
+                // The precedence is decided per source-table arm, then the arms
+                // combine as a host field's do (review sol r1, finding 2).
+                RefTarget::Variable { var, field: name } => {
+                    // Field `name` of the global's (or dataitem's) table.
+                    let var_reading = || -> Verdict {
+                        if !ask.names_f(name) {
+                            return Verdict::No;
+                        }
                         let distinct: BTreeSet<Option<String>> = r
                             .var_tables
                             .iter()
@@ -582,6 +599,44 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             },
                             _ => Verdict::Candidate(DeclCandidate::VariableTypeNotResolved, vec![]),
                         }
+                    };
+                    // One arm (one source table): `V` binds that table's field
+                    // before a global of that name; with no global `V` the bare
+                    // name `V` is read on the table; else the global's table.
+                    let arm = |look: &Lookup<'m>| -> Verdict {
+                        let binds = binds_host_field_in(look, var);
+                        if binds || r.var_tables.is_empty() {
+                            let v = if ask.names_f(var) && !d.no_implicit_with {
+                                ask.judge(look, var)
+                            } else {
+                                Verdict::No
+                            };
+                            if binds || v != Verdict::No {
+                                return v;
+                            }
+                        }
+                        var_reading()
+                    };
+                    match &host {
+                        Host::Arms(looks) if looks.len() == 1 => arm(&looks[0]),
+                        Host::Arms(looks) => {
+                            let vs: Vec<Verdict> = looks.iter().map(arm).collect();
+                            if vs.iter().all(|v| matches!(v, Verdict::Match { .. })) {
+                                Verdict::Match { implied: false }
+                            } else if vs.iter().all(|v| *v == Verdict::No) {
+                                Verdict::No
+                            } else {
+                                Verdict::Candidate(
+                                    DeclCandidate::SourceTableDiffersByArm,
+                                    lookup_names(&looks.iter().collect::<Vec<_>>()),
+                                )
+                            }
+                        }
+                        // No source table decided.
+                        _ if r.var_tables.is_empty() && on_host(var, true) != Verdict::No => {
+                            on_host(var, true)
+                        }
+                        _ => var_reading(),
                     }
                 }
                 RefTarget::Dotted { segments } => {
@@ -596,11 +651,8 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         }
                     } else {
                         let is_relation = r.row.kind == DeclRefKind::TableRelationTarget;
-                        let a = tables.lookup(&segments[n - 1]);
-                        let b = (n >= 2).then(|| tables.lookup(&segments[n - 2]));
-                        let a_ok = matches!(a, Lookup::One(_));
-                        let b_ok =
-                            matches!(&b, Some(Lookup::One(t)) if has_field(t, &segments[n - 1]));
+                        // The same decision as the `where` rows' (`target_table`).
+                        let Readings { a, b, a_ok, b_ok } = readings(&tables, segments);
                         // Reading A: the target is a table (a relation: its key).
                         let read_a = |a: &Lookup<'m>| match a {
                             Lookup::One(t) if is_relation => ask.primary_key(t),
@@ -637,13 +689,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                                     Verdict::No => Verdict::No,
                                     _ => Verdict::Candidate(
                                         DeclCandidate::FieldListIncomplete,
-                                        [&a, b.as_ref().expect("one")]
-                                            .iter()
-                                            .filter_map(|l| match l {
-                                                Lookup::One(t) => Some(t.name.clone()),
-                                                _ => None,
-                                            })
-                                            .collect(),
+                                        lookup_names(&[&a, b.as_ref().expect("one")]),
                                     ),
                                 }
                             }
@@ -655,14 +701,10 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                                 if matches!(va, Verdict::No) && matches!(vb, Verdict::No) {
                                     Verdict::No
                                 } else {
-                                    let names = [&a, b.as_ref().expect("b_ok")]
-                                        .iter()
-                                        .filter_map(|l| match l {
-                                            Lookup::One(t) => Some(t.name.clone()),
-                                            _ => None,
-                                        })
-                                        .collect();
-                                    Verdict::Candidate(DeclCandidate::TargetReadingAmbiguous, names)
+                                    Verdict::Candidate(
+                                        DeclCandidate::TargetReadingAmbiguous,
+                                        lookup_names(&[&a, b.as_ref().expect("b_ok")]),
+                                    )
                                 }
                             }
                             // The table reading is ambiguous or a stub's: a candidate.

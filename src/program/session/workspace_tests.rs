@@ -289,6 +289,79 @@ fn model_fingerprint_sees_background_starts_and_loaded_only_tables() {
 
 const DR_TABLE: &str = "table 50170 \"SR Item\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Other; Code[20]) { }\n        field(3; Rel; Code[20]) { TableRelation = \"SR Item\".Code; }\n    }\n}\n";
 const DR_PAGE: &str = "page 50171 \"SR Card\"\n{\n    SourceTable = \"SR Item\";\n    layout { area(Content) { field(C1; Rec.Code) { } } }\n}\n";
+const DR_DEP_TABLE: &str = "table 70171 \"SR Dep\"\n{\n    fields\n    {\n        field(1; K; Code[20]) { TableRelation = \"SR Dep\".K; }\n    }\n}\n";
+
+/// ENG-163 (review sol r1, finding 4): the declared rows stay ONE allocation
+/// across refreshes. A refresh that changes nothing of a file hands the next
+/// model the same `ModelDeclRows` (the row cache's), for a workspace object
+/// and a source dependency's object alike; an edit to the page replaces only
+/// the page's rows. Every model is held while the next is built, so a freed
+/// address cannot be reused and pass for sharing.
+///
+/// DISCRIMINATION (2026-11-25): `CachedFile::rows_for` deep-copying every
+/// reused object's rows into a fresh `Arc`: both modes fail at "an unrelated
+/// edit shares every object's rows"; reverted, passes.
+fn declared_rows_stay_shared_across_refreshes(mode: MemoryMode) {
+    use std::collections::BTreeMap;
+    let ws = Ws::new(&[
+        ("Callee.Codeunit.al", CALLEE),
+        ("SrItem.Table.al", DR_TABLE),
+        ("SrCard.Page.al", DR_PAGE),
+    ]);
+    ws.write_dep(&[
+        ("src/DepLib.Codeunit.al", DEP_LIB),
+        ("src/SrDep.Table.al", DR_DEP_TABLE),
+    ]);
+    let mut s = WorkspaceSession::with_mode(mode);
+    let model = |s: &mut WorkspaceSession| {
+        let inputs = ws.inputs();
+        let program = s.refresh_program(&inputs);
+        s.refresh_model(program, &inputs, false, AssemblyNeeds::RULES)
+            .expect("session model")
+    };
+    let ptrs = |m: &CrossAppProgram| -> BTreeMap<String, usize> {
+        m.resolved
+            .workspace
+            .objects
+            .iter()
+            .filter_map(|o| {
+                let d = o.declared_refs.as_deref()?;
+                Some((o.name.clone(), Arc::as_ptr(&d.rows) as usize))
+            })
+            .collect()
+    };
+    let m1 = model(&mut s);
+    let p1 = ptrs(&m1);
+    assert_eq!(
+        p1.keys().collect::<Vec<_>>(),
+        ["SR Card", "SR Dep", "SR Item"],
+        "precondition: workspace and dependency objects carry rows"
+    );
+    ws.edit(
+        "Callee.Codeunit.al",
+        "        exit(X);",
+        "        X += 1;\n        exit(X);",
+    );
+    let m2 = model(&mut s);
+    assert_eq!(
+        ptrs(&m2),
+        p1,
+        "an unrelated edit shares every object's rows"
+    );
+    ws.edit("SrCard.Page.al", "Rec.Code", "Rec.Other");
+    let m3 = model(&mut s);
+    let p3 = ptrs(&m3);
+    assert_ne!(
+        p3["SR Card"], p1["SR Card"],
+        "the edited page's rows are new"
+    );
+    assert_eq!(p3["SR Item"], p1["SR Item"], "the table's rows stay shared");
+    assert_eq!(
+        p3["SR Dep"], p1["SR Dep"],
+        "the dependency's rows stay shared"
+    );
+    drop((m1, m2, m3));
+}
 
 /// ENG-163 (spec §7, "Incremental session"): after a column edit and a
 /// `TableRelation` edit the refreshed model carries the new declared references (the model text prints each object's
@@ -1992,4 +2065,5 @@ in_both_modes!(
     dependency_text_is_extracted_once_per_package,
     background_starts_and_loaded_only_tables_follow_edits,
     declared_refs_follow_column_and_relation_edits,
+    declared_rows_stay_shared_across_refreshes,
 );

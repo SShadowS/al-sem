@@ -797,6 +797,15 @@ impl<'s> Walk<'s> {
                 let is_name = |n: RawNode| {
                     matches!(n.kind(), RawKind::Identifier | RawKind::QuotedIdentifier)
                 };
+                // `(Rec).F`, `((V)).F`: the parentheses change nothing (review sol
+                // r1, finding 3).
+                let mut obj = obj;
+                while obj.kind() == RawKind::ParenthesizedExpression {
+                    match structural_children(obj).into_iter().next() {
+                        Some(inner) => obj = inner,
+                        None => break,
+                    }
+                }
                 // `Recs[i, j].F`: field `F` of the array variable `Recs`; each
                 // index is an expression of its own (review r1, finding 3).
                 let array = (obj.kind() == RawKind::SubscriptExpression)

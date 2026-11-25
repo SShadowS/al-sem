@@ -200,20 +200,25 @@ pub struct ModelDeclaredRef<'a> {
 }
 
 impl ModelDeclRows {
-    /// Every row with its site, in document order.
+    /// Every row with its site, in document order. `var_tables` is sorted by row
+    /// index (projected in row order), so it is walked once beside the rows.
     pub fn iter(&self) -> impl Iterator<Item = ModelDeclaredRef<'_>> {
+        let mut vars = self.var_tables.iter().peekable();
         self.refs
             .iter()
             .zip(self.anchors.iter())
             .enumerate()
-            .map(|(i, (row, anchor))| ModelDeclaredRef {
-                row,
-                anchor,
-                var_tables: self
-                    .var_tables
-                    .iter()
-                    .find(|(j, _)| *j as usize == i)
-                    .map_or(&[][..], |(_, t)| t),
+            .map(move |(i, (row, anchor))| {
+                let var_tables = if vars.peek().is_some_and(|(j, _)| *j as usize == i) {
+                    &vars.next().expect("peeked").1[..]
+                } else {
+                    &[][..]
+                };
+                ModelDeclaredRef {
+                    row,
+                    anchor,
+                    var_tables,
+                }
             })
     }
 
