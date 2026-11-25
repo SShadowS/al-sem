@@ -2630,7 +2630,13 @@ is not a read, a `TableRelation` target is not a write.
   -> 230, link filters 5,114 -> 5,115), `table-ambiguous` 167 -> 961, rows naming no field
   11,004 -> 9,941: the review fixes' shapes (`X.Method` on a host field, `Recs[i].F`, a part named
   like a kind word, one-segment relations to a table name two apps declare), attributed by kind,
-  not traced row by row. No value was left
+  not traced row by row. The `table-ambiguous` rise is real ambiguity, not a resolver
+  regression: 8 table names are declared by both Base Application and Business Foundation
+  (No. Series, No. Series Line, No. Series Relationship, No. Series Tenant, Reason Code, Return
+  Reason, Source Code, Source Code Setup), and exactly 794 one-segment TableRelation targets name
+  them (= 961 - 167); a 15-row sample was all of that shape. These are the tables of ENG-194 (the
+  model binds a table name last-wins); ENG-194 decides them, and these candidates resolve then.
+  No value was left
   unread. No
   `SourceTable` on CDO (workspace or the 2,803 in the dependency source) is
   namespace-qualified, so the namespace-blind table lookup misreads none there.
