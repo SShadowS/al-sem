@@ -2581,13 +2581,17 @@ is not a read, a `TableRelation` target is not a write.
 - **The rest of spec §9.3, on the committed head `811957623` (one run each).** `scripts/cdo-speed`
   against `c6f61f04`: PASS (labelled CLOCK: the sides' clocks differed x0.74-0.85, so its CPU and
   wall ratios are not readable); peak memory 6,758 -> 6,936 MiB x1.026 (every server's VmHWM
-  summed); the model build's instructions x1.0032 (IR cache warm), the rounds' x0.9998. The
-  session refresh again: cold +0.83 %, noop +1.14 %, body edit +1.38 %; `--snapshot-memory` cold
-  +1.5 %, warm +0.4 %. The `LIGHT` rule's cold dependency parse (spec §7): `aldump
-  --program-call-graph-stats` with an empty cache home and the IR cache off, user instructions
-  on the P-cores, two runs per side agreeing within 0.01 %: 172.98e9 -> 176.78e9, +2.2 %, over the
-  spec's 1 % accept line for an ungated lowering; the lowerer switch the spec names for that
-  case is not built in this change (open, with the coordinator).
+  summed; one run, CLOCK-labelled), beside the stage-A numbers above; the model build's
+  instructions x1.0032 (IR cache warm), the rounds' x0.9998. The session refresh again: cold
+  +0.83 %, noop +1.14 %, body edit +1.38 %; `--snapshot-memory` cold +1.5 %, warm +0.4 %.
+- **Deviation from spec §7: the `LIGHT` rule's lowerer switch is not built.** The cold dependency
+  parse (`aldump --program-call-graph-stats` with an empty cache home and the IR cache off, user
+  instructions on the P-cores) costs +2.20 %: 172.98e9 -> 176.78e9, two runs per side agreeing
+  within 0.01 %, over the spec's 1 % accept line for an ungated lowering. Not built because the
+  cost is a cache miss only (with the IR cache warm the model build is x1.0032 and the rounds
+  x0.9998), and the settled rule for this task is no slim switch until a measured limit asks for
+  one; a +2.2 % cold-parse cost is not such a limit. It would be added, as a `BuildProfile` field
+  joining the IR cache key, if a measured cold-start budget asks for it.
 - **Ten sampled CDO fields (spec §9.2), hand counts written first.** Nine equal the hand count
   in rows and kinds (CalcFormula sources, page columns, a column commented out giving none, a
   workspace table-extension field on a Base Application table shown by three pages, a field
