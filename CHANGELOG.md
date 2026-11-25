@@ -2509,7 +2509,7 @@ is not a read, a `TableRelation` target is not a write.
   `dependency-declarations` and `declarations-not-read`. The code consumers' `not searched`
   sentence and `not a complete rename inventory` name only what is still not searched.
 - **Where the rows live.** The lowerer records each reference as written
-  (`ObjectDecl::declared_refs`, `request_page_tables`); model assembly copies them onto
+  (`ObjectDecl::declared_refs`, `request_page_tables`); model assembly shares them onto
   `ModelObject::declared_refs` for every source object (workspace and, cross-app, every object
   of a required dependency source app), and the session's row cache keeps them with the other
   projected rows. The pack is untouched (`PACK_SCHEMA` stays 24); the IR cache's format moves
@@ -2536,6 +2536,18 @@ is not a read, a `TableRelation` target is not a write.
   human phrase is joined from).
   `aldump --declared-refs-bytes <ws> [--low-mem]` prints the byte census below. Not changed:
   a split table field's shared body is still marked as in an `#if` arm as a whole (display only).
+- **Code review sol r1 fixes.** A dotted `count` / `exist` / `TableRelation` target whose
+  `T.F` reading names a table two apps declare keeps that reading in play: with the table reading
+  also possible, the target and every `where` row are `target-reading-ambiguous` candidates (one
+  `readings` decision serves both), never a confirmed match on the other table. A column
+  receiver's precedence (`V.F`: a source-table field `V` before a global `V`) is decided per
+  `SourceTable` arm before the arms combine, so a receiver that is a field in one arm and a
+  global in the other is a `source-table-differs-by-arm` candidate on both readings. `(Rec).F`
+  and `(V).F` report what `Rec.F` and `V.F` report. A table object's host lookup uses the id
+  index, and a row's variable tables are walked once beside the rows (no per-row scan). The
+  session test now pins that an unrelated refresh hands the next model the same row allocation
+  (workspace and source dependency, both memory modes) and an edit replaces only the edited
+  file's.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for
