@@ -347,6 +347,14 @@ fn pure_global(r: &ModelRoutine, cs: &PCallSite, shadowed: &ShadowedBuiltins) ->
     {
         return false;
     }
+    // `Round(Number)` with the precision omitted asks the application for its default: it raises
+    // the platform's `"UI Helper Triggers".GetDefaultRoundingPrecision` and the System
+    // Application's `"Auto Format".OnReadRounding`, so AL code runs (sol r1; measured on BC 28.4,
+    // `/work/.al-sem/engine-notes/eng191-round/MEASURED.md`). With a precision it raises none,
+    // and no other listed function raises a hook (`.../eng191-pure/MEASURED.md`).
+    if n == "round" && cs.argument_texts.len() < 2 {
+        return false;
+    }
     PURE_GLOBALS.contains(&n.as_str()) || (n == "clear" && clears_no_object(r, cs))
 }
 

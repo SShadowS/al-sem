@@ -153,6 +153,26 @@ codeunit 50010 "PA"
         VFormat(R);
     end;
 
+    // sol r1 (BC 28.4, engine-notes/eng191-round): `Round` with its precision omitted raises
+    // GetDefaultRoundingPrecision and OnReadRounding, so AL code runs; with one it raises none.
+    procedure RootRoundDefault()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        VRoundDefault(R);
+    end;
+
+    procedure RootRoundPrecision()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        VRoundPrecision(R);
+    end;
+
     procedure RootMessage()
     var
         R: RecordRef;
@@ -264,6 +284,28 @@ codeunit 50010 "PA"
         Log.Insert();
     end;
 
+    local procedure VRoundDefault(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+        D: Decimal;
+    begin
+        D := Round(1.234);
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
+
+    local procedure VRoundPrecision(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+        D: Decimal;
+    begin
+        D := Round(1.234, 0.01);
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
+
     local procedure VMessage(var A: RecordRef)
     var
         Log: Record "PA Log";
@@ -334,7 +376,8 @@ fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
 /// `RootTempAfterClear` (`no`); `Clear` pure whatever its argument's type fails `RootClearPage`
 /// (`no`); a codeunit's own name shadowing program-wide (`in_object` read as `globals`) fails
 /// `RootStrSubstNo` (`yes`, `PA Other` declares `CopyStr`); a table's name shadowing only its own
-/// object fails `RootTableShadowed` (`no`). `RootWith` is held by the readers' own handling of a
+/// object fails `RootTableShadowed` (`no`). sol r1 (2026-11-25): `round` pure whatever its
+/// argument count fails `RootRoundDefault` (`no`). `RootWith` is held by the readers' own handling of a
 /// routine with a `with` (opaque to names), not by `pure_global`: a `with` check there made no row
 /// fail when removed, so it is not kept.
 #[test]
@@ -380,10 +423,16 @@ fn a_pure_platform_function_is_no_user_code_place() {
         "RootClearPage",
         "RootClearAll",
         "RootTableShadowed",
+        "RootRoundDefault",
     ] {
         assert_eq!(answer(root), "yes", "control: {root}");
     }
-    for root in ["RootStrSubstNo", "RootClearEvaluate", "RootLocalPassed"] {
+    for root in [
+        "RootStrSubstNo",
+        "RootClearEvaluate",
+        "RootLocalPassed",
+        "RootRoundPrecision",
+    ] {
         assert_eq!(answer(root), "no", "{root}");
     }
     assert_ne!(
