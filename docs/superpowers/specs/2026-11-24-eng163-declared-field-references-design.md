@@ -480,6 +480,14 @@ Estimates here are for planning only; the numbers that decide are measured (prin
   otherwise add a lowerer switch (a `BuildProfile` field that joins the IR cache key and, if the
   pack ever held rows, `DepKey`). A gate costs code in the lowerer, the cache key and the tests,
   so it is added only for a measured cost (the skill's "measure before you gate").
+  **As built (deviation, 2026-11-25):** the cold dependency parse measured +2.20 % instructions
+  (`aldump --program-call-graph-stats`, empty cache home, IR cache off, two runs per side within
+  0.01 %), over the 1 % line; the switch is not built, because the cost is a cache miss only
+  (IR cache warm: model build x1.0032, rounds x0.9998) and the settled rule for this task is no
+  slim switch until a measured limit asks for one. `LIGHT` and `FULL` share the ENG-110 IR cache
+  today (its key is the running image and the text digest, no profile: `ir_cache::key`), so a
+  profile field in that key would split the cache and lower each dependency file once per
+  profile. It is added if a measured cold-start budget asks for it.
 - **Level 3.** Resolution runs only on the `--field` path, once over the rows (linear,
   milliseconds). No substrate bit, no new `Plan` field.
 - **Caches.** The IR codec's bytes change for an unchanged IR, so `ir_cache::IR_FORMAT` is bumped.
