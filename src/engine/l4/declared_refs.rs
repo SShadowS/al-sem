@@ -190,6 +190,35 @@ fn has_field(t: &ModelTable, name: &str) -> bool {
     t.fields.iter().any(|f| field_key(&f.name) == k)
 }
 
+/// Whether the table(s) a lookup resolves to hold a field.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Holds {
+    /// One of them lists it.
+    Yes,
+    /// None lists it, and the list is complete.
+    No,
+    /// None lists it, but the list is not known in full: only an extension's
+    /// stub carries the name, or a package the build could not load may add
+    /// the field (spec §4.4 `field-list-incomplete`; review sol r3).
+    Maybe,
+}
+
+/// The one answer to "does this table have field `name`" that every reading
+/// decides on: an incomplete field list is never proof of absence.
+fn holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
+    let listed = match look {
+        Lookup::One(t) => has_field(t, name),
+        Lookup::Ambiguous(ts) => ts.iter().any(|t| has_field(t, name)),
+        Lookup::StubOnly => return Holds::Maybe,
+        Lookup::None(_) => return Holds::No,
+    };
+    match (listed, incomplete) {
+        (true, _) => Holds::Yes,
+        (false, true) => Holds::Maybe,
+        (false, false) => Holds::No,
+    }
+}
+
 /// The asked table and field; `None` (the census) asks "does this row name a
 /// field of a table the engine can decide", whatever field it is.
 struct Ask<'m> {
@@ -218,13 +247,13 @@ impl Ask<'_> {
         match look {
             // The census: a row naming no field of its table is no reference,
             // unless the table's field list may be incomplete.
-            Lookup::One(t) if self.target.is_none() && !has_field(t, name) => {
-                if self.incomplete {
+            Lookup::One(t) if self.target.is_none() => match holds(look, name, self.incomplete) {
+                Holds::Yes => Verdict::Match { implied: false },
+                Holds::Maybe => {
                     Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![t.name.clone()])
-                } else {
-                    Verdict::No
                 }
-            }
+                Holds::No => Verdict::No,
+            },
             Lookup::One(t) if self.is_table(t) => Verdict::Match { implied: false },
             Lookup::One(_) => Verdict::No,
             Lookup::Ambiguous(ts) if ts.iter().any(|t| self.is_table(t)) => Verdict::Candidate(
@@ -334,9 +363,8 @@ struct Readings<'m> {
     b: Option<Lookup<'m>>,
     a_ok: bool,
     b_ok: bool,
-    /// B is out only because its table(s) lack the field, and a package the
-    /// build could not load may add it (spec §4.4 `field-list-incomplete`; for
-    /// one table or a set two apps declare alike, review sol r2).
+    /// B is out only because its table's field list is not known in full
+    /// (`Holds::Maybe`: a stub's, or a package not loaded; review sol r2, r3).
     b_maybe: bool,
 }
 
@@ -346,12 +374,9 @@ fn readings<'m>(tables: &Tables<'m>, segments: &[Box<str>], incomplete: bool) ->
     let a = tables.lookup(last);
     let b = (n >= 2).then(|| tables.lookup(&segments[n - 2]));
     let a_ok = matches!(a, Lookup::One(_) | Lookup::Ambiguous(_));
-    let b_ok = match &b {
-        Some(Lookup::One(t)) => has_field(t, last),
-        Some(Lookup::Ambiguous(ts)) => ts.iter().any(|t| has_field(t, last)),
-        _ => false,
-    };
-    let b_maybe = incomplete && !b_ok && matches!(b, Some(Lookup::One(_) | Lookup::Ambiguous(_)));
+    let b_holds = b.as_ref().map(|b| holds(b, last, incomplete));
+    let b_ok = b_holds == Some(Holds::Yes);
+    let b_maybe = b_holds == Some(Holds::Maybe);
     Readings {
         a,
         b,
@@ -545,11 +570,6 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
             },
             _ => Host::None,
         };
-        // A bare `name` binds a field of the host table (whatever field is asked):
-        // the host table has one and the app does not list `NoImplicitWith`.
-        let binds_host_field_in = |look: &Lookup<'_>, name: &str| -> bool {
-            !d.no_implicit_with && matches!(look, Lookup::One(t) if has_field(t, name))
-        };
         // Field `name` of the host table (spec §4.2.1, §4.2.4).
         let on_host = |name: &str, bare: bool| -> Verdict {
             if !ask.names_f(name) || (bare && d.no_implicit_with) {
@@ -624,45 +644,44 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     // before a global of that name; with no global `V` the bare
                     // name `V` is read on the table; else the global's table.
                     let arm = |look: &Lookup<'m>| -> Verdict {
-                        // A source table two apps declare (review sol r2): where
-                        // one of them has the field `V`, the host field is a
-                        // candidate (`judge` gives `table-ambiguous`); where one
-                        // lacks it, the global reading is a candidate too.
-                        if let Lookup::Ambiguous(ts) = look
-                            && !d.no_implicit_with
-                            && ts.iter().any(|t| has_field(t, var))
-                        {
-                            let host = if ask.names_f(var) {
-                                ask.judge(look, var)
-                            } else {
-                                Verdict::No
-                            };
-                            if host != Verdict::No {
+                        if d.no_implicit_with {
+                            return var_reading();
+                        }
+                        let host = if ask.names_f(var) {
+                            ask.judge(look, var)
+                        } else {
+                            Verdict::No
+                        };
+                        // Why the global reading is only a candidate when the
+                        // host may hold `V` too.
+                        let shadow = match holds(look, var, ask.incomplete) {
+                            // One table with the field `V`: it binds.
+                            Holds::Yes if matches!(look, Lookup::One(_)) => return host,
+                            // A source table two apps declare, one of them
+                            // with `V` (review sol r2).
+                            Holds::Yes => DeclCandidate::TableAmbiguous,
+                            // `V` may be a field the build cannot see (review
+                            // sol r3): never fall through to a confirmed global.
+                            Holds::Maybe => DeclCandidate::FieldListIncomplete,
+                            Holds::No if r.var_tables.is_empty() && host != Verdict::No => {
                                 return host;
                             }
-                            if ts.iter().all(|t| has_field(t, var)) {
-                                return Verdict::No;
-                            }
-                            return match var_reading() {
-                                Verdict::Match { .. } => Verdict::Candidate(
-                                    DeclCandidate::TableAmbiguous,
-                                    lookup_names(&[look]),
-                                ),
-                                v => v,
-                            };
+                            Holds::No => return var_reading(),
+                        };
+                        if host != Verdict::No {
+                            return host;
                         }
-                        let binds = binds_host_field_in(look, var);
-                        if binds || r.var_tables.is_empty() {
-                            let v = if ask.names_f(var) && !d.no_implicit_with {
-                                ask.judge(look, var)
-                            } else {
-                                Verdict::No
-                            };
-                            if binds || v != Verdict::No {
-                                return v;
-                            }
+                        if let Lookup::Ambiguous(ts) = look
+                            && ts.iter().all(|t| has_field(t, var))
+                        {
+                            return Verdict::No;
                         }
-                        var_reading()
+                        match var_reading() {
+                            Verdict::Match { .. } => {
+                                Verdict::Candidate(shadow, lookup_names(&[look]))
+                            }
+                            v => v,
+                        }
                     };
                     match &host {
                         Host::Arms(looks) if looks.len() == 1 => arm(&looks[0]),

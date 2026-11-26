@@ -1202,6 +1202,133 @@ table 50326 "ZM Rel"
     );
 }
 
+/// Review sol r3: a field list not known in full is never proof that a field
+/// is absent, on every path that decides on it (`holds`).
+/// - (a) `"ZS T".F2 where(Active = …)` where `"ZS T"` names only a table
+///   extension (its stub's field list is not known) and `F2` is a table: the
+///   target and its filter are `field-list-incomplete` candidates even with
+///   every package loaded.
+/// - (b) `ZB One`'s source table "ZB Item" is declared by two apps, neither
+///   with a field `Pic`; a global `Pic: Record "ZB G"`. `Pic.HasValue` is the
+///   global's field; with a declared package missing (it may add `Pic` to
+///   "ZB Item") it is a `field-list-incomplete` candidate.
+/// - (c) `ZC One`'s source table "ZC Item" is declared by two apps, only the
+///   dependency's with a field `Pic`: `Pic.HasValue` is a `table-ambiguous`
+///   candidate for the global's field.
+///
+/// DISCRIMINATION (a), 2026-11-26: break: `holds` answers `No` for a stub:
+/// fails at "(a) F2.Id" (a confirmed match); reverted, passes.
+/// DISCRIMINATION (b), 2026-11-26: break: the `arm` closure's `Holds::Maybe`
+/// falls through to the global reading: fails at "(b) package missing" (a
+/// confirmed match); reverted, passes.
+#[test]
+fn incomplete_field_lists_never_confirm() {
+    let lib = format!(
+        "{}\ntable 22 \"ZB Item\"\n{{\n    fields {{ field(1; Code; Code[10]) {{ }} }}\n    keys {{ key(PK; Code) {{ }} }}\n}}\n\
+         table 23 \"ZC Item\"\n{{\n    fields {{ field(1; Code; Code[10]) {{ }} field(2; Pic; Media) {{ }} }}\n    keys {{ key(PK; Code) {{ }} }}\n}}\n",
+        DEP_LIB_AL_FOR_TEST
+    );
+    let extra = r#"table 50331 "ZB Item"
+{
+    fields { field(1; Code; Code[10]) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50332 "ZC Item"
+{
+    fields { field(1; Code; Code[10]) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50333 "ZB G"
+{
+    fields
+    {
+        field(1; Id; Code[10]) { }
+        field(2; HasValue; Boolean) { }
+    }
+    keys { key(PK; Id) { } }
+}
+
+page 50334 "ZB One"
+{
+    SourceTable = "ZB Item";
+    layout { area(Content) { field(Z2; Pic.HasValue) { } } }
+    var
+        Pic: Record "ZB G";
+}
+
+page 50338 "ZC One"
+{
+    SourceTable = "ZC Item";
+    layout { area(Content) { field(Z3; Pic.HasValue) { } } }
+    var
+        Pic: Record "ZB G";
+}
+
+tableextension 50335 "ZS T" extends "ZS Base"
+{
+    fields { field(50335; ZX; Code[10]) { } }
+}
+
+table 50336 F2
+{
+    fields
+    {
+        field(1; Id; Code[10]) { }
+        field(2; Active; Boolean) { }
+    }
+    keys { key(PK; Id) { } }
+}
+
+table 50337 "ZS Rel"
+{
+    fields { field(1; ZS; Code[10]) { TableRelation = "ZS T".F2 where(Active = const(true)); } }
+}
+"#;
+    let tmp = tempfile::tempdir().unwrap();
+    dd::write_own_lib(tmp.path(), extra, &lib);
+    let cand = |table: &str, field: &str| -> Vec<(String, String)> {
+        let p = touches(tmp.path(), table, field, &[]);
+        rows(&p)
+            .iter()
+            .filter(|r| r["role"] == "primary")
+            .map(|r| {
+                (
+                    r["holder"].as_str().unwrap().to_string(),
+                    r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect()
+    };
+    let row = |holder: &str, reason: &str| (holder.to_string(), reason.to_string());
+    let inc = "field-list-incomplete";
+    assert_eq!(cand("50336", "Id"), [row("ZS", inc)], "(a) F2.Id");
+    assert_eq!(cand("50336", "Active"), [row("ZS", inc)], "(a) F2.Active");
+    assert_eq!(
+        cand("50333", "HasValue"),
+        [row("Z2", ""), row("Z3", "table-ambiguous")],
+        "(b) precondition: every package loaded; (c) one twin has Pic"
+    );
+    // A declared package that is not there.
+    let app = std::fs::read_to_string(tmp.path().join("app.json")).unwrap();
+    let app = app.replacen(
+        "\"dependencies\":[",
+        "\"dependencies\":[{\"id\":\"16316316-0000-4000-8000-0000000001ea\",\"name\":\"ZB Missing\",\"publisher\":\"DR\",\"version\":\"1.0.0.0\"},",
+        1,
+    );
+    assert!(
+        app.contains("ZB Missing"),
+        "fixture: the missing package is declared"
+    );
+    std::fs::write(tmp.path().join("app.json"), app).unwrap();
+    assert_eq!(
+        cand("50333", "HasValue"),
+        [row("Z2", inc), row("Z3", "table-ambiguous")],
+        "(b) package missing"
+    );
+}
+
 /// The dependency's `Lib.al` (`dd`'s, which the workspace calls).
 const DEP_LIB_AL_FOR_TEST: &str = r#"codeunit 10 "Dep Lib"
 {
