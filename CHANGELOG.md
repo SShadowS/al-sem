@@ -2556,6 +2556,13 @@ is not a read, a `TableRelation` target is not a write.
   `field-list-incomplete` guard lives in the shared `readings` decision and holds for a `T`
   that two apps declare as for one `T`, so with a package not loaded neither `F.Id` (the table
   reading) nor its `where` row on `F` is confirmed.
+- **Code review sol r3 fixes.** One `holds` answer (yes, no, or maybe) decides "does this table
+  have the field" for every reading: a stub's field list, or any list while a package is not
+  loaded, is "maybe", never "no". So a `T.F` target whose `T` names only a table extension
+  leaves the table reading and its `where` rows `field-list-incomplete` candidates, and a column
+  receiver `V` that no loaded source table lists as a field, with a package not loaded, makes
+  the global `V`'s reading a `field-list-incomplete` candidate (one source table or two apps'
+  alike), never a confirmed match.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for
