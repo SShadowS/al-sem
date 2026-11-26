@@ -2547,7 +2547,15 @@ is not a read, a `TableRelation` target is not a write.
   index, and a row's variable tables are walked once beside the rows (no per-row scan). The
   session test now pins that an unrelated refresh hands the next model the same row allocation
   (workspace and source dependency, both memory modes) and an edit replaces only the edited
-  file's.
+  file's. Those are the two fixed scans; the `T.F` reading still scans its table's field list
+  once per target, so a wide table named by many relations is rescanned per relation (no
+  linearity claim beyond the two).
+- **Code review sol r2 fixes.** A `SourceTable` arm whose table two apps declare gives
+  candidates, never a match: the host field is a `table-ambiguous` candidate where one of the
+  tables has the field, and the global's reading is a candidate where one lacks it. The
+  `field-list-incomplete` guard lives in the shared `readings` decision and holds for a `T`
+  that two apps declare as for one `T`, so with a package not loaded neither `F.Id` (the table
+  reading) nor its `where` row on `F` is confirmed.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for
