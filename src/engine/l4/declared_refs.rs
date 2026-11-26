@@ -123,9 +123,9 @@ pub struct DeclAnswer<'m> {
 enum Lookup<'m> {
     One(&'m ModelTable),
     Ambiguous(Vec<&'m ModelTable>),
-    /// Only a table extension's stub carries the name: no real table is loaded,
-    /// so its field list is not known.
-    StubOnly,
+    /// Only table extensions' stubs carry the name: no real table is loaded,
+    /// so the stubs' field lists are not known, but which tables they are is.
+    StubOnly(Vec<&'m ModelTable>),
     None(String),
 }
 
@@ -140,7 +140,7 @@ enum Verdict {
 struct Tables<'m> {
     by_name: HashMap<String, Vec<&'m ModelTable>>,
     by_number: HashMap<i64, Vec<&'m ModelTable>>,
-    stub_names: BTreeSet<String>,
+    stubs_by_name: HashMap<String, Vec<&'m ModelTable>>,
     /// By id, a real table before an extension's stub of it.
     by_id: HashMap<&'m str, &'m ModelTable>,
 }
@@ -149,13 +149,13 @@ impl<'m> Tables<'m> {
     fn new(model: &'m Model) -> Self {
         let mut by_name: HashMap<String, Vec<&ModelTable>> = HashMap::new();
         let mut by_number: HashMap<i64, Vec<&ModelTable>> = HashMap::new();
-        let mut stub_names = BTreeSet::new();
+        let mut stubs_by_name: HashMap<String, Vec<&ModelTable>> = HashMap::new();
         let by_id = table_by_id_preferring_real(&model.workspace.tables);
         let mut real: Vec<&ModelTable> = by_id.values().copied().collect();
         real.sort_by(|a, b| a.id.cmp(&b.id));
         for t in real {
             if t.is_extension_stub {
-                stub_names.insert(field_key(&t.name));
+                stubs_by_name.entry(field_key(&t.name)).or_default().push(t);
                 continue;
             }
             by_name.entry(field_key(&t.name)).or_default().push(t);
@@ -164,7 +164,7 @@ impl<'m> Tables<'m> {
         Tables {
             by_name,
             by_number,
-            stub_names,
+            stubs_by_name,
             by_id,
         }
     }
@@ -179,8 +179,10 @@ impl<'m> Tables<'m> {
         match hits.map(Vec::as_slice) {
             Some([one]) => Lookup::One(one),
             Some(many) if many.len() > 1 => Lookup::Ambiguous(many.to_vec()),
-            _ if self.stub_names.contains(&field_key(t)) => Lookup::StubOnly,
-            _ => Lookup::None(t.to_string()),
+            _ => match self.stubs_by_name.get(&field_key(t)) {
+                Some(stubs) => Lookup::StubOnly(stubs.clone()),
+                None => Lookup::None(t.to_string()),
+            },
         }
     }
 }
@@ -209,13 +211,32 @@ fn holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
     let listed = match look {
         Lookup::One(t) => has_field(t, name),
         Lookup::Ambiguous(ts) => ts.iter().any(|t| has_field(t, name)),
-        Lookup::StubOnly => return Holds::Maybe,
+        Lookup::StubOnly(_) => return Holds::Maybe,
         Lookup::None(_) => return Holds::No,
     };
     match (listed, incomplete) {
         (true, _) => Holds::Yes,
         (false, true) => Holds::Maybe,
         (false, false) => Holds::No,
+    }
+}
+
+/// `holds` for the one table a host reads, which names a table by declaration:
+/// one that is not loaded while a package is missing may be in that package
+/// (review sol r4, finding 3; a dotted segment may be a namespace instead, so
+/// `holds` keeps "not found" as no), and of two apps' tables only some with
+/// the field, which one the host reads is not known (review sol r2).
+fn host_holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
+    match look {
+        Lookup::None(_) if incomplete => Holds::Maybe,
+        Lookup::Ambiguous(ts) if holds(look, name, false) == Holds::Yes => {
+            if ts.iter().all(|t| has_field(t, name)) {
+                Holds::Yes
+            } else {
+                Holds::Maybe
+            }
+        }
+        _ => holds(look, name, incomplete),
     }
 }
 
@@ -261,7 +282,12 @@ impl Ask<'_> {
                 ts.iter().map(|t| t.name.clone()).collect(),
             ),
             Lookup::Ambiguous(_) => Verdict::No,
-            Lookup::StubOnly => Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![]),
+            // A stub's field list is not known, but which table it is is: a
+            // candidate for that table's fields only (any of them).
+            Lookup::StubOnly(ts) if ts.iter().any(|t| self.is_table(t)) => {
+                Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![])
+            }
+            Lookup::StubOnly(_) => Verdict::No,
             Lookup::None(text) => {
                 Verdict::Candidate(DeclCandidate::TableNotResolved, vec![text.clone()])
             }
@@ -303,87 +329,97 @@ fn ends_in_field(function: Option<&str>) -> bool {
     matches!(function, Some("sum" | "average" | "min" | "max" | "lookup"))
 }
 
-/// The table a `CalcFormula` / `TableRelation` target names, for its `where`
-/// rows: `Ok(lookup)`, or a candidate reason with tables when it cannot say.
-fn target_table<'m>(
+/// Which reading of a dotted target (spec §4.2.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Read {
+    /// Every segment names a table: its last.
+    Table,
+    /// All but the last name a table (its next-to-last); the last is that
+    /// table's field.
+    Field,
+}
+
+/// One reading of a dotted `CalcFormula` / `TableRelation` target, with how
+/// sure the engine is that it applies.
+struct Reading<'m> {
+    read: Read,
+    holds: Holds,
+    look: Lookup<'m>,
+}
+
+/// The readings of a dotted target, for its own row and its `where` rows alike
+/// (one decision; review sol r1, finding 1). A function that names a field
+/// (`sum(T.F)`) has the field reading only. The table reading is `Yes` for one
+/// table or a set two apps declare, `Maybe` for a stub-only name (review sol
+/// r4, finding 1); the field reading is `holds` on its table.
+///
+/// The field reading scans its table's field list once per target (no index),
+/// so a wide table named by many relations is rescanned per relation.
+fn readings<'m>(
     tables: &Tables<'m>,
     segments: &[Box<str>],
     function: Option<&str>,
     incomplete: bool,
-) -> Result<Lookup<'m>, (DeclCandidate, Vec<String>)> {
+) -> Vec<Reading<'m>> {
     let n = segments.len();
     if n == 0 {
-        return Err((DeclCandidate::TableNotResolved, vec![]));
+        return Vec::new();
     }
-    if ends_in_field(function) {
-        return Ok(if n >= 2 {
-            tables.lookup(&segments[n - 2])
-        } else {
-            Lookup::None(String::new())
-        });
-    }
-    let Readings {
-        a,
-        b,
-        a_ok,
-        b_ok,
-        b_maybe,
-    } = readings(tables, segments, incomplete);
-    match (a_ok, b_ok) {
-        // The `T.F` reading fails only on T's field list: with a package not
-        // loaded, that list may be incomplete (spec §4.4).
-        (true, false) if b_maybe => Err((
-            DeclCandidate::FieldListIncomplete,
-            lookup_names(&[&a, b.as_ref().expect("one")]),
-        )),
-        (true, false) => Ok(a),
-        (false, true) => Ok(b.expect("b_ok")),
-        (true, true) => Err((
-            DeclCandidate::TargetReadingAmbiguous,
-            lookup_names(&[&a, b.as_ref().expect("b_ok")]),
-        )),
-        // Neither reading resolves: `T.F`'s table lookup (else the table
-        // reading's) says why.
-        (false, false) => Ok(b.unwrap_or(a)),
-    }
-}
-
-/// The two readings of a dotted `count` / `exist` / `TableRelation` target (spec
-/// §4.2.2), decided by this one function for the target's row and its `where`
-/// rows alike: A, every segment names a table (its last); B, all but the last
-/// name a table (its next-to-last) and the last is that table's field. A reading
-/// is in play when its lookup is one table or a set two apps declare (for B, one
-/// of them with the field): an ambiguous lookup is never a failed reading (review
-/// sol r1, finding 1).
-///
-/// The B reading scans its table's field list once per target (no index), so
-/// a wide table named by many relations is rescanned per relation.
-struct Readings<'m> {
-    a: Lookup<'m>,
-    b: Option<Lookup<'m>>,
-    a_ok: bool,
-    b_ok: bool,
-    /// B is out only because its table's field list is not known in full
-    /// (`Holds::Maybe`: a stub's, or a package not loaded; review sol r2, r3).
-    b_maybe: bool,
-}
-
-fn readings<'m>(tables: &Tables<'m>, segments: &[Box<str>], incomplete: bool) -> Readings<'m> {
-    let n = segments.len();
     let last = &segments[n - 1];
-    let a = tables.lookup(last);
-    let b = (n >= 2).then(|| tables.lookup(&segments[n - 2]));
-    let a_ok = matches!(a, Lookup::One(_) | Lookup::Ambiguous(_));
-    let b_holds = b.as_ref().map(|b| holds(b, last, incomplete));
-    let b_ok = b_holds == Some(Holds::Yes);
-    let b_maybe = b_holds == Some(Holds::Maybe);
-    Readings {
-        a,
-        b,
-        a_ok,
-        b_ok,
-        b_maybe,
+    let field = (n >= 2).then(|| {
+        let look = tables.lookup(&segments[n - 2]);
+        Reading {
+            read: Read::Field,
+            holds: holds(&look, last, incomplete),
+            look,
+        }
+    });
+    if ends_in_field(function) {
+        return field.into_iter().collect();
     }
+    let look = tables.lookup(last);
+    let table = Reading {
+        read: Read::Table,
+        holds: match look {
+            Lookup::One(_) | Lookup::Ambiguous(_) => Holds::Yes,
+            Lookup::StubOnly(_) => Holds::Maybe,
+            // No table of the name: the segments may be a namespace and a
+            // table of another app, so with a package missing this stays no
+            // (else every namespace-qualified target would be a candidate).
+            Lookup::None(_) => Holds::No,
+        },
+        look,
+    };
+    std::iter::once(table).chain(field).collect()
+}
+
+/// The one rule every row's readings meet (review sol r4): a `Yes` reading
+/// decides alone only when no other reading is `Yes` or `Maybe`; a `Maybe`
+/// reading never confirms and never rules out, so it leaves a candidate
+/// wherever some reading could be the asked field. `None` when no reading is
+/// in play (the caller says why).
+fn combine(
+    verdicts: Vec<(Holds, Verdict)>,
+    names: impl FnOnce() -> Vec<String>,
+) -> Option<Verdict> {
+    let live: Vec<(Holds, Verdict)> = verdicts
+        .into_iter()
+        .filter(|(h, _)| *h != Holds::No)
+        .collect();
+    let maybe = live.iter().any(|(h, _)| *h == Holds::Maybe);
+    Some(match live.as_slice() {
+        [] => return None,
+        [(Holds::Yes, v)] => v.clone(),
+        _ if live.iter().all(|(_, v)| *v == Verdict::No) => Verdict::No,
+        // One reading that may not apply: its own candidate stands, a match
+        // does not.
+        [(_, Verdict::Match { .. })] => {
+            Verdict::Candidate(DeclCandidate::FieldListIncomplete, names())
+        }
+        [(_, v)] => v.clone(),
+        _ if maybe => Verdict::Candidate(DeclCandidate::FieldListIncomplete, names()),
+        _ => Verdict::Candidate(DeclCandidate::TargetReadingAmbiguous, names()),
+    })
 }
 
 /// Every table name the lookups hold.
@@ -640,48 +676,48 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             _ => Verdict::Candidate(DeclCandidate::VariableTypeNotResolved, vec![]),
                         }
                     };
-                    // One arm (one source table): `V` binds that table's field
-                    // before a global of that name; with no global `V` the bare
-                    // name `V` is read on the table; else the global's table.
+                    // `V` read on a host whose field list holds it `hh`: a host
+                    // field `V` binds before a global of that name; with no
+                    // global `V` the bare name `V` is read on the host; else
+                    // the global's table. A host that may have `V` never lets
+                    // the global confirm (review sol r2, r3, r4): `shadow` is
+                    // the global's candidate reason.
+                    let precedence = |hh: Holds,
+                                      host_v: Verdict,
+                                      shadow: DeclCandidate,
+                                      names: Vec<String>|
+                     -> Verdict {
+                        match hh {
+                            Holds::Yes => host_v,
+                            Holds::No if r.var_tables.is_empty() && host_v != Verdict::No => host_v,
+                            Holds::No => var_reading(),
+                            _ if host_v != Verdict::No => host_v,
+                            _ => match var_reading() {
+                                Verdict::Match { .. } => Verdict::Candidate(shadow, names),
+                                v => v,
+                            },
+                        }
+                    };
+                    // One arm (one source table).
                     let arm = |look: &Lookup<'m>| -> Verdict {
                         if d.no_implicit_with {
                             return var_reading();
                         }
-                        let host = if ask.names_f(var) {
+                        let hh = host_holds(look, var, ask.incomplete);
+                        let host_v = if ask.names_f(var) {
                             ask.judge(look, var)
                         } else {
                             Verdict::No
                         };
-                        // Why the global reading is only a candidate when the
-                        // host may hold `V` too.
-                        let shadow = match holds(look, var, ask.incomplete) {
-                            // One table with the field `V`: it binds.
-                            Holds::Yes if matches!(look, Lookup::One(_)) => return host,
-                            // A source table two apps declare, one of them
-                            // with `V` (review sol r2).
-                            Holds::Yes => DeclCandidate::TableAmbiguous,
-                            // `V` may be a field the build cannot see (review
-                            // sol r3): never fall through to a confirmed global.
-                            Holds::Maybe => DeclCandidate::FieldListIncomplete,
-                            Holds::No if r.var_tables.is_empty() && host != Verdict::No => {
-                                return host;
+                        // The global's reason, a label only: two apps' tables
+                        // that differ on `V`, else a list not known in full.
+                        let shadow = match look {
+                            Lookup::Ambiguous(_) if holds(look, var, false) == Holds::Yes => {
+                                DeclCandidate::TableAmbiguous
                             }
-                            Holds::No => return var_reading(),
+                            _ => DeclCandidate::FieldListIncomplete,
                         };
-                        if host != Verdict::No {
-                            return host;
-                        }
-                        if let Lookup::Ambiguous(ts) = look
-                            && ts.iter().all(|t| has_field(t, var))
-                        {
-                            return Verdict::No;
-                        }
-                        match var_reading() {
-                            Verdict::Match { .. } => {
-                                Verdict::Candidate(shadow, lookup_names(&[look]))
-                            }
-                            v => v,
-                        }
+                        precedence(hh, host_v, shadow, lookup_names(&[look]))
                     };
                     match &host {
                         Host::Arms(looks) if looks.len() == 1 => arm(&looks[0]),
@@ -698,98 +734,71 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                                 )
                             }
                         }
-                        // No source table decided.
-                        _ if r.var_tables.is_empty() && on_host(var, true) != Verdict::No => {
-                            on_host(var, true)
+                        // A host the engine cannot name (review sol r4,
+                        // finding 3): it may have the field `V`.
+                        Host::Unresolved(c) if !d.no_implicit_with => {
+                            let host_v = if ask.names_f(var) {
+                                Verdict::Candidate(*c, vec![])
+                            } else {
+                                Verdict::No
+                            };
+                            precedence(Holds::Maybe, host_v, *c, vec![])
                         }
+                        // No host, or one that cannot bind a bare name: the
+                        // global's table.
                         _ => var_reading(),
                     }
                 }
                 RefTarget::Dotted { segments } => {
                     let n = segments.len();
-                    if n == 0 {
-                        Verdict::No
-                    } else if ends_in_field(function) {
-                        if n < 2 {
-                            Verdict::No
-                        } else {
-                            ask.judge(&tables.lookup(&segments[n - 2]), &segments[n - 1])
+                    let is_relation = r.row.kind == DeclRefKind::TableRelationTarget;
+                    // The table reading: the target is a table (a relation: its key).
+                    let read_a = |a: &Lookup<'m>| match a {
+                        Lookup::One(t) if is_relation => ask.primary_key(t),
+                        // A table name two apps declare: a candidate when one of
+                        // them is the asked table and its key holds the field.
+                        Lookup::Ambiguous(ts)
+                            if is_relation
+                                && ts.iter().any(|t| ask.primary_key(t) != Verdict::No) =>
+                        {
+                            Verdict::Candidate(
+                                DeclCandidate::TableAmbiguous,
+                                ts.iter().map(|t| t.name.clone()).collect(),
+                            )
                         }
-                    } else {
-                        let is_relation = r.row.kind == DeclRefKind::TableRelationTarget;
-                        // The same decision as the `where` rows' (`target_table`).
-                        let Readings {
-                            a,
-                            b,
-                            a_ok,
-                            b_ok,
-                            b_maybe,
-                        } = readings(&tables, segments, ask.incomplete);
-                        // Reading A: the target is a table (a relation: its key).
-                        let read_a = |a: &Lookup<'m>| match a {
-                            Lookup::One(t) if is_relation => ask.primary_key(t),
-                            // A table name two apps declare: a candidate when one of
-                            // them is the asked table and its key holds the field.
-                            Lookup::Ambiguous(ts)
-                                if is_relation
-                                    && ts.iter().any(|t| ask.primary_key(t) != Verdict::No) =>
-                            {
-                                Verdict::Candidate(
-                                    DeclCandidate::TableAmbiguous,
-                                    ts.iter().map(|t| t.name.clone()).collect(),
-                                )
-                            }
-                            // Only a table extension's stub carries the name: its key
-                            // is not known.
-                            Lookup::StubOnly
-                                if is_relation
-                                    && ask.target.is_none_or(|(t, _)| {
-                                        field_key(&t.name) == field_key(&segments[n - 1])
-                                    }) =>
-                            {
-                                Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![])
-                            }
-                            _ => Verdict::No,
-                        };
-                        match (a_ok, b_ok) {
-                            // `T.F` fails only on T's field list, which a package
-                            // not loaded may extend (spec §4.4).
-                            (true, false) if b_maybe => match read_a(&a) {
-                                Verdict::No => Verdict::No,
-                                _ => Verdict::Candidate(
-                                    DeclCandidate::FieldListIncomplete,
-                                    lookup_names(&[&a, b.as_ref().expect("one")]),
-                                ),
-                            },
-                            (true, false) => read_a(&a),
-                            (false, true) => ask.judge(b.as_ref().expect("b_ok"), &segments[n - 1]),
-                            (true, true) => {
-                                let va = read_a(&a);
-                                let vb = ask.judge(b.as_ref().expect("b_ok"), &segments[n - 1]);
-                                if matches!(va, Verdict::No) && matches!(vb, Verdict::No) {
-                                    Verdict::No
-                                } else {
-                                    Verdict::Candidate(
-                                        DeclCandidate::TargetReadingAmbiguous,
-                                        lookup_names(&[&a, b.as_ref().expect("b_ok")]),
-                                    )
-                                }
-                            }
-                            // The table reading is ambiguous or a stub's: a candidate.
-                            (false, false) if read_a(&a) != Verdict::No => read_a(&a),
-                            (false, false) => match &b {
-                                // Neither resolves: it may be field F of a table
-                                // not loaded.
-                                Some(b) if ask.names_f(&segments[n - 1]) => {
-                                    match ask.judge(b, &segments[n - 1]) {
-                                        Verdict::Match { .. } => Verdict::No,
-                                        v => v,
-                                    }
-                                }
-                                _ => Verdict::No,
-                            },
+                        // Only table extensions' stubs carry the name: their key
+                        // is not known, so any field of them may be in it.
+                        Lookup::StubOnly(ts)
+                            if is_relation && ts.iter().any(|t| ask.is_table(t)) =>
+                        {
+                            Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![])
                         }
-                    }
+                        _ => Verdict::No,
+                    };
+                    // The same readings as the `where` rows', met by `combine`.
+                    let rs = readings(&tables, segments, function, ask.incomplete);
+                    let verdicts = rs
+                        .iter()
+                        .map(|x| {
+                            let v = match x.read {
+                                Read::Table => read_a(&x.look),
+                                Read::Field => ask.judge(&x.look, &segments[n - 1]),
+                            };
+                            (x.holds, v)
+                        })
+                        .collect();
+                    let names = || lookup_names(&rs.iter().map(|x| &x.look).collect::<Vec<_>>());
+                    combine(verdicts, names).unwrap_or_else(|| {
+                        match rs.iter().find(|x| x.read == Read::Field) {
+                            // No reading in play: it may be field F of a table
+                            // not loaded.
+                            Some(x) => match ask.judge(&x.look, &segments[n - 1]) {
+                                Verdict::Match { .. } => Verdict::No,
+                                v => v,
+                            },
+                            None => Verdict::No,
+                        }
+                    })
                 }
                 RefTarget::InTarget {
                     segments,
@@ -798,27 +807,22 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     if !ask.names_f(name) {
                         Verdict::No
                     } else {
-                        match target_table(&tables, segments, function, ask.incomplete) {
-                            Ok(look) => ask.judge(&look, name),
-                            Err((c, names)) => {
-                                let names_t = |t: &String| {
-                                    ask.target
-                                        .is_none_or(|(tt, _)| field_key(t) == field_key(&tt.name))
-                                };
-                                // Two readings: a candidate only when one of
-                                // them is the asked table.
-                                let two_readings = matches!(
-                                    c,
-                                    DeclCandidate::TargetReadingAmbiguous
-                                        | DeclCandidate::FieldListIncomplete
-                                );
-                                if names.iter().any(names_t) || !two_readings {
-                                    Verdict::Candidate(c, names)
-                                } else {
-                                    Verdict::No
-                                }
-                            }
-                        }
+                        // Field `name` of each reading's table, met by `combine`
+                        // (review sol r4, finding 2: a reading that may not
+                        // apply leaves its filter a candidate).
+                        let rs = readings(&tables, segments, function, ask.incomplete);
+                        let verdicts = rs
+                            .iter()
+                            .map(|x| (x.holds, ask.judge(&x.look, name)))
+                            .collect();
+                        let names =
+                            || lookup_names(&rs.iter().map(|x| &x.look).collect::<Vec<_>>());
+                        // No reading in play: the field reading's table (else the
+                        // table reading's) says why.
+                        combine(verdicts, names).unwrap_or_else(|| match rs.last() {
+                            Some(x) => ask.judge(&x.look, name),
+                            None => Verdict::Candidate(DeclCandidate::TableNotResolved, vec![]),
+                        })
                     }
                 }
                 RefTarget::LinkedPage {

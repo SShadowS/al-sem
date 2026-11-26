@@ -1216,11 +1216,42 @@ table 50326 "ZM Rel"
 ///   dependency's with a field `Pic`: `Pic.HasValue` is a `table-ambiguous`
 ///   candidate for the global's field.
 ///
+///
+/// Review sol r4: every reading is `Yes` / `No` / `Maybe` end to end.
+/// - (1) `"ZQ T".ZQF where(Active = …)` where `"ZQ T"` has `ZQF` and `Active`
+///   and the name `ZQF` is also a stub-only table: the table reading may apply,
+///   so the target and its filter are candidates.
+/// - (2) `"ZP T".ZPF where(Active = …)` where `"ZP T"` has `Active` but not
+///   `ZPF` and no table `ZPF` exists: confirmed with every package loaded (the
+///   one table named), a candidate with a package missing (it may add `ZPF`).
+/// - (3) `ZH One`'s source table is not loaded: with a package missing it may
+///   be there, with a field `Pic`, so the global's `Pic.HasValue` is a
+///   candidate. (3b) `ZH Ext` extends a page that is not loaded: its host is
+///   not known, so the global's reading is a candidate even with every
+///   package loaded.
+/// - (4) the census: `count(ZKT.ZKF)` with a table `ZKF` and a table `ZKT`
+///   without a field `ZKF`: no field with every package loaded, a candidate
+///   with a package missing.
+/// - (5) a stub-only reading names which tables it is (the stubs), only not
+///   their fields: `"ZO T".Active` gets no row from the `ZS` / `ZQ` filters,
+///   whose stub readings are other tables.
+///
+/// Every check is collected, so one run names every case a break moves.
+///
 /// DISCRIMINATION (a), 2026-11-26: break: `holds` answers `No` for a stub:
 /// fails at "(a) F2.Id" (a confirmed match); reverted, passes.
 /// DISCRIMINATION (b), 2026-11-26: break: the `arm` closure's `Holds::Maybe`
 /// falls through to the global reading: fails at "(b) package missing" (a
 /// confirmed match); reverted, passes.
+/// DISCRIMINATION P1 (`combine`, 2026-11-26): break: `combine` keeps only
+/// `Yes` readings: one run fails at (a), (1), (2) and (4) (confirmed matches,
+/// a census row with no field); reverted, passes.
+/// DISCRIMINATION P2 (receiver precedence, 2026-11-26): break: a maybe host
+/// lets the global's match through: fails at (b), (c), (3) and (3b);
+/// reverted, passes.
+/// DISCRIMINATION P3 (stub identity, 2026-11-26): break: `judge` gives a
+/// stub-only reading a candidate for any query: fails at (5) (and adds the
+/// stub rows to (a), (1), (2)); reverted, passes.
 #[test]
 fn incomplete_field_lists_never_confirm() {
     let lib = format!(
@@ -1285,12 +1316,72 @@ table 50337 "ZS Rel"
 {
     fields { field(1; ZS; Code[10]) { TableRelation = "ZS T".F2 where(Active = const(true)); } }
 }
+
+table 50340 "ZQ T"
+{
+    fields
+    {
+        field(1; ZQF; Code[10]) { }
+        field(2; Active; Boolean) { }
+    }
+    keys { key(PK; ZQF) { } }
+}
+
+tableextension 50341 ZQF extends "ZQ Base"
+{
+    fields { field(50341; ZQX; Code[10]) { } }
+}
+
+table 50342 "ZQ Rel"
+{
+    fields { field(1; ZQ; Code[10]) { TableRelation = "ZQ T".ZQF where(Active = const(true)); } }
+}
+
+table 50345 "ZP T"
+{
+    fields
+    {
+        field(1; ZPA; Code[10]) { }
+        field(2; Active; Boolean) { }
+    }
+    keys { key(PK; ZPA) { } }
+}
+
+table 50346 "ZP Rel"
+{
+    fields { field(1; ZP; Code[10]) { TableRelation = "ZP T".ZPF where(Active = const(true)); } }
+}
+
+page 50343 "ZH One"
+{
+    SourceTable = "ZH Missing";
+    layout { area(Content) { field(Z4; Pic.HasValue) { } } }
+    var
+        Pic: Record "ZB G";
+}
+
+table 50350 "ZO T"
+{
+    fields
+    {
+        field(1; Code; Code[10]) { }
+        field(2; Active; Boolean) { }
+    }
+    keys { key(PK; Code) { } }
+}
+
+pageextension 50344 "ZH Ext" extends "ZH Base Missing"
+{
+    layout { addlast(Content) { field(Z5; Pic.HasValue) { } } }
+    var
+        Pic: Record "ZB G";
+}
 "#;
     let tmp = tempfile::tempdir().unwrap();
     dd::write_own_lib(tmp.path(), extra, &lib);
     let cand = |table: &str, field: &str| -> Vec<(String, String)> {
         let p = touches(tmp.path(), table, field, &[]);
-        rows(&p)
+        let mut v: Vec<(String, String)> = rows(&p)
             .iter()
             .filter(|r| r["role"] == "primary")
             .map(|r| {
@@ -1299,34 +1390,124 @@ table 50337 "ZS Rel"
                     r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
                 )
             })
-            .collect()
+            .collect();
+        v.sort();
+        v
     };
+    // The workspace's declared-reference census.
+    let census = |dir: &Path| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
+            .args(["--field-census", dir.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["declaredReferencesByRole"]["primary"].clone()
+    };
+    // A declared package that is not there.
+    let drop_package = |dir: &Path| {
+        let app = std::fs::read_to_string(dir.join("app.json")).unwrap();
+        let app = app.replacen(
+            "\"dependencies\":[",
+            "\"dependencies\":[{\"id\":\"16316316-0000-4000-8000-0000000001ea\",\"name\":\"ZB Missing\",\"publisher\":\"DR\",\"version\":\"1.0.0.0\"},",
+            1,
+        );
+        assert!(
+            app.contains("ZB Missing"),
+            "fixture: the missing package is declared"
+        );
+        std::fs::write(dir.join("app.json"), app).unwrap();
+    };
+    // (4)'s workspace: the census counts every primary row, so it holds only
+    // the one row.
+    let tmp4 = tempfile::tempdir().unwrap();
+    dd::write_own_lib(
+        tmp4.path(),
+        "table 50347 ZKT\n{\n    fields { field(1; Code; Code[10]) { } }\n    keys { key(PK; Code) { } }\n}\n\n\
+         table 50348 ZKF\n{\n    fields { field(1; Code; Code[10]) { } }\n    keys { key(PK; Code) { } }\n}\n\n\
+         table 50349 \"ZK Host\"\n{\n    fields\n    {\n        field(1; Code; Code[10]) { }\n        field(2; N; Integer) { FieldClass = FlowField; CalcFormula = count(ZKT.ZKF); }\n    }\n    keys { key(PK; Code) { } }\n}\n",
+        DEP_LIB_AL_FOR_TEST,
+    );
     let row = |holder: &str, reason: &str| (holder.to_string(), reason.to_string());
     let inc = "field-list-incomplete";
-    assert_eq!(cand("50336", "Id"), [row("ZS", inc)], "(a) F2.Id");
-    assert_eq!(cand("50336", "Active"), [row("ZS", inc)], "(a) F2.Active");
-    assert_eq!(
-        cand("50333", "HasValue"),
-        [row("Z2", ""), row("Z3", "table-ambiguous")],
-        "(b) precondition: every package loaded; (c) one twin has Pic"
+    let mut bad: Vec<String> = Vec::new();
+    let mut check = |label: &str, got: Value, want: Value| {
+        if got != want {
+            bad.push(format!("{label}: got {got}, want {want}"));
+        }
+    };
+    let j = |v: Vec<(String, String)>| serde_json::json!(v);
+    let fli = |p: &Value| p["candidatesByReason"][inc].clone();
+    check("(a) F2.Id", j(cand("50336", "Id")), j(vec![row("ZS", inc)]));
+    check(
+        "(a) F2.Active",
+        j(cand("50336", "Active")),
+        j(vec![row("ZS", inc)]),
     );
-    // A declared package that is not there.
-    let app = std::fs::read_to_string(tmp.path().join("app.json")).unwrap();
-    let app = app.replacen(
-        "\"dependencies\":[",
-        "\"dependencies\":[{\"id\":\"16316316-0000-4000-8000-0000000001ea\",\"name\":\"ZB Missing\",\"publisher\":\"DR\",\"version\":\"1.0.0.0\"},",
-        1,
+    check(
+        "(1) ZQ T.ZQF",
+        j(cand("50340", "ZQF")),
+        j(vec![row("ZQ", inc)]),
     );
-    assert!(
-        app.contains("ZB Missing"),
-        "fixture: the missing package is declared"
+    check(
+        "(1) ZQ T.Active",
+        j(cand("50340", "Active")),
+        j(vec![row("ZQ", inc)]),
     );
-    std::fs::write(tmp.path().join("app.json"), app).unwrap();
-    assert_eq!(
-        cand("50333", "HasValue"),
-        [row("Z2", inc), row("Z3", "table-ambiguous")],
-        "(b) package missing"
+    check(
+        "(5) another table's Active: no row from a stub reading",
+        j(cand("50350", "Active")),
+        j(vec![]),
     );
+    check(
+        "(2) precondition: ZP T.Active, every package loaded",
+        j(cand("50345", "Active")),
+        j(vec![row("ZP", "")]),
+    );
+    check(
+        "(b) precondition: every package loaded; (c) one twin has Pic; (3) host not loaded; (3b) host not known",
+        j(cand("50333", "HasValue")),
+        j(vec![
+            row("Z2", ""),
+            row("Z3", "table-ambiguous"),
+            row("Z4", ""),
+            row("Z5", "table-not-resolved"),
+        ]),
+    );
+    let p4 = census(tmp4.path());
+    check(
+        "(4) precondition: no field, every package loaded",
+        serde_json::json!([p4["noField"].clone(), fli(&p4)]),
+        serde_json::json!([1, null]),
+    );
+    drop_package(tmp.path());
+    drop_package(tmp4.path());
+    check(
+        "(2) package missing",
+        j(cand("50345", "Active")),
+        j(vec![row("ZP", inc)]),
+    );
+    check(
+        "(b) package missing; (3) package missing",
+        j(cand("50333", "HasValue")),
+        j(vec![
+            row("Z2", inc),
+            row("Z3", "table-ambiguous"),
+            row("Z4", inc),
+            row("Z5", "table-not-resolved"),
+        ]),
+    );
+    let p4 = census(tmp4.path());
+    check(
+        "(4) package missing",
+        serde_json::json!([p4["noField"].clone(), fli(&p4)]),
+        serde_json::json!([0, 1]),
+    );
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// The dependency's `Lib.al` (`dd`'s, which the workspace calls).
