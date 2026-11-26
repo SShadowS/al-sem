@@ -2577,6 +2577,18 @@ is not a read, a `TableRelation` target is not a write.
   fields: it is a candidate for those tables' fields alone, never for another table's field of
   the same name (was: a candidate for every query). A dotted segment that names no table stays
   a no even with a package missing: it may be a namespace.
+- **Code review sol r5 fixes.** No possible reading is dropped before `combine`. A table
+  extension's stub answers a name lookup even when it shares its number with a real table (was:
+  the id index dropped it first). A `RunPageLink` whose `RunObject` is a page in one `#if` arm
+  and another object kind in another is a `linked-page-differs-by-arm` candidate, never a match
+  on the page. Under the table reading the last segment is the table's name, so one not loaded
+  while a package is missing is a maybe (only a segment before it may be a namespace). A
+  relation to a table whose primary key the model holds no fields for is a
+  `relation-key-field-not-decided` candidate (was: no row). A candidate's tables now name a
+  stub-only table and a table not loaded, the readings that made the row uncertain. A `where`
+  row's table reading not loaded stays in play but is never the asked table (which is loaded,
+  so its name would have found it): it never makes another table's same-named field a
+  candidate.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for
