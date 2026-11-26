@@ -293,11 +293,17 @@ fn target_table<'m>(
             Lookup::None(String::new())
         });
     }
-    let Readings { a, b, a_ok, b_ok } = readings(tables, segments);
+    let Readings {
+        a,
+        b,
+        a_ok,
+        b_ok,
+        b_maybe,
+    } = readings(tables, segments, incomplete);
     match (a_ok, b_ok) {
         // The `T.F` reading fails only on T's field list: with a package not
         // loaded, that list may be incomplete (spec §4.4).
-        (true, false) if incomplete && matches!(b, Some(Lookup::One(_))) => Err((
+        (true, false) if b_maybe => Err((
             DeclCandidate::FieldListIncomplete,
             lookup_names(&[&a, b.as_ref().expect("one")]),
         )),
@@ -320,14 +326,21 @@ fn target_table<'m>(
 /// is in play when its lookup is one table or a set two apps declare (for B, one
 /// of them with the field): an ambiguous lookup is never a failed reading (review
 /// sol r1, finding 1).
+///
+/// The B reading scans its table's field list once per target (no index), so
+/// a wide table named by many relations is rescanned per relation.
 struct Readings<'m> {
     a: Lookup<'m>,
     b: Option<Lookup<'m>>,
     a_ok: bool,
     b_ok: bool,
+    /// B is out only because its table(s) lack the field, and a package the
+    /// build could not load may add it (spec §4.4 `field-list-incomplete`; for
+    /// one table or a set two apps declare alike, review sol r2).
+    b_maybe: bool,
 }
 
-fn readings<'m>(tables: &Tables<'m>, segments: &[Box<str>]) -> Readings<'m> {
+fn readings<'m>(tables: &Tables<'m>, segments: &[Box<str>], incomplete: bool) -> Readings<'m> {
     let n = segments.len();
     let last = &segments[n - 1];
     let a = tables.lookup(last);
@@ -338,7 +351,14 @@ fn readings<'m>(tables: &Tables<'m>, segments: &[Box<str>]) -> Readings<'m> {
         Some(Lookup::Ambiguous(ts)) => ts.iter().any(|t| has_field(t, last)),
         _ => false,
     };
-    Readings { a, b, a_ok, b_ok }
+    let b_maybe = incomplete && !b_ok && matches!(b, Some(Lookup::One(_) | Lookup::Ambiguous(_)));
+    Readings {
+        a,
+        b,
+        a_ok,
+        b_ok,
+        b_maybe,
+    }
 }
 
 /// Every table name the lookups hold.
@@ -604,6 +624,33 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     // before a global of that name; with no global `V` the bare
                     // name `V` is read on the table; else the global's table.
                     let arm = |look: &Lookup<'m>| -> Verdict {
+                        // A source table two apps declare (review sol r2): where
+                        // one of them has the field `V`, the host field is a
+                        // candidate (`judge` gives `table-ambiguous`); where one
+                        // lacks it, the global reading is a candidate too.
+                        if let Lookup::Ambiguous(ts) = look
+                            && !d.no_implicit_with
+                            && ts.iter().any(|t| has_field(t, var))
+                        {
+                            let host = if ask.names_f(var) {
+                                ask.judge(look, var)
+                            } else {
+                                Verdict::No
+                            };
+                            if host != Verdict::No {
+                                return host;
+                            }
+                            if ts.iter().all(|t| has_field(t, var)) {
+                                return Verdict::No;
+                            }
+                            return match var_reading() {
+                                Verdict::Match { .. } => Verdict::Candidate(
+                                    DeclCandidate::TableAmbiguous,
+                                    lookup_names(&[look]),
+                                ),
+                                v => v,
+                            };
+                        }
                         let binds = binds_host_field_in(look, var);
                         if binds || r.var_tables.is_empty() {
                             let v = if ask.names_f(var) && !d.no_implicit_with {
@@ -652,7 +699,13 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     } else {
                         let is_relation = r.row.kind == DeclRefKind::TableRelationTarget;
                         // The same decision as the `where` rows' (`target_table`).
-                        let Readings { a, b, a_ok, b_ok } = readings(&tables, segments);
+                        let Readings {
+                            a,
+                            b,
+                            a_ok,
+                            b_ok,
+                            b_maybe,
+                        } = readings(&tables, segments, ask.incomplete);
                         // Reading A: the target is a table (a relation: its key).
                         let read_a = |a: &Lookup<'m>| match a {
                             Lookup::One(t) if is_relation => ask.primary_key(t),
@@ -682,17 +735,13 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         match (a_ok, b_ok) {
                             // `T.F` fails only on T's field list, which a package
                             // not loaded may extend (spec §4.4).
-                            (true, false)
-                                if ask.incomplete && matches!(b, Some(Lookup::One(_))) =>
-                            {
-                                match read_a(&a) {
-                                    Verdict::No => Verdict::No,
-                                    _ => Verdict::Candidate(
-                                        DeclCandidate::FieldListIncomplete,
-                                        lookup_names(&[&a, b.as_ref().expect("one")]),
-                                    ),
-                                }
-                            }
+                            (true, false) if b_maybe => match read_a(&a) {
+                                Verdict::No => Verdict::No,
+                                _ => Verdict::Candidate(
+                                    DeclCandidate::FieldListIncomplete,
+                                    lookup_names(&[&a, b.as_ref().expect("one")]),
+                                ),
+                            },
                             (true, false) => read_a(&a),
                             (false, true) => ask.judge(b.as_ref().expect("b_ok"), &segments[n - 1]),
                             (true, true) => {
