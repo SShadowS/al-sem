@@ -1236,6 +1236,20 @@ table 50326 "ZM Rel"
 ///   their fields: `"ZO T".Active` gets no row from the `ZS` / `ZQ` filters,
 ///   whose stub readings are other tables.
 ///
+/// Review sol r5: no possible reading is dropped before `combine`, and a
+/// candidate's `tables` names what made it uncertain.
+/// - (r5-1) the extension `ZYF` shares its number with the real table
+///   "ZY Other": its stub still answers a name lookup, so `"ZY T".ZYF` and
+///   its filter are candidates.
+/// - (r5-2) `ZA9`'s `RunObject` is a page in one arm and a codeunit in the
+///   other: the page's field is a `linked-page-differs-by-arm` candidate.
+/// - (r5-3) `"ZW T".ZWF` with `ZWF` a field of "ZW T": with a package
+///   missing, a table `ZWF` may be in it (the last segment is the table name
+///   under the table reading), so the target and filter are candidates.
+/// - (r5-4) the `tables` of (a) and (1) name the stub.
+/// - (6) `TableRelation = ZN` where "ZN" has no key the model holds: its key
+///   fields are not known, so `ZN.Code` is a candidate.
+///
 /// Every check is collected, so one run names every case a break moves.
 ///
 /// DISCRIMINATION (a), 2026-11-26: break: `holds` answers `No` for a stub:
@@ -1252,6 +1266,23 @@ table 50326 "ZM Rel"
 /// DISCRIMINATION P3 (stub identity, 2026-11-26): break: `judge` gives a
 /// stub-only reading a candidate for any query: fails at (5) (and adds the
 /// stub rows to (a), (1), (2)); reverted, passes.
+/// DISCRIMINATION P4 (stub index, 2026-11-26): break: a stub sharing its id
+/// with a real table is left out of the name index: fails at (r5-1) (a
+/// confirmed match); reverted, passes.
+/// DISCRIMINATION P5 (`RunObject` arms, 2026-11-26): break: the other-kind
+/// arm is dropped: fails at (r5-2) (a confirmed match); reverted, passes.
+/// DISCRIMINATION P6 (last segment, 2026-11-26): break: a last segment not
+/// loaded is a no even with a package missing: fails at (r5-3) (confirmed
+/// matches); reverted, passes.
+/// DISCRIMINATION P7 (candidate tables, 2026-11-26): break: `lookup_names`
+/// skips stubs: fails at the (a), (1) and (r5-1) tables; reverted, passes.
+/// DISCRIMINATION P8 (keyless key, 2026-11-26): break: a key with no fields
+/// is a no: fails at (6) (no row); reverted, passes.
+/// DISCRIMINATION P9 (a table not loaded is not the asked one, 2026-11-26):
+/// break: a `where` row's table reading not loaded is judged like any table
+/// (a `table-not-resolved` candidate for every asked field of that name):
+/// fails at "(2) package missing" and "(r5-3) its filter" (the other
+/// relation's row joins); reverted, passes.
 #[test]
 fn incomplete_field_lists_never_confirm() {
     let lib = format!(
@@ -1376,6 +1407,88 @@ pageextension 50344 "ZH Ext" extends "ZH Base Missing"
     var
         Pic: Record "ZB G";
 }
+
+table 50360 "ZY T"
+{
+    fields
+    {
+        field(1; ZYF; Code[10]) { }
+        field(2; Active; Boolean) { }
+    }
+    keys { key(PK; ZYF) { } }
+}
+
+table 50361 "ZY Other"
+{
+    fields { field(1; Code; Code[10]) { } }
+    keys { key(PK; Code) { } }
+}
+
+tableextension 50361 ZYF extends "ZY Base"
+{
+    fields { field(50361; ZYX; Code[10]) { } }
+}
+
+table 50362 "ZY Rel"
+{
+    fields { field(1; ZY; Code[10]) { TableRelation = "ZY T".ZYF where(Active = const(true)); } }
+}
+
+table 50363 "ZL Item"
+{
+    fields { field(1; Code; Code[10]) { } }
+    keys { key(PK; Code) { } }
+}
+
+page 50364 "ZL Card"
+{
+    SourceTable = "ZL Item";
+}
+
+page 50365 "ZL Host"
+{
+    SourceTable = "ZB G";
+    actions
+    {
+        area(Processing)
+        {
+            action(ZA9)
+            {
+#if X
+                RunObject = page "ZL Card";
+#else
+                RunObject = codeunit "ZL Cu";
+#endif
+                RunPageLink = Code = field(Id);
+            }
+        }
+    }
+}
+
+table 50366 "ZW T"
+{
+    fields
+    {
+        field(1; ZWF; Code[10]) { }
+        field(2; Active; Boolean) { }
+    }
+    keys { key(PK; ZWF) { } }
+}
+
+table 50367 "ZW Rel"
+{
+    fields { field(1; ZW; Code[10]) { TableRelation = "ZW T".ZWF where(Active = const(true)); } }
+}
+
+table 50368 ZN
+{
+    fields { field(1; Code; Code[10]) { } }
+}
+
+table 50369 "ZN Rel"
+{
+    fields { field(1; ZNR; Code[10]) { TableRelation = ZN; } }
+}
 "#;
     let tmp = tempfile::tempdir().unwrap();
     dd::write_own_lib(tmp.path(), extra, &lib);
@@ -1393,6 +1506,24 @@ pageextension 50344 "ZH Ext" extends "ZH Base Missing"
             .collect();
         v.sort();
         v
+    };
+    // The primary rows with each candidate's `tables` (review sol r5,
+    // finding 4: a candidate names the table that made it uncertain).
+    let cand_t = |table: &str, field: &str| -> Value {
+        let p = touches(tmp.path(), table, field, &[]);
+        let mut v: Vec<Value> = rows(&p)
+            .iter()
+            .filter(|r| r["role"] == "primary")
+            .map(|r| {
+                serde_json::json!([
+                    r["holder"],
+                    r["candidate"]["reason"].as_str().unwrap_or(""),
+                    r["candidate"]["tables"]
+                ])
+            })
+            .collect();
+        v.sort_by_key(|x| x.to_string());
+        serde_json::json!(v)
     };
     // The workspace's declared-reference census.
     let census = |dir: &Path| -> Value {
@@ -1458,6 +1589,42 @@ pageextension 50344 "ZH Ext" extends "ZH Base Missing"
         j(cand("50340", "Active")),
         j(vec![row("ZQ", inc)]),
     );
+    // Review sol r5: every source of a reading reaches `combine`.
+    check(
+        "(a) tables name the stub",
+        cand_t("50336", "Id"),
+        serde_json::json!([["ZS", inc, ["F2", "ZS T"]]]),
+    );
+    check(
+        "(1) tables name the stub",
+        cand_t("50340", "ZQF"),
+        serde_json::json!([["ZQ", inc, ["ZQF", "ZQ T"]]]),
+    );
+    check(
+        "(r5-1) a stub sharing its id with a real table: ZY T.ZYF",
+        cand_t("50360", "ZYF"),
+        serde_json::json!([["ZY", inc, ["ZYF", "ZY T"]]]),
+    );
+    check(
+        "(r5-1) ZY T.Active",
+        cand_t("50360", "Active"),
+        serde_json::json!([["ZY", inc, ["ZYF", "ZY T"]]]),
+    );
+    check(
+        "(r5-2) a RunObject arm of another kind: ZL Item.Code",
+        cand_t("50363", "Code"),
+        serde_json::json!([["ZA9", "linked-page-differs-by-arm", ["ZL Item"]]]),
+    );
+    check(
+        "(r5-3) precondition: ZW T.ZWF, every package loaded",
+        cand_t("50366", "ZWF"),
+        serde_json::json!([["ZW", "", null]]),
+    );
+    check(
+        "(6) a relation to a table whose key is not known: ZN.Code",
+        cand_t("50368", "Code"),
+        serde_json::json!([["ZNR", "relation-key-field-not-decided", ["ZN"]]]),
+    );
     check(
         "(5) another table's Active: no row from a stub reading",
         j(cand("50350", "Active")),
@@ -1490,6 +1657,16 @@ pageextension 50344 "ZH Ext" extends "ZH Base Missing"
         "(2) package missing",
         j(cand("50345", "Active")),
         j(vec![row("ZP", inc)]),
+    );
+    check(
+        "(r5-3) package missing: the table ZWF may be in it",
+        cand_t("50366", "ZWF"),
+        serde_json::json!([["ZW", inc, ["ZWF", "ZW T"]]]),
+    );
+    check(
+        "(r5-3) its filter: ZW T.Active",
+        cand_t("50366", "Active"),
+        serde_json::json!([["ZW", inc, ["ZWF", "ZW T"]]]),
     );
     check(
         "(b) package missing; (3) package missing",

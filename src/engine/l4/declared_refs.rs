@@ -149,15 +149,28 @@ impl<'m> Tables<'m> {
     fn new(model: &'m Model) -> Self {
         let mut by_name: HashMap<String, Vec<&ModelTable>> = HashMap::new();
         let mut by_number: HashMap<i64, Vec<&ModelTable>> = HashMap::new();
+        // Every stub, before the id index drops one that shares its id with a
+        // real table (review sol r5, finding 1): a name lookup must still see it.
         let mut stubs_by_name: HashMap<String, Vec<&ModelTable>> = HashMap::new();
+        for t in model
+            .workspace
+            .tables
+            .iter()
+            .filter(|t| t.is_extension_stub)
+        {
+            stubs_by_name.entry(field_key(&t.name)).or_default().push(t);
+        }
+        for stubs in stubs_by_name.values_mut() {
+            stubs.sort_by(|a, b| a.id.cmp(&b.id));
+        }
         let by_id = table_by_id_preferring_real(&model.workspace.tables);
-        let mut real: Vec<&ModelTable> = by_id.values().copied().collect();
+        let mut real: Vec<&ModelTable> = by_id
+            .values()
+            .copied()
+            .filter(|t| !t.is_extension_stub)
+            .collect();
         real.sort_by(|a, b| a.id.cmp(&b.id));
         for t in real {
-            if t.is_extension_stub {
-                stubs_by_name.entry(field_key(&t.name)).or_default().push(t);
-                continue;
-            }
             by_name.entry(field_key(&t.name)).or_default().push(t);
             by_number.entry(t.table_number).or_default().push(t);
         }
@@ -285,7 +298,7 @@ impl Ask<'_> {
             // A stub's field list is not known, but which table it is is: a
             // candidate for that table's fields only (any of them).
             Lookup::StubOnly(ts) if ts.iter().any(|t| self.is_table(t)) => {
-                Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![])
+                Verdict::Candidate(DeclCandidate::FieldListIncomplete, lookup_names(&[look]))
             }
             Lookup::StubOnly(_) => Verdict::No,
             Lookup::None(text) => {
@@ -299,8 +312,13 @@ impl Ask<'_> {
         if !self.is_table(t) {
             return Verdict::No;
         }
-        let Some(key) = t.keys.first() else {
-            return Verdict::No;
+        // No primary key the model holds fields for: which fields it has is
+        // not known, so none is ruled out (review sol r5, the pre-filter audit).
+        let Some(key) = t.keys.first().filter(|k| !k.fields.is_empty()) else {
+            return Verdict::Candidate(
+                DeclCandidate::RelationKeyFieldNotDecided,
+                vec![t.name.clone()],
+            );
         };
         let is_f = |id: &String| self.target.is_none_or(|(_, f)| *id == f.id);
         match key.fields.as_slice() {
@@ -383,9 +401,11 @@ fn readings<'m>(
         holds: match look {
             Lookup::One(_) | Lookup::Ambiguous(_) => Holds::Yes,
             Lookup::StubOnly(_) => Holds::Maybe,
-            // No table of the name: the segments may be a namespace and a
-            // table of another app, so with a package missing this stays no
-            // (else every namespace-qualified target would be a candidate).
+            // The last segment is the table's name under this reading (only a
+            // segment before it may be a namespace): one not loaded while a
+            // package is missing may be in that package (review sol r5,
+            // finding 3).
+            Lookup::None(_) if incomplete => Holds::Maybe,
             Lookup::None(_) => Holds::No,
         },
         look,
@@ -428,8 +448,13 @@ fn lookup_names(looks: &[&Lookup<'_>]) -> Vec<String> {
         .iter()
         .flat_map(|l| match l {
             Lookup::One(t) => vec![t.name.clone()],
-            Lookup::Ambiguous(ts) => ts.iter().map(|t| t.name.clone()).collect(),
-            _ => Vec::new(),
+            // A stub-only name or a name not loaded is what made the row
+            // uncertain: the candidate names it (review sol r5, finding 4).
+            Lookup::Ambiguous(ts) | Lookup::StubOnly(ts) => {
+                ts.iter().map(|t| t.name.clone()).collect()
+            }
+            Lookup::None(text) if !text.is_empty() => vec![text.clone()],
+            Lookup::None(_) => Vec::new(),
         })
         .collect()
 }
@@ -771,7 +796,10 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         Lookup::StubOnly(ts)
                             if is_relation && ts.iter().any(|t| ask.is_table(t)) =>
                         {
-                            Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![])
+                            Verdict::Candidate(
+                                DeclCandidate::FieldListIncomplete,
+                                lookup_names(&[a]),
+                            )
                         }
                         _ => Verdict::No,
                     };
@@ -813,7 +841,19 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         let rs = readings(&tables, segments, function, ask.incomplete);
                         let verdicts = rs
                             .iter()
-                            .map(|x| (x.holds, ask.judge(&x.look, name)))
+                            .map(|x| {
+                                let v = match (x.read, &x.look) {
+                                    // A table not loaded is not the asked
+                                    // table, which is loaded (its name would
+                                    // have found it): the reading stays in play
+                                    // but cannot be this field.
+                                    (Read::Table, Lookup::None(_)) if ask.target.is_some() => {
+                                        Verdict::No
+                                    }
+                                    _ => ask.judge(&x.look, name),
+                                };
+                                (x.holds, v)
+                            })
                             .collect();
                         let names =
                             || lookup_names(&rs.iter().map(|x| &x.look).collect::<Vec<_>>());
@@ -892,6 +932,10 @@ fn linked_page<'m>(
     // Lines"` arrives unquoted): never split.
     const OTHER_KINDS: &[&str] = &["codeunit", "report", "xmlport", "query", "table"];
     let mut names: BTreeSet<String> = BTreeSet::new();
+    // An arm whose `RunObject` is another object kind: no page to link there
+    // (spec §4.4), but the arm is still one of the link's readings (review
+    // sol r5, finding 2), so the page arm alone never confirms.
+    let mut other_kind_arm = false;
     for t in texts {
         let t = t.trim();
         let (head, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
@@ -901,8 +945,9 @@ fn linked_page<'m>(
             names.insert(rest.trim().to_string());
         } else if !OTHER_KINDS.iter().any(|k| head.eq_fold_identifier(k)) || rest.is_empty() {
             names.insert(t.to_string());
+        } else {
+            other_kind_arm = true;
         }
-        // Another object kind: there is no page to link (spec §4.4).
     }
     let keys: BTreeSet<String> = names.iter().map(|n| field_key(n)).collect();
     match keys.len() {
@@ -915,7 +960,16 @@ fn linked_page<'m>(
             let srcs: BTreeSet<String> = page_tables(page).iter().map(|s| field_key(s)).collect();
             match srcs.len() {
                 0 => Verdict::Candidate(DeclCandidate::LinkedPageNotResolved, vec![]),
-                1 => ask.judge(&tables.lookup(&page_tables(page)[0]), name),
+                1 => {
+                    let look = tables.lookup(&page_tables(page)[0]);
+                    match ask.judge(&look, name) {
+                        Verdict::Match { .. } if other_kind_arm => Verdict::Candidate(
+                            DeclCandidate::LinkedPageDiffersByArm,
+                            lookup_names(&[&look]),
+                        ),
+                        v => v,
+                    }
+                }
                 _ => Verdict::Candidate(DeclCandidate::LinkedPageDiffersByArm, vec![]),
             }
         }
