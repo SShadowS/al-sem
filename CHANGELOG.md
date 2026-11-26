@@ -2563,6 +2563,20 @@ is not a read, a `TableRelation` target is not a write.
   receiver `V` that no loaded source table lists as a field, with a package not loaded, makes
   the global `V`'s reading a `field-list-incomplete` candidate (one source table or two apps'
   alike), never a confirmed match.
+- **Code review sol r4 fixes.** Every reading is yes, no or maybe end to end, with no yes/no
+  flag left in between: a dotted target's table reading and field reading, a `where` row's, a
+  column receiver's host and the census all go through `holds` and one `combine` rule. A yes
+  reading confirms only when no other reading is yes or maybe; a maybe reading never confirms
+  and never rules out. So a `T.F` target whose `F` is also a stub-only name, and a `where` row
+  under a `T.F` that only a missing package could complete, are candidates; a host the engine
+  cannot name (a base page not loaded, or a source table not loaded while a package is missing)
+  never lets a global receiver confirm; and the census keeps a possible `T.F` as a
+  `field-list-incomplete` candidate, not a row with no field. Of two apps' source tables, only
+  some with the receiver's field, the host is a maybe (was: yes plus a separate flag). A
+  stub-only name still says which tables it is (the extensions' stubs), only not their
+  fields: it is a candidate for those tables' fields alone, never for another table's field of
+  the same name (was: a candidate for every query). A dotted segment that names no table stays
+  a no even with a package missing: it may be a namespace.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for
