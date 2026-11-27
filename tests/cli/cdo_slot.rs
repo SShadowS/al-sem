@@ -1513,6 +1513,55 @@ fn cdo_slot_serves_waiters_in_arrival_order() {
     assert_eq!(s.run("D", &["release"], &[]).0, Some(0));
 }
 
+/// ⟨TLS-150 case 3⟩ A probe never reads another probe as a timing. A slow
+/// probe (here a stand-in that holds `probe.lock`, then the timing lock
+/// exclusive, for 3 s: a probe's instant stretched by a loaded host) makes a
+/// probe started meanwhile wait for it and then find no timing. Before,
+/// probes did not queue: the second one's 0.1 s look found the lock busy and
+/// said `timed=1` (the guard: "timed (its timing is starting)"), which failed
+/// `cdo_slot_guard_refuses_other_sessions_while_held` under a landing's load.
+/// No CPU hog: the slowness is stated.
+///
+/// Mutation (2026-11-27): probe() no longer queueing on `probe.lock` ->
+/// `timed=1` (red); restored, green.
+#[test]
+fn cdo_slot_a_probe_never_reads_another_probe_as_a_timing() {
+    let s = Slot::new();
+    // The slot folder exists before the stand-in's `flock` makes its files in it.
+    std::fs::create_dir_all(s.dir()).unwrap();
+    let queue = s.dir().join("probe.lock");
+    let lock = s.dir().join("timed.lock");
+    let slow = stand_in(
+        &s,
+        "flock",
+        &[
+            "-x".as_ref(),
+            queue.as_os_str(),
+            "flock".as_ref(),
+            "-x".as_ref(),
+            lock.as_os_str(),
+            "sleep".as_ref(),
+            "3".as_ref(),
+        ],
+    );
+    until("the slow probe has both locks", &|| {
+        std::process::Command::new("flock")
+            .args(["-s", "-n"])
+            .arg(&lock)
+            .arg("true")
+            .status()
+            .unwrap()
+            .code()
+            == Some(1)
+    });
+    assert_eq!(
+        s.probe(),
+        "held=0 own=0 timed=0",
+        "a probe read as a timing"
+    );
+    drop(slow);
+}
+
 /// ⟨TLS-89⟩ A process stuck on the timing lock (here a `flock -x` on it that
 /// sleeps, as a stopped probe would be) blocks nobody for long: a timing gives
 /// up after CDO_SLOT_LOCK_WAIT_S with exit 5, naming the PID that has it, and

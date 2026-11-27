@@ -46,6 +46,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them. Both are written up for a follow-up card in
   `/work/.al-sem/tools-notes/TLS-163-followup-batch-cache-walk.md`.
 
+### Fixed (TLS-150 case 3: concurrent probes never read each other as a timing)
+
+- **The bug.** `cdo_slot_guard_refuses_other_sessions_while_held` failed under a landing's load:
+  the holder's own build was refused, "timed (its timing is starting)", with no timing anywhere
+  (the timed phase was over; `status` had read free just before). The guard's calls run 8 at once,
+  and each `cdo-slot probe` asks whether a timing runs with an EXCLUSIVE probe of `timed.lock`
+  (`probe x`, the only way to see a timing's shared hold). Only probes take that lock exclusive, so
+  a probe found busy looked again for 0.1 s; under load another probe's instant (its `flock`
+  running `true`) outlasted that, and the probe said a timing ran. `timed_describe` then found no
+  live timing record and printed its fallback, "its timing is starting". It failed closed (a build
+  refused), never let a build beside a timing. Fable's reading (a hold freed before its timing) was
+  ruled out: the test's `wait_free` reads `status`, which says free only with no timing either.
+- **The fix.** An `x` probe first queues on `probe.lock` (exclusive, up to 10 s; past that, a
+  stopped probe, it decides as before), so probes never meet each other on `timed.lock`. The 0.1 s
+  look stays for a probe of an older cdo-slot, which does not queue. The queue is opened read-write
+  (a FIFO cannot block it) and closed before `probe` returns.
+- **Test.** `cdo_slot_a_probe_never_reads_another_probe_as_a_timing` states the slow probe (a
+  stand-in holds `probe.lock` and then `timed.lock` exclusive for 3 s) instead of loading the host.
+  Proof (2026-11-28): the queue left out of `probe` -> "a probe read as a timing", `timed=1` (red,
+  0.5 s); restored, green (4.7 s).
+- **Cost.** Probes now pass one at a time: `cdo_slot_guard_refuses_other_sessions_while_held`
+  (~400 guard calls, 8 at once) took 125 s here, against 71-81 s in the TLS-150 runs on other
+  hosts loads; it stays green and inside its watchdog.
+
 ### Fixed (TLS-150: the cdo_slot tests wait for events, not times)
 
 Three landings were lost in one day to `cdo_slot` tests that passed alone and failed under the

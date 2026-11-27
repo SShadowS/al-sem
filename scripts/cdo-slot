@@ -228,14 +228,25 @@ test_pause() {
 # every busy probe made the guard test pass its 300 s watchdog under load.)
 # Any other flock failure stops with exit 5 (the hook then allows: a broken probe
 # is no holder).
+# ⟨TLS-150⟩ `x` probes queue on `probe.lock` first, so one never meets another's
+# instant on the lock: under load that instant outlasted the 0.1 s look, and a
+# guard read a timing where none ran ("timed (its timing is starting)", eight
+# guard calls at once). The 0.1 s look stays for an older cdo-slot's probe, which
+# does not queue. A queue held 10 s (a stopped probe) is passed by: the probe
+# then decides as before.
 probe() {
     [[ -e "$2" ]] || return 1
-    local rc=0
+    local rc=0 qfd=""
+    # Read-write: an open that never blocks, even on a FIFO (as publish_busy).
+    if [[ "$1" == x ]] && exec {qfd}<>"$dir/probe.lock" 2>/dev/null; then
+        flock -x -w 10 "$qfd" 2>/dev/null || true
+    fi
     flock -"$1" -n -E 75 "$2" true 2>/dev/null || rc=$?
     if [[ "$1" == x && "$rc" == 75 ]]; then
         rc=0
         flock -x -E 75 -w 0.1 "$2" true 2>/dev/null || rc=$?
     fi
+    [[ -z "$qfd" ]] || exec {qfd}>&-
     case "$rc" in
         0) return 1 ;;
         75) return 0 ;;
