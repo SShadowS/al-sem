@@ -1715,6 +1715,9 @@ enum Form {
     /// By object number (`SourceTable = 51003;`, `Record 51003`): hosts,
     /// globals and request pages only, for a table the name denotes.
     ByNumber,
+    /// A host's `SourceTable` with a comment inside (`ZNS./* c */ "ZH1"`):
+    /// not one name, so the host may be any table (hosts only).
+    Commented,
 }
 
 /// The AL of the generated cases: `base` is the workspace, `completion` what
@@ -1883,6 +1886,13 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// - (k) a `SourceTable` with a comment inside stays a `table-not-resolved`
 ///   candidate (not one name: a miss proves nothing); a dotted relation with
 ///   one confirms. Expected rows, not derived from the resolver (sol r7).
+/// - (u) a host whose `SourceTable` holds a comment may be any table: the
+///   global's `V.HasValue` stays a `table-not-resolved` candidate (it may be
+///   shadowed), and a loaded host's own `V` keeps its row (sol r8, finding 1).
+/// - (z) `lookup("N".Code)`: the table NAMED N confirms when loaded; the
+///   loaded table NUMBERED N never gets a row, the named one loaded or only
+///   in the missing package (sol r8, finding 2). Whole-value `#if`
+///   `RunObject` cases join (p) (sol r8, finding 3).
 /// - (d) a row confirmed in the completed workspace is still there (confirmed
 ///   or a candidate) with the package missing: nothing the package could
 ///   hold drops a true reference ((c) starts from the loaded answers, (s) from
@@ -1944,7 +1954,21 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// violations: (p) cases 173 and 174 (a sibling codeunit, a sibling page:
 /// `linked-page-differs-by-arm`) and (o) case 174 (the sibling page gets a
 /// row), in every workspace; the lowerer test fails at "sibling codeunit";
-/// reverted, passes. The generator has 176 cases.
+/// reverted, passes (then 176 cases).
+/// DISCRIMINATION P24 (an unreadable host may hold the field, sol r8,
+/// 2026-11-27): break: `holds` answers No for a text that is not one name:
+/// fails, 12 violations, all (u) (each commented host's global confirmed, the
+/// loaded host's own `V` gone; loaded and completed), and `review_r8_probes`;
+/// reverted, passes.
+/// DISCRIMINATION P25 (a dotted segment is a name, sol r8, 2026-11-27): break:
+/// `lookup_name` looks the segment up unquoted (number and name): fails, 10
+/// violations: (z) 9 (case 186, the named table missing, confirms the table
+/// numbered so; case 185 a `table-ambiguous` candidate) and (s) 1, and
+/// `review_r8_probes`; reverted, passes.
+/// DISCRIMINATION P26 (a whole-value `#if`, sol r8, 2026-11-27): break:
+/// `value_in_every_build` always true: fails, 3 violations, (p) case 181 in
+/// every workspace (confirmed), the lowerer test at "whole value, no else",
+/// and `review_r8_probes`; reverted, passes. The generator has 186 cases.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -2036,10 +2060,15 @@ fn generated_workspaces_keep_the_invariants() {
         Some(Seg::Stub),
         Some(Seg::Collide),
     ];
+    // (u): each commented host's case (case, global, host, `V`, host state).
+    let mut commented_hosts: Vec<(i32, String, String, String, Seg)> = Vec::new();
     for h in hosts {
-        for form in hforms {
+        for form in hforms.into_iter().chain([Form::Commented]) {
             // A stub-only name has no number of its own to write.
             if form == Form::ByNumber && matches!(h, Some(Seg::Stub | Seg::Collide)) {
+                continue;
+            }
+            if form == Form::Commented && h.is_none() {
                 continue;
             }
             i += 1;
@@ -2053,18 +2082,22 @@ fn generated_workspaces_keep_the_invariants() {
                 None => String::new(),
                 Some(s) => {
                     let hnum = g.seg(&hn, s, Some(&v));
-                    format!("SourceTable = {};", tref(form, &hn, hnum))
+                    let r = match form {
+                        Form::Commented => format!("ZNS./* inventory */ \"{hn}\""),
+                        _ => tref(form, &hn, hnum),
+                    };
+                    format!("SourceTable = {r};")
                 }
             };
             let obj = format!("ZPG{i}");
-            cases.push((
-                format!("host {h:?}"),
-                i,
-                obj.clone(),
-                hn,
-                gname.clone(),
-                v.clone(),
-            ));
+            let key = match form {
+                Form::Commented => format!("host {h:?} commented"),
+                _ => format!("host {h:?}"),
+            };
+            if let (Form::Commented, Some(s)) = (form, h) {
+                commented_hosts.push((i, gname.clone(), hn.clone(), v.clone(), s));
+            }
+            cases.push((key, i, obj.clone(), hn, gname.clone(), v.clone()));
             let n = g.num();
             g.base += &format!(
                 "page {n} \"{obj}\"\n{{\n    {src}\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record {};\n}}\n\n",
@@ -2152,7 +2185,7 @@ fn generated_workspaces_keep_the_invariants() {
     // running another kind or another page. `{lc}` is the linked page, `{num}`
     // its number, `{lo}` another page whose table has the field too.
     let differs = Some("linked-page-differs-by-arm");
-    let arms: [(&str, Option<&str>); 12] = [
+    let arms: [(&str, Option<&str>); 15] = [
         ("RunObject = page \"{lc}\";\n{link}", None),
         (
             "#if X\nRunObject = page \"{lc}\";\n#else\nRunObject = codeunit \"ZCU\";\n#endif\n{link}",
@@ -2183,6 +2216,20 @@ fn generated_workspaces_keep_the_invariants() {
             None,
         ),
         ("#if X\nRunObject = page \"{lc}\";\n{link}\n#endif", None),
+        // A whole-value `#if` (sol r8, finding 3): no `#else` leaves a build
+        // without a page; with one, every build runs it.
+        (
+            "RunObject =\n#if X\npage \"{lc}\"\n#endif\n;\n{link}",
+            differs,
+        ),
+        (
+            "RunObject =\n#if X\npage \"{lc}\"\n#else\npage \"{lc}\"\n#endif\n;\n{link}",
+            None,
+        ),
+        (
+            "RunObject =\n#if X\npage \"{lc}\"\n#else\ncodeunit \"ZCU\"\n#endif\n;\n{link}",
+            differs,
+        ),
     ];
     // (p): the linked page's field is confirmed (`None`) or the given
     // candidate; (o): the other page's field gets no row.
@@ -2228,6 +2275,21 @@ fn generated_workspaces_keep_the_invariants() {
         let n = g.num();
         g.base += &format!(
             "table {n} \"ZCR{i}\"\n{{\n    fields {{ field(1; \"ZX{i}\"; Code[10]) {{ TableRelation = ZNS./* inventory */ \"{hc}\".Code; }} }}\n}}\n\n"
+        );
+    }
+    // (z): `lookup("N".Code)` where a loaded table `ZQX` is NUMBERED N and the
+    // table NAMED "N" is loaded, or only in the missing package. The quotes
+    // make it a name: `ZQX` never gets a row (review sol r8, finding 2).
+    let mut numeric_cases: Vec<(i32, String, String, bool)> = Vec::new();
+    for named_loaded in [true, false] {
+        i += 1;
+        let x = format!("ZQX{i}");
+        let nx = g.table(false, &x, &["Code"]).to_string();
+        g.table(!named_loaded, &nx, &["Code"]);
+        numeric_cases.push((i, x, nx.clone(), named_loaded));
+        let n = g.num();
+        g.base += &format!(
+            "table {n} \"ZQN{i}\"\n{{\n    fields {{ field(1; \"ZX{i}\"; Code[10]) {{ FieldClass = FlowField; CalcFormula = lookup(\"{nx}\".Code); }} }}\n}}\n\n"
         );
     }
     assert!(i >= 140, "the generator's cases: {i}");
@@ -2394,6 +2456,52 @@ fn generated_workspaces_keep_the_invariants() {
         if got != [want] {
             bad.push(format!("(k) {label} relation: {got:?}, want [{want:?}]"));
         }
+        // (u): a commented host may be any table, so it may have the field
+        // `V`: the global's `V.HasValue` is never confirmed (it shadows), and
+        // a loaded host's own `V` keeps its row; both `table-not-resolved`
+        // (review sol r8, finding 1).
+        let on_f = |tn: &str, f: &str, obj: String| -> Vec<Option<&str>> {
+            a.get(&(tn.to_string(), f.to_string()))
+                .into_iter()
+                .flatten()
+                .filter(|(row, _)| row.0 == obj)
+                .map(|(_, (r, _))| *r)
+                .collect()
+        };
+        for (i, gname, hn, v, s) in &commented_hosts {
+            let got = on_f(gname, "HasValue", format!("ZPG{i}"));
+            if got != [Some("table-not-resolved")] {
+                bad.push(format!(
+                    "(u) {label} case {i} ({s:?}) global: {got:?}, want table-not-resolved"
+                ));
+            }
+            if matches!(s, Seg::Loaded) {
+                let got = on_f(hn, v, format!("ZPG{i}"));
+                if got != [Some("table-not-resolved")] {
+                    bad.push(format!(
+                        "(u) {label} case {i} host: {got:?}, want table-not-resolved"
+                    ));
+                }
+            }
+        }
+        // (z): a dotted digits segment is a name: the table numbered so never
+        // gets a row; the table named so, when loaded, confirms.
+        for (i, x, nx, named_loaded) in &numeric_cases {
+            let got = on(x, format!("ZQN{i}"));
+            if !got.is_empty() {
+                bad.push(format!(
+                    "(z) {label} case {i}: {got:?} for the table numbered {nx}"
+                ));
+            }
+            if *named_loaded {
+                let got = on(nx, format!("ZQN{i}"));
+                if got != [None] {
+                    bad.push(format!(
+                        "(z) {label} case {i}: {got:?} for the table named {nx}"
+                    ));
+                }
+            }
+        }
         // (r) a request page's column confirms in every form; (m) an arm
         // resolving nowhere leaves the other arm's table a candidate.
         for (i, rn) in &request_cases {
@@ -2424,12 +2532,15 @@ fn generated_workspaces_keep_the_invariants() {
                         "(t) {label} ({tn}, {fname}) {row:?}: {r:?} names {tables:?}"
                     ));
                 }
-                // (w): every generated reference but the commented one (k) is
-                // one name or number, and a name that resolves nowhere is not
-                // the asked table.
+                // (w): every generated reference but the commented ones (k),
+                // (u) is one name or number, and a name that resolves nowhere
+                // is not the asked table.
                 if label == "loaded"
                     && *r == Some("table-not-resolved")
                     && row.0 != format!("ZCM{}", comment_case.0)
+                    && !commented_hosts
+                        .iter()
+                        .any(|c| row.0 == format!("ZPG{}", c.0))
                 {
                     bad.push(format!(
                         "(w) ({tn}, {fname}) {row:?}: table-not-resolved for a reference lookup reads"
@@ -2489,6 +2600,147 @@ fn generated_workspaces_keep_the_invariants() {
         bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
     );
 }
+
+/// Review sol r8 / Fable r8: Fable's probes (`a.al` compiles with alc
+/// 18.0.41; `b.al`'s `W1` is valid AL only with `X` defined), expected rows
+/// stated by hand:
+/// - (1) `SourceTable = Probe.Ns./* c */ "P Host"` (not one name) with a
+///   global `Pic: Record "P Glob"`: the column `Pic.HasValue` may be the
+///   host's `Pic`, so it is a candidate for both asks, never a confirmed
+///   `"P Glob".HasValue`; the clean page binds the host's `Pic`.
+/// - (2) `TableRelation = "50100".Code` names the table NAMED "50100", never
+///   the table numbered 50100 ("P Host").
+/// - (3) `RunObject = #if X page "P Clean" #endif ;`: a build runs no page, so
+///   the link is `linked-page-differs-by-arm`.
+#[test]
+fn review_r8_probes() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    std::fs::write(
+        d.path().join("app.json"),
+        r#"{"id":"16316316-0000-4000-8000-0000000008a8","name":"R8 Probe","publisher":"DR","version":"1.0.0.0","runtime":"14.0","target":"OnPrem"}"#,
+    )
+    .unwrap();
+    std::fs::write(d.path().join("src/a.al"), R8_A).unwrap();
+    std::fs::write(d.path().join("src/b.al"), R8_B).unwrap();
+    let holders = |p: &Value| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = rows(p)
+            .iter()
+            .filter(|r| r["role"] == "primary")
+            .map(|r| {
+                (
+                    r["holder"].as_str().unwrap_or("").to_string(),
+                    r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    // (1)
+    let p = touches(d.path(), "P Glob", "HasValue", &[]);
+    assert_eq!(holders(&p), [s("C1", "table-not-resolved")], "{p}");
+    let p = touches(d.path(), "P Host", "Pic", &[]);
+    assert_eq!(
+        holders(&p),
+        [s("C1", "table-not-resolved"), s("D1", "")],
+        "{p}"
+    );
+    // (2), (3), and the probe's `Rec.Code` columns.
+    let p = touches(d.path(), "P Host", "Code", &[]);
+    assert_eq!(
+        holders(&p),
+        [
+            s("C2", "table-not-resolved"),
+            s("D2", ""),
+            s("W1", "linked-page-differs-by-arm")
+        ],
+        "{p}"
+    );
+}
+
+/// Fable r8's probe `a.al`.
+const R8_A: &str = r#"namespace Probe.Ns;
+
+table 50100 "P Host"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Pic; Media) { }
+    }
+    keys { key(PK; Code) { } }
+}
+
+table 50101 "P Glob"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; HasValue; Boolean) { }
+    }
+    keys { key(PK; Code) { } }
+}
+
+page 50102 "P Commented"
+{
+    SourceTable = Probe.Ns./* c */ "P Host";
+    layout { area(Content) { field(C1; Pic.HasValue) { } field(C2; Rec.Code) { } } }
+    var
+        Pic: Record "P Glob";
+}
+
+page 50103 "P Clean"
+{
+    SourceTable = Probe.Ns."P Host";
+    layout { area(Content) { field(D1; Pic.HasValue) { } field(D2; Rec.Code) { } } }
+    var
+        Pic: Record Probe.Ns."P Glob";
+}
+"#;
+
+/// Fable r8's probe `b.al`.
+const R8_B: &str = r#"namespace Probe.Ns;
+
+table 50110 "50100"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+    }
+    keys { key(PK; Code) { } }
+}
+
+table 50112 "P Rel"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(3; ByName; Code[20]) { TableRelation = "50100".Code; }
+    }
+}
+
+page 50111 "P Act"
+{
+    SourceTable = "P Glob";
+    actions
+    {
+        area(Processing)
+        {
+            action(W1)
+            {
+                RunObject =
+#if X
+                    page "P Clean"
+#endif
+                    ;
+                RunPageLink = Code = field(Code);
+            }
+        }
+    }
+}
+"#;
 
 /// The dependency's `Lib.al` (`dd`'s, which the workspace calls).
 const DEP_LIB_AL_FOR_TEST: &str = r#"codeunit 10 "Dep Lib"

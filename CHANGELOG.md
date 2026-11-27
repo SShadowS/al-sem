@@ -2653,6 +2653,20 @@ is not a read, a `TableRelation` target is not a write.
   sibling's page); it now has 176 cases. The r7 blacklist back fails it at the commented column;
   reading every arm's `RunObject` fails it at the sibling cases and the lowerer test. Spec §4.4
   says when a miss proves absence and which arms a link reads.
+- **Review sol r8 / Fable r8 fixes.** A host whose `SourceTable` is not one name (a comment
+  inside) is never proof that it lacks a field: `holds` answers maybe, so a global named like a
+  host field is not confirmed through it (the global's row is a `table-not-resolved` candidate,
+  and the host's own field keeps its row; it was a false confirm and a silent drop together). A
+  dotted target's segment is a table NAME only: alc 18.0.41 rejects a number there in a
+  `TableRelation` and a `CalcFormula` (AL0107, probed), so `"50100".Code` no longer matches the
+  table numbered 50100 (a false confirm when the table named "50100" was in a missing package,
+  a `table-ambiguous` candidate when loaded). A `RunObject` whose value is a whole-value `#if`
+  without an `#else` leaves a build with no page: the link is `linked-page-differs-by-arm`, no
+  longer confirmed. The generated test adds a commented host with a shadowing global (u), the
+  quoted-digits name against a table of that number with the named table loaded and missing
+  (z), and whole-value `#if` `RunObject`s in (p); Fable's two probes are a test of their own
+  (`review_r8_probes`); it now has 186 cases. Undoing each fix fails it: (u), (z) with (s),
+  and (p). Spec §4.4 says so.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for

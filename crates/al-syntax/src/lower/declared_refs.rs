@@ -908,7 +908,10 @@ impl<'s> Walk<'s> {
 fn every_build_runs(nodes: &[RawNode], source: &str, at: &std::ops::Range<usize>) -> bool {
     nodes.iter().any(|&n| {
         if n.kind() == RawKind::Property {
-            return !run_object_values(n, source).is_empty();
+            // A whole-value `#if` (`RunObject = #if X page P; #endif`) holds a
+            // value in some builds only (review sol r8, finding 3).
+            return !run_object_values(n, source).is_empty()
+                && n.field(FieldName::Value).is_none_or(value_in_every_build);
         }
         if !is_preproc_wrapper(n) {
             return false;
@@ -947,6 +950,35 @@ fn run_objects(
             }
         }
     }
+}
+
+/// A property value every build holds: a plain value; a whole-value `#if`
+/// with an `#else` whose every arm holds one; a run of such groups with one
+/// that does (their conditions are not read, so another group is not counted).
+fn value_in_every_build(v: RawNode) -> bool {
+    match v.kind() {
+        RawKind::PreprocConditionalPropertyValue => {
+            let (arms, has_else) = preproc_arms(v);
+            has_else
+                && arms.iter().all(|a| {
+                    let vals = structural_children_of(a);
+                    !vals.is_empty() && vals.into_iter().all(value_in_every_build)
+                })
+        }
+        RawKind::PreprocConditionalPropertyValueSequence => v
+            .children_by_field(FieldName::Value)
+            .into_iter()
+            .any(value_in_every_build),
+        _ => true,
+    }
+}
+
+/// An arm's nodes without comments and other trivia.
+fn structural_children_of<'t>(arm: &[RawNode<'t>]) -> Vec<RawNode<'t>> {
+    arm.iter()
+        .copied()
+        .filter(|c| crate::schema::class_of(c.kind()) != crate::schema::Class::Trivia)
+        .collect()
 }
 
 fn run_object_values(prop: RawNode, source: &str) -> Vec<String> {

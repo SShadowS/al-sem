@@ -624,6 +624,33 @@ fn a_build_without_run_object_is_an_entry() {
                 RunPageLink = Code = field(Id);
 #endif
             }
+            action(A8)
+            {
+                RunObject =
+#if X
+                    page "P Lines";
+#endif
+                RunPageLink = Code = field(Id);
+            }
+            action(A9)
+            {
+                RunObject =
+#if X
+                    page "P Lines";
+#else
+                    page "P Lines";
+#endif
+                RunPageLink = Code = field(Id);
+            }
+            action(A10)
+            {
+                RunObject =
+#if X
+                    page "P Lines"
+#endif
+                    ;
+                RunPageLink = Code = field(Id);
+            }
         }
     }
 }
@@ -665,5 +692,26 @@ fn a_build_without_run_object_is_an_entry() {
     assert!(
         !got.iter().any(|r| r.contains("P Other")),
         "a sibling-only target gives no row: {got:?}"
+    );
+    // A whole-value `#if` without `#else` leaves a build with no `RunObject`;
+    // with one, every build runs the page (review sol r8, finding 3). alc
+    // 18.0.41: A9 compiles with and without `X`; A8 and A10 compile only with
+    // `X` defined (without it the build reads `RunObject = …;` with no value,
+    // AL0198/AL0104), as every such no-`#else` spelling does.
+    assert_eq!(
+        pages("A8"),
+        ["page \"P Lines\"|"],
+        "whole value, no else: {got:?}"
+    );
+    assert_eq!(
+        pages("A9"),
+        ["page \"P Lines\"|page \"P Lines\""],
+        "whole value, else: {got:?}"
+    );
+    // Fable r8's probe spelling: the `;` after `#endif`.
+    assert_eq!(
+        pages("A10"),
+        ["page \"P Lines\"|"],
+        "whole value, `;` after: {got:?}"
     );
 }

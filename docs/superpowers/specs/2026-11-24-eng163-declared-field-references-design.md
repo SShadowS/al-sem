@@ -303,14 +303,20 @@ field spelled like `F` and:
 - its table reference is not positively one name or one number (`table-not-resolved`; for an
   asked field it names no table). Revised 2026-11-27: a reference that IS one name or number and
   resolves to no table, by name or by number, is no candidate for an asked field. The asked
-  table is loaded and the lookup reads such a reference both ways, so a miss proves it is not
-  the asked table. Only then: the rule is an allowlist (review sol r7). One name or number means,
-  after the model strips a namespace (`Ns."T"`, quote-aware: a `SourceTable`, a request page's
+  table is loaded and the lookup reads such a reference as written (a quoted name as a name
+  only, unquoted digits as a number and a name), so a miss proves it is not the asked table.
+  Only then: the rule is an allowlist (review sol r7). One name or number means, after the
+  model strips a namespace (`Ns."T"`, quote-aware: a `SourceTable`, a request page's
   `SourceTable`, a `Record` type, a quoted dataitem table, a `RunObject` page): one quoted name
   (`"Item (Old)"`), one plain identifier, or digits; or a segment of a dotted target, which the
-  lowerer splits from the syntax (comments are trivia there). Anything else, a comment inside a
-  `SourceTable` (`Ns./* c */ "T"`), a space or `.` outside quotes, a name whose quotes the
-  lowerer dropped (`Sales Cr.Memo Header`), stays a candidate: a miss proves nothing about it.
+  lowerer splits from the syntax (comments are trivia there) and which is a NAME only: alc
+  18.0.41 rejects a number as a dotted segment in a `TableRelation` and a `CalcFormula`
+  (AL0107), so `"50100".Code` is the table named 50100, never the table numbered so (review sol
+  r8). Anything else, a comment inside a `SourceTable` (`Ns./* c */ "T"`), a space or `.` outside
+  quotes, a name whose quotes the lowerer dropped (`Sales Cr.Memo Header`), stays a candidate:
+  a miss proves nothing about it, and it is never proof that the table lacks a field either, so
+  a host like that may hold a field named like a global and still shadows it (the global's
+  `V.F` is a `table-not-resolved` candidate, review sol r8).
   The old rule made such a row a candidate for every
   table's field of that name (the ENG-163 generated invariants counted 7,203 in 145 cases). The
   census, which asks about every table, still counts these rows as `table-not-resolved`;
@@ -331,7 +337,9 @@ field spelled like `F` and:
   builds that hold the link count, both for the pages it may run and for a build without one: in
   an `#if` chain with an arm holding the link, that arm alone is read, so a `RunObject` there
   runs in every such build, and a sibling arm's `RunObject` (another kind, another page, or
-  none) neither downgrades the link nor adds a row for its page;
+  none) neither downgrades the link nor adds a row for its page. A whole-value `#if` inside the
+  value (`RunObject = #if X page "P" #endif ;`) is read the same way: without an `#else` whose
+  every arm holds a value, some build runs no page (review sol r8);
 - a relation to a multi-field primary key (`relation-key-field-not-decided`, rule 4.2.5);
 - the resolved table's field list may be incomplete (`field-list-incomplete`), judged only by
   what the engine can see: the name resolves to a table-extension stub

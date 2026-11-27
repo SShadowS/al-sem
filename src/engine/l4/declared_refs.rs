@@ -214,17 +214,19 @@ impl<'m> Tables<'m> {
     }
 
     /// A segment of a dotted target: the lowerer split it from the syntax, so
-    /// it is one name; a miss is kept as that name, quoted ([`parseable`]).
+    /// it is one name, and a name only: alc 18.0.41 rejects a number there in
+    /// a `TableRelation` and in a `CalcFormula` (`50100.Code`, `count(50100)`:
+    /// AL0107, review sol r8 / Fable r8 finding 2), so `"50100".Code` is the
+    /// table NAMED 50100. Looked up quoted: the quotes fail the number parse,
+    /// and a miss is kept as that one name ([`parseable`]).
     fn lookup_name(&self, name: &str) -> Lookup<'m> {
-        match self.lookup(name) {
-            Lookup::None(_) => Lookup::None(quoted(name)),
-            l => l,
-        }
+        self.lookup(&quoted(name))
     }
 
-    /// A table reference as written: a number or a name (quoted or not). A
-    /// reference of digits only is read both ways, as the lowerer drops quotes
-    /// (review sol r6, finding 1): `"8675309"` may be a table's name.
+    /// A table reference as written: a quoted one is a name only (the quotes
+    /// fail the number parse); one of digits only and unquoted is read as a
+    /// number and as a name, as a text whose quotes the lowerer dropped (a
+    /// dataitem's table) may be a name (review sol r6, finding 1).
     fn lookup(&self, text: &str) -> Lookup<'m> {
         let t = text.trim();
         let key = field_key(t);
@@ -285,6 +287,10 @@ fn holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
         Lookup::StubOnly(_, open) if *open || incomplete => return Holds::Maybe,
         Lookup::StubOnly(..) => return Holds::No,
         Lookup::None(_) if incomplete => return Holds::Maybe,
+        // A reference that is not one name or number (a comment inside) may
+        // be any table, the field's too: never proof of absence, so a host
+        // like that still shadows (review sol r8, finding 1).
+        Lookup::None(text) if !parseable(text) => return Holds::Maybe,
         Lookup::None(_) => return Holds::No,
     };
     match (listed, incomplete) {
@@ -860,11 +866,13 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             Verdict::No
                         };
                         // The global's reason, a label only: two apps' tables
-                        // that differ on `V`, else a list not known in full.
+                        // that differ on `V`, a host reference that is not one
+                        // name, else a list not known in full.
                         let shadow = match look {
                             Lookup::Ambiguous(_) if holds(look, var, false) == Holds::Yes => {
                                 DeclCandidate::TableAmbiguous
                             }
+                            Lookup::None(t) if !parseable(t) => DeclCandidate::TableNotResolved,
                             _ => DeclCandidate::FieldListIncomplete,
                         };
                         precedence(hh, host_v, shadow, with_globals(lookup_names(&[look])))
