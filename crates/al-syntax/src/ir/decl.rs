@@ -101,6 +101,10 @@ pub struct ObjectDecl {
     /// (the host table of its columns).
     /// Empty when no request page declares one.
     pub request_page_tables: Vec<String>,
+    /// ENG-163: a page's `SourceTable`, or a report's request-page one, is set
+    /// in some builds only (an `#if` without `#else`, or a whole-value `#if`
+    /// without one): its columns have no host table in the others.
+    pub host_table_absent: bool,
     pub origin: Origin,
 }
 
@@ -865,6 +869,7 @@ impl ObjectDecl {
             // An `Arc<[_]>`: built exact.
             declared_refs: _,
             request_page_tables,
+            host_table_absent: _,
             origin: _,
         } = self;
         routines.iter_mut().for_each(RoutineDecl::exact_size);

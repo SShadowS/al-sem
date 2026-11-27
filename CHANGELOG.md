@@ -2513,7 +2513,7 @@ is not a read, a `TableRelation` target is not a write.
   `ModelObject::declared_refs` for every source object (workspace and, cross-app, every object
   of a required dependency source app), and the session's row cache keeps them with the other
   projected rows. The pack is untouched (`PACK_SCHEMA` stays 24); the IR cache's format moves
-  to `IR_FORMAT = 2`. Symbol-only dependencies are not parsed (card F2) and are named in
+  to `IR_FORMAT = 3` (2 for the rows, 3 for `ObjectDecl::host_table_absent`). Symbol-only dependencies are not parsed (card F2) and are named in
   `notSearched` with their app count.
 - **`field-list-incomplete`** is given when a name resolves only to a table-extension stub, or
   when the build could not load a dependency package (missing, unreadable, failed to ingest, or a
@@ -2667,6 +2667,26 @@ is not a read, a `TableRelation` target is not a write.
   (z), and whole-value `#if` `RunObject`s in (p); Fable's two probes are a test of their own
   (`review_r8_probes`); it now has 186 cases. Undoing each fix fails it: (u), (z) with (s),
   and (p). Spec §4.4 says so.
+- **Review sol r9 / Fable r9 fixes.** A page's or request page's `SourceTable` set in some
+  builds only (an `#if` without `#else`, or a whole-value `#if` without one) now leaves a build
+  with no host: the lowerer marks it (`ObjectDecl::host_table_absent`, IR format 3) by the same
+  rule that decides a link's `RunObject`, and the resolver reads that build as one with no
+  host table (no host field, and `V.F` reads the global `V`). Such a column is a
+  `source-table-differs-by-arm` candidate for the host's field and the global's alike; the host
+  was confirmed and the global's row dropped. A page extension and a linked page read their
+  page's mark. Table and page references are typed once from their spelling and looked up by
+  that type, never by re-quoted text: a name by its key, a number by the object number. alc
+  18.0.41 rejects a quoted number as an object reference (`SourceTable`, a `Record` type, a
+  dataitem's table, `RunObject`, a part: AL0806, probed) and any number as a dotted segment
+  (AL0107), so no reference is read both ways any more: `SourceTable = 50370` no longer
+  matches a table named "50370", and `RunObject = page 50370` no longer a page named so. A
+  dotted reference to a table whose name holds a quote (`"Q ""X"" T".Code`) matches again: it
+  was re-quoted and its inner quote doubled twice (a regression of the r8 fix, which dropped
+  those rows). The generated test adds a host set in some builds only (y), a number against a
+  table and a page named by those digits (x1, x2), and a name holding a quote in every name
+  form; it drops the quoted-digits form for hosts, globals and request pages (not valid AL).
+  Fable's r9 probe is a test (`review_r9_probes`); it now has 236 cases. Undoing each fix fails
+  it: (y); (x1), (x2) with (s); (n) for the escaped form. No golden moved. Spec §4.4 says so.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for

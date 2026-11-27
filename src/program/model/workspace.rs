@@ -179,13 +179,18 @@ pub struct ModelDeclRows {
     /// `Variable` rows (by index into `refs`): the table of each object global
     /// named like the variable (`Some(name)` for a `Record`, `None` for any other
     /// type), every `#if` arm's; a report's dataitem of that name counts as a
-    /// `Record` of its table. A `Variable` row absent here: no such name.
+    /// `Record` of its table. A `Variable` row absent here: no such name. Each
+    /// table as spelled (quotes kept, namespace off; a dataitem's, which the
+    /// lowerer unquotes, quoted again unless digits or dotted), so the resolver
+    /// tells a name from a number.
     pub var_tables: Box<[(u32, VarTables)]>,
     /// The host table of a page's (`SourceTable`) or a report's request page
-    /// (its `SourceTable`) columns, unquoted, one per `#if` arm; empty when none
-    /// is declared. A table, table extension or page extension finds its host
-    /// from the object itself.
+    /// (its `SourceTable`) columns, as spelled (quotes kept, namespace off), one
+    /// per `#if` arm; empty when none is declared. A table, table extension or
+    /// page extension finds its host from the object itself.
     pub host_tables: Box<[Box<str>]>,
+    /// That host table is set in some builds only (`ObjectDecl::host_table_absent`).
+    pub host_absent: bool,
 }
 
 /// ENG-163: one declared reference with its source site (a view of
@@ -1412,7 +1417,10 @@ fn project_declared_refs(
     cols: &Utf16Cols,
 ) -> Option<Box<ModelDeclaredRefs>> {
     use al_syntax::ir::{ObjectKind as K, RefTarget};
-    if o.declared_refs.is_empty() {
+    // A page with no rows still carries a host set in some builds only: a link
+    // or a page extension reads its host tables from here, and the model's
+    // `source_table_name` does not say a build has none.
+    if o.declared_refs.is_empty() && !o.host_table_absent {
         return None;
     }
     // A table reference as written, its namespace off (`Ns."T"` → `"T"`): the
@@ -1469,15 +1477,27 @@ fn project_declared_refs(
                 })
             })
             .collect();
-        // A dataitem's table is unquoted by the lowerer when wholly quoted, so
-        // only a text that still holds quotes is raw (`Ns."T"`) and safe to
-        // strip; an unquoted dotted name stays whole, and the resolver keeps
-        // it a candidate (`parseable`).
+        // A dataitem's table is unquoted by the lowerer when wholly quoted
+        // (inner `""` kept), so it is spelled again here (review sol r9,
+        // finding 2): a text that still holds quotes is raw (`Ns."T"`) and has
+        // its namespace stripped; digits are a number (alc 18.0.41 rejects a
+        // quoted number as a dataitem's table, AL0806); a dotted text stays
+        // whole, which the resolver keeps a candidate (ENG-222); anything else
+        // was one name, quoted again.
+        let spelled = |t: &str| -> Box<str> {
+            if t.contains('"') {
+                strip(t).into()
+            } else if t.contains('.') || (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())) {
+                t.into()
+            } else {
+                format!("\"{t}\"").into()
+            }
+        };
         out.extend(
             o.dataitems
                 .iter()
                 .filter(|(n, _)| n.eq_fold_identifier(var))
-                .map(|(_, t)| Some(if t.contains('"') { strip(t) } else { t }.into())),
+                .map(|(_, t)| Some(spelled(t))),
         );
         out.into()
     };
@@ -1504,6 +1524,7 @@ fn project_declared_refs(
             anchors,
             var_tables,
             host_tables,
+            host_absent: o.host_table_absent,
         }),
         no_implicit_with: false,
     }))

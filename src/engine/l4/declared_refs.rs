@@ -132,7 +132,102 @@ enum Lookup<'m> {
     /// extends a table that is not loaded, so what it names is not known
     /// (with every base loaded, the name is an extension's, not a table's).
     StubOnly(Vec<&'m ModelTable>, bool),
-    None(String),
+    /// Nothing carries it; the reference as typed.
+    None(ObjRef),
+}
+
+/// A table or page reference, typed from its spelling where the spelling is
+/// known (review sol r9, finding 2; Fable r9): never re-quoted and parsed
+/// again.
+///
+/// alc 18.0.41 decides the spelling rules: in an object reference
+/// (`SourceTable`, a `Record` type, a dataitem's table, `RunObject`, a part)
+/// unquoted digits are the object number, and quoted digits are an error
+/// (AL0806, probes `r9-idname*`), so digits there are always a number; in a
+/// dotted target (`TableRelation`, `CalcFormula`) a number is an error
+/// (AL0107), so a segment is always a name. So no reference needs reading both
+/// ways: a quoted-digits object reference does not compile, and is left
+/// unread (a candidate, never a no and never a match).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ObjRef {
+    /// A name, logical (outer quotes off, `""` as `"`).
+    Name(String),
+    /// An object number.
+    Id(i64),
+    /// Not one name or number (a comment inside, a stray `.`, a space or a
+    /// form not known): a miss on it proves nothing.
+    Unread(String),
+}
+
+impl ObjRef {
+    /// A reference as written in a property or a type (quotes kept, its
+    /// namespace already stripped): one quoted name, one plain identifier, or
+    /// digits; anything else is unread (an allowlist, review sol r7).
+    fn spelled(text: &str) -> Self {
+        let t = text.trim();
+        if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            let single = !inner.is_empty() && !inner.replace("\"\"", "").contains('"');
+            let digits = inner.bytes().all(|b| b.is_ascii_digit());
+            return if single && !digits {
+                ObjRef::Name(inner.replace("\"\"", "\""))
+            } else {
+                ObjRef::Unread(t.to_string())
+            };
+        }
+        let mut cs = t.chars();
+        match cs.next() {
+            Some(c) if c.is_ascii_digit() => match t.parse::<i64>() {
+                Ok(n) if t.bytes().all(|b| b.is_ascii_digit()) => ObjRef::Id(n),
+                _ => ObjRef::Unread(t.to_string()),
+            },
+            Some(c)
+                if (c.is_alphabetic() || c == '_')
+                    && cs.all(|c| c.is_alphanumeric() || c == '_') =>
+            {
+                ObjRef::Name(t.to_string())
+            }
+            _ => ObjRef::Unread(t.to_string()),
+        }
+    }
+
+    /// A name the lowerer took from one token (`ident_text`: outer quotes
+    /// off, inner `""` kept), or a logical name the model holds: one name.
+    fn token(text: &str) -> Self {
+        ObjRef::Name(text.replace("\"\"", "\""))
+    }
+
+    /// A name or number whose quotes are gone (a part target, the model's
+    /// `source_table_name`): digits are a number (a quoted number does not
+    /// compile there), anything else one name.
+    fn unquoted(text: &str) -> Self {
+        let t = text.trim();
+        match t.parse::<i64>() {
+            Ok(n) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => ObjRef::Id(n),
+            _ => ObjRef::token(t),
+        }
+    }
+
+    /// One name or number: a miss proves it is not a loaded table.
+    fn readable(&self) -> bool {
+        !matches!(self, ObjRef::Unread(_))
+    }
+
+    /// What a candidate names: the name, the number, or the text as written.
+    fn display(&self) -> String {
+        match self {
+            ObjRef::Name(n) | ObjRef::Unread(n) => n.clone(),
+            ObjRef::Id(n) => n.to_string(),
+        }
+    }
+
+    /// The key two spellings of one reference share (dedup of `#if` arms).
+    fn key(&self) -> String {
+        match self {
+            ObjRef::Name(n) => format!("n:{}", n.fold_identifier()),
+            ObjRef::Id(n) => format!("i:{n}"),
+            ObjRef::Unread(t) => format!("u:{t}"),
+        }
+    }
 }
 
 /// A verdict for one row.
@@ -214,43 +309,37 @@ impl<'m> Tables<'m> {
     }
 
     /// A segment of a dotted target: the lowerer split it from the syntax, so
-    /// it is one name, and a name only: alc 18.0.41 rejects a number there in
-    /// a `TableRelation` and in a `CalcFormula` (`50100.Code`, `count(50100)`:
-    /// AL0107, review sol r8 / Fable r8 finding 2), so `"50100".Code` is the
-    /// table NAMED 50100. Looked up quoted: the quotes fail the number parse,
-    /// and a miss is kept as that one name ([`parseable`]).
+    /// it is one name, and a name only (a number is an error there, AL0107):
+    /// `"50100".Code` is the table NAMED 50100. Its key is read directly, never
+    /// from re-quoted text (Fable r9: re-quoting doubled an inner `""` again).
     fn lookup_name(&self, name: &str) -> Lookup<'m> {
-        self.lookup(&quoted(name))
+        self.lookup(&ObjRef::token(name))
     }
 
-    /// A table reference as written: a quoted one is a name only (the quotes
-    /// fail the number parse); one of digits only and unquoted is read as a
-    /// number and as a name, as a text whose quotes the lowerer dropped (a
-    /// dataitem's table) may be a name (review sol r6, finding 1).
-    fn lookup(&self, text: &str) -> Lookup<'m> {
-        let t = text.trim();
-        let key = field_key(t);
-        let mut hits: Vec<&'m ModelTable> = Vec::new();
-        if let Ok(n) = t.parse::<i64>()
-            && let Some(by_n) = self.by_number.get(&n)
-        {
-            hits.extend(by_n.iter().copied());
-        }
-        for x in self.by_name.get(&key).into_iter().flatten() {
-            if !hits.iter().any(|h| h.id == x.id) {
-                hits.push(x);
-            }
-        }
+    /// A typed reference: a name by its key, a number by the object number.
+    fn lookup(&self, r: &ObjRef) -> Lookup<'m> {
+        let hits: Vec<&'m ModelTable> = match r {
+            ObjRef::Name(n) => self
+                .by_name
+                .get(&n.fold_identifier())
+                .cloned()
+                .unwrap_or_default(),
+            ObjRef::Id(n) => self.by_number.get(n).cloned().unwrap_or_default(),
+            ObjRef::Unread(_) => Vec::new(),
+        };
         match hits.as_slice() {
             [one] => Lookup::One(one),
-            [] => match self.stubs_by_name.get(&key) {
-                Some(stubs) => Lookup::StubOnly(
-                    stubs.clone(),
-                    stubs
-                        .iter()
-                        .any(|s| self.open_stubs.contains(s.id.as_str())),
-                ),
-                None => Lookup::None(t.to_string()),
+            [] => match r {
+                ObjRef::Name(n) => match self.stubs_by_name.get(&n.fold_identifier()) {
+                    Some(stubs) => Lookup::StubOnly(
+                        stubs.clone(),
+                        stubs
+                            .iter()
+                            .any(|s| self.open_stubs.contains(s.id.as_str())),
+                    ),
+                    None => Lookup::None(r.clone()),
+                },
+                _ => Lookup::None(r.clone()),
             },
             many => Lookup::Ambiguous(many.to_vec()),
         }
@@ -290,7 +379,7 @@ fn holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
         // A reference that is not one name or number (a comment inside) may
         // be any table, the field's too: never proof of absence, so a host
         // like that still shadows (review sol r8, finding 1).
-        Lookup::None(text) if !parseable(text) => return Holds::Maybe,
+        Lookup::None(r) if !r.readable() => return Holds::Maybe,
         Lookup::None(_) => return Holds::No,
     };
     match (listed, incomplete) {
@@ -377,12 +466,12 @@ impl Ask<'_> {
             // read as one name or number stays a candidate, naming no table
             // (its text is not one), as does every such row in the census,
             // which asks about every table and keeps the text.
-            Lookup::None(text) if self.target.is_some() && parseable(text) => Verdict::No,
+            Lookup::None(r) if self.target.is_some() && r.readable() => Verdict::No,
             Lookup::None(_) if self.target.is_some() => {
                 Verdict::Candidate(DeclCandidate::TableNotResolved, vec![])
             }
-            Lookup::None(text) => {
-                Verdict::Candidate(DeclCandidate::TableNotResolved, vec![unquoted(text)])
+            Lookup::None(r) => {
+                Verdict::Candidate(DeclCandidate::TableNotResolved, vec![r.display()])
             }
         }
     }
@@ -415,8 +504,10 @@ impl Ask<'_> {
 
 /// The host table(s) a row's `Host` target is read against.
 enum Host<'m> {
-    /// One lookup per distinct `#if` arm value.
-    Arms(Vec<Lookup<'m>>),
+    /// One lookup per distinct `#if` arm value; `true`: some build sets no
+    /// host table at all (review sol r9, finding 1), so a bare name or a
+    /// variable reads otherwise there.
+    Arms(Vec<Lookup<'m>>, bool),
     /// No host table: no `Host` target names a field.
     None,
     Unresolved(DeclCandidate),
@@ -521,40 +612,6 @@ fn combine(
     })
 }
 
-/// A table reference that is POSITIVELY one name or a number, so a lookup
-/// miss proves it is not the asked table: one quoted name (`"Item (Old)"`,
-/// inner quotes doubled), one plain identifier, or digits. Anything else (a
-/// comment, a stray `.`, a space outside quotes, `Database::X`, any form not
-/// known) is not judged, and stays a candidate (review sol r7, finding 1: an
-/// allowlist, as a blacklist let `Ns./* c */ "T"` through).
-fn parseable(text: &str) -> bool {
-    let t = text.trim();
-    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return !inner.is_empty() && !inner.replace("\"\"", "").contains('"');
-    }
-    let mut cs = t.chars();
-    match cs.next() {
-        Some(c) if c.is_ascii_digit() => t.chars().all(|c| c.is_ascii_digit()),
-        Some(c) if c.is_alphabetic() || c == '_' => cs.all(|c| c.is_alphanumeric() || c == '_'),
-        _ => false,
-    }
-}
-
-/// A name as a quoted reference (`My "X"` → `"My ""X"""`): a segment the
-/// lowerer split from the syntax is one name, whatever it holds.
-fn quoted(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-/// A reference's name without its quotes (`"My ""X"""` → `My "X"`).
-fn unquoted(text: &str) -> String {
-    let t = text.trim();
-    match t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        Some(inner) => inner.replace("\"\"", "\""),
-        None => t.to_string(),
-    }
-}
-
 /// Every table name the lookups hold.
 fn lookup_names(looks: &[&Lookup<'_>]) -> Vec<String> {
     looks
@@ -569,7 +626,7 @@ fn lookup_names(looks: &[&Lookup<'_>]) -> Vec<String> {
             // A name, never the reference's raw text (the generated test
             // found quotes carried through); a text that is not one name
             // names nothing.
-            Lookup::None(text) if parseable(text) => vec![unquoted(text)],
+            Lookup::None(r) if r.readable() => vec![r.display()],
             Lookup::None(_) => Vec::new(),
         })
         .collect()
@@ -654,46 +711,64 @@ pub fn census(model: &Model) -> Value {
 
 fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
     let tables = Tables::new(model);
-    let pages: HashMap<String, Vec<&ModelObject>> = {
-        let mut m: HashMap<String, Vec<&ModelObject>> = HashMap::new();
-        for o in model
-            .workspace
-            .objects
-            .iter()
-            .filter(|o| o.object_type == "Page")
-        {
-            m.entry(field_key(&o.name)).or_default().push(o);
-            m.entry(o.object_number.to_string()).or_default().push(o);
-        }
-        m
-    };
-    // A page's source table(s), each `#if` arm's.
-    let page_tables = |p: &ModelObject| -> Vec<String> {
+    // Pages by name and by number apart: a reference is one or the other
+    // (review sol r9, finding 2: `page "50370"` never binds page 50370).
+    let mut pages_by_name: HashMap<String, Vec<&ModelObject>> = HashMap::new();
+    let mut pages_by_number: HashMap<i64, Vec<&ModelObject>> = HashMap::new();
+    for o in model
+        .workspace
+        .objects
+        .iter()
+        .filter(|o| o.object_type == "Page")
+    {
+        pages_by_name.entry(field_key(&o.name)).or_default().push(o);
+        pages_by_number.entry(o.object_number).or_default().push(o);
+    }
+    // A page's source table(s), each `#if` arm's, and whether a build sets
+    // none: from its declared rows (as spelled), else the model's name (its
+    // quotes gone).
+    let page_tables = |p: &ModelObject| -> (Vec<ObjRef>, bool) {
         match p.declared_refs.as_deref() {
-            Some(d) if !d.rows.host_tables.is_empty() => {
-                d.rows.host_tables.iter().map(|t| t.to_string()).collect()
-            }
-            _ => p.source_table_name.iter().cloned().collect(),
+            Some(d) if !d.rows.host_tables.is_empty() => (
+                d.rows
+                    .host_tables
+                    .iter()
+                    .map(|t| ObjRef::spelled(t))
+                    .collect(),
+                d.rows.host_absent,
+            ),
+            _ => (
+                p.source_table_name
+                    .iter()
+                    .map(|t| ObjRef::unquoted(t))
+                    .collect(),
+                false,
+            ),
         }
     };
-    let find_page = |text: &str| -> Result<&ModelObject, DeclCandidate> {
-        match pages.get(&field_key(text)).map(Vec::as_slice) {
+    let find_page = |r: &ObjRef| -> Result<&ModelObject, DeclCandidate> {
+        let found = match r {
+            ObjRef::Name(n) => pages_by_name.get(&n.fold_identifier()),
+            ObjRef::Id(n) => pages_by_number.get(n),
+            ObjRef::Unread(_) => None,
+        };
+        match found.map(Vec::as_slice) {
             Some([one]) => Ok(one),
             Some(many) if many.len() > 1 => Err(DeclCandidate::LinkedPageAmbiguous),
             _ => Err(DeclCandidate::LinkedPageNotResolved),
         }
     };
-    let arms = |texts: Vec<String>| -> Host<'m> {
+    let arms = |refs: Vec<ObjRef>, absent: bool| -> Host<'m> {
         let mut seen = BTreeSet::new();
-        let looks: Vec<Lookup<'m>> = texts
+        let looks: Vec<Lookup<'m>> = refs
             .iter()
-            .filter(|t| seen.insert(field_key(t)))
-            .map(|t| tables.lookup(t))
+            .filter(|r| seen.insert(r.key()))
+            .map(|r| tables.lookup(r))
             .collect();
         if looks.is_empty() {
             Host::None
         } else {
-            Host::Arms(looks)
+            Host::Arms(looks, absent)
         }
     };
 
@@ -728,21 +803,36 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
         let host: Host<'m> = match o.object_type.as_str() {
             // The real table, never an extension's stub of it (one index lookup).
             "Table" => match tables.by_id.get(o.id.as_str()) {
-                Some(t) => Host::Arms(vec![Lookup::One(t)]),
-                None => arms(vec![o.name.clone()]),
+                Some(t) => Host::Arms(vec![Lookup::One(t)], false),
+                None => arms(vec![ObjRef::token(&o.name)], false),
             },
-            "TableExtension" => arms(o.extends_target_name.iter().cloned().collect()),
-            "Page" | "Report" | "ReportExtension" => {
-                arms(d.rows.host_tables.iter().map(|t| t.to_string()).collect())
-            }
+            // `extends` takes a name.
+            "TableExtension" => arms(
+                o.extends_target_name
+                    .iter()
+                    .map(|t| ObjRef::token(t))
+                    .collect(),
+                false,
+            ),
+            "Page" | "Report" | "ReportExtension" => arms(
+                d.rows
+                    .host_tables
+                    .iter()
+                    .map(|t| ObjRef::spelled(t))
+                    .collect(),
+                d.rows.host_absent,
+            ),
             "PageExtension" => match o.extends_target_name.as_deref() {
                 None => Host::Unresolved(DeclCandidate::TableNotResolved),
-                Some(base) => match pages.get(&field_key(base)).map(Vec::as_slice) {
-                    Some([p]) => arms(page_tables(p)),
-                    Some(many) if many.len() > 1 => {
+                Some(base) => match find_page(&ObjRef::token(base)) {
+                    Ok(p) => {
+                        let (refs, absent) = page_tables(p);
+                        arms(refs, absent)
+                    }
+                    Err(DeclCandidate::LinkedPageAmbiguous) => {
                         Host::Unresolved(DeclCandidate::BasePageAmbiguous)
                     }
-                    _ => Host::Unresolved(DeclCandidate::BasePageNotResolved),
+                    Err(_) => Host::Unresolved(DeclCandidate::BasePageNotResolved),
                 },
             },
             _ => Host::None,
@@ -755,9 +845,14 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
             match &host {
                 Host::None => Verdict::No,
                 Host::Unresolved(c) => Verdict::Candidate(*c, vec![]),
-                Host::Arms(looks) if looks.len() == 1 => ask.judge(&looks[0], name),
-                Host::Arms(looks) => {
-                    let vs: Vec<Verdict> = looks.iter().map(|l| ask.judge(l, name)).collect();
+                Host::Arms(looks, false) if looks.len() == 1 => ask.judge(&looks[0], name),
+                Host::Arms(looks, absent) => {
+                    // A build without a host names no host field (`No`).
+                    let vs: Vec<Verdict> = looks
+                        .iter()
+                        .map(|l| ask.judge(l, name))
+                        .chain(absent.then_some(Verdict::No))
+                        .collect();
                     if vs.iter().all(|v| matches!(v, Verdict::Match { .. })) {
                         Verdict::Match { implied: false }
                     } else if vs.iter().all(|v| matches!(v, Verdict::No)) {
@@ -769,7 +864,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                                 .iter()
                                 .filter_map(|l| match l {
                                     Lookup::One(t) => Some(t.name.clone()),
-                                    Lookup::None(s) if parseable(s) => Some(unquoted(s)),
+                                    Lookup::None(r) if r.readable() => Some(r.display()),
                                     _ => None,
                                 })
                                 .collect(),
@@ -803,15 +898,16 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         if !ask.names_f(name) {
                             return Verdict::No;
                         }
+                        // Each table as spelled (the model's projection).
                         let distinct: BTreeSet<Option<String>> = r
                             .var_tables
                             .iter()
-                            .map(|t| t.as_deref().map(field_key))
+                            .map(|t| t.as_deref().map(|t| ObjRef::spelled(t).key()))
                             .collect();
                         match distinct.len() {
                             0 => Verdict::Candidate(DeclCandidate::VariableTypeNotResolved, vec![]),
                             1 => match r.var_tables[0].as_deref() {
-                                Some(t) => ask.judge(&tables.lookup(t), name),
+                                Some(t) => ask.judge(&tables.lookup(&ObjRef::spelled(t)), name),
                                 None => Verdict::No,
                             },
                             _ => Verdict::Candidate(DeclCandidate::VariableTypeNotResolved, vec![]),
@@ -824,7 +920,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         // The global's table as the lookup names it (the
                         // declaration's text keeps its quotes).
                         for t in r.var_tables.iter().flatten() {
-                            for n in lookup_names(&[&tables.lookup(t)]) {
+                            for n in lookup_names(&[&tables.lookup(&ObjRef::spelled(t))]) {
                                 if !names.iter().any(|m| field_key(m) == field_key(&n)) {
                                     names.push(n);
                                 }
@@ -872,15 +968,21 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             Lookup::Ambiguous(_) if holds(look, var, false) == Holds::Yes => {
                                 DeclCandidate::TableAmbiguous
                             }
-                            Lookup::None(t) if !parseable(t) => DeclCandidate::TableNotResolved,
+                            Lookup::None(r) if !r.readable() => DeclCandidate::TableNotResolved,
                             _ => DeclCandidate::FieldListIncomplete,
                         };
                         precedence(hh, host_v, shadow, with_globals(lookup_names(&[look])))
                     };
                     match &host {
-                        Host::Arms(looks) if looks.len() == 1 => arm(&looks[0]),
-                        Host::Arms(looks) => {
-                            let vs: Vec<Verdict> = looks.iter().map(arm).collect();
+                        Host::Arms(looks, false) if looks.len() == 1 => arm(&looks[0]),
+                        Host::Arms(looks, absent) => {
+                            // A build without a host reads the global
+                            // (review sol r9, finding 1).
+                            let vs: Vec<Verdict> = looks
+                                .iter()
+                                .map(arm)
+                                .chain(absent.then(&var_reading))
+                                .collect();
                             if vs.iter().all(|v| matches!(v, Verdict::Match { .. })) {
                                 Verdict::Match { implied: false }
                             } else if vs.iter().all(|v| *v == Verdict::No) {
@@ -1049,14 +1151,14 @@ fn linked_page<'m>(
     texts: &[Box<str>],
     run_object: bool,
     name: &str,
-    find_page: &dyn Fn(&str) -> Result<&'m ModelObject, DeclCandidate>,
-    page_tables: &dyn Fn(&ModelObject) -> Vec<String>,
+    find_page: &dyn Fn(&ObjRef) -> Result<&'m ModelObject, DeclCandidate>,
+    page_tables: &dyn Fn(&ModelObject) -> (Vec<ObjRef>, bool),
 ) -> Verdict {
     // A `RunObject` (`run_object`) names its kind (`Page "X"`); a part target is a
     // page name only, which may hold spaces and start with a kind word (`"Report
     // Lines"` arrives unquoted): never split.
     const OTHER_KINDS: &[&str] = &["codeunit", "report", "xmlport", "query", "table"];
-    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut names: Vec<ObjRef> = Vec::new();
     // An arm whose `RunObject` is another object kind: no page to link there
     // (spec §4.4), but the arm is still one of the link's readings (review
     // sol r5, finding 2), so the page arm alone never confirms.
@@ -1064,38 +1166,48 @@ fn linked_page<'m>(
     for t in texts {
         let t = t.trim();
         let (head, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
-        if run_object && t.is_empty() {
+        let r = if run_object && t.is_empty() {
             // The lowerer's mark for a build with no `RunObject` at all
             // (review sol r6, finding 4): it links no page either.
             other_kind_arm = true;
+            continue;
         } else if !run_object {
-            names.insert(t.to_string());
+            // A part target: the lowerer's text, its quotes gone (ENG-222).
+            ObjRef::unquoted(t)
         } else if head.eq_fold_identifier("page") && !rest.is_empty() {
             // `Page Ns."P"`, `Page Ns.P`: the raw property text, quotes kept,
             // so a `.` outside quotes is a namespace's and strips safely
-            // (review Fable r7, finding 1; sol r7).
-            names.insert(
-                crate::program::resolve::receiver::strip_namespace(rest.trim()).to_string(),
-            );
+            // (review Fable r7, finding 1; sol r7); then typed from its
+            // spelling (sol r9: `page "50370"` is no page number).
+            ObjRef::spelled(crate::program::resolve::receiver::strip_namespace(
+                rest.trim(),
+            ))
         } else if !OTHER_KINDS.iter().any(|k| head.eq_fold_identifier(k)) || rest.is_empty() {
-            names.insert(t.to_string());
+            ObjRef::spelled(t)
         } else {
             other_kind_arm = true;
+            continue;
+        };
+        if !names.iter().any(|n| n.key() == r.key()) {
+            names.push(r);
         }
     }
-    let keys: BTreeSet<String> = names.iter().map(|n| field_key(n)).collect();
-    match keys.len() {
-        0 => Verdict::No,
-        1 => {
-            let page = match find_page(names.iter().next().expect("one")) {
+    match names.as_slice() {
+        [] => Verdict::No,
+        [one] => {
+            let page = match find_page(one) {
                 Ok(p) => p,
                 Err(c) => return Verdict::Candidate(c, vec![]),
             };
-            let srcs: BTreeSet<String> = page_tables(page).iter().map(|s| field_key(s)).collect();
-            match srcs.len() {
+            let (srcs, absent) = page_tables(page);
+            let keys: BTreeSet<String> = srcs.iter().map(ObjRef::key).collect();
+            // A build where the linked page sets no source table links no
+            // field there (review sol r9, finding 1).
+            let other_kind_arm = other_kind_arm || absent;
+            match keys.len() {
                 0 => Verdict::Candidate(DeclCandidate::LinkedPageNotResolved, vec![]),
                 1 => {
-                    let look = tables.lookup(&page_tables(page)[0]);
+                    let look = tables.lookup(&srcs[0]);
                     match ask.judge(&look, name) {
                         Verdict::Match { .. } if other_kind_arm => Verdict::Candidate(
                             DeclCandidate::LinkedPageDiffersByArm,

@@ -646,7 +646,8 @@ fn lower_object(
         collect_actions(node, source, &mut actions);
         link_action_triggers(&mut actions, &routines);
     }
-    let (declared_refs, request_page_tables) = declared_refs::collect(node, source, kind);
+    let (declared_refs, request_page_tables, host_table_absent) =
+        declared_refs::collect(node, source, kind);
 
     ObjectDecl {
         kind,
@@ -673,6 +674,7 @@ fn lower_object(
         actions,
         declared_refs: declared_refs.into(),
         request_page_tables,
+        host_table_absent,
         origin: origin_of(node),
     }
 }

@@ -303,16 +303,24 @@ field spelled like `F` and:
 - its table reference is not positively one name or one number (`table-not-resolved`; for an
   asked field it names no table). Revised 2026-11-27: a reference that IS one name or number and
   resolves to no table, by name or by number, is no candidate for an asked field. The asked
-  table is loaded and the lookup reads such a reference as written (a quoted name as a name
-  only, unquoted digits as a number and a name), so a miss proves it is not the asked table.
-  Only then: the rule is an allowlist (review sol r7). One name or number means, after the
-  model strips a namespace (`Ns."T"`, quote-aware: a `SourceTable`, a request page's
-  `SourceTable`, a `Record` type, a quoted dataitem table, a `RunObject` page): one quoted name
-  (`"Item (Old)"`), one plain identifier, or digits; or a segment of a dotted target, which the
-  lowerer splits from the syntax (comments are trivia there) and which is a NAME only: alc
-  18.0.41 rejects a number as a dotted segment in a `TableRelation` and a `CalcFormula`
-  (AL0107), so `"50100".Code` is the table named 50100, never the table numbered so (review sol
-  r8). Anything else, a comment inside a `SourceTable` (`Ns./* c */ "T"`), a space or `.` outside
+  table is loaded and the lookup reads such a reference as what its spelling says, a name by
+  its key or a number by the object number, so a miss proves it is not the asked table. Only
+  then: the rule is an allowlist (review sol r7). Every reference is typed once, from its
+  spelling, and looked up by that type, never re-quoted and parsed again (review sol r9, Fable
+  r9). alc 18.0.41 fixes the spelling rules: in an object reference (`SourceTable`, a `Record`
+  type, a dataitem's table, `RunObject`, a part target) unquoted digits are the object number
+  and quoted digits do not compile (AL0806); in a dotted target (`TableRelation`,
+  `CalcFormula`) a number does not compile (AL0107), so a segment is a NAME only (`"50100".Code`
+  is the table named 50100). So nothing is read both ways: a name never reads a number and a
+  number never a name, for tables and pages alike (`page 50370` is page 50370, never a page
+  named "50370"). One name or number means, after the model strips a namespace (`Ns."T"`,
+  quote-aware): one quoted name (`"Item (Old)"`, `"Q ""X"" T"`), one plain identifier, or
+  unquoted digits; or a segment of a dotted target, which the lowerer splits from the syntax
+  (comments are trivia there). Where the lowerer dropped the quotes (a dataitem's table, a part
+  target), digits are a number (a quoted number does not compile there) and anything else one
+  name, except a dotted text, which stays a candidate (ENG-222). A quoted number in an object
+  reference does not compile and stays a candidate. Anything else, a comment inside a
+  `SourceTable` (`Ns./* c */ "T"`), a space or `.` outside
   quotes, a name whose quotes the lowerer dropped (`Sales Cr.Memo Header`), stays a candidate:
   a miss proves nothing about it, and it is never proof that the table lacks a field either, so
   a host like that may hold a field named like a global and still shadows it (the global's
@@ -321,7 +329,14 @@ field spelled like `F` and:
   table's field of that name (the ENG-163 generated invariants counted 7,203 in 145 cases). The
   census, which asks about every table, still counts these rows as `table-not-resolved`;
 - `SourceTable` differs between `#if` arms (`source-table-differs-by-arm`); each arm's table is
-  tried, and a row is a match only when every arm resolves to `T`;
+  tried, and a row is a match only when every arm resolves to `T`. A build that sets no
+  `SourceTable` at all (an `#if` without `#else`, or a whole-value `#if` without one, on a page
+  or a request page) is one of those arms: its columns have no host there, so a bare name or
+  `Rec.F` names nothing in it and `V.F` reads the global `V` (review sol r9). The lowerer marks
+  such a host (`ObjectDecl::host_table_absent`), by the one rule that also decides a link's
+  `RunObject`: a property is set in every build only when it is set outside any `#if`, or in
+  every arm of a chain with an `#else`, with a value in every build. A page extension's base
+  page and a linked page carry their own mark;
 - the base page name matches two pages in two apps (`base-page-ambiguous`), a table name matches
   two tables (`table-ambiguous`), or a dotted target resolves both ways
   (`target-reading-ambiguous`);

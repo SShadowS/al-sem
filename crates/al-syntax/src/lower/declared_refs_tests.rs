@@ -715,3 +715,52 @@ fn a_build_without_run_object_is_an_entry() {
         "whole value, `;` after: {got:?}"
     );
 }
+
+/// Review sol r9, finding 1: a page's or request page's `SourceTable` set in
+/// some builds only is marked; set in every build (unconditional, or every
+/// arm of a chain with `#else`), or not at all, it is not.
+#[test]
+fn a_source_table_in_some_builds_is_marked() {
+    let absent = |src: &str| parse(src).objects[0].host_table_absent;
+    let page = |props: &str| format!("page 50100 P\n{{\n{props}\n}}\n");
+    assert!(!absent(&page("    SourceTable = \"T\";")), "unconditional");
+    assert!(!absent(&page("")), "none");
+    assert!(
+        absent(&page("#if X\n    SourceTable = \"T\";\n#endif")),
+        "#if, no #else"
+    );
+    assert!(
+        !absent(&page(
+            "#if X\n    SourceTable = \"T\";\n#else\n    SourceTable = \"U\";\n#endif"
+        )),
+        "every arm"
+    );
+    assert!(
+        absent(&page(
+            "#if X\n    SourceTable = \"T\";\n#elif Y\n    SourceTable = \"U\";\n#endif"
+        )),
+        "#elif, no #else"
+    );
+    assert!(
+        absent(&page(
+            "    SourceTable =\n#if X\n        \"T\"\n#endif\n        ;"
+        )),
+        "whole value, no #else"
+    );
+    assert!(
+        !absent(&page(
+            "    SourceTable =\n#if X\n        \"T\"\n#else\n        \"U\"\n#endif\n        ;"
+        )),
+        "whole value, #else"
+    );
+    let report =
+        |props: &str| format!("report 50101 R\n{{\n    requestpage\n    {{\n{props}\n    }}\n}}\n");
+    assert!(
+        absent(&report("#if X\n        SourceTable = \"T\";\n#endif")),
+        "request page, #if, no #else"
+    );
+    assert!(
+        !absent(&report("        SourceTable = \"T\";")),
+        "request page"
+    );
+}

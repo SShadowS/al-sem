@@ -23,17 +23,20 @@ use crate::ir::{
 };
 use crate::raw::{FieldName, RawKind, RawNode};
 
-/// The rows of one object, and its request pages' `SourceTable` values.
+/// The rows of one object, its request pages' `SourceTable` values, and
+/// whether its host `SourceTable` (a page's, or a request page's) is set in
+/// some builds only.
 pub(super) fn collect(
     node: RawNode,
     source: &str,
     kind: ObjectKind,
-) -> (Vec<DeclaredFieldRef>, Vec<String>) {
+) -> (Vec<DeclaredFieldRef>, Vec<String>, bool) {
     let mut w = Walk {
         source,
         kind,
         out: Vec::new(),
         request_page_tables: Vec::new(),
+        host_absent: false,
     };
     if matches!(
         kind,
@@ -46,7 +49,22 @@ pub(super) fn collect(
     ) {
         w.walk(node, Ctx::default());
     }
-    (w.out, w.request_page_tables)
+    if kind == ObjectKind::Page
+        && let Some(body) = node.field(FieldName::Body)
+    {
+        let members: Vec<RawNode> = body.named_children().collect();
+        w.host_absent = some_builds_only(&members, source, "sourcetable");
+    }
+    (w.out, w.request_page_tables, w.host_absent)
+}
+
+/// Property `name` is set in some builds and not in others (review sol r9,
+/// finding 1: a build without a `SourceTable` has no host, so a bare name or
+/// a variable reads otherwise there).
+fn some_builds_only(members: &[RawNode], source: &str, name: &str) -> bool {
+    let mut vals = Vec::new();
+    values_of(members, source, name, None, &mut vals);
+    !vals.is_empty() && !every_build_sets(members, source, name, None)
 }
 
 /// Where the walk is.
@@ -65,6 +83,7 @@ struct Walk<'s> {
     kind: ObjectKind,
     out: Vec<DeclaredFieldRef>,
     request_page_tables: Vec<String>,
+    host_absent: bool,
 }
 
 /// Words a column names that are never a field of the source table.
@@ -142,19 +161,18 @@ impl<'s> Walk<'s> {
                 RawKind::CodeBlock => {}
                 RawKind::RequestpageSection => {
                     if let Some(body) = child.field(FieldName::Body) {
-                        let mut props = Vec::new();
-                        for m in body.named_children() {
-                            collect_properties(m, self.source, false, &mut props);
-                        }
-                        self.request_page_tables.extend(
-                            props
-                                .into_iter()
-                                .filter(|p| p.name == "sourcetable" && !p.value.is_empty())
-                                // Raw, quotes kept, like a page's
-                                // `SourceTable`: the model strips a namespace
-                                // (`Ns."T"`), which needs the quotes.
-                                .map(|p| p.value.trim().to_string()),
+                        let members: Vec<RawNode> = body.named_children().collect();
+                        // Raw, quotes kept, like a page's `SourceTable`: the
+                        // model strips a namespace (`Ns."T"`), which needs the
+                        // quotes.
+                        values_of(
+                            &members,
+                            self.source,
+                            "sourcetable",
+                            None,
+                            &mut self.request_page_tables,
                         );
+                        self.host_absent |= some_builds_only(&members, self.source, "sourcetable");
                     }
                     self.walk(
                         child,
@@ -334,8 +352,9 @@ impl<'s> Walk<'s> {
             .flat_map(|body| body.named_children())
             .collect();
         let mut runs: Vec<String> = Vec::new();
-        run_objects(&members, self.source, &at, &mut runs);
-        let absent_arm = !runs.is_empty() && !every_build_runs(&members, self.source, &at);
+        values_of(&members, self.source, "runobject", Some(&at), &mut runs);
+        let absent_arm =
+            !runs.is_empty() && !every_build_sets(&members, self.source, "runobject", Some(&at));
         runs.into_iter()
             .map(String::into_boxed_str)
             .chain(absent_arm.then(|| Box::<str>::from("")))
@@ -898,53 +917,61 @@ impl<'s> Walk<'s> {
     }
 }
 
-/// Every build takes a non-empty `RunObject` among `nodes`: one outside any
-/// `#if`, or an `#if` chain with an `#else` arm whose every arm (`#if`,
-/// `#elif`, `#else`) takes one (nested chains read the same way). A chain
-/// without `#else` leaves the build that takes no arm without it. Only builds
-/// that hold the link (`at`) count: a chain with an arm holding the link is
-/// read by that arm alone, as every build with the link takes it (review Fable
-/// r7, finding 3: `RunObject` and its `RunPageLink` in one arm confirm).
-fn every_build_runs(nodes: &[RawNode], source: &str, at: &std::ops::Range<usize>) -> bool {
+/// Every build sets a non-empty property `name` among `nodes`: one outside
+/// any `#if`, or an `#if` chain with an `#else` arm whose every arm (`#if`,
+/// `#elif`, `#else`) sets one (nested chains read the same way), its value in
+/// every build too. A chain without `#else` leaves the build that takes no arm
+/// without it. With `at` (a link's text), only builds that hold the link
+/// count: a chain with an arm holding it is read by that arm alone (review
+/// Fable r7, finding 3). One rule for every property whose absence changes a
+/// reading: a link's `RunObject`, a page's or request page's `SourceTable`
+/// (review sol r9, finding 1).
+fn every_build_sets(
+    nodes: &[RawNode],
+    source: &str,
+    name: &str,
+    at: Option<&std::ops::Range<usize>>,
+) -> bool {
     nodes.iter().any(|&n| {
         if n.kind() == RawKind::Property {
             // A whole-value `#if` (`RunObject = #if X page P; #endif`) holds a
             // value in some builds only (review sol r8, finding 3).
-            return !run_object_values(n, source).is_empty()
+            return !property_values(n, source, name).is_empty()
                 && n.field(FieldName::Value).is_none_or(value_in_every_build);
         }
         if !is_preproc_wrapper(n) {
             return false;
         }
         let (arms, has_else) = preproc_arms(n);
-        match arms.iter().find(|a| arm_holds(a, at)) {
-            Some(a) => every_build_runs(a, source, at),
-            None => has_else && arms.iter().all(|a| every_build_runs(a, source, at)),
+        match arms.iter().find(|a| at.is_some_and(|at| arm_holds(a, at))) {
+            Some(a) => every_build_sets(a, source, name, at),
+            None => has_else && arms.iter().all(|a| every_build_sets(a, source, name, at)),
         }
     })
 }
 
-/// The non-empty `RunObject` values among `nodes` that a build holding the
-/// link (`at`) can take: in a chain with an arm holding the link, that arm's
-/// only, as a sibling arm cannot coexist with it (review sol r7, finding 2).
-fn run_objects(
+/// The non-empty values of property `name` among `nodes` that a build holding
+/// the link (`at`) can take: in a chain with an arm holding the link, that
+/// arm's only, as a sibling arm cannot coexist with it (review sol r7,
+/// finding 2). Without `at`, every arm's.
+fn values_of(
     nodes: &[RawNode],
     source: &str,
-    at: &std::ops::Range<usize>,
+    name: &str,
+    at: Option<&std::ops::Range<usize>>,
     out: &mut Vec<String>,
 ) {
     for &n in nodes {
         if !is_preproc_wrapper(n) {
-            // A property, or any other member (read as `linked_pages` always
-            // read members).
-            out.extend(run_object_values(n, source));
+            // A property, or any other member (read as members always were).
+            out.extend(property_values(n, source, name));
         } else {
             let (arms, _) = preproc_arms(n);
-            match arms.iter().find(|a| arm_holds(a, at)) {
-                Some(a) => run_objects(a, source, at, out),
+            match arms.iter().find(|a| at.is_some_and(|at| arm_holds(a, at))) {
+                Some(a) => values_of(a, source, name, at, out),
                 None => {
                     for a in &arms {
-                        run_objects(a, source, at, out);
+                        values_of(a, source, name, at, out);
                     }
                 }
             }
@@ -981,12 +1008,14 @@ fn structural_children_of<'t>(arm: &[RawNode<'t>]) -> Vec<RawNode<'t>> {
         .collect()
 }
 
-fn run_object_values(prop: RawNode, source: &str) -> Vec<String> {
+/// The non-empty values of property `name` (folded) a member holds, every
+/// arm's, raw (quotes and any namespace kept).
+fn property_values(prop: RawNode, source: &str, name: &str) -> Vec<String> {
     let mut v = Vec::new();
     collect_properties(prop, source, false, &mut v);
     v.into_iter()
-        .filter(|p| p.name == "runobject" && !p.value.is_empty())
-        .map(|p| p.value)
+        .filter(|p| p.name == name && !p.value.is_empty())
+        .map(|p| p.value.trim().to_string())
         .collect()
 }
 

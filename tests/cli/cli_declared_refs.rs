@@ -1718,6 +1718,14 @@ enum Form {
     /// A host's `SourceTable` with a comment inside (`ZNS./* c */ "ZH1"`):
     /// not one name, so the host may be any table (hosts only).
     Commented,
+    /// A table name holding a quote, written doubled (`"ZT1 ""Q"""`): one
+    /// name, read by its key, never re-quoted (Fable r9).
+    Escaped,
+}
+
+/// A generated table name's comparison key: written (`""`) or logical (`"`).
+fn name_key(s: &str) -> String {
+    s.replace("\"\"", "\"").to_lowercase()
 }
 
 /// The AL of the generated cases: `base` is the workspace, `completion` what
@@ -1812,7 +1820,7 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
             .workspace
             .tables
             .iter()
-            .find(|t| !t.is_extension_stub && t.name == *tn)
+            .find(|t| !t.is_extension_stub && name_key(&t.name) == name_key(tn))
         else {
             continue;
         };
@@ -1893,6 +1901,18 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 ///   loaded table NUMBERED N never gets a row, the named one loaded or only
 ///   in the missing package (sol r8, finding 2). Whole-value `#if`
 ///   `RunObject` cases join (p) (sol r8, finding 3).
+/// - (y) a `SourceTable` set in some builds only (`#if X` without `#else`, a
+///   page and a request page): the host's `V` and the global's `V.HasValue`
+///   are both `source-table-differs-by-arm` candidates (sol r9, finding 1).
+/// - (x1) `SourceTable = N`, a number, never reads a loaded table NAMED "N"
+///   (the numbered one only in the missing package); (x2) `RunObject = page
+///   N` reads page N's table, never the table of a page NAMED "N" (sol r9,
+///   finding 2).
+/// - The name forms include a name holding a quote, written doubled
+///   (`"ZT1 ""Q"""`), for dotted targets, hosts, globals, request pages and
+///   multi-arm hosts, so (n) covers it everywhere (Fable r9). The
+///   quoted-digits form is for dotted targets only: alc rejects a quoted
+///   number as an object reference (AL0806).
 /// - (d) a row confirmed in the completed workspace is still there (confirmed
 ///   or a candidate) with the package missing: nothing the package could
 ///   hold drops a true reference ((c) starts from the loaded answers, (s) from
@@ -1968,7 +1988,23 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// DISCRIMINATION P26 (a whole-value `#if`, sol r8, 2026-11-27): break:
 /// `value_in_every_build` always true: fails, 3 violations, (p) case 181 in
 /// every workspace (confirmed), the lowerer test at "whole value, no else",
-/// and `review_r8_probes`; reverted, passes. The generator has 186 cases.
+/// and `review_r8_probes`; reverted, passes (then 186 cases).
+/// DISCRIMINATION P27 (a host absent in some build, sol r9, 2026-11-27):
+/// break: the projection drops `host_table_absent`: fails, 24 violations, all
+/// (y) (each case's host confirmed and its global's row gone, every
+/// workspace); reverted, passes.
+/// DISCRIMINATION P28 (name or number, sol r9, 2026-11-27): break: a number
+/// read as a name too (tables), a page number taking a page named so first:
+/// fails, 10 violations: (x1) 3 (the table named 52085 confirmed through
+/// `SourceTable = 52085`), (x2) 6 (the link reads the named page's table, the
+/// numbered page's loses its row), (s) 1; reverted, passes.
+/// DISCRIMINATION P29 (a quote in a name, Fable r9, 2026-11-27): break:
+/// `lookup_name` keeps the segment's doubled `""` (the effect of the r8
+/// re-quoting): fails, 57 violations, (n) for the escaped form (its dotted
+/// rows gone), and `review_r9_probes` (QRel, QRel2, QSum gone). A first
+/// break that re-quoted through `ObjRef::spelled` was broader (quoted digits
+/// unread, 20,330 violations) and was replaced; reverted, passes. The
+/// generator has 236 cases.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -1976,9 +2012,11 @@ fn generated_workspaces_keep_the_invariants() {
     // (key, case, object, T name, F name, variable) of each case, for (n): T
     // and F are the case's two tables, the variable a field named per case.
     let mut cases: Vec<(String, i32, String, String, String, String)> = Vec::new();
-    let forms = [Form::Quoted, Form::Numeric, Form::Namespaced];
+    let forms = [Form::Quoted, Form::Numeric, Form::Namespaced, Form::Escaped];
+    // Table names as written between quotes (an escaped one doubles its `"`).
     let names = |i: i32, form: Form| match form {
         Form::Numeric => (format!("9{i:04}1"), format!("9{i:04}2")),
+        Form::Escaped => (format!("ZT{i} \"\"Q\"\""), format!("ZF{i} \"\"Q\"\"")),
         _ => (format!("ZT{i}"), format!("ZF{i}")),
     };
     let ns = |form: Form| if form == Form::Namespaced { "ZNS." } else { "" };
@@ -2038,12 +2076,14 @@ fn generated_workspaces_keep_the_invariants() {
         }
     }
     // A table reference as a `SourceTable` value or a `Record` type writes it
-    // (review Fable r7, finding 2: these reach the lookup as raw text).
+    // (review Fable r7, finding 2: these reach the lookup as raw text). No
+    // quoted-digits form: alc 18.0.41 rejects a quoted number as an object
+    // reference (AL0806, review sol r9), so it is no valid fixture here.
     let hforms = [
         Form::Quoted,
-        Form::Numeric,
         Form::Namespaced,
         Form::ByNumber,
+        Form::Escaped,
     ];
     let tref = |form: Form, name: &str, num: i64| match form {
         Form::ByNumber => num.to_string(),
@@ -2074,7 +2114,7 @@ fn generated_workspaces_keep_the_invariants() {
             i += 1;
             let v = format!("ZV{i}");
             let (gname, hn) = match form {
-                Form::Numeric => (format!("9{i:04}3"), format!("9{i:04}4")),
+                Form::Escaped => (format!("ZG{i} \"\"Q\"\""), format!("ZH{i} \"\"Q\"\"")),
                 _ => (format!("ZG{i}"), format!("ZH{i}")),
             };
             let gnum = g.table(false, &gname, &["HasValue"]);
@@ -2110,7 +2150,7 @@ fn generated_workspaces_keep_the_invariants() {
     for form in hforms {
         i += 1;
         let rn = match form {
-            Form::Numeric => format!("9{i:04}5"),
+            Form::Escaped => format!("ZQT{i} \"\"Q\"\""),
             _ => format!("ZQT{i}"),
         };
         let rnum = g.table(false, &rn, &["Code"]);
@@ -2133,10 +2173,10 @@ fn generated_workspaces_keep_the_invariants() {
     // A `SourceTable` per `#if` arm, one resolving nowhere (a table the
     // missing package could hold): never a match, a candidate naming both.
     let mut multi_cases: Vec<(i32, String)> = Vec::new();
-    for form in forms {
+    for form in [Form::Quoted, Form::Namespaced, Form::Escaped] {
         i += 1;
         let (an, nn) = match form {
-            Form::Numeric => (format!("9{i:04}6"), format!("9{i:04}7")),
+            Form::Escaped => (format!("ZMA{i} \"\"Q\"\""), format!("ZMN{i} \"\"Q\"\"")),
             _ => (format!("ZMA{i}"), format!("ZMN{i}")),
         };
         g.table(false, &an, &["Code"]);
@@ -2292,6 +2332,71 @@ fn generated_workspaces_keep_the_invariants() {
             "table {n} \"ZQN{i}\"\n{{\n    fields {{ field(1; \"ZX{i}\"; Code[10]) {{ FieldClass = FlowField; CalcFormula = lookup(\"{nx}\".Code); }} }}\n}}\n\n"
         );
     }
+    // (y): a `SourceTable` set in some builds only (`#if X` without `#else`;
+    // valid AL both ways): with `X` the host's field `V` binds, without it the
+    // global's. Neither ask confirms (review sol r9, finding 1). On a page and
+    // on a report's request page, plain and escaped names.
+    let mut absent_cases: Vec<(String, String, String, String)> = Vec::new();
+    for (request, form) in [
+        (false, Form::Quoted),
+        (false, Form::Escaped),
+        (true, Form::Quoted),
+        (true, Form::Escaped),
+    ] {
+        i += 1;
+        let v = format!("ZV{i}");
+        let (gname, hn) = match form {
+            Form::Escaped => (format!("ZG{i} \"\"Q\"\""), format!("ZH{i} \"\"Q\"\"")),
+            _ => (format!("ZG{i}"), format!("ZH{i}")),
+        };
+        g.table(false, &gname, &["HasValue"]);
+        g.table(false, &hn, &[v.as_str()]);
+        let n = g.num();
+        let obj = if request {
+            let obj = format!("ZRA{i}");
+            g.base += &format!(
+                "report {n} \"{obj}\"\n{{\n    requestpage\n    {{\n#if X\n        SourceTable = \"{hn}\";\n#endif\n        layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    }}\n    var\n        {v}: Record \"{gname}\";\n}}\n\n"
+            );
+            obj
+        } else {
+            let obj = format!("ZPA{i}");
+            g.base += &format!(
+                "page {n} \"{obj}\"\n{{\n#if X\n    SourceTable = \"{hn}\";\n#endif\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{gname}\";\n}}\n\n"
+            );
+            obj
+        };
+        absent_cases.push((obj, hn, gname, v));
+    }
+    // (x1): `SourceTable = N`, a number, where the table numbered N is only in
+    // the missing package and a loaded table is NAMED "N": the named table
+    // never gets a row (review sol r9, finding 2).
+    i += 1;
+    let nnum = g.table(true, &format!("ZXN{i}"), &["Code"]);
+    let x1 = (format!("ZXP{i}"), nnum.to_string());
+    g.table(false, &x1.1, &["Code"]);
+    let n = g.num();
+    g.base += &format!(
+        "page {n} \"{}\"\n{{\n    SourceTable = {nnum};\n    layout {{ area(Content) {{ field(\"ZK{i}\"; Rec.Code) {{ }} }} }}\n}}\n\n",
+        x1.0
+    );
+    // (x2): `RunObject = page N`, a number, where another page is NAMED "N":
+    // the link reads page N's table only.
+    i += 1;
+    let (lt, ot) = (format!("ZXL{i}"), format!("ZXO{i}"));
+    g.table(false, &lt, &["Code"]);
+    g.table(false, &ot, &["Code"]);
+    let pnum = g.num();
+    g.base += &format!("page {pnum} \"ZXLC{i}\"\n{{\n    SourceTable = \"{lt}\";\n}}\n\n");
+    let n = g.num();
+    g.base += &format!("page {n} \"{pnum}\"\n{{\n    SourceTable = \"{ot}\";\n}}\n\n");
+    let hg = format!("ZXG{i}");
+    g.table(false, &hg, &[]);
+    let n = g.num();
+    let x2 = (format!("ZXH{i}"), lt, ot);
+    g.base += &format!(
+        "page {n} \"{}\"\n{{\n    SourceTable = \"{hg}\";\n    actions\n    {{\n        area(Processing)\n        {{\n            action(\"ZXA{i}\")\n            {{\n                RunObject = page {pnum};\n                RunPageLink = Code = field(Id);\n            }}\n        }}\n    }}\n}}\n\n",
+        x2.0
+    );
     assert!(i >= 140, "the generator's cases: {i}");
 
     // The three workspaces.
@@ -2334,7 +2439,7 @@ fn generated_workspaces_keep_the_invariants() {
             .workspace
             .tables
             .iter()
-            .find(|t| !t.is_extension_stub && t.name == *tn)
+            .find(|t| !t.is_extension_stub && name_key(&t.name) == name_key(tn))
             .unwrap_or_else(|| panic!("fixture: table {tn}"));
         for f in &t.fields {
             asks.push((tn.clone(), f.name.clone()));
@@ -2502,6 +2607,37 @@ fn generated_workspaces_keep_the_invariants() {
                 }
             }
         }
+        // (y): a host set in some builds only: both asks are
+        // `source-table-differs-by-arm` candidates, in every workspace.
+        for (obj, hn, gname, v) in &absent_cases {
+            for (t, f) in [(gname, "HasValue"), (hn, v.as_str())] {
+                let got = on_f(t, f, obj.clone());
+                if got != [Some("source-table-differs-by-arm")] {
+                    bad.push(format!(
+                        "(y) {label} {obj} ({t}, {f}): {got:?}, want source-table-differs-by-arm"
+                    ));
+                }
+            }
+        }
+        // (x1) a number never reads the table named so; (x2) a page number
+        // never the page named so.
+        let got = on(&x1.1, x1.0.clone());
+        if !got.is_empty() {
+            bad.push(format!(
+                "(x1) {label}: {got:?} for the table named {}",
+                x1.1
+            ));
+        }
+        let got = on(&x2.1, x2.0.clone());
+        if got != [None] {
+            bad.push(format!(
+                "(x2) {label}: {got:?} for page's table, want [None]"
+            ));
+        }
+        let got = on(&x2.2, x2.0.clone());
+        if !got.is_empty() {
+            bad.push(format!("(x2) {label}: {got:?} for the named page's table"));
+        }
         // (r) a request page's column confirms in every form; (m) an arm
         // resolving nowhere leaves the other arm's table a candidate.
         for (i, rn) in &request_cases {
@@ -2521,13 +2657,20 @@ fn generated_workspaces_keep_the_invariants() {
         // (t)
         for ((tn, fname), rs) in a {
             for (row, (r, tables)) in rs {
-                // (q): a candidate names tables, never a reference's text.
-                if tables.iter().any(|t| t.contains('"')) {
+                // (q): a candidate names tables, never a reference's text:
+                // not wrapped in quotes and no doubled one (a logical name may
+                // hold a single `"`, even last: the escaped form's `ZT4 "Q"`).
+                if tables.iter().any(|t| {
+                    (t.len() > 1 && t.starts_with('"') && t.ends_with('"')) || t.contains("\"\"")
+                }) {
                     bad.push(format!(
                         "(q) {label} ({tn}, {fname}) {row:?}: {r:?} names {tables:?}"
                     ));
                 }
-                if r.is_some() && !tables.is_empty() && !tables.iter().any(|t| t == tn) {
+                if r.is_some()
+                    && !tables.is_empty()
+                    && !tables.iter().any(|t| name_key(t) == name_key(tn))
+                {
                     bad.push(format!(
                         "(t) {label} ({tn}, {fname}) {row:?}: {r:?} names {tables:?}"
                     ));
@@ -2559,7 +2702,8 @@ fn generated_workspaces_keep_the_invariants() {
                 } else {
                     continue;
                 };
-                let frole = if f == fname {
+                // A field name is logical, the case's as written.
+                let frole = if name_key(f) == name_key(fname) {
                     "F".to_string()
                 } else if !var.is_empty() && f == var {
                     "V".to_string()
@@ -2659,6 +2803,111 @@ fn review_r8_probes() {
         "{p}"
     );
 }
+
+/// Fable r9: a table whose name holds a quote (`"Q ""X"" T"`, compiles with
+/// alc 18.0.41, probe `r9-probe/b.al`, beside r8's `a.al`). Its dotted
+/// references arrive with the inner quote doubled; read by key, each is a
+/// match, as the page column on it is. Expected rows stated by hand.
+#[test]
+fn review_r9_probes() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    std::fs::write(
+        d.path().join("app.json"),
+        r#"{"id":"16316316-0000-4000-8000-0000000009a9","name":"R9 Probe","publisher":"DR","version":"1.0.0.0","runtime":"14.0","target":"OnPrem"}"#,
+    )
+    .unwrap();
+    std::fs::write(d.path().join("src/a.al"), R8_A).unwrap();
+    std::fs::write(d.path().join("src/b.al"), R9_B).unwrap();
+    let holders = |p: &Value| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = rows(p)
+            .iter()
+            .filter(|r| r["role"] == "primary")
+            .map(|r| {
+                (
+                    r["holder"].as_str().unwrap_or("").to_string(),
+                    r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let s = |a: &str| (a.to_string(), String::new());
+    // `TableRelation = "Q ""X"" T".Code`, the relation to the table alone
+    // (its one-field key), the sum's filter `Code`, and the page column. C2
+    // (r8's page whose `SourceTable` holds a comment) is a candidate for
+    // every table's `Code`: the spec's rule for a host that is not one name.
+    let p = touches(d.path(), "Q \"X\" T", "Code", &[]);
+    assert_eq!(
+        holders(&p),
+        [
+            ("C2".to_string(), "table-not-resolved".to_string()),
+            s("H1"),
+            s("QRel"),
+            s("QRel2"),
+            s("QSum")
+        ],
+        "{p}"
+    );
+    // The sum's source.
+    let p = touches(d.path(), "Q \"X\" T", "Amt", &[]);
+    assert_eq!(holders(&p), [s("QSum")], "{p}");
+}
+
+/// Fable r9's probe `b.al` (r8's with the quoted-name table).
+const R9_B: &str = r#"namespace Probe.Ns;
+
+table 50110 "50100"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50113 "Q ""X"" T"
+{
+    fields { field(1; Code; Code[20]) { } field(2; Amt; Decimal) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50112 "P Rel"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(3; ByName; Code[20]) { TableRelation = "50100".Code; }
+        field(4; QRel; Code[20]) { TableRelation = "Q ""X"" T".Code; }
+        field(5; QRel2; Code[20]) { TableRelation = "Q ""X"" T"; }
+        field(6; QSum; Decimal) { FieldClass = FlowField; CalcFormula = sum("Q ""X"" T".Amt where(Code = field(Code))); }
+    }
+}
+
+page 50114 "P QHost"
+{
+    SourceTable = "Q ""X"" T";
+    layout { area(Content) { field(H1; Rec.Code) { } } }
+}
+
+page 50111 "P Act"
+{
+    SourceTable = "P Glob";
+    actions
+    {
+        area(Processing)
+        {
+            action(W1)
+            {
+                RunObject =
+#if X
+                    page "P Clean"
+#endif
+                    ;
+                RunPageLink = Code = field(Code);
+            }
+        }
+    }
+}
+"#;
 
 /// Fable r8's probe `a.al`.
 const R8_A: &str = r#"namespace Probe.Ns;
