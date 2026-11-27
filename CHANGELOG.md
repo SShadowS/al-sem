@@ -2575,20 +2575,39 @@ is not a read, a `TableRelation` target is not a write.
   some with the receiver's field, the host is a maybe (was: yes plus a separate flag). A
   stub-only name still says which tables it is (the extensions' stubs), only not their
   fields: it is a candidate for those tables' fields alone, never for another table's field of
-  the same name (was: a candidate for every query). A dotted segment that names no table stays
-  a no even with a package missing: it may be a namespace.
+  the same name (was: a candidate for every query). (Round r6 replaced the namespace rule: a
+  segment not loaded is a maybe whenever a package is missing.)
 - **Code review sol r5 fixes.** No possible reading is dropped before `combine`. A table
   extension's stub answers a name lookup even when it shares its number with a real table (was:
   the id index dropped it first). A `RunPageLink` whose `RunObject` is a page in one `#if` arm
   and another object kind in another is a `linked-page-differs-by-arm` candidate, never a match
   on the page. Under the table reading the last segment is the table's name, so one not loaded
-  while a package is missing is a maybe (only a segment before it may be a namespace). A
+  while a package is missing is a maybe. A
   relation to a table whose primary key the model holds no fields for is a
   `relation-key-field-not-decided` candidate (was: no row). A candidate's tables now name a
   stub-only table and a table not loaded, the readings that made the row uncertain. A `where`
   row's table reading not loaded stays in play but is never the asked table (which is loaded,
   so its name would have found it): it never makes another table's same-named field a
   candidate.
+- **Code review sol r6 fixes.** A reference of digits only is read as a number and as a name
+  (`"8675309"` may be a table's name; the lowerer drops quotes). The asked table is matched by id
+  and by kind, so an extension's stub that shares its number with a real table is never that
+  table. Under the field reading a table not loaded while a package is missing is a maybe too,
+  like any segment (was: a no, as a possible namespace); for an asked field it is never the asked
+  table, so it adds no candidate for another table. The lowerer marks a build that takes no
+  `RunObject` (an `#if` chain without `#else`, or an arm of a chain that lacks one) with an
+  empty entry, which, like another object kind, keeps the page's field from confirming; a
+  chain with `#else` whose every arm runs the same page still confirms. A stub-only name whose extension's base
+  is loaded names an extension, not a table: with every package loaded it is a no, not a maybe;
+  a stub whose base is not loaded stays a maybe. A candidate between a column's host and its
+  global receiver names the global's table too. A generated test
+  (`generated_workspaces_keep_the_invariants`, 145 cases over each segment's state, name form,
+  host and `RunObject` arms, built with every package loaded, with one missing and completed
+  with what it could hold) checks that a missing package only turns a confirm into a candidate,
+  never makes or moves one, and that the answers do not depend on how names are written. Its
+  first run found candidates naming a global's table and a table not loaded by their quoted
+  text: a candidate's tables are now table names (the global's resolved through the lookup, a
+  name not loaded unquoted).
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for
