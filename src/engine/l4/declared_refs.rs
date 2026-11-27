@@ -213,6 +213,15 @@ impl<'m> Tables<'m> {
         }
     }
 
+    /// A segment of a dotted target: the lowerer split it from the syntax, so
+    /// it is one name; a miss is kept as that name, quoted ([`parseable`]).
+    fn lookup_name(&self, name: &str) -> Lookup<'m> {
+        match self.lookup(name) {
+            Lookup::None(_) => Lookup::None(quoted(name)),
+            l => l,
+        }
+    }
+
     /// A table reference as written: a number or a name (quoted or not). A
     /// reference of digits only is read both ways, as the lowerer drops quotes
     /// (review sol r6, finding 1): `"8675309"` may be a table's name.
@@ -359,9 +368,13 @@ impl Ask<'_> {
             // it, by name or by number; the projection strips a namespace
             // (`Ns."T"`) before it gets here (spec §4.4, revised 2026-11-27,
             // review Fable r7 finding 1). A reference `lookup` cannot
-            // read at all stays a candidate, as does every such row in the
-            // census, which asks about every table.
+            // read as one name or number stays a candidate, naming no table
+            // (its text is not one), as does every such row in the census,
+            // which asks about every table and keeps the text.
             Lookup::None(text) if self.target.is_some() && parseable(text) => Verdict::No,
+            Lookup::None(_) if self.target.is_some() => {
+                Verdict::Candidate(DeclCandidate::TableNotResolved, vec![])
+            }
             Lookup::None(text) => {
                 Verdict::Candidate(DeclCandidate::TableNotResolved, vec![unquoted(text)])
             }
@@ -446,7 +459,7 @@ fn readings<'m>(
     }
     let last = &segments[n - 1];
     let field = (n >= 2).then(|| {
-        let look = tables.lookup(&segments[n - 2]);
+        let look = tables.lookup_name(&segments[n - 2]);
         Reading {
             read: Read::Field,
             holds: holds(&look, last, incomplete),
@@ -456,7 +469,7 @@ fn readings<'m>(
     if ends_in_field(function) {
         return field.into_iter().collect();
     }
-    let look = tables.lookup(last);
+    let look = tables.lookup_name(last);
     let table = Reading {
         read: Read::Table,
         holds: match look {
@@ -502,33 +515,38 @@ fn combine(
     })
 }
 
-/// A table reference `lookup` can read: one name (quoted or not) or a number.
-/// Only the text outside quotes is judged (`"Item (Old)"` is one name). A
-/// `::`, a bracket or a `.` there is another form (`Database::X`, a call, an
-/// index, a namespace the projection did not strip, or a name whose quotes
-/// the lowerer dropped), which `lookup` cannot judge.
+/// A table reference that is POSITIVELY one name or a number, so a lookup
+/// miss proves it is not the asked table: one quoted name (`"Item (Old)"`,
+/// inner quotes doubled), one plain identifier, or digits. Anything else (a
+/// comment, a stray `.`, a space outside quotes, `Database::X`, any form not
+/// known) is not judged, and stays a candidate (review sol r7, finding 1: an
+/// allowlist, as a blacklist let `Ns./* c */ "T"` through).
 fn parseable(text: &str) -> bool {
-    let mut in_quotes = false;
-    let mut outside = String::new();
-    for c in text.trim().chars() {
-        match c {
-            '"' => in_quotes = !in_quotes,
-            _ if !in_quotes => outside.push(c),
-            _ => {}
-        }
+    let t = text.trim();
+    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return !inner.is_empty() && !inner.replace("\"\"", "").contains('"');
     }
-    !text.trim().is_empty()
-        && !outside.contains("::")
-        && !outside.contains(['(', ')', '[', ']', '{', '}', '.'])
+    let mut cs = t.chars();
+    match cs.next() {
+        Some(c) if c.is_ascii_digit() => t.chars().all(|c| c.is_ascii_digit()),
+        Some(c) if c.is_alphabetic() || c == '_' => cs.all(|c| c.is_alphanumeric() || c == '_'),
+        _ => false,
+    }
 }
 
-/// A reference's name without its quotes (`"My Table"` → `My Table`).
+/// A name as a quoted reference (`My "X"` → `"My ""X"""`): a segment the
+/// lowerer split from the syntax is one name, whatever it holds.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// A reference's name without its quotes (`"My ""X"""` → `My "X"`).
 fn unquoted(text: &str) -> String {
     let t = text.trim();
-    t.strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(t)
-        .to_string()
+    match t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        Some(inner) => inner.replace("\"\"", "\""),
+        None => t.to_string(),
+    }
 }
 
 /// Every table name the lookups hold.
@@ -543,8 +561,9 @@ fn lookup_names(looks: &[&Lookup<'_>]) -> Vec<String> {
                 ts.iter().map(|t| t.name.clone()).collect()
             }
             // A name, never the reference's raw text (the generated test
-            // found quotes carried through).
-            Lookup::None(text) if !text.is_empty() => vec![unquoted(text)],
+            // found quotes carried through); a text that is not one name
+            // names nothing.
+            Lookup::None(text) if parseable(text) => vec![unquoted(text)],
             Lookup::None(_) => Vec::new(),
         })
         .collect()
@@ -744,7 +763,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                                 .iter()
                                 .filter_map(|l| match l {
                                     Lookup::One(t) => Some(t.name.clone()),
-                                    Lookup::None(s) => Some(unquoted(s)),
+                                    Lookup::None(s) if parseable(s) => Some(unquoted(s)),
                                     _ => None,
                                 })
                                 .collect(),
@@ -1044,15 +1063,12 @@ fn linked_page<'m>(
         } else if !run_object {
             names.insert(t.to_string());
         } else if head.eq_fold_identifier("page") && !rest.is_empty() {
-            // `Page Ns."P"`: the raw text, quotes kept, so the namespace
-            // strips safely (review Fable r7, finding 1).
-            let rest = rest.trim();
-            let rest = if rest.contains('"') {
-                crate::program::resolve::receiver::strip_namespace(rest)
-            } else {
-                rest
-            };
-            names.insert(rest.to_string());
+            // `Page Ns."P"`, `Page Ns.P`: the raw property text, quotes kept,
+            // so a `.` outside quotes is a namespace's and strips safely
+            // (review Fable r7, finding 1; sol r7).
+            names.insert(
+                crate::program::resolve::receiver::strip_namespace(rest.trim()).to_string(),
+            );
         } else if !OTHER_KINDS.iter().any(|k| head.eq_fold_identifier(k)) || rest.is_empty() {
             names.insert(t.to_string());
         } else {

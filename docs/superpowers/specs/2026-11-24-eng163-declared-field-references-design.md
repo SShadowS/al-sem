@@ -300,15 +300,18 @@ field spelled like `F` and:
 
 - its host is not known: a page extension whose base page is not loaded
   (`base-page-not-resolved`);
-- its table reference cannot be read as a name or a number (`table-not-resolved`). Revised
-  2026-11-27: a name that resolves to no table, by name or by number, is no candidate for an
-  asked field. The asked table is loaded, and the lookup reads every reference both ways, so a
-  name it cannot find is not the asked table. That holds because the model strips a namespace
-  (`Ns."T"`, quote-aware) from every raw table reference before the lookup: a `SourceTable`, a
-  request page's `SourceTable`, a `Record` type, a quoted dataitem table, a `RunObject` page.
-  Readable means one name or a number: outside quotes no `::`, bracket or `.`, so `"Item (Old)"`
-  is readable and a name whose quotes the lowerer dropped (`Sales Cr.Memo Header`) or a namespace
-  left on stays a candidate. The old rule made such a row a candidate for every
+- its table reference is not positively one name or one number (`table-not-resolved`; for an
+  asked field it names no table). Revised 2026-11-27: a reference that IS one name or number and
+  resolves to no table, by name or by number, is no candidate for an asked field. The asked
+  table is loaded and the lookup reads such a reference both ways, so a miss proves it is not
+  the asked table. Only then: the rule is an allowlist (review sol r7). One name or number means,
+  after the model strips a namespace (`Ns."T"`, quote-aware: a `SourceTable`, a request page's
+  `SourceTable`, a `Record` type, a quoted dataitem table, a `RunObject` page): one quoted name
+  (`"Item (Old)"`), one plain identifier, or digits; or a segment of a dotted target, which the
+  lowerer splits from the syntax (comments are trivia there). Anything else, a comment inside a
+  `SourceTable` (`Ns./* c */ "T"`), a space or `.` outside quotes, a name whose quotes the
+  lowerer dropped (`Sales Cr.Memo Header`), stays a candidate: a miss proves nothing about it.
+  The old rule made such a row a candidate for every
   table's field of that name (the ENG-163 generated invariants counted 7,203 in 145 cases). The
   census, which asks about every table, still counts these rows as `table-not-resolved`;
 - `SourceTable` differs between `#if` arms (`source-table-differs-by-arm`); each arm's table is
@@ -324,9 +327,11 @@ field spelled like `F` and:
   (`linked-page-differs-by-arm`); a `RunObject` that is not a page gives no row (there is no
   page to link). The same reason holds when some builds that hold the link run a page and others
   run another object kind or no `RunObject` at all (an `#if` chain without `#else`, or an arm
-  without one): the page's field is never confirmed by a link some builds do not make. A chain
-  counts only the builds that hold the link: a `RunObject` in the link's own arm runs in every
-  such build;
+  without one): the page's field is never confirmed by a link some builds do not make. Only the
+  builds that hold the link count, both for the pages it may run and for a build without one: in
+  an `#if` chain with an arm holding the link, that arm alone is read, so a `RunObject` there
+  runs in every such build, and a sibling arm's `RunObject` (another kind, another page, or
+  none) neither downgrades the link nor adds a row for its page;
 - a relation to a multi-field primary key (`relation-key-field-not-decided`, rule 4.2.5);
 - the resolved table's field list may be incomplete (`field-list-incomplete`), judged only by
   what the engine can see: the name resolves to a table-extension stub

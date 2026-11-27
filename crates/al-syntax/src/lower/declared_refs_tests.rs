@@ -606,6 +606,24 @@ fn a_build_without_run_object_is_an_entry() {
                 RunPageLink = Code = field(Id);
 #endif
             }
+            action(A6)
+            {
+#if X
+                RunObject = page "P Lines";
+                RunPageLink = Code = field(Id);
+#else
+                RunObject = codeunit "P Cu";
+#endif
+            }
+            action(A7)
+            {
+#if X
+                RunObject = page "P Other";
+#else
+                RunObject = page "P Lines";
+                RunPageLink = Code = field(Id);
+#endif
+            }
         }
     }
 }
@@ -636,4 +654,16 @@ fn a_build_without_run_object_is_an_entry() {
     // The link in the RunObject's own arm: every build with the link runs
     // the page (review Fable r7, finding 3).
     assert_eq!(pages("A5"), ["page \"P Lines\""], "one arm: {got:?}");
+    // A sibling arm cannot coexist with the link: its codeunit does not
+    // downgrade it, and its page is no target (review sol r7, finding 2).
+    assert_eq!(
+        pages("A6"),
+        ["page \"P Lines\""],
+        "sibling codeunit: {got:?}"
+    );
+    assert_eq!(pages("A7"), ["page \"P Lines\""], "sibling page: {got:?}");
+    assert!(
+        !got.iter().any(|r| r.contains("P Other")),
+        "a sibling-only target gives no row: {got:?}"
+    );
 }

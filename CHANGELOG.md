@@ -2639,6 +2639,20 @@ is not a read, a `TableRelation` target is not a write.
   (m) the arm case stays a `source-table-differs-by-arm` candidate; it now has 168 cases.
   Putting the dropped namespace back fails it at (n), (r) and (m). Spec §4.2 rule 2 and §4.4
   say the same.
+- **Review sol r7 fixes.** The no-row rule now holds only for a reference that is positively one
+  name or number: one quoted name, one plain identifier, or digits, after the namespace strip, or
+  a segment of a dotted target (split from the syntax, comments dropped). It was a blacklist,
+  which let `SourceTable = Ns./* inventory */ "P Item"` through as a no; anything not on the
+  list now stays a `table-not-resolved` candidate, naming no table for an asked field. A
+  `RunObject` page's namespace strips without quotes too (`page Ns.Card`; the text is raw). A
+  link's pages and its absence check read only the builds that hold the link: a sibling `#if`
+  arm's codeunit no longer downgrades it, and a sibling arm's page adds no row. The generated
+  test checks expected rows directly: a commented `SourceTable` (a candidate) and relation (a
+  match), the linked page spelled quoted, unquoted, namespaced both ways and by number (each a
+  match), the link inside one arm with a sibling codeunit or page (a match, and no row for the
+  sibling's page); it now has 176 cases. The r7 blacklist back fails it at the commented column;
+  reading every arm's `RunObject` fails it at the sibling cases and the lowerer test. Spec §4.4
+  says when a miss proves absence and which arms a link reads.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for

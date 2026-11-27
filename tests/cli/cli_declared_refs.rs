@@ -1876,8 +1876,13 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// for the wrong table.
 ///
 /// - (q) a candidate's tables are table names, never a reference's quoted text.
-/// - (p) a page every build runs confirms its `RunPageLink` field; a page in
-///   some builds only never does.
+/// - (p) a page every build holding the link runs confirms its `RunPageLink`
+///   field (spelled quoted, unquoted, namespaced or by number; the link in
+///   one arm whatever its siblings run); a page in some builds only never
+///   does. (o) a page only a sibling arm runs gets no row.
+/// - (k) a `SourceTable` with a comment inside stays a `table-not-resolved`
+///   candidate (not one name: a miss proves nothing); a dotted relation with
+///   one confirms. Expected rows, not derived from the resolver (sol r7).
 /// - (d) a row confirmed in the completed workspace is still there (confirmed
 ///   or a candidate) with the package missing: nothing the package could
 ///   hold drops a true reference ((c) starts from the loaded answers, (s) from
@@ -1930,7 +1935,16 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// `parseable` blind to `.`: fails, 26 violations: (n) 20 (each namespaced
 /// host and global case loses its rows), (r) case 157 and (m) case 161 in
 /// every workspace (the namespaced request page and arm case, rows gone);
-/// reverted, passes. The generator has 168 cases.
+/// reverted, passes (then 168 cases).
+/// DISCRIMINATION P22 (allowlist, review sol r7, 2026-11-27): break: `parseable`
+/// the r7 blacklist again: fails, 3 violations, (k) in every workspace (the
+/// commented `SourceTable` column dropped, `[]`); reverted, passes.
+/// DISCRIMINATION P23 (the link's own arm, sol r7, 2026-11-27): break:
+/// `run_objects` reads every arm (the absence check untouched): fails, 9
+/// violations: (p) cases 173 and 174 (a sibling codeunit, a sibling page:
+/// `linked-page-differs-by-arm`) and (o) case 174 (the sibling page gets a
+/// row), in every workspace; the lowerer test fails at "sibling codeunit";
+/// reverted, passes. The generator has 176 cases.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -2133,32 +2147,87 @@ fn generated_workspaces_keep_the_invariants() {
             "pageextension {n} \"ZPX{i}\" extends \"{bp}\"\n{{\n    layout {{ addlast(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{gname}\";\n}}\n\n"
         );
     }
-    // A `RunPageLink` whose `RunObject` arms are a page, another kind, absent.
-    let arms = [
-        "RunObject = page \"{lc}\";",
-        "#if X\n                RunObject = page \"{lc}\";\n#else\n                RunObject = codeunit \"ZCU\";\n#endif",
-        "#if X\n                RunObject = page \"{lc}\";\n#endif",
-        "#if X\n                RunObject = page \"{lc}\";\n#else\n                RunObject = page \"{lc}\";\n#endif",
-        "#if X\n                RunObject = page \"{lc}\";\n#elif Y\n                RunObject = page \"{lc}\";\n#endif",
+    // A `RunPageLink` whose `RunObject` arms are a page, another kind, absent;
+    // the page spelled each way; the link inside one arm, a sibling arm
+    // running another kind or another page. `{lc}` is the linked page, `{num}`
+    // its number, `{lo}` another page whose table has the field too.
+    let differs = Some("linked-page-differs-by-arm");
+    let arms: [(&str, Option<&str>); 12] = [
+        ("RunObject = page \"{lc}\";\n{link}", None),
+        (
+            "#if X\nRunObject = page \"{lc}\";\n#else\nRunObject = codeunit \"ZCU\";\n#endif\n{link}",
+            differs,
+        ),
+        ("#if X\nRunObject = page \"{lc}\";\n#endif\n{link}", differs),
+        (
+            "#if X\nRunObject = page \"{lc}\";\n#else\nRunObject = page \"{lc}\";\n#endif\n{link}",
+            None,
+        ),
+        (
+            "#if X\nRunObject = page \"{lc}\";\n#elif Y\nRunObject = page \"{lc}\";\n#endif\n{link}",
+            differs,
+        ),
+        // Spellings (review sol r7, finding 3).
+        ("RunObject = Page {lc};\n{link}", None),
+        ("RunObject = page ZNS.\"{lc}\";\n{link}", None),
+        ("RunObject = page ZNS.{lc};\n{link}", None),
+        ("RunObject = page {num};\n{link}", None),
+        // The link in one arm; a sibling arm cannot coexist with it (sol r7,
+        // finding 2).
+        (
+            "#if X\nRunObject = page \"{lc}\";\n{link}\n#else\nRunObject = codeunit \"ZCU\";\n#endif",
+            None,
+        ),
+        (
+            "#if X\nRunObject = page \"{lo}\";\n#else\nRunObject = page \"{lc}\";\n{link}\n#endif",
+            None,
+        ),
+        ("#if X\nRunObject = page \"{lc}\";\n{link}\n#endif", None),
     ];
-    // (p): a page every build runs confirms (unconditional, or in every arm of
-    // a chain with `#else`); a page in some builds only (another kind, or none,
-    // in the others) never does.
-    let mut arm_cases: Vec<(i32, bool)> = Vec::new();
-    for (k, a) in arms.iter().enumerate() {
+    // (p): the linked page's field is confirmed (`None`) or the given
+    // candidate; (o): the other page's field gets no row.
+    let mut arm_cases: Vec<(i32, Option<&str>)> = Vec::new();
+    for (a, want) in arms {
         i += 1;
-        arm_cases.push((i, k == 0 || k == 3));
+        arm_cases.push((i, want));
         let li = format!("ZLI{i}");
         g.table(false, &li, &["Code"]);
         let lg = format!("ZLG{i}");
         g.table(false, &lg, &[]);
         let lc = format!("ZLC{i}");
+        let num = g.num();
+        g.base += &format!("page {num} \"{lc}\"\n{{\n    SourceTable = \"{li}\";\n}}\n\n");
+        let loi = format!("ZLOI{i}");
+        g.table(false, &loi, &["Code"]);
+        let lo = format!("ZLO{i}");
         let n = g.num();
-        g.base += &format!("page {n} \"{lc}\"\n{{\n    SourceTable = \"{li}\";\n}}\n\n");
+        g.base += &format!("page {n} \"{lo}\"\n{{\n    SourceTable = \"{loi}\";\n}}\n\n");
+        let body = a
+            .replace("{link}", "RunPageLink = Code = field(Id);")
+            .replace("{lc}", &lc)
+            .replace("{lo}", &lo)
+            .replace("{num}", &num.to_string());
         let n = g.num();
         g.base += &format!(
-            "page {n} \"ZLH{i}\"\n{{\n    SourceTable = \"{lg}\";\n    actions\n    {{\n        area(Processing)\n        {{\n            action(\"ZA{i}\")\n            {{\n                {}\n                RunPageLink = Code = field(Id);\n            }}\n        }}\n    }}\n}}\n\n",
-            a.replace("{lc}", &lc)
+            "page {n} \"ZLH{i}\"\n{{\n    SourceTable = \"{lg}\";\n    actions\n    {{\n        area(Processing)\n        {{\n            action(\"ZA{i}\")\n            {{\n{body}\n            }}\n        }}\n    }}\n}}\n\n"
+        );
+    }
+    // A `SourceTable` with a comment inside it: the lookup input is not one
+    // name, so its column stays a candidate, never a no (review sol r7,
+    // finding 1); a dotted target's comment is trivia the lowerer drops, so
+    // that relation confirms.
+    i += 1;
+    let comment_case = (i, format!("ZHC{i}"));
+    {
+        let hc = &comment_case.1;
+        g.table(false, hc, &["Code"]);
+        let n = g.num();
+        g.base += &format!(
+            "page {n} \"ZCM{i}\"\n{{\n    SourceTable = ZNS./* inventory */ \"{hc}\";\n    layout {{ area(Content) {{ field(\"ZK{i}\"; Rec.Code) {{ }} }} }}\n}}\n\n"
+        );
+        let n = g.num();
+        g.base += &format!(
+            "table {n} \"ZCR{i}\"\n{{\n    fields {{ field(1; \"ZX{i}\"; Code[10]) {{ TableRelation = ZNS./* inventory */ \"{hc}\".Code; }} }}\n}}\n\n"
         );
     }
     assert!(i >= 140, "the generator's cases: {i}");
@@ -2285,25 +2354,6 @@ fn generated_workspaces_keep_the_invariants() {
     }
     for (label, a) in [("loaded", &ac), ("missing", &am), ("completed", &ax)] {
         // (p)
-        for (i, confirms) in &arm_cases {
-            let got: Vec<Option<&str>> = a
-                .get(&(format!("ZLI{i}"), "Code".to_string()))
-                .into_iter()
-                .flatten()
-                .filter(|(row, _)| row.0 == format!("ZLH{i}"))
-                .map(|(_, (r, _))| *r)
-                .collect();
-            let want = if *confirms {
-                vec![None]
-            } else {
-                vec![Some("linked-page-differs-by-arm")]
-            };
-            if got != want {
-                bad.push(format!("(p) {label} case {i}: {got:?}, want {want:?}"));
-            }
-        }
-        // (r) a request page's column confirms in every form; (m) an arm
-        // resolving nowhere leaves the other arm's table a candidate.
         let on = |tn: &str, obj: String| -> Vec<Option<&str>> {
             a.get(&(tn.to_string(), "Code".to_string()))
                 .into_iter()
@@ -2312,6 +2362,40 @@ fn generated_workspaces_keep_the_invariants() {
                 .map(|(_, (r, _))| *r)
                 .collect()
         };
+        for (i, want) in &arm_cases {
+            let got = on(&format!("ZLI{i}"), format!("ZLH{i}"));
+            if got != [*want] {
+                bad.push(format!("(p) {label} case {i}: {got:?}, want [{want:?}]"));
+            }
+            // (o): a page only a sibling arm runs, or none runs, links nothing.
+            let other = on(&format!("ZLOI{i}"), format!("ZLH{i}"));
+            if !other.is_empty() {
+                bad.push(format!(
+                    "(o) {label} case {i}: {other:?} for the other page"
+                ));
+            }
+        }
+        // (k): a `SourceTable` with a comment inside stays a candidate; the
+        // relation, whose comment is trivia, confirms (a package missing may
+        // add a table named `Code`, its last segment).
+        let (ci, hc) = &comment_case;
+        let got = on(hc, format!("ZCM{ci}"));
+        if got != [Some("table-not-resolved")] {
+            bad.push(format!(
+                "(k) {label} column: {got:?}, want table-not-resolved"
+            ));
+        }
+        let got = on(hc, format!("ZCR{ci}"));
+        let want = if label == "missing" {
+            Some("field-list-incomplete")
+        } else {
+            None
+        };
+        if got != [want] {
+            bad.push(format!("(k) {label} relation: {got:?}, want [{want:?}]"));
+        }
+        // (r) a request page's column confirms in every form; (m) an arm
+        // resolving nowhere leaves the other arm's table a candidate.
         for (i, rn) in &request_cases {
             let got = on(rn, format!("ZRP{i}"));
             if got != [None] {
@@ -2340,9 +2424,13 @@ fn generated_workspaces_keep_the_invariants() {
                         "(t) {label} ({tn}, {fname}) {row:?}: {r:?} names {tables:?}"
                     ));
                 }
-                // (w): every generated reference is one `lookup` reads, and a
-                // name that resolves nowhere is not the asked table.
-                if label == "loaded" && *r == Some("table-not-resolved") {
+                // (w): every generated reference but the commented one (k) is
+                // one name or number, and a name that resolves nowhere is not
+                // the asked table.
+                if label == "loaded"
+                    && *r == Some("table-not-resolved")
+                    && row.0 != format!("ZCM{}", comment_case.0)
+                {
                     bad.push(format!(
                         "(w) ({tn}, {fname}) {row:?}: table-not-resolved for a reference lookup reads"
                     ));

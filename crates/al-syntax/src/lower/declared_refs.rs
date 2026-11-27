@@ -328,21 +328,16 @@ impl<'s> Walk<'s> {
                 .map(|s| self.text(s))
                 .collect();
         }
-        let mut props = Vec::new();
-        let mut members: Vec<RawNode> = Vec::new();
-        for body in l.children_by_field(FieldName::Body) {
-            for m in body.named_children() {
-                collect_properties(m, self.source, false, &mut props);
-                members.push(m);
-            }
-        }
-        let runs: Vec<Box<str>> = props
+        let members: Vec<RawNode> = l
+            .children_by_field(FieldName::Body)
             .into_iter()
-            .filter(|p| p.name == "runobject" && !p.value.is_empty())
-            .map(|p| p.value.into_boxed_str())
+            .flat_map(|body| body.named_children())
             .collect();
+        let mut runs: Vec<String> = Vec::new();
+        run_objects(&members, self.source, &at, &mut runs);
         let absent_arm = !runs.is_empty() && !every_build_runs(&members, self.source, &at);
         runs.into_iter()
+            .map(String::into_boxed_str)
             .chain(absent_arm.then(|| Box::<str>::from("")))
             .collect()
     }
@@ -911,44 +906,86 @@ impl<'s> Walk<'s> {
 /// read by that arm alone, as every build with the link takes it (review Fable
 /// r7, finding 3: `RunObject` and its `RunPageLink` in one arm confirm).
 fn every_build_runs(nodes: &[RawNode], source: &str, at: &std::ops::Range<usize>) -> bool {
-    let holds = |a: &Vec<RawNode>| {
-        a.iter().any(|c| {
-            let r = c.byte_range();
-            r.start <= at.start && at.end <= r.end
-        })
-    };
     nodes.iter().any(|&n| {
         if n.kind() == RawKind::Property {
-            let mut v = Vec::new();
-            collect_properties(n, source, false, &mut v);
-            return v
-                .iter()
-                .any(|p| p.name == "runobject" && !p.value.is_empty());
+            return !run_object_values(n, source).is_empty();
         }
         if !is_preproc_wrapper(n) {
             return false;
         }
-        let mut arms: Vec<Vec<RawNode>> = Vec::new();
-        let mut has_else = false;
-        for c in n.named_children() {
-            match c.kind() {
-                RawKind::PreprocIf | RawKind::PreprocElif => arms.push(Vec::new()),
-                RawKind::PreprocElse => {
-                    has_else = true;
-                    arms.push(Vec::new());
-                }
-                RawKind::PreprocEndif => {}
-                _ => {
-                    if let Some(a) = arms.last_mut() {
-                        a.push(c);
+        let (arms, has_else) = preproc_arms(n);
+        match arms.iter().find(|a| arm_holds(a, at)) {
+            Some(a) => every_build_runs(a, source, at),
+            None => has_else && arms.iter().all(|a| every_build_runs(a, source, at)),
+        }
+    })
+}
+
+/// The non-empty `RunObject` values among `nodes` that a build holding the
+/// link (`at`) can take: in a chain with an arm holding the link, that arm's
+/// only, as a sibling arm cannot coexist with it (review sol r7, finding 2).
+fn run_objects(
+    nodes: &[RawNode],
+    source: &str,
+    at: &std::ops::Range<usize>,
+    out: &mut Vec<String>,
+) {
+    for &n in nodes {
+        if !is_preproc_wrapper(n) {
+            // A property, or any other member (read as `linked_pages` always
+            // read members).
+            out.extend(run_object_values(n, source));
+        } else {
+            let (arms, _) = preproc_arms(n);
+            match arms.iter().find(|a| arm_holds(a, at)) {
+                Some(a) => run_objects(a, source, at, out),
+                None => {
+                    for a in &arms {
+                        run_objects(a, source, at, out);
                     }
                 }
             }
         }
-        match arms.iter().find(|a| holds(a)) {
-            Some(a) => every_build_runs(a, source, at),
-            None => has_else && arms.iter().all(|a| every_build_runs(a, source, at)),
+    }
+}
+
+fn run_object_values(prop: RawNode, source: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    collect_properties(prop, source, false, &mut v);
+    v.into_iter()
+        .filter(|p| p.name == "runobject" && !p.value.is_empty())
+        .map(|p| p.value)
+        .collect()
+}
+
+/// An `#if` chain's arms (`#if`, `#elif`, `#else`, in order) and whether it
+/// has an `#else`.
+fn preproc_arms(n: RawNode) -> (Vec<Vec<RawNode>>, bool) {
+    let mut arms: Vec<Vec<RawNode>> = Vec::new();
+    let mut has_else = false;
+    for c in n.named_children() {
+        match c.kind() {
+            RawKind::PreprocIf | RawKind::PreprocElif => arms.push(Vec::new()),
+            RawKind::PreprocElse => {
+                has_else = true;
+                arms.push(Vec::new());
+            }
+            RawKind::PreprocEndif => {}
+            _ => {
+                if let Some(a) = arms.last_mut() {
+                    a.push(c);
+                }
+            }
         }
+    }
+    (arms, has_else)
+}
+
+/// Some node of the arm holds the link's text.
+fn arm_holds(arm: &[RawNode], at: &std::ops::Range<usize>) -> bool {
+    arm.iter().any(|c| {
+        let r = c.byte_range();
+        r.start <= at.start && at.end <= r.end
     })
 }
 
