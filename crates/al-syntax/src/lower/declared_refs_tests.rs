@@ -552,3 +552,78 @@ fn a_subscripted_receiver_walks_every_index() {
         ]
     );
 }
+
+/// Review sol r6, finding 4: when a build may take no `RunObject`, an empty
+/// entry stands for it: an `#if` chain without `#else` (A1, A4). An
+/// unconditional `RunObject` (A2), or a chain with `#else` whose every arm has
+/// one (A3), adds none.
+///
+/// DISCRIMINATION (2026-11-26): break: `absent_arm` always false: fails at
+/// "only in an arm" (no empty entry); reverted, passes.
+/// DISCRIMINATION (else arm, 2026-11-27): break: `every_build_runs` ignores
+/// `#else` (a chain never covers every build): fails at "every arm" (an empty
+/// entry); reverted, passes.
+#[test]
+fn a_build_without_run_object_is_an_entry() {
+    let src = r#"page 50100 "P Card"
+{
+    actions
+    {
+        area(Processing)
+        {
+            action(A1)
+            {
+#if X
+                RunObject = page "P Lines";
+#endif
+                RunPageLink = Code = field(Id);
+            }
+            action(A2) { RunObject = page "P Lines"; RunPageLink = Code = field(Id); }
+            action(A3)
+            {
+#if X
+                RunObject = page "P Lines";
+#elif Y
+                RunObject = page "P Lines";
+#else
+                RunObject = page "P Lines";
+#endif
+                RunPageLink = Code = field(Id);
+            }
+            action(A4)
+            {
+#if X
+                RunObject = page "P Lines";
+#elif Y
+                RunObject = page "P Lines";
+#endif
+                RunPageLink = Code = field(Id);
+            }
+        }
+    }
+}
+"#;
+    let got = rows(src);
+    let pages = |holder: &str| -> Vec<String> {
+        got.iter()
+            .filter(|r| r.starts_with("link-filter") && r.contains(&format!(" {holder} ")))
+            .map(|r| r.split(':').nth(1).unwrap_or("").to_string())
+            .collect()
+    };
+    assert_eq!(
+        pages("A1"),
+        ["page \"P Lines\"|"],
+        "only in an arm: {got:?}"
+    );
+    assert_eq!(pages("A2"), ["page \"P Lines\""], "unconditional: {got:?}");
+    assert_eq!(
+        pages("A3"),
+        ["page \"P Lines\"|page \"P Lines\"|page \"P Lines\""],
+        "every arm: {got:?}"
+    );
+    assert_eq!(
+        pages("A4"),
+        ["page \"P Lines\"|page \"P Lines\"|"],
+        "no else: {got:?}"
+    );
+}

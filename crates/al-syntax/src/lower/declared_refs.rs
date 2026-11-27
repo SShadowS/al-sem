@@ -307,7 +307,10 @@ impl<'s> Walk<'s> {
     }
 
     /// The pages a link names: a part's target, or the action's `RunObject`
-    /// value(s), one per `#if` arm.
+    /// value(s), one per `#if` arm. When a build may take no `RunObject` (each
+    /// sits in an `#if` chain without an `#else` arm, or in an arm another arm
+    /// of its chain lacks), an empty entry stands for that build (review sol
+    /// r6, finding 4), so the resolver never sees the page arms alone.
     fn linked_pages(&self, ctx: Ctx) -> Box<[Box<str>]> {
         let Some(l) = ctx.linker else {
             return Box::default();
@@ -321,15 +324,21 @@ impl<'s> Walk<'s> {
                 .collect();
         }
         let mut props = Vec::new();
+        let mut members: Vec<RawNode> = Vec::new();
         for body in l.children_by_field(FieldName::Body) {
             for m in body.named_children() {
                 collect_properties(m, self.source, false, &mut props);
+                members.push(m);
             }
         }
-        props
+        let runs: Vec<Box<str>> = props
             .into_iter()
             .filter(|p| p.name == "runobject" && !p.value.is_empty())
             .map(|p| p.value.into_boxed_str())
+            .collect();
+        let absent_arm = !runs.is_empty() && !every_build_runs(&members, self.source);
+        runs.into_iter()
+            .chain(absent_arm.then(|| Box::<str>::from("")))
             .collect()
     }
 
@@ -887,6 +896,43 @@ impl<'s> Walk<'s> {
             _ => self.unread(kind, e, ctx),
         }
     }
+}
+
+/// Every build takes a non-empty `RunObject` among `nodes`: one outside any
+/// `#if`, or an `#if` chain with an `#else` arm whose every arm (`#if`,
+/// `#elif`, `#else`) takes one (nested chains read the same way). A chain
+/// without `#else` leaves the build that takes no arm without it.
+fn every_build_runs(nodes: &[RawNode], source: &str) -> bool {
+    nodes.iter().any(|&n| {
+        if n.kind() == RawKind::Property {
+            let mut v = Vec::new();
+            collect_properties(n, source, false, &mut v);
+            return v
+                .iter()
+                .any(|p| p.name == "runobject" && !p.value.is_empty());
+        }
+        if !is_preproc_wrapper(n) {
+            return false;
+        }
+        let mut arms: Vec<Vec<RawNode>> = Vec::new();
+        let mut has_else = false;
+        for c in n.named_children() {
+            match c.kind() {
+                RawKind::PreprocIf | RawKind::PreprocElif => arms.push(Vec::new()),
+                RawKind::PreprocElse => {
+                    has_else = true;
+                    arms.push(Vec::new());
+                }
+                RawKind::PreprocEndif => {}
+                _ => {
+                    if let Some(a) = arms.last_mut() {
+                        a.push(c);
+                    }
+                }
+            }
+        }
+        has_else && arms.iter().all(|a| every_build_runs(a, source))
+    })
 }
 
 fn has_identifier(n: RawNode) -> bool {
