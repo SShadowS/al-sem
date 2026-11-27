@@ -103,7 +103,7 @@ fn request_page_columns_and_their_source_table() {
     let af = parse(src);
     assert_eq!(
         af.objects[0].request_page_tables,
-        vec!["P Item".to_string()]
+        vec!["\"P Item\"".to_string()]
     );
     assert_eq!(
         rows(src),
@@ -599,6 +599,13 @@ fn a_build_without_run_object_is_an_entry() {
 #endif
                 RunPageLink = Code = field(Id);
             }
+            action(A5)
+            {
+#if X
+                RunObject = page "P Lines";
+                RunPageLink = Code = field(Id);
+#endif
+            }
         }
     }
 }
@@ -626,4 +633,7 @@ fn a_build_without_run_object_is_an_entry() {
         ["page \"P Lines\"|page \"P Lines\"|"],
         "no else: {got:?}"
     );
+    // The link in the RunObject's own arm: every build with the link runs
+    // the page (review Fable r7, finding 3).
+    assert_eq!(pages("A5"), ["page \"P Lines\""], "one arm: {got:?}");
 }

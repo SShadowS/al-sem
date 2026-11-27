@@ -1415,17 +1415,22 @@ fn project_declared_refs(
     if o.declared_refs.is_empty() {
         return None;
     }
+    // A table reference as written, its namespace off (`Ns."T"` → `"T"`): the
+    // resolver's lookup reads names and numbers only, and gives no row for a
+    // name it cannot find (review Fable r7, finding 1). Quote-aware, so it runs
+    // on raw text, never on a name whose quotes are gone.
+    let strip = crate::program::resolve::receiver::strip_namespace;
     let host_tables: Box<[Box<str>]> = match o.kind {
         K::Page | K::PageExtension => o
             .properties
             .iter()
             .filter(|p| p.name == "sourcetable" && !p.value.is_empty())
-            .map(|p| p.value.as_str().into())
+            .map(|p| strip(&p.value).into())
             .collect(),
         K::Report | K::ReportExtension => o
             .request_page_tables
             .iter()
-            .map(|t| t.as_str().into())
+            .map(|t| strip(t).into())
             .collect(),
         _ => Box::default(),
     };
@@ -1456,19 +1461,23 @@ fn project_declared_refs(
                 head.eq_fold_identifier("record").then(|| {
                     let rest = rest.trim();
                     // `Record "T" temporary`, any case.
-                    match rest.rsplit_once(char::is_whitespace) {
+                    strip(match rest.rsplit_once(char::is_whitespace) {
                         Some((t, w)) if w.eq_fold_identifier("temporary") => t.trim(),
                         _ => rest,
-                    }
+                    })
                     .into()
                 })
             })
             .collect();
+        // A dataitem's table is unquoted by the lowerer when wholly quoted, so
+        // only a text that still holds quotes is raw (`Ns."T"`) and safe to
+        // strip; an unquoted dotted name stays whole, and the resolver keeps
+        // it a candidate (`parseable`).
         out.extend(
             o.dataitems
                 .iter()
                 .filter(|(n, _)| n.eq_fold_identifier(var))
-                .map(|(_, t)| Some(t.as_str().into())),
+                .map(|(_, t)| Some(if t.contains('"') { strip(t) } else { t }.into())),
         );
         out.into()
     };

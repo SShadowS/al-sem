@@ -2612,7 +2612,8 @@ is not a read, a `TableRelation` target is not a write.
   resolves nowhere, by name or by number, is no longer a candidate for an asked field: it gives
   no row. The asked table is loaded, and the lookup reads every reference both ways, so a name it
   cannot find is not the asked table. Under the old rule such a row was a candidate for every
-  table's field of that name: the generated test counted 7,203 of them in 145 cases, all noise.
+  table's field of that name: the generated test counted 7,203 of them in its first 145 cases
+  (forms the generator writes).
   The census, which asks about every table, still counts these rows, and a reference the lookup
   cannot read at all stays a `table-not-resolved` candidate. A page extension whose base page is
   not loaded has its own reason now, `base-page-not-resolved` (its host table is not known, so
@@ -2620,6 +2621,24 @@ is not a read, a `TableRelation` target is not a write.
   (candidates 2 to 1). The generated test drops the exemption that let a `table-not-resolved`
   candidate name another table, and checks a new invariant (w): with every package loaded, no
   `table-not-resolved` row for a reference the lookup reads.
+- **Review Fable r7 fixes.** The new rule dropped true references written with a namespace
+  (`SourceTable = Ns."T"`, a global `Record Ns."T"`, a request page's `SourceTable`): they
+  reached the lookup as raw text, namespace on, so it found nothing. The model now strips the
+  namespace (quote-aware, `receiver::strip_namespace`) where it projects these texts, and from a
+  quoted dataitem table and a `RunObject` page; the lowerer keeps a request page's `SourceTable`
+  raw, quotes on, so the strip is safe. Such rows are matches now (they were weak
+  `table-not-resolved` candidates before the rule, and gone with it). A reference is readable
+  when, outside quotes, it holds no `::`, bracket or `.`: `"Item (Old)"` not loaded gives no
+  noise, while a dotted name whose quotes are gone stays a candidate. A `RunObject` and its
+  `RunPageLink` in one `#if` arm confirm (every build with the link runs the page). An
+  unresolved `#if` arm of a `SourceTable` is named without its quotes. The generated test writes
+  `SourceTable`, the global's `Record` type and a request page's `SourceTable` quoted, numeric,
+  namespaced and by object number, adds a `SourceTable` per `#if` arm with one resolving nowhere,
+  and checks three more invariants: (d) a row confirmed in the completed workspace is still there
+  with the package missing (a drop check), (r) the request page's column confirms in every form,
+  (m) the arm case stays a `source-table-differs-by-arm` candidate; it now has 168 cases.
+  Putting the dropped namespace back fails it at (n), (r) and (m). Spec §4.2 rule 2 and §4.4
+  say the same.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for

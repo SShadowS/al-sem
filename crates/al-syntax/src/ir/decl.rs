@@ -97,7 +97,8 @@ pub struct ObjectDecl {
     /// byte census: four copies before).
     pub declared_refs: std::sync::Arc<[DeclaredFieldRef]>,
     /// ENG-163: a report's or report extension's request-page `SourceTable`
-    /// value(s), unquoted, one per `#if` arm (the host table of its columns).
+    /// value(s) as written (quotes and any namespace kept), one per `#if` arm
+    /// (the host table of its columns).
     /// Empty when no request page declares one.
     pub request_page_tables: Vec<String>,
     pub origin: Origin,

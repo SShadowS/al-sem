@@ -208,8 +208,10 @@ RefTarget =
    target, the resolver tries both readings: all segments as a (namespace-qualified) table (for a
    relation: its primary key, rule 5), or all but the last as the table and the last as its
    field. Exactly one reading resolves → that one. Both resolve → a candidate
-   (`target-reading-ambiguous`), both listed. Neither → no row for `F` unless a reading names a
-   field spelled like `F` on a table not loaded (candidate, 4.4). Table lookup by number or name
+   (`target-reading-ambiguous`), both listed. Neither → no row for an asked `F` (a table not
+   loaded is not the asked table, 4.4); a reading that may still apply with a package missing
+   keeps the row a candidate (`field-list-incomplete`), and the census lists the rest as
+   `table-not-resolved`. Table lookup by number or name
    reuses `flow_fields`' `Tables` (its "more than one loaded table" reason).
 
    **What that lookup can and cannot tell (N3).** `Tables` keeps no namespace: a qualified name
@@ -301,7 +303,12 @@ field spelled like `F` and:
 - its table reference cannot be read as a name or a number (`table-not-resolved`). Revised
   2026-11-27: a name that resolves to no table, by name or by number, is no candidate for an
   asked field. The asked table is loaded, and the lookup reads every reference both ways, so a
-  name it cannot find is not the asked table. The old rule made such a row a candidate for every
+  name it cannot find is not the asked table. That holds because the model strips a namespace
+  (`Ns."T"`, quote-aware) from every raw table reference before the lookup: a `SourceTable`, a
+  request page's `SourceTable`, a `Record` type, a quoted dataitem table, a `RunObject` page.
+  Readable means one name or a number: outside quotes no `::`, bracket or `.`, so `"Item (Old)"`
+  is readable and a name whose quotes the lowerer dropped (`Sales Cr.Memo Header`) or a namespace
+  left on stays a candidate. The old rule made such a row a candidate for every
   table's field of that name (the ENG-163 generated invariants counted 7,203 in 145 cases). The
   census, which asks about every table, still counts these rows as `table-not-resolved`;
 - `SourceTable` differs between `#if` arms (`source-table-differs-by-arm`); each arm's table is
@@ -315,7 +322,11 @@ field spelled like `F` and:
   `RunObject`) is not resolved or not loaded (`linked-page-not-resolved`), its name matches two
   pages (`linked-page-ambiguous`), or it or its `SourceTable` differs between `#if` arms
   (`linked-page-differs-by-arm`); a `RunObject` that is not a page gives no row (there is no
-  page to link);
+  page to link). The same reason holds when some builds that hold the link run a page and others
+  run another object kind or no `RunObject` at all (an `#if` chain without `#else`, or an arm
+  without one): the page's field is never confirmed by a link some builds do not make. A chain
+  counts only the builds that hold the link: a `RunObject` in the link's own arm runs in every
+  such build;
 - a relation to a multi-field primary key (`relation-key-field-not-decided`, rule 4.2.5);
 - the resolved table's field list may be incomplete (`field-list-incomplete`), judged only by
   what the engine can see: the name resolves to a table-extension stub

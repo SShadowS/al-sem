@@ -356,7 +356,9 @@ impl Ask<'_> {
             Lookup::StubOnly(..) => Verdict::No,
             // A name that resolves nowhere (by name or number) is not the
             // asked table: that one is loaded, and `lookup` would have found
-            // it (spec §4.4, revised 2026-11-27). A reference `lookup` cannot
+            // it, by name or by number; the projection strips a namespace
+            // (`Ns."T"`) before it gets here (spec §4.4, revised 2026-11-27,
+            // review Fable r7 finding 1). A reference `lookup` cannot
             // read at all stays a candidate, as does every such row in the
             // census, which asks about every table.
             Lookup::None(text) if self.target.is_some() && parseable(text) => Verdict::No,
@@ -500,11 +502,24 @@ fn combine(
     })
 }
 
-/// A table reference `lookup` can read: a name (quoted or not) or a number,
-/// not empty and not another form (`Database::X`, a call, an index).
+/// A table reference `lookup` can read: one name (quoted or not) or a number.
+/// Only the text outside quotes is judged (`"Item (Old)"` is one name). A
+/// `::`, a bracket or a `.` there is another form (`Database::X`, a call, an
+/// index, a namespace the projection did not strip, or a name whose quotes
+/// the lowerer dropped), which `lookup` cannot judge.
 fn parseable(text: &str) -> bool {
-    let t = text.trim();
-    !t.is_empty() && !t.contains("::") && !t.contains(['(', ')', '[', ']', '{', '}'])
+    let mut in_quotes = false;
+    let mut outside = String::new();
+    for c in text.trim().chars() {
+        match c {
+            '"' => in_quotes = !in_quotes,
+            _ if !in_quotes => outside.push(c),
+            _ => {}
+        }
+    }
+    !text.trim().is_empty()
+        && !outside.contains("::")
+        && !outside.contains(['(', ')', '[', ']', '{', '}', '.'])
 }
 
 /// A reference's name without its quotes (`"My Table"` → `My Table`).
@@ -729,7 +744,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                                 .iter()
                                 .filter_map(|l| match l {
                                     Lookup::One(t) => Some(t.name.clone()),
-                                    Lookup::None(s) => Some(s.clone()),
+                                    Lookup::None(s) => Some(unquoted(s)),
                                     _ => None,
                                 })
                                 .collect(),
@@ -1029,7 +1044,15 @@ fn linked_page<'m>(
         } else if !run_object {
             names.insert(t.to_string());
         } else if head.eq_fold_identifier("page") && !rest.is_empty() {
-            names.insert(rest.trim().to_string());
+            // `Page Ns."P"`: the raw text, quotes kept, so the namespace
+            // strips safely (review Fable r7, finding 1).
+            let rest = rest.trim();
+            let rest = if rest.contains('"') {
+                crate::program::resolve::receiver::strip_namespace(rest)
+            } else {
+                rest
+            };
+            names.insert(rest.to_string());
         } else if !OTHER_KINDS.iter().any(|k| head.eq_fold_identifier(k)) || rest.is_empty() {
             names.insert(t.to_string());
         } else {

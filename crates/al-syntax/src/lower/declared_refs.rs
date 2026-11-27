@@ -150,7 +150,10 @@ impl<'s> Walk<'s> {
                             props
                                 .into_iter()
                                 .filter(|p| p.name == "sourcetable" && !p.value.is_empty())
-                                .map(|p| unquote(&p.value)),
+                                // Raw, quotes kept, like a page's
+                                // `SourceTable`: the model strips a namespace
+                                // (`Ns."T"`), which needs the quotes.
+                                .map(|p| p.value.trim().to_string()),
                         );
                     }
                     self.walk(
@@ -311,7 +314,9 @@ impl<'s> Walk<'s> {
     /// sits in an `#if` chain without an `#else` arm, or in an arm another arm
     /// of its chain lacks), an empty entry stands for that build (review sol
     /// r6, finding 4), so the resolver never sees the page arms alone.
-    fn linked_pages(&self, ctx: Ctx) -> Box<[Box<str>]> {
+    /// The link's pages; `at` is the link's own text, so only the builds that
+    /// hold it are asked whether they run a page.
+    fn linked_pages(&self, ctx: Ctx, at: std::ops::Range<usize>) -> Box<[Box<str>]> {
         let Some(l) = ctx.linker else {
             return Box::default();
         };
@@ -336,7 +341,7 @@ impl<'s> Walk<'s> {
             .filter(|p| p.name == "runobject" && !p.value.is_empty())
             .map(|p| p.value.into_boxed_str())
             .collect();
-        let absent_arm = !runs.is_empty() && !every_build_runs(&members, self.source);
+        let absent_arm = !runs.is_empty() && !every_build_runs(&members, self.source, &at);
         runs.into_iter()
             .chain(absent_arm.then(|| Box::<str>::from("")))
             .collect()
@@ -722,7 +727,7 @@ impl<'s> Walk<'s> {
                 RawKind::LinkValue => {
                     if let Some(x) = c.field(FieldName::Field) {
                         let field = self.text(x);
-                        let pages = self.linked_pages(ctx);
+                        let pages = self.linked_pages(ctx, x.byte_range());
                         self.push(
                             DeclRefKind::LinkFilter,
                             RefTarget::LinkedPage { pages, field },
@@ -901,8 +906,17 @@ impl<'s> Walk<'s> {
 /// Every build takes a non-empty `RunObject` among `nodes`: one outside any
 /// `#if`, or an `#if` chain with an `#else` arm whose every arm (`#if`,
 /// `#elif`, `#else`) takes one (nested chains read the same way). A chain
-/// without `#else` leaves the build that takes no arm without it.
-fn every_build_runs(nodes: &[RawNode], source: &str) -> bool {
+/// without `#else` leaves the build that takes no arm without it. Only builds
+/// that hold the link (`at`) count: a chain with an arm holding the link is
+/// read by that arm alone, as every build with the link takes it (review Fable
+/// r7, finding 3: `RunObject` and its `RunPageLink` in one arm confirm).
+fn every_build_runs(nodes: &[RawNode], source: &str, at: &std::ops::Range<usize>) -> bool {
+    let holds = |a: &Vec<RawNode>| {
+        a.iter().any(|c| {
+            let r = c.byte_range();
+            r.start <= at.start && at.end <= r.end
+        })
+    };
     nodes.iter().any(|&n| {
         if n.kind() == RawKind::Property {
             let mut v = Vec::new();
@@ -931,7 +945,10 @@ fn every_build_runs(nodes: &[RawNode], source: &str) -> bool {
                 }
             }
         }
-        has_else && arms.iter().all(|a| every_build_runs(a, source))
+        match arms.iter().find(|a| holds(a)) {
+            Some(a) => every_build_runs(a, source, at),
+            None => has_else && arms.iter().all(|a| every_build_runs(a, source, at)),
+        }
     })
 }
 
@@ -940,13 +957,4 @@ fn has_identifier(n: RawNode) -> bool {
         n.kind(),
         RawKind::Identifier | RawKind::QuotedIdentifier | RawKind::KeywordIdentifier
     ) || n.named_children().any(has_identifier)
-}
-
-/// A property value's name, one layer of `"…"` removed.
-fn unquote(v: &str) -> String {
-    let t = v.trim();
-    t.strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(t)
-        .to_string()
 }

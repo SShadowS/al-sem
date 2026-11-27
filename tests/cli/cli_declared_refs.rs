@@ -1204,9 +1204,11 @@ table 50326 "ZM Rel"
 /// Review sol r3: a field list not known in full is never proof that a field
 /// is absent, on every path that decides on it (`holds`).
 /// - (a) `"ZS T".F2 where(Active = …)` where `"ZS T"` names only a table
-///   extension (its stub's field list is not known) and `F2` is a table: the
-///   target and its filter are `field-list-incomplete` candidates even with
-///   every package loaded.
+///   extension whose base ("ZS Base") is not loaded (its stub's field list is
+///   not known) and `F2` is a table: the target and its filter are
+///   `field-list-incomplete` candidates even with every package loaded. (A
+///   stub whose base is loaded names an extension, not a table: a no then,
+///   since sol r6.)
 /// - (b) `ZB One`'s source table "ZB Item" is declared by two apps, neither
 ///   with a field `Pic`; a global `Pic: Record "ZB G"`. `Pic.HasValue` is the
 ///   global's field; with a declared package missing (it may add `Pic` to
@@ -1710,6 +1712,9 @@ enum Form {
     Numeric,
     /// Behind a namespace segment (`ZNS."ZT1"."ZF1"`).
     Namespaced,
+    /// By object number (`SourceTable = 51003;`, `Record 51003`): hosts,
+    /// globals and request pages only, for a table the name denotes.
+    ByNumber,
 }
 
 /// The AL of the generated cases: `base` is the workspace, `completion` what
@@ -1730,8 +1735,8 @@ impl Gen {
         51000 + self.next
     }
 
-    /// A real table `name` (key `Id`, a field `Active`, and `extra`).
-    fn table(&mut self, completion: bool, name: &str, extra: &[&str]) {
+    /// A real table `name` (key `Id`, a field `Active`, and `extra`); its number.
+    fn table(&mut self, completion: bool, name: &str, extra: &[&str]) -> i64 {
         let n = self.num();
         let mut f = String::from("field(1; Id; Code[10]) { } field(2; Active; Boolean) { }");
         for (k, e) in extra.iter().enumerate() {
@@ -1746,22 +1751,25 @@ impl Gen {
             self.base += &s;
             self.asks.push(name.to_string());
         }
+        n
     }
 
     /// Segment `name` in state `seg`; `field`: the field the segment's table
-    /// would hold (a `T` segment's `F`, a host's receiver).
-    fn seg(&mut self, name: &str, seg: Seg, field: Option<&str>) {
+    /// would hold (a `T` segment's `F`, a host's receiver). Returns the number
+    /// of the table the name denotes (for a stub, the completion's table).
+    fn seg(&mut self, name: &str, seg: Seg, field: Option<&str>) -> i64 {
         let with: Vec<&str> = field.into_iter().collect();
         match seg {
             Seg::Loaded => self.table(false, name, &with),
             Seg::LoadedWithout => {
-                self.table(false, name, &[]);
+                let t = self.table(false, name, &[]);
                 if let Some(f) = field {
                     let n = self.num();
                     self.completion += &format!(
                         "tableextension {n} \"ZCX{n}\" extends \"{name}\"\n{{\n    fields {{ field({n}; \"{f}\"; Code[10]) {{ }} }}\n}}\n\n"
                     );
                 }
+                t
             }
             Seg::Stub | Seg::Collide => {
                 let base = format!("ZBASE{}", self.next + 1);
@@ -1777,7 +1785,7 @@ impl Gen {
                     );
                     self.asks.push(other);
                 }
-                self.table(true, name, &with);
+                self.table(true, name, &with)
             }
             Seg::Missing => self.table(true, name, &with),
         }
@@ -1840,7 +1848,10 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// Review sol r6: generated workspaces over the dimensions that decide a
 /// reading (each segment's table: loaded, without the field, stub-only,
 /// missing, id-colliding; quoted, numeric or namespaced names; a host none,
-/// resolved, unresolved or an extension's; `RunObject` arms page, other kind,
+/// resolved, unresolved or an extension's, its `SourceTable` and the global's
+/// `Record` type quoted, numeric, namespaced or by object number; a request
+/// page's `SourceTable` in each form; a `SourceTable` per `#if` arm, one
+/// resolving nowhere; `RunObject` arms page, other kind,
 /// absent), built three ways: every package loaded, a declared package
 /// missing, and "completed" (the workspace plus what the missing package
 /// could hold). Invariants over every asked field's real rows:
@@ -1867,6 +1878,13 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// - (q) a candidate's tables are table names, never a reference's quoted text.
 /// - (p) a page every build runs confirms its `RunPageLink` field; a page in
 ///   some builds only never does.
+/// - (d) a row confirmed in the completed workspace is still there (confirmed
+///   or a candidate) with the package missing: nothing the package could
+///   hold drops a true reference ((c) starts from the loaded answers, (s) from
+///   the missing ones; (w) and (t) test noise, not loss).
+/// - (r) a request page's column confirms in every form of its `SourceTable`.
+/// - (m) a `SourceTable` whose other `#if` arm resolves nowhere leaves the row
+///   a `source-table-differs-by-arm` candidate, never a match or nothing.
 ///
 /// Every violation is collected and listed. Its first run (2026-11-27) found
 /// candidates naming a global's table and a table not loaded by their quoted
@@ -1903,12 +1921,23 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// 2026-11-27): break: `judge`'s `Lookup::None` No arm never taken (`&& false`):
 /// fails at (w) and (t) (20 rows each shown, e.g. a `calc-formula-filter` on
 /// `ZT100`); reverted, passes.
+/// DISCRIMINATION P20 (namespace stripped, review Fable r7, 2026-11-27): break:
+/// the projection keeps the namespace (`strip` = `str::trim`): fails, 1,190
+/// violations, at (r), (q), (t) and (w) among the 40 shown (the `.` outside
+/// quotes keeps each such reference a `table-not-resolved` candidate, never
+/// dropped); reverted, passes.
+/// DISCRIMINATION P21 (Fable r7's P1 itself, 2026-11-27): break: P20 and
+/// `parseable` blind to `.`: fails, 26 violations: (n) 20 (each namespaced
+/// host and global case loses its rows), (r) case 157 and (m) case 161 in
+/// every workspace (the namespaced request page and arm case, rows gone);
+/// reverted, passes. The generator has 168 cases.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
     let mut i = 0;
-    // (key, case, T name, F name) of each `T.F` case, for (n).
-    let mut cases: Vec<(String, i32, String, String)> = Vec::new();
+    // (key, case, object, T name, F name, variable) of each case, for (n): T
+    // and F are the case's two tables, the variable a field named per case.
+    let mut cases: Vec<(String, i32, String, String, String, String)> = Vec::new();
     let forms = [Form::Quoted, Form::Numeric, Form::Namespaced];
     let names = |i: i32, form: Form| match form {
         Form::Numeric => (format!("9{i:04}1"), format!("9{i:04}2")),
@@ -1933,8 +1962,10 @@ fn generated_workspaces_keep_the_invariants() {
                     cases.push((
                         format!("{lookup} {t:?} {f:?}"),
                         i,
+                        format!("ZR{i}"),
                         tn.clone(),
                         fname.clone(),
+                        String::new(),
                     ));
                     g.seg(&tn, t, Some(&fname));
                     g.seg(&fname, f, None);
@@ -1968,8 +1999,21 @@ fn generated_workspaces_keep_the_invariants() {
             );
         }
     }
+    // A table reference as a `SourceTable` value or a `Record` type writes it
+    // (review Fable r7, finding 2: these reach the lookup as raw text).
+    let hforms = [
+        Form::Quoted,
+        Form::Numeric,
+        Form::Namespaced,
+        Form::ByNumber,
+    ];
+    let tref = |form: Form, name: &str, num: i64| match form {
+        Form::ByNumber => num.to_string(),
+        Form::Namespaced => format!("ZNS.\"{name}\""),
+        _ => format!("\"{name}\""),
+    };
     // A column `V.HasValue` with a global `V: Record G` on a page whose
-    // source table is each state (or none).
+    // source table is each state (or none), in each form.
     let hosts = [
         None,
         Some(Seg::Loaded),
@@ -1979,21 +2023,92 @@ fn generated_workspaces_keep_the_invariants() {
         Some(Seg::Collide),
     ];
     for h in hosts {
-        i += 1;
-        let v = format!("ZV{i}");
-        let gname = format!("ZG{i}");
-        g.table(false, &gname, &["HasValue"]);
-        let src = match h {
-            None => String::new(),
-            Some(s) => {
-                let hn = format!("ZH{i}");
-                g.seg(&hn, s, Some(&v));
-                format!("SourceTable = \"{hn}\";")
+        for form in hforms {
+            // A stub-only name has no number of its own to write.
+            if form == Form::ByNumber && matches!(h, Some(Seg::Stub | Seg::Collide)) {
+                continue;
             }
+            i += 1;
+            let v = format!("ZV{i}");
+            let (gname, hn) = match form {
+                Form::Numeric => (format!("9{i:04}3"), format!("9{i:04}4")),
+                _ => (format!("ZG{i}"), format!("ZH{i}")),
+            };
+            let gnum = g.table(false, &gname, &["HasValue"]);
+            let src = match h {
+                None => String::new(),
+                Some(s) => {
+                    let hnum = g.seg(&hn, s, Some(&v));
+                    format!("SourceTable = {};", tref(form, &hn, hnum))
+                }
+            };
+            let obj = format!("ZPG{i}");
+            cases.push((
+                format!("host {h:?}"),
+                i,
+                obj.clone(),
+                hn,
+                gname.clone(),
+                v.clone(),
+            ));
+            let n = g.num();
+            g.base += &format!(
+                "page {n} \"{obj}\"\n{{\n    {src}\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record {};\n}}\n\n",
+                tref(form, &gname, gnum)
+            );
+        }
+    }
+    // A request page's column `Rec.Code`, its `SourceTable` in each form.
+    let mut request_cases: Vec<(i32, String)> = Vec::new();
+    for form in hforms {
+        i += 1;
+        let rn = match form {
+            Form::Numeric => format!("9{i:04}5"),
+            _ => format!("ZQT{i}"),
         };
+        let rnum = g.table(false, &rn, &["Code"]);
+        let obj = format!("ZRP{i}");
+        cases.push((
+            "request page".to_string(),
+            i,
+            obj.clone(),
+            rn.clone(),
+            String::new(),
+            String::new(),
+        ));
+        request_cases.push((i, rn.clone()));
         let n = g.num();
         g.base += &format!(
-            "page {n} \"ZPG{i}\"\n{{\n    {src}\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{gname}\";\n}}\n\n"
+            "report {n} \"{obj}\"\n{{\n    requestpage\n    {{\n        SourceTable = {};\n        layout {{ area(Content) {{ field(\"ZQ{i}\"; Rec.Code) {{ }} }} }}\n    }}\n}}\n\n",
+            tref(form, &rn, rnum)
+        );
+    }
+    // A `SourceTable` per `#if` arm, one resolving nowhere (a table the
+    // missing package could hold): never a match, a candidate naming both.
+    let mut multi_cases: Vec<(i32, String)> = Vec::new();
+    for form in forms {
+        i += 1;
+        let (an, nn) = match form {
+            Form::Numeric => (format!("9{i:04}6"), format!("9{i:04}7")),
+            _ => (format!("ZMA{i}"), format!("ZMN{i}")),
+        };
+        g.table(false, &an, &["Code"]);
+        g.seg(&nn, Seg::Missing, Some("Code"));
+        let obj = format!("ZMP{i}");
+        cases.push((
+            "multi-arm".to_string(),
+            i,
+            obj.clone(),
+            an.clone(),
+            nn.clone(),
+            String::new(),
+        ));
+        multi_cases.push((i, an.clone()));
+        let n = g.num();
+        g.base += &format!(
+            "page {n} \"{obj}\"\n{{\n#if X\n    SourceTable = {};\n#else\n    SourceTable = {};\n#endif\n    layout {{ area(Content) {{ field(\"ZM{i}\"; Rec.Code) {{ }} }} }}\n}}\n\n",
+            tref(form, &an, 0),
+            tref(form, &nn, 0)
         );
     }
     // The same column in a page extension of a loaded page, and of one the
@@ -2155,6 +2270,19 @@ fn generated_workspaces_keep_the_invariants() {
             }
         }
     }
+    // (d): a row confirmed in the completed workspace, for a table of the
+    // base (every asked table is), is still there with the package missing:
+    // a missing package never drops a true reference (review Fable r7).
+    for (ask, rx) in &ax {
+        let rm = am.get(ask).unwrap_or(&empty);
+        for (row, (r, _)) in rx {
+            if r.is_none() && !rm.contains_key(row) {
+                bad.push(format!(
+                    "(d) {ask:?} {row:?}: confirmed completed, gone with a package missing"
+                ));
+            }
+        }
+    }
     for (label, a) in [("loaded", &ac), ("missing", &am), ("completed", &ax)] {
         // (p)
         for (i, confirms) in &arm_cases {
@@ -2172,6 +2300,30 @@ fn generated_workspaces_keep_the_invariants() {
             };
             if got != want {
                 bad.push(format!("(p) {label} case {i}: {got:?}, want {want:?}"));
+            }
+        }
+        // (r) a request page's column confirms in every form; (m) an arm
+        // resolving nowhere leaves the other arm's table a candidate.
+        let on = |tn: &str, obj: String| -> Vec<Option<&str>> {
+            a.get(&(tn.to_string(), "Code".to_string()))
+                .into_iter()
+                .flatten()
+                .filter(|(row, _)| row.0 == obj)
+                .map(|(_, (r, _))| *r)
+                .collect()
+        };
+        for (i, rn) in &request_cases {
+            let got = on(rn, format!("ZRP{i}"));
+            if got != [None] {
+                bad.push(format!("(r) {label} case {i}: {got:?}, want [None]"));
+            }
+        }
+        for (i, an) in &multi_cases {
+            let got = on(an, format!("ZMP{i}"));
+            if got != [Some("source-table-differs-by-arm")] {
+                bad.push(format!(
+                    "(m) {label} case {i}: {got:?}, want source-table-differs-by-arm"
+                ));
             }
         }
         // (t)
@@ -2198,7 +2350,7 @@ fn generated_workspaces_keep_the_invariants() {
             }
         }
         // (n): a case's rows, by the asked table's role and the asked field's.
-        let signature = |i: i32, tn: &str, fname: &str| {
+        let signature = |obj: &str, tn: &str, fname: &str, var: &str| {
             let mut s: Vec<(&str, String, &str, Option<&str>)> = Vec::new();
             for ((t, f), rs) in a {
                 let role = if t == tn {
@@ -2210,11 +2362,13 @@ fn generated_workspaces_keep_the_invariants() {
                 };
                 let frole = if f == fname {
                     "F".to_string()
+                } else if !var.is_empty() && f == var {
+                    "V".to_string()
                 } else {
                     f.clone()
                 };
                 for (row, (r, _)) in rs {
-                    if row.0 == format!("ZR{i}") {
+                    if row.0 == obj {
                         s.push((role, frole.clone(), row.2, *r));
                     }
                 }
@@ -2223,11 +2377,11 @@ fn generated_workspaces_keep_the_invariants() {
             s
         };
         let mut by_key: std::collections::BTreeMap<&str, Vec<(i32, Vec<_>)>> = Default::default();
-        for (key, i, tn, fname) in &cases {
+        for (key, i, obj, tn, fname, var) in &cases {
             by_key
                 .entry(key.as_str())
                 .or_default()
-                .push((*i, signature(*i, tn, fname)));
+                .push((*i, signature(obj, tn, fname, var)));
         }
         for (key, sigs) in &by_key {
             for (i, s) in &sigs[1..] {
