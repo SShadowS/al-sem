@@ -123,9 +123,11 @@ pub struct DeclAnswer<'m> {
 enum Lookup<'m> {
     One(&'m ModelTable),
     Ambiguous(Vec<&'m ModelTable>),
-    /// Only table extensions' stubs carry the name: no real table is loaded,
-    /// so the stubs' field lists are not known, but which tables they are is.
-    StubOnly(Vec<&'m ModelTable>),
+    /// Only table extensions' stubs carry the name: no real table of the name
+    /// is loaded, but which stubs they are is known. `open`: one of them
+    /// extends a table that is not loaded, so what it names is not known
+    /// (with every base loaded, the name is an extension's, not a table's).
+    StubOnly(Vec<&'m ModelTable>, bool),
     None(String),
 }
 
@@ -141,6 +143,8 @@ struct Tables<'m> {
     by_name: HashMap<String, Vec<&'m ModelTable>>,
     by_number: HashMap<i64, Vec<&'m ModelTable>>,
     stubs_by_name: HashMap<String, Vec<&'m ModelTable>>,
+    /// Stub ids whose extension's base table is not loaded.
+    open_stubs: BTreeSet<&'m str>,
     /// By id, a real table before an extension's stub of it.
     by_id: HashMap<&'m str, &'m ModelTable>,
 }
@@ -174,28 +178,66 @@ impl<'m> Tables<'m> {
             by_name.entry(field_key(&t.name)).or_default().push(t);
             by_number.entry(t.table_number).or_default().push(t);
         }
+        // Each extension's base, by (app, extension number): a stub whose base
+        // is not loaded names something the engine cannot see.
+        let bases: HashMap<(String, i64), String> = model
+            .workspace
+            .objects
+            .iter()
+            .filter(|o| o.object_type == "TableExtension")
+            .filter_map(|o| {
+                let base = o.extends_target_name.clone()?;
+                Some(((o.app_guid.to_ascii_lowercase(), o.object_number), base))
+            })
+            .collect();
+        let open_stubs = stubs_by_name
+            .values()
+            .flatten()
+            .filter(|s| {
+                bases
+                    .get(&(s.app_guid.to_ascii_lowercase(), s.table_number))
+                    .is_none_or(|b| !by_name.contains_key(&field_key(b)))
+            })
+            .map(|s| s.id.as_str())
+            .collect();
         Tables {
             by_name,
             by_number,
             stubs_by_name,
+            open_stubs,
             by_id,
         }
     }
 
-    /// A table reference as written: a number or a name (quoted or not).
+    /// A table reference as written: a number or a name (quoted or not). A
+    /// reference of digits only is read both ways, as the lowerer drops quotes
+    /// (review sol r6, finding 1): `"8675309"` may be a table's name.
     fn lookup(&self, text: &str) -> Lookup<'m> {
         let t = text.trim();
-        let hits = match t.parse::<i64>() {
-            Ok(n) => self.by_number.get(&n),
-            Err(_) => self.by_name.get(&field_key(t)),
-        };
-        match hits.map(Vec::as_slice) {
-            Some([one]) => Lookup::One(one),
-            Some(many) if many.len() > 1 => Lookup::Ambiguous(many.to_vec()),
-            _ => match self.stubs_by_name.get(&field_key(t)) {
-                Some(stubs) => Lookup::StubOnly(stubs.clone()),
+        let key = field_key(t);
+        let mut hits: Vec<&'m ModelTable> = Vec::new();
+        if let Ok(n) = t.parse::<i64>()
+            && let Some(by_n) = self.by_number.get(&n)
+        {
+            hits.extend(by_n.iter().copied());
+        }
+        for x in self.by_name.get(&key).into_iter().flatten() {
+            if !hits.iter().any(|h| h.id == x.id) {
+                hits.push(x);
+            }
+        }
+        match hits.as_slice() {
+            [one] => Lookup::One(one),
+            [] => match self.stubs_by_name.get(&key) {
+                Some(stubs) => Lookup::StubOnly(
+                    stubs.clone(),
+                    stubs
+                        .iter()
+                        .any(|s| self.open_stubs.contains(s.id.as_str())),
+                ),
                 None => Lookup::None(t.to_string()),
             },
+            many => Lookup::Ambiguous(many.to_vec()),
         }
     }
 }
@@ -219,12 +261,17 @@ enum Holds {
 }
 
 /// The one answer to "does this table have field `name`" that every reading
-/// decides on: an incomplete field list is never proof of absence.
+/// decides on: an incomplete field list is never proof of absence. A name not
+/// loaded while a package is missing may be a table in that package, whatever
+/// segment it is (review sol r4, finding 3; r6, finding 3); a stub whose base
+/// is not loaded names something not known.
 fn holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
     let listed = match look {
         Lookup::One(t) => has_field(t, name),
         Lookup::Ambiguous(ts) => ts.iter().any(|t| has_field(t, name)),
-        Lookup::StubOnly(_) => return Holds::Maybe,
+        Lookup::StubOnly(_, open) if *open || incomplete => return Holds::Maybe,
+        Lookup::StubOnly(..) => return Holds::No,
+        Lookup::None(_) if incomplete => return Holds::Maybe,
         Lookup::None(_) => return Holds::No,
     };
     match (listed, incomplete) {
@@ -234,14 +281,10 @@ fn holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
     }
 }
 
-/// `holds` for the one table a host reads, which names a table by declaration:
-/// one that is not loaded while a package is missing may be in that package
-/// (review sol r4, finding 3; a dotted segment may be a namespace instead, so
-/// `holds` keeps "not found" as no), and of two apps' tables only some with
+/// `holds` for the one table a host reads: of two apps' tables only some with
 /// the field, which one the host reads is not known (review sol r2).
 fn host_holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
     match look {
-        Lookup::None(_) if incomplete => Holds::Maybe,
         Lookup::Ambiguous(ts) if holds(look, name, false) == Holds::Yes => {
             if ts.iter().all(|t| has_field(t, name)) {
                 Holds::Yes
@@ -269,8 +312,20 @@ impl Ask<'_> {
         self.fkey.as_deref().is_none_or(|k| field_key(name) == k)
     }
 
+    /// A dotted reading's table is not loaded, so it is not the asked table:
+    /// that one is loaded, and `lookup` reads a reference by name and by
+    /// number, so it would have found it (review sol r5, r6). The reading stays
+    /// in play (its `Holds`) but cannot be this field. The census keeps it.
+    fn not_loaded(&self, look: &Lookup<'_>) -> bool {
+        self.target.is_some() && matches!(look, Lookup::None(_))
+    }
+
+    /// `t` is the asked table: the same id, and a stub only for an asked stub
+    /// (a stub shares its id with a real table of its number; review sol r6,
+    /// finding 2).
     fn is_table(&self, t: &ModelTable) -> bool {
-        self.target.is_none_or(|(tt, _)| tt.id == t.id)
+        self.target
+            .is_none_or(|(tt, _)| tt.id == t.id && tt.is_extension_stub == t.is_extension_stub)
     }
 
     /// Field `name` of the table `look` resolves to.
@@ -297,10 +352,12 @@ impl Ask<'_> {
             Lookup::Ambiguous(_) => Verdict::No,
             // A stub's field list is not known, but which table it is is: a
             // candidate for that table's fields only (any of them).
-            Lookup::StubOnly(ts) if ts.iter().any(|t| self.is_table(t)) => {
+            Lookup::StubOnly(ts, open)
+                if (*open || self.incomplete) && ts.iter().any(|t| self.is_table(t)) =>
+            {
                 Verdict::Candidate(DeclCandidate::FieldListIncomplete, lookup_names(&[look]))
             }
-            Lookup::StubOnly(_) => Verdict::No,
+            Lookup::StubOnly(..) => Verdict::No,
             Lookup::None(text) => {
                 Verdict::Candidate(DeclCandidate::TableNotResolved, vec![text.clone()])
             }
@@ -400,13 +457,12 @@ fn readings<'m>(
         read: Read::Table,
         holds: match look {
             Lookup::One(_) | Lookup::Ambiguous(_) => Holds::Yes,
-            Lookup::StubOnly(_) => Holds::Maybe,
-            // The last segment is the table's name under this reading (only a
-            // segment before it may be a namespace): one not loaded while a
-            // package is missing may be in that package (review sol r5,
-            // finding 3).
+            // A name not loaded while a package is missing may be a table in
+            // it (review sol r5, finding 3); a stub whose base is not loaded
+            // names something not known.
+            Lookup::StubOnly(_, open) if open || incomplete => Holds::Maybe,
             Lookup::None(_) if incomplete => Holds::Maybe,
-            Lookup::None(_) => Holds::No,
+            Lookup::StubOnly(..) | Lookup::None(_) => Holds::No,
         },
         look,
     };
@@ -442,6 +498,15 @@ fn combine(
     })
 }
 
+/// A reference's name without its quotes (`"My Table"` → `My Table`).
+fn unquoted(text: &str) -> String {
+    let t = text.trim();
+    t.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(t)
+        .to_string()
+}
+
 /// Every table name the lookups hold.
 fn lookup_names(looks: &[&Lookup<'_>]) -> Vec<String> {
     looks
@@ -450,10 +515,12 @@ fn lookup_names(looks: &[&Lookup<'_>]) -> Vec<String> {
             Lookup::One(t) => vec![t.name.clone()],
             // A stub-only name or a name not loaded is what made the row
             // uncertain: the candidate names it (review sol r5, finding 4).
-            Lookup::Ambiguous(ts) | Lookup::StubOnly(ts) => {
+            Lookup::Ambiguous(ts) | Lookup::StubOnly(ts, _) => {
                 ts.iter().map(|t| t.name.clone()).collect()
             }
-            Lookup::None(text) if !text.is_empty() => vec![text.clone()],
+            // A name, never the reference's raw text (the generated test
+            // found quotes carried through).
+            Lookup::None(text) if !text.is_empty() => vec![unquoted(text)],
             Lookup::None(_) => Vec::new(),
         })
         .collect()
@@ -701,6 +768,21 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             _ => Verdict::Candidate(DeclCandidate::VariableTypeNotResolved, vec![]),
                         }
                     };
+                    // A candidate between the host and the global names both
+                    // readings' tables (review sol r6: a candidate names the
+                    // table it may mean).
+                    let with_globals = |mut names: Vec<String>| -> Vec<String> {
+                        // The global's table as the lookup names it (the
+                        // declaration's text keeps its quotes).
+                        for t in r.var_tables.iter().flatten() {
+                            for n in lookup_names(&[&tables.lookup(t)]) {
+                                if !names.iter().any(|m| field_key(m) == field_key(&n)) {
+                                    names.push(n);
+                                }
+                            }
+                        }
+                        names
+                    };
                     // `V` read on a host whose field list holds it `hh`: a host
                     // field `V` binds before a global of that name; with no
                     // global `V` the bare name `V` is read on the host; else
@@ -742,7 +824,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             }
                             _ => DeclCandidate::FieldListIncomplete,
                         };
-                        precedence(hh, host_v, shadow, lookup_names(&[look]))
+                        precedence(hh, host_v, shadow, with_globals(lookup_names(&[look])))
                     };
                     match &host {
                         Host::Arms(looks) if looks.len() == 1 => arm(&looks[0]),
@@ -755,7 +837,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             } else {
                                 Verdict::Candidate(
                                     DeclCandidate::SourceTableDiffersByArm,
-                                    lookup_names(&looks.iter().collect::<Vec<_>>()),
+                                    with_globals(lookup_names(&looks.iter().collect::<Vec<_>>())),
                                 )
                             }
                         }
@@ -767,7 +849,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             } else {
                                 Verdict::No
                             };
-                            precedence(Holds::Maybe, host_v, *c, vec![])
+                            precedence(Holds::Maybe, host_v, *c, with_globals(vec![]))
                         }
                         // No host, or one that cannot bind a bare name: the
                         // global's table.
@@ -793,8 +875,10 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         }
                         // Only table extensions' stubs carry the name: their key
                         // is not known, so any field of them may be in it.
-                        Lookup::StubOnly(ts)
-                            if is_relation && ts.iter().any(|t| ask.is_table(t)) =>
+                        Lookup::StubOnly(ts, open)
+                            if is_relation
+                                && (*open || ask.incomplete)
+                                && ts.iter().any(|t| ask.is_table(t)) =>
                         {
                             Verdict::Candidate(
                                 DeclCandidate::FieldListIncomplete,
@@ -808,9 +892,10 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     let verdicts = rs
                         .iter()
                         .map(|x| {
-                            let v = match x.read {
-                                Read::Table => read_a(&x.look),
-                                Read::Field => ask.judge(&x.look, &segments[n - 1]),
+                            let v = match (x.read, &x.look) {
+                                _ if ask.not_loaded(&x.look) => Verdict::No,
+                                (Read::Table, _) => read_a(&x.look),
+                                (Read::Field, _) => ask.judge(&x.look, &segments[n - 1]),
                             };
                             (x.holds, v)
                         })
@@ -842,15 +927,10 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         let verdicts = rs
                             .iter()
                             .map(|x| {
-                                let v = match (x.read, &x.look) {
-                                    // A table not loaded is not the asked
-                                    // table, which is loaded (its name would
-                                    // have found it): the reading stays in play
-                                    // but cannot be this field.
-                                    (Read::Table, Lookup::None(_)) if ask.target.is_some() => {
-                                        Verdict::No
-                                    }
-                                    _ => ask.judge(&x.look, name),
+                                let v = if ask.not_loaded(&x.look) {
+                                    Verdict::No
+                                } else {
+                                    ask.judge(&x.look, name)
                                 };
                                 (x.holds, v)
                             })
@@ -939,7 +1019,11 @@ fn linked_page<'m>(
     for t in texts {
         let t = t.trim();
         let (head, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
-        if !run_object {
+        if run_object && t.is_empty() {
+            // The lowerer's mark for a build with no `RunObject` at all
+            // (review sol r6, finding 4): it links no page either.
+            other_kind_arm = true;
+        } else if !run_object {
             names.insert(t.to_string());
         } else if head.eq_fold_identifier("page") && !rest.is_empty() {
             names.insert(rest.trim().to_string());

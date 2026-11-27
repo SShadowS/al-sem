@@ -1687,6 +1687,559 @@ table 50369 "ZN Rel"
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
+/// A segment's table in a generated case.
+#[derive(Clone, Copy, Debug)]
+enum Seg {
+    /// A real table (for a `T` segment: with the field `F`).
+    Loaded,
+    /// A real table without the field `F` (a `T` segment or a host).
+    LoadedWithout,
+    /// Only a table extension carries the name (its base is loaded).
+    Stub,
+    /// No object carries the name.
+    Missing,
+    /// A stub, and a real table with the extension's number (the same id).
+    Collide,
+}
+
+/// How a generated reference writes its table names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Form {
+    Quoted,
+    /// Names of digits only (`"90011"`), which read as numbers too.
+    Numeric,
+    /// Behind a namespace segment (`ZNS."ZT1"."ZF1"`).
+    Namespaced,
+}
+
+/// The AL of the generated cases: `base` is the workspace, `completion` what
+/// the missing package could hold (a table for each name not loaded or only
+/// an extension's, and each field a loaded table lacks, as an extension).
+#[derive(Default)]
+struct Gen {
+    base: String,
+    completion: String,
+    /// The real tables of `base`, whose fields are asked.
+    asks: Vec<String>,
+    next: i64,
+}
+
+impl Gen {
+    fn num(&mut self) -> i64 {
+        self.next += 1;
+        51000 + self.next
+    }
+
+    /// A real table `name` (key `Id`, a field `Active`, and `extra`).
+    fn table(&mut self, completion: bool, name: &str, extra: &[&str]) {
+        let n = self.num();
+        let mut f = String::from("field(1; Id; Code[10]) { } field(2; Active; Boolean) { }");
+        for (k, e) in extra.iter().enumerate() {
+            f += &format!(" field({}; \"{e}\"; Code[10]) {{ }}", k + 3);
+        }
+        let s = format!(
+            "table {n} \"{name}\"\n{{\n    fields {{ {f} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\n"
+        );
+        if completion {
+            self.completion += &s;
+        } else {
+            self.base += &s;
+            self.asks.push(name.to_string());
+        }
+    }
+
+    /// Segment `name` in state `seg`; `field`: the field the segment's table
+    /// would hold (a `T` segment's `F`, a host's receiver).
+    fn seg(&mut self, name: &str, seg: Seg, field: Option<&str>) {
+        let with: Vec<&str> = field.into_iter().collect();
+        match seg {
+            Seg::Loaded => self.table(false, name, &with),
+            Seg::LoadedWithout => {
+                self.table(false, name, &[]);
+                if let Some(f) = field {
+                    let n = self.num();
+                    self.completion += &format!(
+                        "tableextension {n} \"ZCX{n}\" extends \"{name}\"\n{{\n    fields {{ field({n}; \"{f}\"; Code[10]) {{ }} }}\n}}\n\n"
+                    );
+                }
+            }
+            Seg::Stub | Seg::Collide => {
+                let base = format!("ZBASE{}", self.next + 1);
+                self.table(false, &base, &[]);
+                let n = self.num();
+                self.base += &format!(
+                    "tableextension {n} \"{name}\" extends \"{base}\"\n{{\n    fields {{ field({n}; \"ZE{n}\"; Code[10]) {{ }} }}\n}}\n\n"
+                );
+                if matches!(seg, Seg::Collide) {
+                    let other = format!("ZC{n}");
+                    self.base += &format!(
+                        "table {n} \"{other}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; Active; Boolean) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\n"
+                    );
+                    self.asks.push(other);
+                }
+                self.table(true, name, &with);
+            }
+            Seg::Missing => self.table(true, name, &with),
+        }
+    }
+}
+
+/// A generated row: (object, holder, kind, line, column).
+type RowKey = (String, String, &'static str, u32, u32);
+
+/// Each asked (table, field): its primary rows, by row, with the candidate
+/// reason (`None`: a match) and the candidate's tables.
+type Answers = std::collections::BTreeMap<
+    (String, String),
+    std::collections::BTreeMap<RowKey, (Option<&'static str>, Vec<String>)>,
+>;
+
+fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String)]) -> Answers {
+    let mut out = Answers::new();
+    for (tn, fname) in asks {
+        let Some(t) = m
+            .workspace
+            .tables
+            .iter()
+            .find(|t| !t.is_extension_stub && t.name == *tn)
+        else {
+            continue;
+        };
+        let Some(f) = t.fields.iter().find(|f| f.name == *fname) else {
+            continue;
+        };
+        let a = al_sem::engine::l4::declared_refs::declared_refs(m, t, f);
+        let rows = a
+            .rows
+            .iter()
+            .filter(|r| r.role == al_sem::program::model::role::Role::Primary)
+            .map(|r| {
+                (
+                    (
+                        r.object.name.clone(),
+                        r.r.row.holder.to_string(),
+                        r.r.row.kind.as_str(),
+                        r.r.anchor.start_line,
+                        r.r.anchor.start_column,
+                    ),
+                    (
+                        r.candidate.as_ref().map(|(c, _)| c.as_str()),
+                        r.candidate
+                            .as_ref()
+                            .map(|(_, t)| t.clone())
+                            .unwrap_or_default(),
+                    ),
+                )
+            })
+            .collect();
+        out.insert((tn.clone(), fname.clone()), rows);
+    }
+    out
+}
+
+/// Review sol r6: generated workspaces over the dimensions that decide a
+/// reading (each segment's table: loaded, without the field, stub-only,
+/// missing, id-colliding; quoted, numeric or namespaced names; a host none,
+/// resolved, unresolved or an extension's; `RunObject` arms page, other kind,
+/// absent), built three ways: every package loaded, a declared package
+/// missing, and "completed" (the workspace plus what the missing package
+/// could hold). Invariants over every asked field's real rows:
+/// - (a) with every package loaded, no `field-list-incomplete` row;
+/// - (b) a row confirmed with the package missing is confirmed, for the same
+///   table and field, with every package loaded;
+/// - (c) a row confirmed with every package loaded is still there (confirmed
+///   or a candidate) with the package missing;
+/// - (s) a row confirmed with the package missing is confirmed, for the same
+///   table and field, in the completed workspace: what the package could add
+///   never turns a confirmed row into another answer (soundness);
+/// - (n) a case's answers do not depend on how its names are written
+///   (quoted, digits only, behind a namespace), in every workspace;
+/// - (t) a candidate that names tables names the asked one (it may mean it);
+///   `table-not-resolved` names a table not known, which may be any.
+///
+/// (b) and (c) alone miss a confirm a maybe should have stopped (the loaded
+/// workspace confirms it too); (s) finds those. (n) and (t) find what
+/// produces no confirmed row: a reference read the wrong way, or a candidate
+/// for the wrong table.
+///
+/// - (q) a candidate's tables are table names, never a reference's quoted text.
+/// - (p) a page every build runs confirms its `RunPageLink` field; a page in
+///   some builds only never does.
+///
+/// Every violation is collected and listed. Its first run (2026-11-27) found
+/// candidates naming a global's table and a table not loaded by their quoted
+/// text (5 rows, (t)); fixed.
+///
+/// DISCRIMINATION P10 (digits as a name, 2026-11-27): break: a reference of
+/// digits only is looked up by number alone: fails at (n), 40 cases (the
+/// numeric form unresolved); reverted, passes.
+/// DISCRIMINATION P11 (stub identity, 2026-11-27): break: `is_table` compares
+/// ids only: fails at (t), 78 rows (the colliding real table's `Active` given
+/// the stub's candidate); reverted, passes.
+/// DISCRIMINATION P12 (field reading not loaded, 2026-11-27): break: the field
+/// reading's table not loaded is a no: fails at (s), 6 rows (confirmed with
+/// the package missing, `target-reading-ambiguous` completed); reverted,
+/// passes.
+/// DISCRIMINATION P13 (absent arm, 2026-11-27): break: the lowerer never adds
+/// the absent entry: fails at (p) cases 143 and 145 in every workspace, and
+/// the lowerer test; reverted, passes.
+/// DISCRIMINATION P14 (stub whose base is loaded, 2026-11-27): break: every
+/// stub is open: fails at (a), 26 rows; reverted, passes.
+/// DISCRIMINATION P15 (the global's table, 2026-11-27): break: a host/global
+/// candidate leaves out the global's table: fails at (t), 5 rows; reverted,
+/// passes.
+/// DISCRIMINATION P16 (an r4 bug back, 2026-11-27): break: `combine` keeps
+/// only yes readings: fails at (s), 51 violations; reverted, passes.
+/// DISCRIMINATION P17 (else arm, 2026-11-27): break: `every_build_runs`
+/// ignores `#else`: fails at (p) case 144 in every workspace, and the
+/// lowerer test's "every arm"; reverted, passes.
+/// DISCRIMINATION P18 (names, not text, 2026-11-27): break: `lookup_names`
+/// keeps a table not loaded as its quoted text: passed at first (no
+/// invariant read names), so (q) was added; then fails at (q), 1 row;
+/// reverted, passes.
+#[test]
+fn generated_workspaces_keep_the_invariants() {
+    let mut g = Gen::default();
+    let mut i = 0;
+    // (key, case, T name, F name) of each `T.F` case, for (n).
+    let mut cases: Vec<(String, i32, String, String)> = Vec::new();
+    let forms = [Form::Quoted, Form::Numeric, Form::Namespaced];
+    let names = |i: i32, form: Form| match form {
+        Form::Numeric => (format!("9{i:04}1"), format!("9{i:04}2")),
+        _ => (format!("ZT{i}"), format!("ZF{i}")),
+    };
+    let ns = |form: Form| if form == Form::Namespaced { "ZNS." } else { "" };
+    let ts = [
+        Seg::Loaded,
+        Seg::LoadedWithout,
+        Seg::Stub,
+        Seg::Missing,
+        Seg::Collide,
+    ];
+    let fs = [Seg::Loaded, Seg::Stub, Seg::Missing, Seg::Collide];
+    // `T.F where(Active = …)`, as a relation and as a lookup FlowField.
+    for lookup in [false, true] {
+        for t in ts {
+            for f in fs {
+                for form in forms {
+                    i += 1;
+                    let (tn, fname) = names(i, form);
+                    cases.push((
+                        format!("{lookup} {t:?} {f:?}"),
+                        i,
+                        tn.clone(),
+                        fname.clone(),
+                    ));
+                    g.seg(&tn, t, Some(&fname));
+                    g.seg(&fname, f, None);
+                    let target = format!(
+                        "{}\"{tn}\".\"{fname}\" where(Active = const(true))",
+                        ns(form)
+                    );
+                    let field = if lookup {
+                        format!(
+                            "field(1; \"ZX{i}\"; Code[10]) {{ FieldClass = FlowField; CalcFormula = lookup({target}); }}"
+                        )
+                    } else {
+                        format!("field(1; \"ZX{i}\"; Code[10]) {{ TableRelation = {target}; }}")
+                    };
+                    let n = g.num();
+                    g.base += &format!("table {n} \"ZR{i}\"\n{{\n    fields {{ {field} }}\n}}\n\n");
+                }
+            }
+        }
+    }
+    // `F where(Active = …)`: one segment.
+    for f in fs {
+        for form in forms {
+            i += 1;
+            let (_, fname) = names(i, form);
+            g.seg(&fname, f, None);
+            let n = g.num();
+            g.base += &format!(
+                "table {n} \"ZR{i}\"\n{{\n    fields {{ field(1; \"ZX{i}\"; Code[10]) {{ TableRelation = {}\"{fname}\" where(Active = const(true)); }} }}\n}}\n\n",
+                ns(form)
+            );
+        }
+    }
+    // A column `V.HasValue` with a global `V: Record G` on a page whose
+    // source table is each state (or none).
+    let hosts = [
+        None,
+        Some(Seg::Loaded),
+        Some(Seg::LoadedWithout),
+        Some(Seg::Missing),
+        Some(Seg::Stub),
+        Some(Seg::Collide),
+    ];
+    for h in hosts {
+        i += 1;
+        let v = format!("ZV{i}");
+        let gname = format!("ZG{i}");
+        g.table(false, &gname, &["HasValue"]);
+        let src = match h {
+            None => String::new(),
+            Some(s) => {
+                let hn = format!("ZH{i}");
+                g.seg(&hn, s, Some(&v));
+                format!("SourceTable = \"{hn}\";")
+            }
+        };
+        let n = g.num();
+        g.base += &format!(
+            "page {n} \"ZPG{i}\"\n{{\n    {src}\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{gname}\";\n}}\n\n"
+        );
+    }
+    // The same column in a page extension of a loaded page, and of one the
+    // missing package could hold.
+    for missing_base in [false, true] {
+        i += 1;
+        let v = format!("ZV{i}");
+        let gname = format!("ZG{i}");
+        g.table(false, &gname, &["HasValue"]);
+        let hn = format!("ZH{i}");
+        g.seg(&hn, Seg::LoadedWithout, Some(&v));
+        let bp = format!("ZPB{i}");
+        let n = g.num();
+        let page = format!("page {n} \"{bp}\"\n{{\n    SourceTable = \"{hn}\";\n}}\n\n");
+        if missing_base {
+            g.completion += &page;
+        } else {
+            g.base += &page;
+        }
+        let n = g.num();
+        g.base += &format!(
+            "pageextension {n} \"ZPX{i}\" extends \"{bp}\"\n{{\n    layout {{ addlast(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{gname}\";\n}}\n\n"
+        );
+    }
+    // A `RunPageLink` whose `RunObject` arms are a page, another kind, absent.
+    let arms = [
+        "RunObject = page \"{lc}\";",
+        "#if X\n                RunObject = page \"{lc}\";\n#else\n                RunObject = codeunit \"ZCU\";\n#endif",
+        "#if X\n                RunObject = page \"{lc}\";\n#endif",
+        "#if X\n                RunObject = page \"{lc}\";\n#else\n                RunObject = page \"{lc}\";\n#endif",
+        "#if X\n                RunObject = page \"{lc}\";\n#elif Y\n                RunObject = page \"{lc}\";\n#endif",
+    ];
+    // (p): a page every build runs confirms (unconditional, or in every arm of
+    // a chain with `#else`); a page in some builds only (another kind, or none,
+    // in the others) never does.
+    let mut arm_cases: Vec<(i32, bool)> = Vec::new();
+    for (k, a) in arms.iter().enumerate() {
+        i += 1;
+        arm_cases.push((i, k == 0 || k == 3));
+        let li = format!("ZLI{i}");
+        g.table(false, &li, &["Code"]);
+        let lg = format!("ZLG{i}");
+        g.table(false, &lg, &[]);
+        let lc = format!("ZLC{i}");
+        let n = g.num();
+        g.base += &format!("page {n} \"{lc}\"\n{{\n    SourceTable = \"{li}\";\n}}\n\n");
+        let n = g.num();
+        g.base += &format!(
+            "page {n} \"ZLH{i}\"\n{{\n    SourceTable = \"{lg}\";\n    actions\n    {{\n        area(Processing)\n        {{\n            action(\"ZA{i}\")\n            {{\n                {}\n                RunPageLink = Code = field(Id);\n            }}\n        }}\n    }}\n}}\n\n",
+            a.replace("{lc}", &lc)
+        );
+    }
+    assert!(i >= 140, "the generator's cases: {i}");
+
+    // The three workspaces.
+    let lib = DEP_LIB_AL_FOR_TEST;
+    let complete = tempfile::tempdir().unwrap();
+    dd::write_own_lib(complete.path(), &g.base, lib);
+    let missing = tempfile::tempdir().unwrap();
+    dd::write_own_lib(missing.path(), &g.base, lib);
+    let app = std::fs::read_to_string(missing.path().join("app.json")).unwrap();
+    let app = app.replacen(
+        "\"dependencies\":[",
+        "\"dependencies\":[{\"id\":\"16316316-0000-4000-8000-0000000001eb\",\"name\":\"ZG Missing\",\"publisher\":\"DR\",\"version\":\"1.0.0.0\"},",
+        1,
+    );
+    assert!(
+        app.contains("ZG Missing"),
+        "fixture: the package is declared"
+    );
+    std::fs::write(missing.path().join("app.json"), app).unwrap();
+    let completed = tempfile::tempdir().unwrap();
+    dd::write_own_lib(completed.path(), &g.base, lib);
+    std::fs::write(completed.path().join("src/Completion.al"), &g.completion).unwrap();
+    let target = |dir: &Path| {
+        let inputs = al_sem::program::inputs::WorkspaceInputs::read(dir, &Default::default());
+        al_sem::engine::gate::run::AnalysisTarget::build(&inputs, false, "t").expect("target")
+    };
+    let (tc, tm, tx) = (
+        target(complete.path()),
+        target(missing.path()),
+        target(completed.path()),
+    );
+    let (mc, mm, mx) = (tc.resolved(), tm.resolved(), tx.resolved());
+    assert!(
+        !mc.dependency_package_not_loaded && mm.dependency_package_not_loaded,
+        "fixture: only the second workspace misses a package"
+    );
+    let mut asks: Vec<(String, String)> = Vec::new();
+    for tn in &g.asks {
+        let t = mc
+            .workspace
+            .tables
+            .iter()
+            .find(|t| !t.is_extension_stub && t.name == *tn)
+            .unwrap_or_else(|| panic!("fixture: table {tn}"));
+        for f in &t.fields {
+            asks.push((tn.clone(), f.name.clone()));
+        }
+    }
+    let (ac, am, ax) = (answers(mc, &asks), answers(mm, &asks), answers(mx, &asks));
+    let rows = |a: &Answers| a.values().map(|r| r.len()).sum::<usize>();
+    // Rows by reason ("" a match), for the fixture checks' messages.
+    let by_reason = |a: &Answers| {
+        let mut m: std::collections::BTreeMap<&str, usize> = Default::default();
+        for (r, _) in a.values().flat_map(|r| r.values()) {
+            *m.entry(r.unwrap_or("")).or_default() += 1;
+        }
+        m
+    };
+    assert!(
+        rows(&ac) > 50 && rows(&am) > 50 && rows(&ax) > 50,
+        "fixture: rows {} / {} / {}; loaded {:?}; missing {:?}; completed {:?}; asks {}",
+        rows(&ac),
+        rows(&am),
+        rows(&ax),
+        by_reason(&ac),
+        by_reason(&am),
+        by_reason(&ax),
+        asks.len()
+    );
+
+    let mut bad: Vec<String> = Vec::new();
+    let empty = Default::default();
+    let reason = |a: &Answers, ask: &(String, String), row: &RowKey| {
+        a.get(ask).and_then(|r| r.get(row)).map(|(c, _)| *c)
+    };
+    for (ask, rc) in &ac {
+        let rm = am.get(ask).unwrap_or(&empty);
+        for (row, (r, _)) in rc {
+            if *r == Some("field-list-incomplete") {
+                bad.push(format!(
+                    "(a) {ask:?} {row:?}: field-list-incomplete with every package loaded"
+                ));
+            }
+            if r.is_none() && !rm.contains_key(row) {
+                bad.push(format!(
+                    "(c) {ask:?} {row:?}: confirmed loaded, gone with a package missing"
+                ));
+            }
+        }
+    }
+    for (ask, rm) in &am {
+        for (row, (r, _)) in rm {
+            if r.is_some() {
+                continue;
+            }
+            if reason(&ac, ask, row) != Some(None) {
+                bad.push(format!(
+                    "(b) {ask:?} {row:?}: confirmed with a package missing, {:?} loaded",
+                    reason(&ac, ask, row)
+                ));
+            }
+            if reason(&ax, ask, row) != Some(None) {
+                bad.push(format!(
+                    "(s) {ask:?} {row:?}: confirmed with a package missing, {:?} completed",
+                    reason(&ax, ask, row)
+                ));
+            }
+        }
+    }
+    for (label, a) in [("loaded", &ac), ("missing", &am), ("completed", &ax)] {
+        // (p)
+        for (i, confirms) in &arm_cases {
+            let got: Vec<Option<&str>> = a
+                .get(&(format!("ZLI{i}"), "Code".to_string()))
+                .into_iter()
+                .flatten()
+                .filter(|(row, _)| row.0 == format!("ZLH{i}"))
+                .map(|(_, (r, _))| *r)
+                .collect();
+            let want = if *confirms {
+                vec![None]
+            } else {
+                vec![Some("linked-page-differs-by-arm")]
+            };
+            if got != want {
+                bad.push(format!("(p) {label} case {i}: {got:?}, want {want:?}"));
+            }
+        }
+        // (t)
+        for ((tn, fname), rs) in a {
+            for (row, (r, tables)) in rs {
+                // (q): a candidate names tables, never a reference's text.
+                if tables.iter().any(|t| t.contains('"')) {
+                    bad.push(format!(
+                        "(q) {label} ({tn}, {fname}) {row:?}: {r:?} names {tables:?}"
+                    ));
+                }
+                // A table not resolved may be any table (spec §4.4).
+                if r.is_some()
+                    && *r != Some("table-not-resolved")
+                    && !tables.is_empty()
+                    && !tables.iter().any(|t| t == tn)
+                {
+                    bad.push(format!(
+                        "(t) {label} ({tn}, {fname}) {row:?}: {r:?} names {tables:?}"
+                    ));
+                }
+            }
+        }
+        // (n): a case's rows, by the asked table's role and the asked field's.
+        let signature = |i: i32, tn: &str, fname: &str| {
+            let mut s: Vec<(&str, String, &str, Option<&str>)> = Vec::new();
+            for ((t, f), rs) in a {
+                let role = if t == tn {
+                    "T"
+                } else if t == fname {
+                    "F"
+                } else {
+                    continue;
+                };
+                let frole = if f == fname {
+                    "F".to_string()
+                } else {
+                    f.clone()
+                };
+                for (row, (r, _)) in rs {
+                    if row.0 == format!("ZR{i}") {
+                        s.push((role, frole.clone(), row.2, *r));
+                    }
+                }
+            }
+            s.sort();
+            s
+        };
+        let mut by_key: std::collections::BTreeMap<&str, Vec<(i32, Vec<_>)>> = Default::default();
+        for (key, i, tn, fname) in &cases {
+            by_key
+                .entry(key.as_str())
+                .or_default()
+                .push((*i, signature(*i, tn, fname)));
+        }
+        for (key, sigs) in &by_key {
+            for (i, s) in &sigs[1..] {
+                if *s != sigs[0].1 {
+                    bad.push(format!(
+                        "(n) {label} {key}: case {i} {s:?} differs from case {} {:?}",
+                        sigs[0].0, sigs[0].1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} violations:\n{}",
+        bad.len(),
+        bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
+
 /// The dependency's `Lib.al` (`dd`'s, which the workspace calls).
 const DEP_LIB_AL_FOR_TEST: &str = r#"codeunit 10 "Dep Lib"
 {
