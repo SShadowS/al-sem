@@ -8,7 +8,7 @@ more: --all lists every witness, no fold; --format json for every row
     declaration-level consumers are listed apart (declared references below); not searched: report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass
   filters: none observed (same search)
   declared keys: key 1 (Code)
-  declared references (metadata, not runtime reads or writes): 30 in 7 objects — column 11, request-page column 1, CalcFormula filter value 10, TableRelation target 4, link value 4; candidates: 2 (table-not-resolved 1, source-table-differs-by-arm 1)
+  declared references (metadata, not runtime reads or writes): 30 in 7 objects — column 11, request-page column 1, CalcFormula filter value 10, TableRelation target 4, link value 4; candidates: 1 (source-table-differs-by-arm 1)
     Page "DR Arms": column "ArmCol" ws:src/DRPages.al:62 [Rec] [candidate: source-table-differs-by-arm]
     Page "DR Card": column "C1" ws:src/DRPages.al:11 [Rec]
     Page "DR Card": column "C2" ws:src/DRPages.al:12 [bare name]
@@ -21,7 +21,6 @@ more: --all lists every witness, no fold; --format json for every row
     Page "DR Card": SubPageLink "Lines" value ws:src/DRPages.al:21
     Page "DR Card": SubPageLink "Lines" value [field(filter)] ws:src/DRPages.al:21
     Page "DR Cond": column "K1" ws:src/DRPages.al:79 [Rec] (in an #if arm)
-    Page "DR Nowhere": column "N1" ws:src/DRPages.al:68 [Rec] [candidate: table-not-resolved]
     Page "DR Plain": column "P1" ws:src/DRPages.al:45 [bare name]
     PageExtension "DR Card Ext": column "E1" ws:src/DRPages.al:91 [Rec]
     PageExtension "DR Card Ext": column "E2" ws:src/DRPages.al:92 [bare name]

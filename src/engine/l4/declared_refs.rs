@@ -63,6 +63,9 @@ pub enum DeclCandidate {
     LinkedPageDiffersByArm,
     RelationKeyFieldNotDecided,
     FieldListIncomplete,
+    /// A page extension whose base page is not loaded: its host table is not
+    /// known (spec §4.4).
+    BasePageNotResolved,
 }
 
 impl DeclCandidate {
@@ -80,6 +83,7 @@ impl DeclCandidate {
             DeclCandidate::LinkedPageDiffersByArm => "linked-page-differs-by-arm",
             DeclCandidate::RelationKeyFieldNotDecided => "relation-key-field-not-decided",
             DeclCandidate::FieldListIncomplete => "field-list-incomplete",
+            DeclCandidate::BasePageNotResolved => "base-page-not-resolved",
         }
     }
 }
@@ -312,14 +316,6 @@ impl Ask<'_> {
         self.fkey.as_deref().is_none_or(|k| field_key(name) == k)
     }
 
-    /// A dotted reading's table is not loaded, so it is not the asked table:
-    /// that one is loaded, and `lookup` reads a reference by name and by
-    /// number, so it would have found it (review sol r5, r6). The reading stays
-    /// in play (its `Holds`) but cannot be this field. The census keeps it.
-    fn not_loaded(&self, look: &Lookup<'_>) -> bool {
-        self.target.is_some() && matches!(look, Lookup::None(_))
-    }
-
     /// `t` is the asked table: the same id, and a stub only for an asked stub
     /// (a stub shares its id with a real table of its number; review sol r6,
     /// finding 2).
@@ -358,8 +354,14 @@ impl Ask<'_> {
                 Verdict::Candidate(DeclCandidate::FieldListIncomplete, lookup_names(&[look]))
             }
             Lookup::StubOnly(..) => Verdict::No,
+            // A name that resolves nowhere (by name or number) is not the
+            // asked table: that one is loaded, and `lookup` would have found
+            // it (spec §4.4, revised 2026-11-27). A reference `lookup` cannot
+            // read at all stays a candidate, as does every such row in the
+            // census, which asks about every table.
+            Lookup::None(text) if self.target.is_some() && parseable(text) => Verdict::No,
             Lookup::None(text) => {
-                Verdict::Candidate(DeclCandidate::TableNotResolved, vec![text.clone()])
+                Verdict::Candidate(DeclCandidate::TableNotResolved, vec![unquoted(text)])
             }
         }
     }
@@ -496,6 +498,13 @@ fn combine(
         _ if maybe => Verdict::Candidate(DeclCandidate::FieldListIncomplete, names()),
         _ => Verdict::Candidate(DeclCandidate::TargetReadingAmbiguous, names()),
     })
+}
+
+/// A table reference `lookup` can read: a name (quoted or not) or a number,
+/// not empty and not another form (`Database::X`, a call, an index).
+fn parseable(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty() && !t.contains("::") && !t.contains(['(', ')', '[', ']', '{', '}'])
 }
 
 /// A reference's name without its quotes (`"My Table"` → `My Table`).
@@ -693,7 +702,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     Some(many) if many.len() > 1 => {
                         Host::Unresolved(DeclCandidate::BasePageAmbiguous)
                     }
-                    _ => Host::Unresolved(DeclCandidate::TableNotResolved),
+                    _ => Host::Unresolved(DeclCandidate::BasePageNotResolved),
                 },
             },
             _ => Host::None,
@@ -892,10 +901,11 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     let verdicts = rs
                         .iter()
                         .map(|x| {
-                            let v = match (x.read, &x.look) {
-                                _ if ask.not_loaded(&x.look) => Verdict::No,
-                                (Read::Table, _) => read_a(&x.look),
-                                (Read::Field, _) => ask.judge(&x.look, &segments[n - 1]),
+                            // A table not loaded is never the asked one
+                            // (`judge`): its reading stays in play, with No.
+                            let v = match x.read {
+                                Read::Table => read_a(&x.look),
+                                Read::Field => ask.judge(&x.look, &segments[n - 1]),
                             };
                             (x.holds, v)
                         })
@@ -926,14 +936,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         let rs = readings(&tables, segments, function, ask.incomplete);
                         let verdicts = rs
                             .iter()
-                            .map(|x| {
-                                let v = if ask.not_loaded(&x.look) {
-                                    Verdict::No
-                                } else {
-                                    ask.judge(&x.look, name)
-                                };
-                                (x.holds, v)
-                            })
+                            .map(|x| (x.holds, ask.judge(&x.look, name)))
                             .collect();
                         let names =
                             || lookup_names(&rs.iter().map(|x| &x.look).collect::<Vec<_>>());

@@ -2608,6 +2608,18 @@ is not a read, a `TableRelation` target is not a write.
   first run found candidates naming a global's table and a table not loaded by their quoted
   text: a candidate's tables are now table names (the global's resolved through the lookup, a
   name not loaded unquoted).
+- **Spec change: `table-not-resolved` (§4.4, revised 2026-11-27).** A reference whose table
+  resolves nowhere, by name or by number, is no longer a candidate for an asked field: it gives
+  no row. The asked table is loaded, and the lookup reads every reference both ways, so a name it
+  cannot find is not the asked table. Under the old rule such a row was a candidate for every
+  table's field of that name: the generated test counted 7,203 of them in 145 cases, all noise.
+  The census, which asks about every table, still counts these rows, and a reference the lookup
+  cannot read at all stays a `table-not-resolved` candidate. A page extension whose base page is
+  not loaded has its own reason now, `base-page-not-resolved` (its host table is not known, so
+  it stays a candidate). The fixture's `DR Nowhere` column leaves `DR Item.Code`'s rows
+  (candidates 2 to 1). The generated test drops the exemption that let a `table-not-resolved`
+  candidate name another table, and checks a new invariant (w): with every package loaded, no
+  `table-not-resolved` row for a reference the lookup reads.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for

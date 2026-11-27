@@ -296,8 +296,14 @@ a lookup/sum/min/max/average reads), `calc-formula-filter`, `calc-formula-filter
 A row is a **candidate** (listed, counted apart, never a match, never dropped) when it names a
 field spelled like `F` and:
 
-- its table is not resolved: `SourceTable` missing or not loaded, base page not loaded, a name
-  matching no table (`table-not-resolved`);
+- its host is not known: a page extension whose base page is not loaded
+  (`base-page-not-resolved`);
+- its table reference cannot be read as a name or a number (`table-not-resolved`). Revised
+  2026-11-27: a name that resolves to no table, by name or by number, is no candidate for an
+  asked field. The asked table is loaded, and the lookup reads every reference both ways, so a
+  name it cannot find is not the asked table. The old rule made such a row a candidate for every
+  table's field of that name (the ENG-163 generated invariants counted 7,203 in 145 cases). The
+  census, which asks about every table, still counts these rows as `table-not-resolved`;
 - `SourceTable` differs between `#if` arms (`source-table-differs-by-arm`); each arm's table is
   tried, and a row is a match only when every arm resolves to `T`;
 - the base page name matches two pages in two apps (`base-page-ambiguous`), a table name matches

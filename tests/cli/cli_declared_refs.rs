@@ -108,7 +108,7 @@ fn hand_counts_and_separation() {
     let p = touches(&fixture(), "DR Item", "Code", &[]);
     let c = &declared(&p)["counts"];
     assert_eq!(c["references"], 30, "{c}");
-    assert_eq!(c["candidates"], 2, "{c}");
+    assert_eq!(c["candidates"], 1, "{c}");
     assert_eq!(c["objects"], 7, "{c}");
     assert_eq!(
         c["byKind"],
@@ -117,7 +117,7 @@ fn hand_counts_and_separation() {
     );
     assert_eq!(
         c["candidatesByReason"],
-        serde_json::json!({"source-table-differs-by-arm": 1, "table-not-resolved": 1})
+        serde_json::json!({"source-table-differs-by-arm": 1})
     );
     // Separation: no declared row among the code sites, no code site among the
     // declared rows, and the code count is the code's alone.
@@ -210,15 +210,14 @@ fn every_column_shape() {
         at(&p, f, l("field(R2; Rec.Code)")),
         one("request-page-column", "rec", "")
     );
-    // Unknown is not no: an #if-arm SourceTable and a table not loaded.
+    // Unknown is not no: an #if-arm SourceTable is a candidate. A SourceTable
+    // that resolves nowhere is not "DR Item", which is loaded (spec §4.4,
+    // revised 2026-11-27): no row.
     assert_eq!(
         at(&p, f, l("field(ArmCol; Rec.Code)")),
         one("column", "rec", "source-table-differs-by-arm")
     );
-    assert_eq!(
-        at(&p, f, l("field(N1; Rec.Code)")),
-        one("column", "rec", "table-not-resolved")
-    );
+    assert!(at(&p, f, l("field(N1; Rec.Code)")).is_empty());
     // A row in an #if arm says so.
     let k1 = rows(&p)
         .iter()
@@ -1227,7 +1226,8 @@ table 50326 "ZM Rel"
 /// - (3) `ZH One`'s source table is not loaded: with a package missing it may
 ///   be there, with a field `Pic`, so the global's `Pic.HasValue` is a
 ///   candidate. (3b) `ZH Ext` extends a page that is not loaded: its host is
-///   not known, so the global's reading is a candidate even with every
+///   not known, so the global's reading is a `base-page-not-resolved`
+///   candidate even with every
 ///   package loaded.
 /// - (4) the census: `count(ZKT.ZKF)` with a table `ZKF` and a table `ZKT`
 ///   without a field `ZKF`: no field with every package loaded, a candidate
@@ -1642,7 +1642,7 @@ table 50369 "ZN Rel"
             row("Z2", ""),
             row("Z3", "table-ambiguous"),
             row("Z4", ""),
-            row("Z5", "table-not-resolved"),
+            row("Z5", "base-page-not-resolved"),
         ]),
     );
     let p4 = census(tmp4.path());
@@ -1675,7 +1675,7 @@ table 50369 "ZN Rel"
             row("Z2", inc),
             row("Z3", "table-ambiguous"),
             row("Z4", inc),
-            row("Z5", "table-not-resolved"),
+            row("Z5", "base-page-not-resolved"),
         ]),
     );
     let p4 = census(tmp4.path());
@@ -1855,7 +1855,9 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// - (n) a case's answers do not depend on how its names are written
 ///   (quoted, digits only, behind a namespace), in every workspace;
 /// - (t) a candidate that names tables names the asked one (it may mean it);
-///   `table-not-resolved` names a table not known, which may be any.
+/// - (w) with every package loaded, no `table-not-resolved` row: every
+///   generated reference is one `lookup` reads, and a name that resolves
+///   nowhere is not the asked table (spec §4.4, revised 2026-11-27).
 ///
 /// (b) and (c) alone miss a confirm a maybe should have stopped (the loaded
 /// workspace confirms it too); (s) finds those. (n) and (t) find what
@@ -1897,6 +1899,10 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// keeps a table not loaded as its quoted text: passed at first (no
 /// invariant read names), so (q) was added; then fails at (q), 1 row;
 /// reverted, passes.
+/// DISCRIMINATION P19 (a table resolving nowhere is not the asked one,
+/// 2026-11-27): break: `judge`'s `Lookup::None` No arm never taken (`&& false`):
+/// fails at (w) and (t) (20 rows each shown, e.g. a `calc-formula-filter` on
+/// `ZT100`); reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -2177,14 +2183,16 @@ fn generated_workspaces_keep_the_invariants() {
                         "(q) {label} ({tn}, {fname}) {row:?}: {r:?} names {tables:?}"
                     ));
                 }
-                // A table not resolved may be any table (spec §4.4).
-                if r.is_some()
-                    && *r != Some("table-not-resolved")
-                    && !tables.is_empty()
-                    && !tables.iter().any(|t| t == tn)
-                {
+                if r.is_some() && !tables.is_empty() && !tables.iter().any(|t| t == tn) {
                     bad.push(format!(
                         "(t) {label} ({tn}, {fname}) {row:?}: {r:?} names {tables:?}"
+                    ));
+                }
+                // (w): every generated reference is one `lookup` reads, and a
+                // name that resolves nowhere is not the asked table.
+                if label == "loaded" && *r == Some("table-not-resolved") {
+                    bad.push(format!(
+                        "(w) ({tn}, {fname}) {row:?}: table-not-resolved for a reference lookup reads"
                     ));
                 }
             }
@@ -2276,7 +2284,7 @@ fn explain_field_lists_declared_references() {
         text.contains(
             "  declared references (metadata, not code): 30 in 7 objects — column 11, \
              request-page column 1, CalcFormula filter value 10, TableRelation target 4, link \
-             value 4; candidates: 2 (table-not-resolved 1, source-table-differs-by-arm 1) (all: \
+             value 4; candidates: 1 (source-table-differs-by-arm 1) (all: \
              --detail"
         ),
         "{text}"

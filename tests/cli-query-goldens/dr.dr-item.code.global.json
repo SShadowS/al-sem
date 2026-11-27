@@ -7,7 +7,7 @@
     "absence": {
       "answer": "unknown",
       "declared": {
-        "candidates": 2,
+        "candidates": 1,
         "references": 30
       },
       "reasons": [
@@ -42,10 +42,9 @@
           "request-page-column": 1,
           "table-relation-target": 4
         },
-        "candidates": 2,
+        "candidates": 1,
         "candidatesByReason": {
-          "source-table-differs-by-arm": 1,
-          "table-not-resolved": 1
+          "source-table-differs-by-arm": 1
         },
         "notRead": 0,
         "objects": 7,
@@ -296,28 +295,6 @@
             "column": 22,
             "file": "ws:src/DRPages.al",
             "line": 79,
-            "role": "declaration"
-          },
-          "via": "rec"
-        },
-        {
-          "candidate": {
-            "reason": "table-not-resolved",
-            "tables": [
-              "\"DR Absent\""
-            ]
-          },
-          "conditional": false,
-          "detail": {},
-          "holder": "N1",
-          "kind": "column",
-          "object": "Page \"DR Nowhere\"",
-          "objectId": "16316316-0000-4000-8000-000000000163/Page/50214",
-          "role": "primary",
-          "site": {
-            "column": 39,
-            "file": "ws:src/DRPages.al",
-            "line": 68,
             "role": "declaration"
           },
           "via": "rec"

@@ -1,6 +1,6 @@
 // ENG-163 fixture: declared field references (spec 2026-11-24, section 8).
 // Hand counts, written before the first run (one row per naming node):
-//   "DR Item".Code       30 references in 7 objects, 2 candidates:
+//   "DR Item".Code       30 references in 7 objects, 1 candidate:
 //     calc-formula-filter-value 10 (Total: field(Code) and field(filter(Code));
 //       Cnt, Ex, Mx, Mn, Av, Lk, NsSum, NsCnt one each),
 //     table-relation-target 4 ("Item No.", "Item Ref" by the one-field key,
@@ -9,7 +9,7 @@
 //       DR Card Ext E1 E2), request-page-column 1 (DR Report2 R2),
 //     link-value 4 (part Lines 2, actions A1 and A2);
 //     candidates: DR Arms A1 (source-table-differs-by-arm),
-//       DR Nowhere N1 (table-not-resolved).
+//       DR Nowhere N1 gives no row (its table resolves nowhere; 2026-11-27).
 //   "DR Entry"."Entry No."  2 (implied primary key: "Entry Ref", the
 //       table extension's modify(Name)).
 //   "DR Entry"."Item Code"  13 references, 1 candidate: calc-formula-filter 9,
