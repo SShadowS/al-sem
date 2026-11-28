@@ -356,6 +356,12 @@ field spelled like `F` and:
   value (`RunObject = #if X page "P" #endif ;`) is read the same way: without an `#else` whose
   every arm holds a value, some build runs no page (review sol r8);
 - a relation to a multi-field primary key (`relation-key-field-not-decided`, rule 4.2.5);
+- the host's field named like a variable is declared in some builds only: the host field binds
+  in those, the variable in the others (`host-field-differs-by-arm`, review sol r10);
+- a table or page of the name cannot be shown to be the one referenced
+  (`namespace-not-decided`, review sol r10): a qualified name whose object's namespace is not
+  known, or an unqualified one a missing package's object in the file's own namespace would take
+  (§4.7);
 - the resolved table's field list may be incomplete (`field-list-incomplete`), judged only by
   what the engine can see: the name resolves to a table-extension stub
   (`ModelTable::is_extension_stub`) and no real table of that name is loaded, or the snapshot
@@ -398,6 +404,48 @@ parser for `CalcFormula` / `TableRelation` / link values, which `flow_fields::ca
 then also uses (r1's Q5 folded into F2: one home for the formula grammar). The baseline has one
 symbol-only app (0 `.al` files, 18 KiB), so CDO loses little; other workspaces may lose more,
 which is why it is labelled, not silent (principle 6).
+
+### 4.7 Self-audit matrix (review sol r10)
+
+Every input a verdict reads, against every hazard a review round has found. A cell says
+**H** (handled: a generator check or a named test pins it), **C** (fails to a candidate, never
+a match or a drop, and why), **—** (the hazard cannot reach this input), or **W** (could confirm
+or drop wrongly). No cell is W: the W cells found while building the matrix are fixed in
+round 11 (marked †). Checks are the generated test's (`generated_workspaces_keep_the_invariants`)
+unless named; "fixture" is `tests/fixtures/declared-refs`, "r8/r9/r10" the review-probe tests.
+
+| Input | Conditional (in an `#if` arm) | Absent in some build | Missing package | Namespace | Escaped quote | Digits / id | Commented text | Multi-arm |
+|---|---|---|---|---|---|---|---|---|
+| Asked table / field | — (asked by name; a conditional field's references compile only with it) | — | H (b), (c), (s), (d) | — (the CLI resolves the asked table) | H escaped forms in (n) | H (x1), (z) | — | — |
+| Host `SourceTable` (page, request page) | H (m), fixture `DR Arms` | H (y) | H hosts `Missing`, (c), (s) | H qualified forms in (n); † (v3) another namespace; † (v2) own namespace in the missing package | H escaped hosts in (n) | H `ByNumber` hosts, (x1); quoted digits C (AL0806, not valid AL) | C (u), (k), `review_r8_probes` | H (m) |
+| Host field `V` (before a global) | † H (h) | H hosts `LoadedWithout` | H hosts `Missing`/`Stub`, (s) | — (a field) | C: a quoted variable name is matched by `field_key`, like a field; no generator form | — | — | H (y), (m) |
+| Global `Record` type | — (one declaration per arm: `variable-type-not-resolved`) | — (no global: the host field or no compile) | H (s) | H qualified globals in (n); † (v4) | H escaped globals in (n) | H `ByNumber` globals | C (allowlist) | C `variable-type-not-resolved` |
+| Dataitem's table | — | — | H (s) via hosts | C: a dotted text without quotes is unread (ENG-222) | C: re-quoted by the projection, no generator form | C: digits a number (AL0806 rules out quoted) , no generator form | C (allowlist) | — |
+| Table-extension target (`extends`) | — | — | H stub cases, (a), (s) | † H (e3) | — (`extends` texts are logical names) | † H (e1), `review_r10_probes` | — (trivia) | — |
+| Page-extension base (`extends`) | — | H (base page's mark, `host_table_absent`) | H page extension of a page in the missing package | † C: a base of an unknown namespace is `namespace-not-decided` | — | † H (e2), `review_r10_probes` | — | H through the base page |
+| Link target (`RunObject` page) | H (p) arm cases | H (p) whole-value `#if`, sibling arms (o) | H (p) in every workspace | H qualified spellings in (p); † pages checked by namespace | — | H `page N` in (p), (x2); quoted digits C (AL0806) | C (allowlist) | H (p), (o) |
+| Part target | — (split parts give one target per arm) | — | H (s) | C: text without quotes (ENG-222) | — | C: digits a number | — | H split parts |
+| Linked page's `SourceTable` | H (through the page's own rows) | H (`host_table_absent` of the linked page) | H (s) | † read where the linked page is written | — | H (as host) | C (allowlist) | H `linked-page-differs-by-arm` |
+| Dotted segment (target table) | — (a row per arm) | — | H (s), (z) | † H (v1); qualified forms in (n) | H escaped forms in (n), `review_r9_probes` | H (z): a name only (AL0107) | — (trivia, (k) relation) | — (a row per arm) |
+| Formula source / relation field (last segment) | — (a row per arm) | — | H (s) | — | H escaped field names in (n) | — | — | — |
+| `where` field (filter left side) | — (a row per arm) | — | H (s) | — | H (n) | — | — | — |
+| Key field (relation to a table alone) | C: a key member in an `#if` arm (ENG-219, engine lane) | — | H (s) | as its table (dotted segment) | H (n) | — | — | — |
+| `field(X)` value (host field) | — | H (y) via the host | H (s) | — | — | — | — | H (m) |
+
+How the † cells were fixed: a field in an `#if` arm is `FieldDecl::conditional`
+(`ModelField::conditional`), and a host whose `V` is conditional reads both builds (one with
+the host field, one with the global) and confirms only when they agree
+(`host-field-differs-by-arm` otherwise). Each source object carries its file's namespace and its
+`extends` qualifier (`ModelObject::namespace`); a qualified reference keeps only tables and pages
+of that namespace, and one whose namespace is not known is `namespace-not-decided`. A
+symbol-only object's namespace is known too: the symbol loader already walked
+`SymbolReference.json`'s `Namespaces[]` nodes for their objects, and now keeps their `Name`s as
+the object's namespace (`AbiObject::namespace` → `ProjectedObject` → `ModelObject`), so a
+qualified reference to a base-app table is checked, not left a candidate. An unqualified name takes a table of the file's own
+namespace first (alc 18.0.41: own beats `using`, two `using`s holding the name are AL0275), so a
+missing package may hold such a table when the hit is not in the file's own namespace: then
+`namespace-not-decided` too. An `extends` target is typed like any reference whose quotes are
+gone: digits are a number.
 
 ## 5. Output
 

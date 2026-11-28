@@ -66,6 +66,15 @@ pub enum DeclCandidate {
     /// A page extension whose base page is not loaded: its host table is not
     /// known (spec §4.4).
     BasePageNotResolved,
+    /// The host's field named like a variable is declared in some builds
+    /// only: there the host field binds, elsewhere the variable (review sol
+    /// r10, finding 1).
+    HostFieldDiffersByArm,
+    /// The table or page a name resolves to cannot be shown to be the one
+    /// referenced: a qualified name whose table's namespace is not known, or
+    /// a name a missing package's table in the file's own namespace would
+    /// take (review sol r10, finding 2).
+    NamespaceNotDecided,
 }
 
 impl DeclCandidate {
@@ -84,6 +93,8 @@ impl DeclCandidate {
             DeclCandidate::RelationKeyFieldNotDecided => "relation-key-field-not-decided",
             DeclCandidate::FieldListIncomplete => "field-list-incomplete",
             DeclCandidate::BasePageNotResolved => "base-page-not-resolved",
+            DeclCandidate::HostFieldDiffersByArm => "host-field-differs-by-arm",
+            DeclCandidate::NamespaceNotDecided => "namespace-not-decided",
         }
     }
 }
@@ -132,8 +143,71 @@ enum Lookup<'m> {
     /// extends a table that is not loaded, so what it names is not known
     /// (with every base loaded, the name is an extension's, not a table's).
     StubOnly(Vec<&'m ModelTable>, bool),
+    /// Tables carry the name, but none can be shown to be the one referenced:
+    /// a qualified name and a table whose namespace is not known, or a name a
+    /// missing package's table in the file's own namespace would take (review
+    /// sol r10, finding 2). A candidate, never a match, never a no.
+    Unchecked(Vec<&'m ModelTable>),
     /// Nothing carries it; the reference as typed.
     None(ObjRef),
+}
+
+/// Where a reference is written: its object's own namespace (`None`: not
+/// known), and whether a dependency package was not loaded (review sol r10).
+#[derive(Debug, Clone, Copy)]
+struct RefCtx<'a> {
+    own: Option<&'a str>,
+    incomplete: bool,
+}
+
+/// Two namespaces are one (case does not matter, like every AL name).
+fn same_ns(a: &str, b: &str) -> bool {
+    a.fold_identifier() == b.fold_identifier()
+}
+
+/// How one object of a name stands to a reference (review sol r10, finding
+/// 2; alc 18.0.41, probe `r10-nsprec`): a qualified name takes only an object
+/// of that namespace; an unqualified one takes an object of the file's own
+/// namespace before any other (a `using` loses to it, two `using`s holding the
+/// name are an error, AL0275), and a missing package may hold such an object.
+/// `ns`: each hit's namespace (`None`: not known). The hits kept, and whether
+/// they are certain.
+fn by_namespace<T: Copy>(
+    hits: &[T],
+    ns: impl Fn(T) -> Option<String>,
+    qualifier: Option<&str>,
+    ctx: RefCtx<'_>,
+) -> (Vec<T>, bool) {
+    match qualifier {
+        Some(q) => {
+            let kept: Vec<T> = hits
+                .iter()
+                .copied()
+                .filter(|h| ns(*h).is_none_or(|n| same_ns(&n, q)))
+                .collect();
+            let certain = kept.iter().all(|h| ns(*h).is_some());
+            (kept, certain)
+        }
+        None => {
+            if let Some(own) = ctx.own {
+                let mine: Vec<T> = hits
+                    .iter()
+                    .copied()
+                    .filter(|h| ns(*h).is_some_and(|n| same_ns(&n, own)))
+                    .collect();
+                if !mine.is_empty() {
+                    return (mine, true);
+                }
+                // A table of the file's own namespace in the missing package
+                // would take the name; the global namespace has no such table
+                // (one name twice in it is an error).
+                if ctx.incomplete && !own.is_empty() {
+                    return (hits.to_vec(), false);
+                }
+            }
+            (hits.to_vec(), true)
+        }
+    }
 }
 
 /// A table or page reference, typed from its spelling where the spelling is
@@ -150,8 +224,9 @@ enum Lookup<'m> {
 /// unread (a candidate, never a no and never a match).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ObjRef {
-    /// A name, logical (outer quotes off, `""` as `"`).
-    Name(String),
+    /// A name, logical (outer quotes off, `""` as `"`), and the namespace it
+    /// is qualified with (`Ns."T"` → `Ns`), if any.
+    Name(String, Option<String>),
     /// An object number.
     Id(i64),
     /// Not one name or number (a comment inside, a stray `.`, a space or a
@@ -160,50 +235,76 @@ enum ObjRef {
 }
 
 impl ObjRef {
-    /// A reference as written in a property or a type (quotes kept, its
-    /// namespace already stripped): one quoted name, one plain identifier, or
-    /// digits; anything else is unread (an allowlist, review sol r7).
+    /// A reference as written in a property or a type (quotes kept, any
+    /// namespace too: split here, quote-aware): one quoted name, one plain
+    /// identifier, or digits, after the qualifier; anything else is unread (an
+    /// allowlist, review sol r7).
     fn spelled(text: &str) -> Self {
         let t = text.trim();
-        if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        let name = crate::program::resolve::receiver::strip_namespace(t);
+        let at = name.as_ptr() as usize - t.as_ptr() as usize;
+        let qualifier = t[..at].trim().trim_end_matches('.');
+        // Each qualifier segment one identifier (quoted or not); anything else
+        // (a comment, a space, the projection's `?`) leaves the whole unread.
+        let segments: Vec<&str> = qualifier.split('.').map(str::trim).collect();
+        let ident = |s: &str| {
+            let s = s
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(s);
+            !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+        };
+        if !qualifier.is_empty() && !segments.iter().all(|s| ident(s)) {
+            return ObjRef::Unread(t.to_string());
+        }
+        let ns = (!qualifier.is_empty()).then(|| {
+            segments
+                .iter()
+                .map(|s| s.trim_matches('"'))
+                .collect::<Vec<_>>()
+                .join(".")
+        });
+        if let Some(inner) = name.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
             let single = !inner.is_empty() && !inner.replace("\"\"", "").contains('"');
             let digits = inner.bytes().all(|b| b.is_ascii_digit());
             return if single && !digits {
-                ObjRef::Name(inner.replace("\"\"", "\""))
+                ObjRef::Name(inner.replace("\"\"", "\""), ns)
             } else {
                 ObjRef::Unread(t.to_string())
             };
         }
-        let mut cs = t.chars();
+        let mut cs = name.chars();
         match cs.next() {
-            Some(c) if c.is_ascii_digit() => match t.parse::<i64>() {
-                Ok(n) if t.bytes().all(|b| b.is_ascii_digit()) => ObjRef::Id(n),
+            Some(c) if c.is_ascii_digit() && ns.is_none() => match name.parse::<i64>() {
+                Ok(n) if name.bytes().all(|b| b.is_ascii_digit()) => ObjRef::Id(n),
                 _ => ObjRef::Unread(t.to_string()),
             },
             Some(c)
                 if (c.is_alphabetic() || c == '_')
                     && cs.all(|c| c.is_alphanumeric() || c == '_') =>
             {
-                ObjRef::Name(t.to_string())
+                ObjRef::Name(name.to_string(), ns)
             }
             _ => ObjRef::Unread(t.to_string()),
         }
     }
 
     /// A name the lowerer took from one token (`ident_text`: outer quotes
-    /// off, inner `""` kept), or a logical name the model holds: one name.
-    fn token(text: &str) -> Self {
-        ObjRef::Name(text.replace("\"\"", "\""))
+    /// off, inner `""` kept), or a logical name the model holds: one name,
+    /// with the qualifier written before it.
+    fn token(text: &str, ns: Option<String>) -> Self {
+        ObjRef::Name(text.replace("\"\"", "\""), ns)
     }
 
-    /// A name or number whose quotes are gone (a part target, the model's
-    /// `source_table_name`): digits are a number (a quoted number does not
-    /// compile there), anything else one name.
-    fn unquoted(text: &str) -> Self {
+    /// A name or number whose quotes are gone (a part target, an `extends`
+    /// target, the model's `source_table_name`): digits are a number (a
+    /// quoted number does not compile there, AL0806; `extends 50140` does:
+    /// Fable r10), anything else one name.
+    fn unquoted(text: &str, ns: Option<String>) -> Self {
         let t = text.trim();
         match t.parse::<i64>() {
             Ok(n) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => ObjRef::Id(n),
-            _ => ObjRef::token(t),
+            _ => ObjRef::token(t, ns),
         }
     }
 
@@ -215,7 +316,7 @@ impl ObjRef {
     /// What a candidate names: the name, the number, or the text as written.
     fn display(&self) -> String {
         match self {
-            ObjRef::Name(n) | ObjRef::Unread(n) => n.clone(),
+            ObjRef::Name(n, _) | ObjRef::Unread(n) => n.clone(),
             ObjRef::Id(n) => n.to_string(),
         }
     }
@@ -223,7 +324,11 @@ impl ObjRef {
     /// The key two spellings of one reference share (dedup of `#if` arms).
     fn key(&self) -> String {
         match self {
-            ObjRef::Name(n) => format!("n:{}", n.fold_identifier()),
+            ObjRef::Name(n, ns) => format!(
+                "n:{}:{}",
+                ns.as_deref().unwrap_or("").fold_identifier(),
+                n.fold_identifier()
+            ),
             ObjRef::Id(n) => format!("i:{n}"),
             ObjRef::Unread(t) => format!("u:{t}"),
         }
@@ -246,6 +351,9 @@ struct Tables<'m> {
     open_stubs: BTreeSet<&'m str>,
     /// By id, a real table before an extension's stub of it.
     by_id: HashMap<&'m str, &'m ModelTable>,
+    /// Each source table's namespace, by (app, number): its object's own
+    /// (absent: not known, a symbol-only table).
+    namespaces: HashMap<(String, i64), &'m str>,
 }
 
 impl<'m> Tables<'m> {
@@ -278,15 +386,19 @@ impl<'m> Tables<'m> {
             by_number.entry(t.table_number).or_default().push(t);
         }
         // Each extension's base, by (app, extension number): a stub whose base
-        // is not loaded names something the engine cannot see.
-        let bases: HashMap<(String, i64), String> = model
+        // is not loaded names something the engine cannot see. The base is
+        // typed like any `extends` target (digits a number, Fable r10).
+        let bases: HashMap<(String, i64), ObjRef> = model
             .workspace
             .objects
             .iter()
             .filter(|o| o.object_type == "TableExtension")
             .filter_map(|o| {
-                let base = o.extends_target_name.clone()?;
-                Some(((o.app_guid.to_ascii_lowercase(), o.object_number), base))
+                let base = o.extends_target_name.as_deref()?;
+                Some((
+                    (o.app_guid.to_ascii_lowercase(), o.object_number),
+                    ObjRef::unquoted(base, None),
+                ))
             })
             .collect();
         let open_stubs = stubs_by_name
@@ -295,9 +407,25 @@ impl<'m> Tables<'m> {
             .filter(|s| {
                 bases
                     .get(&(s.app_guid.to_ascii_lowercase(), s.table_number))
-                    .is_none_or(|b| !by_name.contains_key(&field_key(b)))
+                    .is_none_or(|b| match b {
+                        ObjRef::Name(n, _) => !by_name.contains_key(&n.fold_identifier()),
+                        ObjRef::Id(n) => !by_number.contains_key(n),
+                        ObjRef::Unread(_) => true,
+                    })
             })
             .map(|s| s.id.as_str())
+            .collect();
+        let namespaces = model
+            .workspace
+            .objects
+            .iter()
+            .filter(|o| o.object_type == "Table")
+            .filter_map(|o| {
+                Some((
+                    (o.app_guid.to_ascii_lowercase(), o.object_number),
+                    o.namespace.own.as_deref()?,
+                ))
+            })
             .collect();
         Tables {
             by_name,
@@ -305,32 +433,59 @@ impl<'m> Tables<'m> {
             stubs_by_name,
             open_stubs,
             by_id,
+            namespaces,
         }
+    }
+
+    /// A table's namespace, when known.
+    fn namespace_of(&self, t: &ModelTable) -> Option<String> {
+        self.namespaces
+            .get(&(t.app_guid.to_ascii_lowercase(), t.table_number))
+            .map(|n| (*n).to_string())
     }
 
     /// A segment of a dotted target: the lowerer split it from the syntax, so
     /// it is one name, and a name only (a number is an error there, AL0107):
     /// `"50100".Code` is the table NAMED 50100. Its key is read directly, never
     /// from re-quoted text (Fable r9: re-quoting doubled an inner `""` again).
-    fn lookup_name(&self, name: &str) -> Lookup<'m> {
-        self.lookup(&ObjRef::token(name))
+    /// `qualifier`: the segments before it (`Vendor.Inventory` of
+    /// `Vendor.Inventory.Item.Amount`), checked against the table's namespace
+    /// (review sol r10, finding 2).
+    fn lookup_name(&self, name: &str, qualifier: &[Box<str>], ctx: RefCtx<'_>) -> Lookup<'m> {
+        let ns = (!qualifier.is_empty()).then(|| {
+            qualifier
+                .iter()
+                .map(|s| s.replace("\"\"", "\""))
+                .collect::<Vec<_>>()
+                .join(".")
+        });
+        self.lookup(&ObjRef::token(name, ns), ctx)
     }
 
-    /// A typed reference: a name by its key, a number by the object number.
-    fn lookup(&self, r: &ObjRef) -> Lookup<'m> {
+    /// A typed reference: a name by its key and namespace, a number by the
+    /// object number.
+    fn lookup(&self, r: &ObjRef, ctx: RefCtx<'_>) -> Lookup<'m> {
         let hits: Vec<&'m ModelTable> = match r {
-            ObjRef::Name(n) => self
-                .by_name
-                .get(&n.fold_identifier())
-                .cloned()
-                .unwrap_or_default(),
+            ObjRef::Name(n, q) => {
+                let all = self
+                    .by_name
+                    .get(&n.fold_identifier())
+                    .cloned()
+                    .unwrap_or_default();
+                let (kept, certain) =
+                    by_namespace(&all, |t| self.namespace_of(t), q.as_deref(), ctx);
+                if !certain && !kept.is_empty() {
+                    return Lookup::Unchecked(kept);
+                }
+                kept
+            }
             ObjRef::Id(n) => self.by_number.get(n).cloned().unwrap_or_default(),
             ObjRef::Unread(_) => Vec::new(),
         };
         match hits.as_slice() {
             [one] => Lookup::One(one),
             [] => match r {
-                ObjRef::Name(n) => match self.stubs_by_name.get(&n.fold_identifier()) {
+                ObjRef::Name(n, _) => match self.stubs_by_name.get(&n.fold_identifier()) {
                     Some(stubs) => Lookup::StubOnly(
                         stubs.clone(),
                         stubs
@@ -349,6 +504,18 @@ impl<'m> Tables<'m> {
 fn has_field(t: &ModelTable, name: &str) -> bool {
     let k = field_key(name);
     t.fields.iter().any(|f| field_key(&f.name) == k)
+}
+
+/// The table declares a field `name`, but only in `#if` arms: some builds
+/// lack it (review sol r10, finding 1).
+fn field_in_some_builds(t: &ModelTable, name: &str) -> bool {
+    let k = field_key(name);
+    let mut fs = t
+        .fields
+        .iter()
+        .filter(|f| field_key(&f.name) == k)
+        .peekable();
+    fs.peek().is_some() && fs.all(|f| f.conditional)
 }
 
 /// Whether the table(s) a lookup resolves to hold a field.
@@ -375,6 +542,8 @@ fn holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
         Lookup::Ambiguous(ts) => ts.iter().any(|t| has_field(t, name)),
         Lookup::StubOnly(_, open) if *open || incomplete => return Holds::Maybe,
         Lookup::StubOnly(..) => return Holds::No,
+        // Not shown to be the table referenced (sol r10, finding 2).
+        Lookup::Unchecked(_) => return Holds::Maybe,
         Lookup::None(_) if incomplete => return Holds::Maybe,
         // A reference that is not one name or number (a comment inside) may
         // be any table, the field's too: never proof of absence, so a host
@@ -458,6 +627,13 @@ impl Ask<'_> {
                 Verdict::Candidate(DeclCandidate::FieldListIncomplete, lookup_names(&[look]))
             }
             Lookup::StubOnly(..) => Verdict::No,
+            // Tables of the name none of which is shown to be the one meant:
+            // a candidate where the asked table is among them (sol r10).
+            Lookup::Unchecked(ts) if ts.iter().any(|t| self.is_table(t)) => Verdict::Candidate(
+                DeclCandidate::NamespaceNotDecided,
+                ts.iter().map(|t| t.name.clone()).collect(),
+            ),
+            Lookup::Unchecked(_) => Verdict::No,
             // A name that resolves nowhere (by name or number) is not the
             // asked table: that one is loaded, and `lookup` would have found
             // it, by name or by number; the projection strips a namespace
@@ -548,15 +724,17 @@ fn readings<'m>(
     tables: &Tables<'m>,
     segments: &[Box<str>],
     function: Option<&str>,
-    incomplete: bool,
+    ctx: RefCtx<'_>,
 ) -> Vec<Reading<'m>> {
+    let incomplete = ctx.incomplete;
     let n = segments.len();
     if n == 0 {
         return Vec::new();
     }
     let last = &segments[n - 1];
+    // Each reading's table, with the segments before it as its namespace.
     let field = (n >= 2).then(|| {
-        let look = tables.lookup_name(&segments[n - 2]);
+        let look = tables.lookup_name(&segments[n - 2], &segments[..n - 2], ctx);
         Reading {
             read: Read::Field,
             holds: holds(&look, last, incomplete),
@@ -566,11 +744,12 @@ fn readings<'m>(
     if ends_in_field(function) {
         return field.into_iter().collect();
     }
-    let look = tables.lookup_name(last);
+    let look = tables.lookup_name(last, &segments[..n - 1], ctx);
     let table = Reading {
         read: Read::Table,
         holds: match look {
             Lookup::One(_) | Lookup::Ambiguous(_) => Holds::Yes,
+            Lookup::Unchecked(_) => Holds::Maybe,
             // A name not loaded while a package is missing may be a table in
             // it (review sol r5, finding 3); a stub whose base is not loaded
             // names something not known.
@@ -620,7 +799,7 @@ fn lookup_names(looks: &[&Lookup<'_>]) -> Vec<String> {
             Lookup::One(t) => vec![t.name.clone()],
             // A stub-only name or a name not loaded is what made the row
             // uncertain: the candidate names it (review sol r5, finding 4).
-            Lookup::Ambiguous(ts) | Lookup::StubOnly(ts, _) => {
+            Lookup::Ambiguous(ts) | Lookup::StubOnly(ts, _) | Lookup::Unchecked(ts) => {
                 ts.iter().map(|t| t.name.clone()).collect()
             }
             // A name, never the reference's raw text (the generated test
@@ -740,30 +919,43 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
             _ => (
                 p.source_table_name
                     .iter()
-                    .map(|t| ObjRef::unquoted(t))
+                    .map(|t| ObjRef::unquoted(t, None))
                     .collect(),
                 false,
             ),
         }
     };
-    let find_page = |r: &ObjRef| -> Result<&ModelObject, DeclCandidate> {
-        let found = match r {
-            ObjRef::Name(n) => pages_by_name.get(&n.fold_identifier()),
-            ObjRef::Id(n) => pages_by_number.get(n),
-            ObjRef::Unread(_) => None,
+    // Where an object's own references are written.
+    let ctx_of = |o: &'m ModelObject| RefCtx {
+        own: o.namespace.own.as_deref(),
+        incomplete: ask.incomplete,
+    };
+    // A page by a typed reference, from an object written in `ctx`: the page,
+    // and whether it is certain (its namespace checked, sol r10).
+    let find_page = |r: &ObjRef, ctx: RefCtx<'_>| -> Result<(&ModelObject, bool), DeclCandidate> {
+        let (found, certain): (Vec<&ModelObject>, bool) = match r {
+            ObjRef::Name(n, q) => {
+                let all = pages_by_name
+                    .get(&n.fold_identifier())
+                    .cloned()
+                    .unwrap_or_default();
+                by_namespace(&all, |p| p.namespace.own.clone(), q.as_deref(), ctx)
+            }
+            ObjRef::Id(n) => (pages_by_number.get(n).cloned().unwrap_or_default(), true),
+            ObjRef::Unread(_) => (Vec::new(), true),
         };
-        match found.map(Vec::as_slice) {
-            Some([one]) => Ok(one),
-            Some(many) if many.len() > 1 => Err(DeclCandidate::LinkedPageAmbiguous),
+        match found.as_slice() {
+            [one] => Ok((one, certain)),
+            many if many.len() > 1 => Err(DeclCandidate::LinkedPageAmbiguous),
             _ => Err(DeclCandidate::LinkedPageNotResolved),
         }
     };
-    let arms = |refs: Vec<ObjRef>, absent: bool| -> Host<'m> {
+    let arms = |refs: Vec<ObjRef>, absent: bool, ctx: RefCtx<'_>| -> Host<'m> {
         let mut seen = BTreeSet::new();
         let looks: Vec<Lookup<'m>> = refs
             .iter()
             .filter(|r| seen.insert(r.key()))
-            .map(|r| tables.lookup(r))
+            .map(|r| tables.lookup(r, ctx))
             .collect();
         if looks.is_empty() {
             Host::None
@@ -800,19 +992,20 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
         let Some(d) = o.declared_refs.as_deref() else {
             continue;
         };
+        let ctx = ctx_of(o);
+        // An `extends` target, its quotes gone: digits are a number (alc takes
+        // `extends 50140`, Fable r10), with the qualifier written before it.
+        let extends = |t: &str| ObjRef::unquoted(t, o.namespace.extends.clone());
         let host: Host<'m> = match o.object_type.as_str() {
             // The real table, never an extension's stub of it (one index lookup).
             "Table" => match tables.by_id.get(o.id.as_str()) {
                 Some(t) => Host::Arms(vec![Lookup::One(t)], false),
-                None => arms(vec![ObjRef::token(&o.name)], false),
+                None => arms(vec![ObjRef::token(&o.name, None)], false, ctx),
             },
-            // `extends` takes a name.
             "TableExtension" => arms(
-                o.extends_target_name
-                    .iter()
-                    .map(|t| ObjRef::token(t))
-                    .collect(),
+                o.extends_target_name.iter().map(|t| extends(t)).collect(),
                 false,
+                ctx,
             ),
             "Page" | "Report" | "ReportExtension" => arms(
                 d.rows
@@ -821,14 +1014,18 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     .map(|t| ObjRef::spelled(t))
                     .collect(),
                 d.rows.host_absent,
+                ctx,
             ),
             "PageExtension" => match o.extends_target_name.as_deref() {
                 None => Host::Unresolved(DeclCandidate::TableNotResolved),
-                Some(base) => match find_page(&ObjRef::token(base)) {
-                    Ok(p) => {
+                Some(base) => match find_page(&extends(base), ctx) {
+                    // The base page's own source table, read where the base
+                    // page is written.
+                    Ok((p, true)) => {
                         let (refs, absent) = page_tables(p);
-                        arms(refs, absent)
+                        arms(refs, absent, ctx_of(p))
                     }
+                    Ok((_, false)) => Host::Unresolved(DeclCandidate::NamespaceNotDecided),
                     Err(DeclCandidate::LinkedPageAmbiguous) => {
                         Host::Unresolved(DeclCandidate::BasePageAmbiguous)
                     }
@@ -907,7 +1104,9 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         match distinct.len() {
                             0 => Verdict::Candidate(DeclCandidate::VariableTypeNotResolved, vec![]),
                             1 => match r.var_tables[0].as_deref() {
-                                Some(t) => ask.judge(&tables.lookup(&ObjRef::spelled(t)), name),
+                                Some(t) => {
+                                    ask.judge(&tables.lookup(&ObjRef::spelled(t), ctx), name)
+                                }
                                 None => Verdict::No,
                             },
                             _ => Verdict::Candidate(DeclCandidate::VariableTypeNotResolved, vec![]),
@@ -920,7 +1119,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         // The global's table as the lookup names it (the
                         // declaration's text keeps its quotes).
                         for t in r.var_tables.iter().flatten() {
-                            for n in lookup_names(&[&tables.lookup(&ObjRef::spelled(t))]) {
+                            for n in lookup_names(&[&tables.lookup(&ObjRef::spelled(t), ctx)]) {
                                 if !names.iter().any(|m| field_key(m) == field_key(&n)) {
                                     names.push(n);
                                 }
@@ -963,15 +1162,34 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         };
                         // The global's reason, a label only: two apps' tables
                         // that differ on `V`, a host reference that is not one
-                        // name, else a list not known in full.
+                        // name, a namespace not decided, else a list not known
+                        // in full.
                         let shadow = match look {
                             Lookup::Ambiguous(_) if holds(look, var, false) == Holds::Yes => {
                                 DeclCandidate::TableAmbiguous
                             }
                             Lookup::None(r) if !r.readable() => DeclCandidate::TableNotResolved,
+                            Lookup::Unchecked(_) => DeclCandidate::NamespaceNotDecided,
                             _ => DeclCandidate::FieldListIncomplete,
                         };
-                        precedence(hh, host_v, shadow, with_globals(lookup_names(&[look])))
+                        let names = || with_globals(lookup_names(&[look]));
+                        // The host's `V` declared in `#if` arms only: a build
+                        // with it binds the host field, one without reads the
+                        // global (review sol r10, finding 1). Both builds are
+                        // read; they must agree to confirm.
+                        if let Lookup::One(t) = look
+                            && !r.var_tables.is_empty()
+                            && field_in_some_builds(t, var)
+                        {
+                            let with = precedence(Holds::Yes, host_v.clone(), shadow, names());
+                            let without = precedence(Holds::No, Verdict::No, shadow, names());
+                            return if with == without {
+                                with
+                            } else {
+                                Verdict::Candidate(DeclCandidate::HostFieldDiffersByArm, names())
+                            };
+                        }
+                        precedence(hh, host_v, shadow, names())
                     };
                     match &host {
                         Host::Arms(looks, false) if looks.len() == 1 => arm(&looks[0]),
@@ -1038,10 +1256,22 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                                 lookup_names(&[a]),
                             )
                         }
+                        // Tables of the name not shown to be the one meant
+                        // (sol r10): a candidate where the asked one's key may
+                        // hold the field.
+                        Lookup::Unchecked(ts)
+                            if is_relation
+                                && ts.iter().any(|t| ask.primary_key(t) != Verdict::No) =>
+                        {
+                            Verdict::Candidate(
+                                DeclCandidate::NamespaceNotDecided,
+                                ts.iter().map(|t| t.name.clone()).collect(),
+                            )
+                        }
                         _ => Verdict::No,
                     };
                     // The same readings as the `where` rows', met by `combine`.
-                    let rs = readings(&tables, segments, function, ask.incomplete);
+                    let rs = readings(&tables, segments, function, ctx);
                     let verdicts = rs
                         .iter()
                         .map(|x| {
@@ -1077,7 +1307,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         // Field `name` of each reading's table, met by `combine`
                         // (review sol r4, finding 2: a reading that may not
                         // apply leaves its filter a candidate).
-                        let rs = readings(&tables, segments, function, ask.incomplete);
+                        let rs = readings(&tables, segments, function, ctx);
                         let verdicts = rs
                             .iter()
                             .map(|x| (x.holds, ask.judge(&x.look, name)))
@@ -1107,8 +1337,10 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             texts,
                             run_object,
                             name,
+                            ctx,
                             &find_page,
                             &page_tables,
+                            &ctx_of,
                         )
                     }
                 }
@@ -1151,8 +1383,10 @@ fn linked_page<'m>(
     texts: &[Box<str>],
     run_object: bool,
     name: &str,
-    find_page: &dyn Fn(&ObjRef) -> Result<&'m ModelObject, DeclCandidate>,
+    ctx: RefCtx<'_>,
+    find_page: &dyn Fn(&ObjRef, RefCtx<'_>) -> Result<(&'m ModelObject, bool), DeclCandidate>,
     page_tables: &dyn Fn(&ModelObject) -> (Vec<ObjRef>, bool),
+    ctx_of: &dyn Fn(&'m ModelObject) -> RefCtx<'m>,
 ) -> Verdict {
     // A `RunObject` (`run_object`) names its kind (`Page "X"`); a part target is a
     // page name only, which may hold spaces and start with a kind word (`"Report
@@ -1173,15 +1407,13 @@ fn linked_page<'m>(
             continue;
         } else if !run_object {
             // A part target: the lowerer's text, its quotes gone (ENG-222).
-            ObjRef::unquoted(t)
+            ObjRef::unquoted(t, None)
         } else if head.eq_fold_identifier("page") && !rest.is_empty() {
             // `Page Ns."P"`, `Page Ns.P`: the raw property text, quotes kept,
-            // so a `.` outside quotes is a namespace's and strips safely
-            // (review Fable r7, finding 1; sol r7); then typed from its
-            // spelling (sol r9: `page "50370"` is no page number).
-            ObjRef::spelled(crate::program::resolve::receiver::strip_namespace(
-                rest.trim(),
-            ))
+            // typed from its spelling with its qualifier (review Fable r7,
+            // sol r7, sol r9: `page "50370"` is no page number; sol r10: the
+            // qualifier is checked against the page's namespace).
+            ObjRef::spelled(rest.trim())
         } else if !OTHER_KINDS.iter().any(|k| head.eq_fold_identifier(k)) || rest.is_empty() {
             ObjRef::spelled(t)
         } else {
@@ -1195,7 +1427,7 @@ fn linked_page<'m>(
     match names.as_slice() {
         [] => Verdict::No,
         [one] => {
-            let page = match find_page(one) {
+            let (page, certain) = match find_page(one, ctx) {
                 Ok(p) => p,
                 Err(c) => return Verdict::Candidate(c, vec![]),
             };
@@ -1207,8 +1439,15 @@ fn linked_page<'m>(
             match keys.len() {
                 0 => Verdict::Candidate(DeclCandidate::LinkedPageNotResolved, vec![]),
                 1 => {
-                    let look = tables.lookup(&srcs[0]);
+                    // The linked page's source table, read where that page is
+                    // written.
+                    let look = tables.lookup(&srcs[0], ctx_of(page));
                     match ask.judge(&look, name) {
+                        // The page is not shown to be the one linked (sol r10).
+                        Verdict::Match { .. } if !certain => Verdict::Candidate(
+                            DeclCandidate::NamespaceNotDecided,
+                            lookup_names(&[&look]),
+                        ),
                         Verdict::Match { .. } if other_kind_arm => Verdict::Candidate(
                             DeclCandidate::LinkedPageDiffersByArm,
                             lookup_names(&[&look]),

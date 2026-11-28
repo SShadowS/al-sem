@@ -764,3 +764,46 @@ fn a_source_table_in_some_builds_is_marked() {
         "request page"
     );
 }
+
+/// Review sol r10: a file's namespace on each object, an `extends` target's
+/// qualifier, and a table field declared in an `#if` arm (alone `conditional`).
+#[test]
+fn namespaces_and_conditional_fields_are_read() {
+    let src = r#"namespace A.B;
+
+table 50100 T
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+#if X
+        field(2; Pic; Media) { }
+#endif
+    }
+}
+
+tableextension 50101 TX extends C.D."Base T"
+{
+}
+
+pageextension 50102 PX extends 50103
+{
+}
+"#;
+    let af = parse(src);
+    assert!(af.objects.iter().all(|o| o.namespace == "A.B"), "namespace");
+    let flags: Vec<(String, bool)> = af.objects[0]
+        .fields
+        .iter()
+        .map(|f| (f.name.clone(), f.conditional))
+        .collect();
+    assert_eq!(
+        flags,
+        [("Code".to_string(), false), ("Pic".to_string(), true)]
+    );
+    assert_eq!(af.objects[1].extends_target.as_deref(), Some("Base T"));
+    assert_eq!(af.objects[1].extends_namespace.as_deref(), Some("C.D"));
+    assert_eq!(af.objects[2].extends_target.as_deref(), Some("50103"));
+    assert_eq!(af.objects[2].extends_namespace, None);
+    assert_eq!(parse("table 50104 U { }").objects[0].namespace, "");
+}

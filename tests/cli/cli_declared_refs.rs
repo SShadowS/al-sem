@@ -354,19 +354,21 @@ fn table_relation_shapes() {
         ],
         "Ns.\"DR Entry\" names the table's key"
     );
-    // A two-field key: a candidate; branch 2 a match; the T.F reading a
-    // candidate too (read as the table "DR Pair", it names its key).
+    // A two-field key: a candidate; branch 2 a match. `"DR Item"."DR Pair"`
+    // is no table "DR Pair" of a namespace "DR Item" (none is declared; sol
+    // r10): it names no key of "DR Pair".
     let p = touches(&fixture(), "DR Pair", "A", &[]);
     assert_eq!(declared(&p)["counts"]["references"], 1);
     assert_eq!(
         declared(&p)["counts"]["candidatesByReason"],
-        serde_json::json!({"relation-key-field-not-decided": 1, "target-reading-ambiguous": 1})
+        serde_json::json!({"relation-key-field-not-decided": 1})
     );
-    // N3: "DR Item"."DR Pair" resolves both ways.
+    // N3: "DR Item"."DR Pair" is the field reading only, a match (it was
+    // `target-reading-ambiguous` while a table reading ignored namespaces).
     let p = touches(&fixture(), "DR Item", "DR Pair", &[]);
     assert_eq!(
         at(&p, f, line_of(f, "TableRelation = \"DR Item\".\"DR Pair\"")),
-        one("table-relation-target", "", "target-reading-ambiguous")
+        one("table-relation-target", "", "")
     );
     // The branch conditions and a branch's where are host / target fields.
     let p = touches(&fixture(), "DR Line", "Type", &[]);
@@ -804,8 +806,8 @@ fn dependency_cases() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = format!(
         "{}\npage 12 \"Dep Cust Card\"\n{{\n    SourceTable = Customer;\n    layout {{ area(Content) {{ field(DepNo; Rec.\"No.\") {{ }} }} }}\n}}\n\
-         table 13 \"Dep Twin\"\n{{\n    fields {{ field(1; K; Code[10]) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n\
-         page 14 \"Twin Card\"\n{{\n    SourceTable = \"Dep Twin\";\n    layout {{ area(Content) {{ field(TwinK; Rec.K) {{ }} }} }}\n}}\n",
+         table 13 DepTwin\n{{\n    fields {{ field(1; K; Code[10]) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n\
+         page 14 \"Twin Card\"\n{{\n    SourceTable = DepTwin;\n    layout {{ area(Content) {{ field(TwinK; Rec.K) {{ }} }} }}\n}}\n",
         DEP_LIB_AL_FOR_TEST
     );
     let extra = r#"page 50180 "Dep Cust Card"
@@ -814,7 +816,7 @@ fn dependency_cases() {
     layout { area(Content) { field(WsNo; Rec."No.") { } } }
 }
 
-table 50182 "Dep Twin"
+table 50182 DepTwin
 {
     fields { field(1; K; Code[10]) { } }
     keys { key(PK; K) { } }
@@ -824,19 +826,9 @@ table 50183 "Ws Rel"
 {
     fields
     {
-        field(1; R; Code[10]) { TableRelation = "Dep Twin"; }
-        field(2; R2; Code[10]) { TableRelation = "Dep Twin".K where(Active = const(true)); }
+        field(1; R; Code[10]) { TableRelation = DepTwin; }
+        field(2; R2; Code[10]) { TableRelation = DepTwin.K where(Active = const(true)); }
     }
-}
-
-table 50184 K
-{
-    fields
-    {
-        field(1; Id; Code[10]) { }
-        field(2; Active; Boolean) { }
-    }
-    keys { key(PK; Id) { } }
 }
 
 pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
@@ -845,6 +837,15 @@ pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
 }
 "#;
     dd::write_own_lib(tmp.path(), extra, &lib);
+    // Table `K` of namespace `DepTwin`: `DepTwin.K` reads as it (the table
+    // reading) and as field `K` of the twice-declared table `DepTwin` (sol
+    // r10: a table reading needs its namespace, so the twin is spelled as a
+    // name a namespace can have).
+    std::fs::write(
+        tmp.path().join("src/K.al"),
+        "namespace DepTwin;\n\ntable 50184 K\n{\n    fields\n    {\n        field(1; Id; Code[10]) { }\n        field(2; Active; Boolean) { }\n    }\n    keys { key(PK; Id) { } }\n}\n",
+    )
+    .unwrap();
     // A symbol-only dependency: its FlowField's formula names Customer."No.".
     const SYM_GUID: &str = "cccc1630-0000-0000-0000-000000000163";
     let sym = format!(
@@ -919,8 +920,9 @@ pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
     // an ambiguous table reading is in play, so this shape reaches `read_a`'s
     // `Ambiguous` arm through `(true, false)`.)
     //
-    // `"Dep Twin".K where(Active = …)` (sol r1, finding 1): read as the table
-    // `K` (key `Id`) or as field `K` of the twice-declared `"Dep Twin"`; both
+    // `DepTwin.K where(Active = …)` (sol r1, finding 1): read as the table
+    // `K` of namespace `DepTwin` (key `Id`) or as field `K` of the
+    // twice-declared table `DepTwin`; both
     // readings are in play, so the target and its filter are candidates for
     // both, never a confirmed `K.Id` / `K.Active`.
     //
@@ -992,7 +994,11 @@ pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
 /// reverted, passes.
 #[test]
 fn a_missing_dependency_makes_the_field_list_incomplete() {
-    let al = "table 50290 \"MI Item\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Ref; Code[20]) { TableRelation = \"MI Item\".\"MI Key\"; }\n    }\n    keys { key(PK; Code) { } }\n}\n\ntable 50291 \"MI Key\"\n{\n    fields { field(1; K; Code[20]) { } }\n    keys { key(PK; K) { } }\n}\n";
+    // `MI."MI Key"`: the table reading is table "MI Key" of namespace `MI`
+    // (valid AL since sol r10's namespace check; it was `"MI Item"."MI
+    // Key"`, which reads as a namespace "MI Item" no AL can declare); the
+    // field reading's table `MI` is no table, so a missing package may hold it.
+    let al = "namespace MI;\n\ntable 50290 \"MI Item\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Ref; Code[20]) { TableRelation = MI.\"MI Key\"; }\n    }\n    keys { key(PK; Code) { } }\n}\n\ntable 50291 \"MI Key\"\n{\n    fields { field(1; K; Code[20]) { } }\n    keys { key(PK; K) { } }\n}\n";
     let ws = |deps: &str| {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("src")).unwrap();
@@ -1070,8 +1076,9 @@ fn a_missing_dependency_makes_the_field_list_incomplete() {
 ///   workspace and the dependency, both with a Media `Pic`; the second arm's
 ///   table has none; a global `Pic: Record "ZA G"`. `Pic.HasValue` is a
 ///   candidate for the host field and for `"ZA G".HasValue`, never a match.
-/// - `"ZM T".F where(Active = …)` with both `"ZM T"` tables lacking `F` and a
-///   table `F` (key `Id`, field `Active`): with every package loaded the table
+/// - `ZMT.F where(Active = …)` with both `ZMT` tables lacking `F` and a
+///   table `F` of namespace `ZMT` (key `Id`, field `Active`; since sol r10 a
+///   table reading needs its namespace): with every package loaded the table
 ///   reading is a match; with a declared package missing (it may add `T.F`),
 ///   the target and its filter are `field-list-incomplete` candidates.
 ///
@@ -1085,7 +1092,7 @@ fn a_missing_dependency_makes_the_field_list_incomplete() {
 fn ambiguous_arms_and_incomplete_ambiguous_targets() {
     let lib = format!(
         "{}\ntable 20 \"ZA Item\"\n{{\n    fields {{ field(1; Code; Code[10]) {{ }} field(2; Pic; Media) {{ }} }}\n    keys {{ key(PK; Code) {{ }} }}\n}}\n\
-         table 21 \"ZM T\"\n{{\n    fields {{ field(1; K; Code[10]) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n",
+         table 21 ZMT\n{{\n    fields {{ field(1; K; Code[10]) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n",
         DEP_LIB_AL_FOR_TEST
     );
     let extra = r#"table 50320 "ZA Item"
@@ -1126,29 +1133,27 @@ page 50323 "ZA Arms"
         Pic: Record "ZA G";
 }
 
-table 50324 "ZM T"
+table 50324 ZMT
 {
     fields { field(1; K; Code[10]) { } }
     keys { key(PK; K) { } }
 }
 
-table 50325 F
-{
-    fields
-    {
-        field(1; Id; Code[10]) { }
-        field(2; Active; Boolean) { }
-    }
-    keys { key(PK; Id) { } }
-}
-
 table 50326 "ZM Rel"
 {
-    fields { field(1; ZR; Code[10]) { TableRelation = "ZM T".F where(Active = const(true)); } }
+    fields { field(1; ZR; Code[10]) { TableRelation = ZMT.F where(Active = const(true)); } }
 }
 "#;
     let tmp = tempfile::tempdir().unwrap();
     dd::write_own_lib(tmp.path(), extra, &lib);
+    // Table `F` of namespace `ZMT`, so `ZMT.F`'s table reading is a table a
+    // namespace holds (sol r10); its field reading is field `F` of the
+    // twice-declared table `ZMT`, which neither declares.
+    std::fs::write(
+        tmp.path().join("src/F.al"),
+        "namespace ZMT;\n\ntable 50325 F\n{\n    fields\n    {\n        field(1; Id; Code[10]) { }\n        field(2; Active; Boolean) { }\n    }\n    keys { key(PK; Id) { } }\n}\n",
+    )
+    .unwrap();
     let cand = |table: &str, field: &str| -> Vec<(String, String)> {
         let p = touches(tmp.path(), table, field, &[]);
         rows(&p)
@@ -1203,7 +1208,8 @@ table 50326 "ZM Rel"
 
 /// Review sol r3: a field list not known in full is never proof that a field
 /// is absent, on every path that decides on it (`holds`).
-/// - (a) `"ZS T".F2 where(Active = …)` where `"ZS T"` names only a table
+/// - (a) `ZST.F2 where(Active = …)` (`F2` of namespace `ZST`, sol r10) where
+///   `ZST` names only a table
 ///   extension whose base ("ZS Base") is not loaded (its stub's field list is
 ///   not known) and `F2` is a table: the target and its filter are
 ///   `field-list-incomplete` candidates even with every package loaded. (A
@@ -1330,24 +1336,14 @@ page 50338 "ZC One"
         Pic: Record "ZB G";
 }
 
-tableextension 50335 "ZS T" extends "ZS Base"
+tableextension 50335 ZST extends "ZS Base"
 {
     fields { field(50335; ZX; Code[10]) { } }
 }
 
-table 50336 F2
-{
-    fields
-    {
-        field(1; Id; Code[10]) { }
-        field(2; Active; Boolean) { }
-    }
-    keys { key(PK; Id) { } }
-}
-
 table 50337 "ZS Rel"
 {
-    fields { field(1; ZS; Code[10]) { TableRelation = "ZS T".F2 where(Active = const(true)); } }
+    fields { field(1; ZS; Code[10]) { TableRelation = ZST.F2 where(Active = const(true)); } }
 }
 
 table 50340 "ZQ T"
@@ -1494,6 +1490,14 @@ table 50369 "ZN Rel"
 "#;
     let tmp = tempfile::tempdir().unwrap();
     dd::write_own_lib(tmp.path(), extra, &lib);
+    // (a)'s table `F2` of namespace `ZST`: `ZST.F2`'s table reading is a
+    // table that namespace holds (sol r10), its field reading field `F2` of
+    // the stub-only `ZST`.
+    std::fs::write(
+        tmp.path().join("src/F2.al"),
+        "namespace ZST;\n\ntable 50336 F2\n{\n    fields\n    {\n        field(1; Id; Code[10]) { }\n        field(2; Active; Boolean) { }\n    }\n    keys { key(PK; Id) { } }\n}\n",
+    )
+    .unwrap();
     let cand = |table: &str, field: &str| -> Vec<(String, String)> {
         let p = touches(tmp.path(), table, field, &[]);
         let mut v: Vec<(String, String)> = rows(&p)
@@ -1595,7 +1599,7 @@ table 50369 "ZN Rel"
     check(
         "(a) tables name the stub",
         cand_t("50336", "Id"),
-        serde_json::json!([["ZS", inc, ["F2", "ZS T"]]]),
+        serde_json::json!([["ZS", inc, ["F2", "ZST"]]]),
     );
     check(
         "(1) tables name the stub",
@@ -1733,8 +1737,15 @@ fn name_key(s: &str) -> String {
 /// an extension's, and each field a loaded table lacks, as an extension).
 #[derive(Default)]
 struct Gen {
+    /// In namespace `ZNS` (written with that declaration).
     base: String,
+    /// In namespace `ZNS` too.
     completion: String,
+    /// More files of the workspace and of the completion, each `(file name,
+    /// text)` with its own `namespace` line (review sol r10: references across
+    /// namespaces).
+    base_files: Vec<(String, String)>,
+    completion_files: Vec<(String, String)>,
     /// The real tables of `base`, whose fields are asked.
     asks: Vec<String>,
     next: i64,
@@ -1813,14 +1824,19 @@ type Answers = std::collections::BTreeMap<
     std::collections::BTreeMap<RowKey, (Option<&'static str>, Vec<String>)>,
 >;
 
-fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String)]) -> Answers {
+/// `ids`: each asked table's id (a name may name tables of two namespaces).
+fn answers(
+    m: &al_sem::program::model::workspace::Model,
+    asks: &[(String, String)],
+    ids: &std::collections::HashMap<String, String>,
+) -> Answers {
     let mut out = Answers::new();
     for (tn, fname) in asks {
         let Some(t) = m
             .workspace
             .tables
             .iter()
-            .find(|t| !t.is_extension_stub && name_key(&t.name) == name_key(tn))
+            .find(|t| !t.is_extension_stub && Some(&t.id) == ids.get(tn))
         else {
             continue;
         };
@@ -1913,6 +1929,17 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 ///   multi-arm hosts, so (n) covers it everywhere (Fable r9). The
 ///   quoted-digits form is for dotted targets only: alc rejects a quoted
 ///   number as an object reference (AL0806).
+/// - Review sol r10 / Fable r10 (the spec's §4.7 matrix cells): (h) a host
+///   field in an `#if` arm only, with a global of its name: both asks
+///   `host-field-differs-by-arm`; (v1) a dotted target, (v3) a `SourceTable`,
+///   (v4) a `Record` type qualified with a namespace (`ZNY`) whose table is
+///   only in the missing package: the loaded `ZNS` table of the name never
+///   gets a row; (v2) an unqualified name in a `ZNQ` file (`using ZNS;`):
+///   confirmed with every package loaded, `namespace-not-decided` with one
+///   missing, no row once the `ZNQ` table is there; (e1), (e2) a table and a
+///   page extension by number read their base; (e3) one of another
+///   namespace's table never the loaded one. Every generated object is in
+///   namespace `ZNS`, so the qualified forms are valid AL.
 /// - (d) a row confirmed in the completed workspace is still there (confirmed
 ///   or a candidate) with the package missing: nothing the package could
 ///   hold drops a true reference ((c) starts from the loaded answers, (s) from
@@ -2003,8 +2030,26 @@ fn answers(m: &al_sem::program::model::workspace::Model, asks: &[(String, String
 /// re-quoting): fails, 57 violations, (n) for the escaped form (its dotted
 /// rows gone), and `review_r9_probes` (QRel, QRel2, QSum gone). A first
 /// break that re-quoted through `ObjRef::spelled` was broader (quoted digits
-/// unread, 20,330 violations) and was replaced; reverted, passes. The
-/// generator has 236 cases.
+/// unread, 20,330 violations) and was replaced; reverted, passes (then 236
+/// cases).
+/// DISCRIMINATION P30 (a conditional host field, sol r10, 2026-11-28): break:
+/// `field_in_some_builds` always false: fails, 12 violations, all (h) (the
+/// host confirmed and the global's row gone, every workspace); reverted,
+/// passes.
+/// DISCRIMINATION P31 (a qualified name's namespace, sol r10, 2026-11-28):
+/// break: a qualified name keeps every table of the name, and counts as
+/// certain: fails, 16 violations: (v1), (v3), (v4), (e3) 3 each (the loaded
+/// table of another namespace confirmed) and (s) 4; reverted, passes.
+/// DISCRIMINATION P32 (`extends` by number, Fable r10, 2026-11-28): break:
+/// the `extends` target typed as a name (`ObjRef::token`): fails, 6
+/// violations, all (e) (both extensions by number lose their row, every
+/// workspace), and `review_r10_probes` (FRel gone; X2 a
+/// `base-page-not-resolved` candidate); reverted, passes.
+/// DISCRIMINATION P33 (the file's own namespace, sol r10, 2026-11-28):
+/// break: no missing-package shadow for an unqualified name outside the
+/// file's own namespace: fails, 2 violations: (v2) missing (confirmed, want
+/// `namespace-not-decided`) and (s) (the same row, no row completed);
+/// reverted, passes. The generator has 244 cases.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -2397,14 +2442,167 @@ fn generated_workspaces_keep_the_invariants() {
         "page {n} \"{}\"\n{{\n    SourceTable = \"{hg}\";\n    actions\n    {{\n        area(Processing)\n        {{\n            action(\"ZXA{i}\")\n            {{\n                RunObject = page {pnum};\n                RunPageLink = Code = field(Id);\n            }}\n        }}\n    }}\n}}\n\n",
         x2.0
     );
+    // (h): the host's field `V` declared in an `#if` arm only, a global `V`:
+    // with `X` the host field binds, without it the global (review sol r10,
+    // finding 1). Both asks are `host-field-differs-by-arm` candidates.
+    let mut cond_field_cases: Vec<(String, String, String, String)> = Vec::new();
+    for form in [Form::Quoted, Form::Escaped] {
+        i += 1;
+        let v = format!("ZV{i}");
+        let (gname, hn) = match form {
+            Form::Escaped => (format!("ZG{i} \"\"Q\"\""), format!("ZH{i} \"\"Q\"\"")),
+            _ => (format!("ZG{i}"), format!("ZH{i}")),
+        };
+        g.table(false, &gname, &["HasValue"]);
+        let n = g.num();
+        g.base += &format!(
+            "table {n} \"{hn}\"\n{{\n    fields\n    {{\n        field(1; Id; Code[10]) {{ }}\n        field(2; Active; Boolean) {{ }}\n#if X\n        field(3; \"{v}\"; Code[10]) {{ }}\n#endif\n    }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\n"
+        );
+        g.asks.push(hn.clone());
+        let obj = format!("ZPF{i}");
+        let n = g.num();
+        g.base += &format!(
+            "page {n} \"{obj}\"\n{{\n    SourceTable = \"{hn}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{gname}\";\n}}\n\n"
+        );
+        cond_field_cases.push((obj, hn, gname, v));
+    }
+    // (v1): a qualified target names a table of another namespace (`ZNY`,
+    // only in the missing package) than the loaded one of that name (`ZNS`):
+    // the loaded table never gets a row (sol r10, finding 2).
+    i += 1;
+    let v1 = (format!("ZVR{i}"), format!("ZVI{i}"));
+    g.table(false, &v1.1, &["Amount"]);
+    let n = g.num();
+    g.completion_files.push((
+        format!("Ny{i}.al"),
+        format!(
+            "namespace ZNY;\n\ntable {n} \"{}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; Amount; Decimal) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n",
+            v1.1
+        ),
+    ));
+    let n = g.num();
+    g.base += &format!(
+        "table {n} \"{}\"\n{{\n    fields {{ field(1; \"ZX{i}\"; Decimal) {{ FieldClass = FlowField; CalcFormula = sum(ZNY.\"{}\".Amount); }} }}\n}}\n\n",
+        v1.0, v1.1
+    );
+    // (v2): an unqualified name in a file of namespace `ZNQ` (with `using
+    // ZNS;`) reads the loaded `ZNS` table, but the missing package may hold a
+    // `ZNQ` table of that name, which the file's own namespace takes first:
+    // a match with every package loaded, a `namespace-not-decided` candidate
+    // with one missing, no row when the `ZNQ` table is there.
+    i += 1;
+    let v2 = (format!("ZVP{i}"), format!("ZVJ{i}"));
+    g.table(false, &v2.1, &["Code"]);
+    let n = g.num();
+    g.base_files.push((
+        format!("Nq{i}.al"),
+        format!(
+            "namespace ZNQ;\n\nusing ZNS;\n\npage {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZK{i}\"; Rec.Code) {{ }} }} }}\n}}\n",
+            v2.0, v2.1
+        ),
+    ));
+    let n = g.num();
+    g.completion_files.push((
+        format!("Nq{i}.al"),
+        format!(
+            "namespace ZNQ;\n\ntable {n} \"{}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; Code; Code[10]) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n",
+            v2.1
+        ),
+    ));
+    // (v3) a `SourceTable` and (v4) a global's `Record` type qualified with
+    // `ZNY` (that table only in the missing package) where the loaded table
+    // of the name is `ZNS`'s: the loaded one never gets a row.
+    i += 1;
+    let v3 = (format!("ZVS{i}"), format!("ZVK{i}"));
+    g.table(false, &v3.1, &["Code"]);
+    let n = g.num();
+    g.completion_files.push((
+        format!("Ny{i}.al"),
+        format!(
+            "namespace ZNY;\n\ntable {n} \"{}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; Code; Code[10]) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n",
+            v3.1
+        ),
+    ));
+    let n = g.num();
+    g.base += &format!(
+        "page {n} \"{}\"\n{{\n    SourceTable = ZNY.\"{}\";\n    layout {{ area(Content) {{ field(\"ZK{i}\"; Rec.Code) {{ }} }} }}\n}}\n\n",
+        v3.0, v3.1
+    );
+    i += 1;
+    let v4 = (format!("ZVT{i}"), format!("ZVG{i}"), format!("ZV{i}"));
+    g.table(false, &v4.1, &["HasValue"]);
+    let n = g.num();
+    g.completion_files.push((
+        format!("Ny{i}.al"),
+        format!(
+            "namespace ZNY;\n\ntable {n} \"{}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; HasValue; Boolean) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n",
+            v4.1
+        ),
+    ));
+    let n = g.num();
+    g.base += &format!(
+        "page {n} \"{}\"\n{{\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {}.HasValue) {{ }} }} }}\n    var\n        {}: Record ZNY.\"{}\";\n}}\n\n",
+        v4.0, v4.2, v4.2, v4.1
+    );
+    // (e1) a table extension and (e2) a page extension naming their base by
+    // number (alc takes `extends 50140`, Fable r10): the base's field is
+    // confirmed through them. (e3) a table extension of `ZNY."T"` (only in
+    // the missing package) where the loaded `T` is `ZNS`'s: never through it.
+    i += 1;
+    let e = (format!("ZEX{i}"), format!("ZEB{i}"), format!("ZEPX{i}"));
+    let ebn = g.table(false, &e.1, &["Code"]);
+    let eo = format!("ZEO{i}");
+    g.table(false, &eo, &["Ref"]);
+    let n = g.num();
+    g.base += &format!(
+        "tableextension {n} \"{}\" extends {ebn}\n{{\n    fields {{ field({n}; \"ZER{i}\"; Code[10]) {{ TableRelation = \"{eo}\" where(Ref = field(Code)); }} }}\n}}\n\n",
+        e.0
+    );
+    let epn = g.num();
+    g.base += &format!(
+        "page {epn} \"ZEP{i}\"\n{{\n    SourceTable = \"{}\";\n}}\n\n",
+        e.1
+    );
+    let n = g.num();
+    g.base += &format!(
+        "pageextension {n} \"{}\" extends {epn}\n{{\n    layout {{ addlast(Content) {{ field(\"ZEC{i}\"; Rec.Code) {{ }} }} }}\n}}\n\n",
+        e.2
+    );
+    i += 1;
+    let e3 = (format!("ZEY{i}"), format!("ZEN{i}"));
+    g.table(false, &e3.1, &["Code"]);
+    let eo3 = format!("ZEQ{i}");
+    g.table(false, &eo3, &["Ref"]);
+    let n = g.num();
+    g.completion_files.push((
+        format!("Ny{i}.al"),
+        format!(
+            "namespace ZNY;\n\ntable {n} \"{}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; Code; Code[10]) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n",
+            e3.1
+        ),
+    ));
+    let n = g.num();
+    g.base += &format!(
+        "tableextension {n} \"{}\" extends ZNY.\"{}\"\n{{\n    fields {{ field({n}; \"ZEZ{i}\"; Code[10]) {{ TableRelation = \"{eo3}\" where(Ref = field(Code)); }} }}\n}}\n\n",
+        e3.0, e3.1
+    );
     assert!(i >= 140, "the generator's cases: {i}");
 
     // The three workspaces.
     let lib = DEP_LIB_AL_FOR_TEST;
+    // Every generated object is in namespace `ZNS` (so `ZNS."T"` is valid AL);
+    // the extra files carry their own.
+    let base = format!("namespace ZNS;\n\n{}", g.base);
+    let write_base = |dir: &Path| {
+        dd::write_own_lib(dir, &base, lib);
+        for (f, text) in &g.base_files {
+            std::fs::write(dir.join("src").join(f), text).unwrap();
+        }
+    };
     let complete = tempfile::tempdir().unwrap();
-    dd::write_own_lib(complete.path(), &g.base, lib);
+    write_base(complete.path());
     let missing = tempfile::tempdir().unwrap();
-    dd::write_own_lib(missing.path(), &g.base, lib);
+    write_base(missing.path());
     let app = std::fs::read_to_string(missing.path().join("app.json")).unwrap();
     let app = app.replacen(
         "\"dependencies\":[",
@@ -2417,8 +2615,15 @@ fn generated_workspaces_keep_the_invariants() {
     );
     std::fs::write(missing.path().join("app.json"), app).unwrap();
     let completed = tempfile::tempdir().unwrap();
-    dd::write_own_lib(completed.path(), &g.base, lib);
-    std::fs::write(completed.path().join("src/Completion.al"), &g.completion).unwrap();
+    write_base(completed.path());
+    std::fs::write(
+        completed.path().join("src/Completion.al"),
+        format!("namespace ZNS;\n\n{}", g.completion),
+    )
+    .unwrap();
+    for (f, text) in &g.completion_files {
+        std::fs::write(completed.path().join("src").join(f), text).unwrap();
+    }
     let target = |dir: &Path| {
         let inputs = al_sem::program::inputs::WorkspaceInputs::read(dir, &Default::default());
         al_sem::engine::gate::run::AnalysisTarget::build(&inputs, false, "t").expect("target")
@@ -2434,6 +2639,7 @@ fn generated_workspaces_keep_the_invariants() {
         "fixture: only the second workspace misses a package"
     );
     let mut asks: Vec<(String, String)> = Vec::new();
+    let mut ids: std::collections::HashMap<String, String> = Default::default();
     for tn in &g.asks {
         let t = mc
             .workspace
@@ -2441,11 +2647,16 @@ fn generated_workspaces_keep_the_invariants() {
             .iter()
             .find(|t| !t.is_extension_stub && name_key(&t.name) == name_key(tn))
             .unwrap_or_else(|| panic!("fixture: table {tn}"));
+        ids.insert(tn.clone(), t.id.clone());
         for f in &t.fields {
             asks.push((tn.clone(), f.name.clone()));
         }
     }
-    let (ac, am, ax) = (answers(mc, &asks), answers(mm, &asks), answers(mx, &asks));
+    let (ac, am, ax) = (
+        answers(mc, &asks, &ids),
+        answers(mm, &asks, &ids),
+        answers(mx, &asks, &ids),
+    );
     let rows = |a: &Answers| a.values().map(|r| r.len()).sum::<usize>();
     // Rows by reason ("" a match), for the fixture checks' messages.
     let by_reason = |a: &Answers| {
@@ -2637,6 +2848,56 @@ fn generated_workspaces_keep_the_invariants() {
         let got = on(&x2.2, x2.0.clone());
         if !got.is_empty() {
             bad.push(format!("(x2) {label}: {got:?} for the named page's table"));
+        }
+        // (h) a host field in some builds only: both asks are candidates.
+        for (obj, hn, gname, v) in &cond_field_cases {
+            for (t, f) in [(gname, "HasValue"), (hn, v.as_str())] {
+                let got = on_f(t, f, obj.clone());
+                if got != [Some("host-field-differs-by-arm")] {
+                    bad.push(format!(
+                        "(h) {label} {obj} ({t}, {f}): {got:?}, want host-field-differs-by-arm"
+                    ));
+                }
+            }
+        }
+        // (v1) a qualified target of another namespace never reads the loaded
+        // table of that name.
+        let got = on_f(&v1.1, "Amount", v1.0.clone());
+        if !got.is_empty() {
+            bad.push(format!("(v1) {label}: {got:?} for {}", v1.1));
+        }
+        // (v3), (v4) a qualified host or `Record` type of another namespace
+        // never reads the loaded table of that name.
+        let got = on(&v3.1, v3.0.clone());
+        if !got.is_empty() {
+            bad.push(format!("(v3) {label}: {got:?} for {}", v3.1));
+        }
+        let got = on_f(&v4.1, "HasValue", v4.0.clone());
+        if !got.is_empty() {
+            bad.push(format!("(v4) {label}: {got:?} for {}", v4.1));
+        }
+        // (v2) an unqualified name a missing package's own-namespace table
+        // would take.
+        let want: Vec<Option<&str>> = match label {
+            "loaded" => vec![None],
+            "missing" => vec![Some("namespace-not-decided")],
+            _ => vec![],
+        };
+        let got = on(&v2.1, v2.0.clone());
+        if got != want {
+            bad.push(format!("(v2) {label}: {got:?}, want {want:?}"));
+        }
+        // (e1), (e2) an extension by number reads its base; (e3) one of
+        // another namespace's table never the loaded one.
+        for obj in [&e.0, &e.2] {
+            let got = on(&e.1, obj.clone());
+            if got != [None] {
+                bad.push(format!("(e) {label} {obj}: {got:?}, want [None]"));
+            }
+        }
+        let got = on(&e3.1, e3.0.clone());
+        if !got.is_empty() {
+            bad.push(format!("(e3) {label}: {got:?} for {}", e3.1));
         }
         // (r) a request page's column confirms in every form; (m) an arm
         // resolving nowhere leaves the other arm's table a candidate.
@@ -2854,6 +3115,114 @@ fn review_r9_probes() {
     let p = touches(d.path(), "Q \"X\" T", "Amt", &[]);
     assert_eq!(holders(&p), [s("QSum")], "{p}");
 }
+
+/// Fable r10: extensions naming their base by number (`extends 50140`,
+/// `extends 50122`; both compile with alc 18.0.41, probes `r10-probe/c.al`,
+/// `d.al`). The base's fields are read through them like through an
+/// extension by name. Expected rows stated by hand.
+#[test]
+fn review_r10_probes() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    std::fs::write(
+        d.path().join("app.json"),
+        r#"{"id":"16316316-0000-4000-8000-000000000a10","name":"R10 Probe","publisher":"DR","version":"1.0.0.0","runtime":"14.0","target":"OnPrem"}"#,
+    )
+    .unwrap();
+    std::fs::write(d.path().join("src/c.al"), R10_C).unwrap();
+    std::fs::write(d.path().join("src/d.al"), R10_D).unwrap();
+    let holders = |p: &Value| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = rows(p)
+            .iter()
+            .filter(|r| r["role"] == "primary")
+            .map(|r| {
+                (
+                    r["holder"].as_str().unwrap_or("").to_string(),
+                    r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let s = |a: &str| (a.to_string(), String::new());
+    // `d.al`: a relation's `where(Ref = field(Code))` on each extension of
+    // "F Base", one by number, one by name: both read "F Base".Code.
+    let p = touches(d.path(), "F Base", "Code", &[]);
+    assert_eq!(holders(&p), [s("FRel"), s("FRelN")], "{p}");
+    // `c.al`: the page's column, the relation to the table alone (its key),
+    // and the page extension by number's `Rec.Code`; its `Rec.Ref`.
+    let p = touches(d.path(), "E Base", "Code", &[]);
+    assert_eq!(holders(&p), [s("B1"), s("ERel"), s("X2")], "{p}");
+    let p = touches(d.path(), "E Base", "Ref", &[]);
+    assert_eq!(holders(&p), [s("X1")], "{p}");
+}
+
+/// Fable r10's probe `c.al`.
+const R10_C: &str = r#"namespace Probe.Ns;
+
+table 50120 "E Base"
+{
+    fields { field(1; Code; Code[20]) { } field(2; Ref; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+tableextension 50121 "E Ext" extends 50120
+{
+    fields { field(50121; ERel; Code[20]) { TableRelation = "E Base"; } }
+}
+
+page 50122 "E Page"
+{
+    SourceTable = "E Base";
+    layout { area(Content) { field(B1; Rec.Code) { } } }
+}
+
+pageextension 50123 "E PExt" extends 50122
+{
+    layout { addlast(Content) { field(X1; Rec.Ref) { } field(X2; Rec.Code) { } } }
+}
+
+page 50124 "E Cond"
+{
+#if X
+    SourceTable = "P Host";
+#endif
+    layout { area(Content) { field(K1; Pic.HasValue) { } } }
+    var
+        Pic: Record "P Glob";
+}
+"#;
+
+/// Fable r10's probe `d.al`.
+const R10_D: &str = r#"table 50140 "F Base"
+{
+    fields { field(1; Code; Code[20]) { } field(2; Ref; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50141 "F Other"
+{
+    fields { field(1; Code; Code[20]) { } field(2; Ref; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+tableextension 50142 "F Ext" extends 50140
+{
+    fields
+    {
+        field(50142; FRel; Code[20]) { TableRelation = "F Other" where(Ref = field(Code)); }
+    }
+}
+
+tableextension 50143 "F ExtN" extends "F Base"
+{
+    fields
+    {
+        field(50143; FRelN; Code[20]) { TableRelation = "F Other" where(Ref = field(Code)); }
+    }
+}
+"#;
 
 /// Fable r9's probe `b.al` (r8's with the quoted-name table).
 const R9_B: &str = r#"namespace Probe.Ns;

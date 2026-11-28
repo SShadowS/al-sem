@@ -151,6 +151,7 @@ pub fn merge_extension_fields(
                 is_blob_like: field.is_blob_like,
                 captions: field.captions.clone(),
                 calc_formula: field.calc_formula.clone(),
+                conditional: field.conditional,
             };
             workspace.tables[base_idx].fields.push(merged);
             existing.insert(field.field_number);

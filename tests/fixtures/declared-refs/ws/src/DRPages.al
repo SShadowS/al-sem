@@ -1,4 +1,4 @@
-// ENG-163 fixture: the pages, page extension and request pages (hand counts in
+namespace Ns; // ENG-163 fixture: the pages, page extension and request pages (hand counts in
 // DRTables.al). Every column line is unique, so a test finds it by its text.
 page 50210 "DR Card"
 {

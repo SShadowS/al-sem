@@ -1,4 +1,4 @@
-// ENG-163 fixture: declared field references (spec 2026-11-24, section 8).
+namespace Ns; // ENG-163 fixture: declared field references (spec 2026-11-24, section 8).
 // Hand counts, written before the first run (one row per naming node):
 //   "DR Item".Code       30 references in 7 objects, 1 candidate:
 //     calc-formula-filter-value 10 (Total: field(Code) and field(filter(Code));
@@ -17,12 +17,12 @@
 //       action A1), column 1 (DR Lines L1); candidate: action A2
 //       (linked-page-not-resolved).
 //   "DR Entry".Amount     6 calc-formula-source (Total, Mx, Mn, Av, Lk, NsSum).
-//   "DR Pair".A           1 reference ("No." branch 2), 2 candidates
-//       ("Pair Ref": relation-key-field-not-decided; "Item Table":
-//       target-reading-ambiguous, since read as the table "DR Pair" it names
-//       that table's key, which holds A. The first hand count said 1 candidate
-//       and missed this reading; rule 4.2.2 lists both readings.)
-//   "DR Item"."DR Pair"   1 candidate ("Item Table": target-reading-ambiguous).
+//   "DR Pair".A           1 reference ("No." branch 2), 1 candidate
+//       ("Pair Ref": relation-key-field-not-decided). "Item Table" was a
+//       target-reading-ambiguous candidate too (read as table "DR Pair" of a
+//       namespace "DR Item"); since sol r10 a table reading needs that
+//       namespace, and none is declared: only the field reading stands.
+//   "DR Item"."DR Pair"   1 reference ("Item Table", the field reading).
 //   "DR Item"."Ext Code"  2 (a table-extension field): DR Card C9 column, "Ext Ref" relation.
 //   "DR Item".Name        2 (DR Card C10 column, "No." branch 3 filter).
 //   "DR Line".Type        2 table-relation-condition (branches 1 and 2).

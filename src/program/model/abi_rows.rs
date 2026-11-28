@@ -25,6 +25,12 @@ pub(crate) fn dep_object_to_l3(o: &ProjectedObject) -> ModelObject {
         name: o.name.clone(),
         source_table_name: o.source_table_name.clone(),
         extends_target_name: o.extends_target_name.clone(),
+        // ENG-163: the namespace the symbol file holds it under, so a
+        // qualified reference is checked against a symbol-only object too.
+        namespace: crate::program::model::workspace::ObjectNamespace {
+            own: o.namespace.clone(),
+            extends: None,
+        },
         implements_interfaces: o.implements_interfaces.clone(),
         interface_bases: o.interface_bases.clone(),
         // A symbol-only interface's members are its routines (d19 reads those).
@@ -91,6 +97,7 @@ fn dep_field_to_l3(f: &crate::engine::deps::projection::ProjectedField) -> Model
         // A symbol-only field: no caption is read (spec open question 2).
         captions: Vec::new(),
         calc_formula: f.calc_formula.iter().cloned().collect(),
+        conditional: false,
     }
 }
 

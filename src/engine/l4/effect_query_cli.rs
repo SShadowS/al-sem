@@ -7580,6 +7580,7 @@ tableextension 50101 \"Cust Ext\" extends Cust
             name: name.to_string(),
             source_table_name: None,
             extends_target_name: None,
+            namespace: Default::default(),
             implements_interfaces: None,
             interface_bases: Vec::new(),
             interface_members: Vec::new(),

@@ -2687,6 +2687,51 @@ is not a read, a `TableRelation` target is not a write.
   form; it drops the quoted-digits form for hosts, globals and request pages (not valid AL).
   Fable's r9 probe is a test (`review_r9_probes`); it now has 236 cases. Undoing each fix fails
   it: (y); (x1), (x2) with (s); (n) for the escaped form. No golden moved. Spec §4.4 says so.
+- **Review sol r10 / Fable r10 fixes, and a self-audit matrix.** Spec §4.7 now lists every
+  input a verdict reads against every hazard the rounds have found, each cell handled (with the
+  check that pins it), a candidate (and why), or not reachable; the cells that could confirm or
+  drop wrongly are fixed here:
+  - A host's field named like a global, declared in an `#if` arm only, no longer confirms the
+    host and drops the global: the lowerer marks such a field (`FieldDecl::conditional`, also
+    on `ModelField`) and both builds are read; when they differ, both asks are a new
+    `host-field-differs-by-arm` candidate.
+  - Namespaces are checked. Each source object carries its file's namespace and its `extends`
+    qualifier (`ObjectDecl::namespace`, `extends_namespace`; `ModelObject::namespace`). A
+    qualified reference (a dotted target, a `SourceTable`, a `Record` type, a `RunObject` page,
+    an `extends`) reads only tables and pages of that namespace, so
+    `sum(Vendor.Inventory.Item.Amount)` no longer confirms a loaded `Item` of another namespace;
+    one whose namespace is not known is a new `namespace-not-decided` candidate. Symbol-only
+    objects carry theirs: the symbol loader already walked `SymbolReference.json`'s
+    `Namespaces[]` nodes for their objects and now keeps the nodes' `Name`s
+    (`AbiObject::namespace`, `ProjectedObject::namespace`), so a qualified reference to a
+    base-app table is checked like a source one. An unqualified name takes the file's own namespace first (alc 18.0.41, probed:
+    own beats `using`; two `using`s holding it are AL0275), and with a package missing it is
+    `namespace-not-decided` when the loaded table is not in the file's own namespace. A dotted
+    target's table reading (`T.F` as table `F` in namespace `T`) now needs a table `F` in
+    namespace `T`, so it no longer makes `T.F` ambiguous with an unrelated table `F`.
+  - An `extends` target written as a number (`extends 50140`, alc takes it) is a number again:
+    a table extension's rows were dropped and a page extension's columns were
+    `base-page-not-resolved` (a regression of the r9 fix, Fable r10). An extension stub's base
+    by number counts as loaded.
+  - The IR format stays 3 for this unreleased change (`FieldDecl::conditional`,
+    `ObjectDecl::namespace`, `extends_namespace` join `host_table_absent`).
+  The generated test writes its objects in a namespace (`ZNS`) and adds a conditional host field
+  (h), qualified references of another namespace (v1 a dotted target, v3 a `SourceTable`, v4 a
+  `Record` type), an unqualified name the file's own namespace takes from a missing package
+  (v2), and extensions by number and of another namespace (e1, e2, e3). Fable's r10 probes are a
+  test (`review_r10_probes`). It now has 244 cases. Undoing each fix fails it: the conditional
+  field at (h), the qualified-name namespace at (v1), (v3), (v4), (e3) with (s), `extends` by
+  number at (e) and `review_r10_probes`, the file's own namespace at (v2) with (s). No golden
+  moved.
+  - Fixtures respelled as valid AL, each test's intent kept, no golden moved: the namespace
+    check showed five fixtures relied on the old namespace-blind table reading. The DR fixture
+    wrote `Ns."DR Entry"` with no namespace `Ns` declared: its two files now declare
+    `namespace Ns;` (on their first line, so no line moves). Four inline fixtures read `"MI
+    Item"."MI Key"`, `"ZM T".F`, `"ZS T".F2` and `"Dep Twin".K` as a table of a namespace named
+    with a space, which AL cannot declare: they are now `MI."MI Key"`, `ZMT.F`, `ZST.F2` and
+    `DepTwin.K`, the target table declared in that namespace. In the DR fixture `"DR Item"."DR
+    Pair"` is the field reading alone (a match), so `"DR Pair".A` keeps one candidate, not two
+    (its hand-count comment says so).
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for

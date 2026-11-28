@@ -321,6 +321,10 @@ pub struct AbiObject {
     pub obsolete_gone: bool,
     /// ENG-26: the object's `protected var` globals, `(name, type text)`.
     pub protected_vars: Vec<(String, String)>,
+    /// ENG-163: the namespace the object sits under: the `Name`s of the
+    /// `Namespaces[]` nodes holding it, joined with `.` (`""`: at the root,
+    /// the global namespace). `None` only where no symbol file was read.
+    pub namespace: Option<String>,
 }
 
 /// A page's `Editable` / `InsertAllowed` / `ModifyAllowed` / `DeleteAllowed` /
@@ -1275,20 +1279,34 @@ fn collect_page_controls(controls: &[RawControl], out: &mut Vec<(String, String,
 /// object set — without namespace recursion ~99% of a modern Base Application's
 /// objects (and every routine/table they carry) are silently dropped, which is the
 /// dominant cross-app resolution hole.
-fn raw_objects(sections: &Sections<'_>, key: &str) -> Vec<RawObject> {
+fn raw_objects(sections: &Sections<'_>, key: &str) -> Vec<(RawObject, String)> {
     let mut out = Vec::new();
-    collect_raw_objects(sections, key, &mut out);
+    collect_raw_objects(sections, key, "", &mut out);
     out
 }
 
-fn collect_raw_objects(sections: &Sections<'_>, key: &str, out: &mut Vec<RawObject>) {
+/// ENG-163: each object with the namespace it sits under (`path`: the
+/// enclosing `Namespaces[]` nodes' `Name`s, joined with `.`), so a qualified
+/// reference can be checked against a symbol-only object (review sol r10).
+fn collect_raw_objects(
+    sections: &Sections<'_>,
+    key: &str,
+    path: &str,
+    out: &mut Vec<(RawObject, String)>,
+) {
     if let Some(raw) = sections.members.get(key)
         && let Some(objs) = section_objects(raw.get())
     {
-        out.extend(objs);
+        out.extend(objs.into_iter().map(|o| (o, path.to_string())));
     }
     for ns in &sections.namespaces {
-        collect_raw_objects(ns, key, out);
+        let name = ns.str_prop("Name");
+        let child = match (path.is_empty(), name.is_empty()) {
+            (_, true) => path.to_string(),
+            (true, false) => name,
+            (false, false) => format!("{path}.{name}"),
+        };
+        collect_raw_objects(ns, key, &child, out);
     }
 }
 
@@ -1466,7 +1484,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
         ("Interfaces", "Interface"),
     ];
     for (key, object_type) in ROUTINE_BEARING {
-        for o in raw_objects(root, key) {
+        for (o, ns) in raw_objects(root, key) {
             let mut abi_object = AbiObject {
                 object_type: object_type.to_string(),
                 object_number: o.id.unwrap_or(0),
@@ -1478,6 +1496,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
                     .iter()
                     .map(parse_method)
                     .collect(),
+                namespace: Some(ns),
                 ..Default::default()
             };
             if object_type == "Codeunit"
@@ -1535,7 +1554,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
         ("PageExtensions", "PageExtension"),
     ];
     for (key, object_type) in EXTENSION_ROUTINE_BEARING {
-        for o in raw_objects(root, key) {
+        for (o, ns) in raw_objects(root, key) {
             let mut abi_object = AbiObject {
                 object_type: object_type.to_string(),
                 object_number: o.id.unwrap_or(0),
@@ -1547,6 +1566,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
                     .iter()
                     .map(parse_method)
                     .collect(),
+                namespace: Some(ns),
                 ..Default::default()
             };
             if let Some(target) = &o.target_object {
@@ -1581,7 +1601,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
     }
 
     // Tables → both an AbiTable and an AbiObject.
-    for t in raw_objects(root, "Tables") {
+    for (t, ns) in raw_objects(root, "Tables") {
         let object_number = t.id.unwrap_or(0);
         tables.push(AbiTable {
             object_number,
@@ -1614,6 +1634,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
                 .iter()
                 .map(parse_method)
                 .collect(),
+            namespace: Some(ns),
             ..Default::default()
         };
         apply_access_properties(&mut table_object, &t.properties);
@@ -1640,7 +1661,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
         ("DotNetPackages", "DotNetPackage"),
     ];
     for (key, object_type) in BARE {
-        for o in raw_objects(root, key) {
+        for (o, ns) in raw_objects(root, key) {
             // A control add-in's `Methods` are its AL-callable procedures, as
             // source lowers them; its `Events` are raised by the client, never
             // called, so (as in source) they are no routines.
@@ -1654,6 +1675,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
                 object_number: o.id.unwrap_or(0),
                 name: o.name.clone().unwrap_or_default(),
                 routines,
+                namespace: Some(ns),
                 ..Default::default()
             };
             if let Some(ifaces) = &o.implemented_interfaces {
@@ -1975,6 +1997,29 @@ mod tests {
         };
         assert_eq!(names(not_array), ["Root"]);
         assert_eq!(names(bad_entry), ["Root", "In"]);
+    }
+
+    /// ENG-163 (review sol r10): each object carries the namespace its
+    /// `Namespaces[]` nodes give it, their `Name`s joined with `.`; a root
+    /// object the global one (`""`); a node without a `Name` adds nothing.
+    #[test]
+    fn objects_carry_their_namespace() {
+        let json = r#"{"Tables":[{"Id":1,"Name":"Root"}],"Namespaces":[{"Name":"Microsoft","Namespaces":[{"Name":"Sales","Tables":[{"Id":2,"Name":"Customer"}]},{"Tables":[{"Id":3,"Name":"NoName"}]}]}]}"#;
+        let abi = parse_symbol_reference(json);
+        assert_eq!(abi.error, None);
+        let got: Vec<(String, Option<String>)> = abi
+            .objects
+            .into_iter()
+            .map(|o| (o.name, o.namespace))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Root".to_string(), Some(String::new())),
+                ("Customer".to_string(), Some("Microsoft.Sales".to_string())),
+                ("NoName".to_string(), Some("Microsoft".to_string())),
+            ]
+        );
     }
 
     /// H-3 (Tier-1 remediation, Task T1.2): some `.app` emitters pad

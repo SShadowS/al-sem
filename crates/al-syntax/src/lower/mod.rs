@@ -64,6 +64,13 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
     PREPROC_WALK.with(|f| f.set(root.has_error()));
     PREPROC_RANGES.with(|s| *s.borrow_mut() = preproc_ranges(root, source));
     collect_objects(root, source, &mut ir, &mut issues, &mut objects);
+    // ENG-163: the file's namespace (one per file, `namespace A.B;`), the
+    // global namespace when it declares none.
+    if let Some(ns) = file_namespace(root, source) {
+        for o in &mut objects {
+            o.namespace.clone_from(&ns);
+        }
+    }
     ir.mark_conditional_vars(CONDITIONAL_VARS.with(|v| std::mem::take(&mut *v.borrow_mut())));
     let comments = collect_comments(root, source);
     attach_docs(&mut objects, &comments, source);
@@ -289,6 +296,24 @@ fn doc_line(text: &str) -> &str {
         .or_else(|| t.strip_prefix("//"))
         .unwrap_or(t);
     body.strip_prefix(' ').unwrap_or(body)
+}
+
+/// The namespace a file declares (`namespace A.B;` → `A.B`), the first one met
+/// at the top or in a top-level `#if` arm; `None` when it declares none.
+fn file_namespace(root: RawNode, source: &str) -> Option<String> {
+    for child in root.named_children() {
+        if child.kind() == RawKind::NamespaceDeclaration {
+            return child
+                .field(FieldName::Name)
+                .map(|n| n.text(source).split_whitespace().collect::<String>());
+        }
+        if is_preproc_wrapper(child)
+            && let Some(ns) = file_namespace(child, source)
+        {
+            return Some(ns);
+        }
+    }
+    None
 }
 
 /// Walk for top-level object declarations, descending namespaces and preproc
@@ -535,6 +560,20 @@ fn lower_object(
             reference_name(n, source)
         })
         .filter(|s| !s.is_empty());
+    // ENG-163: the qualifier of a qualified target (every segment but the last).
+    let extends_namespace = node
+        .field(FieldName::BaseObject)
+        .filter(|n| n.kind() == RawKind::QualifiedName)
+        .and_then(|n| {
+            let segs = structural_children(n);
+            let (_, ns) = segs.split_last()?;
+            (!ns.is_empty()).then(|| {
+                ns.iter()
+                    .map(|s| ident_text(*s, source))
+                    .collect::<Vec<_>>()
+                    .join(".")
+            })
+        });
 
     // `implements` interface names (Codeunit / Enum / Interface).
     let (implements_qualifiers, implements): (Vec<_>, Vec<_>) = if matches!(
@@ -566,7 +605,7 @@ fn lower_object(
     let mut fields = Vec::new();
     let mut keys = Vec::new();
     if matches!(kind, ObjectKind::Table | ObjectKind::TableExtension) {
-        collect_table_fields_keys(node, source, &mut fields, &mut keys, issues);
+        collect_table_fields_keys(node, source, &mut fields, &mut keys, issues, false);
     }
 
     // Object globals: var_sections under the declaration_body (not inside routines).
@@ -662,6 +701,8 @@ fn lower_object(
         query_columns,
         dataset_items,
         extends_target,
+        extends_namespace,
+        namespace: String::new(),
         implements,
         interface_extends,
         implements_qualifiers,
@@ -1093,16 +1134,24 @@ fn collect_page_controls(
 
 /// Collect table `field(...)` declarations + `key(...)` member-name lists (prune at
 /// match, document order). Mirrors the legacy `index_table` / `classify_field`.
+///
+/// `in_arm`: the walk is inside an `#if` arm, so a field found there is
+/// [`crate::ir::FieldDecl::conditional`] (ENG-163, review sol r10).
 fn collect_table_fields_keys(
     node: RawNode,
     source: &str,
     fields: &mut Vec<crate::ir::FieldDecl>,
     keys: &mut Vec<Vec<String>>,
     issues: &mut Vec<SyntaxIssue>,
+    in_arm: bool,
 ) {
+    let field = |child: RawNode| crate::ir::FieldDecl {
+        conditional: in_arm,
+        ..lower_field(child, source)
+    };
     for child in node.named_children() {
         match child.kind() {
-            RawKind::FieldDeclaration => fields.push(lower_field(child, source)),
+            RawKind::FieldDeclaration => fields.push(field(child)),
             RawKind::KeyDeclaration => keys.push(key_members(child, source)),
             // A field or key whose HEADER differs per `#if` arm, with one shared body.
             // The header fields (`id`/`name`/`type`, or `name`/`fields`) repeat once per
@@ -1115,7 +1164,9 @@ fn collect_table_fields_keys(
             // (2026-10) is the key analogue of `preproc_split_table_field`, which predates
             // them and was not read here before either.
             RawKind::PreprocSplitTableField | RawKind::PreprocSplitTableFieldOpen => {
-                collect_table_fields_keys(child, source, fields, keys, issues);
+                // Its arms' own complete fields are in an arm; the split field
+                // itself is in every build that reaches it.
+                collect_table_fields_keys(child, source, fields, keys, issues, true);
                 // GRM-04 (grammar v5.3.0): `preproc_split_table_field_open` may open the
                 // field in several arms (`#elif`/`#else`, or a nested group): the first
                 // arm's header is read ([`lower_field`]), so say so where several arms open
@@ -1131,13 +1182,20 @@ fn collect_table_fields_keys(
                         origin: origin_of(child),
                     });
                 }
-                fields.push(lower_field(child, source));
+                fields.push(field(child));
             }
             RawKind::PreprocSplitKey => {
-                collect_table_fields_keys(child, source, fields, keys, issues);
+                collect_table_fields_keys(child, source, fields, keys, issues, true);
                 keys.push(key_members(child, source));
             }
-            _ => collect_table_fields_keys(child, source, fields, keys, issues),
+            _ => collect_table_fields_keys(
+                child,
+                source,
+                fields,
+                keys,
+                issues,
+                in_arm || is_preproc_wrapper(child),
+            ),
         }
     }
 }
@@ -1319,6 +1377,7 @@ fn lower_field(node: RawNode, source: &str) -> crate::ir::FieldDecl {
             .map(|p| p.value.clone())
             .collect(),
         doc: None,
+        conditional: false,
         origin: origin_of(node),
     }
 }

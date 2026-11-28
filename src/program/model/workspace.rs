@@ -33,6 +33,19 @@ use std::sync::Arc;
 // L3 model types — workspace-level, in-memory (NOT the serde projection shape).
 // ---------------------------------------------------------------------------
 
+/// ENG-163: what the engine knows of an object's namespace, so a qualified
+/// reference is matched against it (review sol r10).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObjectNamespace {
+    /// The namespace its file declares, or the symbol file holds it under
+    /// (`""`: the global one); `None` when not known (an object built without
+    /// either, as test helpers do).
+    pub own: Option<String>,
+    /// The qualifier of its `extends` target (`extends A.B."T"` → `A.B`), when
+    /// written.
+    pub extends: Option<String>,
+}
+
 /// A workspace object (the L3-relevant subset of al-sem's `ObjectDecl`).
 #[derive(Debug, Clone)]
 pub struct ModelObject {
@@ -52,6 +65,9 @@ pub struct ModelObject {
     pub source_table_name: Option<String>,
     /// TableExtension / PageExtension `extends` target (unquoted, LOGICAL), else None.
     pub extends_target_name: Option<String>,
+    /// ENG-163: the object's namespace facts (see [`ObjectNamespace`]); the
+    /// default (nothing known) for a symbol-only object.
+    pub namespace: ObjectNamespace,
     /// Implemented interfaces (Codeunit / Enum / Interface): `Some([])` known-none,
     /// `Some([...])` listed, `None` unknown. Other object types: `None`.
     pub implements_interfaces: Option<Vec<String>>,
@@ -322,6 +338,9 @@ pub struct ModelField {
     /// formula is not known, never that the field reads nothing
     /// ([`super::flow_fields`], engine limits B5).
     pub calc_formula: Vec<String>,
+    /// ENG-163: declared in an `#if` arm (`FieldDecl::conditional`), so some
+    /// builds may lack it; `false` for a symbol-only field.
+    pub conditional: bool,
 }
 
 /// A workspace table key (the L3-relevant subset of al-sem's `Key`). Only the
@@ -1303,6 +1322,7 @@ fn index_table_ir(
             is_blob_like: f.is_blob_like,
             captions: f.caption.clone(),
             calc_formula: f.calc_formula.clone(),
+            conditional: f.conditional,
         })
         .collect();
     let fields_by_name: std::collections::HashMap<String, String> = fields
@@ -1423,22 +1443,20 @@ fn project_declared_refs(
     if o.declared_refs.is_empty() && !o.host_table_absent {
         return None;
     }
-    // A table reference as written, its namespace off (`Ns."T"` → `"T"`): the
-    // resolver's lookup reads names and numbers only, and gives no row for a
-    // name it cannot find (review Fable r7, finding 1). Quote-aware, so it runs
-    // on raw text, never on a name whose quotes are gone.
-    let strip = crate::program::resolve::receiver::strip_namespace;
+    // A table reference as written, quotes and any namespace kept: the
+    // resolver splits the qualifier off (quote-aware) and checks it against
+    // the table's namespace (review Fable r7, finding 1; sol r10, finding 2).
     let host_tables: Box<[Box<str>]> = match o.kind {
         K::Page | K::PageExtension => o
             .properties
             .iter()
             .filter(|p| p.name == "sourcetable" && !p.value.is_empty())
-            .map(|p| strip(&p.value).into())
+            .map(|p| p.value.trim().into())
             .collect(),
         K::Report | K::ReportExtension => o
             .request_page_tables
             .iter()
-            .map(|t| strip(t).into())
+            .map(|t| t.trim().into())
             .collect(),
         _ => Box::default(),
     };
@@ -1469,26 +1487,27 @@ fn project_declared_refs(
                 head.eq_fold_identifier("record").then(|| {
                     let rest = rest.trim();
                     // `Record "T" temporary`, any case.
-                    strip(match rest.rsplit_once(char::is_whitespace) {
+                    match rest.rsplit_once(char::is_whitespace) {
                         Some((t, w)) if w.eq_fold_identifier("temporary") => t.trim(),
                         _ => rest,
-                    })
+                    }
                     .into()
                 })
             })
             .collect();
         // A dataitem's table is unquoted by the lowerer when wholly quoted
         // (inner `""` kept), so it is spelled again here (review sol r9,
-        // finding 2): a text that still holds quotes is raw (`Ns."T"`) and has
-        // its namespace stripped; digits are a number (alc 18.0.41 rejects a
-        // quoted number as a dataitem's table, AL0806); a dotted text stays
-        // whole, which the resolver keeps a candidate (ENG-222); anything else
-        // was one name, quoted again.
+        // finding 2): a text that still holds quotes is raw (`Ns."T"`), kept
+        // whole; digits are a number (alc 18.0.41 rejects a quoted number as a
+        // dataitem's table, AL0806); a dotted text without quotes may be a
+        // qualified name or a quoted name with a `.` whose quotes are gone, so
+        // it is marked unread (`?`: no spelling reads it; ENG-222); anything
+        // else was one name, quoted again.
         let spelled = |t: &str| -> Box<str> {
-            if t.contains('"') {
-                strip(t).into()
-            } else if t.contains('.') || (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())) {
+            if t.contains('"') || (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())) {
                 t.into()
+            } else if t.contains('.') {
+                format!("?{t}").into()
             } else {
                 format!("\"{t}\"").into()
             }
@@ -1945,6 +1964,10 @@ fn project_ir(
             name: name.clone(),
             source_table_name: source_table_name.clone(),
             extends_target_name,
+            namespace: ObjectNamespace {
+                own: Some(o.namespace.clone()),
+                extends: o.extends_namespace.clone(),
+            },
             implements_interfaces,
             interface_bases: o.interface_extends.clone(),
             interface_members: if object_type == "Interface" {

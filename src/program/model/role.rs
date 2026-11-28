@@ -106,6 +106,7 @@ mod tests {
             name: "Obj".to_string(),
             source_table_name: None,
             extends_target_name: None,
+            namespace: Default::default(),
             implements_interfaces: None,
             interface_bases: Vec::new(),
             interface_members: Vec::new(),

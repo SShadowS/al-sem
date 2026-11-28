@@ -47,6 +47,13 @@ pub struct ObjectDecl {
     /// The `extends <Target>` target name (unquoted) for an extension object
     /// (Table/Page/Report/Enum/PermissionSet extension), else `None`.
     pub extends_target: Option<String>,
+    /// ENG-163: the namespace an `extends` target is qualified with
+    /// (`extends Contoso.Sales."Customer X"` → `Contoso.Sales`); `None` when it
+    /// is not qualified.
+    pub extends_namespace: Option<String>,
+    /// ENG-163: the namespace the file declares (`namespace A.B;`), empty when
+    /// it declares none (the global namespace).
+    pub namespace: String,
     /// Interface names from an `implements` clause (unquoted, document order) — for
     /// Codeunit / Enum / Interface objects; empty otherwise.
     pub implements: Vec<String>,
@@ -487,6 +494,10 @@ pub struct FieldDecl {
     pub calc_formula: Vec<String>,
     /// The comment run directly above the field (see [`RoutineDecl::doc`]).
     pub doc: Option<String>,
+    /// ENG-163: the field sits in an `#if` arm, so some builds may not have it
+    /// (imprecise one way only: arms that together cover every build still
+    /// mark it, which keeps a reader cautious, never wrong).
+    pub conditional: bool,
     /// The field declaration node's origin (for a field whose header is split
     /// across `#if` arms, the split node's, which starts at the `#if`).
     pub origin: Origin,
@@ -870,6 +881,8 @@ impl ObjectDecl {
             declared_refs: _,
             request_page_tables,
             host_table_absent: _,
+            extends_namespace: _,
+            namespace: _,
             origin: _,
         } = self;
         routines.iter_mut().for_each(RoutineDecl::exact_size);
@@ -1031,6 +1044,7 @@ impl FieldDecl {
             option_caption,
             calc_formula,
             doc: _,
+            conditional: _,
             origin: _,
         } = self;
         exact_size(obsolete_state);
