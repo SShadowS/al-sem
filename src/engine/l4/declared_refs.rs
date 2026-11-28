@@ -667,7 +667,18 @@ fn fields_named<'t>(
 }
 
 fn has_field(t: &ModelTable, name: &str, ctx: RefCtx<'_>) -> bool {
-    fields_named(t, name, ctx).next().is_some()
+    is_system_field(name) || fields_named(t, name, ctx).next().is_some()
+}
+
+/// An AL system field every table has (`SystemId`, `SystemCreatedAt`, …;
+/// the model's one list, [`crate::program::model::workspace::SYSTEM_FIELDS`]),
+/// which the tables' field lists do not carry: a reference to one is never
+/// "names no field" (CDO census r15: `TableRelation = "Reason Code".SystemId`).
+fn is_system_field(name: &str) -> bool {
+    let k = field_key(name);
+    crate::program::model::workspace::SYSTEM_FIELDS
+        .iter()
+        .any(|(lc, _, _)| field_key(lc) == k)
 }
 
 /// The table declares a field `name`, but only in `#if` arms: some builds
@@ -880,6 +891,10 @@ impl Unsure {
     /// else absent (`No`).
     /// Only the fields code written in `ctx` sees count ([`fields_named`]).
     fn holds(&self, t: &ModelTable, name: &str, ctx: RefCtx<'_>) -> Holds {
+        // Every table has the system fields.
+        if is_system_field(name) {
+            return Holds::Yes;
+        }
         // Declared by some per-arm copies only: present in some builds.
         if self.in_some_copies(t, name) {
             return Holds::Maybe;

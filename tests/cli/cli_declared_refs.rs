@@ -2210,6 +2210,14 @@ fn answers(
 /// DISCRIMINATION P56 (the "gone" rule): break: `RefCtx::retain_live` keeps
 /// moved copies: `review_r15_moved_table` fails (the live table's relation
 /// is `namespace-not-decided`, the census shape); reverted, passes.
+/// DISCRIMINATION P57 (system fields): break: `is_system_field` never
+/// true: `system_fields_are_never_no_field` fails (all three system-field
+/// rows "no field"); reverted, passes.
+/// DISCRIMINATION P58 (a lone copy declared in an `#if` arm stays a
+/// candidate): break: one unknown-namespace hit with every package loaded
+/// counts as certain: `review_r15_moved_table` fails (`R2` is
+/// `relation-key-field-not-decided`, no longer `namespace-not-decided`);
+/// reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -4427,7 +4435,7 @@ fn review_r15_moved_table() {
     .unwrap();
     std::fs::write(
         d.path().join("src/W.al"),
-        "namespace Ws;\n\nusing Mv.Ns;\n\ntable 50610 \"W Rel\"\n{\n    fields { field(1; R; Code[20]) { TableRelation = \"MV Series\"; } }\n    keys { key(PK; R) { } }\n}\n",
+        "namespace Ws;\n\nusing Mv.Ns;\n\ntable 50610 \"W Rel\"\n{\n    fields { field(1; R; Code[20]) { TableRelation = \"MV Series\"; } field(2; R2; Code[20]) { TableRelation = \"MV Only\"; } }\n    keys { key(PK; R) { } }\n}\n",
     )
     .unwrap();
     let m_src = format!(
@@ -4439,9 +4447,14 @@ fn review_r15_moved_table() {
             r#"{{"Id":50600,"Name":"MV Series","Properties":[{props}],"Fields":[{{"Id":1,"Name":"Code","TypeDefinition":{{"Name":"Code"}}}}]}}"#
         )
     };
+    // The only `"MV Only"` there is, its file inside an `#if` arm too: its
+    // namespace is not known and another build may lack it, so a relation to
+    // it stays a candidate (the coordinator's decision on the census's 8 rows).
+    let m_only = "#if not CLEANX\nnamespace Mv.Ns;\n\ntable 50601 \"MV Only\"\n{\n    fields { field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n#endif\n";
     let m_symbols = format!(
-        r#"{{"RuntimeVersion":"14.0","Namespaces":[{{"Name":"Mv.Ns","Tables":[{}]}}],"AppId":"{M}","Name":"M","Publisher":"probe","Version":"1.0.0.0"}}"#,
-        table(r#"{"Name":"ObsoleteState","Value":"Moved"}"#)
+        r#"{{"RuntimeVersion":"14.0","Namespaces":[{{"Name":"Mv.Ns","Tables":[{},{}]}}],"AppId":"{M}","Name":"M","Publisher":"probe","Version":"1.0.0.0"}}"#,
+        table(r#"{"Name":"ObsoleteState","Value":"Moved"}"#),
+        r#"{"Id":50601,"Name":"MV Only","Fields":[{"Id":1,"Name":"Code","TypeDefinition":{"Name":"Code"}}]}"#
     );
     let l_symbols = format!(
         r#"{{"RuntimeVersion":"14.0","Namespaces":[{{"Name":"Mv.Ns","Tables":[{}]}}],"AppId":"{L}","Name":"L","Publisher":"probe","Version":"1.0.0.0"}}"#,
@@ -4463,7 +4476,7 @@ fn review_r15_moved_table() {
         "M",
         "1.0.0.0",
         &m_symbols,
-        &[("src/M.al", &m_src)],
+        &[("src/M.al", &m_src), ("src/M2.al", m_only)],
         &format!(
             r#"<Dependencies><Dependency Id="{L}" Name="L" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies>"#
         ),
@@ -4481,6 +4494,45 @@ fn review_r15_moved_table() {
     assert!(
         r12_rows(&p).iter().all(|x| x.1 != "R"),
         "the moved copy is never the relation's table: {p}"
+    );
+    let p = touches(d.path(), &format!("{M}/table/50601"), "Code", &[]);
+    let got = r12_rows(&p);
+    assert!(
+        got.iter()
+            .any(|x| x.1 == "R2" && x.3 == "namespace-not-decided"),
+        "the only copy, declared in an #if arm, is a candidate: {got:?}"
+    );
+}
+
+/// The CDO census r15 shape (`TableRelation = "Reason Code".SystemId`): an AL
+/// system field every table has, which the model's field lists do not carry.
+/// A relation to `T.SystemId`, a `CalcFormula` on `T.SystemCreatedAt` and a
+/// column `Rec.SystemId` are references (the census counts them resolved),
+/// never "names no field".
+#[test]
+fn system_fields_are_never_no_field() {
+    let d = r12_ws(&[(
+        "s.al",
+        "table 50700 \"SF Tab\"\n{\n    fields { field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\ntable 50701 \"SF Rel\"\n{\n    fields\n    {\n        field(1; R; Guid) { TableRelation = \"SF Tab\".SystemId; }\n        field(2; M; DateTime) { FieldClass = FlowField; CalcFormula = max(\"SF Tab\".SystemCreatedAt); }\n    }\n    keys { key(PK; R) { } }\n}\npage 50702 \"SF Page\"\n{\n    SourceTable = \"SF Tab\";\n    layout { area(Content) { field(C1; Rec.SystemId) { } } }\n}\n",
+    )]);
+    let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
+        .args(["--field-census", d.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let p = &v["declaredReferencesByRole"]["primary"];
+    assert_eq!(
+        p["noField"], 0,
+        "no system-field row is 'names no field': {p}"
+    );
+    assert_eq!(
+        p["resolved"], 3,
+        "the three system-field rows are references: {p}"
     );
 }
 

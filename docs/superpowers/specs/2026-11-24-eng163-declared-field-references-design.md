@@ -462,8 +462,8 @@ a field a maybe (`Unsure::holds`), the asked field `namespace-not-decided` in `j
 | Link target (`RunObject` page) | H L:`values_of` the link's arm · (p), (o) | H L:`every_build_sets` · (p) whole-value, sibling arms | H `linked_page` · (p) in every workspace; †[r11] an uncertain page is a candidate · (q2) | H `find_page` + `by_namespace` · (p) qualified spellings, (q2) | H †[r12] `find_page` keeps visible pages (as above) | — | H `find_page` by number · (p) `page N`, (x2); quoted digits C (AL0806) | C `spelled` → `Unread` → `linked-page-not-resolved` · (c2) | H `linked_page` · (p), (o) |
 | Part target | — split parts give one target per arm | — | H `holds` · (s) | H `ObjRef::unquoted` + `find_page` · (p2) | H `find_page` (as above) | — | **W** (grammar): tree-sitter-al `88bb6871` parses `part(X; 50162)` as an ERROR that swallows the NEXT object, though alc compiles it (probe r11b-part-number); tree-sitter-al #51, the resolver's `ObjRef::unquoted` reads digits once it parses | — trivia | H split parts · `DR` fixture |
 | Linked page's `SourceTable` | H the page's rows · (p) | H its `host_absent` · (p) | H `holds` · (s) | H †[r11] P: rows for every page with a `SourceTable`, read in its own namespace · (q1), `review_r11_probes`; C †[r12] a symbol-only page (no `using` list): its own namespace not known (`ctx_of`) · r12-sym | H `Tables::lookup` · r12-vis by the same lookup | — | H as host · (x2) | C `spelled` → `Unread` · (c3) | H `linked-page-differs-by-arm` · (p) |
-| Dotted segment (target table) | — a row per arm | — | H `readings` + `holds` · (s), (z) | H †[r10] `lookup_name` qualifier · (v1), (n) qualified forms, fixture respellings; †[r15] a Moved/Removed copy (its file in an `#if` arm, so its namespace not known) beside a live one: the resolver's "gone" rule (`TableScope::retain_live`) before the tiers · `review_r15_moved_table` | H `Tables::lookup` · r12-vis by the same lookup | H `ObjRef::token` · (n), `review_r9_probes` | H `lookup_name` a name only (AL0107) · (z) | — trivia | — a row per arm |
-| Formula source / relation field (last segment) | — a row per arm | — | H `holds` · (s) | — | H `fields_named` · r12-fvis by the same check | H `field_key` · (n) | — | — | — |
+| Dotted segment (target table) | — a row per arm | — | H `readings` + `holds` · (s), (z) | H †[r10] `lookup_name` qualifier · (v1), (n) qualified forms, fixture respellings; †[r15] a Moved/Removed copy (its file in an `#if` arm, so its namespace not known) beside a live one: the resolver's "gone" rule (`TableScope::retain_live`) before the tiers · `review_r15_moved_table`; C the only table of the name, its declaration in an `#if` arm (namespace not known): `namespace-not-decided`, since another build may lack it (`by_namespace`'s unknown-namespace hit) · `review_r15_moved_table` (`R2`), census r15 (8 rows) | H `Tables::lookup` · r12-vis by the same lookup | H `ObjRef::token` · (n), `review_r9_probes` | H `lookup_name` a name only (AL0107) · (z) | — trivia | — a row per arm |
+| Formula source / relation field (last segment) | — a row per arm | — | H `holds` · (s); †[r15] an AL system field (`SystemId`, `SystemCreatedAt`, …) every table has but no field list carries: present (`is_system_field`, the model's `SYSTEM_FIELDS`) · `system_fields_are_never_no_field` | — | H `fields_named` · r12-fvis by the same check | H `field_key` · (n) | — | — | — |
 | `where` field (filter left side) | — a row per arm | — | H `holds` · (s) | — | H `fields_named` (as above) | H `field_key` · (n) | — | — | — |
 | Key field (relation to a table alone) | C †[r11] `primary_key` on a conditional key (L:`key_members` flag, `ModelKey::conditional`; †[r12] every key of an object in an arm) → `relation-key-field-not-decided` · (q6), r12 `t1.al` | — | H `holds` · (s) | as its table (dotted segment) | as its table | H `field_key` · (n) | — | — | C †[r11] as Conditional · (q6) |
 | `field(X)` value (host field) | — the value is the linking page's host field, read as the host (a bare name in an arm: the bare-name row) | H the host · (y) | H `holds` · (s) | — | H as the host | — | — | — | H the host · (m) |
@@ -596,6 +596,18 @@ Round 15 (Fable r15, `adv-r15/i1.al`; the CDO census sample):
   the resolver's own "gone" rule before the namespace tiers (one definition,
   `TableScope::retain_live`, which `SymbolTable` uses too): a Moved/Removed object gives way to
   a live one of the name (`review_r15_moved_table`).
+- **Kept as candidates** (owner's coordinator decision, 2026-11-28): a table or page that is the
+  only one of its name but whose namespace is not known because its declaration (its namespace
+  line, or the whole object) sits in an `#if not CLEAN…` arm stays `namespace-not-decided`, even
+  with every package loaded: in the other build the object may not exist, so the single hit is
+  not proof. On the CDO baseline this is 8 dependency rows after r15 (Microsoft source: 5
+  CalcFormula, 2 TableRelation, 1 RunPageLink).
+- **System fields are fields** (found by the census: the moved-table fix turned 2 relations
+  `"Reason Code".SystemId` from candidates into "names no field"). The tables' field lists do
+  not carry the AL system fields every table has; a reference to one (`SystemId`,
+  `SystemCreatedAt`, `SystemCreatedBy`, `SystemModifiedAt`, `SystemModifiedBy`: the model's
+  one list `SYSTEM_FIELDS`) now counts as present (`is_system_field` in `holds` and
+  `has_field`), so it is never a wrong "no field".
 
 ## 5. Output
 

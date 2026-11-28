@@ -2843,6 +2843,12 @@ is not a read, a `TableRelation` target is not a write.
   The generated test adds q17 (a file under the pragma); `review_r15_probes` holds Fable's
   `i1.al` with restore and inside variants, `review_r15_moved_table` a moved copy and its live
   twin in two apps.
+- **AL system fields are fields.** The census after the moved-table fix showed two relations
+  `"Reason Code".SystemId` turn from candidates into "names no field": the tables' field lists
+  do not carry the system fields every table has. A reference to `SystemId`,
+  `SystemCreatedAt`, `SystemCreatedBy`, `SystemModifiedAt` or `SystemModifiedBy` (the model's
+  `SYSTEM_FIELDS`) now counts as present. A table whose only copy is declared in an `#if` arm
+  stays a `namespace-not-decided` candidate (the other build may lack it).
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for
