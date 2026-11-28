@@ -1987,7 +1987,8 @@ by Fable).
   - a parameter, by-var or by-value, a RecordRef included;
   - a `Rec` the platform loaded: the existing page and table trigger rule, now with the page's
     record-change triggers `OnModifyRecord`, `OnInsertRecord` and `OnDeleteRecord` (they run on the current
-    record and the platform writes it after; the same list also feeds d3's and d37's trigger checks, so
+    record, and the platform then writes it, inserts it or deletes it; the same list also feeds d3's and
+    d37's trigger checks, so
     those three triggers stop being findings there too), a report or XMLport dataitem's
     `OnAfterGetRecord` (the fetched row), a page's `OnNewRecord` (a new, initialised record). Those two are
     not in d37's trigger rule (the platform does not persist them);
