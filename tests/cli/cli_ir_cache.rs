@@ -1389,6 +1389,59 @@ fn the_engine_child_reports_start_and_end() {
     assert_eq!(lines[1]["pid"], starts[0]["pid"], "its own end line");
 }
 
+/// TLS-167: an engine child whose resident state is slow to free (the `slow-drop` test hook,
+/// a value that sleeps 5 s in `Drop`, standing in for a 4.7 GB model) still shuts down
+/// gracefully inside a 1.5 s shutdown deadline, and writes its report's end line: it exits
+/// without dropping that state. Before the fix the child answered the shutdown, began the
+/// drop, and was killed at the deadline with no end line (the cdo-gate failure "start without
+/// end").
+///
+/// Discrimination proof (2026-11-28): `std::mem::forget(engine)` in `run_engine_host`
+/// replaced by `drop(engine)` (the old drop-before-end order) fails this test in 1.93 s with
+/// `ShutdownReport { graceful: false, status: Some(ExitStatus(unix_wait_status(9))) }` (killed
+/// at the deadline); restored, it passes in 0.60 s.
+#[test]
+fn a_slow_to_free_engine_child_shuts_down_with_its_end_line() {
+    use al_sem::engine::host::front::{EngineFront, FrontConfig};
+    use al_sem::wire::Outcome;
+    let f = fixture();
+    let rep = f.root.with_extension("jsonl");
+    let alsem = env!("CARGO_BIN_EXE_alsem");
+    let ws = f.ws.to_str().unwrap();
+    let argv = ["explain", ws, "--routine", "Run", "--format", "json"];
+    let params = Command::new(alsem)
+        .args(["engine-ask", "--params", "--"])
+        .args(argv)
+        .output()
+        .unwrap();
+    assert!(params.status.success(), "{params:?}");
+    let params = serde_json::from_slice(&params.stdout).unwrap();
+    let mut cfg = FrontConfig::new(alsem, &f.ws);
+    cfg.shutdown_deadline = std::time::Duration::from_millis(1500);
+    for (k, v) in [
+        ("RUST_LOG", "off".as_ref()),
+        ("XDG_CACHE_HOME", f.xdg.as_os_str()),
+        ("ALSEM_IR_CACHE", "on".as_ref()),
+        ("ALSEM_IR_CACHE_DIR", f.root.as_os_str()),
+        ("ALSEM_IR_CACHE_REPORT", rep.as_os_str()),
+        ("ALSEM_ENGINE_TEST_HOOK", "slow-drop:5000".as_ref()),
+    ] {
+        cfg.env.push((k.into(), std::ffi::OsStr::to_os_string(v)));
+    }
+    let mut front = EngineFront::new(cfg).unwrap();
+    let answer = front.ask(params);
+    assert!(
+        matches!(answer.outcome, Outcome::Cli { .. }),
+        "{:?}",
+        answer.outcome
+    );
+    let shut = front.shutdown();
+    assert!(shut.graceful, "{shut:?}");
+    assert!(shut.status.is_some_and(|s| s.success()), "{shut:?}");
+    let lines = report(&rep);
+    assert!(end_counter(&lines, "eligible_files") > 0, "{lines:?}");
+}
+
 /// `perf_trace`'s `ALSEM_TRACE_EXIT_AFTER` exits from a span guard, past the `main`'s drop;
 /// it writes the end line itself.
 #[test]

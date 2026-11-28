@@ -4451,6 +4451,18 @@ mod engine {
             estimate_floor: h.estimate_floor,
             ..HostEngine::default()
         };
+        #[cfg(any(feature = "engine-test-hooks", debug_assertions))]
+        let engine = {
+            use al_sem::engine::host::test_hooks::{Hook, SleepOnDrop, from_env};
+            let slow_drop = match from_env() {
+                Some(Hook::SlowDrop(ms)) => Some(SleepOnDrop(std::time::Duration::from_millis(ms))),
+                _ => None,
+            };
+            HostEngine {
+                _slow_drop: slow_drop,
+                ..engine
+            }
+        };
         let mut config = al_sem::engine::host::child::ServeConfig {
             idle_timeout,
             stderr_marks: true,
@@ -4460,7 +4472,15 @@ mod engine {
             config.idle_grace = std::time::Duration::from_millis(ms);
         }
         let stdin = std::io::BufReader::new(std::io::stdin());
-        match serve_with(&engine, stdin, std::io::BufWriter::new(out), config) {
+        let served = serve_with(&engine, stdin, std::io::BufWriter::new(out), config);
+        // TLS-167: leaked on purpose. Freeing a big resident model takes seconds (~8 s for
+        // 4.7 GB on CDO) that the OS would spend at exit anyway; dropping it here delayed
+        // `main`'s exit work (the IR cache report's end line, the trace's peaks and flush) past
+        // the front end's shutdown deadline, which then killed the child. Every exit of `serve`
+        // returns through here: shutdown, end of input (a closed or gone parent), idle exit, an
+        // error. The child's output folder needs no drop (the front end owns and removes it).
+        std::mem::forget(engine);
+        match served {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 let _ = writeln!(std::io::stderr(), "al-sem: engine-host: {e}");
@@ -4494,6 +4514,10 @@ mod engine {
         idle_timeout_secs: Option<u64>,
         estimate_per_al_byte: Option<u64>,
         estimate_floor: Option<u64>,
+        /// TLS-167's test hook (`slow-drop:<ms>`): a value as slow to free as
+        /// a big resident model.
+        #[cfg(any(feature = "engine-test-hooks", debug_assertions))]
+        _slow_drop: Option<al_sem::engine::host::test_hooks::SleepOnDrop>,
     }
 
     impl HostEngine {
