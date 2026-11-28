@@ -1995,6 +1995,10 @@ fn answers(
 ///   page's `protected var` over a host field in an arm: the host's field
 ///   `host-field-differs-by-arm`, the variable's table a candidate (its type
 ///   is not visible from the extension: `variable-type-not-resolved`).
+/// - Fable r14: (q15) a table renamed per `#if` arm, a page per arm by its
+///   arm's name: both columns are matches; (q16) two different table
+///   extensions in `#if`/`#else` sharing a field number (`V` in the first or
+///   the second): both asks `host-field-differs-by-arm`.
 /// - (d) a row confirmed in the completed workspace is still there (confirmed
 ///   or a candidate) with the package missing: nothing the package could
 ///   hold drops a true reference ((c) starts from the loaded answers, (s) from
@@ -2182,6 +2186,17 @@ fn answers(
 /// DISCRIMINATION P52 (declared dependencies): break: `RefCtx::sees_directly`
 /// always true: `review_r13_transitive_visibility` fails (the global's column
 /// dropped); reverted, passes.
+///
+/// Review Fable r14 (2026-11-28; each break alone, checked with `grep -c`,
+/// reverted; `git diff` shows none left):
+/// DISCRIMINATION P53 (every copy's name): break: `Tables::new` indexes no
+/// other copy's name: fails, (q15) one column of two in every workspace, and
+/// `review_r14_probes` (`n1.al`: 3 references instead of 5, Fable's count);
+/// reverted, passes.
+/// DISCRIMINATION P54 (twins whichever extension): break: a twin only from
+/// the same extension again: fails, (q16) with `V` second in every
+/// workspace (6 violations), and `review_r14_probes` (`x2.al`); reverted,
+/// passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -2928,6 +2943,68 @@ fn generated_workspaces_keep_the_invariants() {
         q10.1,
         f = q10.2
     );
+    // (q15) a table renamed per `#if` arm (one id, `ZRA` / `ZRB`; Fable r14
+    // finding 1, `n1.al`): a page per arm reads its arm's name, and each
+    // column `Rec.Code` is a match, whichever name the lookups indexed.
+    i += 1;
+    let q15 = (format!("ZRP{i}"), format!("ZRA{i}"), format!("ZRB{i}"));
+    let n = g.num();
+    let table = |name: &str| {
+        format!(
+            "table {n} \"{name}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; Code; Code[10]) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n"
+        )
+    };
+    let page = |name: &str, pn: i64| {
+        format!(
+            "page {pn} \"{}\"\n{{\n    SourceTable = \"{name}\";\n    layout {{ area(Content) {{ field(\"ZK{i}\"; Rec.Code) {{ }} }} }}\n}}\n",
+            q15.0
+        )
+    };
+    let pn = g.num();
+    g.base += &format!(
+        "#if X\n{}#else\n{}#endif\n\n#if X\n{}#else\n{}#endif\n\n",
+        table(&q15.1),
+        table(&q15.2),
+        page(&q15.1, pn),
+        page(&q15.2, pn)
+    );
+    g.asks.push(q15.1.clone());
+    g.ask_numbers.insert(q15.1.clone(), n);
+    // (q16) two DIFFERENT table extensions in `#if`/`#else` give the host `V`
+    // and `W` under one number (Fable r14 finding 2, `x2.al`), `V` in the
+    // first or the second: both asks of the global's `V.HasValue` are
+    // `host-field-differs-by-arm`.
+    let mut q16s: Vec<(String, String, String, String)> = Vec::new();
+    for v_first in [true, false] {
+        i += 1;
+        let q = (
+            format!("ZYP{i}"),
+            format!("ZYH{i}"),
+            format!("ZYG{i}"),
+            format!("ZV{i}"),
+        );
+        g.table(false, &q.1, &[]);
+        g.table(false, &q.2, &["HasValue"]);
+        let (n1, n2, nf) = (g.num(), g.num(), g.num());
+        let (a, b) = if v_first {
+            (q.3.clone(), format!("ZW{i}"))
+        } else {
+            (format!("ZW{i}"), q.3.clone())
+        };
+        g.base += &format!(
+            "#if X\ntableextension {n1} \"ZYA{i}\" extends \"{h}\"\n{{\n    fields {{ field({nf}; \"{a}\"; Media) {{ }} }}\n}}\n#else\ntableextension {n2} \"ZYB{i}\" extends \"{h}\"\n{{\n    fields {{ field({nf}; \"{b}\"; Media) {{ }} }}\n}}\n#endif\n\n",
+            h = q.1
+        );
+        let n = g.num();
+        g.base += &format!(
+            "page {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{}\";\n}}\n\n",
+            q.0,
+            q.1,
+            q.2,
+            v = q.3
+        );
+        q16s.push(q);
+    }
     // (q11) a table extension gives the host `V` under a number another arm's
     // field `W` shares (sol r13 finding 2, Fable r13 finding 1, `x1.al`): as
     // two whole fields in `#if`/`#else`, or as one split header; `V` first or
@@ -3598,6 +3675,20 @@ fn generated_workspaces_keep_the_invariants() {
             bad.push(format!("(q8) {label}: {got:?}, want namespace-not-decided"));
         }
         let arms = Some("host-field-differs-by-arm");
+        // (q15) a table renamed per arm: both arms' columns are matches.
+        let got = on(&q15.1, q15.0.clone());
+        if got != [None, None] {
+            bad.push(format!("(q15) {label}: {got:?}, want [None, None]"));
+        }
+        // (q16) two different extensions' fields under one number.
+        for q in &q16s {
+            for (t, f) in [(&q.2, "HasValue"), (&q.1, q.3.as_str())] {
+                let got = on_f(t, f, q.0.clone());
+                if got != [arms] {
+                    bad.push(format!("(q16) {label} ({t}, {f}): {got:?}, want {arms:?}"));
+                }
+            }
+        }
         // (q11) every name of a number an extension declares in two arms.
         for q in &q11s {
             for (t, f) in [(&q.2, "HasValue"), (&q.1, q.3.as_str())] {
@@ -4227,6 +4318,154 @@ fn review_r13_probes() {
     let p = touches(d.path(), "T Glob", "HasValue", &[]);
     assert_eq!(by_holder(&p), [hc("C1"), hc("C2")], "{p}");
 }
+
+/// Fable r14's probes (`/work/.al-sem/tools-notes/eng163/adv-r14/`, each
+/// compiling with alc 18.0.41 in both builds):
+/// - `n1.al`: a table named `"New Name"` in one arm and `"Old Name"` in the
+///   other (one id), with a page and a relation per arm by each name and a
+///   page by number: all five references are matches, and either name
+///   selects the table.
+/// - `n2.al`: a table extension of the renamed table: the global's column
+///   is `host-field-differs-by-arm` (it answered right before r14 too).
+/// - `x2.al`: two different extensions in `#if`/`#else` sharing a field
+///   number: both asks of the column `Other.HasValue` are candidates.
+#[test]
+fn review_r14_probes() {
+    let arms = "host-field-differs-by-arm";
+    let by_holder = |p: &Value| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> =
+            r12_rows(p).into_iter().map(|(_, h, _, c)| (h, c)).collect();
+        v.sort();
+        v
+    };
+    let m = |h: &str| (h.to_string(), String::new());
+    let hc = |h: &str| (h.to_string(), arms.to_string());
+    let d = r12_ws(&[("n1.al", R14_N1)]);
+    for t in ["50100", "New Name", "Old Name"] {
+        let p = touches(d.path(), t, "Code", &[]);
+        assert_eq!(
+            by_holder(&p),
+            [m("C1"), m("C1"), m("D1"), m("R"), m("R")],
+            "{t}: {p}"
+        );
+    }
+    let d = r12_ws(&[("n2.al", R14_N2)]);
+    let p = touches(d.path(), "N Glob", "HasValue", &[]);
+    assert_eq!(by_holder(&p), [hc("C1")], "{p}");
+    let d = r12_ws(&[("x2.al", R14_X2)]);
+    let p = touches(d.path(), "Y Glob", "HasValue", &[]);
+    assert_eq!(by_holder(&p), [hc("C1")], "{p}");
+    let p = touches(d.path(), "Y Host", "Other", &[]);
+    assert_eq!(by_holder(&p), [hc("C1")], "{p}");
+}
+
+/// Fable r14's probe `n1.al`.
+const R14_N1: &str = r#"#if X
+table 50100 "New Name"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+#else
+table 50100 "Old Name"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+#endif
+#if X
+page 50101 "N Page"
+{
+    SourceTable = "New Name";
+    layout { area(Content) { field(C1; Rec.Code) { } } }
+}
+#else
+page 50101 "N Page"
+{
+    SourceTable = "Old Name";
+    layout { area(Content) { field(C1; Rec.Code) { } } }
+}
+#endif
+table 50102 "N Rel"
+{
+    fields
+    {
+#if X
+        field(1; R; Code[20]) { TableRelation = "New Name".Code; }
+#else
+        field(1; R; Code[20]) { TableRelation = "Old Name".Code; }
+#endif
+    }
+}
+page 50103 "N Num"
+{
+    SourceTable = 50100;
+    layout { area(Content) { field(D1; Rec.Code) { } } }
+}
+"#;
+
+/// Fable r14's probe `n2.al`.
+const R14_N2: &str = r#"#if X
+table 50100 "New Name"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+tableextension 50103 "N Ext" extends "New Name"
+{
+    fields { field(50103; Pic; Media) { } }
+}
+#else
+table 50100 "Old Name"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+#endif
+table 50101 "N Glob"
+{
+    fields { field(1; Code; Code[20]) { } field(2; HasValue; Boolean) { } }
+    keys { key(PK; Code) { } }
+}
+page 50102 "N Page"
+{
+    SourceTable = 50100;
+    layout { area(Content) { field(C1; Pic.HasValue) { } } }
+    var
+        Pic: Record "N Glob";
+}
+"#;
+
+/// Fable r14's probe `x2.al`.
+const R14_X2: &str = r#"table 50100 "Y Host"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+table 50101 "Y Glob"
+{
+    fields { field(1; Code; Code[20]) { } field(2; HasValue; Boolean) { } }
+    keys { key(PK; Code) { } }
+}
+#if X
+tableextension 50103 "Y Ext A" extends "Y Host"
+{
+    fields { field(50103; Pic; Media) { } }
+}
+#else
+tableextension 50104 "Y Ext B" extends "Y Host"
+{
+    fields { field(50103; Other; Media) { } }
+}
+#endif
+page 50102 "Y Page"
+{
+    SourceTable = "Y Host";
+    layout { area(Content) { field(C1; Other.HasValue) { } } }
+    var
+        Other: Record "Y Glob";
+}
+"#;
 
 /// Fable r13's probe `x1.al`.
 const R13_X1: &str = r#"table 50100 "X Host"

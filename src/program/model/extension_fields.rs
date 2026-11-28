@@ -12,8 +12,8 @@
 //! table's existing fields and grows as fields are appended). Because objects are
 //! walked in al-sem's deterministic ingestion order, two extensions colliding on
 //! a field number resolve identically on both sides: the FIRST-ingested wins.
-//! One exception: the arms' names of ONE split field header in one extension
-//! (conditional fields sharing a number, ENG-163) all merge.
+//! One exception (ENG-163): a conditional field (only some builds declare it)
+//! whose number only conditional fields hold, under other names, merges too.
 
 use super::workspace::{ModelEntities, ModelField, ModelKey};
 use crate::engine::ids::{encode_field_id, encode_table_id};
@@ -82,10 +82,6 @@ pub fn merge_extension_fields(
             *n - 1
         })
         .collect();
-    // Per extension id (across its `#if` copies, one row each): the numbers it
-    // added as conditional fields, which a later arm's name may share.
-    let mut split_by_ext: std::collections::HashMap<String, HashSet<i64>> =
-        std::collections::HashMap::new();
     for (row, object) in objects.iter().enumerate() {
         if object.object_type != "TableExtension" {
             continue;
@@ -141,29 +137,27 @@ pub fn merge_extension_fields(
             .collect();
 
         let ext_fields = workspace.tables[ext_idx].fields.clone();
-        // ENG-163 (sol r13, finding 2): a split field header gives one
-        // conditional field per arm's name under one number (the lowerer's
-        // `split_header_names`), and an extension declared once per arm gives
-        // one row per copy; each name merges, so a name only a later arm
-        // declares reaches the base too. Only a number THIS extension (any of
-        // its copies) added as a conditional field takes a twin; a number the
-        // base or another extension holds is still first-wins.
-        let split_here = split_by_ext.entry(object.id.clone()).or_default();
+        // ENG-163 (sol r13 finding 2, Fable r13 finding 1, Fable r14 finding
+        // 2): fields only some builds declare may share a number across
+        // `#if` arms (a split header's names, two whole fields, an extension
+        // declared once per arm, two different extensions in `#if`/`#else`).
+        // A conditional field whose number only conditional fields hold, under
+        // other names, merges as a twin, whichever object declared them; a
+        // number an unconditional field holds is still first-wins.
         for field in ext_fields {
-            // A twin under another NAME only (two copies naming it alike are
-            // one field).
+            let held: Vec<&ModelField> = workspace.tables[base_idx]
+                .fields
+                .iter()
+                .filter(|f| f.field_number == field.field_number)
+                .collect();
             let split_twin = field.conditional
-                && split_here.contains(&field.field_number)
-                && !workspace.tables[base_idx].fields.iter().any(|f| {
-                    f.field_number == field.field_number
-                        && al_syntax::fold_identifier(&f.name)
-                            == al_syntax::fold_identifier(&field.name)
+                && !held.is_empty()
+                && held.iter().all(|f| f.conditional)
+                && !held.iter().any(|f| {
+                    al_syntax::fold_identifier(&f.name) == al_syntax::fold_identifier(&field.name)
                 });
             if existing.contains(&field.field_number) && !split_twin {
                 continue;
-            }
-            if field.conditional {
-                split_here.insert(field.field_number);
             }
             let merged = ModelField {
                 id: encode_field_id(&base_table_id, field.field_number),

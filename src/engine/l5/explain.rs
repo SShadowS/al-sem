@@ -1020,12 +1020,22 @@ pub(crate) fn find_field<'m>(
     };
     let number: Option<i64> = field.trim().parse().ok();
     let want = field.trim().fold_identifier();
-    let Some(mf) = mt
-        .fields
-        .iter()
-        .find(|f| f.name.fold_identifier() == want)
-        .or_else(|| number.and_then(|n| mt.fields.iter().find(|f| f.field_number == n)))
-    else {
+    let in_copy = |c: &'m ModelTable| {
+        c.fields
+            .iter()
+            .find(|f| f.name.fold_identifier() == want)
+            .or_else(|| number.and_then(|n| c.fields.iter().find(|f| f.field_number == n)))
+    };
+    // ENG-163 (Fable r14 finding 1): a field only another `#if` copy of the
+    // table declares (the index keeps one copy per id).
+    let Some(mf) = in_copy(mt).or_else(|| {
+        model
+            .workspace
+            .tables
+            .iter()
+            .filter(|c| !c.is_extension_stub && c.id == mt.id && !std::ptr::eq(*c, mt))
+            .find_map(in_copy)
+    }) else {
         return Err((
             json!({ "kind": "field-not-found", "table": mt.name, "field": field }),
             format!("explain: table '{}' has no field '{field}'", mt.name),

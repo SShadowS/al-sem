@@ -473,6 +473,30 @@ impl<'m> Tables<'m> {
             by_name.entry(field_key(&t.name)).or_default().push(t);
             by_number.entry(t.table_number).or_default().push(t);
         }
+        // A table declared once per `#if` arm may be named otherwise in another
+        // copy (`"New Name"` / `"Old Name"`, Fable r14 finding 1): each copy's
+        // name finds the one indexed copy of its id too (its fields are read
+        // across copies by `Unsure::copies`).
+        let mut other_names: Vec<(String, &ModelTable)> = Vec::new();
+        for t in model
+            .workspace
+            .tables
+            .iter()
+            .filter(|t| !t.is_extension_stub)
+        {
+            if let Some(&chosen) = by_id.get(t.id.as_str())
+                && !chosen.is_extension_stub
+                && field_key(&t.name) != field_key(&chosen.name)
+            {
+                other_names.push((field_key(&t.name), chosen));
+            }
+        }
+        for (k, chosen) in other_names {
+            let list = by_name.entry(k).or_default();
+            if !list.iter().any(|x| x.id == chosen.id) {
+                list.push(chosen);
+            }
+        }
         // Each extension's base, by (app, extension number): a stub whose base
         // is not loaded names something the engine cannot see. The base is
         // typed like any `extends` target (digits a number, Fable r10).

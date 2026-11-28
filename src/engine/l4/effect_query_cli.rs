@@ -1103,11 +1103,19 @@ fn resolve_table_selector_in(
             None
         };
     let want = selector.fold_identifier();
+    // ENG-163 (Fable r14 finding 1): a table declared once per `#if` arm may
+    // be named otherwise in another copy; any copy's name selects the id.
+    let named: std::collections::HashSet<&str> = tables
+        .iter()
+        .filter(|t| !t.is_extension_stub && t.name.fold_identifier() == want)
+        .map(|t| t.id.as_str())
+        .collect();
     let mut hits: Vec<&&crate::program::model::workspace::ModelTable> = real_by_id
         .values()
         .filter(|t| {
             number.is_some_and(|n| !t.is_extension_stub && t.table_number == n)
                 || t.name.fold_identifier() == want
+                || (!t.is_extension_stub && named.contains(t.id.as_str()))
         })
         .collect();
     hits.sort_by(|a, b| a.id.cmp(&b.id));
@@ -6597,7 +6605,21 @@ fn render_field_touches(
     };
     let tables = table_by_id_preferring_real(&model.workspace.tables);
     let table = tables[table_ref.id.as_str()];
-    let field = match ft::resolve_field(table, ask.field) {
+    // ENG-163 (Fable r14 finding 1): a field only another `#if` copy of the
+    // table declares (the index keeps one copy per id) is asked too.
+    let other_copy = || {
+        model
+            .workspace
+            .tables
+            .iter()
+            .filter(|t| !t.is_extension_stub && t.id == table.id && !std::ptr::eq(*t, table))
+            .find_map(|t| ft::resolve_field(t, ask.field).ok())
+    };
+    let found = ft::resolve_field(table, ask.field).or_else(|c| match other_copy() {
+        Some(f) if c.is_empty() => Ok(f),
+        _ => Err(c),
+    });
+    let field = match found {
         Ok(f) => f,
         Err(candidates) => {
             let res: Resolution<()> = if candidates.is_empty() {

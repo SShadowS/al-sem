@@ -2818,6 +2818,16 @@ is not a read, a `TableRelation` target is not a write.
   (an inherited `protected var`); `review_r12_probes` adds `t1.al` reversed and `Today`;
   `review_r13_probes` holds Fable's `x1.al`, `p1.al` and `t1-rev.al`;
   `review_r13_transitive_visibility` is a four-app workspace.
+- **Review Fable r14.** Two silent wrong answers, fixed as classes:
+  - A table renamed per `#if` arm (one id, two names): a reference by the name of the copy the
+    lookups did not index was missing, with no candidate, and `--table` by that name matched no
+    table. Every copy's name now finds the table, and `query touches --field` and `explain
+    --field` also find a field only another copy declares.
+  - Two different table extensions in `#if`/`#else` sharing a field number: the merge kept the
+    first one's name only. A conditional field whose number only conditional fields hold merges
+    too, whichever extension declared it (shared model).
+  The generated test adds q15 (a table renamed per arm) and q16 (two extensions, either order);
+  `review_r14_probes` holds Fable's `n1.al`, `n2.al` and `x2.al`.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for
