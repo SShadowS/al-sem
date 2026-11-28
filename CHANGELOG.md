@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-167: the engine child exits without freeing its model, so a shutdown keeps its report)
+
+- **The failure.** The ENG-139 + TLS-166 landing's cdo-gate (2026-11-28) passed `output_cdo`'s
+  22 tests, then failed `ir-cache-report-check` with "start without end": the `alsem
+  engine-host` child of `output_cdo`'s shared `alsem mcp` server had no end line. Its RSS fell
+  from 4,756 to 1,652 MiB over about 8 s after the shutdown, then it was gone.
+- **The cause.** `EngineFront::shutdown` sends `session/shutdown`, waits at most
+  `SHUTDOWN_DEADLINE` (10 s) for the child to exit, then kills it. The child answered, then
+  `run_engine_host` returned and dropped its engine, freeing the whole resident model, and only
+  after that did `main`'s guard write the IR cache report's end line (and the trace's peaks and
+  flush). A teardown longer than the time left was killed, and the end line was lost. Earlier
+  gates passed only because the teardown fit. This hit every shutdown of a big model, through
+  `alsem mcp` and the LSP alike: counted as not graceful, its report lost, and seconds spent
+  freeing memory the OS reclaims at exit anyway.
+- **The fix.** `run_engine_host` leaks its engine on purpose (`std::mem::forget`) once `serve`
+  returns, so `main`'s exit work runs at once. Every way `serve` ends passes there: the
+  shutdown, end of input (a closed or gone parent), the idle exit, an error. Nothing else is
+  skipped: the engine's state does no work when dropped (its output folder belongs to the
+  front end, which removes it), and the report and trace guards still drop in `main`. The front
+  end's 10 s deadline stays as the guard against a hung child. `alsem mcp` holds no model; its
+  pool shutdown now simply finds each child gone sooner.
+- **The test.** `cli::cli_ir_cache::a_slow_to_free_engine_child_shuts_down_with_its_end_line`:
+  a child whose engine also holds a value that sleeps 120 s when dropped (a new
+  `ALSEM_ENGINE_TEST_HOOK` value, `slow-drop:<ms>`, compiled only into debug and
+  `engine-test-hooks` builds like the other hooks) shuts down gracefully under a 30 s deadline
+  and writes its end line. The deadline is generous so a debug child under suite load never
+  misses it, since a miss reads like the bug (Fable r1). With the old drop restored it fails
+  (killed at the deadline, after 30 s).
+
 ### Fixed (TLS-163: perf-bounds' batch write check judged the host's cache, not the check)
 
 - **The failure.** `perf_bounds::batch_write_check_is_not_quadratic` timed `check_write_sets`
