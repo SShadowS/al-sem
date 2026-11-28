@@ -2012,7 +2012,7 @@ by Fable).
   extension, a field expression, `CurrPage.SetRecord`, a loop's next pass) and was reverted. The exact,
   entry-order answer is ENG-240, with those shapes as its fixtures.
 - **Load signals, for both detectors:**
-  - one load summary per run replaces the 3-hop bound on wrapper chains (CDO's `FindTemplate` load is 4
+  - one load summary per run replaces the 3-hop bound on wrapper chains (a CDO wrapper chain loads 4
     calls deep): a worklist over by-var bindings and procedures called on a record, cycle-safe, no depth
     guess;
   - a table procedure called ON a record that loads its own `Rec` is a loading call;
@@ -2073,7 +2073,8 @@ by Fable).
       dependency routine makes (ENG-184 (b)).
 
   The one primary d21 left is real (a `CalcFields` of a BLOB on a local never read).
-- **Speed (cdo-speed, f8dcb471 against 2cb55b22, before the rebase):** PASS; instructions build x0.9993, round total x0.9980;
+- **Speed (cdo-speed, f8dcb471 against 2cb55b22, before the rebase and five later code commits:
+  `op_never_runs`, `edge_unknown` and the page rules; the landing's speed phase is the final head's):** PASS; instructions build x0.9993, round total x0.9980;
   peak memory x0.989. The detectors' own cost: the load summary and the global index are each built once
   per run; `analyze` on CDO took 18.5 -> 18.6 s (primary) and 18.7 -> 18.8 s (`--scope all`) in the
   before-after run (one run each, wall time on a loaded host: indicative only).
@@ -2083,7 +2084,7 @@ by Fable).
   helper-load controls (from page procedures, now the page's own `Rec`, to local records in the fixture's new
   codeunit), `cli_implicit_rec_bindings`' d21 control (to `HelperLoadsOther`), and `gap_g16_deep_wrappers`'
   hop-bound control (a load 4 calls deep now loads).
-- **Goldens.** None moved (`scripts/check-goldens` after the rebase onto master: 2418 tests, all passed).
+- **Goldens.** None moved (`scripts/check-goldens` after the rebase onto master: 2423 tests, all passed).
 
 ### Fixed (ENG-177: d11 and d21 need a load that reaches the operation; parens-less record operations in the statement tree)
 

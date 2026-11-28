@@ -383,7 +383,7 @@ codeunit 50167 "G16 DeepFilter"
 /// ENG-179: there is no hop bound any more. One cycle-safe load summary per run
 /// (`detectors::param_loads`) follows a by-var chain to any depth, so a load 4
 /// callee hops down loads the caller's record and d11 stays silent (it used to
-/// fire: the 3-hop bound missed CDO's 4-deep `FindTemplate` chain). The chain
+/// fire: the 3-hop bound missed a 4-deep wrapper chain on CDO). The chain
 /// that never loads (`ModifyAfterDeepFilter`, above) still fires, and a cycle
 /// that never loads is pinned in `cli_d21_record_loaded` (`CycleNoLoad`).
 #[test]

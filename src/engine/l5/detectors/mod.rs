@@ -852,7 +852,7 @@ pub(crate) fn record_loaded_by_call_before(
 /// Whether call site `cs` loads the record variable `var_lc` (lowercased): tier 1, a platform
 /// built-in loader called ON the record; tier 2, a by-var argument into a resolved callee that
 /// loads it; tier 3 (ENG-179), a resolved procedure called ON the record (a table procedure runs
-/// on the caller's record) whose body loads its own `Rec` (`DocumentTemplateLine.FindTemplate(..)`,
+/// on the caller's record) whose body loads its own `Rec` (Base App's
 /// `TransferLine.FindLinesWithItemToPlan(..)`). One call's answer, for
 /// [`record_loaded_by_call_before`] and the path walk ([`may_load`]).
 pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
@@ -955,8 +955,7 @@ fn callee_loads_by_var_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) 
 /// table procedure's own record) -- directly (a recognised `RECORD_LOAD_OPS` op or a tier-1
 /// platform loader call on it), or through resolved callees it hands it to by `var` or calls ON
 /// it, at any depth? ENG-179: one summary per run ([`param_loads`]) replaced the 3-hop bound
-/// (`FindTemplate` -> `FindTemplateLineWithReportID` -> `FindTemplateLineWithCode` ->
-/// `FindMatchingTemplateLine` is 4 deep on CDO). Branching is ignored, as the detectors'
+/// (a wrapper chain on CDO loads 4 calls deep). Branching is ignored, as the detectors'
 /// intraprocedural scan ignores it (`if not R.Get(..) then begin R.Init(); R.Insert(); end`).
 fn callee_loads_param(ctx: &DetectorContext, callee: &ModelRoutine, param_lc: &str) -> bool {
     param_loads(ctx).contains(&(callee.id.clone(), param_lc.to_string()))
@@ -1062,8 +1061,8 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
                     if !takes_by_var(c, b) {
                         continue;
                     }
-                    // Any parameter, a `var RecordRef` included (ENG-179 (r1): CDO's
-                    // `CreateETableFromXML(.., eTableRef, ..)`): the variable list holds every
+                    // Any parameter, a `var RecordRef` included (ENG-179 (r1): a CDO procedure
+                    // taking `var RecordRef` loads through it): the variable list holds every
                     // parameter, the record rows only the record ones.
                     if let Some(p) =
                         c.variables.own().iter().find(|v| {
