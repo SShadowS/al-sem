@@ -1991,7 +1991,8 @@ by Fable).
     d37's trigger checks, so
     those three triggers stop being findings there too), a report or XMLport dataitem's
     `OnAfterGetRecord` (the fetched row), a page's `OnNewRecord` (a new, initialised record). Those two are
-    not in d37's trigger rule (the platform does not persist them);
+    not in d37's trigger rule, which does not list them (a page does write `OnNewRecord`'s record, #272;
+    d37 and d39 disagreeing on it is ENG-242);
   - a load that reaches the operation: the textual signals AND ENG-177's path walk;
   - the caller's `Rec`: a table routine's (#299), a page procedure's (the page's current record), a `TableNo`
     codeunit's `OnRun` (the record handed to `Codeunit.Run`), unless the routine replaced it (`Rec := Other`);
