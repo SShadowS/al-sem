@@ -69,7 +69,7 @@ pub fn detect_d11(
                     skipped_trigger_rec += 1;
                     continue;
                 }
-                Some(NoLoadNeeded::Loaded) => continue,
+                Some(NoLoadNeeded::Loaded | NoLoadNeeded::NeverRuns) => continue,
                 Some(NoLoadNeeded::CallerOwned) => {
                     skipped_caller_owned_rec += 1;
                     continue;

@@ -114,13 +114,62 @@ page 50521 "R Card"
     begin
         Rec.TestField(V);
         OpenCheck();
+        OpenCopy();
+        SharedCheck();
+        Rec.FindFirst();
+        LoadedCheck();
     end;
 
-    // Reported (sol r1): a page procedure `OnOpenPage` reaches has no loaded row either.
+    // Reported (sol r1): a page procedure only `OnOpenPage` calls has no loaded row either.
     local procedure OpenCheck()
     begin
         Rec.TestField(V);
     end;
+
+    // Reported (sol r2): nor has a copy of its `Rec`.
+    local procedure OpenCopy()
+    var E: Record "R Entry";
+    begin
+        E := Rec;
+        E.TestField(V);
+    end;
+
+    // Silent (sol r2): `OnOpenPage` calls it, but an action does too (the page's row).
+    local procedure SharedCheck()
+    begin
+        Rec.TestField(V);
+    end;
+
+    // Silent (sol r2): `OnOpenPage` loaded `Rec` before the call.
+    local procedure LoadedCheck()
+    begin
+        Rec.TestField(V);
+    end;
+
+    // Silent (sol r2): the copy is of the page's row; `Rec := N` after it does not void it.
+    procedure ReplaceAfter()
+    var
+        E: Record "R Entry";
+        N: Record "R Entry";
+    begin
+        E := Rec;
+        E.TestField(V);
+        Rec := N;
+    end;
+
+    actions
+    {
+        area(Processing)
+        {
+            action(Check)
+            {
+                trigger OnAction()
+                begin
+                    SharedCheck();
+                end;
+            }
+        }
+    }
 
     // Silent for d21 and d11 (sol r1): the record-change triggers run on the page's current record.
     trigger OnModifyRecord(): Boolean
@@ -304,6 +353,14 @@ codeunit 50523 "R Mgt"
     procedure GlobalNever()
     begin
         NeverLoaded.TestField(V);
+    end;
+
+    // Silent (sol r2): a read no path reaches never runs.
+    procedure DeadRead()
+    var C: Record "R Entry";
+    begin
+        exit;
+        C.TestField(V);
     end;
 
     // Silent: a table procedure called on the record loads its `Rec` (ENG-179 (b)).
@@ -522,7 +579,10 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// assignment (a function result too) counted as own evidence fails `AssignFunc`;
 /// `TransferFields` counted as own evidence fails `TransferOwn`. sol r1 (2026-11-28): a page
 /// procedure the page's `OnOpenPage` reaches counted as caller-owned fails `OpenCheck`;
-/// `OnModifyRecord` left out of the platform-loaded page triggers fails `OnModifyRecord`. Each
+/// `OnModifyRecord` left out of the platform-loaded page triggers fails `OnModifyRecord`. sol r2:
+/// the copy rule not asking `only_before_a_row` fails `OpenCopy`; a load before the call ignored
+/// fails `LoadedCheck`; `any` caller in place of `all` fails `SharedCheck`; a `Rec :=` anywhere
+/// in the routine voiding a copy fails `ReplaceAfter`; `NeverRuns` off fails `DeadRead`. Each
 /// restored, passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
@@ -554,6 +614,7 @@ fn d11_and_d21_share_one_record_loaded_answer() {
             "LocalTotal",
             "OnOpenPage",
             "OpenCheck",
+            "OpenCopy",
             "PageReplaced",
             "ReceiverNoLoad",
             "ReplacedRec",

@@ -84,9 +84,48 @@ pub(crate) fn record_may_be_loaded_at(
     ctx: &DetectorContext,
     op: &ModelRecordOperation,
 ) -> bool {
-    let Some(tree) = routine.statement_tree.as_deref() else {
+    let Some(w) = walk_to(routine, ctx, op) else {
         return true;
     };
+    if w.gave_up {
+        return true;
+    }
+    // A load or call on a tracked record the tree does not hold: the walk saw only part of the
+    // routine (Fable r1: a `case` pattern is no leaf).
+    let unseen_op = routine
+        .record_operations
+        .iter()
+        .any(|o| !w.seen.contains(o.id.as_str()) && w.op_effect(o).is_some());
+    let unseen_call = routine
+        .call_sites
+        .iter()
+        .any(|c| !w.seen.contains(c.id.as_str()) && w.vars.iter().any(|v| w.call_may_load(c, v)));
+    if unseen_op || unseen_call {
+        return true;
+    }
+    // Not reached: the operation is not in the tree, or only on a path that has ended.
+    w.at_target.is_none_or(|s| s[0])
+}
+
+/// Whether `op` never runs: the walk found it only on paths that have ended (after an `exit`, a
+/// terminating `Error`, a constant condition's other branch). Not for an operation the tree does
+/// not hold, nor when the walk gave up (sol r2 on ENG-179: an unreachable read was reported).
+pub(crate) fn op_never_runs(
+    routine: &ModelRoutine,
+    ctx: &DetectorContext,
+    op: &ModelRecordOperation,
+) -> bool {
+    walk_to(routine, ctx, op)
+        .is_some_and(|w| !w.gave_up && w.at_target.is_none() && w.seen.contains(op.id.as_str()))
+}
+
+/// The walk over `routine`'s statement tree tracking `op`'s record; `None` with no tree.
+fn walk_to<'a>(
+    routine: &'a ModelRoutine,
+    ctx: &'a DetectorContext<'a>,
+    op: &'a ModelRecordOperation,
+) -> Option<Walk<'a>> {
+    let tree = routine.statement_tree.as_deref()?;
     let target = op.record_variable_name.fold_identifier();
     // The tracked variables: the target, then (closing over whole-variable copies) every variable
     // copied into a tracked one.
@@ -144,24 +183,7 @@ pub(crate) fn record_may_be_loaded_at(
         branch: None,
     };
     w.node(tree, Some(entry), 0);
-    if w.gave_up {
-        return true;
-    }
-    // A load or call on a tracked record the tree does not hold: the walk saw only part of the
-    // routine (Fable r1: a `case` pattern is no leaf).
-    let unseen_op = routine
-        .record_operations
-        .iter()
-        .any(|o| !w.seen.contains(o.id.as_str()) && w.op_effect(o).is_some());
-    let unseen_call = routine
-        .call_sites
-        .iter()
-        .any(|c| !w.seen.contains(c.id.as_str()) && w.vars.iter().any(|v| w.call_may_load(c, v)));
-    if unseen_op || unseen_call {
-        return true;
-    }
-    // Not reached: the operation is not in the tree, or only on a path that has ended.
-    w.at_target.is_none_or(|s| s[0])
+    Some(w)
 }
 
 #[derive(Default)]

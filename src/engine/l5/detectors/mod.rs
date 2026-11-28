@@ -1166,7 +1166,7 @@ pub(crate) fn record_loaded_by_assignment_before(
     ctx: &DetectorContext,
     record_variable_name: &str,
     op_anchor: &PAnchor,
-    owned: &dyn Fn(&str) -> bool,
+    owned: &dyn Fn(&str, &PAnchor) -> bool,
 ) -> bool {
     assigned_from_loaded_var_before(
         routine,
@@ -1187,7 +1187,7 @@ fn assigned_from_loaded_var_before(
     var_lc: &str,
     anchor: &PAnchor,
     depth: u32,
-    owned: &dyn Fn(&str) -> bool,
+    owned: &dyn Fn(&str, &PAnchor) -> bool,
 ) -> bool {
     if depth == 0 {
         return false;
@@ -1223,11 +1223,12 @@ fn variable_proven_loaded_before(
     var_lc: &str,
     anchor: &PAnchor,
     depth: u32,
-    owned: &dyn Fn(&str) -> bool,
+    owned: &dyn Fn(&str, &PAnchor) -> bool,
 ) -> bool {
     // ENG-179: a record whose state is not this routine's own (the caller's `Rec`, a page's
-    // `Rec`, a platform-loaded row, a global its object loads) may be loaded, as a parameter.
-    if is_platform_loaded_trigger_rec(routine, var_lc) || owned(var_lc) {
+    // `Rec`, a platform-loaded row, a global its object loads) may be loaded, as a parameter;
+    // `owned` is asked at the copy (`anchor`), so a `Rec := N` after it does not count (sol r2).
+    if is_platform_loaded_trigger_rec(routine, var_lc) || owned(var_lc, anchor) {
         return true;
     }
     if routine
