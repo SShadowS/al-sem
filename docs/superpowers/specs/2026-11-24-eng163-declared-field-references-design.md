@@ -410,7 +410,7 @@ then also uses (r1's Q5 folded into F2: one home for the formula grammar). The b
 symbol-only app (0 `.al` files, 18 KiB), so CDO loses little; other workspaces may lose more,
 which is why it is labelled, not silent (principle 6).
 
-### 4.7 Self-audit matrix (review sol r10, r11)
+### 4.7 Self-audit matrix (review sol r10, r11, r12; Fable r12 adversarial pass)
 
 Every input a verdict reads, against every hazard a review round has found. A cell says
 **H** (handled: the answer is right), **C** (fails to a candidate, never a match or a drop, and
@@ -418,29 +418,37 @@ why), **—** (the hazard cannot reach this input, and why), or **W** (could con
 wrongly). Each H or C cell names the code that enforces it (functions of
 `src/engine/l4/declared_refs.rs` unless prefixed: `L:` the lowerer, `crates/al-syntax/src/lower/`;
 `P:` the model projection, `src/program/model/workspace.rs`) and the check that exercises it (the
-generated test's `(x)` checks, `generated_workspaces_keep_the_invariants`, or a named test); a
-cell without both is W until fixed. The cells review sol r10 and r11 and Fable r11 found W are
-fixed (marked †, the round in brackets). One cell is W, from the grammar, not the resolver: a
-part target by number (https://github.com/SShadowS/tree-sitter-al/issues/51).
+generated test's `(x)` checks, `generated_workspaces_keep_the_invariants`; `r12` is
+`review_r12_probes`, `r12-vis` `review_r12_app_visibility`, `r12-fvis`
+`review_r12_field_visibility`, `r12-sym` `review_r12_symbol_only_linked_page`); a cell
+without both is W until fixed. A label names only the forms its check covers. The cells the
+rounds found W are fixed (marked †, the round in brackets). One cell is W, from the grammar,
+not the resolver: a part target by number (https://github.com/SShadowS/tree-sitter-al/issues/51).
 
-| Input | Conditional (in an `#if` arm) | Absent in some build | Missing package | Namespace | Escaped quote | Digits / id | Commented text | Multi-arm |
-|---|---|---|---|---|---|---|---|---|
-| Asked table / field | — references to a field in some builds compile only there | — | H `holds` (incomplete is a maybe) · (b), (c), (s), (d) | — the CLI names the asked table | H `ObjRef::token`/`spelled` keys · (n) escaped forms | H `ObjRef` · (x1), (z) | — | — |
-| Host `SourceTable` (page, request page) | H `on_host`/`arm` per arm · (m), `DR Arms` | H L:`every_build_sets` + `Host::Arms(_, absent)` · (y) | H `holds` · hosts `Missing`, (s) | H †[r10] `by_namespace` qualified · (v3); †[r11] tiers + `using` · (v2), (q3), (q3b) | H `ObjRef::spelled` · (n) escaped hosts | H `ObjRef::Id` · `ByNumber` hosts, (x1); quoted digits C `spelled` → `Unread` (AL0806) · none needed (not valid AL) | C `spelled` allowlist + `holds` maybe · (u), (k), `review_r8_probes` | H `on_host` · (m) |
-| Host field `V` (before a global) | H †[r10] `field_in_some_builds` + `arm` two-way · (h); †[r11] split header L:`collect_table_fields_keys` · (q5) | H `precedence` (host `No` reads the global) · hosts `LoadedWithout` | H `holds` · hosts `Missing`/`Stub`, (s) | — a field has no namespace | H `field_key` on both sides · (hq) | — | — | H `arm` per arm · (y), (m) |
-| Host field from an extension | — | — | C †[r11] `Unsure::of` (placed by name, package missing) → `extension-base-not-decided` · (s) | C †[r11] `Unsure::of` (merge placed no base: a name two namespaces share) → `extension-base-not-decided` · (q4b) | — | H the merge binds a number (`merge_extension_fields`, ENG-194/ENG-218) · (q4), `review_r11_probes` | — | — |
-| Global `Record` type | — one declaration per arm: `variable-type-not-resolved` | — no global: the host field, or no compile | H `holds` · (s) | H `by_namespace` · (n), †[r10] (v4) | H `spelled` · (n) escaped globals | H `ObjRef::Id` · `ByNumber` globals | C `spelled` → `Unread` · (c1) | C `var_reading` `variable-type-not-resolved` · `DR` fixture |
-| Dataitem's table | — | — | H `holds` · (s) | H †[r11] L:`dataitem_tables_written` keeps the qualifier (the lowerer took the namespace for the table) + P:`spelled` · (d1); C unquoted qualifier → `?` unread (ENG-222) · (d2) | H P:`spelled` re-quotes · (d4) | H P:`spelled` digits a number · (d3) | C `spelled` allowlist · (d2) shape | — |
-| Table-extension target (`extends`) | — | — | H stub `holds` · stub cases, (a), (s) | H †[r10] `ObjRef::unquoted` with `namespace.extends` · (e3) | — `extends` texts are logical names | H †[r10] `ObjRef::unquoted` · (e1), `review_r10_probes` | — trivia | — |
-| Page-extension base (`extends`) | — | H `page_tables` absent mark · (y) via base | H `find_page` + `holds` · (s) | C †[r10] `find_page` uncertain → `Host::Unresolved` · (e) cases | — | H †[r10] `find_page` by number · (e2), `review_r10_probes` | — | H through the base page · (y) |
-| Link target (`RunObject` page) | H L:`values_of` the link's arm · (p), (o) | H L:`every_build_sets` · (p) whole-value, sibling arms | H `linked_page` · (p) in every workspace; †[r11] an uncertain page is a candidate · (q2) | H `find_page` + `by_namespace` · (p) qualified spellings, (q2) | — | H `find_page` by number · (p) `page N`, (x2); quoted digits C (AL0806) | C `spelled` → `Unread` → `linked-page-not-resolved` · (c2) | H `linked_page` · (p), (o) |
-| Part target | — split parts give one target per arm | — | H `holds` · (s) | H `ObjRef::unquoted` + `find_page` · (p2) | — | **W** (grammar): tree-sitter-al `88bb6871` parses `part(X; 50162)` as an ERROR that swallows the NEXT object, though alc compiles it (probe r11b-part-number); tree-sitter-al #51, the resolver's `ObjRef::unquoted` reads digits once it parses | — trivia | H split parts · `DR` fixture |
-| Linked page's `SourceTable` | H the page's rows · (p) | H its `host_absent` · (p) | H `holds` · (s) | H †[r11] P: rows for every page with a `SourceTable`, read in its own namespace · (q1), `review_r11_probes` | — | H as host · (x2) | C `spelled` → `Unread` · (c3) | H `linked-page-differs-by-arm` · (p) |
-| Dotted segment (target table) | — a row per arm | — | H `readings` + `holds` · (s), (z) | H †[r10] `lookup_name` qualifier · (v1), (n) qualified forms, fixture respellings | H `ObjRef::token` · (n), `review_r9_probes` | H `lookup_name` a name only (AL0107) · (z) | — trivia | — a row per arm |
-| Formula source / relation field (last segment) | — a row per arm | — | H `holds` · (s) | — | H `field_key` · (n) | — | — | — |
-| `where` field (filter left side) | — a row per arm | — | H `holds` · (s) | — | H `field_key` · (n) | — | — | — |
-| Key field (relation to a table alone) | C †[r11] `primary_key` on a conditional key (L:`key_members` flag, `ModelKey::conditional`) → `relation-key-field-not-decided` · (q6) | — | H `holds` · (s) | as its table (dotted segment) | H `field_key` · (n) | — | — | C †[r11] as Conditional · (q6) |
-| `field(X)` value (host field) | — | H the host · (y) | H `holds` · (s) | — | — | — | — | H the host · (m) |
+"App visibility" is which app can see the object or field: an object or field of an app
+outside the referring object's app's dependency closure is never the one named (`RefCtx::sees`,
+`TableScope::sees`; `Model::table_scope` from the program build; a model built without one
+counts every app).
+
+| Input | Conditional (in an `#if` arm) | Absent in some build | Missing package | Namespace | App visibility | Escaped quote | Digits / id | Commented text | Multi-arm |
+|---|---|---|---|---|---|---|---|---|---|
+| Asked table / field | — references to a field in some builds compile only there | — | H `holds` (incomplete is a maybe) · (b), (c), (s), (d) | — the CLI names the asked table | H †[r12] `judge`: an asked field of an app the referrer cannot see is not named · r12-fvis | H `ObjRef::token`/`spelled` keys · (n) escaped forms | H `ObjRef` · (x1), (z) | — | — |
+| Host `SourceTable` (page, request page) | H `on_host`/`arm` per arm · (m), `DR Arms` | H L:`every_build_sets` + `Host::Arms(_, absent)` · (y) | H `holds` · hosts `Missing`, (s) | H †[r10] `by_namespace` qualified · (v3); †[r11] tiers, unconditional `using` · (v2), (q3), (q3b); C †[r12] a `using` in an arm (both tier sets) → `namespace-not-decided` · (q8) | H †[r12] `Tables::lookup` keeps visible tables (`RefCtx::sees`) · r12-vis (a dependency's page) | H `ObjRef::spelled` · (n) escaped hosts | H `ObjRef::Id` · `ByNumber` hosts, (x1); quoted digits C `spelled` → `Unread` (AL0806) · none needed (not valid AL) | C `spelled` allowlist + `holds` maybe · (u), (k), `review_r8_probes` | H `on_host` · (m) |
+| Host field `V` (before a global) | C †[r10] a field in an arm: `field_in_some_builds` + `arm` two-way · (h); †[r11, r12] a split header, every arm's name a conditional field (L:`split_header_names`), two orders and three arms · (q5), r12 `s.al` both orders; †[r12] a whole object in an arm (L:`collect_objects` `in_arm`) · r12 `e1.al`, `t1.al` | H `precedence` (host `No` reads the global) · hosts `LoadedWithout` | H `holds` · hosts `Missing`/`Stub`, (s) | — a field has no namespace | H †[r12] `fields_named` keeps fields the referrer's app sees · r12-fvis | H `field_key` on both sides · (hq) | — | — | H `arm` per arm · (y), (m) |
+| Bare column name (host field or global) | C †[r12] a host field in some builds only, with a global of the name (P: `var_tables` for bare rows) → `host-field-differs-by-arm` · (q10), r12 `e1.al` `Flag` | H the host · (y) | H `holds` · (s) | — a field | H `fields_named` · r12-fvis (by the same `judge`) | H `field_key` · (n) | — | — | H `on_host` per arm · (m) |
+| Host field from an extension | C †[r12] an extension in an arm: its fields conditional (L:`collect_objects`), merged so (`merge_extension_fields` keeps `conditional`) · (q9), r12 `e1.al` | — | C †[r11, r12] `Unsure::of` (placed by name, package missing), in `holds` and in `judge`'s direct match → `extension-base-not-decided` · (q7) | C †[r11] `Unsure::of` (merge placed no base: a name two namespaces share) → `extension-base-not-decided` · (q4b) | H †[r12] `fields_named`: an extension of an app the referrer cannot see adds nothing · r12-fvis | — | H the merge binds a number (`merge_extension_fields`, ENG-194/ENG-218) · (q4), `review_r11_probes` | — | — |
+| Global `Record` type | — one declaration per arm: `variable-type-not-resolved` | — no global: the host field, or no compile | H `holds` · (s) | H `by_namespace` · (n), †[r10] (v4) | H `Tables::lookup` (`RefCtx::sees`) · r12-vis by the same lookup | H `spelled` · (n) escaped globals | H `ObjRef::Id` · `ByNumber` globals | C `spelled` → `Unread` · (c1) | C `var_reading` `variable-type-not-resolved` · `DR` fixture |
+| Dataitem's table | — | — | H `holds` · (s) | H †[r11] L:`dataitem_tables_written` keeps the qualifier (the lowerer took the namespace for the table) + P:`spelled` · (d1); C unquoted qualifier → `?` unread (ENG-222) · (d2) | H `Tables::lookup` · r12-vis by the same lookup | H P:`spelled` re-quotes · (d4) | H P:`spelled` digits a number · (d3) | C `spelled` allowlist · (d2) shape | — |
+| Table-extension target (`extends`) | — (an extension in an arm: see "Host field from an extension") | — | H stub `holds` · stub cases, (a), (s) | H †[r10] `ObjRef::unquoted` with `namespace.extends` · (e3) | H `Tables::lookup` · r12-vis by the same lookup | — `extends` texts are logical names | H †[r10] `ObjRef::unquoted` · (e1), `review_r10_probes` | — trivia | — |
+| Page-extension base (`extends`) | — | H `page_tables` absent mark · (y) via base | H `find_page` + `holds` · (s) | C †[r10] `find_page` uncertain → `Host::Unresolved` · (e) cases | H †[r12] `find_page` keeps visible pages · (code; no separate check: the same filter as r12-vis) | — | H †[r10] `find_page` by number · (e2), `review_r10_probes` | — | H through the base page · (y) |
+| Link target (`RunObject` page) | H L:`values_of` the link's arm · (p), (o) | H L:`every_build_sets` · (p) whole-value, sibling arms | H `linked_page` · (p) in every workspace; †[r11] an uncertain page is a candidate · (q2) | H `find_page` + `by_namespace` · (p) qualified spellings, (q2) | H †[r12] `find_page` keeps visible pages (as above) | — | H `find_page` by number · (p) `page N`, (x2); quoted digits C (AL0806) | C `spelled` → `Unread` → `linked-page-not-resolved` · (c2) | H `linked_page` · (p), (o) |
+| Part target | — split parts give one target per arm | — | H `holds` · (s) | H `ObjRef::unquoted` + `find_page` · (p2) | H `find_page` (as above) | — | **W** (grammar): tree-sitter-al `88bb6871` parses `part(X; 50162)` as an ERROR that swallows the NEXT object, though alc compiles it (probe r11b-part-number); tree-sitter-al #51, the resolver's `ObjRef::unquoted` reads digits once it parses | — trivia | H split parts · `DR` fixture |
+| Linked page's `SourceTable` | H the page's rows · (p) | H its `host_absent` · (p) | H `holds` · (s) | H †[r11] P: rows for every page with a `SourceTable`, read in its own namespace · (q1), `review_r11_probes`; C †[r12] a symbol-only page (no `using` list): its own namespace not known (`ctx_of`) · r12-sym | H `Tables::lookup` · r12-vis by the same lookup | — | H as host · (x2) | C `spelled` → `Unread` · (c3) | H `linked-page-differs-by-arm` · (p) |
+| Dotted segment (target table) | — a row per arm | — | H `readings` + `holds` · (s), (z) | H †[r10] `lookup_name` qualifier · (v1), (n) qualified forms, fixture respellings | H `Tables::lookup` · r12-vis by the same lookup | H `ObjRef::token` · (n), `review_r9_probes` | H `lookup_name` a name only (AL0107) · (z) | — trivia | — a row per arm |
+| Formula source / relation field (last segment) | — a row per arm | — | H `holds` · (s) | — | H `fields_named` · r12-fvis by the same check | H `field_key` · (n) | — | — | — |
+| `where` field (filter left side) | — a row per arm | — | H `holds` · (s) | — | H `fields_named` (as above) | H `field_key` · (n) | — | — | — |
+| Key field (relation to a table alone) | C †[r11] `primary_key` on a conditional key (L:`key_members` flag, `ModelKey::conditional`; †[r12] every key of an object in an arm) → `relation-key-field-not-decided` · (q6), r12 `t1.al` | — | H `holds` · (s) | as its table (dotted segment) | as its table | H `field_key` · (n) | — | — | C †[r11] as Conditional · (q6) |
+| `field(X)` value (host field) | — the value is the linking page's host field, read as the host (a bare name in an arm: the bare-name row) | H the host · (y) | H `holds` · (s) | — | H as the host | — | — | — | H the host · (m) |
 
 How the † cells were fixed: a field in an `#if` arm is `FieldDecl::conditional`
 (`ModelField::conditional`), and a host whose `V` is conditional reads both builds (one with
@@ -485,6 +493,41 @@ Round 11 (sol r11, Fable r11), each case probed with alc 18.0.41 (probes under
   is conditional (q5); a key declared in an `#if` arm, split, or with a grouped member list is
   `ModelKey::conditional`, and a relation to that table alone is
   `relation-key-field-not-decided` (q6).
+
+Round 12 (sol r12, Fable r12 and its adversarial pass; probes under
+`/work/.al-sem/tools-notes/eng163/r12-probe/` and `adv-r12/`, each compiling with alc 18.0.41):
+
+- **A mismerged extension field confirms directly** (`judge`). `Unsure` reached `holds` and the
+  receiver precedence, not `judge`'s direct match on `Rec.X`: a field from an extension the
+  merge placed by name with a package missing is now `extension-base-not-decided` there too
+  (q7).
+- **App visibility** (`RefCtx::sees`, `TableScope::sees`, `Model::table_scope`). Tables, stubs
+  and pages a lookup finds are kept only when the referring object's app sees their app (its
+  dependency closure), before the namespace tiers; a field (merged from an extension) counts
+  only when the referring app sees the extension's app (`fields_named`), in `holds`, the host
+  checks and `judge`. A model built without a program build counts every app.
+- **A `using` in an `#if` arm** (`ObjectDecl::using_namespaces_in_arms`,
+  `ObjectNamespace::usings_in_arms`). The tiers are worked out with and without those `using`s;
+  when the best tier's objects differ, both are kept and the lookup is uncertain
+  (`namespace-not-decided`, q8).
+- **Every arm's header of a split field** (L:`split_header_names`): one conditional field per
+  name, sharing the first arm's number, type and body, so a name only a later arm declares is in
+  the model and shadows (q5 in two orders and three arms; `s.al` in both orders).
+- **An object inside an `#if` arm** (L:`collect_objects` `in_arm`): every field and key of it is
+  conditional, so a table extension behind a feature symbol or a table declared once per arm
+  never makes the host field certain (q9, `e1.al`, `t1.al`).
+- **A bare column name** over a host field some builds lack, with a global of its name: the
+  projection records the bare name's globals (`var_tables`), and the row is
+  `host-field-differs-by-arm` (q10, `e1.al`'s `Flag`).
+- **A symbol-only linked page** keeps its namespace but not its file's `using`s: its own
+  namespace counts as not known when its source table is looked up (`ctx_of`;
+  `review_r12_symbol_only_linked_page`).
+- **Which package is missing.** While `Model::dependency_package_not_loaded` holds, the section
+  names the `dependencies` warnings (`packagesNotLoaded` in JSON, the not-searched sentence in
+  text), so the candidates it causes are explained. Fable's alc-built two-app probe was counted
+  "package missing" by the engine; the likely cause is the loader's implicit platform-tier
+  dependency on System Application (`dependencies::MS_PLATFORM_TIER`), which a probe's package
+  folder lacks; the output now names it, and the count on CDO is taken before landing.
 
 ## 5. Output
 

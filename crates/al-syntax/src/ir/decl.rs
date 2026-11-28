@@ -62,9 +62,13 @@ pub struct ObjectDecl {
     /// `namespace` line sits in an `#if` arm, so a build may have another
     /// (Fable r11).
     pub namespace: Option<String>,
-    /// ENG-163: the namespaces the file imports (`using A.B;`), in order. alc
-    /// ignores them in a file that declares no namespace (AL0789).
+    /// ENG-163: the namespaces the file imports (`using A.B;`) in every build,
+    /// in order. alc ignores them in a file that declares no namespace
+    /// (AL0789).
     pub using_namespaces: Vec<String>,
+    /// ENG-163: the namespaces the file imports in an `#if` arm only, so only
+    /// some builds have them (review sol r12, finding 3).
+    pub using_namespaces_in_arms: Vec<String>,
     /// ENG-163: parallel to `keys`: the key's member list holds an `#if` group,
     /// or its header is split across arms, or it sits in an arm, so some
     /// builds may declare other members (review sol r11).
@@ -899,10 +903,12 @@ impl ObjectDecl {
             extends_namespace: _,
             namespace: _,
             using_namespaces,
+            using_namespaces_in_arms,
             keys_conditional,
             dataitem_tables_written,
             origin: _,
         } = self;
+        exact_size(using_namespaces_in_arms);
         exact_size(dataitem_tables_written);
         exact_size(using_namespaces);
         exact_size(keys_conditional);

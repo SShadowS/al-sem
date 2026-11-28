@@ -63,7 +63,7 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
     BUILD_CONTEXT.with(|s| s.borrow_mut().clear());
     PREPROC_WALK.with(|f| f.set(root.has_error()));
     PREPROC_RANGES.with(|s| *s.borrow_mut() = preproc_ranges(root, source));
-    collect_objects(root, source, &mut ir, &mut issues, &mut objects);
+    collect_objects(root, source, &mut ir, &mut issues, &mut objects, false);
     // ENG-163: the file's namespace (one per file, `namespace A.B;`), the
     // global namespace when it declares none.
     let ns = file_namespace(root, source);
@@ -71,11 +71,11 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
         o.namespace.clone_from(&ns);
     }
     // ... and the namespaces it imports (`using A.B;`).
-    let usings = file_usings(root, source);
-    if !usings.is_empty() {
-        for o in &mut objects {
-            o.using_namespaces.clone_from(&usings);
-        }
+    let mut usings = (Vec::new(), Vec::new());
+    file_usings(root, source, false, &mut usings);
+    for o in &mut objects {
+        o.using_namespaces.clone_from(&usings.0);
+        o.using_namespaces_in_arms.clone_from(&usings.1);
     }
     ir.mark_conditional_vars(CONDITIONAL_VARS.with(|v| std::mem::take(&mut *v.borrow_mut())));
     let comments = collect_comments(root, source);
@@ -331,30 +331,33 @@ fn has_namespace_line(n: RawNode) -> bool {
     })
 }
 
-/// The namespaces a file imports (`using A.B;`), at the top or in a top-level
-/// `#if` arm, in order.
-fn file_usings(root: RawNode, source: &str) -> Vec<String> {
-    let mut out = Vec::new();
+/// The namespaces a file imports (`using A.B;`), in order: those at the top
+/// level, and those in a top-level `#if` arm (only some builds import them;
+/// review sol r12, finding 3).
+fn file_usings(root: RawNode, source: &str, in_arm: bool, out: &mut (Vec<String>, Vec<String>)) {
     for child in root.named_children() {
         if child.kind() == RawKind::UsingStatement {
             if let Some(n) = child.field(FieldName::Namespace) {
-                out.push(n.text(source).split_whitespace().collect::<String>());
+                let ns = n.text(source).split_whitespace().collect::<String>();
+                if in_arm { &mut out.1 } else { &mut out.0 }.push(ns);
             }
         } else if is_preproc_wrapper(child) {
-            out.extend(file_usings(child, source));
+            file_usings(child, source, true, out);
         }
     }
-    out
 }
 
 /// Walk for top-level object declarations, descending namespaces and preproc
 /// wrappers (which may enclose objects in BC 24+ / `#if` builds).
+/// `in_arm`: `node` is inside an `#if` arm, so only some builds declare the
+/// objects here.
 fn collect_objects(
     node: RawNode,
     source: &str,
     ir: &mut Ir,
     issues: &mut Vec<crate::ir::SyntaxIssue>,
     out: &mut Vec<ObjectDecl>,
+    in_arm: bool,
 ) {
     for child in node.named_children() {
         let kind = if child.kind() == RawKind::PreprocSplitDeclaration {
@@ -363,11 +366,24 @@ fn collect_objects(
             object_kind_of(child.kind())
         };
         match kind {
-            Some(kind) => out.push(lower_object(child, kind, source, ir, issues)),
+            Some(kind) => {
+                let mut o = lower_object(child, kind, source, ir, issues);
+                // ENG-163 (Fable r12 adversarial pass, `e1.al`, `t1.al`): an
+                // object only some builds declare (a table extension behind a
+                // feature symbol, a table declared once per arm) has its fields
+                // and keys in some builds only.
+                if in_arm {
+                    o.fields.iter_mut().for_each(|f| f.conditional = true);
+                    o.keys_conditional.iter_mut().for_each(|k| *k = true);
+                }
+                out.push(o);
+            }
             None => {
                 // Descend containers that may hold objects (namespace, preproc).
-                if child.kind() == RawKind::NamespaceDeclaration || is_preproc_wrapper(child) {
-                    collect_objects(child, source, ir, issues, out);
+                if child.kind() == RawKind::NamespaceDeclaration {
+                    collect_objects(child, source, ir, issues, out, in_arm);
+                } else if is_preproc_wrapper(child) {
+                    collect_objects(child, source, ir, issues, out, true);
                 }
             }
         }
@@ -746,6 +762,7 @@ fn lower_object(
         extends_namespace,
         namespace: Some(String::new()),
         using_namespaces: Vec::new(),
+        using_namespaces_in_arms: Vec::new(),
         keys_conditional,
         implements,
         interface_extends,
@@ -1240,10 +1257,26 @@ fn collect_table_fields_keys(
                         origin: origin_of(child),
                     });
                 }
-                // The split field itself keeps only its first arm's header
-                // (name, id, type): another arm's build may name it otherwise,
-                // so it is conditional too (review sol r11, finding 5).
-                fields.push(field(child, true));
+                // The split field: its first arm's header (name, id, type),
+                // conditional, since another arm's build may name it otherwise
+                // (review sol r11, finding 5); then one more conditional field
+                // per other arm's NAME, with the shared body, so a name only a
+                // later arm declares is in the model too (sol r12, finding 4;
+                // Fable r12's `s.al`, either header order).
+                let first = field(child, true);
+                let mut seen = vec![first.name.fold_identifier()];
+                fields.push(first);
+                for name in split_header_names(child, source) {
+                    let key = name.fold_identifier();
+                    if !seen.contains(&key) {
+                        seen.push(key);
+                        fields.push(crate::ir::FieldDecl {
+                            name,
+                            conditional: true,
+                            ..lower_field(child, source)
+                        });
+                    }
+                }
             }
             RawKind::PreprocSplitKey => {
                 collect_table_fields_keys(
@@ -1364,6 +1397,24 @@ fn field_header_count(node: RawNode) -> usize {
             .filter(|c| c.kind() == RawKind::PreprocConditionalTableFieldOpen)
             .map(field_header_count)
             .sum::<usize>()
+}
+
+/// Every arm's header name of a split table field, in document order (the
+/// arms of a `preproc_split_table_field_open` nest in
+/// `preproc_conditional_table_field_open` nodes).
+fn split_header_names(node: RawNode, source: &str) -> Vec<String> {
+    let mut out: Vec<String> = node
+        .children_by_field(FieldName::Name)
+        .into_iter()
+        .map(|n| ident_text(n, source))
+        .filter(|s| !s.is_empty())
+        .collect();
+    for c in node.named_children() {
+        if c.kind() == RawKind::PreprocConditionalTableFieldOpen {
+            out.extend(split_header_names(c, source));
+        }
+    }
+    out
 }
 
 fn field_bodies<'t>(node: RawNode<'t>, out: &mut Vec<RawNode<'t>>) {

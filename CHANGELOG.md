@@ -2774,6 +2774,30 @@ is not a read, a `TableRelation` target is not a write.
   commented spellings (c1-c3). The completed workspace's extra files no longer overwrite a base
   file of the same name (they hid q2's link page). Fable's r11 probes are a test
   (`review_r11_probes`). No golden moved.
+- **Review sol r12 / Fable r12 and its adversarial pass.** Each wrong confirm or drop they found
+  is fixed (spec §4.7 now has an app-visibility column and a bare-name row):
+  - A field an extension of a missing namespace's table lent the loaded table of its name no
+    longer confirms through a direct `Rec.X`: `extension-base-not-decided`.
+  - App visibility: a table, page or extension field of an app outside the referring app's
+    dependency closure is never the one named, before the namespace tiers
+    (`Model::table_scope`, from the program build's `TableScope`).
+  - A `using` inside an `#if` arm: when the builds with and without it take different objects,
+    `namespace-not-decided` (`ObjectDecl::using_namespaces_in_arms`).
+  - A split field header: every arm's name is a conditional field, so a name only a later arm
+    declares shadows a global (either order, three arms).
+  - An object inside an `#if` arm (a table extension behind a feature symbol, a table declared
+    once per arm): all its fields and keys are conditional.
+  - A bare column name over a host field some builds lack, with a global of its name:
+    `host-field-differs-by-arm`.
+  - A symbol-only linked page's own namespace counts as not known (its file's `using`s are not
+    in the symbols), so its source table in another namespace is not dropped.
+  - The section names the missing packages when the model counts one as not loaded
+    (`packagesNotLoaded`).
+  The generated test adds q7 (a mismerged extension field), q8 (a `using` in an arm), q9 (an
+  extension in an arm), q10 (a bare name) and two more q5 forms; `review_r12_probes` holds
+  Fable's `s.al` (both orders), `e1.al` and `t1.al`; `review_r12_app_visibility`,
+  `review_r12_field_visibility` and `review_r12_symbol_only_linked_page` are two- and three-app
+  workspaces.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for

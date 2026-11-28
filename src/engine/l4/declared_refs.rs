@@ -129,6 +129,12 @@ pub struct DeclSearch {
     pub symbol_only_apps: usize,
     /// Values the lowerer could not read (`RefTarget::Unread`), over every object.
     pub not_read: usize,
+    /// Why the model counts a dependency package as not loaded
+    /// (`Model::dependency_package_not_loaded`): its `dependencies` warnings.
+    /// While it is, field-list and namespace answers that a missing package
+    /// could change are candidates; the output names the packages (Fable r12
+    /// adversarial pass, finding 4). Empty when every package loaded.
+    pub packages_not_loaded: Vec<String>,
 }
 
 /// The declared references to one field.
@@ -165,7 +171,22 @@ enum Lookup<'m> {
 struct RefCtx<'a> {
     own: Option<&'a str>,
     usings: &'a [String],
+    /// The `using`s only some builds have (in an `#if` arm, sol r12).
+    usings_in_arms: &'a [String],
     incomplete: bool,
+    /// The object's app and the program's app visibility: an object of an
+    /// app outside the referring app's dependency closure is never the one
+    /// named (sol r12, finding 2). `None` (a model built without a program):
+    /// every app counts.
+    app: &'a str,
+    scope: Option<&'a crate::program::model::symbol_table::TableScope>,
+}
+
+impl RefCtx<'_> {
+    /// Code of this object's app sees what app `owner` declares.
+    fn sees(&self, owner: &str) -> bool {
+        self.scope.is_none_or(|s| s.sees(self.app, owner))
+    }
 }
 
 /// Two namespaces are one (case does not matter, like every AL name).
@@ -212,31 +233,53 @@ fn by_namespace<T: Copy>(
             if own.is_empty() {
                 return (hits.to_vec(), true);
             }
-            let tier = |n: &str| {
-                if same_ns(n, own) {
-                    Some(0)
-                } else if ctx.usings.iter().any(|u| same_ns(n, u)) {
-                    Some(1)
-                } else if n.is_empty() {
-                    Some(2)
-                } else {
-                    None
-                }
+            // The best tier's hits under one set of `using`s, and that tier.
+            let pick = |with_arms: bool| {
+                let tier = |n: &str| {
+                    let used = |u: &String| same_ns(n, u);
+                    if same_ns(n, own) {
+                        Some(0)
+                    } else if ctx.usings.iter().any(used)
+                        || (with_arms && ctx.usings_in_arms.iter().any(used))
+                    {
+                        Some(1)
+                    } else if n.is_empty() {
+                        Some(2)
+                    } else {
+                        None
+                    }
+                };
+                let best = (0..=2).find(|t| {
+                    hits.iter()
+                        .any(|h| ns(*h).is_some_and(|n| tier(&n) == Some(*t)))
+                });
+                let kept: Vec<usize> = match best {
+                    Some(t) => (0..hits.len())
+                        .filter(|i| ns(hits[*i]).is_some_and(|n| tier(&n) == Some(t)))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                (kept, best)
             };
             let unknown: Vec<T> = hits.iter().copied().filter(|h| ns(*h).is_none()).collect();
-            let best = (0..=2).find(|t| {
-                hits.iter()
-                    .any(|h| ns(*h).is_some_and(|n| tier(&n) == Some(*t)))
-            });
-            let mut kept: Vec<T> = match best {
-                Some(t) => hits
-                    .iter()
-                    .copied()
-                    .filter(|h| ns(*h).is_some_and(|n| tier(&n) == Some(t)))
-                    .collect(),
-                None => Vec::new(),
-            };
+            let (without, best) = pick(false);
             let mut certain = best.is_none_or(|t| t == 0 || !ctx.incomplete);
+            // A `using` in an `#if` arm: the builds with it may take another
+            // tier's object; both sets are kept, and neither is certain (sol
+            // r12, finding 3).
+            let mut idx = without;
+            if !ctx.usings_in_arms.is_empty() {
+                let (with, _) = pick(true);
+                if with != idx {
+                    certain = false;
+                    for i in with {
+                        if !idx.contains(&i) {
+                            idx.push(i);
+                        }
+                    }
+                }
+            }
+            let mut kept: Vec<T> = idx.into_iter().map(|i| hits[i]).collect();
             if !unknown.is_empty() {
                 kept.extend(unknown);
                 certain = false;
@@ -503,11 +546,12 @@ impl<'m> Tables<'m> {
     fn lookup(&self, r: &ObjRef, ctx: RefCtx<'_>) -> Lookup<'m> {
         let hits: Vec<&'m ModelTable> = match r {
             ObjRef::Name(n, q) => {
-                let all = self
+                let mut all = self
                     .by_name
                     .get(&n.fold_identifier())
                     .cloned()
                     .unwrap_or_default();
+                all.retain(|t| ctx.sees(&t.app_guid));
                 let (kept, certain) =
                     by_namespace(&all, |t| self.namespace_of(t), q.as_deref(), ctx);
                 if !certain && !kept.is_empty() {
@@ -515,21 +559,34 @@ impl<'m> Tables<'m> {
                 }
                 kept
             }
-            ObjRef::Id(n) => self.by_number.get(n).cloned().unwrap_or_default(),
+            ObjRef::Id(n) => {
+                let mut all = self.by_number.get(n).cloned().unwrap_or_default();
+                all.retain(|t| ctx.sees(&t.app_guid));
+                all
+            }
             ObjRef::Unread(_) => Vec::new(),
         };
         match hits.as_slice() {
             [one] => Lookup::One(one),
             [] => match r {
-                ObjRef::Name(n, _) => match self.stubs_by_name.get(&n.fold_identifier()) {
-                    Some(stubs) => Lookup::StubOnly(
-                        stubs.clone(),
-                        stubs
+                ObjRef::Name(n, _) => {
+                    let stubs: Vec<&'m ModelTable> = self
+                        .stubs_by_name
+                        .get(&n.fold_identifier())
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .filter(|s| ctx.sees(&s.app_guid))
+                        .collect();
+                    if stubs.is_empty() {
+                        Lookup::None(r.clone())
+                    } else {
+                        let open = stubs
                             .iter()
-                            .any(|s| self.open_stubs.contains(s.id.as_str())),
-                    ),
-                    None => Lookup::None(r.clone()),
-                },
+                            .any(|s| self.open_stubs.contains(s.id.as_str()));
+                        Lookup::StubOnly(stubs, open)
+                    }
+                }
                 _ => Lookup::None(r.clone()),
             },
             many => Lookup::Ambiguous(many.to_vec()),
@@ -537,20 +594,29 @@ impl<'m> Tables<'m> {
     }
 }
 
-fn has_field(t: &ModelTable, name: &str) -> bool {
+/// The fields of `t` named `name` that code written in `ctx` sees: the merge
+/// puts every loaded extension's fields on the base table, but an extension
+/// of an app outside the referring app's closure adds nothing there (Fable
+/// r12 adversarial pass, finding 3; sol r12, finding 2).
+fn fields_named<'t>(
+    t: &'t ModelTable,
+    name: &str,
+    ctx: RefCtx<'_>,
+) -> impl Iterator<Item = &'t ModelField> {
     let k = field_key(name);
-    t.fields.iter().any(|f| field_key(&f.name) == k)
+    t.fields
+        .iter()
+        .filter(move |f| field_key(&f.name) == k && ctx.sees(&f.declaring_app_id))
+}
+
+fn has_field(t: &ModelTable, name: &str, ctx: RefCtx<'_>) -> bool {
+    fields_named(t, name, ctx).next().is_some()
 }
 
 /// The table declares a field `name`, but only in `#if` arms: some builds
 /// lack it (review sol r10, finding 1).
-fn field_in_some_builds(t: &ModelTable, name: &str) -> bool {
-    let k = field_key(name);
-    let mut fs = t
-        .fields
-        .iter()
-        .filter(|f| field_key(&f.name) == k)
-        .peekable();
+fn field_in_some_builds(t: &ModelTable, name: &str, ctx: RefCtx<'_>) -> bool {
+    let mut fs = fields_named(t, name, ctx).peekable();
     fs.peek().is_some() && fs.all(|f| f.conditional)
 }
 
@@ -572,11 +638,17 @@ enum Holds {
 /// loaded while a package is missing may be a table in that package, whatever
 /// segment it is (review sol r4, finding 3; r6, finding 3); a stub whose base
 /// is not loaded names something not known.
-fn holds(look: &Lookup<'_>, name: &str, incomplete: bool, unsure: &Unsure) -> Holds {
+fn holds(
+    look: &Lookup<'_>,
+    name: &str,
+    incomplete: bool,
+    unsure: &Unsure,
+    ctx: RefCtx<'_>,
+) -> Holds {
     // A field list an extension by number or qualified name may have left
     // wrong (sol r11, finding 4): its maybe stands whatever the list says.
     let each = |ts: &[&ModelTable]| {
-        let hs: Vec<Holds> = ts.iter().map(|t| unsure.holds(t, name)).collect();
+        let hs: Vec<Holds> = ts.iter().map(|t| unsure.holds(t, name, ctx)).collect();
         if hs.contains(&Holds::Yes) {
             Holds::Yes
         } else if hs.contains(&Holds::Maybe) {
@@ -614,16 +686,22 @@ fn holds(look: &Lookup<'_>, name: &str, incomplete: bool, unsure: &Unsure) -> Ho
 
 /// `holds` for the one table a host reads: of two apps' tables only some with
 /// the field, which one the host reads is not known (review sol r2).
-fn host_holds(look: &Lookup<'_>, name: &str, incomplete: bool, unsure: &Unsure) -> Holds {
+fn host_holds(
+    look: &Lookup<'_>,
+    name: &str,
+    incomplete: bool,
+    unsure: &Unsure,
+    ctx: RefCtx<'_>,
+) -> Holds {
     match look {
-        Lookup::Ambiguous(ts) if holds(look, name, false, unsure) == Holds::Yes => {
-            if ts.iter().all(|t| has_field(t, name)) {
+        Lookup::Ambiguous(ts) if holds(look, name, false, unsure, ctx) == Holds::Yes => {
+            if ts.iter().all(|t| has_field(t, name, ctx)) {
                 Holds::Yes
             } else {
                 Holds::Maybe
             }
         }
-        _ => holds(look, name, incomplete, unsure),
+        _ => holds(look, name, incomplete, unsure, ctx),
     }
 }
 
@@ -709,10 +787,10 @@ impl Unsure {
     /// Field `name` of `t`: listed by the table or a sure extension (`Yes`),
     /// only by an unsure extension, or absent from an unsure table (`Maybe`),
     /// else absent (`No`).
-    fn holds(&self, t: &ModelTable, name: &str) -> Holds {
-        let k = field_key(name);
+    /// Only the fields code written in `ctx` sees count ([`fields_named`]).
+    fn holds(&self, t: &ModelTable, name: &str, ctx: RefCtx<'_>) -> Holds {
         let mut shaky = false;
-        for f in t.fields.iter().filter(|f| field_key(&f.name) == k) {
+        for f in fields_named(t, name, ctx) {
             if self.extensions.contains(&f.declaring_object_id) {
                 shaky = true;
             } else {
@@ -740,16 +818,25 @@ impl Ask<'_> {
             .is_none_or(|(tt, _)| tt.id == t.id && tt.is_extension_stub == t.is_extension_stub)
     }
 
-    /// Field `name` of the table `look` resolves to.
-    fn judge(&self, look: &Lookup<'_>, name: &str) -> Verdict {
+    /// Field `name` of the table `look` resolves to, read by code written in
+    /// `ctx`.
+    fn judge(&self, look: &Lookup<'_>, name: &str, ctx: RefCtx<'_>) -> Verdict {
         if !self.names_f(name) {
+            return Verdict::No;
+        }
+        // The asked field from an extension the referring app cannot see is
+        // not the field it names (Fable r12 adversarial pass, finding 3).
+        if self
+            .target
+            .is_some_and(|(_, f)| !ctx.sees(&f.declaring_app_id))
+        {
             return Verdict::No;
         }
         match look {
             // The census: a row naming no field of its table is no reference,
             // unless the table's field list may be incomplete.
             Lookup::One(t) if self.target.is_none() => {
-                match holds(look, name, self.incomplete, &self.unsure) {
+                match holds(look, name, self.incomplete, &self.unsure, ctx) {
                     Holds::Yes => Verdict::Match { implied: false },
                     Holds::Maybe => {
                         Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![t.name.clone()])
@@ -757,7 +844,16 @@ impl Ask<'_> {
                     Holds::No => Verdict::No,
                 }
             }
-            Lookup::One(t) if self.is_table(t) => Verdict::Match { implied: false },
+            // The asked field came from an extension the merge placed by name
+            // with a package missing: it may belong to another table of the
+            // name, so a direct reference to it is not proof (sol r12,
+            // finding 1).
+            Lookup::One(t) if self.is_table(t) => match self.target {
+                Some((_, f)) if self.unsure.extensions.contains(&f.declaring_object_id) => {
+                    Verdict::Candidate(DeclCandidate::ExtensionBaseNotDecided, vec![t.name.clone()])
+                }
+                _ => Verdict::Match { implied: false },
+            },
             Lookup::One(_) => Verdict::No,
             Lookup::Ambiguous(ts) if ts.iter().any(|t| self.is_table(t)) => Verdict::Candidate(
                 DeclCandidate::TableAmbiguous,
@@ -894,7 +990,7 @@ fn readings<'m>(
         let look = tables.lookup_name(&segments[n - 2], &segments[..n - 2], ctx);
         Reading {
             read: Read::Field,
-            holds: holds(&look, last, incomplete, unsure),
+            holds: holds(&look, last, incomplete, unsure, ctx),
             look,
         }
     });
@@ -1086,22 +1182,39 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
     };
     // Where an object's own references are written.
     let ctx_of = |o: &'m ModelObject| RefCtx {
-        own: o.namespace.own.as_deref(),
+        // A symbol-only object (a dependency page a link or a page extension
+        // reads) has its namespace but not its file's `using`s: where its
+        // names are visible from is not known, so its own namespace counts as
+        // not known (every visible hit, certain only with every package
+        // loaded; Fable r12 adversarial pass, finding 5).
+        own: o
+            .source_anchor
+            .is_some()
+            .then_some(o.namespace.own.as_deref())
+            .flatten(),
         usings: &o.namespace.usings,
+        usings_in_arms: &o.namespace.usings_in_arms,
         incomplete: ask.incomplete,
+        app: &o.app_guid,
+        scope: model.table_scope.as_deref(),
     };
     // A page by a typed reference, from an object written in `ctx`: the page,
     // and whether it is certain (its namespace checked, sol r10).
     let find_page = |r: &ObjRef, ctx: RefCtx<'_>| -> Result<(&ModelObject, bool), DeclCandidate> {
         let (found, certain): (Vec<&ModelObject>, bool) = match r {
             ObjRef::Name(n, q) => {
-                let all = pages_by_name
+                let mut all = pages_by_name
                     .get(&n.fold_identifier())
                     .cloned()
                     .unwrap_or_default();
+                all.retain(|p| ctx.sees(&p.app_guid));
                 by_namespace(&all, |p| p.namespace.own.clone(), q.as_deref(), ctx)
             }
-            ObjRef::Id(n) => (pages_by_number.get(n).cloned().unwrap_or_default(), true),
+            ObjRef::Id(n) => {
+                let mut all = pages_by_number.get(n).cloned().unwrap_or_default();
+                all.retain(|p| ctx.sees(&p.app_guid));
+                (all, true)
+            }
             ObjRef::Unread(_) => (Vec::new(), true),
         };
         match found.as_slice() {
@@ -1125,6 +1238,19 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
     };
 
     let mut search = DeclSearch::default();
+    if model.dependency_package_not_loaded {
+        search.packages_not_loaded = model
+            .dependency_diagnostics
+            .iter()
+            .filter(|d| d.stage == "dependencies")
+            .map(|d| d.message.clone())
+            .collect();
+        if search.packages_not_loaded.is_empty() {
+            search
+                .packages_not_loaded
+                .push("a dependency package was not loaded".to_string());
+        }
+    }
     let mut source_apps: BTreeSet<String> = BTreeSet::new();
     let mut symbol_apps: BTreeSet<String> = BTreeSet::new();
     let mut rows: Vec<DeclRow<'m>> = Vec::new();
@@ -1202,12 +1328,12 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
             match &host {
                 Host::None => Verdict::No,
                 Host::Unresolved(c) => Verdict::Candidate(*c, vec![]),
-                Host::Arms(looks, false) if looks.len() == 1 => ask.judge(&looks[0], name),
+                Host::Arms(looks, false) if looks.len() == 1 => ask.judge(&looks[0], name, ctx),
                 Host::Arms(looks, absent) => {
                     // A build without a host names no host field (`No`).
                     let vs: Vec<Verdict> = looks
                         .iter()
-                        .map(|l| ask.judge(l, name))
+                        .map(|l| ask.judge(l, name, ctx))
                         .chain(absent.then_some(Verdict::No))
                         .collect();
                     if vs.iter().all(|v| matches!(v, Verdict::Match { .. })) {
@@ -1241,7 +1367,29 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     search.not_read += 1;
                     continue;
                 }
-                RefTarget::Host { field: name, bare } => on_host(name, *bare),
+                RefTarget::Host { field: name, bare } => {
+                    // A bare name whose host field only some builds declare,
+                    // with a global of that name: the global binds in the
+                    // others (Fable r12 adversarial pass, `e1.al`'s `Flag`).
+                    let in_some: Vec<String> = match &host {
+                        Host::Arms(looks, _) if *bare && !r.var_tables.is_empty() => looks
+                            .iter()
+                            .filter_map(|l| match l {
+                                Lookup::One(t) if field_in_some_builds(t, name, ctx) => {
+                                    Some(t.name.clone())
+                                }
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    match on_host(name, *bare) {
+                        Verdict::Match { .. } if !in_some.is_empty() => {
+                            Verdict::Candidate(DeclCandidate::HostFieldDiffersByArm, in_some)
+                        }
+                        v => v,
+                    }
+                }
                 // `V` binds a host field before a global of that name (probe P1a,
                 // the bare-name rule; `Pic.HasValue` with a Blob field `Pic` and a
                 // global `Pic`), or there is no global or dataitem `V` at all: `V`
@@ -1265,7 +1413,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             0 => Verdict::Candidate(DeclCandidate::VariableTypeNotResolved, vec![]),
                             1 => match r.var_tables[0].as_deref() {
                                 Some(t) => {
-                                    ask.judge(&tables.lookup(&ObjRef::spelled(t), ctx), name)
+                                    ask.judge(&tables.lookup(&ObjRef::spelled(t), ctx), name, ctx)
                                 }
                                 None => Verdict::No,
                             },
@@ -1314,9 +1462,9 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         if d.no_implicit_with {
                             return var_reading();
                         }
-                        let hh = host_holds(look, var, ask.incomplete, &ask.unsure);
+                        let hh = host_holds(look, var, ask.incomplete, &ask.unsure, ctx);
                         let host_v = if ask.names_f(var) {
-                            ask.judge(look, var)
+                            ask.judge(look, var, ctx)
                         } else {
                             Verdict::No
                         };
@@ -1326,7 +1474,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         // in full.
                         let shadow = match look {
                             Lookup::Ambiguous(_)
-                                if holds(look, var, false, &ask.unsure) == Holds::Yes =>
+                                if holds(look, var, false, &ask.unsure, ctx) == Holds::Yes =>
                             {
                                 DeclCandidate::TableAmbiguous
                             }
@@ -1343,9 +1491,9 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         // agree to confirm.
                         let two_way = match look {
                             Lookup::One(t) if !r.var_tables.is_empty() => {
-                                if field_in_some_builds(t, var) {
+                                if field_in_some_builds(t, var, ctx) {
                                     Some(DeclCandidate::HostFieldDiffersByArm)
-                                } else if ask.unsure.holds(t, var) == Holds::Maybe {
+                                } else if ask.unsure.holds(t, var, ctx) == Holds::Maybe {
                                     Some(DeclCandidate::ExtensionBaseNotDecided)
                                 } else {
                                     None
@@ -1452,7 +1600,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             // (`judge`): its reading stays in play, with No.
                             let v = match x.read {
                                 Read::Table => read_a(&x.look),
-                                Read::Field => ask.judge(&x.look, &segments[n - 1]),
+                                Read::Field => ask.judge(&x.look, &segments[n - 1], ctx),
                             };
                             (x.holds, v)
                         })
@@ -1462,7 +1610,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         match rs.iter().find(|x| x.read == Read::Field) {
                             // No reading in play: it may be field F of a table
                             // not loaded.
-                            Some(x) => match ask.judge(&x.look, &segments[n - 1]) {
+                            Some(x) => match ask.judge(&x.look, &segments[n - 1], ctx) {
                                 Verdict::Match { .. } => Verdict::No,
                                 v => v,
                             },
@@ -1483,14 +1631,14 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         let rs = readings(&tables, segments, function, ctx, &ask.unsure);
                         let verdicts = rs
                             .iter()
-                            .map(|x| (x.holds, ask.judge(&x.look, name)))
+                            .map(|x| (x.holds, ask.judge(&x.look, name, ctx)))
                             .collect();
                         let names =
                             || lookup_names(&rs.iter().map(|x| &x.look).collect::<Vec<_>>());
                         // No reading in play: the field reading's table (else the
                         // table reading's) says why.
                         combine(verdicts, names).unwrap_or_else(|| match rs.last() {
-                            Some(x) => ask.judge(&x.look, name),
+                            Some(x) => ask.judge(&x.look, name, ctx),
                             None => Verdict::Candidate(DeclCandidate::TableNotResolved, vec![]),
                         })
                     }
@@ -1622,7 +1770,7 @@ fn linked_page<'m>(
                     // The linked page's source table, read where that page is
                     // written.
                     let look = tables.lookup(&srcs[0], ctx_of(page));
-                    match ask.judge(&look, name) {
+                    match ask.judge(&look, name, ctx) {
                         Verdict::Match { .. } if other_kind_arm => Verdict::Candidate(
                             DeclCandidate::LinkedPageDiffersByArm,
                             lookup_names(&[&look]),
@@ -1817,6 +1965,12 @@ pub fn section_json(a: &DeclAnswer<'_>, cross_app: bool, from_scoped: bool) -> V
     if from_scoped {
         v["scope"] = json!("not scoped by --from: declarations are not code");
     }
+    if !a.search.packages_not_loaded.is_empty() {
+        v["packagesNotLoaded"] = json!({
+            "statement": "a dependency package is not loaded: answers it could change (a field an extension there may add, a better namespace tier there) are candidates",
+            "warnings": a.search.packages_not_loaded,
+        });
+    }
     v
 }
 
@@ -1870,6 +2024,12 @@ pub fn search_words(a: &DeclAnswer<'_>, cross_app: bool) -> (String, String) {
     not.push(kinds_not_searched());
     if s.not_read > 0 {
         not.push(format!("{} not read", n(s.not_read, "value", "values")));
+    }
+    if !s.packages_not_loaded.is_empty() {
+        not.push(format!(
+            "what a package not loaded may hold, so answers it could change are candidates ({})",
+            s.packages_not_loaded.join("; ")
+        ));
     }
     (searched.join(", "), not.join("; "))
 }

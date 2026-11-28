@@ -905,8 +905,9 @@ pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
         .unwrap_or_else(|| panic!("the symbol-only app is named: {ns}"));
     assert_eq!(sym_entry["apps"], 1);
     assert_eq!(declared(&p)["searched"]["dependencySourceApps"], 1);
-    // A table name two apps declare: the dependency page's `SourceTable = "Dep
-    // Twin"` may mean either, so its column is a candidate, never a match.
+    // A table name two apps declare: the workspace's relation to `DepTwin` may
+    // mean either (both are visible to the workspace), so it is a candidate,
+    // never a match; the dependency page sees only its own app's (sol r12).
     //
     // The same for a one-segment relation to that name, which names the
     // table's key `K` (review r1, finding 4).
@@ -954,13 +955,29 @@ pageextension 50181 "Ws Card Ext" extends "Dep Cust Card"
             )
         })
         .collect();
+    // The dependency page `"Twin Card"` cannot see the workspace's `DepTwin`
+    // (a dependency never sees its dependents; review sol r12, finding 2):
+    // its column `TwinK` is the dependency's own `DepTwin.K`, a match there and
+    // no row here (observed 2026-11-28: the original expectation failed with
+    // exactly the `TwinK` row gone). The workspace's relations see both
+    // tables: ambiguous.
     assert_eq!(
         twin,
-        [
-            ("TwinK", "table-ambiguous"),
-            ("R", "table-ambiguous"),
-            ("R2", "target-reading-ambiguous")
-        ]
+        [("R", "table-ambiguous"), ("R2", "target-reading-ambiguous")]
+    );
+    let p = touches(tmp.path(), "13", "K", &[]);
+    let dep_twin: Vec<(&str, &str)> = rows(&p)
+        .iter()
+        .map(|r| {
+            (
+                r["holder"].as_str().unwrap(),
+                r["candidate"]["reason"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert!(
+        dep_twin.contains(&("TwinK", "")),
+        "the dependency page binds its own app's DepTwin: {dep_twin:?}"
     );
     // Single-app: the workspace's rows only, and the dependency objects named.
     let p = touches(tmp.path(), "Ws Flag", "Entry No.", &["--single-app"]);
@@ -1959,6 +1976,15 @@ fn answers(
 ///   yet, tree-sitter-al #51); (c1)-(c3) a comment inside a
 ///   global type, a `RunObject` and a linked page's `SourceTable`: candidates,
 ///   never a match.
+/// - Review sol r12 / Fable r12's adversarial pass: (q7) a field an extension
+///   of a missing namespace's table lent the loaded table of its name:
+///   `extension-base-not-decided` with the package missing; (q8) a `using`
+///   in an `#if` arm that changes the tier: `namespace-not-decided` in every
+///   workspace; (q9) a table extension in an `#if` arm giving the host `V`:
+///   both asks `host-field-differs-by-arm`; (q10) a bare column over a host
+///   field in an arm, with a global of its name: `host-field-differs-by-arm`;
+///   (q5) now in three forms: `V` first, `V` second, `V` in the last of
+///   three arms.
 /// - (d) a row confirmed in the completed workspace is still there (confirmed
 ///   or a candidate) with the package missing: nothing the package could
 ///   hold drops a true reference ((c) starts from the loaded answers, (s) from
@@ -2100,6 +2126,35 @@ fn answers(
 /// lowerer test `qualified_dataitem_table_is_its_name` fails (`("D", "Ns")`);
 /// this test stays green, because (d1) reads `dataitem_tables_written`, a
 /// separate path (its own guard is (d1)); reverted, passes.
+///
+/// Review sol r12 / Fable r12 (2026-11-28; each break made with Edit, checked
+/// applied alone with `grep -c`, then reverted; `git diff` shows none left):
+/// DISCRIMINATION P41 (`judge`'s direct match on a mismerged extension
+/// field): break: its `Unsure` branch off: fails, (q7) missing confirmed
+/// (`[None]`) and (s) on the same row; reverted, passes.
+/// DISCRIMINATION P42 (app visibility of tables): break: `Tables::lookup`
+/// keeps invisible tables by name: `review_r12_app_visibility` fails (D1's
+/// own `Item.A` column dropped, the sibling's `N.Item` taken) and
+/// `dependency_cases` fails (`TwinK` back on 13 as `table-ambiguous`);
+/// reverted, passes.
+/// DISCRIMINATION P43 (a `using` in an arm): break: `by_namespace` ignores
+/// `usings_in_arms`: fails, (q8) no row in every workspace; reverted, passes.
+/// DISCRIMINATION P44 (every arm's header): break: the lowerer adds no field
+/// for a later arm's name: fails, (q5) for `V` second and `V` in the last of
+/// three arms (12 violations), `review_r12_probes` (`s.al`) and the lowerer
+/// test; reverted, passes.
+/// DISCRIMINATION P45 (an object in an `#if` arm): break: `collect_objects`
+/// marks nothing: fails, (q9) in every workspace (6 violations) and
+/// `review_r12_probes` (`e1.al`); reverted, passes.
+/// DISCRIMINATION P46 (a bare name over a host field in an arm): break: the
+/// candidate off: fails, (q10) confirmed in every workspace and
+/// `review_r12_probes` (`e1.al`'s `Flag` confirmed); reverted, passes.
+/// DISCRIMINATION P47 (a field's app visibility): break: `fields_named`
+/// keeps every app's fields: `review_r12_field_visibility` fails (B's global
+/// column dropped); reverted, passes.
+/// DISCRIMINATION P48 (a symbol-only page's namespace): break: `ctx_of`
+/// gives a symbol-only page its own namespace: `review_r12_symbol_only_linked_page`
+/// fails (the link filter dropped); reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -2755,31 +2810,140 @@ fn generated_workspaces_keep_the_invariants() {
         "page {n} \"{}\"\n{{\n    SourceTable = \"{mb}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; ZV{i}.HasValue) {{ }} }} }}\n    var\n        ZV{i}: Record \"{}\";\n}}\n\n",
         q4b.0, q4b.1
     );
-    // (q5) a split field header (`V` in one arm, `W` in the other): the host
-    // field `V` is in some builds only; both asks `host-field-differs-by-arm`.
+    // (q7) an extension of `ZNE."T"`, whose `ZNE.T` is in the missing
+    // package (sol r12, finding 1): the merge, reading no namespace, puts its
+    // field `X` on the loaded `ZNS.T`, so a column `Rec.X` on a `ZNS.T` page
+    // is `extension-base-not-decided` with the package missing, never a match.
+    // Completed, two `T`s leave the merge nowhere to put `X` (no ask there).
     i += 1;
-    let q5 = (
-        format!("ZSP{i}"),
-        format!("ZSH{i}"),
-        format!("ZSG{i}"),
+    let q7 = (format!("ZEP{i}"), format!("ZEB{i}"), format!("ZX{i}"));
+    g.table(false, &q7.1, &[]);
+    let (n1, n2) = (g.num(), g.num());
+    g.base += &format!(
+        "tableextension {n1} \"ZEX{i}\" extends ZNE.\"{}\"\n{{\n    fields {{ field({n1}; \"{}\"; Code[10]) {{ }} }}\n}}\n\n",
+        q7.1, q7.2
+    );
+    g.base += &format!(
+        "page {n2} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZEC{i}\"; Rec.\"{}\") {{ }} }} }}\n}}\n\n",
+        q7.0, q7.1, q7.2
+    );
+    let n = g.num();
+    g.completion_files.push((
+        format!("Q7_{i}.al"),
+        format!(
+            "namespace ZNE;\n\ntable {n} \"{}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n",
+            q7.1
+        ),
+    ));
+    // (q8) a `using` in an `#if` arm (sol r12, finding 3): a `ZNC8` file with
+    // `#if X using ZNS; #endif` names `T`, and both `ZNS.T` and a global `T`
+    // are loaded. With `X` the `using` tier takes `ZNS.T`, without it the
+    // global tier the global `T`: `ZNS.T`'s row is `namespace-not-decided`
+    // in every workspace, never a match.
+    i += 1;
+    let q8 = (format!("ZUC{i}"), format!("ZUT{i}"));
+    g.table(false, &q8.1, &["Code"]);
+    let (n1, n2) = (g.num(), g.num());
+    g.base_files.push((
+        format!("Q8g_{i}.al"),
+        format!(
+            "table {n1} \"{}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; Code; Code[10]) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n",
+            q8.1
+        ),
+    ));
+    g.base_files.push((
+        format!("Q8_{i}.al"),
+        format!(
+            "namespace ZNC8;\n\n#if X\nusing ZNS;\n#endif\n\npage {n2} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZK{i}\"; Rec.Code) {{ }} }} }}\n}}\n",
+            q8.0, q8.1
+        ),
+    ));
+    // (q9) a table extension inside an `#if` arm gives the host `V` (Fable
+    // r12 adversarial pass, `e1.al`): only some builds have it, so both the
+    // global's `V.HasValue` and the host's `V` are `host-field-differs-by-arm`.
+    i += 1;
+    let q9 = (
+        format!("ZOP{i}"),
+        format!("ZOH{i}"),
+        format!("ZOG{i}"),
         format!("ZV{i}"),
     );
-    g.table(false, &q5.2, &["HasValue"]);
+    g.table(false, &q9.1, &[]);
+    g.table(false, &q9.2, &["HasValue"]);
+    let (n1, n2) = (g.num(), g.num());
+    g.base += &format!(
+        "#if X\ntableextension {n1} \"ZOX{i}\" extends \"{}\"\n{{\n    fields {{ field({n1}; \"{}\"; Media) {{ }} }}\n}}\n#endif\n\n",
+        q9.1, q9.3
+    );
+    g.base += &format!(
+        "page {n2} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{}\";\n}}\n\n",
+        q9.0,
+        q9.1,
+        q9.2,
+        v = q9.3
+    );
+    // (q10) a bare column name whose host field is in an `#if` arm, with a
+    // global of that name (Fable r12 adversarial pass, `e1.al`'s `Flag`):
+    // `host-field-differs-by-arm`, never a confirm.
+    i += 1;
+    let q10 = (format!("ZBP{i}"), format!("ZBH{i}"), format!("ZBF{i}"));
     let n = g.num();
     g.base += &format!(
-        "table {n} \"{}\"\n{{\n    fields\n    {{\n        field(1; Id; Code[10]) {{ }}\n#if X\n        field(3; \"{v}\"; Code[10])\n#else\n        field(3; \"ZW{i}\"; Code[10])\n#endif\n        {{\n        }}\n    }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\n",
-        q5.1,
-        v = q5.3
+        "table {n} \"{}\"\n{{\n    fields\n    {{\n        field(1; Id; Code[10]) {{ }}\n#if X\n        field(2; \"{}\"; Boolean) {{ }}\n#endif\n    }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\n",
+        q10.1, q10.2
     );
-    g.asks.push(q5.1.clone());
+    g.asks.push(q10.1.clone());
+    g.ask_numbers.insert(q10.1.clone(), n);
     let n = g.num();
     g.base += &format!(
-        "page {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{}\";\n}}\n\n",
-        q5.0,
-        q5.1,
-        q5.2,
-        v = q5.3
+        "page {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; \"{f}\") {{ }} }} }}\n    var\n        \"{f}\": Boolean;\n}}\n\n",
+        q10.0,
+        q10.1,
+        f = q10.2
     );
+    // (q5) a split field header (`V` in one arm, `W` in the other), in both
+    // orders (sol r12, finding 4; Fable r12's `s.al`): the host field `V` is
+    // in some builds only; both asks `host-field-differs-by-arm`.
+    let mut q5s: Vec<(String, String, String, String)> = Vec::new();
+    // A third form: three arms (`#if`/`#elif`/`#else`), `V` in the last.
+    for form in 0..3 {
+        i += 1;
+        let q5 = (
+            format!("ZSP{i}"),
+            format!("ZSH{i}"),
+            format!("ZSG{i}"),
+            format!("ZV{i}"),
+        );
+        g.table(false, &q5.2, &["HasValue"]);
+        let (v, w, u) = (q5.3.clone(), format!("ZW{i}"), format!("ZU{i}"));
+        let header = |n: &str| format!("        field(3; \"{n}\"; Code[10])\n");
+        let split = match form {
+            0 => format!("#if X\n{}#else\n{}#endif\n", header(&v), header(&w)),
+            1 => format!("#if X\n{}#else\n{}#endif\n", header(&w), header(&v)),
+            _ => format!(
+                "#if X\n{}#elif Y\n{}#else\n{}#endif\n",
+                header(&w),
+                header(&u),
+                header(&v)
+            ),
+        };
+        let n = g.num();
+        g.base += &format!(
+            "table {n} \"{}\"\n{{\n    fields\n    {{\n        field(1; Id; Code[10]) {{ }}\n{split}        {{\n        }}\n    }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\n",
+            q5.1
+        );
+        g.asks.push(q5.1.clone());
+        g.ask_numbers.insert(q5.1.clone(), n);
+        let n = g.num();
+        g.base += &format!(
+            "page {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{}\";\n}}\n\n",
+            q5.0,
+            q5.1,
+            q5.2,
+            v = q5.3
+        );
+        q5s.push(q5);
+    }
     // (q6) a primary key whose member list holds an `#if` group: a relation
     // to the table alone is a `relation-key-field-not-decided` candidate for
     // its fields, never a match.
@@ -3267,13 +3431,46 @@ fn generated_workspaces_keep_the_invariants() {
                 "(q4b) {label}: {got:?}, want extension-base-not-decided"
             ));
         }
-        // (q5) a split field header: both asks.
-        for (t, f) in [(&q5.2, "HasValue"), (&q5.1, q5.3.as_str())] {
-            let got = on_f(t, f, q5.0.clone());
+        // (q8) a `using` some builds have: never a match.
+        let got = on(&q8.1, q8.0.clone());
+        if got != [Some("namespace-not-decided")] {
+            bad.push(format!("(q8) {label}: {got:?}, want namespace-not-decided"));
+        }
+        // (q9) a host field from an extension in an `#if` arm: both asks.
+        for (t, f) in [(&q9.2, "HasValue"), (&q9.1, q9.3.as_str())] {
+            let got = on_f(t, f, q9.0.clone());
             if got != [Some("host-field-differs-by-arm")] {
                 bad.push(format!(
-                    "(q5) {label} ({t}, {f}): {got:?}, want host-field-differs-by-arm"
+                    "(q9) {label} ({t}, {f}): {got:?}, want host-field-differs-by-arm"
                 ));
+            }
+        }
+        // (q10) a bare name over a host field in an arm, with a global.
+        let got = on_f(&q10.1, &q10.2, q10.0.clone());
+        if got != [Some("host-field-differs-by-arm")] {
+            bad.push(format!(
+                "(q10) {label}: {got:?}, want host-field-differs-by-arm"
+            ));
+        }
+        // (q7) a field an extension of a missing namespace's table lent the
+        // loaded table of its name: never a match while the package is missing.
+        if label == "missing" {
+            let got = on_f(&q7.1, &q7.2, q7.0.clone());
+            if got != [Some("extension-base-not-decided")] {
+                bad.push(format!(
+                    "(q7) {label}: {got:?}, want extension-base-not-decided"
+                ));
+            }
+        }
+        // (q5) a split field header, either order: both asks.
+        for q5 in &q5s {
+            for (t, f) in [(&q5.2, "HasValue"), (&q5.1, q5.3.as_str())] {
+                let got = on_f(t, f, q5.0.clone());
+                if got != [Some("host-field-differs-by-arm")] {
+                    bad.push(format!(
+                        "(q5) {label} ({t}, {f}): {got:?}, want host-field-differs-by-arm"
+                    ));
+                }
             }
         }
         // (q6) a conditional primary key: never a match.
@@ -3666,6 +3863,371 @@ fn review_r11_probes() {
     let p = touches(d.path(), "M Base", "Pic", &[]);
     assert_eq!(holders(&p), [s("C1", "column", "")], "{p}");
 }
+
+/// A one-app workspace of `files` (no dependency, every package loaded).
+fn r12_ws(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    std::fs::write(
+        d.path().join("app.json"),
+        r#"{"id":"16316316-0000-4000-8000-000000000a12","name":"R12 Probe","publisher":"DR","version":"1.0.0.0","runtime":"14.0","target":"OnPrem"}"#,
+    )
+    .unwrap();
+    for (f, text) in files {
+        std::fs::write(d.path().join("src").join(f), text).unwrap();
+    }
+    d
+}
+
+/// Every row of `p` (any role) as (object, holder, kind, candidate reason;
+/// "" a match), sorted.
+fn r12_rows(p: &Value) -> Vec<(String, String, String, String)> {
+    let mut v: Vec<(String, String, String, String)> = rows(p)
+        .iter()
+        .map(|r| {
+            let s = |x: &Value| x.as_str().unwrap_or("").to_string();
+            (
+                s(&r["object"]),
+                s(&r["holder"]),
+                s(&r["kind"]),
+                s(&r["candidate"]["reason"]),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Review sol r12 and Fable r12's adversarial pass: each probe compiles with
+/// alc 18.0.41 (`/work/.al-sem/tools-notes/eng163/r12-probe/`, `adv-r12/`).
+/// - `s.al`, in both header orders: a split field header named `Pic` in one
+///   arm only; the global `Pic`'s `Pic.HasValue` and the host's `Pic` are
+///   both `host-field-differs-by-arm`, never a confirm.
+/// - `e1.al`: a table extension in an `#if` arm gives the host `Pic`: the
+///   same pair; a bare column `Flag` whose host field is in an arm, with a
+///   global `Flag`: `host-field-differs-by-arm`, not a confirm.
+/// - `t1.al`: a table declared once per arm, one with `Pic`: never a confirm
+///   of the host's `Pic`, never the global dropped.
+#[test]
+fn review_r12_probes() {
+    let arms = "host-field-differs-by-arm";
+    let r = |o: &str, h: &str, k: &str, c: &str| {
+        (o.to_string(), h.to_string(), k.to_string(), c.to_string())
+    };
+    for (label, text) in [
+        ("Other first", R12_S.to_string()),
+        (
+            "Pic first",
+            R12_S
+                .replacen("field(2; Other; Media)", "field(2; Tmp; Media)", 1)
+                .replacen("field(2; Pic; Media)", "field(2; Other; Media)", 1)
+                .replacen("field(2; Tmp; Media)", "field(2; Pic; Media)", 1),
+        ),
+    ] {
+        assert_eq!(text.matches("field(2; Pic; Media)").count(), 1, "{label}");
+        let d = r12_ws(&[("s.al", &text)]);
+        let page = "Page \"S Page\"";
+        let p = touches(d.path(), "S Glob", "HasValue", &[]);
+        assert_eq!(
+            r12_rows(&p),
+            [r(page, "C1", "column", arms)],
+            "{label}: {p}"
+        );
+        let p = touches(d.path(), "S Host", "Pic", &[]);
+        assert_eq!(
+            r12_rows(&p),
+            [r(page, "C1", "column", arms)],
+            "{label}: {p}"
+        );
+    }
+    let d = r12_ws(&[("e1.al", R12_E1)]);
+    let page = "Page \"U Page\"";
+    let p = touches(d.path(), "U Glob", "HasValue", &[]);
+    assert_eq!(r12_rows(&p), [r(page, "C1", "column", arms)], "{p}");
+    let p = touches(d.path(), "U Host", "Pic", &[]);
+    assert_eq!(r12_rows(&p), [r(page, "C1", "column", arms)], "{p}");
+    let p = touches(d.path(), "U Host", "Flag", &[]);
+    assert_eq!(r12_rows(&p), [r(page, "C2", "column", arms)], "{p}");
+    let d = r12_ws(&[("t1.al", R12_T1)]);
+    for (t, f) in [("T Glob", "HasValue"), ("50100", "Pic")] {
+        let p = touches(d.path(), t, f, &[]);
+        let got = r12_rows(&p);
+        let c1: Vec<_> = got.iter().filter(|x| x.1 == "C1").collect();
+        assert!(
+            c1.len() == 1 && !c1[0].3.is_empty(),
+            "{t}.{f}: the column is a candidate, never a confirm or dropped: {got:?}"
+        );
+    }
+}
+
+/// Review sol r12, finding 2 (app visibility): apps `D1` and `D2` are both
+/// the workspace's dependencies, `D1` (with source) does not depend on
+/// `D2`. `D1`'s page in namespace `N` reads `"Item"`: `D1`'s own global
+/// `Item` (alc: `N.Item` of `D2` is not visible to `D1`). `D2`'s `N.Item` is
+/// never the one meant, though it is the own-namespace tier.
+#[test]
+fn review_r12_app_visibility() {
+    const D1: &str = "d1d1d1d1-0000-4000-8000-000000000a12";
+    const D2: &str = "d2d2d2d2-0000-4000-8000-000000000a12";
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    std::fs::write(
+        d.path().join("app.json"),
+        format!(
+            r#"{{"id":"16316316-0000-4000-8000-000000000b12","name":"R12 Vis","publisher":"DR","version":"1.0.0.0","runtime":"14.0","target":"OnPrem",
+            "dependencies":[{{"id":"{D1}","name":"D1","publisher":"probe","version":"1.0.0.0"}},{{"id":"{D2}","name":"D2","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        d.path().join("src/W.al"),
+        "table 50390 \"W Tab\"\n{\n    fields { field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n",
+    )
+    .unwrap();
+    let d1_item = "table 50340 \"Item\"\n{\n    fields { field(1; Code; Code[20]) { } field(2; A; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n";
+    let d1_page = "namespace N;\n\npage 50341 \"D1 Page\"\n{\n    SourceTable = \"Item\";\n    layout { area(Content) { field(C1; Rec.A) { } } }\n}\n";
+    let field = |id: u32, n: &str| {
+        format!(r#"{{"Id":{id},"Name":"{n}","TypeDefinition":{{"Name":"Code"}}}}"#)
+    };
+    let d1_symbols = format!(
+        r#"{{"RuntimeVersion":"14.0","Tables":[{{"Id":50340,"Name":"Item","Fields":[{},{}]}}],"Namespaces":[{{"Name":"N","Pages":[{{"Id":50341,"Name":"D1 Page","Properties":[{{"Name":"SourceTable","Value":"Item"}}]}}]}}],"AppId":"{D1}","Name":"D1","Publisher":"probe","Version":"1.0.0.0"}}"#,
+        field(1, "Code"),
+        field(2, "A")
+    );
+    let d2_symbols = format!(
+        r#"{{"RuntimeVersion":"14.0","Namespaces":[{{"Name":"N","Tables":[{{"Id":50350,"Name":"Item","Fields":[{},{}]}}]}}],"AppId":"{D2}","Name":"D2","Publisher":"probe","Version":"1.0.0.0"}}"#,
+        field(1, "Code"),
+        field(2, "A")
+    );
+    crate::symbol_app::write_source_app(
+        &d.path().join(".alpackages/probe_D1_1.0.0.0.app"),
+        D1,
+        "D1",
+        "1.0.0.0",
+        &d1_symbols,
+        &[("src/Item.al", d1_item), ("src/Page.al", d1_page)],
+        "",
+    );
+    crate::symbol_app::write_symbol_app(
+        &d.path().join(".alpackages/probe_D2_1.0.0.0.app"),
+        D2,
+        "D2",
+        "1.0.0.0",
+        &d2_symbols,
+    );
+    let page = "Page \"D1 Page\"";
+    // D1's own `Item`: the column's table (a match).
+    let p = touches(d.path(), "50340", "A", &[]);
+    assert_eq!(
+        r12_rows(&p),
+        [(
+            page.to_string(),
+            "C1".to_string(),
+            "column".to_string(),
+            String::new()
+        )],
+        "{p}"
+    );
+    // D2's `N.Item`: not visible to D1, so no row.
+    let p = touches(d.path(), "50350", "A", &[]);
+    assert!(r12_rows(&p).is_empty(), "{p}");
+}
+
+/// Fable r12 adversarial pass, finding 3 (a field's app visibility): the
+/// workspace depends on `B` and `C`; `C` depends on `B` and extends `B`'s
+/// table `"B Host"` with a field `Pic`; `B` does not depend on `C`. `B`'s
+/// page on `"B Host"` has a global `Pic: Record "B Glob"` and a column
+/// `Pic.HasValue`: in `B`'s build the host has no `Pic`, so the global binds
+/// (a match), and the merged `Pic` is never confirmed there.
+#[test]
+fn review_r12_field_visibility() {
+    const B: &str = "b0b0b0b0-0000-4000-8000-000000000a12";
+    const C: &str = "c0c0c0c0-0000-4000-8000-000000000a12";
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    std::fs::write(
+        d.path().join("app.json"),
+        format!(
+            r#"{{"id":"16316316-0000-4000-8000-000000000d12","name":"R12 FVis","publisher":"DR","version":"1.0.0.0","runtime":"14.0","target":"OnPrem",
+            "dependencies":[{{"id":"{B}","name":"B","publisher":"probe","version":"1.0.0.0"}},{{"id":"{C}","name":"C","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        d.path().join("src/W.al"),
+        "table 50490 \"W Tab\"\n{\n    fields { field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n",
+    )
+    .unwrap();
+    let b_src = "table 50400 \"B Host\"\n{\n    fields { field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n\ntable 50401 \"B Glob\"\n{\n    fields { field(1; Code; Code[20]) { } field(2; HasValue; Boolean) { } }\n    keys { key(PK; Code) { } }\n}\n\npage 50402 \"B Page\"\n{\n    SourceTable = \"B Host\";\n    layout { area(Content) { field(C1; Pic.HasValue) { } } }\n    var\n        Pic: Record \"B Glob\";\n}\n";
+    let c_src = "tableextension 50410 \"C Ext\" extends \"B Host\"\n{\n    fields { field(50410; Pic; Media) { } }\n}\n";
+    let code = r#"{"Id":1,"Name":"Code","TypeDefinition":{"Name":"Code"}}"#;
+    let b_symbols = format!(
+        r#"{{"RuntimeVersion":"14.0","Tables":[{{"Id":50400,"Name":"B Host","Fields":[{code}]}},{{"Id":50401,"Name":"B Glob","Fields":[{code},{{"Id":2,"Name":"HasValue","TypeDefinition":{{"Name":"Boolean"}}}}]}}],"Pages":[{{"Id":50402,"Name":"B Page","Properties":[{{"Name":"SourceTable","Value":"B Host"}}]}}],"AppId":"{B}","Name":"B","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    let c_symbols = format!(
+        r#"{{"RuntimeVersion":"14.0","TableExtensions":[{{"Id":50410,"Name":"C Ext","TargetObject":"B Host","Fields":[{{"Id":50410,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}}]}}],"AppId":"{C}","Name":"C","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    crate::symbol_app::write_source_app(
+        &d.path().join(".alpackages/probe_B_1.0.0.0.app"),
+        B,
+        "B",
+        "1.0.0.0",
+        &b_symbols,
+        &[("src/B.al", b_src)],
+        "",
+    );
+    crate::symbol_app::write_source_app(
+        &d.path().join(".alpackages/probe_C_1.0.0.0.app"),
+        C,
+        "C",
+        "1.0.0.0",
+        &c_symbols,
+        &[("src/C.al", c_src)],
+        &format!(
+            r#"<Dependencies><Dependency Id="{B}" Name="B" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies>"#
+        ),
+    );
+    let page = "Page \"B Page\"".to_string();
+    let p = touches(d.path(), "B Glob", "HasValue", &[]);
+    assert_eq!(
+        r12_rows(&p),
+        [(page, "C1".to_string(), "column".to_string(), String::new())],
+        "{p}"
+    );
+    let p = touches(d.path(), "B Host", "Pic", &[]);
+    assert!(r12_rows(&p).iter().all(|x| x.0 != "Page \"B Page\""), "{p}");
+}
+
+/// Fable r12 adversarial pass, finding 5: a symbol-only dependency page
+/// `"S Card"` (namespace `DepB`, whose file imports `DepA`; the symbols keep
+/// no `using`) has `SourceTable = "S Item"` of `DepA`. A workspace action
+/// links to it: the link filter on `"S Item".Code` is never dropped.
+#[test]
+fn review_r12_symbol_only_linked_page() {
+    const DEP: &str = "dededede-0000-4000-8000-000000000a12";
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    std::fs::write(
+        d.path().join("app.json"),
+        format!(
+            r#"{{"id":"16316316-0000-4000-8000-000000000c12","name":"R12 Sym","publisher":"DR","version":"1.0.0.0","runtime":"14.0","target":"OnPrem",
+            "dependencies":[{{"id":"{DEP}","name":"SymDep","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        d.path().join("src/W.al"),
+        "namespace Ws;\n\nusing DepA;\nusing DepB;\n\ntable 50110 \"W Tab\"\n{\n    fields { field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n\npage 50111 \"W Page\"\n{\n    SourceTable = \"W Tab\";\n    actions { area(Processing) { action(A1) { RunObject = page \"S Card\"; RunPageLink = Code = field(Code); } } }\n}\n",
+    )
+    .unwrap();
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"14.0","Namespaces":[{{"Name":"DepA","Tables":[{{"Id":50100,"Name":"S Item","Fields":[{{"Id":1,"Name":"Code","TypeDefinition":{{"Name":"Code"}}}}]}}]}},{{"Name":"DepB","Pages":[{{"Id":50101,"Name":"S Card","Properties":[{{"Name":"SourceTable","Value":"S Item"}}]}}]}}],"AppId":"{DEP}","Name":"SymDep","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    crate::symbol_app::write_symbol_app(
+        &d.path().join(".alpackages/probe_SymDep_1.0.0.0.app"),
+        DEP,
+        "SymDep",
+        "1.0.0.0",
+        &symbols,
+    );
+    let p = touches(d.path(), "50100", "Code", &[]);
+    let got = r12_rows(&p);
+    assert!(
+        got.iter()
+            .any(|x| x.0 == "Page \"W Page\"" && x.1 == "A1" && x.2 == "link-filter"),
+        "the link filter is a row (a match or a candidate), never dropped: {got:?}"
+    );
+}
+
+/// Fable r12's probe `s.al` (a split field header, `Other` then `Pic`).
+const R12_S: &str = r#"table 50100 "S Host"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+#if X
+        field(2; Other; Media)
+#else
+        field(2; Pic; Media)
+#endif
+        { }
+    }
+    keys { key(PK; Code) { } }
+}
+table 50101 "S Glob"
+{
+    fields { field(1; Code; Code[20]) { } field(2; HasValue; Boolean) { } }
+    keys { key(PK; Code) { } }
+}
+page 50102 "S Page"
+{
+    SourceTable = "S Host";
+    layout { area(Content) { field(C1; Pic.HasValue) { } } }
+    var
+        Pic: Record "S Glob";
+}
+"#;
+
+/// Fable r12's adversarial probe `e1.al` (an object and a field in an arm).
+const R12_E1: &str = r#"table 50100 "U Host"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+#if X
+        field(3; Flag; Boolean) { }
+#endif
+    }
+    keys { key(PK; Code) { } }
+}
+table 50101 "U Glob"
+{
+    fields { field(1; Code; Code[20]) { } field(2; HasValue; Boolean) { } }
+    keys { key(PK; Code) { } }
+}
+#if X
+tableextension 50103 "U Ext" extends "U Host"
+{
+    fields { field(50103; Pic; Media) { } }
+}
+#endif
+page 50102 "U Page"
+{
+    SourceTable = "U Host";
+    layout { area(Content) { field(C1; Pic.HasValue) { } field(C2; Flag) { } } }
+    var
+        Pic: Record "U Glob";
+        Flag: Boolean;
+}
+"#;
+
+/// Fable r12's adversarial probe `t1.al` (a table declared once per arm).
+const R12_T1: &str = r#"#if X
+table 50100 "T Host"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+#else
+table 50100 "T Host"
+{
+    fields { field(1; Code; Code[20]) { } field(2; Pic; Media) { } }
+    keys { key(PK; Code, Pic) { } }
+}
+#endif
+table 50101 "T Glob"
+{
+    fields { field(1; Code; Code[20]) { } field(2; HasValue; Boolean) { } field(3; Ref; Code[20]) { TableRelation = "T Host"; } }
+    keys { key(PK; Code) { } }
+}
+page 50102 "T Page"
+{
+    SourceTable = "T Host";
+    layout { area(Content) { field(C1; Pic.HasValue) { } } }
+    var
+        Pic: Record "T Glob";
+}
+"#;
 
 /// Fable r11's probe `h.al`.
 const R11_H: &str = r#"namespace Probe.Ns;

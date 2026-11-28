@@ -31,6 +31,7 @@ pub(crate) fn dep_object_to_l3(o: &ProjectedObject) -> ModelObject {
             own: o.namespace.clone(),
             extends: None,
             usings: Vec::new(),
+            usings_in_arms: Vec::new(),
         },
         implements_interfaces: o.implements_interfaces.clone(),
         interface_bases: o.interface_bases.clone(),

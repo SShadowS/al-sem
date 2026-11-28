@@ -277,6 +277,7 @@ mod tests {
             workspace_diagnostics: Vec::new(),
             dependency_diagnostics: Vec::new(),
             dependency_package_not_loaded: false,
+            table_scope: None,
             calls: Default::default(),
             events: Default::default(),
             page_ui_blocked: Default::default(),

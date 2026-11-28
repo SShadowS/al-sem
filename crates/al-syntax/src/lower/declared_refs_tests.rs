@@ -826,6 +826,9 @@ fn usings_conditional_namespace_split_fields_and_keys_are_read() {
 
 using B.C;
 using D;
+#if Y
+using E;
+#endif
 
 table 50100 T
 {
@@ -861,6 +864,11 @@ table 50100 T
 "#;
     let af = parse(src);
     assert_eq!(af.objects[0].using_namespaces, ["B.C", "D"]);
+    assert_eq!(
+        af.objects[0].using_namespaces_in_arms,
+        ["E"],
+        "a using in an arm (sol r12)"
+    );
     let split: Vec<(String, bool)> = af.objects[0]
         .fields
         .iter()
@@ -871,9 +879,10 @@ table 50100 T
         [
             ("Code".to_string(), false),
             ("Id".to_string(), false),
-            ("V".to_string(), true)
+            ("V".to_string(), true),
+            ("W".to_string(), true)
         ],
-        "a split header is conditional"
+        "every arm's header is a conditional field (sol r12)"
     );
     assert_eq!(af.objects[0].keys_conditional, [true, false, true]);
     let in_arm = parse("#if X\nnamespace A;\n#endif\n\ntable 50101 U { }\n");

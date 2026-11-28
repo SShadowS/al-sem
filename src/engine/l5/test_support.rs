@@ -407,6 +407,7 @@ pub fn empty_resolved() -> Model {
         workspace_diagnostics: vec![],
         dependency_diagnostics: vec![],
         dependency_package_not_loaded: false,
+        table_scope: None,
         calls: Default::default(),
         events: Default::default(),
         page_ui_blocked: Default::default(),

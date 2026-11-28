@@ -45,8 +45,11 @@ pub struct ObjectNamespace {
     /// The qualifier of its `extends` target (`extends A.B."T"` → `A.B`), when
     /// written.
     pub extends: Option<String>,
-    /// The namespaces its file imports (`using A.B;`), review sol r11.
+    /// The namespaces its file imports (`using A.B;`) in every build, review
+    /// sol r11.
     pub usings: Vec<String>,
+    /// The namespaces its file imports in an `#if` arm only (sol r12).
+    pub usings_in_arms: Vec<String>,
 }
 
 /// A workspace object (the L3-relevant subset of al-sem's `ObjectDecl`).
@@ -195,7 +198,8 @@ pub struct ModelDeclRows {
     pub refs: std::sync::Arc<[al_syntax::ir::DeclaredFieldRef]>,
     /// Each row's site, in `refs` order.
     pub anchors: Box<[crate::program::body::features::PAnchor]>,
-    /// `Variable` rows (by index into `refs`): the table of each object global
+    /// `Variable` rows and bare `Host` rows (by index into `refs`; the bare
+    /// name's own: Fable r12): the table of each object global
     /// named like the variable (`Some(name)` for a `Record`, `None` for any other
     /// type), every `#if` arm's; a report's dataitem of that name counts as a
     /// `Record` of its table. A `Variable` row absent here: no such name. Each
@@ -1550,7 +1554,14 @@ fn project_declared_refs(
         .iter()
         .enumerate()
         .filter_map(|(i, r)| match &r.target {
-            RefTarget::Variable { var, .. } => {
+            // A bare column name too: whether a global of its name exists
+            // (ENG-163, Fable r12 adversarial pass: a host field in some builds
+            // only gives the global's build another binding).
+            RefTarget::Variable { var, .. }
+            | RefTarget::Host {
+                field: var,
+                bare: true,
+            } => {
                 let t = var_tables(var);
                 (!t.is_empty()).then(|| (u32::try_from(i).unwrap_or(u32::MAX), t))
             }
@@ -1988,6 +1999,7 @@ fn project_ir(
                 own: o.namespace.clone(),
                 extends: o.extends_namespace.clone(),
                 usings: o.using_namespaces.clone(),
+                usings_in_arms: o.using_namespaces_in_arms.clone(),
             },
             implements_interfaces,
             interface_bases: o.interface_extends.clone(),
@@ -4684,6 +4696,10 @@ pub struct Model {
     /// table's field list may lack an extension's fields (`field-list-incomplete`).
     /// `false` for a model built without a program build.
     pub dependency_package_not_loaded: bool,
+    /// ENG-163 (review sol r12): each app's dependency closure, so a name a
+    /// declaration writes binds only an object its app can see. `None` for a
+    /// model built without a program build (every app counts).
+    pub table_scope: Option<std::sync::Arc<super::symbol_table::TableScope>>,
     /// The program engine's calls, adapted to the model's call shape
     /// (`program_calls::attach_program_calls`).
     pub calls: std::sync::Arc<super::calls::ResolvedCalls>,

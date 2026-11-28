@@ -378,6 +378,37 @@ impl TableScope {
         TableScope { visible, gone }
     }
 
+    /// Whether code of app `from` sees what app `owner` declares: `owner` is
+    /// in `from`'s closure, or is `from` itself for an app the program does
+    /// not hold (ENG-163 review sol r12: the declared-reference resolver's
+    /// lookups).
+    #[must_use]
+    pub fn sees(&self, from: &str, owner: &str) -> bool {
+        match self.visible.get(from) {
+            Some(v) => v.contains(owner),
+            None => from == owner,
+        }
+    }
+
+    /// The scope in a fixed order (each app with the apps it sees, then the
+    /// gone ids), for a comparison of two models (the session tests).
+    #[must_use]
+    pub fn sorted(&self) -> (Vec<(&str, Vec<&str>)>, Vec<&str>) {
+        let mut visible: Vec<(&str, Vec<&str>)> = self
+            .visible
+            .iter()
+            .map(|(a, vs)| {
+                let mut vs: Vec<&str> = vs.iter().map(String::as_str).collect();
+                vs.sort_unstable();
+                (a.as_str(), vs)
+            })
+            .collect();
+        visible.sort_unstable();
+        let mut gone: Vec<&str> = self.gone.iter().map(String::as_str).collect();
+        gone.sort_unstable();
+        (visible, gone)
+    }
+
     /// A scope stated by hand (tests): `visible` as (app, apps it sees),
     /// `gone` as table model ids.
     #[cfg(test)]

@@ -791,10 +791,12 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         workspace_diagnostics,
         dependency_diagnostics,
         dependency_package_not_loaded,
+        table_scope,
         calls,
         events,
         page_ui_blocked,
     } = resolved;
+    let table_scope = table_scope.as_deref().map(|s| s.sorted());
     let ModelEntities {
         objects,
         tables,
@@ -833,7 +835,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Text(Box::new(move |w| {
             writeln!(
                 w,
-                "{primary_app:?}\n{infra_diagnostics:?}\n{workspace_diagnostics:?}\n{dependency_diagnostics:?}\n{dependency_package_not_loaded}"
+                "{primary_app:?}\n{infra_diagnostics:?}\n{workspace_diagnostics:?}\n{dependency_diagnostics:?}\n{dependency_package_not_loaded}\n{table_scope:?}"
             )
         })),
         Part::Seq("calls.edges", Box::new(&edges[..])),
