@@ -81,7 +81,8 @@ P6 shows both shapes compile). Section 4 keeps every segment and lets the resolv
 
 - Object facts used by the resolver live on `ObjectNode` (`src/program/node_extract.rs`, e.g.
   `lookup_pages`, `page_ui`), stored in the dependency pack (`PackedFile`, format
-  `PACK_SCHEMA = 24`, `src/program/pack/mod.rs`) and kept by every profile.
+  `PACK_SCHEMA = 25` since Fable r16's `ObjectNode::symbol_internal`, `src/program/pack/mod.rs`)
+  and kept by every profile.
 - The model (`ModelObject`, `ModelTable`, …) is projected from the syntax trees at assembly. In
   cross-app mode `append_dependency_rows` (`src/program/model/workspace.rs`) projects **every
   object of every file of every required dependency app**, with only the demanded routines
@@ -376,7 +377,7 @@ field spelled like `F` and:
 - the field named is `Access = Protected` (or carries different `Access` values in different
   arms) and the referrer is another object (`access-not-decided`, Fable r16): alc allows it
   from the table's extensions only, and the engine does not resolve the referrer's `extends`
-  for this (card `ENG-163-followup-protected-access`). `Internal` (outside its app and the
+  for this (ENG-245). `Internal` (outside its app and the
   apps its `internalsVisibleTo` lists) and `Local` (outside its own object) are decided: such a
   field, table or page is not the one named, before any tier;
 - the resolved table's field list may be incomplete (`field-list-incomplete`), judged only by
@@ -403,7 +404,8 @@ every source file. Model assembly copies each object's rows onto `ModelObject::d
 (raw, unresolved), for workspace objects and, in cross-app mode, for every object of every
 required dependency source app (2.3: those objects are already in the model). The session row
 cache keeps them with the other projected rows. `ObjectNode` and the pack do **not** hold them:
-no `PACK_SCHEMA` bump, nothing in the LSP's own graph.
+no `PACK_SCHEMA` bump for the rows, nothing in the LSP's own graph (the bump to 25 is Fable
+r16's object `Access`, 2.3).
 
 | Mode | Declared references searched | `notSearched` adds |
 |---|---|---|
@@ -752,7 +754,9 @@ Estimates here are for planning only; the numbers that decide are measured (prin
 - **Level 3.** Resolution runs only on the `--field` path, once over the rows (linear,
   milliseconds). No substrate bit, no new `Plan` field.
 - **Caches.** The IR codec's bytes change for an unchanged IR, so `ir_cache::IR_FORMAT` is bumped.
-  The pack is untouched (`PACK_SCHEMA` stays 24). The session row cache stores the new field with
+  The rows are not in the pack; `PACK_SCHEMA` moves to 25 for `ObjectNode::symbol_internal`
+  (Fable r16), so every cached dependency pack is rebuilt once after landing (a cold pack build
+  on each workspace's first run). The session row cache stores the new field with
   the projected rows.
 - **Incremental session.** Editing a column or a relation is a declaration-level change (S/F);
   the refreshed model must carry the new rows. The session tests compare every refresh with a cold

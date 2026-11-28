@@ -2473,7 +2473,9 @@ by Fable).
 Spec `docs/superpowers/specs/2026-11-24-eng163-declared-field-references-design.md`
 (revision 3), first landing. Both answers now list the places outside code that name the
 field, in a section of their own, never counted or merged with the code sites: a page column
-is not a read, a `TableRelation` target is not a write.
+is not a read, a `TableRelation` target is not a write. `PACK_SCHEMA` moves to 25: every
+cached dependency pack is rebuilt once after landing (the first run on each workspace is a cold
+pack build).
 - **What is searched.** Page, page-extension and report request-page columns (their source
   expression walked: `Rec.F`, a bare `F`, `V.F`, a field inside an expression, a field passed
   to a call or used as its receiver); `CalcFormula` (the source field of
@@ -2513,7 +2515,9 @@ is not a read, a `TableRelation` target is not a write.
   (`ObjectDecl::declared_refs`, `request_page_tables`); model assembly shares them onto
   `ModelObject::declared_refs` for every source object (workspace and, cross-app, every object
   of a required dependency source app), and the session's row cache keeps them with the other
-  projected rows. The pack is untouched (`PACK_SCHEMA` stays 24); the IR cache's format moves
+  projected rows. The declared rows are not in the pack; `PACK_SCHEMA` moves to 25 for
+  `ObjectNode::symbol_internal` (Fable r16, below), so every cached dependency pack is rebuilt
+  once after this lands (the first run on each workspace is a cold pack build); the IR cache's format moves
   to `IR_FORMAT = 3` (2 for the rows, 3 for `ObjectDecl::host_table_absent`). Symbol-only dependencies are not parsed (card F2) and are named in
   `notSearched` with their app count.
 - **`field-list-incomplete`** is given when a name resolves only to a table-extension stub, or
@@ -2846,14 +2850,16 @@ is not a read, a `TableRelation` target is not a write.
 - **Review Fable r16: `Access` is read.** Before a table, page or field counts as the one a
   declared reference names, the lookups drop what the referring app may not access: an
   `Access = Internal` table or page (source or symbols; symbols carry it on the object, now
-  kept as `ObjectNode::symbol_internal`, pack schema 25) outside its app and the apps its
+  kept as `ObjectNode::symbol_internal`; `PACK_SCHEMA` 24 → 25, so every cached dependency
+  pack is rebuilt once after landing, a cold pack build on each workspace's first run) outside
+  its app and the apps its
   `internalsVisibleTo` lists, an `Internal` field likewise, and a `Local` field outside its
   own object. A `Protected` field read from another object is a new `access-not-decided`
   candidate, never a match or a "no". Field `Access` now reaches the model (`ModelField::access`,
   from source and from symbols). `review_r16_access` holds Fable's probes (an internal field,
   its friend app, an internal table and page beside public twins); the generated test adds
   q18 (a host's `Internal`, `Local` and `Protected` fields). Deciding `Protected` from the
-  table's extensions is card `ENG-163-followup-protected-access`. The lowerer test
+  table's extensions is ENG-245. The lowerer test
   `a_field_opened_in_several_arms_reads_the_first_arms_header` now lists the other arms'
   names that sol r12's split-header rule adds as conditional fields (it was not re-run then).
 - **AL system fields are fields.** The census after the moved-table fix showed two relations
