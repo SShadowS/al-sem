@@ -64,11 +64,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `probe` returns. (The first version opened it with `exec {fd}<>f 2>/dev/null`, which silences
     the shell's stderr for good: refusals said after it, and the command `run` starts, lost their
     stderr. sol and Fable r1.)
-  - It waits at most 4 s, then probes as before and names the queue's holder on stderr (a stopped
-    probe). 4 s because the guard waits for the whole `probe` and ALLOWS after 30 s: the queue,
-    two host-suspended reads (up to 6 s each) and a commit-mark read (up to 3 s) must stay well
-    under it on a loaded host (Fable r1).
-  - An acquire with `--timeout` waits in it at most what is left of its deadline (sol r1).
+  - It waits at most 4 s, then probes as before and names the queue's holders on stderr (a stopped
+    probe), read within 2 s (sol r2: an unbounded /proc scan there broke the budget). 4 s because
+    the guard waits for the whole `probe` and ALLOWS after 30 s: the queue, the holders read, two
+    host-suspended reads (up to 6 s each) and a commit-mark read (up to 3 s) must stay well under
+    it on a loaded host (Fable r1).
+  - An acquire with `--timeout` waits in it at most what is left of its deadline, worked out at
+    each attempt from the absolute deadlines, so its hold keeper (a fresh process, whose
+    `take_hold` probes again) keeps to it too (sol r1, r2).
+  - Two test hooks: `CDO_SLOT_TEST_PROBE_QWAIT_S` lengthens the queue wait (a test then needs no
+    race against it: Fable r2), `CDO_SLOT_TEST_HOLDERS_STALL_S` stalls the holders read.
 - **Tests.** `cdo_slot_a_probe_never_reads_another_probe_as_a_timing` states the slow probe (a
   stand-in holds `probe.lock`, then `timed.lock`, exclusive) instead of loading the host, and lets
   it go once the probe is seen waiting in the queue (sol r1: an event, not a 3 s timer).
@@ -80,7 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its stderr" (red; its first version never reached the queue, a probe of a missing `timed.lock`
   returning before it, and stayed green: the test now makes the lock first and checks the queue
   was used); the `--timeout` cap dropped -> "stayed held 4 s" (red); the queue left out of `probe`
-  -> "never: the probe waits in the queue" (red); each restored, green (0.6 s, 9.6 s).
+  -> "never: the probe waits in the queue" (red); each restored, green (0.6 s, 9.6 s). Review r2:
+  the keeper not taking the inherited deadlines -> it waits in the queue and the acquire fails
+  (red, 80 s); the holders read unbounded -> the guard's probe "timed out" and it allows (red,
+  40 s); each restored, green (0.9 s, 24 s).
 - **Cost.** Probes now pass one at a time: `cdo_slot_guard_refuses_other_sessions_while_held`
   (~400 guard calls, 8 at once) took 125 s on one run here, against 71-81 s in the TLS-150 runs
   under other host loads (not a controlled comparison); it stays green and inside its watchdog.

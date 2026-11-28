@@ -205,6 +205,7 @@ glob_quote() { sed 's/[][*?\\]/\\&/g' <<<"$1"; }
 # test-hooks: CDO_SLOT_TEST_PAUSE_ENTER_S CDO_SLOT_TEST_PAUSE_ENTER_NAME CDO_SLOT_TEST_PAUSE_RETRY_S
 # test-hooks: CDO_SLOT_TEST_PAUSE_TIMED_GATE_S CDO_SLOT_TEST_PAUSE_KEEPER_S
 # test-hooks: CDO_SLOT_TEST_KEEPER_STOP CDO_SLOT_TEST_SPAWN_STEPS CDO_SLOT_TEST_COMMIT_FAIL
+# test-hooks: CDO_SLOT_TEST_PROBE_QWAIT_S CDO_SLOT_TEST_HOLDERS_STALL_S
 # test-hooks: CDO_SLOT_TEST_SAY_NAP CDO_SLOT_TEST_MARK_STALL_S
 # test-hooks: CDO_SLOT_TEST_PAUSE_COMMIT_S CDO_SLOT_TEST_PAUSE_COMMITTED_S CDO_SLOT_TEST_UNREADABLE_PID
 # test-hooks: CDO_SLOT_TEST_REFUSE_HOLDER CDO_SLOT_TEST_FDINFO_UNREADABLE
@@ -237,18 +238,34 @@ test_pause() {
 # the whole `probe` and ALLOWS after 30 s: the queue plus the 0.1 s look, two
 # host-suspended reads (up to 6 s each) and a commit-mark read (TLS-160, up to
 # 3 s) must stay well under it on a loaded host (Fable, case 3 r1). An acquire
-# with --timeout waits in it at most what is left of its deadline (probe_qwait;
-# sol, case 3 r1). The queue is opened in a brace group: `exec {fd}<>f 2>/dev/null`
-# would silence the shell's stderr for good, and `run`'s command with it (sol
-# and Fable, case 3 r1).
-probe_qwait=4
+# with --timeout waits in it at most what is left of its deadline, worked out at
+# each attempt from the absolute deadlines a keeper inherits too (sol, case 3
+# r1, r2). The holders named after an expired wait are read within 2 s (r2: an
+# unbounded /proc scan there broke the same budget). The queue is opened in a
+# brace group: `exec {fd}<>f 2>/dev/null` would silence the shell's stderr for
+# good, and `run`'s command with it (sol and Fable, case 3 r1).
+# Test hook: CDO_SLOT_TEST_PROBE_QWAIT_S lengthens the wait (a test then needs no
+# race against it).
+probe_qwait=${CDO_SLOT_TEST_PROBE_QWAIT_S:-4}
 probe() {
     [[ -e "$2" ]] || return 1
-    local rc=0 qfd=""
+    local rc=0 qfd="" qw=$probe_qwait rem="" m who
     # Read-write: an open that never blocks, even on a FIFO (as publish_busy).
     if [[ "$1" == x ]] && { exec {qfd}<>"$dir/probe.lock"; } 2>/dev/null; then
-        if ! flock -x -w "$probe_qwait" "$qfd" 2>/dev/null; then
-            echo "cdo-slot: the probe queue $dir/probe.lock stayed held ${probe_qwait} s by $(holders_of "$dir/probe.lock"); probing without it" >&2
+        # Never past an acquire's --timeout (as take's publish-lock wait).
+        if [[ -n "$pub_deadline" ]] && m=$(mono_us) && [[ -n "$m" ]]; then
+            rem=$((pub_deadline - m))
+        elif [[ -n "$pub_deadline_wall" ]]; then
+            rem=$((pub_deadline_wall - ${EPOCHREALTIME//[!0-9]/}))
+        fi
+        if [[ -n "$rem" ]]; then
+            ((rem > 0)) || rem=0
+            ((rem >= qw * 1000000)) || qw=$((rem / 1000000)).$(printf '%06d' $((rem % 1000000)))
+        fi
+        if ! flock -x -w "$qw" "$qfd" 2>/dev/null; then
+            # Test hook: CDO_SLOT_TEST_HOLDERS_STALL_S stalls this read.
+            who=$(timeout -k 1 2 bash -c "$(declare -f glob_quote holders_of); sleep \"\${CDO_SLOT_TEST_HOLDERS_STALL_S:-0}\"; holders_of \"\$1\"" _ "$dir/probe.lock" 2>/dev/null) || true
+            echo "cdo-slot: the probe queue $dir/probe.lock stayed held ${qw} s by ${who:-(not read in time)}; probing without it" >&2
         fi
     fi
     flock -"$1" -n -E 75 "$2" true 2>/dev/null || rc=$?
@@ -1928,11 +1945,6 @@ acquire() {
                     pub_deadline=""
                     [[ "$awake_base" != mono ]] || pub_deadline=$((awake_now + timeout * 1000000 - awake_us))
                     pub_deadline_wall=$((${EPOCHREALTIME//[!0-9]/} + timeout * 1000000 - awake_us))
-                    # The probe queue (timed_now below) waits no longer than
-                    # what is left of --timeout either (sol, case 3 r1).
-                    probe_qwait=$(((timeout * 1000000 - awake_us) / 1000000))
-                    ((probe_qwait >= 0)) || probe_qwait=0
-                    ((probe_qwait <= 4)) || probe_qwait=4
                 fi
                 read -r -a line <<<"$(ahead)"
                 if timed_now; then

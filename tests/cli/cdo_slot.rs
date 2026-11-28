@@ -1560,11 +1560,16 @@ fn cdo_slot_a_probe_never_reads_another_probe_as_a_timing() {
             == Some(1)
     });
     let mut probe = Reap(
-        s.cmd("probe", &["probe"], &[])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap(),
+        // A 120 s queue wait: only the event below decides (Fable, case 3 r2).
+        s.cmd(
+            "probe",
+            &["probe"],
+            &[("CDO_SLOT_TEST_PROBE_QWAIT_S", "120")],
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap(),
     );
     // The probe waits in the queue: a `flock -x -w` with the queue open.
     let queued = || {
@@ -1593,15 +1598,19 @@ fn cdo_slot_a_probe_never_reads_another_probe_as_a_timing() {
     drop(slow);
 }
 
-/// ⟨TLS-150 case 3, sol r1⟩ Two things about the probe queue in an acquire:
-/// opening it leaves the shell's stderr alone (an `exec {fd}<>f 2>/dev/null`
-/// silenced it for good, and the command `run` starts with it), and an acquire
-/// with --timeout waits in it no longer than what is left of its deadline (the
-/// message that names the queue's holder says how long it waited).
+/// ⟨TLS-150 case 3, sol r1, r2⟩ Three things about the probe queue: opening it
+/// leaves the shell's stderr alone (an `exec {fd}<>f 2>/dev/null` silenced it
+/// for good, and the command `run` starts with it); an acquire with --timeout
+/// waits in it no longer than what is left of its deadline, in its own attempt
+/// (the message that names the queue's holder says how long it waited) and in
+/// its hold keeper's; and the holders named after an expired wait are read
+/// within 2 s, so the guard still refuses a build beside a timing.
 ///
 /// Mutations (2026-11-28): the open's redirect back on the `exec` -> the run's
 /// command's stderr is lost (red); the cap at --timeout dropped -> "stayed
-/// held 4 s" (red); each restored, green.
+/// held 4 s" (red, r1); the keeper not taking the inherited deadlines -> the
+/// keeper waits in the queue, no exit 0 (red); the holders read unbounded ->
+/// the guard times out and allows (red); each restored, green.
 #[test]
 fn cdo_slot_the_probe_queue_keeps_stderr_and_the_timeout() {
     let s = Slot::new();
@@ -1654,14 +1663,56 @@ fn cdo_slot_the_probe_queue_keeps_stderr_and_the_timeout() {
             .code()
             == Some(1)
     });
-    let (code, text) = s.run("A", &["acquire", "lane", "quick", "--timeout", "0"], &[]);
-    assert_eq!(code, Some(0), "{text}");
+    // A 120 s queue wait (the test hook): an attempt that ignored the deadline
+    // would wait it out. The acquire's own attempt says how long it waited; its
+    // hold keeper's attempt (take_hold, in a fresh process with the inherited
+    // deadlines) is silent, but waiting 120 s there would outlast spawn_keeper's
+    // 60 s for the keeper: no exit 0 (sol, case 3 r2).
+    let (code, text) = s.run(
+        "A",
+        &["acquire", "lane", "quick", "--timeout", "0"],
+        &[("CDO_SLOT_TEST_PROBE_QWAIT_S", "120")],
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "the keeper waited in the queue past --timeout 0: {text}"
+    );
     assert!(
-        text.contains("probe queue") && text.contains("stayed held 0 s by PID"),
+        text.contains("probe queue") && text.contains("stayed held 0.000000 s by PID"),
         "the queue wait past --timeout 0: {text}"
     );
-    drop(held);
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+
+    // A timing runs while the queue stays held: the guard's probe waits its 4 s,
+    // then names the queue's holders within 2 s (the test hook stalls that read
+    // 60 s), and still refuses a build: an unbounded read would run the guard
+    // past its 30 s, after which it allows (sol, case 3 r2).
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let (code, text) = s.run(
+        "A",
+        &["acquire", "lane", "timing", "--bind", &tpid, "--timed"],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let input = serde_json::json!({
+        "tool_name": "Bash",
+        "session_id": "B",
+        "tool_input": { "command": "cargo build" },
+    });
+    let (code, text) = s.guard_raw_env(
+        &input.to_string(),
+        &[("CDO_SLOT_TEST_HOLDERS_STALL_S", "60")],
+    );
+    assert_eq!(
+        code,
+        Some(2),
+        "the guard beside a timing, the queue's holders read stalled: {text}"
+    );
+    drop(tm);
+    drop(held);
+    until("free", &|| s.probe() == "held=0 own=0 timed=0");
 }
 
 /// ⟨TLS-89⟩ A process stuck on the timing lock (here a `flock -x` on it that
