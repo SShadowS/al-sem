@@ -63,6 +63,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wall_time`; restored, green. The waiver rule is still pinned: `cpu_advisory`'s `cr < 1`
   condition dropped -> "mixed passes: the build was waived" (red); restored, green.
 
+### Added (ENG-232: the BC probe pack's P1 probes, and how to run the pack)
+
+- **`tests/bc-probes/eng232-p1`**: one AL test app (alc 18.0.41 clean, no dependencies), measured on BC 28.4 on
+  the Linux sidecar. Its `MEASURED.md` has the raw results and what each means for the engine:
+  - ENG-61: besides `Insert` and `LockTable`, `FindSet(true)`, an UpdLock or RepeatableRead read,
+    `IsolatedStorage.Set` and a Media import open a write transaction, and a checked `Codeunit.Run` after any of
+    them fails with "the transaction is stopped". The engine's pending-write rule (`op_may_leave_write_pending`)
+    counts only insert, modify, delete and lock, so after those four others it answers "runs". The fix is ENG-61's.
+  - ENG-59: a checked `Xmlport.Import` traps its errors and commits on success like a checked run; inside a write
+    transaction it returns false without an error and runs nothing. A checked export traps its errors.
+  - ENG-74: `CurrReport.Skip`, `Break` and `Quit` end the trigger they run in (and a helper's calling trigger)
+    without an error; `Break` also ends the data item's rows, and `Quit` every later trigger, `OnPostReport`
+    included.
+- **`tests/bc-probes/README.md`**: the pack's layout, its apps and the cards each settles, and the steps to run a
+  probe on the sidecar (alc, bc-dev MCP publish and test run, then remove the app). The runner is these steps rather
+  than a script: the probes run through the bc-dev MCP tools, which a script cannot call. Windows and online runs
+  are ENG-234's.
+- No engine change; the suite does not build or run these apps.
+
 ### Fixed (TLS-167: the engine child exits without freeing its model, so a shutdown keeps its report)
 
 - **The failure.** The ENG-139 + TLS-166 landing's cdo-gate (2026-11-28) passed `output_cdo`'s
