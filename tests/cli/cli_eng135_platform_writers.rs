@@ -41,6 +41,7 @@ table 51380 "PW Sub" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Co
 table 51382 "PW Sub Arm" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 51383 "PW Sub Name" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 51384 "PW Ref Var" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
+table 51385 "PW Kept Var" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 enum 51360 "PW Kind"
 {
     value(0; Alpha) { }
@@ -72,6 +73,33 @@ codeunit 51370 "PW Shapes"
         RR.FindFirst();
         RR.SetTable(V);
         if V.IsRecord then
+            L.Insert();
+    end;
+
+    // ---- ENG-139 (Fable r2): the same write seen by `kept_params`: a Variant parameter handed
+    // to SetTable is not kept, so its bound Guid is not forwarded to the callee ----
+    procedure KeptVarRoot()
+    var
+        G: Guid;
+    begin
+        KeptVarMid(G);
+    end;
+
+    local procedure KeptVarMid(V: Variant)
+    var
+        RR: RecordRef;
+    begin
+        RR.Open(Database::"PW Kept Var");
+        RR.FindFirst();
+        RR.SetTable(V);
+        KeptVarInner(V);
+    end;
+
+    local procedure KeptVarInner(P: Variant)
+    var
+        L: Record "PW Kept Var";
+    begin
+        if P.IsRecord then
             L.Insert();
     end;
 
@@ -807,6 +835,17 @@ fn a_platform_method_writing_through_var_keeps_every_arm_live() {
 #[test]
 fn a_platform_method_may_write_a_variant_through_a_by_reference_parameter() {
     expect(&[("RefVarRoot", "PW Ref Var", "yes")]);
+}
+
+/// ENG-139 (Fable r2): `kept_params` (through `value_passes_by_value`) asks the same view: a
+/// Variant parameter handed to `RecordRef.SetTable` is not kept, so its bound Guid reaches no
+/// callee's type test. On BC that SetTable fails for a Guid, so `yes` is the fail-safe answer.
+/// DISCRIMINATION (2026-11-28, restored and green): `value_passes_by_value` alone answering "no
+/// write" (as the value view does for SetTable) gives `no` (the Guid forwarded to `KeptVarInner`),
+/// while the flow's test above stays green: the two readers are pinned apart.
+#[test]
+fn a_parameter_a_platform_method_may_write_is_not_kept() {
+    expect(&[("KeptVarRoot", "PW Kept Var", "yes")]);
 }
 
 /// sol: a routine whose `#if` arms differ, only one writing the parameter through a platform

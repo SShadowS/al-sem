@@ -136,6 +136,49 @@ codeunit 71661 "PS Test"
         Error('MEASURED share-table: %1/%2', R.K, R.Name);
     end;
 
+    // sol r2: a SetTable that fails inside a TryFunction: is the Variant changed before the error?
+    [TryFunction]
+    local procedure TrySetTable(var RecRef: RecordRef; var V: Variant)
+    begin
+        RecRef.SetTable(V);
+    end;
+
+    [Test]
+    procedure CaughtSetTableOnAVariantOfAnotherTable()
+    var
+        RecRef: RecordRef;
+        B: Record "PS B";
+        Back: RecordRef;
+        Back2: Record "PS B";
+        V: Variant;
+        Ok: Boolean;
+    begin
+        Seed();
+        B.Get(9);
+        V := B;
+        RecRef.Open(Database::"PS A");
+        RecRef.FindFirst();
+        Ok := TrySetTable(RecRef, V);
+        Back.GetTable(V);
+        Back2 := V;
+        Error('MEASURED caught-other-table: ok=%1 table=%2 row=%3/%4', Ok, Back.Number, Back2.K, Back2.Name);
+    end;
+
+    [Test]
+    procedure CaughtSetTableOnAVariantHoldingAnInteger()
+    var
+        RecRef: RecordRef;
+        V: Variant;
+        Ok: Boolean;
+    begin
+        Seed();
+        V := 5;
+        RecRef.Open(Database::"PS A");
+        RecRef.FindFirst();
+        Ok := TrySetTable(RecRef, V);
+        Error('MEASURED caught-int: ok=%1 IsInteger=%2 IsRecord=%3', Ok, V.IsInteger, V.IsRecord);
+    end;
+
     [Test]
     procedure GetTableLeavesItsArgument()
     var

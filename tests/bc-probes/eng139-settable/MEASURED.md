@@ -17,6 +17,8 @@ alc's symbol for `RecordRef.SetTable` has no `var` on its parameter, so the plat
 | SetTableWithNoRow | `MEASURED no-row: 0/` (the record held 3/`before`) |
 | SetTableShareTable | error `The COPY function can only be used with the shareTable argument set to true if both records are temporary.` |
 | GetTableLeavesItsArgument | `MEASURED gettable: record=3/mine variant=3/mine` |
+| CaughtSetTableOnAVariantOfAnotherTable (sol r2: inside a `[TryFunction]`) | `MEASURED caught-other-table: ok=No table=71662 row=9/other` |
+| CaughtSetTableOnAVariantHoldingAnInteger (sol r2) | `MEASURED caught-int: ok=No IsInteger=Yes IsRecord=No` |
 
 What follows:
 - `RecRef.SetTable(Rec)` WRITES Rec: a fresh local holds the RecordRef's current row (the control stays empty).
@@ -24,7 +26,8 @@ What follows:
 - `RecRef.SetTable(V)` WRITES a Variant holding a record of the RecordRef's table: V holds the row; the record
   copied into V before (`V := Rec2`) is unchanged (V held a copy).
 - It never changes WHAT a Variant holds: a Variant of another table, holding an Integer, or empty, makes the
-  call fail with a runtime error.
+  call fail with a runtime error, and when that error is caught (`[TryFunction]`) the Variant still holds
+  what it held before (the other table's row; the Integer).
 - `SetTable(Rec, true)` on a non-temporary record fails.
 - `RecRef.GetTable(R)` and `RecRef.GetTable(V)` leave their argument unchanged (it reads it).
 

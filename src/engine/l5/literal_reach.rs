@@ -1165,10 +1165,10 @@ fn platform_may_write(r: &ModelRoutine, cs_id: &str, arg: u32) -> bool {
         PCallee::Member { method, .. } => method.as_str(),
         _ => "",
     };
+    // The argument's whole text as one name, as the frames fold it (not `receiver_key_text`,
+    // which strips `this.`: `this.X` is the global, never a local `X`; Fable r2).
     let value_kind = cs.argument_texts.get(arg as usize).is_some_and(|t| {
-        let n = crate::record_ops::receiver_key_text(t)
-            .trim_matches('"')
-            .fold_identifier();
+        let n = values::fold(t);
         r.variables.own().iter().any(|v| {
             v.name.fold_identifier() == n
                 && (matches!(

@@ -36,8 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Measured (BC probe pack, ENG-232).** `tests/bc-probes/eng139-settable` (BC 28.4, Linux sidecar):
   `RecRef.SetTable` fills a fresh Record, and a Variant holding a record of its table, with the RecordRef's
   current row (an empty row from a RecordRef with no row); a record copied into the Variant beforehand is
-  untouched; a Variant of another table, holding an Integer or empty raises a runtime error, so SetTable
-  never changes what a Variant holds (`recref_flow`, which tracks a Variant's table, rightly leaves it out
+  untouched; a Variant of another table, holding an Integer or empty raises a runtime error (caught in a
+  `[TryFunction]`, the Variant still holds what it held), so SetTable never changes what a Variant holds
+  (`recref_flow`, which tracks a Variant's table, rightly leaves it out
   of its rebinding list); `SetTable(Rec, true)` on a non-temporary record fails; `RecRef.GetTable` leaves
   its record or Variant unchanged. This also settles ENG-179's "`SetTable(X)` loads X". `CopyArray`,
   `CompressArray`, `CreateInStream`, `CreateOutStream` and the rest of the plan are still to measure in
@@ -46,7 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the reference view reading the `var` mask only, the generator counting `Table` as a value kind, the
   `GetTable` override removed, `List` read as `List of [Integer]`: each fails its row);
   `cli_eng135_platform_writers::a_platform_method_may_write_a_variant_through_a_by_reference_parameter`
-  (`platform_may_write` asking the value view for every argument gives the wrong `no`).
+  (`platform_may_write` asking the value view for every argument gives the wrong `no`) and
+  `a_parameter_a_platform_method_may_write_is_not_kept` (`kept_params`' path alone answering "no write"
+  forwards the bound Guid: the two readers are pinned apart, Fable r2).
 
 ### Fixed (ENG-218: FlowField and RecordRef tables, and a table's extensions, bind as the resolver binds them, not by name across all apps)
 
