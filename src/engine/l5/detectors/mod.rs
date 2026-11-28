@@ -556,6 +556,9 @@ pub(crate) fn normalize_load_field_arg(raw: &str) -> String {
 /// G-14: extended with the field-level lookup triggers `OnLookup` /
 /// `OnAssistEdit` — the platform loads `Rec` before those too, and a
 /// `Validate` inside `OnLookup` is persisted by the page framework.
+/// ENG-179 (sol r1): the page's record-change triggers `OnModifyRecord`,
+/// `OnInsertRecord` and `OnDeleteRecord` run on the page's current record and
+/// the platform writes it afterwards (when they return true).
 const PAGE_TRIGGERS_REC_LOADED: &[&str] = &[
     "OnValidate",
     "OnAction",
@@ -564,6 +567,9 @@ const PAGE_TRIGGERS_REC_LOADED: &[&str] = &[
     "OnAfterGetCurrRecord",
     "OnLookup",
     "OnAssistEdit",
+    "OnModifyRecord",
+    "OnInsertRecord",
+    "OnDeleteRecord",
 ];
 
 /// Detector-audit class B: the table-LEVEL triggers. The AL platform loads the

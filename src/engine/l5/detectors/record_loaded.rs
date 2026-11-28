@@ -19,8 +19,9 @@
 //!   that reaches it on some path ([`record_may_be_loaded_at`], ENG-177).
 //! - [`NoLoadNeeded::CallerOwned`]: the implicit receiver `Rec` of a Table / TableExtension
 //!   routine (#299, [`is_table_receiver_rec`]), of a Page / PageExtension procedure (the page's
-//!   current record, handed by the page's own triggers and actions) or of a `TableNo` codeunit's
-//!   `OnRun` (the record handed to `Codeunit.Run`), unless the routine replaced
+//!   current record, handed by the page's own triggers and actions; not a procedure the page's
+//!   `OnInit` or `OnOpenPage` reaches, which runs before the page has a row: sol r1) or of a
+//!   `TableNo` codeunit's `OnRun` (the record handed to `Codeunit.Run`), unless the routine replaced
 //!   it itself (a bare `Rec := Other`, [`bare_rec_assignments`]) before the operation.
 //! - [`NoLoadNeeded::GlobalLoadedElsewhere`]: a global record ANOTHER routine of its object may
 //!   load ([`GlobalLoads`], the object-wide rule), when this routine has no evidence of its own
@@ -31,6 +32,15 @@
 //! The copy rule asks the same question of a copy's source (`Cust := Rec` on a page, a copy of a
 //! global its object loads), and a table procedure called ON the record that loads its own `Rec`
 //! is a loading call (`detectors::call_site_loads`).
+//!
+//! **The rule across routines is "may", as within one (ENG-177's walk).** d11 and d21 stay silent
+//! when a load MAY reach the operation on some path: within the routine
+//! (`if B then A.Get(1); A.Modify()` is silent), and across routines the same way. A global
+//! another routine of its object loads may be loaded here, whatever order the object's entry
+//! points run in; a table procedure whose body loads its `Rec` on some path may load the caller's
+//! record, whatever arguments the call passes (`MaybeLoad(false)`). The ordered,
+//! argument-sensitive answer needs the order of the object's entry points: ENG-240 (sol r1 on
+//! ENG-179, items 1 and 3; orchestrator decision 2026-11-28).
 
 use std::collections::{HashMap, HashSet};
 
@@ -233,7 +243,7 @@ pub(crate) fn no_load_needed(
         return Some(NoLoadNeeded::Loaded);
     }
     if (is_table_receiver_rec(routine, name)
-        || is_page_procedure_rec(routine, name)
+        || (is_page_procedure_rec(routine, name) && !reached_before_a_row(ctx, routine))
         || is_run_rec(routine, name))
         && !bare_rec_assignments(routine).any(|a| before_anchor(a, &op.source_anchor))
     {
@@ -291,6 +301,43 @@ fn is_page_procedure_rec(routine: &ModelRoutine, name: &str) -> bool {
         && routine.kind != "trigger"
         && matches!(routine.object_type.as_str(), "Page" | "PageExtension")
         && implicit_rec(routine)
+}
+
+/// ENG-179 (sol r1): whether a page procedure runs from a page trigger that runs before the page
+/// has a current record (`OnInit`, `OnOpenPage`), through resolved calls inside its page: there
+/// its `Rec` is not the page's loaded row, on any path, so it is not caller-owned.
+fn reached_before_a_row(ctx: &DetectorContext, routine: &ModelRoutine) -> bool {
+    let same_page = |r: &ModelRoutine| r.object_id == routine.object_id;
+    let mut queue: Vec<&ModelRoutine> = ctx
+        .routine_by_id
+        .values()
+        .copied()
+        .filter(|r| {
+            same_page(r)
+                && r.kind == "trigger"
+                && (r.name.eq_fold_identifier("OnInit") || r.name.eq_fold_identifier("OnOpenPage"))
+        })
+        .collect();
+    let mut seen: HashSet<&str> = queue.iter().map(|r| r.id.as_str()).collect();
+    while let Some(r) = queue.pop() {
+        if r.id == routine.id {
+            return true;
+        }
+        for cs in &r.call_sites {
+            let Some(callee) = ctx
+                .resolved_call_edge_by_callsite
+                .get(&cs.id)
+                .and_then(|e| e.to.as_deref())
+                .and_then(|to| ctx.routine_by_id.get(to).copied())
+            else {
+                continue;
+            };
+            if same_page(callee) && seen.insert(callee.id.as_str()) {
+                queue.push(callee);
+            }
+        }
+    }
+    false
 }
 
 /// Whether the routine's `Rec` is the object's implicit one (no declared `Rec` shadows it).

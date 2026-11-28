@@ -113,6 +113,21 @@ page 50521 "R Card"
     trigger OnOpenPage()
     begin
         Rec.TestField(V);
+        OpenCheck();
+    end;
+
+    // Reported (sol r1): a page procedure `OnOpenPage` reaches has no loaded row either.
+    local procedure OpenCheck()
+    begin
+        Rec.TestField(V);
+    end;
+
+    // Silent for d21 and d11 (sol r1): the record-change triggers run on the page's current record.
+    trigger OnModifyRecord(): Boolean
+    begin
+        Rec.TestField(V);
+        Rec.Validate(V, 2);
+        exit(true);
     end;
 }
 
@@ -505,7 +520,10 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// fails `GlobalHandedThenRead`; `Clear` not counted as own evidence fails `GlobalClearedHere`.
 /// Fable r2: a local loaded through a call counted as never loaded fails `ReadViaHelper`; any
 /// assignment (a function result too) counted as own evidence fails `AssignFunc`;
-/// `TransferFields` counted as own evidence fails `TransferOwn`. Each restored, passes.
+/// `TransferFields` counted as own evidence fails `TransferOwn`. sol r1 (2026-11-28): a page
+/// procedure the page's `OnOpenPage` reaches counted as caller-owned fails `OpenCheck`;
+/// `OnModifyRecord` left out of the platform-loaded page triggers fails `OnModifyRecord`. Each
+/// restored, passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
     let t = tempfile::tempdir().unwrap();
@@ -535,6 +553,7 @@ fn d11_and_d21_share_one_record_loaded_answer() {
             "LocalRecCallee",
             "LocalTotal",
             "OnOpenPage",
+            "OpenCheck",
             "PageReplaced",
             "ReceiverNoLoad",
             "ReplacedRec",
