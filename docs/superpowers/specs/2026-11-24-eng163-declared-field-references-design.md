@@ -361,8 +361,10 @@ field spelled like `F` and:
 - a table or page of the name cannot be shown to be the one referenced
   (`namespace-not-decided`, review sol r10): a qualified name whose object's namespace is not
   known, an unqualified one a missing package's object in a better tier (own namespace, then
-  `using`s) would take, a linked page found only so, or a file whose namespace line sits only in
-  an `#if` arm (§4.7, review sol r11);
+  `using`s) would take, a linked page found only so, a file whose namespace line sits only in
+  an `#if` arm (§4.7, review sol r11), a `using` in an `#if` arm that changes the answer, or an
+  object or field of an app outside the referring app's declared dependencies (seen only
+  transitively; review sol r12, Fable r13);
 - the host field may come from a table extension the extension-field merge placed nowhere (a
   name two tables share in its app's view), or placed by name with a package missing, and the
   answer differs with and without it
@@ -428,15 +430,27 @@ not the resolver: a part target by number (https://github.com/SShadowS/tree-sitt
 "App visibility" is which app can see the object or field: an object or field of an app
 outside the referring object's app's dependency closure is never the one named (`RefCtx::sees`,
 `TableScope::sees`; `Model::table_scope` from the program build; a model built without one
-counts every app).
+counts every app). **C for a transitive-only app** (every App-visibility cell): the engine's
+closure is transitive, but alc lets an app name only its declared dependencies' objects and what
+those propagate (alc 18.0.41: A → B → C, A naming C's table is AL0185; with B's
+`propagateDependencies` it compiles; probe `r13-trans`). The engine reads no
+`propagateDependencies`, and a declared-only filter would drop everything an app reaches through
+Microsoft's propagating `Application`, so an object or field of an app outside the referring
+app's declared dependencies (implicit Microsoft-tier ones included, and through a propagating
+dependency its own: Application and Base Application, whose BC 28.1 manifests carry
+`PropagateDependencies="True"`, a fixed list `PROPAGATING_APPS` until the loader keeps the flag;
+`TableScope::sees_directly`, `RefCtx::sees_directly`) is never proof: a lookup is `namespace-not-decided` (`Lookup::Unchecked`),
+a field a maybe (`Unsure::holds`), the asked field `namespace-not-decided` in `judge`
+(`review_r13_transitive_visibility`). Card `ENG-163-followup-visibility-declared-dependencies`
+(engine lane: the program resolver shares the closure; reading propagation makes these exact).
 
 | Input | Conditional (in an `#if` arm) | Absent in some build | Missing package | Namespace | App visibility | Escaped quote | Digits / id | Commented text | Multi-arm |
 |---|---|---|---|---|---|---|---|---|---|
 | Asked table / field | — references to a field in some builds compile only there | — | H `holds` (incomplete is a maybe) · (b), (c), (s), (d) | — the CLI names the asked table | H †[r12] `judge`: an asked field of an app the referrer cannot see is not named · r12-fvis | H `ObjRef::token`/`spelled` keys · (n) escaped forms | H `ObjRef` · (x1), (z) | — | — |
 | Host `SourceTable` (page, request page) | H `on_host`/`arm` per arm · (m), `DR Arms` | H L:`every_build_sets` + `Host::Arms(_, absent)` · (y) | H `holds` · hosts `Missing`, (s) | H †[r10] `by_namespace` qualified · (v3); †[r11] tiers, unconditional `using` · (v2), (q3), (q3b); C †[r12] a `using` in an arm (both tier sets) → `namespace-not-decided` · (q8) | H †[r12] `Tables::lookup` keeps visible tables (`RefCtx::sees`) · r12-vis (a dependency's page) | H `ObjRef::spelled` · (n) escaped hosts | H `ObjRef::Id` · `ByNumber` hosts, (x1); quoted digits C `spelled` → `Unread` (AL0806) · none needed (not valid AL) | C `spelled` allowlist + `holds` maybe · (u), (k), `review_r8_probes` | H `on_host` · (m) |
-| Host field `V` (before a global) | C †[r10] a field in an arm: `field_in_some_builds` + `arm` two-way · (h); †[r11, r12] a split header, every arm's name a conditional field (L:`split_header_names`), two orders and three arms · (q5), r12 `s.al` both orders; †[r12] a whole object in an arm (L:`collect_objects` `in_arm`) · r12 `e1.al`, `t1.al` | H `precedence` (host `No` reads the global) · hosts `LoadedWithout` | H `holds` · hosts `Missing`/`Stub`, (s) | — a field has no namespace | H †[r12] `fields_named` keeps fields the referrer's app sees · r12-fvis | H `field_key` on both sides · (hq) | — | — | H `arm` per arm · (y), (m) |
-| Bare column name (host field or global) | C †[r12] a host field in some builds only, with a global of the name (P: `var_tables` for bare rows) → `host-field-differs-by-arm` · (q10), r12 `e1.al` `Flag` | H the host · (y) | H `holds` · (s) | — a field | H `fields_named` · r12-fvis (by the same `judge`) | H `field_key` · (n) | — | — | H `on_host` per arm · (m) |
-| Host field from an extension | C †[r12] an extension in an arm: its fields conditional (L:`collect_objects`), merged so (`merge_extension_fields` keeps `conditional`) · (q9), r12 `e1.al` | — | C †[r11, r12] `Unsure::of` (placed by name, package missing), in `holds` and in `judge`'s direct match → `extension-base-not-decided` · (q7) | C †[r11] `Unsure::of` (merge placed no base: a name two namespaces share) → `extension-base-not-decided` · (q4b) | H †[r12] `fields_named`: an extension of an app the referrer cannot see adds nothing · r12-fvis | — | H the merge binds a number (`merge_extension_fields`, ENG-194/ENG-218) · (q4), `review_r11_probes` | — | — |
+| Host field `V` (before a global) | C †[r10] a field in an arm: `field_in_some_builds` + `arm` two-way · (h); †[r11, r12] a split header, every arm's name a conditional field (L:`split_header_names`), two orders and three arms · (q5), r12 `s.al` both orders; †[r12] a whole object in an arm (L:`collect_objects` `in_arm`) · r12 `e1.al`, `t1.al`; †[r13] a table declared once per arm, either order: the names of every copy (`Unsure::copies`, `in_some_copies`) · (q13), r12 `t1.al` reversed, r13 `t1-rev.al`; †[r13] whatever else binds `V` without the field (a global, a base page's `protected var`, …): one rule in `arm` · (q14), r13 `p1.al` | H `precedence` (host `No` reads the global) · hosts `LoadedWithout` | H `holds` · hosts `Missing`/`Stub`, (s) | — a field has no namespace | H †[r12] `fields_named` keeps fields the referrer's app sees · r12-fvis | H `field_key` on both sides · (hq) | — | — | H `arm` per arm · (y), (m) |
+| Bare column name (host field or global) | C †[r12, r13] a host field in some builds only, whatever else binds the name without it (a global, a built-in such as `Today`, a page procedure) → `host-field-differs-by-arm` (the bare branch, per-arm copies too) · (q10), (q12), r12 `Today`, r13 `p1.al` `Calc` | H the host · (y) | H `holds` · (s) | — a field | H `fields_named` · r12-fvis (by the same `judge`) | H `field_key` · (n) | — | — | H `on_host` per arm · (m) |
+| Host field from an extension | C †[r12] an extension in an arm: its fields conditional (L:`collect_objects`), merged so (`merge_extension_fields` keeps `conditional`) · (q9), r12 `e1.al`; †[r13] two arms' fields under one number, a split header's names, or an extension declared once per arm: every name merges (`merge_extension_fields`' twins of one extension) · (q11) four forms, r13 `x1.al` | — | C †[r11, r12] `Unsure::of` (placed by name, package missing), in `holds` and in `judge`'s direct match → `extension-base-not-decided` · (q7) | C †[r11] `Unsure::of` (merge placed no base: a name two namespaces share) → `extension-base-not-decided` · (q4b) | H †[r12] `fields_named`: an extension of an app the referrer cannot see adds nothing · r12-fvis | — | H the merge binds a number (`merge_extension_fields`, ENG-194/ENG-218) · (q4), `review_r11_probes` | — | — |
 | Global `Record` type | — one declaration per arm: `variable-type-not-resolved` | — no global: the host field, or no compile | H `holds` · (s) | H `by_namespace` · (n), †[r10] (v4) | H `Tables::lookup` (`RefCtx::sees`) · r12-vis by the same lookup | H `spelled` · (n) escaped globals | H `ObjRef::Id` · `ByNumber` globals | C `spelled` → `Unread` · (c1) | C `var_reading` `variable-type-not-resolved` · `DR` fixture |
 | Dataitem's table | — | — | H `holds` · (s) | H †[r11] L:`dataitem_tables_written` keeps the qualifier (the lowerer took the namespace for the table) + P:`spelled` · (d1); C unquoted qualifier → `?` unread (ENG-222) · (d2) | H `Tables::lookup` · r12-vis by the same lookup | H P:`spelled` re-quotes · (d4) | H P:`spelled` digits a number · (d3) | C `spelled` allowlist · (d2) shape | — |
 | Table-extension target (`extends`) | — (an extension in an arm: see "Host field from an extension") | — | H stub `holds` · stub cases, (a), (s) | H †[r10] `ObjRef::unquoted` with `namespace.extends` · (e3) | H `Tables::lookup` · r12-vis by the same lookup | — `extends` texts are logical names | H †[r10] `ObjRef::unquoted` · (e1), `review_r10_probes` | — trivia | — |
@@ -516,9 +530,8 @@ Round 12 (sol r12, Fable r12 and its adversarial pass; probes under
 - **An object inside an `#if` arm** (L:`collect_objects` `in_arm`): every field and key of it is
   conditional, so a table extension behind a feature symbol or a table declared once per arm
   never makes the host field certain (q9, `e1.al`, `t1.al`).
-- **A bare column name** over a host field some builds lack, with a global of its name: the
-  projection records the bare name's globals (`var_tables`), and the row is
-  `host-field-differs-by-arm` (q10, `e1.al`'s `Flag`).
+- **A bare column name** over a host field some builds lack: `host-field-differs-by-arm` (q10,
+  `e1.al`'s `Flag`; since r13 whatever the other binding is, below).
 - **A symbol-only linked page** keeps its namespace but not its file's `using`s: its own
   namespace counts as not known when its source table is looked up (`ctx_of`;
   `review_r12_symbol_only_linked_page`).
@@ -528,6 +541,28 @@ Round 12 (sol r12, Fable r12 and its adversarial pass; probes under
   "package missing" by the engine; the likely cause is the loader's implicit platform-tier
   dependency on System Application (`dependencies::MS_PLATFORM_TIER`), which a probe's package
   folder lacks; the output now names it, and the count on CDO is taken before landing.
+  Confirmed by a probe (card `ENG-163-followup-platform-implies-system-application`).
+
+Round 13 (sol r13, Fable r13; probes under `adv-r13/`, each compiling with alc 18.0.41):
+
+- **A table declared once per arm** (`Unsure::copies`). The lookups index one copy per id
+  (`table_by_id_preferring_real`, the last real row). Every copy's field names count: a name
+  some copies lack is in some builds only (`in_some_copies`: `holds` a maybe, the receiver and
+  bare-name rules a candidate), in either arm order (q13, `t1.al` reversed, `t1-rev.al`).
+- **Fields sharing a number in one extension's arms** (`merge_extension_fields`). The merge's
+  first-wins by number kept only the first name of a split header, of two whole `#if`/`#else`
+  fields, or of an extension declared once per arm. A conditional field whose number the SAME
+  extension (any copy) added as a conditional field under another name now merges too; a number
+  the base or another extension holds stays first-wins (q11 in four forms, `x1.al`). This is in
+  the shared model (check-goldens at the build turn says whether anything else moves).
+- **One rule for a host field some builds lack.** The receiver rule (`V.F`) and the bare-name
+  rule no longer ask what else binds `V` (a global, a base page's `protected var`, a page
+  procedure, a built-in): a reading that names the field in either build is
+  `host-field-differs-by-arm` (q12 `Today` and a procedure, q14 an inherited `protected var`,
+  `p1.al`).
+- **Visibility is the transitive closure** (Fable r13, argued; confirmed with alc, see the
+  App-visibility note above): an app seen only transitively gives candidates, not proof
+  (`sees_directly`); exact once the engine reads propagation (carded for the engine lane).
 
 ## 5. Output
 

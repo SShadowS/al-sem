@@ -187,6 +187,15 @@ impl RefCtx<'_> {
     fn sees(&self, owner: &str) -> bool {
         self.scope.is_none_or(|s| s.sees(self.app, owner))
     }
+
+    /// `owner` is this object's app or a declared dependency of it. An app
+    /// seen only further down the closure is visible to alc only when a
+    /// dependency propagates it (AL0185 otherwise; probe `r13-trans`), which
+    /// the engine does not read: such an object or field is never proof
+    /// (Fable r13, finding 4; card `ENG-163-followup-visibility-declared-dependencies`).
+    fn sees_directly(&self, owner: &str) -> bool {
+        self.scope.is_none_or(|s| s.sees_directly(self.app, owner))
+    }
 }
 
 /// Two namespaces are one (case does not matter, like every AL name).
@@ -566,6 +575,11 @@ impl<'m> Tables<'m> {
             }
             ObjRef::Unread(_) => Vec::new(),
         };
+        // A table of an app seen only through the transitive closure: not
+        // shown to be the one meant (`RefCtx::sees_directly`).
+        if hits.iter().any(|t| !ctx.sees_directly(&t.app_guid)) {
+            return Lookup::Unchecked(hits);
+        }
         match hits.as_slice() {
             [one] => Lookup::One(one),
             [] => match r {
@@ -580,6 +594,8 @@ impl<'m> Tables<'m> {
                         .collect();
                     if stubs.is_empty() {
                         Lookup::None(r.clone())
+                    } else if stubs.iter().any(|s| !ctx.sees_directly(&s.app_guid)) {
+                        Lookup::Unchecked(stubs)
                     } else {
                         let open = stubs
                             .iter()
@@ -741,6 +757,11 @@ struct Unsure {
     /// Ids of the extensions the merge placed by name with a package missing
     /// (a merged field's `declaring_object_id`).
     extensions: std::collections::HashSet<String>,
+    /// A table declared more than once under one id (one copy per `#if`
+    /// arm): the lookups index one copy (`table_by_id_preferring_real`), so
+    /// each field name any copy declares, and whether every copy does (sol
+    /// r13, finding 1). A name not in every copy is in some builds only.
+    copies: HashMap<String, HashMap<String, bool>>,
 }
 
 impl Unsure {
@@ -781,7 +802,36 @@ impl Unsure {
                 u.extensions.insert(o.id.clone());
             }
         }
+        let mut by_id: HashMap<&str, Vec<&ModelTable>> = HashMap::new();
+        for t in tables.iter().filter(|t| !t.is_extension_stub) {
+            by_id.entry(t.id.as_str()).or_default().push(t);
+        }
+        for (id, rows) in by_id.into_iter().filter(|(_, rows)| rows.len() > 1) {
+            let mut count: HashMap<String, usize> = HashMap::new();
+            for t in &rows {
+                let names: BTreeSet<String> = t.fields.iter().map(|f| field_key(&f.name)).collect();
+                for n in names {
+                    *count.entry(n).or_default() += 1;
+                }
+            }
+            u.copies.insert(
+                id.to_string(),
+                count
+                    .into_iter()
+                    .map(|(n, c)| (n, c == rows.len()))
+                    .collect(),
+            );
+        }
         u
+    }
+
+    /// Field `name` is declared by some per-arm copy of `t` but not by every
+    /// one ([`Self::copies`]).
+    fn in_some_copies(&self, t: &ModelTable, name: &str) -> bool {
+        self.copies
+            .get(&t.id)
+            .and_then(|m| m.get(&field_key(name)))
+            .is_some_and(|every| !every)
     }
 
     /// Field `name` of `t`: listed by the table or a sure extension (`Yes`),
@@ -789,9 +839,17 @@ impl Unsure {
     /// else absent (`No`).
     /// Only the fields code written in `ctx` sees count ([`fields_named`]).
     fn holds(&self, t: &ModelTable, name: &str, ctx: RefCtx<'_>) -> Holds {
+        // Declared by some per-arm copies only: present in some builds.
+        if self.in_some_copies(t, name) {
+            return Holds::Maybe;
+        }
         let mut shaky = false;
         for f in fields_named(t, name, ctx) {
-            if self.extensions.contains(&f.declaring_object_id) {
+            // An extension field of an app seen only transitively: not proof
+            // (`RefCtx::sees_directly`).
+            if self.extensions.contains(&f.declaring_object_id)
+                || !ctx.sees_directly(&f.declaring_app_id)
+            {
                 shaky = true;
             } else {
                 return Holds::Yes;
@@ -831,6 +889,13 @@ impl Ask<'_> {
             .is_some_and(|(_, f)| !ctx.sees(&f.declaring_app_id))
         {
             return Verdict::No;
+        }
+        // Seen only transitively: visible to alc only if propagated.
+        if let Some((t, f)) = self.target
+            && !ctx.sees_directly(&f.declaring_app_id)
+            && matches!(look, Lookup::One(x) if self.is_table(x))
+        {
+            return Verdict::Candidate(DeclCandidate::NamespaceNotDecided, vec![t.name.clone()]);
         }
         match look {
             // The census: a row naming no field of its table is no reference,
@@ -1218,7 +1283,8 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
             ObjRef::Unread(_) => (Vec::new(), true),
         };
         match found.as_slice() {
-            [one] => Ok((one, certain)),
+            // A page of an app seen only transitively is not certain either.
+            [one] => Ok((one, certain && ctx.sees_directly(&one.app_guid))),
             many if many.len() > 1 => Err(DeclCandidate::LinkedPageAmbiguous),
             _ => Err(DeclCandidate::LinkedPageNotResolved),
         }
@@ -1368,14 +1434,19 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     continue;
                 }
                 RefTarget::Host { field: name, bare } => {
-                    // A bare name whose host field only some builds declare,
-                    // with a global of that name: the global binds in the
-                    // others (Fable r12 adversarial pass, `e1.al`'s `Flag`).
+                    // A bare name whose host field only some builds declare:
+                    // in the others the name binds something else, a global,
+                    // a built-in (`Today`), a method (Fable r12 adversarial
+                    // pass, `e1.al`'s `Flag`; sol r13, finding 3), so it is
+                    // never confirmed, whatever that fallback is.
                     let in_some: Vec<String> = match &host {
-                        Host::Arms(looks, _) if *bare && !r.var_tables.is_empty() => looks
+                        Host::Arms(looks, _) if *bare => looks
                             .iter()
                             .filter_map(|l| match l {
-                                Lookup::One(t) if field_in_some_builds(t, name, ctx) => {
+                                Lookup::One(t)
+                                    if field_in_some_builds(t, name, ctx)
+                                        || ask.unsure.in_some_copies(t, name) =>
+                                {
                                     Some(t.name.clone())
                                 }
                                 _ => None,
@@ -1489,15 +1560,38 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         // 4): with the host field `V`, the host field binds;
                         // without it, the global. Both are read; they must
                         // agree to confirm.
+                        // One rule for the first (sol r13 finding 3, Fable r13
+                        // findings 2 and 3): a host field `V` only some builds
+                        // declare leaves `V` something else in the others (a
+                        // global, a base page's `protected var`, a procedure, a
+                        // built-in), so a reading that names the field either
+                        // way is never confirmed, whatever that other binding is.
+                        if let Lookup::One(t) = look
+                            && (field_in_some_builds(t, var, ctx)
+                                || ask.unsure.in_some_copies(t, var))
+                        {
+                            let with = precedence(Holds::Yes, host_v.clone(), shadow, names());
+                            let without = var_reading();
+                            return match (with, without) {
+                                (Verdict::No, Verdict::No) => Verdict::No,
+                                // The host field is not the one asked, and
+                                // the other binding is itself not decided
+                                // (an inherited variable of a type the
+                                // engine cannot see): its own candidate,
+                                // naming no wrong table.
+                                (Verdict::No, w @ Verdict::Candidate(..)) => w,
+                                _ => Verdict::Candidate(
+                                    DeclCandidate::HostFieldDiffersByArm,
+                                    names(),
+                                ),
+                            };
+                        }
                         let two_way = match look {
-                            Lookup::One(t) if !r.var_tables.is_empty() => {
-                                if field_in_some_builds(t, var, ctx) {
-                                    Some(DeclCandidate::HostFieldDiffersByArm)
-                                } else if ask.unsure.holds(t, var, ctx) == Holds::Maybe {
-                                    Some(DeclCandidate::ExtensionBaseNotDecided)
-                                } else {
-                                    None
-                                }
+                            Lookup::One(t)
+                                if !r.var_tables.is_empty()
+                                    && ask.unsure.holds(t, var, ctx) == Holds::Maybe =>
+                            {
+                                Some(DeclCandidate::ExtensionBaseNotDecided)
                             }
                             _ => None,
                         };

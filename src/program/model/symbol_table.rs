@@ -332,6 +332,16 @@ impl<'a> SymbolTable<'a> {
     }
 }
 
+/// The apps known to set `PropagateDependencies="True"` in their manifest
+/// (read from BC 28.1's packages): Microsoft's Application and Base
+/// Application. An app that declares one of them sees its dependencies too.
+/// shortcut: a fixed list, not the manifest flag (the loader does not keep
+/// it yet); upgrade with card `ENG-163-followup-visibility-declared-dependencies`.
+const PROPAGATING_APPS: [&str; 2] = [
+    "c1335042-3002-4257-bf8a-75c898ccb1b8",
+    "437dbf0e-84ff-417a-965d-ed2bb9650972",
+];
+
 /// ENG-194: what a table name may bind to, from the program graph: each app's
 /// dependency closure (its own guid included) and the model ids of the tables
 /// declared `ObsoleteState = Moved`/`Removed` ([`SymbolTable::table_by_name_from`]).
@@ -344,6 +354,11 @@ pub struct TableScope {
     /// Model ids of the moved or removed objects: each one's model object id,
     /// and a table's model table id (`{guid}/table/{n}`) too.
     gone: std::collections::HashSet<String>,
+    /// app guid → itself and its declared dependencies (implicit
+    /// Microsoft-tier ones included), not transitively: ENG-163 (Fable r13,
+    /// alc AL0185) — an app outside these is seen only through propagation,
+    /// which the engine does not read.
+    direct: HashMap<String, std::collections::HashSet<String>>,
 }
 
 impl TableScope {
@@ -352,6 +367,7 @@ impl TableScope {
     pub fn of(graph: &crate::program::graph::ProgramGraph) -> TableScope {
         use crate::program::node::AppRef;
         let mut visible: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        let mut direct: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
         let mut i = 0u32;
         while let Some(app) = graph.apps.try_resolve(AppRef(i)) {
             // `closure` holds the app itself. Two units of one guid (only an
@@ -362,6 +378,26 @@ impl TableScope {
                 .into_iter()
                 .filter_map(|a| graph.apps.try_resolve(a).map(|x| x.guid.clone()));
             visible.entry(app.guid.clone()).or_default().extend(seen);
+            // Its declared dependencies, and through a dependency that
+            // propagates, that one's own (recursively while they propagate).
+            let near = direct.entry(app.guid.clone()).or_default();
+            near.insert(app.guid.clone());
+            let mut stack: Vec<AppRef> = graph.topology.direct_of(AppRef(i)).to_vec();
+            let mut walked = std::collections::HashSet::new();
+            while let Some(d) = stack.pop() {
+                let Some(dep) = graph.apps.try_resolve(d) else {
+                    continue;
+                };
+                if walked.insert(d) {
+                    near.insert(dep.guid.clone());
+                    if PROPAGATING_APPS
+                        .iter()
+                        .any(|g| g.eq_ignore_ascii_case(&dep.guid))
+                    {
+                        stack.extend(graph.topology.direct_of(d).iter().copied());
+                    }
+                }
+            }
             i += 1;
         }
         let mut gone = std::collections::HashSet::new();
@@ -375,7 +411,18 @@ impl TableScope {
                 gone.insert(format!("{}/table/{n}", graph.apps.resolve(o.id.app).guid));
             }
         }
-        TableScope { visible, gone }
+        TableScope {
+            visible,
+            gone,
+            direct,
+        }
+    }
+
+    /// Whether `owner` is `from` or one of its declared dependencies: what
+    /// `from` sees without relying on propagation (ENG-163, Fable r13).
+    #[must_use]
+    pub fn sees_directly(&self, from: &str, owner: &str) -> bool {
+        from == owner || self.direct.get(from).is_some_and(|d| d.contains(owner))
     }
 
     /// Whether code of app `from` sees what app `owner` declares: `owner` is
@@ -393,36 +440,42 @@ impl TableScope {
     /// The scope in a fixed order (each app with the apps it sees, then the
     /// gone ids), for a comparison of two models (the session tests).
     #[must_use]
-    pub fn sorted(&self) -> (Vec<(&str, Vec<&str>)>, Vec<&str>) {
-        let mut visible: Vec<(&str, Vec<&str>)> = self
-            .visible
-            .iter()
-            .map(|(a, vs)| {
-                let mut vs: Vec<&str> = vs.iter().map(String::as_str).collect();
-                vs.sort_unstable();
-                (a.as_str(), vs)
-            })
-            .collect();
-        visible.sort_unstable();
+    #[allow(clippy::type_complexity)]
+    pub fn sorted(&self) -> (Vec<(&str, Vec<&str>)>, Vec<&str>, Vec<(&str, Vec<&str>)>) {
+        fn order(m: &HashMap<String, std::collections::HashSet<String>>) -> Vec<(&str, Vec<&str>)> {
+            let mut v: Vec<(&str, Vec<&str>)> = m
+                .iter()
+                .map(|(a, vs)| {
+                    let mut vs: Vec<&str> = vs.iter().map(String::as_str).collect();
+                    vs.sort_unstable();
+                    (a.as_str(), vs)
+                })
+                .collect();
+            v.sort_unstable();
+            v
+        }
         let mut gone: Vec<&str> = self.gone.iter().map(String::as_str).collect();
         gone.sort_unstable();
-        (visible, gone)
+        (order(&self.visible), gone, order(&self.direct))
     }
 
     /// A scope stated by hand (tests): `visible` as (app, apps it sees),
     /// `gone` as table model ids.
     #[cfg(test)]
     pub(crate) fn stated(visible: &[(&str, &[&str])], gone: &[&str]) -> TableScope {
+        // Every app stated visible is a declared dependency here.
+        let visible: HashMap<String, std::collections::HashSet<String>> = visible
+            .iter()
+            .map(|(a, vs)| {
+                (
+                    (*a).to_string(),
+                    vs.iter().map(|s| (*s).to_string()).collect(),
+                )
+            })
+            .collect();
         TableScope {
-            visible: visible
-                .iter()
-                .map(|(a, vs)| {
-                    (
-                        (*a).to_string(),
-                        vs.iter().map(|s| (*s).to_string()).collect(),
-                    )
-                })
-                .collect(),
+            direct: visible.clone(),
+            visible,
             gone: gone.iter().map(|s| (*s).to_string()).collect(),
         }
     }

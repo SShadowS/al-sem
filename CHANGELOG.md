@@ -2801,6 +2801,23 @@ is not a read, a `TableRelation` target is not a write.
   Fable's `s.al` (both orders), `e1.al` and `t1.al`; `review_r12_app_visibility`,
   `review_r12_field_visibility` and `review_r12_symbol_only_linked_page` are two- and three-app
   workspaces.
+- **Review sol r13 / Fable r13.** Each wrong confirm they found is fixed as a class:
+  - A table declared once per `#if` arm: every copy's field names count (the lookups index one
+    copy), so a name some copies lack is in some builds only, in either arm order.
+  - Extension fields sharing a number across one extension's arms (two whole fields, a split
+    header, or an extension declared once per arm): the extension-field merge keeps every name
+    (conditional) instead of the first only; a number the base or another extension holds stays
+    first-wins.
+  - A host field some builds lack is never confirmed through a receiver or a bare name, whatever
+    else binds the name without it (a global, a base page's `protected var`, a page procedure, a
+    built-in such as `Today`).
+  - An object or field of an app outside the referring app's declared dependencies (seen only
+    through the transitive closure) is never proof: alc 18.0.41 rejects naming it (AL0185) unless
+    a dependency propagates it, which the engine does not read yet (engine card).
+  The generated test adds q11 (four forms), q12 (`Today`, a procedure), q13 (both orders) and q14
+  (an inherited `protected var`); `review_r12_probes` adds `t1.al` reversed and `Today`;
+  `review_r13_probes` holds Fable's `x1.al`, `p1.al` and `t1-rev.al`;
+  `review_r13_transitive_visibility` is a four-app workspace.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for

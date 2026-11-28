@@ -198,8 +198,7 @@ pub struct ModelDeclRows {
     pub refs: std::sync::Arc<[al_syntax::ir::DeclaredFieldRef]>,
     /// Each row's site, in `refs` order.
     pub anchors: Box<[crate::program::body::features::PAnchor]>,
-    /// `Variable` rows and bare `Host` rows (by index into `refs`; the bare
-    /// name's own: Fable r12): the table of each object global
+    /// `Variable` rows (by index into `refs`): the table of each object global
     /// named like the variable (`Some(name)` for a `Record`, `None` for any other
     /// type), every `#if` arm's; a report's dataitem of that name counts as a
     /// `Record` of its table. A `Variable` row absent here: no such name. Each
@@ -1554,14 +1553,7 @@ fn project_declared_refs(
         .iter()
         .enumerate()
         .filter_map(|(i, r)| match &r.target {
-            // A bare column name too: whether a global of its name exists
-            // (ENG-163, Fable r12 adversarial pass: a host field in some builds
-            // only gives the global's build another binding).
-            RefTarget::Variable { var, .. }
-            | RefTarget::Host {
-                field: var,
-                bare: true,
-            } => {
+            RefTarget::Variable { var, .. } => {
                 let t = var_tables(var);
                 (!t.is_empty()).then(|| (u32::try_from(i).unwrap_or(u32::MAX), t))
             }
