@@ -2079,7 +2079,10 @@ by Fable).
   per run; `analyze` on CDO took 18.5 -> 18.6 s (primary) and 18.7 -> 18.8 s (`--scope all`) in the
   before-after run (one run each, wall time on a loaded host: indicative only).
 - **Tests and red proofs.** `cli_d21_record_loaded` (new) runs `alsem analyze` over every shape above, each
-  rule broken once (its doc comment lists every proof); `detectors::edge_unknown_tests` pins
+  rule broken once (its doc comment lists every proof), and its `never_runs_guards_and_record_change_triggers`
+  pins `op_never_runs`' two guards (a walk that gave up, a read the tree does not hold: both still
+  reported) and the three record-change triggers' effect on d3 and d37 (silent there, `OnClosePage` the
+  reported control), 5 proofs; `detectors::edge_unknown_tests` pins
   ENG-184 (a) for the three readers, receiver and argument (3 proofs). Moved controls: `cli_caller_owned_rec`'s d11
   helper-load controls (from page procedures, now the page's own `Rec`, to local records in the fixture's new
   codeunit), `cli_implicit_rec_bindings`' d21 control (to `HelperLoadsOther`), and `gap_g16_deep_wrappers`'

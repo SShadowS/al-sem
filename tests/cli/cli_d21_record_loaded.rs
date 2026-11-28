@@ -599,3 +599,131 @@ fn d11_and_d21_share_one_record_loaded_answer() {
         set(&["OpenNoLoad", "RefNotFilled"])
     );
 }
+
+const GUARDS_SOURCE: &str = r#"table 50530 "G Entry"
+{
+    fields
+    {
+        field(1; K; Integer) { }
+        field(2; V; Integer) { }
+        field(3; W; Integer) { }
+        field(4; Total; Integer) { FieldClass = FlowField; CalcFormula = sum("G Entry".V where(K = field(K))); }
+    }
+    keys { key(PK; K) { } }
+}
+
+codeunit 50531 "G Guards"
+{
+    local procedure F(N: Integer): Integer
+    begin
+        exit(N);
+    end;
+
+    // Reported: the path walk gives up on a ternary whose outer alternative a nested one splits;
+    // a walk that gave up says nothing about the read after it, which runs.
+    procedure GaveUpRead(B: Boolean; C: Boolean)
+    var
+        A: Record "G Entry";
+        X: Integer;
+    begin
+        X := B ? F(3) + (C ? F(1) : F(2)) : F(4);
+        A.TestField(V);
+    end;
+
+    // Reported: the walk's tree holds no case pattern, so the walk never met the read; it runs.
+    procedure PatternRead()
+    var
+        A: Record "G Entry";
+    begin
+        case true of
+            A.CalcFields(Total):
+                exit;
+        end;
+    end;
+}
+
+page 50532 "G Page"
+{
+    SourceTable = "G Entry";
+
+    // Silent for d3 and d37: the record-change triggers run on the page's current record, and
+    // the platform then modifies, inserts or deletes it.
+    trigger OnModifyRecord(): Boolean
+    var
+        X: Integer;
+    begin
+        Rec.Validate(V, 1);
+        Rec.Get(Rec.K);
+        X := Rec.W;
+        exit(true);
+    end;
+
+    trigger OnInsertRecord(BelowxRec: Boolean): Boolean
+    var
+        X: Integer;
+    begin
+        Rec.Validate(V, 2);
+        Rec.Get(Rec.K);
+        X := Rec.W;
+        exit(true);
+    end;
+
+    trigger OnDeleteRecord(): Boolean
+    var
+        X: Integer;
+    begin
+        Rec.Validate(V, 3);
+        Rec.Get(Rec.K);
+        X := Rec.W;
+        exit(true);
+    end;
+
+    // Reported by d3 and d37 (the control): `OnClosePage` is no record-change trigger.
+    trigger OnClosePage()
+    var
+        X: Integer;
+    begin
+        Rec.Validate(V, 4);
+        Rec.Get(Rec.K);
+        X := Rec.W;
+    end;
+}
+"#;
+
+/// Fable r4 N3 on ENG-179: the guards of `may_load::op_never_runs` and the record-change
+/// triggers' effect on d3 and d37, each pinned through `alsem analyze`.
+///
+/// Discrimination (2026-11-28): `op_never_runs` without its `!w.gave_up` guard fails
+/// `GaveUpRead` (silent: a walk that gave up marks the rest of the routine seen and reaches no
+/// state); without its `w.seen.contains(..)` guard fails `PatternRead` (silent: the read the tree
+/// does not hold read as one no path reaches); each of `OnModifyRecord`, `OnInsertRecord`,
+/// `OnDeleteRecord` left out of `PAGE_TRIGGERS_REC_LOADED` fails its own row for d3 and d37 both.
+/// Each restored, passes.
+#[test]
+fn never_runs_guards_and_record_change_triggers() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e179e179-0000-4000-8000-000000000180","name":"E179G","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/g.al"), GUARDS_SOURCE).unwrap();
+    let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+    // One comparison, so a break shows its effect on every detector at once.
+    let got = [
+        "d21-read-without-load",
+        "d37-validate-without-persist",
+        "d3-missing-setloadfields",
+    ]
+    .map(|d| (d, reported(t.path(), d)));
+    assert_eq!(
+        got,
+        [
+            ("d21-read-without-load", set(&["GaveUpRead", "PatternRead"])),
+            ("d37-validate-without-persist", set(&["OnClosePage"])),
+            ("d3-missing-setloadfields", set(&["OnClosePage"])),
+        ]
+    );
+}
