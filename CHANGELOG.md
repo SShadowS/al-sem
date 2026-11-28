@@ -2048,7 +2048,31 @@ by Fable).
   as `Init` and `Copy` do; telling "from the database" from "new" is ENG-187's). Its r2 added ENG-188: the
   global rule's own-evidence check reads text order, not paths (a `Clear` on one branch), and three narrower
   copy-source gaps; none is worse than before this change.
-- **CDO, final head:** FINAL-HEAD NUMBERS GO HERE BEFORE SUBMIT (cdo-before-after after the rebase).
+- **CDO, final head (pinned `bc3ccb18`, `cdo-before-after` master 6faf78be against 169a2bc7):** 0 findings
+  added, every removed one is d11 or d21, and the call graph and census did not move.
+
+  | scope | d11 | d21 | fingerprints removed |
+  |---|---|---|---|
+  | `--scope primary` | 19 -> 0 (19 removed) | 150 -> 1 (149 removed) | 168 |
+  | `--scope all` | 292 -> 46 (246 removed) | 939 -> 13 (926 removed) | 1,172 |
+
+  Triage of what the commits after 2cb55b22 removed (`edge_unknown`, `NeverRuns`, the record-change triggers
+  and the review fixes), measured at the rebased 2cb55b22 against the head and checked one by one against
+  source (`/work/.al-sem/engine-notes/eng179/triage-b0a91c7f/TRIAGE.md`):
+  - primary, 3 d11: all false. Two are loads through a Base App facade (ENG-184's shape), and one is a
+    build-then-insert `Validate` (ENG-185's);
+  - `--scope all` dependency code, 161 (d11 102, d21 59): 157 false and 4 real. **The trade: 157 false
+    findings removed for 4 real ones now missed, all in dependency code, none in the workspace.** Each miss
+    is a "may be loaded" silence, never a confident wrong answer:
+    - three d11, a `var` procedure that loads only when it returns true, called by a caller that ignores
+      the result (the "may" rule; ENG-240 section 4): two call sites of one Continia dependency procedure
+      that exits before any load on an unhandled case, and Base App's
+      `ReminderActionProgress.UpdateStatusAndTotalRecordsProcessed` through `GetLastActionEntry`;
+    - one d21 in a Continia dependency, a `CalcFields` after a call to a table procedure that only sets
+      filters: `edge_unknown` cannot see that the callee loads nothing, because the detectors keep no call a
+      dependency routine makes (ENG-184 (b)).
+
+  The one primary d21 left is real (a `CalcFields` of a BLOB on a local never read).
 - **Speed (cdo-speed, f8dcb471 against 2cb55b22, before the rebase):** PASS; instructions build x0.9993, round total x0.9980;
   peak memory x0.989. The detectors' own cost: the load summary and the global index are each built once
   per run; `analyze` on CDO took 18.5 -> 18.6 s (primary) and 18.7 -> 18.8 s (`--scope all`) in the
