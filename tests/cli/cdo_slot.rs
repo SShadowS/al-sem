@@ -1513,6 +1513,208 @@ fn cdo_slot_serves_waiters_in_arrival_order() {
     assert_eq!(s.run("D", &["release"], &[]).0, Some(0));
 }
 
+/// ⟨TLS-150 case 3⟩ A probe never reads another probe as a timing. A slow
+/// probe (here a stand-in that holds `probe.lock`, then the timing lock
+/// exclusive, until the test lets it go: a probe's instant stretched by a
+/// loaded host) makes a probe started meanwhile wait in the queue; the stand-in
+/// is let go once that probe is seen waiting there (an event, not a timer: sol,
+/// case 3 r1), and the probe then finds no timing. Before, probes did not
+/// queue: the second one's 0.1 s look found the lock busy and said `timed=1`
+/// (the guard: "timed (its timing is starting)"), which failed
+/// `cdo_slot_guard_refuses_other_sessions_while_held` under a landing's load.
+/// No CPU hog: the slowness is stated.
+///
+/// Mutation (2026-11-28): probe() no longer queueing on `probe.lock` -> the
+/// probe never waits in the queue (red); restored, green.
+#[test]
+fn cdo_slot_a_probe_never_reads_another_probe_as_a_timing() {
+    let s = Slot::new();
+    // The slot folder exists before the stand-in's `flock` makes its files in it.
+    std::fs::create_dir_all(s.dir()).unwrap();
+    let queue = s.dir().join("probe.lock");
+    let lock = s.dir().join("timed.lock");
+    let release = s.0.path().join("release");
+    let wait = format!("until [ -e '{}' ]; do sleep 0.05; done", release.display());
+    let slow = stand_in(
+        &s,
+        "flock",
+        &[
+            "-x".as_ref(),
+            queue.as_os_str(),
+            "flock".as_ref(),
+            "-x".as_ref(),
+            lock.as_os_str(),
+            "bash".as_ref(),
+            "-c".as_ref(),
+            wait.as_ref(),
+        ],
+    );
+    until("the slow probe has both locks", &|| {
+        std::process::Command::new("flock")
+            .args(["-s", "-n"])
+            .arg(&lock)
+            .arg("true")
+            .status()
+            .unwrap()
+            .code()
+            == Some(1)
+    });
+    let mut probe = Reap(
+        // A 120 s queue wait: only the event below decides (Fable, case 3 r2).
+        s.cmd(
+            "probe",
+            &["probe"],
+            &[("CDO_SLOT_TEST_PROBE_QWAIT_S", "120")],
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap(),
+    );
+    // The probe waits in the queue: a `flock -x -w` with the queue open.
+    let queued = || {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
+            .any(|e| {
+                std::fs::read(e.path().join("cmdline"))
+                    .is_ok_and(|c| c.starts_with(b"flock\0-x\0-w\0"))
+                    && std::fs::read_dir(e.path().join("fd")).is_ok_and(|d| {
+                        d.flatten()
+                            .any(|f| std::fs::read_link(f.path()).is_ok_and(|l| l == queue))
+                    })
+            })
+    };
+    until("the probe waits in the queue", &queued);
+    std::fs::write(&release, "").unwrap();
+    assert!(probe.0.wait().unwrap().success());
+    let text = piped_text(&mut probe.0);
+    assert_eq!(
+        text.lines().next().unwrap_or_default(),
+        "held=0 own=0 timed=0",
+        "a probe read as a timing: {text}"
+    );
+    drop(slow);
+}
+
+/// ⟨TLS-150 case 3, sol r1, r2⟩ Three things about the probe queue: opening it
+/// leaves the shell's stderr alone (an `exec {fd}<>f 2>/dev/null` silenced it
+/// for good, and the command `run` starts with it); an acquire with --timeout
+/// waits in it no longer than what is left of its deadline, in its own attempt
+/// (the message that names the queue's holder says how long it waited) and in
+/// its hold keeper's; and the holders named after an expired wait are read
+/// within 2 s, so the guard still refuses a build beside a timing.
+///
+/// Mutations (2026-11-28): the open's redirect back on the `exec` -> the run's
+/// command's stderr is lost (red); the cap at --timeout dropped -> "stayed
+/// held 4 s" (red, r1); the keeper not taking the inherited deadlines -> the
+/// keeper waits in the queue, no exit 0 (red); the holders read unbounded ->
+/// the guard times out and allows (red); each restored, green.
+#[test]
+fn cdo_slot_the_probe_queue_keeps_stderr_and_the_timeout() {
+    let s = Slot::new();
+    std::fs::create_dir_all(s.dir()).unwrap();
+    // The timing lock exists, so the run's free-slot check probes it through
+    // the queue (a probe of a missing lock returns before the queue).
+    std::fs::write(s.dir().join("timed.lock"), "").unwrap();
+    let (code, text) = s.run(
+        "A",
+        &[
+            "run",
+            "lane",
+            "stderr",
+            "--",
+            "bash",
+            "-c",
+            "echo to-stderr >&2",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("to-stderr"),
+        "the run's command lost its stderr: {text}"
+    );
+
+    // A queue held by a stopped probe (a stand-in), and a free slot.
+    let queue = s.dir().join("probe.lock");
+    assert!(
+        queue.exists(),
+        "precondition: the run went through the queue"
+    );
+    let held = stand_in(
+        &s,
+        "flock",
+        &[
+            "-x".as_ref(),
+            queue.as_os_str(),
+            "sleep".as_ref(),
+            "600".as_ref(),
+        ],
+    );
+    until("the stand-in has the queue", &|| {
+        std::process::Command::new("flock")
+            .args(["-x", "-n"])
+            .arg(&queue)
+            .arg("true")
+            .status()
+            .unwrap()
+            .code()
+            == Some(1)
+    });
+    // A 120 s queue wait (the test hook): an attempt that ignored the deadline
+    // would wait it out. The acquire's own attempt says how long it waited; its
+    // hold keeper's attempt (take_hold, in a fresh process with the inherited
+    // deadlines) is silent, but waiting 120 s there would outlast spawn_keeper's
+    // 60 s for the keeper: no exit 0 (sol, case 3 r2).
+    let (code, text) = s.run(
+        "A",
+        &["acquire", "lane", "quick", "--timeout", "0"],
+        &[("CDO_SLOT_TEST_PROBE_QWAIT_S", "120")],
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "the keeper waited in the queue past --timeout 0: {text}"
+    );
+    assert!(
+        text.contains("probe queue") && text.contains("stayed held 0.000000 s by PID"),
+        "the queue wait past --timeout 0: {text}"
+    );
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+
+    // A timing runs while the queue stays held: the guard's probe waits its 4 s,
+    // then names the queue's holders within 2 s (the test hook stalls that read
+    // 60 s), and still refuses a build: an unbounded read would run the guard
+    // past its 30 s, after which it allows (sol, case 3 r2).
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let (code, text) = s.run(
+        "A",
+        &["acquire", "lane", "timing", "--bind", &tpid, "--timed"],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let input = serde_json::json!({
+        "tool_name": "Bash",
+        "session_id": "B",
+        "tool_input": { "command": "cargo build" },
+    });
+    let (code, text) = s.guard_raw_env(
+        &input.to_string(),
+        &[("CDO_SLOT_TEST_HOLDERS_STALL_S", "60")],
+    );
+    assert_eq!(
+        code,
+        Some(2),
+        "the guard beside a timing, the queue's holders read stalled: {text}"
+    );
+    drop(tm);
+    drop(held);
+    until("free", &|| s.probe() == "held=0 own=0 timed=0");
+}
+
 /// ⟨TLS-89⟩ A process stuck on the timing lock (here a `flock -x` on it that
 /// sleeps, as a stopped probe would be) blocks nobody for long: a timing gives
 /// up after CDO_SLOT_LOCK_WAIT_S with exit 5, naming the PID that has it, and

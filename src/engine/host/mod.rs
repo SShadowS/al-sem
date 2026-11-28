@@ -604,6 +604,19 @@ pub mod test_hooks {
         /// answers inline-only, and `alsem mcp`'s output folder writes
         /// nothing. Lets the fail-closed path run on any platform.
         NoOutputDir,
+        /// TLS-167: the child's engine also holds a value that sleeps this
+        /// many milliseconds when dropped ([`SleepOnDrop`]), a stand-in for a
+        /// resident model that takes seconds to free.
+        SlowDrop(u64),
+    }
+
+    /// [`Hook::SlowDrop`]'s value: sleeps for its duration in `Drop`.
+    pub struct SleepOnDrop(pub std::time::Duration);
+
+    impl Drop for SleepOnDrop {
+        fn drop(&mut self) {
+            std::thread::sleep(self.0);
+        }
     }
 
     /// What a flood writes.
@@ -649,6 +662,7 @@ pub mod test_hooks {
             "stray-stdout-on-ask" => Hook::StrayStdoutOnAsk,
             "no-stderr-marks" => Hook::NoStderrMarks,
             "no-output-dir" => Hook::NoOutputDir,
+            "slow-drop" => Hook::SlowDrop(arg.parse().ok()?),
             "flood-after-open" => {
                 let (kind, count) = arg.split_once(':')?;
                 let kind = match kind {

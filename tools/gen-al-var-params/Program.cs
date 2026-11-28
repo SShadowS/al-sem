@@ -131,6 +131,45 @@ class Program
     // method name (lowercase) -> var positions, and the counts for the header.
     static readonly SortedDictionary<string, ulong> VarPositions = new(StringComparer.Ordinal);
     static readonly SortedSet<string> AllNames = new(StringComparer.Ordinal);
+    // ENG-139: method name (lowercase) -> the non-`var` positions of a by-reference kind.
+    static readonly SortedDictionary<string, ulong> RefPositions = new(StringComparer.Ordinal);
+    // ENG-139: "Class.Method<TAB>position<TAB>kind", the measurement plan (every non-`var`
+    // by-reference parameter, each to be measured or compiler-proved before it may say "no write").
+    static readonly SortedSet<string> ByRefPlan = new(StringComparer.Ordinal);
+    // ENG-139: the NavTypeKinds a parameter receives as a copy (alc 18.0.41's kinds for non-`var`
+    // platform parameters, read 2026-11-28): numbers, text, dates and times, Boolean, Guid,
+    // RecordId, SecretText, and Option/Enum and the platform's enum-like types. A kind not in this
+    // list counts as by-reference (fail-safe).
+    static readonly HashSet<string> ValueKinds = new(StringComparer.Ordinal)
+    {
+        "AnyEnum", "AuditCategory", "BigInteger", "Boolean", "Byte", "Char", "ClientType", "Code",
+        "DataClassification", "DataScope", "Date", "DateFormula", "DateTime", "Decimal", "Duration",
+        "ErrorType", "Guid", "Integer", "IsolationLevel", "Label", "NotificationScope", "ObjectType",
+        "Option", "PageBackgroundTaskErrorLevel", "PromptMode", "RecordId", "ReportFormat",
+        "ReportLayoutType", "SecretText", "SecurityOperationResult", "String", "TableConnectionType",
+        "TelemetryScope", "Text", "TextConst", "TextEncoding", "Time", "TransactionType", "Verbosity",
+        "WebServiceActionResultCode",
+    };
+    static string cls = "";
+    // ENG-139: "Class.Method<TAB>position" -> evidence, read from byref-overrides.tsv beside this
+    // file: a by-reference position measured (or compiler-proved) NOT to write. Every row must
+    // match a parameter the compiler still has, or the generator refuses.
+    static readonly Dictionary<string, string> Overrides = new(StringComparer.Ordinal);
+    static readonly HashSet<string> OverridesUsed = new(StringComparer.Ordinal);
+
+    static void ReadOverrides()
+    {
+        // Run from the repo root (the header's command line).
+        var path = Path.Combine("tools", "gen-al-var-params", "byref-overrides.tsv");
+        foreach (var line in File.ReadAllLines(path))
+        {
+            if (line.Length == 0 || line.StartsWith("#")) continue;
+            var f = line.Split('\t');
+            if (f.Length != 4 || f[2] != "no-write")
+                throw new Exception($"byref-overrides.tsv: want Class.Method<TAB>position<TAB>no-write<TAB>evidence: {line}");
+            Overrides[$"{f[0]}\t{f[1]}"] = f[3];
+        }
+    }
     static int overloads, classes;
 
     static void Read(IEnumerable<object> members)
@@ -142,9 +181,32 @@ class Program
             var name = m.Name.ToLowerInvariant();
             AllNames.Add(name);
             ulong mask = 0;
+            ulong refMask = 0;
             foreach (var p in m.Parameters)
             {
-                if (!p.IsVar) continue;
+                if (!p.IsVar)
+                {
+                    // ENG-139: a non-`var` parameter of a kind not copied by value (a record, a
+                    // RecordRef, an array, a stream, a Variant, any object handle, or a kind this
+                    // list does not know) hands the platform the caller's object: it may write a
+                    // REFERENCE argument (`RecordRef.SetTable(Rec)` fills Rec, though its symbol
+                    // has no IsVar). Fail-safe: only the value kinds below are left out.
+                    var kind = p.ParameterType.NavTypeKind.ToString();
+                    var key = $"{cls}.{m.Name}\t{p.Ordinal}";
+                    if (!ValueKinds.Contains(kind) && Overrides.ContainsKey(key))
+                    {
+                        // Measured or compiler-proved not to write (byref-overrides.tsv).
+                        OverridesUsed.Add(key);
+                        continue;
+                    }
+                    if (!ValueKinds.Contains(kind))
+                    {
+                        if (p.Ordinal >= 64) throw new Exception($"{m.Name}: by-reference parameter {p.Ordinal} past 63");
+                        refMask |= IsParams(p) ? ulong.MaxValue << p.Ordinal : 1UL << p.Ordinal;
+                        ByRefPlan.Add($"{cls}.{m.Name}\t{p.Ordinal}\t{kind}");
+                    }
+                    continue;
+                }
                 if (p.Ordinal >= 64) throw new Exception($"{m.Name}: var parameter {p.Ordinal} past 63");
                 // A variadic `var` parameter (`Dialog.Open(String; var Variable1 ...)`,
                 // `ReportInstance.CreateTotals(var Var1; var Var2 ...)`: alc gives AL0130 for a
@@ -154,11 +216,14 @@ class Program
             }
             VarPositions.TryGetValue(name, out var had);
             VarPositions[name] = had | mask;
+            RefPositions.TryGetValue(name, out var hadRef);
+            RefPositions[name] = hadRef | refMask;
         }
     }
 
     static int Run(string dir, string output)
     {
+        ReadOverrides();
         var asm = typeof(Compilation).Assembly;
         // Every type must load: a class that failed to load would be silently unread (Fable).
         var types = asm.GetTypes();
@@ -167,17 +232,23 @@ class Program
         var unread = new List<string>();
         foreach (var t in types.Where(t => t.Name.EndsWith("ClassTypeSymbol") && !t.IsNested).OrderBy(t => t.Name))
         {
-            var cls = t.Name.Substring(0, t.Name.Length - "ClassTypeSymbol".Length);
+            var name = t.Name.Substring(0, t.Name.Length - "ClassTypeSymbol".Length);
             var inst = t.GetProperty("Instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
                 ?.GetValue(null);
+            cls = name;
             if (inst != null) Read(MembersOf(inst));
-            else if (!bases.Contains(cls)) unread.Add(cls);
+            else if (!bases.Contains(name)) unread.Add(name);
         }
-        // Generic classes, through a compiled parameter of each (no symbol packages needed).
+        // Generic classes, through a compiled parameter of each (no symbol packages needed). The
+        // element type is a by-reference one (ENG-139, sol r1): with `Integer` every element
+        // parameter (`List.Contains(T)`, `Dictionary.Add(K, V)`'s V) read as a value kind and
+        // got no by-reference bit, though a `List of [JsonObject]` hands the object itself. A
+        // Dictionary key is always a simple type, so it stays `Integer`. Var-ness does not depend
+        // on the element type.
         var generic = new (string cls, string decl)[]
         {
-            ("Dictionary", "Dictionary of [Integer, Integer]"),
-            ("List", "List of [Integer]"),
+            ("Dictionary", "Dictionary of [Integer, JsonObject]"),
+            ("List", "List of [JsonObject]"),
         };
         var src = "codeunit 50135 \"VarParams Probe\"\n{\n    procedure P(" +
                   string.Join("; ", generic.Select((g, i) => $"P{i}: {g.decl}")) + ")\n    begin\n    end;\n}\n";
@@ -192,8 +263,17 @@ class Program
             var baseType = ty.GetType()
                 .GetProperty("BaseType", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
                 .GetValue(ty);
+            cls = generic[i].cls;
             Read(MembersOf(baseType));
             unread.Remove(generic[i].cls);
+        }
+        var stale = Overrides.Keys.Where(k => !OverridesUsed.Contains(k)).ToList();
+        if (stale.Count > 0)
+        {
+            // An override for a parameter the compiler no longer has (or no longer by-reference)
+            // would silently say nothing: refuse.
+            Console.Error.WriteLine("byref-overrides.tsv names no by-reference parameter: " + string.Join("; ", stale));
+            return 1;
         }
         if (unread.Count > 0)
         {
@@ -205,19 +285,29 @@ class Program
 
         var version = FileVersionInfo(Path.Combine(dir, "Microsoft.Dynamics.Nav.CodeAnalysis.dll"));
         var writers = VarPositions.Count(kv => kv.Value != 0);
+        var refWriters = RefPositions.Count(kv => kv.Value != 0);
         var sb = new StringBuilder();
-        sb.Append("// @generated by tools/gen-al-var-params (ENG-135). Do not edit by hand: re-run the generator.\n");
+        sb.Append("// @generated by tools/gen-al-var-params (ENG-135, ENG-139). Do not edit by hand: re-run the generator.\n");
         sb.Append($"// Source: Microsoft.Dynamics.Nav.CodeAnalysis.dll {version}; {classes} classes, {overloads} method\n");
-        sb.Append($"// overloads, {AllNames.Count} method names, {writers} of them with a `var` parameter.\n\n");
-        sb.Append("//! Every AL platform method name (lowercase) with the argument positions that some overload of\n");
-        sb.Append("//! it, on some built-in class, takes as `var` (bit k = argument k, 0-based), read from the AL\n");
+        sb.Append($"// overloads, {AllNames.Count} method names, {writers} of them with a `var` parameter, {refWriters}\n");
+        sb.Append("// with a non-`var` parameter of a by-reference kind.\n\n");
+        sb.Append("//! Every AL platform method name (lowercase) with, per argument position (bit k = argument k,\n");
+        sb.Append("//! 0-based), whether some overload of it, on some built-in class, takes it as `var` (first mask),\n");
+        sb.Append("//! and whether one takes it non-`var` as a kind not copied by value (second mask, ENG-139: a\n");
+        sb.Append("//! record, RecordRef, array, stream, Variant or other object handle), read from the AL\n");
         sb.Append("//! compiler's own symbols. Sorted by name for a binary search.\n\n");
-        sb.Append("pub(crate) static PLATFORM_VAR_PARAMS: &[(&str, u64)] = &[\n");
+        sb.Append("pub(crate) static PLATFORM_VAR_PARAMS: &[(&str, u64, u64)] = &[\n");
         foreach (var name in AllNames)
-            sb.Append($"    ({Quote(name)}, 0x{VarPositions[name]:x}),\n");
+            sb.Append($"    ({Quote(name)}, 0x{VarPositions[name]:x}, 0x{RefPositions[name]:x}),\n");
         sb.Append("];\n");
         File.WriteAllText(output, sb.ToString());
-        Console.Error.WriteLine($"{classes} classes, {overloads} overloads, {AllNames.Count} names, {writers} writers -> {output}");
+        // ENG-139: the measurement plan beside the table.
+        var plan = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output)) ?? ".", "platform_byref_params.tsv");
+        File.WriteAllText(plan,
+            "# @generated by tools/gen-al-var-params (ENG-139): every non-`var` platform parameter of a by-reference\n" +
+            $"# kind (Microsoft.Dynamics.Nav.CodeAnalysis.dll {version}). Each says \"may write\" until measured.\n" +
+            "# class.method\tposition\tkind\n" + string.Join("\n", ByRefPlan) + "\n");
+        Console.Error.WriteLine($"{classes} classes, {overloads} overloads, {AllNames.Count} names, {writers} writers, {refWriters} by-reference -> {output}, {plan}");
         return 0;
     }
 
