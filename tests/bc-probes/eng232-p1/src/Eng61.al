@@ -1,6 +1,9 @@
 // ENG-61 (L28): which operations open a write transaction (Database.IsInWriteTransaction), and does a checked
 // Codeunit.Run start after each? Each "Wtx" test reports the flag; each "Run" test then runs PP Noop checked and
 // reports Ok, or fails with BC's own error. Every test has its own variables. A red test is expected.
+//
+// Commits are read back, not inferred from the flag: `asserterror` rolls the transaction back to the last commit,
+// so a row that survives it was committed (Run13 is the control: an uncommitted row does not survive it).
 codeunit 71675 "PP Eng61"
 {
     Subtype = Test;
@@ -101,15 +104,86 @@ codeunit 71675 "PP Eng61"
         Error('MEASURED wtx media.importstream on an uninserted record: %1', Database.IsInWriteTransaction());
     end;
 
+    // The control for Wtx08: the same Blob writes and reads, no Media import.
     [Test]
-    procedure Wtx09_FindSetTrueOnRows()
+    procedure Wtx09_BlobOnly()
+    var
+        R: Record "PP Row";
+        OS: OutStream;
+        IS: InStream;
+        S: Text;
+    begin
+        R.K := 4;
+        R.Data.CreateOutStream(OS);
+        OS.WriteText('not really an image');
+        R.Data.CreateInStream(IS);
+        IS.ReadText(S);
+        Error('MEASURED wtx blob write+read on an uninserted record (no media): %1', Database.IsInWriteTransaction());
+    end;
+
+    [Test]
+    procedure Wtx10_TempFindSetTrue()
+    var
+        R: Record "PP Row" temporary;
+    begin
+        R.K := 5;
+        R.Insert();
+        if R.FindSet(true) then;
+        Error('MEASURED wtx temporary record insert + findset(true): %1', Database.IsInWriteTransaction());
+    end;
+
+    [Test]
+    procedure Wtx11_TempLockTable()
+    var
+        R: Record "PP Row" temporary;
+    begin
+        R.LockTable();
+        if R.FindFirst() then;
+        Error('MEASURED wtx temporary record locktable + read: %1', Database.IsInWriteTransaction());
+    end;
+
+    [Test]
+    procedure Wtx12_UpdLockNoRead()
     var
         R: Record "PP Row";
     begin
+        R.ReadIsolation := IsolationLevel::UpdLock;
+        Error('MEASURED wtx readisolation := updlock, no read: %1', Database.IsInWriteTransaction());
+    end;
+
+    [Test]
+    procedure Wtx13_ReadCommitted()
+    var
+        R: Record "PP Row";
+    begin
+        R.ReadIsolation := IsolationLevel::ReadCommitted;
+        if R.FindFirst() then;
+        Error('MEASURED wtx readcommitted read: %1', Database.IsInWriteTransaction());
+    end;
+
+    [Test]
+    procedure Wtx14_ReadUncommitted()
+    var
+        R: Record "PP Row";
+    begin
+        R.ReadIsolation := IsolationLevel::ReadUncommitted;
+        if R.FindFirst() then;
+        Error('MEASURED wtx readuncommitted read: %1', Database.IsInWriteTransaction());
+    end;
+
+    [Test]
+    procedure Wtx15_UpdLockOnRows()
+    var
+        R: Record "PP Row";
+        AfterSeed: Boolean;
+    begin
+        // The seed is committed first, so the UpdLock read finds a row with no write pending.
         Seed();
-        // Seed inserted, so a write is pending; this one only shows FindSet(true) runs.
-        if R.FindSet(true) then;
-        Error('MEASURED wtx findset(true) after a seed insert: %1', Database.IsInWriteTransaction());
+        Commit();
+        AfterSeed := Database.IsInWriteTransaction();
+        R.ReadIsolation := IsolationLevel::UpdLock;
+        if R.FindFirst() then;
+        Error('MEASURED wtx updlock read of a committed row: after-commit=%1 after-read=%2 found=%3', AfterSeed, Database.IsInWriteTransaction(), R.K);
     end;
 
     [Test]
@@ -185,29 +259,104 @@ codeunit 71675 "PP Eng61"
     procedure Run09_UncheckedAfterInsert()
     var
         R: Record "PP Row";
+        T: Codeunit "PP Trace";
     begin
+        T.Reset('none');
         R.K := 11;
         R.Insert();
         Codeunit.Run(Codeunit::"PP Noop");
-        Error('MEASURED run UNCHECKED after insert: returned, wtx=%1', Database.IsInWriteTransaction());
+        Error('MEASURED run UNCHECKED after insert: returned, trace=%1 wtx=%2', T.Get(), Database.IsInWriteTransaction());
     end;
 
     [Test]
     procedure Run10_OuterAroundInnerPending()
     var
+        Check: Record "PP Row";
         Ok: Boolean;
     begin
-        // The inner codeunit inserts, then runs PP Noop checked inside its own write transaction.
+        // The inner codeunit inserts row 901, then runs PP Noop checked inside its own write transaction.
         Ok := Codeunit.Run(Codeunit::"PP Inner Pending");
-        Error('MEASURED run checked around an inner checked run with a write pending: outer ok=%1 last error=%2', Ok, GetLastErrorText());
+        Error('MEASURED run checked around an inner checked run with a write pending: outer ok=%1 row-901-kept=%2 last error=%3',
+            Ok, Check.Get(901), GetLastErrorText());
     end;
 
     [Test]
     procedure Run11_CheckedRunThatWrites()
     var
+        Check: Record "PP Row";
         Ok: Boolean;
+        WtxAfter: Boolean;
     begin
         Ok := Codeunit.Run(Codeunit::"PP Writer");
-        Error('MEASURED run checked of a writer: ok=%1 wtx-after=%2', Ok, Database.IsInWriteTransaction());
+        WtxAfter := Database.IsInWriteTransaction();
+        asserterror Error('PP rollback');
+        Error('MEASURED run checked of a writer: ok=%1 wtx-after=%2 row-902-after-a-rollback=%3', Ok, WtxAfter, Check.Get(902));
+    end;
+
+    [Test]
+    procedure Run12_AfterMediaImport()
+    var
+        R: Record "PP Row";
+        OS: OutStream;
+        IS: InStream;
+    begin
+        R.K := 12;
+        R.Data.CreateOutStream(OS);
+        OS.WriteText('not really an image');
+        R.Data.CreateInStream(IS);
+        if R.Pic.ImportStream(IS, 'probe') <> R.Pic.MediaId then;
+        Error('MEASURED run checked after media.importstream: ok=%1', Codeunit.Run(Codeunit::"PP Noop"));
+    end;
+
+    // The control for every commit read-back: a row inserted and not committed does not survive `asserterror`.
+    [Test]
+    procedure Run13_RollbackControl()
+    var
+        R: Record "PP Row";
+        Check: Record "PP Row";
+    begin
+        R.K := 903;
+        R.Insert();
+        asserterror Error('PP rollback');
+        Error('MEASURED rollback control: uncommitted row-903-after-a-rollback=%1', Check.Get(903));
+    end;
+
+    [TryFunction]
+    local procedure TryInsert(K: Integer)
+    var
+        R: Record "PP Row";
+    begin
+        R.K := K;
+        R.Insert();
+    end;
+
+    // The server's DisableWriteInsideTryFunctions, as it acts: may a [TryFunction] write?
+    [Test]
+    procedure Set01_WriteInsideTryFunction()
+    var
+        Check: Record "PP Row";
+        Ok: Boolean;
+    begin
+        Ok := TryInsert(904);
+        Error('MEASURED write inside a try function: ok=%1 row-904=%2 last error=%3', Ok, Check.Get(904), GetLastErrorText());
+    end;
+
+    // The test runner's isolation, as it acts: Set02 inserts and passes (a green test); Set03 runs after it and looks
+    // for the row.
+    [Test]
+    procedure Set02_InsertAndPass()
+    var
+        R: Record "PP Row";
+    begin
+        R.K := 990;
+        R.Insert();
+    end;
+
+    [Test]
+    procedure Set03_SeeTheLastTestsRow()
+    var
+        Check: Record "PP Row";
+    begin
+        Error('MEASURED isolation between tests: row-990-from-the-test-before=%1 wtx-at-start=%2', Check.Get(990), Database.IsInWriteTransaction());
     end;
 }

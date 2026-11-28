@@ -1,6 +1,8 @@
 // ENG-59 (L20): a checked Xmlport.Import / Export. Does a checked import refuse to start in a write transaction
 // (as a checked Codeunit.Run does), commit on success, and return false when its own trigger errors? Does a checked
-// export that fails return false? The XMLport's triggers fail when PP Trace's mode says so.
+// export that fails return false, and one that succeeds commit the caller's write? What do currXMLport.Skip, Break
+// and Quit do? The XMLport traces where it runs and fails or calls currXMLport when PP Trace's mode says so.
+// Commits are read back after `asserterror` (it rolls back to the last commit; Eng61's Run13 is the control).
 xmlport 71676 "PP Rows"
 {
     Direction = Both;
@@ -15,6 +17,33 @@ xmlport 71676 "PP Rows"
             {
                 fieldelement(K; Row.K) { }
                 fieldelement(Name; Row.Name) { }
+
+                trigger OnBeforeInsertRecord()
+                var
+                    T: Codeunit "PP Trace";
+                begin
+                    T.Add('before-insert:' + Format(Row.K));
+                    // The first of a two-row import (600, 610, 620, 630; Eng59's ImportTwoRows).
+                    if (Row.K < 600) or (Row.K mod 10 <> 0) then
+                        exit;
+                    case T.GetMode() of
+                        'skip':
+                            begin
+                                currXMLport.Skip();
+                                T.Add('after-skip');
+                            end;
+                        'break':
+                            begin
+                                currXMLport.Break();
+                                T.Add('after-break');
+                            end;
+                        'quit':
+                            begin
+                                currXMLport.Quit();
+                                T.Add('after-quit');
+                            end;
+                    end;
+                end;
 
                 trigger OnAfterInsertRecord()
                 var
@@ -35,33 +64,65 @@ xmlport 71676 "PP Rows"
             }
         }
     }
+
+    trigger OnPreXmlPort()
+    var
+        T: Codeunit "PP Trace";
+    begin
+        T.Add('pre');
+    end;
+
+    trigger OnPostXmlPort()
+    var
+        T: Codeunit "PP Trace";
+    begin
+        T.Add('post');
+    end;
 }
 
 codeunit 71677 "PP Eng59"
 {
     Subtype = Test;
 
-    local procedure Source(K: Integer; var Holder: Record "PP Row"; var IS: InStream)
+    local procedure SourceText(Xml: Text; var Holder: Record "PP Row"; var IS: InStream)
     var
         OS: OutStream;
     begin
         Holder.Data.CreateOutStream(OS);
-        OS.WriteText('<?xml version="1.0" encoding="UTF-8"?><Root><Row><K>' + Format(K) + '</K><Name>imp</Name></Row></Root>');
+        OS.WriteText(Xml);
         Holder.Data.CreateInStream(IS);
+    end;
+
+    local procedure Source(K: Integer; var Holder: Record "PP Row"; var IS: InStream)
+    begin
+        SourceText('<?xml version="1.0" encoding="UTF-8"?><Root><Row><K>' + Format(K) + '</K><Name>imp</Name></Row></Root>', Holder, IS);
+    end;
+
+    // Rows First and First + 1, for currXMLport.Skip / Break / Quit on the first. Each test has its own keys: a
+    // checked import that succeeds commits, and the test runner rolls back per codeunit, not per test.
+    local procedure TwoRows(First: Integer; var Holder: Record "PP Row"; var IS: InStream)
+    begin
+        SourceText('<?xml version="1.0" encoding="UTF-8"?><Root><Row><K>' + Format(First) + '</K><Name>a</Name></Row><Row><K>' +
+            Format(First + 1) + '</K><Name>b</Name></Row></Root>', Holder, IS);
     end;
 
     [Test]
     procedure Imp01_CheckedNothingBefore()
     var
         Holder: Record "PP Row";
+        Check: Record "PP Row";
         T: Codeunit "PP Trace";
         IS: InStream;
         Ok: Boolean;
+        WtxAfter: Boolean;
     begin
         T.Reset('ok');
         Source(500, Holder, IS);
         Ok := Xmlport.Import(Xmlport::"PP Rows", IS);
-        Error('MEASURED import checked, nothing before: ok=%1 trace=%2 wtx-after=%3', Ok, T.Get(), Database.IsInWriteTransaction());
+        WtxAfter := Database.IsInWriteTransaction();
+        asserterror Error('PP rollback');
+        Error('MEASURED import checked, nothing before: ok=%1 trace=%2 wtx-after=%3 row-500-after-a-rollback=%4',
+            Ok, T.Get(), WtxAfter, Check.Get(500));
     end;
 
     [Test]
@@ -69,6 +130,7 @@ codeunit 71677 "PP Eng59"
     var
         R: Record "PP Row";
         Holder: Record "PP Row";
+        Check: Record "PP Row";
         T: Codeunit "PP Trace";
         IS: InStream;
         Ok: Boolean;
@@ -77,8 +139,10 @@ codeunit 71677 "PP Eng59"
         R.K := 20;
         R.Insert();
         Source(501, Holder, IS);
+        ClearLastError();
         Ok := Xmlport.Import(Xmlport::"PP Rows", IS);
-        Error('MEASURED import checked after insert: ok=%1 trace=%2', Ok, T.Get());
+        Error('MEASURED import checked after insert: ok=%1 trace=[%2] last error=[%3] caller-row-20-kept=%4 row-501=%5 wtx-after=%6',
+            Ok, T.Get(), GetLastErrorText(), Check.Get(20), Check.Get(501), Database.IsInWriteTransaction());
     end;
 
     [Test]
@@ -111,7 +175,102 @@ codeunit 71677 "PP Eng59"
     end;
 
     [Test]
-    procedure Exp01_CheckedTriggerFails()
+    procedure Imp05_CheckedBadValue()
+    var
+        Holder: Record "PP Row";
+        T: Codeunit "PP Trace";
+        IS: InStream;
+        Ok: Boolean;
+    begin
+        T.Reset('ok');
+        SourceText('<?xml version="1.0" encoding="UTF-8"?><Root><Row><K>abc</K><Name>bad</Name></Row></Root>', Holder, IS);
+        ClearLastError();
+        Ok := Xmlport.Import(Xmlport::"PP Rows", IS);
+        Error('MEASURED import checked, a value that does not convert: ok=%1 trace=[%2] last error=[%3]', Ok, T.Get(), GetLastErrorText());
+    end;
+
+    [Test]
+    procedure Imp06_CheckedMalformedXml()
+    var
+        Holder: Record "PP Row";
+        T: Codeunit "PP Trace";
+        IS: InStream;
+        Ok: Boolean;
+    begin
+        T.Reset('ok');
+        SourceText('<?xml version="1.0" encoding="UTF-8"?><Root><Row><K>504</K>', Holder, IS);
+        ClearLastError();
+        Ok := Xmlport.Import(Xmlport::"PP Rows", IS);
+        Error('MEASURED import checked, malformed xml: ok=%1 trace=[%2] last error=[%3]', Ok, T.Get(), GetLastErrorText());
+    end;
+
+    [Test]
+    procedure Imp07_InstanceCheckedAfterInsert()
+    var
+        R: Record "PP Row";
+        Holder: Record "PP Row";
+        Check: Record "PP Row";
+        X: XmlPort "PP Rows";
+        T: Codeunit "PP Trace";
+        IS: InStream;
+        Ok: Boolean;
+    begin
+        T.Reset('ok');
+        R.K := 21;
+        R.Insert();
+        Source(505, Holder, IS);
+        X.SetSource(IS);
+        ClearLastError();
+        Ok := X.Import();
+        Error('MEASURED instance import checked after insert: ok=%1 trace=[%2] last error=[%3] row-505=%4',
+            Ok, T.Get(), GetLastErrorText(), Check.Get(505));
+    end;
+
+    local procedure ImportTwoRows(Mode: Text; First: Integer): Text
+    var
+        Holder: Record "PP Row";
+        Check: Record "PP Row";
+        T: Codeunit "PP Trace";
+        IS: InStream;
+        Ok: Boolean;
+        Before: Text;
+    begin
+        // The keys must be free before the import, or a result would read rows another test committed.
+        Before := StrSubstNo('free-before=%1', not (Check.Get(First) or Check.Get(First + 1)));
+        T.Reset(Mode);
+        TwoRows(First, Holder, IS);
+        ClearLastError();
+        Ok := Xmlport.Import(Xmlport::"PP Rows", IS);
+        exit(StrSubstNo('%1 ok=%2 trace=[%3] first-row=%4 second-row=%5 last error=[%6]', Before, Ok, T.Get(),
+            Check.Get(First), Check.Get(First + 1), GetLastErrorText()));
+    end;
+
+    [Test]
+    procedure Imp08_CurrXmlportNone()
+    begin
+        Error('MEASURED currxmlport none (rows 600, 601): %1', ImportTwoRows('ok', 600));
+    end;
+
+    [Test]
+    procedure Imp09_CurrXmlportSkip()
+    begin
+        Error('MEASURED currxmlport.skip in OnBeforeInsertRecord of the first row (610, 611): %1', ImportTwoRows('skip', 610));
+    end;
+
+    [Test]
+    procedure Imp10_CurrXmlportBreak()
+    begin
+        Error('MEASURED currxmlport.break in OnBeforeInsertRecord of the first row (620, 621): %1', ImportTwoRows('break', 620));
+    end;
+
+    [Test]
+    procedure Imp11_CurrXmlportQuit()
+    begin
+        Error('MEASURED currxmlport.quit in OnBeforeInsertRecord of the first row (630, 631): %1', ImportTwoRows('quit', 630));
+    end;
+
+    [Test]
+    procedure Exp01_CheckedAfterInsertTriggerFails()
     var
         R: Record "PP Row";
         Holder: Record "PP Row";
@@ -124,7 +283,7 @@ codeunit 71677 "PP Eng59"
         T.Reset('fail-export');
         Holder.Data.CreateOutStream(OS);
         Ok := Xmlport.Export(Xmlport::"PP Rows", OS);
-        Error('MEASURED export checked, trigger fails: ok=%1 last error=%2', Ok, GetLastErrorText());
+        Error('MEASURED export checked after insert, trigger fails: ok=%1 trace=[%2] last error=%3', Ok, T.Get(), GetLastErrorText());
     end;
 
     [Test]
@@ -138,6 +297,28 @@ codeunit 71677 "PP Eng59"
         T.Reset('ok');
         Holder.Data.CreateOutStream(OS);
         Ok := Xmlport.Export(Xmlport::"PP Rows", OS);
-        Error('MEASURED export checked, nothing before: ok=%1 wtx-after=%2', Ok, Database.IsInWriteTransaction());
+        Error('MEASURED export checked, nothing before: ok=%1 trace=[%2] wtx-after=%3', Ok, T.Get(), Database.IsInWriteTransaction());
+    end;
+
+    [Test]
+    procedure Exp03_CheckedAfterInsertSucceeds()
+    var
+        R: Record "PP Row";
+        Holder: Record "PP Row";
+        Check: Record "PP Row";
+        T: Codeunit "PP Trace";
+        OS: OutStream;
+        Ok: Boolean;
+        WtxAfter: Boolean;
+    begin
+        R.K := 31;
+        R.Insert();
+        T.Reset('ok');
+        Holder.Data.CreateOutStream(OS);
+        Ok := Xmlport.Export(Xmlport::"PP Rows", OS);
+        WtxAfter := Database.IsInWriteTransaction();
+        asserterror Error('PP rollback');
+        Error('MEASURED export checked after insert, succeeds: ok=%1 trace=[%2] wtx-after=%3 caller-row-31-after-a-rollback=%4',
+            Ok, T.Get(), WtxAfter, Check.Get(31));
     end;
 }

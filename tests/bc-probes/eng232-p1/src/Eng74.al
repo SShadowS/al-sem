@@ -1,8 +1,13 @@
-// ENG-74: what CurrReport.Skip / Break / Quit do, per trigger and from a helper procedure. A processing-only report
-// with two data items over PP Row traces every trigger it enters and, after each call, whether the code after it ran
-// ("after-<call>"). PP Trace's mode picks the trigger and the call: "<call>-<trigger>", trigger one of prereport,
-// pre1 (D1's OnPreDataItem), agr1 (D1's OnAfterGetRecord, first row only), post1 (D1's OnPostDataItem), and
-// "helper-skip-agr1" (a report procedure that calls Skip, from D1's OnAfterGetRecord).
+// ENG-74: what CurrReport.Skip / Break / Quit do, per trigger, called directly in the trigger and from a helper
+// procedure. A processing-only report with two data items over PP Row traces every trigger it enters and, after each
+// call, whether the code after it ran ("after-<call>"); each trigger also traces after its helper call
+// ("after-act-<trigger>"), so a helper's call ending its calling trigger shows. PP Trace's mode picks the trigger
+// and the call:
+// - "<call>-<trigger>": the call made in the helper Act, trigger one of prereport, pre1 (D1's OnPreDataItem), agr1
+//   (D1's OnAfterGetRecord, first row only), post1 (D1's OnPostDataItem);
+// - "d<call>-<trigger>": the call made directly in the trigger (agr1, pre1, prereport);
+// - "helper-skip-agr1": a report procedure that calls Skip, from D1's OnAfterGetRecord.
+// A second report nests D2 under D1 ("PP Rep Nested") for Break and Quit in the inner data item.
 report 71678 "PP Rep"
 {
     ProcessingOnly = true;
@@ -17,18 +22,52 @@ report 71678 "PP Rep"
             trigger OnPreDataItem()
             begin
                 Tr('pre1');
+                case Mode() of
+                    'dbreak-pre1':
+                        begin
+                            CurrReport.Break();
+                            Tr('after-dbreak');
+                        end;
+                    'dquit-pre1':
+                        begin
+                            CurrReport.Quit();
+                            Tr('after-dquit');
+                        end;
+                end;
                 Act('pre1');
+                Tr('after-act-pre1');
             end;
 
             trigger OnAfterGetRecord()
             begin
                 Tr('agr1:' + Format(D1.K));
                 if D1.K = 1 then begin
-                    if Mode() = 'helper-skip-agr1' then begin
-                        HelperSkip();
-                        Tr('after-helper');
-                    end else
-                        Act('agr1');
+                    case Mode() of
+                        'helper-skip-agr1':
+                            begin
+                                HelperSkip();
+                                Tr('after-helper');
+                            end;
+                        'dskip-agr1':
+                            begin
+                                CurrReport.Skip();
+                                Tr('after-dskip');
+                            end;
+                        'dbreak-agr1':
+                            begin
+                                CurrReport.Break();
+                                Tr('after-dbreak');
+                            end;
+                        'dquit-agr1':
+                            begin
+                                CurrReport.Quit();
+                                Tr('after-dquit');
+                            end;
+                        else begin
+                            Act('agr1');
+                            Tr('after-act-agr1');
+                        end;
+                    end;
                 end;
             end;
 
@@ -36,6 +75,7 @@ report 71678 "PP Rep"
             begin
                 Tr('post1');
                 Act('post1');
+                Tr('after-act-post1');
             end;
         }
         dataitem(D2; "PP Row")
@@ -62,7 +102,12 @@ report 71678 "PP Rep"
     trigger OnPreReport()
     begin
         Tr('prereport');
+        if Mode() = 'dquit-prereport' then begin
+            CurrReport.Quit();
+            Tr('after-dquit');
+        end;
         Act('prereport');
+        Tr('after-act-prereport');
     end;
 
     trigger OnPostReport()
@@ -119,23 +164,111 @@ report 71678 "PP Rep"
     end;
 }
 
+// D2 nested under D1: D2's rows run once per D1 row. Break or Quit on D2's first row of D1's first row.
+report 71680 "PP Rep Nested"
+{
+    ProcessingOnly = true;
+    UseRequestPage = false;
+
+    dataset
+    {
+        dataitem(D1; "PP Row")
+        {
+            DataItemTableView = sorting(K);
+
+            dataitem(D2; "PP Row")
+            {
+                DataItemTableView = sorting(K);
+
+                trigger OnAfterGetRecord()
+                begin
+                    Tr('agr2:' + Format(D1.K) + '.' + Format(D2.K));
+                    if (D1.K = 1) and (D2.K = 1) then
+                        case Mode() of
+                            'break-inner':
+                                begin
+                                    CurrReport.Break();
+                                    Tr('after-break');
+                                end;
+                            'quit-inner':
+                                begin
+                                    CurrReport.Quit();
+                                    Tr('after-quit');
+                                end;
+                        end;
+                end;
+
+                trigger OnPostDataItem()
+                begin
+                    Tr('post2:' + Format(D1.K));
+                end;
+            }
+
+            trigger OnAfterGetRecord()
+            begin
+                Tr('agr1:' + Format(D1.K));
+            end;
+
+            trigger OnPostDataItem()
+            begin
+                Tr('post1');
+            end;
+        }
+    }
+
+    trigger OnPostReport()
+    begin
+        Tr('postreport');
+    end;
+
+    local procedure Mode(): Text
+    var
+        T: Codeunit "PP Trace";
+    begin
+        exit(T.GetMode());
+    end;
+
+    local procedure Tr(Step: Text)
+    var
+        T: Codeunit "PP Trace";
+    begin
+        T.Add(Step);
+    end;
+}
+
 codeunit 71679 "PP Eng74"
 {
     Subtype = Test;
 
-    local procedure RunMode(NewMode: Text): Text
+    local procedure SeedRows(N: Integer)
     var
         R: Record "PP Row";
-        T: Codeunit "PP Trace";
         I: Integer;
     begin
-        for I := 1 to 3 do begin
+        for I := 1 to N do begin
             R.Init();
             R.K := I;
             R.Insert();
         end;
+    end;
+
+    local procedure RunMode(NewMode: Text): Text
+    var
+        T: Codeunit "PP Trace";
+    begin
+        SeedRows(3);
         T.Reset(NewMode);
         Report.Run(Report::"PP Rep", false, false);
+        exit(T.Get());
+    end;
+
+    local procedure RunNested(NewMode: Text): Text
+    var
+        T: Codeunit "PP Trace";
+    begin
+        SeedRows(2);
+        T.Reset(NewMode);
+        Report.Run(Report::"PP Rep Nested", false, false);
         exit(T.Get());
     end;
 
@@ -226,5 +359,65 @@ codeunit 71679 "PP Eng74"
         T.Reset('none');
         Rep.ExternalSkip();
         Error('MEASURED report external skip (no run): returned, trace=%1', T.Get());
+    end;
+
+    [Test]
+    procedure R14_SkipPost()
+    begin
+        Error('MEASURED report skip-post1: %1', RunMode('skip-post1'));
+    end;
+
+    [Test]
+    procedure R15_DirectSkipAgr()
+    begin
+        Error('MEASURED report dskip-agr1: %1', RunMode('dskip-agr1'));
+    end;
+
+    [Test]
+    procedure R16_DirectBreakAgr()
+    begin
+        Error('MEASURED report dbreak-agr1: %1', RunMode('dbreak-agr1'));
+    end;
+
+    [Test]
+    procedure R17_DirectQuitAgr()
+    begin
+        Error('MEASURED report dquit-agr1: %1', RunMode('dquit-agr1'));
+    end;
+
+    [Test]
+    procedure R18_DirectBreakPre()
+    begin
+        Error('MEASURED report dbreak-pre1: %1', RunMode('dbreak-pre1'));
+    end;
+
+    [Test]
+    procedure R19_DirectQuitPre()
+    begin
+        Error('MEASURED report dquit-pre1: %1', RunMode('dquit-pre1'));
+    end;
+
+    [Test]
+    procedure R20_DirectQuitPreReport()
+    begin
+        Error('MEASURED report dquit-prereport: %1', RunMode('dquit-prereport'));
+    end;
+
+    [Test]
+    procedure N00_NestedNone()
+    begin
+        Error('MEASURED nested none: %1', RunNested('none'));
+    end;
+
+    [Test]
+    procedure N01_NestedBreakInner()
+    begin
+        Error('MEASURED nested break-inner: %1', RunNested('break-inner'));
+    end;
+
+    [Test]
+    procedure N02_NestedQuitInner()
+    begin
+        Error('MEASURED nested quit-inner: %1', RunNested('quit-inner'));
     end;
 }

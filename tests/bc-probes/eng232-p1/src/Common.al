@@ -42,11 +42,14 @@ codeunit 71671 "PP Trace"
     end;
 }
 
-// A codeunit that does nothing: the checked run's target.
+// The checked run's target: it only traces that it ran.
 codeunit 71672 "PP Noop"
 {
     trigger OnRun()
+    var
+        T: Codeunit "PP Trace";
     begin
+        T.Add('noop-ran');
     end;
 }
 

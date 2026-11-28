@@ -65,21 +65,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (ENG-232: the BC probe pack's P1 probes, and how to run the pack)
 
-- **`tests/bc-probes/eng232-p1`**: one AL test app (alc 18.0.41 clean, no dependencies), measured on BC 28.4 on
-  the Linux sidecar. Its `MEASURED.md` has the raw results and what each means for the engine:
-  - ENG-61: besides `Insert` and `LockTable`, `FindSet(true)`, an UpdLock or RepeatableRead read,
-    `IsolatedStorage.Set` and a Media import open a write transaction, and a checked `Codeunit.Run` after any of
-    them fails with "the transaction is stopped". The engine's pending-write rule (`op_may_leave_write_pending`)
-    counts only insert, modify, delete and lock, so after those four others it answers "runs". The fix is ENG-61's.
-  - ENG-59: a checked `Xmlport.Import` traps its errors and commits on success like a checked run; inside a write
-    transaction it returns false without an error and runs nothing. A checked export traps its errors.
-  - ENG-74: `CurrReport.Skip`, `Break` and `Quit` end the trigger they run in (and a helper's calling trigger)
-    without an error; `Break` also ends the data item's rows, and `Quit` every later trigger, `OnPostReport`
-    included.
-- **`tests/bc-probes/README.md`**: the pack's layout, its apps and the cards each settles, and the steps to run a
-  probe on the sidecar (alc, bc-dev MCP publish and test run, then remove the app). The runner is these steps rather
-  than a script: the probes run through the bc-dev MCP tools, which a script cannot call. Windows and online runs
-  are ENG-234's.
+- **`tests/bc-probes/eng232-p1`**: one AL test app (alc 18.0.41 clean, no dependencies; 69 tests), measured twice
+  on BC 28.4 on the Linux sidecar. `RESULTS.tsv` holds every test's raw result and `MEASURED.md` what each means for
+  the engine. Commits are read back (a row that survives `asserterror`'s rollback, with a control), and the settings
+  are recorded as measured: the runner (bc-dev's, which ignores `TestPermissions`) isolates per codeunit, not per
+  test, and DisableWriteInsideTryFunctions is on.
+  - ENG-61: besides `Insert` and `LockTable`, `FindSet(true)`, `ReadIsolation := UpdLock` (set, or read with), a
+    RepeatableRead read, `IsolatedStorage.Set` and a Media import open a write transaction, and a checked
+    `Codeunit.Run` after each of them fails with "the transaction is stopped". The engine's pending-write rule
+    (`op_may_leave_write_pending`) counts only insert, modify, delete and lock, so after the others it answers
+    "runs". On a temporary record no locking shape opens one; ReadCommitted, ReadUncommitted, a Blob write and
+    `Session.LogMessage` open none. The fix is ENG-61's.
+  - ENG-59: a checked static `Xmlport.Import` traps its errors (a trigger's, a value that does not convert,
+    malformed XML) and commits on success like a checked run; in a write transaction it returns false without an
+    error and never starts, while the instance form `X.Import()` raises the error there. A checked export traps its
+    errors, is not refused under a pending write, and commits nothing. `currXMLport.Skip` drops its row, `Break`
+    ends the rows (`OnPostXmlPort` still runs), `Quit` ends the XMLport; none raises an error.
+  - ENG-74: `CurrReport.Skip`, `Break` and `Quit`, called directly or from a helper, end the trigger they run in
+    (and a helper's calling trigger) without an error, in every trigger measured; `Break` also ends the data item's
+    rows for this pass (a nested item runs again for its parent's next row), and `Quit` every later trigger,
+    `OnPostReport` included.
+- **`tests/bc-probes/eng232-currreport`**: a compile-only app (alc). A report global named `CurrReport` is refused
+  (AL0155) and `Skip` is not callable on a local report variable of that name (AL0161), so a `CurrReport.Skip`,
+  `Break` or `Quit` that compiles in a report is always the report's own run.
+- **`tests/bc-probes/README.md`**: the pack's layout, its apps, their test codeunits and the cards each settles, and
+  the steps to run an app on the sidecar (alc, bc-dev MCP publish and test run, `RESULTS.tsv`, the settings to
+  record, then remove the app). The runner is these steps rather than a script: the probes run through the bc-dev
+  MCP tools, which a script cannot call. Windows and online runs are ENG-234's, compared by diffing `RESULTS.tsv`.
 - No engine change; the suite does not build or run these apps.
 
 ### Fixed (TLS-167: the engine child exits without freeing its model, so a shutdown keeps its report)
