@@ -1553,6 +1553,7 @@ fn lower_field(node: RawNode, source: &str) -> crate::ir::FieldDecl {
     };
     let obsolete_state = values_of("obsoletestate");
     let obsolete_reason = values_of("obsoletereason");
+    let access = values_of("access");
     let dt_lc = data_type.to_ascii_lowercase();
     let is_blob_like = dt_lc == "blob" || dt_lc == "media" || dt_lc == "mediaset";
     crate::ir::FieldDecl {
@@ -1563,6 +1564,7 @@ fn lower_field(node: RawNode, source: &str) -> crate::ir::FieldDecl {
         is_blob_like,
         obsolete_state,
         obsolete_reason,
+        access,
         caption: literal_values(&props, "caption"),
         tooltip: literal_values(&props, "tooltip"),
         option_caption: literal_values(&props, "optioncaption"),

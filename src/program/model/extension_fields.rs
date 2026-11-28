@@ -172,6 +172,7 @@ pub fn merge_extension_fields(
                 captions: field.captions.clone(),
                 calc_formula: field.calc_formula.clone(),
                 conditional: field.conditional,
+                access: field.access.clone(),
             };
             workspace.tables[base_idx].fields.push(merged);
             existing.insert(field.field_number);

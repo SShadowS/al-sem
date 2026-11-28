@@ -357,6 +357,12 @@ pub struct TableScope {
     /// alc AL0185) — an app outside these is seen only through propagation,
     /// which the engine does not read.
     direct: HashMap<String, std::collections::HashSet<String>>,
+    /// ENG-163 (Fable r16): model ids (each object's, and a table's table id)
+    /// of the objects declared `Access = Internal`, in source or in the
+    /// symbols: only their app and its `internalsVisibleTo` friends name them.
+    internal: std::collections::HashSet<String>,
+    /// app guid → the app guids it lists in `internalsVisibleTo`.
+    friends: HashMap<String, std::collections::HashSet<String>>,
 }
 
 impl TableScope {
@@ -409,11 +415,54 @@ impl TableScope {
                 gone.insert(format!("{}/table/{n}", graph.apps.resolve(o.id.app).guid));
             }
         }
+        let mut internal = std::collections::HashSet::new();
+        for o in graph
+            .objects
+            .iter()
+            .filter(|o| o.internal || o.symbol_internal)
+        {
+            internal.insert(crate::program::model::model_object_id(graph, &o.id));
+            if o.id.kind == al_syntax::ir::ObjectKind::Table
+                && let Some(n) = o.declared_id
+            {
+                internal.insert(format!("{}/table/{n}", graph.apps.resolve(o.id.app).guid));
+            }
+        }
+        let friends = graph
+            .friends
+            .iter()
+            .filter_map(|(owner, trusted)| {
+                let owner = graph.apps.try_resolve(*owner)?.guid.clone();
+                let trusted = trusted
+                    .iter()
+                    .filter_map(|a| graph.apps.try_resolve(*a).map(|x| x.guid.clone()))
+                    .collect();
+                Some((owner, trusted))
+            })
+            .collect();
         TableScope {
             visible,
             gone,
             direct,
+            internal,
+            friends,
         }
+    }
+
+    /// ENG-163 (Fable r16): code of app `from` may access what app `owner`
+    /// declares `Access = Internal`: the same app, or one `owner` lists in
+    /// `internalsVisibleTo`.
+    #[must_use]
+    pub fn internal_access(&self, from: &str, owner: &str) -> bool {
+        from == owner || self.friends.get(owner).is_some_and(|f| f.contains(from))
+    }
+
+    /// ENG-163 (Fable r16): code of app `from` may access the object of model
+    /// id `id` declared by app `owner`: a public one always, an internal one
+    /// per [`Self::internal_access`].
+    #[must_use]
+    pub fn object_accessible(&self, from: &str, owner: &str, id: &str) -> bool {
+        !self.internal.contains(id) || self.internal_access(from, owner)
     }
 
     /// ENG-194's "gone" rule, the one definition its readers share (the
@@ -450,7 +499,7 @@ impl TableScope {
     /// gone ids), for a comparison of two models (the session tests).
     #[must_use]
     #[allow(clippy::type_complexity)]
-    pub fn sorted(&self) -> (Vec<(&str, Vec<&str>)>, Vec<&str>, Vec<(&str, Vec<&str>)>) {
+    pub fn sorted(&self) -> [Vec<(&str, Vec<&str>)>; 5] {
         fn order(m: &HashMap<String, std::collections::HashSet<String>>) -> Vec<(&str, Vec<&str>)> {
             let mut v: Vec<(&str, Vec<&str>)> = m
                 .iter()
@@ -463,9 +512,22 @@ impl TableScope {
             v.sort_unstable();
             v
         }
-        let mut gone: Vec<&str> = self.gone.iter().map(String::as_str).collect();
-        gone.sort_unstable();
-        (order(&self.visible), gone, order(&self.direct))
+        // A set as one entry, so every part has one shape.
+        fn set<'a>(
+            name: &'static str,
+            s: &'a std::collections::HashSet<String>,
+        ) -> Vec<(&'a str, Vec<&'a str>)> {
+            let mut v: Vec<&str> = s.iter().map(String::as_str).collect();
+            v.sort_unstable();
+            vec![(name, v)]
+        }
+        [
+            order(&self.visible),
+            set("gone", &self.gone),
+            order(&self.direct),
+            set("internal", &self.internal),
+            order(&self.friends),
+        ]
     }
 
     /// A scope stated by hand (tests): `visible` as (app, apps it sees),
@@ -486,6 +548,8 @@ impl TableScope {
             direct: visible.clone(),
             visible,
             gone: gone.iter().map(|s| (*s).to_string()).collect(),
+            internal: std::collections::HashSet::new(),
+            friends: HashMap::new(),
         }
     }
 }

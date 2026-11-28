@@ -2001,6 +2001,9 @@ fn answers(
 ///   the second): both asks `host-field-differs-by-arm`.
 /// - Fable r15: (q17) a file under `#pragma implicitwith disable`: the
 ///   column `V.HasValue` confirms the global's table, never the host's `V`.
+/// - Fable r16: (q18) a page's columns on its host's `Internal` field (one
+///   app: a match), `Local` field (no row) and `Protected` field
+///   (`access-not-decided`).
 /// - (d) a row confirmed in the completed workspace is still there (confirmed
 ///   or a candidate) with the package missing: nothing the package could
 ///   hold drops a true reference ((c) starts from the loaded answers, (s) from
@@ -2218,6 +2221,23 @@ fn answers(
 /// counts as certain: `review_r15_moved_table` fails (`R2` is
 /// `relation-key-field-not-decided`, no longer `namespace-not-decided`);
 /// reverted, passes.
+///
+/// Review Fable r16 (2026-11-28; each break alone, checked with `grep -c`,
+/// reverted; `git diff` shows none left):
+/// DISCRIMINATION P59 (object `Access = Internal`): break:
+/// `RefCtx::accessible` always true: `review_r16_access` fails (the public
+/// `"Acc T"` and `"Acc P"` lose their rows: the internal twins tie them);
+/// reverted, passes.
+/// DISCRIMINATION P60 (field `Access`): break: `RefCtx::field_access` reads
+/// no `Access`: fails, (q18) `ZL` and `ZR` matches in every workspace (6
+/// violations), and `review_r16_access` (the internal `Hid` shadows the
+/// global); reverted, passes.
+/// DISCRIMINATION P61 (`Protected` never a confirm): break: a `Protected`
+/// field from another object counts as accessible: fails, (q18) `ZR` a match
+/// in every workspace (3 violations); reverted, passes.
+/// DISCRIMINATION P62 (symbols' object `Access`): break: the symbol loader
+/// reads no object `Access`: `symbol_access_reaches_the_abi` fails
+/// ("internal table"); reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -2987,6 +3007,24 @@ fn generated_workspaces_keep_the_invariants() {
             v = q17.3
         ),
     ));
+    // (q18) field `Access` (Fable r16): a page column on its host's
+    // `Internal` field (one app: a match), `Local` field (another object: no
+    // row) and `Protected` field (another object, not an extension:
+    // `access-not-decided`, never a match).
+    i += 1;
+    let q18 = (format!("ZAP{i}"), format!("ZAH{i}"));
+    let n = g.num();
+    g.base += &format!(
+        "table {n} \"{}\"\n{{\n    fields\n    {{\n        field(1; Id; Code[10]) {{ }}\n        field(2; ZN; Code[10]) {{ Access = Internal; }}\n        field(3; ZL; Code[10]) {{ Access = Local; }}\n        field(4; ZR; Code[10]) {{ Access = Protected; }}\n    }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\n",
+        q18.1
+    );
+    g.asks.push(q18.1.clone());
+    g.ask_numbers.insert(q18.1.clone(), n);
+    let n = g.num();
+    g.base += &format!(
+        "page {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; Rec.ZN) {{ }} field(\"ZD{i}\"; Rec.ZL) {{ }} field(\"ZE{i}\"; Rec.ZR) {{ }} }} }}\n}}\n\n",
+        q18.0, q18.1
+    );
     // (q15) a table renamed per `#if` arm (one id, `ZRA` / `ZRB`; Fable r14
     // finding 1, `n1.al`): a page per arm reads its arm's name, and each
     // column `Rec.Code` is a match, whichever name the lookups indexed.
@@ -3727,6 +3765,18 @@ fn generated_workspaces_keep_the_invariants() {
         let got = on_f(&q17.1, &q17.3, q17.0.clone());
         if !got.is_empty() {
             bad.push(format!("(q17) {label} host: {got:?}, want no row"));
+        }
+        // (q18) field `Access`: Internal a match, Local no row, Protected a
+        // candidate.
+        for (f, want) in [
+            ("ZN", vec![None]),
+            ("ZL", vec![]),
+            ("ZR", vec![Some("access-not-decided")]),
+        ] {
+            let got = on_f(&q18.1, f, q18.0.clone());
+            if got != want {
+                bad.push(format!("(q18) {label} {f}: {got:?}, want {want:?}"));
+            }
         }
         // (q15) a table renamed per arm: both arms' columns are matches.
         let got = on(&q15.1, q15.0.clone());
@@ -4501,6 +4551,156 @@ fn review_r15_moved_table() {
         got.iter()
             .any(|x| x.1 == "R2" && x.3 == "namespace-not-decided"),
         "the only copy, declared in an #if arm, is a candidate: {got:?}"
+    );
+}
+
+/// A workspace (`R16 Acc`) that depends on the source apps `deps`
+/// (`(guid, name, files, manifest extra)`), with `files` of its own.
+fn r16_ws(
+    own: &[(&str, &str)],
+    deps: &[(&str, &str, Vec<(&str, String)>, String)],
+) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    let dep_list: Vec<String> = deps
+        .iter()
+        .map(|(g, n, _, _)| {
+            format!(r#"{{"id":"{g}","name":"{n}","publisher":"probe","version":"1.0.0.0"}}"#)
+        })
+        .collect();
+    std::fs::write(
+        d.path().join("app.json"),
+        format!(
+            r#"{{"id":"{R16_WS}","name":"R16 Acc","publisher":"DR","version":"1.0.0.0","runtime":"14.0","target":"OnPrem","dependencies":[{}]}}"#,
+            dep_list.join(",")
+        ),
+    )
+    .unwrap();
+    for (f, text) in own {
+        std::fs::write(d.path().join("src").join(f), text).unwrap();
+    }
+    for (g, n, files, extra) in deps {
+        let symbols = format!(
+            r#"{{"RuntimeVersion":"14.0","AppId":"{g}","Name":"{n}","Publisher":"probe","Version":"1.0.0.0"}}"#
+        );
+        let sources: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        crate::symbol_app::write_source_app(
+            &d.path().join(format!(".alpackages/probe_{n}_1.0.0.0.app")),
+            g,
+            n,
+            "1.0.0.0",
+            &symbols,
+            &sources,
+            extra,
+        );
+    }
+    d
+}
+
+const R16_WS: &str = "16316316-0000-4000-8000-000000000016";
+
+/// Fable r16's probes (`/work/.al-sem/tools-notes/eng163/adv-r16/`, each
+/// compiling with alc 18.0.41): alc skips what the referrer may not access
+/// and binds the next candidate.
+/// - `fieldaccess/`: a dependency table's field `Hid` is `Access = Internal`;
+///   the workspace page's global `Hid: Record "Fa Glob"` binds `Hid.Zed`.
+///   With the dependency listing the workspace in `internalsVisibleTo`, the
+///   host field binds instead.
+/// - `access/`: an internal `Ws."Acc T"` in one dependency and a public
+///   `NsB."Acc T"` in another; the workspace page in `Ws` (`using NsB`)
+///   reads `NsB."Acc T"`, never the internal one in its own namespace.
+#[test]
+fn review_r16_access() {
+    const FA: &str = "fafafafa-0000-4000-8000-000000000016";
+    let by_holder = |p: &Value| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> =
+            r12_rows(p).into_iter().map(|(_, h, _, c)| (h, c)).collect();
+        v.sort();
+        v
+    };
+    let m = |h: &str| (h.to_string(), String::new());
+    let fa_dep = "table 50100 \"Fa Host\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Hid; Media) { Access = Internal; }\n    }\n    keys { key(PK; Code) { } }\n}\n";
+    let fa_ws = "table 50110 \"Fa Glob\"\n{\n    fields { field(1; Code; Code[20]) { } field(2; Zed; Boolean) { } }\n    keys { key(PK; Code) { } }\n}\npage 50111 \"Fa Page\"\n{\n    SourceTable = \"Fa Host\";\n    layout { area(Content) { field(C1; Hid.Zed) { } } }\n    var\n        Hid: Record \"Fa Glob\";\n}\n";
+    let d = r16_ws(
+        &[("w.al", fa_ws)],
+        &[(
+            FA,
+            "FaDep",
+            vec![("src/dep.al", fa_dep.to_string())],
+            String::new(),
+        )],
+    );
+    let p = touches(d.path(), "Fa Glob", "Zed", &[]);
+    assert_eq!(by_holder(&p), [m("C1")], "the global binds: {p}");
+    let p = touches(d.path(), "Fa Host", "Hid", &[]);
+    assert!(
+        by_holder(&p).is_empty(),
+        "the internal field is never named: {p}"
+    );
+    // The dependency trusts the workspace: the host field binds.
+    let friend = format!(
+        r#"<InternalsVisibleTo><Module Id="{R16_WS}" Name="R16 Acc" Publisher="DR" /></InternalsVisibleTo>"#
+    );
+    let d = r16_ws(
+        &[("w.al", fa_ws)],
+        &[(
+            FA,
+            "FaDep",
+            vec![("src/dep.al", fa_dep.to_string())],
+            friend,
+        )],
+    );
+    let p = touches(d.path(), "Fa Host", "Hid", &[]);
+    assert_eq!(
+        by_holder(&p),
+        [m("C1")],
+        "a friend names the internal field: {p}"
+    );
+    let p = touches(d.path(), "Fa Glob", "Zed", &[]);
+    assert!(
+        by_holder(&p).is_empty(),
+        "a friend: the host field binds: {p}"
+    );
+
+    const A: &str = "acacacac-0000-4000-8000-000000000016";
+    const B: &str = "bcbcbcbc-0000-4000-8000-000000000016";
+    // Each dependency also has a page `"Acc P"` (the internal one in `Ws`, a
+    // public one in `NsB`); the workspace links to it by name: the link
+    // reads the public page's table.
+    let a_src = "namespace Ws;\ntable 50100 \"Acc T\"\n{\n    Access = Internal;\n    fields { field(1; Code; Code[20]) { } field(2; OnlyInternal; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\npage 50102 \"Acc P\"\n{\n    Access = Internal;\n    SourceTable = \"Acc T\";\n}\n";
+    let b_src = "namespace NsB;\ntable 50101 \"Acc T\"\n{\n    fields { field(1; Code; Code[20]) { } field(2; OnlyPublic; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\npage 50103 \"Acc P\"\n{\n    SourceTable = \"Acc T\";\n}\n";
+    let w_src = "namespace Ws;\nusing NsB;\npage 50110 \"Acc Page\"\n{\n    SourceTable = \"Acc T\";\n    layout { area(Content) { field(C1; Rec.OnlyPublic) { } field(C2; Rec.Code) { } } }\n    actions { area(Processing) { action(A1) { RunObject = page \"Acc P\"; RunPageLink = Code = field(Code); } } }\n}\n";
+    let d = r16_ws(
+        &[("w.al", w_src)],
+        &[
+            (
+                A,
+                "AccA",
+                vec![("src/a.al", a_src.to_string())],
+                String::new(),
+            ),
+            (
+                B,
+                "AccB",
+                vec![("src/b.al", b_src.to_string())],
+                String::new(),
+            ),
+        ],
+    );
+    let p = touches(d.path(), &format!("{B}/table/50101"), "Code", &[]);
+    // Its column, and the link to the public page: filter (its table) and
+    // value (the host's, the same table here).
+    assert_eq!(
+        by_holder(&p),
+        [m("A1"), m("A1"), m("C2")],
+        "the public table and page: {p}"
+    );
+    let p = touches(d.path(), &format!("{B}/table/50101"), "OnlyPublic", &[]);
+    assert_eq!(by_holder(&p), [m("C1")], "the public table: {p}");
+    let p = touches(d.path(), &format!("{A}/table/50100"), "Code", &[]);
+    assert!(
+        by_holder(&p).is_empty(),
+        "the internal table is never named: {p}"
     );
 }
 

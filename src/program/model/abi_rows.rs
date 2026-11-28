@@ -100,6 +100,7 @@ fn dep_field_to_l3(f: &crate::engine::deps::projection::ProjectedField) -> Model
         captions: Vec::new(),
         calc_formula: f.calc_formula.iter().cloned().collect(),
         conditional: false,
+        access: f.access.clone(),
     }
 }
 

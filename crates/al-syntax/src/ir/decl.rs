@@ -503,6 +503,9 @@ pub struct FieldDecl {
     pub obsolete_state: Vec<String>,
     /// The field's `ObsoleteReason` text(s), quotes stripped, same arm rule.
     pub obsolete_reason: Vec<String>,
+    /// ENG-163 (Fable r16): the field's `Access` value(s) (`Internal`, `Local`,
+    /// `Protected`, `Public`), same arm rule; empty: `Public`.
+    pub access: Vec<String>,
     /// The field's `Caption` text(s), one per textually present `#if` arm. Each is
     /// the property's first string literal, quotes removed and every doubled `''`
     /// read as one `'` (`Caption = 'It''s', Comment = 'c';` gives `It's`). An arm
@@ -1073,6 +1076,7 @@ impl FieldDecl {
             is_blob_like: _,
             obsolete_state,
             obsolete_reason,
+            access,
             caption,
             tooltip,
             option_caption,
@@ -1083,6 +1087,7 @@ impl FieldDecl {
         } = self;
         exact_size(obsolete_state);
         exact_size(obsolete_reason);
+        exact_size(access);
         exact_size(caption);
         exact_size(tooltip);
         exact_size(option_caption);

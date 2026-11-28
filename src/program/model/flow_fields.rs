@@ -1232,6 +1232,7 @@ codeunit 50102 "C"
                     captions: Vec::new(),
                     calc_formula: Vec::new(),
                     conditional: false,
+                    access: None,
                 })
                 .collect(),
             keys: Vec::new(),

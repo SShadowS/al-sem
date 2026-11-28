@@ -2962,6 +2962,7 @@ mod primary_key_tests {
             captions: Default::default(),
             calc_formula: Vec::new(),
             conditional: false,
+            access: None,
         });
         t.keys.push(ModelKey {
             id: "a/table/1/key/0".into(),

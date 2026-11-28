@@ -355,6 +355,29 @@ pub struct ModelField {
     /// ENG-163: declared in an `#if` arm (`FieldDecl::conditional`), so some
     /// builds may lack it; `false` for a symbol-only field.
     pub conditional: bool,
+    /// ENG-163 (Fable r16): the field's `Access`, lowercased, when not
+    /// `Public` (`internal`, `local`, `protected`; `mixed` when `#if` arms
+    /// disagree); `None` for a public field ([`access_of`]).
+    pub access: Option<String>,
+}
+
+/// ENG-163: a field's or an object's `Access` texts (one per `#if` arm) as
+/// [`ModelField::access`] keeps them: `None` when every arm is `Public` (or
+/// none is written), the one non-public value lowercased, else `mixed`.
+#[must_use]
+pub fn access_of(values: &[impl AsRef<str>]) -> Option<String> {
+    let mut seen: Vec<String> = values
+        .iter()
+        .map(|v| v.as_ref().trim().to_ascii_lowercase())
+        .collect();
+    seen.sort();
+    seen.dedup();
+    match seen.as_slice() {
+        [] => None,
+        [one] if one == "public" => None,
+        [one] => Some(one.clone()),
+        _ => Some("mixed".to_string()),
+    }
 }
 
 /// A workspace table key (the L3-relevant subset of al-sem's `Key`). Only the
@@ -1341,6 +1364,7 @@ fn index_table_ir(
             captions: f.caption.clone(),
             calc_formula: f.calc_formula.clone(),
             conditional: f.conditional,
+            access: access_of(&f.access),
         })
         .collect();
     let fields_by_name: std::collections::HashMap<String, String> = fields

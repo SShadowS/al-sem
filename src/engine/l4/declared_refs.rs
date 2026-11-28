@@ -84,6 +84,10 @@ pub enum DeclCandidate {
     /// switches inside the object, or sits in an `#if` arm before it (Fable
     /// r15), and the reading differs with and without it.
     ImplicitWithNotDecided,
+    /// The field's `Access` does not decide whether the referrer may name it
+    /// (a `Protected` field read from another object, which may be an
+    /// extension of its table; Fable r16).
+    AccessNotDecided,
 }
 
 impl DeclCandidate {
@@ -106,6 +110,7 @@ impl DeclCandidate {
             DeclCandidate::NamespaceNotDecided => "namespace-not-decided",
             DeclCandidate::ExtensionBaseNotDecided => "extension-base-not-decided",
             DeclCandidate::ImplicitWithNotDecided => "implicit-with-not-decided",
+            DeclCandidate::AccessNotDecided => "access-not-decided",
         }
     }
 }
@@ -185,12 +190,55 @@ struct RefCtx<'a> {
     /// every app counts.
     app: &'a str,
     scope: Option<&'a crate::program::model::symbol_table::TableScope>,
+    /// The referring object's model id (a `Local`/`Protected` field is
+    /// accessed only from its own object, or its table's extensions).
+    obj: &'a str,
+}
+
+/// Whether code may access a field, by its `Access` (Fable r16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Yes,
+    No,
+    /// Not decided by what the model carries (a `Protected` field from
+    /// another object, which may be an extension of its table).
+    Maybe,
 }
 
 impl RefCtx<'_> {
     /// Code of this object's app sees what app `owner` declares.
     fn sees(&self, owner: &str) -> bool {
         self.scope.is_none_or(|s| s.sees(self.app, owner))
+    }
+
+    /// Code here may name the object of model id `id` that app `owner`
+    /// declares: alc skips an `Access = Internal` object outside its app and
+    /// its `internalsVisibleTo` friends and binds the next one (Fable r16).
+    fn accessible(&self, owner: &str, id: &str) -> bool {
+        self.scope
+            .is_none_or(|s| s.object_accessible(self.app, owner, id))
+    }
+
+    /// Code here may name field `f` (Fable r16): `Internal` within its app
+    /// and friends, `Local` only from its own object, `Protected` from its
+    /// own object (from another one it may be an extension of the table:
+    /// not decided here).
+    fn field_access(&self, f: &ModelField) -> Access {
+        let own_object = f.declaring_object_id == self.obj;
+        match f.access.as_deref() {
+            None => Access::Yes,
+            Some("internal") => {
+                let ok = match self.scope {
+                    Some(s) => s.internal_access(self.app, &f.declaring_app_id),
+                    None => self.app == f.declaring_app_id,
+                };
+                if ok { Access::Yes } else { Access::No }
+            }
+            Some("local") if own_object => Access::Yes,
+            Some("local") => Access::No,
+            _ if own_object => Access::Yes,
+            _ => Access::Maybe,
+        }
     }
 
     /// `owner` is this object's app or a declared dependency of it. An app
@@ -599,7 +647,7 @@ impl<'m> Tables<'m> {
                     .get(&n.fold_identifier())
                     .cloned()
                     .unwrap_or_default();
-                all.retain(|t| ctx.sees(&t.app_guid));
+                all.retain(|t| ctx.sees(&t.app_guid) && ctx.accessible(&t.app_guid, &t.id));
                 ctx.retain_live(&mut all, |t| t.id.as_str());
                 let (kept, certain) =
                     by_namespace(&all, |t| self.namespace_of(t), q.as_deref(), ctx);
@@ -610,7 +658,7 @@ impl<'m> Tables<'m> {
             }
             ObjRef::Id(n) => {
                 let mut all = self.by_number.get(n).cloned().unwrap_or_default();
-                all.retain(|t| ctx.sees(&t.app_guid));
+                all.retain(|t| ctx.sees(&t.app_guid) && ctx.accessible(&t.app_guid, &t.id));
                 ctx.retain_live(&mut all, |t| t.id.as_str());
                 all
             }
@@ -631,7 +679,7 @@ impl<'m> Tables<'m> {
                         .into_iter()
                         .flatten()
                         .copied()
-                        .filter(|s| ctx.sees(&s.app_guid))
+                        .filter(|s| ctx.sees(&s.app_guid) && ctx.accessible(&s.app_guid, &s.id))
                         .collect();
                     if stubs.is_empty() {
                         Lookup::None(r.clone())
@@ -661,9 +709,13 @@ fn fields_named<'t>(
     ctx: RefCtx<'_>,
 ) -> impl Iterator<Item = &'t ModelField> {
     let k = field_key(name);
-    t.fields
-        .iter()
-        .filter(move |f| field_key(&f.name) == k && ctx.sees(&f.declaring_app_id))
+    t.fields.iter().filter(move |f| {
+        field_key(&f.name) == k
+                && ctx.sees(&f.declaring_app_id)
+                // A field the referrer may not access is skipped, as alc
+                // does (Fable r16).
+                && ctx.field_access(f) != Access::No
+    })
 }
 
 fn has_field(t: &ModelTable, name: &str, ctx: RefCtx<'_>) -> bool {
@@ -905,6 +957,7 @@ impl Unsure {
             // (`RefCtx::sees_directly`).
             if self.extensions.contains(&f.declaring_object_id)
                 || !ctx.sees_directly(&f.declaring_app_id)
+                || ctx.field_access(f) == Access::Maybe
             {
                 shaky = true;
             } else {
@@ -952,6 +1005,20 @@ impl Ask<'_> {
             && matches!(look, Lookup::One(x) if self.is_table(x))
         {
             return Verdict::Candidate(DeclCandidate::NamespaceNotDecided, vec![t.name.clone()]);
+        }
+        // The asked field's `Access` (Fable r16): one the referrer may not
+        // access is not the field it names; one not decided is a candidate.
+        if let Some((t, f)) = self.target {
+            match ctx.field_access(f) {
+                Access::No => return Verdict::No,
+                Access::Maybe if matches!(look, Lookup::One(x) if self.is_table(x)) => {
+                    return Verdict::Candidate(
+                        DeclCandidate::AccessNotDecided,
+                        vec![t.name.clone()],
+                    );
+                }
+                _ => {}
+            }
         }
         match look {
             // The census: a row naming no field of its table is no reference,
@@ -1318,6 +1385,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
         incomplete: ask.incomplete,
         app: &o.app_guid,
         scope: model.table_scope.as_deref(),
+        obj: &o.id,
     };
     // A page by a typed reference, from an object written in `ctx`: the page,
     // and whether it is certain (its namespace checked, sol r10).
@@ -1328,13 +1396,13 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     .get(&n.fold_identifier())
                     .cloned()
                     .unwrap_or_default();
-                all.retain(|p| ctx.sees(&p.app_guid));
+                all.retain(|p| ctx.sees(&p.app_guid) && ctx.accessible(&p.app_guid, &p.id));
                 ctx.retain_live(&mut all, |p| p.id.as_str());
                 by_namespace(&all, |p| p.namespace.own.clone(), q.as_deref(), ctx)
             }
             ObjRef::Id(n) => {
                 let mut all = pages_by_number.get(n).cloned().unwrap_or_default();
-                all.retain(|p| ctx.sees(&p.app_guid));
+                all.retain(|p| ctx.sees(&p.app_guid) && ctx.accessible(&p.app_guid, &p.id));
                 ctx.retain_live(&mut all, |p| p.id.as_str());
                 (all, true)
             }

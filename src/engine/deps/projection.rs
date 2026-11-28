@@ -88,6 +88,8 @@ pub struct ProjectedField {
     pub is_blob_like: bool,
     /// The symbols' `CalcFormula` text ([`super::symbol_reference::AbiField`]).
     pub calc_formula: Option<String>,
+    /// The symbols' `Access` when not `Public` (ENG-163, Fable r16).
+    pub access: Option<String>,
 }
 
 /// A projected dependency key (resolved field-id list, in FieldNames[] order).
@@ -318,6 +320,7 @@ pub fn project_abi_to_index(abi: &SymbolReferenceAbi, app_guid: &str) -> Project
                 data_type: f.data_type.clone(),
                 is_blob_like: f.is_blob_like,
                 calc_formula: f.calc_formula.clone(),
+                access: f.access.clone(),
             })
             .collect();
 

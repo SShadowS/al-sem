@@ -428,6 +428,7 @@ impl Classify for ObjectNode {
             parse_incomplete,
             closed_enum,
             internal,
+            symbol_internal,
             enum_impls,
             lookup_pages,
             obsolete_gone,
@@ -453,6 +454,7 @@ impl Classify for ObjectNode {
         parse_incomplete.classify(h);
         closed_enum.classify(h);
         internal.classify(h);
+        symbol_internal.classify(h);
         enum_impls.classify(h);
         lookup_pages.classify(h);
         obsolete_gone.classify(h);

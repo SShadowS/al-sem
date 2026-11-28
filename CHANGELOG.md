@@ -2843,6 +2843,19 @@ is not a read, a `TableRelation` target is not a write.
   The generated test adds q17 (a file under the pragma); `review_r15_probes` holds Fable's
   `i1.al` with restore and inside variants, `review_r15_moved_table` a moved copy and its live
   twin in two apps.
+- **Review Fable r16: `Access` is read.** Before a table, page or field counts as the one a
+  declared reference names, the lookups drop what the referring app may not access: an
+  `Access = Internal` table or page (source or symbols; symbols carry it on the object, now
+  kept as `ObjectNode::symbol_internal`, pack schema 25) outside its app and the apps its
+  `internalsVisibleTo` lists, an `Internal` field likewise, and a `Local` field outside its
+  own object. A `Protected` field read from another object is a new `access-not-decided`
+  candidate, never a match or a "no". Field `Access` now reaches the model (`ModelField::access`,
+  from source and from symbols). `review_r16_access` holds Fable's probes (an internal field,
+  its friend app, an internal table and page beside public twins); the generated test adds
+  q18 (a host's `Internal`, `Local` and `Protected` fields). Deciding `Protected` from the
+  table's extensions is card `ENG-163-followup-protected-access`. The lowerer test
+  `a_field_opened_in_several_arms_reads_the_first_arms_header` now lists the other arms'
+  names that sol r12's split-header rule adds as conditional fields (it was not re-run then).
 - **AL system fields are fields.** The census after the moved-table fix showed two relations
   `"Reason Code".SystemId` turn from candidates into "names no field": the tables' field lists
   do not carry the system fields every table has. A reference to `SystemId`,

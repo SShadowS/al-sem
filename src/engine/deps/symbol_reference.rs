@@ -268,6 +268,9 @@ pub struct AbiField {
     /// The `CalcFormula` property text from `SymbolReference.json` (a
     /// FlowField's formula), `None` when the symbols carry none.
     pub calc_formula: Option<String>,
+    /// ENG-163 (Fable r16): the symbols' `Access` property, lowercased, when
+    /// not `Public` (`workspace::access_of`).
+    pub access: Option<String>,
 }
 
 /// An ABI key — references fields by name; index is array position.
@@ -319,6 +322,9 @@ pub struct AbiObject {
     /// it), so a live object of its name or number takes its place, as for a
     /// source object (`ObjectNode::obsolete_gone`).
     pub obsolete_gone: bool,
+    /// ENG-163 (Fable r16): the object declares `Access = Internal` in the
+    /// symbols (`ObjectNode::symbol_internal`).
+    pub access_internal: bool,
     /// ENG-26: the object's `protected var` globals, `(name, type text)`.
     pub protected_vars: Vec<(String, String)>,
     /// ENG-163: the namespace the object sits under: the `Name`s of the
@@ -364,6 +370,8 @@ fn apply_access_properties(abi_object: &mut AbiObject, properties: &Option<Vec<R
         let v = v.trim();
         v.eq_ignore_ascii_case("Moved") || v.eq_ignore_ascii_case("Removed")
     });
+    abi_object.access_internal = raw_object_property(properties, "Access")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("Internal"));
 }
 
 impl AbiRoutine {
@@ -1209,10 +1217,15 @@ fn parse_field(f: &RawField) -> AbiField {
         reconstruct_param_field_type(f.type_definition.as_ref());
     let mut field_class = "Normal".to_string();
     let mut calc_formula = None;
+    let mut access = None;
     for p in f.properties.clone().unwrap_or_default().iter() {
         let name = p.name.clone().unwrap_or_default().fold_identifier();
         if name == "calcformula" {
             calc_formula = p.value.clone().filter(|v| !v.trim().is_empty());
+        }
+        if name == "access" {
+            access =
+                crate::program::model::workspace::access_of(&[p.value.clone().unwrap_or_default()]);
         }
         if name == "fieldclass" {
             let v = p.value.clone().unwrap_or_default().fold_identifier();
@@ -1236,6 +1249,7 @@ fn parse_field(f: &RawField) -> AbiField {
         field_class,
         is_blob_like: blob_like(&base_token),
         calc_formula,
+        access,
     }
 }
 
@@ -1922,6 +1936,31 @@ mod tests {
         assert!(!gone("Pending", "Table"), "pending is live");
         assert!(!gone("Live", "Table"), "no state is live");
         assert!(gone("Cu", "Codeunit"), "any object kind");
+    }
+
+    /// ENG-163 (Fable r16): the symbols' object `Access = Internal` and a
+    /// field's `Access` reach the ABI (`Public` and none read as public).
+    /// DISCRIMINATION P62 (2026-11-28, break then restored, green): reading
+    /// no object `Access` fails "internal table".
+    #[test]
+    fn symbol_access_reaches_the_abi() {
+        let json = r#"{"AppId":"g","Name":"D","Publisher":"p","Version":"1.0.0.0",
+            "Tables":[
+              {"Id":1,"Name":"In","Properties":[{"Name":"Access","Value":"Internal"}],
+               "Fields":[{"Id":1,"Name":"L","TypeDefinition":{"Name":"Code"},"Properties":[{"Name":"Access","Value":"Local"}]},
+                         {"Id":2,"Name":"P","TypeDefinition":{"Name":"Code"},"Properties":[{"Name":"Access","Value":"Public"}]},
+                         {"Id":3,"Name":"N","TypeDefinition":{"Name":"Code"}}]},
+              {"Id":2,"Name":"Pub","Properties":[{"Name":"Access","Value":"Public"}]}],
+            "Pages":[{"Id":3,"Name":"Pg","Properties":[{"Name":"Access","Value":"internal"}]}]}"#;
+        let abi = parse_symbol_reference(json);
+        assert_eq!(abi.error, None);
+        let obj = |n: &str| abi.objects.iter().find(|o| o.name == n).unwrap();
+        assert!(obj("In").access_internal, "internal table");
+        assert!(!obj("Pub").access_internal, "public table");
+        assert!(obj("Pg").access_internal, "internal page, any case");
+        let table = abi.tables.iter().find(|t| t.name == "In").unwrap();
+        let access: Vec<Option<&str>> = table.fields.iter().map(|f| f.access.as_deref()).collect();
+        assert_eq!(access, [Some("local"), None, None]);
     }
 
     #[test]
