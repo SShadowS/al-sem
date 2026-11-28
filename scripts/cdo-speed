@@ -79,8 +79,8 @@ two-pass CPU reading; measured n = 6), but they count work, not time: they do no
 stalls, cache misses or lost parallelism, so CPU and wall keep judging. Each
 verdict line shows the call's instruction ratio, and the PASS/FAIL line the model
 build's and the round total's. A ratio over INSTR_LIMIT (x1.02) is reported as an
-ADVISORY and never fails the run: it becomes a failing limit only by an owner's
-decision on data from real landings. Without perf (or CDO_SPEED_INSTR=0) the run
+ADVISORY and never fails the run, except on a CLOCK row, where the owner made it the
+limit (TLS-168, below). Without perf (or CDO_SPEED_INSTR=0) the run
 says "instructions: NOT counted" and judges CPU and wall alone.
 
 Clock and cycles per instruction (TLS-111, docs/superpowers/notes/2026-11-21-tls111-
@@ -97,21 +97,24 @@ row whose sides' clocks differ beyond CLOCK_BAND is labelled CLOCK, one whose cy
 per instruction do beyond CPI_BAND, CPI (core sharing, core kind, or a real cache or
 memory change: the label never says which). CPI never waives anything: more cycles
 per instruction on equal instructions is what a cache or memory-stall regression looks
-like. The CLOCK label changes one thing (owner decision q-20261121T025802-abcd2da8, the
-owner may overrule; narrowed in TLS-111 review r3): a CPU-ONLY failure (the row's wall
-passes) with equal instructions (within INSTR_LIMIT either way) is ADVISORY when head's
-LOWER clock explains it: the CPU ratio at equal clocks, (head user x clock ratio + head
-sys) / base CPU with clock ratio head/base, within the CPU limit, and in
-a rounds row for every round over the limit by itself. It is printed with its CPU ratio,
-the clock-corrected ratio and the instruction ratio. A clock in head's favour never
-waives; wall and memory failures always fail. A count whose counters did not run for
+like. A CLOCK row is judged on its instructions (TLS-168, owner decision
+q-20261128T044232-d365aaec, which replaces TLS-111's narrower CPU-only waiver): its
+instruction ratio at most INSTR_LIMIT passes, above fails, and its CPU limit does not
+decide it, nor its wall limit in the rounds (calls on about one thread). The warm-up's
+parallel rows (the model build, the test universe) keep their wall limit: lost
+parallelism shows there, and instructions do not see it. Peak memory keeps its limit.
+Only a row with a whole count that covers its call on both sides of every pair, and
+its cycles per instruction within CPI_BAND (in the rounds on every pair, on a warm-up
+row on its passes' mean, as its other ratios), is judged so; any other CLOCK row
+keeps its CPU and wall failures and says why. A count whose counters did not run for
 the call's CPU seconds (`covers`) is recorded (`covered: false`, its counts kept) but
-gives no instruction count (TLS-130), no clock, no label and so no advisory. A count
-that may be partial (a PMU `<not counted>`, or a kind's running % under 100 summed
-over the PMUs: `partial_count`) gives no advisory either, in any pass of a warm-up row
-and in any round of a rounds row that is over the limit; the CLOCK condition is taken
-from the whole samples only. Such a CPU failure stays a failure and says why (TLS-130
-reviews r2-r4). The advisory applies only in the final judgment, after any extra pair.
+gives no instruction count (TLS-130), so no clock and no label. A count that may be
+partial (a PMU `<not counted>`, or a kind's running % under 100 summed over the PMUs:
+`partial_count`) still gives an instruction ratio, but its row is not judged on it
+(TLS-130 reviews r2-r4). The verdict lists every row judged on instructions with the
+CPU (and wall) ratio it did not judge (`JUDGED ON INSTRUCTIONS`), and speed.json has
+them in `clock_judged`, each row's way in its `clock_judgment`. The judgment applies
+only in the final verdict, after any extra pair.
 A judged warm-up row that FAILS (advisory or not) while its two passes' ratios differ
 beyond CONTRADICTED_SPREAD gets ONE more flipped pair (passes 3 and 4 on fresh servers,
 each side order once more; each waits for a calm host as passes 1 and 2 do). Then every
@@ -175,7 +178,8 @@ WARM_MIN_SECONDS = float(os.environ.get("CDO_SPEED_WARM_MIN_SECONDS", "20.0"))
 WARM_SAMPLES = 2
 # ⟨TLS-111⟩ A judged row whose sides' clocks (user cycles / user seconds) or
 # cycles per instruction differ beyond these bands (either way) is labelled CLOCK
-# or CPI; the verdict does not change. Provisional: set after ~20 landings
+# or CPI. A CLOCK row is then judged on its instructions (TLS-168,
+# `clock_judgment`); a CPI excess changes nothing. Provisional: set after ~20 landings
 # (docs/superpowers/notes/2026-11-21-tls111-cpu-seconds-on-server1.md §5.1).
 CLOCK_BAND = 1.15
 CPI_BAND = 1.15
@@ -398,99 +402,90 @@ def clock_cpi_flags(rows):
     return flags
 
 
-# ⟨TLS-111⟩ Owner decision (kraken, q-20261121T025802-abcd2da8; the owner may
-# overrule), as narrowed in review r3 (Fable): a CPU-time failure is ADVISORY
-# only when a LOWER CLOCK on head explains it. User CPU is about instructions x
-# cycles per instruction / clock, so with equal instructions the excess comes
-# from the clock or from more cycles per instruction; more cycles per
-# instruction is exactly what a cache or memory-stall regression looks like, so
-# a CPI label never waives anything. The conditions, all of them:
-# - a CLOCK label on the row, from counts that cover the call (`covers`);
-# - instructions equal (within INSTR_LIMIT either way);
-# - the row's wall passes (a CPU-ONLY failure);
-# - the clock explains the excess: the CPU ratio at equal clocks is within the
-#   CPU limit. The clock is user cycles per USER second, so only head's user time
-#   is scaled (review r4, sol): (head user x clock ratio + head sys) / (base user
-#   + base sys), clock ratio = head/base GHz, below 1 when head ran slower. A
-#   clock in head's favour (above 1) makes it larger, so it never waives. Per
-#   pair (`judge`'s `corrected`): a warm-up row takes the geometric mean over its
-#   passes, as its other ratios do;
-# - head's clock is the slower one: the row's clock ratio below 1 (a warm-up
-#   row's geometric mean, or each over-limit round's own). The corrected mean
-#   alone is not enough (review r5, sol): passes at x0.60 (head 95 % user) and
-#   x2.40 (head 10 % user) read an aggregate clock of x1.20 in head's favour
-#   while the corrected CPU reads x1.18 and would waive;
-# - for a rounds row, every round whose CPU ratio is over the limit meets the
-#   instruction, wall and clock-corrected conditions by itself (medians taken
-#   from different rounds may not combine; review r3, S2);
-# - (TLS-130 reviews r1 and r2, sol and Fable) every paired count of the row,
-#   on both sides, is whole and covers its call (`judge`'s `partial_rounds`:
-#   `partial_count` finds no `<not counted>` PMU and each kind's running % summed
-#   to at least 100; `covers`; a rounds row checks the rounds it judges). A count
-#   that may be partial can move the instruction ratio, the clock and the CLOCK
-#   label by an amount no rule here can bound (the lost time need not have run
-#   at the call's average rate), so such a row keeps its CPU failure as
-#   measured and says why (`row["partial"]`); the CLOCK condition comes from
-#   the whole samples only (review r4, sol). Real multi-threaded calls sum their
-#   running % to 110-125, so the running-% rule binds only on a call on one
-#   core type (review r3, Fable). Open task TLS-143: probe with real perf, and
-#   fix, a loss inside a counted row under the coverage band (the
-#   inherited-thread shape, see `covers`).
-# Wall and memory failures always fail. The advisory applies only in the final
-# judgment: a contradicted failure gets the extra pair first (`warm_failures`
-# ignores the advisory).
-CPU_ADVISORY_QUESTION = "q-20261121T025802-abcd2da8"
+# ⟨TLS-168⟩ Owner decision q-20261128T044232-d365aaec (2026-11-28), verbatim:
+# "yes, count instructions. When the speed phase is labelled CLOCK (head and base
+# clocks differ), judge it on instructions alone: x0.998 passes, no retry needed.
+# CPU and wall still decide when the clocks match." The case behind it, batch 5:
+# prove and the round total failed CPU and wall (x1.43, x1.39) with head at
+# 1.77 GHz against base 2.42 (clock x0.700, x0.711) and instructions x0.998; the
+# narrower waiver it replaces (TLS-111, q-20261121T025802-abcd2da8: a CPU-ONLY
+# failure that head's lower clock explains) left the wall failures standing.
+# The boundaries, all strict:
+# - a judged row labelled CLOCK (`row_labels`: its clock ratio beyond CLOCK_BAND,
+#   either way) is judged on its instruction ratio (the median over the rounds, a
+#   warm-up row's geometric mean over its passes) against INSTR_LIMIT: at most
+#   x1.02 passes, above fails. Fewer instructions pass: less work is no slowdown;
+# - only with a whole count that covers its call on both sides of every pair:
+#   the row has an instruction ratio only when every pair was counted, a counted
+#   call is one whose counters ran for its CPU seconds (`covers`, TLS-130), and
+#   `row["partial"]` (`partial_count`, TLS-130) names any pair whose count may be
+#   partial. Without that the row keeps its CPU and wall failures, saying why
+#   (a partial count can move the instruction ratio and the clock by an amount
+#   no rule can bound);
+# - CPI never waives: when the cycles per instruction differ beyond CPI_BAND
+#   (either way), the row keeps its CPU and wall limits. More cycles per
+#   instruction on equal instructions is what a cache or memory-stall
+#   regression looks like, and instructions do not see it. In the rounds per
+#   pair, not the row's median: one round's stall must not hide behind the
+#   others. On a warm-up row its mean over the passes, as its other ratios:
+#   its passes are flipped so a position factor cancels in the mean (TLS-65);
+#   per pass, the stub's factor (the side going second ran slower) read x0.667
+#   and x1.500 with a mean of x1.000;
+# - the warm-up's parallel rows (the model build and the test universe):
+#   instructions replace their CPU limit, and their WALL limit still judges
+#   them: it is where a change that loses parallelism shows (the same CPU, more
+#   wall), and instructions do not see lost parallelism. Their wall limit (1.6)
+#   leaves room for a clock difference (x0.7 reads wall x1.43). The rounds'
+#   calls run on about one thread (CPU about their wall), so their wall says
+#   nothing about parallelism; both their limits give way;
+# - peak memory keeps its limit always;
+# - the count is user-mode instructions (`instructions/u`): a CLOCK row's
+#   kernel time is not judged, and the verdict prints the CPU ratio it did not
+#   judge.
+# The owner confirmed these boundaries, the warm-up's wall, kernel time, the
+# upper limit only and either clock direction, and that this replaces TLS-111's
+# waiver: q-20261128T122111-e14ba52e.
+# The rows of a warm-up failure its passes contradict still get the extra pair
+# first (`warm_failures` counts every CPU and wall failure).
+CLOCK_DECISION_QUESTION = "q-20261128T044232-d365aaec"
 
 
-def cpu_advisory(row):
-    """The advisory text when `row`'s CPU-time failure is advisory, else None."""
-    i, c, k = row.get("instr"), row.get("clock"), row.get("corrected")
+def clock_judgment(row):
+    """⟨TLS-168⟩ How a judged row with a CLOCK label is judged: None when it has
+    none (its limits judge it as before); {"judged": True, "ok": ..., "instr":
+    ratio, "clock": ratio} when its instructions decide it ("ok": at most
+    INSTR_LIMIT); {"judged": False, "why": ..., "clock": ratio} when they may
+    not (its CPU and wall failures stand and say why)."""
+    clock = row_labels(row).get("clock")
+    if clock is None:
+        return None
+    i = row.get("instr")
+    if not i:
+        return dict(judged=False, clock=clock, why="no instruction count on every pair")
+    if row.get("partial"):
+        return dict(judged=False, clock=clock, why=f"a count may be partial: {row['partial']}")
+    cpi = row.get("cpi") or {}
+    if not cpi.get("ratios"):
+        return dict(judged=False, clock=clock, why="no cycles per instruction on every pair")
+    # Per round in the rounds (a median must not hide one routine's stall); on a
+    # warm-up row its mean over the passes, as its other ratios: the passes are
+    # flipped so that a factor on the side going second (it ran slower: ENG-81)
+    # cancels in the mean (TLS-65), and that factor moves one pass's cycles.
     warm = row.get("warm", False)
-    cpu_limit = WARM_CPU_LIMIT if warm else CPU_LIMIT
-    wall_limit = WARM_WALL_LIMIT if warm else WALL_LIMIT
-    if not (i and c and k) or row["wall"]["ratio"] > wall_limit:
-        return None
-    # ⟨TLS-130 reviews r2 and r3⟩ A count `judge` takes as partial or not
-    # covering (`partial_rounds`) gives no advisory, in every pass a warm-up
-    # row's mean takes and in every round a rounds row judges (over the limit).
-    partial = row.get("partial_rounds") or [row.get("partial")] * len(row["cpu"]["ratios"])
-    if warm and any(partial):
-        return None
-    # ⟨TLS-130 review r4, sol⟩ The CLOCK condition from whole samples only: the
-    # displayed label (`row_labels`) takes the median over every round, so a
-    # partial round under the limit could supply it. sol's case: clocks x0.860,
-    # x0.865 (round 2, partial), x0.890 read a median x0.865 (CLOCK); the two
-    # whole rounds' median x0.875 is inside the band. The other count-derived
-    # values the waiver reads are per sample below (each a whole one), or the
-    # warm-up's means (every pass whole, above).
-    whole = [cr for cr, p in zip(c["ratios"], partial) if not p]
-    clock = c["ratio"] if warm else (statistics.median(whole) if whole else None)
-    if not clock or max(clock, 1 / clock) <= CLOCK_BAND:
-        return None
-    # (CPU, instructions, CPU at equal clocks, wall, clock, partial) per sample:
-    # the warm-up row's judged (geometric mean) ratios, or each over-limit round
-    # of a rounds row.
-    if warm:
-        samples = [(row["cpu"]["ratio"], i["ratio"], k["ratio"], row["wall"]["ratio"],
-                    c["ratio"], "; ".join(p for p in partial if p))]
-    else:
-        samples = [s for s in zip(row["cpu"]["ratios"], i["ratios"], k["ratios"],
-                                  row["wall"]["ratios"], c["ratios"], partial)
-                   if s[0] > cpu_limit]
-    for cpu, ir, corrected, w, cr, part in samples:
-        if part or not (1 / INSTR_LIMIT <= ir <= INSTR_LIMIT and w <= wall_limit
-                        and corrected <= cpu_limit and cr < 1):
-            return None
-    corrected = k["ratio"]
-    return (f"{row['call']}: CPU time x{row['cpu']['ratio']:.2f}, x{corrected:.2f} at equal "
-            f"clocks (CLOCK x{c['ratio']:.3f}), with instructions x{i['ratio']:.4f} "
-            f"(advisory, owner decision {CPU_ADVISORY_QUESTION})")
+    cpis = [cpi["ratio"]] if warm else cpi["ratios"]
+    off = [r for r in cpis if r <= 0 or max(r, 1 / r) > CPI_BAND]
+    if off:
+        where = "on the passes' mean" if warm else "on a pair"
+        return dict(judged=False, clock=clock,
+                    why=f"cycles per instruction x{'/x'.join(f'{r:.3f}' for r in off)} beyond "
+                        f"x{CPI_BAND} {where} (CPI never waives)")
+    return dict(judged=True, ok=i["ratio"] <= INSTR_LIMIT, instr=i["ratio"], clock=clock)
 
 
 def warm_failures(row):
     """The limits a judged warm-up row fails: [(metric, ratios)]. A CPU failure
-    that the final judgment may make advisory counts here too (review r2: a
-    contradicted failure gets the extra pair before any advisory)."""
+    that the final judgment may judge on instructions (a CLOCK row, TLS-168)
+    counts here too: a contradicted failure gets the extra pair first."""
     out = []
     if not row["judged"]:
         return out
@@ -523,7 +518,7 @@ def judge_warm(records, keep_judged=()):
     warm_rows, _ = judge([dict(r, round=r["warm_pass"] + 1) for r in warm_records])
     warm_rows = [r for r in warm_rows if r["call"] != "round-total"]
     for row in warm_rows:
-        for m in ("cpu", "wall", "instr", "clock", "cpi", "corrected"):
+        for m in ("cpu", "wall", "instr", "clock", "cpi"):
             if m not in row:
                 continue
             ratios = row[m]["ratios"]
@@ -539,7 +534,8 @@ def judge_warm(records, keep_judged=()):
 
 def failing(warm_rows):
     """⟨TLS-111⟩ Every judged warm-up (call, metric) that fails, a CPU failure
-    the final judgment may make advisory included: [(call, metric, ratios)]."""
+    the final judgment may judge on instructions included (TLS-168):
+    [(call, metric, ratios)]."""
     return [(row["call"], m, rs) for row in warm_rows for m, rs in warm_failures(row)]
 
 
@@ -1083,7 +1079,8 @@ def kill_child(pid, handle):
 # not see memory stalls, cache misses or lost parallelism, so CPU and wall keep
 # judging; the instruction limit is ADVISORY (reported, never failing) until
 # real landings show what it would catch (docs/superpowers/notes/
-# 2026-11-18-tls83-speed-resolution.md). The events in use: both core types'
+# 2026-11-18-tls83-speed-resolution.md), except on a CLOCK row, which it judges
+# (TLS-168, `clock_judgment`). The events in use: both core types'
 # counters on a hybrid CPU, else the plain one; empty when perf cannot count.
 INSTR_EVENTS = ()
 INSTR_WHY = ""
@@ -1218,13 +1215,13 @@ def partial_count(parsed):
     no allowance). perf truncates each PMU's % to a whole number, so a whole
     count can read 99: `true` on server1 read 93.00 + 6.00 for 93.7 + 6.3
     (perf 7.0.14, 2026-11-21). Such a count is taken as partial too: that
-    only withholds a CPU advisory, never hides a failure, while an allowance
-    let a really partial 80 + 19 count waive one. A pinned group that fails after its
+    only withholds a judgment on instructions, never hides a failure, while an
+    allowance let a really partial 80 + 19 count waive one. A pinned group that fails after its
     tasks ran on that PMU reads exactly like a PMU they never ran on, so a
     `<not counted>` PMU is always taken as partial. A partial count still gives
-    an instruction count (an advisory ratio), but never a CPU advisory
-    (`cpu_advisory`). Two sides whose counted PMUs differ are covered too: one
-    of them has a `<not counted>` PMU."""
+    an instruction count (an advisory ratio), but a CLOCK row with one is never
+    judged on it (`clock_judgment`, TLS-168). Two sides whose counted PMUs differ
+    are covered too: one of them has a `<not counted>` PMU."""
     counts, running, share = parsed
     lost = sorted({event_pmu(e) for e in counts if running[e] == 0})
     if lost:
@@ -1797,22 +1794,12 @@ def judge(records):
                           head=statistics.median(b[k][m] for k in paired),
                           ratio=statistics.median(ratios), ratios=ratios,
                           spread=(max(ratios) / min(ratios)) if min(ratios) > 0 else 9.9)
-        # ⟨TLS-111 review r4, sol⟩ The CPU ratio at equal clocks, per pair: the
-        # clock is user cycles per USER second, so only head's user time is
-        # scaled by the clock ratio (head/base); its system time is not:
-        # (head user x clock ratio + head sys) / (base user + base sys).
-        if "clock" in counted and all(
-                r.get("user") is not None and r.get("sys") is not None and r["cpu"] > 0
-                for k in paired for r in (a[k], b[k])):
-            ratios = [(b[k]["user"] * b[k]["clock"] / a[k]["clock"] + b[k]["sys"])
-                      / (a[k]["user"] + a[k]["sys"]) for k in paired]
-            row["corrected"] = dict(ratio=statistics.median(ratios), ratios=ratios)
         # ⟨TLS-130 reviews r2 and r3⟩ Why a paired count may be partial, per pair
-        # (`partial_rounds`, in `paired` order; `cpu_advisory` reads only the
-        # pairs it judges): `partial_count`'s reason, or a count not shown to
-        # cover its call (`covers`; a counted call always covers, so this
-        # restates `timed_call`'s rule where `cpu_advisory` reads it). The row
-        # then gets no CPU advisory, and its failure says why.
+        # (`partial_rounds`, in `paired` order): `partial_count`'s reason, or a
+        # count not shown to cover its call (`covers`; a counted call always
+        # covers, so this restates `timed_call`'s rule where `clock_judgment`
+        # reads it). A CLOCK row with any such pair is not judged on its
+        # instructions (TLS-168), and its failure says why.
         def why(r):
             if r.get("partial"):
                 return r["partial"]
@@ -2141,17 +2128,8 @@ def main():
     round_records = [r for r in records if r["round"] > 0]
     rows, noisy = judge(round_records) if round_records else ([], [])
     warm_rows = judge_warm(records, kept)
-    # `cpu_advisory`: CPU failures made advisory by the owner's decision (TLS-111).
-    failed, advisories, cpu_advisories = [], [], []
-
-    def cpu_fails(row, text):
-        advisory = cpu_advisory(row)
-        if (not advisory and row.get("partial")
-                and cpu_advisory(dict(row, partial=None, partial_rounds=None))):
-            # ⟨TLS-130 reviews r2 and r3⟩ Said only when the partial count is
-            # what withheld an advisory the row would otherwise get.
-            text += f" (no CPU advisory: a count may be partial: {row['partial']})"
-        (cpu_advisories if advisory else failed).append(advisory or text)
+    # `clock_judged`: CLOCK rows that passed on their instructions (TLS-168).
+    failed, advisories, clock_judged = [], [], []
     log(f"verdict, head/base (limits: rounds cpu {CPU_LIMIT} and wall {WALL_LIMIT} on the "
         f"median ratio, warm-up cpu {WARM_CPU_LIMIT} and wall {WARM_WALL_LIMIT}, memory "
         f"{MEM_LIMIT}; a call is judged "
@@ -2181,26 +2159,44 @@ def main():
             f"{instr_col}   spread {c['spread']:.2f}/{w['spread']:.2f}{note}")
         if not row["judged"]:
             continue
+        # ⟨TLS-168⟩ A CLOCK row with a whole covered count and no CPI excess is
+        # judged on its instructions (see `clock_judgment`); one that may not be
+        # keeps its failures, each saying why.
+        cj = row["clock_judgment"] = clock_judgment(row)
+        decided = bool(cj and cj["judged"])
+        why_not = (f" (a CLOCK x{cj['clock']:.3f} row, not judged on instructions: {cj['why']})"
+                   if cj and not cj["judged"] else "")
+        if decided:
+            text = (f"{row['call']}: instructions x{cj['instr']:.4f} "
+                    f"({'within' if cj['ok'] else 'over'} x{INSTR_LIMIT}) on a CLOCK "
+                    f"x{cj['clock']:.3f} row, judged on instructions (owner decision "
+                    f"{CLOCK_DECISION_QUESTION}): CPU x{c['ratio']:.2f}"
+                    + (" not judged; its wall still is (lost parallelism)" if warm
+                       else f" and wall x{w['ratio']:.2f} not judged"))
+            (clock_judged if cj["ok"] else failed).append(text)
         # ⟨TLS-83⟩ Advisory: reported, never failing (see INSTR_LIMIT), on the
         # judged rows only: below the CPU-time cutoff a call is a few thousand
         # instructions whose ratio swings (8 false advisories in a run of one
-        # binary against itself when tried on every row; review r1, sol).
-        if i and i["ratio"] > INSTR_LIMIT:
+        # binary against itself when tried on every row; review r1, sol). A
+        # CLOCK row judged on instructions has its failure above instead.
+        elif i and i["ratio"] > INSTR_LIMIT:
             advisories.append(f"{row['call']}: instructions x{i['ratio']:.4f} "
                               f"(advisory limit {INSTR_LIMIT}{', warm-up' if warm else ''})")
         if warm:
-            if c["ratio"] > WARM_CPU_LIMIT:
-                cpu_fails(row, f"{row['call']}: CPU time x{c['ratio']:.2f} "
-                               f"(limit {WARM_CPU_LIMIT}, warm-up, {len(c['ratios'])} pass(es))")
+            if not decided and c["ratio"] > WARM_CPU_LIMIT:
+                failed.append(f"{row['call']}: CPU time x{c['ratio']:.2f} (limit "
+                              f"{WARM_CPU_LIMIT}, warm-up, {len(c['ratios'])} pass(es)){why_not}")
             if w["ratio"] > WARM_WALL_LIMIT:
                 failed.append(f"{row['call']}: wall time x{w['ratio']:.2f} "
                               f"(limit {WARM_WALL_LIMIT}, warm-up, {len(c['ratios'])} pass(es); "
-                              f"lost parallelism?)")
+                              f"lost parallelism?){why_not}")
+            continue
+        if decided:
             continue
         if c["ratio"] > CPU_LIMIT:
-            cpu_fails(row, f"{row['call']}: CPU time x{c['ratio']:.2f} (limit {CPU_LIMIT})")
+            failed.append(f"{row['call']}: CPU time x{c['ratio']:.2f} (limit {CPU_LIMIT}){why_not}")
         if w["ratio"] > WALL_LIMIT:
-            failed.append(f"{row['call']}: wall time x{w['ratio']:.2f} (limit {WALL_LIMIT})")
+            failed.append(f"{row['call']}: wall time x{w['ratio']:.2f} (limit {WALL_LIMIT}){why_not}")
     mem_ratio = peaks["head"] / peaks["base"] if peaks["base"] else 9.9
     log(f"  {'peak memory':<14} {peaks['base']:.0f} -> {peaks['head']:.0f} MiB x{mem_ratio:.3f}"
         " (every server process's VmHWM, summed)")
@@ -2224,17 +2220,19 @@ def main():
                          if 0 < n_counted < len(records) else ""))
     else:
         instr_text = "instructions: not counted, CPU and wall only"
-    for line in advisories + cpu_advisories:
+    for line in advisories:
         log(f"ADVISORY (not failing): {line}")
+    for line in clock_judged:
+        log(f"JUDGED ON INSTRUCTIONS (a CLOCK row): {line}")
     elapsed = time.monotonic() - t_start
     load_label = under_load_label(calm, blocks)
     flags = clock_cpi_flags(warm_rows + rows)
     label = load_label + SUSPENDS.label() + clock_cpi_label(flags) + ir_label
-    if cpu_advisories:
-        label += (f" CPU ADVISORY ({len(cpu_advisories)}: equal instructions, a CPU-only "
-                  f"failure that head's lower clock explains, owner decision "
-                  f"{CPU_ADVISORY_QUESTION}): "
-                  + "; ".join(cpu_advisories))
+    # ⟨TLS-168⟩ Every CLOCK row that passed on its instructions, its CPU (and a
+    # rounds row's wall) ratio with it, so a pass never hides what was not judged.
+    if clock_judged:
+        label += (f" JUDGED ON INSTRUCTIONS ({len(clock_judged)} CLOCK row(s), owner decision "
+                  f"{CLOCK_DECISION_QUESTION}): " + "; ".join(clock_judged))
     # ⟨TLS-111⟩ The extra pair, said in the verdict (note §5.2).
     if trigger:
         why = "; ".join(f"{c} {m} x{'/x'.join(f'{x:.3f}' for x in rs[:2])}"
@@ -2268,7 +2266,10 @@ def main():
                        # the passes asked (--warm-samples).
                        pressure_unknown=unknown, warm_samples=passes,
                        warm_samples_asked=args.warm_samples,
-                       advisory=cpu_advisories, clock_band=CLOCK_BAND, cpi_band=CPI_BAND,
+                       # ⟨TLS-168⟩ The CLOCK rows that passed on instructions (each
+                       # row's `clock_judgment` says how it was judged).
+                       clock_judged=clock_judged, clock_decision=CLOCK_DECISION_QUESTION,
+                       clock_band=CLOCK_BAND, cpi_band=CPI_BAND,
                        clock_labels=flags["clock"], cpi_labels=flags["cpi"],
                        contradicted_spread=CONTRADICTED_SPREAD,
                        extra_pair=[dict(call=c, metric=m, ratios=rs) for c, m, rs in trigger],

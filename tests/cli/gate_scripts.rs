@@ -3854,7 +3854,8 @@ fn speed_json(dir: &std::path::Path) -> serde_json::Value {
 
 /// ⟨TLS-111⟩ cdo-speed counts user cycles beside instructions, per PMU, and
 /// labels a judged row whose sides' clock (user cycles / user s) or cycles per
-/// instruction differ beyond x1.15, never changing the verdict:
+/// instruction differ beyond x1.15; a label alone fails nothing (a CLOCK row is
+/// then judged on its instructions, TLS-168, here equal):
 /// - counts split 70/30 over cpu_core and cpu_atom (running 70 % and 30 %, as
 ///   an unpinned call reads): parsed per PMU and summed, no label;
 /// - the same split with cpu_core's cycles running 10 % shorter than its
@@ -3877,7 +3878,7 @@ fn speed_json(dir: &std::path::Path) -> serde_json::Value {
 /// testing `r > band` instead of either way -> no CLOCK on the x0.83 run (red);
 /// `kind_total` summing `cpu_core` only -> the cycles-sum assertion (red). Each
 /// restored, green. The clock's divisor (user, not user + system seconds) is
-/// pinned by `speed_cpu_failure_is_advisory_only_with_equal_instructions_and_a_label`.
+/// pinned by `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall`.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_counts_cycles_and_labels_clock_and_cpi() {
@@ -4816,48 +4817,44 @@ fn speed_extra_pair_on_wall_and_never_with_one_pass() {
     );
 }
 
-/// ⟨TLS-111⟩ Owner decision (kraken, q-20261121T025802-abcd2da8), narrowed in
-/// review r3 (Fable): a CPU-time failure is ADVISORY only when head's LOWER
-/// clock explains it (CPU ratio x clock ratio within the limit), with equal
-/// instructions (within x1.02 either way) and wall passing; otherwise it stays
-/// a failure.
-/// - head's clock x0.67 (STUB_SLOW_HEAD 1.5: x1.5 CPU, the same cycles): CPU
-///   x1.5, x1.0 at equal clocks: PASS, "CPU ADVISORY" printing both ratios and
-///   the clock, `advisory` in speed.json; warm-tests' contradicted passes get the
-///   extra pair first;
-/// - head needs x1.5 cycles per instruction (STUB_CPI_HEAD), clock equal: CPU
-///   x1.5 with a CPI label is what a memory-stall regression looks like: FAIL;
+/// ⟨TLS-168⟩ Owner decision q-20261128T044232-d365aaec: a judged row labelled
+/// CLOCK is judged on its instructions (at most x1.02 passes); its CPU limit
+/// does not decide it. On the warm-up's parallel rows the WALL limit still
+/// judges (lost parallelism shows there, instructions do not see it). The
+/// strict boundaries, each a case (the stub clock: wall is each call's CPU):
+/// - head's clock x0.67 (STUB_SLOW_HEAD 1.5: x1.5 CPU, the same cycles and
+///   instructions): PASS, "JUDGED ON INSTRUCTIONS" naming the build, its
+///   instructions x1.0000, the clock and the CPU x1.50 it did not judge;
+///   `clock_judged` and the row's `clock_judgment` in speed.json; warm-tests'
+///   contradicted CPU passes still get the extra pair first;
+/// - the same, head's build counted partial (STUB_PARTIAL_CALL 1: running %
+///   summed to 89, counts whole): FAIL on CPU, saying the row is not judged on
+///   instructions and why; `partial` on the record and the warm row;
+/// - head needs x1.5 cycles per instruction (STUB_CPI_HEAD), clock equal: no
+///   CLOCK, a CPI label: FAIL on CPU;
 /// - head's clock FASTER (x1.25, STUB_SLOW_HEAD 0.8) with x1.8 cycles per
-///   instruction: CPU x1.44 and a CLOCK label in head's favour: FAIL (x1.8 at
-///   equal clocks);
-/// - the lower clock with x1.1 or x0.9 instructions: FAIL (the work changed);
-/// - (TLS-130 review r3, sol) the lower clock with no contradiction
-///   (STUB_SECOND_FACTOR 1): the build is waived (control); the same with
-///   head's build counted partial (STUB_PARTIAL_CALL 1: running % summed to 89,
-///   counts whole): FAIL saying why, `partial` on the record and the warm row;
+///   instruction: a CLOCK label, but CPI never waives: FAIL on CPU, saying so;
+/// - the lower clock with x1.1 instructions: FAIL on the instructions; with
+///   x0.9: PASS (less work is no slowdown);
 /// - a clean clock: head's build spends 0.5x its CPU in the kernel
 ///   (STUB_SYS_HEAD; user time, cycles and instructions unchanged): CPU x1.5,
-///   no label: FAIL. This also pins the clock's divisor: user + system seconds
-///   would read its clock x0.67, a CLOCK label, and an advisory PASS.
+///   no label: FAIL on CPU. This also pins the clock's divisor: user + system
+///   seconds would read its clock x0.67, a CLOCK label, and a PASS;
+/// - head's clock x0.56 (STUB_SLOW_HEAD 1.8): CPU and wall x1.8, instructions
+///   equal: the CPU is not judged, the wall (limit 1.6) is: FAIL on wall only.
 ///
 /// The kernel time is read into a 4 MiB buffer every stub server holds: a
 /// buffer of head's own raised its peak memory x1.35 (a FAIL whatever the
 /// CPU), and 64 KiB reads spent ~15 % in user time (a false CLOCK, x0.85).
 ///
-/// Mutations (2026-11-21, round 4, review r3): the round-1 rule restored (any
-/// CLOCK or CPI label, no clock correction) -> "a CPI excess was waived" (red);
-/// CLOCK only but no clock correction -> "a faster head clock waived a CPU
-/// failure" (red); the lower instruction bound `1 / INSTR_LIMIT` dropped ->
-/// "instructions x0.9 were waived" (red). Each restored, green. Earlier (round
-/// 2, on the CPI-based cases then): the instruction band, the label condition
-/// and the clock's divisor each red; round 3: contradiction first red (the
-/// first run's assertion, unchanged). TLS-130 review r3 (2026-11-26):
-/// `timed_call` dropping the call's reason (`partial = None`) -> "a partial
-/// build count was waived (record false, row false)" (red; the control passed
-/// first). Restored, green.
+/// Proofs (2026-11-28), each break alone, red, restored, green: the warm-up's
+/// wall skipped on a row judged on instructions (`if not decided and w[...]`)
+/// -> "a CLOCK row's wall was not judged" (red); every row taken as a CLOCK
+/// row (`clock_judgment`'s label check off) -> "a clean clock stays a failure"
+/// (red: the no-label kernel-time case passed on instructions).
 #[cfg(target_os = "linux")]
 #[test]
-fn speed_cpu_failure_is_advisory_only_when_a_lower_clock_explains_it() {
+fn speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall() {
     let bin = tempfile::tempdir().unwrap();
     let perf = stub_perf(bin.path());
     let run = |extra: &[(&str, &str)]| {
@@ -4872,10 +4869,10 @@ fn speed_cpu_failure_is_advisory_only_when_a_lower_clock_explains_it() {
         let (code, text) = speed_with_stub(dir.path(), "1.0", &[], &env);
         (dir, code, text)
     };
-    let fails_with_no_advisory = |code: Option<i32>, text: &str| {
+    let fails_on_cpu = |code: Option<i32>, text: &str| {
         code == Some(1)
             && text.contains("FAIL: build: CPU time x1.")
-            && !text.contains("CPU ADVISORY")
+            && !text.contains("JUDGED ON INSTRUCTIONS")
     };
 
     let (dir, code, text) = run(&[("STUB_SLOW_HEAD", "1.5")]);
@@ -4883,39 +4880,45 @@ fn speed_cpu_failure_is_advisory_only_when_a_lower_clock_explains_it() {
     let v = speed_verdict(&text);
     assert!(
         v.starts_with("cdo-speed: PASS")
-            && v.contains("CPU ADVISORY (")
-            && v.contains("owner decision q-20261121T025802-abcd2da8")
-            && v.contains("build: CPU time x1.")
-            && v.contains("at equal clocks (CLOCK x0.6")
-            && v.contains("with instructions x1.0000"),
+            && v.contains(" JUDGED ON INSTRUCTIONS (")
+            && v.contains("owner decision q-20261128T044232-d365aaec")
+            && v.contains("build: instructions x1.0000 (within x1.02) on a CLOCK x0.6")
+            // The CPU ratio it did not judge (x1.49-x1.50, the passes' mean).
+            && v.contains("): CPU x1.")
+            && v.contains(" not judged; its wall still is (lost parallelism)"),
         "{text}"
     );
-    // Review r2 (sol): contradiction first. warm-tests' CPU failure would
-    // qualify for the advisory, but the stub's positional factor makes its
-    // passes disagree (x2.25/x1.0): the extra pair runs before any advisory.
+    // Contradiction first: warm-tests' CPU passes disagree (the stub's
+    // positional factor, x2.25/x1.0), so the extra pair runs before the verdict.
     assert!(
         v.contains("(one more flipped warm-up pair: a failure its passes contradicted beyond x1.25: warm-tests cpu x")
             && text.contains("warm-up 4 of 4"),
-        "a qualifying contradicted failure skipped the extra pair: {text}"
+        "a contradicted CLOCK row skipped the extra pair: {text}"
     );
     let json = speed_json(dir.path());
+    let build = json["warm_rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["call"] == "build")
+        .unwrap()
+        .clone();
     assert!(
-        !json["advisory"].as_array().unwrap().is_empty() && json["verdict"] == "PASS",
+        json["verdict"] == "PASS"
+            && !json["clock_judged"].as_array().unwrap().is_empty()
+            && json["clock_decision"] == "q-20261128T044232-d365aaec"
+            && build["clock_judgment"]["judged"] == true
+            && build["clock_judgment"]["ok"] == true,
         "{json}"
     );
 
-    // TLS-130 review r3 (sol), end to end: the same lower clock with no
-    // contradiction waives the build (control); with head's first call on each
-    // server (its build) counted partial (STUB_PARTIAL_CALL: running % summed
-    // to 89, counts whole), the build's failure stays a FAIL, says why, and
-    // speed.json's record and warm row carry `partial`.
-    let waivable = [("STUB_SLOW_HEAD", "1.5"), ("STUB_SECOND_FACTOR", "1.0")];
-    let (_dir, code, text) = run(&waivable);
-    assert!(
-        code == Some(0) && text.contains("ADVISORY (not failing): build: CPU time x1."),
-        "control: the build was not waived: {text}"
-    );
-    let (dir, code, text) = run(&[waivable[0], waivable[1], ("STUB_PARTIAL_CALL", "1")]);
+    // A partial count: not judged on instructions, the CPU failure stands and
+    // says why; speed.json's record and warm row carry `partial`.
+    let (dir, code, text) = run(&[
+        ("STUB_SLOW_HEAD", "1.5"),
+        ("STUB_SECOND_FACTOR", "1.0"),
+        ("STUB_PARTIAL_CALL", "1"),
+    ]);
     let json = speed_json(dir.path());
     let partial_record = json["records"]
         .as_array()
@@ -4927,90 +4930,114 @@ fn speed_cpu_failure_is_advisory_only_when_a_lower_clock_explains_it() {
         .unwrap()
         .iter()
         .any(|r| r["call"] == "build" && r["partial"].is_string());
+    // Only the build's count is partial: warm-tests' is whole, and it is judged.
     assert!(
         code == Some(1)
+            && !speed_verdict(&text).contains("build: instructions x")
             && text.lines().any(|l| l.contains("FAIL: build: CPU time x1.")
-                && l.contains("(no CPU advisory: a count may be partial: head build r"))
-            && !text.contains("ADVISORY (not failing): build:")
+                && l.contains("(a CLOCK x0.6")
+                && l.contains("not judged on instructions: a count may be partial: head build r"))
             && partial_record
             && partial_row,
-        "a partial build count was waived (record {partial_record}, row {partial_row}): {text}"
+        "a partial build count was judged on instructions (record {partial_record}, row \
+         {partial_row}): {text}"
     );
 
-    // More cycles per instruction (a stall regression's shape): never waived.
+    // More cycles per instruction (a stall regression's shape), clock equal.
     let (_dir, code, text) = run(&[("STUB_CPI_HEAD", "1.5"), ("STUB_SECOND_FACTOR", "1.0")]);
     assert!(
-        fails_with_no_advisory(code, &text) && speed_verdict(&text).contains(" CPI: "),
-        "a CPI excess was waived: {text}"
+        fails_on_cpu(code, &text) && speed_verdict(&text).contains(" CPI: "),
+        "a CPI excess was judged on instructions: {text}"
     );
 
-    // A clock in head's favour never waives.
+    // A CLOCK label with a CPI excess: CPI never waives.
     let (_dir, code, text) = run(&[
         ("STUB_CPI_HEAD", "1.8"),
         ("STUB_SLOW_HEAD", "0.8"),
         ("STUB_SECOND_FACTOR", "1.0"),
     ]);
     assert!(
-        fails_with_no_advisory(code, &text) && speed_verdict(&text).contains(" CLOCK: "),
-        "a faster head clock waived a CPU failure: {text}"
+        fails_on_cpu(code, &text)
+            && speed_verdict(&text).contains(" CLOCK: ")
+            && text.lines().any(
+                |l| l.contains("FAIL: build: CPU time x1.") && l.contains("(CPI never waives)")
+            ),
+        "a CLOCK row with a CPI excess was judged on instructions: {text}"
     );
 
-    // Unequal instructions, either way.
-    for instr in ["1.1", "0.9"] {
-        let (_dir, code, text) = run(&[
-            ("STUB_SLOW_HEAD", "1.5"),
-            ("STUB_INSTR_HEAD", instr),
-            ("STUB_SECOND_FACTOR", "1.0"),
-        ]);
-        assert!(
-            fails_with_no_advisory(code, &text),
-            "instructions x{instr} were waived: {text}"
-        );
-    }
+    // More instructions fail; fewer pass.
+    let (_dir, code, text) = run(&[
+        ("STUB_SLOW_HEAD", "1.5"),
+        ("STUB_INSTR_HEAD", "1.1"),
+        ("STUB_SECOND_FACTOR", "1.0"),
+    ]);
+    assert!(
+        code == Some(1)
+            && text.contains("FAIL: build: instructions x1.1000 (over x1.02) on a CLOCK x0.6")
+            && !text.contains("FAIL: build: CPU time"),
+        "instructions x1.1 on a CLOCK row passed: {text}"
+    );
+    let (_dir, code, text) = run(&[
+        ("STUB_SLOW_HEAD", "1.5"),
+        ("STUB_INSTR_HEAD", "0.9"),
+        ("STUB_SECOND_FACTOR", "1.0"),
+    ]);
+    assert!(
+        code == Some(0) && text.contains("build: instructions x0.9000 (within x1.02) on a CLOCK"),
+        "instructions x0.9 on a CLOCK row failed: {text}"
+    );
 
+    // No CLOCK label: the CPU limit judges as before.
     let (_dir, code, text) = run(&[("STUB_SYS_HEAD", "0.5")]);
     assert_eq!(code, Some(1), "a clean clock stays a failure: {text}");
     let v = speed_verdict(&text);
     assert!(
         text.contains("FAIL: build: CPU time x1.")
             && !text.contains("FAIL: peak memory")
-            && !v.contains("CPU ADVISORY")
+            && !v.contains("JUDGED ON INSTRUCTIONS")
             && !v.contains(" CLOCK:"),
         "{text}"
     );
+
+    // The warm-up's wall limit still judges a CLOCK row.
+    let (_dir, code, text) = run(&[("STUB_SLOW_HEAD", "1.8"), ("STUB_SECOND_FACTOR", "1.0")]);
+    assert!(
+        code == Some(1)
+            && text.contains("FAIL: build: wall time x1.")
+            && !text.contains("FAIL: build: CPU time")
+            && text.contains("build: instructions x1.0000 (within x1.02) on a CLOCK"),
+        "a CLOCK row's wall was not judged: {text}"
+    );
 }
 
-/// ⟨TLS-111 review r2, sol⟩ The advisory needs counts that cover the call on
-/// both sides in every pass, and a CPU-ONLY failure. Each case has head's clock
-/// lower with equal instructions and cycles (STUB_SLOW_HEAD; the advisory's
-/// case since review r3), and:
+/// ⟨TLS-111 review r2, sol; TLS-168⟩ A CLOCK row is judged on instructions only
+/// with counts that cover the call on both sides in every pass. Each case has
+/// head's clock lower with equal instructions and cycles (STUB_SLOW_HEAD 1.5),
+/// and:
 /// - head's build uncounted in pass 1 only (STUB_INSTR_ZERO_BUILD_PASS 0): the
-///   build row has no instruction ratio: its CPU failure stays a failure;
-/// - CPU x1.8 (STUB_SLOW_HEAD 1.8; x1.0 at equal clocks) under the stub clock:
-///   wall x1.8 fails too (limit 1.6): nothing is made advisory;
+///   build row has no instruction ratio and so no clock: its CPU failure stays
+///   a failure;
 /// - the counters ran for 0.6 of each call's CPU seconds (STUB_PERF_COVER):
 ///   each burning call's record keeps its counts but reads `covered: false`,
 ///   with no instruction count (TLS-130) and no clock, so no build ratio, no
-///   label and no advisory: FAIL.
+///   label and no judgment on instructions: FAIL.
 ///
-/// The positional factor is off (STUB_SECOND_FACTOR 1) in the last two, so no
-/// extra pair runs; in the first it runs (its warm-tests is contradicted).
+/// The positional factor is off (STUB_SECOND_FACTOR 1) in the last, so no
+/// extra pair runs; in the first it runs (its warm-tests is contradicted). The
+/// warm-up's wall limit on a CLOCK row (this test's old CPU-and-wall case) is
+/// pinned in `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall`.
 ///
 /// Mutations (2026-11-21, round 3): `covers` always true -> the partly covered
-/// run PASSes, exit 0 (red); `cpu_advisory` without its wall guard -> "CPU
-/// ADVISORY" on the CPU-and-wall run (red); `judge` taking the clock, CPI and
-/// instruction ratios from the passes that were counted (`any` pass, not
-/// `all`) -> the build is made advisory from pass 2 alone and the run PASSes,
-/// exit 0 (red). Each restored, green. Round 4 (the cases moved from more cycles
-/// per instruction to a lower clock): all three proofs redone, each red again
-/// (the partly covered run exit 0; "CPU ADVISORY" on the CPU-and-wall run; the
-/// build advisory from pass 2 alone, x1.47 and x1.00 at equal clocks, exit 0).
-/// TLS-130 (2026-11-25): `timed_call` keeping an uncovered count's `instr` ->
-/// "uncovered counts kept for diagnostics, with no instruction count or clock"
-/// (red). Restored, green.
+/// run PASSes, exit 0 (red); `judge` taking the clock, CPI and instruction
+/// ratios from the passes that were counted (`any` pass, not `all`) -> the
+/// build is made advisory from pass 2 alone and the run PASSes, exit 0 (red).
+/// Each restored, green. TLS-130 (2026-11-25): `timed_call` keeping an
+/// uncovered count's `instr` -> "uncovered counts kept for diagnostics, with no
+/// instruction count or clock" (red). Restored, green. (Under TLS-111's
+/// advisory then; the guards are `judge`'s and `timed_call`'s, unchanged.)
 #[cfg(target_os = "linux")]
 #[test]
-fn speed_cpu_advisory_needs_covering_counts_and_a_cpu_only_failure() {
+fn speed_a_clock_row_needs_covering_counts() {
     let bin = tempfile::tempdir().unwrap();
     let perf = stub_perf(bin.path());
     let run = |extra: &[(&str, &str)]| {
@@ -5025,11 +5052,11 @@ fn speed_cpu_advisory_needs_covering_counts_and_a_cpu_only_failure() {
         let (code, text) = speed_with_stub(dir.path(), "1.0", &[], &env);
         (dir, code, text)
     };
-    // The build's CPU failure is a FAIL line, and no advisory names it (the
-    // verdict line carries the advisories).
+    // The build's CPU failure is a FAIL line, and it was not judged on
+    // instructions (the verdict line lists the rows that were).
     let no_build_advisory = |text: &str| {
         text.contains("FAIL: build: CPU time x1.")
-            && !speed_verdict(text).contains("build: CPU time x")
+            && !speed_verdict(text).contains("build: instructions x")
     };
 
     // One side uncounted in one pass.
@@ -5040,16 +5067,6 @@ fn speed_cpu_advisory_needs_covering_counts_and_a_cpu_only_failure() {
     assert_eq!(code, Some(1), "{text}");
     assert!(no_build_advisory(&text), "{text}");
 
-    // CPU and wall fail on one row.
-    let (_dir, code, text) = run(&[("STUB_SLOW_HEAD", "1.8"), ("STUB_SECOND_FACTOR", "1.0")]);
-    assert_eq!(code, Some(1), "{text}");
-    assert!(
-        text.contains("FAIL: build: CPU time x1.")
-            && text.contains("FAIL: build: wall time x1.")
-            && !text.contains("CPU ADVISORY"),
-        "{text}"
-    );
-
     // Counters that cover only part of each call.
     let (dir, code, text) = run(&[
         ("STUB_SLOW_HEAD", "1.5"),
@@ -5058,7 +5075,7 @@ fn speed_cpu_advisory_needs_covering_counts_and_a_cpu_only_failure() {
     ]);
     assert_eq!(code, Some(1), "{text}");
     assert!(
-        text.contains("FAIL: build: CPU time x1.") && !text.contains("CPU ADVISORY"),
+        text.contains("FAIL: build: CPU time x1.") && !text.contains("JUDGED ON INSTRUCTIONS"),
         "{text}"
     );
     let json = speed_json(dir.path());
@@ -5086,47 +5103,50 @@ fn speed_cpu_advisory_needs_covering_counts_and_a_cpu_only_failure() {
     );
 }
 
-/// ⟨TLS-111 review r3, S2⟩ A rounds row's CPU failure is advisory only when
-/// EVERY round over the limit is explained by itself: equal instructions, its
-/// counts covering the call, its wall within WALL_LIMIT (1.3) and its own CPU
-/// ratio at equal clocks within CPU_LIMIT (1.2). Every round call burns 0.4 s
-/// (STUB_ROUND_BURN_S), so the round total (2.4 s a side, over MIN_SECONDS 2)
-/// is judged; three rounds; head's factors per round in STUB_ROUND_HEAD
-/// (slow:cpi). The four runs go in parallel (each its own folder, slot and
-/// stub servers; the stub clock makes wall its CPU, so contention moves no
-/// ratio): 258 s alone (206 s in the suite) became 30 s alone, with burns of
-/// 0.4 s for 0.5 s (0.4 is the smallest that keeps the round total judged).
-/// - all three at a lower clock (1.25:1): CPU x1.25, x1.0 at equal clocks, wall
-///   x1.25: the round total is advisory, PASS;
+/// ⟨TLS-168⟩ Owner decision q-20261128T044232-d365aaec, on the rounds (the
+/// decision's own case: batch 5 failed prove and the round total on CPU and
+/// wall at clock x0.70, instructions x0.998): a CLOCK row is judged on its
+/// instructions alone, its CPU and wall limits not deciding it. Every round
+/// call burns 0.4 s (STUB_ROUND_BURN_S), so the round total (2.4 s a side, over
+/// MIN_SECONDS 2) is judged; three rounds; head's factors per round in
+/// STUB_ROUND_HEAD (slow:cpi). The runs go in parallel (each its own folder,
+/// slot and stub servers; the stub clock makes wall its CPU, so contention
+/// moves no ratio).
+/// - all three at a lower clock (1.35:1): CPU and wall x1.35, over both limits,
+///   instructions equal: PASS, the round total listed as judged on
+///   instructions with the CPU and wall it did not judge;
+/// - the same with head's instructions x1.03 (STUB_INSTR_HEAD): FAIL on the
+///   instructions (x1.03 over x1.02);
+/// - no CLOCK label (1:1.35: x1.35 cycles per instruction, clock equal): FAIL
+///   on CPU and wall, as before;
+/// - the lower clock, but head's 9th call (a round call) counted partial
+///   (STUB_PARTIAL_CALL: its running % summed to 89, counts whole): FAIL on CPU
+///   and wall, each saying the row is not judged on instructions and why; the
+///   call's record carries `partial` and the round-total row the reason joined
+///   from it (head's round-total record is judged in memory, not written);
 /// - round 1 at more cycles per instruction (1:1.25), rounds 2 and 3 at a lower
-///   clock: the medians (CPU x1.25, clock x0.8) would combine to x1.0, but round
-///   1 is x1.25 at equal clocks: FAIL;
-/// - all three at x1.35 (1.35:1): wall x1.35 over WALL_LIMIT (it would pass the
-///   warm-up's 1.6): no advisory, FAIL;
-/// - all three at a lower clock, but head's 9th call (a round call) counted for
-///   half its CPU (STUB_UNCOVER_CALL): the round total is not covered, so no
-///   clock: FAIL;
-/// - (TLS-130 review r3, sol) all three at a lower clock, but head's 9th call
-///   counted partial (STUB_PARTIAL_CALL: its running % summed to 89, counts
-///   whole): no advisory, FAIL saying why; the call's record carries `partial`
-///   and the round-total row the reason joined from it (head's round-total
-///   record is judged in memory, not written to speed.json).
+///   clock: the row's medians read a CLOCK label (x0.8) and no CPI one (x1.0),
+///   but round 1's CPI x1.25 (and round 3's x0.8) is beyond the band: CPI never
+///   waives, per pair: FAIL on CPU, saying so;
+/// - the lower clock, but head's 9th call counted for half its CPU
+///   (STUB_UNCOVER_CALL): the round total is not covered, so no clock and no
+///   label: FAIL on CPU and wall.
 ///
-/// Mutations (2026-11-21, round 4): the rounds row judged on its medians (one
-/// sample, as a warm-up row) -> "medians of different rounds combined" (red);
-/// the rounds' advisory wall limit taken as the warm-up's 1.6 -> "CPU
-/// ADVISORY" on the x1.35 wall run (red); the round total's `covered` from
-/// `any` record instead of `all` -> "an uncovered round call let the round
-/// total be advisory" (red). Each restored, green. Round 5 (parallel runs, 0.4 s
-/// burns): all three redone, each red again, restored, green. TLS-130 review
-/// r3 (2026-11-26), each alone: `timed_call` dropping the call's reason
-/// (`partial = None`) -> "a partial round call let the round total be advisory
-/// (call false, total false, row false)" (red); the round total's join of its
-/// calls' reasons off (`partial=None`) -> "(call true, total false, row
-/// false)" (red). Each restored, green.
+/// Proofs (2026-11-28), each break alone, red, restored, green: never judged
+/// on instructions (`decided = False`) -> "a CLOCK row with equal instructions
+/// failed on CPU or wall" (red); the instruction limit off (`ok=True`) ->
+/// "instructions x1.03 on a CLOCK row passed" (red); `clock_judgment`'s partial
+/// check off -> "a partial round call let the round total be judged on
+/// instructions (call true, total true, row true)" (red); the rounds' CPI
+/// taken on the row's median, not per pair -> "a CPI excess in one round hid
+/// behind the medians" (red). TLS-130 review r3's (2026-11-26, under
+/// TLS-111's advisory, each alone, red, restored, green): `timed_call` dropping
+/// the call's reason (`partial = None`); the round total's join of its calls'
+/// reasons off (`partial=None`). TLS-111 round 4: the round total's `covered`
+/// from `any` record instead of `all` (red).
 #[cfg(target_os = "linux")]
 #[test]
-fn speed_cpu_advisory_judges_every_round_by_itself() {
+fn speed_a_clock_row_is_judged_on_instructions() {
     let bin = tempfile::tempdir().unwrap();
     let perf = stub_perf(bin.path());
     let run = |head: &str, extra: &[(&str, &str)]| {
@@ -5149,18 +5169,32 @@ fn speed_cpu_advisory_judges_every_round_by_itself() {
         );
         (dir, code, text)
     };
-    let fails_with_no_advisory = |code: Option<i32>, text: &str| {
+    // A CPU failure on the round total that was not judged on instructions.
+    let fails_on_cpu = |code: Option<i32>, text: &str| {
         code == Some(1)
             && text.contains("FAIL: round-total: CPU time x1.")
-            && !text.contains("CPU ADVISORY")
+            && !text.contains("JUDGED ON INSTRUCTIONS")
+    };
+    let read_json = |dir: &tempfile::TempDir| -> serde_json::Value {
+        // The stub's state folder is named after the extra arguments.
+        serde_json::from_str(
+            &std::fs::read_to_string(
+                dir.path()
+                    .join("state---rounds-3---max-rounds-3/out/speed.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap()
     };
 
-    let cases: [(&str, &[(&str, &str)]); 5] = [
-        ("1.25:1,1.25:1,1.25:1", &[]),
+    let clock = "1.35:1,1.35:1,1.35:1";
+    let cases: [(&str, &[(&str, &str)]); 6] = [
+        (clock, &[]),
+        (clock, &[("STUB_INSTR_HEAD", "1.03")]),
+        ("1:1.35,1:1.35,1:1.35", &[]),
+        (clock, &[("STUB_PARTIAL_CALL", "9")]),
         ("1:1.25,1.25:1,1.25:0.8", &[]),
-        ("1.35:1,1.35:1,1.35:1", &[]),
-        ("1.25:1,1.25:1,1.25:1", &[("STUB_UNCOVER_CALL", "9")]),
-        ("1.25:1,1.25:1,1.25:1", &[("STUB_PARTIAL_CALL", "9")]),
+        (clock, &[("STUB_UNCOVER_CALL", "9")]),
     ];
     let results: Vec<_> = std::thread::scope(|s| {
         let runs: Vec<_> = cases
@@ -5171,57 +5205,65 @@ fn speed_cpu_advisory_judges_every_round_by_itself() {
     });
     let mut results = results.into_iter();
 
+    // A CLOCK row with equal instructions and a wall failure: PASS.
     let (dir, code, text) = results.next().unwrap();
-    assert_eq!(code, Some(0), "{text}");
+    let v = speed_verdict(&text);
     assert!(
-        speed_verdict(&text).contains("CPU ADVISORY (1: ")
-            && speed_verdict(&text).contains("round-total: CPU time x1.2"),
-        "{text}"
+        code == Some(0)
+            && v.starts_with("cdo-speed: PASS")
+            && v.contains(" JUDGED ON INSTRUCTIONS (1 CLOCK row(s), owner decision q-20261128T044232-d365aaec): ")
+            && v.contains("round-total: instructions x1.0000 (within x1.02) on a CLOCK x0.7")
+            // x1.34-x1.35 measured: over both limits (1.2, 1.3) either way.
+            && v.contains("CPU x1.3")
+            && v.contains(" and wall x1.3")
+            && v.contains(" not judged")
+            && !text.contains("FAIL: round-total"),
+        "a CLOCK row with equal instructions failed on CPU or wall: {text}"
     );
-    // The stub's state folder is named after the extra arguments.
-    let json: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            dir.path()
-                .join("state---rounds-3---max-rounds-3/out/speed.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(json["verdict"], "PASS", "{json}");
+    let json = read_json(&dir);
+    let total = json["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["call"] == "round-total")
+        .unwrap()
+        .clone();
+    assert!(
+        json["verdict"] == "PASS"
+            && total["clock_judgment"]["judged"] == true
+            && total["clock_judgment"]["ok"] == true
+            && json["clock_judged"].as_array().unwrap().len() == 1,
+        "{json}"
+    );
 
+    // The same row with instructions x1.03: FAIL on the instructions.
     let (_dir, code, text) = results.next().unwrap();
     assert!(
-        fails_with_no_advisory(code, &text),
-        "medians of different rounds combined: {text}"
+        code == Some(1)
+            && text
+                .contains("FAIL: round-total: instructions x1.0300 (over x1.02) on a CLOCK x0.7")
+            && !text.contains("FAIL: round-total: CPU time")
+            && !text.contains("FAIL: round-total: wall time"),
+        "instructions x1.03 on a CLOCK row passed: {text}"
     );
 
+    // No CLOCK label: CPU and wall judge as before.
     let (_dir, code, text) = results.next().unwrap();
     assert!(
-        fails_with_no_advisory(code, &text) && text.contains("FAIL: round-total: wall time x1."),
-        "{text}"
+        fails_on_cpu(code, &text)
+            && text
+                .lines()
+                .any(|l| l.contains("FAIL: round-total: wall time x1.") && !l.contains("CLOCK")),
+        "a wall failure with no CLOCK label passed: {text}"
     );
 
-    let (_dir, code, text) = results.next().unwrap();
-    assert!(
-        fails_with_no_advisory(code, &text) && text.contains("NOT COVERED"),
-        "an uncovered round call let the round total be advisory: {text}"
-    );
-
-    // TLS-130 review r3 (sol): the first case's waived round total, with
-    // head's 9th call (a round call) counted partial (STUB_PARTIAL_CALL): a
-    // FAIL that says why; the call's record carries `partial`, and the
-    // round-total row carries the reason joined from that call (head's
-    // round-total record is judged in memory and not written to speed.json,
-    // so the row's text is where the join shows).
+    // TLS-130 review r3 (sol): head's 9th call (a round call) counted partial
+    // (STUB_PARTIAL_CALL): FAIL, saying why; the call's record carries
+    // `partial`, and the round-total row the reason joined from that call
+    // (head's round-total record is judged in memory and not written to
+    // speed.json, so the row's text is where the join shows).
     let (dir, code, text) = results.next().unwrap();
-    let json: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            dir.path()
-                .join("state---rounds-3---max-rounds-3/out/speed.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let json = read_json(&dir);
     let records = json["records"].as_array().unwrap();
     let call = records.iter().any(|r| {
         r["total"] != true && r["side"] == "head" && r["round"] != 0 && r["partial"].is_string()
@@ -5238,54 +5280,70 @@ fn speed_cpu_advisory_judges_every_round_by_itself() {
         .unwrap()
         .iter()
         .any(|r| r["call"] == "round-total" && r["partial"].is_string());
+    let says_why = |what: &str| {
+        text.lines().any(|l| {
+            l.contains(&format!("FAIL: round-total: {what} time x1."))
+                && l.contains("(a CLOCK x0.7")
+                && l.contains(
+                    "not judged on instructions: a count may be partial: head round-total r",
+                )
+        })
+    };
     assert!(
-        fails_with_no_advisory(code, &text)
+        fails_on_cpu(code, &text) && says_why("CPU") && says_why("wall") && call && total && row,
+        "a partial round call let the round total be judged on instructions (call {call}, \
+         total {total}, row {row}): {text}"
+    );
+
+    // One pair's CPI excess behind the row's medians: CPI never waives.
+    let (_dir, code, text) = results.next().unwrap();
+    assert!(
+        fails_on_cpu(code, &text)
+            && speed_verdict(&text).contains(" CLOCK: ")
             && text
                 .lines()
                 .any(|l| l.contains("FAIL: round-total: CPU time x1.")
-                    && l.contains("(no CPU advisory: a count may be partial: head round-total r"))
-            && call
-            && total
-            && row,
-        "a partial round call let the round total be advisory (call {call}, total {total}, \
-         row {row}): {text}"
+                    && l.contains("cycles per instruction x1.250")
+                    && l.contains("(CPI never waives)")),
+        "a CPI excess in one round hid behind the medians: {text}"
+    );
+
+    // Not covered: no clock, no label, CPU and wall judge.
+    let (_dir, code, text) = results.next().unwrap();
+    assert!(
+        fails_on_cpu(code, &text) && text.contains("NOT COVERED"),
+        "an uncovered round call let the round total be judged on instructions: {text}"
     );
 }
 
-/// ⟨TLS-111 review r4⟩ The CPU ratio at equal clocks scales head's USER time
-/// only (the clock is user cycles per user second), and its size matters, not
-/// only its sign. Under the stub clock both sides' judged calls declare 2 s of
-/// wall-only time (STUB_SLEEP_S, `stubSleptS`), so wall stays far under 1.6
-/// whatever the CPU and whatever the host's load; positional factor off; all
-/// must FAIL:
-/// - head's clock x0.5 (STUB_SLOW_HEAD 2) plus kernel time of 0.45x its base
-///   work on the build (STUB_SYS_HEAD; sol's case): CPU x2.45; scaling user and
-///   system by the clock would read x1.23 and waive; user only reads x1.45;
+/// ⟨TLS-168⟩ TLS-111 review r4's and r5's cases under the owner's rule (a CLOCK
+/// row judged on its user-mode instructions). Under the stub clock both sides'
+/// judged calls declare 2 s of wall-only time (STUB_SLEEP_S, `stubSleptS`), so
+/// wall stays far under 1.6 whatever the CPU and the host's load; positional
+/// factor off:
 /// - head's clock x0.83 (STUB_SLOW_HEAD 1.2) with x1.4 cycles per instruction:
-///   CPU x1.68, x1.4 at equal clocks: a lower clock that explains only part of
-///   the excess. (Fable suggested 1.17 and 1.35: 1/1.17 is x0.855, under 2 % from
-///   the 15 % CLOCK band, so the label itself could flicker on /proc ticks.)
+///   a CLOCK label, but CPI never waives: FAIL on CPU, saying so. (Fable
+///   suggested 1.17 and 1.35: 1/1.17 is x0.855, under 2 % from the 15 % CLOCK
+///   band, so the label itself could flicker on /proc ticks.)
 /// - review r5 (sol), passes that mix: head's build at CPU x1.4 in both passes,
-///   its clock x0.6 with 95 % user time in pass 1 and x3.27 with 8 % user time in
-///   pass 2 (STUB_BUILD_HEAD_PASS slow:cpi:sys; a 1 s base build so pass 2's
-///   0.11 s of user time reads its clock to about 10 %): the aggregate clock
-///   reads above 1, in head's FAVOUR (x1.25 measured), while the CPU at equal
-///   clocks reads x1.21 (x1.42 CPU): it must not waive.
+///   its clock x0.6 with cycles per instruction x0.80 in pass 1 and x3.27 with
+///   x0.37 in pass 2 (STUB_BUILD_HEAD_PASS slow:cpi:sys): a CLOCK label (x1.25,
+///   the passes' mean), but its CPI's mean (x0.54) is beyond the band: FAIL on
+///   CPU;
+/// - head's clock x0.5 (STUB_SLOW_HEAD 2) plus kernel time of 0.45x its base
+///   work on the build (STUB_SYS_HEAD; sol's case): CPU x2.45 with user-mode
+///   instructions and cycles per instruction equal: judged on instructions,
+///   PASS, the verdict saying the CPU x2.4 it did not judge. The count is
+///   user-mode only, so kernel time is not judged on a CLOCK row (owner,
+///   q-20261128T122111-e14ba52e).
 ///
-/// Mutations (2026-11-21, round 5): head's user and system time both scaled by
-/// the clock (review r4's blocker) -> "user time only: the build was waived",
-/// that case alone (red); a sign-only check (`clock ratio < 1` in place of the
-/// CPU ratio at equal clocks within the limit) -> both cases waived, "the size"
-/// included (red). Each restored, green. Round 6 (review r5): the `clock ratio
-/// < 1` condition dropped -> "mixed passes: the build was waived" alone, as
-/// "build: CPU time x1.42, x1.21 at equal clocks (CLOCK x1.248)" (red); and
-/// again under the declared-sleep stub clock, x1.41, x1.20, CLOCK x1.295 (red);
-/// restored, green. TLS-171 (2026-11-29, the readings now declared): the `cr < 1`
-/// condition dropped -> "mixed passes: the build was waived" (red); restored,
-/// green.
+/// Proof (2026-11-28): no CPI check on a warm-up row (`cpis = []` when warm)
+/// -> "CPI x1.4: judged on instructions" and "mixed passes: judged on
+/// instructions" (red); restored, green. The rounds' per-pair arm is proven in
+/// `speed_a_clock_row_is_judged_on_instructions`.
 #[cfg(target_os = "linux")]
 #[test]
-fn speed_cpu_advisory_scales_user_time_only_and_by_size() {
+fn speed_clock_judgment_takes_no_cpi_excess() {
     let bin = tempfile::tempdir().unwrap();
     let perf = stub_perf(bin.path());
     let run = |extra: &[(&str, &str)]| {
@@ -5303,7 +5361,6 @@ fn speed_cpu_advisory_scales_user_time_only_and_by_size() {
         (dir, code, text)
     };
     let cases: [&[(&str, &str)]; 3] = [
-        &[("STUB_SLOW_HEAD", "2.0"), ("STUB_SYS_HEAD", "0.45")],
         &[("STUB_SLOW_HEAD", "1.2"), ("STUB_CPI_HEAD", "1.4")],
         &[
             ("STUB_BUILD_S", "1.0"),
@@ -5312,6 +5369,7 @@ fn speed_cpu_advisory_scales_user_time_only_and_by_size() {
                 "1.667:0.798:0.0877,0.306:0.366:3.52",
             ),
         ],
+        &[("STUB_SLOW_HEAD", "2.0"), ("STUB_SYS_HEAD", "0.45")],
     ];
     let results: Vec<_> = std::thread::scope(|s| {
         let runs: Vec<_> = cases
@@ -5321,66 +5379,78 @@ fn speed_cpu_advisory_scales_user_time_only_and_by_size() {
         runs.into_iter().map(|r| r.join().unwrap()).collect()
     });
     // Every case is checked before the test fails, so a break shows each one.
-    let waived: Vec<String> = ["user time only", "the size", "mixed passes"]
+    let mut wrong: Vec<String> = ["CPI x1.4", "mixed passes"]
         .iter()
         .zip(&results)
         .filter(|(_, (_dir, code, text))| {
-            let v = speed_verdict(text);
             !(*code == Some(1)
-                && text.contains("FAIL: build: CPU time x")
+                && speed_verdict(text).contains(" CLOCK: ")
+                && text.lines().any(|l| {
+                    l.contains("FAIL: build: CPU time x") && l.contains("(CPI never waives)")
+                })
                 && !text.contains("FAIL: build: wall")
-                && v.contains(" CLOCK: ")
-                && !v.contains("build: CPU time x"))
+                && !text.contains("JUDGED ON INSTRUCTIONS"))
         })
         .map(|(what, (_dir, _code, text))| {
-            format!("{what}: the build was waived (or the case did not hold): {text}")
+            format!("{what}: judged on instructions (or the case did not hold): {text}")
         })
         .collect();
-    assert!(waived.is_empty(), "{}", waived.join("\n\n"));
+    let (_dir, code, text) = &results[2];
+    let v = speed_verdict(text);
+    if !(*code == Some(0)
+        && v.contains(" JUDGED ON INSTRUCTIONS (")
+        && v.contains("build: instructions x1.0000 (within x1.02) on a CLOCK x0.")
+        && v.contains("CPU x2.4"))
+    {
+        wrong.push(format!(
+            "kernel time: not judged on instructions, or not said: {text}"
+        ));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
-/// ⟨TLS-130 reviews r1 and r2, sol and Fable⟩ A count that may be partial never
-/// makes a CPU failure advisory: no bound on what it lost is sound (the sides'
-/// normal running-time excess differs, and lost time need not have run at the
-/// call's average rate), so `cpu_advisory` gives none for a row where either
-/// side's count is partial (`partial_count`). Through real `perf stat -x,`
-/// rows (`perf_parse`, `partial_count`), `judge_warm` and `cpu_advisory`, on a
-/// warm-up build, base 40 s CPU, all user time. Each counterexample's MEASURED
-/// ratios pass every other condition (checked), so the old rules waived it:
-/// - sol r2: head CPU and wall x1.54, measured instructions x1.019 and x1.298
-///   at equal clocks (CLOCK x0.843); head's `cpu_atom` group `<not counted>`
-///   (a pinned group lost after its tasks ran there), and the same with base's;
-/// - Fable r2: head CPU and wall x1.45, measured instructions x0.985, clock
-///   x0.8648 (the label only from the loss), x1.254 at equal clocks; head's
-///   running % summed to 99 over the PMUs (80 + 19: review r3, sol, the case a
-///   truncation allowance let through).
+/// ⟨TLS-130 reviews r1 and r2, sol and Fable; TLS-168⟩ A count that may be
+/// partial never lets a CLOCK row be judged on its instructions: no bound on
+/// what it lost is sound (the sides' normal running-time excess differs, and
+/// lost time need not have run at the call's average rate), so `clock_judgment`
+/// judges no row where either side's count in any pair is partial
+/// (`partial_count`) or not shown to cover its call. Through real `perf stat
+/// -x,` rows (`perf_parse`, `partial_count`), `judge_warm`, `judge` and
+/// `clock_judgment`, on a warm-up build, base 40 s CPU, all user time:
+/// - sol r2's shape: head CPU and wall x1.54, instructions x1.019, head's
+///   `cpu_atom` group `<not counted>` (a pinned group lost after its tasks ran
+///   there), and the same with base's;
+/// - Fable r2's: head CPU and wall x1.45, instructions x0.985, head's running %
+///   summed to 99 over the PMUs (80 + 19: review r3, sol, the case a truncation
+///   allowance let through);
+/// - Fable r3's: every PMU counted, running 90 % of the CPU seconds (under
+///   `covers`' band), its instructions and clock kept by hand.
 ///
-/// Each partial row is not waived and says why (`row["partial"]`). Controls:
-/// the same measured numbers from whole counts (both PMUs counted, 84 % and
-/// 36 %) are waived, so only the partial rule withholds. `partial_count` itself:
-/// a hybrid split and a plain 100 % are whole; a `<not counted>` PMU, 80 + 19,
-/// the real `true` line truncated to 93 + 6 (taken as partial: it only withholds
-/// an advisory) and a plain 98 % are partial. The end-to-end path (a stub run's
-/// verdict and speed.json) is pinned in
-/// `speed_cpu_failure_is_advisory_only_when_a_lower_clock_explains_it` and
-/// `speed_cpu_advisory_judges_every_round_by_itself`.
+/// Each partial row is not judged and says why (`row["partial"]`). Controls:
+/// the same numbers from whole counts (both PMUs counted, 84 % and 36 %), with
+/// the clock alone explaining the CPU (cycles per instruction x1.0), are judged
+/// on instructions, so only the partial rule withholds. A rounds row: whole
+/// rounds judged (control); a partial count in round 1 (over the CPU limit) or
+/// round 2 (under it) keeps the row's limits. `partial_count` itself: a hybrid
+/// split and a plain 100 % are whole; a `<not counted>` PMU, 80 + 19, the real
+/// `true` line truncated to 93 + 6 (taken as partial: it only withholds a
+/// judgment on instructions) and a plain 98 % are partial. The end-to-end path
+/// (a stub run's verdict and speed.json) is pinned in
+/// `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall` and
+/// `speed_a_clock_row_is_judged_on_instructions`.
 ///
-/// Mutation (2026-11-26, review r2): `row.get("partial") or` dropped from
-/// `cpu_advisory` -> "a partial count waived a FAIL: sol r2 (head), sol r2
-/// (base), Fable r2" (red). Restored, green. Review r3 (2026-11-26), each
-/// break alone, each restored, then green: `partial_count`'s `<not counted>`
-/// arm off (`lost = []`) -> "sol r2 (head): the row does not say why (no
-/// `partial`)" (red); its running-% arm off (`total < 0`) -> "Fable r2: the row
-/// does not say why" (red); `judge`'s coverage arm off -> "Fable r3 (head not
-/// covered): the row does not say why" (red); `cpu_advisory` withholding on a
-/// partial count in any round (`any(partial)`) -> "a partial count in a round
-/// under the limit withheld the rounds row's advisory" (red). Review r4 (sol):
-/// the waiver's CLOCK condition taken again from the displayed label over every
-/// round (`"clock" in row_labels(row)`) -> "sol r4: a partial round under the
-/// limit supplied the CLOCK label" (red). Restored, green.
+/// Proof (2026-11-28): `clock_judgment`'s partial check off -> "a partial
+/// count was judged on instructions: sol r2 (head), sol r2 (base), Fable r2,
+/// Fable r3 (head not covered)" (red); restored, green.
+/// TLS-130 review r3 (2026-11-26, under TLS-111's advisory; the guards are
+/// unchanged): `partial_count`'s `<not counted>` arm off (`lost = []`) -> "sol
+/// r2 (head): the row does not say why (no `partial`)" (red); its running-%
+/// arm off (`total < 0`) -> "Fable r2: the row does not say why" (red);
+/// `judge`'s coverage arm off -> "Fable r3 (head not covered): the row does not
+/// say why" (red). Each restored, green.
 #[cfg(target_os = "linux")]
 #[test]
-fn speed_cpu_advisory_never_on_a_partial_count() {
+fn speed_a_partial_count_is_never_judged_on_instructions() {
     let py = r#"
 import importlib.machinery, importlib.util, sys
 loader = importlib.machinery.SourceFileLoader("cdo_speed", sys.argv[1])
@@ -5436,28 +5506,35 @@ def build_row(cpu_ratio, ir, cr, head_form, base_form="whole"):
         sys.exit(f"precondition: one judged build row: {rows}")
     return rows[0]
 
-cases = [  # (name, CPU ratio, instructions, clock, head form, base form)
-    ("sol r2 (head)", 1.54, 1.019, 1.298 / 1.54, "atom lost", "whole"),
-    ("sol r2 (base)", 1.54, 1.019, 1.298 / 1.54, "whole", "atom lost"),
-    ("Fable r2", 1.45, 0.985, 0.8648, "short", "whole"),
-    ("Fable r3 (head not covered)", 1.54, 1.019, 1.298 / 1.54, "uncovered", "whole"),
+# (name, CPU ratio, instructions, head form, base form). The clock is chosen so
+# the whole control's cycles per instruction are equal (x1.0): clock = ir / cpu.
+cases = [
+    ("sol r2 (head)", 1.54, 1.019, "atom lost", "whole"),
+    ("sol r2 (base)", 1.54, 1.019, "whole", "atom lost"),
+    ("Fable r2", 1.45, 0.985, "short", "whole"),
+    ("Fable r3 (head not covered)", 1.54, 1.019, "uncovered", "whole"),
 ]
-waived = []
-for name, cpu, ir, cr, hf, bf in cases:
+judged = []
+for name, cpu, ir, hf, bf in cases:
+    cr = ir / cpu
     control = build_row(cpu, ir, cr, "whole")
-    if m.cpu_advisory(control) is None:
-        sys.exit(f"control ({name}): the same numbers from whole counts not waived")
+    cj = m.clock_judgment(control)
+    if not (cj and cj["judged"] and cj["ok"]):
+        sys.exit(f"control ({name}): the same numbers from whole counts not judged on "
+                 f"instructions: {cj}")
     row = build_row(cpu, ir, cr, hf, bf)
     if not row.get("partial"):
         sys.exit(f"{name}: the row does not say why (no `partial`)")
-    if m.cpu_advisory(row) is not None:
-        waived.append(name)
-if waived:
-    sys.exit(f"a partial count waived a FAIL: {', '.join(waived)}")
+    cj = m.clock_judgment(row)
+    if cj is not None and cj["judged"]:
+        judged.append(name)
+if judged:
+    sys.exit(f"a partial count was judged on instructions: {', '.join(judged)}")
 
-# A rounds row (review r3, Fable): head CPU x1.25 in rounds 1 and 3 (over the
-# 1.2 limit), x1.1 in round 2, each explained by a lower clock. A partial count
-# in round 2 (not judged) leaves the advisory; one in round 1 withholds it.
+# A rounds row: head CPU x1.25 in rounds 1 and 3 (over the 1.2 limit), x1.1 in
+# round 2, each from a lower clock alone (cycles per instruction equal). Whole
+# rounds are judged on instructions (control); a partial count in ANY round,
+# one under the limit too, keeps the row's CPU limit.
 def rounds_row(partial_round, spec=((1, 1.25, 1 / 1.25), (2, 1.1, 1 / 1.1),
                                      (3, 1.25, 1 / 1.25))):
     # spec: (round, head CPU and wall ratio, head clock ratio); instructions equal.
@@ -5468,23 +5545,13 @@ def rounds_row(partial_round, spec=((1, 1.25, 1 / 1.25), (2, 1.1, 1 / 1.1),
             r = rec(side, 0, cpu, 1e10, 1.2e10 * cr * cpu / 10, form)
             recs.append(dict(r, call="query", round=rnd))
     return next(r for r in m.judge(recs)[0] if r["call"] == "query")
-if m.cpu_advisory(rounds_row(2)) is None:
-    sys.exit("a partial count in a round under the limit withheld the rounds row's advisory")
-if m.cpu_advisory(rounds_row(1)) is not None:
-    sys.exit("a partial count in an over-limit round waived the rounds row")
-# Review r4 (sol): the CLOCK condition only from whole rounds. Clocks x0.860,
-# x0.865, x0.890: with round 2 whole the median x0.865 is a CLOCK label and the
-# row is waived (control); with round 2 partial the whole rounds' median x0.875
-# is inside the x1.15 band, so no advisory, although the displayed label (all
-# rounds) still reads CLOCK.
-sol_r4 = ((1, 1.25, 0.860), (2, 1.10, 0.865), (3, 1.25, 0.890))
-if m.cpu_advisory(rounds_row(None, sol_r4)) is None:
-    sys.exit("control (sol r4): whole rounds at clocks x0.860/0.865/0.890 not waived")
-row = rounds_row(2, sol_r4)
-if "clock" not in m.row_labels(row):
-    sys.exit("precondition (sol r4): the displayed label reads CLOCK")
-if m.cpu_advisory(row) is not None:
-    sys.exit("sol r4: a partial round under the limit supplied the CLOCK label")
+cj = m.clock_judgment(rounds_row(None))
+if not (cj and cj["judged"] and cj["ok"]):
+    sys.exit(f"control: whole rounds at a lower clock not judged on instructions: {cj}")
+for rnd in (1, 2):
+    cj = m.clock_judgment(rounds_row(rnd))
+    if cj is not None and cj["judged"]:
+        sys.exit(f"a partial count in round {rnd} let the rounds row be judged on instructions")
 
 def parsed(text, events=E):
     p = m.perf_parse(text, events)

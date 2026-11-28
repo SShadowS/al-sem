@@ -315,6 +315,63 @@ not subscribers; `explain` counts subscribers only for operations a routine perf
     reachable today (only `FULL` and `ON_DEMAND` builds carry the inventory's need, and
     both hold the trees), so no test pins it.
 
+### Changed (TLS-168: cdo-speed judges a CLOCK row on its instructions)
+
+- **The decision.** Owner decision q-20261128T044232-d365aaec (2026-11-28), verbatim: "yes,
+  count instructions. When the speed phase is labelled CLOCK (head and base clocks differ),
+  judge it on instructions alone: x0.998 passes, no retry needed. CPU and wall still decide
+  when the clocks match." The case: the batch-5 landing failed its speed phase on prove and
+  the round total (CPU and wall x1.43 and x1.39) with head's clock at x0.700 and x0.711 of
+  base's (1.77 against 2.42 GHz) and instructions x0.998. TLS-111's waiver covered only a
+  CPU-only failure, so the wall failures stood, and a re-land on a calm host was needed.
+- **The rule.** In `scripts/cdo-speed`, a judged row labelled CLOCK (its clock ratio beyond
+  x1.15, either way) is judged on its instruction ratio (the rounds' median, a warm-up row's
+  mean over its passes): at most x1.02 passes, above fails. Its CPU limit does not decide it,
+  nor its wall limit in the rounds. Fewer instructions pass. This replaces TLS-111's narrower
+  CPU-only waiver (`cpu_advisory` and its CPU-at-equal-clocks ratio are removed).
+- **The boundaries.**
+  - Only a row with a whole count that covers its call on both sides of every pair (TLS-130's
+    coverage and partial-count rules) is judged so. Any other CLOCK row keeps its CPU and wall
+    failures, and each says why (`not judged on instructions: a count may be partial: ...`).
+  - A CPI excess never waives: when the cycles per instruction differ beyond x1.15, the row
+    keeps its CPU and wall limits. In the rounds per pair, so one round's excess cannot hide
+    behind the row's median; on a warm-up row on its passes' mean, as its other ratios (its
+    passes are flipped so a position factor cancels in the mean, TLS-65; per pass, the stub's
+    factor read x0.667 and x1.500).
+  - The warm-up's parallel rows (the model build and the test universe): instructions replace
+    their CPU limit, but their wall limit still judges them. Lost parallelism (the same CPU,
+    more wall) shows there, and instructions do not see it. The rounds' calls run on about one
+    thread, so their wall limit gives way too; the decision's own case is a rounds case.
+  - Peak memory keeps its limit always.
+  - The count is user-mode instructions, so a CLOCK row's kernel time is not judged; the
+    verdict prints the CPU ratio it did not judge.
+- **Confirmed.** The owner said yes to these boundaries and to the four choices made for them
+  (q-20261128T122111-e14ba52e), verbatim: "yes to all five, as recommended. (1) parallel rows
+  (model build, test-universe) judge CPU on instructions but keep the x1.6 wall limit; rounds
+  rows drop CPU and wall. (2) kernel time is not judged on a CLOCK row, and the verdict prints
+  the CPU ratio it did not judge. (3) only the upper limit x1.02 applies. (4) either clock
+  direction counts as CLOCK. (5) TLS-111's waiver is replaced. Boundaries as you listed: a
+  whole, covered count only; CPI never waives; memory is always judged."
+- **Output.** The verdict lists every row judged on instructions with the CPU (and a rounds
+  row's wall) ratio it did not judge: `JUDGED ON INSTRUCTIONS (n CLOCK row(s), owner decision
+  ...)`. An instruction failure reads `instructions x1.0300 (over x1.02) on a CLOCK x0.700 row`.
+  speed.json gains `clock_judged`, `clock_decision`, and per row `clock_judgment` (judged or
+  not, why); `advisory` (TLS-111's CPU advisories) is gone. CLAUDE.md's cdo-gate paragraph
+  says the same.
+- **Tests.** `gate_scripts::speed_a_clock_row_is_judged_on_instructions` (rounds): a CLOCK row
+  with equal instructions and CPU and wall failures passes; the same at instructions x1.03
+  fails; a row with no CLOCK label (a CPI excess) fails on CPU and wall; a CLOCK row with a
+  partial count fails, saying why; one round's CPI excess behind the row's medians fails; an
+  uncovered count fails. `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall`
+  (warm-up): the same on the model build, plus its wall limit still judging a CLOCK row.
+  `speed_clock_judgment_takes_no_cpi_excess`, `speed_a_clock_row_needs_covering_counts` and
+  `speed_a_partial_count_is_never_judged_on_instructions` (which calls `clock_judgment` on real
+  `perf stat` rows) follow from TLS-111's and TLS-130's tests. Seven discrimination proofs,
+  each red with its break and green once restored: never judging on instructions, the x1.02
+  limit off, the partial check off, the rounds' CPI on the median instead of per pair, no CPI
+  check on warm-up rows, the warm-up's wall skipped on a judged row, and every row taken as a
+  CLOCK row.
+
 ### Fixed (TLS-163: perf-bounds' batch write check judged the host's cache, not the check)
 
 - **The failure.** `perf_bounds::batch_write_check_is_not_quadratic` timed `check_write_sets`
