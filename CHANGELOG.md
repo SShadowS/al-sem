@@ -2828,6 +2828,21 @@ is not a read, a `TableRelation` target is not a write.
     too, whichever extension declared it (shared model).
   The generated test adds q15 (a table renamed per arm) and q16 (two extensions, either order);
   `review_r14_probes` holds Fable's `n1.al`, `n2.al` and `x2.al`.
+- **Review Fable r15 and the CDO census sample.**
+  - `#pragma implicitwith disable` is read: each object takes the pragma state where it starts,
+    joined with the app's `NoImplicitWith`, so under the pragma a column `V.F` reads the global
+    `V` and a bare name is no host field. A pragma inside an object, or in an `#if` arm before
+    it, leaves the state not known: a new `implicit-with-not-decided` candidate where it
+    matters. Only declared references read implicit `with`.
+  - The 612 dependency `namespace-not-decided` rows on the CDO baseline came from no missing
+    package (the model loads every package): 604 were relations to tables Microsoft moved to
+    Business Foundation, whose Base Application copy (`ObsoleteState = Moved`, its file inside
+    `#if not CLEANSCHEMA27`) has a namespace not known. The lookups now apply the program
+    resolver's "gone" rule before the namespace tiers (one shared definition,
+    `TableScope::retain_live`): a Moved/Removed object gives way to a live one of the name.
+  The generated test adds q17 (a file under the pragma); `review_r15_probes` holds Fable's
+  `i1.al` with restore and inside variants, `review_r15_moved_table` a moved copy and its live
+  twin in two apps.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for

@@ -69,6 +69,12 @@ pub struct ObjectDecl {
     /// ENG-163: the namespaces the file imports in an `#if` arm only, so only
     /// some builds have them (review sol r12, finding 3).
     pub using_namespaces_in_arms: Vec<String>,
+    /// ENG-163 (Fable r15): `#pragma implicitwith disable` in effect for the
+    /// whole object (`Some(true)`: a bare name never binds the host's field,
+    /// as under the app's `NoImplicitWith`), not in effect (`Some(false)`, the
+    /// default), or not known (`None`: an `implicitwith` pragma inside the
+    /// object, or in an `#if` arm before it).
+    pub implicit_with_off: Option<bool>,
     /// ENG-163: parallel to `keys`: the key's member list holds an `#if` group,
     /// or its header is split across arms, or it sits in an arm, so some
     /// builds may declare other members (review sol r11).
@@ -904,6 +910,7 @@ impl ObjectDecl {
             namespace: _,
             using_namespaces,
             using_namespaces_in_arms,
+            implicit_with_off: _,
             keys_conditional,
             dataitem_tables_written,
             origin: _,

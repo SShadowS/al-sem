@@ -80,6 +80,10 @@ pub enum DeclCandidate {
     /// the model merges extensions by the base's name only (review sol r11,
     /// finding 4; card `ENG-163-followup-extension-field-base`).
     ExtensionBaseNotDecided,
+    /// Whether implicit `with` applies is not known: a `#pragma implicitwith`
+    /// switches inside the object, or sits in an `#if` arm before it (Fable
+    /// r15), and the reading differs with and without it.
+    ImplicitWithNotDecided,
 }
 
 impl DeclCandidate {
@@ -101,6 +105,7 @@ impl DeclCandidate {
             DeclCandidate::HostFieldDiffersByArm => "host-field-differs-by-arm",
             DeclCandidate::NamespaceNotDecided => "namespace-not-decided",
             DeclCandidate::ExtensionBaseNotDecided => "extension-base-not-decided",
+            DeclCandidate::ImplicitWithNotDecided => "implicit-with-not-decided",
         }
     }
 }
@@ -195,6 +200,16 @@ impl RefCtx<'_> {
     /// (Fable r13, finding 4; card `ENG-163-followup-visibility-declared-dependencies`).
     fn sees_directly(&self, owner: &str) -> bool {
         self.scope.is_none_or(|s| s.sees_directly(self.app, owner))
+    }
+
+    /// The resolver's "gone" rule (`TableScope::retain_live`, ENG-194): a
+    /// Moved/Removed object gives way to a live one of the name, before the
+    /// namespace tiers (Microsoft's moved Base Application tables beside
+    /// their Business Foundation copies were `namespace-not-decided`).
+    fn retain_live<T>(&self, found: &mut Vec<&T>, id: impl Fn(&T) -> &str) {
+        if let Some(s) = self.scope {
+            s.retain_live(found, id);
+        }
     }
 }
 
@@ -585,6 +600,7 @@ impl<'m> Tables<'m> {
                     .cloned()
                     .unwrap_or_default();
                 all.retain(|t| ctx.sees(&t.app_guid));
+                ctx.retain_live(&mut all, |t| t.id.as_str());
                 let (kept, certain) =
                     by_namespace(&all, |t| self.namespace_of(t), q.as_deref(), ctx);
                 if !certain && !kept.is_empty() {
@@ -595,6 +611,7 @@ impl<'m> Tables<'m> {
             ObjRef::Id(n) => {
                 let mut all = self.by_number.get(n).cloned().unwrap_or_default();
                 all.retain(|t| ctx.sees(&t.app_guid));
+                ctx.retain_live(&mut all, |t| t.id.as_str());
                 all
             }
             ObjRef::Unread(_) => Vec::new(),
@@ -1297,11 +1314,13 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     .cloned()
                     .unwrap_or_default();
                 all.retain(|p| ctx.sees(&p.app_guid));
+                ctx.retain_live(&mut all, |p| p.id.as_str());
                 by_namespace(&all, |p| p.namespace.own.clone(), q.as_deref(), ctx)
             }
             ObjRef::Id(n) => {
                 let mut all = pages_by_number.get(n).cloned().unwrap_or_default();
                 all.retain(|p| ctx.sees(&p.app_guid));
+                ctx.retain_live(&mut all, |p| p.id.as_str());
                 (all, true)
             }
             ObjRef::Unread(_) => (Vec::new(), true),
@@ -1482,6 +1501,11 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         Verdict::Match { .. } if !in_some.is_empty() => {
                             Verdict::Candidate(DeclCandidate::HostFieldDiffersByArm, in_some)
                         }
+                        // A bare name binds the host's field only under
+                        // implicit `with`, which is not known here (Fable r15).
+                        Verdict::Match { .. } if *bare && d.implicit_with_not_known => {
+                            Verdict::Candidate(DeclCandidate::ImplicitWithNotDecided, vec![])
+                        }
                         v => v,
                     }
                 }
@@ -1552,11 +1576,8 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             },
                         }
                     };
-                    // One arm (one source table).
-                    let arm = |look: &Lookup<'m>| -> Verdict {
-                        if d.no_implicit_with {
-                            return var_reading();
-                        }
+                    // One arm (one source table), implicit `with` in effect.
+                    let arm_implicit = |look: &Lookup<'m>| -> Verdict {
                         let hh = host_holds(look, var, ask.incomplete, &ask.unsure, ctx);
                         let host_v = if ask.names_f(var) {
                             ask.judge(look, var, ctx)
@@ -1629,6 +1650,23 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             };
                         }
                         precedence(hh, host_v, shadow, names())
+                    };
+                    // Implicit `with` off (the app's `NoImplicitWith`, or
+                    // `#pragma implicitwith disable`): `V` is never the host's
+                    // field. Not known whether it is (a pragma switching inside
+                    // the object, Fable r15): both readings, which must agree.
+                    let arm = |look: &Lookup<'m>| -> Verdict {
+                        if d.no_implicit_with {
+                            return var_reading();
+                        }
+                        let v = arm_implicit(look);
+                        if d.implicit_with_not_known && v != var_reading() {
+                            return Verdict::Candidate(
+                                DeclCandidate::ImplicitWithNotDecided,
+                                with_globals(lookup_names(&[look])),
+                            );
+                        }
+                        v
                     };
                     match &host {
                         Host::Arms(looks, false) if looks.len() == 1 => arm(&looks[0]),

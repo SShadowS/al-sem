@@ -1999,6 +1999,8 @@ fn answers(
 ///   arm's name: both columns are matches; (q16) two different table
 ///   extensions in `#if`/`#else` sharing a field number (`V` in the first or
 ///   the second): both asks `host-field-differs-by-arm`.
+/// - Fable r15: (q17) a file under `#pragma implicitwith disable`: the
+///   column `V.HasValue` confirms the global's table, never the host's `V`.
 /// - (d) a row confirmed in the completed workspace is still there (confirmed
 ///   or a candidate) with the package missing: nothing the package could
 ///   hold drops a true reference ((c) starts from the loaded answers, (s) from
@@ -2197,6 +2199,17 @@ fn answers(
 /// the same extension again: fails, (q16) with `V` second in every
 /// workspace (6 violations), and `review_r14_probes` (`x2.al`); reverted,
 /// passes.
+///
+/// Review Fable r15 and the CDO census sample (2026-11-28; each break alone,
+/// checked with `grep -c`, reverted; `git diff` shows none left):
+/// DISCRIMINATION P55 (`#pragma implicitwith`): break: the lowerer reads no
+/// `implicitwith` pragma: fails, (q17) the host's `V` confirmed and the
+/// global's row dropped in every workspace (6 violations),
+/// `review_r15_probes` (`i1.al`) and the lowerer test
+/// `implicit_with_pragma_state_per_object`; reverted, passes.
+/// DISCRIMINATION P56 (the "gone" rule): break: `RefCtx::retain_live` keeps
+/// moved copies: `review_r15_moved_table` fails (the live table's relation
+/// is `namespace-not-decided`, the census shape); reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -2943,6 +2956,29 @@ fn generated_workspaces_keep_the_invariants() {
         q10.1,
         f = q10.2
     );
+    // (q17) a file under `#pragma implicitwith disable` (Fable r15, `i1.al`):
+    // a page on a host with a field `V` and a global `V: Record G` reads
+    // `V.HasValue` on the global (a match), never the host's `V` (no row).
+    i += 1;
+    let q17 = (
+        format!("ZIP{i}"),
+        format!("ZIH{i}"),
+        format!("ZIG{i}"),
+        format!("ZV{i}"),
+    );
+    g.table(false, &q17.1, &[q17.3.as_str()]);
+    g.table(false, &q17.2, &["HasValue"]);
+    let n = g.num();
+    g.base_files.push((
+        format!("Q17_{i}.al"),
+        format!(
+            "namespace ZNS;\n\n#pragma implicitwith disable\npage {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{}\";\n}}\n",
+            q17.0,
+            q17.1,
+            q17.2,
+            v = q17.3
+        ),
+    ));
     // (q15) a table renamed per `#if` arm (one id, `ZRA` / `ZRB`; Fable r14
     // finding 1, `n1.al`): a page per arm reads its arm's name, and each
     // column `Rec.Code` is a match, whichever name the lookups indexed.
@@ -3675,6 +3711,15 @@ fn generated_workspaces_keep_the_invariants() {
             bad.push(format!("(q8) {label}: {got:?}, want namespace-not-decided"));
         }
         let arms = Some("host-field-differs-by-arm");
+        // (q17) under `#pragma implicitwith disable`: the global's field.
+        let got = on_f(&q17.2, "HasValue", q17.0.clone());
+        if got != [None] {
+            bad.push(format!("(q17) {label} global: {got:?}, want [None]"));
+        }
+        let got = on_f(&q17.1, &q17.3, q17.0.clone());
+        if !got.is_empty() {
+            bad.push(format!("(q17) {label} host: {got:?}, want no row"));
+        }
         // (q15) a table renamed per arm: both arms' columns are matches.
         let got = on(&q15.1, q15.0.clone());
         if got != [None, None] {
@@ -4358,6 +4403,157 @@ fn review_r14_probes() {
     let p = touches(d.path(), "Y Host", "Other", &[]);
     assert_eq!(by_holder(&p), [hc("C1")], "{p}");
 }
+
+/// The CDO census shape (r15 sample: 604 of 612 `namespace-not-decided`
+/// rows): a table Microsoft moved (Base Application's `"No. Series"`,
+/// `ObsoleteState = Moved`, its file inside `#if not CLEANSCHEMA27`, so its
+/// namespace is not known) beside the live copy in Business Foundation. App
+/// `M` holds the moved copy, app `L` the live one in the same namespace; the
+/// workspace's `TableRelation = "MV Series"` (through `using`) is the live
+/// table's key, never `namespace-not-decided`, and never the moved copy's.
+#[test]
+fn review_r15_moved_table() {
+    const M: &str = "a0a0a0a0-0000-4000-8000-000000000a15";
+    const L: &str = "b1b1b1b1-0000-4000-8000-000000000a15";
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    std::fs::write(
+        d.path().join("app.json"),
+        format!(
+            r#"{{"id":"16316316-0000-4000-8000-000000000f15","name":"R15 Moved","publisher":"DR","version":"1.0.0.0","runtime":"14.0","target":"OnPrem",
+            "dependencies":[{{"id":"{M}","name":"M","publisher":"probe","version":"1.0.0.0"}},{{"id":"{L}","name":"L","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        d.path().join("src/W.al"),
+        "namespace Ws;\n\nusing Mv.Ns;\n\ntable 50610 \"W Rel\"\n{\n    fields { field(1; R; Code[20]) { TableRelation = \"MV Series\"; } }\n    keys { key(PK; R) { } }\n}\n",
+    )
+    .unwrap();
+    let m_src = format!(
+        "#if not CLEANX\nnamespace Mv.Ns;\n\ntable 50600 \"MV Series\"\n{{\n    ObsoleteState = Moved;\n    MovedTo = '{L}';\n    fields {{ field(1; Code; Code[20]) {{ }} }}\n    keys {{ key(PK; Code) {{ }} }}\n}}\n#endif\n"
+    );
+    let l_src = "namespace Mv.Ns;\n\ntable 50600 \"MV Series\"\n{\n    fields { field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n";
+    let table = |props: &str| {
+        format!(
+            r#"{{"Id":50600,"Name":"MV Series","Properties":[{props}],"Fields":[{{"Id":1,"Name":"Code","TypeDefinition":{{"Name":"Code"}}}}]}}"#
+        )
+    };
+    let m_symbols = format!(
+        r#"{{"RuntimeVersion":"14.0","Namespaces":[{{"Name":"Mv.Ns","Tables":[{}]}}],"AppId":"{M}","Name":"M","Publisher":"probe","Version":"1.0.0.0"}}"#,
+        table(r#"{"Name":"ObsoleteState","Value":"Moved"}"#)
+    );
+    let l_symbols = format!(
+        r#"{{"RuntimeVersion":"14.0","Namespaces":[{{"Name":"Mv.Ns","Tables":[{}]}}],"AppId":"{L}","Name":"L","Publisher":"probe","Version":"1.0.0.0"}}"#,
+        table("")
+    );
+    let pk = d.path().join(".alpackages");
+    crate::symbol_app::write_source_app(
+        &pk.join("probe_L_1.0.0.0.app"),
+        L,
+        "L",
+        "1.0.0.0",
+        &l_symbols,
+        &[("src/L.al", l_src)],
+        "",
+    );
+    crate::symbol_app::write_source_app(
+        &pk.join("probe_M_1.0.0.0.app"),
+        M,
+        "M",
+        "1.0.0.0",
+        &m_symbols,
+        &[("src/M.al", &m_src)],
+        &format!(
+            r#"<Dependencies><Dependency Id="{L}" Name="L" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies>"#
+        ),
+    );
+    let live = format!("{L}/table/50600");
+    let moved = format!("{M}/table/50600");
+    let p = touches(d.path(), &live, "Code", &[]);
+    let got = r12_rows(&p);
+    assert!(
+        got.iter()
+            .any(|x| x.1 == "R" && x.2 == "table-relation-target" && x.3.is_empty()),
+        "the live table's key is the relation's field: {got:?}"
+    );
+    let p = touches(d.path(), &moved, "Code", &[]);
+    assert!(
+        r12_rows(&p).iter().all(|x| x.1 != "R"),
+        "the moved copy is never the relation's table: {p}"
+    );
+}
+
+/// Fable r15's probe `i1.al` (`#pragma implicitwith disable`; alc 18.0.41
+/// compiles it, AL0132 without the pragma): `Pic` is the global, so the
+/// column `Pic.Zed` confirms `"I Glob".Zed` and gives the host's `Pic` no row;
+/// a bare `Code` under the pragma is no host field either. With the pragma
+/// restored before the page, implicit `with` is back (the host binds). With a
+/// pragma inside the page, which reading applies is not known: a candidate.
+#[test]
+fn review_r15_probes() {
+    let by_holder = |p: &Value| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> =
+            r12_rows(p).into_iter().map(|(_, h, _, c)| (h, c)).collect();
+        v.sort();
+        v
+    };
+    let m = |h: &str| (h.to_string(), String::new());
+    let d = r12_ws(&[("i1.al", R15_I1)]);
+    let p = touches(d.path(), "I Glob", "Zed", &[]);
+    assert_eq!(by_holder(&p), [m("C1")], "{p}");
+    let p = touches(d.path(), "I Host", "Pic", &[]);
+    assert!(by_holder(&p).is_empty(), "{p}");
+    let p = touches(d.path(), "I Host", "Code", &[]);
+    assert!(
+        by_holder(&p).iter().all(|(h, _)| h != "C2"),
+        "a bare name under the pragma: {p}"
+    );
+    // Restored before the page: implicit `with` again (the host field binds;
+    // the column then names no field of `"I Glob"`).
+    let restored = R15_I1.replacen("page 50102", "#pragma implicitwith restore\npage 50102", 1);
+    assert_ne!(restored, R15_I1, "fixture: the restore is placed");
+    let d = r12_ws(&[("i1.al", &restored)]);
+    let p = touches(d.path(), "I Host", "Pic", &[]);
+    assert_eq!(by_holder(&p), [m("C1")], "restored: {p}");
+    let p = touches(d.path(), "I Glob", "Zed", &[]);
+    assert!(by_holder(&p).is_empty(), "restored: {p}");
+    // A pragma inside the page: not known which reading applies.
+    let inside = R15_I1.replacen(
+        "    var\n        Pic",
+        "#pragma implicitwith restore\n    var\n        Pic",
+        1,
+    );
+    assert_ne!(inside, R15_I1, "fixture: the inner pragma is placed");
+    let d = r12_ws(&[("i1.al", &inside)]);
+    let p = touches(d.path(), "I Glob", "Zed", &[]);
+    assert_eq!(
+        by_holder(&p),
+        [("C1".to_string(), "implicit-with-not-decided".to_string())],
+        "inside: {p}"
+    );
+}
+
+/// Fable r15's probe `i1.al`, with a bare column `C2` added.
+const R15_I1: &str = r#"#pragma implicitwith disable
+table 50100 "I Host"
+{
+    fields { field(1; Code; Code[20]) { } field(2; Pic; Media) { } }
+    keys { key(PK; Code) { } }
+}
+table 50101 "I Glob"
+{
+    fields { field(1; Code; Code[20]) { } field(2; Zed; Boolean) { } }
+    keys { key(PK; Code) { } }
+}
+page 50102 "I Page"
+{
+    SourceTable = "I Host";
+    layout { area(Content) { field(C1; Pic.Zed) { } field(C2; Code) { } } }
+    var
+        Pic: Record "I Glob";
+}
+"#;
 
 /// Fable r14's probe `n1.al`.
 const R14_N1: &str = r#"#if X

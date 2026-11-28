@@ -77,6 +77,12 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
         o.using_namespaces.clone_from(&usings.0);
         o.using_namespaces_in_arms.clone_from(&usings.1);
     }
+    // ... and the `#pragma implicitwith` state over each object (Fable r15).
+    let mut pragmas = Vec::new();
+    implicit_with_pragmas(root, source, false, &mut pragmas);
+    for o in &mut objects {
+        o.implicit_with_off = implicit_with_over(&pragmas, o.origin.byte());
+    }
     ir.mark_conditional_vars(CONDITIONAL_VARS.with(|v| std::mem::take(&mut *v.borrow_mut())));
     let comments = collect_comments(root, source);
     attach_docs(&mut objects, &comments, source);
@@ -345,6 +351,66 @@ fn file_usings(root: RawNode, source: &str, in_arm: bool, out: &mut (Vec<String>
             file_usings(child, source, true, out);
         }
     }
+}
+
+/// One `#pragma implicitwith …` line: its byte offset, `Some(true)` for
+/// `disable`, `Some(false)` for `restore`, `None` for anything else; and
+/// whether it sits in an `#if` arm (only some builds run it).
+struct ImplicitWithPragma {
+    at: usize,
+    off: Option<bool>,
+    in_arm: bool,
+}
+
+/// Every `#pragma implicitwith` in the file, in document order. The grammar
+/// places a `pragma` node at the top level or inside an object.
+fn implicit_with_pragmas(
+    node: RawNode,
+    source: &str,
+    in_arm: bool,
+    out: &mut Vec<ImplicitWithPragma>,
+) {
+    for c in node.named_children() {
+        if c.kind() == RawKind::Pragma {
+            let words: Vec<String> = c
+                .text(source)
+                .split_whitespace()
+                .map(str::to_ascii_lowercase)
+                .collect();
+            if words.get(1).map(String::as_str) == Some("implicitwith") {
+                let off = match words.get(2).map(String::as_str) {
+                    Some("disable") => Some(true),
+                    Some("restore") => Some(false),
+                    _ => None,
+                };
+                out.push(ImplicitWithPragma {
+                    at: c.byte_range().start,
+                    off,
+                    in_arm,
+                });
+            }
+        } else {
+            implicit_with_pragmas(c, source, in_arm || is_preproc_wrapper(c), out);
+        }
+    }
+}
+
+/// The `implicitwith` state over an object spanning `span`: the last pragma
+/// before it decides (`Some(false)` with none). That pragma in an `#if` arm,
+/// or naming no known state, or a pragma inside the object, leaves it not
+/// known (`None`).
+fn implicit_with_over(
+    pragmas: &[ImplicitWithPragma],
+    span: std::ops::Range<usize>,
+) -> Option<bool> {
+    if pragmas.iter().any(|p| span.contains(&p.at)) {
+        return None;
+    }
+    let mut state = Some(false);
+    for p in pragmas.iter().filter(|p| p.at < span.start) {
+        state = if p.in_arm { None } else { p.off };
+    }
+    state
 }
 
 /// Walk for top-level object declarations, descending namespaces and preproc
@@ -763,6 +829,7 @@ fn lower_object(
         namespace: Some(String::new()),
         using_namespaces: Vec::new(),
         using_namespaces_in_arms: Vec::new(),
+        implicit_with_off: Some(false),
         keys_conditional,
         implements,
         interface_extends,

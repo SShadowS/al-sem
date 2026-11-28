@@ -211,9 +211,8 @@ impl<'a> SymbolTable<'a> {
             .map(|&i| &self.objects[i])
             .filter(|o| self.sees(from, &o.app_guid))
             .collect();
-        let gone = |o: &ModelObject| self.scope.is_some_and(|s| s.gone.contains(&o.id));
-        if found.iter().any(|o| !gone(o)) {
-            found.retain(|o| !gone(o));
+        if let Some(s) = self.scope {
+            s.retain_live(&mut found, |o| o.id.as_str());
         }
         found
     }
@@ -281,12 +280,11 @@ impl<'a> SymbolTable<'a> {
         mut found: Vec<&'t ModelTable>,
         own: Option<&str>,
     ) -> Option<&'t ModelTable> {
-        let gone = |t: &ModelTable| self.scope.is_some_and(|s| s.gone.contains(&t.id));
         if found.iter().any(|t| !t.is_extension_stub) {
             found.retain(|t| !t.is_extension_stub);
         }
-        if found.iter().any(|t| !gone(t)) {
-            found.retain(|t| !gone(t));
+        if let Some(s) = self.scope {
+            s.retain_live(&mut found, |t| t.id.as_str());
         }
         // One table can have several rows (an `#if`-split declaration), not
         // always adjacent: the first row of each id stands for it.
@@ -415,6 +413,17 @@ impl TableScope {
             visible,
             gone,
             direct,
+        }
+    }
+
+    /// ENG-194's "gone" rule, the one definition its readers share (the
+    /// resolver's name lookups, ENG-163's declared references): a table or
+    /// object declared `ObsoleteState = Moved`/`Removed` gives way to a live
+    /// one of the name, so when any of `found` is live the gone ones are
+    /// dropped; when all are gone, all stay. `id`: each one's model id.
+    pub fn retain_live<T: ?Sized>(&self, found: &mut Vec<&T>, id: impl Fn(&T) -> &str) {
+        if found.iter().any(|x| !self.gone.contains(id(x))) {
+            found.retain(|x| !self.gone.contains(id(x)));
         }
     }
 

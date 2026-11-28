@@ -180,10 +180,18 @@ pub struct ModelDeclaredRefs {
     /// Shared: the session's row cache and every model of an unchanged file hold
     /// the same rows (the byte census found four copies before).
     pub rows: std::sync::Arc<ModelDeclRows>,
-    /// The declaring app lists `NoImplicitWith` (spec §4.2.4, N1): a bare column
-    /// name never binds to `Rec`. Set per assembly from the app, outside the
-    /// shared rows.
+    /// The declaring app lists `NoImplicitWith` (spec §4.2.4, N1), or the
+    /// object sits under `#pragma implicitwith disable` (Fable r15): a bare
+    /// column name never binds to `Rec`. Set per assembly from the app and the
+    /// pragma, outside the shared rows.
     pub no_implicit_with: bool,
+    /// The object's `#pragma implicitwith` state, from its file
+    /// (`ObjectDecl::implicit_with_off`; `None`: not known).
+    pub pragma_implicit_with_off: Option<bool>,
+    /// Whether implicit `with` is in effect is not known (a pragma switching
+    /// inside the object, or in an `#if` arm before it) and the app does not
+    /// turn it off: a reading it decides is a candidate.
+    pub implicit_with_not_known: bool,
 }
 
 /// The table of each global (or dataitem) a `Variable` row's variable may be:
@@ -1569,6 +1577,8 @@ fn project_declared_refs(
             host_absent: o.host_table_absent,
         }),
         no_implicit_with: false,
+        pragma_implicit_with_off: o.implicit_with_off,
+        implicit_with_not_known: false,
     }))
 }
 
@@ -1586,8 +1596,11 @@ fn settle_object_rows(
 }
 
 /// ENG-163: set each object's [`ModelDeclaredRefs::no_implicit_with`] from its
-/// app's manifest (`app.json` `features`, a dependency's `<Features>`). Every
-/// assembly sets it again on every object, so a row reused from the session's row
+/// app's manifest (`app.json` `features`, a dependency's `<Features>`) joined
+/// with its file's `#pragma implicitwith` state (Fable r15), and
+/// [`ModelDeclaredRefs::implicit_with_not_known`] where the pragma state is
+/// not known and the app does not turn implicit `with` off. Every assembly
+/// sets them again on every object, so a row reused from the session's row
 /// cache never keeps an older value.
 fn mark_no_implicit_with(
     ws: &mut ModelEntities,
@@ -1602,7 +1615,9 @@ fn mark_no_implicit_with(
         .collect();
     for o in &mut ws.objects {
         if let Some(d) = o.declared_refs.as_deref_mut() {
-            d.no_implicit_with = apps.contains(&o.app_guid.to_ascii_lowercase());
+            let app_off = apps.contains(&o.app_guid.to_ascii_lowercase());
+            d.no_implicit_with = app_off || d.pragma_implicit_with_off == Some(true);
+            d.implicit_with_not_known = !app_off && d.pragma_implicit_with_off.is_none();
         }
     }
 }

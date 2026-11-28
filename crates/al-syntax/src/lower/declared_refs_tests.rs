@@ -889,6 +889,46 @@ table 50100 T
     assert_eq!(in_arm.objects[0].namespace, None, "a namespace in an arm");
 }
 
+/// Fable r15: `#pragma implicitwith disable` / `restore` decide each object's
+/// implicit-`with` state where it starts; a pragma inside an object, or in an
+/// `#if` arm before it, leaves it not known.
+#[test]
+fn implicit_with_pragma_state_per_object() {
+    let src = r#"table 50100 A { }
+#pragma implicitwith disable
+table 50101 B { }
+#pragma implicitwith restore
+table 50102 C { }
+page 50103 D
+{
+#pragma implicitwith disable
+}
+#if X
+#pragma implicitwith disable
+#endif
+table 50104 E { }
+#pragma implicitwith disable
+table 50105 F { }
+"#;
+    let af = parse(src);
+    let got: Vec<(String, Option<bool>)> = af
+        .objects
+        .iter()
+        .map(|o| (o.name.clone(), o.implicit_with_off))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("A".to_string(), Some(false)),
+            ("B".to_string(), Some(true)),
+            ("C".to_string(), Some(false)),
+            ("D".to_string(), None),
+            ("E".to_string(), None),
+            ("F".to_string(), Some(true)),
+        ]
+    );
+}
+
 /// Review sol r11, matrix check d1: a qualified dataitem table gives the
 /// grammar one `table_name` per segment; the table is the name, never the
 /// namespace, and the declared-reference text keeps the qualifier.
