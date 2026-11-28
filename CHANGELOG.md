@@ -2780,7 +2780,10 @@ is not a read, a `TableRelation` target is not a write.
     longer confirms through a direct `Rec.X`: `extension-base-not-decided`.
   - App visibility: a table, page or extension field of an app outside the referring app's
     dependency closure is never the one named, before the namespace tiers
-    (`Model::table_scope`, from the program build's `TableScope`).
+    (`Model::table_scope`, from the program build's `TableScope`). `dependency_cases` moves with
+    it: a dependency page whose `SourceTable` the workspace also declares now binds its own app's
+    table (a match there), not `table-ambiguous` (observed: the old expectation failed with only
+    that row gone).
   - A `using` inside an `#if` arm: when the builds with and without it take different objects,
     `namespace-not-decided` (`ObjectDecl::using_namespaces_in_arms`).
   - A split field header: every arm's name is a conditional field, so a name only a later arm
