@@ -1141,7 +1141,8 @@ fn walk_tables(
 /// r3 E1: whether call site `cs_id` of `r` passes argument `arg` by value: every
 /// routine it reaches takes that parameter by value, or, reaching none, the
 /// resolver classified it as a platform method that the compiler's table says
-/// takes that argument by value, for every type
+/// takes that argument by value (`may_write_arg`, the value view: every argument these frames
+/// bind is a Boolean, Integer, Option or Enum, copied into any non-`var` parameter; ENG-139)
 /// ([`platform_writes`](crate::program::resolve::platform_writes), ENG-135; it
 /// replaced ENG-30's Text/Code read-only list and the `Evaluate`/`Clear` pair). A
 /// call the resolver did not resolve may write it.

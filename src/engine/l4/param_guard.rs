@@ -186,6 +186,8 @@ pub(crate) fn frame_guards_over<'a>(
                     _ => "",
                 })
                 .unwrap_or_default();
+            // The value view (ENG-139): a guard parameter is a by-value Boolean, copied into any
+            // non-`var` parameter.
             return !crate::program::resolve::platform_writes::may_write_arg(callee, arg);
         }
         targets.iter().all(|to| {
