@@ -18,8 +18,8 @@ use crate::program::str_pool::SharedStr;
 
 /// Typed result of parsing an `[EventSubscriber(…)]` attribute's positional args.
 ///
-/// All string fields are lowercased and unquoted.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// All string fields are lowercased and unquoted, but `element_text`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedSubscriberArgs {
     /// Publisher object type, lowercased (e.g. `"codeunit"`).
     pub publisher_object_type: SharedStr,
@@ -36,6 +36,34 @@ pub struct ParsedSubscriberArgs {
     pub element: Option<SharedStr>,
     pub skip_on_missing_license: bool,
     pub skip_on_missing_permission: bool,
+    /// The element as the attribute writes it (unquoted, not folded), for
+    /// display (`alsem events table`). Never compared: two readings that
+    /// spell one field differently are one subscription (`PartialEq` leaves
+    /// it out). `None` with `element` (or not readable).
+    pub element_text: Option<SharedStr>,
+}
+
+impl PartialEq for ParsedSubscriberArgs {
+    fn eq(&self, other: &Self) -> bool {
+        // `element_text` is display only (its doc).
+        let ParsedSubscriberArgs {
+            publisher_object_type,
+            publisher_name,
+            publisher_id,
+            event_name,
+            element,
+            skip_on_missing_license,
+            skip_on_missing_permission,
+            element_text: _,
+        } = self;
+        *publisher_object_type == other.publisher_object_type
+            && *publisher_name == other.publisher_name
+            && *publisher_id == other.publisher_id
+            && *event_name == other.event_name
+            && *element == other.element
+            && *skip_on_missing_license == other.skip_on_missing_license
+            && *skip_on_missing_permission == other.skip_on_missing_permission
+    }
 }
 
 /// Parse `[EventSubscriber(ObjectType::Codeunit, Codeunit::"Pub", 'OnAfterX',
@@ -110,6 +138,17 @@ pub fn read_event_subscriber_ir(attr: &AttributeIr, ir: &Ir) -> ParsedSubscriber
         }
         None => None,
     });
+    // The element as written (display only): unquoted, not folded.
+    let element_text = element
+        .as_deref()
+        .filter(|e| *e != UNREADABLE_ELEMENT)
+        .and_then(|_| arg(3))
+        .and_then(|id| match &ir.expr(id).kind {
+            ExprKind::Literal(Literal::Text(s))
+            | ExprKind::Identifier(s)
+            | ExprKind::QuotedIdentifier(s) => Some(strip_al_string(s).to_string()),
+            _ => None,
+        });
 
     // Arg 4 (optional): skip_on_missing_license; absent → false.
     let skip_on_missing_license = attr
@@ -131,6 +170,7 @@ pub fn read_event_subscriber_ir(attr: &AttributeIr, ir: &Ir) -> ParsedSubscriber
         element: element.map(SharedStr::from),
         skip_on_missing_license,
         skip_on_missing_permission,
+        element_text: element_text.map(SharedStr::from),
     }
 }
 
@@ -510,6 +550,7 @@ mod tests {
                 element: None,
                 skip_on_missing_license: true,
                 skip_on_missing_permission: false,
+                element_text: None,
             })
         );
     }
@@ -527,6 +568,38 @@ mod tests {
         let attr = &af.objects[0].routines[0].attributes_parsed[0];
         let result = parse_event_subscriber_ir(attr, &af.ir).expect("should parse");
         assert_eq!(result.element, Some("myelement".into()));
+        // ENG-167: the display copy keeps the attribute's spelling.
+        assert_eq!(result.element_text, Some("MyElement".into()));
+    }
+
+    /// ENG-167: `element_text` is display only. Two readings that spell one
+    /// field differently are one subscription (the `#if` readings merge on
+    /// equality).
+    ///
+    /// DISCRIMINATION (2026-11-25): comparing `element_text` in `PartialEq`
+    /// fails it.
+    #[test]
+    fn element_text_is_not_compared() {
+        let a = ParsedSubscriberArgs {
+            publisher_object_type: "table".into(),
+            publisher_name: "t".into(),
+            publisher_id: None,
+            event_name: "onaftervalidateevent".into(),
+            element: Some("no.".into()),
+            skip_on_missing_license: false,
+            skip_on_missing_permission: false,
+            element_text: Some("No.".into()),
+        };
+        let b = ParsedSubscriberArgs {
+            element_text: Some("NO.".into()),
+            ..a.clone()
+        };
+        assert_eq!(a, b);
+        let c = ParsedSubscriberArgs {
+            element: Some("name".into()),
+            ..a.clone()
+        };
+        assert_ne!(a, c, "the folded element is still compared");
     }
 
     #[test]
@@ -679,6 +752,7 @@ mod tests {
                 element: None,
                 skip_on_missing_license: false,
                 skip_on_missing_permission: false,
+                element_text: None,
             }),
             "the subscriber must still be registered despite the inline comment"
         );

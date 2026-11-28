@@ -1426,6 +1426,7 @@ pub(crate) mod test_fixtures {
                 element: Some("no.".into()),
                 skip_on_missing_license: true,
                 skip_on_missing_permission: false,
+                element_text: Some("No.".into()),
             }],
             subscriber_instance_manual: true,
             publisher_kind: Some(PublisherKind::Business),

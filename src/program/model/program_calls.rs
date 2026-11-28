@@ -579,6 +579,7 @@ fn attach_program_calls_with(
             &program.body().ctx,
             &rows.workspace,
             &rows.row_nodes,
+            rows.table_events,
         )
     };
     if crate::engine::census::enabled() {
@@ -1170,6 +1171,7 @@ pub fn cross_app_event_graph_after(
             &body.ctx,
             &a.rows.workspace,
             &a.rows.row_nodes,
+            false,
         )
         .graph,
     )

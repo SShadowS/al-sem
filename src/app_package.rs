@@ -107,6 +107,11 @@ pub struct ExternalMethod {
     pub signature: String,
     /// True when the method is marked `local` in the source.
     pub is_local: bool,
+    /// An `[EventSubscriber]`'s first four arguments as the symbols write
+    /// them (`Codeunit`, `2000000002`, `OnDatabaseDelete`, element or empty).
+    /// Only a non-local subscriber is in a symbol file (alc 18.0.41 leaves
+    /// local methods out).
+    pub subscribes_to: Option<[String; 4]>,
 }
 
 /// An object (codeunit, table, etc.) from an external app.
@@ -119,6 +124,9 @@ pub struct ExternalObject {
     /// objects; we accept those verbatim — the wrapper compares as i64.
     pub id: i64,
     pub methods: Vec<ExternalMethod>,
+    /// A codeunit's `EventSubscriberInstance = Manual` (its object property
+    /// in the symbols): its subscribers run only while bound.
+    pub subscriber_instance_manual: bool,
 }
 
 /// Parsed contents of a .app package.
@@ -178,6 +186,9 @@ struct SymbolObject {
     id: i64,
     #[serde(default)]
     methods: Vec<SymbolMethod>,
+    /// Object properties (`EventSubscriberInstance = Manual` on a codeunit).
+    #[serde(default)]
+    properties: Option<Vec<SymbolMethodProperty>>,
     /// Nested objects inside a namespace block. Top-level SymbolReference
     /// also has Namespaces, but in BC 24+ codeunits/tables/etc. are nested
     /// inside namespace nodes. This field allows walking that tree.
@@ -276,6 +287,15 @@ struct SymbolSubtype {
 #[serde(rename_all = "PascalCase")]
 struct SymbolMethodAttribute {
     name: String,
+    #[serde(default)]
+    arguments: Vec<SymbolAttributeArgument>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct SymbolAttributeArgument {
+    #[serde(default)]
+    value: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -538,12 +558,17 @@ fn push_objects(objs: Vec<SymbolObject>, object_type: ObjectType, out: &mut Vec<
             .into_iter()
             .map(|m| build_external_method(m, &obj.name))
             .collect();
+        let subscriber_instance_manual = obj.properties.iter().flatten().any(|p| {
+            p.name == "EventSubscriberInstance"
+                && p.value.as_ref().and_then(|v| v.as_str()) == Some("Manual")
+        });
 
         out.push(ExternalObject {
             name: obj.name,
             object_type,
             id: obj.id,
             methods,
+            subscriber_instance_manual,
         });
     }
 }
@@ -558,11 +583,25 @@ fn build_external_method(m: SymbolMethod, _owner: &str) -> ExternalMethod {
                 .unwrap_or(false)
     });
     let signature = format_signature(&m.name, &m.parameters, m.return_type.as_ref(), is_local);
+    let subscribes_to = m
+        .attributes
+        .iter()
+        .find(|a| a.name == "EventSubscriber")
+        .and_then(|a| {
+            let arg = |i: usize| -> Option<String> {
+                a.arguments.get(i)?.value.as_ref().map(|v| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+            };
+            Some([arg(0)?, arg(1)?, arg(2)?, arg(3).unwrap_or_default()])
+        });
     ExternalMethod {
         name: m.name,
         kind,
         signature,
         is_local,
+        subscribes_to,
     }
 }
 

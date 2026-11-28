@@ -772,7 +772,11 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         background_starts,
         loaded_only_tables,
     } = &**calls;
-    let ProgramEvents { graph, census } = &**events;
+    let ProgramEvents {
+        graph,
+        census,
+        table_events,
+    } = &**events;
     let EventGraph {
         events: event_symbols,
         edges: event_edges,
@@ -806,6 +810,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Seq("events.graph.events", Box::new(&event_symbols[..])),
         Part::Seq("events.graph.edges", Box::new(&event_edges[..])),
         Part::Text(Box::new(move |w| writeln!(w, "{census:#?}"))),
+        Part::Text(Box::new(move |w| writeln!(w, "{table_events:#?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{page_ui_blocked:?}"))),
         Part::Text(Box::new(move |w| {
             writeln!(

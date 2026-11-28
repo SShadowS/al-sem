@@ -18,6 +18,7 @@ pub mod event_param_temp;
 pub mod events;
 pub mod extension_fields;
 pub mod flow_fields;
+pub mod global_triggers;
 pub mod holder_key;
 pub mod ix;
 pub mod platform_natives;
@@ -28,6 +29,7 @@ pub mod recref_alias;
 pub mod role;
 pub mod row_cache;
 pub mod symbol_table;
+pub mod table_events;
 pub mod taxonomy;
 pub mod workspace;
 

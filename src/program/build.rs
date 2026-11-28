@@ -2923,6 +2923,7 @@ codeunit 50301 "Preproc Dup Sig"
             element: None,
             skip_on_missing_license,
             skip_on_missing_permission: false,
+            element_text: None,
         }
     }
 

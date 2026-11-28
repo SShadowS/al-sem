@@ -74,6 +74,10 @@ pub const SERVED_COMMANDS: &[&str] = &[
     // binary: main 34-50 s, up 13-43 s, no fill and no eviction counted).
     "impact",
     "impact-up",
+    // `alsem events table` (ENG-167): the model's table-event inventory
+    // (`pin_needs` widens the revision with `table_events` once). Left out,
+    // every warm ask built a model of its own.
+    "events table",
 ];
 
 /// The most roots one effects read memoizes as witnesses

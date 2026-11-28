@@ -191,6 +191,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "alsem_digest",
     "alsem_query_effects",
     "alsem_query_touches",
+    "alsem_events_table",
     "alsem_tests",
     "alsem_impact",
     "alsem_status",
@@ -521,6 +522,26 @@ pub fn tool_list() -> Vec<Value> {
                     ("deterministic", deterministic()),
                 ],
                 &["table"],
+                true,
+            ),
+        ),
+        tool(
+            "alsem_events_table",
+            "What runs when a table's record is inserted, modified, deleted or renamed, or one of its fields validated, for one or more tables (`tables`: numbers, names or internal ids) in one call: the OnBefore/OnAfter<Op>Event subscribers (manual `EventSubscriberInstance = Manual` ones labelled: they run only while bound), the table's own and its table extensions' triggers (they run only with RunTrigger true), and the global database triggers (codeunit 2000000002 \"Global Triggers\" and the Base Application's codeunit 49 re-publication: on, conditional on run-time setup, off or unknown, with the setup subscribers that decide it and the subscribers that run; when on they run on every non-temporary write, RunTrigger false included). Searched: the workspace and every dependency whose source is loaded, also its subscribers to tables the workspace never writes; a symbol-only app's public subscribers from its symbols. Each operation's answer is `runs`, `unknown` (an [EventSubscriber] the engine could not read may be one), `conditional` (only manual subscribers of that table's event, or ones under an #if arm the app's app.json preprocessorSymbols do not compile or cannot decide; an arm they compile runs, labelled \"under #if X\") or `none-observed`, decided by the table's own code (and a global trigger that is on); a global trigger that depends on run-time setup is not repeated per operation: it is listed once per answer in its own section (\"Conditional — may run depending on runtime setup\", JSON `conditional`, with its setups, runners, reasons and the tables and operations it applies to, or every table), each operation referring to it (marked `(+c1)` in the header line). Every answer names what was not searched (symbol-only apps' local subscribers, missing packages, apps not loaded): none-observed is not a proof for those. Default (`format: human`): per table a header line with each operation's answer, then the code per operation with its location; about 20 KB per table of a Base Application table (most of it the validate fields), a few hundred bytes for a small one. Lines are 1-based. Dependency code: every subscriber and trigger in a dependency whose source is loaded, with its app and file. Ask for more: `format: json` (schema al-sem.table-events/2, every row with its model routine id; about 80 KB per Base Application table, so a file). Next: alsem_explain on a subscriber or trigger for what it does; alsem_query_touches for who writes the table. Returns the exact `alsem events table` stdout.",
+            schema(
+                vec![
+                    (
+                        "tables",
+                        string_array(
+                            "The tables: each a number, a name or an internal id (`{app guid}/table/{n}`).",
+                        ),
+                    ),
+                    (
+                        "format",
+                        json!({"type": "string", "enum": ["human", "json"], "description": "Output format (default human)."}),
+                    ),
+                ],
+                &["tables"],
                 true,
             ),
         ),
@@ -1098,6 +1119,17 @@ fn parse_known(tool: &'static str, a: &Args<'_>, defaults: &Defaults) -> Result<
                 v.opt("schema", &n.to_string());
             }
             v.switch("deterministic", a.flag("deterministic")?);
+            v
+        }
+        "alsem_events_table" => {
+            let mut v = Argv::new(&["events", "table"], &workspace);
+            for t in a.strings("tables")?.unwrap_or_default() {
+                v.opt("table", t);
+            }
+            v.opt(
+                "format",
+                &a.enumerated("format", &["human", "json"], "human")?,
+            );
             v
         }
         "alsem_tests" => {

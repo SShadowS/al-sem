@@ -1,0 +1,13 @@
+{
+  "id": "e1670000-0000-0000-0000-0000000000b2",
+  "name": "TE Lookalike Ws",
+  "publisher": "probe",
+  "version": "1.0.0.0",
+  "platform": "28.0.0.0",
+  "runtime": "16.0",
+  "target": "Cloud",
+  "idRanges": [{ "from": 50710, "to": 50799 }],
+  "dependencies": [
+    { "id": "e1670000-0000-0000-0000-0000000000b1", "name": "TE Lookalike", "publisher": "probe", "version": "1.0.0.0" }
+  ]
+}

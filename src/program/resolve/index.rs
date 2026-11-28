@@ -1954,6 +1954,7 @@ mod tests {
             element: None,
             skip_on_missing_license: false,
             skip_on_missing_permission: false,
+            element_text: None,
         }
     }
 
@@ -3926,6 +3927,7 @@ mod tests {
             publisher_id: Some(50030),
             event_name: event.into(),
             element: None,
+            element_text: None,
             skip_on_missing_license: false,
             skip_on_missing_permission: false,
         }

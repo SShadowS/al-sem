@@ -585,12 +585,20 @@ part). The pieces:
   RSS on CDO after one ask of each kind, ~6.0 GB with stage 5b's cone and tree stores after
   an edit (budget 8 GiB cross-app, 6 GiB under `--low-mem`, 2 GiB single-app). `--low-mem` (on
   `engine-host` and `mcp`) keeps no dependency syntax trees between revisions: ~3.7 GB, and
-  a declaration-level (S) refresh costs +1.2–1.4 s to parse them again. Run the session
+  a declaration-level (S) refresh costs +1.2–1.4 s to parse them again. After an `events
+  table` ask, every refresh costs +~3 s (the inventory parses the dependency trees again;
+  they are not kept; ENG-167, one run of each kind on 2026-11-27). Run the session
   tests in both modes (`program::session::workspace::tests::{default_mode,low_mem}`).
 The installed copy used by Claude Code is `~/.al-sem/bin/alsem` (registered as the `alsem`
 MCP server); it does not update itself — rebuild and copy it after the server changes.
 
 **Rules that live in modules** (find the files by name; the code is the tour):
+- `src/program/model/global_triggers.rs` is the ONE decider for "does the global database
+  trigger run for table T on insert/modify/delete/rename" (`alsem events table` and ENG-201's
+  explain/prove/query effects read it). Its inventory (`src/program/model/table_events.rs`,
+  `model.events.tables()`) is built only under the declared need `ViewNeeds::table_events`;
+  reading it without the need panics. `alsem events table <ws> --table T…` (MCP
+  `alsem_events_table`) answers what runs on a table's record operations.
 - `src/state_paths.rs` is the one place that knows both the current and pre-rename
   per-user state locations. **Read it before touching any `~/.al-sem/` path** — the
   read-fallback is what keeps an install that predates the 2026-08-07 rename working.

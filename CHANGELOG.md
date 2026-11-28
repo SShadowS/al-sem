@@ -36,6 +36,229 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   misses it, since a miss reads like the bug (Fable r1). With the old drop restored it fails
   (killed at the deadline, after 30 s).
 
+### Added (ENG-167: `alsem events table`, and one global-trigger decider for every consumer)
+
+The owner needed "no subscriber exists for table T's insert/delete/rename" for 18 tables and
+searched by hand per table: no command answered it (`events fanout` lists only events whose
+publisher is a routine, so never a table's trigger events; `query touches` lists operations,
+not subscribers; `explain` counts subscribers only for operations a routine performs). Design:
+`docs/superpowers/specs/2026-11-25-eng167-table-subscribers-design.md`.
+- **`alsem events table <ws> --table T [--table T2 …]`** (human, or JSON
+  `al-sem.table-events/2`; MCP `alsem_events_table`; answered off the resident revision): per
+  table and insert / modify / delete / rename, and per field for validate, the table-event
+  subscribers (manual ones labelled), the table's and its table extensions' triggers, and the
+  global database triggers. Each operation's answer is decided by the table's own code and an
+  `On` global trigger: `runs`, `unknown` (code the engine could not read may run),
+  `conditional` (only manual subscribers, or ones under an `#if` arm their app's
+  `preprocessorSymbols` do not compile or cannot decide) or `none-observed`. A global trigger
+  that depends on run-time setup never changes that answer: it is listed once per answer in a
+  labelled "Conditional" section (JSON `conditional`), and each operation it applies to refers
+  to it (`(+c1)` in the header, JSON `globalTriggers {verdict, ref}`). Every answer names what
+  was searched and what was not (a symbol-only package's local subscribers and table triggers,
+  missing packages, apps not loaded). The bullets below are how it got there.
+- **A per-table inventory in the model** (`program::model::table_events`, at
+  `model.events.tables`), built once per model from the program graph's subscription index, so
+  a dependency subscriber to a table the workspace never writes is found (the cross-app model
+  holds only the dependency subscribers a workspace operation demands). A symbol-only
+  package's public subscribers are read from its symbols (a symbol file holds no local method,
+  alc 18.0.41); the parser keeps an `[EventSubscriber]`'s arguments (`ExternalMethod::subscribes_to`).
+- **`program::model::global_triggers`**, the one decider ENG-201 builds explain / prove /
+  query effects on: per (table, operation) `On` / `Conditional(reason)` / `Off` /
+  `Unknown(reason)`, with the setup subscribers that decide it and the subscribers that run,
+  over both channels (codeunit 2000000002 "Global Triggers" and the Base Application's
+  codeunit 49 re-publication). A setup subscriber's leading literal `TableId` guards, a last
+  literal `if`/`case`, and top-level `Flag := true` decide per table; a setup with no table
+  filter is its own state; anything else is `Conditional`. A symbol-only package does not turn
+  verdicts `Unknown`; each verdict states it as a gap (`not_searched`). The BC 28.4 facts
+  (setup once per table per session; RunTrigger false does not stop it; temporary records
+  never run it; ModifyAll/DeleteAll per row) are in its module doc.
+- **Review r1 (Fable).** A setup subscriber binds its flags by parameter NAME (a subscriber
+  may leave any out); channel 2 is On only when codeunit 49's own setup subscriber is read as
+  raising the re-published event before any exit; guards by number and by name resolve
+  against the table; several deciding setups give every reason. A table declared or extended
+  by a symbol-only app answers `unknown` (a symbol file holds no table trigger) with the gap
+  named; ambiguous, orphaned and unresolved table subscriptions are may-matches (`unknown`),
+  never dropped; a subscriber under `#if` is `conditional (#if)`; a symbol-only codeunit's
+  `EventSubscriberInstance = Manual` is read from its symbols; table triggers are labelled
+  "runs only with RunTrigger true". A validate subscriber's field is shown as the attribute
+  writes it: the attribute reader keeps a display copy (`ParsedSubscriberArgs::element_text`,
+  never compared, so differently spelled `#if` readings stay one subscription); dependency
+  pack schema 24 → 25, so existing packs are rebuilt once.
+- **A conditional global trigger is shown once per answer** (design-mantra 17, extended by the
+  owner 2026-11-25). On CDO every table and operation carries the same `Conditional` verdict
+  (codeunit 49 → CRM, API webhooks, Change Log); it no longer makes an operation
+  `conditional` or repeats under every operation. Each operation's answer is its own code's
+  (`runs` also for an `On` global trigger, `unknown` per operation as before), with a
+  reference ("+ conditional global triggers (see below: c1)"); the fact is listed once in a
+  labelled section ("Conditional — may run depending on runtime setup"), deduplicated across
+  the requested tables, with its setups, runners, reasons and the operations it applies to
+  ("every table" when it rests on no table test). JSON schema `al-sem.table-events/2`: a
+  top-level `conditional` list, and an operation's `globalTriggers` `{verdict, ref}` for it.
+- **Declared need `ViewNeeds::table_events`.** The inventory is built only for a demand that
+  declares it (`events table`; ENG-201's consumers next); no other command builds it. Reading
+  it without the need panics, naming the need.
+- **Review r2 (Fable).** A subscriber under `#if` is judged against its app's own
+  `preprocessorSymbols` (`app.json`; `CompilationContext` now reads them, with
+  `preproc_symbols_known`): an arm those symbols compile counts as `runs`, labelled
+  "under #if X"; an arm they do not compile stays `conditional (#if)`, and so does any arm
+  whose symbols are unknown (a dependency package records none), whose file has a
+  `#define`/`#undef`, or whose condition is compound. Each operation in the `answer:` header is
+  marked `(+c1)` when a conditional global trigger applies; the legend no longer claims
+  none-observed means "no global trigger". A table's own gap line names only the symbol-only
+  apps that declare or extend that table (the overall list still names every one).
+  `DECL_PROJECTION_VERSION` 2 → 3 (the projection now hashes `element_text`; it is in memory
+  only, never persisted).
+- **Review r1 (sol).**
+  - A table extension whose `#if` arms extend different tables (the graph keeps no target)
+    no longer loses its trigger. Each arm of the file that declares the trigger and that its
+    app's symbols do not rule out is a candidate: one candidate places the trigger; several
+    make the operation `unknown` on each candidate table (`mayMatch`, with why). A
+    whole-object arm carries no build context in the IR (the lowerer descends it without
+    one), so its arms are all candidates today.
+  - Global-trigger enablement and dispatch are kept apart (`GlobalTriggerSub::preproc` /
+    `preproc_active`): a setup or runner in an `#if` arm its app's symbols do not compile
+    neither enables nor runs; one in an undecided arm, or a manual runner, only may.
+    An enabled operation whose runners all only may run is `Conditional`, and
+    `OpVerdict::conditional_runners` names each with its condition (shown as
+    "only may run: …", JSON `condition`).
+  - The database and mask families keep their own runners. A verdict names only the
+    runners of a family that is not `Off` (an `Off` verdict names none), and a lower
+    family's runners as conditional. A mask setup's literal table test is applied before
+    the unread mask bits.
+  - A bound publisher decides the channel by its identity: only the Base Application's
+    codeunit 49 is GlobalTriggerManagement. An unbound subscription naming it is a possible
+    match (`unknown`), never a read setup or runner.
+  - `events table` is a resident command (`SERVED_COMMANDS`), so a warm MCP ask builds no
+    model of its own; the validate fields read the table's rows once.
+  - A conditional entry says "every table" only when no setup names a table
+    (`GlobalTriggers::table_independent`), and a table asked twice lists each operation once.
+  - The module doc says what the BC probe measured: the direct `OnDatabase<Op>` dispatch,
+    not the mask path or codeunit 49's re-publication.
+  - A setup that overwrites its table parameter before a literal test could prove `Off`;
+    TLS-131 fixes it (`stmt_writes_or_passes`), landing right after this.
+- **Review r2 (sol).**
+  - The `#if` arms of a table extension are looked for in every file of its app, not only
+    the merged trigger's own file (two files may declare the same id under complementary
+    guards).
+  - Codeunit 49's setup relay counts only when it is itself dispatched in every build and
+    session (not compiled out, not under an undecided `#if`, not manual).
+  - An unreadable runner candidate is no definite runner: it no longer lifts a manual-only
+    result to `On`, and it is named with its condition.
+  - A setup subscriber declared in opposite routine-level `#if` arms (one program node) is
+    read in every arm: the arm its app's symbols compile decides; arms they do not decide
+    and that differ make each flag any arm sets `Runtime` (never a false Off).
+  - The engine host's `session/status` counts asks answered on the one-shot path
+    (`fills.oneShot`), and `alsem_status` shows the child's `fills`, so a test pins that a
+    repeated `events table` ask over MCP builds no model of its own.
+- **Review r3 (sol).** A setup subscriber's `#if` arms are the declarations of its own
+  program node (`split_decls::file_declaration_nodes`, split declarations included), never
+  every routine of its name: a compiled overload `Setup()` beside the real subscriber no
+  longer hides it (a false `off` / `none-observed`).
+- **Review r4 (sol).** Those declarations are collected in every file of the subscriber's app
+  (from the parsed units), not only the file the node keeps: copies of one setup codeunit in
+  two files under complementary whole-object `#if` guards merge into one node, and the copy
+  that sets a flag is read too. While a whole-object arm carries no build context (ENG-210),
+  copies that differ give `Conditional`, never `Off`. The operation's own answer then stays
+  its own code's, `none-observed (+c1)` with the conditional fact referenced, exactly as a
+  single-file conditional setup is reported (design-mantra 17). Review r5 (sol): with several
+  copies of the object, a declaration's own true `#if` no longer picks its copy (the enclosing
+  whole-object guard is not in the IR, so it proves nothing); only a false one rules a copy out.
+- **Review r6 (sol).** No fact about a merged subscriber node comes from the file it keeps
+  alone. The inventory indexes the parsed files declaring each object once, and every
+  subscriber's declarations (`NodeDecls`: its `#if` arms, the copies of its object in every
+  file, split declarations) decide its `#if` verdict (ruled out only when every declaration
+  is, each judged in its own file, so a file-local `#define` counts), its manual flag (any
+  copy's `EventSubscriberInstance = Manual`), and its setup body (r8 made this one verdict,
+  `Presence`, below).
+- **Review r7 (sol).** Each declaration is judged as a whole: its own `[EventSubscriber]`
+  (against the node's subscription), body, guards and target together; only the
+  per-declaration verdicts are combined.
+  - A declaration whose own attribute only may be the subscription (one the engine could not
+    read) contributes "may": its setup body reads as unread (`unknown`), never `on`.
+  - A trigger declared in only some copies of its object is a possible trigger (`unknown`,
+    "declared in only some #if copies of its object"), never a definite one.
+  - A subscriber row's location is the declaration that decides it, or the kept one marked
+    "(one of N declarations)" when several do.
+- **Review r8 (sol).** Each subscriber and trigger node now has ONE verdict,
+  `table_events::Presence` (`Yes` / `May` / `No`), computed from its declarations
+  (`NodeDecls::presence`), and these consumers read it:
+  - dispatch: a runner or table-event subscriber that is `May` only may run (an empty
+    merged context no longer reads as "every build");
+  - codeunit 49's relay counts only when it is `Yes` and not manual (and an arm whose
+    attribute only may match never supplies its `raises`);
+  - trigger rows: `Yes` a definite trigger, `May` a may-match whatever the copy count,
+    `No` nothing;
+  - extension targets: from the copies holding a declaration of the exact trigger node;
+  - location: "(one of N declarations)" points at a representative of the deciding set.
+  `TableEventSub::preproc_active` and `GlobalTriggerSub::preproc_active` are replaced by
+  `presence`; `preproc` is kept for the label text only.
+- **Review r9 (sol).** `Presence` is judged per copy of the object: a copy is in when at
+  least one of its declarations is definitely applicable (its own attribute is the
+  subscription and its guard is true), and declarations definitely out never count against
+  it, so a known-active arm beside a known-inactive one is `Yes` again. `Yes` when every copy
+  is in, `No` when every copy is out, else `May`. A symbol-only app's subscriber resolves its
+  publisher among the loaded codeunits before it counts (a custom `GlobalTriggerManagement`
+  is not codeunit 49). Fixture: `tests/fixtures/table-events-lookalike` (another app's
+  codeunit 49, which the symbols record by number). Tooling: `tests/fixtures/table-events/
+  strip-src.py` makes a symbol-only package from alc's output, and both fixture READMEs give
+  the exact rebuild commands (alc 18.0.41, the BC 28.0 System symbols); TE Dep Sym's package
+  is rebuilt with them (its header's content length now matches its body).
+- **Review r9 (Fable).**
+  - The inventory holds the dependency trees (an `OnDemand` build parses them first, as other
+    readers of dependency trees do), so a resident `--low-mem` engine answers as the cold
+    CLI does; with no parsed declaration at all (a `Summary` build), a node of an app that
+    ships source is `May`, never `Yes`.
+  - The symbol path follows the source path's binding rules: a bound publisher by its
+    identity, an unbound codeunit 49 a possible match (an unreadable entry, the same
+    reason), an unbound 2000000002 codeunit "Global Triggers" itself.
+  - Each file's declaration nodes are computed once for the whole inventory.
+  - Removed: the single-candidate check in front of `possible` (the one rule for every
+    trigger row), `Subscribes::No` (no input reaches it: `split_declarations` gives
+    differently subscribing copies nodes of their own), `Default` on `Presence`.
+- **Review r10 (Fable).**
+  - The inventory's parts have perf-trace spans (`b3.table_events.{dep_trees,decl_index,
+    subscriptions,triggers,apps}`) and work counters (`table_events.*`: declaration-node
+    walks and the routines they visit, `NodeDecls` built, verdict passes, trigger-name
+    checks), so its cost can be read without a profiler.
+  - `trigger_family` no longer builds 15 strings per call (it ran 34,864 times on CDO).
+  - `node_decls` skips computing a file's declaration nodes in the common case: one copy of
+    the object holding exactly one routine of the node's name (that routine is its one
+    declaration). Two routines of the name (`#if` arms, overloads) take the full route.
+    Measured on CDO (`events table --table=18 --table=36`, 2026-11-27):
+    - The deterministic claim is the counted work: without the shortcut 2,547 files and
+      63,228 routines get their declaration nodes computed; with it 5,490 of 13,739
+      `NodeDecls` take the shortcut, and 1,110 files and 38,189 routines are walked.
+    - The CPU figures below come from single samply profiles (4 kHz) taken under
+      different host load (whole-run CPU 71.9 s without the shortcut, 37.0 s with its
+      first form, 54.3 s with the final one), so they show where the time goes, not a
+      measured speed-up. Share tables: `shares-off.log`, `shares-on.log`,
+      `shares-on-confirm.log` in `/work/.al-sem/tools-notes/eng167/` (`te-shares.py`
+      there counts only samples inside `table_events::build`).
+    - Without it (`shares-off.log`): `file_declaration_nodes` about 102 ms of the
+      inventory's 213 ms CPU.
+    - Its first form (`shares-on.log`) folded every routine name into a new string
+      (59 ms, as much as it saved); it now compares in place (`eq_fold_identifier`).
+    - With the in-place compare (`shares-on-confirm.log`): 124 ms of CPU in the
+      inventory; `file_declaration_nodes` about 37 ms, the name check 17.5 ms, folding
+      3.4 ms (51 ms in `shares-on.log`).
+    - Wall time does not resolve the change. Interleaved A/B, one binary, the
+      `b3.table_events` span with host CPU pressure (`some avg60`) before each run: off
+      253 ms (6.55), on 318 ms (7.90), off 366 ms (8.77), on 115 ms (8.38), off 217 ms
+      (8.46), on 329 ms (8.46). The spread within a side (up to 3x) is far above the
+      effect; the inventory is about 0.25 s of a 37–72 s CPU run.
+    - The next cost, left as it is: `sig_fp::source_routine_node_id` on the full route
+      (64.5 ms of the 213 ms in `shares-off.log`, 19.5 ms in `shares-on-confirm.log`).
+  - Cost under `--low-mem` (one run of each kind on a CDO copy, one body edit,
+    2026-11-27): the inventory reads every sourced dependency's declarations, and
+    `--low-mem` keeps no dependency trees between revisions, so the refresh after an
+    `events table` ask parses them again: 8,893 ms against 5,877 ms after a `query touches`
+    ask (about +3 s per refresh in this one pair of runs). The trees are not kept: RSS
+    after the refresh 2,298 MB against 2,306 MB (peak 3,105 MB). Accepted; not narrowed to
+    the files the inventory reads.
+  - A sourced app's node with no parsed declaration reads `May`; that branch is not
+    reachable today (only `FULL` and `ON_DEMAND` builds carry the inventory's need, and
+    both hold the trees), so no test pins it.
+
 ### Fixed (TLS-163: perf-bounds' batch write check judged the host's cache, not the check)
 
 - **The failure.** `perf_bounds::batch_write_check_is_not_quadratic` timed `check_write_sets`
