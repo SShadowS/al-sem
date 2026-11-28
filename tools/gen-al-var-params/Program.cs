@@ -151,6 +151,25 @@ class Program
         "WebServiceActionResultCode",
     };
     static string cls = "";
+    // ENG-139: "Class.Method<TAB>position" -> evidence, read from byref-overrides.tsv beside this
+    // file: a by-reference position measured (or compiler-proved) NOT to write. Every row must
+    // match a parameter the compiler still has, or the generator refuses.
+    static readonly Dictionary<string, string> Overrides = new(StringComparer.Ordinal);
+    static readonly HashSet<string> OverridesUsed = new(StringComparer.Ordinal);
+
+    static void ReadOverrides()
+    {
+        // Run from the repo root (the header's command line).
+        var path = Path.Combine("tools", "gen-al-var-params", "byref-overrides.tsv");
+        foreach (var line in File.ReadAllLines(path))
+        {
+            if (line.Length == 0 || line.StartsWith("#")) continue;
+            var f = line.Split('\t');
+            if (f.Length != 4 || f[2] != "no-write")
+                throw new Exception($"byref-overrides.tsv: want Class.Method<TAB>position<TAB>no-write<TAB>evidence: {line}");
+            Overrides[$"{f[0]}\t{f[1]}"] = f[3];
+        }
+    }
     static int overloads, classes;
 
     static void Read(IEnumerable<object> members)
@@ -173,6 +192,13 @@ class Program
                     // REFERENCE argument (`RecordRef.SetTable(Rec)` fills Rec, though its symbol
                     // has no IsVar). Fail-safe: only the value kinds below are left out.
                     var kind = p.ParameterType.NavTypeKind.ToString();
+                    var key = $"{cls}.{m.Name}\t{p.Ordinal}";
+                    if (!ValueKinds.Contains(kind) && Overrides.ContainsKey(key))
+                    {
+                        // Measured or compiler-proved not to write (byref-overrides.tsv).
+                        OverridesUsed.Add(key);
+                        continue;
+                    }
                     if (!ValueKinds.Contains(kind))
                     {
                         if (p.Ordinal >= 64) throw new Exception($"{m.Name}: by-reference parameter {p.Ordinal} past 63");
@@ -197,6 +223,7 @@ class Program
 
     static int Run(string dir, string output)
     {
+        ReadOverrides();
         var asm = typeof(Compilation).Assembly;
         // Every type must load: a class that failed to load would be silently unread (Fable).
         var types = asm.GetTypes();
@@ -212,11 +239,16 @@ class Program
             if (inst != null) Read(MembersOf(inst));
             else if (!bases.Contains(name)) unread.Add(name);
         }
-        // Generic classes, through a compiled parameter of each (no symbol packages needed).
+        // Generic classes, through a compiled parameter of each (no symbol packages needed). The
+        // element type is a by-reference one (ENG-139, sol r1): with `Integer` every element
+        // parameter (`List.Contains(T)`, `Dictionary.Add(K, V)`'s V) read as a value kind and
+        // got no by-reference bit, though a `List of [JsonObject]` hands the object itself. A
+        // Dictionary key is always a simple type, so it stays `Integer`. Var-ness does not depend
+        // on the element type.
         var generic = new (string cls, string decl)[]
         {
-            ("Dictionary", "Dictionary of [Integer, Integer]"),
-            ("List", "List of [Integer]"),
+            ("Dictionary", "Dictionary of [Integer, JsonObject]"),
+            ("List", "List of [JsonObject]"),
         };
         var src = "codeunit 50135 \"VarParams Probe\"\n{\n    procedure P(" +
                   string.Join("; ", generic.Select((g, i) => $"P{i}: {g.decl}")) + ")\n    begin\n    end;\n}\n";
@@ -234,6 +266,14 @@ class Program
             cls = generic[i].cls;
             Read(MembersOf(baseType));
             unread.Remove(generic[i].cls);
+        }
+        var stale = Overrides.Keys.Where(k => !OverridesUsed.Contains(k)).ToList();
+        if (stale.Count > 0)
+        {
+            // An override for a parameter the compiler no longer has (or no longer by-reference)
+            // would silently say nothing: refuse.
+            Console.Error.WriteLine("byref-overrides.tsv names no by-reference parameter: " + string.Join("; ", stale));
+            return 1;
         }
         if (unread.Count > 0)
         {

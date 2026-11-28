@@ -19,10 +19,11 @@
 //! `tests/bc-probes/eng139-settable/MEASURED.md`). So there are two questions:
 //! - [`may_write_arg`]: may the call write an argument of a VALUE kind (Boolean, a number, text,
 //!   a date, an Option or Enum...)? That one is copied into any non-`var` parameter, so only the
-//!   `var` positions count. Every reader today asks this: the literal pruning tracks Boolean,
-//!   Integer, BigInteger, Option and Enum variables (`literal_flow`, `literal_values`), the guard
-//!   frames by-value Boolean parameters (`param_guard`).
-//! - [`may_write_ref_arg`]: may it write an argument of a REFERENCE kind? The `var` positions and
+//!   `var` positions count. The guard frames ask it for by-value Boolean parameters
+//!   (`param_guard`), the literal pruning for its Boolean, Integer, Option, Enum, Text and Code
+//!   variables (`literal_reach::platform_may_write`).
+//! - [`may_write_ref_arg`]: may it write an argument of a REFERENCE kind (the literal pruning's
+//!   tracked `Variant` and Interface variables)? The `var` positions and
 //!   every non-`var` position of a kind the generator does not know to be copied (fail-safe:
 //!   `Joker` too, so `Format(Rec)` may write Rec), until a measurement says otherwise. The
 //!   generator lists those positions in `platform_byref_params.tsv`, the measurement plan.
@@ -139,7 +140,9 @@ mod tests {
     /// DISCRIMINATION (2026-11-28, each break restored and green): `may_write_ref_arg` reading the
     /// `var` mask only fails "SetTable argument 0: a reference argument"; the generator's
     /// fail-safe left out for records (`ValueKinds` holding `Table`, regenerated) fails the same
-    /// row.
+    /// row. The override row (`GetTable`) and the generic element row (`Contains`) pin the
+    /// overrides file and the generator's JsonObject specialisation; regenerating without either
+    /// fails its row.
     #[test]
     fn a_by_reference_parameter_may_write_a_reference_argument() {
         for (m, k) in [
@@ -155,10 +158,13 @@ mod tests {
             );
             assert!(!may_write_arg(m, k), "{m} argument {k}: a value argument");
         }
+        // A measured no-write (`byref-overrides.tsv`): GetTable reads its record or Variant.
         assert!(
-            may_write_ref_arg("SetTable", 0),
-            "SetTable fills its record"
+            !may_write_ref_arg("GetTable", 0),
+            "GetTable: measured no write"
         );
+        // A generic's element parameter is by-reference (sol r1): `List.Contains(JsonObject)`.
+        assert!(may_write_ref_arg("Contains", 0), "List.Contains's element");
         // A `var` position writes both kinds.
         assert!(may_write_ref_arg("Evaluate", 0) && may_write_arg("Evaluate", 0));
         // A value-kind parameter writes neither: Evaluate's text, StrLen's text.

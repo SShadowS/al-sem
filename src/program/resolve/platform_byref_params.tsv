@@ -17,6 +17,8 @@ Dialog.Error	0	ErrorInfo
 Dialog.Error	1	Joker
 Dialog.Message	1	Joker
 Dialog.Update	1	Joker
+Dictionary.Add	1	JsonObject
+Dictionary.Set	1	JsonObject
 ErrorInfo.Create	8	Dictionary
 ErrorInfo.CustomDimensions	0	Dictionary
 FieldRef.FieldError	0	ErrorInfo
@@ -89,7 +91,16 @@ JsonValue.ReadFrom	0	InStream
 JsonValue.WriteTo	0	OutStream
 Label.IndexOfAny	0	List
 Label.Split	0	List
+List.Add	0	JsonObject
+List.AddRange	0	JsonObject
 List.AddRange	0	List
+List.AddRange	1	JsonObject
+List.Contains	0	JsonObject
+List.IndexOf	0	JsonObject
+List.Insert	1	JsonObject
+List.LastIndexOf	0	JsonObject
+List.Remove	0	JsonObject
+List.Set	1	JsonObject
 Media.ExportStream	0	OutStream
 Media.ImportStream	0	InStream
 MediaSet.ImportStream	0	InStream
@@ -123,7 +134,6 @@ RecordRef.Copy	0	RecordRef
 RecordRef.CopyLinks	0	RecordRef
 RecordRef.CopyLinks	0	Table
 RecordRef.CopyLinks	0	Variant
-RecordRef.GetTable	0	Table
 RecordRef.Rename	0	Joker
 RecordRef.Rename	1	Joker
 RecordRef.SecurityFiltering	0	SecurityFilter

@@ -40,6 +40,7 @@ table 51378 "PW Q Bool" { fields { field(1; Code; Code[20]) { } } keys { key(PK;
 table 51380 "PW Sub" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 51382 "PW Sub Arm" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 51383 "PW Sub Name" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
+table 51384 "PW Ref Var" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 enum 51360 "PW Kind"
 {
     value(0; Alpha) { }
@@ -49,6 +50,30 @@ codeunit 51370 "PW Shapes"
 {
     var
         Opt: Option A,B;
+
+    // ---- E2, Variant (ENG-139, sol r1): RecordRef.SetTable writes its Variant argument though
+    // its parameter is not `var` (BC 28.4: tests/bc-probes/eng139-settable); the reader asks the
+    // reference view for a Variant, so the parameter bound to a Guid may no longer hold it and
+    // its IsRecord test decides nothing (a Guid: the flow decides a Guid's type tests; Fable r1's
+    // shape) ----
+    procedure RefVarRoot()
+    var
+        G: Guid;
+    begin
+        RefVarMid(G);
+    end;
+
+    local procedure RefVarMid(V: Variant)
+    var
+        RR: RecordRef;
+        L: Record "PW Ref Var";
+    begin
+        RR.Open(Database::"PW Ref Var");
+        RR.FindFirst();
+        RR.SetTable(V);
+        if V.IsRecord then
+            L.Insert();
+    end;
 
     // ---- E1, Integer: Dictionary.Get(K, var V) writes I ----
     procedure IntRoot()
@@ -770,6 +795,18 @@ fn a_platform_method_writing_through_var_keeps_every_arm_live() {
         ("SetFlow", "PW Set Else", "yes"),
         ("BoolRoot", "PW Bool If", "yes"),
     ]);
+}
+
+/// ENG-139 (sol and Fable r1): a Variant parameter handed to a platform method's non-`var`
+/// parameter of a by-reference kind may be written (`RecordRef.SetTable(V)`), so its bound type
+/// (a Guid) decides no type test after it.
+/// DISCRIMINATION (2026-11-28, restored and green): `platform_may_write` asking the value view for
+/// every argument gives `no` (the write pruned behind `V.IsRecord`, V still the Guid). The first
+/// fixture, a local `V := 1`, never discriminated: the flow decides no type test of an Integer, nor
+/// of a local Variant's; a Guid bound through a parameter is the shape it does decide.
+#[test]
+fn a_platform_method_may_write_a_variant_through_a_by_reference_parameter() {
+    expect(&[("RefVarRoot", "PW Ref Var", "yes")]);
 }
 
 /// sol: a routine whose `#if` arms differ, only one writing the parameter through a platform

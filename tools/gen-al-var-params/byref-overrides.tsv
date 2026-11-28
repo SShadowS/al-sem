@@ -1,0 +1,5 @@
+# ENG-139: non-`var` platform parameters of a by-reference kind MEASURED (or compiler-proved) not to
+# write their argument. The generator clears their by-reference bit and refuses a row that names no
+# such parameter. One row per class, method and 0-based position; the evidence names the probe.
+# Class.Method	position	no-write	evidence
+RecordRef.GetTable	0	no-write	BC 28.4 Linux sidecar 2026-11-28: a Record and a Variant handed to GetTable keep their fields (tests/bc-probes/eng139-settable, GetTableLeavesItsArgument)

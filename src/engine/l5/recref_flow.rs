@@ -2102,7 +2102,10 @@ fn writes_arguments(cs: &PCallSite) -> bool {
     match &cs.callee {
         PCallee::Member { method, .. } => {
             let m = method.fold_identifier();
-            // `R.GetTable(X)` reads `X` (it binds `R`).
+            // `R.GetTable(X)` reads `X` (it binds `R`; BC 28.4: X keeps its fields). `R.SetTable(X)`
+            // fills X with R's row but never changes the TABLE a Variant holds, which is what this
+            // flow tracks: a Variant of R's table gets the row, one of another table, or holding no
+            // record, raises an error (ENG-139, BC 28.4: tests/bc-probes/eng139-settable).
             (m.starts_with("get") && m != "gettable")
                 || m.starts_with("tryget")
                 || matches!(
