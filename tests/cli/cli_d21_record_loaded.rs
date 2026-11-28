@@ -78,9 +78,6 @@ page 50521 "R Card"
 {
     SourceTable = "R Entry";
 
-    var
-        Flag: Boolean;
-
     // Silent: a page procedure's `Rec` is the page's current record.
     procedure PageTotal(): Integer
     begin
@@ -117,54 +114,13 @@ page 50521 "R Card"
     begin
         Rec.TestField(V);
         OpenCheck();
-        OpenCopy();
-        SharedCheck();
-        if Flag then begin
-            Rec.FindLast();
-            exit;
-        end;
-        BranchCheck();
-        Rec.FindFirst();
-        LoadedCheck();
     end;
 
-    // Reported (sol r3): the only load before the call is on a branch that exits.
-    local procedure BranchCheck()
-    begin
-        Rec.TestField(V);
-    end;
-
-    // Silent (sol r3): its only caller is itself, so no known caller runs before a row; a page
-    // that loaded its row may call it.
-    procedure SelfCheck(Recurse: Boolean)
-    begin
-        if Recurse then
-            SelfCheck(false);
-        Rec.TestField(V);
-    end;
-
-    // Reported (sol r1): a page procedure only `OnOpenPage` calls has no loaded row either.
+    // Silent (the "may" rule): a page procedure only `OnOpenPage` calls is still caller-owned; a
+    // rule reporting it (tried in sol r1-r3) also reported pages that do have a row (Fable r3:
+    // a helper loading `Rec` first, another routine filling it, a page extension, a field
+    // expression, `CurrPage.SetRecord`, a loop's next pass). The exact answer is ENG-240.
     local procedure OpenCheck()
-    begin
-        Rec.TestField(V);
-    end;
-
-    // Reported (sol r2): nor has a copy of its `Rec`.
-    local procedure OpenCopy()
-    var E: Record "R Entry";
-    begin
-        E := Rec;
-        E.TestField(V);
-    end;
-
-    // Silent (sol r2): `OnOpenPage` calls it, but an action does too (the page's row).
-    local procedure SharedCheck()
-    begin
-        Rec.TestField(V);
-    end;
-
-    // Silent (sol r2): `OnOpenPage` loaded `Rec` before the call.
-    local procedure LoadedCheck()
     begin
         Rec.TestField(V);
     end;
@@ -180,25 +136,24 @@ page 50521 "R Card"
         Rec := N;
     end;
 
-    actions
-    {
-        area(Processing)
-        {
-            action(Check)
-            {
-                trigger OnAction()
-                begin
-                    SharedCheck();
-                end;
-            }
-        }
-    }
-
     // Silent for d21 and d11 (sol r1): the record-change triggers run on the page's current record.
     trigger OnModifyRecord(): Boolean
     begin
         Rec.TestField(V);
         Rec.Validate(V, 2);
+        exit(true);
+    end;
+
+    trigger OnInsertRecord(BelowxRec: Boolean): Boolean
+    begin
+        Rec.TestField(V);
+        Rec.Validate(V, 3);
+        exit(true);
+    end;
+
+    trigger OnDeleteRecord(): Boolean
+    begin
+        Rec.TestField(V);
         exit(true);
     end;
 }
@@ -600,15 +555,11 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// fails `GlobalHandedThenRead`; `Clear` not counted as own evidence fails `GlobalClearedHere`.
 /// Fable r2: a local loaded through a call counted as never loaded fails `ReadViaHelper`; any
 /// assignment (a function result too) counted as own evidence fails `AssignFunc`;
-/// `TransferFields` counted as own evidence fails `TransferOwn`. sol r1 (2026-11-28): a page
-/// procedure the page's `OnOpenPage` reaches counted as caller-owned fails `OpenCheck`;
-/// `OnModifyRecord` left out of the platform-loaded page triggers fails `OnModifyRecord`. sol r2:
-/// the copy rule not asking `only_before_a_row` fails `OpenCopy`; a load before the call ignored
-/// fails `LoadedCheck`; `any` caller in place of `all` fails `SharedCheck`; a `Rec :=` anywhere
-/// in the routine voiding a copy fails `ReplaceAfter`; `NeverRuns` off fails `DeadRead`. sol r3:
-/// a load before the call counted by its text alone (the walk not asked) fails `BranchCheck`; a
-/// caller cycle with no `OnInit`/`OnOpenPage` root counted as "only before a row" fails
-/// `SelfCheck`. Each restored, passes.
+/// `TransferFields` counted as own evidence fails `TransferOwn`. sol r1-r2 (2026-11-28): each of
+/// `OnModifyRecord`, `OnInsertRecord`, `OnDeleteRecord` left out of the platform-loaded page
+/// triggers fails its own row; a `Rec :=` anywhere in the routine voiding a copy fails
+/// `ReplaceAfter`; `NeverRuns` off fails `DeadRead`. `OpenCheck` pins the "may" decision (Fable
+/// r3; an `OnOpenPage` rule reporting it is ENG-240's). Each restored, passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
     let t = tempfile::tempdir().unwrap();
@@ -637,10 +588,7 @@ fn d11_and_d21_share_one_record_loaded_answer() {
             "LocalCheck",
             "LocalRecCallee",
             "LocalTotal",
-            "BranchCheck",
             "OnOpenPage",
-            "OpenCheck",
-            "OpenCopy",
             "PageReplaced",
             "ReceiverNoLoad",
             "ReplacedRec",

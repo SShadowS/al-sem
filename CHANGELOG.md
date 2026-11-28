@@ -1985,9 +1985,12 @@ by Fable).
   procedure's own `Rec` was "never loaded". Both now ask ONE answer, `l5::detectors::record_loaded`.
 - **The answer** (the first that holds; the last ones counted only for operations otherwise reported):
   - a parameter, by-var or by-value, a RecordRef included;
-  - a `Rec` the platform loaded: the existing page and table trigger rule, a report or XMLport dataitem's
-    `OnAfterGetRecord` (the fetched row), a page's `OnNewRecord` (a new, initialised record). Those two are not
-    in d37's trigger rule (the platform does not persist them);
+  - a `Rec` the platform loaded: the existing page and table trigger rule, now with the page's
+    record-change triggers `OnModifyRecord`, `OnInsertRecord` and `OnDeleteRecord` (they run on the current
+    record and the platform writes it after; the same list also feeds d3's and d37's trigger checks, so
+    those three triggers stop being findings there too), a report or XMLport dataitem's
+    `OnAfterGetRecord` (the fetched row), a page's `OnNewRecord` (a new, initialised record). Those two are
+    not in d37's trigger rule (the platform does not persist them);
   - a load that reaches the operation: the textual signals AND ENG-177's path walk;
   - the caller's `Rec`: a table routine's (#299), a page procedure's (the page's current record), a `TableNo`
     codeunit's `OnRun` (the record handed to `Codeunit.Run`), unless the routine replaced it (`Rec := Other`);
@@ -1996,7 +1999,16 @@ by Fable).
     `Clear`s it before the operation (then its own path decides: `G.Get(1); G := Unloaded; G.TestField(..)`
     stays a finding). A `Clear` elsewhere, a copy of a never-loaded local, or a global nothing else in its
     object loads does not count. A blanket "skip every global" measured the same as the first object-wide
-    rule on CDO and was not taken: it would hide "nobody ever loads this global".
+    rule on CDO and was not taken: it would hide "nobody ever loads this global";
+  - an operation no path reaches (after an `exit`, a terminating `Error`, a constant condition's other
+    branch) never runs, so it is no finding (sol r2).
+- **Across routines the rule is "may", as within one (ENG-177).** A global another routine of its object
+  loads, a table procedure whose body loads its `Rec` on some path, and a page procedure's `Rec` (even one
+  only `OnOpenPage` calls) are taken as possibly loaded, whatever order the object's entry points run in or
+  arguments the call passes. sol asked for the ordered answer; an `OnOpenPage` rule tried in review reported
+  pages that do have a row (Fable ran a helper loading `Rec` first, another routine filling it, a page
+  extension, a field expression, `CurrPage.SetRecord`, a loop's next pass) and was reverted. The exact,
+  entry-order answer is ENG-240, with those shapes as its fixtures.
 - **Load signals, for both detectors:**
   - one load summary per run replaces the 3-hop bound on wrapper chains (CDO's `FindTemplate` load is 4
     calls deep): a worklist over by-var bindings and procedures called on a record, cycle-safe, no depth
@@ -2005,11 +2017,17 @@ by Fable).
   - a copy's source asks the same answer (`Cust := Rec` on a page);
   - a `var RecordRef` argument reaches the summary (its binding carries no record variable, so the argument
     text names it, and the callee's declaration says `var`);
-  - `RecRef.GetTable(X)` loads the RecordRef and `RecRef.SetTable(X)` loads `X`.
+  - `RecRef.GetTable(X)` loads the RecordRef and `RecRef.SetTable(X)` loads `X` (BC 28.4, ENG-139's
+    probe: SetTable fills `X` with the RecordRef's row, an empty row when it has none);
+  - inside dependency code a call with no resolved edge may load its receiver and every argument naming a
+    variable (ENG-184 (a)): the detectors' model keeps no call a dependency routine makes, so "no edge"
+    there is no fact, and was read as "a platform method" or "loads nothing". Narrowing it to the receiver
+    and by-var arguments needs the callee's signature, which ENG-184 (b) restores.
 - **d21 no longer reads `CalcSums`.** It totals the filtered set into the record's fields; there is no current
   record to load.
-- **CDO (pinned `bc3ccb18`, `cdo-before-after` ENG-177's f8dcb471 against the head):** 0 findings added;
-  every removed finding is d11 or d21.
+- **CDO, as first measured (pinned `bc3ccb18`, `cdo-before-after` ENG-177's f8dcb471 against ENG-179's
+  2cb55b22, before the rebase, `edge_unknown`, `NeverRuns` and the record-change triggers; the final
+  head's numbers are below):** 0 findings added; every removed finding is d11 or d21.
 
   | scope | d11 | d21 | fingerprints removed |
   |---|---|---|---|
@@ -2028,16 +2046,18 @@ by Fable).
   as `Init` and `Copy` do; telling "from the database" from "new" is ENG-187's). Its r2 added ENG-188: the
   global rule's own-evidence check reads text order, not paths (a `Clear` on one branch), and three narrower
   copy-source gaps; none is worse than before this change.
-- **Speed (cdo-speed, f8dcb471 against the head):** PASS; instructions build x0.9993, round total x0.9980;
+- **CDO, final head:** FINAL-HEAD NUMBERS GO HERE BEFORE SUBMIT (cdo-before-after after the rebase).
+- **Speed (cdo-speed, f8dcb471 against 2cb55b22, before the rebase):** PASS; instructions build x0.9993, round total x0.9980;
   peak memory x0.989. The detectors' own cost: the load summary and the global index are each built once
   per run; `analyze` on CDO took 18.5 -> 18.6 s (primary) and 18.7 -> 18.8 s (`--scope all`) in the
   before-after run (one run each, wall time on a loaded host: indicative only).
 - **Tests and red proofs.** `cli_d21_record_loaded` (new) runs `alsem analyze` over every shape above, each
-  rule broken once (its doc comment lists the 26 proofs). Moved controls: `cli_caller_owned_rec`'s d11
+  rule broken once (its doc comment lists every proof); `detectors::edge_unknown_tests` pins
+  ENG-184 (a) for the three readers, receiver and argument (3 proofs). Moved controls: `cli_caller_owned_rec`'s d11
   helper-load controls (from page procedures, now the page's own `Rec`, to local records in the fixture's new
   codeunit), `cli_implicit_rec_bindings`' d21 control (to `HelperLoadsOther`), and `gap_g16_deep_wrappers`'
   hop-bound control (a load 4 calls deep now loads).
-- **Goldens.** None moved.
+- **Goldens.** GOLDENS AT THE FINAL HEAD GO HERE (check-goldens after the rebase).
 
 ### Fixed (ENG-177: d11 and d21 need a load that reaches the operation; parens-less record operations in the statement tree)
 

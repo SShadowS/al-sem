@@ -19,15 +19,16 @@
 //!   that reaches it on some path ([`record_may_be_loaded_at`], ENG-177).
 //! - [`NoLoadNeeded::CallerOwned`]: the implicit receiver `Rec` of a Table / TableExtension
 //!   routine (#299, [`is_table_receiver_rec`]), of a Page / PageExtension procedure (the page's
-//!   current record, handed by the page's own triggers and actions; not a procedure the page's
-//!   `OnInit` or `OnOpenPage` reaches, which runs before the page has a row: sol r1) or of a
-//!   `TableNo` codeunit's `OnRun` (the record handed to `Codeunit.Run`), unless the routine replaced
-//!   it itself (a bare `Rec := Other`, [`bare_rec_assignments`]) before the operation.
+//!   current record, handed by the page's own triggers and actions) or of a `TableNo` codeunit's
+//!   `OnRun` (the record handed to `Codeunit.Run`), unless the routine replaced it itself (a bare
+//!   `Rec := Other`, [`bare_rec_assignments`]) before the operation.
 //! - [`NoLoadNeeded::GlobalLoadedElsewhere`]: a global record ANOTHER routine of its object may
 //!   load ([`GlobalLoads`], the object-wide rule), when this routine has no evidence of its own
 //!   before the operation (a load, a copy, a call handed it): its state is the object's. A global
 //!   nothing else in its object loads (a `Clear` or a copy of a never-loaded local does not count)
 //!   is still reported, and so is one this routine itself unloads.
+//! - [`NoLoadNeeded::NeverRuns`]: no path reaches the operation (after an `exit`, a terminating
+//!   `Error`, a constant condition's other branch: `may_load::op_never_runs`, sol r2).
 //!
 //! The copy rule asks the same question of a copy's source (`Cust := Rec` on a page, a copy of a
 //! global its object loads), and a table procedure called ON the record that loads its own `Rec`
@@ -38,9 +39,11 @@
 //! (`if B then A.Get(1); A.Modify()` is silent), and across routines the same way. A global
 //! another routine of its object loads may be loaded here, whatever order the object's entry
 //! points run in; a table procedure whose body loads its `Rec` on some path may load the caller's
-//! record, whatever arguments the call passes (`MaybeLoad(false)`). The ordered,
-//! argument-sensitive answer needs the order of the object's entry points: ENG-240 (sol r1 on
-//! ENG-179, items 1 and 3; orchestrator decision 2026-11-28).
+//! record, whatever arguments the call passes (`MaybeLoad(false)`); a page procedure's `Rec` is
+//! the page's row, even for a procedure only `OnOpenPage` calls. The ordered, argument-sensitive
+//! answer needs the order of the object's entry points: ENG-240 (sol r1 on ENG-179, items 1-3;
+//! orchestrator decisions 2026-11-28; an `OnOpenPage` rule tried in r2-r3 reported pages that do
+//! have a row, Fable r3).
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,13 +51,13 @@ use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::may_load::{
-    call_may_load, op_never_runs, rec_may_be_loaded_at_call, record_may_be_loaded_at,
+    call_may_load, op_never_runs, record_may_be_loaded_at,
 };
 use crate::engine::l5::detectors::{
     RECORD_LOAD_OPS, bare_rec_assignments, before_anchor, is_platform_loaded_trigger_rec,
     is_table_receiver_rec, record_loaded_by_assignment_before, record_loaded_by_call_before,
 };
-use crate::program::body::features::{PAnchor, PCallSite, PCallee};
+use crate::program::body::features::{PAnchor, PCallee};
 use crate::program::model::workspace::{ModelRecordOperation, ModelRoutine};
 
 /// Why the record of an operation needs no load of its own here.
@@ -228,12 +231,11 @@ pub(crate) fn no_load_needed(
         return Some(NoLoadNeeded::PlatformLoaded);
     }
     // ENG-179 (a): a copy's source asks the same question (`Cust := Rec` on a page), at the copy
-    // (`at`): a `Rec := N` after it does not void it, and a page procedure that runs only before
-    // the page has a row owns no row (sol r2).
+    // (`at`): a `Rec := N` after it does not void it (sol r2).
     let owned = |v: &str, at: &PAnchor| {
         is_dataitem_row_rec(routine, v)
             || ((is_table_receiver_rec(routine, v)
-                || (is_page_procedure_rec(routine, v) && !only_before_a_row(ctx, routine))
+                || is_page_procedure_rec(routine, v)
                 || is_run_rec(routine, v))
                 && !bare_rec_assignments(routine).any(|a| before_anchor(a, at)))
             || loaded_elsewhere(globals, routine, v)
@@ -249,7 +251,7 @@ pub(crate) fn no_load_needed(
         return Some(NoLoadNeeded::Loaded);
     }
     if (is_table_receiver_rec(routine, name)
-        || (is_page_procedure_rec(routine, name) && !only_before_a_row(ctx, routine))
+        || is_page_procedure_rec(routine, name)
         || is_run_rec(routine, name))
         && !bare_rec_assignments(routine).any(|a| before_anchor(a, &op.source_anchor))
     {
@@ -305,88 +307,15 @@ fn is_run_rec(routine: &ModelRoutine, name: &str) -> bool {
 /// The implicit `Rec` of a Page / PageExtension procedure: the page's current record, whose state
 /// is the page's (its triggers and actions call the procedure), as a table method's `Rec` is its
 /// caller's (#299). Not a page trigger: those the platform rules above decide, and `OnOpenPage`
-/// runs before any record is loaded.
+/// runs before any record is loaded. A procedure only `OnOpenPage` calls is still caller-owned:
+/// the "may" rule (Fable r3 on ENG-179 ran a helper loading `Rec` first, another routine filling
+/// it, a page extension, a field expression, `CurrPage.SetRecord`, a loop's next pass); the exact
+/// answer needs the page's entry order, ENG-240.
 fn is_page_procedure_rec(routine: &ModelRoutine, name: &str) -> bool {
     name.eq_fold_identifier("rec")
         && routine.kind != "trigger"
         && matches!(routine.object_type.as_str(), "Page" | "PageExtension")
         && implicit_rec(routine)
-}
-
-/// ENG-179 (sol r1-r3): whether a page procedure runs ONLY before its page has a current record:
-/// every known caller is in the page and is its `OnInit` or `OnOpenPage`, or another page
-/// procedure that itself runs only before a row; no load or replacement of `Rec` reaches the call
-/// on any path; and at least one of those paths starts in `OnInit`/`OnOpenPage` (a cycle among
-/// page procedures with no such root, a public procedure calling itself, is decided as "no known
-/// caller"). Then no path brings it a row and its `Rec` is not caller-owned. The "may" rule decides
-/// the rest: no known caller, a caller outside the page, any other trigger or action, or a load
-/// that may reach the call keeps it caller-owned (`Check` called after `Rec.Get` in `OnOpenPage`,
-/// or also from an action, is silent; one after a `Get` on a branch that exits is not).
-fn only_before_a_row(ctx: &DetectorContext, routine: &ModelRoutine) -> bool {
-    /// `(every caller runs before a row, some path is rooted in OnInit/OnOpenPage)`.
-    fn go<'a>(
-        ctx: &DetectorContext<'a>,
-        r: &'a ModelRoutine,
-        seen: &mut HashSet<&'a str>,
-    ) -> (bool, bool) {
-        let callers =
-            crate::engine::l5::reverse_call_graph::callers_of(&ctx.reverse_call_graph, &r.id);
-        if callers.is_empty() {
-            return (false, false);
-        }
-        let mut rooted = false;
-        for e in callers {
-            let Some(c) = ctx.routine_by_id.get(e.from.as_str()).copied() else {
-                return (false, false);
-            };
-            let Some(cs) = e
-                .callsite_id
-                .as_deref()
-                .and_then(|id| c.call_sites.iter().find(|cs| cs.id == id))
-            else {
-                return (false, false);
-            };
-            if c.object_id != r.object_id || rec_set_before(ctx, c, cs) {
-                return (false, false);
-            }
-            if c.kind == "trigger" {
-                if !(c.name.eq_fold_identifier("OnInit") || c.name.eq_fold_identifier("OnOpenPage"))
-                {
-                    return (false, false);
-                }
-                rooted = true;
-                continue;
-            }
-            // A cycle among page procedures: neither a yes nor a no; the others decide.
-            if !seen.insert(c.id.as_str()) {
-                continue;
-            }
-            if !is_page_procedure_rec(c, "rec") {
-                return (false, false);
-            }
-            let (ok, r) = go(ctx, c, seen);
-            if !ok {
-                return (false, false);
-            }
-            rooted |= r;
-        }
-        (true, rooted)
-    }
-    go(ctx, routine, &mut HashSet::from([routine.id.as_str()])) == (true, true)
-}
-
-/// Whether `caller` loads, replaces or hands on its `Rec` before call site `cs` on a path that
-/// reaches it (sol r3: a `Get` on a branch that exits does not): textually before, and the walk
-/// from an unloaded `Rec` finds it may be loaded where the call runs.
-fn rec_set_before(ctx: &DetectorContext, caller: &ModelRoutine, cs: &PCallSite) -> bool {
-    let at = &cs.source_anchor;
-    let textual = caller.record_operations.iter().any(|o| {
-        RECORD_LOAD_OPS.contains(&o.op.as_str())
-            && o.record_variable_name.eq_fold_identifier("rec")
-            && before_anchor(&o.source_anchor, at)
-    }) || record_loaded_by_call_before(caller, ctx, "rec", at)
-        || bare_rec_assignments(caller).any(|a| before_anchor(a, at));
-    textual && rec_may_be_loaded_at_call(caller, ctx, &cs.id)
 }
 
 /// Whether the routine's `Rec` is the object's implicit one (no declared `Rec` shadows it).

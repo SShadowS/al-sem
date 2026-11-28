@@ -582,7 +582,9 @@ const TABLE_TRIGGERS_REC_AUTO_PERSIST: &[&str] = &["OnInsert", "OnModify", "OnDe
 
 /// G-9 suppression signal (exact, structural): true iff `routine` is a page
 /// trigger (`OnValidate` / `OnAction` / `OnAfterGetRecord` / `OnDrillDown` /
-/// `OnAfterGetCurrRecord`) or a table field `OnValidate` trigger or a
+/// `OnAfterGetCurrRecord` / `OnLookup` / `OnAssistEdit`, and since ENG-179
+/// `OnModifyRecord` / `OnInsertRecord` / `OnDeleteRecord`: d3, d11, d21 and d37
+/// all read this) or a table field `OnValidate` trigger or a
 /// table-LEVEL `OnInsert`/`OnModify`/`OnDelete`/`OnRename` trigger
 /// (detector-audit class B), AND the op's receiver is the trigger's implicit
 /// current record `Rec`. In all of these the AL platform loaded `Rec` before
@@ -2997,7 +2999,8 @@ mod edge_unknown_tests {
     /// DISCRIMINATION (2026-11-28, each break restored and green): `edge_unknown` always false
     /// fails "call_site_loads in a dependency" (`call_may_load` reaches the same answer through
     /// `call_site_loads`); `param_loads` without its `edge_unknown` seed fails "param_loads in a
-    /// dependency".
+    /// dependency"; `call_names` without its argument arm (receiver only) fails "call_site_loads,
+    /// an argument in a dependency".
     #[test]
     fn a_dependency_call_with_no_edge_may_load_what_it_is_called_on() {
         let mut r = routine("dep/r", "procedure");
@@ -3006,6 +3009,8 @@ mod edge_unknown_tests {
             receiver: "A".to_string(),
             method: "DoIt".to_string(),
         };
+        // An argument naming a variable (Fable r3: the argument arm of `call_names`).
+        cs.argument_texts = vec!["C".to_string()];
         r.call_sites.push(cs.clone());
         let routines = [r];
         for in_dependency in [false, true] {
@@ -3035,6 +3040,16 @@ mod edge_unknown_tests {
                 "param_loads {at}"
             );
             assert!(!call_site_loads(&ctx, &cs, "b"), "another record {at}");
+            assert_eq!(
+                call_site_loads(&ctx, &cs, "c"),
+                in_dependency,
+                "call_site_loads, an argument {at}"
+            );
+            assert_eq!(
+                callee_loads_param(&ctx, &routines[0], "c"),
+                in_dependency,
+                "param_loads, an argument {at}"
+            );
         }
     }
 }
