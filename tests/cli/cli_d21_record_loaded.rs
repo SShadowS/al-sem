@@ -78,6 +78,9 @@ page 50521 "R Card"
 {
     SourceTable = "R Entry";
 
+    var
+        Flag: Boolean;
+
     // Silent: a page procedure's `Rec` is the page's current record.
     procedure PageTotal(): Integer
     begin
@@ -116,8 +119,28 @@ page 50521 "R Card"
         OpenCheck();
         OpenCopy();
         SharedCheck();
+        if Flag then begin
+            Rec.FindLast();
+            exit;
+        end;
+        BranchCheck();
         Rec.FindFirst();
         LoadedCheck();
+    end;
+
+    // Reported (sol r3): the only load before the call is on a branch that exits.
+    local procedure BranchCheck()
+    begin
+        Rec.TestField(V);
+    end;
+
+    // Silent (sol r3): its only caller is itself, so no known caller runs before a row; a page
+    // that loaded its row may call it.
+    procedure SelfCheck(Recurse: Boolean)
+    begin
+        if Recurse then
+            SelfCheck(false);
+        Rec.TestField(V);
     end;
 
     // Reported (sol r1): a page procedure only `OnOpenPage` calls has no loaded row either.
@@ -582,8 +605,10 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// `OnModifyRecord` left out of the platform-loaded page triggers fails `OnModifyRecord`. sol r2:
 /// the copy rule not asking `only_before_a_row` fails `OpenCopy`; a load before the call ignored
 /// fails `LoadedCheck`; `any` caller in place of `all` fails `SharedCheck`; a `Rec :=` anywhere
-/// in the routine voiding a copy fails `ReplaceAfter`; `NeverRuns` off fails `DeadRead`. Each
-/// restored, passes.
+/// in the routine voiding a copy fails `ReplaceAfter`; `NeverRuns` off fails `DeadRead`. sol r3:
+/// a load before the call counted by its text alone (the walk not asked) fails `BranchCheck`; a
+/// caller cycle with no `OnInit`/`OnOpenPage` root counted as "only before a row" fails
+/// `SelfCheck`. Each restored, passes.
 #[test]
 fn d11_and_d21_share_one_record_loaded_answer() {
     let t = tempfile::tempdir().unwrap();
@@ -612,6 +637,7 @@ fn d11_and_d21_share_one_record_loaded_answer() {
             "LocalCheck",
             "LocalRecCallee",
             "LocalTotal",
+            "BranchCheck",
             "OnOpenPage",
             "OpenCheck",
             "OpenCopy",

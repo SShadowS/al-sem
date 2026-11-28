@@ -84,7 +84,13 @@ pub(crate) fn record_may_be_loaded_at(
     ctx: &DetectorContext,
     op: &ModelRecordOperation,
 ) -> bool {
-    let Some(w) = walk_to(routine, ctx, op) else {
+    let Some(w) = walk_to(
+        routine,
+        ctx,
+        op.record_variable_name.fold_identifier(),
+        &op.id,
+        false,
+    ) else {
         return true;
     };
     if w.gave_up {
@@ -115,18 +121,43 @@ pub(crate) fn op_never_runs(
     ctx: &DetectorContext,
     op: &ModelRecordOperation,
 ) -> bool {
-    walk_to(routine, ctx, op)
-        .is_some_and(|w| !w.gave_up && w.at_target.is_none() && w.seen.contains(op.id.as_str()))
+    walk_to(
+        routine,
+        ctx,
+        op.record_variable_name.fold_identifier(),
+        &op.id,
+        false,
+    )
+    .is_some_and(|w| !w.gave_up && w.at_target.is_none() && w.seen.contains(op.id.as_str()))
 }
 
-/// The walk over `routine`'s statement tree tracking `op`'s record; `None` with no tree.
+/// sol r3 on ENG-179: whether `routine`'s `Rec` may be loaded where call site `cs_id` runs, on
+/// some path, counting from an UNLOADED `Rec` at entry (a page's `OnInit`/`OnOpenPage`, before
+/// the page has a row): a load on a branch that exits does not reach the call. `true` when the
+/// walk cannot tell.
+pub(crate) fn rec_may_be_loaded_at_call(
+    routine: &ModelRoutine,
+    ctx: &DetectorContext,
+    cs_id: &str,
+) -> bool {
+    match walk_to(routine, ctx, "rec".to_string(), cs_id, true) {
+        Some(w) if !w.gave_up => w.at_target.is_none_or(|s| s[0]),
+        _ => true,
+    }
+}
+
+/// The walk over `routine`'s statement tree tracking the record `target` (folded) and every
+/// variable copied into it, to the operation or call site `target_id` (the state where it runs);
+/// `target` starts unloaded when `unloaded_at_entry`, else as its kind says (a local unloaded,
+/// anything else may be loaded). `None` with no tree.
 fn walk_to<'a>(
     routine: &'a ModelRoutine,
     ctx: &'a DetectorContext<'a>,
-    op: &'a ModelRecordOperation,
+    target: String,
+    target_id: &'a str,
+    unloaded_at_entry: bool,
 ) -> Option<Walk<'a>> {
     let tree = routine.statement_tree.as_deref()?;
-    let target = op.record_variable_name.fold_identifier();
     // The tracked variables: the target, then (closing over whole-variable copies) every variable
     // copied into a tracked one.
     let mut vars = vec![target];
@@ -144,7 +175,11 @@ fn walk_to<'a>(
     }
     let entry = vars
         .iter()
-        .map(|v| {
+        .enumerate()
+        .map(|(i, v)| {
+            if i == 0 && unloaded_at_entry {
+                return false;
+            }
             // The routine's own declared locals (record rows carry no scope; the variable list
             // does).
             !routine.variables.own().iter().any(|mv| {
@@ -164,7 +199,7 @@ fn walk_to<'a>(
     let mut w = Walk {
         ctx,
         vars,
-        target_id: &op.id,
+        target_id,
         ops: routine
             .record_operations
             .iter()
@@ -413,6 +448,10 @@ impl<'a> Walk<'a> {
                     .and_then(|id| self.calls.get(id).copied())
                 {
                     self.seen.insert(cs.id.as_str());
+                    // The state where the call runs, before its own effect (sol r3 on ENG-179).
+                    if cs.id == self.target_id {
+                        self.at_target = join(self.at_target.take(), &st);
+                    }
                     if let Some(s) = st.as_mut() {
                         for (i, v) in self.vars.iter().enumerate() {
                             if self.call_may_load(cs, v) {

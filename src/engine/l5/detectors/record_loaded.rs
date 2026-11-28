@@ -48,13 +48,13 @@ use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::may_load::{
-    call_may_load, op_never_runs, record_may_be_loaded_at,
+    call_may_load, op_never_runs, rec_may_be_loaded_at_call, record_may_be_loaded_at,
 };
 use crate::engine::l5::detectors::{
     RECORD_LOAD_OPS, bare_rec_assignments, before_anchor, is_platform_loaded_trigger_rec,
     is_table_receiver_rec, record_loaded_by_assignment_before, record_loaded_by_call_before,
 };
-use crate::program::body::features::{PAnchor, PCallee};
+use crate::program::body::features::{PAnchor, PCallSite, PCallee};
 use crate::program::model::workspace::{ModelRecordOperation, ModelRoutine};
 
 /// Why the record of an operation needs no load of its own here.
@@ -313,52 +313,80 @@ fn is_page_procedure_rec(routine: &ModelRoutine, name: &str) -> bool {
         && implicit_rec(routine)
 }
 
-/// ENG-179 (sol r1, r2): whether a page procedure runs ONLY before its page has a current record:
+/// ENG-179 (sol r1-r3): whether a page procedure runs ONLY before its page has a current record:
 /// every known caller is in the page and is its `OnInit` or `OnOpenPage`, or another page
-/// procedure that itself runs only before a row, and none loads or replaces `Rec` before the call.
-/// Then no path brings it a row and its `Rec` is not caller-owned. The "may" rule decides the
-/// rest: no known caller, a caller outside the page, any other trigger or action, or a load before
-/// the call keeps it caller-owned (`Check` called after `Rec.Get` in `OnOpenPage`, or also from an
-/// action, is silent).
+/// procedure that itself runs only before a row; no load or replacement of `Rec` reaches the call
+/// on any path; and at least one of those paths starts in `OnInit`/`OnOpenPage` (a cycle among
+/// page procedures with no such root, a public procedure calling itself, is decided as "no known
+/// caller"). Then no path brings it a row and its `Rec` is not caller-owned. The "may" rule decides
+/// the rest: no known caller, a caller outside the page, any other trigger or action, or a load
+/// that may reach the call keeps it caller-owned (`Check` called after `Rec.Get` in `OnOpenPage`,
+/// or also from an action, is silent; one after a `Get` on a branch that exits is not).
 fn only_before_a_row(ctx: &DetectorContext, routine: &ModelRoutine) -> bool {
-    fn go<'a>(ctx: &DetectorContext<'a>, r: &'a ModelRoutine, seen: &mut HashSet<&'a str>) -> bool {
+    /// `(every caller runs before a row, some path is rooted in OnInit/OnOpenPage)`.
+    fn go<'a>(
+        ctx: &DetectorContext<'a>,
+        r: &'a ModelRoutine,
+        seen: &mut HashSet<&'a str>,
+    ) -> (bool, bool) {
         let callers =
             crate::engine::l5::reverse_call_graph::callers_of(&ctx.reverse_call_graph, &r.id);
-        !callers.is_empty()
-            && callers.iter().all(|e| {
-                let Some(c) = ctx.routine_by_id.get(e.from.as_str()).copied() else {
-                    return false;
-                };
-                let Some(at) = e
-                    .callsite_id
-                    .as_deref()
-                    .and_then(|id| c.call_sites.iter().find(|cs| cs.id == id))
-                    .map(|cs| &cs.source_anchor)
-                else {
-                    return false;
-                };
-                if c.object_id != r.object_id || rec_set_before(ctx, c, at) {
-                    return false;
+        if callers.is_empty() {
+            return (false, false);
+        }
+        let mut rooted = false;
+        for e in callers {
+            let Some(c) = ctx.routine_by_id.get(e.from.as_str()).copied() else {
+                return (false, false);
+            };
+            let Some(cs) = e
+                .callsite_id
+                .as_deref()
+                .and_then(|id| c.call_sites.iter().find(|cs| cs.id == id))
+            else {
+                return (false, false);
+            };
+            if c.object_id != r.object_id || rec_set_before(ctx, c, cs) {
+                return (false, false);
+            }
+            if c.kind == "trigger" {
+                if !(c.name.eq_fold_identifier("OnInit") || c.name.eq_fold_identifier("OnOpenPage"))
+                {
+                    return (false, false);
                 }
-                if c.kind == "trigger" {
-                    return c.name.eq_fold_identifier("OnInit")
-                        || c.name.eq_fold_identifier("OnOpenPage");
-                }
-                // A cycle among page procedures: the callers outside it decide.
-                !seen.insert(c.id.as_str()) || (is_page_procedure_rec(c, "rec") && go(ctx, c, seen))
-            })
+                rooted = true;
+                continue;
+            }
+            // A cycle among page procedures: neither a yes nor a no; the others decide.
+            if !seen.insert(c.id.as_str()) {
+                continue;
+            }
+            if !is_page_procedure_rec(c, "rec") {
+                return (false, false);
+            }
+            let (ok, r) = go(ctx, c, seen);
+            if !ok {
+                return (false, false);
+            }
+            rooted |= r;
+        }
+        (true, rooted)
     }
-    go(ctx, routine, &mut HashSet::from([routine.id.as_str()]))
+    go(ctx, routine, &mut HashSet::from([routine.id.as_str()])) == (true, true)
 }
 
-/// Whether `caller` loads, replaces or hands on its `Rec` before `at` (a row may be there).
-fn rec_set_before(ctx: &DetectorContext, caller: &ModelRoutine, at: &PAnchor) -> bool {
-    caller.record_operations.iter().any(|o| {
+/// Whether `caller` loads, replaces or hands on its `Rec` before call site `cs` on a path that
+/// reaches it (sol r3: a `Get` on a branch that exits does not): textually before, and the walk
+/// from an unloaded `Rec` finds it may be loaded where the call runs.
+fn rec_set_before(ctx: &DetectorContext, caller: &ModelRoutine, cs: &PCallSite) -> bool {
+    let at = &cs.source_anchor;
+    let textual = caller.record_operations.iter().any(|o| {
         RECORD_LOAD_OPS.contains(&o.op.as_str())
             && o.record_variable_name.eq_fold_identifier("rec")
             && before_anchor(&o.source_anchor, at)
     }) || record_loaded_by_call_before(caller, ctx, "rec", at)
-        || bare_rec_assignments(caller).any(|a| before_anchor(a, at))
+        || bare_rec_assignments(caller).any(|a| before_anchor(a, at));
+    textual && rec_may_be_loaded_at_call(caller, ctx, &cs.id)
 }
 
 /// Whether the routine's `Rec` is the object's implicit one (no declared `Rec` shadows it).
