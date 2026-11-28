@@ -232,14 +232,24 @@ test_pause() {
 # instant on the lock: under load that instant outlasted the 0.1 s look, and a
 # guard read a timing where none ran ("timed (its timing is starting)", eight
 # guard calls at once). The 0.1 s look stays for an older cdo-slot's probe, which
-# does not queue. A queue held 10 s (a stopped probe) is passed by: the probe
-# then decides as before.
+# does not queue. A queue held 4 s (a stopped probe) is passed by, named on
+# stderr: the probe then decides as before. 4 s, because the guard waits for
+# the whole `probe` and ALLOWS after 30 s: the queue plus the 0.1 s look, two
+# host-suspended reads (up to 6 s each) and a commit-mark read (TLS-160, up to
+# 3 s) must stay well under it on a loaded host (Fable, case 3 r1). An acquire
+# with --timeout waits in it at most what is left of its deadline (probe_qwait;
+# sol, case 3 r1). The queue is opened in a brace group: `exec {fd}<>f 2>/dev/null`
+# would silence the shell's stderr for good, and `run`'s command with it (sol
+# and Fable, case 3 r1).
+probe_qwait=4
 probe() {
     [[ -e "$2" ]] || return 1
     local rc=0 qfd=""
     # Read-write: an open that never blocks, even on a FIFO (as publish_busy).
-    if [[ "$1" == x ]] && exec {qfd}<>"$dir/probe.lock" 2>/dev/null; then
-        flock -x -w 10 "$qfd" 2>/dev/null || true
+    if [[ "$1" == x ]] && { exec {qfd}<>"$dir/probe.lock"; } 2>/dev/null; then
+        if ! flock -x -w "$probe_qwait" "$qfd" 2>/dev/null; then
+            echo "cdo-slot: the probe queue $dir/probe.lock stayed held ${probe_qwait} s by $(holders_of "$dir/probe.lock"); probing without it" >&2
+        fi
     fi
     flock -"$1" -n -E 75 "$2" true 2>/dev/null || rc=$?
     if [[ "$1" == x && "$rc" == 75 ]]; then
@@ -1918,6 +1928,11 @@ acquire() {
                     pub_deadline=""
                     [[ "$awake_base" != mono ]] || pub_deadline=$((awake_now + timeout * 1000000 - awake_us))
                     pub_deadline_wall=$((${EPOCHREALTIME//[!0-9]/} + timeout * 1000000 - awake_us))
+                    # The probe queue (timed_now below) waits no longer than
+                    # what is left of --timeout either (sol, case 3 r1).
+                    probe_qwait=$(((timeout * 1000000 - awake_us) / 1000000))
+                    ((probe_qwait >= 0)) || probe_qwait=0
+                    ((probe_qwait <= 4)) || probe_qwait=4
                 fi
                 read -r -a line <<<"$(ahead)"
                 if timed_now; then

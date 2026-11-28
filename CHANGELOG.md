@@ -58,17 +58,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   live timing record and printed its fallback, "its timing is starting". It failed closed (a build
   refused), never let a build beside a timing. Fable's reading (a hold freed before its timing) was
   ruled out: the test's `wait_free` reads `status`, which says free only with no timing either.
-- **The fix.** An `x` probe first queues on `probe.lock` (exclusive, up to 10 s; past that, a
-  stopped probe, it decides as before), so probes never meet each other on `timed.lock`. The 0.1 s
-  look stays for a probe of an older cdo-slot, which does not queue. The queue is opened read-write
-  (a FIFO cannot block it) and closed before `probe` returns.
-- **Test.** `cdo_slot_a_probe_never_reads_another_probe_as_a_timing` states the slow probe (a
-  stand-in holds `probe.lock` and then `timed.lock` exclusive for 3 s) instead of loading the host.
-  Proof (2026-11-28): the queue left out of `probe` -> "a probe read as a timing", `timed=1` (red,
-  0.5 s); restored, green (4.7 s).
+- **The fix.** An `x` probe first queues on `probe.lock`, so probes never meet each other on
+  `timed.lock`. The 0.1 s look stays for a probe of an older cdo-slot, which does not queue.
+  - The queue is opened read-write (a FIFO cannot block it) in a brace group, and closed before
+    `probe` returns. (The first version opened it with `exec {fd}<>f 2>/dev/null`, which silences
+    the shell's stderr for good: refusals said after it, and the command `run` starts, lost their
+    stderr. sol and Fable r1.)
+  - It waits at most 4 s, then probes as before and names the queue's holder on stderr (a stopped
+    probe). 4 s because the guard waits for the whole `probe` and ALLOWS after 30 s: the queue,
+    two host-suspended reads (up to 6 s each) and a commit-mark read (up to 3 s) must stay well
+    under it on a loaded host (Fable r1).
+  - An acquire with `--timeout` waits in it at most what is left of its deadline (sol r1).
+- **Tests.** `cdo_slot_a_probe_never_reads_another_probe_as_a_timing` states the slow probe (a
+  stand-in holds `probe.lock`, then `timed.lock`, exclusive) instead of loading the host, and lets
+  it go once the probe is seen waiting in the queue (sol r1: an event, not a 3 s timer).
+  `cdo_slot_the_probe_queue_keeps_stderr_and_the_timeout` checks that a `run`'s command keeps its
+  stderr, and that `acquire --timeout 0` waits 0 s in a held queue. The whole `cdo_slot` module
+  passed (81 of 81); the first version had been run only with two neighbours, so no test that
+  reads a refusal's stderr after a free take ran on it.
+- **Proofs** (2026-11-28): the bare `exec {fd}<>f 2>/dev/null` back -> "the run's command lost
+  its stderr" (red; its first version never reached the queue, a probe of a missing `timed.lock`
+  returning before it, and stayed green: the test now makes the lock first and checks the queue
+  was used); the `--timeout` cap dropped -> "stayed held 4 s" (red); the queue left out of `probe`
+  -> "never: the probe waits in the queue" (red); each restored, green (0.6 s, 9.6 s).
 - **Cost.** Probes now pass one at a time: `cdo_slot_guard_refuses_other_sessions_while_held`
-  (~400 guard calls, 8 at once) took 125 s here, against 71-81 s in the TLS-150 runs on other
-  hosts loads; it stays green and inside its watchdog.
+  (~400 guard calls, 8 at once) took 125 s on one run here, against 71-81 s in the TLS-150 runs
+  under other host loads (not a controlled comparison); it stays green and inside its watchdog.
 
 ### Fixed (TLS-150: the cdo_slot tests wait for events, not times)
 
