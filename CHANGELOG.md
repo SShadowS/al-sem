@@ -352,11 +352,17 @@ not subscribers; `explain` counts subscribers only for operations a routine perf
   the CPU ratio it did not judge. (3) only the upper limit x1.02 applies. (4) either clock
   direction counts as CLOCK. (5) TLS-111's waiver is replaced. Boundaries as you listed: a
   whole, covered count only; CPI never waives; memory is always judged."
+- **A hard limit that depends on the host's clock (Fable r1).** x1.02 used to be advisory
+  everywhere; on a CLOCK row it now fails the run, and whether a row is CLOCK depends on the
+  host's clocks during the run. The 2026-11-26 17:29 run had prove at instructions x1.0298 with
+  clock x0.991: it passed then, and passes now (no CLOCK label); with a clock beyond x1.15 it
+  would now fail.
 - **Output.** The verdict lists every row judged on instructions with the CPU (and a rounds
-  row's wall) ratio it did not judge: `JUDGED ON INSTRUCTIONS (n CLOCK row(s), owner decision
-  ...)`. An instruction failure reads `instructions x1.0300 (over x1.02) on a CLOCK x0.700 row`.
+  row's wall) ratio it did not judge, and each side's system seconds beside the CPU ratio (so a
+  kernel-time rise reads apart from a clock effect; seconds, since base's are often near 0):
+  `JUDGED ON INSTRUCTIONS (n CLOCK row(s), owner decision ...)`. An instruction failure reads `instructions x1.0300 (over x1.02) on a CLOCK x0.700 row`.
   speed.json gains `clock_judged`, `clock_decision`, and per row `clock_judgment` (judged or
-  not, why); `advisory` (TLS-111's CPU advisories) is gone. CLAUDE.md's cdo-gate paragraph
+  not, why) and `sys` (each side's system seconds); `advisory` (TLS-111's CPU advisories) is gone. CLAUDE.md's cdo-gate paragraph
   says the same.
 - **Tests.** `gate_scripts::speed_a_clock_row_is_judged_on_instructions` (rounds): a CLOCK row
   with equal instructions and CPU and wall failures passes; the same at instructions x1.03

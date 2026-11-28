@@ -1813,6 +1813,12 @@ def judge(records):
                                            if why(r)) or None
                                  for k in paired]
         row["partial"] = "; ".join(p for p in row["partial_rounds"] if p) or None
+        # ⟨TLS-168, Fable r1⟩ The system seconds per side (medians), shown beside a
+        # CPU ratio a CLOCK row's judgment does not decide: a kernel-time rise is
+        # not a clock effect. Seconds, not a ratio: base's are often near 0.
+        if paired and all(r.get("sys") is not None for k in paired for r in (a[k], b[k])):
+            row["sys"] = dict(base=statistics.median(a[k]["sys"] for k in paired),
+                              head=statistics.median(b[k]["sys"] for k in paired))
         row["judged"] = row["cpu"]["base"] >= MIN_SECONDS
         rows.append(row)
         # Undecided: the rounds disagree about the verdict (some ratios over
@@ -2171,6 +2177,8 @@ def main():
                     f"({'within' if cj['ok'] else 'over'} x{INSTR_LIMIT}) on a CLOCK "
                     f"x{cj['clock']:.3f} row, judged on instructions (owner decision "
                     f"{CLOCK_DECISION_QUESTION}): CPU x{c['ratio']:.2f}"
+                    + (f" (system {row['sys']['base']:.2f} -> {row['sys']['head']:.2f} s)"
+                       if row.get("sys") else "")
                     + (" not judged; its wall still is (lost parallelism)" if warm
                        else f" and wall x{w['ratio']:.2f} not judged"))
             (clock_judged if cj["ok"] else failed).append(text)

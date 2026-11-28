@@ -5400,7 +5400,9 @@ fn speed_clock_judgment_takes_no_cpi_excess() {
     if !(*code == Some(0)
         && v.contains(" JUDGED ON INSTRUCTIONS (")
         && v.contains("build: instructions x1.0000 (within x1.02) on a CLOCK x0.")
-        && v.contains("CPU x2.4"))
+        && v.contains("CPU x2.4")
+        // The system seconds beside it (Fable r1): the kernel time rose.
+        && v.contains(" (system 0.0"))
     {
         wrong.push(format!(
             "kernel time: not judged on instructions, or not said: {text}"
