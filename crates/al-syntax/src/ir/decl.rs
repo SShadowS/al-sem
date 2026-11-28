@@ -30,6 +30,12 @@ pub struct ObjectDecl {
     /// dataitem trigger's per-dataitem implicit `Rec` (see
     /// [`RoutineDecl::dataitem_source_table`]).
     pub dataitems: Vec<(String, String)>,
+    /// ENG-163: parallel to [`Self::dataitems`], each source table as written
+    /// where its name alone loses something: a qualified report dataitem table
+    /// is its raw text (`Ns."T"`), every other one the same unquoted name
+    /// (review sol r11, matrix check d1). Read by the declared-reference
+    /// projection only.
+    pub dataitem_tables_written: Vec<String>,
     /// The [`Self::dataitems`] names (as declared) whose own properties set
     /// `UseTemporary = true`: the record behind the name is temporary.
     pub temporary_dataitems: Vec<String>,
@@ -51,9 +57,18 @@ pub struct ObjectDecl {
     /// (`extends Contoso.Sales."Customer X"` → `Contoso.Sales`); `None` when it
     /// is not qualified.
     pub extends_namespace: Option<String>,
-    /// ENG-163: the namespace the file declares (`namespace A.B;`), empty when
-    /// it declares none (the global namespace).
-    pub namespace: String,
+    /// ENG-163: the namespace the file declares (`namespace A.B;`), `Some("")`
+    /// when it declares none (the global namespace), `None` when its only
+    /// `namespace` line sits in an `#if` arm, so a build may have another
+    /// (Fable r11).
+    pub namespace: Option<String>,
+    /// ENG-163: the namespaces the file imports (`using A.B;`), in order. alc
+    /// ignores them in a file that declares no namespace (AL0789).
+    pub using_namespaces: Vec<String>,
+    /// ENG-163: parallel to `keys`: the key's member list holds an `#if` group,
+    /// or its header is split across arms, or it sits in an arm, so some
+    /// builds may declare other members (review sol r11).
+    pub keys_conditional: Vec<bool>,
     /// Interface names from an `implements` clause (unquoted, document order) — for
     /// Codeunit / Enum / Interface objects; empty otherwise.
     pub implements: Vec<String>,
@@ -883,8 +898,14 @@ impl ObjectDecl {
             host_table_absent: _,
             extends_namespace: _,
             namespace: _,
+            using_namespaces,
+            keys_conditional,
+            dataitem_tables_written,
             origin: _,
         } = self;
+        exact_size(dataitem_tables_written);
+        exact_size(using_namespaces);
+        exact_size(keys_conditional);
         routines.iter_mut().for_each(RoutineDecl::exact_size);
         exact_size(request_page_tables);
         globals.iter_mut().for_each(VarDecl::exact_size);

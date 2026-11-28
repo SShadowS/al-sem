@@ -38,12 +38,15 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObjectNamespace {
     /// The namespace its file declares, or the symbol file holds it under
-    /// (`""`: the global one); `None` when not known (an object built without
-    /// either, as test helpers do).
+    /// (`""`: the global one); `None` when not known (its file's only
+    /// `namespace` line is in an `#if` arm, or an object built without a file,
+    /// as test helpers do).
     pub own: Option<String>,
     /// The qualifier of its `extends` target (`extends A.B."T"` → `A.B`), when
     /// written.
     pub extends: Option<String>,
+    /// The namespaces its file imports (`using A.B;`), review sol r11.
+    pub usings: Vec<String>,
 }
 
 /// A workspace object (the L3-relevant subset of al-sem's `ObjectDecl`).
@@ -370,6 +373,10 @@ pub struct ModelKey {
     /// for the table's own keys. An extension adds secondary keys only: the
     /// table's primary key is always its own first key.
     pub declared_by: Option<String>,
+    /// ENG-163: some builds may declare other members (`ObjectDecl::keys_conditional`:
+    /// an `#if` group in its list, a split header, or the key in an arm), so a
+    /// relation to the table alone never confirms through it (review sol r11).
+    pub conditional: bool,
 }
 
 /// A workspace table (the L3-relevant subset of al-sem's `Table`). Both `Table`
@@ -1352,6 +1359,7 @@ fn index_table_ir(
                 .collect(),
             members: members.clone(),
             declared_by: None,
+            conditional: o.keys_conditional.get(index).copied().unwrap_or(false),
         })
         .collect();
     // Engine limits B2: only a `TableType = Temporary` every build has makes
@@ -1437,10 +1445,15 @@ fn project_declared_refs(
     cols: &Utf16Cols,
 ) -> Option<Box<ModelDeclaredRefs>> {
     use al_syntax::ir::{ObjectKind as K, RefTarget};
-    // A page with no rows still carries a host set in some builds only: a link
-    // or a page extension reads its host tables from here, and the model's
-    // `source_table_name` does not say a build has none.
-    if o.declared_refs.is_empty() && !o.host_table_absent {
+    // A page with no rows still carries its host as written: a link or a page
+    // extension reads its host tables from here. The model's
+    // `source_table_name` has lost the qualifier (`Vendor.Item` → `Item`) and
+    // does not say a build has none (review sol r11, finding 1; Fable r11).
+    let page_host = o.kind == K::Page
+        && o.properties
+            .iter()
+            .any(|p| p.name == "sourcetable" && !p.value.is_empty());
+    if o.declared_refs.is_empty() && !o.host_table_absent && !page_host {
         return None;
     }
     // A table reference as written, quotes and any namespace kept: the
@@ -1497,16 +1510,22 @@ fn project_declared_refs(
             .collect();
         // A dataitem's table is unquoted by the lowerer when wholly quoted
         // (inner `""` kept), so it is spelled again here (review sol r9,
-        // finding 2): a text that still holds quotes is raw (`Ns."T"`), kept
-        // whole; digits are a number (alc 18.0.41 rejects a quoted number as a
-        // dataitem's table, AL0806); a dotted text without quotes may be a
-        // qualified name or a quoted name with a `.` whose quotes are gone, so
-        // it is marked unread (`?`: no spelling reads it; ENG-222); anything
-        // else was one name, quoted again.
+        // finding 2): digits are a number (alc 18.0.41 rejects a quoted number
+        // as a dataitem's table, AL0806); a text with quotes and a qualifier
+        // before them is raw (`Ns."T"`), kept whole; a text with quotes and no
+        // qualifier was a wholly quoted name with a doubled quote (`T ""Q""`),
+        // quoted again (sol r11's matrix check d4); a dotted text without quotes
+        // may be a qualified name or a quoted name with a `.` whose quotes are
+        // gone, so it is marked unread (`?`: no spelling reads it; ENG-222);
+        // anything else was one name, quoted again.
         let spelled = |t: &str| -> Box<str> {
-            if t.contains('"') || (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())) {
+            let qualified =
+                crate::program::resolve::receiver::strip_namespace(t).len() < t.trim().len();
+            if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
                 t.into()
-            } else if t.contains('.') {
+            } else if t.contains('"') && qualified {
+                t.into()
+            } else if t.contains('.') && !t.contains('"') {
                 format!("?{t}").into()
             } else {
                 format!("\"{t}\"").into()
@@ -1515,7 +1534,8 @@ fn project_declared_refs(
         out.extend(
             o.dataitems
                 .iter()
-                .filter(|(n, _)| n.eq_fold_identifier(var))
+                .zip(&o.dataitem_tables_written)
+                .filter(|((n, _), _)| n.eq_fold_identifier(var))
                 .map(|(_, t)| Some(spelled(t))),
         );
         out.into()
@@ -1965,8 +1985,9 @@ fn project_ir(
             source_table_name: source_table_name.clone(),
             extends_target_name,
             namespace: ObjectNamespace {
-                own: Some(o.namespace.clone()),
+                own: o.namespace.clone(),
                 extends: o.extends_namespace.clone(),
+                usings: o.using_namespaces.clone(),
             },
             implements_interfaces,
             interface_bases: o.interface_extends.clone(),

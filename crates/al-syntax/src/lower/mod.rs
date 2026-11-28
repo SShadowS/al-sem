@@ -66,9 +66,15 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
     collect_objects(root, source, &mut ir, &mut issues, &mut objects);
     // ENG-163: the file's namespace (one per file, `namespace A.B;`), the
     // global namespace when it declares none.
-    if let Some(ns) = file_namespace(root, source) {
+    let ns = file_namespace(root, source);
+    for o in &mut objects {
+        o.namespace.clone_from(&ns);
+    }
+    // ... and the namespaces it imports (`using A.B;`).
+    let usings = file_usings(root, source);
+    if !usings.is_empty() {
         for o in &mut objects {
-            o.namespace.clone_from(&ns);
+            o.using_namespaces.clone_from(&usings);
         }
     }
     ir.mark_conditional_vars(CONDITIONAL_VARS.with(|v| std::mem::take(&mut *v.borrow_mut())));
@@ -298,22 +304,47 @@ fn doc_line(text: &str) -> &str {
     body.strip_prefix(' ').unwrap_or(body)
 }
 
-/// The namespace a file declares (`namespace A.B;` → `A.B`), the first one met
-/// at the top or in a top-level `#if` arm; `None` when it declares none.
+/// The namespace a file declares at its top (`namespace A.B;` → `A.B`);
+/// `Some("")` when it declares none (the global namespace); `None` when its
+/// only `namespace` line sits in an `#if` arm, so a build may have another or
+/// none (Fable r11): not known.
 fn file_namespace(root: RawNode, source: &str) -> Option<String> {
+    let mut in_arm = false;
     for child in root.named_children() {
         if child.kind() == RawKind::NamespaceDeclaration {
             return child
                 .field(FieldName::Name)
                 .map(|n| n.text(source).split_whitespace().collect::<String>());
         }
-        if is_preproc_wrapper(child)
-            && let Some(ns) = file_namespace(child, source)
-        {
-            return Some(ns);
+        if is_preproc_wrapper(child) && has_namespace_line(child) {
+            in_arm = true;
         }
     }
-    None
+    if in_arm { None } else { Some(String::new()) }
+}
+
+/// A `namespace` line somewhere in this `#if` wrapper.
+fn has_namespace_line(n: RawNode) -> bool {
+    n.named_children().any(|c| {
+        c.kind() == RawKind::NamespaceDeclaration
+            || (is_preproc_wrapper(c) && has_namespace_line(c))
+    })
+}
+
+/// The namespaces a file imports (`using A.B;`), at the top or in a top-level
+/// `#if` arm, in order.
+fn file_usings(root: RawNode, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for child in root.named_children() {
+        if child.kind() == RawKind::UsingStatement {
+            if let Some(n) = child.field(FieldName::Namespace) {
+                out.push(n.text(source).split_whitespace().collect::<String>());
+            }
+        } else if is_preproc_wrapper(child) {
+            out.extend(file_usings(child, source));
+        }
+    }
+    out
 }
 
 /// Walk for top-level object declarations, descending namespaces and preproc
@@ -519,12 +550,13 @@ fn lower_object(
     // Report dataitems and XmlPort table elements (name, source-table) — the name is
     // in scope as a record var across all the object's routines. Empty otherwise.
     let mut dataitems = Vec::new();
+    let mut dataitem_tables_written = Vec::new();
     let mut temporary_dataitems = Vec::new();
     if matches!(
         kind,
         ObjectKind::Report | ObjectKind::ReportExtension | ObjectKind::XmlPort
     ) {
-        collect_dataitems(node, source, &mut dataitems);
+        collect_dataitems(node, source, &mut dataitems, &mut dataitem_tables_written);
         collect_temporary_dataitems(node, source, &mut temporary_dataitems);
     }
     let mut query_columns = Vec::new();
@@ -604,8 +636,17 @@ fn lower_object(
     // Table fields + keys (Table / TableExtension).
     let mut fields = Vec::new();
     let mut keys = Vec::new();
+    let mut keys_conditional = Vec::new();
     if matches!(kind, ObjectKind::Table | ObjectKind::TableExtension) {
-        collect_table_fields_keys(node, source, &mut fields, &mut keys, issues, false);
+        collect_table_fields_keys(
+            node,
+            source,
+            &mut fields,
+            &mut keys,
+            &mut keys_conditional,
+            issues,
+            false,
+        );
     }
 
     // Object globals: var_sections under the declaration_body (not inside routines).
@@ -697,12 +738,15 @@ fn lower_object(
         protected_globals,
         properties,
         dataitems,
+        dataitem_tables_written,
         temporary_dataitems,
         query_columns,
         dataset_items,
         extends_target,
         extends_namespace,
-        namespace: String::new(),
+        namespace: Some(String::new()),
+        using_namespaces: Vec::new(),
+        keys_conditional,
         implements,
         interface_extends,
         implements_qualifiers,
@@ -1142,17 +1186,24 @@ fn collect_table_fields_keys(
     source: &str,
     fields: &mut Vec<crate::ir::FieldDecl>,
     keys: &mut Vec<Vec<String>>,
+    keys_conditional: &mut Vec<bool>,
     issues: &mut Vec<SyntaxIssue>,
     in_arm: bool,
 ) {
-    let field = |child: RawNode| crate::ir::FieldDecl {
-        conditional: in_arm,
+    let field = |child: RawNode, conditional: bool| crate::ir::FieldDecl {
+        conditional,
         ..lower_field(child, source)
     };
     for child in node.named_children() {
         match child.kind() {
-            RawKind::FieldDeclaration => fields.push(field(child)),
-            RawKind::KeyDeclaration => keys.push(key_members(child, source)),
+            RawKind::FieldDeclaration => fields.push(field(child, in_arm)),
+            RawKind::KeyDeclaration => {
+                // A key in an arm, or with an `#if` group in its list: some
+                // builds may declare other members (sol r11).
+                let (members, grouped) = key_members(child, source);
+                keys.push(members);
+                keys_conditional.push(in_arm || grouped);
+            }
             // A field or key whose HEADER differs per `#if` arm, with one shared body.
             // The header fields (`id`/`name`/`type`, or `name`/`fields`) repeat once per
             // arm on the node itself; `.field()` takes the first arm's, the
@@ -1164,9 +1215,16 @@ fn collect_table_fields_keys(
             // (2026-10) is the key analogue of `preproc_split_table_field`, which predates
             // them and was not read here before either.
             RawKind::PreprocSplitTableField | RawKind::PreprocSplitTableFieldOpen => {
-                // Its arms' own complete fields are in an arm; the split field
-                // itself is in every build that reaches it.
-                collect_table_fields_keys(child, source, fields, keys, issues, true);
+                // Its arms' own complete fields are in an arm.
+                collect_table_fields_keys(
+                    child,
+                    source,
+                    fields,
+                    keys,
+                    keys_conditional,
+                    issues,
+                    true,
+                );
                 // GRM-04 (grammar v5.3.0): `preproc_split_table_field_open` may open the
                 // field in several arms (`#elif`/`#else`, or a nested group): the first
                 // arm's header is read ([`lower_field`]), so say so where several arms open
@@ -1182,17 +1240,32 @@ fn collect_table_fields_keys(
                         origin: origin_of(child),
                     });
                 }
-                fields.push(field(child));
+                // The split field itself keeps only its first arm's header
+                // (name, id, type): another arm's build may name it otherwise,
+                // so it is conditional too (review sol r11, finding 5).
+                fields.push(field(child, true));
             }
             RawKind::PreprocSplitKey => {
-                collect_table_fields_keys(child, source, fields, keys, issues, true);
-                keys.push(key_members(child, source));
+                collect_table_fields_keys(
+                    child,
+                    source,
+                    fields,
+                    keys,
+                    keys_conditional,
+                    issues,
+                    true,
+                );
+                // Its first arm's members only: conditional (sol r11).
+                let (members, _) = key_members(child, source);
+                keys.push(members);
+                keys_conditional.push(true);
             }
             _ => collect_table_fields_keys(
                 child,
                 source,
                 fields,
                 keys,
+                keys_conditional,
                 issues,
                 in_arm || is_preproc_wrapper(child),
             ),
@@ -1206,13 +1279,17 @@ fn collect_table_fields_keys(
 /// 8682cb5f) gives its first arm's names ([`conditional_list_arm`]): a key's fields
 /// are ordered, so a union of the arms is a key no build declares. That is the
 /// first-branch-wins policy `preproc_split_key` already follows for a split header.
-fn key_members(key: RawNode, source: &str) -> Vec<String> {
+/// The flag says the list held such a group (ENG-163: some builds declare other
+/// members, `ObjectDecl::keys_conditional`).
+fn key_members(key: RawNode, source: &str) -> (Vec<String>, bool) {
     let mut members = Vec::new();
+    let mut grouped = false;
     if let Some(list) = key.field(FieldName::Fields) {
         let mut items = Vec::new();
         let mut run = Run::default();
         for m in list.named_children() {
             if m.kind() == RawKind::PreprocConditionalFieldListItems {
+                grouped = true;
                 conditional_list_arm(m, source, &mut run, &mut items);
             } else {
                 items.push(m);
@@ -1224,7 +1301,7 @@ fn key_members(key: RawNode, source: &str) -> Vec<String> {
             }
         }
     }
-    members
+    (members, grouped)
 }
 
 /// Every `body` of a field, the arms' own and the shared one, nested arm groups'
@@ -1468,7 +1545,14 @@ fn collect_query_columns(
     }
 }
 
-fn collect_dataitems(node: RawNode, source: &str, out: &mut Vec<(String, String)>) {
+/// `written`: parallel to `out`, each table as written (see
+/// [`ObjectDecl::dataitem_tables_written`]).
+fn collect_dataitems(
+    node: RawNode,
+    source: &str,
+    out: &mut Vec<(String, String)>,
+    written: &mut Vec<String>,
+) {
     for child in node.named_children() {
         // `tableelement(Name; Table)` (S9.0e): an XmlPort's record variable.
         if child.kind() == RawKind::XmlportElement
@@ -1485,6 +1569,7 @@ fn collect_dataitems(node: RawNode, source: &str, out: &mut Vec<(String, String)
                 .map(|n| ident_text(n, source))
                 .unwrap_or_default();
             if !name.is_empty() && !table.is_empty() {
+                written.push(table.clone());
                 out.push((name, table));
             }
         }
@@ -1495,12 +1580,13 @@ fn collect_dataitems(node: RawNode, source: &str, out: &mut Vec<(String, String)
                 .unwrap_or_default();
             let table = dataitem_table_name(child, source).unwrap_or_default();
             if !name.is_empty() && !table.is_empty() {
+                written.push(dataitem_table_spelled(child, source).unwrap_or_default());
                 out.push((name, table));
             }
         }
         // Descend (nested dataitems live under a dataitem's body); routine bodies hold
         // no dataitems so the extra recursion is harmless.
-        collect_dataitems(child, source, out);
+        collect_dataitems(child, source, out, written);
     }
 }
 
@@ -2392,11 +2478,29 @@ fn preproc_condition_symbols(node: RawNode, source: &str) -> Vec<(usize, String)
 }
 
 /// The unquoted source-table name of a `report_dataitem(Name; "Source Table")` node
-/// (its `table_name` field). `None` if absent.
+/// (its `table_name` field). `None` if absent. A qualified table
+/// (`dataitem(D; Ns."T")`) gives one `table_name` per segment: the name is the
+/// LAST one (the first was taken, so every consumer read the namespace `Ns` as
+/// the table; ENG-163 review sol r11, matrix check d1).
 fn dataitem_table_name(node: RawNode, source: &str) -> Option<String> {
-    node.field(FieldName::TableName)
-        .map(|n| ident_text(n, source))
+    node.children_by_field(FieldName::TableName)
+        .last()
+        .map(|n| ident_text(*n, source))
         .filter(|s| !s.is_empty())
+}
+
+/// The source table of a dataitem as written: the unquoted name, or for a
+/// qualified table its raw text from the first segment to the name
+/// (`Ns."T"`), which the declared-reference projection reads with its
+/// qualifier.
+fn dataitem_table_spelled(node: RawNode, source: &str) -> Option<String> {
+    let segs = node.children_by_field(FieldName::TableName);
+    match segs.as_slice() {
+        [first, .., last] => {
+            Some(source[first.byte_range().start..last.byte_range().end].to_string())
+        }
+        _ => dataitem_table_name(node, source),
+    }
 }
 
 /// The names of the globals declared in a `protected var` section, descending

@@ -2496,7 +2496,8 @@ is not a read, a `TableRelation` target is not a write.
   `table-ambiguous`, `target-reading-ambiguous`, `variable-type-not-resolved`,
   `linked-page-not-resolved`, `linked-page-ambiguous`, `linked-page-differs-by-arm`,
   `relation-key-field-not-decided`, `field-list-incomplete`), counted apart, never dropped.
-- **Output.** `query touches --field` (query schema 3.10.0 → 3.11.0, additive):
+- **Output.** `query touches --field` (query schema 3.11.0 → 3.12.0, additive; ENG-217 took
+  3.11.0 first):
   `payload.declaredReferences` (statement, searched, notSearched, counts, rows with kind,
   object, holder, via, site, conditional, candidate and detail), `absence.declared`, and a
   human block after the code consumers folded to 10 rows per object and 30 in all (text only).
@@ -2732,6 +2733,47 @@ is not a read, a `TableRelation` target is not a write.
     `DepTwin.K`, the target table declared in that namespace. In the DR fixture `"DR Item"."DR
     Pair"` is the field reading alone (a match), so `"DR Pair".A` keeps one candidate, not two
     (its hand-count comment says so).
+- **Review sol r11 / Fable r11 fixes.** Spec §4.7's matrix now names, in every handled or
+  candidate cell, the code that enforces it and the check that exercises it; the cells found
+  wrong are fixed:
+  - Visibility follows the compiler (alc 18.0.41, probed): a file with a namespace sees its
+    own namespace, then its `using`s (`ObjectDecl::using_namespaces`), then the global one, and
+    no other namespace; the best tier wins. A file whose `namespace` line sits only in an `#if`
+    arm has no known namespace, so its lookups are a maybe.
+  - A linked page that writes no reference keeps its typed host: the projection keeps every
+    page with a `SourceTable`.
+  - A linked page found only uncertainly gives `namespace-not-decided`, a "no" included.
+  - The extension-field merge binds a name target without its namespace (an engine card; a number
+    it binds right since ENG-194/ENG-218). A host field an extension the merge placed nowhere may
+    add (a name two namespaces' tables share), or, with a package missing, one an extension placed
+    by name adds, is a maybe; where that changes the answer, the reference is a new
+    `extension-base-not-decided` candidate.
+  - The primary-key reading uses ENG-217's `ModelKey::resolved()`: a key with a member naming no
+    field is not known, so a relation to its table alone is a candidate.
+  - The query schema is 3.12.0 (ENG-217 took 3.11.0 first).
+  - A field whose header is split by `#if` is conditional; a key declared in an `#if` arm, split,
+    or with a grouped member list is conditional (`ModelKey::conditional`), and a relation to its
+    table alone is `relation-key-field-not-decided`.
+  - A report dataitem's table written `Ns."T"` was read as the table `Ns` by the lowerer (it took
+    the first of the grammar's `table_name` segments), for every consumer. It now reads the name
+    (the last segment), and the declared-reference projection keeps the qualifier
+    (`ObjectDecl::dataitem_tables_written`). The consumers that read the table:
+    `ObjectDecl::dataitems` (the dataitem's record variable in every routine: `ir_walk`'s
+    variable seeding, `receiver`'s and `arg_dispatch`'s receiver typing, the impact graph's facts,
+    the LSP definition surface), `RoutineDecl::dataitem_source_table` (a dataitem trigger's `Rec`:
+    `ir_walk`, `resolve::extract`, `receiver`, the model) and `ObjectDecl::dataset_items`
+    (`node_extract`, the LSP definition surface).
+  - A part target by number (`part(X; 50162)`, which alc compiles) is parsed by tree-sitter-al
+    `88bb6871` as an ERROR that swallows the next object, for every consumer; filed upstream as
+    https://github.com/SShadowS/tree-sitter-al/issues/51. The generated test's case p1 (a part by
+    number) waits on #51.
+  The generated test adds a linked page with no rows (q1), an uncertain linked page (q2), a
+  namespace the file does not see and one it reaches by `using` (q3, q3b), an extension by
+  number (q4) and one the merge placed nowhere (q4b), a split header (q5), a conditional key
+  (q6), a quoted variable (hq), dataitem spellings (d1-d4), a qualified part target (p2) and
+  commented spellings (c1-c3). The completed workspace's extra files no longer overwrite a base
+  file of the same name (they hid q2's link page). Fable's r11 probes are a test
+  (`review_r11_probes`). No golden moved.
 - **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
   a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
   no column; the refreshed model is still the cold build's (a file's rows are reused only for

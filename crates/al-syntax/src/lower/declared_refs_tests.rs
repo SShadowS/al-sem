@@ -791,7 +791,12 @@ pageextension 50102 PX extends 50103
 }
 "#;
     let af = parse(src);
-    assert!(af.objects.iter().all(|o| o.namespace == "A.B"), "namespace");
+    assert!(
+        af.objects
+            .iter()
+            .all(|o| o.namespace.as_deref() == Some("A.B")),
+        "namespace"
+    );
     let flags: Vec<(String, bool)> = af.objects[0]
         .fields
         .iter()
@@ -805,5 +810,100 @@ pageextension 50102 PX extends 50103
     assert_eq!(af.objects[1].extends_namespace.as_deref(), Some("C.D"));
     assert_eq!(af.objects[2].extends_target.as_deref(), Some("50103"));
     assert_eq!(af.objects[2].extends_namespace, None);
-    assert_eq!(parse("table 50104 U { }").objects[0].namespace, "");
+    assert_eq!(
+        parse("table 50104 U { }").objects[0].namespace.as_deref(),
+        Some("")
+    );
+}
+
+/// Review sol r11 / Fable r11: a file's `using` lines; a `namespace` line in
+/// an `#if` arm only (not known: `None`); a split field header (its first
+/// arm's name only: conditional); a key whose member list holds an `#if`
+/// group, and a key in an arm (conditional), against a plain one.
+#[test]
+fn usings_conditional_namespace_split_fields_and_keys_are_read() {
+    let src = r#"namespace A;
+
+using B.C;
+using D;
+
+table 50100 T
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Id; Code[20]) { }
+#if X
+        field(3; V; Code[20])
+#else
+        field(3; W; Code[20])
+#endif
+        {
+        }
+    }
+    keys
+    {
+        key(PK;
+#if X
+            Code
+#else
+            Id
+#endif
+            )
+        {
+        }
+        key(K2; Id) { }
+#if X
+        key(K3; Code) { }
+#endif
+    }
+}
+"#;
+    let af = parse(src);
+    assert_eq!(af.objects[0].using_namespaces, ["B.C", "D"]);
+    let split: Vec<(String, bool)> = af.objects[0]
+        .fields
+        .iter()
+        .map(|f| (f.name.clone(), f.conditional))
+        .collect();
+    assert_eq!(
+        split,
+        [
+            ("Code".to_string(), false),
+            ("Id".to_string(), false),
+            ("V".to_string(), true)
+        ],
+        "a split header is conditional"
+    );
+    assert_eq!(af.objects[0].keys_conditional, [true, false, true]);
+    let in_arm = parse("#if X\nnamespace A;\n#endif\n\ntable 50101 U { }\n");
+    assert_eq!(in_arm.objects[0].namespace, None, "a namespace in an arm");
+}
+
+/// Review sol r11, matrix check d1: a qualified dataitem table gives the
+/// grammar one `table_name` per segment; the table is the name, never the
+/// namespace, and the declared-reference text keeps the qualifier.
+#[test]
+fn qualified_dataitem_table_is_its_name() {
+    let src = r#"report 50100 R
+{
+    dataset
+    {
+        dataitem(D; Ns."My T") { }
+        dataitem(E; "Plain T") { }
+    }
+}
+"#;
+    let af = parse(src);
+    let o = &af.objects[0];
+    assert_eq!(
+        o.dataitems,
+        [
+            ("D".to_string(), "My T".to_string()),
+            ("E".to_string(), "Plain T".to_string())
+        ]
+    );
+    assert_eq!(o.dataitem_tables_written, ["Ns.\"My T\"", "Plain T"]);
+    let tables: Vec<&str> = o.dataset_items.iter().map(|d| d.table.as_str()).collect();
+    assert_eq!(tables, ["My T", "Plain T"]);
 }

@@ -1748,6 +1748,8 @@ struct Gen {
     completion_files: Vec<(String, String)>,
     /// The real tables of `base`, whose fields are asked.
     asks: Vec<String>,
+    /// Each asked table's number (a name may name tables of two namespaces).
+    ask_numbers: std::collections::HashMap<String, i64>,
     next: i64,
 }
 
@@ -1772,6 +1774,7 @@ impl Gen {
         } else {
             self.base += &s;
             self.asks.push(name.to_string());
+            self.ask_numbers.insert(name.to_string(), n);
         }
         n
     }
@@ -1940,6 +1943,22 @@ fn answers(
 ///   page extension by number read their base; (e3) one of another
 ///   namespace's table never the loaded one. Every generated object is in
 ///   namespace `ZNS`, so the qualified forms are valid AL.
+/// - Review sol r11 / Fable r11: (q1) a linked page that writes no row still
+///   has its typed host (a match); (q2) a linked page found only through a
+///   `using`, with a package missing: `namespace-not-decided`, a "no"
+///   included; (q3) a page of a namespace the file does not see: no row;
+///   (q3b) one reached by `using`: a candidate with the package missing, a
+///   match otherwise; (q4) a host field from `extends <number>`: the host
+///   binds; (q4b) one from an extension the merge placed nowhere (a name two
+///   namespaces' tables share): `extension-base-not-decided`; (q5) a field header split by `#if`: both
+///   asks `host-field-differs-by-arm`; (q6) a conditional key: a relation to
+///   its table alone is `relation-key-field-not-decided`; (hq) a quoted
+///   variable named like a host field: the host matches; (d1)-(d4) a
+///   dataitem's table qualified, unquoted-dotted, digits, escaped; (p2)
+///   a qualified part target (a part by number is not parsed by the grammar
+///   yet, tree-sitter-al #51); (c1)-(c3) a comment inside a
+///   global type, a `RunObject` and a linked page's `SourceTable`: candidates,
+///   never a match.
 /// - (d) a row confirmed in the completed workspace is still there (confirmed
 ///   or a candidate) with the package missing: nothing the package could
 ///   hold drops a true reference ((c) starts from the loaded answers, (s) from
@@ -2050,6 +2069,37 @@ fn answers(
 /// file's own namespace: fails, 2 violations: (v2) missing (confirmed, want
 /// `namespace-not-decided`) and (s) (the same row, no row completed);
 /// reverted, passes. The generator has 244 cases.
+///
+/// Review sol r11 / Fable r11 (2026-11-28, 20 cases added; each break made
+/// with Edit, checked applied with `grep -c`, then reverted):
+/// DISCRIMINATION P34 (a linked page with no rows keeps its host): break: the
+/// projection's early return ignores `page_host`: fails, 7 violations: (q1)
+/// in every workspace, (c) `ZCK` (c3) in every workspace, (q2) completed;
+/// `review_r11_probes` fails too; reverted, passes.
+/// DISCRIMINATION P35 (an uncertain linked page): break: `linked_page`'s
+/// `!certain` candidate off: fails, 3 violations: (q2) missing (no row, want
+/// `namespace-not-decided`), (s) and (d) on the same link row; reverted,
+/// passes.
+/// DISCRIMINATION P36 (`using`): break: `by_namespace`'s tier ignores the
+/// file's usings: fails, 7 violations: (v2) loaded and missing, (q2) loaded
+/// and missing, (q3b) in every workspace; reverted, passes.
+/// DISCRIMINATION P37 (`Unsure`): break: `Unsure::of` returns nothing: fails,
+/// 3 violations: (q4b) loaded and completed confirm the global (`[None]`, the
+/// wrong answer this guards), missing `field-list-incomplete`; reverted,
+/// passes.
+/// DISCRIMINATION P38 (split field header): break: the lowerer pushes a split
+/// header with `conditional: false`: fails, 6 violations: (q5) both asks in
+/// every workspace; the lowerer test
+/// `usings_conditional_namespace_split_fields_and_keys_are_read` fails too;
+/// reverted, passes.
+/// DISCRIMINATION P39 (conditional key): break: `primary_key` ignores
+/// `ModelKey::conditional`: fails, 6 violations: (q6) `Id` confirmed and
+/// `Code` dropped, in every workspace; reverted, passes.
+/// DISCRIMINATION P40 (qualified dataitem table): break:
+/// `dataitem_table_name` takes the first `table_name` segment again: the
+/// lowerer test `qualified_dataitem_table_is_its_name` fails (`("D", "Ns")`);
+/// this test stays green, because (d1) reads `dataitem_tables_written`, a
+/// separate path (its own guard is (d1)); reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -2586,6 +2636,277 @@ fn generated_workspaces_keep_the_invariants() {
         "tableextension {n} \"{}\" extends ZNY.\"{}\"\n{{\n    fields {{ field({n}; \"ZEZ{i}\"; Code[10]) {{ TableRelation = \"{eo3}\" where(Ref = field(Code)); }} }}\n}}\n\n",
         e3.0, e3.1
     );
+    // Review sol r11 / Fable r11 (the spec's §4.7 cells it found W).
+    // (q1) a linked page with no rows, `SourceTable = ZNS."T"`, in a `ZNQ`
+    // file whose own namespace holds a `T` too: the link reads `ZNS.T`.
+    i += 1;
+    let q1 = (format!("ZLW{i}"), format!("ZLQ{i}"));
+    g.table(false, &q1.1, &["Code"]);
+    let (n1, n2, n3) = (g.num(), g.num(), g.num());
+    g.base_files.push((
+        format!("Q1_{i}.al"),
+        format!(
+            "namespace ZNQ;\n\ntable {n1} \"{t}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; Code; Code[10]) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\npage {n2} \"ZLN{i}\"\n{{\n    SourceTable = ZNS.\"{t}\";\n}}\n\npage {n3} \"{w}\"\n{{\n    SourceTable = \"{t}\";\n    actions {{ area(Processing) {{ action(\"ZLA{i}\") {{ RunObject = page \"ZLN{i}\"; RunPageLink = Code = field(Code); }} }} }}\n}}\n",
+            t = q1.1,
+            w = q1.0
+        ),
+    ));
+    // (q2) a link to an unqualified page a `ZNQ3` file sees through `using
+    // ZNS` (its table `A`), where the missing package holds a `ZNQ3` page of
+    // that name on table `B`: asked `B.Code` is no row with every package
+    // loaded, a `namespace-not-decided` candidate with one missing, a match
+    // once the `ZNQ3` page is there.
+    i += 1;
+    let q2 = (format!("ZLV{i}"), format!("ZLB{i}"));
+    let qa = format!("ZLA{i}");
+    g.table(false, &qa, &["Code"]);
+    g.table(false, &q2.1, &["Code"]);
+    let qp = g.num();
+    g.base += &format!("page {qp} \"ZLU{i}\"\n{{\n    SourceTable = \"{qa}\";\n}}\n\n");
+    let (n1, n2) = (g.num(), g.num());
+    g.base_files.push((
+        format!("Q2_{i}.al"),
+        format!(
+            "namespace ZNQ3;\n\nusing ZNS;\n\npage {n1} \"{}\"\n{{\n    SourceTable = \"{qa}\";\n    actions {{ area(Processing) {{ action(\"ZLX{i}\") {{ RunObject = page \"ZLU{i}\"; RunPageLink = Code = field(Code); }} }} }}\n}}\n",
+            q2.0
+        ),
+    ));
+    g.completion_files.push((
+        format!("Q2_{i}.al"),
+        format!(
+            "namespace ZNQ3;\n\npage {n2} \"ZLU{i}\"\n{{\n    SourceTable = ZNS.\"{}\";\n}}\n",
+            q2.1
+        ),
+    ));
+    // (q3) `using`: in a `ZNU` file importing `ZNY3`, an unqualified `T` is
+    // never the loaded `ZNS.T` (not visible there; the `ZNY3.T` is in the
+    // missing package); (q3b) in a `ZNU2` file importing `ZNS`, it is the
+    // `ZNS` one: a match loaded and completed, `namespace-not-decided` with a
+    // package missing (one of the file's own namespace may take it).
+    i += 1;
+    let q3 = (format!("ZUP{i}"), format!("ZUT{i}"));
+    g.table(false, &q3.1, &["Code"]);
+    let (n1, n2) = (g.num(), g.num());
+    g.base_files.push((
+        format!("Q3_{i}.al"),
+        format!(
+            "namespace ZNU;\n\nusing ZNY3;\n\npage {n1} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZK{i}\"; Rec.Code) {{ }} }} }}\n}}\n",
+            q3.0, q3.1
+        ),
+    ));
+    g.completion_files.push((
+        format!("Q3_{i}.al"),
+        format!(
+            "namespace ZNY3;\n\ntable {n2} \"{}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; Code; Code[10]) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n",
+            q3.1
+        ),
+    ));
+    i += 1;
+    let q3b = (format!("ZUQ{i}"), format!("ZUV{i}"));
+    g.table(false, &q3b.1, &["Code"]);
+    let n1 = g.num();
+    g.base_files.push((
+        format!("Q3b_{i}.al"),
+        format!(
+            "namespace ZNU2;\n\nusing ZNS;\n\npage {n1} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZK{i}\"; Rec.Code) {{ }} }} }}\n}}\n",
+            q3b.0, q3b.1
+        ),
+    ));
+    // (q4) a table extension by number gives the host a field `V` (Fable r11's
+    // `m.al`; the merge binds a number since ENG-194/ENG-218): the host field
+    // binds, so the global's `V.HasValue` gives no row.
+    i += 1;
+    let q4 = (format!("ZMP{i}"), format!("ZMG{i}"));
+    let mb = format!("ZMB{i}");
+    let mbn = g.table(false, &mb, &[]);
+    g.table(false, &q4.1, &["HasValue"]);
+    let n = g.num();
+    g.base += &format!(
+        "tableextension {n} \"ZMX{i}\" extends {mbn}\n{{\n    fields {{ field({n}; \"ZV{i}\"; Media) {{ }} }}\n}}\n\n"
+    );
+    let n = g.num();
+    g.base += &format!(
+        "page {n} \"{}\"\n{{\n    SourceTable = \"{mb}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; ZV{i}.HasValue) {{ }} }} }}\n    var\n        ZV{i}: Record \"{}\";\n}}\n\n",
+        q4.0, q4.1
+    );
+    // (q4b) the same, but by a name two loaded tables share (`ZNS` and `ZNO`):
+    // the file's own namespace means the `ZNS` one, and the merge, which reads
+    // no namespace, places the extension nowhere: `V` is in the host's field
+    // list in no build the model shows, so the global's `V.HasValue` is an
+    // `extension-base-not-decided` candidate, never a match.
+    i += 1;
+    let q4b = (format!("ZMP{i}"), format!("ZMG{i}"));
+    let mb = format!("ZMB{i}");
+    g.table(false, &mb, &[]);
+    g.table(false, &q4b.1, &["HasValue"]);
+    let n = g.num();
+    g.base_files.push((
+        format!("Q4b_{i}.al"),
+        format!(
+            "namespace ZNO;\n\ntable {n} \"{mb}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n"
+        ),
+    ));
+    let n = g.num();
+    g.base += &format!(
+        "tableextension {n} \"ZMX{i}\" extends \"{mb}\"\n{{\n    fields {{ field({n}; \"ZV{i}\"; Media) {{ }} }}\n}}\n\n"
+    );
+    let n = g.num();
+    g.base += &format!(
+        "page {n} \"{}\"\n{{\n    SourceTable = \"{mb}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; ZV{i}.HasValue) {{ }} }} }}\n    var\n        ZV{i}: Record \"{}\";\n}}\n\n",
+        q4b.0, q4b.1
+    );
+    // (q5) a split field header (`V` in one arm, `W` in the other): the host
+    // field `V` is in some builds only; both asks `host-field-differs-by-arm`.
+    i += 1;
+    let q5 = (
+        format!("ZSP{i}"),
+        format!("ZSH{i}"),
+        format!("ZSG{i}"),
+        format!("ZV{i}"),
+    );
+    g.table(false, &q5.2, &["HasValue"]);
+    let n = g.num();
+    g.base += &format!(
+        "table {n} \"{}\"\n{{\n    fields\n    {{\n        field(1; Id; Code[10]) {{ }}\n#if X\n        field(3; \"{v}\"; Code[10])\n#else\n        field(3; \"ZW{i}\"; Code[10])\n#endif\n        {{\n        }}\n    }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\n",
+        q5.1,
+        v = q5.3
+    );
+    g.asks.push(q5.1.clone());
+    let n = g.num();
+    g.base += &format!(
+        "page {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; {v}.HasValue) {{ }} }} }}\n    var\n        {v}: Record \"{}\";\n}}\n\n",
+        q5.0,
+        q5.1,
+        q5.2,
+        v = q5.3
+    );
+    // (q6) a primary key whose member list holds an `#if` group: a relation
+    // to the table alone is a `relation-key-field-not-decided` candidate for
+    // its fields, never a match.
+    i += 1;
+    let q6 = (format!("ZKR{i}"), format!("ZKC{i}"));
+    let n = g.num();
+    g.base += &format!(
+        "table {n} \"{}\"\n{{\n    fields {{ field(1; Id; Code[10]) {{ }} field(2; Code; Code[10]) {{ }} }}\n    keys\n    {{\n        key(PK;\n#if X\n            Id\n#else\n            Code\n#endif\n            )\n        {{\n        }}\n    }}\n}}\n\n",
+        q6.1
+    );
+    g.asks.push(q6.1.clone());
+    let n = g.num();
+    g.base += &format!(
+        "table {n} \"{}\"\n{{\n    fields {{ field(1; \"ZX{i}\"; Code[10]) {{ TableRelation = \"{}\"; }} }}\n}}\n\n",
+        q6.0, q6.1
+    );
+    // The matrix's candidate cells that had no check (sol r11: every H or C
+    // cell names its check). Objects whose rows are `table-not-resolved`
+    // with every package loaded, for (w).
+    let mut unread_objs: Vec<String> = Vec::new();
+    // (hq) a quoted variable name, matched like a field: the host field
+    // `"ZV Q"` binds before the global of that name.
+    i += 1;
+    let hq = (
+        format!("ZHP{i}"),
+        format!("ZHQ{i}"),
+        format!("ZGQ{i}"),
+        format!("ZV Q{i}"),
+    );
+    g.table(false, &hq.1, &[hq.3.as_str()]);
+    g.table(false, &hq.2, &["HasValue"]);
+    let n = g.num();
+    g.base += &format!(
+        "page {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; \"{v}\".HasValue) {{ }} }} }}\n    var\n        \"{v}\": Record \"{}\";\n}}\n\n",
+        hq.0,
+        hq.1,
+        hq.2,
+        v = hq.3
+    );
+    // (d1) to (d4) a dataitem's table, read by a request page column `D.Code`:
+    // qualified and quoted (a match), qualified without quotes (unread: the
+    // lowerer's text cannot tell it from a quoted name with a `.`, ENG-222),
+    // by number (a match), escaped (a match).
+    let mut dataitem_cases: Vec<(String, String, Option<&str>)> = Vec::new();
+    for k in 0..4 {
+        i += 1;
+        let dt = match k {
+            3 => format!("ZDT{i} \"\"Q\"\""),
+            _ => format!("ZDT{i}"),
+        };
+        let dn = g.table(false, &dt, &["Code"]);
+        let (spell, want) = match k {
+            0 => (format!("ZNS.\"{dt}\""), None),
+            1 => (format!("ZNS.{dt}"), Some("table-not-resolved")),
+            2 => (dn.to_string(), None),
+            _ => (format!("\"{dt}\""), None),
+        };
+        let obj = format!("ZRD{i}");
+        if want.is_some() {
+            unread_objs.push(obj.clone());
+        }
+        let n = g.num();
+        g.base += &format!(
+            "report {n} \"{obj}\"\n{{\n    dataset {{ dataitem(ZD{i}; {spell}) {{ }} }}\n    requestpage\n    {{\n        layout {{ area(Content) {{ field(\"ZQ{i}\"; ZD{i}.Code) {{ }} }} }}\n    }}\n}}\n\n"
+        );
+        dataitem_cases.push((obj, dt, want));
+    }
+    // (p2) a part qualified with a namespace links its page's table. (p1, a
+    // part by number, is left out: tree-sitter-al 88bb6871 parses
+    // `part(X; 50162)` as an ERROR that swallows the next object, though alc
+    // 18.0.41 compiles it (probe r11b-part-number); tree-sitter-al #51.)
+    let mut part_cases: Vec<(String, String, Option<&str>)> = Vec::new();
+    {
+        i += 1;
+        let pt = format!("ZPT{i}");
+        g.table(false, &pt, &["Code"]);
+        let ph = format!("ZPH{i}");
+        g.table(false, &ph, &["Code"]);
+        let pn = g.num();
+        g.base += &format!("page {pn} \"ZPL{i}\"\n{{\n    SourceTable = \"{pt}\";\n}}\n\n");
+        let obj = format!("ZPS{i}");
+        let n = g.num();
+        g.base += &format!(
+            "page {n} \"{obj}\"\n{{\n    SourceTable = \"{ph}\";\n    layout {{ area(Content) {{ part(\"ZPX{i}\"; ZNS.\"ZPL{i}\") {{ SubPageLink = Code = field(Code); }} }} }}\n}}\n\n"
+        );
+        part_cases.push((obj, pt, None));
+    }
+    // (c1) a global's `Record` type, (c2) a `RunObject`, (c3) a linked page's
+    // `SourceTable`, each with a comment inside: not one name, so a candidate.
+    i += 1;
+    let c1 = (format!("ZCG{i}"), format!("ZGC{i}"));
+    g.table(false, &c1.1, &["HasValue"]);
+    unread_objs.push(c1.0.clone());
+    let n = g.num();
+    g.base += &format!(
+        "page {n} \"{}\"\n{{\n    layout {{ area(Content) {{ field(\"ZC{i}\"; ZV{i}.HasValue) {{ }} }} }}\n    var\n        ZV{i}: Record ZNS./* c */ \"{}\";\n}}\n\n",
+        c1.0, c1.1
+    );
+    i += 1;
+    let c2 = (format!("ZCR{i}"), format!("ZCT{i}"));
+    g.table(false, &c2.1, &["Code"]);
+    let ch2 = format!("ZCH{i}");
+    g.table(false, &ch2, &["Code"]);
+    let (n1, n2) = (g.num(), g.num());
+    g.base += &format!(
+        "page {n1} \"ZCL{i}\"\n{{\n    SourceTable = \"{}\";\n}}\n\n",
+        c2.1
+    );
+    g.base += &format!(
+        "page {n2} \"{}\"\n{{\n    SourceTable = \"{ch2}\";\n    actions {{ area(Processing) {{ action(\"ZCA{i}\") {{ RunObject = page /* c */ \"ZCL{i}\"; RunPageLink = Code = field(Code); }} }} }}\n}}\n\n",
+        c2.0
+    );
+    i += 1;
+    let c3 = (format!("ZCK{i}"), format!("ZCU{i}"));
+    g.table(false, &c3.1, &["Code"]);
+    let ch3 = format!("ZCH{i}");
+    g.table(false, &ch3, &["Code"]);
+    unread_objs.push(c3.0.clone());
+    let (n1, n2) = (g.num(), g.num());
+    g.base += &format!(
+        "page {n1} \"ZCM{i}\"\n{{\n    SourceTable = ZNS./* c */ \"{}\";\n}}\n\n",
+        c3.1
+    );
+    g.base += &format!(
+        "page {n2} \"{}\"\n{{\n    SourceTable = \"{ch3}\";\n    actions {{ area(Processing) {{ action(\"ZCB{i}\") {{ RunObject = page \"ZCM{i}\"; RunPageLink = Code = field(Code); }} }} }}\n}}\n\n",
+        c3.0
+    );
     assert!(i >= 140, "the generator's cases: {i}");
 
     // The three workspaces.
@@ -2621,8 +2942,9 @@ fn generated_workspaces_keep_the_invariants() {
         format!("namespace ZNS;\n\n{}", g.completion),
     )
     .unwrap();
+    // Prefixed: a completion file may share its case's base file name.
     for (f, text) in &g.completion_files {
-        std::fs::write(completed.path().join("src").join(f), text).unwrap();
+        std::fs::write(completed.path().join("src").join(format!("C_{f}")), text).unwrap();
     }
     let target = |dir: &Path| {
         let inputs = al_sem::program::inputs::WorkspaceInputs::read(dir, &Default::default());
@@ -2641,11 +2963,16 @@ fn generated_workspaces_keep_the_invariants() {
     let mut asks: Vec<(String, String)> = Vec::new();
     let mut ids: std::collections::HashMap<String, String> = Default::default();
     for tn in &g.asks {
+        let number = g.ask_numbers.get(tn).copied();
         let t = mc
             .workspace
             .tables
             .iter()
-            .find(|t| !t.is_extension_stub && name_key(&t.name) == name_key(tn))
+            .find(|t| {
+                !t.is_extension_stub
+                    && name_key(&t.name) == name_key(tn)
+                    && number.is_none_or(|n| t.table_number == n)
+            })
             .unwrap_or_else(|| panic!("fixture: table {tn}"));
         ids.insert(tn.clone(), t.id.clone());
         for f in &t.fields {
@@ -2899,6 +3226,100 @@ fn generated_workspaces_keep_the_invariants() {
         if !got.is_empty() {
             bad.push(format!("(e3) {label}: {got:?} for {}", e3.1));
         }
+        // (q1) a linked page with no rows keeps its qualified source table.
+        let got = on(&q1.1, q1.0.clone());
+        if got != [None] {
+            bad.push(format!("(q1) {label}: {got:?}, want [None]"));
+        }
+        // (q2) an uncertain linked page neither confirms nor rules out.
+        let want: Vec<Option<&str>> = match label {
+            "loaded" => vec![],
+            "missing" => vec![Some("namespace-not-decided")],
+            _ => vec![None],
+        };
+        let got = on(&q2.1, q2.0.clone());
+        if got != want {
+            bad.push(format!("(q2) {label}: {got:?}, want {want:?}"));
+        }
+        // (q3) a table of a namespace the file does not see is never it;
+        // (q3b) one its `using` sees is, certain only with every package.
+        let got = on(&q3.1, q3.0.clone());
+        if !got.is_empty() {
+            bad.push(format!("(q3) {label}: {got:?} for {}", q3.1));
+        }
+        let want: Vec<Option<&str>> = match label {
+            "missing" => vec![Some("namespace-not-decided")],
+            _ => vec![None],
+        };
+        let got = on(&q3b.1, q3b.0.clone());
+        if got != want {
+            bad.push(format!("(q3b) {label}: {got:?}, want {want:?}"));
+        }
+        // (q4) a host an extension by number gives `V`: the host binds.
+        let got = on_f(&q4.1, "HasValue", q4.0.clone());
+        if !got.is_empty() {
+            bad.push(format!("(q4) {label}: {got:?}, want no row"));
+        }
+        // (q4b) an extension the merge placed nowhere may give the host `V`.
+        let got = on_f(&q4b.1, "HasValue", q4b.0.clone());
+        if got != [Some("extension-base-not-decided")] {
+            bad.push(format!(
+                "(q4b) {label}: {got:?}, want extension-base-not-decided"
+            ));
+        }
+        // (q5) a split field header: both asks.
+        for (t, f) in [(&q5.2, "HasValue"), (&q5.1, q5.3.as_str())] {
+            let got = on_f(t, f, q5.0.clone());
+            if got != [Some("host-field-differs-by-arm")] {
+                bad.push(format!(
+                    "(q5) {label} ({t}, {f}): {got:?}, want host-field-differs-by-arm"
+                ));
+            }
+        }
+        // (q6) a conditional primary key: never a match.
+        for f in ["Id", "Code"] {
+            let got = on_f(&q6.1, f, q6.0.clone());
+            if got != [Some("relation-key-field-not-decided")] {
+                bad.push(format!(
+                    "(q6) {label} {f}: {got:?}, want relation-key-field-not-decided"
+                ));
+            }
+        }
+        // (hq) a quoted variable name: the host field binds.
+        let got = on_f(&hq.1, &hq.3, hq.0.clone());
+        if got != [None] {
+            bad.push(format!("(hq) {label} host: {got:?}, want [None]"));
+        }
+        let got = on_f(&hq.2, "HasValue", hq.0.clone());
+        if !got.is_empty() {
+            bad.push(format!("(hq) {label} global: {got:?}, want no row"));
+        }
+        // (d1)-(d4) a dataitem's table in each spelling.
+        for (obj, dt, want) in &dataitem_cases {
+            let got = on(dt, obj.clone());
+            if got != [*want] {
+                bad.push(format!("(d) {label} {obj}: {got:?}, want [{want:?}]"));
+            }
+        }
+        // (p2) a qualified part.
+        for (obj, pt, want) in &part_cases {
+            let got = on(pt, obj.clone());
+            if got != [*want] {
+                bad.push(format!("(pt) {label} {obj}: {got:?}, want [{want:?}]"));
+            }
+        }
+        // (c1)-(c3) a comment inside a `Record` type, a `RunObject`, a linked
+        // page's `SourceTable`.
+        for (t, f, obj, want) in [
+            (&c1.1, "HasValue", &c1.0, "table-not-resolved"),
+            (&c2.1, "Code", &c2.0, "linked-page-not-resolved"),
+            (&c3.1, "Code", &c3.0, "table-not-resolved"),
+        ] {
+            let got = on_f(t, f, obj.clone());
+            if got != [Some(want)] {
+                bad.push(format!("(c) {label} {obj}: {got:?}, want {want}"));
+            }
+        }
         // (r) a request page's column confirms in every form; (m) an arm
         // resolving nowhere leaves the other arm's table a candidate.
         for (i, rn) in &request_cases {
@@ -2945,6 +3366,7 @@ fn generated_workspaces_keep_the_invariants() {
                     && !commented_hosts
                         .iter()
                         .any(|c| row.0 == format!("ZPG{}", c.0))
+                    && !unread_objs.contains(&row.0)
                 {
                     bad.push(format!(
                         "(w) ({tn}, {fname}) {row:?}: table-not-resolved for a reference lookup reads"
@@ -3157,6 +3579,204 @@ fn review_r10_probes() {
     let p = touches(d.path(), "E Base", "Ref", &[]);
     assert_eq!(holders(&p), [s("X1")], "{p}");
 }
+
+/// Fable r11's probes (`r11-probe/`; each compiles with alc 18.0.41, the
+/// `Item` twins only across apps), expected rows stated by hand:
+/// - `h.al`: a conditional host field (both asks `host-field-differs-by-arm`);
+///   a qualifier of another namespace (`Vendor.Inventory."H Glob"`) gives no
+///   row, the right one (`Probe.Ns."H Glob"`) confirms.
+/// - `l.al` + `v.al`: a linked page with no rows, `SourceTable =
+///   Vendor.Item`, in `Local` (which holds an `Item` too): the link reads
+///   `Vendor.Item` (table 50150), never `Local.Item` (50151).
+/// - `m.al`: an extension by number gives `"M Base"` a `Pic` (the merge binds
+///   a number since ENG-194/ENG-218): the host field binds, the global's
+///   `Pic.HasValue` gives no row.
+#[test]
+fn review_r11_probes() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    std::fs::write(
+        d.path().join("app.json"),
+        r#"{"id":"16316316-0000-4000-8000-000000000a11","name":"R11 Probe","publisher":"DR","version":"1.0.0.0","runtime":"14.0","target":"OnPrem"}"#,
+    )
+    .unwrap();
+    for (f, text) in [
+        ("h.al", R11_H),
+        ("l.al", R11_L),
+        ("v.al", R11_V),
+        ("m.al", R11_M),
+    ] {
+        std::fs::write(d.path().join("src").join(f), text).unwrap();
+    }
+    let holders = |p: &Value| -> Vec<(String, String, String)> {
+        let mut v: Vec<(String, String, String)> = rows(p)
+            .iter()
+            .filter(|r| r["role"] == "primary")
+            .map(|r| {
+                (
+                    r["holder"].as_str().unwrap_or("").to_string(),
+                    r["kind"].as_str().unwrap_or("").to_string(),
+                    r["candidate"]["reason"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let s = |h: &str, k: &str, c: &str| (h.to_string(), k.to_string(), c.to_string());
+    let arms = "host-field-differs-by-arm";
+    let p = touches(d.path(), "H Glob", "HasValue", &[]);
+    assert_eq!(holders(&p), [s("C1", "column", arms)], "{p}");
+    let p = touches(d.path(), "H Host", "Pic", &[]);
+    assert_eq!(holders(&p), [s("C1", "column", arms)], "{p}");
+    let p = touches(d.path(), "H Glob", "Amount", &[]);
+    assert_eq!(holders(&p), [s("S2", "calc-formula-source", "")], "{p}");
+    let p = touches(d.path(), "H Glob", "Code", &[]);
+    assert_eq!(
+        holders(&p),
+        [
+            s("R2", "table-relation-target", ""),
+            s("R3", "table-relation-target", ""),
+            s("S2", "calc-formula-filter", "")
+        ],
+        "{p}"
+    );
+    // The link filter of each action reads the linked page's table; the link
+    // value the host page's (`Local.Item`).
+    let p = touches(d.path(), "50150", "Code", &[]);
+    assert_eq!(
+        holders(&p),
+        [
+            s("A1", "link-filter", ""),
+            s("A2", "link-filter", ""),
+            s("R1", "column", "")
+        ],
+        "{p}"
+    );
+    let p = touches(d.path(), "50151", "Code", &[]);
+    assert_eq!(
+        holders(&p),
+        [s("A1", "link-value", ""), s("A2", "link-value", "")],
+        "{p}"
+    );
+    // The extension by number gives `"M Base"` its `Pic`, so the host field
+    // binds `Pic.HasValue` and the global gives no row.
+    let p = touches(d.path(), "M Glob", "HasValue", &[]);
+    assert!(holders(&p).is_empty(), "{p}");
+    let p = touches(d.path(), "M Base", "Pic", &[]);
+    assert_eq!(holders(&p), [s("C1", "column", "")], "{p}");
+}
+
+/// Fable r11's probe `h.al`.
+const R11_H: &str = r#"namespace Probe.Ns;
+
+table 50100 "H Host"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+#if X
+        field(2; Pic; Media) { }
+#endif
+    }
+    keys { key(PK; Code) { } }
+}
+
+table 50101 "H Glob"
+{
+    fields { field(1; Code; Code[20]) { } field(2; HasValue; Boolean) { } field(3; Amount; Decimal) { } }
+    keys { key(PK; Code) { } }
+}
+
+page 50102 "H Page"
+{
+    SourceTable = "H Host";
+    layout { area(Content) { field(C1; Pic.HasValue) { } } }
+    var
+        Pic: Record "H Glob";
+}
+
+table 50103 "H Calc"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; S1; Decimal) { FieldClass = FlowField; CalcFormula = sum(Vendor.Inventory."H Glob".Amount where(Code = field(Code))); }
+        field(3; S2; Decimal) { FieldClass = FlowField; CalcFormula = sum(Probe.Ns."H Glob".Amount where(Code = field(Code))); }
+        field(4; R1; Code[20]) { TableRelation = Vendor.Inventory."H Glob"; }
+        field(5; R2; Code[20]) { TableRelation = Probe.Ns."H Glob"; }
+        field(6; R3; Code[20]) { TableRelation = "H Glob".Code; }
+    }
+}
+
+page 50104 "H Other"
+{
+    SourceTable = Vendor.Inventory."H Glob";
+    layout { area(Content) { field(O1; Rec.Amount) { } } }
+}
+"#;
+
+/// Fable r11's probe `l.al`.
+const R11_L: &str = r#"namespace Local;
+table 50151 Item
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+page 50152 "L Bare"
+{
+    SourceTable = Vendor.Item;
+}
+page 50153 "L Rows"
+{
+    SourceTable = Vendor.Item;
+    layout { area(Content) { field(R1; Rec.Code) { } } }
+}
+page 50154 "L Host"
+{
+    SourceTable = Item;
+    actions { area(Processing) {
+        action(A1) { RunObject = page "L Bare"; RunPageLink = Code = field(Code); }
+        action(A2) { RunObject = page "L Rows"; RunPageLink = Code = field(Code); }
+    } }
+}
+"#;
+
+/// Fable r11's probe `v.al`.
+const R11_V: &str = r#"namespace Vendor;
+table 50150 Item
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+"#;
+
+/// Fable r11's probe `m.al`.
+const R11_M: &str = r#"table 50140 "M Base"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50141 "M Glob"
+{
+    fields { field(1; Code; Code[20]) { } field(2; HasValue; Boolean) { } }
+    keys { key(PK; Code) { } }
+}
+
+tableextension 50142 "M Ext" extends 50140
+{
+    fields { field(50142; Pic; Media) { } field(50143; Extra; Code[20]) { } }
+}
+
+page 50144 "M Page"
+{
+    SourceTable = "M Base";
+    layout { area(Content) { field(C1; Pic.HasValue) { } field(C2; Rec.Extra) { } } }
+    var
+        Pic: Record "M Glob";
+}
+"#;
 
 /// Fable r10's probe `c.al`.
 const R10_C: &str = r#"namespace Probe.Ns;

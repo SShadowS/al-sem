@@ -75,6 +75,11 @@ pub enum DeclCandidate {
     /// a name a missing package's table in the file's own namespace would
     /// take (review sol r10, finding 2).
     NamespaceNotDecided,
+    /// A table extension written by number or qualified name may give the
+    /// host a field named like a variable, or have given it to another table:
+    /// the model merges extensions by the base's name only (review sol r11,
+    /// finding 4; card `ENG-163-followup-extension-field-base`).
+    ExtensionBaseNotDecided,
 }
 
 impl DeclCandidate {
@@ -95,6 +100,7 @@ impl DeclCandidate {
             DeclCandidate::BasePageNotResolved => "base-page-not-resolved",
             DeclCandidate::HostFieldDiffersByArm => "host-field-differs-by-arm",
             DeclCandidate::NamespaceNotDecided => "namespace-not-decided",
+            DeclCandidate::ExtensionBaseNotDecided => "extension-base-not-decided",
         }
     }
 }
@@ -153,10 +159,12 @@ enum Lookup<'m> {
 }
 
 /// Where a reference is written: its object's own namespace (`None`: not
-/// known), and whether a dependency package was not loaded (review sol r10).
+/// known), the namespaces its file imports, and whether a dependency package
+/// was not loaded (review sol r10, r11).
 #[derive(Debug, Clone, Copy)]
 struct RefCtx<'a> {
     own: Option<&'a str>,
+    usings: &'a [String],
     incomplete: bool,
 }
 
@@ -165,13 +173,20 @@ fn same_ns(a: &str, b: &str) -> bool {
     a.fold_identifier() == b.fold_identifier()
 }
 
-/// How one object of a name stands to a reference (review sol r10, finding
-/// 2; alc 18.0.41, probe `r10-nsprec`): a qualified name takes only an object
-/// of that namespace; an unqualified one takes an object of the file's own
-/// namespace before any other (a `using` loses to it, two `using`s holding the
-/// name are an error, AL0275), and a missing package may hold such an object.
-/// `ns`: each hit's namespace (`None`: not known). The hits kept, and whether
-/// they are certain.
+/// How one object of a name stands to a reference (review sol r10, r11; alc
+/// 18.0.41 across apps, probes `r10-nsprec`, `r11-using`, `r11-global`,
+/// `r11-xapp`): a qualified name takes only an object of that namespace. An
+/// unqualified one in a file WITH a namespace sees its own namespace, then
+/// its `using` namespaces, then the global one, in that order (own beats
+/// `using`, `using` beats global, two `using`s holding the name are AL0275),
+/// and no other namespace (AL0132/AL0185). Only the own-namespace tier is
+/// certain: a missing package may hold an object of a better tier, so any
+/// other tier is uncertain while a package is missing. A file WITHOUT a
+/// namespace sees every namespace at once (a global `X` and a `B.X` are
+/// AL0275 there; `using` is ignored, AL0789), so a same-named object in a
+/// missing package would not compile: its hits are certain. `ns`: each
+/// hit's namespace (`None`: not known, which any tier may hold). The hits
+/// kept, and whether they are certain.
 fn by_namespace<T: Copy>(
     hits: &[T],
     ns: impl Fn(T) -> Option<String>,
@@ -189,23 +204,44 @@ fn by_namespace<T: Copy>(
             (kept, certain)
         }
         None => {
-            if let Some(own) = ctx.own {
-                let mine: Vec<T> = hits
+            // The file's own namespace not known: every hit, certain only
+            // with every package loaded.
+            let Some(own) = ctx.own else {
+                return (hits.to_vec(), !ctx.incomplete);
+            };
+            if own.is_empty() {
+                return (hits.to_vec(), true);
+            }
+            let tier = |n: &str| {
+                if same_ns(n, own) {
+                    Some(0)
+                } else if ctx.usings.iter().any(|u| same_ns(n, u)) {
+                    Some(1)
+                } else if n.is_empty() {
+                    Some(2)
+                } else {
+                    None
+                }
+            };
+            let unknown: Vec<T> = hits.iter().copied().filter(|h| ns(*h).is_none()).collect();
+            let best = (0..=2).find(|t| {
+                hits.iter()
+                    .any(|h| ns(*h).is_some_and(|n| tier(&n) == Some(*t)))
+            });
+            let mut kept: Vec<T> = match best {
+                Some(t) => hits
                     .iter()
                     .copied()
-                    .filter(|h| ns(*h).is_some_and(|n| same_ns(&n, own)))
-                    .collect();
-                if !mine.is_empty() {
-                    return (mine, true);
-                }
-                // A table of the file's own namespace in the missing package
-                // would take the name; the global namespace has no such table
-                // (one name twice in it is an error).
-                if ctx.incomplete && !own.is_empty() {
-                    return (hits.to_vec(), false);
-                }
+                    .filter(|h| ns(*h).is_some_and(|n| tier(&n) == Some(t)))
+                    .collect(),
+                None => Vec::new(),
+            };
+            let mut certain = best.is_none_or(|t| t == 0 || !ctx.incomplete);
+            if !unknown.is_empty() {
+                kept.extend(unknown);
+                certain = false;
             }
-            (hits.to_vec(), true)
+            (kept, certain)
         }
     }
 }
@@ -536,10 +572,28 @@ enum Holds {
 /// loaded while a package is missing may be a table in that package, whatever
 /// segment it is (review sol r4, finding 3; r6, finding 3); a stub whose base
 /// is not loaded names something not known.
-fn holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
+fn holds(look: &Lookup<'_>, name: &str, incomplete: bool, unsure: &Unsure) -> Holds {
+    // A field list an extension by number or qualified name may have left
+    // wrong (sol r11, finding 4): its maybe stands whatever the list says.
+    let each = |ts: &[&ModelTable]| {
+        let hs: Vec<Holds> = ts.iter().map(|t| unsure.holds(t, name)).collect();
+        if hs.contains(&Holds::Yes) {
+            Holds::Yes
+        } else if hs.contains(&Holds::Maybe) {
+            Holds::Maybe
+        } else {
+            Holds::No
+        }
+    };
     let listed = match look {
-        Lookup::One(t) => has_field(t, name),
-        Lookup::Ambiguous(ts) => ts.iter().any(|t| has_field(t, name)),
+        Lookup::One(t) => match each(&[*t]) {
+            Holds::Maybe => return Holds::Maybe,
+            h => h == Holds::Yes,
+        },
+        Lookup::Ambiguous(ts) => match each(ts) {
+            Holds::Maybe => return Holds::Maybe,
+            h => h == Holds::Yes,
+        },
         Lookup::StubOnly(_, open) if *open || incomplete => return Holds::Maybe,
         Lookup::StubOnly(..) => return Holds::No,
         // Not shown to be the table referenced (sol r10, finding 2).
@@ -560,16 +614,16 @@ fn holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
 
 /// `holds` for the one table a host reads: of two apps' tables only some with
 /// the field, which one the host reads is not known (review sol r2).
-fn host_holds(look: &Lookup<'_>, name: &str, incomplete: bool) -> Holds {
+fn host_holds(look: &Lookup<'_>, name: &str, incomplete: bool, unsure: &Unsure) -> Holds {
     match look {
-        Lookup::Ambiguous(ts) if holds(look, name, false) == Holds::Yes => {
+        Lookup::Ambiguous(ts) if holds(look, name, false, unsure) == Holds::Yes => {
             if ts.iter().all(|t| has_field(t, name)) {
                 Holds::Yes
             } else {
                 Holds::Maybe
             }
         }
-        _ => holds(look, name, incomplete),
+        _ => holds(look, name, incomplete, unsure),
     }
 }
 
@@ -582,6 +636,95 @@ struct Ask<'m> {
     /// a table's field list may lack an extension's fields, so "names no field of
     /// the table" is not concluded (spec §4.4 `field-list-incomplete`).
     incomplete: bool,
+    /// Field lists a table extension by number or by qualified name may have
+    /// left wrong (see [`Unsure`]).
+    unsure: Unsure,
+}
+
+/// The model merges a source table extension's fields onto the base its app
+/// sees (`extension_fields::merge_extension_fields`): by number for `extends
+/// 50140`, by NAME for any other target, namespace not read (card
+/// `ENG-163-followup-extension-field-base`; review sol r11, finding 4; Fable
+/// r11's `m.al`). Two cases leave a field list wrong:
+/// - the merge placed no base (two tables of the name in the app's view, or
+///   none loaded): the extension's fields are on no table, so every table its
+///   target may name lacks them;
+/// - a package is missing and the target is a name: the base the name means
+///   (`Ns."T"`, or `T` of the file's own namespace) may be in that package and
+///   the merge took the one table of the name it saw, so the extension's
+///   fields there are not known to be that table's.
+///
+/// Both are maybes, never proof, until the merge types its base.
+#[derive(Debug, Default)]
+struct Unsure {
+    /// Ids of the tables an extension the merge did not place may extend (by
+    /// its number, or by its name in any namespace).
+    tables: std::collections::HashSet<String>,
+    /// Ids of the extensions the merge placed by name with a package missing
+    /// (a merged field's `declaring_object_id`).
+    extensions: std::collections::HashSet<String>,
+}
+
+impl Unsure {
+    fn of(model: &Model) -> Self {
+        let tables = &model.workspace.tables;
+        // Stubs the merge gave no base (`extends_table_id`); a symbol-only
+        // extension has no stub, and its fields reach the model otherwise.
+        let unplaced: std::collections::HashSet<&str> = tables
+            .iter()
+            .filter(|t| t.is_extension_stub && t.extends_table_id.is_none())
+            .map(|t| t.id.as_str())
+            .collect();
+        let mut u = Unsure::default();
+        for o in model
+            .workspace
+            .objects
+            .iter()
+            .filter(|o| o.object_type == "TableExtension")
+        {
+            let Some(target) = o.extends_target_name.as_deref() else {
+                continue;
+            };
+            let number = Some(target.trim())
+                .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|t| t.parse::<i64>().ok());
+            let stub = crate::engine::ids::encode_table_id(&o.app_guid, o.object_number);
+            if unplaced.contains(stub.as_str()) {
+                for t in tables.iter().filter(|t| !t.is_extension_stub) {
+                    let hit = match number {
+                        Some(n) => t.table_number == n,
+                        None => field_key(&t.name) == field_key(target),
+                    };
+                    if hit {
+                        u.tables.insert(t.id.clone());
+                    }
+                }
+            } else if number.is_none() && model.dependency_package_not_loaded {
+                u.extensions.insert(o.id.clone());
+            }
+        }
+        u
+    }
+
+    /// Field `name` of `t`: listed by the table or a sure extension (`Yes`),
+    /// only by an unsure extension, or absent from an unsure table (`Maybe`),
+    /// else absent (`No`).
+    fn holds(&self, t: &ModelTable, name: &str) -> Holds {
+        let k = field_key(name);
+        let mut shaky = false;
+        for f in t.fields.iter().filter(|f| field_key(&f.name) == k) {
+            if self.extensions.contains(&f.declaring_object_id) {
+                shaky = true;
+            } else {
+                return Holds::Yes;
+            }
+        }
+        if shaky || self.tables.contains(&t.id) {
+            Holds::Maybe
+        } else {
+            Holds::No
+        }
+    }
 }
 
 impl Ask<'_> {
@@ -605,13 +748,15 @@ impl Ask<'_> {
         match look {
             // The census: a row naming no field of its table is no reference,
             // unless the table's field list may be incomplete.
-            Lookup::One(t) if self.target.is_none() => match holds(look, name, self.incomplete) {
-                Holds::Yes => Verdict::Match { implied: false },
-                Holds::Maybe => {
-                    Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![t.name.clone()])
+            Lookup::One(t) if self.target.is_none() => {
+                match holds(look, name, self.incomplete, &self.unsure) {
+                    Holds::Yes => Verdict::Match { implied: false },
+                    Holds::Maybe => {
+                        Verdict::Candidate(DeclCandidate::FieldListIncomplete, vec![t.name.clone()])
+                    }
+                    Holds::No => Verdict::No,
                 }
-                Holds::No => Verdict::No,
-            },
+            }
             Lookup::One(t) if self.is_table(t) => Verdict::Match { implied: false },
             Lookup::One(_) => Verdict::No,
             Lookup::Ambiguous(ts) if ts.iter().any(|t| self.is_table(t)) => Verdict::Candidate(
@@ -659,14 +804,25 @@ impl Ask<'_> {
         }
         // No primary key the model holds fields for: which fields it has is
         // not known, so none is ruled out (review sol r5, the pre-filter audit).
-        let Some(key) = t.keys.first().filter(|k| !k.fields.is_empty()) else {
+        // A member naming no field (ENG-217) leaves the key not known either.
+        // Some builds may declare other members (an `#if` group in its list,
+        // a split header, the key in an arm): its member here is one arm's
+        // only, so any of the table's fields may be in it (review sol r11,
+        // finding 5).
+        let Some(fields) = t
+            .keys
+            .first()
+            .filter(|k| !k.conditional)
+            .and_then(|k| k.resolved())
+            .filter(|f| !f.is_empty())
+        else {
             return Verdict::Candidate(
                 DeclCandidate::RelationKeyFieldNotDecided,
                 vec![t.name.clone()],
             );
         };
-        let is_f = |id: &String| self.target.is_none_or(|(_, f)| *id == f.id);
-        match key.fields.as_slice() {
+        let is_f = |id: &&str| self.target.is_none_or(|(_, f)| *id == f.id);
+        match fields.as_slice() {
             [one] if is_f(one) => Verdict::Match { implied: true },
             [_] => Verdict::No,
             many if many.iter().any(is_f) => Verdict::Candidate(
@@ -725,6 +881,7 @@ fn readings<'m>(
     segments: &[Box<str>],
     function: Option<&str>,
     ctx: RefCtx<'_>,
+    unsure: &Unsure,
 ) -> Vec<Reading<'m>> {
     let incomplete = ctx.incomplete;
     let n = segments.len();
@@ -737,7 +894,7 @@ fn readings<'m>(
         let look = tables.lookup_name(&segments[n - 2], &segments[..n - 2], ctx);
         Reading {
             read: Read::Field,
-            holds: holds(&look, last, incomplete),
+            holds: holds(&look, last, incomplete, unsure),
             look,
         }
     });
@@ -824,6 +981,7 @@ pub fn declared_refs<'m>(
             target: Some((table, field)),
             fkey: Some(field_key(&field.name)),
             incomplete: model.dependency_package_not_loaded,
+            unsure: Unsure::of(model),
         },
     )
 }
@@ -853,6 +1011,7 @@ pub fn census(model: &Model) -> Value {
             target: None,
             fkey: None,
             incomplete: model.dependency_package_not_loaded,
+            unsure: Unsure::of(model),
         },
     );
     let mut sides: BTreeMap<&'static str, Side> = BTreeMap::new();
@@ -928,6 +1087,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
     // Where an object's own references are written.
     let ctx_of = |o: &'m ModelObject| RefCtx {
         own: o.namespace.own.as_deref(),
+        usings: &o.namespace.usings,
         incomplete: ask.incomplete,
     };
     // A page by a typed reference, from an object written in `ctx`: the page,
@@ -1154,7 +1314,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         if d.no_implicit_with {
                             return var_reading();
                         }
-                        let hh = host_holds(look, var, ask.incomplete);
+                        let hh = host_holds(look, var, ask.incomplete, &ask.unsure);
                         let host_v = if ask.names_f(var) {
                             ask.judge(look, var)
                         } else {
@@ -1165,7 +1325,9 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         // name, a namespace not decided, else a list not known
                         // in full.
                         let shadow = match look {
-                            Lookup::Ambiguous(_) if holds(look, var, false) == Holds::Yes => {
+                            Lookup::Ambiguous(_)
+                                if holds(look, var, false, &ask.unsure) == Holds::Yes =>
+                            {
                                 DeclCandidate::TableAmbiguous
                             }
                             Lookup::None(r) if !r.readable() => DeclCandidate::TableNotResolved,
@@ -1173,20 +1335,31 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                             _ => DeclCandidate::FieldListIncomplete,
                         };
                         let names = || with_globals(lookup_names(&[look]));
-                        // The host's `V` declared in `#if` arms only: a build
-                        // with it binds the host field, one without reads the
-                        // global (review sol r10, finding 1). Both builds are
-                        // read; they must agree to confirm.
-                        if let Lookup::One(t) = look
-                            && !r.var_tables.is_empty()
-                            && field_in_some_builds(t, var)
-                        {
+                        // The host's `V` declared in `#if` arms only (sol r10,
+                        // finding 1), or a field list an extension by number or
+                        // qualified name may have left wrong (sol r11, finding
+                        // 4): with the host field `V`, the host field binds;
+                        // without it, the global. Both are read; they must
+                        // agree to confirm.
+                        let two_way = match look {
+                            Lookup::One(t) if !r.var_tables.is_empty() => {
+                                if field_in_some_builds(t, var) {
+                                    Some(DeclCandidate::HostFieldDiffersByArm)
+                                } else if ask.unsure.holds(t, var) == Holds::Maybe {
+                                    Some(DeclCandidate::ExtensionBaseNotDecided)
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some(reason) = two_way {
                             let with = precedence(Holds::Yes, host_v.clone(), shadow, names());
                             let without = precedence(Holds::No, Verdict::No, shadow, names());
                             return if with == without {
                                 with
                             } else {
-                                Verdict::Candidate(DeclCandidate::HostFieldDiffersByArm, names())
+                                Verdict::Candidate(reason, names())
                             };
                         }
                         precedence(hh, host_v, shadow, names())
@@ -1271,7 +1444,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         _ => Verdict::No,
                     };
                     // The same readings as the `where` rows', met by `combine`.
-                    let rs = readings(&tables, segments, function, ctx);
+                    let rs = readings(&tables, segments, function, ctx, &ask.unsure);
                     let verdicts = rs
                         .iter()
                         .map(|x| {
@@ -1307,7 +1480,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                         // Field `name` of each reading's table, met by `combine`
                         // (review sol r4, finding 2: a reading that may not
                         // apply leaves its filter a candidate).
-                        let rs = readings(&tables, segments, function, ctx);
+                        let rs = readings(&tables, segments, function, ctx, &ask.unsure);
                         let verdicts = rs
                             .iter()
                             .map(|x| (x.holds, ask.judge(&x.look, name)))
@@ -1431,6 +1604,13 @@ fn linked_page<'m>(
                 Ok(p) => p,
                 Err(c) => return Verdict::Candidate(c, vec![]),
             };
+            // The page found is not shown to be the one linked: the real one
+            // (a missing package's) may have any source table, the asked one
+            // too, so its own table neither confirms nor rules out (review sol
+            // r10; r11, finding 2: a No from it was a wrong drop).
+            if !certain {
+                return Verdict::Candidate(DeclCandidate::NamespaceNotDecided, vec![]);
+            }
             let (srcs, absent) = page_tables(page);
             let keys: BTreeSet<String> = srcs.iter().map(ObjRef::key).collect();
             // A build where the linked page sets no source table links no
@@ -1443,11 +1623,6 @@ fn linked_page<'m>(
                     // written.
                     let look = tables.lookup(&srcs[0], ctx_of(page));
                     match ask.judge(&look, name) {
-                        // The page is not shown to be the one linked (sol r10).
-                        Verdict::Match { .. } if !certain => Verdict::Candidate(
-                            DeclCandidate::NamespaceNotDecided,
-                            lookup_names(&[&look]),
-                        ),
                         Verdict::Match { .. } if other_kind_arm => Verdict::Candidate(
                             DeclCandidate::LinkedPageDiffersByArm,
                             lookup_names(&[&look]),

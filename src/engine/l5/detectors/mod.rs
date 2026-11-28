@@ -2961,6 +2961,7 @@ mod primary_key_tests {
             is_blob_like: false,
             captions: Default::default(),
             calc_formula: Vec::new(),
+            conditional: false,
         });
         t.keys.push(ModelKey {
             id: "a/table/1/key/0".into(),
@@ -2971,6 +2972,7 @@ mod primary_key_tests {
             ],
             members: vec!["no.".into(), "systemid".into(), "ext code".into()],
             declared_by: None,
+            conditional: false,
         });
         let pk = primary_key_field_names_lc(&t);
         assert!(pk.contains("no."), "{pk:?}");

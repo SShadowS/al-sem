@@ -274,6 +274,7 @@ pub fn merge_extension_fields(
                 fields,
                 members: k.members.clone(),
                 declared_by: Some(object.name.clone()),
+                conditional: k.conditional,
             });
         }
         let stub = &mut workspace.tables[ext_idx];
