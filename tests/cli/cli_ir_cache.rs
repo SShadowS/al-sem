@@ -1390,16 +1390,17 @@ fn the_engine_child_reports_start_and_end() {
 }
 
 /// TLS-167: an engine child whose resident state is slow to free (the `slow-drop` test hook,
-/// a value that sleeps 5 s in `Drop`, standing in for a 4.7 GB model) still shuts down
-/// gracefully inside a 1.5 s shutdown deadline, and writes its report's end line: it exits
+/// a value that sleeps 120 s in `Drop`, standing in for a 4.7 GB model) still shuts down
+/// gracefully inside a 30 s shutdown deadline, and writes its report's end line: it exits
 /// without dropping that state. Before the fix the child answered the shutdown, began the
 /// drop, and was killed at the deadline with no end line (the cdo-gate failure "start without
-/// end").
+/// end"). The deadline is generous (Fable r1): a debug child under suite load must not miss
+/// it, since a miss reads exactly like the bug.
 ///
 /// Discrimination proof (2026-11-28): `std::mem::forget(engine)` in `run_engine_host`
-/// replaced by `drop(engine)` (the old drop-before-end order) fails this test in 1.93 s with
-/// `ShutdownReport { graceful: false, status: Some(ExitStatus(unix_wait_status(9))) }` (killed
-/// at the deadline); restored, it passes in 0.60 s.
+/// replaced by `drop(engine)` (the old drop-before-end order) fails this test after the 30 s
+/// deadline with `ShutdownReport { graceful: false, status: Some(ExitStatus(
+/// unix_wait_status(9))) }` (killed); restored, it passes in under a second.
 #[test]
 fn a_slow_to_free_engine_child_shuts_down_with_its_end_line() {
     use al_sem::engine::host::front::{EngineFront, FrontConfig};
@@ -1417,14 +1418,14 @@ fn a_slow_to_free_engine_child_shuts_down_with_its_end_line() {
     assert!(params.status.success(), "{params:?}");
     let params = serde_json::from_slice(&params.stdout).unwrap();
     let mut cfg = FrontConfig::new(alsem, &f.ws);
-    cfg.shutdown_deadline = std::time::Duration::from_millis(1500);
+    cfg.shutdown_deadline = std::time::Duration::from_secs(30);
     for (k, v) in [
         ("RUST_LOG", "off".as_ref()),
         ("XDG_CACHE_HOME", f.xdg.as_os_str()),
         ("ALSEM_IR_CACHE", "on".as_ref()),
         ("ALSEM_IR_CACHE_DIR", f.root.as_os_str()),
         ("ALSEM_IR_CACHE_REPORT", rep.as_os_str()),
-        ("ALSEM_ENGINE_TEST_HOOK", "slow-drop:5000".as_ref()),
+        ("ALSEM_ENGINE_TEST_HOOK", "slow-drop:120000".as_ref()),
     ] {
         cfg.env.push((k.into(), std::ffi::OsStr::to_os_string(v)));
     }

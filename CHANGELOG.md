@@ -29,10 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   end's 10 s deadline stays as the guard against a hung child. `alsem mcp` holds no model; its
   pool shutdown now simply finds each child gone sooner.
 - **The test.** `cli::cli_ir_cache::a_slow_to_free_engine_child_shuts_down_with_its_end_line`:
-  a child whose engine also holds a value that sleeps 5 s when dropped (a new
+  a child whose engine also holds a value that sleeps 120 s when dropped (a new
   `ALSEM_ENGINE_TEST_HOOK` value, `slow-drop:<ms>`, compiled only into debug and
-  `engine-test-hooks` builds like the other hooks) shuts down gracefully under a 1.5 s deadline
-  and writes its end line. With the old drop restored it fails (killed at the deadline).
+  `engine-test-hooks` builds like the other hooks) shuts down gracefully under a 30 s deadline
+  and writes its end line. The deadline is generous so a debug child under suite load never
+  misses it, since a miss reads like the bug (Fable r1). With the old drop restored it fails
+  (killed at the deadline, after 30 s).
 
 ### Fixed (TLS-163: perf-bounds' batch write check judged the host's cache, not the check)
 
