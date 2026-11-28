@@ -347,6 +347,26 @@ impl EventCensus {
 pub struct ProgramEvents {
     pub graph: EventGraph,
     pub census: EventCensus,
+    /// What runs on each table's record operations, from the whole program
+    /// (ENG-167; [`super::table_events`]). `None`: not built, because no
+    /// demand declared `ViewNeeds::table_events`. Read it through
+    /// [`ProgramEvents::tables`], which says so loudly.
+    pub table_events: Option<super::table_events::TableEventInventory>,
+}
+
+impl ProgramEvents {
+    /// The per-table event inventory.
+    ///
+    /// # Panics
+    /// When the model was built without it: "not built" must never read as
+    /// "no subscriber, every global trigger off".
+    #[must_use]
+    pub fn tables(&self) -> &super::table_events::TableEventInventory {
+        self.table_events.as_ref().expect(
+            "table-event inventory not built: declare ViewNeeds::table_events \
+             (AssemblyNeeds::table_events)",
+        )
+    }
 }
 
 /// Collect the set of internal EventIds whose publisher routine carries an
@@ -439,6 +459,7 @@ pub fn program_event_graph(
     ctx: &crate::program::resolve::full::ProgramContext,
     ws: &super::workspace::ModelEntities,
     row_nodes: &super::workspace::RowNodes,
+    table_events: bool,
 ) -> ProgramEvents {
     use crate::engine::ids::sha256_hex;
     use crate::program::node::RoutineNodeId;
@@ -804,9 +825,25 @@ pub fn program_event_graph(
     } else {
         union_multi_node_edges(edges, &multi_node)
     };
+    // ENG-167: the per-table inventory, only when a demand declared it (each
+    // program routine's model row id, where the model has one).
+    let table_events = table_events.then(|| {
+        let _s = crate::engine::perf_trace::span("b3", "b3.table_events");
+        let model_ids: HashMap<&RoutineNodeId, &str> = ws
+            .routines
+            .iter()
+            .enumerate()
+            .filter_map(|(ri, r)| {
+                let node = row_nodes.node_of.get(ri).and_then(Option::as_ref)?;
+                Some((node, r.id.as_str()))
+            })
+            .collect();
+        super::table_events::build(ctx, &index, &model_ids)
+    });
     ProgramEvents {
         graph: EventGraph { events, edges },
         census: c,
+        table_events,
     }
 }
 

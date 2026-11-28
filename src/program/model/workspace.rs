@@ -1359,6 +1359,12 @@ pub struct AssemblyNeeds {
     /// prove` with a filter alone reads them. `false` leaves every row's
     /// `site_guards` `None` (not built).
     pub site_guards: bool,
+    /// Build the per-table event inventory (`ProgramEvents::tables`, ENG-167:
+    /// table-event subscribers, table triggers, global-trigger setups from the
+    /// whole program graph): `alsem events table` and the global-trigger
+    /// consumers read it. `false` leaves it `None` (not built; reading it
+    /// panics).
+    pub table_events: bool,
 }
 
 impl AssemblyNeeds {
@@ -1368,6 +1374,7 @@ impl AssemblyNeeds {
         (self.rules || !other.rules)
             && (self.card_text || !other.card_text)
             && (self.site_guards || !other.site_guards)
+            && (self.table_events || !other.table_events)
     }
 
     /// Both needs.
@@ -1377,6 +1384,7 @@ impl AssemblyNeeds {
             rules: self.rules || other.rules,
             card_text: self.card_text || other.card_text,
             site_guards: self.site_guards || other.site_guards,
+            table_events: self.table_events || other.table_events,
         }
     }
 
@@ -1386,18 +1394,18 @@ impl AssemblyNeeds {
         rules: false,
         card_text: false,
         site_guards: false,
+        table_events: false,
     };
     /// The base rows and the rules.
     pub const RULES: AssemblyNeeds = AssemblyNeeds {
         rules: true,
-        card_text: false,
-        site_guards: false,
+        ..AssemblyNeeds::BASE
     };
     /// What `alsem explain` reads: the rules and the card text.
     pub const EXPLAIN: AssemblyNeeds = AssemblyNeeds {
         rules: true,
         card_text: true,
-        site_guards: false,
+        ..AssemblyNeeds::BASE
     };
 }
 
@@ -2755,7 +2763,7 @@ pub fn assemble_and_resolve_workspace_from_program(
     join_alternative_declarations(&mut ws, &node_of, &ctx.graph().workspace_rows.declarations);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     let scope = super::symbol_table::TableScope::of(ctx.graph());
-    finish_resolved(ws, inputs, skip_roots_config, row_nodes, &scope)
+    finish_resolved(ws, inputs, skip_roots_config, row_nodes, &scope, needs)
 }
 
 /// #160 step 11b T2 (spec §5.2): [`assemble_and_resolve_workspace_from_program`]
@@ -2814,7 +2822,7 @@ pub fn assemble_and_resolve_workspace_from_program_edited(
     edit(&mut ws, &mut node_of);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     let scope = super::symbol_table::TableScope::of(ctx.graph());
-    finish_resolved(ws, inputs, skip_roots_config, row_nodes, &scope)
+    finish_resolved(ws, inputs, skip_roots_config, row_nodes, &scope, needs)
 }
 
 /// The site-id tags a routine's walk mints (`ir_walk::SiteIdBase`), plus the
@@ -3204,6 +3212,7 @@ pub(crate) fn assemble_and_resolve_cross_app_from_program_cached(
             skip_roots_config,
             row_nodes,
             &super::symbol_table::TableScope::of(ctx.graph()),
+            needs,
         )?,
         abi_rows,
     ))
@@ -3925,6 +3934,7 @@ fn finish_resolved(
     skip_roots_config: bool,
     row_nodes: RowNodes,
     scope: &super::symbol_table::TableScope,
+    needs: AssemblyNeeds,
 ) -> Option<ModelRows> {
     // Measured as a whole (context-server design r4 §12 stage 1): the record
     // and field resolution (`l3.resolve`), the root classification and the
@@ -3952,6 +3962,7 @@ fn finish_resolved(
             primary_app,
             infra_diagnostics,
             row_nodes,
+            table_events: needs.table_events,
         }
     };
     // Empty fail-closed model (no objects/routines) → treat as not-analyzable.
@@ -4067,6 +4078,9 @@ pub struct ModelRows {
     /// #160 step 11a (§4.6): the row/node table recorded at assembly. Build-local:
     /// read by the adapter and the event graph, never retained by the model.
     pub row_nodes: RowNodes,
+    /// `AssemblyNeeds::table_events`: the attach builds the per-table event
+    /// inventory (`ProgramEvents::tables`) only when set.
+    pub table_events: bool,
 }
 
 /// #160 step 11a (§4.6): each row's node and J2's answer, recorded once at

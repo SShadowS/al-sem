@@ -94,6 +94,11 @@ pub struct ViewNeeds {
     /// from the IR. Only `alsem prove` with a filter sets it. Out of
     /// [`ViewKey`] for the same reason as `rules`.
     pub site_guards: bool,
+    /// The per-table event inventory (`ProgramEvents::tables`, ENG-167),
+    /// built at model assembly from the program graph: `alsem events table`
+    /// and the global-trigger consumers set it. Out of [`ViewKey`] for the
+    /// same reason as `rules`.
+    pub table_events: bool,
 }
 
 impl ViewNeeds {
@@ -105,6 +110,12 @@ impl ViewNeeds {
         card_text: false,
         sited: false,
         site_guards: false,
+        table_events: false,
+    };
+    /// `alsem events table`: the model with its table-event inventory.
+    pub const TABLE_EVENTS: ViewNeeds = ViewNeeds {
+        table_events: true,
+        ..ViewNeeds::MODEL
     };
     pub const ANALYZE: ViewNeeds = ViewNeeds {
         analyze_extras: true,
@@ -118,6 +129,7 @@ impl ViewNeeds {
         card_text: false,
         sited: false,
         site_guards: false,
+        table_events: false,
     };
     /// `alsem prove` with a filter (agent-tasks design §9, E1): the model with
     /// its rules (the error message texts) and its sites' guard arms.
@@ -171,6 +183,7 @@ impl ViewNeeds {
             card_text: self.card_text || other.card_text,
             sited: self.sited || other.sited,
             site_guards: self.site_guards || other.site_guards,
+            table_events: self.table_events || other.table_events,
         }
     }
 
@@ -181,6 +194,7 @@ impl ViewNeeds {
             rules: self.rules,
             card_text: self.card_text,
             site_guards: self.site_guards,
+            table_events: self.table_events,
         }
     }
 }

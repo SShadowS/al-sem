@@ -735,6 +735,127 @@ fn impact_parts_are_answered_off_the_revision_and_a_repeat_fills_nothing() {
     assert!(front.shutdown().graceful);
 }
 
+/// ENG-167 (sol r1 item 6): `events table` is answered off the resident
+/// revision, the CLI's bytes; a second identical ask reads no workspace,
+/// keeps the revision and counts one more answer (no model of its own).
+/// Fixture: `tests/fixtures/table-events`, copied with a `.git` marker.
+///
+/// DISCRIMINATION (2026-11-25): `"events table"` removed from
+/// `SERVED_COMMANDS` fails it at "answered off the revision" (answered 0:
+/// the one-shot path built its own model per ask); restored, passes.
+#[test]
+fn events_table_is_answered_off_the_revision() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let t = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &t);
+            } else {
+                std::fs::copy(e.path(), &t).unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    copy(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/table-events"),
+        dir.path(),
+    );
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    let ws = dir.path().join("ws");
+    let w = ws.to_str().unwrap().to_string();
+    let argv = [
+        "events",
+        "table",
+        "--table=T Doc",
+        "--table=D Quiet",
+        "--",
+        &w,
+    ];
+    let mut front = front(&ws);
+    let state = |front: &mut EngineFront| -> (u64, u64, u64) {
+        let s = front.status().unwrap();
+        let f = s.fills.expect("the revision's fill counts");
+        (
+            s.workspace_reads,
+            s.revision.expect("a revision").generation,
+            f["answered"].as_u64().unwrap(),
+        )
+    };
+    let a = front.ask(ask(&argv));
+    assert_eq!(cli_answer(a.outcome), cli(&argv), "the CLI's bytes");
+    let (reads, generation, answered) = state(&mut front);
+    assert_eq!(answered, 1, "answered off the revision");
+    let a = front.ask(ask(&argv));
+    assert_eq!(cli_answer(a.outcome), cli(&argv), "the CLI's bytes, warm");
+    assert_eq!(
+        state(&mut front),
+        (reads, generation, 2),
+        "a warm repeat reads nothing, keeps the revision, answers off it"
+    );
+    assert!(front.shutdown().graceful);
+}
+
+/// Fable r9 1: a `--low-mem` engine (it keeps no dependency tree between
+/// revisions) answers `events table` as the cold CLI does, before and after
+/// a body edit (a refresh off its kept rows). The inventory judges every
+/// subscriber from its declarations, the dependency source's too (TE Dep
+/// Src's `ItemAfterDelete`), so it holds the dependency trees for that.
+///
+/// DISCRIMINATION (2026-11-27): `table_events::build` not asking for the
+/// dependency trees (no `ensure_dep_bodies`) fails it already at "cold" (the
+/// low-mem engine's first revision holds no dependency tree; the
+/// dependency's subscriber read only "possibly in the build").
+#[test]
+fn a_low_mem_engine_answers_events_table_as_the_cli() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let t = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &t);
+            } else {
+                std::fs::copy(e.path(), &t).unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    copy(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/table-events"),
+        dir.path(),
+    );
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    let ws = dir.path().join("ws");
+    let w = ws.to_str().unwrap().to_string();
+    let argv = [
+        "events",
+        "table",
+        "--table=D Item",
+        "--table=T Doc",
+        "--",
+        &w,
+    ];
+    let mut cfg = FrontConfig::new(ALSEM, &ws);
+    cfg.args.push("--low-mem".into());
+    let mut front = EngineFront::new(cfg).expect("front end");
+    let a = front.ask(ask(&argv));
+    assert_eq!(cli_answer(a.outcome), cli(&argv), "cold: the CLI's bytes");
+    // A body edit: the engine refreshes off its kept rows.
+    let probe = ws.join("src/Probe.al");
+    let text = std::fs::read_to_string(&probe).unwrap();
+    assert_eq!(text.matches("Name := 'x';").count(), 1, "precondition");
+    std::fs::write(&probe, text.replace("Name := 'x';", "Name := 'y';")).unwrap();
+    let a = front.ask(ask(&argv));
+    assert_eq!(
+        cli_answer(a.outcome),
+        cli(&argv),
+        "after a body edit: the CLI's bytes"
+    );
+    assert!(front.shutdown().graceful);
+}
+
 /// T-exit3 / T-plan: a planning failure with exit 3 (`digest --order`, a
 /// refused flag) is the CLI's own `kind: "cli"` answer, exit 3, with
 /// `revision: null` and no workspace read; so is an engine-only refusal

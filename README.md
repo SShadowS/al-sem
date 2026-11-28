@@ -321,6 +321,26 @@ alsem events fanout <ws>                               # publishers, subscriber 
 alsem events chains <ws>                               # follow each publisher through its subscribers
 ```
 
+**"Does anything run when this table's records are inserted, modified, deleted or renamed?"**
+
+```bash
+alsem events table <ws> --table "Sales Header" --table 36 --table "Gen. Journal Line"
+```
+
+Per table and operation (and per field for validate): the table-event subscribers (manual ones
+labelled), the table's and its extensions' triggers, and the global database triggers
+(`Global Triggers` and the Base Application's codeunit 49: on, conditional on run-time setup,
+off or unknown, with the setup subscribers that decide it). Every app whose source is loaded is
+searched, also subscribers to tables your code never writes. Each answer is `runs`,
+`unknown`, `conditional` or `none-observed`, and names what was not searched (a symbol-only
+package's local subscribers, missing packages, apps not loaded), so `none-observed` is a
+checked negative, not a guess. A global trigger that depends on run-time setup (on a Base
+Application workspace: every table, through Change Log, CRM and webhooks) is listed once, in its
+own "Conditional" section, not under every operation, and marked `(+c1)` on the operations it
+applies to. A subscriber under `#if` runs when its app's `app.json` `preprocessorSymbols`
+compile that arm; otherwise (or when its symbols are unknown) it is `conditional`. `events fanout` lists only events whose publisher is a routine,
+so it never shows a table's trigger events. MCP: `alsem_events_table`.
+
 **Plumbing.**
 
 ```bash

@@ -1373,6 +1373,9 @@ impl Pool {
                         "asks": c.asks,
                         "workspaceReads": c.workspace_reads,
                         "revision": c.revision,
+                        // The revision's answers and the one-shot ones
+                        // (`fills.answered`, `fills.oneShot`).
+                        "fills": c.fills,
                         "memory": c.memory,
                         "idleTimeoutSecs": c.idle_timeout_secs,
                         "lowMem": c.low_mem,

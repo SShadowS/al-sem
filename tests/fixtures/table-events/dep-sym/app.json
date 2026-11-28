@@ -1,0 +1,14 @@
+{
+  "id": "e1670000-0000-0000-0000-0000000000a2",
+  "name": "TE Dep Sym",
+  "publisher": "probe",
+  "version": "1.0.0.0",
+  "platform": "28.0.0.0",
+  "runtime": "16.0",
+  "target": "Cloud",
+  "idRanges": [{ "from": 50300, "to": 50399 }],
+  "resourceExposurePolicy": { "includeSourceInSymbolFile": false },
+  "dependencies": [
+    { "id": "e1670000-0000-0000-0000-0000000000a1", "name": "TE Dep Src", "publisher": "probe", "version": "1.0.0.0" }
+  ]
+}

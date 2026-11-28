@@ -17,6 +17,7 @@ pub mod cache_prune;
 pub mod cbor;
 pub mod diff;
 pub mod events;
+pub mod events_table;
 pub mod exit_code;
 pub mod filter;
 pub mod focus;

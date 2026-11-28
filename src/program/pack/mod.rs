@@ -90,7 +90,8 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// 24: `ObjectNode::implements` / `interface_bases` / `enum_impls` keys are
 /// `InterfaceRef`s, a name, its app and whether the app was inferred (ENG-152,
 /// interfaces by identity).
-pub const PACK_SCHEMA: u32 = 24;
+/// 25: `ParsedSubscriberArgs::element_text` (ENG-167, the element as written).
+pub const PACK_SCHEMA: u32 = 25;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedFile {
@@ -570,9 +571,10 @@ mod tests {
         let bytes = encode(&pack).expect("encode");
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            // Schema 24 (ENG-152): interface references carry their app (schema
-            // 23, ENG-142: `d2491f2d…`; schema 22, GRM-05: `0c347209…`).
-            "207dea50f1317e87aaf9343a1d8a8ede54d8c80e98ce59c69656d32b5fcea119",
+            // Schema 25 (ENG-167): a subscriber's element keeps its spelling
+            // (schema 24, ENG-152: `207dea50…`; 23, ENG-142: `d2491f2d…`; 22,
+            // GRM-05: `0c347209…`).
+            "5b5f4a8f00fe4d813f790fa4c3a7ac15cb2a5b10984fc18a3f1def0f5ca46db2",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
@@ -587,7 +589,7 @@ mod tests {
     /// Stated precondition: set by assignment, whatever the fixture holds.
     #[test]
     fn pack_round_trips_method_ids() {
-        assert_eq!(PACK_SCHEMA, 24);
+        assert_eq!(PACK_SCHEMA, 25);
         let mut pack = sample_pack();
         pack.files[0].routines[0].abi_method_id = Some(-42);
         pack.files[0].routines[0].publisher_isolated = true;

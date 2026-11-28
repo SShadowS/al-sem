@@ -6,7 +6,13 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Default)]
 pub struct CompilationContext {
+    /// The preprocessor symbols the app defines (case-sensitive). Read only
+    /// when [`Self::preproc_symbols_known`]: empty then means "none defined".
     pub preproc_symbols: BTreeSet<String>,
+    /// Whether `preproc_symbols` is the app's real set: `true` from an
+    /// `app.json` (`preprocessorSymbols`), `false` from a package manifest,
+    /// which does not record them (never "none defined").
+    pub preproc_symbols_known: bool,
     pub runtime: Option<String>,
     pub platform: Option<String>,
     pub application: Option<String>,
@@ -15,7 +21,16 @@ pub struct CompilationContext {
 pub fn context_from_app_json(app_json: &serde_json::Value) -> CompilationContext {
     let get = |k: &str| app_json.get(k).and_then(|v| v.as_str()).map(str::to_string);
     CompilationContext {
-        preproc_symbols: BTreeSet::new(),
+        preproc_symbols: app_json
+            .get("preprocessorSymbols")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        preproc_symbols_known: true,
         runtime: get("runtime"),
         platform: get("platform"),
         application: get("application"),
@@ -30,6 +45,7 @@ pub fn context_from_metadata(meta: &crate::app_package::AppMetadata) -> Compilat
     let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
     CompilationContext {
         preproc_symbols: BTreeSet::new(),
+        preproc_symbols_known: false,
         runtime: non_empty(&meta.runtime),
         platform: non_empty(&meta.platform),
         application: non_empty(&meta.application),
@@ -50,5 +66,19 @@ mod tests {
         assert_eq!(c.runtime.as_deref(), Some("15.0"));
         assert_eq!(c.platform.as_deref(), Some("28.0.0.0"));
         assert!(c.preproc_symbols.is_empty());
+        assert!(
+            c.preproc_symbols_known,
+            "an app.json with no list defines none"
+        );
+    }
+
+    #[test]
+    fn reads_preprocessor_symbols() {
+        let v: serde_json::Value =
+            serde_json::from_str(r#"{"preprocessorSymbols":["CLEAN24","Foo"]}"#).unwrap();
+        let c = context_from_app_json(&v);
+        assert!(c.preproc_symbols_known);
+        let got: Vec<&str> = c.preproc_symbols.iter().map(String::as_str).collect();
+        assert_eq!(got, ["CLEAN24", "Foo"]);
     }
 }
