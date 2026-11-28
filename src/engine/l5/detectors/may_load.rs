@@ -523,7 +523,8 @@ pub(crate) fn call_may_load(ctx: &DetectorContext, cs: &PCallSite, v: &str) -> b
             == v
     };
     // A procedure (a resolved routine) called ON the record; a platform method such as
-    // `SetRecFilter` resolves to no routine and loads nothing (Fable r2).
+    // `SetRecFilter` resolves to no routine and loads nothing (Fable r2). In dependency code a
+    // call with no edge may be either: `call_site_loads` below says so (ENG-184 (a)).
     if let PCallee::Member { receiver, .. } = &cs.callee
         && named(receiver)
         && ctx.resolved_call_edge_by_callsite.contains_key(&cs.id)

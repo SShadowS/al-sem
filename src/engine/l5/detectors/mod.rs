@@ -848,6 +848,11 @@ pub(crate) fn record_loaded_by_call_before(
 /// `TransferLine.FindLinesWithItemToPlan(..)`). One call's answer, for
 /// [`record_loaded_by_call_before`] and the path walk ([`may_load`]).
 pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
+    // ENG-184 (a): inside dependency code "no edge" says nothing; the call may load what it is
+    // handed or called on.
+    if edge_unknown(ctx, cs) {
+        return call_names(cs).any(|n| n == var_lc);
+    }
     // A platform method only when no user routine of that name took the call (Fable r1 on
     // ENG-179: a user `SetTable(R)` or table `GetTable()` loads nothing).
     let platform = !ctx.resolved_call_edge_by_callsite.contains_key(&cs.id);
@@ -871,6 +876,35 @@ pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &st
         }
     }
     callee_loads_by_var_arg(ctx, cs, var_lc)
+}
+
+/// ENG-184 (a), in ENG-179: a call site with no resolved edge inside a dependency routine. The
+/// detectors' model keeps no call a dependency routine makes (`capability_cone`'s partition by
+/// `dep_routine_ids`), so there "no edge" is no fact: the callee may be a platform method or a
+/// user routine, and may load whatever it is handed or called on. A call site's id is
+/// `{routine_id}/cs{N}` (`ir_walk`).
+pub(crate) fn edge_unknown(ctx: &DetectorContext, cs: &PCallSite) -> bool {
+    !ctx.resolved_call_edge_by_callsite.contains_key(&cs.id)
+        && cs
+            .id
+            .rsplit_once('/')
+            .is_some_and(|(routine, _)| ctx.dep_routine_ids.contains(routine))
+}
+
+/// The variable names (lowercased) a call touches: its receiver and each argument that spells one.
+fn call_names(cs: &PCallSite) -> impl Iterator<Item = String> + '_ {
+    let receiver = match &cs.callee {
+        PCallee::Member { receiver, .. } => Some(receiver.as_str()),
+        _ => None,
+    };
+    receiver
+        .into_iter()
+        .chain(cs.argument_texts.iter().map(String::as_str))
+        .map(|t| {
+            crate::record_ops::receiver_key_text(t)
+                .trim_matches('"')
+                .fold_identifier()
+        })
 }
 
 /// The resolved table procedure a member call runs ON its receiver: a routine with the seeded
@@ -980,6 +1014,11 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
                 }
             }
             for cs in &r.call_sites {
+                // ENG-184 (a): a call in dependency code with no edge may load what it touches.
+                if edge_unknown(ctx, cs) {
+                    queue.extend(call_names(cs).map(|n| (r.id.clone(), n)));
+                    continue;
+                }
                 let callee = ctx
                     .resolved_call_edge_by_callsite
                     .get(&cs.id)
@@ -2935,5 +2974,60 @@ mod primary_key_tests {
             !pk.contains("ext code"),
             "an unresolved member excludes nothing: {pk:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod edge_unknown_tests {
+    use super::*;
+    use crate::engine::l5::test_support::{call_site, minimal_ctx, routine};
+
+    /// ENG-184 (a), in ENG-179: a call with no resolved edge inside a DEPENDENCY routine (whose
+    /// calls the detectors' model does not keep) may load the record it is called on; outside
+    /// dependency code "no edge" still means a platform method, here not a loader, so nothing.
+    /// Pins the three readers: `call_site_loads` (d11/d21's text-order rule), `call_may_load`
+    /// (the path walk and the global rule) and the per-run summary `param_loads`.
+    /// DISCRIMINATION (2026-11-28, each break restored and green): `edge_unknown` always false
+    /// fails "call_site_loads in a dependency" (`call_may_load` reaches the same answer through
+    /// `call_site_loads`); `param_loads` without its `edge_unknown` seed fails "param_loads in a
+    /// dependency".
+    #[test]
+    fn a_dependency_call_with_no_edge_may_load_what_it_is_called_on() {
+        let mut r = routine("dep/r", "procedure");
+        let mut cs = call_site("dep/r/cs0", "DoIt", vec![]);
+        cs.callee = PCallee::Member {
+            receiver: "A".to_string(),
+            method: "DoIt".to_string(),
+        };
+        r.call_sites.push(cs.clone());
+        let routines = [r];
+        for in_dependency in [false, true] {
+            let mut owned = minimal_ctx(&routines, HashMap::new(), HashMap::new());
+            if in_dependency {
+                owned.art_mut().dep_routine_ids.insert("dep/r".to_string());
+            }
+            let ctx = owned.ctx();
+            let at = if in_dependency {
+                "in a dependency"
+            } else {
+                "in the workspace"
+            };
+            assert_eq!(
+                call_site_loads(&ctx, &cs, "a"),
+                in_dependency,
+                "call_site_loads {at}"
+            );
+            assert_eq!(
+                super::may_load::call_may_load(&ctx, &cs, "a"),
+                in_dependency,
+                "call_may_load {at}"
+            );
+            assert_eq!(
+                callee_loads_param(&ctx, &routines[0], "a"),
+                in_dependency,
+                "param_loads {at}"
+            );
+            assert!(!call_site_loads(&ctx, &cs, "b"), "another record {at}");
+        }
     }
 }
