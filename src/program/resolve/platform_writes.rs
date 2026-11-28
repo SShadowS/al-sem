@@ -15,7 +15,8 @@
 //! ENG-139: `var` is not the only way in. A non-`var` parameter of a kind AL does not copy (a
 //! record, a RecordRef, an array, a stream, a Variant, any object handle) hands the platform the
 //! caller's object, which it may fill: `RecordRef.SetTable(Rec)` sets Rec's row, though alc's
-//! symbol for it has no `var`. So there are two questions:
+//! symbol for it has no `var` (measured on BC 28.4, a Record and a Variant both filled:
+//! `tests/bc-probes/eng139-settable/MEASURED.md`). So there are two questions:
 //! - [`may_write_arg`]: may the call write an argument of a VALUE kind (Boolean, a number, text,
 //!   a date, an Option or Enum...)? That one is copied into any non-`var` parameter, so only the
 //!   `var` positions count. Every reader today asks this: the literal pruning tracks Boolean,

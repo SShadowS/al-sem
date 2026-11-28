@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-139: a platform method's non-`var` parameter of a by-reference kind may write a reference argument)
+
+- **The hole.** The platform write table (`platform_var_params.rs`, ENG-135) came from alc's `IsVar`
+  alone, so it said "writes nothing" for every non-`var` parameter. A parameter of a kind AL does not
+  copy (a record, a RecordRef, an array, a stream, a Variant, any object handle) hands the platform the
+  caller's object: `RecordRef.SetTable(Rec)` fills Rec though its symbol has no `var` (measured below),
+  and `CopyArray`, `CompressArray`, `CreateInStream`, `CreateOutStream` are of the same class.
+- **The fix (fail-safe, before any further measurement).** The generator (`tools/gen-al-var-params`)
+  writes a second mask per method name: every non-`var` position whose kind is not in its value-kind list
+  (numbers, text, dates and times, Boolean, Guid, RecordId, SecretText, Option, Enum and the platform's
+  enum-like types; `Joker` and any unknown kind count as by-reference). It also writes the measurement
+  plan `src/program/resolve/platform_byref_params.tsv` (340 parameters on 135 method names), each "may
+  write" until measured. `platform_writes::may_write_ref_arg` answers for a reference argument;
+  `may_write_arg` stays the value view (only `var` positions), which is right for every reader today: the
+  literal pruning tracks Boolean, Integer, BigInteger, Option and Enum variables and the guard frames
+  by-value Boolean parameters, all copied into any non-`var` parameter. So no answer moves now; a reader
+  of a record, array or stream argument must ask `may_write_ref_arg`. The 796 `var` masks are unchanged.
+- **Measured (BC probe pack, ENG-232).** `tests/bc-probes/eng139-settable` (BC 28.4, Linux sidecar):
+  `RecRef.SetTable` fills a fresh Record and a Variant with the RecordRef's current row; a record copied
+  into the Variant beforehand is untouched. This also settles ENG-179's "`SetTable(X)` loads X". The other
+  four methods are still to measure in ENG-232.
+- **Tests.** `platform_writes::tests::a_by_reference_parameter_may_write_a_reference_argument`; red
+  proofs: the reference view reading the `var` mask only, and the generator counting `Table` as a value
+  kind (regenerated), each fail it.
+
 ### Fixed (ENG-218: FlowField and RecordRef tables, and a table's extensions, bind as the resolver binds them, not by name across all apps)
 
 - **The bug.** ENG-194 made record variables bind a table name as the program's resolver does, seen
