@@ -11,18 +11,59 @@
 //! it calls, so an argument counts as written when ANY overload of that name, on ANY built-in
 //! class, takes it as `var` (sound, and exact wherever a name has one shape). A name the compiler
 //! does not list may write anything.
+//!
+//! ENG-139: `var` is not the only way in. A non-`var` parameter of a kind AL does not copy (a
+//! record, a RecordRef, an array, a stream, a Variant, any object handle) hands the platform the
+//! caller's object, which it may fill: `RecordRef.SetTable(Rec)` sets Rec's row, though alc's
+//! symbol for it has no `var` (measured on BC 28.4, a Record and a Variant both filled:
+//! `tests/bc-probes/eng139-settable/MEASURED.md`). So there are two questions:
+//! - [`may_write_arg`]: may the call write an argument of a VALUE kind (Boolean, a number, text,
+//!   a date, an Option or Enum...)? That one is copied into any non-`var` parameter, so only the
+//!   `var` positions count. The guard frames ask it for by-value Boolean parameters
+//!   (`param_guard`), the literal pruning for its Boolean, Integer, Option, Enum, Text and Code
+//!   variables (`literal_reach::platform_may_write`).
+//! - [`may_write_ref_arg`]: may it write an argument of a REFERENCE kind (the literal pruning's
+//!   tracked `Variant` and Interface variables)? The `var` positions and
+//!   every non-`var` position of a kind the generator does not know to be copied (fail-safe:
+//!   `Joker` too, so `Format(Rec)` may write Rec), until a measurement says otherwise. The
+//!   generator lists those positions in `platform_byref_params.tsv`, the measurement plan.
 
 #[path = "platform_var_params.rs"]
 mod table;
 
+fn masks(method: &str) -> Option<(u64, u64)> {
+    let name = al_syntax::fold_identifier(method);
+    table::PLATFORM_VAR_PARAMS
+        .binary_search_by(|(n, _, _)| (*n).cmp(name.as_str()))
+        .ok()
+        .map(|i| {
+            (
+                table::PLATFORM_VAR_PARAMS[i].1,
+                table::PLATFORM_VAR_PARAMS[i].2,
+            )
+        })
+}
+
 /// Whether a call of the platform method `method` (any case) may write its argument `arg`
-/// (0-based, the receiver not counted).
+/// (0-based, the receiver not counted) when that argument is of a VALUE kind (copied into a
+/// non-`var` parameter). For a record, RecordRef, array, stream or Variant argument ask
+/// [`may_write_ref_arg`].
 #[must_use]
 pub fn may_write_arg(method: &str, arg: u32) -> bool {
-    let name = al_syntax::fold_identifier(method);
-    match table::PLATFORM_VAR_PARAMS.binary_search_by(|(n, _)| (*n).cmp(name.as_str())) {
-        Ok(i) => arg >= 64 || table::PLATFORM_VAR_PARAMS[i].1 & (1u64 << arg) != 0,
-        Err(_) => true,
+    match masks(method) {
+        Some((var, _)) => arg >= 64 || var & (1u64 << arg) != 0,
+        None => true,
+    }
+}
+
+/// Whether a call of the platform method `method` (any case) may write its argument `arg`
+/// (0-based, the receiver not counted) when that argument is of a REFERENCE kind: a `var`
+/// position, or a non-`var` one of a kind not copied by value (ENG-139).
+#[must_use]
+pub fn may_write_ref_arg(method: &str, arg: u32) -> bool {
+    match masks(method) {
+        Some((var, by_ref)) => arg >= 64 || (var | by_ref) & (1u64 << arg) != 0,
+        None => true,
     }
 }
 
@@ -90,5 +131,45 @@ mod tests {
         }
         // A name the compiler does not list may write.
         assert!(may_write_arg("NoSuchPlatformMethod", 0));
+    }
+
+    /// ENG-139: the non-`var` by-reference parameters alc's IsVar misses (the backlog review's
+    /// class: `RecordRef.SetTable(Rec)`, `CopyArray(NewArray, Array, ..)`, `CompressArray(Array)`,
+    /// `Blob.CreateInStream(InStream)`, `CreateOutStream(OutStream)`) may write a reference
+    /// argument, never a value one; a `var` position writes both; a value-kind parameter neither.
+    /// DISCRIMINATION (2026-11-28, each break restored and green): `may_write_ref_arg` reading the
+    /// `var` mask only fails "SetTable argument 0: a reference argument"; the generator's
+    /// fail-safe left out for records (`ValueKinds` holding `Table`, regenerated) fails the same
+    /// row. The override row (`GetTable`) and the generic element row (`Contains`) pin the
+    /// overrides file and the generator's JsonObject specialisation; regenerating without either
+    /// fails its row.
+    #[test]
+    fn a_by_reference_parameter_may_write_a_reference_argument() {
+        for (m, k) in [
+            ("SetTable", 0),
+            ("CopyArray", 0),
+            ("CompressArray", 0),
+            ("CreateInStream", 0),
+            ("CreateOutStream", 0),
+        ] {
+            assert!(
+                may_write_ref_arg(m, k),
+                "{m} argument {k}: a reference argument"
+            );
+            assert!(!may_write_arg(m, k), "{m} argument {k}: a value argument");
+        }
+        // A measured no-write (`byref-overrides.tsv`): GetTable reads its record or Variant.
+        assert!(
+            !may_write_ref_arg("GetTable", 0),
+            "GetTable: measured no write"
+        );
+        // A generic's element parameter is by-reference (sol r1): `List.Contains(JsonObject)`.
+        assert!(may_write_ref_arg("Contains", 0), "List.Contains's element");
+        // A `var` position writes both kinds.
+        assert!(may_write_ref_arg("Evaluate", 0) && may_write_arg("Evaluate", 0));
+        // A value-kind parameter writes neither: Evaluate's text, StrLen's text.
+        assert!(!may_write_ref_arg("Evaluate", 1), "Evaluate's text");
+        assert!(!may_write_ref_arg("StrLen", 0), "StrLen's text");
+        assert!(may_write_ref_arg("NoSuchPlatformMethod", 0));
     }
 }

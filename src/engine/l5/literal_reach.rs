@@ -1138,19 +1138,58 @@ fn walk_tables(
     }
 }
 
-/// r3 E1: whether call site `cs_id` of `r` passes argument `arg` by value: every
-/// routine it reaches takes that parameter by value, or, reaching none, the
-/// resolver classified it as a platform method that the compiler's table says
-/// takes that argument by value, for every type
-/// ([`platform_writes`](crate::program::resolve::platform_writes), ENG-135; it
-/// replaced ENG-30's Text/Code read-only list and the `Evaluate`/`Clear` pair). A
-/// call the resolver did not resolve may write it.
 /// A model row's key in maps kept per row (two `#if` arms of one routine share its ids, so the
 /// row's own address names it).
 fn row_key(r: &ModelRoutine) -> usize {
     r as *const ModelRoutine as usize
 }
 
+/// Whether the platform method called at `cs_id` in `r` may write its argument `arg`, by the
+/// argument's kind (ENG-139, sol and Fable r1): the value view ([`may_write_arg`]) only when the
+/// argument names a variable of a value kind (a Boolean, Integer, BigInteger, Option, Enum, Text
+/// or Code: copied into any non-`var` parameter); the reference view ([`may_write_ref_arg`]) for
+/// anything else (a `Variant`, an Interface, a record, a RecordRef, a name not found: BC 28.4
+/// fills a Variant handed to `RecordRef.SetTable`). `kept_params` asks for parameters of any
+/// type, the flow for its Variant and Interface slots too.
+///
+/// [`may_write_ref_arg`]: crate::program::resolve::platform_writes::may_write_ref_arg
+/// [`may_write_arg`]: crate::program::resolve::platform_writes::may_write_arg
+fn platform_may_write(r: &ModelRoutine, cs_id: &str, arg: u32) -> bool {
+    use crate::program::body::features::PCallee;
+    use crate::program::resolve::platform_writes::{may_write_arg, may_write_ref_arg};
+    let Some(cs) = r.call_sites.iter().find(|c| c.id == cs_id) else {
+        return true;
+    };
+    let name = match &cs.callee {
+        PCallee::Bare { name } => name.as_str(),
+        PCallee::Member { method, .. } => method.as_str(),
+        _ => "",
+    };
+    // The argument's whole text as one name, as the frames fold it (not `receiver_key_text`,
+    // which strips `this.`: `this.X` is the global, never a local `X`; Fable r2).
+    let value_kind = cs.argument_texts.get(arg as usize).is_some_and(|t| {
+        let n = values::fold(t);
+        r.variables.own().iter().any(|v| {
+            v.name.fold_identifier() == n
+                && (matches!(
+                    lflow::flow_domain(&v.declared_type),
+                    Some(lflow::FDom::Bool | lflow::FDom::Val(_))
+                ) || values::domain_of(&v.declared_type).is_some())
+        })
+    });
+    if value_kind {
+        may_write_arg(name, arg)
+    } else {
+        may_write_ref_arg(name, arg)
+    }
+}
+
+/// r3 E1: whether call site `cs_id` of `r` passes argument `arg` by value: every
+/// routine it reaches takes that parameter by value, or, reaching none, the
+/// resolver classified it as a platform method that the compiler's table says
+/// takes that argument by value for its kind ([`platform_may_write`]; ENG-135 replaced
+/// ENG-30's Text/Code read-only list and the `Evaluate`/`Clear` pair). A call the resolver did
+/// not resolve may write it.
 fn value_passes_by_value(
     r: &ModelRoutine,
     cs_id: &str,
@@ -1159,7 +1198,6 @@ fn value_passes_by_value(
     builtin_sites: &HashSet<&str>,
     by_id: &HashMap<&str, &ModelRoutine>,
 ) -> bool {
-    use crate::program::body::features::PCallee;
     match callees.get(cs_id) {
         Some(targets) if !targets.is_empty() => targets.iter().all(|to| {
             by_id
@@ -1171,17 +1209,7 @@ fn value_passes_by_value(
             if !builtin_sites.contains(cs_id) {
                 return false;
             }
-            let name = r
-                .call_sites
-                .iter()
-                .find(|c| c.id == cs_id)
-                .map(|c| match &c.callee {
-                    PCallee::Bare { name } => name.as_str(),
-                    PCallee::Member { method, .. } => method.as_str(),
-                    _ => "",
-                })
-                .unwrap_or_default();
-            !crate::program::resolve::platform_writes::may_write_arg(name, arg)
+            !platform_may_write(r, cs_id, arg)
         }
     }
 }
@@ -1203,7 +1231,6 @@ fn build_flow<'a>(
     FxHashMap<&'a str, Vec<(u32, lflow::FDom)>>,
     Vec<KeepInfo>,
 ) {
-    use crate::program::body::features::PCallee;
     use lflow::ArgWrite;
     let objects: HashMap<&str, &crate::program::model::workspace::ModelObject> = model
         .workspace
@@ -1259,20 +1286,10 @@ fn build_flow<'a>(
                 if !builtin_sites.contains(cs) {
                     return Some(ArgWrite::Havoc);
                 }
-                let name = r
-                    .call_sites
-                    .iter()
-                    .find(|c| c.id == cs)
-                    .map(|c| match &c.callee {
-                        PCallee::Bare { name } => name.as_str(),
-                        PCallee::Member { method, .. } => method.as_str(),
-                        _ => "",
-                    })
-                    .unwrap_or_default();
                 // ENG-135: the compiler's var-ness of this argument, in place of a hand
-                // list of writing methods (which also havocked every argument of one).
-                return crate::program::resolve::platform_writes::may_write_arg(name, j)
-                    .then_some(ArgWrite::Havoc);
+                // list of writing methods (which also havocked every argument of one);
+                // ENG-139: by the argument's kind.
+                return platform_may_write(r, cs, j).then_some(ArgWrite::Havoc);
             }
             let mut keep: Option<u32> = None;
             let mut all_keep = true;

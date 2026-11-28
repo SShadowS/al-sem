@@ -216,6 +216,50 @@ suite's load. Each failure was a test defect: an assumption about how long a ste
   starting: it waits for running builds to end before it times" for 20+ min while that timing
   waited for another lane's test suite.
 
+### Fixed (ENG-139: a platform method's non-`var` parameter of a by-reference kind may write a reference argument)
+
+- **The hole.** The platform write table (`platform_var_params.rs`, ENG-135) came from alc's `IsVar`
+  alone, so it said "writes nothing" for every non-`var` parameter. A parameter of a kind AL does not
+  copy (a record, a RecordRef, an array, a stream, a Variant, any object handle) hands the platform the
+  caller's object: `RecordRef.SetTable(Rec)` fills Rec though its symbol has no `var` (measured below),
+  and `CopyArray`, `CompressArray`, `CreateInStream`, `CreateOutStream` are of the same class.
+- **The fix (fail-safe, before any further measurement).** The generator (`tools/gen-al-var-params`)
+  writes a second mask per method name: every non-`var` position whose kind is not in its value-kind list
+  (numbers, text, dates and times, Boolean, Guid, RecordId, SecretText, Option, Enum and the platform's
+  enum-like types; `Joker` and any unknown kind count as by-reference). `List` and `Dictionary` are read
+  with a `JsonObject` element type, so their element parameters count too (`List.Contains`; sol r1). A
+  position measured not to write goes in `tools/gen-al-var-params/byref-overrides.tsv` (class, method,
+  position, evidence; the generator refuses a row that names no such parameter): `RecordRef.GetTable`'s
+  record, measured below. The rest is the measurement plan `src/program/resolve/platform_byref_params.tsv`
+  (347 parameters on 136 method names), each "may write" until measured. The 796 `var` masks are
+  unchanged.
+- **Who asks which view.** `platform_writes::may_write_ref_arg` answers for a reference argument,
+  `may_write_arg` (only `var` positions) for a value one. The literal pruning now picks by the argument
+  (`literal_reach::platform_may_write`): the value view only for a variable of a value kind (Boolean,
+  Integer, BigInteger, Option, Enum, Text, Code), the reference view for anything else. That moves
+  answers: the flow also tracks `Variant` and Interface variables (their type tests decide routes), and
+  `kept_params` keeps parameters of any type, so a Variant parameter handed to `RecRef.SetTable` is no
+  longer kept with its entry type (sol and Fable r1; `if V.IsRecord then Commit()` after
+  `RR.SetTable(V)` was pruned for a Variant bound to a Guid). The guard frames (by-value Boolean
+  parameters) keep the value view.
+- **Measured (BC probe pack, ENG-232).** `tests/bc-probes/eng139-settable` (BC 28.4, Linux sidecar):
+  `RecRef.SetTable` fills a fresh Record, and a Variant holding a record of its table, with the RecordRef's
+  current row (an empty row from a RecordRef with no row); a record copied into the Variant beforehand is
+  untouched; a Variant of another table, holding an Integer or empty raises a runtime error (caught in a
+  `[TryFunction]`, the Variant still holds what it held), so SetTable never changes what a Variant holds
+  (`recref_flow`, which tracks a Variant's table, rightly leaves it out
+  of its rebinding list); `SetTable(Rec, true)` on a non-temporary record fails; `RecRef.GetTable` leaves
+  its record or Variant unchanged. This also settles ENG-179's "`SetTable(X)` loads X". `CopyArray`,
+  `CompressArray`, `CreateInStream`, `CreateOutStream` and the rest of the plan are still to measure in
+  ENG-232.
+- **Tests and red proofs.** `platform_writes::tests::a_by_reference_parameter_may_write_a_reference_argument`
+  (the reference view reading the `var` mask only, the generator counting `Table` as a value kind, the
+  `GetTable` override removed, `List` read as `List of [Integer]`: each fails its row);
+  `cli_eng135_platform_writers::a_platform_method_may_write_a_variant_through_a_by_reference_parameter`
+  (`platform_may_write` asking the value view for every argument gives the wrong `no`) and
+  `a_parameter_a_platform_method_may_write_is_not_kept` (`kept_params`' path alone answering "no write"
+  forwards the bound Guid: the two readers are pinned apart, Fable r2).
+
 ### Fixed (ENG-218: FlowField and RecordRef tables, and a table's extensions, bind as the resolver binds them, not by name across all apps)
 
 - **The bug.** ENG-194 made record variables bind a table name as the program's resolver does, seen
