@@ -2059,7 +2059,7 @@ by Fable).
   helper-load controls (from page procedures, now the page's own `Rec`, to local records in the fixture's new
   codeunit), `cli_implicit_rec_bindings`' d21 control (to `HelperLoadsOther`), and `gap_g16_deep_wrappers`'
   hop-bound control (a load 4 calls deep now loads).
-- **Goldens.** GOLDENS AT THE FINAL HEAD GO HERE (check-goldens after the rebase).
+- **Goldens.** None moved (`scripts/check-goldens` after the rebase onto master: 2418 tests, all passed).
 
 ### Fixed (ENG-177: d11 and d21 need a load that reaches the operation; parens-less record operations in the statement tree)
 
