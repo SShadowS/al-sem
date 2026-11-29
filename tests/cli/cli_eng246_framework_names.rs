@@ -92,6 +92,26 @@ codeunit 50604 "S Fake"
     end;
 }
 
+codeunit 50605 "S Cu"
+{
+    // Silent: a local named Rec of a codeunit type; `Rec.Modify()` is that codeunit's procedure, no record write.
+    procedure CuLocalRecCodeunit()
+    var
+        Rec: Codeunit "S Fake";
+    begin
+        Rec.Modify();
+    end;
+
+    // Reported (d11), the control: a local named Rec of a record type, never loaded.
+    procedure CuLocalRecRecord()
+    var
+        Rec: Record "S Other";
+    begin
+        Rec.V := 1;
+        Rec.Modify();
+    end;
+}
+
 page 50602 "S Page"
 {
     SourceTable = "S Main";
@@ -236,7 +256,7 @@ fn framework_names_bind_before_they_count() {
             ("d3-missing-setloadfields", set(&["OnModifyRecord"])),
             (
                 "d11-modify-without-get",
-                set(&["OnAfterGetRecord", "TblLocalRecModify"])
+                set(&["CuLocalRecRecord", "OnAfterGetRecord", "TblLocalRecModify"])
             ),
             ("d20-unreachable-after-exit", set(&["OnPostReport"])),
             (
