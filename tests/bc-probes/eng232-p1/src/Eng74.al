@@ -6,8 +6,11 @@
 // - "<call>-<trigger>": the call made in the helper Act, trigger one of prereport, pre1 (D1's OnPreDataItem), agr1
 //   (D1's OnAfterGetRecord, first row only), post1 (D1's OnPostDataItem);
 // - "d<call>-<trigger>": the call made directly in the trigger (agr1, pre1, prereport);
-// - "helper-skip-agr1": a report procedure that calls Skip, from D1's OnAfterGetRecord.
-// A second report nests D2 under D1 ("PP Rep Nested") for Break and Quit in the inner data item.
+// - "helper-skip-agr1": a report procedure that calls Skip, from D1's OnAfterGetRecord;
+// - "shadow-skip-agr1": `CurrReport.Skip()` on a local named CurrReport of a codeunit type.
+// ExternalSkip / ExternalBreak / ExternalQuit are called through a report variable with no run.
+// A second report nests D2 under D1 ("PP Rep Nested"): Break and Quit in the inner data item, Skip and Break on a
+// parent row.
 report 71678 "PP Rep"
 {
     ProcessingOnly = true;
@@ -172,10 +175,20 @@ report 71678 "PP Rep"
         Tr('after-shadow-skip');
     end;
 
-    // Called from outside any trigger through a report variable (ENG-74's review asked for it).
+    // Called from outside any trigger through a report variable, with no run (ENG-74's review asked for it).
     procedure ExternalSkip()
     begin
         CurrReport.Skip();
+    end;
+
+    procedure ExternalBreak()
+    begin
+        CurrReport.Break();
+    end;
+
+    procedure ExternalQuit()
+    begin
+        CurrReport.Quit();
     end;
 }
 
@@ -190,7 +203,8 @@ codeunit 71681 "PP Fake CurrReport"
     end;
 }
 
-// D2 nested under D1: D2's rows run once per D1 row. Break or Quit on D2's first row of D1's first row.
+// D2 nested under D1: D2's rows run once per D1 row. Break or Quit on D2's first row of D1's first row; Skip or
+// Break on D1's first row.
 report 71680 "PP Rep Nested"
 {
     ProcessingOnly = true;
@@ -234,10 +248,19 @@ report 71680 "PP Rep Nested"
             begin
                 Tr('agr1:' + Format(D1.K));
                 // Skip on a parent row: does its nested item still run for that row?
-                if (D1.K = 1) and (Mode() = 'skip-outer') then begin
-                    CurrReport.Skip();
-                    Tr('after-skip');
-                end;
+                if D1.K = 1 then
+                    case Mode() of
+                        'skip-outer':
+                            begin
+                                CurrReport.Skip();
+                                Tr('after-skip');
+                            end;
+                        'break-outer':
+                            begin
+                                CurrReport.Break();
+                                Tr('after-break');
+                            end;
+                    end;
             end;
 
             trigger OnPostDataItem()
@@ -393,6 +416,28 @@ codeunit 71679 "PP Eng74"
     end;
 
     [Test]
+    procedure R13b_ExternalBreak()
+    var
+        Rep: Report "PP Rep";
+        T: Codeunit "PP Trace";
+    begin
+        T.Reset('none');
+        Rep.ExternalBreak();
+        Error('MEASURED report external break (no run): returned, trace=%1', T.Get());
+    end;
+
+    [Test]
+    procedure R13c_ExternalQuit()
+    var
+        Rep: Report "PP Rep";
+        T: Codeunit "PP Trace";
+    begin
+        T.Reset('none');
+        Rep.ExternalQuit();
+        Error('MEASURED report external quit (no run): returned, trace=%1', T.Get());
+    end;
+
+    [Test]
     procedure R14_SkipPost()
     begin
         Error('MEASURED report skip-post1: %1', RunMode('skip-post1'));
@@ -462,5 +507,11 @@ codeunit 71679 "PP Eng74"
     procedure N03_NestedSkipOuter()
     begin
         Error('MEASURED nested skip-outer (D1 row 1): %1', RunNested('skip-outer'));
+    end;
+
+    [Test]
+    procedure N04_NestedBreakOuter()
+    begin
+        Error('MEASURED nested break-outer (D1 row 1): %1', RunNested('break-outer'));
     end;
 }

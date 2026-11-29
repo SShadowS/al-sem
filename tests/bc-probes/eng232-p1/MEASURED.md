@@ -1,12 +1,13 @@
 # ENG-232 P1: write transactions, checked XMLport runs, CurrReport and currXMLport Skip/Break/Quit (BC probe pack)
 
 Measured 2026-11-29 on BC 28.4, the kraken Linux sidecar (`http://bc`, instance `BC`, tenant `default`), alc 18.0.41
-(`src/*.al`, compiled clean, no dependencies; app 1.0.0.4), test codeunits 71675 (ENG-61), 71677 (ENG-59), 71679
+(`src/*.al`, compiled clean, no dependencies; app 1.0.0.5), test codeunits 71675 (ENG-61), 71677 (ENG-59), 71679
 (ENG-74), run in that order in one `bcdev_test_run` call; inside a codeunit the tests run in declared order (the order
-of `RESULTS.tsv`). 81 tests: 80 red by design (each reports through `Error('MEASURED ...')`, or fails with BC's own
+of `RESULTS.tsv`). 87 tests: 86 red by design (each reports through `Error('MEASURED ...')`, or fails with BC's own
 error, which is then the result), 1 green (`Set02`, by design). `RESULTS.tsv` holds the raw first line of every
-result, one line per test; a rerun elsewhere is compared by diffing it. Two runs of app 1.0.0.4 gave identical files.
-The raw runs, and the two earlier runs of the previous versions, are kept in `/work/.al-sem/engine-notes/eng232/runs/`.
+result, one line per test; a rerun elsewhere is compared by diffing it. Two runs of one publish of app 1.0.0.5 gave
+identical files (as did two runs of one publish of 1.0.0.4 before the last tests were added); the raw run output is
+kept outside the repo, on the machine that ran it (server1, the engine lane's notes).
 Not yet run on Windows or online (ENG-234).
 
 ## The test runner and settings, as measured
@@ -18,7 +19,9 @@ Not yet run on Windows or online (ENG-234).
   tests of the same codeunit (`Set02` inserts row 990 and passes; `Set03` finds it), and not to the next codeunit
   (`Wtx15` commits row 1 in 71675; 71679, run after it, inserts row 1 with no duplicate error). A red test's own
   uncommitted writes are rolled back by its error. So every test that commits uses keys no other test of its codeunit
-  reads.
+  depends on, except where a later test reads them on purpose (`Wtx16`, and `Wtx17`-`Run15` after it, run on the
+  table holding `Wtx15`'s row 1, which `Wtx16` reports finding); the three exports pass over the committed rows but
+  trace none of them.
 - **TransactionModel:** no test sets one (the AL default). What that gives under this runner is the isolation above.
 - **DisableWriteInsideTryFunctions: on.** `Set01`: an `Insert` inside a `[TryFunction]` raises "Call to the function
   'INSERT' is not allowed inside the call to 'RootMethodScope' when it is used as a TryFunction." out of the call: the
@@ -31,13 +34,15 @@ Not yet run on Windows or online (ENG-234).
 ## ENG-61: which operations open a write transaction; a checked `Codeunit.Run` after each (`src/Eng61.al`)
 
 `Database.IsInWriteTransaction()` after the operation, in a fresh test; then (a separate test) `Ok := Codeunit.Run(Noop)`.
+The `Wtx01`-`Wtx14` reads ran on an empty table; `Wtx15` commits row 1, so `Wtx16`-`Wtx20` and every `Run` test ran
+on a table holding that one row.
 
 | Operation | write transaction | checked `Codeunit.Run` after it |
 |---|---|---|
 | (nothing) | No | ok = Yes (`Run01`) |
 | plain read (`FindFirst`): of an empty table (`Wtx01`), of a committed row (`Wtx16`) | No / No | |
 | `Insert` | Yes | error `An error occurred and the transaction is stopped.` (`Run02`) |
-| `FindSet(true)` (on an empty table) | Yes | error (same) |
+| `FindSet(true)` (`Wtx02`: on an empty table) | Yes | error (same) |
 | `LockTable` (before any read) | Yes | error (same, after LockTable + read) |
 | `ReadIsolation := UpdLock`, no read yet (`Wtx12`) | Yes | error (same) (`Run14`) |
 | `ReadIsolation := UpdLock` read; also of a committed row with nothing pending (`Wtx15`) | Yes | error (same) |
@@ -62,7 +67,8 @@ For the engine: the pending-write rule (`op_may_leave_write_pending`: insert, mo
 `FindSet(true)`, setting `ReadIsolation` to UpdLock or RepeatableRead (with or without a read), `IsolatedStorage.Set`
 and a Media import: a checked run after each is refused with an error where the engine's answer says it runs (ENG-61).
 On a temporary record none of the locking shapes measured opens one; ReadCommitted, ReadUncommitted, a plain read, a
-Blob write and `Session.LogMessage` open none.
+Blob write and `Session.LogMessage` open none. The rule counts every `lock` as pending, also on a known temporary
+record, where `Wtx11` measured none: an over-report there, for ENG-61 to fix with the misses.
 
 ## ENG-59: checked `Xmlport.Import` / `Export`, and `currXMLport` (`src/Eng59.al`)
 
@@ -74,8 +80,9 @@ XMLport "PP Rows" (Direction Both) imports into "PP Row" and traces `init` (OnIn
 | `Ok := Xmlport.Import(X, IS)`, nothing written before (`Imp01`) | ok = Yes; the row imported; no write transaction after; the row survives a rollback: committed |
 | the same after an `Insert` (a write pending) (`Imp02`) | ok = No; `OnInitXmlPort` ran, `OnPreXmlPort` and the rows did not; last error "An error occurred and the transaction is stopped."; NO error raised, the caller goes on; its own row is kept and still pending, and the caller can then `Commit` it (it survives a rollback after that) |
 | the instance form `X.SetSource(IS); Ok := X.Import()`, nothing before (`Imp12`) | ok = Yes; committed (survives a rollback), as the static form |
-| the instance form after an `Insert` (`Imp07`) | the error IS raised: "An error occurred and the transaction is stopped." (unlike the static form; the trace is lost with the test) |
+| the instance form after an `Insert` (`Imp07`) | the error IS raised: "An error occurred and the transaction is stopped." (unlike the static form; the test does not read the trace after the error, so how far the XMLport got is not reported) |
 | the instance form, its own trigger fails (`Imp13`) | ok = No; the row it inserted is rolled back; last error = the trigger's (trapped, as the static form) |
+| the instance form: a value that does not convert, malformed XML, the same key twice (`Imp15`, `Imp16`, `Imp17`) | ok = No in each, with the same last errors as the static form's `Imp05`, `Imp06`, `Imp14`; the duplicate's first row rolled back |
 | checked, its own trigger fails (`Imp03`) | ok = No; the row it inserted is rolled back; last error = the trigger's |
 | UNCHECKED, its own trigger fails (`Imp04`) | the trigger's error reaches the caller |
 | checked, a value that does not convert (`Imp05`) | ok = No; started (`pre`); last error `The value "abc" can't be evaluated into type Integer.` |
@@ -99,8 +106,10 @@ For the engine: a checked import traps its own errors (`Ok = false`: a trigger's
 malformed XML, a duplicate key) and commits on success like a checked run, in both forms. In a write transaction the
 static form is a silent `false` (no error; only `OnInitXmlPort` runs), while the instance form raises the error. A
 checked export traps its errors, is not refused under a pending write and commits nothing (ENG-59). `currXMLport`'s
-`Skip`, `Break` and `Quit` end the trigger they are called in without an error (measured in `OnBeforeInsertRecord` of
-an import only; other triggers, helpers and exports not run).
+`Skip`, `Break` and `Quit` end the trigger they are called in without an error. Measured in `OnBeforeInsertRecord` of
+an import only: the other XMLport triggers, a helper's call and an export are not run here, and stay open on ENG-74.
+The engine today ends a path only at `CurrReport.Quit` (`src/program/body/ir_walk.rs`, `currreport-quit`), so it reads
+every `currXMLport` call as an ordinary call that returns.
 
 ## ENG-74: `CurrReport.Skip` / `Break` / `Quit` (`src/Eng74.al`)
 
@@ -122,7 +131,7 @@ after the call, `after-act-<trigger>` code after the helper call in that trigger
 | `Quit` there: direct (`R20`) or helper (`R11`) | nothing after it: no data item, no postreport |
 | `Skip` in a report procedure called from D1 `OnAfterGetRecord` (`R12`) | the rest of the procedure AND of the calling trigger do not run; rows 2-3 run |
 | `CurrReport.Skip()` on a local named `CurrReport` of a codeunit type with its own `Skip` (`R21`) | the codeunit's `Skip` runs (`fake-skip`) and returns; everything after it runs: no platform skip |
-| `Skip` in a report procedure called from a test through a report variable, no run (`R13`) | runtime error `An unimplemented method was called` (call stack: `NavReport.Skip`) |
+| `Skip`, `Break`, `Quit` in a report procedure called from a test through a report variable, no run (`R13`, `R13b`, `R13c`) | runtime error `An unimplemented method was called` in each (call stacks: `NavReport.Skip`, `NavReport.Break`, `NavReport.Quit`) |
 
 In every helper case the calling trigger's `after-act-<trigger>` is missing: a helper's `Skip`, `Break` or `Quit`
 ends its calling trigger too, for all three and in every trigger measured.
@@ -135,14 +144,18 @@ ends its calling trigger too, for all three and in every trigger measured.
 | `Break` in D2 `OnAfterGetRecord` (`N01`) | the rest of D2's rows for that D1 row do not run, D2's `OnPostDataItem` does; D1's next row runs D2 again in full |
 | `Quit` there (`N02`) | nothing after it |
 | `Skip` in D1 `OnAfterGetRecord`, row 1 (`N03`) | the rest of the trigger, AND the nested D2 for that row (rows and `OnPostDataItem`), do not run; D1's next row runs D2 in full |
+| `Break` there (`N04`) | the rest of the trigger, the nested D2 for that row and D1's remaining rows do not run; D1's `OnPostDataItem` and `OnPostReport` run |
 
 For the engine: the report's own `Skip`, `Break` and `Quit` end the trigger they run in (and a helper's calling
 trigger) without an error; code after them is unreachable on that path. `Quit` also skips every later trigger,
-`OnPostReport` included; `Break` ends the current data item's rows for this pass (its `OnPostDataItem` still runs; a
-nested item runs again for its parent's next row); `Skip` ends the current trigger and, on a parent row, that row's
-nested items (ENG-74). Outside a running report, `Skip` raises an error, so code after it never runs on that path
-either (`R13`; a CLR "unimplemented method" error, possibly the Linux image's form: ENG-234). A name `CurrReport` can
-be shadowed by a local of a codeunit type (`R21`): then `CurrReport.Skip()` is an ordinary call and ends nothing; see
-`../eng232-currreport/MEASURED.md` for which shapes compile.
+`OnPostReport` included; `Break` ends the current data item's rows for this pass, its nested items with them (its
+`OnPostDataItem` still runs; a nested item broken on its own runs again for its parent's next row); `Skip` ends the
+current trigger and, on a parent row, that row's nested items (ENG-74). Outside a running report each of the three
+raised an error here (`R13`-`R13c`, a CLR "unimplemented method" error), so on this image the code after them did not
+run on that path either; whether that error is the Linux image's form is ENG-234's to confirm on Windows. The engine
+today ends a path at `CurrReport.Quit` only, by the name `CurrReport` alone (`src/program/body/ir_walk.rs`,
+`currreport-quit`); that name can be shadowed by a local or a parameter of a codeunit type (`R21`;
+`../eng232-currreport/MEASURED.md`), and then `CurrReport.Quit()` is an ordinary call that ends nothing (measured for
+`Skip`; the shadowed `Quit` is the same call shape, compiled, not run).
 
 Scope: one session, one shape each, the shapes named above.

@@ -47,6 +47,9 @@ codeunit	method	status	message (first line)
 71677	Imp12_InstanceCheckedNothingBefore	failed	MEASURED instance import checked, nothing before: ok=Yes trace=[init pre before-insert:506 inserted:506 post] wtx-after=No row-506-after-a-rollback=Yes
 71677	Imp13_InstanceCheckedTriggerFails	failed	MEASURED instance import checked, trigger fails: ok=No trace=[init pre before-insert:507 inserted:507] row-507-kept=No last error=[PP import trigger failed]
 71677	Imp14_CheckedDuplicateKey	failed	MEASURED import checked, the same key twice: ok=No trace=[init pre before-insert:508 inserted:508 before-insert:508] row-508-kept=No last error=[The record in table PP Row already exists. Identification fields and values: K='508']
+71677	Imp15_InstanceBadValue	failed	MEASURED instance import checked, a value that does not convert: ok=No trace=[init pre] last error=[The value "abc" can't be evaluated into type Integer.]
+71677	Imp16_InstanceMalformedXml	failed	MEASURED instance import checked, malformed xml: ok=No trace=[init pre] last error=[Unexpected end of file has occurred. The following elements are not closed: Row, Root. Line 1, position 60.]
+71677	Imp17_InstanceDuplicateKey	failed	MEASURED instance import checked, the same key twice: ok=No trace=[init pre before-insert:510 inserted:510 before-insert:510] last error=[The record in table PP Row already exists. Identification fields and values: K='510'] row-510-kept=No
 71677	Imp08_CurrXmlportNone	failed	MEASURED currxmlport none (rows 600, 601): free-before=Yes ok=Yes trace=[init pre before-insert:600 inserted:600 before-insert:601 inserted:601 post] first-row=Yes second-row=Yes last error=[]
 71677	Imp09_CurrXmlportSkip	failed	MEASURED currxmlport.skip in OnBeforeInsertRecord of the first row (610, 611): free-before=Yes ok=Yes trace=[init pre before-insert:610 before-insert:611 inserted:611 post] first-row=No second-row=Yes last error=[]
 71677	Imp10_CurrXmlportBreak	failed	MEASURED currxmlport.break in OnBeforeInsertRecord of the first row (620, 621): free-before=Yes ok=Yes trace=[init pre before-insert:620 post] first-row=No second-row=No last error=[]
@@ -68,6 +71,8 @@ codeunit	method	status	message (first line)
 71679	R11_QuitPreReport	failed	MEASURED report quit-prereport: prereport
 71679	R12_HelperSkip	failed	MEASURED report helper-skip-agr1: prereport after-act-prereport pre1 after-act-pre1 agr1:1 helper agr1:2 agr1:3 post1 after-act-post1 pre2 agr2:1 agr2:2 agr2:3 post2 postreport
 71679	R13_ExternalSkip	failed	Unexpected CLR exception thrown.: Microsoft.Dynamics.Nav.Types.Exceptions.NavControlException: An unimplemented method was called.
+71679	R13b_ExternalBreak	failed	Unexpected CLR exception thrown.: Microsoft.Dynamics.Nav.Types.Exceptions.NavControlException: An unimplemented method was called.
+71679	R13c_ExternalQuit	failed	Unexpected CLR exception thrown.: Microsoft.Dynamics.Nav.Types.Exceptions.NavControlException: An unimplemented method was called.
 71679	R14_SkipPost	failed	MEASURED report skip-post1: prereport after-act-prereport pre1 after-act-pre1 agr1:1 after-act-agr1 agr1:2 agr1:3 post1 pre2 agr2:1 agr2:2 agr2:3 post2 postreport
 71679	R15_DirectSkipAgr	failed	MEASURED report dskip-agr1: prereport after-act-prereport pre1 after-act-pre1 agr1:1 agr1:2 agr1:3 post1 after-act-post1 pre2 agr2:1 agr2:2 agr2:3 post2 postreport
 71679	R16_DirectBreakAgr	failed	MEASURED report dbreak-agr1: prereport after-act-prereport pre1 after-act-pre1 agr1:1 post1 after-act-post1 pre2 agr2:1 agr2:2 agr2:3 post2 postreport
@@ -80,3 +85,4 @@ codeunit	method	status	message (first line)
 71679	N01_NestedBreakInner	failed	MEASURED nested break-inner: agr1:1 agr2:1.1 post2:1 agr1:2 agr2:2.1 agr2:2.2 post2:2 post1 postreport
 71679	N02_NestedQuitInner	failed	MEASURED nested quit-inner: agr1:1 agr2:1.1
 71679	N03_NestedSkipOuter	failed	MEASURED nested skip-outer (D1 row 1): agr1:1 agr1:2 agr2:2.1 agr2:2.2 post2:2 post1 postreport
+71679	N04_NestedBreakOuter	failed	MEASURED nested break-outer (D1 row 1): agr1:1 post1 postreport

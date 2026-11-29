@@ -295,6 +295,47 @@ codeunit 71677 "PP Eng59"
             Ok, T.Get(), Check.Get(508), GetLastErrorText());
     end;
 
+    // The instance form `X.Import()` with the static form's other error kinds (Imp05, Imp06, Imp14).
+    local procedure InstanceImport(Xml: Text): Text
+    var
+        Holder: Record "PP Row";
+        X: XmlPort "PP Rows";
+        T: Codeunit "PP Trace";
+        IS: InStream;
+        Ok: Boolean;
+    begin
+        T.Reset('ok');
+        SourceText(Xml, Holder, IS);
+        X.SetSource(IS);
+        ClearLastError();
+        Ok := X.Import();
+        exit(StrSubstNo('ok=%1 trace=[%2] last error=[%3]', Ok, T.Get(), GetLastErrorText()));
+    end;
+
+    [Test]
+    procedure Imp15_InstanceBadValue()
+    begin
+        Error('MEASURED instance import checked, a value that does not convert: %1',
+            InstanceImport('<?xml version="1.0" encoding="UTF-8"?><Root><Row><K>abc</K><Name>bad</Name></Row></Root>'));
+    end;
+
+    [Test]
+    procedure Imp16_InstanceMalformedXml()
+    begin
+        Error('MEASURED instance import checked, malformed xml: %1',
+            InstanceImport('<?xml version="1.0" encoding="UTF-8"?><Root><Row><K>509</K>'));
+    end;
+
+    [Test]
+    procedure Imp17_InstanceDuplicateKey()
+    var
+        Check: Record "PP Row";
+        Result: Text;
+    begin
+        Result := InstanceImport('<?xml version="1.0" encoding="UTF-8"?><Root><Row><K>510</K><Name>a</Name></Row><Row><K>510</K><Name>b</Name></Row></Root>');
+        Error('MEASURED instance import checked, the same key twice: %1 row-510-kept=%2', Result, Check.Get(510));
+    end;
+
     local procedure ImportTwoRows(Mode: Text; First: Integer): Text
     var
         Holder: Record "PP Row";
