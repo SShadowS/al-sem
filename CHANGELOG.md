@@ -161,7 +161,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     operations' record (`Rec (implicit)` in finding text); ids gain `/rv/rec (implicit)`. The l2 features snapshot
     moves by the new field in every routine's `Debug` text and, in content, only in `ws-codeunit-rec`'s
     `ShadowVarCodeunit`, whose fixture was rewritten (below): `OnRun` lost its local `Rec` and calls the new
-    `CallOther`. That fixture did not compile: alc
+    `CallOther`; and in 15 codeunit routines that declare a parameter or local `Rec` while the object has no
+    implicit record there, whose bare calls no longer take that variable as a made-up receiver
+    (`receiver_temp_state` `None`: a bare call there runs on no record). That fixture did not compile: alc
     18.0.41 refuses a local `Rec` in a `TableNo` codeunit's `OnRun` (AL0121, `Rec` is already defined). It is now
     legal AL: the local `Rec` lives in a procedure, `CallOther`, that `OnRun` calls, and the resolver test of it
     (`ws_codeunit_rec_local_var_shadows_implicit_table_no`) still asserts that `Rec.OtherProc()` binds to the
