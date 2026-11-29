@@ -96,6 +96,73 @@ use serde::{Deserialize, Serialize};
 const VERSION: &str = "ids-parent-baseline-v1";
 const MINT_ENV: &str = "IDS_PARENT_BASELINE_MINT";
 
+/// ⟨TLS-169⟩ The fixtures whose recorded baseline stays in schema 1 (the file an
+/// alsem before TLS-106 wrote: fingerprints only), so the suppression test keeps
+/// proving that a user's old baseline still suppresses. Every other recorded
+/// baseline is what `--update-baseline` writes today. The six with `.alpackages`
+/// (cross-app models) are all here; the rest is every 14th other fixture with
+/// findings. A mint writes these from the same run's fingerprints, in exactly the
+/// bytes a schema-1 alsem wrote ([`schema1_baseline`]).
+const SCHEMA1_SAMPLE: &[&str] = &[
+    "fixtures/analyze-json",
+    "r0-corpus/ws-compound-call-result",
+    "r0-corpus/ws-cross-object-chain",
+    "r0-corpus/ws-d1",
+    "r0-corpus/ws-d13-internal-call",
+    "r0-corpus/ws-d13-member-call",
+    "r0-corpus/ws-d16-obsolete",
+    "r0-corpus/ws-d17-drift",
+    "r0-corpus/ws-d2",
+    "r0-corpus/ws-d37",
+    "r0-corpus/ws-d52",
+    "r0-corpus/ws-d7-event-cycle",
+    "r0-corpus/ws-event-partial-coverage",
+    "r0-corpus/ws-op-order",
+    "r0-corpus/ws-paramfx",
+    "r0-corpus/ws-roots-config",
+    "r0-corpus/ws-txn-d49-pos-modify-runmodal",
+];
+
+/// A schema-1 baseline of `fingerprints`, byte for byte as an alsem before
+/// TLS-106 wrote it: `JSON.stringify(file, null, 2) + "\n"` with `generatedAt`
+/// pinned to the epoch and the list sorted and deduplicated.
+fn schema1_baseline(fingerprints: &[String]) -> String {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Schema1<'a> {
+        schema_version: &'a str,
+        generated_at: &'a str,
+        fingerprints: Vec<&'a String>,
+    }
+    let mut fps: Vec<&String> = fingerprints.iter().collect();
+    fps.sort();
+    fps.dedup();
+    let mut text = serde_json::to_string_pretty(&Schema1 {
+        schema_version: "1",
+        generated_at: al_sem::engine::gate::baseline::EPOCH_GENERATED_AT,
+        fingerprints: fps,
+    })
+    .expect("serialize");
+    text.push('\n');
+    text
+}
+
+/// A baseline file's `schemaVersion` and `fingerprints`.
+fn baseline_parts(text: &str) -> (String, Vec<String>) {
+    let v: serde_json::Value = serde_json::from_str(text).expect("a baseline is JSON");
+    let version = match &v["schemaVersion"] {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let fps = v["fingerprints"]
+        .as_array()
+        .expect("a baseline has `fingerprints`")
+        .iter()
+        .map(|f| f.as_str().expect("a fingerprint is a string").to_string())
+        .collect();
+    (version, fps)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FixtureRecord {
@@ -279,8 +346,22 @@ fn al_files(ws: &Path) -> Vec<String> {
     out
 }
 
+/// `--update-baseline`'s bytes for `ws` (no file before it).
+fn update_baseline_bytes(ws: &Path) -> String {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join("baseline.json");
+    let mut args = analyze_args(ws, OutputFormat::Sarif, Some(path.display().to_string()));
+    args.update_baseline = true;
+    let bytes = analyze(&args)
+        .3
+        .expect("--update-baseline returns bytes")
+        .bytes;
+    String::from_utf8(bytes).expect("baseline is UTF-8")
+}
+
 /// Today's record for one fixture. `with_baseline_bytes` also runs
-/// `--update-baseline` (minting only).
+/// `--update-baseline` (minting only); a [`SCHEMA1_SAMPLE`] fixture's baseline
+/// is then written in schema 1 from that run's fingerprints.
 fn record_fixture(ws: &Path, with_baseline_bytes: bool) -> FixtureRecord {
     // TLS-12: the SARIF and JSON reports as one in-process batch, so the
     // model is built once for both (`analyze` built it per format).
@@ -329,15 +410,12 @@ fn record_fixture(ws: &Path, with_baseline_bytes: bool) -> FixtureRecord {
     stable.dedup();
 
     let baseline = (with_baseline_bytes && !findings.is_empty()).then(|| {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("baseline.json");
-        let mut args = analyze_args(ws, OutputFormat::Sarif, Some(path.display().to_string()));
-        args.update_baseline = true;
-        let bytes = analyze(&args)
-            .3
-            .expect("--update-baseline returns bytes")
-            .bytes;
-        String::from_utf8(bytes).expect("baseline is UTF-8")
+        let today = update_baseline_bytes(ws);
+        if SCHEMA1_SAMPLE.iter().any(|s| ws.ends_with(s)) {
+            schema1_baseline(&baseline_parts(&today).1)
+        } else {
+            today
+        }
     });
 
     FixtureRecord {
