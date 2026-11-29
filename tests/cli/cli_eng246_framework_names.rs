@@ -107,6 +107,22 @@ table 50601 "S Main"
         Rec.Get(1);
     end;
 
+    // Silent (d33; Fable r1 F7): a local named Rec, or xRec, whose table does not resolve is not this table's own
+    // record, so no "S Main" bulk delete is claimed (the honest answer is "table not resolved", as for any local).
+    procedure WipeUnresolvedLocalRec()
+    var
+        Rec: Record "Dep Table Not Loaded";
+    begin
+        Rec.DeleteAll();
+    end;
+
+    procedure WipeUnresolvedLocalXRec()
+    var
+        xRec: Record "Dep Table Not Loaded";
+    begin
+        xRec.DeleteAll();
+    end;
+
     // Reported (d39), the control: the same without the bare call.
     procedure DirtyLocalRecNoSave()
     var

@@ -465,12 +465,18 @@ pub fn resolve_routine_record_types(
             .filter(|v| v.is_implicit_rec)
             .map(|v| v.name.fold_identifier())
             .collect();
+        // ENG-246 (Fable r1 F7): only the implicit record (by its row) and an undeclared `xRec`; a declared `Rec` or
+        // `xRec` whose table did not resolve is not the object's own record.
+        let xrec_declared = routine
+            .record_variables
+            .iter()
+            .any(|v| !v.is_implicit_rec && v.name.eq_fold_identifier("xrec"));
         for op in routine.record_operations.iter_mut() {
             if op.table_id.is_some() {
                 continue;
             }
             let name = op.record_variable_name.fold_identifier();
-            if name != "rec" && name != "xrec" && !implicit_names.contains(&name) {
+            if !implicit_names.contains(&name) && !(name == "xrec" && !xrec_declared) {
                 continue;
             }
             op.table_id = Some(own_id.clone());
@@ -484,8 +490,8 @@ pub fn resolve_routine_record_types(
             if rv.table_id.is_some() {
                 continue;
             }
-            let name = rv.name.fold_identifier();
-            if name != "rec" && name != "xrec" && !rv.is_implicit_rec {
+            // ENG-246 (F7): the implicit row only, never a declared `Rec`/`xRec` row.
+            if !rv.is_implicit_rec {
                 continue;
             }
             // ENG-99: copy-on-write (a shared global named `Rec` is filled for this routine).
