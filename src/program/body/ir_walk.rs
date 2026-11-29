@@ -380,15 +380,28 @@ fn record_ref_names(o: &al_syntax::ir::ObjectDecl, routine: &RoutineDecl) -> Nam
         .collect()
 }
 
-/// Does the object expose an implicit `Rec` (legacy `implicit_base_receiver` +
+/// Does `routine` see an implicit `Rec` of its object (legacy `implicit_base_receiver` +
 /// codeunit `TableNo`)? table/tableext methods + pageext always; a page only with a
-/// resolved SourceTable; a codeunit only with a `TableNo` property.
-fn has_implicit_rec(o: &al_syntax::ir::ObjectDecl, source_table_name: Option<&str>) -> bool {
-    let codeunit_tableno = o.kind == ObjectKind::Codeunit
+/// resolved SourceTable; a codeunit only with a `TableNo` property, and then in its
+/// `OnRun` only (ENG-246, alc 18.0.41: in the codeunit's other routines `Rec` and bare
+/// record methods do not exist, AL0118).
+fn has_implicit_rec(
+    o: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+    source_table_name: Option<&str>,
+) -> bool {
+    has_own_record_rec(o, source_table_name) || tableno_rec(o, routine)
+}
+
+/// Whether `routine` is a `TableNo` codeunit's `OnRun`, the one routine whose implicit `Rec` is the record
+/// handed to `Codeunit.Run` (alc 18.0.41; there a declared `Rec` is AL0121).
+fn tableno_rec(o: &al_syntax::ir::ObjectDecl, routine: &RoutineDecl) -> bool {
+    o.kind == ObjectKind::Codeunit
         && o.properties
             .iter()
-            .any(|p| p.name == "tableno" && !p.value.trim().is_empty());
-    has_own_record_rec(o, source_table_name) || codeunit_tableno
+            .any(|p| p.name == "tableno" && !p.value.trim().is_empty())
+        && routine.kind == al_syntax::ir::RoutineKind::Trigger
+        && routine.name.eq_fold_identifier("OnRun")
 }
 
 /// [`has_implicit_rec`] without the codeunit `TableNo` case: the object's `Rec` is
@@ -500,13 +513,16 @@ pub(crate) fn object_has_own_record_rec(o: &al_syntax::ir::ObjectDecl) -> bool {
 /// way [`ir_object_metadata`] reads it. The program extractor's base implicit
 /// frame (`program::resolve::extract`), so the two engines agree on which bare
 /// calls are record operations.
-pub(crate) fn object_has_implicit_rec(o: &al_syntax::ir::ObjectDecl) -> bool {
+pub(crate) fn object_has_implicit_rec(
+    o: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+) -> bool {
     let source_table = o
         .properties
         .iter()
         .find(|p| p.name == "sourcetable")
         .map(|p| p.value.as_str());
-    has_implicit_rec(o, source_table)
+    has_implicit_rec(o, routine, source_table)
 }
 
 /// Build the per-routine scope (record receiver sets) for `object`/`routine`. The
@@ -555,8 +571,8 @@ fn build_scope(
     // so a bare `Modify(true)` / `Validate(F, V)` there operates on it (DO's
     // `CDO Update Customer Setup`, `dataitem(Customer; Customer)` …
     // `OnAfterGetRecord` … `Modify(true)`).
-    let implicit_rec =
-        has_implicit_rec(o, source_table_name) || routine.dataitem_source_table().is_some();
+    let implicit_rec = has_implicit_rec(o, routine, source_table_name)
+        || routine.dataitem_source_table().is_some();
 
     let params_locals: Vec<String> = routine
         .params
@@ -3768,7 +3784,7 @@ pub fn routine_features_partial(
             // (Only where the object has one: elsewhere a bare call runs on no record, and the name is read by
             // nothing.)
             super::features::PCallee::Bare { .. }
-                if has_implicit_rec(obj, source_table_name)
+                if has_implicit_rec(obj, routine, source_table_name)
                     || routine.dataitem_source_table().is_some() =>
             {
                 Some(implicit_rec_name(obj, routine, own_record_rec).fold_identifier())
@@ -4114,7 +4130,7 @@ pub fn ir_record_variables(
     if let Some((name, ty)) = named_return_var(routine)
         && is_record_type_str(ty)
         && !(name.eq_fold_identifier("rec")
-            && (has_implicit_rec(o, source_table_name)
+            && (has_implicit_rec(o, routine, source_table_name)
                 || routine.dataitem_source_table().is_some()))
     {
         out.push(PRecordVariable {
@@ -4163,7 +4179,8 @@ pub fn ir_record_variables(
     // would also eat a trailing escaped quote (`"Q ""X"""`).
     let logical =
         |s: &str| super::scope::unescape_al_identifier(super::node_util::strip_quotes(s.trim()));
-    let codeunit_tableno = if o.kind == ObjectKind::Codeunit {
+    // ENG-246: a `TableNo` codeunit's implicit `Rec` exists in its `OnRun` only ([`tableno_rec`]).
+    let codeunit_tableno = if tableno_rec(o, routine) {
         prop("tableno").map(logical).filter(|s| !s.is_empty())
     } else {
         None
@@ -4186,17 +4203,7 @@ pub fn ir_record_variables(
     // already present.
     // ENG-246: seeded even when shadowed, under a reserved name then ([`implicit_rec_name`]): bare fields and bare
     // record methods still work on it (BC 28.4, tests/bc-probes/eng246-bare-rec).
-    // A `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc 18.0.41: elsewhere `Rec` and bare record
-    // methods do not exist, and `OnRun` cannot declare a `Rec`, AL0121), so a `Rec` declared in another of its
-    // routines shadows nothing: no row is seeded for it. The rows the other, unshadowed routines get are older and
-    // read by nothing (no operation there can name them).
-    let tableno_outside_onrun = o.kind == ObjectKind::Codeunit
-        && routine.dataitem_source_table().is_none()
-        && !(routine.kind == al_syntax::ir::RoutineKind::Trigger
-            && routine.name.eq_fold_identifier("OnRun"));
-    if has_implicit_rec
-        && !(tableno_outside_onrun && shadows_implicit_rec(o, routine, own_record_rec, "Rec"))
-    {
+    if has_implicit_rec {
         let name = implicit_rec_name(o, routine, own_record_rec);
         // A table (extension) PROCEDURE runs on the record it is called on, so its
         // `Rec` is as temporary as the caller's receiver: parameter-dependent on
@@ -5678,8 +5685,8 @@ table 50011 T
     }
 
     /// ENG-246: a shadowed implicit record keeps a row of its own under a reserved name (a table procedure with a
-    /// local `Rec`), but a `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc 18.0.41), so a procedure
-    /// of it that declares a `Rec` gets no extra row.
+    /// local `Rec`), but a `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc 18.0.41): its other
+    /// routines get no implicit row, shadowed or not.
     #[test]
     fn a_shadowed_implicit_rec_keeps_a_row_only_where_it_exists() {
         const SRC: &str = r#"
@@ -5701,6 +5708,9 @@ codeunit 50021 C
     procedure Shadowed()
     var
         Rec: Record O;
+    begin
+    end;
+    procedure Plain()
     begin
     end;
 }
