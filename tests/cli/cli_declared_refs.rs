@@ -2250,6 +2250,10 @@ fn answers(
 /// adds no `Public` for a conditional `Access`: fails, (q18) `ZS` no row in
 /// every workspace (3 violations), and `review_r17_access` (`Hc` no row);
 /// reverted, passes.
+/// DISCRIMINATION P66 (an internal table in a `TableRelation` or
+/// `CalcFormula` counts, alc AL0602): break: `RefCtx::metadata` never set:
+/// `review_r17_metadata_access` fails (the `TableRelation` `R` has no row);
+/// reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -4798,6 +4802,48 @@ fn review_r17_access() {
     assert!(
         by_holder(&p).is_empty(),
         "internal in every build: no row: {p}"
+    );
+}
+
+/// The r17 CDO census (3 rows, Microsoft's Base Application naming System
+/// Application's internal `Plan` table in a `TableRelation` and a
+/// `CalcFormula`) and its alc probe (`r17-meta-probe.sh`): there alc names
+/// another app's `Access = Internal` table with warning AL0602 only, so the
+/// reference stands; an internal field there is an error (AL0161 in a
+/// `TableRelation`, AL0186 in a `CalcFormula`), and an internal table as a
+/// `SourceTable` is AL0161 (`review_r16_access`).
+#[test]
+fn review_r17_metadata_access() {
+    const DEP: &str = "fadfadfa-0000-4000-8000-000000000017";
+    let by_holder = |p: &Value| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> =
+            r12_rows(p).into_iter().map(|(_, h, _, c)| (h, c)).collect();
+        v.sort();
+        v
+    };
+    let dep = "table 50100 \"In T\"\n{\n    Access = Internal;\n    fields { field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\ntable 50101 \"Pub T\"\n{\n    fields { field(1; Code; Code[20]) { } field(2; Hid2; Code[20]) { Access = Internal; } }\n    keys { key(PK; Code) { } }\n}\n";
+    let ws = "table 50110 W\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; R; Code[20]) { TableRelation = \"In T\".Code; }\n        field(3; C; Code[20]) { FieldClass = FlowField; CalcFormula = lookup(\"In T\".Code where(Code = field(Code))); }\n        field(4; H; Code[20]) { TableRelation = \"Pub T\".Hid2; }\n    }\n    keys { key(PK; Code) { } }\n}\n";
+    let d = r16_ws(
+        &[("w.al", ws)],
+        &[(
+            DEP,
+            "MetaDep",
+            vec![("src/dep.al", dep.to_string())],
+            String::new(),
+        )],
+    );
+    let p = touches(d.path(), "In T", "Code", &[]);
+    let got = by_holder(&p);
+    for h in ["R", "C"] {
+        assert!(
+            got.contains(&(h.to_string(), String::new())),
+            "the internal table in a {h} metadata reference is a match: {got:?} {p}"
+        );
+    }
+    let p = touches(d.path(), "Pub T", "Hid2", &[]);
+    assert!(
+        by_holder(&p).is_empty(),
+        "an internal field in a TableRelation is never named: {p}"
     );
 }
 

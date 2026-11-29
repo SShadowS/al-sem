@@ -2890,6 +2890,14 @@ pack build).
     depth budget is there to pass). It is now a loop over an explicit stack, its pragmas
     sorted into document order. Also fixed for the gate: three dev-clippy errors, and the
     fold guard's counts (the new folds are GUIDs and fixed `Access` keywords).
+  - The CDO census after the rebase showed 3 dependency rows turn from matches into
+    `table-not-resolved`: Microsoft's Base Application names System Application's internal
+    `Plan` table in a `TableRelation` and a `CalcFormula` (under `#pragma warning disable
+    AL0602`). An alc probe shows the rule: in a `TableRelation` or `CalcFormula` another
+    app's `Access = Internal` table is warning AL0602 only, so the reference stands; an
+    internal field there is an error (AL0161, AL0186), as is an internal `SourceTable`. The
+    object access filter no longer applies to those rows (`RefCtx::metadata`); the field
+    filter still does. `review_r17_metadata_access` holds the probe's shapes.
 - **AL system fields are fields.** The census after the moved-table fix showed two relations
   `"Reason Code".SystemId` turn from candidates into "names no field": the tables' field lists
   do not carry the system fields every table has. A reference to `SystemId`,

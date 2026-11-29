@@ -193,6 +193,11 @@ struct RefCtx<'a> {
     /// The referring object's model id (a `Local`/`Protected` field is
     /// accessed only from its own object, or its table's extensions).
     obj: &'a str,
+    /// The row is a `TableRelation` or `CalcFormula`: there alc names an
+    /// `Access = Internal` table of another app with warning AL0602 only, so
+    /// the table counts (r17 census; probe `r17-meta-probe.sh`). An internal
+    /// field there is still an error (AL0161 / AL0186).
+    metadata: bool,
 }
 
 /// Whether code may access a field, by its `Access` (Fable r16).
@@ -213,10 +218,13 @@ impl RefCtx<'_> {
 
     /// Code here may name the object of model id `id` that app `owner`
     /// declares: alc skips an `Access = Internal` object outside its app and
-    /// its `internalsVisibleTo` friends and binds the next one (Fable r16).
+    /// its `internalsVisibleTo` friends and binds the next one (Fable r16),
+    /// except in a `TableRelation` or `CalcFormula` ([`RefCtx::metadata`]).
     fn accessible(&self, owner: &str, id: &str) -> bool {
-        self.scope
-            .is_none_or(|s| s.object_accessible(self.app, owner, id))
+        self.metadata
+            || self
+                .scope
+                .is_none_or(|s| s.object_accessible(self.app, owner, id))
     }
 
     /// Code here may name field `f` (Fable r16): `Internal` within its app
@@ -1397,6 +1405,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
         app: &o.app_guid,
         scope: model.table_scope.as_deref(),
         obj: &o.id,
+        metadata: false,
     };
     // A page by a typed reference, from an object written in `ctx`: the page,
     // and whether it is certain (its namespace checked, sol r10).
@@ -1560,6 +1569,19 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
             }
         };
         for r in d.rows.iter() {
+            let ctx = RefCtx {
+                metadata: matches!(
+                    r.row.kind,
+                    DeclRefKind::CalcFormulaSource
+                        | DeclRefKind::CalcFormulaFilter
+                        | DeclRefKind::CalcFormulaFilterValue
+                        | DeclRefKind::TableRelationTarget
+                        | DeclRefKind::TableRelationFilter
+                        | DeclRefKind::TableRelationFilterValue
+                        | DeclRefKind::TableRelationCondition
+                ),
+                ..ctx
+            };
             let function = r
                 .row
                 .detail
