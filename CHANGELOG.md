@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-171: cdo-speed's stub tests read the CPU the stub declares, not /proc's)
+
+- **The failure.** `gate_scripts::speed_cpu_advisory_scales_user_time_only_and_by_size`
+  failed ENG-179's landing on 2026-11-29 under host load (load average 50-150, beside the
+  landing's release build); ENG-179 does not touch cdo-speed. Its "mixed passes" case needs a
+  CLOCK label in head's favour (about x1.25) and read x1.132, inside the x1.15 band, so the
+  case it set up did not hold.
+- **The cause.** Under the stub clock (`CDO_SPEED_TEST_WALL_IS_CPU`) a stub call's counters
+  were fixed numbers (cycles at 3 GHz of the burn the stub means), but its user and system
+  seconds came from /proc: the stub's real burn, read in 10 ms ticks, plus the Python loop's own
+  user time around its kernel-time reads, which grows under load. The clock is cycles over user
+  seconds, and that build had about 0.11 s of user time, so a few hundredths moved its clock
+  by tens of percent. The stub perf's running time (the coverage check) came from /proc too.
+  Every stub test whose verdict rests on a CPU ratio, a clock, a CPI or a coverage reading had
+  the same exposure.
+- **The fix.** The stub declares each call's user and system seconds in its answer
+  (`stubUserS`, `stubSysS`, beside `stubSleptS`), and under the stub clock cdo-speed takes
+  them in place of /proc. The stub perf takes its running time from the same declared CPU
+  (`cpuns.<pid>`). A stub run's CPU, wall and counter readings are now fixed numbers, so no
+  host load can move a verdict built on them; no tolerance was widened. The stub still burns real
+  CPU, so the control with the stub clock off reads /proc as before, and a real gate (which
+  never sets the hook) reads /proc as always.
+- **The wall-clock control.** `speed_stub_verdicts_ignore_the_hosts_wall_time` failed ENG-179's
+  retry the same day: its control run (the stub clock off) asserted a FAIL on wall, but base's
+  real walls stretched under load too (to 5.84 s) and the mean ratio fell to x1.513, under 1.6. A
+  verdict built on two real walls cannot be load-proof. The control now asserts what load
+  cannot move: with the stub clock, head's builds record a wall of exactly their declared CPU
+  (0.4 s) though the stub slept 1 s; without it, every head build records at least that real
+  1 s (load only lengthens a wall).
+- **The other host inputs (a sweep of every `speed_*` test).** Fixed: `speed_with_stub` pins
+  the suspend reading (`CDO_HOST_SUSPENDED_FILE`, 0, like loadavg and pressure; server1 is a
+  laptop, and a real suspend adds a label to the verdict lines tests compare);
+  `speed_runs_under_load_and_says_so` adds a fixed 10 s of stall per write instead of 0.8x the
+  elapsed time, so its share no longer depends on how long a loaded host makes a block; the
+  stub's wait for an early-ending perf (`STUB_PERF_EARLY`) is 300 s, not 10 (a wait limit).
+  And a stub server's `live/` marker (another server holds a built model) now holds that
+  server's start time, so a killed server's pid taken by a new process no longer counts. The
+  remaining host inputs (peak memory, `close()`'s real elapsed time, the two real-`perf` tests,
+  the other wait limits) are a follow-up task.
+- **A wait limit too.** `speed_with_stub` gives the stub perf 60 s to answer its `ack`
+  (`CDO_SPEED_INSTR_ATTACH_S`; the default 5 s could, at load 50-150, leave a call uncounted and
+  a row without its clock or label). A wait limit, not a verdict tolerance; a test of the limit
+  sets its own.
+- **The test.** `gate_scripts::speed_stub_cpu_readings_are_declared`: a 0.4037 s build (off the
+  10 ms tick grid, so /proc can never read it) with head's kernel time at 0.5x: every timed
+  build records exactly 0.4037 s of user time, base 0 s and head 0.20185 s of system time,
+  and the stub perf's running time equals user plus system. The same run with the real burns
+  three times what is declared (`STUB_BURN_SKEW`, a skewed /proc) gives the same readings and
+  the same verdict.
+- **Proven under load.** Every `gate_scripts::speed_*` test (30) passed three times running beside
+  a CPU hog of four busy loops pinned to cores 0-3 (285, 235 and 216 s; host load 14-24). With
+  the declared readings dropped from `Server.call` (/proc read again), the same run beside the
+  hog failed `speed_stub_cpu_readings_are_declared` and `speed_stub_verdicts_ignore_the_hosts_
+  wall_time`; restored, green. The waiver rule is still pinned: `cpu_advisory`'s `cr < 1`
+  condition dropped -> "mixed passes: the build was waived" (red); restored, green.
+
 ### Fixed (TLS-167: the engine child exits without freeing its model, so a shutdown keeps its report)
 
 - **The failure.** The ENG-139 + TLS-166 landing's cdo-gate (2026-11-28) passed `output_cdo`'s
