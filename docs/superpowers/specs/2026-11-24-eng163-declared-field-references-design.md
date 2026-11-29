@@ -388,8 +388,10 @@ field spelled like `F` and:
   with warning AL0602 only, so it counts (r17 census, 3 rows; alc probe `r17-meta-probe.sh`);
   beside an accessible table of the name the file reaches, in any namespace tier, alc takes
   the accessible one (Fable r18, r19; `r18-calc-probe.sh`, `r19-tier-probe.sh`), and an
-  accessible one it cannot reach (no `using`) hides nothing. An internal field there is an
-  error (AL0161, AL0186) and stays dropped;
+  accessible one it cannot reach (no `using`) hides nothing, nor does a Moved/Removed one
+  (alc binds the live internal table, AL0602; Fable r20, `r20-moved-probe.sh`). The
+  internal table is never certain while a package is missing: an accessible twin there would
+  win (Fable r20). An internal field there is an error (AL0161, AL0186) and stays dropped;
 - the resolved table's field list may be incomplete (`field-list-incomplete`), judged only by
   what the engine can see: the name resolves to a table-extension stub
   (`ModelTable::is_extension_stub`) and no real table of that name is loaded, or the snapshot

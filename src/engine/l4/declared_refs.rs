@@ -233,21 +233,30 @@ impl RefCtx<'_> {
     /// any tier the file reaches beats an internal one in a nearer tier, and
     /// an accessible one the file cannot reach hides nothing (Fable r18, r19;
     /// probes `r17-meta-probe.sh`, `r18-calc-probe.sh`, `r19-tier-probe.sh`).
-    fn pick_accessible<T: Copy>(
+    ///
+    /// On such a row a Moved/Removed accessible object gives way to a live
+    /// internal one before the passes: alc binds the internal table there
+    /// (AL0602), not the gone one (Fable r20; `r20-moved-probe.sh`). A result
+    /// of the internal pass is never certain with a package missing: an
+    /// accessible twin there, in any tier the file reaches, would win (Fable
+    /// r20).
+    fn pick_accessible<'x, X>(
         &self,
-        all: &[T],
-        of: impl Fn(&T) -> (&str, &str),
-        pick: impl Fn(Vec<T>) -> (Vec<T>, bool),
-    ) -> (Vec<T>, bool) {
-        let (open, internal): (Vec<T>, Vec<T>) = all
-            .iter()
-            .copied()
-            .filter(|x| self.sees(of(x).0))
+        all: &[&'x X],
+        of: impl Fn(&X) -> (&str, &str),
+        pick: impl Fn(Vec<&'x X>) -> (Vec<&'x X>, bool),
+    ) -> (Vec<&'x X>, bool) {
+        let mut visible: Vec<&'x X> = all.iter().copied().filter(|x| self.sees(of(x).0)).collect();
+        if self.metadata {
+            self.retain_live(&mut visible, |x| of(x).1);
+        }
+        let (open, internal): (Vec<&'x X>, Vec<&'x X>) = visible
+            .into_iter()
             .partition(|x| self.accessible(of(x).0, of(x).1));
         let (kept, certain) = pick(open);
         if kept.is_empty() && self.metadata && !internal.is_empty() {
             let (kept, also) = pick(internal);
-            return (kept, certain && also);
+            return (kept, certain && also && !self.incomplete);
         }
         (kept, certain)
     }
@@ -706,15 +715,18 @@ impl<'m> Tables<'m> {
             }
             ObjRef::Id(n) => {
                 let all = self.by_number.get(n).cloned().unwrap_or_default();
-                ctx.pick_accessible(
+                let (kept, certain) = ctx.pick_accessible(
                     &all,
                     |t| (t.app_guid.as_str(), t.id.as_str()),
                     |mut v| {
                         ctx.retain_live(&mut v, |t| t.id.as_str());
                         (v, true)
                     },
-                )
-                .0
+                );
+                if !certain && !kept.is_empty() {
+                    return Lookup::Unchecked(kept);
+                }
+                kept
             }
             ObjRef::Unread(_) => Vec::new(),
         };

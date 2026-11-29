@@ -2264,6 +2264,14 @@ fn answers(
 /// when no accessible table of the name exists, reachable or not:
 /// `review_r17_metadata_access` fails (without `using NsB` the internal
 /// table's `R` has no row); reverted, passes.
+/// DISCRIMINATION P69 (Fable r20: the internal fallback is uncertain with a
+/// package missing): break: the internal pass's result keeps its certainty
+/// whatever is missing: `review_r17_metadata_access` fails (the `count`
+/// row `C` confirmed for the internal table); reverted, passes.
+/// DISCRIMINATION P70 (Fable r20: a Moved accessible twin gives way to the
+/// live internal table): break: no gone rule over both sets on a metadata
+/// row: `review_r17_metadata_access` fails (`R` has no row beside the moved
+/// twin); reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -4952,6 +4960,61 @@ fn review_r17_metadata_access() {
         by_holder(&p).is_empty(),
         "a global public twin: the internal table is not named: {p}"
     );
+
+    // Fable r20: with the public twin's package declared but not loaded, the
+    // internal table is only a candidate: the twin, in a tier the file
+    // reaches, would win (soundness: a confirmed row with a package missing
+    // is the same confirmed row once it is loaded). The single-segment
+    // `count` target is Fable's `calc-twin.al`.
+    let count = "namespace Ws;\nusing NsB;\ntable 50110 W\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(4; C; Integer) { FieldClass = FlowField; CalcFormula = count(\"Acc T\" where(Code = field(Code))); }\n    }\n    keys { key(PK; Code) { } }\n}\n";
+    let d = r16_ws(&[("w.al", count)], &[dep(A, "AccA", a_src)]);
+    let app = std::fs::read_to_string(d.path().join("app.json")).unwrap();
+    let app = app.replacen(
+        "\"dependencies\":[",
+        &format!(
+            "\"dependencies\":[{{\"id\":\"{B}\",\"name\":\"AccB\",\"publisher\":\"probe\",\"version\":\"1.0.0.0\"}},"
+        ),
+        1,
+    );
+    assert!(
+        app.contains("AccB"),
+        "fixture: the twin's package is declared"
+    );
+    std::fs::write(d.path().join("app.json"), app).unwrap();
+    let p = touches(d.path(), &format!("{A}/table/50100"), "Code", &[]);
+    let got = by_holder(&p);
+    assert!(
+        !got.is_empty() && got.iter().all(|(_, r)| !r.is_empty()),
+        "a package missing: the internal table is a candidate, never confirmed: {got:?} {p}"
+    );
+    let d = r16_ws(
+        &[("w.al", count)],
+        &[dep(A, "AccA", a_src), dep(B, "AccB", b_src)],
+    );
+    let p = touches(d.path(), &format!("{B}/table/50101"), "Code", &[]);
+    assert!(
+        by_holder(&p).contains(&("C".to_string(), String::new())),
+        "every package loaded: the public twin is confirmed: {p}"
+    );
+
+    // Fable r20, `r20-moved-probe.sh`: a public twin that is Moved
+    // (`ObsoleteState = Moved`, gone) gives way to the live internal table:
+    // alc binds the internal one (AL0602), in a `TableRelation` and a
+    // `CalcFormula`.
+    let moved_src = "namespace NsB;\ntable 50101 \"Acc T\"\n{\n    ObsoleteState = Moved;\n    ObsoleteReason = 'moved';\n    fields { field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n";
+    let using = format!("namespace Ws;\nusing NsB;\n{rc}");
+    let d = r16_ws(
+        &[("w.al", &using)],
+        &[dep(A, "AccA", a_src), dep(B, "AccB", moved_src)],
+    );
+    let p = touches(d.path(), &format!("{A}/table/50100"), "Code", &[]);
+    let got = by_holder(&p);
+    for h in ["R", "C"] {
+        assert!(
+            got.contains(&(h.to_string(), String::new())),
+            "a moved public twin: the internal table binds in {h}: {got:?} {p}"
+        );
+    }
 }
 
 /// The CDO census r15 shape (`TableRelation = "Reason Code".SystemId`): an AL

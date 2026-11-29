@@ -2906,7 +2906,12 @@ pack build).
     (`RefCtx::metadata`) `RefCtx::pick_accessible` runs the gone rule and the tiers over the
     accessible tables, then over the internal ones only when the first pass leaves none;
     every table and page lookup uses it, and the field filter is unchanged.
-    `review_r17_metadata_access` holds the twin, no-`using` and global shapes.
+    Two more (Fable r20): an answer from the internal pass is never certain while a package
+    is missing (an accessible twin there would win; without this a confirmed public answer
+    became a confirmed internal one with the package gone), and a Moved/Removed accessible
+    twin gives way to a live internal table before the passes (alc binds the internal one,
+    AL0602; probe `r20-moved-probe.sh`). `review_r17_metadata_access` holds the twin,
+    no-`using`, global, missing-package and moved-twin shapes.
 - **AL system fields are fields.** The census after the moved-table fix showed two relations
   `"Reason Code".SystemId` turn from candidates into "names no field": the tables' field lists
   do not carry the system fields every table has. A reference to `SystemId`,
