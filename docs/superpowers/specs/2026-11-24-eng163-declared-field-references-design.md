@@ -81,7 +81,7 @@ P6 shows both shapes compile). Section 4 keeps every segment and lets the resolv
 
 - Object facts used by the resolver live on `ObjectNode` (`src/program/node_extract.rs`, e.g.
   `lookup_pages`, `page_ui`), stored in the dependency pack (`PackedFile`, format
-  `PACK_SCHEMA = 25` since Fable r16's `ObjectNode::symbol_internal`, `src/program/pack/mod.rs`)
+  `PACK_SCHEMA = 26` since Fable r16's `ObjectNode::symbol_internal`, `src/program/pack/mod.rs`)
   and kept by every profile.
 - The model (`ModelObject`, `ModelTable`, …) is projected from the syntax trees at assembly. In
   cross-app mode `append_dependency_rows` (`src/program/model/workspace.rs`) projects **every
@@ -408,7 +408,7 @@ every source file. Model assembly copies each object's rows onto `ModelObject::d
 (raw, unresolved), for workspace objects and, in cross-app mode, for every object of every
 required dependency source app (2.3: those objects are already in the model). The session row
 cache keeps them with the other projected rows. `ObjectNode` and the pack do **not** hold them:
-no `PACK_SCHEMA` bump for the rows, nothing in the LSP's own graph (the bump to 25 is Fable
+no `PACK_SCHEMA` bump for the rows, nothing in the LSP's own graph (the bump to 26 is Fable
 r16's object `Access`, 2.3).
 
 | Mode | Declared references searched | `notSearched` adds |
@@ -758,7 +758,7 @@ Estimates here are for planning only; the numbers that decide are measured (prin
 - **Level 3.** Resolution runs only on the `--field` path, once over the rows (linear,
   milliseconds). No substrate bit, no new `Plan` field.
 - **Caches.** The IR codec's bytes change for an unchanged IR, so `ir_cache::IR_FORMAT` is bumped.
-  The rows are not in the pack; `PACK_SCHEMA` moves to 25 for `ObjectNode::symbol_internal`
+  The rows are not in the pack; `PACK_SCHEMA` moves to 26 for `ObjectNode::symbol_internal`
   (Fable r16), so every cached dependency pack is rebuilt once after landing (a cold pack build
   on each workspace's first run). The session row cache stores the new field with
   the projected rows.

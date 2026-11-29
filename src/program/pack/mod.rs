@@ -575,8 +575,8 @@ mod tests {
             blake3::hash(&bytes).to_hex().as_str(),
             // Schema 26 (ENG-163): a symbol object's `Access = Internal` (schema
             // 25, ENG-167: `5b5f4a8f…`; 24, ENG-152: `207dea50…`; 23, ENG-142:
-            // `d2491f2d…`; 22, GRM-05: `0c347209…`). Re-pinned after the rebase.
-            "5b5f4a8f00fe4d813f790fa4c3a7ac15cb2a5b10984fc18a3f1def0f5ca46db2",
+            // `d2491f2d…`; 22, GRM-05: `0c347209…`).
+            "58fdbe1a5c4856d852f6d2bbc6ca6afb466963976a17f76e79252b972bb13ced",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
