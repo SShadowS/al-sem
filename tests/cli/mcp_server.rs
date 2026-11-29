@@ -291,6 +291,7 @@ fn a_transcript_answers_what_the_cli_answers() {
             "alsem_digest",
             "alsem_query_effects",
             "alsem_query_touches",
+            "alsem_events_table",
             "alsem_tests",
             "alsem_impact",
             "alsem_status",
@@ -404,6 +405,15 @@ fn a_transcript_answers_what_the_cli_answers() {
             ],
             None,
         ),
+        // ENG-167: several tables in one call, the CLI's bytes. Last: it is
+        // answered off the revision once widened with the table-event
+        // inventory (`pin_needs`), which makes generation 2.
+        (
+            "alsem_events_table",
+            json!({"tables": ["50400", "50401"]}),
+            vec!["events", "table", w, "--table", "50400", "--table", "50401"],
+            None,
+        ),
     ];
     let mut id = 100;
     for (tool, args, argv, stdin) in &cases {
@@ -429,9 +439,12 @@ fn a_transcript_answers_what_the_cli_answers() {
         // Discrimination (2026-11-04): dropping the insert in `pool.rs`'s
         // `wrap` fails here (`null`); restored, it passes.
         assert_eq!(env["lineBase"], 1, "{tool}: {env}");
-        // The resident child: every call off one revision of the workspace.
+        // The resident child: every call off one revision of the workspace
+        // (the last one widened once for `events table`'s inventory).
+        let widened = *tool == "alsem_events_table";
         assert_eq!(
-            env["revision"]["generation"], 1,
+            env["revision"]["generation"],
+            if widened { 2 } else { 1 },
             "one resident revision: {env}"
         );
     }
@@ -564,13 +577,14 @@ fn a_transcript_answers_what_the_cli_answers() {
     assert_eq!(refresh["structuredContent"]["kind"], "refresh", "{refresh}");
     assert_eq!(refresh["isError"], false);
     // `alsem_refresh` is `session/refresh`: with `wait`, the child's
-    // revision after its freshness check (nothing changed: generation 1);
+    // revision after its freshness check (nothing changed: generation 2, the
+    // revision `events table` widened);
     // without, `{started: true}` at once. DISCRIMINATION (2026-11-02): not
     // calling `front.refresh` (the stage-2 reset-only refresh) fails the
     // generation assertion (`engine: {}`).
     let waited = s.call(142, "alsem_refresh", json!({"wait": true}));
     let engine = &waited["structuredContent"]["engine"];
-    assert_eq!(engine["revision"]["generation"], 1, "{waited}");
+    assert_eq!(engine["revision"]["generation"], 2, "{waited}");
     assert!(engine["wallMs"].is_number(), "{waited}");
     let started = s.call(143, "alsem_refresh", json!({"wait": false}));
     assert_eq!(
@@ -1002,6 +1016,39 @@ fn the_children_bound_ends_the_least_recently_used_idle_child() {
     );
     let st = s.call(5, "alsem_status", json!({}))["structuredContent"].clone();
     assert_ne!(first_pid(&st), Some(pid), "{st}");
+    assert!(s.finish().success());
+}
+
+/// ENG-167 (sol r2 item 6): two identical `alsem_events_table` asks over
+/// MCP. Both are answered off the resident revision: the child's
+/// `fills.oneShot` stays 0 (no ask built a model of its own), its
+/// `fills.answered` counts both, and the second keeps the revision and
+/// reads no workspace.
+///
+/// DISCRIMINATION (2026-11-25): `"events table"` removed from
+/// `SERVED_COMMANDS` fails it at "no one-shot model" (oneShot 2).
+#[test]
+fn a_repeated_events_table_ask_builds_no_model() {
+    let ws = ws_explain();
+    let mut s = Server::ready(&ws, None);
+    let ask = json!({"tables": ["50400"]});
+    let child = |s: &mut Server, id: i64| {
+        let st = s.call(id, "alsem_status", json!({}))["structuredContent"].clone();
+        st["engines"][0]["details"]["child"].clone()
+    };
+    let first = envelope(&s.call(1, "alsem_events_table", ask.clone()));
+    let c1 = child(&mut s, 2);
+    let second = envelope(&s.call(3, "alsem_events_table", ask));
+    let c2 = child(&mut s, 4);
+    assert_eq!(cli_bytes(&first), cli_bytes(&second), "the same answer");
+    assert_eq!(c2["fills"]["oneShot"], 0, "no one-shot model: {c2}");
+    assert_eq!(
+        c2["fills"]["answered"].as_u64().unwrap(),
+        c1["fills"]["answered"].as_u64().unwrap() + 1,
+        "the second ask answered off the revision: {c1} {c2}"
+    );
+    assert_eq!(c2["workspaceReads"], c1["workspaceReads"], "{c1} {c2}");
+    assert_eq!(second["revision"], first["revision"], "the same revision");
     assert!(s.finish().success());
 }
 

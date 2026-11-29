@@ -1136,6 +1136,39 @@ fn rows_built_with_fewer_needs_are_rebuilt_for_a_request_that_needs_more() {
     assert_eq!(s.stats().needs_rebuilds, 1);
 }
 
+/// ENG-167: a revision built without the table-event inventory, asked for a
+/// demand that declares it (`events table`, the global-trigger consumers),
+/// is rebuilt once with it, whatever the default revision needs hold.
+///
+/// DISCRIMINATION (2026-11-25): dropping the `table_events` widening from
+/// `pin_needs` fails "rebuilt with the inventory" (the rebuild keeps
+/// `table_events: None`).
+#[test]
+fn a_revision_without_table_events_is_rebuilt_for_a_request_that_needs_them() {
+    let dir = copy_fixture("tests/fixtures/lsp-diff-deps");
+    let ws = dir.path();
+    let s = Arc::new(
+        ResidentSession::new(ws.to_path_buf(), false, "test".into())
+            .with_needs(crate::engine::batch::job::ViewNeeds::MODEL),
+    );
+    let built = |p: &Pinned| {
+        revision(p)
+            .target()
+            .resolved()
+            .events
+            .table_events
+            .is_some()
+    };
+    let first = s.pin(Freshness::Fresh, &never).unwrap();
+    assert!(!built(&first), "precondition: built without the inventory");
+    let needs = crate::engine::batch::job::ViewNeeds::TABLE_EVENTS.assembly();
+    let p = s.pin_needs(Freshness::Fresh, needs, &never).unwrap();
+    assert_eq!(p.rebuilt_for, Some("needs"), "rebuilt once");
+    assert!(built(&p), "rebuilt with the inventory");
+    let again = s.pin_needs(Freshness::Fresh, needs, &never).unwrap();
+    assert_eq!(again.rebuilt_for, None);
+}
+
 /// M0-6's descriptor (agent-tasks design §1.2): the published state's
 /// manifest, with every file entry's stat, round-trips through the
 /// descriptor; a cached observation against the rebuilt manifest finds the

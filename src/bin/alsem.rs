@@ -86,6 +86,7 @@ use al_sem::engine::batch::{JobLine, JobStreams, run_batch, run_standalone};
 use al_sem::engine::follow_up::Surface;
 use al_sem::engine::gate::cache_prune::{format_prune_report, prune_cache};
 use al_sem::engine::gate::events::{EventsChainsOptions, EventsFanoutOptions, EventsJob};
+use al_sem::engine::gate::events_table::{EventsTableJob, EventsTableRequest};
 use al_sem::engine::gate::exit_code::{exit, parse_fail_on};
 use al_sem::engine::gate::filter::Scope;
 use al_sem::engine::gate::focus::{check_focus_conflicts, parse_focus};
@@ -944,6 +945,50 @@ enum EventsCommands {
     Fanout(EventsFanoutCli),
     /// Event chain report: transitive walk from each publisher root.
     Chains(EventsChainsCli),
+    /// What runs when a table's record is inserted, modified, deleted, renamed
+    /// or a field validated: table-event subscribers, table and table-extension
+    /// triggers and global database triggers, per table, across every app whose
+    /// source is loaded; "none-observed" names what was searched and what was not.
+    Table(EventsTableCli),
+}
+
+/// `EventsTableCli` — arguments for `alsem events table <ws> --table T`.
+#[derive(Parser)]
+struct EventsTableCli {
+    /// Path to the AL workspace root.
+    workspace: String,
+
+    /// A table: number, name or internal id (`{app guid}/table/{n}`).
+    /// Repeatable: one block per table, in order.
+    #[arg(long = "table", required = true)]
+    table: Vec<String>,
+
+    /// Output format: human | json. Defaults to human.
+    #[arg(long = "format", default_value = "human")]
+    format: String,
+
+    /// Write output to a file instead of stdout.
+    #[arg(long = "out")]
+    out: Option<String>,
+
+    /// Analyse the workspace alone. The default loads its dependencies, so
+    /// their tables, subscribers and triggers are searched too.
+    #[arg(long = "single-app", default_value_t = false)]
+    single_app: bool,
+
+    /// Accepted for symmetry with the other commands; the output has no
+    /// timestamp or version.
+    #[arg(long, default_value_t = false)]
+    deterministic: bool,
+
+    /// Internal: the global-trigger verdict census over every table (JSON).
+    #[arg(long = "census", hide = true, default_value_t = false)]
+    census: bool,
+
+    /// The front end the answer is for (internal; the MCP server passes
+    /// `mcp`). The report reads the same on every surface.
+    #[arg(long = "surface", hide = true, default_value = "cli", value_parser = parse_surface)]
+    surface: Surface,
 }
 
 /// `EventsFanoutCli` — arguments for `alsem events fanout <ws>`.
@@ -1808,6 +1853,7 @@ fn plan_command(command: Commands, in_batch: bool, cx: &PlanCx) -> Planned {
         Commands::Events(e) => match e.command {
             EventsCommands::Fanout(f) => plan_events_fanout(f),
             EventsCommands::Chains(c) => plan_events_chains(c),
+            EventsCommands::Table(t) => plan_events_table(t),
         },
         Commands::Policy(p) => match p.command {
             PolicyCommands::Check(c) => plan_policy_check(c, cx),
@@ -1991,6 +2037,7 @@ fn job_paths(command: &Commands, streams: &JobStreams) -> JobPaths {
         Commands::Events(e) => match &e.command {
             EventsCommands::Fanout(f) => (Some(&f.workspace), f.out.as_ref()),
             EventsCommands::Chains(c) => (Some(&c.workspace), c.out.as_ref()),
+            EventsCommands::Table(t) => (Some(&t.workspace), t.out.as_ref()),
         },
         Commands::Policy(PolicyCli {
             command: PolicyCommands::Check(c),
@@ -2391,6 +2438,8 @@ fn job_kind(command: &Commands) -> Option<JobKind> {
         Commands::Events(e) => match &e.command {
             EventsCommands::Fanout(f) => ("events fanout", universe(f.single_app)),
             EventsCommands::Chains(c) => ("events chains", universe(c.single_app)),
+            // No measured row yet: takes the table's largest (admission).
+            EventsCommands::Table(t) => ("events table", universe(t.single_app)),
         },
         Commands::Policy(PolicyCli {
             command: PolicyCommands::Check(c),
@@ -4099,6 +4148,35 @@ fn plan_events_fanout(f: EventsFanoutCli) -> Planned {
     )
 }
 
+// ── events table command (ENG-167) ──────────────────────────────────────────
+
+fn plan_events_table(t: EventsTableCli) -> Planned {
+    if !["human", "json"].contains(&t.format.as_str()) {
+        return failed(
+            format!("al-sem events table: invalid --format '{}'", t.format),
+            1,
+            1,
+        );
+    }
+    ready(
+        &t.workspace.clone(),
+        WorkspaceNeeds::default(),
+        move |slot, inputs| {
+            let (t, inputs) = hold(slot, (t, inputs));
+            Box::new(EventsTableJob::new(
+                EventsTableRequest {
+                    inputs,
+                    tables: t.table.clone(),
+                    format: &t.format,
+                    single_app: t.single_app,
+                    census: t.census,
+                },
+                t.out.as_deref(),
+            ))
+        },
+    )
+}
+
 // ── events chains command ───────────────────────────────────────────────────
 
 fn plan_events_chains(c: EventsChainsCli) -> Planned {
@@ -4400,6 +4478,11 @@ mod engine {
     use al_sem::engine::resident::revision::{SERVED_COMMANDS, answer_failed_build};
     use al_sem::engine::resident::session::{Built, PinError, Pinned, ResidentSession};
     use al_sem::engine::resident::store::{Control, PrepareError, Stop};
+    /// Asks this engine answered on the one-shot job path (a model of the
+    /// ask's own), not off the resident revision: `session/status`'s
+    /// `fills.oneShot`, so a test can pin that a served command builds none.
+    static ONE_SHOT_ANSWERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     use al_sem::wire::{
         Answer, FailedOutcome, Outcome, Stderr, Stdout, Timing, WireError, WorkDone, clamp_inline,
         cli_outcome,
@@ -4668,6 +4751,7 @@ mod engine {
                         "byKind": r.fill_counts(),
                         "witness": { "hit": hit, "miss": miss, "batches": batches },
                         "answered": r.answered(),
+                        "oneShot": ONE_SHOT_ANSWERS.load(std::sync::atomic::Ordering::Relaxed),
                         "fills": store.fills,
                         "joins": store.joins,
                         "discards": store.discards,
@@ -5082,11 +5166,17 @@ mod engine {
                 Built::Failed(f) if served => (answer_failed_build(job, &f.failure), None),
                 // The one-shot job path over the pinned read: the same inputs,
                 // its own model (equal to the revision's by the stage-4 contract).
-                Built::Revision(rev) => (
-                    al_sem::engine::batch::standalone_output(job),
-                    Some(rev.id.clone()),
-                ),
-                Built::Failed(_) => (al_sem::engine::batch::standalone_output(job), None),
+                Built::Revision(rev) => {
+                    ONE_SHOT_ANSWERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (
+                        al_sem::engine::batch::standalone_output(job),
+                        Some(rev.id.clone()),
+                    )
+                }
+                Built::Failed(_) => {
+                    ONE_SHOT_ANSWERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (al_sem::engine::batch::standalone_output(job), None)
+                }
             };
             break (pinned, out, revision, compute);
         };

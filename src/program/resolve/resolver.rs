@@ -6995,6 +6995,7 @@ codeunit 50612 "MixedCU2"
                 element: None,
                 skip_on_missing_license: false,
                 skip_on_missing_permission: false,
+                element_text: None,
             }],
             subscriber_instance_manual: false,
             publisher_kind: None,

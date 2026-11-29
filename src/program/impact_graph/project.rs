@@ -1743,6 +1743,7 @@ pub(crate) mod tests {
             element: None,
             skip_on_missing_license: false,
             skip_on_missing_permission: false,
+            element_text: None,
         }
     }
 

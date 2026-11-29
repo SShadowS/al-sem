@@ -967,6 +967,7 @@ mod tests {
                 name: "H13DepCu".to_string(),
                 object_type: ObjectType::Codeunit,
                 id: 60100,
+                subscriber_instance_manual: false,
                 methods: vec![
                     ExternalMethod {
                         name: "OnAfterDepEvent".to_string(),
@@ -974,18 +975,21 @@ mod tests {
                         signature: "procedure OnAfterDepEvent(Sender: Codeunit \"H13DepCu\")"
                             .to_string(),
                         is_local: false,
+                        subscribes_to: None,
                     },
                     ExternalMethod {
                         name: "DoWork".to_string(),
                         kind: ExternalMethodKind::Procedure,
                         signature: "procedure DoWork(var Rec: Record \"Customer\")".to_string(),
                         is_local: false,
+                        subscribes_to: None,
                     },
                     ExternalMethod {
                         name: "Helper".to_string(),
                         kind: ExternalMethodKind::Procedure,
                         signature: "local procedure Helper()".to_string(),
                         is_local: true,
+                        subscribes_to: None,
                     },
                 ],
             }],

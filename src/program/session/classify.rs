@@ -34,8 +34,9 @@ use crate::snapshot::TrustTier;
 
 /// Bumped whenever the encoding or [`EXCLUDED`] changes. Hashed first, so two
 /// versions never compare equal. 2 (ENG-152): interface references encode
-/// their app and `inferred`.
-pub const DECL_PROJECTION_VERSION: u32 = 2;
+/// their app and `inferred`. 3 (ENG-167): a subscriber attribute encodes its
+/// `element_text`.
+pub const DECL_PROJECTION_VERSION: u32 = 3;
 
 /// The fields the projection leaves out, and only these: the positions of a
 /// declaration (they move with every edit above it; the location domains of
@@ -542,6 +543,7 @@ impl Classify for ParsedSubscriberArgs {
             element,
             skip_on_missing_license,
             skip_on_missing_permission,
+            element_text,
         } = self;
         publisher_object_type.classify(h);
         publisher_name.classify(h);
@@ -550,6 +552,9 @@ impl Classify for ParsedSubscriberArgs {
         element.classify(h);
         skip_on_missing_license.classify(h);
         skip_on_missing_permission.classify(h);
+        // Display text, but a re-spelled element is still a declaration
+        // change the refresh must carry into the inventory.
+        element_text.classify(h);
     }
 }
 
