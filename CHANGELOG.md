@@ -130,10 +130,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (ENG-246: a framework name counts only when it binds to the framework, never by its text)
 
-- **The failure.** alc 18.0.41 compiles a parameter, local or global named `Rec`, `xRec`, `CurrPage` or
-  `CurrReport` of any type (a table procedure's local `Rec: Record "Other"`, a page trigger's local `Rec`, a
-  report's local `CurrReport: Codeunit "X"` with its own `Quit`). Several readers took the name for the
-  platform's anyway:
+- **The failure.** alc 18.0.41 compiles a parameter, local or named return value called `Rec`, `xRec`,
+  `CurrPage` or `CurrReport` of any type (a table procedure's local `Rec: Record "Other"`, a page trigger's
+  local `Rec`, a report's local `CurrReport: Codeunit "X"` with its own `Quit`). A global of such a name is
+  AL0155 where the object has the framework name (a report's `CurrReport`, a page's `CurrPage`, a table's or
+  page's `Rec`/`xRec`), and compiles where it has not (a `Rec` in a codeunit, which in a `TableNo` codeunit's
+  `OnRun` is still the run record). Several readers took the name for the platform's anyway:
   - `CurrReport.Quit()` ended the path by its name alone, so d20 called the code after a shadowed one
     unreachable (BC 28.4 runs the codeunit's `Quit` and goes on: ENG-232's R21);
   - a page trigger's local `Rec` read as the platform-loaded row, so d3, d11, d21 and d37 went silent on it
@@ -156,8 +158,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Moves.**
   - Only routines that declare a `Rec` while their object has an implicit one gain a row and rename their bare
     operations' record (`Rec (implicit)` in finding text); ids gain `/rv/rec (implicit)`. The l2 features snapshot
-    moves by the new field in every routine's `Debug` text and, in content, in one routine
-    (`ws-codeunit-rec`'s `ShadowVarCodeunit.OnRun`, which gained the row). That fixture did not compile: alc
+    moves by the new field in every routine's `Debug` text and, in content, only in `ws-codeunit-rec`'s
+    `ShadowVarCodeunit`, whose fixture was rewritten (below): `OnRun` lost its local `Rec` and calls the new
+    `CallOther`. That fixture did not compile: alc
     18.0.41 refuses a local `Rec` in a `TableNo` codeunit's `OnRun` (AL0121, `Rec` is already defined). It is now
     legal AL: the local `Rec` lives in a procedure, `CallOther`, that `OnRun` calls, and the resolver test of it
     (`ws_codeunit_rec_local_var_shadows_implicit_table_no`) still asserts that `Rec.OtherProc()` binds to the
@@ -167,21 +170,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `mintedAt` kept; every other fixture's `findings` and `stableIds` compared equal to a fresh mint), and the
     policy facts oracle's two `r0/ws-codeunit-rec` cases go from 7 routines to 8 (no other case moved).
   - A `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc: in its other routines `Rec` and bare record
-    methods do not exist), so a `Rec` declared in another of its routines gets no reserved row. The implicit row
-    its unshadowed routines are seeded with is older and is read by nothing there.
+    methods do not exist; AL0118), so its other routines get no implicit row at all (before, each was seeded one),
+    and a `Rec` declared there is just a variable. In `OnRun` the resolver binds `Rec` to the run record even
+    beside a global named `Rec` (it bound the global, giving a false trigger edge and write to the global's
+    table). The only r0 routine of that kind is `CallOther`, which declares its own `Rec`, so no golden shows
+    either change; `tests/cli/cli_eng246_framework_names.rs` pins both.
   - A variable named `Rec` in an object with no implicit record (a global in a page without `SourceTable`, a
     codeunit without `TableNo`) no longer counts as the implicit record: it is a declared variable.
   - `SUMMARY_SCHEMA` (impact) 19 → 20, so cached impact summaries rebuild: a bare operation's site ident moves in
     shadowing routines. The analyze
     dependency cache's version does not move (the cross-app model is built fresh; the IR cache is keyed by the
     binary).
-- **Readers checked (17, `tests/cli/cli_eng246_framework_names.rs` and two model-level tests).** Fixed: the
-  trigger and page-procedure `Rec` rules, the table receiver rule, d39's bare call, the temporary page's `Rec`,
-  the own-table fill, the `CurrReport.Quit` terminator, `page_ui`'s `CurrPage`, the resolver's bare receiver and
-  temp guard, a bare call's receiver temp state. Already right and now pinned: the receiver seeding, d39's
-  `implicit-rec` binding, a codeunit-typed local `Rec` (no record receiver), a local `Rec` on a temporary page
-  (d33, table-event edges). No reachable shape: FieldError, the resolver's singletons, transpiled `this.Rec`.
-  One red proof per reader (restore the name match, watch the row fail).
+- **Readers checked (`tests/cli/cli_eng246_framework_names.rs`, and unit tests in `ir_walk`, `page_ui` and
+  `table_event_guard`).** Fixed: the trigger and page-procedure `Rec` rules, the table receiver rule, d39's bare
+  call and its table-procedure and helper checks (which read the receiver row's name), d37's reset after a
+  `Validate` (`receiver_reset_after`, `bare_rec_assignments`), d33's table method that filters its own record,
+  the temporary page's `Rec` and `xRec`, the own-table fill (only the implicit row and an undeclared `xRec`, never
+  a declared `Rec`/`xRec` whose table did not resolve), the `CurrReport.Quit` terminator, `page_ui`'s `CurrPage`,
+  the explain rules' own record, the resolver's bare receiver, its `TableNo` `OnRun` `Rec` and the temp guard
+  (a declaration decides before the reserved name), a bare call's receiver temp state, a table's temp-contract
+  guard, a named return value `Rec`, and `Rec.FieldError` (a raising record method only when `Rec` is a record:
+  `prove throws-error`). Already right and now pinned: the receiver seeding, d39's `implicit-rec` binding, a
+  codeunit-typed local `Rec` (no record receiver), a local `Rec` on a temporary page (d33, table-event edges).
+  No reachable shape: the resolver's singletons, transpiled `this.Rec`. Each fix has a red proof (the name
+  match restored, the row fails); logs in the task notes.
 - **CDO (pinned `bc3ccb18`, `cdo-before-after` ENG-179's 40f5a5c4 against 62205e83): nothing moved.** Both
   scopes keep every finding and every fingerprint (2,138 and 31,244; 0 added, 0 removed), and the call graph and
   the census are unchanged: no CDO routine has a shadowed framework name where the binding changes an answer.
