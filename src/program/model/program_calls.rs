@@ -1204,17 +1204,19 @@ fn cross_app_program_census(
     let ctx = &body.ctx;
     let mut friends: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
         std::collections::HashMap::new();
-    for u in &ctx.snapshot().apps {
+    let snap = ctx.snapshot();
+    // The loaded apps each entry names by id, name and publisher, as alc and
+    // `graph.friends` read it (`loaded_friend`; Fable r17: no id-only match).
+    for u in &snap.apps {
         for f in &u.internals_visible_to {
-            if !f.app_id.is_empty() {
+            if let Some(i) = crate::program::build::loaded_friend(snap, f) {
                 friends
                     .entry(u.id.guid.to_ascii_lowercase())
                     .or_default()
-                    .insert(f.app_id.to_ascii_lowercase());
+                    .insert(snap.apps[i].id.guid.to_ascii_lowercase());
             }
         }
     }
-    let snap = ctx.snapshot();
     let declared_dependencies = snap
         .apps
         .iter()

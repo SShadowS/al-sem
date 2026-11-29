@@ -356,14 +356,19 @@ pub struct ModelField {
     /// builds may lack it; `false` for a symbol-only field.
     pub conditional: bool,
     /// ENG-163 (Fable r16): the field's `Access`, lowercased, when not
-    /// `Public` (`internal`, `local`, `protected`; `mixed` when `#if` arms
-    /// disagree); `None` for a public field ([`access_of`]).
+    /// `Public` (`internal`, `local`, `protected`; every build's value joined
+    /// by `,` when builds differ, e.g. `internal,public`); `None` for a
+    /// public field ([`access_of`]).
     pub access: Option<String>,
 }
 
 /// ENG-163: a field's or an object's `Access` texts (one per `#if` arm) as
 /// [`ModelField::access`] keeps them: `None` when every arm is `Public` (or
-/// none is written), the one non-public value lowercased, else `mixed`.
+/// none is written), else the distinct values lowercased, sorted and joined
+/// by `,` (`internal`, or `internal,public` when builds differ). A build
+/// without the line counts as `Public`: the lowerer adds it for an `Access`
+/// only some builds have (Fable r17), so one arm `Internal` and one without
+/// is `internal,public`, never `internal`.
 #[must_use]
 pub fn access_of(values: &[impl AsRef<str>]) -> Option<String> {
     let mut seen: Vec<String> = values
@@ -375,8 +380,7 @@ pub fn access_of(values: &[impl AsRef<str>]) -> Option<String> {
     match seen.as_slice() {
         [] => None,
         [one] if one == "public" => None,
-        [one] => Some(one.clone()),
-        _ => Some("mixed".to_string()),
+        _ => Some(seen.join(",")),
     }
 }
 

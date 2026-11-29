@@ -2862,6 +2862,28 @@ pack build).
   table's extensions is ENG-245. The lowerer test
   `a_field_opened_in_several_arms_reads_the_first_arms_header` now lists the other arms'
   names that sol r12's split-header rule adds as conditional fields (it was not re-run then).
+- **Review Fable r17.**
+  - An `internalsVisibleTo` entry makes a friend only when its id and its publisher match the
+    app, both ignoring case, as alc 18.0.41 reads it; the name is not read (an alc probe of
+    nine entries: a stale name still grants, a wrong publisher or id is AL0161; alc rejects
+    an entry with no id, AL1040/AL1057, so such an entry names no app). The engine matched
+    the id first, then name and publisher, and the detector context's own map the id alone,
+    so an entry whose publisher changed granted access alc refuses. Fixed where the friend
+    map is built (`build::loaded_friend`); the detector context's map now reads the same
+    function. Its readers (`graph.friends`: the resolver's `internal` visibility, G28's closed
+    internal interfaces, the impact graph's friended apps; the detector context's map: d13)
+    move only for a workspace with an entry whose publisher differs from the app's, or with
+    no id: none on the CDO baseline (7 entries name a loaded app, all with its publisher) and
+    none for DO's test app (its entry matches on id and publisher), by reading the manifests.
+    The no-id fallback's one user, `assemble_program_graph_matches_build_program_graph_field_by_field`,
+    now gives its friend entry an id.
+  - `Access` written in only some builds (an `#if` around the line, or one arm of a split
+    field header) counted as written in every build. A build without the line has the
+    default, `Public`: such a field keeps each build's value (`ModelField::access` now holds
+    them, e.g. `internal,public`), and access is decided only when every build agrees;
+    otherwise `access-not-decided`.
+  `review_r17_access` holds Fable's `friend/` probe (stale and upper-case-id entries) and both
+  arm shapes; the generated test's q18 adds an `Internal` and a `Local` in an `#if` arm.
 - **AL system fields are fields.** The census after the moved-table fix showed two relations
   `"Reason Code".SystemId` turn from candidates into "names no field": the tables' field lists
   do not carry the system fields every table has. A reference to `SystemId`,

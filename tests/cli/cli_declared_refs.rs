@@ -2003,6 +2003,8 @@ fn answers(
 ///   column `V.HasValue` confirms the global's table, never the host's `V`.
 /// - Fable r16: (q18) a page's columns on its host's `Internal` field (one
 ///   app: a match), `Local` field (no row) and `Protected` field
+///   (`access-not-decided`); Fable r17: `Access` inside an `#if` around the
+///   line, `Internal` (a match in every build) and `Local`
 ///   (`access-not-decided`).
 /// - (d) a row confirmed in the completed workspace is still there (confirmed
 ///   or a candidate) with the package missing: nothing the package could
@@ -2238,6 +2240,16 @@ fn answers(
 /// DISCRIMINATION P62 (symbols' object `Access`): break: the symbol loader
 /// reads no object `Access`: `symbol_access_reaches_the_abi` fails
 /// ("internal table"); reverted, passes.
+///
+/// Review Fable r17 (2026-11-29; each break alone, checked with `grep -c`,
+/// reverted; `git diff` shows none left):
+/// DISCRIMINATION P63 (a friend by id and publisher): break:
+/// `loaded_friend` ignores the publisher: `review_r17_access` fails (Fable's
+/// stale entry grants the internal field); reverted, passes.
+/// DISCRIMINATION P64 (`Access` in some builds only): break: the lowerer
+/// adds no `Public` for a conditional `Access`: fails, (q18) `ZS` no row in
+/// every workspace (3 violations), and `review_r17_access` (`Hc` no row);
+/// reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -3010,19 +3022,21 @@ fn generated_workspaces_keep_the_invariants() {
     // (q18) field `Access` (Fable r16): a page column on its host's
     // `Internal` field (one app: a match), `Local` field (another object: no
     // row) and `Protected` field (another object, not an extension:
-    // `access-not-decided`, never a match).
+    // `access-not-decided`, never a match). Fable r17: `Access` in an `#if`
+    // arm (another build has `Public`): `Internal` there is a match in every
+    // build of one app (`ZQ`), `Local` a candidate (`ZS`).
     i += 1;
     let q18 = (format!("ZAP{i}"), format!("ZAH{i}"));
     let n = g.num();
     g.base += &format!(
-        "table {n} \"{}\"\n{{\n    fields\n    {{\n        field(1; Id; Code[10]) {{ }}\n        field(2; ZN; Code[10]) {{ Access = Internal; }}\n        field(3; ZL; Code[10]) {{ Access = Local; }}\n        field(4; ZR; Code[10]) {{ Access = Protected; }}\n    }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\n",
+        "table {n} \"{}\"\n{{\n    fields\n    {{\n        field(1; Id; Code[10]) {{ }}\n        field(2; ZN; Code[10]) {{ Access = Internal; }}\n        field(3; ZL; Code[10]) {{ Access = Local; }}\n        field(4; ZR; Code[10]) {{ Access = Protected; }}\n        field(5; ZQ; Code[10])\n        {{\n#if X\n            Access = Internal;\n#endif\n        }}\n        field(6; ZS; Code[10])\n        {{\n#if X\n            Access = Local;\n#endif\n        }}\n    }}\n    keys {{ key(PK; Id) {{ }} }}\n}}\n\n",
         q18.1
     );
     g.asks.push(q18.1.clone());
     g.ask_numbers.insert(q18.1.clone(), n);
     let n = g.num();
     g.base += &format!(
-        "page {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; Rec.ZN) {{ }} field(\"ZD{i}\"; Rec.ZL) {{ }} field(\"ZE{i}\"; Rec.ZR) {{ }} }} }}\n}}\n\n",
+        "page {n} \"{}\"\n{{\n    SourceTable = \"{}\";\n    layout {{ area(Content) {{ field(\"ZC{i}\"; Rec.ZN) {{ }} field(\"ZD{i}\"; Rec.ZL) {{ }} field(\"ZE{i}\"; Rec.ZR) {{ }} field(\"ZF{i}\"; Rec.ZQ) {{ }} field(\"ZG{i}\"; Rec.ZS) {{ }} }} }}\n}}\n\n",
         q18.0, q18.1
     );
     // (q15) a table renamed per `#if` arm (one id, `ZRA` / `ZRB`; Fable r14
@@ -3767,11 +3781,13 @@ fn generated_workspaces_keep_the_invariants() {
             bad.push(format!("(q17) {label} host: {got:?}, want no row"));
         }
         // (q18) field `Access`: Internal a match, Local no row, Protected a
-        // candidate.
+        // candidate; in an arm, Internal a match, Local a candidate.
         for (f, want) in [
             ("ZN", vec![None]),
             ("ZL", vec![]),
             ("ZR", vec![Some("access-not-decided")]),
+            ("ZQ", vec![None]),
+            ("ZS", vec![Some("access-not-decided")]),
         ] {
             let got = on_f(&q18.1, f, q18.0.clone());
             if got != want {
@@ -4701,6 +4717,87 @@ fn review_r16_access() {
     assert!(
         by_holder(&p).is_empty(),
         "the internal table is never named: {p}"
+    );
+}
+
+/// Fable r17 (`/work/.al-sem/tools-notes/eng163/adv-r17/`, alc 18.0.41):
+/// - `friend/`: an `internalsVisibleTo` entry with the workspace's id but
+///   another name and publisher (a stale entry) makes no friend: alc binds
+///   the global `Hid`, so `"Fa Host".Hid` has no row and `"Fa Glob".Zed` is
+///   the match. The rule, from `r17-friend-probe.sh` (nine entries): alc
+///   reads the id and the publisher, both ignoring case, and not the name;
+///   a wrong publisher alone is no friend, a stale name with the right id
+///   and publisher is one.
+/// - An `Access` only some builds have (an `#if` around the line, or one arm
+///   of a split header): the other build has the field public, so a read
+///   from another app is `access-not-decided`, never "no row".
+#[test]
+fn review_r17_access() {
+    const FA: &str = "fafafafa-0000-4000-8000-000000000017";
+    let by_holder = |p: &Value| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> =
+            r12_rows(p).into_iter().map(|(_, h, _, c)| (h, c)).collect();
+        v.sort();
+        v
+    };
+    let m = |h: &str| (h.to_string(), String::new());
+    let fa_dep = "table 50100 \"Fa Host\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Hid; Media) { Access = Internal; }\n    }\n    keys { key(PK; Code) { } }\n}\n";
+    let fa_ws = "table 50110 \"Fa Glob\"\n{\n    fields { field(1; Code; Code[20]) { } field(2; Zed; Boolean) { } }\n    keys { key(PK; Code) { } }\n}\npage 50111 \"Fa Page\"\n{\n    SourceTable = \"Fa Host\";\n    layout { area(Content) { field(C1; Hid.Zed) { } } }\n    var\n        Hid: Record \"Fa Glob\";\n}\n";
+    let with_friend = |module: String| {
+        r16_ws(
+            &[("w.al", fa_ws)],
+            &[(
+                FA,
+                "FaDep",
+                vec![("src/dep.al", fa_dep.to_string())],
+                format!("<InternalsVisibleTo>{module}</InternalsVisibleTo>"),
+            )],
+        )
+    };
+    // A stale entry: the id alone matches (Fable's `friend/`).
+    let d = with_friend(format!(
+        r#"<Module Id="{R16_WS}" Name="Other" Publisher="x" />"#
+    ));
+    let p = touches(d.path(), "Fa Host", "Hid", &[]);
+    assert!(by_holder(&p).is_empty(), "a stale entry is no friend: {p}");
+    let p = touches(d.path(), "Fa Glob", "Zed", &[]);
+    assert_eq!(by_holder(&p), [m("C1")], "the global binds: {p}");
+    // The publisher alone wrong: no friend (alc AL0161).
+    let d = with_friend(format!(
+        r#"<Module Id="{R16_WS}" Name="R16 Acc" Publisher="x" />"#
+    ));
+    let p = touches(d.path(), "Fa Host", "Hid", &[]);
+    assert!(by_holder(&p).is_empty(), "a wrong publisher: {p}");
+    // The id in upper case, the publisher in another case and a stale name:
+    // a friend (alc reads id and publisher, ignoring case, not the name).
+    let d = with_friend(format!(
+        r#"<Module Id="{}" Name="Old Name" Publisher="dr" />"#,
+        R16_WS.to_ascii_uppercase()
+    ));
+    let p = touches(d.path(), "Fa Host", "Hid", &[]);
+    assert_eq!(by_holder(&p), [m("C1")], "id and publisher match: {p}");
+
+    // `Access` in some builds only, read from the workspace (another app).
+    let arms_dep = "table 50100 \"Fa Arms\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Hc; Code[20])\n        {\n#if X\n            Access = Internal;\n#endif\n        }\n#if X\n        field(3; Sp; Code[20])\n        {\n            Access = Internal;\n#else\n        field(3; Sp; Code[20])\n        {\n#endif\n        }\n        field(4; Al; Code[20]) { Access = Internal; }\n    }\n    keys { key(PK; Code) { } }\n}\n";
+    let arms_ws = "page 50111 \"Fa Arms Page\"\n{\n    SourceTable = \"Fa Arms\";\n    layout { area(Content) { field(C1; Rec.Hc) { } field(C2; Rec.Sp) { } field(C3; Rec.Al) { } } }\n}\n";
+    let d = r16_ws(
+        &[("w.al", arms_ws)],
+        &[(
+            FA,
+            "FaDep",
+            vec![("src/dep.al", arms_dep.to_string())],
+            String::new(),
+        )],
+    );
+    let nd = |h: &str| (h.to_string(), "access-not-decided".to_string());
+    let p = touches(d.path(), "Fa Arms", "Hc", &[]);
+    assert_eq!(by_holder(&p), [nd("C1")], "an `#if` around the line: {p}");
+    let p = touches(d.path(), "Fa Arms", "Sp", &[]);
+    assert_eq!(by_holder(&p), [nd("C2")], "one arm of a split header: {p}");
+    let p = touches(d.path(), "Fa Arms", "Al", &[]);
+    assert!(
+        by_holder(&p).is_empty(),
+        "internal in every build: no row: {p}"
     );
 }
 

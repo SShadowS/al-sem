@@ -50,9 +50,9 @@ pub struct AppMetadata {
 /// A friend app declared in this app's manifest `<InternalsVisibleTo>` —
 /// grants that app's callers visibility into THIS app's `internal` members.
 /// Unlike [`crate::dependencies::AppDependency`], a `<Module>` friend entry
-/// carries no version (`Id`/`Name`/`Publisher` only), so friend resolution
-/// falls back to name+publisher (never name+version) when the GUID is absent
-/// or unmatched.
+/// carries no version (`Id`/`Name`/`Publisher` only). Friend resolution
+/// (`program::build::loaded_friend`) reads the id and the publisher, as alc
+/// does; an entry without an id names no app (ENG-163 r17).
 #[derive(Debug, Clone)]
 pub struct FriendApp {
     /// The friend app's stable GUID (`Module@Id`). May be empty for a

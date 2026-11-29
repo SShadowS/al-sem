@@ -1484,11 +1484,22 @@ fn split_header_names(node: RawNode, source: &str) -> Vec<String> {
     out
 }
 
-fn field_bodies<'t>(node: RawNode<'t>, out: &mut Vec<RawNode<'t>>) {
-    out.extend(node.children_by_field(FieldName::Body));
+/// Every body of a field, each with whether only some builds have it: an
+/// arm's body of a split header (before the group's `#endif`), or any body
+/// of a nested arm group. The shared body after `#endif` is in every build.
+fn field_bodies<'t>(node: RawNode<'t>, in_arm: bool, out: &mut Vec<(RawNode<'t>, bool)>) {
+    let endif = node
+        .named_children()
+        .filter(|c| c.kind() == RawKind::PreprocEndif)
+        .map(|c| c.byte_range().start)
+        .last();
+    for b in node.children_by_field(FieldName::Body) {
+        let arm = in_arm || endif.is_some_and(|e| b.byte_range().start < e);
+        out.push((b, arm));
+    }
     for c in node.named_children() {
         if c.kind() == RawKind::PreprocConditionalTableFieldOpen {
-            field_bodies(c, out);
+            field_bodies(c, true, out);
         }
     }
 }
@@ -1515,10 +1526,10 @@ fn lower_field(node: RawNode, source: &str) -> crate::ir::FieldDecl {
     // ObsoleteState, #62 for FieldClass).
     let mut props = Vec::new();
     let mut bodies = Vec::new();
-    field_bodies(node, &mut bodies);
-    for body in bodies {
+    field_bodies(node, false, &mut bodies);
+    for (body, in_arm) in bodies {
         for member in body.named_children() {
-            collect_properties(member, source, false, &mut props);
+            collect_properties(member, source, in_arm, &mut props);
         }
     }
     let values_of = |name: &str| -> Vec<String> {
@@ -1553,7 +1564,12 @@ fn lower_field(node: RawNode, source: &str) -> crate::ir::FieldDecl {
     };
     let obsolete_state = values_of("obsoletestate");
     let obsolete_reason = values_of("obsoletereason");
-    let access = values_of("access");
+    // `Access` in only some builds (an `#if` arm, an arm's body of a split
+    // header): another build has the default, `Public` (ENG-163, Fable r17).
+    let mut access = values_of("access");
+    if props.iter().any(|p| p.name == "access" && p.conditional) {
+        access.push("Public".to_string());
+    }
     let dt_lc = data_type.to_ascii_lowercase();
     let is_blob_like = dt_lc == "blob" || dt_lc == "media" || dt_lc == "mediaset";
     crate::ir::FieldDecl {

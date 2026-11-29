@@ -222,22 +222,33 @@ impl RefCtx<'_> {
     /// Code here may name field `f` (Fable r16): `Internal` within its app
     /// and friends, `Local` only from its own object, `Protected` from its
     /// own object (from another one it may be an extension of the table:
-    /// not decided here).
+    /// not decided here). Builds that differ (`internal,public`, Fable r17)
+    /// decide only when every build gives the same answer.
     fn field_access(&self, f: &ModelField) -> Access {
         let own_object = f.declaring_object_id == self.obj;
-        match f.access.as_deref() {
-            None => Access::Yes,
-            Some("internal") => {
+        let one = |v: &str| match v {
+            "public" => Access::Yes,
+            "internal" => {
                 let ok = match self.scope {
                     Some(s) => s.internal_access(self.app, &f.declaring_app_id),
                     None => self.app == f.declaring_app_id,
                 };
                 if ok { Access::Yes } else { Access::No }
             }
-            Some("local") if own_object => Access::Yes,
-            Some("local") => Access::No,
+            "local" if own_object => Access::Yes,
+            "local" => Access::No,
             _ if own_object => Access::Yes,
             _ => Access::Maybe,
+        };
+        let Some(values) = f.access.as_deref() else {
+            return Access::Yes;
+        };
+        let mut each = values.split(',').map(one);
+        let first = each.next().unwrap_or(Access::Yes);
+        if each.all(|a| a == first) {
+            first
+        } else {
+            Access::Maybe
         }
     }
 
