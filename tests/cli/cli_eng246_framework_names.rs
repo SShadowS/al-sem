@@ -192,6 +192,26 @@ page 50602 "S Page"
     end;
 }
 
+page 50606 "S Temp Page"
+{
+    SourceTable = "S Main";
+    SourceTableTemporary = true;
+
+    // Reported (d33): a local named Rec of a physical table; its DeleteAll is a real, unfiltered bulk delete.
+    trigger OnOpenPage()
+    var
+        Rec: Record "S Other";
+    begin
+        Rec.DeleteAll();
+    end;
+
+    // Silent: the page's own Rec is temporary.
+    trigger OnClosePage()
+    begin
+        Rec.DeleteAll();
+    end;
+}
+
 report 50603 "S Rep"
 {
     ProcessingOnly = true;
@@ -262,6 +282,7 @@ fn framework_names_bind_before_they_count() {
         "d11-modify-without-get",
         "d20-unreachable-after-exit",
         "d21-read-without-load",
+        "d33-unfiltered-bulk-write",
         "d37-validate-without-persist",
         "d39-record-left-dirty-across-chain",
     ];
@@ -284,6 +305,7 @@ fn framework_names_bind_before_they_count() {
                     "TblLocalRecRead"
                 ])
             ),
+            ("d33-unfiltered-bulk-write", set(&["OnOpenPage"])),
             ("d37-validate-without-persist", set(&["OnAfterGetRecord"])),
             (
                 "d39-record-left-dirty-across-chain",
