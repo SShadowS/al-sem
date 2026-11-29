@@ -220,6 +220,13 @@ TEST_HOOKS = ("CDO_SPEED_WARM_MIN_SECONDS", "CDO_SPEED_LOADAVG_FILE", "CDO_SPEED
 # A stub may add wall-only seconds it declares as `stubSleptS` in its answer
 # (TLS-111 review r5: tests of wall-time rules failed when a peer's CDO gate
 # stretched real stub sleeps by seconds); `alsem` never sends that field.
+# ⟨TLS-171⟩ Under the same hook a stub may declare the call's user and system
+# seconds (`stubUserS`, `stubSysS`), which then replace /proc's: a stub's real
+# burn read from /proc drifted under host load (10 ms ticks, the interpreter's
+# own user time around a kernel-time loop), and a case built on a clock ratio
+# (cycles, a fixed number, over user seconds) fell inside the CLOCK band it was
+# set up to clear (ENG-179's landing, 2026-11-29: x1.132 for x1.25). `alsem`
+# never sends these fields; without the hook they are ignored.
 TEST_WALL_IS_CPU = os.environ.get("CDO_SPEED_TEST_WALL_IS_CPU") == "1"
 
 
@@ -1338,8 +1345,13 @@ class Server:
             self.last_user_sys = (u1 - u0, s1 - s0)
             cpu = (u1 - u0) + (s1 - s0)
             if TEST_WALL_IS_CPU:
-                # Plus the wall-only seconds a stub declares (TLS-111 review r5).
                 stub = r.get("result", {}).get("structuredContent", {})
+                # ⟨TLS-171⟩ The user and system seconds a stub declares replace
+                # /proc's (exact under any host load, as its counters are).
+                if "stubUserS" in stub and "stubSysS" in stub:
+                    self.last_user_sys = (float(stub["stubUserS"]), float(stub["stubSysS"]))
+                    cpu = sum(self.last_user_sys)
+                # Plus the wall-only seconds a stub declares (TLS-111 review r5).
                 wall = cpu + float(stub.get("stubSleptS", 0) or 0)
         finally:
             parsed = self.instr_stop(perf)
