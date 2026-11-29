@@ -2254,6 +2254,10 @@ fn answers(
 /// `CalcFormula` counts, alc AL0602): break: `RefCtx::metadata` never set:
 /// `review_r17_metadata_access` fails (the `TableRelation` `R` has no row);
 /// reverted, passes.
+/// DISCRIMINATION P67 (Fable r18: an accessible table of the name wins in a
+/// metadata row): break: `RefCtx::retain_accessible` falls back to every
+/// visible table on such a row: `review_r17_metadata_access` fails (the
+/// public twin's `R` has no row); reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -4844,6 +4848,55 @@ fn review_r17_metadata_access() {
     assert!(
         by_holder(&p).is_empty(),
         "an internal field in a TableRelation is never named: {p}"
+    );
+
+    // Fable r18 (`adv-r18/rel-*.al`, `r18-calc-probe.sh`): an internal
+    // `Ws."Acc T"` beside a public `NsB."Acc T"`, read from `namespace Ws`
+    // with `using NsB`. alc takes the public table (no AL0602) in a
+    // `TableRelation` and a `CalcFormula`: the internal one only when no
+    // accessible table has the name.
+    const A: &str = "acacacac-0000-4000-8000-000000000018";
+    const B: &str = "bcbcbcbc-0000-4000-8000-000000000018";
+    let a_src = "namespace Ws;\ntable 50100 \"Acc T\"\n{\n    Access = Internal;\n    fields { field(1; Code; Code[20]) { } field(2; OnlyInternal; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n";
+    let b_src = "namespace NsB;\ntable 50101 \"Acc T\"\n{\n    fields { field(1; Code; Code[20]) { } field(2; OnlyPublic; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n";
+    let w_src = "namespace Ws;\nusing NsB;\ntable 50110 W\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; R; Code[20]) { TableRelation = \"Acc T\".Code; }\n        field(3; P; Code[20]) { TableRelation = \"Acc T\".OnlyPublic; }\n        field(4; C; Code[20]) { FieldClass = FlowField; CalcFormula = lookup(\"Acc T\".Code where(Code = field(Code))); }\n        field(5; D; Code[20]) { FieldClass = FlowField; CalcFormula = lookup(\"Acc T\".OnlyPublic where(Code = field(Code))); }\n    }\n    keys { key(PK; Code) { } }\n}\n";
+    let d = r16_ws(
+        &[("w.al", w_src)],
+        &[
+            (
+                A,
+                "AccA",
+                vec![("src/a.al", a_src.to_string())],
+                String::new(),
+            ),
+            (
+                B,
+                "AccB",
+                vec![("src/b.al", b_src.to_string())],
+                String::new(),
+            ),
+        ],
+    );
+    let p = touches(d.path(), &format!("{B}/table/50101"), "Code", &[]);
+    let got = by_holder(&p);
+    for h in ["R", "C", "D"] {
+        assert!(
+            got.contains(&(h.to_string(), String::new())),
+            "the public table wins in {h}: {got:?} {p}"
+        );
+    }
+    let p = touches(d.path(), &format!("{B}/table/50101"), "OnlyPublic", &[]);
+    let got = by_holder(&p);
+    for h in ["P", "D"] {
+        assert!(
+            got.contains(&(h.to_string(), String::new())),
+            "the public table's own field in {h}: {got:?} {p}"
+        );
+    }
+    let p = touches(d.path(), &format!("{A}/table/50100"), "Code", &[]);
+    assert!(
+        by_holder(&p).is_empty(),
+        "the internal table is not named beside an accessible one: {p}"
     );
 }
 

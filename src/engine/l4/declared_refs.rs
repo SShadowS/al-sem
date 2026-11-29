@@ -194,9 +194,11 @@ struct RefCtx<'a> {
     /// accessed only from its own object, or its table's extensions).
     obj: &'a str,
     /// The row is a `TableRelation` or `CalcFormula`: there alc names an
-    /// `Access = Internal` table of another app with warning AL0602 only, so
-    /// the table counts (r17 census; probe `r17-meta-probe.sh`). An internal
-    /// field there is still an error (AL0161 / AL0186).
+    /// `Access = Internal` table of another app with warning AL0602 when no
+    /// accessible table has the name (r17 census; probe `r17-meta-probe.sh`),
+    /// and the accessible one when there is one (Fable r18,
+    /// `r18-calc-probe.sh`; [`RefCtx::retain_accessible`]). An internal field
+    /// there is still an error (AL0161 / AL0186).
     metadata: bool,
 }
 
@@ -218,13 +220,23 @@ impl RefCtx<'_> {
 
     /// Code here may name the object of model id `id` that app `owner`
     /// declares: alc skips an `Access = Internal` object outside its app and
-    /// its `internalsVisibleTo` friends and binds the next one (Fable r16),
-    /// except in a `TableRelation` or `CalcFormula` ([`RefCtx::metadata`]).
+    /// its `internalsVisibleTo` friends and binds the next one (Fable r16).
     fn accessible(&self, owner: &str, id: &str) -> bool {
-        self.metadata
-            || self
-                .scope
-                .is_none_or(|s| s.object_accessible(self.app, owner, id))
+        self.scope
+            .is_none_or(|s| s.object_accessible(self.app, owner, id))
+    }
+
+    /// Keep the visible objects of `all` the referrer may access. In a
+    /// `TableRelation` or `CalcFormula` ([`RefCtx::metadata`]) alc falls back
+    /// to the internal ones (warning AL0602) only when no accessible object
+    /// has the name; an accessible one always wins (Fable r18; probes
+    /// `r17-meta-probe.sh`, `r18-calc-probe.sh`).
+    fn retain_accessible<T>(&self, all: &mut Vec<T>, of: impl Fn(&T) -> (&str, &str)) {
+        all.retain(|x| self.sees(of(x).0));
+        if self.metadata && all.iter().all(|x| !self.accessible(of(x).0, of(x).1)) {
+            return;
+        }
+        all.retain(|x| self.accessible(of(x).0, of(x).1));
     }
 
     /// Code here may name field `f` (Fable r16): `Internal` within its app
@@ -666,7 +678,7 @@ impl<'m> Tables<'m> {
                     .get(&n.fold_identifier())
                     .cloned()
                     .unwrap_or_default();
-                all.retain(|t| ctx.sees(&t.app_guid) && ctx.accessible(&t.app_guid, &t.id));
+                ctx.retain_accessible(&mut all, |t| (t.app_guid.as_str(), t.id.as_str()));
                 ctx.retain_live(&mut all, |t| t.id.as_str());
                 let (kept, certain) =
                     by_namespace(&all, |t| self.namespace_of(t), q.as_deref(), ctx);
@@ -677,7 +689,7 @@ impl<'m> Tables<'m> {
             }
             ObjRef::Id(n) => {
                 let mut all = self.by_number.get(n).cloned().unwrap_or_default();
-                all.retain(|t| ctx.sees(&t.app_guid) && ctx.accessible(&t.app_guid, &t.id));
+                ctx.retain_accessible(&mut all, |t| (t.app_guid.as_str(), t.id.as_str()));
                 ctx.retain_live(&mut all, |t| t.id.as_str());
                 all
             }
@@ -692,14 +704,14 @@ impl<'m> Tables<'m> {
             [one] => Lookup::One(one),
             [] => match r {
                 ObjRef::Name(n, _) => {
-                    let stubs: Vec<&'m ModelTable> = self
+                    let mut stubs: Vec<&'m ModelTable> = self
                         .stubs_by_name
                         .get(&n.fold_identifier())
                         .into_iter()
                         .flatten()
                         .copied()
-                        .filter(|s| ctx.sees(&s.app_guid) && ctx.accessible(&s.app_guid, &s.id))
                         .collect();
+                    ctx.retain_accessible(&mut stubs, |s| (s.app_guid.as_str(), s.id.as_str()));
                     if stubs.is_empty() {
                         Lookup::None(r.clone())
                     } else if stubs.iter().any(|s| !ctx.sees_directly(&s.app_guid)) {
@@ -1416,13 +1428,13 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
                     .get(&n.fold_identifier())
                     .cloned()
                     .unwrap_or_default();
-                all.retain(|p| ctx.sees(&p.app_guid) && ctx.accessible(&p.app_guid, &p.id));
+                ctx.retain_accessible(&mut all, |p| (p.app_guid.as_str(), p.id.as_str()));
                 ctx.retain_live(&mut all, |p| p.id.as_str());
                 by_namespace(&all, |p| p.namespace.own.clone(), q.as_deref(), ctx)
             }
             ObjRef::Id(n) => {
                 let mut all = pages_by_number.get(n).cloned().unwrap_or_default();
-                all.retain(|p| ctx.sees(&p.app_guid) && ctx.accessible(&p.app_guid, &p.id));
+                ctx.retain_accessible(&mut all, |p| (p.app_guid.as_str(), p.id.as_str()));
                 ctx.retain_live(&mut all, |p| p.id.as_str());
                 (all, true)
             }

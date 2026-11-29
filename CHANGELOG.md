@@ -2895,9 +2895,13 @@ pack build).
     `Plan` table in a `TableRelation` and a `CalcFormula` (under `#pragma warning disable
     AL0602`). An alc probe shows the rule: in a `TableRelation` or `CalcFormula` another
     app's `Access = Internal` table is warning AL0602 only, so the reference stands; an
-    internal field there is an error (AL0161, AL0186), as is an internal `SourceTable`. The
-    object access filter no longer applies to those rows (`RefCtx::metadata`); the field
-    filter still does. `review_r17_metadata_access` holds the probe's shapes.
+    internal field there is an error (AL0161, AL0186), as is an internal `SourceTable`. And
+    alc takes the internal table only when no accessible table has the name: beside a public
+    twin it takes the public one, without AL0602 (Fable r18; probe `r18-calc-probe.sh` for
+    the `CalcFormula`). So on those rows (`RefCtx::metadata`) the object access filter falls
+    back to the internal tables only when it would leave none
+    (`RefCtx::retain_accessible`); the field filter is unchanged.
+    `review_r17_metadata_access` holds both shapes.
 - **AL system fields are fields.** The census after the moved-table fix showed two relations
   `"Reason Code".SystemId` turn from candidates into "names no field": the tables' field lists
   do not carry the system fields every table has. A reference to `SystemId`,
