@@ -157,9 +157,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Only routines that declare a `Rec` while their object has an implicit one gain a row and rename their bare
     operations' record (`Rec (implicit)` in finding text); ids gain `/rv/rec (implicit)`. The l2 features snapshot
     moves by the new field in every routine's `Debug` text and, in content, in one routine
-    (`ws-codeunit-rec`'s `ShadowVarCodeunit.OnRun`, which gains the row). That fixture's shape does not compile:
-    alc 18.0.41 refuses a local `Rec` in a `TableNo` codeunit's `OnRun` (AL0121, `Rec` is already defined), so
-    nothing there can shadow the implicit record; the row matches what `OnRun`'s `Rec` is.
+    (`ws-codeunit-rec`'s `ShadowVarCodeunit.OnRun`, which gained the row). That fixture did not compile: alc
+    18.0.41 refuses a local `Rec` in a `TableNo` codeunit's `OnRun` (AL0121, `Rec` is already defined). It is now
+    legal AL: the local `Rec` lives in a procedure, `CallOther`, that `OnRun` calls, and the resolver test of it
+    (`ws_codeunit_rec_local_var_shadows_implicit_table_no`) still asserts that `Rec.OtherProc()` binds to the
+    declared "Other Table". Re-mint licensed by the orchestrator 2026-11-29 for ENG-246: ws-codeunit-rec's fixture
+    made legal AL (alc 18.0.41), adds one routine (CallOther); additive, no stable id lost, no fingerprint moved.
+    `tests/ids-parent-baseline/record.json` gains that routine's one stable id (its schema-1 baseline bytes and
+    `mintedAt` kept; every other fixture's `findings` and `stableIds` compared equal to a fresh mint), and the
+    policy facts oracle's two `r0/ws-codeunit-rec` cases go from 7 routines to 8 (no other case moved).
   - A `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc: in its other routines `Rec` and bare record
     methods do not exist), so a `Rec` declared in another of its routines gets no reserved row. The implicit row
     its unshadowed routines are seeded with is older and is read by nothing there.

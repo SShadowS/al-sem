@@ -98,7 +98,8 @@ ws-codeunit-rec/src/Item.Table.al::0::Recalculate	b1ad6f0e2507998b
 ws-codeunit-rec/src/ItemRecalcCodeunit.Codeunit.al::0::OnRun	5da085e8d6a05e1c
 ws-codeunit-rec/src/NoTableNoCodeunit.Codeunit.al::0::OnRun	b9974d9e62fe6b7c
 ws-codeunit-rec/src/OtherTable.Table.al::0::OtherProc	1cf7c28b46eeeb3c
-ws-codeunit-rec/src/ShadowVarCodeunit.Codeunit.al::0::OnRun	b98afd296a9ee44c
+ws-codeunit-rec/src/ShadowVarCodeunit.Codeunit.al::0::OnRun	3917fb59307a6bf3
+ws-codeunit-rec/src/ShadowVarCodeunit.Codeunit.al::0::CallOther	7f1120a4344a1842
 ws-codeunit-rec/src/TestRunnerCodeunit.Codeunit.al::0::OnRun	f278c3adbf1aeb3a
 ws-combined/src/hub.al::0::FanOut	e9c0846f14f81c5f
 ws-combined/src/hub.al::0::StepA	4442934aa6f4428b
