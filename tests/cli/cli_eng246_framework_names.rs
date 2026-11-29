@@ -110,6 +110,11 @@ codeunit 50605 "S Cu"
         Rec.V := 1;
         Rec.Modify();
     end;
+
+    procedure SetV(var O: Record "S Other")
+    begin
+        O.Validate(V, 7);
+    end;
 }
 
 page 50602 "S Page"
@@ -159,6 +164,17 @@ page 50602 "S Page"
         Rec: Codeunit "S Fake";
     begin
         Rec.Modify();
+    end;
+
+    // Reported (d39): a local named Rec of another table, left dirty by a helper, is not the record the page
+    // writes after OnNewRecord.
+    trigger OnNewRecord(BelowxRec: Boolean)
+    var
+        Rec: Record "S Other";
+        Cu: Codeunit "S Cu";
+    begin
+        Rec.Get(1);
+        Cu.SetV(Rec);
     end;
 
     // Reported (d21): a page procedure's local named Rec of another table.
@@ -271,7 +287,7 @@ fn framework_names_bind_before_they_count() {
             ("d37-validate-without-persist", set(&["OnAfterGetRecord"])),
             (
                 "d39-record-left-dirty-across-chain",
-                set(&["DirtyLocalRec", "DirtyLocalRecNoSave"])
+                set(&["DirtyLocalRec", "DirtyLocalRecNoSave", "OnNewRecord"])
             ),
         ]
     );
