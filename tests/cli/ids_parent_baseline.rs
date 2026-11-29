@@ -80,6 +80,15 @@
 //! routines in `ws-d22`, `ws-d54` and `ws-d55`) was added to those three entries the same
 //! way, each time checked equal to a full mint's findings and stable ids for every fixture.
 //!
+//! Re-minted 2026-11-29 (TLS-169, licensed by the orchestrator) as a format-only
+//! change at `32cb77856+TLS-169`: 132 baselines moved to today's schema 2, and a
+//! named sample of 17 ([`SCHEMA1_SAMPLE`]) stays schema 1, so the suppression test
+//! still proves an old file suppresses. Every finding and stableId of all 231
+//! fixtures, and every baseline's fingerprints, were byte-identical (a script's
+//! comparison, kept in `/work/.al-sem/tools-notes/tls169/`). A full mint now
+//! changes only what moved. `parent_baseline_record_is_in_the_minters_format`
+//! fails first, with what to do, when `--update-baseline`'s format moves again.
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.
@@ -524,6 +533,91 @@ fn fingerprints_and_stable_ids_are_unchanged() {
         failures.len(),
         record.minted_at,
         failures.join("\n")
+    );
+}
+
+/// ⟨TLS-169⟩ The record's baselines are in the format a mint writes today: the
+/// [`SCHEMA1_SAMPLE`] fixtures in schema 1, every other one with the schema and
+/// top-level keys today's `--update-baseline` writes. When `--update-baseline`'s
+/// format moves, this fails first and says so: a full re-mint would otherwise
+/// rewrite every baseline and hide the change a licensed re-mint is about.
+///
+/// Mutation (2026-11-29): the record before TLS-169 (every baseline schema 1)
+/// put back -> "the record stores 132 baseline(s) in a format the minter no
+/// longer writes" (red); restored, green.
+#[test]
+fn parent_baseline_record_is_in_the_minters_format() {
+    on_big_stack(record_is_in_the_minters_format);
+}
+
+fn record_is_in_the_minters_format() {
+    if std::env::var(MINT_ENV).is_ok() {
+        return; // the record is being minted
+    }
+    let record = read_record();
+    let keys = |text: &str| -> (String, Vec<String>) {
+        let v: serde_json::Value = serde_json::from_str(text).expect("a baseline is JSON");
+        let mut k: Vec<String> = v.as_object().expect("an object").keys().cloned().collect();
+        k.sort();
+        (baseline_parts(text).0, k)
+    };
+    // Today's format: one `--update-baseline` on the first fixture outside the
+    // sample that has findings.
+    let (probe, _) = record
+        .fixtures
+        .iter()
+        .find(|(n, f)| f.baseline.is_some() && !SCHEMA1_SAMPLE.contains(&n.as_str()))
+        .expect("a fixture with findings outside the schema-1 sample");
+    let ws = repo_root()
+        .join("tests")
+        .join(probe.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let today = keys(&update_baseline_bytes(&ws));
+    let mut wrong = Vec::new();
+    let mut stale = 0;
+    for (name, f) in &record.fixtures {
+        let in_sample = SCHEMA1_SAMPLE.contains(&name.as_str());
+        let Some(text) = f.baseline.as_deref() else {
+            if in_sample {
+                wrong.push(format!("{name}: in the schema-1 sample, but no baseline"));
+            }
+            continue;
+        };
+        let stored = keys(text);
+        if in_sample {
+            if stored.0 != "1" {
+                wrong.push(format!(
+                    "{name}: in the schema-1 sample, stored as schema {}",
+                    stored.0
+                ));
+            }
+        } else if stored != today {
+            stale += 1;
+            if stale <= 3 {
+                wrong.push(format!(
+                    "{name}: stored schema {} with keys {:?}",
+                    stored.0, stored.1
+                ));
+            }
+        }
+    }
+    if stale > 0 {
+        wrong.insert(
+            0,
+            format!(
+                "the record stores {stale} baseline(s) in a format the minter no longer writes \
+                 (today: schema {} with keys {:?}). A full re-mint would rewrite them all and \
+                 hide what a licensed re-mint changes: re-mint once as its own format-only \
+                 commit, licensed, showing every finding and stableId unchanged (as TLS-169 \
+                 did), before any content re-mint",
+                today.0, today.1
+            ),
+        );
+    }
+    assert!(
+        wrong.is_empty(),
+        "the record (minted at {}) is not in the minter's format:\n{}",
+        record.minted_at,
+        wrong.join("\n")
     );
 }
 

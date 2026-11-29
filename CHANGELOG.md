@@ -102,6 +102,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MCP tools, which a script cannot call. Windows and online runs are ENG-234's, compared by diffing `RESULTS.tsv`.
 - No engine change; the suite does not build or run these apps.
 
+### Changed (TLS-169: the ids-parent record is stored in the minter's own format)
+
+- **The problem.** `tests/ids-parent-baseline/record.json` stored every fixture's baseline in
+  schema 1, while its minter (`IDS_PARENT_BASELINE_MINT`) writes today's schema 2. A full re-mint
+  therefore rewrote all 149 baselines and `mintedAt`, hiding the one change a licensed re-mint is
+  about; ENG-101 and ENG-246 each worked round it by editing the record by hand.
+- **The decision.** The record follows today's format, except a named sample that stays schema 1
+  on purpose: the suppression test is the proof that a user's old (pre-TLS-106) baseline still
+  suppresses, and the sample keeps that proof. 17 fixtures (the six cross-app ones and every 14th
+  other one with findings); the minter writes them from the same run's fingerprints in exactly the
+  bytes a schema-1 alsem wrote (all 149 stored schema-1 files were those bytes).
+- **The re-mint** (format-only, licensed by the orchestrator): a full mint at `32cb77856+TLS-169`,
+  compared with the committed record by a script (`/work/.al-sem/tools-notes/tls169/`): findings
+  and stableIds byte-identical for all 231 fixtures (498 findings, 1,580 stable ids), every
+  baseline's fingerprints identical, the 17 sample baselines byte-identical, 132 moved to schema 2.
+  `parent_minted_baselines_still_suppress_every_finding` passes on it.
+- **The guard.** `parent_baseline_record_is_in_the_minters_format` runs `--update-baseline` once and
+  fails, saying what to do, when the record's baselines are not in that format (the sample in
+  schema 1, the rest in today's schema and keys). Proof (2026-11-29): the record before TLS-169 put
+  back -> "the record stores 132 baseline(s) in a format the minter no longer writes" (red);
+  restored, green.
+
 ### Fixed (TLS-167: the engine child exits without freeing its model, so a shutdown keeps its report)
 
 - **The failure.** The ENG-139 + TLS-166 landing's cdo-gate (2026-11-28) passed `output_cdo`'s
