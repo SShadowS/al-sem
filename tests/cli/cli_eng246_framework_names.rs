@@ -505,6 +505,78 @@ fn a_bare_call_runs_on_the_implicit_record_not_a_declared_rec() {
     );
 }
 
+const TABLENO_SOURCE: &str = r#"table 50630 "R Main"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+table 50631 "R Log"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+table 50632 "R Other"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    trigger OnInsert()
+    var
+        L: Record "R Log";
+    begin
+        L.Insert();
+    end;
+}
+
+// In OnRun, Rec (and a bare Insert) is the record handed to Codeunit.Run, "R Main", not the global named Rec
+// (alc 18.0.41; the global is Rec only in the codeunit's other routines).
+codeunit 50633 "R Run Bare"
+{
+    TableNo = "R Main";
+
+    var
+        Rec: Record "R Other";
+
+    trigger OnRun()
+    begin
+        Insert(true);
+    end;
+}
+"#;
+
+/// ENG-246 (Fable r1 F6): the resolver binds a `TableNo` codeunit's `OnRun` `Rec`, and its bare record operations,
+/// to the `TableNo` record even beside a global named `Rec`: the effects are an insert into "R Main", never "R Other"'s
+/// trigger or its write into "R Log".
+#[test]
+fn a_tableno_on_run_rec_is_the_run_record_beside_a_global_rec() {
+    use al_sem::engine::l4::effect_query_cli::run_query_effects_pipeline;
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e2460000-0000-4000-8000-000000000251","name":"E246T","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/r.al"), TABLENO_SOURCE).unwrap();
+    let inputs = al_sem::program::inputs::WorkspaceInputs::read(&ws, &crate::fingerprint_needs());
+    let r = run_query_effects_pipeline(&inputs, "R Run Bare.OnRun", "t", true, true)
+        .expect("query effects runs");
+    assert_eq!(r.exit_code, 0, "{}", r.json_text);
+    assert!(
+        r.json_text.contains("R Main"),
+        "the insert is R Main's:\n{}",
+        r.json_text
+    );
+    assert!(
+        !r.json_text.contains("R Other") && !r.json_text.contains("R Log"),
+        "no trigger or write of the global's table:\n{}",
+        r.json_text
+    );
+}
+
 const RULES_SOURCE: &str = r#"table 50620 "H Other"
 {
     fields { field(1; K; Integer) { } field(2; V; Integer) { } }

@@ -888,7 +888,17 @@ pub fn infer_receiver_type(
 
     let lookup_lc: String = step2_lookup_key(receiver_lc);
 
-    match caller_scope_symbol(&lookup_lc, routine, object_globals) {
+    // ENG-246 (Fable r1 F6): in a `TableNo` codeunit's `OnRun`, `Rec` is the record handed to `Codeunit.Run` even
+    // when the codeunit declares a global `Rec` (alc 18.0.41: there `Rec.X` binds to the TableNo table, and a local
+    // `Rec` is AL0121); the global is `Rec` only in the codeunit's other routines.
+    let tableno_on_run = from_object.id.kind == ObjectKind::Codeunit
+        && from_object.table_no.is_some()
+        && routine.kind == al_syntax::ir::RoutineKind::Trigger
+        && routine.name.eq_fold_identifier("OnRun")
+        && lookup_lc == "rec";
+    let scope_globals: &[VarDecl] = if tableno_on_run { &[] } else { object_globals };
+
+    match caller_scope_symbol(&lookup_lc, routine, scope_globals) {
         // SAME-SCOPE malformed duplicate (T3 round-2 closer): the routine's
         // named-return binding collides with a param/local of the identical
         // name — never legal AL, so decline outright for this identifier
