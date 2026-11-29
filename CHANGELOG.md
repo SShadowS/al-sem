@@ -157,10 +157,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Only routines that declare a `Rec` while their object has an implicit one gain a row and rename their bare
     operations' record (`Rec (implicit)` in finding text); ids gain `/rv/rec (implicit)`. The l2 features snapshot
     moves by the new field in every routine's `Debug` text and, in content, in one routine
-    (`ws-codeunit-rec`'s `ShadowVarCodeunit.OnRun`, which gains the row).
+    (`ws-codeunit-rec`'s `ShadowVarCodeunit.OnRun`, which gains the row). That fixture's shape does not compile:
+    alc 18.0.41 refuses a local `Rec` in a `TableNo` codeunit's `OnRun` (AL0121, `Rec` is already defined), so
+    nothing there can shadow the implicit record; the row matches what `OnRun`'s `Rec` is.
+  - A `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc: in its other routines `Rec` and bare record
+    methods do not exist), so a `Rec` declared in another of its routines gets no reserved row. The implicit row
+    its unshadowed routines are seeded with is older and is read by nothing there.
   - A variable named `Rec` in an object with no implicit record (a global in a page without `SourceTable`, a
     codeunit without `TableNo`) no longer counts as the implicit record: it is a declared variable.
-  - `SUMMARY_SCHEMA` (impact) 19 → 20: a bare operation's site ident moves in shadowing routines. The analyze
+  - `SUMMARY_SCHEMA` (impact) 19 → 20, so cached impact summaries rebuild: a bare operation's site ident moves in
+    shadowing routines. The analyze
     dependency cache's version does not move (the cross-app model is built fresh; the IR cache is keyed by the
     binary).
 - **Readers checked (17, `tests/cli/cli_eng246_framework_names.rs` and two model-level tests).** Fixed: the

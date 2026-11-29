@@ -3765,9 +3765,15 @@ pub fn routine_features_partial(
                 Some(receiver.trim().trim_matches('"').fold_identifier())
             }
             // ENG-246: the implicit record under its own name (a reserved one when a declared `Rec` shadows it).
-            super::features::PCallee::Bare { .. } => {
+            // (Only where the object has one: elsewhere a bare call runs on no record, and the name is read by
+            // nothing.)
+            super::features::PCallee::Bare { .. }
+                if has_implicit_rec(obj, source_table_name)
+                    || routine.dataitem_source_table().is_some() =>
+            {
                 Some(implicit_rec_name(obj, routine, own_record_rec).fold_identifier())
             }
+            super::features::PCallee::Bare { .. } => Some("rec".to_string()),
             _ => None,
         };
         // Under `with R do`, a bare table-method call may run on R rather than `Rec`, and a
@@ -4180,7 +4186,17 @@ pub fn ir_record_variables(
     // already present.
     // ENG-246: seeded even when shadowed, under a reserved name then ([`implicit_rec_name`]): bare fields and bare
     // record methods still work on it (BC 28.4, tests/bc-probes/eng246-bare-rec).
-    if has_implicit_rec {
+    // A `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc 18.0.41: elsewhere `Rec` and bare record
+    // methods do not exist, and `OnRun` cannot declare a `Rec`, AL0121), so a `Rec` declared in another of its
+    // routines shadows nothing: no row is seeded for it. The rows the other, unshadowed routines get are older and
+    // read by nothing (no operation there can name them).
+    let tableno_outside_onrun = o.kind == ObjectKind::Codeunit
+        && routine.dataitem_source_table().is_none()
+        && !(routine.kind == al_syntax::ir::RoutineKind::Trigger
+            && routine.name.eq_fold_identifier("OnRun"));
+    if has_implicit_rec
+        && !(tableno_outside_onrun && shadows_implicit_rec(o, routine, own_record_rec, "Rec"))
+    {
         let name = implicit_rec_name(o, routine, own_record_rec);
         // A table (extension) PROCEDURE runs on the record it is called on, so its
         // `Rec` is as temporary as the caller's receiver: parameter-dependent on
@@ -5657,6 +5673,55 @@ table 50011 T
                 row("ClashParam", "Ret", Some("A"), false),
                 row("ClashLocal", "Ret", Some("A"), false),
                 row("RecReturn", "Rec", None, false),
+            ]
+        );
+    }
+
+    /// ENG-246: a shadowed implicit record keeps a row of its own under a reserved name (a table procedure with a
+    /// local `Rec`), but a `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc 18.0.41), so a procedure
+    /// of it that declares a `Rec` gets no extra row.
+    #[test]
+    fn a_shadowed_implicit_rec_keeps_a_row_only_where_it_exists() {
+        const SRC: &str = r#"
+table 50020 T
+{
+    fields { field(1; K; Integer) { } }
+    procedure Shadowed()
+    var
+        Rec: Record O;
+    begin
+    end;
+}
+codeunit 50021 C
+{
+    TableNo = T;
+    trigger OnRun()
+    begin
+    end;
+    procedure Shadowed()
+    var
+        Rec: Record O;
+    begin
+    end;
+}
+"#;
+        let file = al_syntax::parse(SRC);
+        let mut got: Vec<(String, String, bool)> = Vec::new();
+        for (oi, o) in file.objects.iter().enumerate() {
+            for r in &o.routines {
+                for v in super::ir_record_variables(&file, oi, r, "rid", Some("T")) {
+                    got.push((format!("{}.{}", o.name, r.name), v.name, v.is_implicit));
+                }
+            }
+        }
+        let row = |r: &str, n: &str, implicit: bool| (r.to_string(), n.to_string(), implicit);
+        assert_eq!(
+            got,
+            vec![
+                row("T.Shadowed", "Rec", false),
+                row("T.Shadowed", "Rec (implicit)", true),
+                row("C.OnRun", "Rec", true),
+                row("C.Shadowed", "Rec", false),
             ]
         );
     }
