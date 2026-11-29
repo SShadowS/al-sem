@@ -668,3 +668,96 @@ fn explain_rules_bind_a_bare_check_to_the_implicit_record() {
     );
     assert!(got.iter().all(|t| t == "H Main"), "{got:?}\n{v}");
 }
+
+const FIELDERROR_SOURCE: &str = r#"table 50650 "E T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 50651 "E Fake"
+{
+    procedure FieldError()
+    begin
+    end;
+}
+
+codeunit 50652 "E Caller"
+{
+    // A local named Rec of a codeunit type: its FieldError is that codeunit's procedure, which raises nothing.
+    procedure ShadowFieldError()
+    var
+        Rec: Codeunit "E Fake";
+    begin
+        Rec.FieldError();
+    end;
+
+    // The control: FieldError on a record raises an error.
+    procedure RealFieldError()
+    var
+        Rec: Record "E T";
+    begin
+        Rec.FieldError(K);
+    end;
+}
+"#;
+
+fn alsem_json(cwd: &Path, args: &[&str]) -> serde_json::Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(args)
+        .current_dir(cwd)
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{args:?}: {e}; stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+/// ENG-246 (Fable r1 F11): `Rec.FieldError` is a raising record method only when `Rec` is a record; a declared `Rec`
+/// of a codeunit type with its own `FieldError` procedure is an ordinary call (`prove … throws-error`).
+#[test]
+fn field_error_raises_only_on_a_record_named_rec() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e2460000-0000-4000-8000-000000000253","name":"E246E","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/e.al"), FIELDERROR_SOURCE).unwrap();
+    let inv = alsem_json(
+        t.path(),
+        &["fingerprint", "ws", "--inventory-only", "--format", "json"],
+    );
+    let id_of = |name: &str| -> String {
+        inv["payload"]["routineInventory"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["routineName"] == name)
+            .unwrap_or_else(|| panic!("precondition: routine {name} is in the inventory"))["stableRoutineId"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let answer = |name: &str| -> serde_json::Value {
+        alsem_json(
+            t.path(),
+            &[
+                "prove",
+                "ws",
+                &id_of(name),
+                "throws-error",
+                "--deterministic",
+            ],
+        )["payload"]["result"]["answer"]
+            .clone()
+    };
+    assert_eq!(answer("RealFieldError"), "yes", "the control");
+    assert_eq!(answer("ShadowFieldError"), "no");
+}
