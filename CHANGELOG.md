@@ -182,6 +182,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `implicit-rec` binding, a codeunit-typed local `Rec` (no record receiver), a local `Rec` on a temporary page
   (d33, table-event edges). No reachable shape: FieldError, the resolver's singletons, transpiled `this.Rec`.
   One red proof per reader (restore the name match, watch the row fail).
+- **CDO (pinned `bc3ccb18`, `cdo-before-after` ENG-179's 40f5a5c4 against 62205e83): nothing moved.** Both
+  scopes keep every finding and every fingerprint (2,138 and 31,244; 0 added, 0 removed), and the call graph and
+  the census are unchanged: no CDO routine has a shadowed framework name where the binding changes an answer.
 
 ### Fixed (TLS-167: the engine child exits without freeing its model, so a shutdown keeps its report)
 
