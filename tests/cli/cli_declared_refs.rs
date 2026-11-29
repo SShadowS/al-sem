@@ -2255,9 +2255,15 @@ fn answers(
 /// `review_r17_metadata_access` fails (the `TableRelation` `R` has no row);
 /// reverted, passes.
 /// DISCRIMINATION P67 (Fable r18: an accessible table of the name wins in a
-/// metadata row): break: `RefCtx::retain_accessible` falls back to every
-/// visible table on such a row: `review_r17_metadata_access` fails (the
-/// public twin's `R` has no row); reverted, passes.
+/// metadata row): break: the access filter (then `RefCtx::retain_accessible`)
+/// falls back to every visible table on such a row:
+/// `review_r17_metadata_access` fails (the public twin's `R` has no row);
+/// reverted, passes.
+/// DISCRIMINATION P68 (Fable r19: access first, then the namespace tiers):
+/// break: `RefCtx::pick_accessible` falls back to the internal tables only
+/// when no accessible table of the name exists, reachable or not:
+/// `review_r17_metadata_access` fails (without `using NsB` the internal
+/// table's `R` has no row); reverted, passes.
 #[test]
 fn generated_workspaces_keep_the_invariants() {
     let mut g = Gen::default();
@@ -4897,6 +4903,54 @@ fn review_r17_metadata_access() {
     assert!(
         by_holder(&p).is_empty(),
         "the internal table is not named beside an accessible one: {p}"
+    );
+
+    // Fable r19 (`adv-r19/rel-nousing.al`, `calc-twin.al`) and
+    // `r19-tier-probe.sh`: without `using NsB` the public twin is out of
+    // reach, so alc binds the internal `Ws."Acc T"` (AL0602) in both a
+    // `TableRelation` and a `CalcFormula`. A public twin in the global
+    // namespace, which the file reaches, wins over the internal one in the
+    // file's own namespace (no AL0602): access first, then the tiers.
+    let rc = "table 50110 W\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; R; Code[20]) { TableRelation = \"Acc T\".Code; }\n        field(4; C; Code[20]) { FieldClass = FlowField; CalcFormula = lookup(\"Acc T\".Code where(Code = field(Code))); }\n    }\n    keys { key(PK; Code) { } }\n}\n";
+    let dep = |g: &'static str, n: &'static str, s: &str| -> R16Dep<'static> {
+        (g, n, vec![("src/d.al", s.to_string())], String::new())
+    };
+    let nousing = format!("namespace Ws;\n{rc}");
+    let d = r16_ws(
+        &[("w.al", &nousing)],
+        &[dep(A, "AccA", a_src), dep(B, "AccB", b_src)],
+    );
+    let p = touches(d.path(), &format!("{A}/table/50100"), "Code", &[]);
+    let got = by_holder(&p);
+    for h in ["R", "C"] {
+        assert!(
+            got.contains(&(h.to_string(), String::new())),
+            "no using: the internal table binds in {h}: {got:?} {p}"
+        );
+    }
+    let p = touches(d.path(), &format!("{B}/table/50101"), "Code", &[]);
+    assert!(
+        by_holder(&p).is_empty(),
+        "no using: the public twin is out of reach: {p}"
+    );
+    const G: &str = "9c9c9c9c-0000-4000-8000-000000000019";
+    let g_src = "table 50102 \"Acc T\"\n{\n    fields { field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n";
+    let d = r16_ws(
+        &[("w.al", &nousing)],
+        &[dep(A, "AccA", a_src), dep(G, "AccG", g_src)],
+    );
+    let p = touches(d.path(), &format!("{G}/table/50102"), "Code", &[]);
+    let got = by_holder(&p);
+    for h in ["R", "C"] {
+        assert!(
+            got.contains(&(h.to_string(), String::new())),
+            "a global public twin wins in {h}: {got:?} {p}"
+        );
+    }
+    let p = touches(d.path(), &format!("{A}/table/50100"), "Code", &[]);
+    assert!(
+        by_holder(&p).is_empty(),
+        "a global public twin: the internal table is not named: {p}"
     );
 }
 

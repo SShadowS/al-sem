@@ -2898,10 +2898,15 @@ pack build).
     internal field there is an error (AL0161, AL0186), as is an internal `SourceTable`. And
     alc takes the internal table only when no accessible table has the name: beside a public
     twin it takes the public one, without AL0602 (Fable r18; probe `r18-calc-probe.sh` for
-    the `CalcFormula`). So on those rows (`RefCtx::metadata`) the object access filter falls
-    back to the internal tables only when it would leave none
-    (`RefCtx::retain_accessible`); the field filter is unchanged.
-    `review_r17_metadata_access` holds both shapes.
+    the `CalcFormula`). The order matters (Fable r19; probe `r19-tier-probe.sh`): alc
+    picks among the accessible tables the file reaches, by the namespace tiers, and takes an
+    internal one only when that picks nothing. A public twin in an unreached namespace (no
+    `using`) hides nothing, so the internal table binds (AL0602); a public twin in the
+    global namespace beats an internal one in the file's own. So on those rows
+    (`RefCtx::metadata`) `RefCtx::pick_accessible` runs the gone rule and the tiers over the
+    accessible tables, then over the internal ones only when the first pass leaves none;
+    every table and page lookup uses it, and the field filter is unchanged.
+    `review_r17_metadata_access` holds the twin, no-`using` and global shapes.
 - **AL system fields are fields.** The census after the moved-table fix showed two relations
   `"Reason Code".SystemId` turn from candidates into "names no field": the tables' field lists
   do not carry the system fields every table has. A reference to `SystemId`,

@@ -195,9 +195,9 @@ struct RefCtx<'a> {
     obj: &'a str,
     /// The row is a `TableRelation` or `CalcFormula`: there alc names an
     /// `Access = Internal` table of another app with warning AL0602 when no
-    /// accessible table has the name (r17 census; probe `r17-meta-probe.sh`),
-    /// and the accessible one when there is one (Fable r18,
-    /// `r18-calc-probe.sh`; [`RefCtx::retain_accessible`]). An internal field
+    /// accessible table the file reaches has the name (r17 census; probe
+    /// `r17-meta-probe.sh`), and the accessible one when there is one (Fable
+    /// r18, r19; [`RefCtx::pick_accessible`]). An internal field
     /// there is still an error (AL0161 / AL0186).
     metadata: bool,
 }
@@ -226,17 +226,30 @@ impl RefCtx<'_> {
             .is_none_or(|s| s.object_accessible(self.app, owner, id))
     }
 
-    /// Keep the visible objects of `all` the referrer may access. In a
-    /// `TableRelation` or `CalcFormula` ([`RefCtx::metadata`]) alc falls back
-    /// to the internal ones (warning AL0602) only when no accessible object
-    /// has the name; an accessible one always wins (Fable r18; probes
-    /// `r17-meta-probe.sh`, `r18-calc-probe.sh`).
-    fn retain_accessible<T>(&self, all: &mut Vec<T>, of: impl Fn(&T) -> (&str, &str)) {
-        all.retain(|x| self.sees(of(x).0));
-        if self.metadata && all.iter().all(|x| !self.accessible(of(x).0, of(x).1)) {
-            return;
+    /// `pick` (the gone rule and the namespace tiers) over the visible
+    /// objects of `all` the referrer may access. In a `TableRelation` or
+    /// `CalcFormula` ([`RefCtx::metadata`]), when that picks nothing, `pick`
+    /// over the internal ones (alc's warning AL0602). An accessible object in
+    /// any tier the file reaches beats an internal one in a nearer tier, and
+    /// an accessible one the file cannot reach hides nothing (Fable r18, r19;
+    /// probes `r17-meta-probe.sh`, `r18-calc-probe.sh`, `r19-tier-probe.sh`).
+    fn pick_accessible<T: Copy>(
+        &self,
+        all: &[T],
+        of: impl Fn(&T) -> (&str, &str),
+        pick: impl Fn(Vec<T>) -> (Vec<T>, bool),
+    ) -> (Vec<T>, bool) {
+        let (open, internal): (Vec<T>, Vec<T>) = all
+            .iter()
+            .copied()
+            .filter(|x| self.sees(of(x).0))
+            .partition(|x| self.accessible(of(x).0, of(x).1));
+        let (kept, certain) = pick(open);
+        if kept.is_empty() && self.metadata && !internal.is_empty() {
+            let (kept, also) = pick(internal);
+            return (kept, certain && also);
         }
-        all.retain(|x| self.accessible(of(x).0, of(x).1));
+        (kept, certain)
     }
 
     /// Code here may name field `f` (Fable r16): `Internal` within its app
@@ -673,25 +686,35 @@ impl<'m> Tables<'m> {
     fn lookup(&self, r: &ObjRef, ctx: RefCtx<'_>) -> Lookup<'m> {
         let hits: Vec<&'m ModelTable> = match r {
             ObjRef::Name(n, q) => {
-                let mut all = self
+                let all = self
                     .by_name
                     .get(&n.fold_identifier())
                     .cloned()
                     .unwrap_or_default();
-                ctx.retain_accessible(&mut all, |t| (t.app_guid.as_str(), t.id.as_str()));
-                ctx.retain_live(&mut all, |t| t.id.as_str());
-                let (kept, certain) =
-                    by_namespace(&all, |t| self.namespace_of(t), q.as_deref(), ctx);
+                let (kept, certain) = ctx.pick_accessible(
+                    &all,
+                    |t| (t.app_guid.as_str(), t.id.as_str()),
+                    |mut v| {
+                        ctx.retain_live(&mut v, |t| t.id.as_str());
+                        by_namespace(&v, |t| self.namespace_of(t), q.as_deref(), ctx)
+                    },
+                );
                 if !certain && !kept.is_empty() {
                     return Lookup::Unchecked(kept);
                 }
                 kept
             }
             ObjRef::Id(n) => {
-                let mut all = self.by_number.get(n).cloned().unwrap_or_default();
-                ctx.retain_accessible(&mut all, |t| (t.app_guid.as_str(), t.id.as_str()));
-                ctx.retain_live(&mut all, |t| t.id.as_str());
-                all
+                let all = self.by_number.get(n).cloned().unwrap_or_default();
+                ctx.pick_accessible(
+                    &all,
+                    |t| (t.app_guid.as_str(), t.id.as_str()),
+                    |mut v| {
+                        ctx.retain_live(&mut v, |t| t.id.as_str());
+                        (v, true)
+                    },
+                )
+                .0
             }
             ObjRef::Unread(_) => Vec::new(),
         };
@@ -704,14 +727,20 @@ impl<'m> Tables<'m> {
             [one] => Lookup::One(one),
             [] => match r {
                 ObjRef::Name(n, _) => {
-                    let mut stubs: Vec<&'m ModelTable> = self
+                    let stubs: Vec<&'m ModelTable> = self
                         .stubs_by_name
                         .get(&n.fold_identifier())
                         .into_iter()
                         .flatten()
                         .copied()
                         .collect();
-                    ctx.retain_accessible(&mut stubs, |s| (s.app_guid.as_str(), s.id.as_str()));
+                    let stubs = ctx
+                        .pick_accessible(
+                            &stubs,
+                            |s| (s.app_guid.as_str(), s.id.as_str()),
+                            |v| (v, true),
+                        )
+                        .0;
                     if stubs.is_empty() {
                         Lookup::None(r.clone())
                     } else if stubs.iter().any(|s| !ctx.sees_directly(&s.app_guid)) {
@@ -1424,19 +1453,29 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
     let find_page = |r: &ObjRef, ctx: RefCtx<'_>| -> Result<(&ModelObject, bool), DeclCandidate> {
         let (found, certain): (Vec<&ModelObject>, bool) = match r {
             ObjRef::Name(n, q) => {
-                let mut all = pages_by_name
+                let all = pages_by_name
                     .get(&n.fold_identifier())
                     .cloned()
                     .unwrap_or_default();
-                ctx.retain_accessible(&mut all, |p| (p.app_guid.as_str(), p.id.as_str()));
-                ctx.retain_live(&mut all, |p| p.id.as_str());
-                by_namespace(&all, |p| p.namespace.own.clone(), q.as_deref(), ctx)
+                ctx.pick_accessible(
+                    &all,
+                    |p| (p.app_guid.as_str(), p.id.as_str()),
+                    |mut v| {
+                        ctx.retain_live(&mut v, |p| p.id.as_str());
+                        by_namespace(&v, |p| p.namespace.own.clone(), q.as_deref(), ctx)
+                    },
+                )
             }
             ObjRef::Id(n) => {
-                let mut all = pages_by_number.get(n).cloned().unwrap_or_default();
-                ctx.retain_accessible(&mut all, |p| (p.app_guid.as_str(), p.id.as_str()));
-                ctx.retain_live(&mut all, |p| p.id.as_str());
-                (all, true)
+                let all = pages_by_number.get(n).cloned().unwrap_or_default();
+                ctx.pick_accessible(
+                    &all,
+                    |p| (p.app_guid.as_str(), p.id.as_str()),
+                    |mut v| {
+                        ctx.retain_live(&mut v, |p| p.id.as_str());
+                        (v, true)
+                    },
+                )
             }
             ObjRef::Unread(_) => (Vec::new(), true),
         };
