@@ -19,9 +19,10 @@ Not yet run on Windows or online (ENG-234).
   tests of the same codeunit (`Set02` inserts row 990 and passes; `Set03` finds it), and not to the next codeunit
   (`Wtx15` commits row 1 in 71675; 71679, run after it, inserts row 1 with no duplicate error). A red test's own
   uncommitted writes are rolled back by its error. So every test that commits uses keys no other test of its codeunit
-  depends on, except where a later test reads them on purpose (`Wtx16`, and `Wtx17`-`Run15` after it, run on the
+  depends on, except where a later test reads them on purpose (`Wtx16` and every 71675 test after `Wtx15` run on the
   table holding `Wtx15`'s row 1, which `Wtx16` reports finding); the three exports pass over the committed rows but
-  trace none of them.
+  trace none of them. A second run of the same publish found none of the first run's committed keys (no duplicate
+  key error, identical results): the runner undoes the commits when each codeunit ends.
 - **TransactionModel:** no test sets one (the AL default). What that gives under this runner is the isolation above.
 - **DisableWriteInsideTryFunctions: on.** `Set01`: an `Insert` inside a `[TryFunction]` raises "Call to the function
   'INSERT' is not allowed inside the call to 'RootMethodScope' when it is used as a TryFunction." out of the call: the
@@ -108,7 +109,8 @@ static form is a silent `false` (no error; only `OnInitXmlPort` runs), while the
 checked export traps its errors, is not refused under a pending write and commits nothing (ENG-59). `currXMLport`'s
 `Skip`, `Break` and `Quit` end the trigger they are called in without an error. Measured in `OnBeforeInsertRecord` of
 an import only: the other XMLport triggers, a helper's call and an export are not run here, and stay open on ENG-74.
-The engine today ends a path only at `CurrReport.Quit` (`src/program/body/ir_walk.rs`, `currreport-quit`), so it reads
+Of these calls the engine today ends a path only at `CurrReport.Quit` (`src/program/body/ir_walk.rs`, `currreport-quit`,
+beside `exit`, `break` and a proven `Error`), so it reads
 every `currXMLport` call as an ordinary call that returns.
 
 ## ENG-74: `CurrReport.Skip` / `Break` / `Quit` (`src/Eng74.al`)
@@ -152,10 +154,11 @@ trigger) without an error; code after them is unreachable on that path. `Quit` a
 `OnPostDataItem` still runs; a nested item broken on its own runs again for its parent's next row); `Skip` ends the
 current trigger and, on a parent row, that row's nested items (ENG-74). Outside a running report each of the three
 raised an error here (`R13`-`R13c`, a CLR "unimplemented method" error), so on this image the code after them did not
-run on that path either; whether that error is the Linux image's form is ENG-234's to confirm on Windows. The engine
-today ends a path at `CurrReport.Quit` only, by the name `CurrReport` alone (`src/program/body/ir_walk.rs`,
-`currreport-quit`); that name can be shadowed by a local or a parameter of a codeunit type (`R21`;
-`../eng232-currreport/MEASURED.md`), and then `CurrReport.Quit()` is an ordinary call that ends nothing (measured for
-`Skip`; the shadowed `Quit` is the same call shape, compiled, not run).
+run on that path either; whether that error is the Linux image's form is ENG-234's to confirm on Windows. Of these
+three calls the engine today ends a path at `CurrReport.Quit` only, by the name `CurrReport` alone
+(`src/program/body/ir_walk.rs`, `currreport-quit`); that name can be shadowed by a local or a parameter of a codeunit
+type (`R21`; `../eng232-currreport/MEASURED.md`, both compiled with `Skip`, `Break` and `Quit`), and then
+`CurrReport.Quit()` is an ordinary call that ends nothing (run for the local's `Skip`; the shadowed `Quit` is the same
+call shape, compiled, not run). The engine's name-only reading is ENG-246.
 
 Scope: one session, one shape each, the shapes named above.
