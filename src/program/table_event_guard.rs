@@ -315,14 +315,11 @@ pub fn receiver_declared_temporary(
     page_source_table_temporary: bool,
 ) -> bool {
     let name = crate::program::body::node_util::strip_quotes(receiver.trim()).replace("\"\"", "\"");
-    // ENG-246: a bare record operation's receiver where a declared `Rec` shadows the implicit record: the implicit
-    // record's reserved name, declared by nothing in the routine (`ir_walk::implicit_rec_suffix`).
-    if crate::program::body::ir_walk::is_reserved_implicit_rec_name(&name) {
-        return page_source_table_temporary;
-    }
-    if name.contains('.') || name.contains('(') {
+    if name.contains('.') {
         return false;
     }
+    // A declaration decides first (ENG-246, Fable r1 F10: a variable may be named `"Rec (implicit)"`, or any quoted
+    // name with brackets, and alc compiles it).
     if let Some(p) = routine
         .params
         .iter()
@@ -346,7 +343,17 @@ pub fn receiver_declared_temporary(
     if let Some(v) = globals.iter().find(|v| v.name.eq_fold_identifier(&name)) {
         return v.temporary || v.ty.as_deref().is_some_and(ends_with_temporary);
     }
-    page_source_table_temporary && name.eq_fold_identifier("rec")
+    // ENG-246: a bare record operation's receiver where a declared `Rec` shadows the implicit record: the implicit
+    // record's reserved name, which no declaration of the routine has (`ir_walk::implicit_rec_suffix`).
+    if crate::program::body::ir_walk::is_reserved_implicit_rec_name(&name) {
+        return page_source_table_temporary;
+    }
+    if name.contains('(') {
+        return false;
+    }
+    // An undeclared `Rec` or `xRec` of a temporary page (Fable r1 F12: `xRec` too, as `record_types` marks it).
+    page_source_table_temporary
+        && (name.eq_fold_identifier("rec") || name.eq_fold_identifier("xrec"))
 }
 
 /// Whether object `o` is a page declared `SourceTableTemporary = true`: its
@@ -510,6 +517,26 @@ mod tests {
         assert!(!t("Rec"));
         assert!(receiver_declared_temporary("Rec", r, &o.globals, true));
         assert!(!t("P.Field"));
+        // ENG-246 (Fable r1 F10, F12): a declaration decides before the reserved implicit name and the bracket
+        // check (alc compiles a variable named `"Rec (implicit)"`); an undeclared `xRec` of a temporary page is as
+        // temporary as its `Rec`.
+        let src2 = "codeunit 50101 Y\n{\n    procedure S()\n    var\n        \"Rec (implicit)\": Record Customer;\n        \"Item (Temp)\": Record Item temporary;\n    begin\n    end;\n}\n";
+        let f2 = al_syntax::parse(src2);
+        let (o2, r2) = (&f2.objects[0], &f2.objects[0].routines[0]);
+        assert!(!receiver_declared_temporary(
+            "\"Rec (implicit)\"",
+            r2,
+            &o2.globals,
+            true
+        ));
+        assert!(receiver_declared_temporary(
+            "\"Item (Temp)\"",
+            r2,
+            &o2.globals,
+            false
+        ));
+        assert!(receiver_declared_temporary("xRec", r2, &o2.globals, true));
+        assert!(!receiver_declared_temporary("xRec", r2, &o2.globals, false));
     }
 
     /// The model's table-event edges (`program_calls::table_events`): none
