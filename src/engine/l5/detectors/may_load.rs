@@ -84,9 +84,49 @@ pub(crate) fn record_may_be_loaded_at(
     ctx: &DetectorContext,
     op: &ModelRecordOperation,
 ) -> bool {
-    let Some(tree) = routine.statement_tree.as_deref() else {
+    let Some(w) = walk_to(routine, ctx, op) else {
         return true;
     };
+    if w.gave_up {
+        return true;
+    }
+    // A load or call on a tracked record the tree does not hold: the walk saw only part of the
+    // routine (Fable r1: a `case` pattern is no leaf).
+    let unseen_op = routine
+        .record_operations
+        .iter()
+        .any(|o| !w.seen.contains(o.id.as_str()) && w.op_effect(o).is_some());
+    let unseen_call = routine
+        .call_sites
+        .iter()
+        .any(|c| !w.seen.contains(c.id.as_str()) && w.vars.iter().any(|v| w.call_may_load(c, v)));
+    if unseen_op || unseen_call {
+        return true;
+    }
+    // Not reached: the operation is not in the tree, or only on a path that has ended.
+    w.at_target.is_none_or(|s| s[0])
+}
+
+/// Whether `op` never runs: the walk found it only on paths that have ended (after an `exit`, a
+/// terminating `Error`, a constant condition's other branch). Not for an operation the tree does
+/// not hold, nor when the walk gave up (sol r2 on ENG-179: an unreachable read was reported).
+pub(crate) fn op_never_runs(
+    routine: &ModelRoutine,
+    ctx: &DetectorContext,
+    op: &ModelRecordOperation,
+) -> bool {
+    walk_to(routine, ctx, op)
+        .is_some_and(|w| !w.gave_up && w.at_target.is_none() && w.seen.contains(op.id.as_str()))
+}
+
+/// The walk over `routine`'s statement tree tracking `op`'s record and every variable copied into
+/// it, to `op` (the state where it runs). `None` with no tree.
+fn walk_to<'a>(
+    routine: &'a ModelRoutine,
+    ctx: &'a DetectorContext<'a>,
+    op: &'a ModelRecordOperation,
+) -> Option<Walk<'a>> {
+    let tree = routine.statement_tree.as_deref()?;
     let target = op.record_variable_name.fold_identifier();
     // The tracked variables: the target, then (closing over whole-variable copies) every variable
     // copied into a tracked one.
@@ -144,24 +184,7 @@ pub(crate) fn record_may_be_loaded_at(
         branch: None,
     };
     w.node(tree, Some(entry), 0);
-    if w.gave_up {
-        return true;
-    }
-    // A load or call on a tracked record the tree does not hold: the walk saw only part of the
-    // routine (Fable r1: a `case` pattern is no leaf).
-    let unseen_op = routine
-        .record_operations
-        .iter()
-        .any(|o| !w.seen.contains(o.id.as_str()) && w.op_effect(o).is_some());
-    let unseen_call = routine
-        .call_sites
-        .iter()
-        .any(|c| !w.seen.contains(c.id.as_str()) && w.vars.iter().any(|v| w.call_may_load(c, v)));
-    if unseen_op || unseen_call {
-        return true;
-    }
-    // Not reached: the operation is not in the tree, or only on a path that has ended.
-    w.at_target.is_none_or(|s| s[0])
+    Some(w)
 }
 
 #[derive(Default)]
@@ -424,46 +447,9 @@ impl<'a> Walk<'a> {
             .flatten()
     }
 
-    /// Whether the call may leave the record `v` (lowercased) loaded: it loads it
-    /// (`GetBySystemId` on it, a by-var loader), runs on it (a procedure, a resolved routine,
-    /// called ON the record: a table procedure works on the caller's record, Fable r1; never a
-    /// platform method, Fable r2), or is handed it other than by a
-    /// resolved by-value parameter (`Clear` leaves a well-defined state, as `Init`; a by-var out
-    /// parameter, `GetCriterion(Edited)`, the callee's, unknown).
+    /// [`call_may_load`] with this walk's context.
     fn call_may_load(&self, cs: &PCallSite, v: &str) -> bool {
-        let named = |t: &str| {
-            crate::record_ops::receiver_key_text(t)
-                .trim_matches('"')
-                .fold_identifier()
-                == v
-        };
-        // A procedure (a resolved routine) called ON the record; a platform method such as
-        // `SetRecFilter` resolves to no routine and loads nothing (Fable r2).
-        if let PCallee::Member { receiver, .. } = &cs.callee
-            && named(receiver)
-            && self.ctx.resolved_call_edge_by_callsite.contains_key(&cs.id)
-        {
-            return true;
-        }
-        if cs.argument_texts.iter().any(|a| named(a)) {
-            let upgraded = self.ctx.upgraded_bindings_by_callsite.get(&cs.id);
-            let mut bound = false;
-            for (i, b) in cs.argument_bindings.iter().enumerate() {
-                if b.source_variable_name.as_deref() != Some(v) {
-                    continue;
-                }
-                bound = true;
-                match upgraded.and_then(|u| u.get(i)) {
-                    Some(up)
-                        if up.binding_resolution == "resolved" && !up.callee_parameter_is_var => {}
-                    _ => return true,
-                }
-            }
-            if !bound {
-                return true;
-            }
-        }
-        call_site_loads(self.ctx, cs, v)
+        call_may_load(self.ctx, cs, v)
     }
 
     /// The assignment at `pos` (one row per value it may take: ENG-175's conditional leaves).
@@ -543,4 +529,47 @@ impl<'a> Walk<'a> {
         }
         join(after, &frame.breaks)
     }
+}
+
+/// Whether the call may leave the record `v` (lowercased) loaded: it loads it
+/// (`GetBySystemId` on it, a by-var loader, a table procedure that loads its `Rec`), runs on it
+/// (a procedure, a resolved routine, called ON the record: a table procedure works on the
+/// caller's record, Fable r1; never a platform method, Fable r2), or is handed it other than by
+/// a resolved by-value parameter (`Clear` leaves a well-defined state, as `Init`; a by-var out
+/// parameter, `GetCriterion(Edited)`, the callee's, unknown). Shared with the object-wide
+/// global rule ([`super::record_loaded::GlobalLoads`], ENG-179).
+pub(crate) fn call_may_load(ctx: &DetectorContext, cs: &PCallSite, v: &str) -> bool {
+    let named = |t: &str| {
+        crate::record_ops::receiver_key_text(t)
+            .trim_matches('"')
+            .fold_identifier()
+            == v
+    };
+    // A procedure (a resolved routine) called ON the record; a platform method such as
+    // `SetRecFilter` resolves to no routine and loads nothing (Fable r2). In dependency code a
+    // call with no edge may be either: `call_site_loads` below says so (ENG-184 (a)).
+    if let PCallee::Member { receiver, .. } = &cs.callee
+        && named(receiver)
+        && ctx.resolved_call_edge_by_callsite.contains_key(&cs.id)
+    {
+        return true;
+    }
+    if cs.argument_texts.iter().any(|a| named(a)) {
+        let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
+        let mut bound = false;
+        for (i, b) in cs.argument_bindings.iter().enumerate() {
+            if b.source_variable_name.as_deref() != Some(v) {
+                continue;
+            }
+            bound = true;
+            match upgraded.and_then(|u| u.get(i)) {
+                Some(up) if up.binding_resolution == "resolved" && !up.callee_parameter_is_var => {}
+                _ => return true,
+            }
+        }
+        if !bound {
+            return true;
+        }
+    }
+    call_site_loads(ctx, cs, v)
 }

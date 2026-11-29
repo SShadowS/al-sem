@@ -222,6 +222,7 @@ mod cli_caller_owned_rec;
 mod cli_commit_sites_up_chain;
 mod cli_d11_load_paths;
 mod cli_d19_dependency_interface;
+mod cli_d21_record_loaded;
 mod cli_d22_inline_suppression;
 mod cli_d35_unknown_commit;
 mod cli_d39_dependency_page;

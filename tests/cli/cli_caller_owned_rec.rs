@@ -27,8 +27,12 @@
 //! - Fail closed: a named return `Rec` (`ProcNamedReturn`) is not the receiver.
 //! - Controls: a local record in a table (`ProcLocal`) and in a codeunit
 //!   (`LocalControl`), and the page copies of #272's reader shapes (`O Card`),
-//!   which keep the d37 helper walk and d11 helper load on an implicit `Rec`
-//!   covered now that the table copies in `ws-readers` no longer fire.
+//!   which keep the d37 helper walk on an implicit `Rec` covered now that the
+//!   table copies in `ws-readers` no longer fire. ENG-179: d11 skips a page
+//!   procedure's `Rec` too (the page's own record, `detectors::record_loaded`),
+//!   so its helper-load controls are local records in `O D11 Controls`
+//!   (`D11LocalByValue`: a by-value helper's load is its own copy's;
+//!   `D11LocalOrder`: a load after the `Modify` comes too late).
 //!
 //! `ProcShadow` (a local `Rec: Record`) and `ProcShadowRecRef` (a local
 //! `Rec: RecordRef`) fire, but they do NOT guard the flag: a declared `Rec` gets no
@@ -91,21 +95,14 @@ fn owned_rows() -> Vec<String> {
 #[test]
 fn table_receiver_rec_is_caller_owned() {
     let mut expected = vec![
-        "d11 | O Card | D11ByValue | L193",
-        "d11 | O Card | D11Order | L199",
-        "d11 | O Card | D37Arity | L164",
-        "d11 | O Card | D37ByValue | L150",
-        "d11 | O Card | D37NoPersist | L143",
-        "d11 | O Card | D37Order | L179",
-        "d11 | O Card | D37Persists | L136",
-        "d11 | O Card | D37Unresolved | L157",
-        "d11 | O Card | D37WrongVar | L171",
         "d11 | O Cust | ProcLocal | L67",
         "d11 | O Cust | ProcLocal | L68",
         "d11 | O Cust | ProcNamedReturn | L61",
         "d11 | O Cust | ProcShadow | L55",
         "d11 | O Cust | ProcShadow | L56",
         "d11 | O Cust | ProcShadowRecRef | L75",
+        "d11 | O D11 Controls | D11LocalByValue | L275",
+        "d11 | O D11 Controls | D11LocalOrder | L283",
         "d11 | O H | LocalControl | L234",
         "d11 | O H | LocalControl | L235",
         "d11 | O Repl | ProcAssignThenModify | L248",

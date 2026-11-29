@@ -2033,6 +2033,120 @@ by Fable).
   leftovers card (`--routes`, per-route literal check, an isolated event's own commit, Windows
   confirmation, `case` labels in the control-flow tree).
 
+### Fixed (ENG-179: d11 and d21 share one "does this record need a load here?" answer; d21's default-scope findings were nearly all false)
+
+- **Why.** On CDO, d21 (read without load) reported 150 findings at the default scope; every one sampled was
+  false (CalcFields 22/22, CalcSums 15/15). d11 (Modify without Get) and d21 kept their own copies of the
+  "this record needs no load" rules and had drifted: d21 never got d11's caller-owned `Rec` (#299), so a table
+  procedure's own `Rec` was "never loaded". Both now ask ONE answer, `l5::detectors::record_loaded`.
+- **The answer** (the first that holds; the last ones counted only for operations otherwise reported):
+  - a parameter, by-var or by-value, a RecordRef included;
+  - a `Rec` the platform loaded: the existing page and table trigger rule, now with the page's
+    record-change triggers `OnModifyRecord`, `OnInsertRecord` and `OnDeleteRecord` (they run on the current
+    record, and the platform then writes it, inserts it or deletes it; the same list also feeds d3's and
+    d37's trigger checks, so
+    those three triggers stop being findings there too; the rule keys on the name `Rec`, so a local named `Rec`
+    in `OnModifyRecord` goes silent in d3 as well, an interaction ENG-246 fixes by asking the binding), a
+    report or XMLport dataitem's
+    `OnAfterGetRecord` (the fetched row), a page's `OnNewRecord` (a new, initialised record). Those two are
+    not in d37's trigger rule, which does not list them (a page does write `OnNewRecord`'s record, #272;
+    d37 and d39 disagreeing on it is ENG-242);
+  - a load that reaches the operation: the textual signals AND ENG-177's path walk;
+  - the caller's `Rec`: a table routine's (#299), a page procedure's (the page's current record), a `TableNo`
+    codeunit's `OnRun` (the record handed to `Codeunit.Run`), unless the routine replaced it (`Rec := Other`);
+  - a global ANOTHER routine of its object loads, copies a record that may be loaded into, hands to a call
+    that may load it, or calls a procedure on (object-wide), unless the routine itself loads, copies into or
+    `Clear`s it before the operation (then its own path decides: `G.Get(1); G := Unloaded; G.TestField(..)`
+    stays a finding). A `Clear` elsewhere, a copy of a never-loaded local, or a global nothing else in its
+    object loads does not count. A blanket "skip every global" measured the same as the first object-wide
+    rule on CDO and was not taken: it would hide "nobody ever loads this global";
+  - an operation no path reaches (after an `exit`, a terminating `Error`, a constant condition's other
+    branch) never runs, so it is no finding (sol r2).
+- **Across routines the rule is "may", as within one (ENG-177).** A global another routine of its object
+  loads, a table procedure whose body loads its `Rec` on some path, and a page procedure's `Rec` (even one
+  only `OnOpenPage` calls) are taken as possibly loaded, whatever order the object's entry points run in or
+  arguments the call passes. sol asked for the ordered answer; an `OnOpenPage` rule tried in review reported
+  pages that do have a row (Fable ran a helper loading `Rec` first, another routine filling it, a page
+  extension, a field expression, `CurrPage.SetRecord`, a loop's next pass) and was reverted. The exact,
+  entry-order answer is ENG-240, with those shapes as its fixtures.
+- **Load signals, for both detectors:**
+  - one load summary per run replaces the 3-hop bound on wrapper chains (a CDO wrapper chain loads 4
+    calls deep): a worklist over by-var bindings and procedures called on a record, cycle-safe, no depth
+    guess;
+  - a table procedure called ON a record that loads its own `Rec` is a loading call;
+  - a copy's source asks the same answer (`Cust := Rec` on a page);
+  - a `var RecordRef` argument reaches the summary (its binding carries no record variable, so the argument
+    text names it, and the callee's declaration says `var`);
+  - `RecRef.GetTable(X)` loads the RecordRef and `RecRef.SetTable(X)` loads `X` (BC 28.4, ENG-139's
+    probe: SetTable fills `X` with the RecordRef's row, an empty row when it has none);
+  - inside dependency code a call with no resolved edge may load its receiver and every argument naming a
+    variable (ENG-184 (a)): the detectors' model keeps no call a dependency routine makes, so "no edge"
+    there is no fact, and was read as "a platform method" or "loads nothing". Narrowing it to the receiver
+    and by-var arguments needs the callee's signature, which ENG-184 (b) restores.
+- **d21 no longer reads `CalcSums`.** It totals the filtered set into the record's fields; there is no current
+  record to load.
+- **CDO, as first measured (pinned `bc3ccb18`, `cdo-before-after` ENG-177's f8dcb471 against ENG-179's
+  2cb55b22, before the rebase, `edge_unknown`, `NeverRuns` and the record-change triggers; the final
+  head's numbers are below):** 0 findings added; every removed finding is d11 or d21.
+
+  | scope | d11 | d21 | fingerprints removed |
+  |---|---|---|---|
+  | `--scope primary` | 19 -> 3 (16 removed) | 150 -> 1 (149 removed) | 165 |
+  | `--scope all` | 283 -> 142 (141 removed: 16 workspace, 125 dependency) | 937 -> 72 (865 removed: 149 workspace, 716 dependency) | 1,006 |
+
+  The full lists (detector, fingerprint, file, line, routine) are in
+  `/work/.al-sem/engine-notes/eng179/removed-{primary,all}.tsv`. Triage, every removal class sampled against
+  source: all false. What remains at the default scope: d21 1 (real: `CalcFields` on a never-loaded local's
+  BLOB), d11 3 (false, filed: ENG-184, the detectors' edge map gives no dependency callee a `to`, so a load
+  through Microsoft code is not seen; ENG-185, d11's build-then-insert `Validate`). A `--scope all` sample of
+  10 of the Base App findings left at an earlier head (205; 198 now) was all false: 6 ENG-184, 3 ENG-185, and
+  1 `SetTable`, which this change then fixed. Fable's review added ENG-186 (a dataitem's row reached by its
+  name; a table procedure loading through a bare self-call) and the owner's call ENG-187 (a "well-defined"
+  record, `GetTable` from a never-loaded record or `OnNewRecord`'s new record, still counts as loaded here,
+  as `Init` and `Copy` do; telling "from the database" from "new" is ENG-187's). Its r2 added ENG-188: the
+  global rule's own-evidence check reads text order, not paths (a `Clear` on one branch), and three narrower
+  copy-source gaps; none is worse than before this change.
+- **CDO, final head (pinned `bc3ccb18`, `cdo-before-after` master 6faf78be against 169a2bc7):** 0 findings
+  added, every removed one is d11 or d21, and the call graph and census did not move.
+
+  | scope | d11 | d21 | fingerprints removed |
+  |---|---|---|---|
+  | `--scope primary` | 19 -> 0 (19 removed) | 150 -> 1 (149 removed) | 168 |
+  | `--scope all` | 292 -> 46 (246 removed) | 939 -> 13 (926 removed) | 1,172 |
+
+  Triage of what the commits after 2cb55b22 removed (`edge_unknown`, `NeverRuns`, the record-change triggers
+  and the review fixes), measured at the rebased 2cb55b22 against the head and checked one by one against
+  source (`/work/.al-sem/engine-notes/eng179/triage-b0a91c7f/TRIAGE.md`):
+  - primary, 3 d11: all false. Two are loads through a Base App facade (ENG-184's shape), and one is a
+    build-then-insert `Validate` (ENG-185's);
+  - `--scope all` dependency code, 161 (d11 102, d21 59): 157 false and 4 real. **The trade: 157 false
+    findings removed for 4 real ones now missed, all in dependency code, none in the workspace.** Each miss
+    is a "may be loaded" silence, never a confident wrong answer:
+    - three d11, a `var` procedure that loads only when it returns true, called by a caller that ignores
+      the result (the "may" rule; ENG-240 section 4): two call sites of one Continia dependency procedure
+      that exits before any load on an unhandled case, and Base App's
+      `ReminderActionProgress.UpdateStatusAndTotalRecordsProcessed` through `GetLastActionEntry`;
+    - one d21 in a Continia dependency, a `CalcFields` after a call to a table procedure that only sets
+      filters: `edge_unknown` cannot see that the callee loads nothing, because the detectors keep no call a
+      dependency routine makes (ENG-184 (b)).
+
+  The one primary d21 left is real (a `CalcFields` of a BLOB on a local never read).
+- **Speed (cdo-speed, f8dcb471 against 2cb55b22, before the rebase and five later code commits:
+  `op_never_runs`, `edge_unknown` and the page rules; the landing's speed phase is the final head's):** PASS; instructions build x0.9993, round total x0.9980;
+  peak memory x0.989. The detectors' own cost: the load summary and the global index are each built once
+  per run; `analyze` on CDO took 18.5 -> 18.6 s (primary) and 18.7 -> 18.8 s (`--scope all`) in the
+  before-after run (one run each, wall time on a loaded host: indicative only).
+- **Tests and red proofs.** `cli_d21_record_loaded` (new) runs `alsem analyze` over every shape above, each
+  rule broken once (its doc comment lists every proof), and its `never_runs_guards_and_record_change_triggers`
+  pins `op_never_runs`' two guards (a walk that gave up, a read the tree does not hold: both still
+  reported) and the three record-change triggers' effect on d3 and d37 (silent there, `OnClosePage` the
+  reported control), 5 proofs; `detectors::edge_unknown_tests` pins
+  ENG-184 (a) for the three readers, receiver and argument (3 proofs). Moved controls: `cli_caller_owned_rec`'s d11
+  helper-load controls (from page procedures, now the page's own `Rec`, to local records in the fixture's new
+  codeunit), `cli_implicit_rec_bindings`' d21 control (to `HelperLoadsOther`), and `gap_g16_deep_wrappers`'
+  hop-bound control (a load 4 calls deep now loads).
+- **Goldens.** None moved (`scripts/check-goldens` after the rebase onto master: 2423 tests, all passed).
+
 ### Fixed (ENG-177: d11 and d21 need a load that reaches the operation; parens-less record operations in the statement tree)
 
 - **d11 (Modify without Get) and d21 (read without load) now follow paths.** Both report an
