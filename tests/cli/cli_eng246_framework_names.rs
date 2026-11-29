@@ -49,6 +49,36 @@ table 50601 "S Main"
         Rec.V := 1;
         Rec.Modify();
     end;
+
+    // Reported (d39): the local named Rec, of another table, is left dirty by SetV; SaveOwn, a bare call to this
+    // table's own procedure, persists the table's Rec, not the local.
+    procedure DirtyLocalRec()
+    var
+        Rec: Record "S Other";
+    begin
+        Rec.Get(1);
+        SetV(Rec);
+        SaveOwn();
+    end;
+
+    // Reported (d39), the control: the same without the bare call.
+    procedure DirtyLocalRecNoSave()
+    var
+        Rec: Record "S Other";
+    begin
+        Rec.Get(1);
+        SetV(Rec);
+    end;
+
+    local procedure SetV(var O: Record "S Other")
+    begin
+        O.Validate(V, 5);
+    end;
+
+    local procedure SaveOwn()
+    begin
+        Modify();
+    end;
 }
 
 codeunit 50604 "S Fake"
@@ -197,6 +227,7 @@ fn framework_names_bind_before_they_count() {
         "d20-unreachable-after-exit",
         "d21-read-without-load",
         "d37-validate-without-persist",
+        "d39-record-left-dirty-across-chain",
     ];
     let got = detectors.map(|d| (d, reported(t.path(), d)));
     assert_eq!(
@@ -218,6 +249,10 @@ fn framework_names_bind_before_they_count() {
                 ])
             ),
             ("d37-validate-without-persist", set(&["OnAfterGetRecord"])),
+            (
+                "d39-record-left-dirty-across-chain",
+                set(&["DirtyLocalRec", "DirtyLocalRecNoSave"])
+            ),
         ]
     );
 }

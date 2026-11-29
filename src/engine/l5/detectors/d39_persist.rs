@@ -91,8 +91,11 @@ fn record_args(cs: &PCallSite, var_lc: &str, var_id: Option<&str>) -> (bool, Vec
 
 /// A bare call (`Proc()`, no receiver) while the record is the implicit `Rec`:
 /// in table code it may be a procedure of the same table, working on `Rec`.
-fn bare_on_rec(cs: &PCallSite, var_lc: &str) -> bool {
-    var_lc.eq_fold_identifier("rec") && matches!(cs.callee, PCallee::Bare { .. })
+/// ENG-246: not a local or parameter named `Rec`, which a table procedure never touches.
+fn bare_on_rec(routine: &ModelRoutine, cs: &PCallSite, var_lc: &str) -> bool {
+    var_lc.eq_fold_identifier("rec")
+        && super::implicit_rec(routine)
+        && matches!(cs.callee, PCallee::Bare { .. })
 }
 
 /// A procedure that works on its table's implicit `Rec`.
@@ -294,7 +297,7 @@ impl<'c> Proofs<'c> {
         global: bool,
     ) -> VarEffect {
         let (mut on_receiver, args) = record_args(cs, var_lc, var_id);
-        let bare_rec = bare_on_rec(cs, var_lc);
+        let bare_rec = bare_on_rec(routine, cs, var_lc);
         if !on_receiver && args.is_empty() && !bare_rec && !global {
             return VarEffect::None;
         }
@@ -425,7 +428,7 @@ impl<'c> Proofs<'c> {
         depth: usize,
     ) -> bool {
         let (on_receiver, args) = record_args(cs, var_lc, None);
-        let bare_rec = bare_on_rec(cs, var_lc);
+        let bare_rec = bare_on_rec(routine, cs, var_lc);
         if !on_receiver && args.is_empty() && !bare_rec {
             return true;
         }
