@@ -127,6 +127,22 @@ table 50601 "S Main"
     end;
 }
 
+// Fable r1 F5: the IsTemporary guard is on a local named Rec, not on the table's own record: "S Guarded" has no
+// temporary contract.
+table 50608 "S Guarded"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    trigger OnInsert()
+    var
+        Rec: Record "S Other" temporary;
+    begin
+        if not Rec.IsTemporary() then
+            Error('x');
+    end;
+}
+
 codeunit 50604 "S Fake"
 {
     procedure Quit()
@@ -165,6 +181,14 @@ codeunit 50605 "S Cu"
     procedure SetMain(var M: Record "S Main")
     begin
         M.Validate(V, 9);
+    end;
+
+    // Reported (d33; F5): an unfiltered DeleteAll on a physical table.
+    procedure WipeGuarded()
+    var
+        G: Record "S Guarded";
+    begin
+        G.DeleteAll();
     end;
 }
 
@@ -408,7 +432,10 @@ fn framework_names_bind_before_they_count() {
                     "TblLocalRecRead"
                 ])
             ),
-            ("d33-unfiltered-bulk-write", set(&["OnOpenPage"])),
+            (
+                "d33-unfiltered-bulk-write",
+                set(&["OnOpenPage", "WipeGuarded"])
+            ),
             (
                 "d37-validate-without-persist",
                 set(&["F1bValidateThenOwnFind", "OnAfterGetRecord"])

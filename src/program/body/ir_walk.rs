@@ -4450,6 +4450,11 @@ pub fn ir_table_has_temp_contract_guard(file: &AlFile, o: &al_syntax::ir::Object
         ) {
             continue;
         }
+        // ENG-246 (Fable r1 F5): `Rec` must be the table's own record, not a parameter, local or return value of
+        // that name (alc compiles one; its guard says nothing of the table).
+        if shadows_implicit_rec(o, r, true, "Rec") {
+            continue;
+        }
         let Some(body) = r.body else { continue };
         for it in &file.ir.block(body).items {
             if let BlockItem::Stmt(s) = it
