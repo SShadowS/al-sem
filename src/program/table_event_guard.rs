@@ -315,6 +315,11 @@ pub fn receiver_declared_temporary(
     page_source_table_temporary: bool,
 ) -> bool {
     let name = crate::program::body::node_util::strip_quotes(receiver.trim()).replace("\"\"", "\"");
+    // ENG-246: a bare record operation's receiver where a declared `Rec` shadows the implicit record: the implicit
+    // record's reserved name, declared by nothing in the routine (`ir_walk::implicit_rec_suffix`).
+    if crate::program::body::ir_walk::is_reserved_implicit_rec_name(&name) {
+        return page_source_table_temporary;
+    }
     if name.contains('.') || name.contains('(') {
         return false;
     }
@@ -616,6 +621,28 @@ page 50740 "TG Temp Page"
     begin
         Rec.Insert();
     end;
+
+    // ENG-246: a bare Insert is the page's own, temporary record even with a local named Rec declared (BC 28.4,
+    // tests/bc-probes/eng246-bare-rec).
+    procedure InsertBareWithLocalRec()
+    var
+        Rec: Record "TG Rec";
+    begin
+        Insert();
+    end;
+}
+page 50741 "TG Page"
+{
+    SourceTable = "TG Rec";
+
+    // ENG-246: a bare Insert is the page's own "TG Rec" record, never the declared Rec of "TG Buffer": "TG Rec"'s
+    // table events run, "TG Buffer"'s do not.
+    procedure InsertBareWithOtherLocalRec()
+    var
+        Rec: Record "TG Buffer";
+    begin
+        Insert();
+    end;
 }
 "#;
         let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
@@ -666,6 +693,13 @@ page 50740 "TG Temp Page"
             ("DeleteComputed", "AfterDeleteRT", Some(true)),
             ("InsertPageRec", "AfterInsertTemp", None),
             ("InsertLocalRec", "AfterInsertTemp", Some(false)),
+            ("InsertBareWithLocalRec", "AfterInsertTemp", None),
+            (
+                "InsertBareWithOtherLocalRec",
+                "AfterInsertTemp",
+                Some(false),
+            ),
+            ("InsertBareWithOtherLocalRec", "AfterInsertBuffer", None),
         ] {
             let got = edge(from, to);
             if got != want {

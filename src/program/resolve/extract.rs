@@ -524,7 +524,10 @@ fn classify_call(
             let op = name.fold_identifier();
             let receiver_text = match ctx.implicit {
                 ImplicitRecv::NotRecord => None,
-                ImplicitRecv::Rec => Some(("Rec".to_string(), None)),
+                ImplicitRecv::Rec => Some((
+                    crate::program::body::ir_walk::implicit_rec_name_of(ctx.implicit_suffix),
+                    None,
+                )),
                 ImplicitRecv::With(r) => Some((
                     crate::record_ops::receiver_key_text(src[file.ir.expr(r).origin.byte()].trim()),
                     Some(r),
@@ -573,6 +576,9 @@ struct WithCtx {
     implicit: ImplicitRecv,
     /// Index of the routine's object in `file.objects`.
     object_idx: usize,
+    /// ENG-246: the implicit record's name in this routine (`ir_walk::implicit_rec_suffix`: `Rec`, or a reserved
+    /// name when a declared `Rec` shadows it), so a bare record operation binds to it as the model's does.
+    implicit_suffix: u32,
 }
 
 /// The innermost implicit receiver of a bare call (L2's `ImplicitFrame`).
@@ -601,6 +607,11 @@ impl WithCtx {
                 ImplicitRecv::NotRecord
             },
             object_idx,
+            implicit_suffix: crate::program::body::ir_walk::implicit_rec_suffix(
+                &file.objects[object_idx],
+                routine,
+                crate::program::body::ir_walk::object_has_own_record_rec(&file.objects[object_idx]),
+            ),
         }
     }
 

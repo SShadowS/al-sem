@@ -435,8 +435,18 @@ pub(crate) fn implicit_rec_name(
     routine: &RoutineDecl,
     own_record_rec: bool,
 ) -> String {
+    implicit_rec_name_of(implicit_rec_suffix(o, routine, own_record_rec))
+}
+
+/// [`implicit_rec_name`] as a number, for a context that must stay `Copy` (the resolver's `WithCtx`): 0 for `Rec`,
+/// 1 for `Rec (implicit)`, `n` for `Rec (implicit n)` ([`implicit_rec_name_of`]).
+pub(crate) fn implicit_rec_suffix(
+    o: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+    own_record_rec: bool,
+) -> u32 {
     if !shadows_implicit_rec(o, routine, own_record_rec, "Rec") {
-        return "Rec".to_string();
+        return 0;
     }
     let declared = |n: &str| {
         routine
@@ -447,13 +457,43 @@ pub(crate) fn implicit_rec_name(
             .chain(o.globals.iter().map(|v| &v.name))
             .any(|d| d.eq_fold_identifier(n))
     };
-    let mut name = "Rec (implicit)".to_string();
-    let mut i = 2;
-    while declared(&name) {
-        name = format!("Rec (implicit {i})");
+    let mut i = 1;
+    while declared(&implicit_rec_name_of(i)) {
         i += 1;
     }
-    name
+    i
+}
+
+/// The implicit record's name for an [`implicit_rec_suffix`].
+pub(crate) fn implicit_rec_name_of(suffix: u32) -> String {
+    match suffix {
+        0 => "Rec".to_string(),
+        1 => "Rec (implicit)".to_string(),
+        n => format!("Rec (implicit {n})"),
+    }
+}
+
+/// Whether `name` is one of the reserved names [`implicit_rec_name_of`] gives a shadowed implicit record (not
+/// `Rec` itself). The resolver's receiver typer reads it as the implicit record; no declaration of the routine has
+/// the name ([`implicit_rec_suffix`] skips declared ones), so it never hides a variable.
+pub(crate) fn is_reserved_implicit_rec_name(name: &str) -> bool {
+    let lc = name.fold_identifier();
+    lc == "rec (implicit)"
+        || lc
+            .strip_prefix("rec (implicit ")
+            .and_then(|r| r.strip_suffix(')'))
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n >= 2))
+}
+
+/// [`has_own_record_rec`] with the page's `SourceTable` read from `o` itself, as
+/// [`object_has_implicit_rec`] reads it (the resolver's extractor).
+pub(crate) fn object_has_own_record_rec(o: &al_syntax::ir::ObjectDecl) -> bool {
+    let source_table = o
+        .properties
+        .iter()
+        .find(|p| p.name == "sourcetable")
+        .map(|p| p.value.as_str());
+    has_own_record_rec(o, source_table)
 }
 
 /// [`has_implicit_rec`] with the page's `SourceTable` read from `o` itself, the
@@ -3724,7 +3764,10 @@ pub fn routine_features_partial(
             super::features::PCallee::Member { receiver, .. } => {
                 Some(receiver.trim().trim_matches('"').fold_identifier())
             }
-            super::features::PCallee::Bare { .. } => Some("rec".to_string()),
+            // ENG-246: the implicit record under its own name (a reserved one when a declared `Rec` shadows it).
+            super::features::PCallee::Bare { .. } => {
+                Some(implicit_rec_name(obj, routine, own_record_rec).fold_identifier())
+            }
             _ => None,
         };
         // Under `with R do`, a bare table-method call may run on R rather than `Rec`, and a

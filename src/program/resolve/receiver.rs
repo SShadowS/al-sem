@@ -1102,7 +1102,13 @@ pub fn infer_receiver_type(
     // spelling).
     // -----------------------------------------------------------------------
 
-    if receiver_lc == "rec" || receiver_lc == "xrec" {
+    // ENG-246: a bare record operation's receiver in a routine whose declared `Rec` shadows the implicit one
+    // carries the implicit record's reserved name (`ir_walk::implicit_rec_name`): no declaration has it, so Step 2
+    // never matched it, and it is the implicit record.
+    if receiver_lc == "rec"
+        || receiver_lc == "xrec"
+        || crate::program::body::ir_walk::is_reserved_implicit_rec_name(receiver_lc)
+    {
         return infer_implicit_rec(routine, from_object, graph, index);
     }
 

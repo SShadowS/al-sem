@@ -72,6 +72,22 @@ table 50601 "S Main"
         TestField(V);
     end;
 
+    // Reported (d1): a bare call to a table procedure runs on this table's own record, never on the temporary local
+    // named Rec, so ReadOwn's FindFirst in the loop reads the database.
+    procedure LoopTempLocalRec()
+    var
+        Rec: Record "S Other" temporary;
+        I: Integer;
+    begin
+        for I := 1 to 10 do
+            ReadOwn();
+    end;
+
+    local procedure ReadOwn()
+    begin
+        if FindFirst() then;
+    end;
+
     // Reported (d39), the control: the same without the bare call.
     procedure DirtyLocalRecNoSave()
     var
@@ -221,6 +237,14 @@ page 50606 "S Temp Page"
     begin
         Rec.DeleteAll();
     end;
+
+    // Silent: a bare DeleteAll works on the page's own, temporary record, even with a local named Rec declared.
+    procedure TempBareWithLocalRec()
+    var
+        Rec: Record "S Other";
+    begin
+        DeleteAll();
+    end;
 }
 
 report 50603 "S Rep"
@@ -289,6 +313,7 @@ fn framework_names_bind_before_they_count() {
     std::fs::write(ws.join("src/a.al"), SOURCE).unwrap();
     let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     let detectors = [
+        "d1-db-op-in-loop",
         "d3-missing-setloadfields",
         "d11-modify-without-get",
         "d20-unreachable-after-exit",
@@ -301,6 +326,7 @@ fn framework_names_bind_before_they_count() {
     assert_eq!(
         got,
         [
+            ("d1-db-op-in-loop", set(&["ReadOwn"])),
             ("d3-missing-setloadfields", set(&["OnModifyRecord"])),
             (
                 "d11-modify-without-get",
@@ -323,5 +349,62 @@ fn framework_names_bind_before_they_count() {
                 set(&["DirtyLocalRec", "DirtyLocalRecNoSave", "OnNewRecord"])
             ),
         ]
+    );
+}
+
+const RECEIVER_SOURCE: &str = r#"table 50610 "Q Other"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+table 50611 "Q Row"
+{
+    fields
+    {
+        field(1; K; Integer) { }
+        field(2; Name; Text[30]) { }
+    }
+    keys { key(PK; K) { } }
+
+    procedure Touch()
+    begin
+        Name := 'x';
+        Modify();
+    end;
+
+    // The bare Touch() runs on this table's own record (the caller's), never on the temporary local named Rec.
+    procedure CallerTempLocalRec()
+    var
+        Rec: Record "Q Other" temporary;
+    begin
+        Touch();
+    end;
+}
+"#;
+
+/// ENG-246 (the id-shape audit's ir_walk finding): a bare call's receiver temp state is the implicit record's, so
+/// the write Touch makes reaches CallerTempLocalRec as the caller's receiver (`parameter-dependent(rec)`), not as
+/// the temporary local's (which would hide it as a temporary write).
+#[test]
+fn a_bare_call_runs_on_the_implicit_record_not_a_declared_rec() {
+    use al_sem::engine::l4::effect_query_cli::run_query_effects_pipeline;
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e2460000-0000-4000-8000-000000000247","name":"E246R","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/q.al"), RECEIVER_SOURCE).unwrap();
+    let inputs = al_sem::program::inputs::WorkspaceInputs::read(&ws, &crate::fingerprint_needs());
+    let r = run_query_effects_pipeline(&inputs, "Q Row.CallerTempLocalRec", "t", true, true)
+        .expect("query effects runs");
+    assert_eq!(r.exit_code, 0, "{}", r.json_text);
+    assert!(
+        r.json_text.contains("parameter-dependent(rec)"),
+        "the write is the caller's receiver's:\n{}",
+        r.json_text
     );
 }
