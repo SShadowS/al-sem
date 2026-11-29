@@ -2263,6 +2263,10 @@ fn project_ir(
                         )
                     })
                     .collect();
+                let implicit_rec = record_variables
+                    .iter()
+                    .find(|rv| rv.is_implicit_rec)
+                    .map(|rv| rv.name.clone());
                 let rule_base = next_base_by_id.get(&routine_id).map_or(0, |&(_, r)| r);
                 let drafts = crate::program::body::rules::build_rule_drafts(
                     &crate::program::body::rules::RuleInputs {
@@ -2273,6 +2277,7 @@ fn project_ir(
                         source,
                         error_readings: &error_readings,
                         record_variables: &record_vars,
+                        implicit_rec: implicit_rec.as_deref(),
                         anchor: &|origin| anchor_from_origin(origin, source_unit_id, cols),
                         rule_base,
                     },

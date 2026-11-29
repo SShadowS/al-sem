@@ -430,3 +430,79 @@ fn a_bare_call_runs_on_the_implicit_record_not_a_declared_rec() {
         r.json_text
     );
 }
+
+const RULES_SOURCE: &str = r#"table 50620 "H Other"
+{
+    fields { field(1; K; Integer) { } field(2; V; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+table 50621 "H Main"
+{
+    fields { field(1; K; Integer) { } field(2; V; Integer) { } }
+    keys { key(PK; K) { } }
+
+    // The bare TestField and the bare V are this table's own record (BC 28.4, tests/bc-probes/eng246-bare-rec), not
+    // the local named Rec of "H Other".
+    trigger OnInsert()
+    var
+        Rec: Record "H Other";
+    begin
+        TestField(V);
+        if V = 0 then
+            Error('V must be set');
+    end;
+}
+"#;
+
+/// ENG-246 (Fable r1 F2): `explain`'s intent rules give a bare `TestField(F)` and a bare field the object's own
+/// record's table, never a declared `Rec`'s.
+#[test]
+fn explain_rules_bind_a_bare_check_to_the_implicit_record() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e2460000-0000-4000-8000-000000000250","name":"E246H","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/h.al"), RULES_SOURCE).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args([
+            "explain",
+            "ws",
+            "--routine",
+            "\"H Main\".OnInsert",
+            "--format",
+            "json",
+        ])
+        .current_dir(t.path())
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}; stderr: {}", String::from_utf8_lossy(&out.stderr)));
+    // Every "table" a rule names.
+    fn tables(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if o.contains_key("recordVar")
+                    && let Some(t) = o.get("table").and_then(|t| t.as_str())
+                {
+                    out.push(t.to_string());
+                }
+                o.values().for_each(|x| tables(x, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| tables(x, out)),
+            _ => {}
+        }
+    }
+    let mut got = Vec::new();
+    tables(&v, &mut got);
+    assert!(
+        !got.is_empty(),
+        "precondition: the rules name a table:\n{v}"
+    );
+    assert!(got.iter().all(|t| t == "H Main"), "{got:?}\n{v}");
+}
