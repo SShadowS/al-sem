@@ -2451,10 +2451,21 @@ def extra_s(n):
         return 0.0
     passes = spec.split(",")
     return float(passes[n % len(passes)].split(":")[1 if head else 0])
+# TLS-171: this call's user and system seconds as the stub means them, declared
+# in its answer (`stubUserS`, `stubSysS`): cdo-speed's stub clock takes them in
+# place of /proc, where the real burn drifts under host load. The real burn
+# stays: without the stub clock (a control) /proc is read.
+declared_user = declared_sys = 0.0
+declared_ns = 0  # every call's declared CPU so far, for the stub perf (cpuns.<pid>)
+# STUB_BURN_SKEW=x: the real burns (user and kernel) take x times what is declared,
+# as host load skews /proc: a verdict that followed /proc would move.
+skew = float(os.environ.get("STUB_BURN_SKEW", "1"))
 def burn(seconds):
+    global declared_user
+    declared_user += seconds
     # User time (TLS-111: the clock is cycles per USER second): a pure loop
     # between reads, since reading the CPU clock is a system call.
-    end = os.times().user + seconds
+    end = os.times().user + seconds * skew
     while os.times().user < end:
         for _ in range(20000):
             pass
@@ -2477,17 +2488,32 @@ cpi = float(os.environ.get("STUB_CPI_HEAD", "1")) if head else 1.0
 live = os.path.join(os.environ["STUB_DIR"], "live")
 os.makedirs(live, exist_ok=True)
 me = os.path.join(live, str(os.getpid()))
+# TLS-171: the declared CPU so far (none yet), so the stub perf's first reading
+# is the declared one, not /proc's.
+with open(os.path.join(os.environ["STUB_DIR"], f"cpuns.{os.getpid()}"), "w") as f:
+    f.write("0")
+def start_time(pid):
+    # The process's start time (proc(5) field 22), or None when it is gone.
+    try:
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
 def another_alive():
     # TLS-79: another server holds a built model (it registers itself once its
     # own build is done, review r1, sol: a started server holds none yet).
-    # A marker whose process is gone (killed) does not count (review r1, Fable).
-    return any(p != str(os.getpid()) and os.path.exists(f"/proc/{p}") for p in os.listdir(live))
+    # A marker whose process is gone (killed) does not count (review r1, Fable),
+    # nor one whose pid a new process took (TLS-171: the marker holds its
+    # server's start time, as cdo-speed's `running` checks a pid).
+    return any(p != str(os.getpid()) and start_time(p) is not None
+               and start_time(p) == open(os.path.join(live, p)).read()
+               for p in os.listdir(live))
 for line in sys.stdin:
     msg = json.loads(line)
     if "id" not in msg:
         continue
     if msg.get("method") == "tools/call":
         calls += 1
+        declared_user = declared_sys = 0.0
         # The warm-up's two judged calls: the model build (1st), 50 % slower
         # while another server is alive (the real cause, TLS-79), and the test
         # universe (6th, `warm-tests`), 50 % slower when it is the second of
@@ -2540,16 +2566,20 @@ for line in sys.stdin:
                 # TLS-111: STUB_SYS_HEAD=x: head's build also spends x times its
                 # CPU seconds in the kernel (reading /dev/zero: no user time).
                 sys_s = burned * b_sys
+                declared_sys += sys_s
                 if sys_s > 0:
                     # Into `ballast`, which every server holds: a buffer of
                     # head's own raised its peak RSS (memory x1.35), and 64 KiB
                     # reads spent ~15 % in user time (a false CLOCK).
                     fd = os.open("/dev/zero", os.O_RDONLY)
-                    end = os.times().system + sys_s
+                    end = os.times().system + sys_s * skew
                     while os.times().system < end:
                         os.readv(fd, [ballast])
                     os.close(fd)
-            open(me, "w").close()
+            # This server's start time (TLS-171), renamed into place whole.
+            with open(me + ".tmp", "w") as f:
+                f.write(start_time(os.getpid()))
+            os.rename(me + ".tmp", me)
         if calls == 6:
             n = made_before("tests")
             # STUB_SECOND_FACTOR: the positional factor (default 1.5).
@@ -2596,6 +2626,11 @@ for line in sys.stdin:
         done = int(open(cyc).read()) if os.path.exists(cyc) else 0
         with open(cyc, "w") as f:
             f.write(str(done + int(burned * 3e9 if burned else 1e9)))
+        # TLS-171: the declared CPU so far, the stub perf's running time (in place
+        # of /proc), so a count covers its call exactly as cdo-speed reads it.
+        declared_ns += int((declared_user + declared_sys) * 1e9)
+        with open(os.path.join(os.environ["STUB_DIR"], f"cpuns.{os.getpid()}"), "w") as f:
+            f.write(str(declared_ns))
         # TLS-83: this process's user-mode instructions so far, for the stub perf
         # (SPEED_PERF_STUB): 1e9 a call, times STUB_INSTR_HEAD on the head side.
         factor = 1.0
@@ -2621,7 +2656,9 @@ for line in sys.stdin:
         # reaped), so cdo-speed always finds it ended at the stop: deterministic.
         if os.environ.get("STUB_PERF_EARLY"):
             mark = os.path.join(os.environ["STUB_DIR"], f"perfpid.{os.getpid()}")
-            end = time.monotonic() + 10
+            # TLS-171: a wait limit, 300 s (was 10): past it the server answered
+            # with perf still alive, and the call was counted after all.
+            end = time.monotonic() + 300
             while time.monotonic() < end and os.path.exists(mark):
                 try:
                     pid = open(mark).read().strip()
@@ -2631,7 +2668,8 @@ for line in sys.stdin:
                 if state in ("Z", "X"):
                     break
                 time.sleep(0.01)
-        result = {"structuredContent": {"exitCode": 0, "stdoutText": "ok", "stubSleptS": slept}}
+        result = {"structuredContent": {"exitCode": 0, "stdoutText": "ok", "stubSleptS": slept,
+                                        "stubUserS": declared_user, "stubSysS": declared_sys}}
     else:
         result = {}
     print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
@@ -2662,6 +2700,11 @@ def total(pids, kind="instr"):
             s += int(open(f).read())
     return s
 def cpu_ns(pids):
+    # TLS-171: the stub servers' declared CPU (`cpuns.<pid>`, written from their
+    # start), as cdo-speed's stub clock reads it; else from /proc.
+    declared = [os.path.join(os.environ["STUB_DIR"], f"cpuns.{p}") for p in pids]
+    if any(os.path.exists(f) for f in declared):
+        return sum(int(open(f).read() or "0") for f in declared if os.path.exists(f))
     # The attached processes' CPU time (user + system) from /proc, in ns.
     s = 0
     for p in pids:
@@ -2845,6 +2888,10 @@ fn speed_with_stub(
     let state = dir.join(format!("state-{}", extra.join("-")));
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(dir.join("loadavg"), load).unwrap();
+    // TLS-171: no suspend unless a test passes its own reading: server1 is a
+    // laptop that sleeps when moved, and a real suspend adds a label to the
+    // verdict line tests compare. Its own name: a test's `suspended` stays its own.
+    std::fs::write(dir.join("suspended-default"), "0").unwrap();
     // A calm machine unless a test passes its own pressure file.
     std::fs::write(
         dir.join("pressure"),
@@ -2878,7 +2925,13 @@ fn speed_with_stub(
         // the 1.6 wall limit and failed a test about instruction counts. With
         // wall taken as CPU, a stub run's verdict no longer depends on the
         // host. (A test may still pass its own value in `env`.)
-        .env("CDO_SPEED_TEST_WALL_IS_CPU", "1");
+        .env("CDO_SPEED_TEST_WALL_IS_CPU", "1")
+        // TLS-171 (Fable r1): the stub perf's `ack` is a Python start; at load
+        // 50-150 the default 5 s attach limit could leave a call uncounted, so a
+        // row lost its clock and its label. A wait limit, not a verdict tolerance;
+        // a test that tests the limit passes its own value in `env`.
+        .env("CDO_SPEED_INSTR_ATTACH_S", "60")
+        .env("CDO_HOST_SUSPENDED_FILE", dir.join("suspended-default"));
     // An empty value removes the variable (a test turning a default off).
     for (k, v) in env {
         if v.is_empty() {
@@ -3312,7 +3365,8 @@ fn speed_counts_instructions_with_the_real_perf() {
     // `speed_perf_groups_keep_a_pmus_running_times_equal`). Refusals outside the
     // run's control stay legitimate under the suite's load, any number of them
     // (review r1, sol): an attach whose ack takes over CDO_SPEED_INSTR_ATTACH_S
-    // (5 s), a short call whose /proc CPU ticks miss `covers`' band, a pinned
+    // (5 s; 60 s in `speed_with_stub` since TLS-171), a short call whose /proc CPU
+    // ticks missed `covers`' band (before TLS-171's declared readings), a pinned
     // group that lost its counters. Each uncounted TIMED record must carry its
     // own reason (`uncounted`), so a refusal printed by an untimed rebuild
     // (`head2-again` in the TLS-130 log) cannot stand in for it. The verdict
@@ -5226,7 +5280,9 @@ fn speed_cpu_advisory_judges_every_round_by_itself() {
 /// < 1` condition dropped -> "mixed passes: the build was waived" alone, as
 /// "build: CPU time x1.42, x1.21 at equal clocks (CLOCK x1.248)" (red); and
 /// again under the declared-sleep stub clock, x1.41, x1.20, CLOCK x1.295 (red);
-/// restored, green.
+/// restored, green. TLS-171 (2026-11-29, the readings now declared): the `cr < 1`
+/// condition dropped -> "mixed passes: the build was waived" (red); restored,
+/// green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_cpu_advisory_scales_user_time_only_and_by_size() {
@@ -5665,19 +5721,37 @@ fn host_suspend_reading_and_slot_status() {
 /// against the 1.6 limit, the shape that failed TLS-102's stress run (x1.78).
 /// The run still PASSes, judged on CPU alone.
 ///
-/// The control (review, sol): the same delay with the stub clock off FAILs on
-/// wall time, so the PASS above is the hook's doing. And the hook never judges
-/// a real run: any value but `1`, or a run without `--base-exe` and
-/// `--head-exe` (a gate builds its own binaries), is refused before anything
-/// starts.
+/// The control (review, sol): the same delay with the stub clock off, where the
+/// real wall is read. TLS-171: it used to assert that run's verdict, a FAIL on
+/// wall, and failed ENG-179's retry (2026-11-29) under load: base's real walls
+/// stretched too (to 5.84 s), and the mean wall ratio fell to x1.513, under 1.6.
+/// A verdict built on two real walls cannot be load-proof, so the control now
+/// asserts what load cannot move: with the hook on, head's builds record a wall
+/// of exactly their declared CPU (0.4 s), although the stub slept 1 s; with it
+/// off, every head build records at least that real 1 s (load only lengthens a
+/// wall). And the hook never judges a real run: any value but `1`, or a run
+/// without `--base-exe` and `--head-exe` (a gate builds its own binaries), is
+/// refused before anything starts.
 ///
 /// Mutations (2026-11-19): the hook dropped from `Server.call` (wall measured
 /// again) -> "FAIL: build: wall time" (red); restored, green. The refusal
 /// dropped from argument parsing -> the run without stub binaries is not
-/// refused (red); restored, green.
+/// refused (red); restored, green. TLS-171 (2026-11-29): the declared readings
+/// dropped from `Server.call` (/proc read again), beside a 4-core CPU hog ->
+/// head's builds no longer recorded exactly 0.4 s (red); restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_stub_verdicts_ignore_the_hosts_wall_time() {
+    // Head's timed model builds and their recorded walls.
+    let head_build_walls = |dir: &std::path::Path| -> Vec<f64> {
+        speed_json(dir)["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["call"] == "build" && r["side"] == "head")
+            .filter_map(|r| r["wall"].as_f64())
+            .collect()
+    };
     let dir = tempfile::tempdir().unwrap();
     let (code, text) = speed_with_stub(dir.path(), "1.0", &[], &[("STUB_HEAD_SLEEP_S", "1")]);
     assert_eq!(
@@ -5689,25 +5763,29 @@ fn speed_stub_verdicts_ignore_the_hosts_wall_time() {
         text.contains("test hooks set") && text.contains("CDO_SPEED_TEST_WALL_IS_CPU=1"),
         "{text}"
     );
+    let on = head_build_walls(dir.path());
+    assert!(
+        on.len() >= 2 && on.iter().all(|w| (w - 0.4).abs() < 1e-9),
+        "with the stub clock, head's builds record their declared CPU as wall: {on:?}\n{text}"
+    );
 
-    // The control: the stub clock off (an empty value removes it). 3 s, not 1:
-    // the ratio (0.4k + 3) / 0.4k stays over 1.6 until load stretches the 0.4 s
-    // burn twelvefold (k = 12.5), where 1 s gave out at k = 4.2 (review, Fable).
+    // The control: the stub clock off (an empty value removes it): the real
+    // wall, at least the real sleep, whatever the host's load does to it.
     let off = tempfile::tempdir().unwrap();
-    let (code, text) = speed_with_stub(
+    let (_code, text) = speed_with_stub(
         off.path(),
         "1.0",
         &[],
         &[
-            ("STUB_HEAD_SLEEP_S", "3"),
+            ("STUB_HEAD_SLEEP_S", "1"),
             ("CDO_SPEED_TEST_WALL_IS_CPU", ""),
         ],
     );
-    // TLS-111: the host's wall time makes the two passes' ratios differ (x7.97
-    // against x5.70 under load), so an extra pair may follow and still disagree:
-    // HOST UNSTABLE, exit 2, which prints the wall failure too. Never a pass.
-    assert!(code == Some(1) || code == Some(2), "{text}");
-    assert!(text.contains("FAIL: build: wall time"), "{text}");
+    let walls = head_build_walls(off.path());
+    assert!(
+        walls.len() >= 2 && walls.iter().all(|w| *w >= 1.0),
+        "without the stub clock, head's builds record the real wall: {walls:?}\n{text}"
+    );
 
     // Never a real run: a value but `1`, or no stub binaries.
     let other = tempfile::tempdir().unwrap();
@@ -5740,6 +5818,93 @@ fn speed_stub_verdicts_ignore_the_hosts_wall_time() {
     assert!(
         text.contains("only with --base-exe and --head-exe"),
         "{text}"
+    );
+}
+
+/// ⟨TLS-171⟩ Under the stub clock a call's user and system seconds are the ones
+/// the stub declares (`stubUserS`, `stubSysS`), not /proc's: ENG-179's landing
+/// (2026-11-29) failed `speed_cpu_advisory_scales_user_time_only_and_by_size`
+/// when host load moved a stub build's /proc user time (0.11 s of it) and its
+/// clock fell inside the CLOCK band the case was set up to clear. A build of
+/// 0.4037 s (STUB_BUILD_S: off the 10 ms tick grid, so /proc can never read it)
+/// and head's kernel time of 0.5x that (STUB_SYS_HEAD): every timed build
+/// records exactly 0.4037 s of user time, base's 0 s of system time and head's
+/// 0.20185 s, and the stub perf's running time equals that user plus system
+/// time (Fable r1: `covered` alone would also hold were perf reading /proc).
+/// Then the same run with the real burns three times what is declared
+/// (STUB_BURN_SKEW 3, as host load skews /proc): the same readings and the same
+/// verdict (exit and FAIL lines).
+///
+/// Proof (2026-11-29): the declared readings dropped from `Server.call` (/proc
+/// read again), beside a 4-core CPU hog -> "skew x1: the stub's declared CPU was
+/// not what cdo-speed recorded" (red); restored, green.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_stub_cpu_readings_are_declared() {
+    let bin = tempfile::tempdir().unwrap();
+    let perf = stub_perf(bin.path());
+    let run = |skew: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, text) = speed_with_stub(
+            dir.path(),
+            "1.0",
+            &[],
+            &[
+                ("CDO_SPEED_INSTR", "1"),
+                ("CDO_SPEED_PERF", perf.as_str()),
+                ("STUB_PERF_SPLIT", "0.3"),
+                ("STUB_BUILD_S", "0.4037"),
+                ("STUB_SYS_HEAD", "0.5"),
+                ("STUB_SECOND_FACTOR", "1.0"),
+                ("STUB_BURN_SKEW", skew),
+            ],
+        );
+        let json = speed_json(dir.path());
+        (code, text, json)
+    };
+    let exact =
+        |v: &serde_json::Value, want: f64| v.as_f64().is_some_and(|x| (x - want).abs() < 1e-9);
+    // The FAIL lines, the verdict a skew must not move.
+    let fails = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| l.starts_with("cdo-speed: FAIL"))
+            .map(str::to_string)
+            .collect()
+    };
+    let mut verdicts = Vec::new();
+    for skew in ["1", "3"] {
+        let (code, text, json) = run(skew);
+        let builds: Vec<_> = json["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["call"] == "build")
+            .collect();
+        assert!(
+            builds.len() >= 4
+                && builds.iter().all(|r| {
+                    let sys = if r["side"] == "head" {
+                        0.4037 * 0.5
+                    } else {
+                        0.0
+                    };
+                    exact(&r["user"], 0.4037)
+                        && exact(&r["sys"], sys)
+                        && r["running_s"]
+                            .as_f64()
+                            .is_some_and(|s| (s - (0.4037 + sys)).abs() < 1e-6)
+                        && r["covered"] == true
+                }),
+            "skew x{skew}: the stub's declared CPU was not what cdo-speed recorded: \
+             {builds:?}\n{text}"
+        );
+        verdicts.push((code, fails(&text), text));
+    }
+    assert!(
+        verdicts[0].0 == verdicts[1].0 && verdicts[0].1 == verdicts[1].1,
+        "a skewed /proc moved the verdict:\n{}\n\n{}",
+        verdicts[0].2,
+        verdicts[1].2
     );
 }
 
@@ -5946,9 +6111,12 @@ fn speed_runs_under_load_and_says_so() {
     let writer = {
         let (own, stop) = (own.clone(), stop.clone());
         std::thread::spawn(move || {
-            let t0 = std::time::Instant::now();
+            // TLS-171: 10 s of stall added per write, not 0.8 x the elapsed time:
+            // any block spanning one write (a warm-up pass spans many) reads far
+            // over 25 %, however long a loaded host makes the block or the writes.
+            let mut us: u64 = 0;
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let us = (t0.elapsed().as_micros() as f64 * 0.8) as u64;
+                us += 10_000_000;
                 let tmp = own.with_extension("tmp");
                 std::fs::write(
                     &tmp,
