@@ -61,6 +61,17 @@ table 50601 "S Main"
         SaveOwn();
     end;
 
+    // Silent: a bare field write, a bare Modify and a bare TestField work on the table's own record, the caller's,
+    // even with a local named Rec declared (BC 28.4, tests/bc-probes/eng246-bare-rec: only `Rec.X` names the local).
+    procedure BareOwnWithLocalRec()
+    var
+        Rec: Record "S Other";
+    begin
+        V := 1;
+        Modify();
+        TestField(V);
+    end;
+
     // Reported (d39), the control: the same without the bare call.
     procedure DirtyLocalRecNoSave()
     var

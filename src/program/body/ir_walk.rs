@@ -424,6 +424,38 @@ fn shadows_implicit_rec(
         || (own_record_rec && o.globals.iter().any(|v| v.name.eq_fold_identifier(name)))
 }
 
+/// ENG-246: the name the object's implicit record goes by in `routine`: `Rec`, unless a parameter, a local or (in an
+/// object with an own-record `Rec`) a global declares `Rec` ([`shadows_implicit_rec`]); then `Rec (implicit)`, or
+/// that with a number when the routine or object declares it too, so the routine's record rows stay name-unique.
+/// BC 28.4 (tests/bc-probes/eng246-bare-rec): there a bare field or record method still works on the implicit
+/// record, and only `Rec.X` names the declared one. alc accepts any quoted name, so uniqueness comes from this
+/// check, not from the spelling.
+pub(crate) fn implicit_rec_name(
+    o: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+    own_record_rec: bool,
+) -> String {
+    if !shadows_implicit_rec(o, routine, own_record_rec, "Rec") {
+        return "Rec".to_string();
+    }
+    let declared = |n: &str| {
+        routine
+            .params
+            .iter()
+            .map(|p| &p.name)
+            .chain(routine.locals.iter().map(|v| &v.name))
+            .chain(o.globals.iter().map(|v| &v.name))
+            .any(|d| d.eq_fold_identifier(n))
+    };
+    let mut name = "Rec (implicit)".to_string();
+    let mut i = 2;
+    while declared(&name) {
+        name = format!("Rec (implicit {i})");
+        i += 1;
+    }
+    name
+}
+
 /// [`has_implicit_rec`] with the page's `SourceTable` read from `o` itself, the
 /// way [`ir_object_metadata`] reads it. The program extractor's base implicit
 /// frame (`program::resolve::extract`), so the two engines agree on which bare
@@ -1863,9 +1895,15 @@ pub fn walk_spine(
         // Base implicit frame: an object with an implicit `Rec` (table/tableext/
         // pageext, page-with-SourceTable, codeunit-TableNo) seeds a record frame so a
         // bare record-op call resolves to `Rec`.
+        // ENG-246: the implicit record's own name (`Rec`, or a reserved one when the routine shadows `Rec`), so a
+        // bare record operation binds to it and never to a declared `Rec`.
         implicit: vec![ImplicitFrame {
             is_record: implicit_rec,
-            text: "Rec".to_string(),
+            text: implicit_rec_name(
+                &file.objects[object_idx],
+                routine,
+                has_own_record_rec(&file.objects[object_idx], source_table_name),
+            ),
         }],
         cur_loops: Vec::new(),
         op_id_by_expr: HashMap::new(),
@@ -4016,6 +4054,7 @@ pub fn ir_record_variables(
             parameter_index: Some(i as u32),
             scope: None,
             is_receiver: false,
+            is_implicit: false,
         });
     }
 
@@ -4038,6 +4077,7 @@ pub fn ir_record_variables(
             parameter_index: None,
             scope: None,
             is_receiver: false,
+            is_implicit: false,
         });
     }
 
@@ -4056,6 +4096,7 @@ pub fn ir_record_variables(
             parameter_index: None,
             scope: None,
             is_receiver: false,
+            is_implicit: false,
         });
     }
 
@@ -4094,7 +4135,10 @@ pub fn ir_record_variables(
     // A declared `Rec` shadows the implicit one ([`shadows_implicit_rec`]); a global
     // record `Rec` is then promoted at L3 (`workspace.rs`), which skips names
     // already present.
-    if has_implicit_rec && !shadows_implicit_rec(o, routine, own_record_rec, "Rec") {
+    // ENG-246: seeded even when shadowed, under a reserved name then ([`implicit_rec_name`]): bare fields and bare
+    // record methods still work on it (BC 28.4, tests/bc-probes/eng246-bare-rec).
+    if has_implicit_rec {
+        let name = implicit_rec_name(o, routine, own_record_rec);
         // A table (extension) PROCEDURE runs on the record it is called on, so its
         // `Rec` is as temporary as the caller's receiver: parameter-dependent on
         // the reserved receiver index, substituted at each call site from
@@ -4119,14 +4163,15 @@ pub fn ir_record_variables(
                 .return_name()
                 .is_some_and(|n| n.eq_fold_identifier("rec"));
         out.push(PRecordVariable {
-            id: format!("{}/rv/rec", routine_id).into(),
-            name: "Rec".to_string(),
+            id: format!("{}/rv/{}", routine_id, name.fold_identifier()).into(),
+            name,
             table_name: direct_rec_table,
             temp_state: rec_temp_state,
             is_parameter: false,
             parameter_index: None,
             scope: None,
             is_receiver,
+            is_implicit: true,
         });
     }
 
@@ -4158,6 +4203,7 @@ pub fn ir_record_variables(
                 parameter_index: None,
                 scope: None,
                 is_receiver: false,
+                is_implicit: false,
             });
         }
     }
@@ -4195,6 +4241,7 @@ pub fn ir_object_global_record_vars(
             parameter_index: None,
             scope: Some("global".to_string()),
             is_receiver: false,
+            is_implicit: false,
         });
     }
     out

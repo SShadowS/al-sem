@@ -1875,14 +1875,8 @@ fn project_ir(
 
             // The routine's OWN record vars (params + locals), built first so they
             // take precedence over any same-named promoted global.
-            // A `Rec` row that no param / local declares is the seeded implicit one
-            // (a shadowing global suppresses the seed and is promoted below).
-            let declares_rec = ir_routine
-                .params
-                .iter()
-                .map(|p| &p.name)
-                .chain(ir_routine.locals.iter().map(|v| &v.name))
-                .any(|n| n.eq_fold_identifier("rec"));
+            // ENG-246: the implicit row is the one `ir_record_variables` seeded (`is_implicit`), named `Rec` or, where
+            // a param, local or global `Rec` shadows it, a reserved name (`ir_walk::implicit_rec_name`).
             let mut record_variables: Vec<std::sync::Arc<ModelRecordVariable>> = features
                 .record_variables
                 .iter()
@@ -1899,7 +1893,7 @@ fn project_ir(
                     temp_state: rv.temp_state.clone(),
                     scope: rv.scope.as_deref().map(VarScope::from),
                     is_receiver: rv.is_receiver,
-                    is_implicit_rec: !declares_rec && rv.name.eq_fold_identifier("rec"),
+                    is_implicit_rec: rv.is_implicit,
                 })
                 .map(std::sync::Arc::new)
                 .collect();
