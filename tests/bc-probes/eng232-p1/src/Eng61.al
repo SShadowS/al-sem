@@ -186,6 +186,70 @@ codeunit 71675 "PP Eng61"
         Error('MEASURED wtx updlock read of a committed row: after-commit=%1 after-read=%2 found=%3', AfterSeed, Database.IsInWriteTransaction(), R.K);
     end;
 
+    // The "No" controls again on a table that has a row: Wtx15 committed row 1, and the runner isolates per codeunit,
+    // so the tests after it find it (each reports what it found).
+    [Test]
+    procedure Wtx16_ReadsOfACommittedRow()
+    var
+        Plain: Record "PP Row";
+        RC: Record "PP Row";
+        RU: Record "PP Row";
+        AfterPlain: Boolean;
+        AfterRC: Boolean;
+    begin
+        if Plain.FindFirst() then;
+        AfterPlain := Database.IsInWriteTransaction();
+        RC.ReadIsolation := IsolationLevel::ReadCommitted;
+        if RC.FindFirst() then;
+        AfterRC := Database.IsInWriteTransaction();
+        RU.ReadIsolation := IsolationLevel::ReadUncommitted;
+        if RU.FindFirst() then;
+        Error('MEASURED wtx reads of a committed row: plain=%1 (found %2) readcommitted=%3 (found %4) readuncommitted=%5 (found %6)',
+            AfterPlain, Plain.K, AfterRC, RC.K, Database.IsInWriteTransaction(), RU.K);
+    end;
+
+    [Test]
+    procedure Wtx17_TempUpdLock()
+    var
+        R: Record "PP Row" temporary;
+    begin
+        R.K := 6;
+        R.Insert();
+        R.ReadIsolation := IsolationLevel::UpdLock;
+        if R.FindFirst() then;
+        Error('MEASURED wtx temporary record insert + updlock read: %1', Database.IsInWriteTransaction());
+    end;
+
+    [Test]
+    procedure Wtx18_TempRepeatableRead()
+    var
+        R: Record "PP Row" temporary;
+    begin
+        R.K := 7;
+        R.Insert();
+        R.ReadIsolation := IsolationLevel::RepeatableRead;
+        if R.FindFirst() then;
+        Error('MEASURED wtx temporary record insert + repeatableread read: %1', Database.IsInWriteTransaction());
+    end;
+
+    [Test]
+    procedure Wtx19_RepeatableReadNoRead()
+    var
+        R: Record "PP Row";
+    begin
+        R.ReadIsolation := IsolationLevel::RepeatableRead;
+        Error('MEASURED wtx readisolation := repeatableread, no read: %1', Database.IsInWriteTransaction());
+    end;
+
+    [Test]
+    procedure Wtx20_TempUpdLockNoRead()
+    var
+        R: Record "PP Row" temporary;
+    begin
+        R.ReadIsolation := IsolationLevel::UpdLock;
+        Error('MEASURED wtx temporary record readisolation := updlock, no read: %1', Database.IsInWriteTransaction());
+    end;
+
     [Test]
     procedure Run01_Baseline()
     begin
@@ -306,6 +370,24 @@ codeunit 71675 "PP Eng61"
         R.Data.CreateInStream(IS);
         if R.Pic.ImportStream(IS, 'probe') <> R.Pic.MediaId then;
         Error('MEASURED run checked after media.importstream: ok=%1', Codeunit.Run(Codeunit::"PP Noop"));
+    end;
+
+    [Test]
+    procedure Run14_AfterUpdLockNoRead()
+    var
+        R: Record "PP Row";
+    begin
+        R.ReadIsolation := IsolationLevel::UpdLock;
+        Error('MEASURED run checked after readisolation := updlock, no read: ok=%1', Codeunit.Run(Codeunit::"PP Noop"));
+    end;
+
+    [Test]
+    procedure Run15_AfterRepeatableReadNoRead()
+    var
+        R: Record "PP Row";
+    begin
+        R.ReadIsolation := IsolationLevel::RepeatableRead;
+        Error('MEASURED run checked after readisolation := repeatableread, no read: ok=%1', Codeunit.Run(Codeunit::"PP Noop"));
     end;
 
     // The control for every commit read-back: a row inserted and not committed does not survive `asserterror`.

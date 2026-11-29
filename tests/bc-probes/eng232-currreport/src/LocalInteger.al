@@ -1,5 +1,5 @@
-// Accepted by alc: a trigger local or a codeunit global named CurrReport of another type.
-report 71693 "PP CurrReport Local Int"
+// Accepted by alc: a report-trigger local and a codeunit global named CurrReport of another type.
+report 71703 "PP CurrReport Local Int"
 {
     ProcessingOnly = true;
 
@@ -11,7 +11,7 @@ report 71693 "PP CurrReport Local Int"
     end;
 }
 
-codeunit 71694 "PP CurrReport Global Int"
+codeunit 71704 "PP CurrReport Global Int"
 {
     var
         CurrReport: Integer;

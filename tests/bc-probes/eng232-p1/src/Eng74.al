@@ -63,6 +63,11 @@ report 71678 "PP Rep"
                                 CurrReport.Quit();
                                 Tr('after-dquit');
                             end;
+                        'shadow-skip-agr1':
+                            begin
+                                ShadowSkip();
+                                Tr('after-shadow');
+                            end;
                         else begin
                             Act('agr1');
                             Tr('after-act-agr1');
@@ -157,10 +162,31 @@ report 71678 "PP Rep"
         Tr('after-skip-in-helper');
     end;
 
+    // A local named CurrReport of a codeunit type with its own Skip (alc accepts it,
+    // ../eng232-currreport/src/LocalCodeunitVar.al): which Skip runs?
+    local procedure ShadowSkip()
+    var
+        CurrReport: Codeunit "PP Fake CurrReport";
+    begin
+        CurrReport.Skip();
+        Tr('after-shadow-skip');
+    end;
+
     // Called from outside any trigger through a report variable (ENG-74's review asked for it).
     procedure ExternalSkip()
     begin
         CurrReport.Skip();
+    end;
+}
+
+// A codeunit with its own Skip, for the shadowed-CurrReport shape.
+codeunit 71681 "PP Fake CurrReport"
+{
+    procedure Skip()
+    var
+        T: Codeunit "PP Trace";
+    begin
+        T.Add('fake-skip');
     end;
 }
 
@@ -207,6 +233,11 @@ report 71680 "PP Rep Nested"
             trigger OnAfterGetRecord()
             begin
                 Tr('agr1:' + Format(D1.K));
+                // Skip on a parent row: does its nested item still run for that row?
+                if (D1.K = 1) and (Mode() = 'skip-outer') then begin
+                    CurrReport.Skip();
+                    Tr('after-skip');
+                end;
             end;
 
             trigger OnPostDataItem()
@@ -404,6 +435,12 @@ codeunit 71679 "PP Eng74"
     end;
 
     [Test]
+    procedure R21_ShadowedCurrReportSkip()
+    begin
+        Error('MEASURED report shadow-skip-agr1: %1', RunMode('shadow-skip-agr1'));
+    end;
+
+    [Test]
     procedure N00_NestedNone()
     begin
         Error('MEASURED nested none: %1', RunNested('none'));
@@ -419,5 +456,11 @@ codeunit 71679 "PP Eng74"
     procedure N02_NestedQuitInner()
     begin
         Error('MEASURED nested quit-inner: %1', RunNested('quit-inner'));
+    end;
+
+    [Test]
+    procedure N03_NestedSkipOuter()
+    begin
+        Error('MEASURED nested skip-outer (D1 row 1): %1', RunNested('skip-outer'));
     end;
 }

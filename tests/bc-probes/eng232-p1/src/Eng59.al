@@ -65,6 +65,13 @@ xmlport 71676 "PP Rows"
         }
     }
 
+    trigger OnInitXmlPort()
+    var
+        T: Codeunit "PP Trace";
+    begin
+        T.Add('init');
+    end;
+
     trigger OnPreXmlPort()
     var
         T: Codeunit "PP Trace";
@@ -134,6 +141,7 @@ codeunit 71677 "PP Eng59"
         T: Codeunit "PP Trace";
         IS: InStream;
         Ok: Boolean;
+        Result: Text;
     begin
         T.Reset('ok');
         R.K := 20;
@@ -141,8 +149,12 @@ codeunit 71677 "PP Eng59"
         Source(501, Holder, IS);
         ClearLastError();
         Ok := Xmlport.Import(Xmlport::"PP Rows", IS);
-        Error('MEASURED import checked after insert: ok=%1 trace=[%2] last error=[%3] caller-row-20-kept=%4 row-501=%5 wtx-after=%6',
+        Result := StrSubstNo('ok=%1 trace=[%2] last error=[%3] caller-row-20-kept=%4 row-501=%5 wtx-after=%6',
             Ok, T.Get(), GetLastErrorText(), Check.Get(20), Check.Get(501), Database.IsInWriteTransaction());
+        // Can the caller still commit its own pending write after the refused import?
+        Commit();
+        asserterror Error('PP rollback');
+        Error('MEASURED import checked after insert: %1 caller-commit-then-row-20-after-a-rollback=%2', Result, Check.Get(20));
     end;
 
     [Test]
@@ -226,6 +238,63 @@ codeunit 71677 "PP Eng59"
             Ok, T.Get(), GetLastErrorText(), Check.Get(505));
     end;
 
+    [Test]
+    procedure Imp12_InstanceCheckedNothingBefore()
+    var
+        Holder: Record "PP Row";
+        Check: Record "PP Row";
+        X: XmlPort "PP Rows";
+        T: Codeunit "PP Trace";
+        IS: InStream;
+        Ok: Boolean;
+        WtxAfter: Boolean;
+    begin
+        T.Reset('ok');
+        Source(506, Holder, IS);
+        X.SetSource(IS);
+        Ok := X.Import();
+        WtxAfter := Database.IsInWriteTransaction();
+        asserterror Error('PP rollback');
+        Error('MEASURED instance import checked, nothing before: ok=%1 trace=[%2] wtx-after=%3 row-506-after-a-rollback=%4',
+            Ok, T.Get(), WtxAfter, Check.Get(506));
+    end;
+
+    [Test]
+    procedure Imp13_InstanceCheckedTriggerFails()
+    var
+        Holder: Record "PP Row";
+        Check: Record "PP Row";
+        X: XmlPort "PP Rows";
+        T: Codeunit "PP Trace";
+        IS: InStream;
+        Ok: Boolean;
+    begin
+        T.Reset('fail-import');
+        Source(507, Holder, IS);
+        X.SetSource(IS);
+        ClearLastError();
+        Ok := X.Import();
+        Error('MEASURED instance import checked, trigger fails: ok=%1 trace=[%2] row-507-kept=%3 last error=[%4]',
+            Ok, T.Get(), Check.Get(507), GetLastErrorText());
+    end;
+
+    [Test]
+    procedure Imp14_CheckedDuplicateKey()
+    var
+        Holder: Record "PP Row";
+        Check: Record "PP Row";
+        T: Codeunit "PP Trace";
+        IS: InStream;
+        Ok: Boolean;
+    begin
+        T.Reset('ok');
+        SourceText('<?xml version="1.0" encoding="UTF-8"?><Root><Row><K>508</K><Name>a</Name></Row><Row><K>508</K><Name>b</Name></Row></Root>', Holder, IS);
+        ClearLastError();
+        Ok := Xmlport.Import(Xmlport::"PP Rows", IS);
+        Error('MEASURED import checked, the same key twice: ok=%1 trace=[%2] row-508-kept=%3 last error=[%4]',
+            Ok, T.Get(), Check.Get(508), GetLastErrorText());
+    end;
+
     local procedure ImportTwoRows(Mode: Text; First: Integer): Text
     var
         Holder: Record "PP Row";
@@ -283,7 +352,8 @@ codeunit 71677 "PP Eng59"
         T.Reset('fail-export');
         Holder.Data.CreateOutStream(OS);
         Ok := Xmlport.Export(Xmlport::"PP Rows", OS);
-        Error('MEASURED export checked after insert, trigger fails: ok=%1 trace=[%2] last error=%3', Ok, T.Get(), GetLastErrorText());
+        Error('MEASURED export checked after insert, trigger fails: ok=%1 trace=[%2] caller-row-30-kept=%3 wtx-after=%4 last error=%5',
+            Ok, T.Get(), R.Get(30), Database.IsInWriteTransaction(), GetLastErrorText());
     end;
 
     [Test]

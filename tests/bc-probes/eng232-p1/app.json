@@ -2,7 +2,7 @@
   "id": "9b4e2c71-5f3a-4d1e-9a72-232000000001",
   "name": "P232 Engine Probe Pack P1",
   "publisher": "bc-measure",
-  "version": "1.0.0.3",
+  "version": "1.0.0.4",
   "brief": "ENG-232 P1 probes: ENG-59 checked Xmlport.Import, ENG-61 write transactions and checked runs, ENG-74 CurrReport.Skip/Break/Quit",
   "description": "BC runtime questions the engine's answers depend on",
   "platform": "28.0.0.0",
