@@ -428,11 +428,15 @@ fn shadows_implicit_rec(
     own_record_rec: bool,
     name: &str,
 ) -> bool {
+    // ENG-246 (Fable r1 F4): the named return value too (AL scope order: parameters, the return value, locals).
+    // alc 18.0.41 binds `Rec.X` in `procedure P() Rec: Record "O"` to the return value and bare names to the
+    // object's own record, as for a local.
     routine
         .params
         .iter()
-        .map(|p| &p.name)
-        .chain(routine.locals.iter().map(|v| &v.name))
+        .map(|p| p.name.as_str())
+        .chain(routine.return_name())
+        .chain(routine.locals.iter().map(|v| v.name.as_str()))
         .any(|n| n.eq_fold_identifier(name))
         || (own_record_rec && o.globals.iter().any(|v| v.name.eq_fold_identifier(name)))
 }
@@ -465,9 +469,10 @@ pub(crate) fn implicit_rec_suffix(
         routine
             .params
             .iter()
-            .map(|p| &p.name)
-            .chain(routine.locals.iter().map(|v| &v.name))
-            .chain(o.globals.iter().map(|v| &v.name))
+            .map(|p| p.name.as_str())
+            .chain(routine.return_name())
+            .chain(routine.locals.iter().map(|v| v.name.as_str()))
+            .chain(o.globals.iter().map(|v| v.name.as_str()))
             .any(|d| d.eq_fold_identifier(n))
     };
     let mut i = 1;
@@ -4125,13 +4130,11 @@ pub fn ir_record_variables(
 
     // The named return value of a record type (AL scope order: parameters, the
     // return value, locals). It is the routine's own copy, as temporary as its
-    // declared type says. Not a `Rec` in an object with an implicit `Rec`: #299
-    // keeps the implicit row there and does not guess which one AL binds.
+    // declared type says. ENG-246 (Fable r1 F4): a return value named `Rec` is the
+    // name's referent (alc 18.0.41: `Rec.X` binds to it, bare names to the object's
+    // own record), so it keeps its row and the implicit one takes a reserved name.
     if let Some((name, ty)) = named_return_var(routine)
         && is_record_type_str(ty)
-        && !(name.eq_fold_identifier("rec")
-            && (has_implicit_rec(o, routine, source_table_name)
-                || routine.dataitem_source_table().is_some()))
     {
         out.push(PRecordVariable {
             id: format!("{}/rv/{}", routine_id, name.fold_identifier()).into(),
@@ -4221,13 +4224,10 @@ pub fn ir_record_variables(
         } else {
             ts_known(false)
         };
-        // #299: the Table / TableExtension receiver, unless a named return value
-        // `Rec` could be the name's referent (`shadows_implicit_rec` does not look
-        // at return names; fail closed instead of guessing which one AL binds).
-        let is_receiver = matches!(o.kind, ObjectKind::Table | ObjectKind::TableExtension)
-            && !routine
-                .return_name()
-                .is_some_and(|n| n.eq_fold_identifier("rec"));
+        // #299: the Table / TableExtension receiver.
+        // ENG-246: a return value named `Rec` now shadows it ([`shadows_implicit_rec`]), so this row, under its
+        // reserved name then, is the receiver either way.
+        let is_receiver = matches!(o.kind, ObjectKind::Table | ObjectKind::TableExtension);
         out.push(PRecordVariable {
             id: format!("{}/rv/{}", routine_id, name.fold_identifier()).into(),
             name,
@@ -5679,7 +5679,11 @@ table 50011 T
                 row("Temp", "Ret", Some("B"), true),
                 row("ClashParam", "Ret", Some("A"), false),
                 row("ClashLocal", "Ret", Some("A"), false),
-                row("RecReturn", "Rec", None, false),
+                // ENG-246 (Fable r1 F4): a return value named `Rec` is the name's referent (alc 18.0.41: `Rec.X`
+                // binds to it, bare names to the table's own record), so it keeps its row and the implicit record
+                // takes the reserved name.
+                row("RecReturn", "Rec", Some("B"), false),
+                row("RecReturn", "Rec (implicit)", None, false),
             ]
         );
     }

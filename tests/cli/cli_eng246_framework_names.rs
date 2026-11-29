@@ -270,6 +270,13 @@ page 50602 "S Page"
         Rec.TestField(V);
     end;
 
+    // Reported (d21; Fable r1 F4): a named return value Rec is the name's referent (alc: `Rec.X` binds to it), and
+    // it is never loaded.
+    procedure PageRetRead() Rec: Record "S Other"
+    begin
+        Rec.TestField(V);
+    end;
+
     // Silent: a page procedure's own Rec is the page's current record.
     procedure PageOwnRec()
     begin
@@ -397,6 +404,7 @@ fn framework_names_bind_before_they_count() {
                     "OnAfterGetRecord",
                     "OnInsertRecord",
                     "PageLocalRec",
+                    "PageRetRead",
                     "TblLocalRecRead"
                 ])
             ),
