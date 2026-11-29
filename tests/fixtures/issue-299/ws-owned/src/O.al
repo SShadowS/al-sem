@@ -129,7 +129,7 @@ page 50293 "O Card"
     SourceTable = "O Cust";
     layout { area(Content) { field(NameF; Rec.Name) { } } }
 
-    // page copies of #272's reader shapes (neither new rule covers pages)
+    // page copies of #272's reader shapes: d37 only; d11 skips a page procedure's Rec (ENG-179)
     procedure D37Persists()
     var H: Codeunit "O H";
     begin
@@ -259,5 +259,28 @@ table 50296 "O Repl"
     begin                                  // (unresolved call on Rec) suppresses it first -> no d37 (limit)
         Validate(Name, 'x');
         Clear(Rec);
+    end;
+}
+
+// ENG-179: the d11 helper-load controls moved here from page "O Card" (a page procedure's Rec is
+// now the page's own record, so d11 skips it there); a local record keeps reaching the guards.
+codeunit 50297 "O D11 Controls"
+{
+    procedure D11LocalByValue()            // a by-value helper loads its own copy -> d11 fires
+    var
+        H: Codeunit "O H";
+        C: Record "O Cust";
+    begin
+        H.LoadsByVal(C);
+        C.Modify();
+    end;
+
+    procedure D11LocalOrder()              // the load comes after the Modify -> d11 fires
+    var
+        H: Codeunit "O H";
+        C: Record "O Cust";
+    begin
+        C.Modify();
+        H.Loads(C);
     end;
 }

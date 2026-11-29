@@ -1223,6 +1223,14 @@ pub struct DetectorContext<'v> {
     /// internal→stable routine-id substitution map). Built ONCE per run —
     /// previously every detector rebuilt it (54 × ~2 String clones per routine).
     pub fingerprint_index: crate::engine::l5::fingerprint::FingerprintIndex<'v>,
+    /// ENG-179: which (routine id, record variable) pairs a routine loads, directly or through
+    /// the resolved callees it hands the record to (`detectors::record_loaded::param_loads`).
+    /// Built on first use (d11/d21), once per run.
+    pub(crate) param_loads: std::sync::OnceLock<std::collections::HashSet<(String, String)>>,
+    /// ENG-179: the routines of each object that may load one of its globals
+    /// (`detectors::record_loaded::global_loads`). Built on first use, once per run.
+    pub(crate) global_loads:
+        std::sync::OnceLock<crate::engine::l5::detectors::record_loaded::GlobalLoads>,
 }
 
 impl std::ops::Deref for DetectorContext<'_> {
@@ -1273,6 +1281,8 @@ impl<'v> DetectorContext<'v> {
             table_by_id,
             call_site_by_id,
             fingerprint_index,
+            param_loads: std::sync::OnceLock::new(),
+            global_loads: std::sync::OnceLock::new(),
         };
         // #160 §4.1.5: the borrowed maps print as `context.*` here, under the
         // same names as step 0, so parent and head line up one to one.

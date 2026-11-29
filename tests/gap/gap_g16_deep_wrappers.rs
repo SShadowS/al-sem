@@ -5,7 +5,7 @@
 //! record WAS loaded, just not via a one-hop literal `Get`/`Find`:
 //!
 //! - (a) MULTI-HOP wrappers: the by-var arg is forwarded by-var through a
-//!   bounded chain of resolved callees and a recognized load op lands on it
+//!   chain of resolved callees (any depth since ENG-179) and a recognized load op lands on it
 //!   deeper down (`FindTemplate` -> `FindTemplateWithReportID` -> `FindSet`),
 //!   including Get-or-Insert facades (`InsertIfNotExists`: Reset; if not Get
 //!   then Init+Insert — the record is in a defined state either way).
@@ -15,8 +15,8 @@
 //!   — bounded chain).
 //!
 //! Suppression-direction guardrails (controls below): no load still fires; a
-//! deep chain that never loads still fires; a load BEYOND the hop bound still
-//! fires; assignment from an UNLOADED var still fires; assignment AFTER the op
+//! deep chain that never loads still fires (a load 4 hops down now loads: the
+//! hop bound is gone, ENG-179); assignment from an UNLOADED var still fires; assignment AFTER the op
 //! or RHS loaded only after the assignment still fires.
 //!
 //! Drives the REAL detectors over inline AL workspaces (mirrors
@@ -380,10 +380,14 @@ codeunit 50167 "G16 DeepFilter"
     );
 }
 
-/// The hop bound is REAL: a load that only happens 4 callee hops down is
-/// beyond the bounded summary — d11 must STILL fire (no unbounded recursion).
+/// ENG-179: there is no hop bound any more. One cycle-safe load summary per run
+/// (`detectors::param_loads`) follows a by-var chain to any depth, so a load 4
+/// callee hops down loads the caller's record and d11 stays silent (it used to
+/// fire: the 3-hop bound missed a 4-deep wrapper chain on CDO). The chain
+/// that never loads (`ModifyAfterDeepFilter`, above) still fires, and a cycle
+/// that never loads is pinned in `cli_d21_record_loaded` (`CycleNoLoad`).
 #[test]
-fn control_load_beyond_hop_bound_still_fires() {
+fn a_load_at_any_depth_loads_the_record() {
     let cu_src = r#"
 codeunit 50168 "G16 TooDeep"
 {
@@ -417,11 +421,11 @@ codeunit 50168 "G16 TooDeep"
 "#;
     let findings = run_g16_detectors(&[al("G16Item", TABLE_SRC), al("G16TooDeep", cu_src)]);
     assert!(
-        findings
+        !findings
             .iter()
             .any(|f| f.detector == "d11-modify-without-get"
                 && f.root_cause.contains("ModifyAfterTooDeepLoad")),
-        "a load 4 hops down is beyond the bounded summary — d11 must still fire. \
+        "a load 4 hops down loads the caller's record — d11 must not fire. \
          findings: {findings:#?}"
     );
 }

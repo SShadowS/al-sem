@@ -1,38 +1,31 @@
 //! D21 — read on uninitialised record. Port of al-sem
 //! `src/detectors/d21-read-without-load.ts`.
 //!
-//! Read-side sibling of D11. Flags `TestField` / `CalcFields` / `CalcSums` on a
-//! record variable that was never loaded earlier in the same routine. Skips
-//! by-var parameter records (caller-loaded). G-10/G-16: a prior call that
-//! loads the record also counts — the platform built-in `GetBySystemId` and
-//! any resolved callee chain that loads the by-var argument (bounded multi-hop
-//! callee summary, `detectors::record_loaded_by_call_before`) — as does a
-//! whole-record assignment from a provably-loaded var
-//! (`detectors::record_loaded_by_assignment_before`).
+//! Read-side sibling of D11. Flags `TestField` / `CalcFields` on a record
+//! variable that was never loaded earlier in the same routine (`CalcSums` reads
+//! no current record: not a read here, ENG-179). Which records need no load of
+//! their own (a parameter, a platform-loaded `Rec`, a load that reaches the op,
+//! the caller-owned receiver `Rec`) is one answer d11 and d21 share:
+//! `detectors::record_loaded` (ENG-179).
 //!
 //! Within-detector sort by `compareStrings(a.id, b.id)` (byte order).
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::may_load::record_may_be_loaded_at;
-use crate::engine::l5::detectors::{
-    RECORD_LOAD_OPS, anchor_of, before_anchor, is_platform_loaded_trigger_rec,
-    record_loaded_by_assignment_before, record_loaded_by_call_before,
-};
+use crate::engine::l5::detectors::anchor_of;
+use crate::engine::l5::detectors::record_loaded::{NoLoadNeeded, no_load_needed};
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, id_list,
 };
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::model::workspace::Model;
-use al_syntax::IdentifierFoldExt;
-
 pub(crate) const DETECTOR: &str = "d21-read-without-load";
 
-/// The recognized load ops — shared with the G-10 one-hop callee summary
-/// (`detectors::RECORD_LOAD_OPS`), so both stay in lockstep.
-const LOAD_OPS: &[&str] = RECORD_LOAD_OPS;
-
-const READING_OPS: &[&str] = &["TestField", "CalcFields", "CalcSums"];
+/// The reads that need the current record. Not `CalcSums` (ENG-179): it totals the records the
+/// filters select into the record's fields and reads no current record (`SetRange(..);
+/// X.CalcSums(F); T := X.F` is the standard shape; 138 of 138 such CDO findings, 15 sampled,
+/// were that).
+const READING_OPS: &[&str] = &["TestField", "CalcFields"];
 
 pub fn detect_d21(
     resolved: &Model,
@@ -45,6 +38,8 @@ pub fn detect_d21(
     let mut skipped_parse_incomplete = 0u64;
     let mut skipped_parameter = 0u64;
     let mut skipped_trigger_rec = 0u64;
+    let mut skipped_caller_owned_rec = 0u64;
+    let mut skipped_global_loaded_elsewhere = 0u64;
 
     for routine in &ws.routines {
         // roleOf(routine) !== "primary" → skip. Source-only: every routine is
@@ -58,59 +53,31 @@ pub fn detect_d21(
         }
         candidates_considered += 1;
 
-        // Collect by-var parameter record variable names (lowercased).
-        let param_record_names: std::collections::HashSet<String> = routine
-            .record_variables
-            .iter()
-            .filter(|rv| rv.is_parameter)
-            .map(|rv| rv.name.fold_identifier())
-            .collect();
-
         for op in &routine.record_operations {
             if !READING_OPS.contains(&op.op.as_str()) {
                 continue;
             }
-            let var_key = op.record_variable_name.fold_identifier();
-            if param_record_names.contains(&var_key) {
-                skipped_parameter += 1;
-                continue;
-            }
-            // G-9: the platform loaded the implicit `Rec` before a page/table
-            // field trigger runs — a read on it is not "without load".
-            if is_platform_loaded_trigger_rec(routine, &op.record_variable_name) {
-                skipped_trigger_rec += 1;
-                continue;
-            }
-
-            // Is there any LOAD_OP on the same record variable STRICTLY BEFORE this op?
-            let loaded_before = routine.record_operations.iter().any(|other| {
-                LOAD_OPS.contains(&other.op.as_str())
-                    && other.record_variable_name.fold_identifier() == var_key
-                    && before_anchor(&other.source_anchor, &op.source_anchor)
-            });
-            // G-10/G-16(a): the record was loaded by a CALL strictly before
-            // this op — a platform built-in (`GetBySystemId`) or a resolved
-            // callee chain that loads the by-var argument (bounded multi-hop
-            // callee summary).
-            // G-16(b): the record was ASSIGNED from a provably-loaded record
-            // var strictly before this op (`RecB := RecA` with RecA loaded).
-            let loaded_textually = loaded_before
-                || record_loaded_by_call_before(
-                    routine,
-                    ctx,
-                    &op.record_variable_name,
-                    &op.source_anchor,
-                )
-                || record_loaded_by_assignment_before(
-                    routine,
-                    ctx,
-                    &op.record_variable_name,
-                    &op.source_anchor,
-                );
-            // ENG-177: and that load reaches the op on some path (no later
-            // copy of an unloaded record, and no `exit`, cut every such path).
-            if loaded_textually && record_may_be_loaded_at(routine, ctx, op) {
-                continue;
+            // ENG-179: the one answer d11 and d21 share (`record_loaded`); d21
+            // used to lack the caller-owned `Rec` (#299).
+            match no_load_needed(routine, ctx, op) {
+                Some(NoLoadNeeded::Parameter) => {
+                    skipped_parameter += 1;
+                    continue;
+                }
+                Some(NoLoadNeeded::PlatformLoaded) => {
+                    skipped_trigger_rec += 1;
+                    continue;
+                }
+                Some(NoLoadNeeded::Loaded | NoLoadNeeded::NeverRuns) => continue,
+                Some(NoLoadNeeded::CallerOwned) => {
+                    skipped_caller_owned_rec += 1;
+                    continue;
+                }
+                Some(NoLoadNeeded::GlobalLoadedElsewhere) => {
+                    skipped_global_loaded_elsewhere += 1;
+                    continue;
+                }
+                None => {}
             }
 
             let path = vec![EvidenceStep {
@@ -185,5 +152,7 @@ pub fn detect_d21(
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("parameter", skipped_parameter);
     stats.add_skip("triggerRec", skipped_trigger_rec);
+    stats.add_skip("callerOwnedRec", skipped_caller_owned_rec);
+    stats.add_skip("globalLoadedElsewhere", skipped_global_loaded_elsewhere);
     Ok(DetectorOutput::no_diag(findings, stats))
 }
