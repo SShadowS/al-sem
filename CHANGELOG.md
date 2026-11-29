@@ -1989,7 +1989,9 @@ by Fable).
     record-change triggers `OnModifyRecord`, `OnInsertRecord` and `OnDeleteRecord` (they run on the current
     record, and the platform then writes it, inserts it or deletes it; the same list also feeds d3's and
     d37's trigger checks, so
-    those three triggers stop being findings there too), a report or XMLport dataitem's
+    those three triggers stop being findings there too; the rule keys on the name `Rec`, so a local named `Rec`
+    in `OnModifyRecord` goes silent in d3 as well, an interaction ENG-246 fixes by asking the binding), a
+    report or XMLport dataitem's
     `OnAfterGetRecord` (the fetched row), a page's `OnNewRecord` (a new, initialised record). Those two are
     not in d37's trigger rule, which does not list them (a page does write `OnNewRecord`'s record, #272;
     d37 and d39 disagreeing on it is ENG-242);
