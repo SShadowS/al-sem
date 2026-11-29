@@ -17,9 +17,7 @@ use std::rc::Rc;
 
 use crate::engine::l4::summary_runner::record_flow_role;
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::{
-    PathQuestion, PathStates, before_anchor, is_table_receiver_rec, walk_paths,
-};
+use crate::engine::l5::detectors::{PathQuestion, PathStates, before_anchor, walk_paths};
 use crate::program::body::features::{PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee};
 use crate::program::model::workspace::{ModelRecordOperation, ModelRoutine};
 
@@ -97,9 +95,9 @@ fn bare_on_rec(routine: &ModelRoutine, cs: &PCallSite, var_lc: &str) -> bool {
     super::names_implicit_rec(routine, var_lc) && matches!(cs.callee, PCallee::Bare { .. })
 }
 
-/// A procedure that works on its table's implicit `Rec`.
+/// A procedure that works on its table's implicit `Rec` (ENG-246: by its receiver row, under whatever name).
 fn is_table_procedure(callee: &ModelRoutine) -> bool {
-    callee.kind != "trigger" && is_table_receiver_rec(callee, "rec")
+    callee.kind != "trigger" && super::receiver_name_lc(callee).is_some()
 }
 
 /// Any whole-record assignment to `var_lc` (`Var := <anything>`) in `routine`,
@@ -323,7 +321,8 @@ impl<'c> Proofs<'c> {
             return if args.is_empty()
                 && is_table_procedure(callee)
                 && deeper
-                && self.helper_persists(callee, "rec", depth + 1)
+                && super::receiver_name_lc(callee)
+                    .is_some_and(|n| self.helper_persists(callee, &n, depth + 1))
             {
                 VarEffect::Persists
             } else {

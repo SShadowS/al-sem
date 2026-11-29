@@ -161,6 +161,45 @@ codeunit 50605 "S Cu"
     begin
         O.Validate(V, 7);
     end;
+
+    procedure SetMain(var M: Record "S Main")
+    begin
+        M.Validate(V, 9);
+    end;
+}
+
+tableextension 50607 "S Main Ext" extends "S Main"
+{
+    // Silent (d39), the control: SaveOwnExt's bare Modify persists the record SetMain left dirty.
+    trigger OnAfterInsert()
+    var
+        Cu: Codeunit "S Cu";
+    begin
+        Cu.SetMain(Rec);
+        SaveOwnExt();
+    end;
+
+    // Silent (d39; Fable r1 F3): the same with a local named Rec in the callee; its bare Modify is still the
+    // table's own record.
+    trigger OnAfterModify()
+    var
+        Cu: Codeunit "S Cu";
+    begin
+        Cu.SetMain(Rec);
+        SaveShadowExt();
+    end;
+
+    procedure SaveOwnExt()
+    begin
+        Modify();
+    end;
+
+    procedure SaveShadowExt()
+    var
+        Rec: Record "S Other";
+    begin
+        Modify();
+    end;
 }
 
 page 50602 "S Page"

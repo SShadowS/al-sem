@@ -896,7 +896,7 @@ pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &st
             return true;
         }
         if let Some(callee) = receiver_procedure(ctx, cs)
-            && callee_loads_param(ctx, callee, "rec")
+            && receiver_name_lc(callee).is_some_and(|n| callee_loads_param(ctx, callee, &n))
         {
             return true;
         }
@@ -941,7 +941,18 @@ fn receiver_procedure<'a>(ctx: &DetectorContext<'a>, cs: &PCallSite) -> Option<&
         .get(&cs.id)
         .and_then(|e| e.to.as_deref())
         .and_then(|to| ctx.routine_by_id.get(to).copied())
-        .filter(|c| is_table_receiver_rec(c, "rec"))
+        .filter(|c| receiver_name_lc(c).is_some())
+}
+
+/// ENG-246: the lowercased name of `routine`'s receiver row (the table routine's own record, seeded by
+/// `ir_record_variables`): `rec`, or the reserved name when a declared `Rec` shadows it. `None` when it has none.
+/// A callee-side reader of "the record the routine was called on" asks this, never the text `rec`.
+pub(crate) fn receiver_name_lc(routine: &ModelRoutine) -> Option<String> {
+    routine
+        .record_variables
+        .iter()
+        .find(|rv| rv.is_receiver)
+        .map(|rv| rv.name.fold_identifier())
 }
 
 /// G-10/G-16 tier 2: does the RESOLVED callee of `cs` load the by-`var` record parameter bound
@@ -1064,9 +1075,11 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
                             .any(|m| m.eq_fold_identifier(method))
                     {
                         queue.push((r.id.clone(), recv));
-                    } else if let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c)) {
+                    } else if let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
+                        && let Some(n) = receiver_name_lc(c)
+                    {
                         callers
-                            .entry((c.id.clone(), "rec".to_string()))
+                            .entry((c.id.clone(), n))
                             .or_default()
                             .push((r.id.clone(), recv));
                     }
