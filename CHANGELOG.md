@@ -2884,6 +2884,12 @@ pack build).
     otherwise `access-not-decided`.
   `review_r17_access` holds Fable's `friend/` probe (stale and upper-case-id entries) and both
   arm shapes; the generated test's q18 adds an `Internal` and a `Local` in an `#if` arm.
+  - The full task gate found what the narrow loops had not run since r15: the walk that finds
+    `#pragma implicitwith` lines recursed over every node, so a 50k-deep expression
+    overflowed a 1 MiB stack (`parse::tests`' two deep-nesting tests, which the lowerer's
+    depth budget is there to pass). It is now a loop over an explicit stack, its pragmas
+    sorted into document order. Also fixed for the gate: three dev-clippy errors, and the
+    fold guard's counts (the new folds are GUIDs and fixed `Access` keywords).
 - **AL system fields are fields.** The census after the moved-table fix showed two relations
   `"Reason Code".SystemId` turn from candidates into "names no field": the tables' field lists
   do not carry the system fields every table has. A reference to `SystemId`,

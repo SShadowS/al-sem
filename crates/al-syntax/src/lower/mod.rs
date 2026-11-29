@@ -364,14 +364,22 @@ struct ImplicitWithPragma {
 
 /// Every `#pragma implicitwith` in the file, in document order. The grammar
 /// places a `pragma` node at the top level or inside an object.
+/// The walk is a loop over an explicit stack, not recursion: it visits every
+/// node, so a recursive walk overflows the native stack on deep nesting the
+/// lowerer's depth budget handles (a 50k-deep expression; T2.1's tests).
 fn implicit_with_pragmas(
-    node: RawNode,
+    root: RawNode,
     source: &str,
     in_arm: bool,
     out: &mut Vec<ImplicitWithPragma>,
 ) {
-    for c in node.named_children() {
-        if c.kind() == RawKind::Pragma {
+    let mut stack = vec![(root, in_arm)];
+    while let Some((node, in_arm)) = stack.pop() {
+        for c in node.named_children() {
+            if c.kind() != RawKind::Pragma {
+                stack.push((c, in_arm || is_preproc_wrapper(c)));
+                continue;
+            }
             let words: Vec<String> = c
                 .text(source)
                 .split_whitespace()
@@ -389,10 +397,10 @@ fn implicit_with_pragmas(
                     in_arm,
                 });
             }
-        } else {
-            implicit_with_pragmas(c, source, in_arm || is_preproc_wrapper(c), out);
         }
     }
+    // The stack visits out of document order; `implicit_with_over` reads it in order.
+    out.sort_by_key(|p| p.at);
 }
 
 /// The `implicitwith` state over an object spanning `span`: the last pragma

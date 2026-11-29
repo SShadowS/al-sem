@@ -892,6 +892,13 @@ table 50100 T
 /// Fable r15: `#pragma implicitwith disable` / `restore` decide each object's
 /// implicit-`with` state where it starts; a pragma inside an object, or in an
 /// `#if` arm before it, leaves it not known.
+///
+/// The walk that finds the pragmas is a loop (a recursive one overflowed
+/// `parse::tests`' 1 MiB-stack deep-expression tests from r15 to r17, found by
+/// the full task gate). DISCRIMINATION P65 (2026-11-29): break: the found
+/// pragmas are not sorted into document order: fails (`E` reads `Some(true)`:
+/// in the walk's order a top-level `disable` comes after the `#if` arm's
+/// pragma); reverted, passes.
 #[test]
 fn implicit_with_pragma_state_per_object() {
     let src = r#"table 50100 A { }
