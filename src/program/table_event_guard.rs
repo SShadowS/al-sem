@@ -599,6 +599,24 @@ codeunit 50730 "TG Callers"
         R.Delete(Run);
     end;
 }
+page 50740 "TG Temp Page"
+{
+    SourceTable = "TG Rec";
+    SourceTableTemporary = true;
+
+    procedure InsertPageRec()
+    begin
+        Rec.Insert();
+    end;
+
+    // ENG-246: a local named Rec (alc compiles it) is its own, physical record.
+    procedure InsertLocalRec()
+    var
+        Rec: Record "TG Rec";
+    begin
+        Rec.Insert();
+    end;
+}
 "#;
         let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
             &[("src/a.al".to_string(), src.to_string())],
@@ -646,6 +664,8 @@ codeunit 50730 "TG Callers"
             ("DeleteDefault", "AfterDeleteRT", None),
             ("DeleteTrue", "AfterDeleteRT", Some(false)),
             ("DeleteComputed", "AfterDeleteRT", Some(true)),
+            ("InsertPageRec", "AfterInsertTemp", None),
+            ("InsertLocalRec", "AfterInsertTemp", Some(false)),
         ] {
             let got = edge(from, to);
             if got != want {
