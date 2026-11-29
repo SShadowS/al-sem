@@ -1993,7 +1993,22 @@ fn project_ir(
                     fixed_local: v.fixed_local.clone(),
                 })
                 .collect();
-            let variables = RoutineVariables::new(own_variables, Arc::clone(&object_globals));
+            // ENG-246 (Fable r2 N1): a `TableNo` codeunit's `OnRun` does not see a global `Rec`
+            // (`ir_walk::routine_globals`), as `ir_variables` builds its list.
+            let routine_globals = if crate::program::body::ir_walk::tableno_rec(o, ir_routine)
+                && object_globals.iter().any(|g| g.name == "rec")
+            {
+                Arc::from(
+                    object_globals
+                        .iter()
+                        .filter(|g| g.name != "rec")
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                Arc::clone(&object_globals)
+            };
+            let variables = RoutineVariables::new(own_variables, routine_globals);
             // The round trip that makes this a representation change and nothing more:
             // the shared form must re-yield the L2 list element-for-element, in order.
             // (`initializer` is excluded only because it is `None` for every global and

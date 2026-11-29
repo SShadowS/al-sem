@@ -1034,7 +1034,7 @@ fn field_ref_validate(
                 let record_table = match infer_receiver_type(
                     &record.fold_identifier(),
                     routine,
-                    &obj.globals,
+                    &crate::program::body::ir_walk::routine_globals(obj, routine),
                     obj_node,
                     graph,
                     index,
@@ -1666,7 +1666,7 @@ fn recordref_constant_table<'g>(
             Binding::GetTable(var) => match infer_receiver_type(
                 &var.fold_identifier(),
                 routine,
-                &obj.globals,
+                &crate::program::body::ir_walk::routine_globals(obj, routine),
                 obj_node,
                 graph,
                 index,
@@ -1745,12 +1745,14 @@ fn resolve_call_site_obligation(
     // the hazard `resolve_bare`'s Step 3 with-guard already exists to close
     // for bare CALLS (see `arg_dispatch`'s module doc, "`with`-scope gate
     // for bare-identifier args").
+    // ENG-246 (Fable r2 N1): the globals this routine sees by name (a `TableNo` `OnRun` hides a global `Rec`).
+    let globals = crate::program::body::ir_walk::routine_globals(obj, routine);
     let args_info: Vec<ArgDispatchInfo> = match obj_node_opt {
         Some(obj_node) => arg_dispatch::type_call_args(
             call_args,
             file,
             routine,
-            &obj.globals,
+            &globals,
             &obj_node.id,
             graph,
             index,
@@ -1825,7 +1827,7 @@ fn resolve_call_site_obligation(
                 let recv = infer_receiver_type(
                     &receiver_lc,
                     routine,
-                    &obj.globals,
+                    &globals,
                     obj_node,
                     graph,
                     index,
@@ -1840,7 +1842,7 @@ fn resolve_call_site_obligation(
                     &recv,
                     &receiver_lc,
                     routine,
-                    &obj.globals,
+                    &globals,
                     obj_node,
                     graph,
                     index,
@@ -2051,6 +2053,7 @@ fn resolve_call_site_obligation(
                         file,
                         routine,
                         obj,
+                        globals: &globals,
                         from_object: obj_node,
                         graph,
                         index,
@@ -2305,7 +2308,7 @@ fn resolve_call_site_obligation(
                 let recv = infer_receiver_type(
                     &receiver_lc,
                     routine,
-                    &obj.globals,
+                    &globals,
                     obj_node,
                     graph,
                     index,
@@ -2464,7 +2467,7 @@ fn resolve_call_site_obligation(
                             crate::program::table_event_guard::receiver_declared_temporary(
                                 receiver_text,
                                 routine,
-                                &obj.globals,
+                                &globals,
                                 page_temp,
                             ),
                         run_trigger_false: rule.run_trigger == Some(false),
@@ -2881,7 +2884,7 @@ pub(crate) fn resolve_file_obligations(
                         index,
                         &obj_node_id,
                         routine,
-                        &obj.globals,
+                        &crate::program::body::ir_walk::routine_globals(obj, routine),
                         &pf.file.ir,
                         &site.args,
                         target,
@@ -3099,7 +3102,7 @@ fn zero_page_table(
     match infer_receiver_type(
         &name,
         routine,
-        &obj.globals,
+        &crate::program::body::ir_walk::routine_globals(obj, routine),
         obj_node?,
         graph,
         index,

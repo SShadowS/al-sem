@@ -273,6 +273,10 @@ fn declared_types<'f>(o: &'f ObjectDecl, name: &str) -> Vec<&'f str> {
                 .filter(|v| v.name.eq_fold_identifier(name))
                 .filter_map(|v| v.ty.as_deref()),
         );
+        // ENG-246 (Fable r2 N2): a named return value declares the name too.
+        if r.return_name().is_some_and(|n| n.eq_fold_identifier(name)) {
+            tys.extend(r.return_type.as_deref());
+        }
     }
     tys
 }
@@ -289,12 +293,14 @@ fn setter_of_receiver(
 ) -> Option<EditableSetter> {
     use crate::program::resolve::receiver::{ParsedType, classify_type_text};
     let ident = |id: al_syntax::ir::ExprId| ident_name(file, id);
-    // ENG-246: `CurrPage` is the current page only when no parameter, local or global declares the name.
+    // ENG-246: `CurrPage` is the current page only when no parameter, named return value (Fable r2 N2: alc 18.0.41
+    // binds `CurrPage.X` in `procedure P() CurrPage: Page "O"` to the return value), local or global declares the name.
     let current_page = |name: &str| {
         name.eq_fold_identifier("currpage")
             && !obj.globals.iter().any(|v| v.name.eq_fold_identifier(name))
             && !routine.is_some_and(|r| {
                 r.params.iter().any(|p| p.name.eq_fold_identifier(name))
+                    || r.return_name().is_some_and(|n| n.eq_fold_identifier(name))
                     || r.locals.iter().any(|v| v.name.eq_fold_identifier(name))
             })
     };
@@ -685,6 +691,19 @@ page 50881 "PU Shadow" { SourceTable = "PU Rec"; Editable = false;
             ),
             ((edits, 0), (0, edits))
         );
+        // ENG-246 (Fable r2 N2): a named return value `CurrPage` is the page it declares too (alc 18.0.41), so the
+        // current page's blocks stay certain.
+        let src = r#"page 50882 "PU Ret Target" { SourceTable = "PU Rec"; Editable = false; }
+page 50883 "PU Ret" { SourceTable = "PU Rec"; Editable = false;
+    procedure P() CurrPage: Page "PU Ret Target"
+    begin
+        CurrPage.Editable(true);
+    end;
+}
+"#;
+        let g = graph_of(src);
+        let own = blocks_of(&g, "PU Ret");
+        assert_eq!((own.certain, own.candidate), (edits, 0));
     }
 
     /// A property blocks only when every `#if` arm writes it `false`.

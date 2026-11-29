@@ -114,6 +114,22 @@ table 50601 "S Main"
         SetRange(V, 1);
     end;
 
+    // Fable r2 N4 (the load half of F3): LoadShadow's bare Get loads the table's own record, the caller's, beside a
+    // local named Rec; LoadLocal loads only its local.
+    procedure LoadShadow()
+    var
+        Rec: Record "S Other";
+    begin
+        Get(1);
+    end;
+
+    procedure LoadLocal()
+    var
+        Rec: Record "S Main";
+    begin
+        Rec.Get(1);
+    end;
+
     // Silent (d33; Fable r1 F7): a local named Rec, or xRec, whose table does not resolve is not this table's own
     // record, so no "S Main" bulk delete is claimed (the honest answer is "table not resolved", as for any local).
     procedure WipeUnresolvedLocalRec()
@@ -222,6 +238,24 @@ codeunit 50605 "S Cu"
     begin
         M.FilterLocalRec();
         M.DeleteAll();
+    end;
+
+    // Silent (d21; N4): LoadShadow loaded M.
+    procedure ReadAfterShadowLoad()
+    var
+        M: Record "S Main";
+    begin
+        M.LoadShadow();
+        M.TestField(V);
+    end;
+
+    // Reported (d21), the control: LoadLocal loads its own local, not M.
+    procedure ReadAfterLocalLoad()
+    var
+        M: Record "S Main";
+    begin
+        M.LoadLocal();
+        M.TestField(V);
     end;
 
     // Silent (d33), the control: FilterOwn filters its own record, the caller's M.
@@ -469,6 +503,7 @@ fn framework_names_bind_before_they_count() {
                     "OnInsertRecord",
                     "PageLocalRec",
                     "PageRetRead",
+                    "ReadAfterLocalLoad",
                     "TblLocalRecRead"
                 ])
             ),
@@ -584,6 +619,53 @@ codeunit 50633 "R Run Bare"
         Insert(true);
     end;
 }
+
+// The same with `Rec.Insert(true)`.
+codeunit 50634 "R Run Member"
+{
+    TableNo = "R Main";
+
+    var
+        Rec: Record "R Other";
+
+    trigger OnRun()
+    begin
+        Rec.Insert(true);
+    end;
+}
+
+table 50635 "R Arg Log"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+// Fable r2 N1: `Take(Rec)` passes the run record (alc 18.0.41: AL0133 against the "R Other" overload alone), so the
+// "R Main" overload runs: an insert into "R Arg Log", never the "R Other" overload's DeleteAll.
+codeunit 50636 "R Run Arg"
+{
+    TableNo = "R Main";
+
+    var
+        Rec: Record "R Other" temporary;
+
+    trigger OnRun()
+    begin
+        Take(Rec);
+    end;
+
+    procedure Take(var A: Record "R Main")
+    var
+        L: Record "R Arg Log";
+    begin
+        L.Insert();
+    end;
+
+    procedure Take(var O: Record "R Other")
+    begin
+        O.DeleteAll();
+    end;
+}
 "#;
 
 /// ENG-246 (Fable r1 F6): the resolver binds a `TableNo` codeunit's `OnRun` `Rec`, and its bare record operations,
@@ -602,19 +684,27 @@ fn a_tableno_on_run_rec_is_the_run_record_beside_a_global_rec() {
     .unwrap();
     std::fs::write(ws.join("src/r.al"), TABLENO_SOURCE).unwrap();
     let inputs = al_sem::program::inputs::WorkspaceInputs::read(&ws, &crate::fingerprint_needs());
-    let r = run_query_effects_pipeline(&inputs, "R Run Bare.OnRun", "t", true, true)
-        .expect("query effects runs");
-    assert_eq!(r.exit_code, 0, "{}", r.json_text);
-    assert!(
-        r.json_text.contains("R Main"),
-        "the insert is R Main's:\n{}",
+    let effects = |routine: &str| {
+        let r = run_query_effects_pipeline(&inputs, routine, "t", true, true)
+            .expect("query effects runs");
+        assert_eq!(r.exit_code, 0, "{routine}: {}", r.json_text);
         r.json_text
-    );
-    assert!(
-        !r.json_text.contains("R Other") && !r.json_text.contains("R Log"),
-        "no trigger or write of the global's table:\n{}",
-        r.json_text
-    );
+    };
+    for routine in ["R Run Bare.OnRun", "R Run Member.OnRun"] {
+        let j = effects(routine);
+        assert!(
+            j.contains("R Main"),
+            "{routine}: the insert is R Main's:\n{j}"
+        );
+        assert!(
+            !j.contains("R Other") && !j.contains("R Log"),
+            "{routine}: no trigger or write of the global's table:\n{j}"
+        );
+    }
+    // Fable r2 N1: the argument is typed as the run record too.
+    let j = effects("R Run Arg.OnRun");
+    assert!(j.contains("R Arg Log"), "the R Main overload runs:\n{j}");
+    assert!(!j.contains("R Other"), "not the global's overload:\n{j}");
 }
 
 const RULES_SOURCE: &str = r#"table 50620 "H Other"
@@ -724,6 +814,20 @@ codeunit 50652 "E Caller"
         Rec.FieldError(K);
     end;
 }
+
+// Fable r2 N1: in a TableNo codeunit's OnRun, Rec is the run record even beside a global Rec of a codeunit type.
+codeunit 50653 "E Run"
+{
+    TableNo = "E T";
+
+    var
+        Rec: Codeunit "E Fake";
+
+    trigger OnRun()
+    begin
+        Rec.FieldError(K);
+    end;
+}
 "#;
 
 fn alsem_json(cwd: &Path, args: &[&str]) -> serde_json::Value {
@@ -784,4 +888,9 @@ fn field_error_raises_only_on_a_record_named_rec() {
     };
     assert_eq!(answer("RealFieldError"), "yes", "the control");
     assert_eq!(answer("ShadowFieldError"), "no");
+    assert_eq!(
+        answer("OnRun"),
+        "yes",
+        "a TableNo OnRun's Rec is the run record"
+    );
 }

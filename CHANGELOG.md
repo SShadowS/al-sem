@@ -154,7 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   readers that mean "the implicit record" ask the row (`detectors::names_implicit_rec`, the model's
   `is_implicit_rec`, now the seeded row's own flag `PRecordVariable::is_implicit`), and `CurrReport.Quit` ends the
   path only in a report or report extension where nothing declares `CurrReport`; `page_ui`'s `CurrPage` only
-  where nothing declares `CurrPage`. Routines that shadow nothing keep their rows, ids and names.
+  where nothing (a parameter, named return value, local or global) declares `CurrPage`. Routines that shadow
+  nothing keep their rows, ids and names.
 - **Moves.**
   - Only routines that declare a `Rec` while their object has an implicit one gain a row and rename their bare
     operations' record (`Rec (implicit)` in finding text); ids gain `/rv/rec (implicit)`. The l2 features snapshot
@@ -171,10 +172,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     policy facts oracle's two `r0/ws-codeunit-rec` cases go from 7 routines to 8 (no other case moved).
   - A `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc: in its other routines `Rec` and bare record
     methods do not exist; AL0118), so its other routines get no implicit row at all (before, each was seeded one),
-    and a `Rec` declared there is just a variable. In `OnRun` the resolver binds `Rec` to the run record even
-    beside a global named `Rec` (it bound the global, giving a false trigger edge and write to the global's
-    table). The only r0 routine of that kind is `CallOther`, which declares its own `Rec`, so no golden shows
-    either change; `tests/cli/cli_eng246_framework_names.rs` pins both.
+    and a `Rec` declared there is just a variable. In `OnRun` a global named `Rec` is hidden by the run record for
+    every lookup of the name (`ir_walk::routine_globals`): `Rec.X` and bare record methods, an argument `Take(Rec)`
+    and its overload, chain roots, the table-event temp guard, and the capability pass's variables
+    (`Rec.FieldError`). Before, the global won: a false trigger edge and write to its table, or the wrong overload.
+    The only r0 routine of that kind is `CallOther`, which declares its own `Rec`, so no golden shows either
+    change. `tests/cli/cli_eng246_framework_names.rs` pins the `OnRun` binding (query effects of a bare `Insert`,
+    `Rec.Insert` and `Take(Rec)`; `prove throws-error` of `Rec.FieldError`); the "no row in the other routines"
+    half is pinned by the `ir_walk` unit test `a_shadowed_implicit_rec_keeps_a_row_only_where_it_exists`.
   - A variable named `Rec` in an object with no implicit record (a global in a page without `SourceTable`, a
     codeunit without `TableNo`) no longer counts as the implicit record: it is a declared variable.
   - `SUMMARY_SCHEMA` (impact) 19 → 20, so cached impact summaries rebuild: a bare operation's site ident moves in
@@ -183,19 +188,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     binary).
 - **Readers checked (`tests/cli/cli_eng246_framework_names.rs`, and unit tests in `ir_walk`, `page_ui` and
   `table_event_guard`).** Fixed: the trigger and page-procedure `Rec` rules, the table receiver rule, d39's bare
-  call and its table-procedure and helper checks (which read the receiver row's name), d37's reset after a
+  call and its table-procedure and helper checks (which read the receiver row's name), and d11/d21's load by a
+  table procedure (a bare `Get` loads the caller's record beside a local `Rec`), d37's reset after a
   `Validate` (`receiver_reset_after`, `bare_rec_assignments`), d33's table method that filters its own record,
   the temporary page's `Rec` and `xRec`, the own-table fill (only the implicit row and an undeclared `xRec`, never
   a declared `Rec`/`xRec` whose table did not resolve), the `CurrReport.Quit` terminator, `page_ui`'s `CurrPage`,
   the explain rules' own record, the resolver's bare receiver, its `TableNo` `OnRun` `Rec` and the temp guard
   (a declaration decides before the reserved name), a bare call's receiver temp state, a table's temp-contract
-  guard, a named return value `Rec`, and `Rec.FieldError` (a raising record method only when `Rec` is a record:
-  `prove throws-error`). Already right and now pinned: the receiver seeding, d39's `implicit-rec` binding, a
+  guard, a named return value `Rec`, `Rec.FieldError` (a raising record method only when `Rec` is a record:
+  `prove throws-error`), and the closed-enum rule's "may `X` be a field of the implicit record?" (it asked the
+  text `rec`, so a local `Rec` of another table hid the field and a `"X"::V` site closed). A named return value
+  `Rec` of a non-record type before `FieldError` still reads as the implicit record: ENG-247. Already right and
+  now pinned: the receiver seeding, d39's `implicit-rec` binding, a
   codeunit-typed local `Rec` (no record receiver), a local `Rec` on a temporary page (d33, table-event edges).
   No reachable shape: the resolver's singletons, transpiled `this.Rec`. Each fix has a red proof (the name
   match restored, the row fails); logs in the task notes.
 - **CDO (pinned `bc3ccb18`, `cdo-before-after --census` ENG-179's 40f5a5c4 against 2a93bc2b, every Fable r1
-  fix included): nothing moved.** Both scopes keep every finding and every fingerprint (2,138 and 31,244; 0
+  fix included; to be rerun on the head with Fable r2's fixes): nothing moved.** Both scopes keep every finding and every fingerprint (2,138 and 31,244; 0
   added, 0 removed), `alsem fingerprint`'s output is byte-identical, and the call graph and the census are
   unchanged: no CDO routine has a shadowed framework name where the binding changes an answer.
 

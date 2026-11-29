@@ -538,7 +538,7 @@ pub struct Param {
     pub origin: Origin,
 }
 
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VarDecl {
     pub name: String,
     pub ty: Option<TypeText>,

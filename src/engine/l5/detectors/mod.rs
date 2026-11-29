@@ -626,7 +626,7 @@ pub(crate) fn is_platform_loaded_trigger_rec(
 
 /// ENG-246: whether `name` (a record operation's, an argument's, a receiver's) names the routine's implicit record:
 /// the row of that name is the one `ir_record_variables` seeded (the model's `is_implicit_rec`). That row is `Rec`
-/// unless a parameter, local or global named `Rec` shadows it; then it has a reserved name, the bare operations
+/// unless a parameter, named return value, local or global named `Rec` shadows it; then it has a reserved name, the bare operations
 /// carry that name, and `Rec` names the declared variable (alc compiles a `Rec` of any type in a table, a page or a
 /// codeunit; BC 28.4 binds bare fields and record methods to the implicit record: tests/bc-probes/eng246-bare-rec).
 /// A reader that means "the implicit record" asks this, never the text `Rec`.

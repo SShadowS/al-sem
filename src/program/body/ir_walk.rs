@@ -395,13 +395,30 @@ fn has_implicit_rec(
 
 /// Whether `routine` is a `TableNo` codeunit's `OnRun`, the one routine whose implicit `Rec` is the record
 /// handed to `Codeunit.Run` (alc 18.0.41; there a declared `Rec` is AL0121).
-fn tableno_rec(o: &al_syntax::ir::ObjectDecl, routine: &RoutineDecl) -> bool {
+pub(crate) fn tableno_rec(o: &al_syntax::ir::ObjectDecl, routine: &RoutineDecl) -> bool {
     o.kind == ObjectKind::Codeunit
         && o.properties
             .iter()
             .any(|p| p.name == "tableno" && !p.value.trim().is_empty())
         && routine.kind == al_syntax::ir::RoutineKind::Trigger
         && routine.name.eq_fold_identifier("OnRun")
+}
+
+/// The object globals `routine` sees by name. ENG-246 (Fable r1 F6, r2 N1): in a `TableNo` codeunit's `OnRun` a
+/// global named `Rec` is hidden by the run record (alc 18.0.41: `Rec.X`, `Take(Rec)` and bare record methods there
+/// all bind to the `TableNo` record); everywhere else, and for every other name, the object's globals as declared.
+/// Every scope lookup of a routine's names (receiver and argument typing, chain roots, the temp guard) takes its
+/// globals from here.
+pub(crate) fn routine_globals<'a>(
+    o: &'a al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+) -> std::borrow::Cow<'a, [al_syntax::ir::VarDecl]> {
+    let is_rec = |g: &al_syntax::ir::VarDecl| g.name.eq_fold_identifier("rec");
+    if tableno_rec(o, routine) && o.globals.iter().any(is_rec) {
+        std::borrow::Cow::Owned(o.globals.iter().filter(|g| !is_rec(g)).cloned().collect())
+    } else {
+        std::borrow::Cow::Borrowed(&o.globals)
+    }
 }
 
 /// [`has_implicit_rec`] without the codeunit `TableNo` case: the object's `Rec` is
@@ -416,7 +433,7 @@ fn has_own_record_rec(o: &al_syntax::ir::ObjectDecl, source_table_name: Option<&
 }
 
 /// Does a declaration take the implicit name `name` (`Rec` / `xRec`) away from the
-/// implicit record (#272)? A parameter or local of ANY type always does (a scalar
+/// implicit record (#272)? A parameter, named return value or local of ANY type always does (a scalar
 /// `Rec` must not bind to a phantom record). An object global does only where the
 /// object's own record is `Rec` (`own_record_rec`, O15): a codeunit `TableNo` /
 /// report dataitem `Rec` keeps its typed row. The one rule behind both the
@@ -441,7 +458,8 @@ fn shadows_implicit_rec(
         || (own_record_rec && o.globals.iter().any(|v| v.name.eq_fold_identifier(name)))
 }
 
-/// ENG-246: the name the object's implicit record goes by in `routine`: `Rec`, unless a parameter, a local or (in an
+/// ENG-246: the name the object's implicit record goes by in `routine`: `Rec`, unless a parameter, the named return
+/// value, a local or (in an
 /// object with an own-record `Rec`) a global declares `Rec` ([`shadows_implicit_rec`]); then `Rec (implicit)`, or
 /// that with a number when the routine or object declares it too, so the routine's record rows stay name-unique.
 /// BC 28.4 (tests/bc-probes/eng246-bare-rec): there a bare field or record method still works on the implicit
@@ -3786,15 +3804,13 @@ pub fn routine_features_partial(
                 Some(receiver.trim().trim_matches('"').fold_identifier())
             }
             // ENG-246: the implicit record under its own name (a reserved one when a declared `Rec` shadows it).
-            // (Only where the object has one: elsewhere a bare call runs on no record, and the name is read by
-            // nothing.)
+            // Only where the object has one: elsewhere a bare call runs on no record (Fable r1 F12, r2 N5).
             super::features::PCallee::Bare { .. }
                 if has_implicit_rec(obj, routine, source_table_name)
                     || routine.dataitem_source_table().is_some() =>
             {
                 Some(implicit_rec_name(obj, routine, own_record_rec).fold_identifier())
             }
-            super::features::PCallee::Bare { .. } => Some("rec".to_string()),
             _ => None,
         };
         // Under `with R do`, a bare table-method call may run on R rather than `Rec`, and a
@@ -4665,11 +4681,13 @@ pub fn ir_variables(
     //    deduped the object's own globals first-wins by lowercased name, so the only
     //    filter left here is the routine's own params/locals — which is exactly what
     //    seeding `emitted` from `out` did when this loop was inlined.
+    //    ENG-246 (Fable r2 N1): a `TableNo` codeunit's `OnRun` does not see a global `Rec` ([`routine_globals`]).
     let emitted: HashSet<String> = out.iter().map(|v| v.name.clone()).collect();
+    let hide_rec = tableno_rec(&file.objects[object_idx], routine);
     out.extend(
         ir_object_globals(file, object_idx, &cols, source_unit_id)
             .into_iter()
-            .filter(|g| !emitted.contains(&g.name)),
+            .filter(|g| !emitted.contains(&g.name) && !(hide_rec && g.name == "rec")),
     );
 
     out
