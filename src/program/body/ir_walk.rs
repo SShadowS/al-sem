@@ -599,6 +599,11 @@ struct SpineCtx<'a> {
     unreachable_index: u32,
     /// ENG-80: how each bare `Error(...)` statement ends the path ([`error_readings`]).
     error_readings: HashMap<ExprId, ErrorReading>,
+    /// ENG-246: `CurrReport` here is the report's own (a report or report extension, and no parameter, local or
+    /// global declares the name), so `CurrReport.Quit()` ends the path. alc compiles a local or parameter
+    /// `CurrReport` of a codeunit type with its own `Quit`, which BC then runs as an ordinary call (ENG-232's
+    /// `tests/bc-probes/eng232-currreport`, R21).
+    currreport_is_platform: bool,
     record_operations: Vec<PRecordOperation>,
     operation_sites: Vec<POperationSite>,
     /// asserterror nesting depth (only error-call operation_sites carry under_asserterror).
@@ -1110,7 +1115,8 @@ impl<'a> SpineCtx<'a> {
                 }
                 match &self.file.ir.expr(*function).kind {
                     Member { object, member, .. } => {
-                        let obj_is = matches!(&self.file.ir.expr(*object).kind,
+                        let obj_is = self.currreport_is_platform
+                            && matches!(&self.file.ir.expr(*object).kind,
                             Identifier(o) | QuotedIdentifier(o) if o.eq_fold_identifier("currreport"));
                         if obj_is && member.eq_fold_identifier("quit") {
                             Some("currreport-quit")
@@ -1874,6 +1880,15 @@ pub fn walk_spine(
         unreachable_statements: Vec::new(),
         unreachable_index: base.unreachable,
         error_readings: error_readings(file, object_idx, routine, parenless_calls),
+        currreport_is_platform: matches!(
+            file.objects[object_idx].kind,
+            ObjectKind::Report | ObjectKind::ReportExtension
+        ) && !shadows_implicit_rec(
+            &file.objects[object_idx],
+            routine,
+            true,
+            "currreport",
+        ),
         record_operations: Vec::new(),
         operation_sites: Vec::new(),
         assert_depth: 0,

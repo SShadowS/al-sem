@@ -600,7 +600,8 @@ pub(crate) fn is_platform_loaded_trigger_rec(
     routine: &ModelRoutine,
     record_variable_name: &str,
 ) -> bool {
-    if !record_variable_name.eq_fold_identifier("rec") {
+    // ENG-246: the name is the platform's `Rec` only when no parameter or local declares one.
+    if !record_variable_name.eq_fold_identifier("rec") || !implicit_rec(routine) {
         return false;
     }
     if routine.kind != "trigger" {
@@ -621,6 +622,16 @@ pub(crate) fn is_platform_loaded_trigger_rec(
         }
         _ => false,
     }
+}
+
+/// Whether the routine's `Rec` is the object's implicit one: no parameter or local named `Rec` shadows it (the
+/// model's `is_implicit_rec`, `program::model::workspace`). ENG-246: a reader of the name `Rec` asks this, never
+/// the text alone (alc compiles a local or parameter `Rec` of any type, in a table, a page or a codeunit).
+pub(crate) fn implicit_rec(routine: &ModelRoutine) -> bool {
+    routine
+        .record_variables
+        .iter()
+        .any(|rv| rv.is_implicit_rec && rv.name.eq_fold_identifier("rec"))
 }
 
 /// Page / pageext triggers after which a modifiable page writes `Rec` itself

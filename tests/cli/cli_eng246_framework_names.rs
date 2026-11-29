@@ -1,0 +1,223 @@
+//! ENG-246: a framework name (`Rec`, `xRec`, `CurrReport`, ...) may be the name of a local or a parameter (alc 18.0.41
+//! compiles every shape below; ENG-232's `tests/bc-probes/eng232-currreport` and BC 28.4 run R21). The engine's
+//! readers must ask what the name binds to, never its text.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+
+const SOURCE: &str = r#"table 50600 "S Other"
+{
+    fields
+    {
+        field(1; K; Integer) { }
+        field(2; V; Integer) { }
+        field(3; W; Integer) { }
+    }
+    keys { key(PK; K) { } }
+}
+
+table 50601 "S Main"
+{
+    fields
+    {
+        field(1; K; Integer) { }
+        field(2; V; Integer) { }
+    }
+    keys { key(PK; K) { } }
+
+    // Reported (d11): a local named Rec, of another table, never loaded.
+    procedure TblLocalRecModify()
+    var
+        Rec: Record "S Other";
+    begin
+        Rec.V := 1;
+        Rec.Modify();
+    end;
+
+    // Reported (d21): the same, read.
+    procedure TblLocalRecRead()
+    var
+        Rec: Record "S Other";
+    begin
+        Rec.TestField(V);
+    end;
+
+    // Silent: the table's own Rec is the caller's record.
+    procedure TblOwnRecModify()
+    begin
+        Rec.V := 1;
+        Rec.Modify();
+    end;
+}
+
+codeunit 50604 "S Fake"
+{
+    procedure Quit()
+    begin
+    end;
+
+    procedure Modify()
+    begin
+    end;
+}
+
+page 50602 "S Page"
+{
+    SourceTable = "S Main";
+
+    // Reported (d21 TestField; d11 and d37 Validate, never persisted): a local named Rec of another table is not
+    // the row the platform loaded.
+    trigger OnAfterGetRecord()
+    var
+        Rec: Record "S Other";
+    begin
+        Rec.TestField(V);
+        Rec.Validate(V, 1);
+    end;
+
+    // Reported (d3): a local named Rec, read with Get, one field used, no SetLoadFields.
+    trigger OnModifyRecord(): Boolean
+    var
+        Rec: Record "S Other";
+        X: Integer;
+    begin
+        Rec.Get(1);
+        X := Rec.W;
+        exit(true);
+    end;
+
+    // Reported (d21): a local named xRec of another table, never loaded.
+    trigger OnInsertRecord(BelowxRec: Boolean): Boolean
+    var
+        xRec: Record "S Other";
+    begin
+        xRec.TestField(V);
+        exit(true);
+    end;
+
+    // Silent: the page's own Rec, in a platform-loaded trigger.
+    trigger OnAfterGetCurrRecord()
+    begin
+        Rec.TestField(V);
+        Rec.Validate(V, 2);
+    end;
+
+    // Silent: a local named Rec of a codeunit type; its Modify is the codeunit's, no record operation.
+    trigger OnOpenPage()
+    var
+        Rec: Codeunit "S Fake";
+    begin
+        Rec.Modify();
+    end;
+
+    // Reported (d21): a page procedure's local named Rec of another table.
+    procedure PageLocalRec()
+    var
+        Rec: Record "S Other";
+    begin
+        Rec.TestField(V);
+    end;
+
+    // Silent: a page procedure's own Rec is the page's current record.
+    procedure PageOwnRec()
+    begin
+        Rec.TestField(V);
+    end;
+}
+
+report 50603 "S Rep"
+{
+    ProcessingOnly = true;
+
+    // Silent (d20): CurrReport is a local codeunit whose Quit returns; the Message runs.
+    trigger OnPreReport()
+    var
+        CurrReport: Codeunit "S Fake";
+    begin
+        CurrReport.Quit();
+        Message('runs');
+    end;
+
+    // Reported (d20): the report's own CurrReport.Quit ends the trigger.
+    trigger OnPostReport()
+    begin
+        CurrReport.Quit();
+        Message('never');
+    end;
+
+    // Silent (d20): a by-var parameter named CurrReport.
+    local procedure ParamQuit(var CurrReport: Codeunit "S Fake")
+    begin
+        CurrReport.Quit();
+        Message('runs too');
+    end;
+}
+"#;
+
+fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["analyze", "ws", "--single-app", "--format", "json"])
+        .current_dir(dir)
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}; stderr: {}", String::from_utf8_lossy(&out.stderr)));
+    v["payload"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["detector"] == detector)
+        .map(|f| {
+            f["primaryLocation"]["routineName"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Every reader in one comparison, so a break shows its effect on each detector.
+#[test]
+fn framework_names_bind_before_they_count() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e2460000-0000-4000-8000-000000000246","name":"E246","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/a.al"), SOURCE).unwrap();
+    let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+    let detectors = [
+        "d3-missing-setloadfields",
+        "d11-modify-without-get",
+        "d20-unreachable-after-exit",
+        "d21-read-without-load",
+        "d37-validate-without-persist",
+    ];
+    let got = detectors.map(|d| (d, reported(t.path(), d)));
+    assert_eq!(
+        got,
+        [
+            ("d3-missing-setloadfields", set(&["OnModifyRecord"])),
+            (
+                "d11-modify-without-get",
+                set(&["OnAfterGetRecord", "TblLocalRecModify"])
+            ),
+            ("d20-unreachable-after-exit", set(&["OnPostReport"])),
+            (
+                "d21-read-without-load",
+                set(&[
+                    "OnAfterGetRecord",
+                    "OnInsertRecord",
+                    "PageLocalRec",
+                    "TblLocalRecRead"
+                ])
+            ),
+            ("d37-validate-without-persist", set(&["OnAfterGetRecord"])),
+        ]
+    );
+}

@@ -54,8 +54,9 @@ use crate::engine::l5::detectors::may_load::{
     call_may_load, op_never_runs, record_may_be_loaded_at,
 };
 use crate::engine::l5::detectors::{
-    RECORD_LOAD_OPS, bare_rec_assignments, before_anchor, is_platform_loaded_trigger_rec,
-    is_table_receiver_rec, record_loaded_by_assignment_before, record_loaded_by_call_before,
+    RECORD_LOAD_OPS, bare_rec_assignments, before_anchor, implicit_rec,
+    is_platform_loaded_trigger_rec, is_table_receiver_rec, record_loaded_by_assignment_before,
+    record_loaded_by_call_before,
 };
 use crate::program::body::features::{PAnchor, PCallee};
 use crate::program::model::workspace::{ModelRecordOperation, ModelRoutine};
@@ -316,12 +317,4 @@ fn is_page_procedure_rec(routine: &ModelRoutine, name: &str) -> bool {
         && routine.kind != "trigger"
         && matches!(routine.object_type.as_str(), "Page" | "PageExtension")
         && implicit_rec(routine)
-}
-
-/// Whether the routine's `Rec` is the object's implicit one (no declared `Rec` shadows it).
-fn implicit_rec(routine: &ModelRoutine) -> bool {
-    routine
-        .record_variables
-        .iter()
-        .any(|rv| rv.is_implicit_rec && rv.name.eq_fold_identifier("rec"))
 }
