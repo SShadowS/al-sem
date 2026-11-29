@@ -542,9 +542,17 @@ fn fingerprints_and_stable_ids_are_unchanged() {
 /// format moves, this fails first and says so: a full re-mint would otherwise
 /// rewrite every baseline and hide the change a licensed re-mint is about.
 ///
-/// Mutation (2026-11-29): the record before TLS-169 (every baseline schema 1)
-/// put back -> "the record stores 132 baseline(s) in a format the minter no
-/// longer writes" (red); restored, green.
+/// Every [`SCHEMA1_SAMPLE`] name must be a recorded fixture, and each sample
+/// baseline must be exactly the bytes the minter's schema-1 writer gives for its
+/// fingerprints (Fable r1).
+///
+/// Mutations (2026-11-29), each red, restored, green: the record before TLS-169
+/// (every baseline schema 1) put back -> "the record stores 132 baseline(s) in
+/// a format the minter no longer writes"; the sample minted in schema 2 (its
+/// branch in `record_fixture` dropped, a full mint) -> "in the schema-1 sample,
+/// stored as schema 2"; a sample name the record lacks -> "SCHEMA1_SAMPLE names
+/// fixtures the record does not have"; the schema-1 writer's `generatedAt`
+/// changed -> "not the bytes the minter's schema-1 writer gives".
 #[test]
 fn parent_baseline_record_is_in_the_minters_format() {
     on_big_stack(record_is_in_the_minters_format);
@@ -555,6 +563,17 @@ fn record_is_in_the_minters_format() {
         return; // the record is being minted
     }
     let record = read_record();
+    // Every sample name is a recorded fixture (Fable r1): a renamed or deleted
+    // fixture must not shrink the sample without a word.
+    let missing: Vec<&&str> = SCHEMA1_SAMPLE
+        .iter()
+        .filter(|s| !record.fixtures.contains_key(**s))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "SCHEMA1_SAMPLE names fixtures the record does not have: {missing:?} (renamed or \
+         deleted? pick their replacements in SCHEMA1_SAMPLE and re-mint)"
+    );
     let keys = |text: &str| -> (String, Vec<String>) {
         let v: serde_json::Value = serde_json::from_str(text).expect("a baseline is JSON");
         let mut k: Vec<String> = v.as_object().expect("an object").keys().cloned().collect();
@@ -588,6 +607,13 @@ fn record_is_in_the_minters_format() {
                 wrong.push(format!(
                     "{name}: in the schema-1 sample, stored as schema {}",
                     stored.0
+                ));
+            } else if text != schema1_baseline(&baseline_parts(text).1) {
+                // The bytes, not only the schema (Fable r1): exactly what the
+                // minter's schema-1 writer gives for these fingerprints.
+                wrong.push(format!(
+                    "{name}: in the schema-1 sample, but not the bytes the minter's \
+                     schema-1 writer gives for its fingerprints"
                 ));
             }
         } else if stored != today {

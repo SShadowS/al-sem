@@ -122,7 +122,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails, saying what to do, when the record's baselines are not in that format (the sample in
   schema 1, the rest in today's schema and keys). Proof (2026-11-29): the record before TLS-169 put
   back -> "the record stores 132 baseline(s) in a format the minter no longer writes" (red);
-  restored, green.
+  restored, green. Fable r1: it also fails when a `SCHEMA1_SAMPLE` name is not a recorded fixture
+  (a rename or deletion would shrink the sample silently), and when a sample baseline is not the
+  exact bytes the minter's schema-1 writer gives for its fingerprints. Proofs (2026-11-29), each red
+  and restored green: a sample name the record lacks; the writer's `generatedAt` changed; the
+  sample minted in schema 2 (a full mint with its branch dropped) -> "stored as schema 2".
 
 ### Fixed (TLS-167: the engine child exits without freeing its model, so a shutdown keeps its report)
 
