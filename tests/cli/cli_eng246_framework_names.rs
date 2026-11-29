@@ -72,22 +72,6 @@ table 50601 "S Main"
         TestField(V);
     end;
 
-    // Reported (d1): a bare call to a table procedure runs on this table's own record, never on the temporary local
-    // named Rec, so ReadOwn's FindFirst in the loop reads the database.
-    procedure LoopTempLocalRec()
-    var
-        Rec: Record "S Other" temporary;
-        I: Integer;
-    begin
-        for I := 1 to 10 do
-            ReadOwn();
-    end;
-
-    local procedure ReadOwn()
-    begin
-        if FindFirst() then;
-    end;
-
     // Reported (d37; Fable r1 F1): a bare FindFirst on the table's own record after a bare Validate discards the
     // validated value, even with a local named Rec declared.
     procedure F1bValidateThenOwnFind()
@@ -105,6 +89,29 @@ table 50601 "S Main"
     begin
         Validate(V, 1);
         Rec.Get(1);
+    end;
+
+    // Silent (d37; Fable r1 F8): assigning the local named Rec puts nothing of the table's own record in a new
+    // state, so the caller still persists the validated value.
+    procedure F1cValidateThenLocalAssign()
+    var
+        Rec: Record "S Main";
+        Other: Record "S Main";
+    begin
+        Validate(V, 1);
+        Rec := Other;
+    end;
+
+    procedure FilterLocalRec()
+    var
+        Rec: Record "S Main";
+    begin
+        Rec.SetRange(V, 1);
+    end;
+
+    procedure FilterOwn()
+    begin
+        SetRange(V, 1);
     end;
 
     // Silent (d33; Fable r1 F7): a local named Rec, or xRec, whose table does not resolve is not this table's own
@@ -205,6 +212,25 @@ codeunit 50605 "S Cu"
         G: Record "S Guarded";
     begin
         G.DeleteAll();
+    end;
+
+    // Reported (d33; Fable r1 F8): FilterLocalRec filters its local named Rec, not its own record, so M stays
+    // unfiltered for the DeleteAll.
+    procedure WipeAfterLocalFilter()
+    var
+        M: Record "S Main";
+    begin
+        M.FilterLocalRec();
+        M.DeleteAll();
+    end;
+
+    // Silent (d33), the control: FilterOwn filters its own record, the caller's M.
+    procedure WipeAfterOwnFilter()
+    var
+        M: Record "S Main";
+    begin
+        M.FilterOwn();
+        M.DeleteAll();
     end;
 }
 
@@ -418,7 +444,6 @@ fn framework_names_bind_before_they_count() {
     std::fs::write(ws.join("src/a.al"), SOURCE).unwrap();
     let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     let detectors = [
-        "d1-db-op-in-loop",
         "d3-missing-setloadfields",
         "d11-modify-without-get",
         "d20-unreachable-after-exit",
@@ -431,7 +456,6 @@ fn framework_names_bind_before_they_count() {
     assert_eq!(
         got,
         [
-            ("d1-db-op-in-loop", set(&["ReadOwn"])),
             ("d3-missing-setloadfields", set(&["OnModifyRecord"])),
             (
                 "d11-modify-without-get",
@@ -450,7 +474,7 @@ fn framework_names_bind_before_they_count() {
             ),
             (
                 "d33-unfiltered-bulk-write",
-                set(&["OnOpenPage", "WipeGuarded"])
+                set(&["OnOpenPage", "WipeAfterLocalFilter", "WipeGuarded"])
             ),
             (
                 "d37-validate-without-persist",

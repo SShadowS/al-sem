@@ -403,10 +403,11 @@ pub struct ModelRecordVariable {
     /// never rewritten by `record_types` (a temporary table or an entry guard
     /// turns the receiver's PD temp state into `Known(true)`).
     pub is_receiver: bool,
-    /// #302 F5: the routine's IMPLICIT `Rec` (the row `ir_record_variables` seeds
-    /// when no param / local / global named `Rec` shadows it), as opposed to a
-    /// declared `Rec`. Set at L3 assembly; `record_types`' page
-    /// `SourceTableTemporary` override marks only this row temporary.
+    /// #302 F5: the routine's IMPLICIT `Rec`, as opposed to a declared `Rec`: the row
+    /// `ir_record_variables` seeds (`PRecordVariable::is_implicit`). ENG-246: it is
+    /// seeded even when a param, local, return value or global named `Rec` shadows it,
+    /// then under a reserved name (`ir_walk::implicit_rec_name`). Set at L3 assembly;
+    /// `record_types`' page `SourceTableTemporary` override marks only this row temporary.
     pub is_implicit_rec: bool,
 }
 

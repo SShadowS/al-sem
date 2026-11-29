@@ -14,5 +14,7 @@ Table "PB T" row 1 has V = 10; table "PB O" row 1 has V = 20. A procedure of "PB
 | `B03_BareWrite`: bare `V := 99; Modify();` | the own row's V is 99, the other table's row stays 20, the caller's `T.V` is 99: the table's own record |
 
 For the engine: a bare field or bare record method in a table procedure works on the table's own record (the one the
-procedure is called on) even when a local or parameter named `Rec` is declared; only `Rec.X` names the local. So the
-implicit record of bare record operations must not be resolved through the name `Rec` (ENG-246).
+procedure is called on) even when a local named `Rec` is declared; only `Rec.X` names the local. So the implicit record
+of bare record operations must not be resolved through the name `Rec` (ENG-246). Measured for a local only; a
+parameter or a named return value `Rec` is taken to bind the same way from alc (`Rec.X` compiles against the declared
+type, a bare field against the object's own: Fable r1 on ENG-246), not run on BC.
