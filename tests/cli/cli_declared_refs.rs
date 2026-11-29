@@ -4570,12 +4570,12 @@ fn review_r15_moved_table() {
     );
 }
 
+/// A source dependency: (id, name, its files, extra manifest XML).
+type R16Dep<'a> = (&'a str, &'a str, Vec<(&'a str, String)>, String);
+
 /// A workspace (`R16 Acc`) that depends on the source apps `deps`
 /// (`(guid, name, files, manifest extra)`), with `files` of its own.
-fn r16_ws(
-    own: &[(&str, &str)],
-    deps: &[(&str, &str, Vec<(&str, String)>, String)],
-) -> tempfile::TempDir {
+fn r16_ws(own: &[(&str, &str)], deps: &[R16Dep<'_>]) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(d.path().join("src")).unwrap();
     let dep_list: Vec<String> = deps

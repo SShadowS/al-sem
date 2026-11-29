@@ -1560,9 +1560,8 @@ fn project_declared_refs(
         let spelled = |t: &str| -> Box<str> {
             let qualified =
                 crate::program::resolve::receiver::strip_namespace(t).len() < t.trim().len();
-            if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
-                t.into()
-            } else if t.contains('"') && qualified {
+            let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+            if digits || (t.contains('"') && qualified) {
                 t.into()
             } else if t.contains('.') && !t.contains('"') {
                 format!("?{t}").into()

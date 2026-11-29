@@ -1948,6 +1948,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
 }
 
 /// A link's left side: field `name` of the linked page's source table.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn linked_page<'m>(
     ask: &Ask<'_>,
     tables: &Tables<'m>,
