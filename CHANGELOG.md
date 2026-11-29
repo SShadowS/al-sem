@@ -128,6 +128,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and restored green: a sample name the record lacks; the writer's `generatedAt` changed; the
   sample minted in schema 2 (a full mint with its branch dropped) -> "stored as schema 2".
 
+### Fixed (ENG-246: a framework name counts only when it binds to the framework, never by its text)
+
+- **The failure.** alc 18.0.41 compiles a parameter, local or global named `Rec`, `xRec`, `CurrPage` or
+  `CurrReport` of any type (a table procedure's local `Rec: Record "Other"`, a page trigger's local `Rec`, a
+  report's local `CurrReport: Codeunit "X"` with its own `Quit`). Several readers took the name for the
+  platform's anyway:
+  - `CurrReport.Quit()` ended the path by its name alone, so d20 called the code after a shadowed one
+    unreachable (BC 28.4 runs the codeunit's `Quit` and goes on: ENG-232's R21);
+  - a page trigger's local `Rec` read as the platform-loaded row, so d3, d11, d21 and d37 went silent on it
+    (with ENG-179's record-change triggers, d3 in `OnModifyRecord` too);
+  - d39 read a bare table-procedure call as working on a local named `Rec`;
+  - `page_ui` read a local `CurrPage: Page "Other"` as the current page, so the wrong page's UI blocks became
+    candidates;
+  - a bare field or bare record method in a routine that declares a `Rec` was bound to that declared `Rec`.
+    BC 28.4 binds it to the object's own record (`tests/bc-probes/eng246-bare-rec`, new: bare `V`, bare
+    `TestField` and bare `Modify` in a table procedure with a local `Rec` all work on the table's own row), so
+    d11 and d21 reported the table's own, caller-owned record as never loaded, and the resolver ran the declared
+    record's triggers and table events for it.
+- **The fix: the binding, not the text.** The implicit record is a row of its own: seeded even when shadowed,
+  then under a reserved name (`Rec (implicit)`, numbered if that is declared too; `ir_walk::implicit_rec_name`),
+  which the bare record operations, the resolver's bare receiver and a bare call's receiver temp state carry. The
+  readers that mean "the implicit record" ask the row (`detectors::names_implicit_rec`, the model's
+  `is_implicit_rec`, now the seeded row's own flag `PRecordVariable::is_implicit`), and `CurrReport.Quit` ends the
+  path only in a report or report extension where nothing declares `CurrReport`; `page_ui`'s `CurrPage` only
+  where nothing declares `CurrPage`. Routines that shadow nothing keep their rows, ids and names.
+- **Moves.**
+  - Only routines that declare a `Rec` while their object has an implicit one gain a row and rename their bare
+    operations' record (`Rec (implicit)` in finding text); ids gain `/rv/rec (implicit)`. The l2 features snapshot
+    moves by the new field in every routine's `Debug` text and, in content, in one routine
+    (`ws-codeunit-rec`'s `ShadowVarCodeunit.OnRun`, which gains the row).
+  - A variable named `Rec` in an object with no implicit record (a global in a page without `SourceTable`, a
+    codeunit without `TableNo`) no longer counts as the implicit record: it is a declared variable.
+  - `SUMMARY_SCHEMA` (impact) 19 → 20: a bare operation's site ident moves in shadowing routines. The analyze
+    dependency cache's version does not move (the cross-app model is built fresh; the IR cache is keyed by the
+    binary).
+- **Readers checked (17, `tests/cli/cli_eng246_framework_names.rs` and two model-level tests).** Fixed: the
+  trigger and page-procedure `Rec` rules, the table receiver rule, d39's bare call, the temporary page's `Rec`,
+  the own-table fill, the `CurrReport.Quit` terminator, `page_ui`'s `CurrPage`, the resolver's bare receiver and
+  temp guard, a bare call's receiver temp state. Already right and now pinned: the receiver seeding, d39's
+  `implicit-rec` binding, a codeunit-typed local `Rec` (no record receiver), a local `Rec` on a temporary page
+  (d33, table-event edges). No reachable shape: FieldError, the resolver's singletons, transpiled `this.Rec`.
+  One red proof per reader (restore the name match, watch the row fail).
+
 ### Fixed (TLS-167: the engine child exits without freeing its model, so a shutdown keeps its report)
 
 - **The failure.** The ENG-139 + TLS-166 landing's cdo-gate (2026-11-28) passed `output_cdo`'s
