@@ -88,6 +88,25 @@ table 50601 "S Main"
         if FindFirst() then;
     end;
 
+    // Reported (d37; Fable r1 F1): a bare FindFirst on the table's own record after a bare Validate discards the
+    // validated value, even with a local named Rec declared.
+    procedure F1bValidateThenOwnFind()
+    var
+        Rec: Record "S Other";
+    begin
+        Validate(V, 1);
+        if FindFirst() then;
+    end;
+
+    // Silent (d37; F1): the local's Get resets nothing of the table's own record, which its caller persists.
+    procedure F1aValidateThenLocalGet()
+    var
+        Rec: Record "S Other";
+    begin
+        Validate(V, 1);
+        Rec.Get(1);
+    end;
+
     // Reported (d39), the control: the same without the bare call.
     procedure DirtyLocalRecNoSave()
     var
@@ -343,7 +362,10 @@ fn framework_names_bind_before_they_count() {
                 ])
             ),
             ("d33-unfiltered-bulk-write", set(&["OnOpenPage"])),
-            ("d37-validate-without-persist", set(&["OnAfterGetRecord"])),
+            (
+                "d37-validate-without-persist",
+                set(&["F1bValidateThenOwnFind", "OnAfterGetRecord"])
+            ),
             (
                 "d39-record-left-dirty-across-chain",
                 set(&["DirtyLocalRec", "DirtyLocalRecNoSave", "OnNewRecord"])

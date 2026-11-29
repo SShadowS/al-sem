@@ -764,16 +764,20 @@ pub(crate) fn bare_rec_assignments(routine: &ModelRoutine) -> impl Iterator<Item
 /// `Clear(Rec)` never reaches here: d37's helper verdict already suppresses a
 /// `Validate` followed by a call that takes the record through an unresolved
 /// binding (`suppress-unknown`), which a builtin `Clear(Rec)` is.
+///
+/// ENG-246: `receiver` is the judged operation's own record name, the receiver row's (`Rec`, or the reserved name
+/// when a declared `Rec` shadows it), so a load of a declared `Rec` is not read as one of the receiver.
 pub(crate) fn receiver_reset_after(
     routine: &ModelRoutine,
     points: &HashMap<String, Vec<LoadPoint<'_>>>,
+    receiver: &str,
     anchor: &PAnchor,
     op_id: &str,
 ) -> bool {
     load_point_after(
         points,
         routine.statement_tree.as_deref(),
-        "rec",
+        &receiver.fold_identifier(),
         None,
         anchor,
         op_id,
