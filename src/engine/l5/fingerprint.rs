@@ -460,11 +460,14 @@ fn substitute_stable_ids(
 /// segment of `rest` and give its replacement text (`/{stable site key}`); `None` leaves the segment as written. A
 /// site segment after an id-shaped candidate the map does not hold is counted
 /// ([`stable_site::Unmapped::UnknownRoutine`](crate::engine::l5::stable_site::Unmapped)).
+/// ENG-28: given a routine id and the key after it, the bytes of a site segment consumed and its replacement text.
+type SiteHook<'a> = dyn Fn(&str, &str) -> Option<(usize, String)> + 'a;
+
 fn substitute_ids_and_sites(
     key: &str,
     stable_by_id: &HashMap<&str, &str>,
     prefixes: &[String],
-    site: &dyn Fn(&str, &str) -> Option<(usize, String)>,
+    site: &SiteHook<'_>,
     unmapped: Option<&crate::engine::l5::stable_site::UnmappedCounts>,
 ) -> String {
     let bytes = key.as_bytes();
