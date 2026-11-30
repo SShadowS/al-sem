@@ -75,7 +75,7 @@
           "level": "likely"
         },
         "detector": "d34-commit-in-loop",
-        "fingerprint": "bdec731f19cb4510",
+        "fingerprint": "d797462a0d9b2576",
         "fixHint": {
           "description": "Move the Commit outside the loop. If progress-saving is genuinely required, document a chunking strategy and consider a job queue.",
           "safety": "medium"
@@ -105,7 +105,7 @@
           "level": "possible"
         },
         "detector": "d34-commit-in-loop",
-        "fingerprint": "52b05acb79ffafd4",
+        "fingerprint": "91736a1115099e83",
         "fixHint": {
           "description": "Verify the callee really needs to Commit. If the loop is correct as written, hoist the work that requires a Commit (or the Commit itself) outside the loop.",
           "safety": "medium"
@@ -135,7 +135,7 @@
           "level": "likely"
         },
         "detector": "d34-commit-in-loop",
-        "fingerprint": "ff28c67e2c5c328d",
+        "fingerprint": "f9d8d4ec4444c67c",
         "fixHint": {
           "description": "Move the Commit outside the loop. If progress-saving is genuinely required, document a chunking strategy and consider a job queue.",
           "safety": "medium"

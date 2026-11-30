@@ -107,6 +107,7 @@ pub mod finding;
 pub mod fingerprint;
 pub mod path_temp_resolve;
 pub mod path_walker;
+pub mod stable_site;
 // The writes pending at a Commit (engine-switch S8 gap 3): d8 / d9.
 pub(crate) mod pending_writes;
 // B7/L23: the one trap rule both error directions read.

@@ -74,6 +74,12 @@ pub struct FingerprintIndex<'a> {
     /// occurrences by scanning for these prefixes instead of trying every id at
     /// every byte — turning the per-finding O(F·(R log R + L·R)) scan into O(L).
     routine_id_prefixes: Vec<String>,
+    /// ENG-28: every model row of each routine id (`#if` arms, split declarations), for the stable site keys.
+    rows_by_id: HashMap<&'a str, Vec<&'a ModelRoutine>>,
+    /// ENG-28: the stable site keys of each routine id, built on demand (detectors fingerprint under `par_iter`).
+    /// Keyed by an owned id: a `&'a str` inside the `Mutex` would make the index invariant in `'a`.
+    site_keys:
+        std::sync::Mutex<HashMap<String, std::sync::Arc<crate::engine::l5::stable_site::SiteKeys>>>,
 }
 
 impl FingerprintIndex<'_> {
@@ -135,12 +141,35 @@ impl<'a> FingerprintIndex<'a> {
             v
         };
 
+        let mut rows_by_id: HashMap<&str, Vec<&ModelRoutine>> = HashMap::new();
+        for r in routines {
+            rows_by_id.entry(r.id.as_str()).or_default().push(r);
+        }
+
         FingerprintIndex {
             routines_by_id,
             objects_by_id,
             stable_by_id,
             routine_id_prefixes,
+            rows_by_id,
+            site_keys: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    /// ENG-28: the stable site keys of routine id `id` (memoized; `None` for an id the model does not hold).
+    fn site_keys_of(
+        &self,
+        id: &str,
+    ) -> Option<std::sync::Arc<crate::engine::l5::stable_site::SiteKeys>> {
+        let (key, rows) = self.rows_by_id.get_key_value(id)?;
+        let mut memo = self.site_keys.lock().expect("site-key memo");
+        Some(
+            memo.entry((*key).to_string())
+                .or_insert_with(|| {
+                    std::sync::Arc::new(crate::engine::l5::stable_site::site_keys(key, rows))
+                })
+                .clone(),
+        )
     }
 
     /// The model routine with internal id `id`.
@@ -247,9 +276,59 @@ impl<'a> FingerprintIndex<'a> {
         if self.stable_by_id.is_empty() {
             key.to_string()
         } else {
-            substitute_stable_ids(key, &self.stable_by_id, &self.routine_id_prefixes)
+            // ENG-28: a site id `{routine}/{tag}{n}` (and a row minted on a call site) becomes
+            // `{stable routine}/{stable site key}`.
+            let site = |rid: &str, rest: &str| -> Option<(usize, String)> {
+                let len = site_id_len(rest)?;
+                let suffix = &rest[1..len];
+                let keys = self.site_keys_of(rid)?;
+                match keys.get(suffix) {
+                    Some(k) => Some((len, format!("/{k}"))),
+                    None => {
+                        crate::engine::l5::stable_site::note_unmapped(
+                            crate::engine::l5::stable_site::Unmapped::NoSuchSite,
+                            &format!("{rid}/{suffix}"),
+                        );
+                        None
+                    }
+                }
+            };
+            substitute_ids_and_sites(
+                key,
+                &self.stable_by_id,
+                &self.routine_id_prefixes,
+                &site,
+                true,
+            )
         }
     }
+}
+
+/// ENG-28: the byte length of a leading site id after a routine id: `/{tag}<digits>` (a [`ROUTINE_SITE_TAGS`] tag),
+/// and after a `cs` segment a row minted on the call site (`/dataset<digits>`, `/callresult`, `/fieldref`). The
+/// segment must end the key or be followed by `/` or `|` (as [`site_segment_len`]).
+fn site_id_len(rest: &str) -> Option<usize> {
+    let base = site_segment_len(rest)?;
+    if !rest[1..].starts_with("cs") {
+        return Some(base);
+    }
+    let after = &rest[base..];
+    let ends = |n: usize| matches!(after.as_bytes().get(n), None | Some(b'/' | b'|'));
+    for tail in [
+        crate::program::model::workspace::CALL_RESULT_OP_SUFFIX,
+        crate::program::model::workspace::FIELD_REF_OP_SUFFIX,
+    ] {
+        if after.starts_with(tail) && ends(tail.len()) {
+            return Some(base + tail.len());
+        }
+    }
+    if let Some(d) = after.strip_prefix("/dataset") {
+        let digits = d.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && ends("/dataset".len() + digits) {
+            return Some(base + "/dataset".len() + digits);
+        }
+    }
+    Some(base)
 }
 
 /// The object KEY part: the number for a numbered object (the same bytes as before
@@ -325,10 +404,25 @@ fn site_segment_len(rest: &str) -> Option<usize> {
 /// same length and at most one can match at any position, however many apps the
 /// model holds) — pinned by the `structural_substitution_matches_scan_oracle`
 /// equivalence test, whose second map carries two app scopes.
+#[cfg(test)]
 fn substitute_stable_ids(
     key: &str,
     stable_by_id: &HashMap<&str, &str>,
     prefixes: &[String],
+) -> String {
+    substitute_ids_and_sites(key, stable_by_id, prefixes, &|_, _| None, false)
+}
+
+/// [`substitute_stable_ids`] plus ENG-28's site ids: after a routine-id hit, `site(id, rest)` may consume a site
+/// segment of `rest` and give its replacement text (`/{stable site key}`); `None` leaves the segment as written. A
+/// site segment after an id-shaped candidate the map does not hold is counted
+/// ([`stable_site::Unmapped::UnknownRoutine`](crate::engine::l5::stable_site::Unmapped)).
+fn substitute_ids_and_sites(
+    key: &str,
+    stable_by_id: &HashMap<&str, &str>,
+    prefixes: &[String],
+    site: &dyn Fn(&str, &str) -> Option<(usize, String)>,
+    count_unknown: bool,
 ) -> String {
     let bytes = key.as_bytes();
     let len = bytes.len();
@@ -350,7 +444,17 @@ fn substitute_stable_ids(
                 if let Some(stable) = stable_by_id.get(candidate) {
                     out.push_str(stable);
                     pos += plen + 64;
+                    if let Some((used, text)) = site(candidate, &key[pos..]) {
+                        out.push_str(&text);
+                        pos += used;
+                    }
                     continue 'outer;
+                }
+                if count_unknown && site_segment_len(&key[pos + plen + 64..]).is_some() {
+                    crate::engine::l5::stable_site::note_unmapped(
+                        crate::engine::l5::stable_site::Unmapped::UnknownRoutine,
+                        candidate,
+                    );
                 }
             }
         }
@@ -813,6 +917,13 @@ mod tests {
         let dep_id = format!("d6f39ce9665a51a0/{}", "b2".repeat(32));
         let mut r_ws = minimal_routine(&ws_id, "ws/Codeunit/1", "WsProc");
         r_ws.stable_routine_id = "ws:Codeunit:1#WS".to_string();
+        // ENG-28: the key's `/cs0` is a call of `Foo` in WsProc.
+        r_ws.call_sites
+            .push(crate::engine::l5::test_support::call_site(
+                &format!("{ws_id}/cs0"),
+                "Foo",
+                Vec::new(),
+            ));
         let mut r_dep = minimal_routine(&dep_id, "dep/Codeunit/2", "DepProc");
         r_dep.stable_routine_id = "dep:Codeunit:2#DEP".to_string();
         let routines = vec![r_ws, r_dep];
@@ -824,9 +935,9 @@ mod tests {
         assert_eq!(idx.routine_id_prefixes.len(), 2, "one prefix per app scope");
         let key = format!("d16/{ws_id}/cs0|{dep_id}");
         let fp = idx.fingerprint_of(&dummy_finding("d16-x", &key, &ws_id));
-        let expected =
-            &sha256_hex("d16-x|Codeunit/1|WsProc||d16/ws:Codeunit:1#WS/cs0|dep:Codeunit:2#DEP")
-                [..16];
+        let expected = &sha256_hex(
+            "d16-x|Codeunit/1|WsProc||d16/ws:Codeunit:1#WS/cs:foo#0|dep:Codeunit:2#DEP",
+        )[..16];
         assert_eq!(fp, expected, "both apps' ids must be stabilized");
     }
 

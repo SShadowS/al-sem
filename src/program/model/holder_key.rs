@@ -168,7 +168,8 @@ impl<'a> HolderScope<'a> {
 /// `.`, `[`, `]`, `(` and `)` removed, so `this. G`, `this./*c*/G`, `Slot [1]` and `( G )` read as
 /// written without it (Fable on ENG-176). Spacing between two other characters stays one space,
 /// so `A or B` remains an expression. Quoted names and text literals are kept as they are.
-fn canonical(raw: &str) -> String {
+/// ENG-28: also the fingerprint's text form of a receiver or callee it cannot name by a variable.
+pub(crate) fn canonical(raw: &str) -> String {
     let punct = |c: char| matches!(c, '.' | '[' | ']' | '(' | ')');
     let mut out = String::with_capacity(raw.len());
     let mut space = false;

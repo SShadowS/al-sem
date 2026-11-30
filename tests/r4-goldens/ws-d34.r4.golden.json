@@ -76,7 +76,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "bdec731f19cb4510"
+      "fingerprint": "d797462a0d9b2576"
     },
     {
       "detector": "d34-commit-in-loop",
@@ -149,7 +149,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "52b05acb79ffafd4"
+      "fingerprint": "91736a1115099e83"
     },
     {
       "detector": "d34-commit-in-loop",
@@ -222,7 +222,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "ff28c67e2c5c328d"
+      "fingerprint": "f9d8d4ec4444c67c"
     }
   ]
 }

@@ -8,7 +8,7 @@
     {
       "detector": "d57-singleinstance-growing-state",
       "id": "d57/11111111-0000-0000-0000-00000000d570:Codeunit:50928#8acdd00a3ec1c995d8e2392f0bfa3f23b9d312fa35eced57df74e0f98834a663/11111111-0000-0000-0000-00000000d570:Codeunit:50928#8acdd00a3ec1c995d8e2392f0bfa3f23b9d312fa35eced57df74e0f98834a663/cs0",
-      "rootCauseKey": "d57/11111111-0000-0000-0000-00000000d570:Codeunit:50928#8acdd00a3ec1c995d8e2392f0bfa3f23b9d312fa35eced57df74e0f98834a663/seennames",
+      "rootCauseKey": "d57/11111111-0000-0000-0000-00000000d570:Codeunit:50928#8acdd00a3ec1c995d8e2392f0bfa3f23b9d312fa35eced57df74e0f98834a663/var:seennames",
       "title": "Growing global state in SingleInstance subscriber",
       "rootCause": "OnThingSub is an event subscriber in a SingleInstance codeunit appending to the global List of [Text] SeenNames — no clearing path exists in the object, so the collection grows for the whole session.",
       "severity": "medium",
@@ -59,12 +59,12 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "c903b11b11d55935"
+      "fingerprint": "f866cb30ec6e6f4d"
     },
     {
       "detector": "d57-singleinstance-growing-state",
       "id": "d57/11111111-0000-0000-0000-00000000d570:Codeunit:50928#8acdd00a3ec1c995d8e2392f0bfa3f23b9d312fa35eced57df74e0f98834a663/11111111-0000-0000-0000-00000000d570:Codeunit:50928#8acdd00a3ec1c995d8e2392f0bfa3f23b9d312fa35eced57df74e0f98834a663/op1",
-      "rootCauseKey": "d57/11111111-0000-0000-0000-00000000d570:Codeunit:50928#8acdd00a3ec1c995d8e2392f0bfa3f23b9d312fa35eced57df74e0f98834a663/templog",
+      "rootCauseKey": "d57/11111111-0000-0000-0000-00000000d570:Codeunit:50928#8acdd00a3ec1c995d8e2392f0bfa3f23b9d312fa35eced57df74e0f98834a663/var:templog",
       "title": "Growing global state in SingleInstance subscriber",
       "rootCause": "OnThingSub is an event subscriber in a SingleInstance codeunit inserting into the global temporary record TempLog — no Delete/DeleteAll exists in the object, so the buffer grows for the whole session.",
       "severity": "medium",
@@ -115,7 +115,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "cebd3c74ca5d2be7"
+      "fingerprint": "2643dcb0135e9da4"
     }
   ]
 }
