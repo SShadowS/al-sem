@@ -54,12 +54,33 @@ pub enum Unmapped {
     UnkeyedOrdinal,
 }
 
+impl Unmapped {
+    /// Every cause, once: the length of [`UnmappedCounts`]' array.
+    const ALL: [Unmapped; 4] = [
+        Unmapped::NoSuchSite,
+        Unmapped::UnknownRoutine,
+        Unmapped::UnknownBoundary,
+        Unmapped::UnkeyedOrdinal,
+    ];
+
+    /// This cause's slot. Exhaustive, so a new cause does not compile until it has one (an out-of-range index would
+    /// panic, which `release-ship` turns into an abort).
+    const fn slot(self) -> usize {
+        match self {
+            Unmapped::NoSuchSite => 0,
+            Unmapped::UnknownRoutine => 1,
+            Unmapped::UnknownBoundary => 2,
+            Unmapped::UnkeyedOrdinal => 3,
+        }
+    }
+}
+
 /// The unmapped site ids one [`FingerprintIndex`](crate::engine::l5::fingerprint::FingerprintIndex) met, by cause.
 /// Owned by the index (one per run), so a process that runs several jobs (`alsem batch`, the context server) reports
 /// each run's own count.
 #[derive(Debug, Default)]
 pub struct UnmappedCounts {
-    counts: [AtomicUsize; 4],
+    counts: [AtomicUsize; Unmapped::ALL.len()],
     /// Tests that exercise the counted fallback set this; everywhere else a miss is a `debug_assert!` failure.
     allow: std::sync::atomic::AtomicBool,
 }
@@ -67,7 +88,7 @@ pub struct UnmappedCounts {
 impl UnmappedCounts {
     /// Count one unmapped site id; loud in a debug build unless [`Self::allow_in_test`] was called.
     pub fn note(&self, why: Unmapped, id: &str) {
-        self.counts[why as usize].fetch_add(1, Ordering::Relaxed);
+        self.counts[why.slot()].fetch_add(1, Ordering::Relaxed);
         debug_assert!(
             self.allow.load(Ordering::Relaxed),
             "ENG-28: site id with no stable key ({why:?}): {id}"
@@ -82,7 +103,7 @@ impl UnmappedCounts {
     /// The count of one cause.
     #[must_use]
     pub fn get(&self, why: Unmapped) -> usize {
-        self.counts[why as usize].load(Ordering::Relaxed)
+        self.counts[why.slot()].load(Ordering::Relaxed)
     }
 
     /// All causes together.
