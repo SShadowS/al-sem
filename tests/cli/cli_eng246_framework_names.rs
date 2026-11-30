@@ -666,6 +666,97 @@ codeunit 50636 "R Run Arg"
         O.DeleteAll();
     end;
 }
+
+// Fable r3 R1: `this.Rec` is the global (alc 18.0.41 compiles `this.Rec` against "R Other"), so the "R Other"
+// overload runs: a DeleteAll on "R Other", never the run record's overload and its insert into "R Arg Log".
+codeunit 50637 "R This Arg"
+{
+    TableNo = "R Main";
+
+    var
+        Rec: Record "R Other";
+
+    trigger OnRun()
+    begin
+        Take(this.Rec);
+    end;
+
+    procedure Take(var A: Record "R Main")
+    var
+        L: Record "R Arg Log";
+    begin
+        L.Insert();
+    end;
+
+    procedure Take(var O: Record "R Other")
+    begin
+        O.DeleteAll();
+    end;
+}
+
+table 50638 "R Work Log"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 50639 "R Helper"
+{
+    procedure Work()
+    var
+        L: Record "R Work Log";
+    begin
+        L.Insert();
+    end;
+}
+
+// Fable r3 R1: `this.Rec.Work()` calls the global codeunit's procedure.
+codeunit 50640 "R This Cu"
+{
+    TableNo = "R Main";
+
+    var
+        Rec: Codeunit "R Helper";
+
+    trigger OnRun()
+    begin
+        this.Rec.Work();
+    end;
+}
+
+table 50641 "R Sub Log"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+// Fable r3 R3: a temporary global `Rec` does not make the run record's Insert temporary, so a subscriber that exits
+// on a temporary record still runs: its insert into "R Sub Log" is an effect.
+codeunit 50642 "R Temp Member"
+{
+    TableNo = "R Main";
+
+    var
+        Rec: Record "R Other" temporary;
+
+    trigger OnRun()
+    begin
+        Rec.Insert(true);
+    end;
+}
+
+codeunit 50643 "R Sub"
+{
+    [EventSubscriber(ObjectType::Table, Database::"R Main", 'OnAfterInsertEvent', '', false, false)]
+    local procedure S(var Rec: Record "R Main"; RunTrigger: Boolean)
+    var
+        L: Record "R Sub Log";
+    begin
+        if Rec.IsTemporary() then
+            exit;
+        L.Insert();
+    end;
+}
 "#;
 
 /// ENG-246 (Fable r1 F6): the resolver binds a `TableNo` codeunit's `OnRun` `Rec`, and its bare record operations,
@@ -705,6 +796,24 @@ fn a_tableno_on_run_rec_is_the_run_record_beside_a_global_rec() {
     let j = effects("R Run Arg.OnRun");
     assert!(j.contains("R Arg Log"), "the R Main overload runs:\n{j}");
     assert!(!j.contains("R Other"), "not the global's overload:\n{j}");
+    // Fable r3 R1: `this.Rec` is the global, as an argument and as a receiver.
+    let j = effects("R This Arg.OnRun");
+    assert!(j.contains("R Other"), "the global's overload runs:\n{j}");
+    assert!(
+        !j.contains("R Arg Log"),
+        "not the run record's overload:\n{j}"
+    );
+    let j = effects("R This Cu.OnRun");
+    assert!(
+        j.contains("R Work Log"),
+        "the global codeunit's Work runs:\n{j}"
+    );
+    // Fable r3 R3: the temp guard reads the run record, not the temporary global.
+    let j = effects("R Temp Member.OnRun");
+    assert!(
+        j.contains("R Sub Log"),
+        "the subscriber's insert stays:\n{j}"
+    );
 }
 
 const RULES_SOURCE: &str = r#"table 50620 "H Other"

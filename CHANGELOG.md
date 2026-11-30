@@ -175,13 +175,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc: in its other routines `Rec` and bare record
     methods do not exist; AL0118), so its other routines get no implicit row at all (before, each was seeded one),
     and a `Rec` declared there is just a variable. In `OnRun` a global named `Rec` is hidden by the run record for
-    every lookup of the name (`ir_walk::routine_globals`): `Rec.X` and bare record methods, an argument `Take(Rec)`
-    and its overload, chain roots, the table-event temp guard, and the capability pass's variables
-    (`Rec.FieldError`). Before, the global won: a false trigger edge and write to its table, or the wrong overload.
-    The only r0 routine of that kind is `CallOther`, which declares its own `Rec`, so no golden shows either
-    change. `tests/cli/cli_eng246_framework_names.rs` pins the `OnRun` binding (query effects of a bare `Insert`,
-    `Rec.Insert` and `Take(Rec)`; `prove throws-error` of `Rec.FieldError`); the "no row in the other routines"
-    half is pinned by the `ir_walk` unit test `a_shadowed_implicit_rec_keeps_a_row_only_where_it_exists`.
+    the plain name (`ir_walk::routine_globals`, the one view every resolver lookup of a routine's names takes):
+    `Rec.X` and bare record methods, an argument `Take(Rec)` and its overload, the table-event temp guard, and the
+    capability pass's variables (`Rec.FieldError`). `this.Rec` still names the global (alc 18.0.41;
+    `ir_walk::this_globals`, which every `this.` lookup takes). Before, the global won for the plain name too: a
+    false trigger edge and write to its table, the wrong overload, or a lost subscriber edge. The model's record
+    rows are keyed by name, so its `this.Rec` there is left unresolved: ENG-248. The only r0 routine of that kind is
+    `CallOther`, which declares its own `Rec`, so no golden shows either change.
+    `tests/cli/cli_eng246_framework_names.rs` pins the `OnRun` binding (query effects of a bare `Insert`,
+    `Rec.Insert`, `Take(Rec)`, `Take(this.Rec)`, `this.Rec.Work()` on a codeunit global, and a subscriber that exits
+    on a temporary record beside a temporary global `Rec`; `prove throws-error` of `Rec.FieldError`); the "no row in
+    the other routines" half is pinned by the `ir_walk` unit test
+    `a_shadowed_implicit_rec_keeps_a_row_only_where_it_exists`.
   - A variable named `Rec` in an object with no implicit record (a global in a page without `SourceTable`, a
     codeunit without `TableNo`) no longer counts as the implicit record: it is a declared variable.
   - `SUMMARY_SCHEMA` (impact) 19 → 20, so cached impact summaries rebuild: a bare operation's site ident moves in
@@ -203,10 +208,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Rec` of a non-record type before `FieldError` still reads as the implicit record: ENG-247. Already right and
   now pinned: the receiver seeding, d39's `implicit-rec` binding, a
   codeunit-typed local `Rec` (no record receiver), a local `Rec` on a temporary page (d33, table-event edges).
-  No reachable shape: the resolver's singletons, transpiled `this.Rec`. Each fix has a red proof (the name
-  match restored, the row fails); logs in the task notes.
+  No reachable shape: the resolver's singletons. Each fix has a red proof (the name match restored, the row
+  fails); logs in the task notes.
 - **CDO (pinned `bc3ccb18`, `cdo-before-after --census`, master 3cef9f61 (ENG-179 landed) against 80368a50, every
-  Fable r1 and r2 fix included): nothing moved.** Both scopes keep every finding and every fingerprint (2,138 and
+  Fable r1 and r2 fix included; to be rerun on the final head with Fable r3's `this.` fix): nothing moved.** Both scopes keep every finding and every fingerprint (2,138 and
   31,244; 0 added, 0 removed), `alsem fingerprint`'s output is byte-identical, and the call graph and the census
   are unchanged: no CDO routine has a shadowed framework name where the binding changes an answer.
 

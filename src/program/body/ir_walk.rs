@@ -421,6 +421,20 @@ pub(crate) fn routine_globals<'a>(
     }
 }
 
+/// The globals a `this.<name>` of `routine` reads: every global its object declares, the one [`routine_globals`]
+/// hides included (ENG-246, Fable r3 R1: alc 18.0.41 binds `this.Rec` in a `TableNo` codeunit's `OnRun` to the global
+/// `Rec`). Found from the routine's own file; `seen` (the routine's view) when `routine` is not one of the file's.
+pub(crate) fn this_globals<'a>(
+    file: &'a AlFile,
+    routine: &RoutineDecl,
+    seen: &'a [al_syntax::ir::VarDecl],
+) -> &'a [al_syntax::ir::VarDecl] {
+    file.objects
+        .iter()
+        .find(|o| o.routines.iter().any(|r| std::ptr::eq(r, routine)))
+        .map_or(seen, |o| o.globals.as_slice())
+}
+
 /// [`has_implicit_rec`] without the codeunit `TableNo` case: the object's `Rec` is
 /// the object's own record (table/tableext/pageext, or a page with a resolved
 /// SourceTable), typed later from that object (`record_types` pass 3). A codeunit
@@ -3787,7 +3801,7 @@ pub fn routine_features_partial(
         .map(|(i, p)| (p.name.fold_identifier(), (i as u32, p.by_ref)))
         .collect();
     // #272: a bare `Rec`/`xRec` is the implicit record only when the object has its
-    // own record AND no parameter, local or object global of any type takes the name.
+    // own record AND no parameter, named return value, local or object global of any type takes the name.
     let obj = &file.objects[object_idx];
     let own_record_rec = has_own_record_rec(obj, source_table_name);
     let mut call_sites = spine.call_sites;

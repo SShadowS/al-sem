@@ -1070,7 +1070,7 @@ fn build_fan_out_site_context(
                                 let recv = infer_receiver_type(
                                     &receiver_lc,
                                     routine,
-                                    &obj.globals,
+                                    &crate::program::body::ir_walk::routine_globals(obj, routine),
                                     obj_node,
                                     graph,
                                     index,
@@ -1104,7 +1104,7 @@ fn build_fan_out_site_context(
                                 let recv = infer_receiver_type(
                                     &receiver_lc,
                                     routine,
-                                    &obj.globals,
+                                    &crate::program::body::ir_walk::routine_globals(obj, routine),
                                     obj_node,
                                     graph,
                                     index,
