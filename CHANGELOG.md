@@ -144,6 +144,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged. Fingerprints moved: 1,849 of 2,138 at the primary scope, 11,302 of 31,244 at all scopes. Each finding was
   checked by its id against the census of master's internal keys: every moved fingerprint is a key carrying a site id
   or a d22/d57 key, every kept one a key with none (0 unexpected). Loose fingerprints: byte-identical in every golden.
+- **The ENG-25 churn, measured again.** ENG-25's base and head (60981a1f, 2c867002) rebuilt with a row dump and their
+  keys mapped offline with this rule: of the 139 primary findings whose fingerprint ENG-25 moved without moving the
+  finding, 135 keep it under the new key. The other 4 are the owner's accepted case, a same-class site added above (ENG-25
+  recorded one more `FindLast` or `Count` on the same record above them). How many keys that case can still reach: 8.4 %
+  of CDO's site-carrying keys at all scopes (1,038 of 12,374), 12.9 % at the primary scope, the ones with another site of
+  their own class above them. Notes: `/work/.al-sem/engine-notes/eng28/eng25/RESULT.md`.
 - **Tests.** `l5::stable_site`'s unit tests (the owner's rule, a call's keys under a record op added above, `#if` rows
   counted together, rows on a call site, keyword runs, escaping, no two sites sharing a key; 6 red proofs) and
   `tests/cli/cli_eng28_stable_site_key.rs` (an unrelated op above keeps every d1 fingerprint and the baseline's
