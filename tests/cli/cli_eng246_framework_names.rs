@@ -1089,3 +1089,196 @@ fn field_error_raises_only_on_a_record_named_rec() {
         "a TableNo OnRun's Rec is the run record"
     );
 }
+
+/// The receiver-form matrix (orchestrator, after Fable r4 and r5 each found one more spelling of `this.Rec`): in a
+/// `TableNo = "M Main"` codeunit's `OnRun` beside a global `Rec: Record "M Other"`, each receiver form is one routine,
+/// and each arm that reads a receiver is observed: record-operation edges and the temp guard (query effects: whose
+/// `OnInsert` and whose temporary-exiting subscriber run), argument typing (`Take` overloads), the semantic d-rules
+/// (`analyze` d33 on `DeleteAll`). The table of forms and arms, with the cells no fixture can reach, is in the task
+/// notes (`red-proofs-r3r4.md`).
+const MATRIX_SOURCE: &str = r#"table 50660 "M Main"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    trigger OnInsert()
+    var
+        L: Record "M Main Log";
+    begin
+        L.Insert();
+    end;
+}
+
+table 50661 "M Other"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    trigger OnInsert()
+    var
+        L: Record "M Other Log";
+    begin
+        L.Insert();
+    end;
+}
+
+table 50662 "M Main Log" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 50663 "M Other Log" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 50664 "M Main Sub Log" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 50665 "M Other Sub Log" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 50666 "M Arg Main" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 50667 "M Arg Other" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+
+codeunit 50668 "M Subs"
+{
+    [EventSubscriber(ObjectType::Table, Database::"M Main", 'OnAfterInsertEvent', '', false, false)]
+    local procedure OnMain(var Rec: Record "M Main"; RunTrigger: Boolean)
+    var
+        L: Record "M Main Sub Log";
+    begin
+        if Rec.IsTemporary() then
+            exit;
+        L.Insert();
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"M Other", 'OnAfterInsertEvent', '', false, false)]
+    local procedure OnOther(var Rec: Record "M Other"; RunTrigger: Boolean)
+    var
+        L: Record "M Other Sub Log";
+    begin
+        if Rec.IsTemporary() then
+            exit;
+        L.Insert();
+    end;
+}
+
+codeunit 50669 "M Take"
+{
+    procedure Take(var A: Record "M Main")
+    var
+        L: Record "M Arg Main";
+    begin
+        L.Insert();
+    end;
+
+    procedure Take(var O: Record "M Other")
+    var
+        L: Record "M Arg Other";
+    begin
+        L.Insert();
+    end;
+}
+
+// One codeunit per form; `MT` codeunits declare the global temporary.
+codeunit 50670 "MP Rec" { TableNo = "M Main"; var Rec: Record "M Other"; trigger OnRun() begin Rec.Insert(true); end; }
+codeunit 50671 "MP Bare" { TableNo = "M Main"; var Rec: Record "M Other"; trigger OnRun() begin Insert(true); end; }
+codeunit 50672 "MP This" { TableNo = "M Main"; var Rec: Record "M Other"; trigger OnRun() begin this.Rec.Insert(true); end; }
+codeunit 50673 "MP Paren" { TableNo = "M Main"; var Rec: Record "M Other"; trigger OnRun() begin (this.Rec).Insert(true); end; }
+codeunit 50674 "MP Paren2" { TableNo = "M Main"; var Rec: Record "M Other"; trigger OnRun() begin ((this.Rec)).Insert(true); end; }
+codeunit 50675 "MT Rec" { TableNo = "M Main"; var Rec: Record "M Other" temporary; trigger OnRun() begin Rec.Insert(true); end; }
+codeunit 50676 "MT This" { TableNo = "M Main"; var Rec: Record "M Other" temporary; trigger OnRun() begin this.Rec.Insert(true); end; }
+codeunit 50677 "MT Paren" { TableNo = "M Main"; var Rec: Record "M Other" temporary; trigger OnRun() begin (this.Rec).Insert(true); end; }
+codeunit 50678 "MT Paren2" { TableNo = "M Main"; var Rec: Record "M Other" temporary; trigger OnRun() begin ((this.Rec)).Insert(true); end; }
+codeunit 50679 "MA Rec" { TableNo = "M Main"; var Rec: Record "M Other"; T: Codeunit "M Take"; trigger OnRun() begin T.Take(Rec); end; }
+codeunit 50680 "MA This" { TableNo = "M Main"; var Rec: Record "M Other"; T: Codeunit "M Take"; trigger OnRun() begin T.Take(this.Rec); end; }
+codeunit 50681 "MA Paren" { TableNo = "M Main"; var Rec: Record "M Other"; T: Codeunit "M Take"; trigger OnRun() begin T.Take((this.Rec)); end; }
+codeunit 50682 "MD Rec" { TableNo = "M Main"; var Rec: Record "M Other"; trigger OnRun() begin Rec.DeleteAll(); end; }
+
+// Outside `OnRun` the codeunit has no implicit record: a var parameter or a local named Rec is that variable.
+codeunit 50683 "MV Param"
+{
+    TableNo = "M Main";
+    trigger OnRun() begin end;
+    procedure P(var Rec: Record "M Other") begin Rec.Insert(true); end;
+    procedure L()
+    var
+        Rec: Record "M Other";
+    begin
+        Rec.Insert(true);
+    end;
+}
+"#;
+
+#[test]
+fn receiver_form_matrix_in_a_tableno_on_run() {
+    use al_sem::engine::l4::effect_query_cli::run_query_effects_pipeline;
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e2460000-0000-4000-8000-000000000254","name":"E246M","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/m.al"), MATRIX_SOURCE).unwrap();
+    let inputs = al_sem::program::inputs::WorkspaceInputs::read(&ws, &crate::fingerprint_needs());
+    // The tables a routine's effects name, among the logs above.
+    let logs = |routine: &str| -> BTreeSet<&'static str> {
+        let r = run_query_effects_pipeline(&inputs, routine, "t", true, true)
+            .expect("query effects runs");
+        assert_eq!(r.exit_code, 0, "{routine}: {}", r.json_text);
+        [
+            "M Main Log",
+            "M Other Log",
+            "M Main Sub Log",
+            "M Other Sub Log",
+            "M Arg Main",
+            "M Arg Other",
+        ]
+        .into_iter()
+        .filter(|l| r.json_text.contains(&format!("\"{l}")))
+        .collect()
+    };
+    let set = |v: &[&'static str]| v.iter().copied().collect::<BTreeSet<_>>();
+    // The run record: its OnInsert and its (physical-only) subscriber.
+    let main = set(&["M Main Log", "M Main Sub Log"]);
+    for routine in ["MP Rec.OnRun", "MP Bare.OnRun", "MT Rec.OnRun"] {
+        assert_eq!(logs(routine), main, "{routine}: the run record");
+    }
+    // The global, physical: its OnInsert and its subscriber.
+    for routine in ["MP This.OnRun", "MP Paren.OnRun", "MP Paren2.OnRun"] {
+        assert_eq!(
+            logs(routine),
+            set(&["M Other Log", "M Other Sub Log"]),
+            "{routine}: the global"
+        );
+    }
+    // The global, temporary: its OnInsert; its temporary-exiting subscriber stays out (the temp guard).
+    for routine in ["MT This.OnRun", "MT Paren.OnRun", "MT Paren2.OnRun"] {
+        assert_eq!(
+            logs(routine),
+            set(&["M Other Log"]),
+            "{routine}: the temporary global"
+        );
+    }
+    // Argument typing.
+    assert_eq!(logs("MA Rec.OnRun"), set(&["M Arg Main"]), "Take(Rec)");
+    for routine in ["MA This.OnRun", "MA Paren.OnRun"] {
+        assert_eq!(logs(routine), set(&["M Arg Other"]), "{routine}");
+    }
+    // Outside OnRun: the declared variable.
+    for routine in ["MV Param.P", "MV Param.L"] {
+        assert_eq!(
+            logs(routine),
+            set(&["M Other Log", "M Other Sub Log"]),
+            "{routine}: the declared Rec"
+        );
+    }
+    // The semantic d-rules: `Rec.DeleteAll()` is an unfiltered bulk delete of the run record's table.
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["analyze", "ws", "--single-app", "--format", "json"])
+        .current_dir(t.path())
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let d33: Vec<String> = v["payload"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["detector"] == "d33-unfiltered-bulk-write")
+        .map(|f| format!("{} {}", f["primaryLocation"]["objectName"], f["rootCause"]))
+        .collect();
+    assert!(
+        d33.len() == 1 && d33[0].contains("MD Rec") && d33[0].contains("M Main"),
+        "{d33:?}"
+    );
+}
