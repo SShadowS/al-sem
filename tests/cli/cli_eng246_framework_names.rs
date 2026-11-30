@@ -773,6 +773,41 @@ codeunit 50645 "R This Temp Op"
     end;
 }
 
+// Fable r5 T1: the same with the receiver in parentheses (alc 18.0.41 binds `(this.Rec)` to the global too).
+codeunit 50646 "R This Paren Op"
+{
+    TableNo = "R Main";
+
+    var
+        Rec: Record "R Other";
+
+    trigger OnRun()
+    begin
+        (this.Rec).Insert(true);
+    end;
+}
+
+table 50647 "R Other Sub Log"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+// Fable r5 T3: "R Other"'s subscriber, which exits on a temporary record: it runs for the plain global's insert and
+// not for the temporary global's (the temp guard reads the global).
+codeunit 50648 "R Other Sub"
+{
+    [EventSubscriber(ObjectType::Table, Database::"R Other", 'OnAfterInsertEvent', '', false, false)]
+    local procedure S(var Rec: Record "R Other"; RunTrigger: Boolean)
+    var
+        L: Record "R Other Sub Log";
+    begin
+        if Rec.IsTemporary() then
+            exit;
+        L.Insert();
+    end;
+}
+
 codeunit 50643 "R Sub"
 {
     [EventSubscriber(ObjectType::Table, Database::"R Main", 'OnAfterInsertEvent', '', false, false)]
@@ -843,15 +878,26 @@ fn a_tableno_on_run_rec_is_the_run_record_beside_a_global_rec() {
         "the subscriber's insert stays:\n{j}"
     );
     // Fable r4 S1: a record operation on `this.Rec` is the global's.
-    for routine in ["R This Op.OnRun", "R This Temp Op.OnRun"] {
+    for routine in [
+        "R This Op.OnRun",
+        "R This Paren Op.OnRun",
+        "R This Temp Op.OnRun",
+    ] {
         let j = effects(routine);
         assert!(
             j.contains("R Log"),
             "{routine}: R Other's OnInsert runs:\n{j}"
         );
         assert!(
-            !j.contains("R Sub Log"),
+            !j.contains("\"R Sub Log"),
             "{routine}: not the run record's subscriber:\n{j}"
+        );
+        // Fable r5 T3: the temp guard reads the global: its subscriber runs only for a physical global.
+        let physical = routine != "R This Temp Op.OnRun";
+        assert_eq!(
+            j.contains("R Other Sub Log"),
+            physical,
+            "{routine}: R Other's subscriber runs only for a physical record:\n{j}"
         );
     }
 }

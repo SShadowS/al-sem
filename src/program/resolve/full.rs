@@ -2291,19 +2291,11 @@ fn resolve_call_site_obligation(
         } => {
             let receiver_lc = receiver_text.fold_identifier();
             let op_lc = op.fold_identifier();
-            // ENG-246 (Fable r4 S1): `this.Rec.Insert()` keeps `this.` only in the receiver expression (the text
-            // is `Rec`); `this.` names a global, so it reads every global, the one a `TableNo` `OnRun` hides by
-            // name included (`ir_walk::this_globals`; `extract::this_receivers` guarantees nothing local declares it).
-            let receiver_is_this_member = receiver.is_some_and(|id| {
-                matches!(&file.ir.expr(id).kind, al_syntax::ir::ExprKind::Member { object, .. }
-                    if matches!(&file.ir.expr(*object).kind,
-                        al_syntax::ir::ExprKind::Identifier(t) if t.eq_ignore_ascii_case("this")))
-            });
-            let receiver_globals: &[al_syntax::ir::VarDecl] = if receiver_is_this_member {
-                crate::program::body::ir_walk::this_globals(file, routine, &globals)
-            } else {
-                &globals
-            };
+            // ENG-246 (Fable r4 S1, r5 T1): a `this.X` receiver reads every global, the one a `TableNo` `OnRun`
+            // hides by name included (`extract::this_receivers` guarantees nothing local declares it).
+            let receiver_globals = crate::program::body::ir_walk::record_op_globals(
+                file, routine, *receiver, &globals,
+            );
 
             // Infer the record type from the receiver and look up its table
             // ObjectNode.  Falls back to honest-empty when the table is not found.

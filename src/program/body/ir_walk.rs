@@ -435,6 +435,30 @@ pub(crate) fn this_globals<'a>(
         .map_or(seen, |o| o.globals.as_slice())
 }
 
+/// The globals a record operation's receiver reads. A record operation keeps `this.` only in its receiver
+/// expression (`this.Rec.Insert()` has the text `Rec`; `(this.Rec).Insert()` too, parentheses read through), and
+/// `this.X` names a global: then [`this_globals`], else the routine's view `seen` (ENG-246, Fable r4 S1, r5 T1-T2).
+/// Shared by the resolver's record-operation arm and the semantic audit's.
+pub(crate) fn record_op_globals<'a>(
+    file: &'a AlFile,
+    routine: &RoutineDecl,
+    receiver: Option<al_syntax::ir::ExprId>,
+    seen: &'a [al_syntax::ir::VarDecl],
+) -> &'a [al_syntax::ir::VarDecl] {
+    use al_syntax::ir::ExprKind;
+    let Some(mut id) = receiver else { return seen };
+    while let ExprKind::Parenthesized(inner) = &file.ir.expr(id).kind {
+        id = *inner;
+    }
+    let this_member = matches!(&file.ir.expr(id).kind, ExprKind::Member { object, .. }
+        if matches!(&file.ir.expr(*object).kind, ExprKind::Identifier(t) if t.eq_ignore_ascii_case("this")));
+    if this_member {
+        this_globals(file, routine, seen)
+    } else {
+        seen
+    }
+}
+
 /// [`has_implicit_rec`] without the codeunit `TableNo` case: the object's `Rec` is
 /// the object's own record (table/tableext/pageext, or a page with a resolved
 /// SourceTable), typed later from that object (`record_types` pass 3). A codeunit
