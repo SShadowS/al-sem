@@ -834,7 +834,9 @@ fn single_app_flag_reaches_prove() {
         // engine limits B8 (the call to `Lib.Outer`, which has no evidence in
         // the snapshot, takes its model call site: the blocker is anchored at
         // ws:src/Work.al:17, so it counts `1 in this workspace`, and the
-        // explain follow-up that lists workspace gaps is named).
+        // explain follow-up that lists workspace gaps is named), then ENG-251
+        // (the human `unknown` leads with its blockers and no longer says "no
+        // matching effect was found"; the JSON did not move).
         let path = t8_golden(file);
         let want = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
         assert_eq!(got, want, "{format}: --single-app != the base's default");

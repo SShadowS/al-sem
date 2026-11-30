@@ -1,8 +1,8 @@
 prove Codeunit "D34 Demo"::DirectCommitInLoop commits-on-success-path   [cross-app]
-answer: unknown (blocked by: conditional effect exists 1) — matching effects exist, none established on every success path
+answer: unknown — blocked by: conditional effect exists 1; matching effects exist, none established on every success path
 analysis complete · assumptions: none (default world: an interface call may reach an implementation that is not loaded) · limits: none · scope: existing effects (what the routine and its callees already do); dependencies: 0 apps
 more: --format json for every evidence row and its hops
-  plain reading: the matching effects found do not hold on every success path; unknown because of conditional effect exists 1
+  plain reading: unknown because of conditional effect exists 1; the matching effects found do not hold on every success path
   not established: that it commits on every success path, or that it never does
   evidence: 1 effect
     [COMMIT] at ws:src/Codeunit.al:10

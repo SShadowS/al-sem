@@ -2128,9 +2128,18 @@ fn prove_states_coverage_assumptions_and_limits() {
         assert!(yes.contains(l), "{l}:\n{yes}");
     }
     let unknown = run(ISSUE_DOC, "writes-table:Out Item", "human");
+    // ENG-251 (contract): an `unknown` with blockers leads with them and never says "no matching effect was found"
+    // (a reader skimming the line took it for "all clear" while the blocker could be the effect).
     assert!(
-        unknown.contains("\nanswer: unknown (blocked by: ")
-            && unknown.contains(" — no matching effect was found in the analyzed cone\n"),
+        unknown.contains("\nanswer: unknown — blocked by: ")
+            && unknown.contains("; any of these could be a matching effect\n")
+            && unknown.contains(
+                ", any of which could be a matching effect; none was found outside them\n"
+            ),
+        "{unknown}"
+    );
+    assert!(
+        !unknown.contains("no matching effect was found"),
         "{unknown}"
     );
     let uj: Value = serde_json::from_str(&run(ISSUE_DOC, "writes-table:Out Item", "json")).unwrap();
