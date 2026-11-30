@@ -449,7 +449,7 @@ impl<'a> QueryJob<'a> {
     /// code and reads none). The engine host's pin rule is `alsem.rs`'
     /// `reads_sited`.
     fn needs(&self) -> ViewNeeds {
-        match self.ask {
+        let base = match self.ask {
             QueryAsk::Touches {
                 field: Some(_),
                 from: Some(_),
@@ -463,6 +463,11 @@ impl<'a> QueryJob<'a> {
                 ..
             } if direction.wants_up() && !self.single_app => ViewNeeds::MODEL_SITED,
             _ => ViewNeeds::MODEL,
+        };
+        // ENG-163: `touches --field` lists the field's declared references.
+        ViewNeeds {
+            declared_refs: matches!(self.ask, QueryAsk::Touches { field: Some(_), .. }),
+            ..base
         }
     }
 

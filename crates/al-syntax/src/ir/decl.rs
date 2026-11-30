@@ -118,30 +118,40 @@ pub struct ObjectDecl {
     /// blocks, in `#if` arms (every arm) and in a report's request page. A
     /// page-extension `modify(X)` block is not a declaration and gives no entry.
     pub actions: Vec<ActionDecl>,
-    /// ENG-163: every place outside code that names a table field, as written and
+    pub origin: Origin,
+}
+
+/// ENG-163: one object's declared references, from [`crate::declared_refs`]: a
+/// pass of its own over a file's syntax tree, run only for the consumers that
+/// declare them (`query touches --field`, `explain --field`, the census), never
+/// by the lowerer (ENG-163 speed: the walk cost ~1.6 s of CPU per lowering of
+/// CDO, paid by every command).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectDeclaredRefs {
+    /// The object's kind and its start byte, as the lowerer's `ObjectDecl`
+    /// has them (one object walk finds both).
+    pub kind: ObjectKind,
+    pub start: usize,
+    /// Every place outside code that names a table field, as written and
     /// unresolved, document order, every `#if` arm's (see [`DeclaredFieldRef`]):
     /// page, page-extension and request-page columns (their source expressions
     /// walked), `CalcFormula` (target and `where`), `TableRelation` (every branch,
     /// its condition and `where`; on table fields, table-extension `modify` blocks
-    /// and page controls), `SubPageLink` and `RunPageLink`. The engine resolves
-    /// them for `query touches --field` and `explain --field`. Shared (`Arc`): the
-    /// model's rows and the session's row cache hold this same allocation (ENG-163
-    /// byte census: four copies before).
-    pub declared_refs: std::sync::Arc<[DeclaredFieldRef]>,
-    /// ENG-163: a report's or report extension's request-page `SourceTable`
-    /// value(s) as written (quotes and any namespace kept), one per `#if` arm
-    /// (the host table of its columns).
-    /// Empty when no request page declares one.
+    /// and page controls), `SubPageLink` and `RunPageLink`. Shared (`Arc`): the
+    /// model's rows hold this same allocation.
+    pub refs: std::sync::Arc<[DeclaredFieldRef]>,
+    /// A report's or report extension's request-page `SourceTable` value(s) as
+    /// written (quotes and any namespace kept), one per `#if` arm (the host
+    /// table of its columns). Empty when no request page declares one.
     pub request_page_tables: Vec<String>,
-    /// ENG-163: a page's `SourceTable`, or a report's request-page one, is set
-    /// in some builds only (an `#if` without `#else`, or a whole-value `#if`
-    /// without one): its columns have no host table in the others.
+    /// A page's `SourceTable`, or a report's request-page one, is set in some
+    /// builds only (an `#if` without `#else`, or a whole-value `#if` without
+    /// one): its columns have no host table in the others.
     pub host_table_absent: bool,
-    pub origin: Origin,
 }
 
 /// ENG-163: one declared reference to a table field (see
-/// [`ObjectDecl::declared_refs`]). Syntax only: the lowerer records how the field is
+/// [`ObjectDeclaredRefs::refs`]). Syntax only: the pass records how the field is
 /// named, relative to its declaration; the engine decides which table and field.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeclaredFieldRef {
@@ -905,10 +915,6 @@ impl ObjectDecl {
             run_objects,
             enum_values,
             actions,
-            // An `Arc<[_]>`: built exact.
-            declared_refs: _,
-            request_page_tables,
-            host_table_absent: _,
             extends_namespace: _,
             namespace: _,
             using_namespaces,
@@ -923,7 +929,6 @@ impl ObjectDecl {
         exact_size(using_namespaces);
         exact_size(keys_conditional);
         routines.iter_mut().for_each(RoutineDecl::exact_size);
-        exact_size(request_page_tables);
         globals.iter_mut().for_each(VarDecl::exact_size);
         actions.iter_mut().for_each(ActionDecl::exact_size);
         fields.iter_mut().for_each(FieldDecl::exact_size);

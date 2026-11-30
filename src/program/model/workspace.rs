@@ -1474,12 +1474,60 @@ fn signature_hash(
     crate::engine::ids::normalized_signature_hash(name, &specs, return_type)
 }
 
+/// ENG-163: each object's declared references in `ir_file`, by its position in
+/// `ir_file.objects`: one pass over the file's text (`al_syntax::declared_refs`,
+/// the lowerer's own object walk). The two walks read the same text with the
+/// same code, so they find the same objects; an object one finds and the other
+/// does not is a broken invariant, and a loud one ([`match_declared_refs`]).
+fn declared_refs_by_object(
+    ir_file: &al_syntax::ir::AlFile,
+    source: &str,
+    file_label: &str,
+) -> Vec<al_syntax::ir::ObjectDeclaredRefs> {
+    let found = al_syntax::declared_refs(source);
+    match match_declared_refs(ir_file, found) {
+        Ok(by_object) => by_object,
+        Err(e) => panic!("ENG-163 declared references, {file_label}: {e}"),
+    }
+}
+
+/// ENG-163: the pass's objects matched to `ir_file.objects`, position by
+/// position, by kind and start byte; `Err` names the first object one walk has
+/// and the other lacks.
+pub(crate) fn match_declared_refs(
+    ir_file: &al_syntax::ir::AlFile,
+    found: Vec<al_syntax::ir::ObjectDeclaredRefs>,
+) -> Result<Vec<al_syntax::ir::ObjectDeclaredRefs>, String> {
+    if found.len() != ir_file.objects.len() {
+        return Err(format!(
+            "the lowerer has {} objects, the declared-reference pass {}",
+            ir_file.objects.len(),
+            found.len()
+        ));
+    }
+    for (o, d) in ir_file.objects.iter().zip(&found) {
+        if o.kind != d.kind || o.origin.byte().start != d.start {
+            return Err(format!(
+                "object {:?} {:?} at byte {} has no match in the declared-reference pass \
+                 ({:?} at byte {})",
+                o.kind,
+                o.name,
+                o.origin.byte().start,
+                d.kind,
+                d.start
+            ));
+        }
+    }
+    Ok(found)
+}
+
 /// ENG-163: an object's declared references as model rows
 /// ([`ModelObject::declared_refs`]); `None` when it declares none. Raw: the
 /// resolver (`engine::l4::declared_refs`) reads them on the `--field` path only.
 /// `no_implicit_with` is set later from the app (`mark_no_implicit_with`).
 fn project_declared_refs(
     o: &al_syntax::ir::ObjectDecl,
+    d: &al_syntax::ir::ObjectDeclaredRefs,
     source_unit_id: &str,
     cols: &Utf16Cols,
 ) -> Option<Box<ModelDeclaredRefs>> {
@@ -1492,7 +1540,7 @@ fn project_declared_refs(
         && o.properties
             .iter()
             .any(|p| p.name == "sourcetable" && !p.value.is_empty());
-    if o.declared_refs.is_empty() && !o.host_table_absent && !page_host {
+    if d.refs.is_empty() && !d.host_table_absent && !page_host {
         return None;
     }
     // A table reference as written, quotes and any namespace kept: the
@@ -1505,7 +1553,7 @@ fn project_declared_refs(
             .filter(|p| p.name == "sourcetable" && !p.value.is_empty())
             .map(|p| p.value.trim().into())
             .collect(),
-        K::Report | K::ReportExtension => o
+        K::Report | K::ReportExtension => d
             .request_page_tables
             .iter()
             .map(|t| t.trim().into())
@@ -1578,13 +1626,13 @@ fn project_declared_refs(
         );
         out.into()
     };
-    let anchors = o
-        .declared_refs
+    let anchors = d
+        .refs
         .iter()
         .map(|r| anchor_from_origin(&r.origin, source_unit_id, cols))
         .collect();
-    let var_tables = o
-        .declared_refs
+    let var_tables = d
+        .refs
         .iter()
         .enumerate()
         .filter_map(|(i, r)| match &r.target {
@@ -1597,11 +1645,11 @@ fn project_declared_refs(
         .collect();
     Some(Box::new(ModelDeclaredRefs {
         rows: std::sync::Arc::new(ModelDeclRows {
-            refs: std::sync::Arc::clone(&o.declared_refs),
+            refs: std::sync::Arc::clone(&d.refs),
             anchors,
             var_tables,
             host_tables,
-            host_absent: o.host_table_absent,
+            host_absent: d.host_table_absent,
         }),
         no_implicit_with: false,
         pragma_implicit_with_off: o.implicit_with_off,
@@ -1701,6 +1749,13 @@ pub struct AssemblyNeeds {
     /// consumers read it. `false` leaves it `None` (not built; reading it
     /// panics).
     pub table_events: bool,
+    /// ENG-163: build each object's declared field references
+    /// (`ModelObject::declared_refs`) by a pass over its file's syntax tree
+    /// (`al_syntax::declared_refs`): `query touches --field`, `explain --field`
+    /// and the field census read them. `false` builds none, and reading them
+    /// panics ([`Model::declared_refs_built`]); the lowerer never collects
+    /// them (ENG-163 speed: ~1.6 s of CPU per lowering of CDO).
+    pub declared_refs: bool,
 }
 
 impl AssemblyNeeds {
@@ -1711,6 +1766,7 @@ impl AssemblyNeeds {
             && (self.card_text || !other.card_text)
             && (self.site_guards || !other.site_guards)
             && (self.table_events || !other.table_events)
+            && (self.declared_refs || !other.declared_refs)
     }
 
     /// Both needs.
@@ -1721,6 +1777,7 @@ impl AssemblyNeeds {
             card_text: self.card_text || other.card_text,
             site_guards: self.site_guards || other.site_guards,
             table_events: self.table_events || other.table_events,
+            declared_refs: self.declared_refs || other.declared_refs,
         }
     }
 
@@ -1731,6 +1788,7 @@ impl AssemblyNeeds {
         card_text: false,
         site_guards: false,
         table_events: false,
+        declared_refs: false,
     };
     /// The base rows and the rules.
     pub const RULES: AssemblyNeeds = AssemblyNeeds {
@@ -1838,6 +1896,12 @@ fn project_ir(
     // id as one alternative of the others.
     let mut next_base_by_id: HashMap<String, (crate::program::body::ir_walk::SiteIdBase, u32)> =
         HashMap::new();
+    // ENG-163: the declared references, by their own pass over this file's
+    // text, only when a consumer declared them (the lowerer no longer
+    // collects them: ENG-163 speed).
+    let declared = needs
+        .declared_refs
+        .then(|| declared_refs_by_object(ir_file, source, source_unit_id));
     for (oi, routine_ixs) in population {
         let oi = *oi;
         let o = &ir_file.objects[oi];
@@ -2069,7 +2133,9 @@ fn project_ir(
                     .collect()
             }),
             enum_impls: crate::program::node_extract::enum_value_impls(o),
-            declared_refs: project_declared_refs(o, source_unit_id, cols),
+            declared_refs: declared
+                .as_ref()
+                .and_then(|d| project_declared_refs(o, &d[oi], source_unit_id, cols)),
         });
 
         if object_type == "Table" || object_type == "TableExtension" {
@@ -4306,6 +4372,7 @@ fn finish_resolved(
             infra_diagnostics,
             row_nodes,
             table_events: needs.table_events,
+            declared_refs: needs.declared_refs,
         }
     };
     // Empty fail-closed model (no objects/routines) → treat as not-analyzable.
@@ -4424,6 +4491,9 @@ pub struct ModelRows {
     /// `AssemblyNeeds::table_events`: the attach builds the per-table event
     /// inventory (`ProgramEvents::tables`) only when set.
     pub table_events: bool,
+    /// `AssemblyNeeds::declared_refs`: the rows hold each object's declared
+    /// references ([`Model::declared_refs_built`]).
+    pub declared_refs: bool,
 }
 
 /// #160 step 11a (§4.6): each row's node and J2's answer, recorded once at
@@ -4730,6 +4800,11 @@ pub struct Model {
     /// table's field list may lack an extension's fields (`field-list-incomplete`).
     /// `false` for a model built without a program build.
     pub dependency_package_not_loaded: bool,
+    /// ENG-163: the rows hold each object's declared references (a view
+    /// declared `ViewNeeds::declared_refs`); otherwise every
+    /// `ModelObject::declared_refs` is `None` for "not built", not "none", and
+    /// the resolver refuses to read them (`engine::l4::declared_refs`).
+    pub declared_refs_built: bool,
     /// ENG-163 (review sol r12): each app's dependency closure, so a name a
     /// declaration writes binds only an object its app can see. `None` for a
     /// model built without a program build (every app counts).
@@ -5074,6 +5149,31 @@ impl TableView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ENG-163 speed fix: the declared-reference pass and the lowerer read the
+    /// same text with one object walk, so they match object by object; a pass
+    /// that found an object the lowerer lacks, or one at another byte, is a
+    /// loud error, never a silent drop of that object's references. Stated
+    /// precondition: the mismatches are made by hand.
+    #[test]
+    fn declared_refs_match_the_lowered_objects_or_fail_loudly() {
+        let src = "table 50100 T { }\npage 50101 P { SourceTable = T; }\n";
+        let ir_file = al_syntax::parse(src);
+        let found = al_syntax::declared_refs(src);
+        assert_eq!(
+            match_declared_refs(&ir_file, found.clone()).map(|v| v.len()),
+            Ok(2),
+            "the same text: every object matches"
+        );
+        let mut fewer = found.clone();
+        fewer.pop();
+        let e = match_declared_refs(&ir_file, fewer).unwrap_err();
+        assert!(e.contains("2 objects") && e.contains("pass 1"), "{e}");
+        let mut moved = found;
+        moved[1].start += 1;
+        let e = match_declared_refs(&ir_file, moved).unwrap_err();
+        assert!(e.contains("\"P\"") && e.contains("no match"), "{e}");
+    }
 
     fn var(name: &str, ty: &str, scope: &str) -> ModelVariable {
         ModelVariable {

@@ -592,8 +592,9 @@ page 50314 "PA Paren"
 }
 
 /// `aldump --declared-refs-bytes` (the byte census behind the CHANGELOG's
-/// figures): one JSON document; with no dependency the workspace trees hold the
-/// rows and the row cache and the model share them (no second copy).
+/// figures): one JSON document; with no dependency the row cache holds the
+/// rows and the model shares them (no second copy). Since the speed fix the
+/// syntax trees hold none (the rows are built on demand).
 #[test]
 fn declared_refs_bytes_reports_each_holder_once() {
     let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
@@ -616,13 +617,20 @@ fn declared_refs_bytes_reports_each_holder_once() {
             .find(|h| h["holder"] == name)
             .unwrap_or_else(|| panic!("{name} in {v:#}"))
     };
-    let trees = holder("retained: workspace trees");
-    let n = trees["rows"].as_u64().unwrap();
+    let cache = holder("row cache: workspace files");
+    let n = cache["rows"].as_u64().unwrap();
     assert!(n > 0, "{v:#}");
-    for shared in ["row cache: workspace files", "model (workspace objects)"] {
-        assert_eq!(holder(shared)["rows"], 0, "{shared}: {v:#}");
-        assert_eq!(holder(shared)["sharedRows"], n, "{shared}: {v:#}");
-    }
+    let model = holder("model (workspace objects)");
+    assert_eq!(model["rows"], 0, "{v:#}");
+    assert_eq!(model["sharedRows"], n, "{v:#}");
+    assert!(
+        v["holders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| !h["holder"].as_str().unwrap_or("").contains("trees")),
+        "no syntax tree holds declared references: {v:#}"
+    );
     assert!(v["totalBytes"].as_u64().unwrap() > 0);
 }
 
@@ -3468,7 +3476,12 @@ fn generated_workspaces_keep_the_invariants() {
     }
     let target = |dir: &Path| {
         let inputs = al_sem::program::inputs::WorkspaceInputs::read(dir, &Default::default());
-        al_sem::engine::gate::run::AnalysisTarget::build(&inputs, false, "t").expect("target")
+        let needs = al_sem::engine::batch::job::ViewNeeds {
+            declared_refs: true,
+            ..al_sem::engine::batch::job::ViewNeeds::MODEL
+        };
+        al_sem::engine::gate::run::AnalysisTarget::build_needs(&inputs, false, false, needs, "t")
+            .expect("target")
     };
     let (tc, tm, tx) = (
         target(complete.path()),

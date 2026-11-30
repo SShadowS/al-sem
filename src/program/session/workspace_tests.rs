@@ -118,6 +118,13 @@ fn program_text(p: &ResolvedProgram) -> String {
     s
 }
 
+/// The needs the refresh comparisons build with: the rules and (ENG-163) the
+/// declared references, so a refresh of each is compared with a cold build.
+const COMPARED: AssemblyNeeds = AssemblyNeeds {
+    declared_refs: true,
+    ..AssemblyNeeds::RULES
+};
+
 fn model_text(x: &CrossAppProgram) -> String {
     let mut s = String::new();
     write_model(x, &mut s).unwrap();
@@ -151,7 +158,7 @@ fn refresh_and_compare(s: &mut WorkspaceSession, ws: &Ws, what: &str) -> Refresh
         "{what}: program differs from cold: {}",
         first_diff(&a, &b)
     );
-    compare_model(s, &inputs, Ok(program), AssemblyNeeds::RULES, what);
+    compare_model(s, &inputs, Ok(program), COMPARED, what);
     s.last_report().cloned().unwrap_or(report)
 }
 
@@ -316,7 +323,7 @@ fn declared_rows_stay_shared_across_refreshes(mode: MemoryMode) {
     let model = |s: &mut WorkspaceSession| {
         let inputs = ws.inputs();
         let program = s.refresh_program(&inputs);
-        s.refresh_model(program, &inputs, false, AssemblyNeeds::RULES)
+        s.refresh_model(program, &inputs, false, COMPARED)
             .expect("session model")
     };
     let ptrs = |m: &CrossAppProgram| -> BTreeMap<String, usize> {
@@ -363,6 +370,55 @@ fn declared_rows_stay_shared_across_refreshes(mode: MemoryMode) {
     drop((m1, m2, m3));
 }
 
+/// ENG-163 speed fix: a model built without `declared_refs` holds none (every
+/// object's `None` means "not built", the model says so), and one built with
+/// it holds the page's, the table's and the dependency's. The rows themselves
+/// are the same as before the fix: `cli_declared_refs` and the goldens read
+/// them through the declaring commands.
+#[test]
+fn declared_refs_are_built_only_when_declared() {
+    let ws = Ws::new(&[("SrItem.Table.al", DR_TABLE), ("SrCard.Page.al", DR_PAGE)]);
+    let plain = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+        .expect("model");
+    assert!(!plain.resolved.declared_refs_built);
+    assert!(
+        plain
+            .resolved
+            .workspace
+            .objects
+            .iter()
+            .all(|o| o.declared_refs.is_none()),
+        "a model that did not declare them builds none"
+    );
+    let declared =
+        assemble_and_resolve_cross_app_program(&ws.inputs(), false, COMPARED).expect("model");
+    assert!(declared.resolved.declared_refs_built);
+    let holders: Vec<&str> = declared
+        .resolved
+        .workspace
+        .objects
+        .iter()
+        .filter(|o| o.declared_refs.is_some())
+        .map(|o| o.name.as_str())
+        .collect();
+    assert_eq!(holders, ["SR Card", "SR Item"]);
+}
+
+/// Reading the declared references of a model that did not declare them
+/// panics with the declaration's name, never answers "no references".
+///
+/// DISCRIMINATION P72 (2026-11-30): break: `query touches --field` stops
+/// declaring `ViewNeeds::declared_refs`: `cli_declared_refs::review_r16_access`
+/// fails (the CLI panics, exit 101); reverted, passes.
+#[test]
+#[should_panic(expected = "declared references not built: declare ViewNeeds::declared_refs")]
+fn reading_undeclared_declared_refs_panics() {
+    let ws = Ws::new(&[("SrItem.Table.al", DR_TABLE), ("SrCard.Page.al", DR_PAGE)]);
+    let plain = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+        .expect("model");
+    let _ = crate::engine::l4::declared_refs::census(&plain.resolved);
+}
+
 /// ENG-163 (spec §7, "Incremental session"): after a column edit and a
 /// `TableRelation` edit the refreshed model carries the new declared references (the model text prints each object's
 /// `declared_refs`); an edit elsewhere reuses the page's rows from the row
@@ -381,7 +437,7 @@ fn declared_refs_follow_column_and_relation_edits(mode: MemoryMode) {
         ("SrCard.Page.al", DR_PAGE),
     ]);
     let refs = |ws: &Ws, object: &str| -> Vec<String> {
-        let x = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+        let x = assemble_and_resolve_cross_app_program(&ws.inputs(), false, COMPARED)
             .expect("cold model");
         x.resolved
             .workspace
@@ -1803,8 +1859,9 @@ fn refresh_holding_the_model(
     let r = refresh_and_compare(s, ws, what);
     let inputs = ws.inputs();
     let program = s.refresh_program(&inputs);
+    // The needs `refresh_and_compare` built with, so the row cache serves it.
     let model = s
-        .refresh_model(program, &inputs, false, AssemblyNeeds::RULES)
+        .refresh_model(program, &inputs, false, COMPARED)
         .expect("session model");
     let (_, alive) = s.probed_dependency_trees();
     drop(model);
@@ -1917,7 +1974,7 @@ fn refresh_counting_extractions(
         "{what}: program differs from cold: {}",
         first_diff(&a, &b)
     );
-    compare_model(s, &inputs, Ok(program), AssemblyNeeds::RULES, what);
+    compare_model(s, &inputs, Ok(program), COMPARED, what);
     (s.last_report().cloned().unwrap_or(report), extracted)
 }
 

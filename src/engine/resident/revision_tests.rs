@@ -135,15 +135,21 @@ pub(super) fn test_id(generation: u64) -> RevisionId {
 
 /// A revision over the fixture's read, built as the session builds one.
 pub(super) fn revision(f: &Fixture) -> Revision {
+    revision_with(f, REVISION_NEEDS)
+}
+
+/// [`revision`] built with `needs` (a front end widens a revision this way
+/// for a request that reads more, e.g. ENG-163's declared references).
+pub(super) fn revision_with(f: &Fixture, needs: crate::engine::batch::job::ViewNeeds) -> Revision {
     let key = ViewKey::new(&f.inputs.workspace, f.single_app, false);
-    let built = build_view_model(&f.inputs, &key, REVISION_NEEDS, |_| {})
+    let built = build_view_model(&f.inputs, &key, needs, |_| {})
         .unwrap_or_else(|e| panic!("the fixture builds: {e:?}"))
         .expect("a model view");
     Revision::new(
         test_id(1),
         Arc::clone(&f.inputs),
         built.target,
-        REVISION_NEEDS.assembly(),
+        needs.assembly(),
     )
 }
 
@@ -1521,7 +1527,15 @@ fn explain_field<'a>(f: &'a Fixture, table: &str, field: &str) -> Box<dyn Job + 
 #[test]
 fn explain_indexes_are_built_once_per_revision_and_refilled_after_eviction() {
     let f = witness_ws("DocBoth");
-    let rev = revision(&f);
+    // The `--table/--field` explain reads the declared references (ENG-163):
+    // a revision a front end widened for it.
+    let rev = revision_with(
+        &f,
+        crate::engine::batch::job::ViewNeeds {
+            declared_refs: true,
+            ..REVISION_NEEDS
+        },
+    );
     for cmd in [Cmd::Query, Cmd::Digest, Cmd::Prove] {
         assert_eq!(answer(&rev, cmd, &f), cold(cmd, &f), "{cmd:?}");
     }

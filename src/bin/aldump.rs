@@ -223,8 +223,11 @@ fn declared_refs_bytes_cmd(args: &[String]) -> ExitCode {
     } else {
         MemoryMode::Default
     });
-    let Ok(target) = build_target_with(&mut session, &inputs, false, REVISION_NEEDS, &mut |_| {})
-    else {
+    let needs = al_sem::engine::batch::job::ViewNeeds {
+        declared_refs: true,
+        ..REVISION_NEEDS
+    };
+    let Ok(target) = build_target_with(&mut session, &inputs, false, needs, &mut |_| {}) else {
         eprintln!("aldump --declared-refs-bytes: the model did not build");
         return ExitCode::FAILURE;
     };
@@ -276,14 +279,19 @@ fn field_census_cmd(args: &[String]) -> ExitCode {
         std::path::Path::new(ws),
         &al_sem::program::inputs::WorkspaceNeeds::default(),
     ));
-    let target =
-        match al_sem::engine::gate::run::AnalysisTarget::build(&inputs, single_app, "query") {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("aldump --field-census: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
+    let needs = al_sem::engine::batch::job::ViewNeeds {
+        declared_refs: true,
+        ..al_sem::engine::batch::job::ViewNeeds::MODEL
+    };
+    let target = match al_sem::engine::gate::run::AnalysisTarget::build_needs(
+        &inputs, single_app, false, needs, "query",
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("aldump --field-census: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let built_ms = t0.elapsed().as_millis();
     let t1 = std::time::Instant::now();
     let census = al_sem::engine::l4::field_touches::census(target.resolved());

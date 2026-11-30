@@ -1,9 +1,32 @@
-//! ENG-163: the declared field references the lowerer records, one test per node
-//! shape (spec §8, "Lowerer"). Each row is shown as one line:
+//! ENG-163: the declared field references (`crate::declared_refs`, a pass of its
+//! own since the speed fix), one test per node shape (spec §8, "Lowerer"). Each
+//! row is shown as one line:
 //! `kind target holder [via] [cond] [detail] @line:col` (1-based line, 0-based column).
 
 use crate::ir::{DeclaredFieldRef, RefTarget};
 use crate::parse;
+
+/// The pass's per-object answers for `src`.
+fn decl(src: &str) -> Vec<crate::ir::ObjectDeclaredRefs> {
+    crate::declared_refs(src)
+}
+
+/// One object walk: the pass finds exactly the objects the lowerer lowers,
+/// with their kinds and start bytes, in every container shape (a namespace,
+/// an `#if` arm, `#else`, a split declaration header).
+#[test]
+fn the_pass_and_the_lowerer_find_the_same_objects() {
+    let src = "namespace A.B;\n\ntable 50100 T { }\n#if X\npage 50101 P { SourceTable = T; }\n#else\npage 50101 P2 { }\n#endif\n#if Y\ntableextension 50102 E extends T { }\n#endif\nreport 50103 R { }\ncodeunit 50104 C { }\n";
+    let af = parse(src);
+    let lowered: Vec<_> = af
+        .objects
+        .iter()
+        .map(|o| (o.kind, o.origin.byte().start))
+        .collect();
+    let found: Vec<_> = decl(src).iter().map(|d| (d.kind, d.start)).collect();
+    assert_eq!(found, lowered);
+    assert_eq!(found.len(), 6, "every object, every container: {found:?}");
+}
 
 fn row(r: &DeclaredFieldRef) -> String {
     let target = match &r.target {
@@ -45,10 +68,9 @@ fn row(r: &DeclaredFieldRef) -> String {
 }
 
 fn rows(src: &str) -> Vec<String> {
-    let af = parse(src);
-    af.objects
+    decl(src)
         .iter()
-        .flat_map(|o| o.declared_refs.iter().map(row))
+        .flat_map(|o| o.refs.iter().map(row))
         .collect()
 }
 
@@ -100,9 +122,8 @@ fn request_page_columns_and_their_source_table() {
     }
 }
 "#;
-    let af = parse(src);
     assert_eq!(
-        af.objects[0].request_page_tables,
+        decl(src)[0].request_page_tables,
         vec!["\"P Item\"".to_string()]
     );
     assert_eq!(
@@ -721,7 +742,7 @@ fn a_build_without_run_object_is_an_entry() {
 /// arm of a chain with `#else`), or not at all, it is not.
 #[test]
 fn a_source_table_in_some_builds_is_marked() {
-    let absent = |src: &str| parse(src).objects[0].host_table_absent;
+    let absent = |src: &str| decl(src)[0].host_table_absent;
     let page = |props: &str| format!("page 50100 P\n{{\n{props}\n}}\n");
     assert!(!absent(&page("    SourceTable = \"T\";")), "unconditional");
     assert!(!absent(&page("")), "none");
@@ -934,6 +955,31 @@ table 50105 F { }
             ("F".to_string(), Some(true)),
         ]
     );
+}
+
+/// ENG-163 speed fix: the pragma walk runs only in a file whose text names
+/// `implicitwith`, found in any case. alc honours every spelling below
+/// (`r22-pragma-probe.sh`: each turns implicit `with` off, AL0118 on a bare
+/// field), and `implicit with` as two words is another pragma (AL0628).
+/// DISCRIMINATION P71 (2026-11-30): break: the prefilter matches the word
+/// case-sensitively: fails (the mixed-case and upper-case files read
+/// `Some(false)`); reverted, passes.
+#[test]
+fn implicit_with_pragma_any_case_and_spacing() {
+    for (label, line, want) in [
+        ("plain", "#pragma implicitwith disable", Some(true)),
+        ("mixed case", "#Pragma ImplicitWith Disable", Some(true)),
+        ("upper case", "#PRAGMA IMPLICITWITH DISABLE", Some(true)),
+        ("spaces", "#pragma   implicitwith    disable", Some(true)),
+        ("tabs", "#pragma\timplicitwith\tdisable", Some(true)),
+        ("hash space", "# pragma implicitwith disable", Some(true)),
+        ("indented", "   #pragma implicitwith disable", Some(true)),
+        ("two words", "#pragma implicit with disable", Some(false)),
+        ("none", "", Some(false)),
+    ] {
+        let af = parse(&format!("{line}\ntable 50100 A {{ }}\n"));
+        assert_eq!(af.objects[0].implicit_with_off, want, "{label}: {line:?}");
+    }
 }
 
 /// Review sol r11, matrix check d1: a qualified dataitem table gives the

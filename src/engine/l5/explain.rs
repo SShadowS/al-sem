@@ -304,6 +304,11 @@ impl Job for ExplainJob<'_> {
         } else {
             ViewNeeds::EXPLAIN
         };
+        // ENG-163: `--field` lists the field's declared references.
+        let needs = ViewNeeds {
+            declared_refs: matches!(self.req.mode, ExplainMode::Field { .. }),
+            ..needs
+        };
         ViewDemand::one(self.req.inputs, self.req.single_app, false, needs)
     }
 

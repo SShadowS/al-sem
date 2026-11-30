@@ -330,6 +330,7 @@ impl ResidentSession {
             n.card_text |= needs.card_text;
             n.site_guards |= needs.site_guards;
             n.table_events |= needs.table_events;
+            n.declared_refs |= needs.declared_refs;
         }
         if covered(self) {
             return Ok(Pinned {

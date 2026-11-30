@@ -1349,6 +1349,7 @@ pub fn declared_refs<'m>(
 /// and values not read. Counts only; a probe, not an answer.
 #[must_use]
 pub fn census(model: &Model) -> Value {
+    assert_built(model);
     #[derive(Default, serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Side {
@@ -1403,7 +1404,19 @@ pub fn census(model: &Model) -> Value {
     serde_json::to_value(sides).expect("census serializes")
 }
 
+/// The model holds the declared references: a view that reads them declared
+/// `ViewNeeds::declared_refs` (built on demand, ENG-163 speed). Without it every
+/// object's are `None` for "not built", which must never read as "none".
+fn assert_built(model: &Model) {
+    assert!(
+        model.declared_refs_built,
+        "declared references not built: declare ViewNeeds::declared_refs \
+         (AssemblyNeeds::declared_refs)"
+    );
+}
+
 fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
+    assert_built(model);
     let tables = Tables::new(model);
     // Pages by name and by number apart: a reference is one or the other
     // (review sol r9, finding 2: `page "50370"` never binds page 50370).

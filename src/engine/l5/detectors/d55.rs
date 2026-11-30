@@ -267,6 +267,7 @@ mod tests {
             events: Default::default(),
             page_ui_blocked: Default::default(),
             dependency_package_not_loaded: false,
+            declared_refs_built: false,
             table_scope: None,
         };
         let ctx = detector_context(&resolved, &art, None, None);

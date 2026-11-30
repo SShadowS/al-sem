@@ -57,12 +57,7 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
     let mut ir = Ir::new();
     let mut issues = Vec::new();
     let mut objects = Vec::new();
-    // No range or build context from another file (an unwinding lowering) may reach this
-    // one: the IR is a function of the text alone (ENG-110 caches it).
-    CONDITIONAL_VARS.with(|v| v.borrow_mut().clear());
-    BUILD_CONTEXT.with(|s| s.borrow_mut().clear());
-    PREPROC_WALK.with(|f| f.set(root.has_error()));
-    PREPROC_RANGES.with(|s| *s.borrow_mut() = preproc_ranges(root, source));
+    begin_file(root, source);
     collect_objects(root, source, &mut ir, &mut issues, &mut objects, false);
     // ENG-163: the file's namespace (one per file, `namespace A.B;`), the
     // global namespace when it declares none.
@@ -79,7 +74,9 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
     }
     // ... and the `#pragma implicitwith` state over each object (Fable r15).
     let mut pragmas = Vec::new();
-    implicit_with_pragmas(root, source, false, &mut pragmas);
+    if mentions_implicit_with(source) {
+        implicit_with_pragmas(root, source, false, &mut pragmas);
+    }
     for o in &mut objects {
         o.implicit_with_off = implicit_with_over(&pragmas, o.origin.byte());
     }
@@ -380,12 +377,18 @@ fn implicit_with_pragmas(
                 stack.push((c, in_arm || is_preproc_wrapper(c)));
                 continue;
             }
+            // `#pragma`, `# pragma` and `#PRAGMA` alike (alc 18.0.41,
+            // `r22-pragma-probe.sh`): the words after the `#`.
             let words: Vec<String> = c
                 .text(source)
+                .trim_start()
+                .trim_start_matches('#')
                 .split_whitespace()
                 .map(str::to_ascii_lowercase)
                 .collect();
-            if words.get(1).map(String::as_str) == Some("implicitwith") {
+            if words.first().map(String::as_str) == Some("pragma")
+                && words.get(1).map(String::as_str) == Some("implicitwith")
+            {
                 let off = match words.get(2).map(String::as_str) {
                     Some("disable") => Some(true),
                     Some("restore") => Some(false),
@@ -401,6 +404,18 @@ fn implicit_with_pragmas(
     }
     // The stack visits out of document order; `implicit_with_over` reads it in order.
     out.sort_by_key(|p| p.at);
+}
+
+/// The file may hold an `implicitwith` pragma: the word in any case (alc reads
+/// a pragma's words ignoring case and spacing; `implicit with` as two words is
+/// another, unknown pragma, AL0628; `r22-pragma-probe.sh`). A byte scan, so the
+/// walk above, which visits every node, runs only in the few files that need
+/// it (ENG-163 speed: the walk cost ~0.5 s of CPU per lowering of CDO).
+fn mentions_implicit_with(source: &str) -> bool {
+    source
+        .as_bytes()
+        .windows(b"implicitwith".len())
+        .any(|w| w.eq_ignore_ascii_case(b"implicitwith"))
 }
 
 /// The `implicitwith` state over an object spanning `span`: the last pragma
@@ -421,17 +436,26 @@ fn implicit_with_over(
     state
 }
 
-/// Walk for top-level object declarations, descending namespaces and preproc
-/// wrappers (which may enclose objects in BC 24+ / `#if` builds).
-/// `in_arm`: `node` is inside an `#if` arm, so only some builds declare the
-/// objects here.
-fn collect_objects(
-    node: RawNode,
-    source: &str,
-    ir: &mut Ir,
-    issues: &mut Vec<crate::ir::SyntaxIssue>,
-    out: &mut Vec<ObjectDecl>,
+/// The per-file state every walk over one file's tree starts from: no range or
+/// build context from another file (an unwinding lowering) may reach this one,
+/// so the IR is a function of the text alone (ENG-110 caches it). The lowerer
+/// and the declared-reference pass ([`declared_refs_of`]) both start here.
+fn begin_file(root: RawNode, source: &str) {
+    CONDITIONAL_VARS.with(|v| v.borrow_mut().clear());
+    BUILD_CONTEXT.with(|s| s.borrow_mut().clear());
+    PREPROC_WALK.with(|f| f.set(root.has_error()));
+    PREPROC_RANGES.with(|s| *s.borrow_mut() = preproc_ranges(root, source));
+}
+
+/// The top-level object declarations, document order: each node, its kind
+/// and whether it sits in an `#if` arm (only some builds declare it).
+/// Descends namespaces and preproc wrappers (which may enclose objects in BC
+/// 24+ / `#if` builds). The one object walk: the lowerer and the
+/// declared-reference pass both read it, so they agree on which objects exist.
+fn object_nodes<'t>(
+    node: RawNode<'t>,
     in_arm: bool,
+    out: &mut Vec<(RawNode<'t>, ObjectKind, bool)>,
 ) {
     for child in node.named_children() {
         let kind = if child.kind() == RawKind::PreprocSplitDeclaration {
@@ -440,28 +464,67 @@ fn collect_objects(
             object_kind_of(child.kind())
         };
         match kind {
-            Some(kind) => {
-                let mut o = lower_object(child, kind, source, ir, issues);
-                // ENG-163 (Fable r12 adversarial pass, `e1.al`, `t1.al`): an
-                // object only some builds declare (a table extension behind a
-                // feature symbol, a table declared once per arm) has its fields
-                // and keys in some builds only.
-                if in_arm {
-                    o.fields.iter_mut().for_each(|f| f.conditional = true);
-                    o.keys_conditional.iter_mut().for_each(|k| *k = true);
-                }
-                out.push(o);
-            }
+            Some(kind) => out.push((child, kind, in_arm)),
             None => {
                 // Descend containers that may hold objects (namespace, preproc).
                 if child.kind() == RawKind::NamespaceDeclaration {
-                    collect_objects(child, source, ir, issues, out, in_arm);
+                    object_nodes(child, in_arm, out);
                 } else if is_preproc_wrapper(child) {
-                    collect_objects(child, source, ir, issues, out, true);
+                    object_nodes(child, true, out);
                 }
             }
         }
     }
+}
+
+/// Lower every object of [`object_nodes`].
+fn collect_objects(
+    node: RawNode,
+    source: &str,
+    ir: &mut Ir,
+    issues: &mut Vec<crate::ir::SyntaxIssue>,
+    out: &mut Vec<ObjectDecl>,
+    in_arm: bool,
+) {
+    let mut nodes = Vec::new();
+    object_nodes(node, in_arm, &mut nodes);
+    for (child, kind, in_arm) in nodes {
+        let mut o = lower_object(child, kind, source, ir, issues);
+        // ENG-163 (Fable r12 adversarial pass, `e1.al`, `t1.al`): an
+        // object only some builds declare (a table extension behind a
+        // feature symbol, a table declared once per arm) has its fields
+        // and keys in some builds only.
+        if in_arm {
+            o.fields.iter_mut().for_each(|f| f.conditional = true);
+            o.keys_conditional.iter_mut().for_each(|k| *k = true);
+        }
+        out.push(o);
+    }
+}
+
+/// ENG-163: every object's declared references in one file's tree, document
+/// order, by the lowerer's own object walk ([`object_nodes`]): a pass of its
+/// own, run only for the consumers that declare them (the lowerer no longer
+/// does; ENG-163 speed). `start` is the object's start byte, as its
+/// `ObjectDecl::origin` has it.
+pub fn declared_refs_of(root: RawNode, source: &str) -> Vec<crate::ir::ObjectDeclaredRefs> {
+    begin_file(root, source);
+    let mut nodes = Vec::new();
+    object_nodes(root, false, &mut nodes);
+    nodes
+        .into_iter()
+        .map(|(node, kind, _)| {
+            let (refs, request_page_tables, host_table_absent) =
+                declared_refs::collect(node, source, kind);
+            crate::ir::ObjectDeclaredRefs {
+                kind,
+                start: origin_of(node).byte().start,
+                refs: refs.into(),
+                request_page_tables,
+                host_table_absent,
+            }
+        })
+        .collect()
 }
 
 /// A `preproc_conditional*` wrapper node (`#if`/`#else` region). The lowerer
@@ -816,8 +879,6 @@ fn lower_object(
         collect_actions(node, source, &mut actions);
         link_action_triggers(&mut actions, &routines);
     }
-    let (declared_refs, request_page_tables, host_table_absent) =
-        declared_refs::collect(node, source, kind);
 
     ObjectDecl {
         kind,
@@ -849,9 +910,6 @@ fn lower_object(
         run_objects,
         enum_values,
         actions,
-        declared_refs: declared_refs.into(),
-        request_page_tables,
-        host_table_absent,
         origin: origin_of(node),
     }
 }

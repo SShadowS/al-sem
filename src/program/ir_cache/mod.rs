@@ -32,7 +32,10 @@ pub(crate) use seam::parse_package;
 /// 2: ENG-163's `ObjectDecl::declared_refs` and `request_page_tables`.
 /// 3: ENG-163's `ObjectDecl::host_table_absent`, `namespace`, `extends_namespace` and
 /// `FieldDecl::conditional`.
-pub(crate) const IR_FORMAT: u32 = 3;
+/// 4: ENG-163's speed fix: `ObjectDecl::declared_refs`, `request_page_tables` and
+/// `host_table_absent` leave the IR (built on demand, `al_syntax::declared_refs`);
+/// `FieldDecl::access`.
+pub(crate) const IR_FORMAT: u32 = 4;
 
 /// One process's IR cache: where it lives, whether it reads and writes, and its counters.
 pub struct IrCache {

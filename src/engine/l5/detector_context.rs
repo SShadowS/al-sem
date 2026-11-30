@@ -2628,6 +2628,7 @@ mod tests {
             workspace_diagnostics: Vec::new(),
             dependency_diagnostics: Vec::new(),
             dependency_package_not_loaded: false,
+            declared_refs_built: false,
             table_scope: None,
             calls: std::sync::Arc::new(ResolvedCalls {
                 edges: vec![edge],

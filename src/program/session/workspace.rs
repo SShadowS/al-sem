@@ -272,24 +272,10 @@ impl WorkspaceSession {
     }
 
     /// ENG-163 byte census: the declared-reference rows the session keeps, per
-    /// holder (the tier's dependency trees, the workspace trees, the row cache),
+    /// holder (the row cache; the syntax trees hold none since the speed fix),
     /// into `c` ([`crate::engine::l4::declared_census`]).
     #[doc(hidden)]
     pub fn declared_refs_census(&self, c: &mut crate::engine::l4::declared_census::DeclCensus) {
-        if let Some(r) = &self.retained {
-            if let Some(bodies) = &r._tier.bodies {
-                for f in bodies.iter().flat_map(|u| u.files.iter()) {
-                    for o in &f.file.objects {
-                        c.ir("tier: dependency trees", &o.declared_refs);
-                    }
-                }
-            }
-            for f in r.files.values() {
-                for o in &f.tree.objects {
-                    c.ir("retained: workspace trees", &o.declared_refs);
-                }
-            }
-        }
         for f in self.rows.workspace.values() {
             for o in &f.rows.objects {
                 if let Some(d) = o.declared_refs.as_deref() {
@@ -791,6 +777,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         workspace_diagnostics,
         dependency_diagnostics,
         dependency_package_not_loaded,
+        declared_refs_built,
         table_scope,
         calls,
         events,
@@ -835,7 +822,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Text(Box::new(move |w| {
             writeln!(
                 w,
-                "{primary_app:?}\n{infra_diagnostics:?}\n{workspace_diagnostics:?}\n{dependency_diagnostics:?}\n{dependency_package_not_loaded}\n{table_scope:?}"
+                "{primary_app:?}\n{infra_diagnostics:?}\n{workspace_diagnostics:?}\n{dependency_diagnostics:?}\n{dependency_package_not_loaded}\n{declared_refs_built}\n{table_scope:?}"
             )
         })),
         Part::Seq("calls.edges", Box::new(&edges[..])),

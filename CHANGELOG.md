@@ -2473,9 +2473,21 @@ by Fable).
 Spec `docs/superpowers/specs/2026-11-24-eng163-declared-field-references-design.md`
 (revision 3), first landing. Both answers now list the places outside code that name the
 field, in a section of their own, never counted or merged with the code sites: a page column
-is not a read, a `TableRelation` target is not a write. `PACK_SCHEMA` moves to 26: every
-cached dependency pack is rebuilt once after landing (the first run on each workspace is a cold
-pack build).
+is not a read, a `TableRelation` target is not a write. `PACK_SCHEMA` moves to 26 and the IR
+cache's `IR_FORMAT` to 4: every cached dependency pack and every cached IR is rebuilt once after
+landing (the first run on each workspace is a cold build of both).
+- **Speed: built on demand, never by the lowerer.** The landing speed check measured the first
+  version at build instructions x1.053 and warm-tests x1.089: a samply profile on CDO put the
+  cost in the lowerer, which every command pays (the declared-reference walk ~1.6 s of CPU per
+  lowering of CDO, the `#pragma implicitwith` walk over every node ~0.5 s). Now the declared
+  references are a pass of their own over each file's text (`al_syntax::declared_refs`, the
+  lowerer's own object walk, matched to the lowered objects by kind and start byte, a mismatch a
+  loud error), run at model assembly only when a view declares `ViewNeeds::declared_refs`:
+  `query touches --field`, `explain --field` and the census do; nothing else does, and reading
+  them from a model that did not declare them panics. A resident engine widens its revision on
+  the first `--field` ask. The pragma walk runs only in a file whose text names `implicitwith`
+  (any case; alc reads `#pragma`, `#Pragma`, `# pragma`, any spacing; `implicit with` is another
+  pragma), and it now reads `# pragma implicitwith` too, which the r15 walk missed.
 - **What is searched.** Page, page-extension and report request-page columns (their source
   expression walked: `Rec.F`, a bare `F`, `V.F`, a field inside an expression, a field passed
   to a call or used as its receiver); `CalcFormula` (the source field of
