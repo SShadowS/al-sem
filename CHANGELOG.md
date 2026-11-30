@@ -169,8 +169,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`ws_codeunit_rec_local_var_shadows_implicit_table_no`) still asserts that `Rec.OtherProc()` binds to the
     declared "Other Table". Re-mint licensed by the orchestrator 2026-11-29 for ENG-246: ws-codeunit-rec's fixture
     made legal AL (alc 18.0.41), adds one routine (CallOther); additive, no stable id lost, no fingerprint moved.
-    `tests/ids-parent-baseline/record.json` gains that routine's one stable id (its schema-1 baseline bytes and
-    `mintedAt` kept; every other fixture's `findings` and `stableIds` compared equal to a fresh mint), and the
+    `tests/ids-parent-baseline/record.json` gains that routine's one stable id (added by hand to the record TLS-169
+    re-minted to schema 2; every other fixture's `findings` and `stableIds` compared equal to a fresh mint), and the
     policy facts oracle's two `r0/ws-codeunit-rec` cases go from 7 routines to 8 (no other case moved).
   - A `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc: in its other routines `Rec` and bare record
     methods do not exist; AL0118), so its other routines get no implicit row at all (before, each was seeded one),
