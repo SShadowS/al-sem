@@ -892,20 +892,6 @@ fn analyze_view(
         let _s = pt::span("gate", "gate.workspace_diagnostics");
         analyzer_diagnostics_of_run(resolved, &run)
     };
-    // ENG-28: a site id the fingerprint could not key is hashed as written (never a panic); say so, so a
-    // fingerprint that may move with an unrelated edit is never silent. Zero on every fixture and on CDO.
-    let (no_site, no_routine) = crate::engine::l5::stable_site::unmapped_counts();
-    if no_site + no_routine > 0 {
-        run_diagnostics.push(crate::engine::l5::registry::Diagnostic {
-            severity: "warning".to_string(),
-            stage: "fingerprint".to_string(),
-            message: format!(
-                "{} site id(s) in finding keys had no stable site key ({no_site} with no such site, \
-                 {no_routine} after an unknown routine id); their fingerprints hash the id as written",
-                no_site + no_routine
-            ),
-        });
-    }
     let run_detector_stats = run.detector_stats.clone();
 
     // Project each finding (display names + 1-based location), preserving order.
@@ -923,6 +909,9 @@ fn analyze_view(
         .iter()
         .map(|f| (project_finding(f, &idx), f))
         .collect();
+    // ENG-28: the site ids the projection (loose fingerprints) hashed as written; the detector run reported its own
+    // through `run.diagnostics`. Each index counts its own run, so `alsem batch` reports each job's.
+    run_diagnostics.extend(idx.fingerprints.unmapped().diagnostic());
     // `--update-baseline` (TLS-106): every finding the detectors emitted, each
     // with its scope by the registry's own predicate: the run's findings, and
     // those the primary-scope tail dropped (always `dependency`), all before

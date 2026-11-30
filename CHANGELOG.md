@@ -117,12 +117,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Re-baseline once.** This release moves fingerprints, on purpose and once: a `--baseline` file written before it
   stops suppressing the findings whose fingerprint moved (they come back as new), so write the baseline again with
-  `--update-baseline` after upgrading. ENG-154 (part 2) and ENG-53a land in the same release, so it is one re-baseline
-  for all three.
+  `--update-baseline` after upgrading. SARIF readers that track `partialFingerprints` (`al-sem/v1`) see the same
+  one-time move. ENG-154 (part 2) and ENG-53a land in the same release, so it is one re-baseline for all three.
 - **The failure.** A finding's `rootCauseKey` names its site by an ordinal in source order (`{routine}/op3`, `/cs1`,
   `/loop0`, `/u0`; and rows minted on a call site, `/dataset{n}`, `/callresult`, `/fieldref`). The fingerprint hashed
-  that ordinal, so one record op added above a finding's op moved its fingerprint, and one record op added anywhere
-  above a call site moved every call-site finding below it (a call site's operation id is `op{op_count + i}`). A user's
+  that ordinal, so one record op added above a finding's op moved its fingerprint, and one record op added anywhere in a
+  routine moved every finding keyed by one of its calls' operation ids (a call's operation id is `op{op_count + i}`,
+  numbered after all the routine's record ops). A user's
   baseline then stopped suppressing an unchanged finding, and engine changes that recorded one more op churned
   baselines the same way (ENG-25's CDO triage: 139 findings at the same file, line and column with a new fingerprint).
 - **The fix (owner decision 2026-11-13, option 1: keyed by kind, receiver and nth; no loose fallback).** The internal
@@ -134,11 +135,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read the same; an array element is `[]`), never a position; the callee is the call as written, never the resolved
   target (a resolution change must not move an unchanged finding); a keyword run (`Codeunit.Run`, `Page.RunModal`,
   `Report.Execute`, `Xmlport.Import`, …) is keyed by its kind, method and target. No table is in any key. So a site's
-  key moves only when a site of its own class (same operation on the same receiver, same callee) is added above it.
+  key moves only when a site of its own class (same operation on the same receiver, same callee) is added above it, or
+  when its receiver or callee is rewritten (a renamed variable is a different receiver; `this.Foo()` and `Foo()` are
+  two callees as written). ENG-246 lands before this release: it renames the implicit record's row in routines that
+  declare a `Rec` (`Rec (implicit)`), which would otherwise move those bare operations' keys a second time.
 - **d22 and d57 tag their variable segment `var:`.** Their key put a variable name right after the routine id, so a
   variable named like a site id (`op1`) was read as one; the new unmapped-site check caught it on a fixture.
-- **Never silent.** A site id the fingerprint cannot key is hashed as written, counted, and reported by `analyze` as a
-  `fingerprint` warning diagnostic (and a debug assertion in tests). Zero on every fixture and on CDO.
+- **Never silent.** A site id the fingerprint cannot key (no such site, an unknown routine, an unknown boundary after
+  it, or an ordinal no key covers such as `rule{n}`) is hashed as written, counted by the run's own fingerprint index,
+  and reported by `analyze` as a `fingerprint` warning diagnostic (and a debug assertion in tests). Each run counts its
+  own, so `alsem batch` and the context server report per job. Zero on every fixture; on CDO `output_cdo`'s
+  `cdo_every_finding_site_id_has_a_stable_key` holds it at zero.
 - **CDO (pinned `bc3ccb18`, `cdo-before-after --census` master 79b20dc4 against 157103b3).** No finding added or
   removed (2,138 primary, 31,244 all); no detector moved; no fingerprint shared before or after; call graph and census
   unchanged. Fingerprints moved: 1,849 of 2,138 at the primary scope, 11,302 of 31,244 at all scopes. Each finding was
@@ -147,13 +154,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The ENG-25 churn, measured again.** ENG-25's base and head (60981a1f, 2c867002) rebuilt with a row dump and their
   keys mapped offline with this rule: of the 139 primary findings whose fingerprint ENG-25 moved without moving the
   finding, 135 keep it under the new key. The other 4 are the owner's accepted case, a same-class site added above (ENG-25
-  recorded one more `FindLast` or `Count` on the same record above them). How many keys that case can still reach: 8.4 %
-  of CDO's site-carrying keys at all scopes (1,038 of 12,374), 12.9 % at the primary scope, the ones with another site of
-  their own class above them. Notes: `/work/.al-sem/engine-notes/eng28/eng25/RESULT.md`.
+  recorded one more `FindLast` or `Count` on the same record above them). How many keys that case can still reach,
+  measured on ENG-25's head model with the same offline mapper (not this code on today's CDO): 8.4 % of the
+  site-carrying keys at all scopes (1,038 of 12,374), 12.9 % at the primary scope, the ones with another site of their
+  own class above them. Notes: `/work/.al-sem/engine-notes/eng28/eng25/RESULT.md`.
 - **Tests.** `l5::stable_site`'s unit tests (the owner's rule, a call's keys under a record op added above, `#if` rows
-  counted together, rows on a call site, keyword runs, escaping, no two sites sharing a key; 6 red proofs) and
-  `tests/cli/cli_eng28_stable_site_key.rs` (an unrelated op above keeps every d1 fingerprint and the baseline's
-  suppression; a same-class op above still moves it; red proof with site ids left raw). Goldens re-minted together
+  counted together, rows on a call site, keyword runs, escaping, no two sites sharing a key; 6 red proofs);
+  `l5::fingerprint`'s `eng28_*` tests through the index (every site shape including the call-site tails, `op:{kind}`
+  and a call's operation id; every row of a routine id; a foreign routine's site, as d43's; every site number shifted
+  keeps the fingerprint; the counted fallback per index and its diagnostic) and `l5::registry`'s
+  `eng28_a_runs_unmapped_site_ids_reach_its_diagnostics` (4 red proofs); `tests/cli/cli_eng28_stable_site_key.rs` (an
+  unrelated op above keeps a d1 record-op fingerprint and the baseline's suppression; a same-class op above still moves
+  it; red proof with site ids left raw); and the CDO-gated zero above. Goldens re-minted together
   (licensed): every change is a strict fingerprint value or d22/d57's `var:` tag; the ids-parent record re-minted at
   `79b20dc41+ENG-28` (no stable id moved); the committed d8 baseline's fingerprint updated.
 

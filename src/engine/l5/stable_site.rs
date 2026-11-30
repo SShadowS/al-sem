@@ -47,30 +47,67 @@ pub enum Unmapped {
     NoSuchSite,
     /// A site segment follows an id that is not in the stable routine map.
     UnknownRoutine,
+    /// A site segment is followed by a character no key format uses after it (only `/`, `|` or the key's end are
+    /// read), so it may be an ordinal hashed as written.
+    UnknownBoundary,
+    /// A routine-minted ordinal no site key covers (`rule{n}`, `rules.rs`): no key carries one today.
+    UnkeyedOrdinal,
 }
 
-static UNMAPPED_NO_SUCH_SITE: AtomicUsize = AtomicUsize::new(0);
-static UNMAPPED_UNKNOWN_ROUTINE: AtomicUsize = AtomicUsize::new(0);
-
-/// Count an unmapped site id (read by [`unmapped_counts`]); loud in a debug build.
-pub fn note_unmapped(why: Unmapped, id: &str) {
-    match why {
-        Unmapped::NoSuchSite => UNMAPPED_NO_SUCH_SITE.fetch_add(1, Ordering::Relaxed),
-        Unmapped::UnknownRoutine => UNMAPPED_UNKNOWN_ROUTINE.fetch_add(1, Ordering::Relaxed),
-    };
-    debug_assert!(
-        std::env::var_os("ALSEM_TEST_ALLOW_UNMAPPED_SITE").is_some(),
-        "ENG-28: site id with no stable key ({why:?}): {id}"
-    );
+/// The unmapped site ids one [`FingerprintIndex`](crate::engine::l5::fingerprint::FingerprintIndex) met, by cause.
+/// Owned by the index (one per run), so a process that runs several jobs (`alsem batch`, the context server) reports
+/// each run's own count.
+#[derive(Debug, Default)]
+pub struct UnmappedCounts {
+    counts: [AtomicUsize; 4],
+    /// Tests that exercise the counted fallback set this; everywhere else a miss is a `debug_assert!` failure.
+    allow: std::sync::atomic::AtomicBool,
 }
 
-/// The unmapped site ids counted so far in this process: (no such site, unknown routine).
-#[must_use]
-pub fn unmapped_counts() -> (usize, usize) {
-    (
-        UNMAPPED_NO_SUCH_SITE.load(Ordering::Relaxed),
-        UNMAPPED_UNKNOWN_ROUTINE.load(Ordering::Relaxed),
-    )
+impl UnmappedCounts {
+    /// Count one unmapped site id; loud in a debug build unless [`Self::allow_in_test`] was called.
+    pub fn note(&self, why: Unmapped, id: &str) {
+        self.counts[why as usize].fetch_add(1, Ordering::Relaxed);
+        debug_assert!(
+            self.allow.load(Ordering::Relaxed),
+            "ENG-28: site id with no stable key ({why:?}): {id}"
+        );
+    }
+
+    /// For a test of the fallback: count misses without the debug assertion.
+    pub fn allow_in_test(&self) {
+        self.allow.store(true, Ordering::Relaxed);
+    }
+
+    /// The count of one cause.
+    #[must_use]
+    pub fn get(&self, why: Unmapped) -> usize {
+        self.counts[why as usize].load(Ordering::Relaxed)
+    }
+
+    /// All causes together.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.counts.iter().map(|c| c.load(Ordering::Relaxed)).sum()
+    }
+
+    /// The warning a run reports when any site id was hashed as written; `None` when there was none.
+    #[must_use]
+    pub fn diagnostic(&self) -> Option<crate::engine::l5::registry::Diagnostic> {
+        (self.total() > 0).then(|| crate::engine::l5::registry::Diagnostic {
+            severity: "warning".to_string(),
+            stage: "fingerprint".to_string(),
+            message: format!(
+                "{} site id occurrence(s) in finding keys had no stable site key ({} with no such site, {} after an unknown \
+                 routine id, {} at an unknown boundary, {} unkeyed ordinals); their fingerprints hash the id as written",
+                self.total(),
+                self.get(Unmapped::NoSuchSite),
+                self.get(Unmapped::UnknownRoutine),
+                self.get(Unmapped::UnknownBoundary),
+                self.get(Unmapped::UnkeyedOrdinal),
+            ),
+        })
+    }
 }
 
 /// The stable keys of one routine id's sites, by the site id's suffix after `{routine id}/` (`op3`, `cs1`,

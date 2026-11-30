@@ -111,8 +111,10 @@ codeunit 50282 "S Cu"
     )
 }
 
-/// An unrelated record op (another receiver) added above: every d1 finding keeps its fingerprint, the one on a
-/// record op and the one on a call site, and a baseline written before suppresses after.
+/// An unrelated record op (another receiver) added above: the d1 finding keyed on `WriteInLoop`'s own record op keeps
+/// its fingerprint (the red proof with site ids left raw moves it), and a baseline written before suppresses after. The
+/// `Helper` finding is keyed on `Helper`'s own op, which the edit does not touch (a control). Call-site keys (`cs{n}`
+/// and a call's `operation_id`) are pinned through the index in `l5::fingerprint`'s `eng28_*` tests.
 #[test]
 fn an_unrelated_op_above_keeps_every_fingerprint_and_the_baseline() {
     let t = tempfile::tempdir().unwrap();
@@ -120,7 +122,7 @@ fn an_unrelated_op_above_keeps_every_fingerprint_and_the_baseline() {
     let before = fingerprints(t.path(), "d1-db-op-in-loop");
     assert!(
         before.iter().any(|(r, _)| r == "WriteInLoop") && before.iter().any(|(r, _)| r == "Helper"),
-        "precondition: a d1 finding on a record op and one through a call site: {before:?}"
+        "precondition: a d1 finding in WriteInLoop and one in Helper: {before:?}"
     );
     let baseline = t.path().join("baseline.json");
     let (code, _) = alsem(
