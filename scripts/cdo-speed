@@ -218,7 +218,8 @@ OWN_PRESSURE = ("/sys/fs/cgroup/cpu.pressure", "/proc/pressure/cpu")
 TEST_HOOKS = ("CDO_SPEED_WARM_MIN_SECONDS", "CDO_SPEED_LOADAVG_FILE", "CDO_SPEED_PRESSURE_FILE",
               "CDO_SPEED_HOST_PRESSURE_FILE", "CDO_SPEED_CALM_PRESSURE", "CDO_SPEED_CALM_WAIT_S",
               "CDO_SPEED_CALM_POLL_S", "CDO_SPEED_PERF", "CDO_SPEED_TEST_WALL_IS_CPU",
-              "CDO_HOST_SUSPENDED_FILE")
+              "CDO_HOST_SUSPENDED_FILE", "CDO_SPEED_CALL_TIMEOUT_S", "CDO_SPEED_PROBE_TIMEOUT_S",
+              "CDO_SPEED_SERVER_EXIT_S", "CDO_SPEED_CLOSE_WAIT_S")
 # CDO_SPEED_TEST_WALL_IS_CPU: a test hook, a stub clock: each call's wall time is
 # taken to be its CPU time. A stub server burns exact CPU, but its wall time is
 # the host's, so under load a stub run could fail its wall limit (x1.78 against

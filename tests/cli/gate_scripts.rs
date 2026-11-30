@@ -2496,7 +2496,7 @@ ballast = bytearray(b"\x01") * (1 << 22)
 # both sides, plus STUB_PEAK_HEAD_KIB on head (declared, not allocated).
 peak_kib = 12288 + len(ballast) // 1024 + (
     int(os.environ.get("STUB_PEAK_HEAD_KIB", "0")) if head else 0)
-cpi =float(os.environ.get("STUB_CPI_HEAD", "1")) if head else 1.0
+cpi = float(os.environ.get("STUB_CPI_HEAD", "1")) if head else 1.0
 live = os.path.join(os.environ["STUB_DIR"], "live")
 os.makedirs(live, exist_ok=True)
 me = os.path.join(live, str(os.getpid()))
@@ -2959,8 +2959,8 @@ fn speed_with_stub(
         .env("CDO_SPEED_INSTR_ATTACH_S", "60")
         // TLS-172: the other wait limits, raised so a stall of a trivial step
         // (a stub server's exit, the IR report child's `end`, the probe, perf's
-        // stop, the reaper) cannot fail a test. Wait limits, not verdicts.
-        .env("CDO_SPEED_CALL_TIMEOUT_S", "600")
+        // stop, the reaper) cannot fail a test. Wait limits, not verdicts. A
+        // call's own limit keeps its 900 s default (CDO_SPEED_CALL_TIMEOUT_S).
         .env("CDO_SPEED_PROBE_TIMEOUT_S", "600")
         .env("CDO_SPEED_SERVER_EXIT_S", "600")
         .env("CDO_SPEED_CLOSE_WAIT_S", "600")
@@ -5132,8 +5132,9 @@ fn speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall() {
     assert_eq!(code, Some(1), "a clean clock stays a failure: {text}");
     let v = speed_verdict(&text);
     assert!(
+        // (TLS-172: no peak memory check here; under the stub clock both sides
+        // declare the same peak, so it could no longer fail.)
         text.contains("FAIL: build: CPU time x1.")
-            && !text.contains("FAIL: peak memory")
             && !v.contains("JUDGED ON INSTRUCTIONS")
             && !v.contains(" CLOCK:"),
         "{text}"
