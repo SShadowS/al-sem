@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-172: the last host inputs in cdo-speed's stub tests)
+
+- **Peak memory is declared.**
+  - Under the stub clock (`CDO_SPEED_TEST_WALL_IS_CPU`), a stub server declares its peak
+    (`stubPeakKiB`), and cdo-speed takes it in place of the server's `VmHWM` (`peak_mib`).
+    The declared peak is a fixed 12,288 KiB plus its 4 MiB ballast on both sides, plus
+    `STUB_PEAK_HEAD_KIB` on head, which is declared but never allocated.
+  - Why: host memory pressure could reclaim one side's mapped interpreter pages before its
+    peak, and a few MiB on about 16 MiB crosses `MEM_LIMIT` x1.10.
+  - Not measured first. A fair measurement needed a peer holding about 30 GiB beside CDO
+    gates (a landing needs 35 GB free; a gate peaks at 16-28 GB). And the fix removes the
+    input whatever the measurement would show.
+  - New test `speed_stub_peak_memory_is_declared`:
+    - with 8,192 KiB more declared on head, the peaks are exactly 16 and 24 MiB and the run
+      fails on peak memory x1.50;
+    - with the stub clock off (the control), the peaks are the sampled `VmHWM` (above 0),
+      not the declared 24 MiB.
+- **`speed_close_does_not_wait_on_a_zombie` judges no real duration.**
+  - The plain zombie must never enter `close()`'s wait: its sleeps are counted, and a 0.3 s
+    limit turns any wait into a "still alive" line.
+  - The leader-gone case may wait for its thread up to 600 s, and must log no "still alive".
+  - The kill case checks its "killed" line, then waits (up to 120 s) for the child to be a
+    reaped zombie, instead of relying on `close()`'s 5 s.
+- **The real-perf tests.**
+  - `speed_counts_instructions_with_the_real_perf` also skips, saying so, when every call is
+    refused with a PMU `<not counted>` at 0 ns and 100.00 %. That shape means another
+    pinned perf user holds the counters.
+  - Its "not covered" rows stay; the test's comment says why they can't be made always
+    covered:
+    - under the stub clock, a call's CPU is declared, while the real perf times the real
+      fixed burn;
+    - that burn's length differs between P-cores and E-cores by more than `covers`' band;
+    - declaring the measured CPU would let host load move CPU verdicts again.
+  - `speed_perf_groups_keep_a_pmus_running_times_equal` waits for its spinners' CPU masks
+    with no limit but the test harness's. Its ack and stop waits are 600 s. Its spinners
+    still end by themselves after 120 s, which bounds orphan CPU use if the test is killed.
+- **The other wait limits take env values** (each is a wait, not a verdict tolerance):
+  - in cdo-speed: `CDO_SPEED_CALL_TIMEOUT_S`, `CDO_SPEED_PROBE_TIMEOUT_S`,
+    `CDO_SPEED_SERVER_EXIT_S`, `CDO_SPEED_CLOSE_WAIT_S`;
+  - in the stub reaper: `STUB_REAPER_WAIT_S`;
+  - `speed_with_stub` sets them, and `CDO_SPEED_INSTR_STOP_S`, to 600 s.
+- **The stub's `another_alive`** reads a `live/` marker inside `try`, so a marker removed
+  after the listing counts as gone (Fable r2 on TLS-171). TLS-171's entry now names TLS-172.
+
 ### Fixed (TLS-143, TLS-173: cdo-speed judges a count whole from perf -v's exact times, not perf's rounded %)
 
 - **The failure.** ENG-246's landing (2026-11-30) failed its speed check:
@@ -124,7 +168,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   And a stub server's `live/` marker (another server holds a built model) now holds that
   server's start time, so a killed server's pid taken by a new process no longer counts. The
   remaining host inputs (peak memory, `close()`'s real elapsed time, the two real-`perf` tests,
-  the other wait limits) are a follow-up task.
+  the other wait limits) are TLS-172.
 - **A wait limit too.** `speed_with_stub` gives the stub perf 60 s to answer its `ack`
   (`CDO_SPEED_INSTR_ATTACH_S`; the default 5 s could, at load 50-150, leave a call uncounted and
   a row without its clock or label). A wait limit, not a verdict tolerance; a test of the limit

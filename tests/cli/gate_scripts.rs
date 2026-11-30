@@ -2491,7 +2491,12 @@ head = os.path.basename(sys.argv[0]) == "alsem-head"
 slow = float(os.environ.get("STUB_SLOW_HEAD", "1")) if head else 1.0
 # STUB_SYS_HEAD's read buffer, 4 MiB touched in every server (equal peak RSS).
 ballast = bytearray(b"\x01") * (1 << 22)
-cpi = float(os.environ.get("STUB_CPI_HEAD", "1")) if head else 1.0
+# TLS-172: the peak this server declares (`stubPeakKiB`, which cdo-speed's stub
+# clock takes in place of VmHWM): a fixed base plus the ballast, the same on
+# both sides, plus STUB_PEAK_HEAD_KIB on head (declared, not allocated).
+peak_kib = 12288 + len(ballast) // 1024 + (
+    int(os.environ.get("STUB_PEAK_HEAD_KIB", "0")) if head else 0)
+cpi =float(os.environ.get("STUB_CPI_HEAD", "1")) if head else 1.0
 live = os.path.join(os.environ["STUB_DIR"], "live")
 os.makedirs(live, exist_ok=True)
 me = os.path.join(live, str(os.getpid()))
@@ -2505,6 +2510,13 @@ def start_time(pid):
         return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19]
     except (OSError, IndexError):
         return None
+def marker(p):
+    # A live/ marker's start time, or None when it is gone (TLS-172, Fable r2
+    # on TLS-171: removed between the listing and this read).
+    try:
+        return open(os.path.join(live, p)).read()
+    except OSError:
+        return None
 def another_alive():
     # TLS-79: another server holds a built model (it registers itself once its
     # own build is done, review r1, sol: a started server holds none yet).
@@ -2512,7 +2524,7 @@ def another_alive():
     # nor one whose pid a new process took (TLS-171: the marker holds its
     # server's start time, as cdo-speed's `running` checks a pid).
     return any(p != str(os.getpid()) and start_time(p) is not None
-               and start_time(p) == open(os.path.join(live, p)).read()
+               and start_time(p) == marker(p)
                for p in os.listdir(live))
 for line in sys.stdin:
     msg = json.loads(line)
@@ -2676,7 +2688,8 @@ for line in sys.stdin:
                     break
                 time.sleep(0.01)
         result = {"structuredContent": {"exitCode": 0, "stdoutText": "ok", "stubSleptS": slept,
-                                        "stubUserS": declared_user, "stubSysS": declared_sys}}
+                                        "stubUserS": declared_user, "stubSysS": declared_sys,
+                                        "stubPeakKiB": peak_kib}}
     else:
         result = {}
     print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
@@ -2845,7 +2858,8 @@ def children():
     for f in glob.glob(f"/proc/{os.getpid()}/task/*/children"):
         out += open(f).read().split()
     return out
-reaped, end = 0, time.monotonic() + 60
+# TLS-172: STUB_REAPER_WAIT_S, a wait limit (speed_with_stub: 600 s).
+reaped, end = 0, time.monotonic() + float(os.environ.get("STUB_REAPER_WAIT_S", "60"))
 while time.monotonic() < end:
     try:
         pid, _ = os.waitpid(-1, os.WNOHANG)
@@ -2943,6 +2957,15 @@ fn speed_with_stub(
         // row lost its clock and its label. A wait limit, not a verdict tolerance;
         // a test that tests the limit passes its own value in `env`.
         .env("CDO_SPEED_INSTR_ATTACH_S", "60")
+        // TLS-172: the other wait limits, raised so a stall of a trivial step
+        // (a stub server's exit, the IR report child's `end`, the probe, perf's
+        // stop, the reaper) cannot fail a test. Wait limits, not verdicts.
+        .env("CDO_SPEED_CALL_TIMEOUT_S", "600")
+        .env("CDO_SPEED_PROBE_TIMEOUT_S", "600")
+        .env("CDO_SPEED_SERVER_EXIT_S", "600")
+        .env("CDO_SPEED_CLOSE_WAIT_S", "600")
+        .env("CDO_SPEED_INSTR_STOP_S", "600")
+        .env("STUB_REAPER_WAIT_S", "600")
         .env("CDO_HOST_SUSPENDED_FILE", dir.join("suspended-default"));
     // An empty value removes the variable (a test turning a default off).
     for (k, v) in env {
@@ -3357,6 +3380,10 @@ fn speed_real_perf_probe_says_when_perf_cannot_count() {
 /// early check (every call "perf ended before the call did") -> "no call
 /// counted under the real perf" (red); the same break with that reason back in
 /// `ATTACH_SIDE` -> skipped (green), so the list decides. Both restored, green.
+/// TLS-172 (2026-11-30): `instr_stop` fed a pinned rival's rows on every call
+/// (cpu_core `<not counted>` at 0 ns and 100.00 %) -> "skipped: another pinned
+/// perf user holds the counters" (green); the same with that skip off -> "no
+/// call counted under the real perf" (red), so the skip decides. Both restored.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_counts_instructions_with_the_real_perf() {
@@ -3397,6 +3424,14 @@ fn speed_counts_instructions_with_the_real_perf() {
     // (`head2-again` in the TLS-130 log) cannot stand in for it. The verdict
     // with ratios missing is pinned deterministically by
     // `speed_prints_each_uncounted_calls_refusal`.
+    // TLS-172: some calls read "not covered" here, and cannot be made always
+    // covered. Under the stub clock a call's CPU is the seconds the stub declares,
+    // while the real perf's running time is the real CPU of its fixed burn
+    // (STUB_BURN_ITERS, TLS-143), whose length differs between a P-core and an
+    // E-core by more than `covers`' 2 % band. Declaring the measured CPU instead
+    // would let host load move CPU verdicts again (TLS-171), and judging coverage
+    // on /proc's real CPU would break the stub-perf tests that set coverage. The
+    // short calls stay within COVER_ABS and are counted; this test needs one.
     let records = json["records"].as_array().unwrap();
     let calls: Vec<_> = records.iter().filter(|r| r["total"] != true).collect();
     let uncounted: Vec<_> = calls
@@ -3452,6 +3487,31 @@ fn speed_counts_instructions_with_the_real_perf() {
                 .iter()
                 .map(|r| &r["uncounted"])
                 .collect::<Vec<_>>()
+        );
+        return;
+    }
+    // TLS-172: another pinned perf user on this host holding the counters (a
+    // CPU-wide pinned group, or the NMI watchdog's) refuses every call the same
+    // way: its perf output not taken as a count, with a PMU `<not counted>` at
+    // 0 ns and 100.00 % (TLS-143's probe: a pinned group that never got its
+    // counters). That is the host, not a regression: skipped, saying so. Any
+    // other refused output on every call still fails below.
+    let refusals: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("perf output not taken as a count: "))
+        .collect();
+    if uncounted.len() == calls.len()
+        && uncounted
+            .iter()
+            .all(|r| r["uncounted"] == "perf output not taken as a count")
+        && !refusals.is_empty()
+        && refusals
+            .iter()
+            .all(|l| l.contains("<not counted>,,") && l.contains(",0,100.00,,"))
+    {
+        eprintln!(
+            "skipped: another pinned perf user holds the counters (`pgrep -a -x perf`): {}",
+            refusals[0]
         );
         return;
     }
@@ -3558,6 +3618,9 @@ RIVAL = ("another CPU-wide pinned perf user on the host may hold the counters (a
          "`pgrep -a -x perf` and `pgrep -a -x samply` (look for `perf stat -a`/`record -a` "
          "or `:D` events), and the NMI watchdog: /proc/sys/kernel/nmi_watchdog")
 # Each spinner ends by itself after 120 s, even if this script is killed.
+# TLS-172: kept at 120 s: it bounds how long 12 orphan spinners would burn CPU
+# beside other work if this script were killed; a stop takes about 1 s. The
+# waits below are 600 s or unbounded: wait limits, not judgments.
 SPIN = "import time\nend = time.monotonic() + 120\nwhile time.monotonic() < end: pass"
 def stop_once(mask=None, extra=()):
     spin, perf, fds = [], None, []
@@ -3568,12 +3631,10 @@ def stop_once(mask=None, extra=()):
     try:
         for _ in range(12):
             spin.append(subprocess.Popen([*pre, sys.executable, "-c", SPIN]))
-        # Review r2 (Fable): wait (bounded) until `taskset` has applied each mask;
-        # before, a spinner still has this process's mask.
-        deadline = time.monotonic() + 10
+        # Review r2 (Fable): wait until `taskset` has applied each mask; before,
+        # a spinner still has this process's mask. TLS-172: bounded only by the
+        # test harness (a spinner that ends stops the wait).
         while any(p.poll() is None and os.sched_getaffinity(p.pid) != wanted for p in spin):
-            if time.monotonic() > deadline:
-                break
             time.sleep(0.02)
         for p in spin:
             if (p.poll() is not None or os.sched_getaffinity(p.pid) != wanted
@@ -3593,7 +3654,7 @@ def stop_once(mask=None, extra=()):
                                  "-p", ",".join(str(p.pid) for p in spin)],
                                 pass_fds=(ctl_r, ack_w), stderr=subprocess.PIPE, text=True)
         os.write(ctl_w, b"enable\n")
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 600
         got = b""
         while b"ack" not in got:
             if perf.poll() is not None:
@@ -3601,12 +3662,12 @@ def stop_once(mask=None, extra=()):
                          f"{perf.stderr.read()}")
             left = deadline - time.monotonic()
             if left <= 0:
-                sys.exit("perf gave no ack in 30 s")
+                sys.exit("perf gave no ack in 600 s")
             if select.select([ack_r], [], [], min(left, 0.5))[0]:
                 got += os.read(ack_r, 64)
         time.sleep(0.5)
         perf.send_signal(signal.SIGINT)
-        text = perf.communicate(timeout=30)[1]
+        text = perf.communicate(timeout=600)[1]
     finally:
         if perf is not None and perf.poll() is None:
             perf.kill()
@@ -4068,7 +4129,10 @@ fn speed_counts_cycles_and_labels_clock_and_cpi() {
 /// children -> the forced run: "fixture children left: 1" (red, 5.7 s);
 /// `kill_child` swallowing the send error again -> "send fails: no warning
 /// that the child was left", the log reading "killed" then "survived SIGKILL"
-/// (red, 8.5 s); each restored, green.
+/// (red, 8.5 s); each restored, green. TLS-172 (2026-11-30, no real duration
+/// judged): `running` counting every zombie as alive -> "plain: close() waited
+/// on a finished child: [... still alive 0.3 s after the close: killed ...]"
+/// (red, 5.6 s); restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_close_does_not_wait_on_a_zombie() {
@@ -4171,8 +4235,15 @@ def check():
                      f"got {[(k, shape(k)) for k in kids]}")
         kid = kids[0]
         adopted.append(kid)
-        if name in ("kill", "no pidfd", "send fails"):
-            s.CLOSE_WAIT_S = 0.3
+        # TLS-172: no case is judged on close()'s real duration. The plain zombie
+        # must never enter close()'s wait (its sleeps are counted; a 0.3 s limit
+        # turns a wait into a "still alive" kill); the leader-gone case may wait
+        # for its thread, up to a limit no host stall reaches.
+        s.CLOSE_WAIT_S = {"leader gone": 600}.get(name, 0.3)
+        sleeps, real_time = [], m.time
+        m.time = type("Clock", (), {
+            "monotonic": staticmethod(real_time.monotonic),
+            "sleep": staticmethod(lambda d: (sleeps.append(d), real_time.sleep(d)))})
         logged, real_log = [], m.log
         real_open = getattr(os, "pidfd_open", None)
         real_send = getattr(signal, "pidfd_send_signal", None)
@@ -4187,14 +4258,12 @@ def check():
             def refused(fd, sig):
                 raise PermissionError(errno.EPERM, "Operation not permitted")
             signal.pidfd_send_signal = refused
-        t = time.monotonic()
         try:
             s.close()
         finally:
-            os.pidfd_open, m.log = real_open, real_log
+            os.pidfd_open, m.log, m.time = real_open, real_log, real_time
             if real_send is not None:
                 signal.pidfd_send_signal = real_send
-        took = time.monotonic() - t
         if name in ("no pidfd", "send fails"):
             why = {"no pidfd": "no pidfd (pidfd_open: Too many open files)",
                    "send fails": "pidfd_send_signal: Operation not permitted"}[name]
@@ -4205,11 +4274,21 @@ def check():
             if any(l.endswith("the close: killed") for l in logged):
                 sys.exit(f"{name}: close() said it killed a child it did not: {logged}")
             continue
+        if name == "kill":
+            # The kill is said, then its effect awaited: close()'s own 5 s after
+            # SIGKILL is production's; a stalled host only makes this wait longer.
+            if not any(l.endswith("the close: killed") for l in logged):
+                sys.exit(f"{name}: close() did not say it killed the child: {logged}")
+            end = time.monotonic() + 120
+            while shape(kid) != ("Z", "1") and time.monotonic() < end:
+                time.sleep(0.05)
+        elif any("still alive" in l for l in logged):
+            sys.exit(f"{name}: close() waited on a finished child: {logged}")
+        if name == "plain" and sleeps:
+            sys.exit(f"{name}: close() waited on a zombie ({len(sleeps)} sleeps)")
         if shape(kid) != ("Z", "1"):
             sys.exit(f"{name}: close() returned with the child at {shape(kid)}, not a "
                      "finished zombie (Z, 1 thread)")
-        if took > 10:
-            sys.exit(f"{name}: close() waited {took:.1f} s on a zombie")
         if name == "kill" and kid in pid_kills:
             sys.exit(f"{name}: close() killed by pid, not through the child's pidfd")
     me = os.getpid()
@@ -6055,6 +6134,56 @@ fn speed_stub_verdicts_ignore_the_hosts_wall_time() {
     assert!(
         text.contains("only with --base-exe and --head-exe"),
         "{text}"
+    );
+}
+
+/// ⟨TLS-172⟩ Under the stub clock a server's peak memory is the one the stub
+/// declares (`stubPeakKiB`: 12288 KiB + its 4 MiB ballast on both sides, plus
+/// STUB_PEAK_HEAD_KIB on head, declared and never allocated), not its processes'
+/// VmHWM, which host memory pressure could move on one side. With 8192 KiB more
+/// declared on head: speed.json's peaks are exactly 16 and 24 MiB, and the run
+/// fails on peak memory x1.50. The control, the stub clock off: the peaks are
+/// the processes' real VmHWM, sampled (above 0), and the declared 24 MiB is not
+/// head's peak.
+///
+/// Proof (2026-11-30): `peak_mib`'s declared branch off -> "the declared peaks
+/// (16 and 24 MiB) were not what cdo-speed took: {base: 16.24, head: 16.30}"
+/// (the real VmHWM; red); restored, green.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_stub_peak_memory_is_declared() {
+    let run = |stub_clock: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, text) = speed_with_stub(
+            dir.path(),
+            "1.0",
+            &[],
+            &[
+                ("STUB_PEAK_HEAD_KIB", "8192"),
+                ("CDO_SPEED_TEST_WALL_IS_CPU", stub_clock),
+            ],
+        );
+        let peaks = speed_json(dir.path())["peaks_mib"].clone();
+        (code, text, peaks)
+    };
+    let (code, text, peaks) = run("1");
+    assert!(
+        peaks["base"].as_f64() == Some(16.0) && peaks["head"].as_f64() == Some(24.0),
+        "the declared peaks (16 and 24 MiB) were not what cdo-speed took: {peaks}\n{text}"
+    );
+    assert!(
+        code == Some(1) && text.contains("FAIL: peak memory x1.50"),
+        "a declared peak x1.50 did not fail the run: {text}"
+    );
+    // The stub clock off (an empty value removes the variable): the real path.
+    let (_code, text, peaks) = run("");
+    let (base, head) = (
+        peaks["base"].as_f64().unwrap_or(0.0),
+        peaks["head"].as_f64().unwrap_or(0.0),
+    );
+    assert!(
+        base > 0.0 && head > 0.0 && head != 24.0,
+        "without the stub clock the peaks were not the sampled VmHWM: {peaks}\n{text}"
     );
 }
 

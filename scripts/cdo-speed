@@ -233,6 +233,10 @@ TEST_HOOKS = ("CDO_SPEED_WARM_MIN_SECONDS", "CDO_SPEED_LOADAVG_FILE", "CDO_SPEED
 # (cycles, a fixed number, over user seconds) fell inside the CLOCK band it was
 # set up to clear (ENG-179's landing, 2026-11-29: x1.132 for x1.25). `alsem`
 # never sends these fields; without the hook they are ignored.
+# ⟨TLS-172⟩ And its peak memory (`stubPeakKiB`), which replaces its processes'
+# VmHWM: both sides run the same script, but host memory pressure could reclaim
+# one side's mapped interpreter pages before its peak, and a few MiB on ~15 MiB
+# crosses MEM_LIMIT.
 TEST_WALL_IS_CPU = os.environ.get("CDO_SPEED_TEST_WALL_IS_CPU") == "1"
 
 
@@ -626,7 +630,12 @@ def calls_for(routine):
 WARM_UP = [("build", "alsem_explain", {"routines": [TELEMETRY]})] + [
     (f"warm-{cid}", tool, args) for cid, tool, args in calls_for(TELEMETRY)]
 
-CALL_TIMEOUT = 900
+# ⟨TLS-172⟩ The wait limits below each take an env value (tests: a wait limit,
+# not a verdict tolerance; `speed_with_stub` raises them so a host stall of
+# trivial steps cannot fail a test).
+CALL_TIMEOUT = float(os.environ.get("CDO_SPEED_CALL_TIMEOUT_S", "900"))  # env: tests
+PROBE_TIMEOUT_S = float(os.environ.get("CDO_SPEED_PROBE_TIMEOUT_S", "30"))  # env: tests
+SERVER_EXIT_S = float(os.environ.get("CDO_SPEED_SERVER_EXIT_S", "60"))  # env: tests
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
@@ -1331,7 +1340,8 @@ def instr_probe():
     for events in (HYBRID_EVENTS, PLAIN_EVENTS):
         try:
             r = subprocess.run([PERF, "stat", "--no-scale", "-x,", *perf_event_args(events),
-                                "--", "true"], capture_output=True, text=True, timeout=30)
+                                "--", "true"], capture_output=True, text=True,
+                               timeout=PROBE_TIMEOUT_S)
         except (OSError, subprocess.TimeoutExpired) as e:
             return (), f"perf did not run ({e})"
         if r.returncode == 0 and instr_total(r.stderr, events):
@@ -1425,6 +1435,11 @@ class Server:
                     cpu = sum(self.last_user_sys)
                 # Plus the wall-only seconds a stub declares (TLS-111 review r5).
                 wall = cpu + float(stub.get("stubSleptS", 0) or 0)
+                # ⟨TLS-172⟩ The peak a stub declares replaces its VmHWM
+                # (`peak_mib`).
+                if "stubPeakKiB" in stub:
+                    self.declared_peak_kib = max(getattr(self, "declared_peak_kib", 0),
+                                                 int(stub["stubPeakKiB"]))
         finally:
             parsed = self.instr_stop(perf)
             self.last_counts = parsed and parsed[0]
@@ -1629,12 +1644,15 @@ class Server:
 
     def peak_mib(self):
         """Every server process's peak RSS (VmHWM), summed, including the
-        processes that exited during the run."""
+        processes that exited during the run. ⟨TLS-172⟩ Under the stub clock,
+        the peak the stub declared (`stubPeakKiB`) when it declared one."""
         self.sample_hwm()
+        if TEST_WALL_IS_CPU and getattr(self, "declared_peak_kib", None) is not None:
+            return self.declared_peak_kib / 1024
         return sum(self.hwm_kib.values()) / 1024
 
     # How long close() waits for the server's descendants before it kills them.
-    CLOSE_WAIT_S = 30
+    CLOSE_WAIT_S = float(os.environ.get("CDO_SPEED_CLOSE_WAIT_S", "30"))  # env: tests
 
     def close(self):
         # ⟨TLS-79⟩ The whole tree must be gone: an engine child left behind keeps
@@ -1648,7 +1666,7 @@ class Server:
         kids = [(k, starts[k]) for k in kids if handles[k] is not False]
         try:
             self.p.stdin.close()
-            self.p.wait(timeout=60)
+            self.p.wait(timeout=SERVER_EXIT_S)
         except (OSError, subprocess.TimeoutExpired):
             self.p.kill()
         deadline = time.monotonic() + self.CLOSE_WAIT_S
@@ -1660,12 +1678,12 @@ class Server:
         for k, t in left:
             why = kill_child(k, handles[k])
             if why is None:
-                log(f"server {self.name}: child {k} still alive {self.CLOSE_WAIT_S} s after "
+                log(f"server {self.name}: child {k} still alive {self.CLOSE_WAIT_S:g} s after "
                     "the close: killed")
                 signalled.append((k, t))
             else:
                 # Never by the numeric pid: it may belong to another process by now.
-                log(f"server {self.name}: child {k} still alive {self.CLOSE_WAIT_S} s after "
+                log(f"server {self.name}: child {k} still alive {self.CLOSE_WAIT_S:g} s after "
                     f"the close, NOT killed: {why}; its memory may still be resident "
                     "(the next build's timing may be skewed)")
         left = signalled
