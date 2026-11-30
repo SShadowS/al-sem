@@ -2463,6 +2463,13 @@ skew = float(os.environ.get("STUB_BURN_SKEW", "1"))
 def burn(seconds):
     global declared_user
     declared_user += seconds
+    # TLS-143: STUB_BURN_ITERS=<n>: a fixed n loop turns per declared second
+    # instead, so the REAL perf counts the same instructions whatever the
+    # host's clock (a timed burn's count follows the clock).
+    if os.environ.get("STUB_BURN_ITERS"):
+        for _ in range(int(seconds * skew * float(os.environ["STUB_BURN_ITERS"]))):
+            pass
+        return
     # User time (TLS-111: the clock is cycles per USER second): a pure loop
     # between reads, since reading the CPU clock is a system call.
     end = os.times().user + seconds * skew
@@ -3358,7 +3365,15 @@ fn speed_counts_instructions_with_the_real_perf() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let (code, text) = speed_with_stub(dir.path(), "1.0", &[], &[("CDO_SPEED_INSTR", "1")]);
+    // TLS-143: a fixed amount of work per declared second (STUB_BURN_ITERS).
+    // Whole counts now judge a CLOCK row on its instructions, and a timed burn's
+    // real count follows the host's clock (x1.11 beside CLOCK x1.157 in a run).
+    let (code, text) = speed_with_stub(
+        dir.path(),
+        "1.0",
+        &[],
+        &[("CDO_SPEED_INSTR", "1"), ("STUB_BURN_ITERS", "20000000")],
+    );
     assert_eq!(code, Some(0), "{text}");
     let v = text
         .lines()
@@ -5491,7 +5506,9 @@ fn speed_clock_judgment_takes_no_cpi_excess() {
 /// and the largest enabled time is whole, one ns more partial; the probe's real
 /// A9 count (enabled times 8948 ns apart) is whole. TLS-173: the probe's real
 /// preempted count (shares summing to 1.002, 61 % lost) reads partial and
-/// uncovered. The end-to-end path
+/// uncovered. TLS-130's real count from a process starting threads during it
+/// (summed running time above every enabled time) reads whole. The end-to-end
+/// path
 /// (a stub run's verdict and speed.json) is pinned in
 /// `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall` and
 /// `speed_a_clock_row_is_judged_on_instructions`.
@@ -5511,7 +5528,10 @@ fn speed_clock_judgment_takes_no_cpi_excess() {
 /// (red); the allowance doubled (`gap > 2 * COUNT_SKEW_NS`) -> "a gap 1 ns over
 /// COUNT_SKEW_NS (100000) read whole" (red); `covers` passing any running time
 /// under 0.7 of the CPU (arm C's shape only) -> "covers: arm C's preempted count
-/// covered its call" (red). Each restored, green.
+/// covered its call" (red). Each restored, green. TLS-143 r1 (Fable): a count
+/// taken as partial when its PMUs' enabled times differ by more than
+/// COUNT_SKEW_NS -> "TLS-130's whole count (threads started during it) read
+/// partial" (red, that fixture alone); restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_a_partial_count_is_never_judged_on_instructions() {
@@ -5688,6 +5708,21 @@ a9 = ("cpu_core/instructions/u: 208732742221 188146250977 95426192356\n"
 if m.partial_count(parsed(a9)) is not None:
     sys.exit(f"partial_count: the probe's whole A9 count read partial: "
              f"{m.partial_count(parsed(a9))}")
+# TLS-130's probe, stop 1 (probe-pinned-2026-11-25.log, real perf -v output): a
+# process starting 6 threads and 3 children during the count, nothing
+# competing. Enabled 0.994 s and 1.349 s, running 0.630 + 0.809 = 1.439 s: the
+# summed running time passes every enabled time. Whole (Fable, TLS-143 r1).
+tls130 = ("cpu_core/instructions/u: 1650244957 993990757 630219835\n"
+          "cpu_core/cycles/u: 730965337 993990757 630219835\n"
+          "cpu_atom/instructions/u: 2134559373 1349288593 809176901\n"
+          "cpu_atom/cycles/u: 708380033 1349288593 809176901\n"
+          "1650244957,,cpu_core/instructions/u,630219835,63.00,,\n"
+          "730965337,,cpu_core/cycles/u,630219835,63.00,,\n"
+          "2134559373,,cpu_atom/instructions/u,809176901,59.00,,\n"
+          "708380033,,cpu_atom/cycles/u,809176901,59.00,,\n")
+if m.partial_count(parsed(tls130)) is not None:
+    sys.exit(f"partial_count: TLS-130's whole count (threads started during it) read "
+             f"partial: {m.partial_count(parsed(tls130))}")
 # TLS-173, C-long run 3: a CPU-wide pinned rival took the counters at 7.1 s of
 # a 209.38 s CPU call; cpu_core's group stopped (enabled 28.0 s), cpu_atom's
 # ran on (211 s). The shares sum to 1.002, as a whole count's; the count lost

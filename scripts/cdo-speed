@@ -1261,9 +1261,18 @@ def partial_count(parsed):
     None when it is whole. Partial: a PMU's events read `<not counted>` (0 ns),
     or a kind's running ns summed over the PMUs falls more than COUNT_SKEW_NS
     short of its largest enabled ns (perf -v; review r3, sol: no allowance
-    beyond the measured skew). Each attached task's events are enabled on
-    every PMU while it runs and run on one of them, so a whole count's running
-    time, summed, reaches each PMU's enabled time.
+    beyond the measured skew). Measured on server1 (perf 7.0.14): with every
+    thread present before the count (the TLS-143 probe), a whole count's
+    summed running time equalled its largest enabled time within 8948 ns in
+    30 of 30. A process that starts threads and children during the count
+    differs (TLS-130's enabled_probe.py, probe-pinned-2026-11-25.log, nothing
+    competing): enabled 0.994 s on cpu_core and 1.349 s on cpu_atom, running
+    0.630 + 0.809 = 1.439 s; and 1.509 s and 1.643 s, running 1.830 s. The
+    summed running time there passes every enabled time by 90-187 ms, so such
+    a count reads whole, and a loss smaller than that excess leaves no gap:
+    for it `covers` is the bound. How often real cdo-speed calls (the build
+    row starts the engine's thread pool) show either shape: TLS-174 reads
+    `partial` and `running_pct` in the first real gate runs' speed.json.
     ⟨TLS-143⟩ TLS-130 summed the CSV's running %, which perf cuts to a whole
     percent per PMU, so a whole count read 99: in 9 gate runs (2026-11-27 to
     11-30) 442 of 720 counted calls (61 %) read under 100, every one at exactly
@@ -1751,6 +1760,9 @@ def timed_call(server, side, cid, tool, args, rnd, warm_pass, tag, records):
 #   were within -25 to +22 ms. The excess is probably /proc's tick sampling
 #   against perf's exact times on many threads: a guess, not a measured cause. A
 #   two-sided 2 % band refused all 8 of those calls.
+# The one-sided band's reach: a multi-threaded call reads about +2.5 % (up to
+# +2.7 %) over its /proc CPU when whole, so a coverage loss of up to about
+# 4.7 % of its counting still passes.
 # Coverage is one of three checks on a count: a judgment on instructions
 # (`clock_judgment`) also needs both sides' counts whole (`partial_count`: no
 # PMU `<not counted>`, and each kind's running ns summed over the PMUs within
@@ -1775,10 +1787,16 @@ def timed_call(server, side, cid, tool, args, rnd, warm_pass, tag, records):
 # on one PMU, so the PMUs' shares still summed to 0.994-1.022; its running
 # time fell 30-91 s short of the other PMU's enabled time, which
 # `partial_count` refuses, and read 0.57-0.66 of the call's CPU, which
-# `covers` refuses: both refused all 10. What `covers` guarantees: a counted
-# call lost at most COVER_REL of its CPU seconds + COVER_ABS of counting.
-# `partial_count` adds: no PMU's counting stopped more than COUNT_SKEW_NS
-# before another PMU's enabled time did.
+# `covers` refuses: both refused all 10. What the checks bound: `covers`, that
+# a counted call's running time is at least its /proc CPU x (1 - COVER_REL) -
+# COVER_ABS, so on a multi-threaded call (+2.2 to +2.7 % when whole) a loss of
+# up to about 4.7 % of its counting passes. `partial_count`, with every thread
+# present before the count, that no PMU's counting stopped more than
+# COUNT_SKEW_NS before another PMU's enabled time did; with threads or children
+# started during the count, only a loss larger than the running time's excess
+# over the enabled times (90-187 ms in TLS-130's probe; its docstring).
+# TLS-174 reads how real cdo-speed calls fall (`partial`, `running_pct` in the
+# first real gate runs, the build row first).
 COVER_REL = 0.02
 COVER_ABS = 0.05
 COVER_CAP = 1.10

@@ -26,9 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - cdo-speed now runs perf with `-v`, which prints each event's exact enabled and running
     nanoseconds into the same output file.
   - `partial_count` takes a count as partial when a kind's running time, summed over the
-    PMUs, falls more than `COUNT_SKEW_NS` (100 µs) short of its largest enabled time. Each
-    attached task's events are enabled on every PMU while it runs and run on one of them, so
-    a whole count's summed running time reaches each PMU's enabled time.
+    PMUs, falls more than `COUNT_SKEW_NS` (100 µs) short of its largest enabled time. With
+    every thread present before the count (the probe below), a whole count's summed running
+    time equalled its largest enabled time to within 8,948 ns in 30 of 30.
+  - A process that starts threads and children during the count differs. TLS-130's probe
+    (`/work/.al-sem/tools-notes/tls130/probe-pinned-2026-11-25.log`, nothing competing)
+    read:
+    - enabled 0.994 s on `cpu_core` and 1.349 s on `cpu_atom`, with 0.630 + 0.809 = 1.439 s
+      running;
+    - in a second stop, 1.509 s and 1.643 s enabled, with 1.830 s running.
+
+    The summed running time there passes every enabled time by 90-187 ms. Such a count
+    reads whole, and a loss smaller than that excess leaves no gap, so `covers` is its bound.
   - A count without `-v`'s times is partial. A `-v` line that disagrees with its CSV row, or
     comes twice, is no count.
   - `running_pct` in speed.json is now the exact sum of the shares (running ÷ enabled).
@@ -53,12 +62,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       `partial_count` refuses;
     - it ran for 0.57-0.66 of the call's CPU, which `covers` refuses;
     - both checks refused all 10.
-  - **What the checks guarantee.** `covers`: a counted call lost at most 2 % of its CPU
-    seconds + 50 ms of counting. `partial_count`: no PMU's counting stopped more than 100 µs
-    before another PMU's enabled time did.
+  - **What the checks bound.**
+    - `covers`: a counted call's running time is at least its /proc CPU × 0.98 − 50 ms. On
+      CDO, multi-threaded calls read 2.2-2.7 % above their /proc CPU when whole (TLS-111's
+      A/A run), so on those calls a loss of up to about 4.7 % of the counting passes.
+    - `partial_count`, with every thread present before the count: no PMU's counting stopped
+      more than 100 µs before another PMU's enabled time did.
+    - `partial_count`, with threads or children started during the count: it sees only a
+      loss larger than the summed running time's excess over the enabled times (90-187 ms
+      in TLS-130's probe).
+  - **Not yet read on real calls.** No real cdo-speed call has been read with `-v` yet.
+    TLS-174 reads `partial` and `running_pct` in the first real gate runs' speed.json, the
+    build row first: it starts the engine's thread pool, and it is the row ENG-246 failed
+    on.
 - **The real-perf test's skip.** `speed_counts_instructions_with_the_real_perf` now skips only
   when every call's attach timed out (no FIFO or ack in time, no stop in time). A perf that
   ended early fails it (Fable, TLS-130 r5).
+- **The real-perf test's work.** That test's stub servers now run a fixed number of loop
+  turns per declared second (`STUB_BURN_ITERS`), so the real perf counts the same
+  instructions whatever the host's clock.
+  - Before, their timed burn's real count followed the clock. The rounded % hid this: it
+    took most counts as partial, so no CLOCK row was judged on instructions.
+  - With whole counts, a run failed "warm-tests: instructions x1.1104 … on a CLOCK x1.157
+    row". With the fixed work it passed 4 of 4.
 
 ### Fixed (TLS-171: cdo-speed's stub tests read the CPU the stub declares, not /proc's)
 
