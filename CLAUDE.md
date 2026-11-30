@@ -275,16 +275,24 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   (two passes, each waiting for a calm host); every row that failed after pass 2 must then
   agree within each side order, and four passes judge; else `HOST UNSTABLE`, exit 2 (`verdict`
   and `failed` in speed.json; cdo-gate: FAILED, never a pass). Only then, owner decision
-  (q-20261121T025802-abcd2da8, narrowed in review r3): the one advisory CPU failure is a
-  covered, CPU-only failure with equal instructions (x1.02) that head's LOWER clock explains
-  (head user x clock ratio + head sys, over base CPU, within the limit, per pass or round; in
-  the rounds, each over-limit round by itself), and only when every paired count it judges, on
-  both sides, is whole and covers its call (TLS-130 reviews r2-r3: no PMU `<not counted>`, each
-  kind's running % summed over the PMUs at least 100, no truncation allowance). A partial count
-  keeps its CPU failure a failure, saying why; the CLOCK condition comes from whole samples
-  only. Open task TLS-143: probe and fix a loss inside a counted row under the coverage band
-  (multi-threaded calls sum their running % to 110-125, so the % rule does not see it).
-  A `CPI` label never waives: more cycles per instruction is a memory-stall regression's shape.
+  q-20261128T044232-d365aaec (TLS-168, replacing TLS-111's CPU-only waiver): **a row labelled
+  `CLOCK` is judged on its instructions alone**, at most x1.02 passes, above fails; its CPU
+  limit does not decide it, nor its wall limit in the rounds (calls on about one thread). The
+  warm-up's parallel rows (model build, test universe) keep their wall limit (lost parallelism
+  shows there and instructions do not see it); peak memory always keeps its limit. Only a row
+  whose every paired count, on both sides, is whole and covers its call (TLS-130: no PMU
+  `<not counted>`, each kind's running % summed over the PMUs at least 100, no truncation
+  allowance) and whose cycles per instruction are within x1.15 (in the rounds on every pair,
+  on a warm-up row on its flipped passes' mean, as its other ratios) is judged so; any
+  other CLOCK row keeps its CPU and wall failures, saying why. A `CPI` excess never waives:
+  more cycles per instruction is a memory-stall regression's shape. The count is user-mode
+  only, so a CLOCK row's kernel time is not judged. Fewer instructions pass, and either clock
+  direction counts as CLOCK. The owner confirmed these boundaries (q-20261128T122111-e14ba52e).
+  The verdict lists every row judged on
+  instructions with the CPU (and wall) ratio it did not judge (`JUDGED ON INSTRUCTIONS`);
+  speed.json has them in `clock_judged`, each row's way in `clock_judgment`. Open task TLS-143:
+  probe and fix a loss inside a counted row under the coverage band (multi-threaded calls sum
+  their running % to 110-125, so the % rule does not see it).
   **It is Linux only (it reads `/proc`):
   on the Windows machine every full `cdo-gate` run FAILS unless given `--no-speed`**
   (an `--only` subset never runs it).
@@ -294,11 +302,11 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   one pair can differ by about ±12 % (rules of thumb from pooled runs, not calibrated bounds).
   The verdict lines show the instruction ratio; the PASS/FAIL line (quoted by cdo-gate's
   summary) gives the build's and the round total's. Over x1.02 on a judged row is an
-  ADVISORY, never a failure. Making it
-  fail is an open owner question (note `docs/superpowers/notes/2026-11-18-tls83-speed-
-  resolution.md`). They miss memory stalls and lost parallelism, so CPU and wall keep their
-  limits; equal instructions waive a CPU failure only in the one TLS-111 case above (covered,
-  CPU-only, explained by head's lower clock), never wall or memory. **A CHANGELOG quotes** an instruction ratio as work ("instructions x0.93"), never
+  ADVISORY, never a failure, except on a CLOCK row (above, TLS-168), where it is the limit.
+  Making it fail elsewhere is an open owner question (note `docs/superpowers/notes/2026-11-18-
+  tls83-speed-resolution.md`). They miss memory stalls and lost parallelism, so CPU and wall
+  keep their limits on every row without a CLOCK label, and the warm-up's wall and memory keep
+  theirs on every row. **A CHANGELOG quotes** an instruction ratio as work ("instructions x0.93"), never
   as "N % faster"; a CPU or build ratio only when two independent runs agree within ±12 %,
   quoted as their combined value ±6 %.
   `--no-speed` skips it and prints that speed was not checked; a tree that lands without
