@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-143: cdo-speed reads a count's running share exactly, not as perf's rounded %)
+
+- **The failure.** ENG-246's landing (2026-11-30) failed its speed check:
+  - the warm-up build read CPU x1.39 under CLOCK x0.679;
+  - instructions read x0.9953, which TLS-168's CLOCK rule would pass;
+  - but the base build's count "ran 99.00 % of the time", so it counted as partial and was
+    not judged on instructions.
+- **The cause.** perf's CSV prints each PMU's running share (running ÷ enabled time) with the
+  fraction cut off, computed in whole numbers. A whole count split over two PMUs then prints
+  as 99 whenever both shares have a fraction. TLS-130's rule summed the printed numbers and
+  allowed no shortfall.
+  - In 9 gate runs (2026-11-27 to 11-30), 442 of 720 counted calls (61 %) read under 100,
+    every one at exactly 99, never lower.
+  - On ENG-246's run, every call's counters ran for its whole CPU time, to within /proc's
+    10 ms tick (the base build: 83.56 s running against 81.62 s CPU).
+- **The fix.**
+  - cdo-speed now runs perf with `-v`, which prints each event's exact enabled and running
+    nanoseconds into the same output file.
+  - `partial_count` sums each PMU's running ÷ enabled time exactly (`running_share`). It takes
+    a count as partial only when that sum falls under 1 − `COUNT_SKEW`.
+  - A count without `-v`'s times is partial. A `-v` line that disagrees with its CSV row, or
+    comes twice, is no count.
+  - `running_pct` in speed.json is now the exact sum.
+- **The skew.** `COUNT_SKEW` is 0, measured. The TLS-143 probe ran on server1 (perf 7.0.14,
+  2026-11-30; `/work/.al-sem/tools-notes/tls143/`):
+  - **The workload:** 6 threads moving between a P-core and two E-cores, counted through
+    cdo-speed's own attach and stop.
+  - **The shares:** in all 20 counts (80-209 s CPU each), both PMUs' enabled times were equal
+    and the exact share was 1 (once 1.00000002). The CSV's % summed to 99 in every one.
+  - **The counts:** each was the workload's known instruction count + 2-3 ppm (its sleep
+    calls), matching the same workload launched under unpinned perf (+ 4 ppm, with start-up).
+  - **The case with a pinned rival** (a CPU-wide pinned group taking the counters part-way
+    through a call, Fable's TLS-130 r3 case) is probed in TLS-173. It needs CPU-wide perf
+    access, which this container does not grant.
+- **The real-perf test's skip.** `speed_counts_instructions_with_the_real_perf` now skips only
+  when every call's attach timed out (no FIFO or ack in time, no stop in time). A perf that
+  ended early fails it (Fable, TLS-130 r5).
+
 ### Fixed (TLS-171: cdo-speed's stub tests read the CPU the stub declares, not /proc's)
 
 - **The failure.** `gate_scripts::speed_cpu_advisory_scales_user_time_only_and_by_size`

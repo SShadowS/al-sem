@@ -2732,7 +2732,10 @@ def lines(n, c, run_ns=1e6, partial=False):
     split = 0.0 if probe else float(os.environ.get("STUB_PERF_SPLIT", "0"))
     mux = not probe and (os.environ.get("STUB_PERF_MUX")
                          or os.environ.get("STUB_PERF_MUX_ATTACH") == str(attach_no))
-    out = ""
+    # TLS-143: with `-v`, perf's `<event>: <count> <enabled> <running>` lines
+    # first (enabled ns = running ns over the running share; a PMU never run on
+    # was enabled for the tasks' time, a pinned group without counters never).
+    out = verbose = ""
     for pmu, share in (("cpu_core", 1 - split), ("cpu_atom", split)):
         for kind, v in (("instructions", n), ("cycles", c)):
             lost = not probe and os.environ.get("STUB_PERF_PINNED_LOST") and pmu == "cpu_core"
@@ -2743,8 +2746,10 @@ def lines(n, c, run_ns=1e6, partial=False):
             pct = 100 if lost else 0 if nc else 100 if share == 1 else int(120 * share)
             if partial and not nc:
                 pct = 90 if share == 1 else int(90 * share)  # summed: 90 (STUB_PARTIAL_CALL)
+            ena = 0 if lost else int(run_ns) if nc else ns * 100 // pct
+            verbose += f"{pmu}/{kind}/u: {0 if nc else val} {ena} {ns}\n"
             out += f"{val},,{pmu}/{kind}/u,{ns},{pct:.2f},,\n"
-    return out
+    return (verbose if "-v" in a else "") + out
 if "--" in a:
     sys.stderr.write(lines(1000, 2000))
     if os.environ.get("STUB_PERF_VANISH"):
@@ -3339,7 +3344,12 @@ fn speed_real_perf_probe_says_when_perf_cannot_count() {
 /// user-mode instructions (CI, a host whose perf sysctls reset;
 /// `speed_real_perf_probe`), and (review r4, sol) where every call's attach was
 /// refused for a stated reason: that is no regression, so the test skips with
-/// the reasons rather than failing.
+/// the reasons rather than failing. TLS-143 (Fable TLS-130 r5): only a timeout
+/// (no FIFO or ack in time, no stop in time) skips; a perf that ended early
+/// fails the test. Proof (2026-11-30): `instr_stop` stopping perf before its
+/// early check (every call "perf ended before the call did") -> "no call
+/// counted under the real perf" (red); the same break with that reason back in
+/// `ATTACH_SIDE` -> skipped (green), so the list decides. Both restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_counts_instructions_with_the_real_perf() {
@@ -3404,11 +3414,15 @@ fn speed_counts_instructions_with_the_real_perf() {
     // slow perf under load, three times on each server) is no regression:
     // skipped with the reasons. A refused OUTPUT on every call (a perf format
     // change, or a pinned rival holding the counters) still fails below.
+    // TLS-143 (Fable TLS-130 r5): only the timeout causes skip. A perf that
+    // ended early (before its control FIFO, its ack or the call) or an attach
+    // refused by the OS is a failure: "this server's perf gave up" follows
+    // only failed attaches or a stop timeout, each with its own record here.
     const ATTACH_SIDE: [&str; 4] = [
-        "perf attach failed",
+        "perf attach failed: perf did not open its control FIFO in time",
+        "perf attach failed: perf gave no ack",
         "this server's perf gave up",
         "perf did not stop",
-        "perf ended before the call did",
     ];
     if uncounted.len() == calls.len()
         && uncounted.iter().all(|r| {
@@ -3680,7 +3694,9 @@ fn speed_refusals(text: &str) -> Vec<&str> {
 /// per event (`perf_event_args` and the probe left as they are) -> "every
 /// attach with one pinned group per PMU: 46 attaches, wrong: [[..., "-e",
 /// "cpu_core/instructions/u", "-e", "cpu_core/cycles/u", ...]]" (red).
-/// Restored, green.
+/// Restored, green. TLS-143 (2026-11-30): `-v` dropped from that perf call ->
+/// "a counted call without its summed running %" (red, every call partial
+/// before the argv check is reached). Restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_prints_each_uncounted_calls_refusal() {
@@ -3777,7 +3793,8 @@ fn speed_prints_each_uncounted_calls_refusal() {
                 .filter(|(i, x)| *x == "-e" || (*i > 0 && a[i - 1] == "-e"))
                 .map(|(_, x)| x.as_str())
                 .collect();
-            events != want || !a.iter().any(|x| x == "-p")
+            // `-v` (TLS-143): without it no count has enabled times.
+            events != want || !a.iter().any(|x| x == "-p") || !a.iter().any(|x| x == "-v")
         })
         .collect();
     assert!(
@@ -4262,7 +4279,10 @@ print("ok")
 /// (red). Each restored, green. TLS-130 review r1 (2026-11-25): `:D` dropped
 /// from `perf_event_args` -> "not one pinned perf group per PMU" (red); the
 /// `<not counted>`-at-0.00-% rule dropped -> "a pinned group without counters:
-/// counted" (red). Each restored, green.
+/// counted" (red). Each restored, green. TLS-143 (2026-11-30): `perf_parse`'s
+/// -v count and running check off -> "a -v count unlike its row: counted"
+/// (red); its duplicate -v line check off -> "a -v line twice: counted" (red).
+/// Each restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_perf_parsing_and_warm_judging() {
@@ -4337,6 +4357,32 @@ if m.perf_counts(plain.format(a=500, b=500), m.PLAIN_EVENTS) is None:
     sys.exit("one PMU, equal running times, refused")
 if m.perf_counts(plain.format(a=500, b=450), m.PLAIN_EVENTS) is not None:
     sys.exit("one PMU, unequal running times, counted")
+
+# TLS-143: perf -v's lines, real (`perf stat -v` of `true`, perf 7.0.14 on
+# server1, 2026-11-30): each event's exact enabled and running ns.
+verbose = ("cpu_core/instructions/u: 239560 967437 967437\n"
+           "cpu_core/cycles/u: 633507 967437 967437\n"
+           "cpu_atom/instructions/u: 0 967437 0\n"
+           "cpu_atom/cycles/u: 0 967437 0\n"
+           "239560,,cpu_core/instructions/u,967437,100.00,,\n"
+           "633507,,cpu_core/cycles/u,967437,100.00,,\n"
+           "<not counted>,,cpu_atom/instructions/u,0,0.00,,\n"
+           "<not counted>,,cpu_atom/cycles/u,0,0.00,,\n")
+got = m.perf_parse(verbose, m.HYBRID_EVENTS)
+if got is None or got[2] != dict.fromkeys(m.HYBRID_EVENTS, 967437):
+    sys.exit(f"perf -v's enabled times misread: {got}")
+if m.perf_parse(split, m.HYBRID_EVENTS)[2] != {}:
+    sys.exit("enabled times read from a CSV without perf -v's lines")
+for name, text in [
+    ("a -v count unlike its row", verbose.replace(": 239560 ", ": 239561 ")),
+    ("a -v running time unlike its row", verbose.replace("967437 967437\ncpu_core/c",
+                                                         "967437 967436\ncpu_core/c")),
+    ("a -v line twice", "cpu_atom/cycles/u: 0 967437 0\n" + verbose),
+]:
+    if name != "a -v line twice" and text == verbose:
+        sys.exit(f"precondition: {name}: the break applied")
+    if m.perf_parse(text, m.HYBRID_EVENTS) is not None:
+        sys.exit(f"{name}: counted")
 
 # judge_warm: base CPU 30, 30, then 5, 5 (median 17.5 under the 20 s cutoff).
 recs = []
@@ -5268,11 +5314,12 @@ fn speed_a_clock_row_is_judged_on_instructions() {
     let call = records.iter().any(|r| {
         r["total"] != true && r["side"] == "head" && r["round"] != 0 && r["partial"].is_string()
     });
-    // The joined reason: "head round-total r<k>: <call>: instructions ran 89.00 % ...".
+    // The joined reason: "head round-total r<k>: <call>: instructions ran 89.0000 % ..."
+    // (TLS-143: the exact share).
     let total = json["rows"].as_array().unwrap().iter().any(|r| {
         r["call"] == "round-total"
             && r["partial"].as_str().is_some_and(|p| {
-                p.contains("head round-total r") && p.contains(": instructions ran 89.00 %")
+                p.contains("head round-total r") && p.contains(": instructions ran 89.0000 %")
             })
     });
     let row = json["rows"]
@@ -5434,9 +5481,11 @@ fn speed_clock_judgment_takes_no_cpi_excess() {
 /// on instructions, so only the partial rule withholds. A rounds row: whole
 /// rounds judged (control); a partial count in round 1 (over the CPU limit) or
 /// round 2 (under it) keeps the row's limits. `partial_count` itself: a hybrid
-/// split and a plain 100 % are whole; a `<not counted>` PMU, 80 + 19, the real
-/// `true` line truncated to 93 + 6 (taken as partial: it only withholds a
-/// judgment on instructions) and a plain 98 % are partial. The end-to-end path
+/// split and a plain 100 % are whole; a `<not counted>` PMU, 80 + 19 and a
+/// plain 97.8 % are partial. TLS-143: the shares are perf -v's exact ns, so the
+/// real `true` rows that perf's CSV cut to 93 + 6 are whole with their -v lines
+/// and partial without them; the limit is exactly 1 - COUNT_SKEW (one ns under
+/// it partial). The end-to-end path
 /// (a stub run's verdict and speed.json) is pinned in
 /// `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall` and
 /// `speed_a_clock_row_is_judged_on_instructions`.
@@ -5449,7 +5498,9 @@ fn speed_clock_judgment_takes_no_cpi_excess() {
 /// r2 (head): the row does not say why (no `partial`)" (red); its running-%
 /// arm off (`total < 0`) -> "Fable r2: the row does not say why" (red);
 /// `judge`'s coverage arm off -> "Fable r3 (head not covered): the row does not
-/// say why" (red). Each restored, green.
+/// say why" (red). Each restored, green. TLS-143 (2026-11-30): the exact-share
+/// check off (`share < 0`) -> "Fable r2: the row does not say why (no
+/// `partial`)" (red); restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_a_partial_count_is_never_judged_on_instructions() {
@@ -5461,18 +5512,27 @@ loader.exec_module(m)
 E = m.HYBRID_EVENTS
 
 def csv(instr, cycles, ns, form):
-    # `perf stat --no-scale -x,` rows, the real shapes: "whole" split 70/30 at
-    # 84 % and 36 %; "atom lost" cpu_atom `<not counted>`; "short" 80 % and 19 %.
+    # `perf stat -v --no-scale -x,` output, the real shapes: "whole" split 70/30
+    # at 84 % and 36 %; "atom lost" cpu_atom `<not counted>`; "short" 80 % and
+    # 19 %. TLS-143: each row's -v line, its enabled ns its running ns over its
+    # share.
     if form == "atom lost":
-        return (f"{int(instr)},,cpu_core/instructions/u,{int(ns)},100.00,,\n"
+        return (f"cpu_core/instructions/u: {int(instr)} {int(ns)} {int(ns)}\n"
+                f"cpu_core/cycles/u: {int(cycles)} {int(ns)} {int(ns)}\n"
+                f"cpu_atom/instructions/u: 0 {int(ns)} 0\n"
+                f"cpu_atom/cycles/u: 0 {int(ns)} 0\n"
+                f"{int(instr)},,cpu_core/instructions/u,{int(ns)},100.00,,\n"
                 f"{int(cycles)},,cpu_core/cycles/u,{int(ns)},100.00,,\n"
                 "<not counted>,,cpu_atom/instructions/u,0,0.00,,\n"
                 "<not counted>,,cpu_atom/cycles/u,0,0.00,,\n")
-    pc, pa = {"whole": ("84.00", "36.00"), "short": ("80.00", "19.00")}[form]
+    pc, pa = {"whole": (84, 36), "short": (80, 19)}[form]
     out = ""
     for pmu, f, pct in (("cpu_core", 0.7, pc), ("cpu_atom", 0.3, pa)):
-        out += (f"{int(instr * f)},,{pmu}/instructions/u,{int(ns * f)},{pct},,\n"
-                f"{int(cycles * f)},,{pmu}/cycles/u,{int(ns * f)},{pct},,\n")
+        run, ena = int(ns * f), int(ns * f * 100 / pct)
+        out += (f"{pmu}/instructions/u: {int(instr * f)} {ena} {run}\n"
+                f"{pmu}/cycles/u: {int(cycles * f)} {ena} {run}\n"
+                f"{int(instr * f)},,{pmu}/instructions/u,{run},{pct}.00,,\n"
+                f"{int(cycles * f)},,{pmu}/cycles/u,{run},{pct}.00,,\n")
     return out
 
 def rec(side, p, cpu, instr, cycles, form):
@@ -5560,21 +5620,41 @@ def parsed(text, events=E):
     if p is None:
         sys.exit(f"precondition: parses: {text!r}")
     return p
-truncated = ("145690,,cpu_core/instructions/u,2590713,93.00,,\n"
-             "362574,,cpu_core/cycles/u,2590713,93.00,,\n"
-             "0,,cpu_atom/instructions/u,173406,6.00,,\n"
-             "0,,cpu_atom/cycles/u,173406,6.00,,\n")
-plain = "10,,instructions:u,500,{p},,\n20,,cycles:u,500,{p},,\n"
+# TLS-143: the real `true` rows (perf 7.0.14, 2026-11-21) at 93.7 % and 6.3 %,
+# which perf's CSV cut to 93 + 6 = 99. Their -v lines were not kept; these are
+# built as perf prints them for one task (both PMUs enabled for its whole time,
+# 2590713 + 173406 = 2764119 ns, as in the 2026-11-30 capture in
+# `speed_perf_parsing_and_warm_judging`), so
+# the exact shares sum to 1.
+cut = ("145690,,cpu_core/instructions/u,2590713,93.00,,\n"
+       "362574,,cpu_core/cycles/u,2590713,93.00,,\n"
+       "0,,cpu_atom/instructions/u,173406,6.00,,\n"
+       "0,,cpu_atom/cycles/u,173406,6.00,,\n")
+exact = ("cpu_core/instructions/u: 145690 2764119 2590713\n"
+         "cpu_core/cycles/u: 362574 2764119 2590713\n"
+         "cpu_atom/instructions/u: 0 2764119 173406\n"
+         "cpu_atom/cycles/u: 0 2764119 173406\n") + cut
+plain = ("instructions:u: 10 {e} 500\ncycles:u: 20 {e} 500\n"
+         "10,,instructions:u,500,{p},,\n20,,cycles:u,500,{p},,\n")
 for name, text, events, whole in [
     ("hybrid split", csv(1e9, 2e9, 1e9, "whole"), E, True),
-    ("plain 100 %", plain.format(p="100.00"), m.PLAIN_EVENTS, True),
+    ("plain 100 %", plain.format(e=500, p="100.00"), m.PLAIN_EVENTS, True),
     ("a PMU not counted", csv(1e9, 2e9, 1e9, "atom lost"), E, False),
     ("80 + 19 (review r3)", csv(1e9, 2e9, 1e9, "short"), E, False),
-    ("the real `true` truncated to 93 + 6", truncated, E, False),
-    ("plain 98 %", plain.format(p="98.00"), m.PLAIN_EVENTS, False),
+    ("the real `true`, cut to 93 + 6 by perf's CSV, exact by -v", exact, E, True),
+    ("the same without perf -v's enabled times", cut, E, False),
+    ("plain 97.8 %", plain.format(e=511, p="97.00"), m.PLAIN_EVENTS, False),
 ]:
     if (m.partial_count(parsed(text, events)) is None) != whole:
         sys.exit(f"partial_count: {name} read {'partial' if whole else 'whole'}")
+# One unit under the limit is partial, and the limit itself whole (COUNT_SKEW).
+at = lambda run: ("instructions:u: 10 1000000 {r}\ncycles:u: 20 1000000 {r}\n"
+                  "10,,instructions:u,{r},{p},,\n20,,cycles:u,{r},{p},,\n").format(
+                      r=run, p=f"{100 * run // 1000000}.00")
+edge = round(1e6 * (1 - m.COUNT_SKEW))
+if m.partial_count(parsed(at(edge), m.PLAIN_EVENTS)) is not None or \
+        m.partial_count(parsed(at(edge - 1), m.PLAIN_EVENTS)) is None:
+    sys.exit(f"partial_count: not exactly at 1 - COUNT_SKEW ({m.COUNT_SKEW})")
 print("ok")
 "#;
     let out = crate::clean_env::command("python3")
