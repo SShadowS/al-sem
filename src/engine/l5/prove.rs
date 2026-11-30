@@ -3048,7 +3048,7 @@ pub fn format_prove_human(
             "  answer:   unknown — blocked by: {}; {}",
             named_kinds(&kinds, 3),
             if no_evidence {
-                "any of these could be a matching effect"
+                "any of these could be or hide a matching effect"
             } else {
                 "matching effects exist, none established on every success path"
             }
@@ -3705,8 +3705,8 @@ fn unknown_lines(
         // them", so the line never reads as a clean "no".
         out.push(if no_evidence {
             format!(
-                "  plain reading: unknown because of {}, any of which could be a matching effect; none was found \
-                 outside them",
+                "  plain reading: unknown because of {}, any of which could be or hide a matching effect; none was \
+                 found outside them",
                 named_kinds(kinds, 3)
             )
         } else {
@@ -5100,7 +5100,7 @@ fn format_prove_slice_human(
             ),
             // ENG-251: the blockers lead; the absence follows only as "none outside them".
             ProveAnswer::Unknown => format!(
-                "  answer:   unknown — blocked by: {}; any of these could be a commit between A and B, \
+                "  answer:   unknown — blocked by: {}; any of these could be or hide a commit between A and B; \
                  none was found outside them ({STATIC_LABEL})",
                 named_kinds(&kinds, 3)
             ),
@@ -5114,7 +5114,7 @@ fn format_prove_slice_human(
         ProveAnswer::No => negative_answer(&filtered),
         // ENG-251: the blockers lead; the absence follows only as "none outside them".
         ProveAnswer::Unknown => format!(
-            "  answer:   unknown — blocked by: {}; any of these could be a reachable {filtered}, \
+            "  answer:   unknown — blocked by: {}; any of these could be or hide a reachable {filtered}; \
              none was found outside them ({STATIC_LABEL})",
             named_kinds(&kinds, 3)
         ),

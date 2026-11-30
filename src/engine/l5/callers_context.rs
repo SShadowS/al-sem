@@ -2849,10 +2849,8 @@ fn found_among_line(a: &CallersAnswer) -> String {
             _ => format!("{k} {n}"),
         })
         .collect();
-    format!(
-        "{label}: unknown — {found}; unknown because of {}",
-        why.join(", ")
-    )
+    // ENG-251: the blockers lead; what was (not) found among the callers follows.
+    format!("{label}: unknown because of {}; {found}", why.join(", "))
 }
 
 /// prove's human answer for a callers' context question.
@@ -2877,16 +2875,17 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
         // evidence.
         ProveAnswer::Unknown if candidates > 0 => {
             let hubs = candidate_hubs(a, 3);
+            // ENG-251: the blocker (the hub) leads.
             format!(
-                "  answer:   unknown — no {} without a hub was established in the analyzed graph; \
-                 {} a hub{}",
-                population(q),
+                "  answer:   unknown — blocked by: {} a hub{}; no {} without a hub was established in \
+                 the analyzed graph",
                 plural(candidates, "candidate passes", "candidates pass"),
                 if hubs.is_empty() {
                     String::new()
                 } else {
                     format!(" ({})", hubs.join(", "))
-                }
+                },
+                population(q)
             )
         }
         // ENG-251: the blockers lead, and the line never says "no … was found" (read as "all clear").

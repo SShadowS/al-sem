@@ -2132,9 +2132,9 @@ fn prove_states_coverage_assumptions_and_limits() {
     // (a reader skimming the line took it for "all clear" while the blocker could be the effect).
     assert!(
         unknown.contains("\nanswer: unknown — blocked by: ")
-            && unknown.contains("; any of these could be a matching effect\n")
+            && unknown.contains("; any of these could be or hide a matching effect\n")
             && unknown.contains(
-                ", any of which could be a matching effect; none was found outside them\n"
+                ", any of which could be or hide a matching effect; none was found outside them\n"
             ),
         "{unknown}"
     );

@@ -874,7 +874,10 @@ fn a_hub_witness_is_a_candidate_never_an_established_witness() {
     );
     assert!(human.contains("    [via-hub] pending-write: "), "{human}");
     assert!(
-        human.contains("without a hub was established in the analyzed graph")
+        // ENG-251: the blocker (the hub) leads.
+        human.contains("\nanswer: unknown — blocked by: ")
+            && human
+                .contains("; no pending write without a hub was established in the analyzed graph")
             && human.contains("[hub Codeunit.Run of a variable at ws:src/C.al:"),
         "{human}"
     );

@@ -15,17 +15,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while its blocker (a write through a RecordRef on a table the engine cannot name) could be exactly that write.
 - **Now** every human `unknown` with blockers leads with them, and the absence follows only as "none was found
   outside them":
-  - `prove` (existing effects): `answer: unknown — blocked by: <kinds>; any of these could be a matching effect` and
-    `plain reading: unknown because of <kinds>, any of which could be a matching effect; none was found outside them`
-    (with evidence: `…; matching effects exist, none established on every success path`, unchanged in meaning).
+  - `prove` (existing effects): `answer: unknown — blocked by: <kinds>; any of these could be or hide a matching
+    effect` and `plain reading: unknown because of <kinds>, any of which could be or hide a matching effect; none was
+    found outside them` ("or hide": a coverage gap or a cap is not itself an effect, but it can hide one). With
+    evidence: `…; matching effects exist, none established on every success path`, unchanged in meaning.
   - The two order questions (commit between A and B, a filtered reachable site): the same order.
   - The callers' context questions: `answer: unknown — blocked by: <kinds>; any of these could hide a pending write`
     (an intercepting caller, a non-interactive route), and the plain reading likewise; the three "no … was found in
-    the analyzed callers" phrasings are gone.
-  - The MCP tool description says what `unknown — blocked by: …` means.
+    the analyzed callers" phrasings are gone. When only candidates over a hub were found: `unknown — blocked by: N
+    candidates pass a hub (…); no … without a hub was established in the analyzed graph`. explain's callers' context
+    lines: `<question>: unknown because of <blockers>; none found among N analyzed direct callers`.
+  - The MCP `alsem_prove` tool description and the server's word list say what `unknown — blocked by: …` means:
+    a blocker could be or hide the effect, or the effects found do not hold on every success path.
 - **Not moved:** the JSON (answer, blockers, every field), so no outside reader that parses JSON changes. A reader
   that matches the human text `unknown (blocked by:` must match `unknown — blocked by:`.
-- **Tests:** `output_invariants::*` pins the contract (an `unknown` with blockers leads with them and never says "no
+- **Tests:** `output_invariants::prove_states_coverage_assumptions_and_limits` pins the contract (an `unknown` with blockers leads with them and never says "no
   matching effect was found"), the callers' context unit test pins its two lines, three dataset-operation prefixes and
   the MCP description phrase follow. Goldens: three human prove goldens (two regenerated, one hand-maintained, its
   edit log extended).
