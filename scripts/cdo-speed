@@ -109,8 +109,9 @@ row on its passes' mean, as its other ratios), is judged so; any other CLOCK row
 keeps its CPU and wall failures and says why. A count whose counters did not run for
 the call's CPU seconds (`covers`) is recorded (`covered: false`, its counts kept) but
 gives no instruction count (TLS-130), so no clock and no label. A count that may be
-partial (a PMU `<not counted>`, or a kind's exact running share, perf -v's running
-over enabled ns, under 1 - COUNT_SKEW summed over the PMUs: `partial_count`, TLS-143)
+partial (a PMU `<not counted>`, or a kind's running ns summed over the PMUs more
+than COUNT_SKEW_NS short of its largest enabled ns, perf -v: `partial_count`,
+TLS-143)
 still gives an instruction ratio, but its row is not judged on it (TLS-130 reviews
 r2-r4). The verdict lists every row judged on instructions with the
 CPU (and wall) ratio it did not judge (`JUDGED ON INSTRUCTIONS`), and speed.json has
@@ -1228,16 +1229,20 @@ def perf_parse(text, events=None):
     return counts, running, enabled
 
 
-# ⟨TLS-143⟩ How far a whole count's exact running share (`running_share`) may
-# fall under 1: the attach and stop skew between a PMU's enabled and running
-# clocks. Measured 0 (TLS-143 probe, server1, perf 7.0.14, 2026-11-30;
-# /work/.al-sem/tools-notes/tls143/run-20261130): 20 counts through cdo-speed's
-# own attach and stop (`Server.instr_start`/`instr_stop`) of 6 threads moving
-# between a P-core and two E-cores, 80-209 s CPU each: every exact share was 1
-# (one 1.00000002), while the CSV's % summed to 99 in all 20. Each count was
-# the workload's known instructions + 2-3 ppm (its sleep calls), as launched
-# under unpinned perf (+ 4 ppm, with the process's start-up).
-COUNT_SKEW = 0
+# ⟨TLS-143⟩ How far a whole count's running ns, summed over the PMUs, may fall
+# short of its largest enabled ns (`partial_count`): the PMUs' enabled clocks
+# start and stop a few microseconds apart, whatever the call's length. From
+# the TLS-143 probe (server1, perf 7.0.14, 2026-11-30;
+# /work/.al-sem/tools-notes/tls143/run-20261130 and run-20261130-armc): 30
+# counts through cdo-speed's own attach and stop (`Server.instr_start`/
+# `instr_stop`) of 6 threads moving between a P-core and two E-cores, 80-222 s
+# CPU each. Each was the workload's known instructions + 2-3 ppm (its sleep
+# calls), as launched under unpinned perf (+ 4-5 ppm, with the process's
+# start-up). 28 had equal enabled times on both PMUs and a gap of 0; two had
+# enabled times 4576 ns apart (gap 0) and 8948 ns apart (gap 8948 ns, which an
+# allowance of 0 refuses). The CSV's % summed to 99 in all 30. 100 us is about
+# 11 times the largest gap seen; a preempted group's gap was 30-91 s.
+COUNT_SKEW_NS = 100_000
 
 
 def running_share(parsed, kind):
@@ -1254,14 +1259,23 @@ def running_share(parsed, kind):
 def partial_count(parsed):
     """⟨TLS-130 review r2⟩ Why a parsed count (`perf_parse`) may be partial, or
     None when it is whole. Partial: a PMU's events read `<not counted>` (0 ns),
-    or a kind's running share summed over the PMUs is under 1 (review r3, sol:
-    no allowance beyond COUNT_SKEW, the measured skew).
-    ⟨TLS-143⟩ The share is exact (`running_share`, perf -v's ns). TLS-130 summed
-    the CSV's running %, which perf cuts to a whole percent per PMU, so a whole
-    count read 99: in 9 gate runs (2026-11-27 to 11-30) 442 of 720 counted
-    calls (61 %) read under 100, every one at exactly 99, and ENG-246's
-    warm-up build lost its judgment on instructions (x0.9953) to it. A count
-    without perf -v's enabled times is partial. Taking a count as partial only
+    or a kind's running ns summed over the PMUs falls more than COUNT_SKEW_NS
+    short of its largest enabled ns (perf -v; review r3, sol: no allowance
+    beyond the measured skew). Each attached task's events are enabled on
+    every PMU while it runs and run on one of them, so a whole count's running
+    time, summed, reaches each PMU's enabled time.
+    ⟨TLS-143⟩ TLS-130 summed the CSV's running %, which perf cuts to a whole
+    percent per PMU, so a whole count read 99: in 9 gate runs (2026-11-27 to
+    11-30) 442 of 720 counted calls (61 %) read under 100, every one at exactly
+    99, and ENG-246's warm-up build lost its judgment on instructions (x0.9953)
+    to it.
+    ⟨TLS-173⟩ The shares' sum is no check: when a CPU-wide pinned rival took
+    the counters part-way (TLS-143 probe), our group's enabled time stopped
+    with its running time on one PMU, and the shares still summed to
+    0.994-1.022 while the count lost 41-64 %. The running time then fell 30-91
+    s short of the other PMU's enabled time, which this check refuses; all 30
+    undisturbed counts fell at most 8948 ns short. A count without perf -v's
+    enabled times is partial. Taking a count as partial only
     withholds a judgment on instructions, never hides a failure, while an
     allowance let a really partial 80 + 19 count waive one. A pinned group that fails after its
     tasks ran on that PMU reads exactly like a PMU they never ran on, so a
@@ -1269,7 +1283,7 @@ def partial_count(parsed):
     an instruction count (an advisory ratio), but a CLOCK row with one is never
     judged on it (`clock_judgment`, TLS-168). Two sides whose counted PMUs differ
     are covered too: one of them has a `<not counted>` PMU."""
-    counts, running, _ = parsed
+    counts, running, enabled = parsed
     lost = sorted({event_pmu(e) for e in counts if running[e] == 0})
     if lost:
         return f"{', '.join(p or 'cpu' for p in lost)} not counted"
@@ -1277,9 +1291,11 @@ def partial_count(parsed):
         share = running_share(parsed, kind)
         if share is None:
             return f"{kind}: no enabled time (perf -v)"
-        if share < 1 - COUNT_SKEW:
-            return (f"{kind} ran {share * 100:.4f} % of its enabled time summed over "
-                    "the PMUs")
+        events = [e for e in running if event_kind(e) == kind]
+        gap = max(enabled[e] for e in events) - sum(running[e] for e in events)
+        if gap > COUNT_SKEW_NS:
+            return (f"{kind} ran {gap / 1e6:.3f} ms less than its largest enabled time "
+                    f"over the PMUs (running share {share * 100:.4f} %)")
     return None
 
 
@@ -1737,8 +1753,8 @@ def timed_call(server, side, cid, tool, args, rnd, warm_pass, tag, records):
 #   two-sided 2 % band refused all 8 of those calls.
 # Coverage is one of three checks on a count: a judgment on instructions
 # (`clock_judgment`) also needs both sides' counts whole (`partial_count`: no
-# PMU `<not counted>`, and each kind's exact running share, perf -v's running
-# over enabled ns, at 1; TLS-130, TLS-143).
+# PMU `<not counted>`, and each kind's running ns summed over the PMUs within
+# COUNT_SKEW_NS of its largest enabled ns, perf -v; TLS-130, TLS-143).
 # A running time above CPU x COVER_CAP + COVER_ABS is no loss but is odd (perf
 # counting something /proc does not): no count either. The cap is x1.10, about
 # four times the largest excess seen on CDO. An uncovered count gives no
@@ -1748,11 +1764,21 @@ def timed_call(server, side, cid, tool, args, rnd, warm_pass, tag, records):
 # never got its counters is refused by `perf_parse` (100.00 %, enabled 0), and
 # a PMU whose events read `<not counted>` makes the count partial
 # (`partial_count`), whether its tasks never ran there or its group failed.
-# ⟨TLS-143⟩ Measured on server1 with real perf through this attach (6 threads
-# moving between P- and E-cores, 20 counts): every count was the workload's
-# known instructions + 2-3 ppm, at exact share 1. A pinned group that fails
-# part-way through a call (a CPU-wide pinned rival taking the counters) is
-# probed in TLS-173, which needs CPU-wide perf access.
+# ⟨TLS-143, TLS-173⟩ Measured on server1 with real perf through this attach
+# (6 threads moving between P- and E-cores; /work/.al-sem/tools-notes/tls143,
+# run-20261130-armc): 30 counts with nothing competing were the workload's
+# known instructions + 2-3 ppm, their running time within COUNT_SKEW_NS of
+# their enabled time. In 10 counts a CPU-wide pinned rival took the counters
+# part-way (for 3 s or 0.3 s): our pinned group then stayed off for the rest
+# of the call, losing 41-64 % of its instructions whatever the rival's hold,
+# with no `<not counted>` row. Its enabled time stopped with its running time
+# on one PMU, so the PMUs' shares still summed to 0.994-1.022; its running
+# time fell 30-91 s short of the other PMU's enabled time, which
+# `partial_count` refuses, and read 0.57-0.66 of the call's CPU, which
+# `covers` refuses: both refused all 10. What `covers` guarantees: a counted
+# call lost at most COVER_REL of its CPU seconds + COVER_ABS of counting.
+# `partial_count` adds: no PMU's counting stopped more than COUNT_SKEW_NS
+# before another PMU's enabled time did.
 COVER_REL = 0.02
 COVER_ABS = 0.05
 COVER_CAP = 1.10

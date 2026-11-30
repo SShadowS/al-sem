@@ -5314,12 +5314,15 @@ fn speed_a_clock_row_is_judged_on_instructions() {
     let call = records.iter().any(|r| {
         r["total"] != true && r["side"] == "head" && r["round"] != 0 && r["partial"].is_string()
     });
-    // The joined reason: "head round-total r<k>: <call>: instructions ran 89.0000 % ..."
-    // (TLS-143: the exact share).
+    // The joined reason: "head round-total r<k>: <call>: instructions ran <n> ms
+    // less than its largest enabled time over the PMUs (running share 89.0000 %)"
+    // (TLS-143: perf -v's exact ns).
     let total = json["rows"].as_array().unwrap().iter().any(|r| {
         r["call"] == "round-total"
             && r["partial"].as_str().is_some_and(|p| {
-                p.contains("head round-total r") && p.contains(": instructions ran 89.0000 %")
+                p.contains("head round-total r")
+                    && p.contains(": instructions ran ")
+                    && p.contains("(running share 89.0000 %)")
             })
     });
     let row = json["rows"]
@@ -5482,10 +5485,13 @@ fn speed_clock_judgment_takes_no_cpi_excess() {
 /// rounds judged (control); a partial count in round 1 (over the CPU limit) or
 /// round 2 (under it) keeps the row's limits. `partial_count` itself: a hybrid
 /// split and a plain 100 % are whole; a `<not counted>` PMU, 80 + 19 and a
-/// plain 97.8 % are partial. TLS-143: the shares are perf -v's exact ns, so the
-/// real `true` rows that perf's CSV cut to 93 + 6 are whole with their -v lines
-/// and partial without them; the limit is exactly 1 - COUNT_SKEW (one ns under
-/// it partial). The end-to-end path
+/// plain 97.8 % are partial. TLS-143: perf -v's exact ns decide, so the real
+/// `true` rows that perf's CSV cut to 93 + 6 are whole with their -v lines and
+/// partial without them; a gap of COUNT_SKEW_NS between the summed running time
+/// and the largest enabled time is whole, one ns more partial; the probe's real
+/// A9 count (enabled times 8948 ns apart) is whole. TLS-173: the probe's real
+/// preempted count (shares summing to 1.002, 61 % lost) reads partial and
+/// uncovered. The end-to-end path
 /// (a stub run's verdict and speed.json) is pinned in
 /// `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall` and
 /// `speed_a_clock_row_is_judged_on_instructions`.
@@ -5498,9 +5504,14 @@ fn speed_clock_judgment_takes_no_cpi_excess() {
 /// r2 (head): the row does not say why (no `partial`)" (red); its running-%
 /// arm off (`total < 0`) -> "Fable r2: the row does not say why" (red);
 /// `judge`'s coverage arm off -> "Fable r3 (head not covered): the row does not
-/// say why" (red). Each restored, green. TLS-143 (2026-11-30): the exact-share
-/// check off (`share < 0`) -> "Fable r2: the row does not say why (no
-/// `partial`)" (red); restored, green.
+/// say why" (red). Each restored, green. TLS-143 and TLS-173 (2026-11-30):
+/// `partial_count`'s gap check off -> "Fable r2: the row does not say why (no
+/// `partial`)" (red); `COUNT_SKEW_NS = 0` -> "the probe's whole A9 count read
+/// partial: instructions ran 0.009 ms less than its largest enabled time"
+/// (red); the allowance doubled (`gap > 2 * COUNT_SKEW_NS`) -> "a gap 1 ns over
+/// COUNT_SKEW_NS (100000) read whole" (red); `covers` passing any running time
+/// under 0.7 of the CPU (arm C's shape only) -> "covers: arm C's preempted count
+/// covered its call" (red). Each restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_a_partial_count_is_never_judged_on_instructions() {
@@ -5634,27 +5645,69 @@ exact = ("cpu_core/instructions/u: 145690 2764119 2590713\n"
          "cpu_core/cycles/u: 362574 2764119 2590713\n"
          "cpu_atom/instructions/u: 0 2764119 173406\n"
          "cpu_atom/cycles/u: 0 2764119 173406\n") + cut
-plain = ("instructions:u: 10 {e} 500\ncycles:u: 20 {e} 500\n"
-         "10,,instructions:u,500,{p},,\n20,,cycles:u,500,{p},,\n")
+plain = ("instructions:u: 10 {e} {r}\ncycles:u: 20 {e} {r}\n"
+         "10,,instructions:u,{r},{p},,\n20,,cycles:u,{r},{p},,\n")
 for name, text, events, whole in [
     ("hybrid split", csv(1e9, 2e9, 1e9, "whole"), E, True),
-    ("plain 100 %", plain.format(e=500, p="100.00"), m.PLAIN_EVENTS, True),
+    ("plain 100 %", plain.format(e=500, r=500, p="100.00"), m.PLAIN_EVENTS, True),
     ("a PMU not counted", csv(1e9, 2e9, 1e9, "atom lost"), E, False),
     ("80 + 19 (review r3)", csv(1e9, 2e9, 1e9, "short"), E, False),
     ("the real `true`, cut to 93 + 6 by perf's CSV, exact by -v", exact, E, True),
     ("the same without perf -v's enabled times", cut, E, False),
-    ("plain 97.8 %", plain.format(e=511, p="97.00"), m.PLAIN_EVENTS, False),
+    ("plain 97.8 %", plain.format(e=511000000, r=500000000, p="97.00"), m.PLAIN_EVENTS,
+     False),
 ]:
     if (m.partial_count(parsed(text, events)) is None) != whole:
         sys.exit(f"partial_count: {name} read {'partial' if whole else 'whole'}")
-# One unit under the limit is partial, and the limit itself whole (COUNT_SKEW).
-at = lambda run: ("instructions:u: 10 1000000 {r}\ncycles:u: 20 1000000 {r}\n"
-                  "10,,instructions:u,{r},{p},,\n20,,cycles:u,{r},{p},,\n").format(
-                      r=run, p=f"{100 * run // 1000000}.00")
-edge = round(1e6 * (1 - m.COUNT_SKEW))
-if m.partial_count(parsed(at(edge), m.PLAIN_EVENTS)) is not None or \
-        m.partial_count(parsed(at(edge - 1), m.PLAIN_EVENTS)) is None:
-    sys.exit(f"partial_count: not exactly at 1 - COUNT_SKEW ({m.COUNT_SKEW})")
+
+# TLS-143: the allowance is COUNT_SKEW_NS of running time, summed over the
+# PMUs, short of the largest enabled time: at it whole, one ns over partial.
+def gap_text(gap, ena=10**9, core=600000000):
+    out = ""
+    for pmu, run in (("cpu_core", core), ("cpu_atom", ena - gap - core)):
+        p = f"{100 * run // ena}.00"
+        out += (f"{pmu}/instructions/u: 7 {ena} {run}\n{pmu}/cycles/u: 9 {ena} {run}\n"
+                f"7,,{pmu}/instructions/u,{run},{p},,\n9,,{pmu}/cycles/u,{run},{p},,\n")
+    return out
+if m.partial_count(parsed(gap_text(m.COUNT_SKEW_NS))) is not None:
+    sys.exit(f"partial_count: a gap of COUNT_SKEW_NS ({m.COUNT_SKEW_NS} ns) read partial")
+if m.partial_count(parsed(gap_text(m.COUNT_SKEW_NS + 1))) is None:
+    sys.exit(f"partial_count: a gap 1 ns over COUNT_SKEW_NS ({m.COUNT_SKEW_NS}) read whole")
+
+# The probe's counts (TLS-143, run-20261130-armc, real perf -v output). A9, no
+# rival: cpu_core's enabled time 8948 ns under cpu_atom's, the running time
+# summed equal to cpu_core's: whole within the allowance.
+a9 = ("cpu_core/instructions/u: 208732742221 188146250977 95426192356\n"
+      "cpu_core/cycles/u: 171229871256 188146250977 95426192356\n"
+      "cpu_atom/instructions/u: 91268134207 188146259925 92720058621\n"
+      "cpu_atom/cycles/u: 109597997538 188146259925 92720058621\n"
+      "208732742221,,cpu_core/instructions/u,95426192356,50.00,,\n"
+      "171229871256,,cpu_core/cycles/u,95426192356,50.00,,\n"
+      "91268134207,,cpu_atom/instructions/u,92720058621,49.00,,\n"
+      "109597997538,,cpu_atom/cycles/u,92720058621,49.00,,\n")
+if m.partial_count(parsed(a9)) is not None:
+    sys.exit(f"partial_count: the probe's whole A9 count read partial: "
+             f"{m.partial_count(parsed(a9))}")
+# TLS-173, C-long run 3: a CPU-wide pinned rival took the counters at 7.1 s of
+# a 209.38 s CPU call; cpu_core's group stopped (enabled 28.0 s), cpu_atom's
+# ran on (211 s). The shares sum to 1.002, as a whole count's; the count lost
+# 61 %. It must read partial AND uncovered, so it is never judged on
+# instructions (`clock_judgment`).
+armc = ("cpu_core/instructions/u: 28018691660 27986858720 13795587456\n"
+        "cpu_core/cycles/u: 22763696214 27986858720 13795587456\n"
+        "cpu_atom/instructions/u: 87753461543 210928124976 107405329378\n"
+        "cpu_atom/cycles/u: 105376388848 210928124976 107405329378\n"
+        "28018691660,,cpu_core/instructions/u,13795587456,49.00,,\n"
+        "22763696214,,cpu_core/cycles/u,13795587456,49.00,,\n"
+        "87753461543,,cpu_atom/instructions/u,107405329378,50.00,,\n"
+        "105376388848,,cpu_atom/cycles/u,107405329378,50.00,,\n")
+pc = parsed(armc)
+if not m.running_share(pc, "instructions") >= 1:
+    sys.exit("precondition: arm C's shares sum to 1 or more")
+if m.partial_count(pc) is None:
+    sys.exit("partial_count: arm C's preempted count read whole")
+if m.covers(m.kind_total(pc[1], "instructions") / 1e9, 209.38):
+    sys.exit("covers: arm C's preempted count covered its call")
 print("ok")
 "#;
     let out = crate::clean_env::command("python3")

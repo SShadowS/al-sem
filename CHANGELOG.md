@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed (TLS-143: cdo-speed reads a count's running share exactly, not as perf's rounded %)
+### Fixed (TLS-143, TLS-173: cdo-speed judges a count whole from perf -v's exact times, not perf's rounded %)
 
 - **The failure.** ENG-246's landing (2026-11-30) failed its speed check:
   - the warm-up build read CPU x1.39 under CLOCK x0.679;
@@ -25,22 +25,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The fix.**
   - cdo-speed now runs perf with `-v`, which prints each event's exact enabled and running
     nanoseconds into the same output file.
-  - `partial_count` sums each PMU's running ÷ enabled time exactly (`running_share`). It takes
-    a count as partial only when that sum falls under 1 − `COUNT_SKEW`.
+  - `partial_count` takes a count as partial when a kind's running time, summed over the
+    PMUs, falls more than `COUNT_SKEW_NS` (100 µs) short of its largest enabled time. Each
+    attached task's events are enabled on every PMU while it runs and run on one of them, so
+    a whole count's summed running time reaches each PMU's enabled time.
   - A count without `-v`'s times is partial. A `-v` line that disagrees with its CSV row, or
     comes twice, is no count.
-  - `running_pct` in speed.json is now the exact sum.
-- **The skew.** `COUNT_SKEW` is 0, measured. The TLS-143 probe ran on server1 (perf 7.0.14,
-  2026-11-30; `/work/.al-sem/tools-notes/tls143/`):
+  - `running_pct` in speed.json is now the exact sum of the shares (running ÷ enabled).
+- **The probe** (TLS-143 and TLS-173; server1, perf 7.0.14, 2026-11-30). Scripts and results
+  are in `/work/.al-sem/tools-notes/tls143/` (`wl.c`, `probe.py`, `run-probe.sh`,
+  `run-20261130*`).
   - **The workload:** 6 threads moving between a P-core and two E-cores, counted through
-    cdo-speed's own attach and stop.
-  - **The shares:** in all 20 counts (80-209 s CPU each), both PMUs' enabled times were equal
-    and the exact share was 1 (once 1.00000002). The CSV's % summed to 99 in every one.
-  - **The counts:** each was the workload's known instruction count + 2-3 ppm (its sleep
-    calls), matching the same workload launched under unpinned perf (+ 4 ppm, with start-up).
-  - **The case with a pinned rival** (a CPU-wide pinned group taking the counters part-way
-    through a call, Fable's TLS-130 r3 case) is probed in TLS-173. It needs CPU-wide perf
-    access, which this container does not grant.
+    cdo-speed's own attach and stop. Its instruction count is known in advance.
+  - **Undisturbed (30 counts, 80-222 s CPU each):** each count was the known instruction
+    count + 2-3 ppm (its sleep calls), matching the workload launched under unpinned perf
+    (+ 4-5 ppm, with start-up). The CSV's % summed to 99 in all 30.
+  - **The gap:** 28 had equal enabled times on both PMUs and a gap of 0. Two had enabled
+    times 4,576 ns and 8,948 ns apart; the second left a gap of 8,948 ns, which an allowance
+    of 0 refuses. `COUNT_SKEW_NS` is 100 µs, about 11 times the largest gap seen.
+  - **A pinned rival taking the counters part-way** (Fable's TLS-130 r3 case; 10 counts, a
+    CPU-wide pinned group for 3 s or 0.3 s):
+    - our pinned group stayed off for the rest of the call and lost 41-64 % of its
+      instructions, whatever the rival's hold, with no `<not counted>` row;
+    - its enabled time stopped with its running time on one PMU, so the shares still summed
+      to 0.994-1.022, and 3 of 10 read whole by the share sum;
+    - its running time fell 30-91 s short of the other PMU's enabled time, which
+      `partial_count` refuses;
+    - it ran for 0.57-0.66 of the call's CPU, which `covers` refuses;
+    - both checks refused all 10.
+  - **What the checks guarantee.** `covers`: a counted call lost at most 2 % of its CPU
+    seconds + 50 ms of counting. `partial_count`: no PMU's counting stopped more than 100 µs
+    before another PMU's enabled time did.
 - **The real-perf test's skip.** `speed_counts_instructions_with_the_real_perf` now skips only
   when every call's attach timed out (no FIFO or ack in time, no stop in time). A perf that
   ended early fails it (Fable, TLS-130 r5).
