@@ -745,6 +745,34 @@ codeunit 50642 "R Temp Member"
     end;
 }
 
+// Fable r4 S1: a record operation on `this.Rec` is the global's: "R Other"'s OnInsert (its write into "R Log"),
+// never the run record's subscriber (its write into "R Sub Log"); with a temporary global too.
+codeunit 50644 "R This Op"
+{
+    TableNo = "R Main";
+
+    var
+        Rec: Record "R Other";
+
+    trigger OnRun()
+    begin
+        this.Rec.Insert(true);
+    end;
+}
+
+codeunit 50645 "R This Temp Op"
+{
+    TableNo = "R Main";
+
+    var
+        Rec: Record "R Other" temporary;
+
+    trigger OnRun()
+    begin
+        this.Rec.Insert(true);
+    end;
+}
+
 codeunit 50643 "R Sub"
 {
     [EventSubscriber(ObjectType::Table, Database::"R Main", 'OnAfterInsertEvent', '', false, false)]
@@ -814,6 +842,18 @@ fn a_tableno_on_run_rec_is_the_run_record_beside_a_global_rec() {
         j.contains("R Sub Log"),
         "the subscriber's insert stays:\n{j}"
     );
+    // Fable r4 S1: a record operation on `this.Rec` is the global's.
+    for routine in ["R This Op.OnRun", "R This Temp Op.OnRun"] {
+        let j = effects(routine);
+        assert!(
+            j.contains("R Log"),
+            "{routine}: R Other's OnInsert runs:\n{j}"
+        );
+        assert!(
+            !j.contains("R Sub Log"),
+            "{routine}: not the run record's subscriber:\n{j}"
+        );
+    }
 }
 
 const RULES_SOURCE: &str = r#"table 50620 "H Other"

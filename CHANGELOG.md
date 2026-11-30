@@ -177,14 +177,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and a `Rec` declared there is just a variable. In `OnRun` a global named `Rec` is hidden by the run record for
     the plain name (`ir_walk::routine_globals`, the one view every resolver lookup of a routine's names takes):
     `Rec.X` and bare record methods, an argument `Take(Rec)` and its overload, the table-event temp guard, and the
-    capability pass's variables (`Rec.FieldError`). `this.Rec` still names the global (alc 18.0.41;
-    `ir_walk::this_globals`, which every `this.` lookup takes). Before, the global won for the plain name too: a
-    false trigger edge and write to its table, the wrong overload, or a lost subscriber edge. The model's record
-    rows are keyed by name, so its `this.Rec` there is left unresolved: ENG-248. The only r0 routine of that kind is
-    `CallOther`, which declares its own `Rec`, so no golden shows either change.
+    capability pass's variables (`Rec.FieldError`). In the resolver `this.Rec` still names the global (alc 18.0.41;
+    `ir_walk::this_globals`, which every `this.` lookup takes, a record operation `this.Rec.Insert()` included).
+    Before, the global won for the plain name too: a false trigger edge and write to its table, the wrong overload,
+    or a lost subscriber edge. The model's record rows are keyed by name, so its `this.Rec` there is bound to the
+    run record (a record operation; a RecordRef holder is left unresolved), as before ENG-246: ENG-248. The only r0
+    routine of that kind is `CallOther`, which declares its own `Rec`, so no golden shows either change.
     `tests/cli/cli_eng246_framework_names.rs` pins the `OnRun` binding (query effects of a bare `Insert`,
-    `Rec.Insert`, `Take(Rec)`, `Take(this.Rec)`, `this.Rec.Work()` on a codeunit global, and a subscriber that exits
-    on a temporary record beside a temporary global `Rec`; `prove throws-error` of `Rec.FieldError`); the "no row in
+    `Rec.Insert`, `Take(Rec)`, `Take(this.Rec)`, `this.Rec.Work()` on a codeunit global, `this.Rec.Insert(true)` on a
+    plain and on a temporary global, and a subscriber that exits on a temporary record beside a temporary global
+    `Rec`; `prove throws-error` of `Rec.FieldError`); the "no row in
     the other routines" half is pinned by the `ir_walk` unit test
     `a_shadowed_implicit_rec_keeps_a_row_only_where_it_exists`.
   - A variable named `Rec` in an object with no implicit record (a global in a page without `SourceTable`, a
