@@ -451,7 +451,7 @@ pub(crate) fn record_op_globals<'a>(
         id = *inner;
     }
     let this_member = matches!(&file.ir.expr(id).kind, ExprKind::Member { object, .. }
-        if matches!(&file.ir.expr(*object).kind, ExprKind::Identifier(t) if t.eq_ignore_ascii_case("this")));
+        if matches!(&file.ir.expr(*object).kind, ExprKind::Identifier(t) if t.eq_fold_identifier("this")));
     if this_member {
         this_globals(file, routine, seen)
     } else {
@@ -4725,7 +4725,7 @@ pub fn ir_variables(
     out.extend(
         ir_object_globals(file, object_idx, &cols, source_unit_id)
             .into_iter()
-            .filter(|g| !emitted.contains(&g.name) && !(hide_rec && g.name == "rec")),
+            .filter(|g| !(emitted.contains(&g.name) || (hide_rec && g.name == "rec"))),
     );
 
     out

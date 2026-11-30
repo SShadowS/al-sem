@@ -411,7 +411,7 @@ fn field_enum(cx: &ClosedEnumCx, object: ExprId, member: &str) -> Option<ObjectN
     let ReceiverType::Record { table: Some(table) } = infer_receiver_type(
         &receiver_lc,
         cx.routine,
-        &cx.globals,
+        cx.globals,
         cx.from_object,
         cx.graph,
         cx.index,
@@ -564,7 +564,7 @@ fn unique_enum(cx: &ClosedEnumCx, from: &ObjectNodeId, r: &ObjectRef) -> Option<
 /// it (`receiver::extension_base_object`). An extension whose base cannot be
 /// resolved counts as shadowing every name: its inherited scope is unknown.
 fn in_scope(cx: &ClosedEnumCx, name_lc: &str) -> bool {
-    name_shadows_bare_call(cx.routine, &cx.globals, name_lc)
+    name_shadows_bare_call(cx.routine, cx.globals, name_lc)
         || match extension_base_object(cx.from_object, cx.graph, cx.index) {
             None => false,
             Some(None) => true,
@@ -589,7 +589,7 @@ pub(super) fn unparen(ir: &Ir, mut e: ExprId) -> ExprId {
 /// declarations conflict (`#if` arms with different types, a return name that
 /// clashes with a parameter or local: `MalformedDuplicate`).
 fn declared_type<'a>(cx: &ClosedEnumCx<'a>, name_lc: &str) -> Option<&'a str> {
-    match caller_scope_symbol(name_lc, cx.routine, &cx.globals) {
+    match caller_scope_symbol(name_lc, cx.routine, cx.globals) {
         CallerScopeSymbol::Found(ty) => ty,
         _ => None,
     }

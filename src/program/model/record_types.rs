@@ -476,7 +476,7 @@ pub fn resolve_routine_record_types(
                 continue;
             }
             let name = op.record_variable_name.fold_identifier();
-            if !implicit_names.contains(&name) && !(name == "xrec" && !xrec_declared) {
+            if !implicit_names.contains(&name) && (name != "xrec" || xrec_declared) {
                 continue;
             }
             op.table_id = Some(own_id.clone());
