@@ -63,6 +63,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wall_time`; restored, green. The waiver rule is still pinned: `cpu_advisory`'s `cr < 1`
   condition dropped -> "mixed passes: the build was waived" (red); restored, green.
 
+### Added (ENG-232: the BC probe pack's P1 probes, and how to run the pack)
+
+- **`tests/bc-probes/eng232-p1`**: one AL test app (alc 18.0.41 clean, no dependencies; 87 tests), run twice on
+  BC 28.4 on the Linux sidecar with identical results. `RESULTS.tsv` holds every test's raw result and `MEASURED.md` what each means for
+  the engine. Commits are read back (a row that survives `asserterror`'s rollback, with a control), and the settings
+  are recorded as measured: the runner (bc-dev's, which ignores `TestPermissions`) isolates per codeunit, not per
+  test, and DisableWriteInsideTryFunctions is on.
+  - ENG-61: besides `Insert` and `LockTable`, `FindSet(true)`, setting `ReadIsolation` to UpdLock or
+    RepeatableRead (with or without a read), `IsolatedStorage.Set` and a Media import open a write transaction, and
+    a checked `Codeunit.Run` after each of them fails with "the transaction is stopped". The engine's pending-write
+    rule (`op_may_leave_write_pending`) counts only insert, modify, delete and lock, so after the others it answers
+    "runs". On a temporary record none of the locking shapes measured opens one, while the rule counts every `lock`
+    as pending, a temporary one too; ReadCommitted, ReadUncommitted, a plain read (of an empty table and of a
+    committed row), a Blob write and `Session.LogMessage` open none. The fixes are ENG-61's.
+  - ENG-59: a checked `Xmlport.Import` traps its errors (a trigger's, a value that does not convert, malformed
+    XML, a duplicate key, each measured in both forms) and commits on success like a checked run, static and
+    instance form alike. In a write
+    transaction the static form returns false without an error (only `OnInitXmlPort` runs, and the caller can still
+    commit its own write), while the instance form `X.Import()` raises the error. A checked export traps its errors,
+    is not refused under a pending write, and commits nothing. `currXMLport.Skip` drops its row, `Break` ends the
+    rows (`OnPostXmlPort` still runs), `Quit` ends the XMLport; none raises an error (measured in
+    `OnBeforeInsertRecord` of an import).
+  - ENG-74: the report's own `CurrReport.Skip`, `Break` and `Quit`, called directly or from a helper, end the
+    trigger they run in (and a helper's calling trigger) without an error, in every trigger measured; `Skip` on a
+    parent row also skips that row's nested items; `Break` ends the data item's rows for this pass, nested items
+    with them (a nested item broken on its own runs again for its parent's next row); `Quit` ends every later
+    trigger, `OnPostReport` included. Outside a running report all three raised an error on this image. A local or
+    parameter named `CurrReport` of a codeunit type with its own `Skip` shadows it: the call is then an ordinary
+    call and ends nothing, while the engine ends a path at any `CurrReport.Quit` by the name alone.
+- **`tests/bc-probes/eng232-currreport`**: a compile-only app (alc), one file per shape. A report global named
+  `CurrReport` is refused (AL0155), and `Skip`, `Break` and `Quit` are not callable on a local report variable of
+  that name (AL0161); a local or a parameter of a codeunit type with methods of those names compiles. So those calls
+  are the platform's only when `CurrReport` resolves to the report's own.
+- **`tests/bc-probes/README.md`**: the pack's layout, its apps, their test codeunits and the cards each settles, and
+  the steps to run an app on the sidecar (alc, bc-dev MCP publish and test run, `RESULTS.tsv`, the settings to
+  record, then remove the app). The runner is these steps rather than a script: the probes run through the bc-dev
+  MCP tools, which a script cannot call. Windows and online runs are ENG-234's, compared by diffing `RESULTS.tsv`.
+- No engine change; the suite does not build or run these apps.
+
 ### Fixed (TLS-167: the engine child exits without freeing its model, so a shutdown keeps its report)
 
 - **The failure.** The ENG-139 + TLS-166 landing's cdo-gate (2026-11-28) passed `output_cdo`'s
