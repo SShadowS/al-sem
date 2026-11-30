@@ -113,6 +113,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - With whole counts, a run failed "warm-tests: instructions x1.1104 … on a CLOCK x1.157
     row". With the fixed work it passed 4 of 4.
 
+### Changed (ENG-28: a finding's fingerprint no longer moves when an unrelated site is added above it; fingerprint release part 1)
+
+- **Re-baseline once.** This release moves fingerprints, on purpose and once: a `--baseline` file written before it
+  stops suppressing the findings whose fingerprint moved (they come back as new), so write the baseline again with
+  `--update-baseline` after upgrading. ENG-154 (part 2) and ENG-53a land in the same release, so it is one re-baseline
+  for all three.
+- **The failure.** A finding's `rootCauseKey` names its site by an ordinal in source order (`{routine}/op3`, `/cs1`,
+  `/loop0`, `/u0`; and rows minted on a call site, `/dataset{n}`, `/callresult`, `/fieldref`). The fingerprint hashed
+  that ordinal, so one record op added above a finding's op moved its fingerprint, and one record op added anywhere
+  above a call site moved every call-site finding below it (a call site's operation id is `op{op_count + i}`). A user's
+  baseline then stopped suppressing an unchanged finding, and engine changes that recorded one more op churned
+  baselines the same way (ENG-25's CDO triage: 139 findings at the same file, line and column with a new fingerprint).
+- **The fix (owner decision 2026-11-13, option 1: keyed by kind, receiver and nth; no loose fallback).** The internal
+  ids stay; the fingerprint maps each site id to a stable site key before hashing (`l5::stable_site`): a record op is
+  `op:{operation}:{receiver}#{n}`, another operation site `op:{kind}#{n}`, a call `cs:{callee}#{n}` (its operation id
+  `cso:{callee}#{n}`), a loop `loop:{type}#{n}`, an unreachable statement `u#{n}`, a row on a call site the call's key
+  plus `/callresult`, `/fieldref` or `/ds:{op}:{item}#{k}`. `n` counts per class over every model row of the routine
+  (`#if` arms, split declarations). The receiver is the variable it names (quoting, `this.`, parentheses and spacing
+  read the same; an array element is `[]`), never a position; the callee is the call as written, never the resolved
+  target (a resolution change must not move an unchanged finding); a keyword run (`Codeunit.Run`, `Page.RunModal`,
+  `Report.Execute`, `Xmlport.Import`, …) is keyed by its kind, method and target. No table is in any key. So a site's
+  key moves only when a site of its own class (same operation on the same receiver, same callee) is added above it.
+- **d22 and d57 tag their variable segment `var:`.** Their key put a variable name right after the routine id, so a
+  variable named like a site id (`op1`) was read as one; the new unmapped-site check caught it on a fixture.
+- **Never silent.** A site id the fingerprint cannot key is hashed as written, counted, and reported by `analyze` as a
+  `fingerprint` warning diagnostic (and a debug assertion in tests). Zero on every fixture and on CDO.
+- **CDO (pinned `bc3ccb18`, `cdo-before-after --census` master 79b20dc4 against 157103b3).** No finding added or
+  removed (2,138 primary, 31,244 all); no detector moved; no fingerprint shared before or after; call graph and census
+  unchanged. Fingerprints moved: 1,849 of 2,138 at the primary scope, 11,302 of 31,244 at all scopes. Each finding was
+  checked by its id against the census of master's internal keys: every moved fingerprint is a key carrying a site id
+  or a d22/d57 key, every kept one a key with none (0 unexpected). Loose fingerprints: byte-identical in every golden.
+- **Tests.** `l5::stable_site`'s unit tests (the owner's rule, a call's keys under a record op added above, `#if` rows
+  counted together, rows on a call site, keyword runs, escaping, no two sites sharing a key; 6 red proofs) and
+  `tests/cli/cli_eng28_stable_site_key.rs` (an unrelated op above keeps every d1 fingerprint and the baseline's
+  suppression; a same-class op above still moves it; red proof with site ids left raw). Goldens re-minted together
+  (licensed): every change is a strict fingerprint value or d22/d57's `var:` tag; the ids-parent record re-minted at
+  `79b20dc41+ENG-28` (no stable id moved); the committed d8 baseline's fingerprint updated.
+
 ### Fixed (TLS-171: cdo-speed's stub tests read the CPU the stub declares, not /proc's)
 
 - **The failure.** `gate_scripts::speed_cpu_advisory_scales_user_time_only_and_by_size`
