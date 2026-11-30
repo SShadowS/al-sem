@@ -218,8 +218,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   codeunit-typed local `Rec` (no record receiver), a local `Rec` on a temporary page (d33, table-event edges).
   No reachable shape: the resolver's singletons. Each fix has a red proof (the name match restored, the row
   fails); logs in the task notes.
-- **CDO (pinned `bc3ccb18`, `cdo-before-after --census`, master 3cef9f61 (ENG-179 landed) against 80368a50, every
-  Fable r1 and r2 fix included; to be rerun on the final head with Fable r3's `this.` fix): nothing moved.** Both scopes keep every finding and every fingerprint (2,138 and
+- **CDO (pinned `bc3ccb18`, `cdo-before-after --census`, master 3cef9f61 (ENG-179 landed) against 1ab20d67, the
+  final code with every Fable fix through r6): nothing moved.** Both scopes keep every finding and every fingerprint (2,138 and
   31,244; 0 added, 0 removed), `alsem fingerprint`'s output is byte-identical, and the call graph and the census
   are unchanged: no CDO routine has a shadowed framework name where the binding changes an answer.
 
