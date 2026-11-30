@@ -80,6 +80,15 @@
 //! routines in `ws-d22`, `ws-d54` and `ws-d55`) was added to those three entries the same
 //! way, each time checked equal to a full mint's findings and stable ids for every fixture.
 //!
+//! Re-minted 2026-11-29 (TLS-169, licensed by the orchestrator) as a format-only
+//! change at `32cb77856+TLS-169`: 132 baselines moved to today's schema 2, and a
+//! named sample of 17 ([`SCHEMA1_SAMPLE`]) stays schema 1, so the suppression test
+//! still proves an old file suppresses. Every finding and stableId of all 231
+//! fixtures, and every baseline's fingerprints, were byte-identical (a script's
+//! comparison, kept in `/work/.al-sem/tools-notes/tls169/`). A full mint now
+//! changes only what moved. `parent_baseline_record_is_in_the_minters_format`
+//! fails first, with what to do, when `--update-baseline`'s format moves again.
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.
@@ -95,6 +104,73 @@ use serde::{Deserialize, Serialize};
 
 const VERSION: &str = "ids-parent-baseline-v1";
 const MINT_ENV: &str = "IDS_PARENT_BASELINE_MINT";
+
+/// ⟨TLS-169⟩ The fixtures whose recorded baseline stays in schema 1 (the file an
+/// alsem before TLS-106 wrote: fingerprints only), so the suppression test keeps
+/// proving that a user's old baseline still suppresses. Every other recorded
+/// baseline is what `--update-baseline` writes today. The six with `.alpackages`
+/// (cross-app models) are all here; the rest is every 14th other fixture with
+/// findings. A mint writes these from the same run's fingerprints, in exactly the
+/// bytes a schema-1 alsem wrote ([`schema1_baseline`]).
+const SCHEMA1_SAMPLE: &[&str] = &[
+    "fixtures/analyze-json",
+    "r0-corpus/ws-compound-call-result",
+    "r0-corpus/ws-cross-object-chain",
+    "r0-corpus/ws-d1",
+    "r0-corpus/ws-d13-internal-call",
+    "r0-corpus/ws-d13-member-call",
+    "r0-corpus/ws-d16-obsolete",
+    "r0-corpus/ws-d17-drift",
+    "r0-corpus/ws-d2",
+    "r0-corpus/ws-d37",
+    "r0-corpus/ws-d52",
+    "r0-corpus/ws-d7-event-cycle",
+    "r0-corpus/ws-event-partial-coverage",
+    "r0-corpus/ws-op-order",
+    "r0-corpus/ws-paramfx",
+    "r0-corpus/ws-roots-config",
+    "r0-corpus/ws-txn-d49-pos-modify-runmodal",
+];
+
+/// A schema-1 baseline of `fingerprints`, byte for byte as an alsem before
+/// TLS-106 wrote it: `JSON.stringify(file, null, 2) + "\n"` with `generatedAt`
+/// pinned to the epoch and the list sorted and deduplicated.
+fn schema1_baseline(fingerprints: &[String]) -> String {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Schema1<'a> {
+        schema_version: &'a str,
+        generated_at: &'a str,
+        fingerprints: Vec<&'a String>,
+    }
+    let mut fps: Vec<&String> = fingerprints.iter().collect();
+    fps.sort();
+    fps.dedup();
+    let mut text = serde_json::to_string_pretty(&Schema1 {
+        schema_version: "1",
+        generated_at: al_sem::engine::gate::baseline::EPOCH_GENERATED_AT,
+        fingerprints: fps,
+    })
+    .expect("serialize");
+    text.push('\n');
+    text
+}
+
+/// A baseline file's `schemaVersion` and `fingerprints`.
+fn baseline_parts(text: &str) -> (String, Vec<String>) {
+    let v: serde_json::Value = serde_json::from_str(text).expect("a baseline is JSON");
+    let version = match &v["schemaVersion"] {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let fps = v["fingerprints"]
+        .as_array()
+        .expect("a baseline has `fingerprints`")
+        .iter()
+        .map(|f| f.as_str().expect("a fingerprint is a string").to_string())
+        .collect();
+    (version, fps)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -279,8 +355,22 @@ fn al_files(ws: &Path) -> Vec<String> {
     out
 }
 
+/// `--update-baseline`'s bytes for `ws` (no file before it).
+fn update_baseline_bytes(ws: &Path) -> String {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join("baseline.json");
+    let mut args = analyze_args(ws, OutputFormat::Sarif, Some(path.display().to_string()));
+    args.update_baseline = true;
+    let bytes = analyze(&args)
+        .3
+        .expect("--update-baseline returns bytes")
+        .bytes;
+    String::from_utf8(bytes).expect("baseline is UTF-8")
+}
+
 /// Today's record for one fixture. `with_baseline_bytes` also runs
-/// `--update-baseline` (minting only).
+/// `--update-baseline` (minting only); a [`SCHEMA1_SAMPLE`] fixture's baseline
+/// is then written in schema 1 from that run's fingerprints.
 fn record_fixture(ws: &Path, with_baseline_bytes: bool) -> FixtureRecord {
     // TLS-12: the SARIF and JSON reports as one in-process batch, so the
     // model is built once for both (`analyze` built it per format).
@@ -329,15 +419,12 @@ fn record_fixture(ws: &Path, with_baseline_bytes: bool) -> FixtureRecord {
     stable.dedup();
 
     let baseline = (with_baseline_bytes && !findings.is_empty()).then(|| {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("baseline.json");
-        let mut args = analyze_args(ws, OutputFormat::Sarif, Some(path.display().to_string()));
-        args.update_baseline = true;
-        let bytes = analyze(&args)
-            .3
-            .expect("--update-baseline returns bytes")
-            .bytes;
-        String::from_utf8(bytes).expect("baseline is UTF-8")
+        let today = update_baseline_bytes(ws);
+        if SCHEMA1_SAMPLE.iter().any(|s| ws.ends_with(s)) {
+            schema1_baseline(&baseline_parts(&today).1)
+        } else {
+            today
+        }
     });
 
     FixtureRecord {
@@ -446,6 +533,117 @@ fn fingerprints_and_stable_ids_are_unchanged() {
         failures.len(),
         record.minted_at,
         failures.join("\n")
+    );
+}
+
+/// ⟨TLS-169⟩ The record's baselines are in the format a mint writes today: the
+/// [`SCHEMA1_SAMPLE`] fixtures in schema 1, every other one with the schema and
+/// top-level keys today's `--update-baseline` writes. When `--update-baseline`'s
+/// format moves, this fails first and says so: a full re-mint would otherwise
+/// rewrite every baseline and hide the change a licensed re-mint is about.
+///
+/// Every [`SCHEMA1_SAMPLE`] name must be a recorded fixture, and each sample
+/// baseline must be exactly the bytes the minter's schema-1 writer gives for its
+/// fingerprints (Fable r1).
+///
+/// Mutations (2026-11-29), each red, restored, green: the record before TLS-169
+/// (every baseline schema 1) put back -> "the record stores 132 baseline(s) in
+/// a format the minter no longer writes"; the sample minted in schema 2 (its
+/// branch in `record_fixture` dropped, a full mint) -> "in the schema-1 sample,
+/// stored as schema 2"; a sample name the record lacks -> "SCHEMA1_SAMPLE names
+/// fixtures the record does not have"; the schema-1 writer's `generatedAt`
+/// changed -> "not the bytes the minter's schema-1 writer gives".
+#[test]
+fn parent_baseline_record_is_in_the_minters_format() {
+    on_big_stack(record_is_in_the_minters_format);
+}
+
+fn record_is_in_the_minters_format() {
+    if std::env::var(MINT_ENV).is_ok() {
+        return; // the record is being minted
+    }
+    let record = read_record();
+    // Every sample name is a recorded fixture (Fable r1): a renamed or deleted
+    // fixture must not shrink the sample without a word.
+    let missing: Vec<&&str> = SCHEMA1_SAMPLE
+        .iter()
+        .filter(|s| !record.fixtures.contains_key(**s))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "SCHEMA1_SAMPLE names fixtures the record does not have: {missing:?} (renamed or \
+         deleted? pick their replacements in SCHEMA1_SAMPLE and re-mint)"
+    );
+    let keys = |text: &str| -> (String, Vec<String>) {
+        let v: serde_json::Value = serde_json::from_str(text).expect("a baseline is JSON");
+        let mut k: Vec<String> = v.as_object().expect("an object").keys().cloned().collect();
+        k.sort();
+        (baseline_parts(text).0, k)
+    };
+    // Today's format: one `--update-baseline` on the first fixture outside the
+    // sample that has findings.
+    let (probe, _) = record
+        .fixtures
+        .iter()
+        .find(|(n, f)| f.baseline.is_some() && !SCHEMA1_SAMPLE.contains(&n.as_str()))
+        .expect("a fixture with findings outside the schema-1 sample");
+    let ws = repo_root()
+        .join("tests")
+        .join(probe.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let today = keys(&update_baseline_bytes(&ws));
+    let mut wrong = Vec::new();
+    let mut stale = 0;
+    for (name, f) in &record.fixtures {
+        let in_sample = SCHEMA1_SAMPLE.contains(&name.as_str());
+        let Some(text) = f.baseline.as_deref() else {
+            if in_sample {
+                wrong.push(format!("{name}: in the schema-1 sample, but no baseline"));
+            }
+            continue;
+        };
+        let stored = keys(text);
+        if in_sample {
+            if stored.0 != "1" {
+                wrong.push(format!(
+                    "{name}: in the schema-1 sample, stored as schema {}",
+                    stored.0
+                ));
+            } else if text != schema1_baseline(&baseline_parts(text).1) {
+                // The bytes, not only the schema (Fable r1): exactly what the
+                // minter's schema-1 writer gives for these fingerprints.
+                wrong.push(format!(
+                    "{name}: in the schema-1 sample, but not the bytes the minter's \
+                     schema-1 writer gives for its fingerprints"
+                ));
+            }
+        } else if stored != today {
+            stale += 1;
+            if stale <= 3 {
+                wrong.push(format!(
+                    "{name}: stored schema {} with keys {:?}",
+                    stored.0, stored.1
+                ));
+            }
+        }
+    }
+    if stale > 0 {
+        wrong.insert(
+            0,
+            format!(
+                "the record stores {stale} baseline(s) in a format the minter no longer writes \
+                 (today: schema {} with keys {:?}). A full re-mint would rewrite them all and \
+                 hide what a licensed re-mint changes: re-mint once as its own format-only \
+                 commit, licensed, showing every finding and stableId unchanged (as TLS-169 \
+                 did), before any content re-mint",
+                today.0, today.1
+            ),
+        );
+    }
+    assert!(
+        wrong.is_empty(),
+        "the record (minted at {}) is not in the minter's format:\n{}",
+        record.minted_at,
+        wrong.join("\n")
     );
 }
 
