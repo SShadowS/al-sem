@@ -149,8 +149,10 @@ impl Heap {
     }
 }
 
-/// The model's holders.
+/// The model's holders. A model that did not declare the declared references
+/// holds none, which must not read as zero bytes: it panics (Fable r22).
 pub fn census_model(model: &Model, c: &mut DeclCensus) {
+    super::declared_refs::assert_built(model);
     for o in &model.workspace.objects {
         if let Some(d) = o.declared_refs.as_deref() {
             let holder = match model.object_role(o) {

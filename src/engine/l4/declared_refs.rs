@@ -1407,7 +1407,7 @@ pub fn census(model: &Model) -> Value {
 /// The model holds the declared references: a view that reads them declared
 /// `ViewNeeds::declared_refs` (built on demand, ENG-163 speed). Without it every
 /// object's are `None` for "not built", which must never read as "none".
-fn assert_built(model: &Model) {
+pub(crate) fn assert_built(model: &Model) {
     assert!(
         model.declared_refs_built,
         "declared references not built: declare ViewNeeds::declared_refs \

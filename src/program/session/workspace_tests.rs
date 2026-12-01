@@ -419,6 +419,21 @@ fn reading_undeclared_declared_refs_panics() {
     let _ = crate::engine::l4::declared_refs::census(&plain.resolved);
 }
 
+/// The byte census likewise (Fable r22): on a model that did not declare the
+/// declared references it panics, never reports zero bytes, which would read
+/// as a measurement.
+/// DISCRIMINATION P73 (2026-12-01): break: `census_model` skips
+/// `assert_built`: fails (no panic: zero bytes); reverted, passes.
+#[test]
+#[should_panic(expected = "declared references not built: declare ViewNeeds::declared_refs")]
+fn the_byte_census_of_undeclared_declared_refs_panics() {
+    let ws = Ws::new(&[("SrItem.Table.al", DR_TABLE), ("SrCard.Page.al", DR_PAGE)]);
+    let plain = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+        .expect("model");
+    let mut c = crate::engine::l4::declared_census::DeclCensus::default();
+    crate::engine::l4::declared_census::census_model(&plain.resolved, &mut c);
+}
+
 /// ENG-163 (spec §7, "Incremental session"): after a column edit and a
 /// `TableRelation` edit the refreshed model carries the new declared references (the model text prints each object's
 /// `declared_refs`); an edit elsewhere reuses the page's rows from the row
