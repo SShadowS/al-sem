@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-251: a `prove` "unknown" leads with its blockers and never reads as "nothing found")
+
+- **The problem.** An `unknown` answer with blockers printed `answer: unknown (blocked by: …) — no matching effect was
+  found in the analyzed cone`, and its plain reading began with the same clause. Read quickly, the line said "nothing
+  found": a user asked `prove <routine> "writes-table:Sales Invoice Header"` and took the answer for a clean "no",
+  while its blocker (a write through a RecordRef on a table the engine cannot name) could be exactly that write.
+- **Now** every human `unknown` with blockers leads with them, and the absence follows only as "none was found
+  outside them":
+  - `prove` (existing effects): `answer: unknown — blocked by: <kinds>; any of these could be or hide a matching
+    effect` and `plain reading: unknown because of <kinds>, any of which could be or hide a matching effect; none was
+    found outside them` ("or hide": a coverage gap or a cap is not itself an effect, but it can hide one). With
+    evidence: `…; matching effects exist, none established on every success path`, unchanged in meaning.
+  - The two order questions (commit between A and B, a filtered reachable site): the same order.
+  - The callers' context questions: `answer: unknown — blocked by: <kinds>; any of these could hide a pending write`
+    (an intercepting caller, a non-interactive route), and the plain reading likewise; the three "no … was found in
+    the analyzed callers" phrasings are gone. When only candidates over a hub were found: `unknown — blocked by: N
+    candidates pass a hub (…); no … without a hub was established in the analyzed graph`. explain's callers' context
+    lines: `<question>: unknown because of <blockers>; none found among N analyzed direct callers`.
+  - The MCP `alsem_prove` tool description and the server's word list say what `unknown — blocked by: …` means:
+    a blocker could be or hide the effect, or the effects found do not hold on every success path.
+- **Not moved:** the JSON (answer, blockers, every field), so no outside reader that parses JSON changes. A reader
+  that matches the human text `unknown (blocked by:` must match `unknown — blocked by:`.
+- **Tests:** `output_invariants::prove_states_coverage_assumptions_and_limits` pins the contract (an `unknown` with blockers leads with them and never says "no
+  matching effect was found"), the callers' context unit test pins its two lines, three dataset-operation prefixes and
+  the MCP description phrase follow. Goldens: three human prove goldens (two regenerated, one hand-maintained, its
+  edit log extended).
+
 ### Fixed (TLS-143, TLS-173: cdo-speed judges a count whole from perf -v's exact times, not perf's rounded %)
 
 - **The failure.** ENG-246's landing (2026-11-30) failed its speed check:

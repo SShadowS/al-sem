@@ -1,8 +1,8 @@
 prove Codeunit "Ws Work"::CallChain may-commit   [single-app]
-answer: unknown (blocked by: call not resolved 1, coverage incomplete 1) — no matching effect was found in the analyzed cone
+answer: unknown — blocked by: call not resolved 1, coverage incomplete 1; any of these could be or hide a matching effect
 analysis partial (1 call not resolved (1 in this workspace)) · assumptions: none (default world: an interface call may reach an implementation that is not loaded) · limits: none · scope: existing effects (what the routine and its callees already do); dependencies: 0 apps
 more: --format json for every evidence row and its hops
-  plain reading: no matching effect was found in the analyzed cone; unknown because of call not resolved 1, coverage incomplete 1
+  plain reading: unknown because of call not resolved 1, coverage incomplete 1, any of which could be or hide a matching effect; none was found outside them
   not established: that it never commits
   blockedBy: 2 blockers in 2 kinds
     coverage incomplete: 1
