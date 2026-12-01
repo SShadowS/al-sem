@@ -186,6 +186,10 @@ pub struct SessionStats {
     /// Rebuilds a request whose model needs exceeded the published rows'
     /// caused ([`ResidentSession::pin_needs`], M0-4).
     pub needs_rebuilds: u64,
+    /// ENG-163: revisions whose declared references were filled in place
+    /// (no rebuild), and the last fill that failed (then rebuilt instead).
+    pub declared_fills: u64,
+    pub last_declared_fill_error: Option<String>,
 }
 
 /// A point in a build where a test hook runs (T-acquire-*).
@@ -201,6 +205,10 @@ pub enum BuildPoint {
     /// the published revision, from a program over that revision's read (no
     /// workspace read, no new revision); the attempt number is 0.
     BeforeSited,
+    /// [`ResidentSession::pin_needs`] holds the builder lock and is about to
+    /// fill the published revision's declared references in place (ENG-163);
+    /// the attempt number is 0.
+    BeforeDeclaredFill,
 }
 
 /// A test's hook: called at each [`BuildPoint`] with the attempt number.
@@ -312,9 +320,12 @@ impl ResidentSession {
     ) -> Result<Pinned, PinError> {
         let pinned = self.pin(mode, stop)?;
         let covered = |s: &Self| {
-            lock(&s.current)
-                .as_ref()
-                .is_some_and(|p| p.needs.covers(needs))
+            lock(&s.current).as_ref().is_some_and(|p| match &p.built {
+                // A revision's model may hold more than it was built with:
+                // declared references filled in place (ENG-163).
+                Built::Revision(r) => r.model_covers(needs),
+                _ => p.needs.covers(needs),
+            })
         };
         if self.graph_only || !matches!(pinned.built, Built::Revision(_)) || covered(self) {
             return Ok(pinned);
@@ -338,6 +349,43 @@ impl ResidentSession {
                 waited_for_build_ms: start.elapsed().as_millis() as u64,
                 ..pinned
             });
+        }
+        // ENG-163: declared references are the only gap: fill them into the
+        // published revision's model in place, from what the session retains,
+        // under the builder lock (a refresh, which takes the same lock, can
+        // neither run beside the fill nor swap the revision during it; two
+        // asks wait here in turn, and the second finds the model filled). The
+        // index is set only when the whole fill succeeded; on `Err` the model
+        // stays unfilled and the revision is rebuilt as before.
+        if let Some(Built::Revision(rev)) = self.published() {
+            let gap_is_declared_only = crate::program::model::workspace::AssemblyNeeds {
+                declared_refs: true,
+                ..rev.model_needs()
+            }
+            .covers(needs);
+            if gap_is_declared_only {
+                self.hook(BuildPoint::BeforeDeclaredFill, 0);
+                let model = rev.target().resolved();
+                match b.workspace.declared_index(model) {
+                    Ok(index) => {
+                        let _ = model.declared.set(index);
+                        {
+                            let mut s = lock(&self.stats);
+                            s.declared_fills += 1;
+                        }
+                        return Ok(Pinned {
+                            built: Built::Revision(rev),
+                            waited_for_build_ms: pinned.waited_for_build_ms
+                                + start.elapsed().as_millis() as u64,
+                            rebuilt_for: None,
+                            ..pinned
+                        });
+                    }
+                    Err(e) => {
+                        lock(&self.stats).last_declared_fill_error = Some(e);
+                    }
+                }
+            }
         }
         let built = self.build_locked(&mut b, None, 1, &|| stop().is_some())?;
         {

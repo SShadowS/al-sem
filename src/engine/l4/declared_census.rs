@@ -154,7 +154,7 @@ impl Heap {
 pub fn census_model(model: &Model, c: &mut DeclCensus) {
     super::declared_refs::assert_built(model);
     for o in &model.workspace.objects {
-        if let Some(d) = o.declared_refs.as_deref() {
+        if let Some(d) = model.declared_of(o) {
             let holder = match model.object_role(o) {
                 Role::Primary => "model (workspace objects)",
                 Role::Dependency => "model (dependency objects)",

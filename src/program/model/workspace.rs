@@ -165,12 +165,13 @@ pub struct ModelObject {
     /// enum value to that value's implementation.
     pub enum_impls: Option<ModelEnumImpls>,
     /// ENG-163: the object's declared field references (page columns,
-    /// `CalcFormula`, `TableRelation`, page links), raw and unresolved, projected
-    /// from `ObjectDecl::declared_refs` for every source object (workspace and, in
-    /// cross-app mode, every object of a required dependency source app). `None`
-    /// when the object declares none, and for a symbol-only object (its
-    /// declarations are not parsed, spec §4.7). Resolved only on the `--field`
-    /// path (`engine::l4::declared_refs`).
+    /// `CalcFormula`, `TableRelation`, page links), raw and unresolved, as the
+    /// assembly projects them (`al_syntax::declared_refs`) when the view
+    /// declares `ViewNeeds::declared_refs`. A transport only: the session's
+    /// row cache keeps them here, and the attach moves them into
+    /// `Model::declared`, so a finished model's objects hold none; read them
+    /// with `Model::declared_of`. `None` when the object declares none, and
+    /// for a symbol-only object (its declarations are not parsed, spec §4.7).
     pub declared_refs: Option<Box<ModelDeclaredRefs>>,
 }
 
@@ -1519,6 +1520,112 @@ pub(crate) fn match_declared_refs(
         }
     }
     Ok(found)
+}
+
+/// ENG-163: one source file a [`declared_index_in_place`] fill reads: its
+/// `source_unit_id` (`ws:<path>`, `dep:<guid>:<path>`, as the assembly names
+/// it), its lowered tree and its text.
+pub struct DeclaredFile<'a> {
+    pub source_unit_id: String,
+    pub tree: &'a al_syntax::ir::AlFile,
+    pub text: &'a str,
+}
+
+/// ENG-163: `model`'s declared references, built from `files` by the
+/// assembly's own steps (the pass, [`match_declared_refs`],
+/// `project_declared_refs`, the `NoImplicitWith` settling), mapped onto the
+/// model's objects by each object's source anchor. For a resident revision
+/// built without them: the caller sets [`Model::declared`] with the result,
+/// in place. Returns `Err` (and the caller sets nothing, so no half-filled
+/// index is ever read) when a file's two walks disagree. An object the model
+/// does not hold (a dependency object nothing demands) is skipped, as the
+/// assembly never projects it.
+pub fn declared_index_in_place<'a>(
+    model: &Model,
+    files: impl IntoIterator<Item = DeclaredFile<'a>>,
+) -> Result<DeclaredIndex, String> {
+    let mut by_anchor: HashMap<(String, u32, u32), Vec<usize>> = HashMap::new();
+    for (i, o) in model.workspace.objects.iter().enumerate() {
+        if let Some(a) = &o.source_anchor {
+            by_anchor
+                .entry((a.source_unit_id.to_string(), a.start_line, a.start_column))
+                .or_default()
+                .push(i);
+        }
+    }
+    // Each file on its own (a parse and one walk per object), in parallel on
+    // the big-stack pool the lowerer runs on.
+    let files: Vec<DeclaredFile<'a>> = files.into_iter().collect();
+    // Per file: every model object position it declares, and the rows.
+    type FileOut = (Vec<usize>, Vec<(usize, Box<ModelDeclaredRefs>)>);
+    let per_file: Vec<Result<FileOut, String>> = crate::big_stack::big_stack_pool().install(|| {
+        use rayon::prelude::*;
+        files
+            .par_iter()
+            .map(|f| {
+                let found = al_syntax::declared_refs(f.text);
+                let d = match_declared_refs(f.tree, found)
+                    .map_err(|e| format!("{}: {e}", f.source_unit_id))?;
+                let cols = Utf16Cols::new(f.text);
+                let (mut seen, mut out) = (Vec::new(), Vec::new());
+                for (oi, o) in f.tree.objects.iter().enumerate() {
+                    let a = anchor_from_origin(&o.origin, &f.source_unit_id, &cols);
+                    let key = (a.source_unit_id.to_string(), a.start_line, a.start_column);
+                    // An object the model does not hold (a dependency object
+                    // nothing demands) has no position: no row reads it.
+                    let positions = by_anchor.get(&key).map_or(&[][..], |p| &p[..]);
+                    seen.extend_from_slice(positions);
+                    if positions.is_empty() {
+                        continue;
+                    }
+                    if let Some(rows) = project_declared_refs(o, &d[oi], &f.source_unit_id, &cols) {
+                        out.extend(positions.iter().map(|&i| (i, rows.clone())));
+                    }
+                }
+                Ok((seen, out))
+            })
+            .collect()
+    });
+    let mut by_object: Vec<Option<Box<ModelDeclaredRefs>>> =
+        vec![None; model.workspace.objects.len()];
+    let mut seen = vec![false; model.workspace.objects.len()];
+    let mut all_rows = Vec::new();
+    for file in per_file {
+        let (s, rows) = file?;
+        for i in s {
+            seen[i] = true;
+        }
+        all_rows.extend(rows);
+    }
+    // Every source object of the model was read: a model object whose file
+    // the session does not hold (a refresh the published model is not from)
+    // would otherwise read as "declares none".
+    if let Some((_, o)) = model
+        .workspace
+        .objects
+        .iter()
+        .enumerate()
+        .find(|(i, o)| o.source_anchor.is_some() && !seen[*i])
+    {
+        let unit = o
+            .source_anchor
+            .as_ref()
+            .map(|a| a.source_unit_id.to_string())
+            .unwrap_or_default();
+        return Err(format!(
+            "object {} ({unit}) has no source file among the session's: not the session's model",
+            o.name
+        ));
+    }
+    for (i, mut rows) in all_rows {
+        let app_off = model
+            .no_implicit_with_apps
+            .contains(&model.workspace.objects[i].app_guid.to_ascii_lowercase());
+        rows.no_implicit_with = app_off || rows.pragma_implicit_with_off == Some(true);
+        rows.implicit_with_not_known = !app_off && rows.pragma_implicit_with_off.is_none();
+        by_object[i] = Some(rows);
+    }
+    Ok(DeclaredIndex { by_object })
 }
 
 /// ENG-163: an object's declared references as model rows
@@ -4800,11 +4907,19 @@ pub struct Model {
     /// table's field list may lack an extension's fields (`field-list-incomplete`).
     /// `false` for a model built without a program build.
     pub dependency_package_not_loaded: bool,
-    /// ENG-163: the rows hold each object's declared references (a view
-    /// declared `ViewNeeds::declared_refs`); otherwise every
-    /// `ModelObject::declared_refs` is `None` for "not built", not "none", and
-    /// the resolver refuses to read them (`engine::l4::declared_refs`).
-    pub declared_refs_built: bool,
+    /// ENG-163: each object's declared references, by its position in
+    /// `workspace.objects` ([`Model::declared_of`]). Set once: at attach, when
+    /// the view declared `ViewNeeds::declared_refs` (the rows' own
+    /// `ModelObject::declared_refs` move here), or later in place, when a
+    /// resident revision built without them takes its first `--field` ask
+    /// (`WorkspaceSession::declared_index`, under the session's builder lock).
+    /// Empty means "not built", never "none": reading it panics.
+    pub declared: std::sync::OnceLock<DeclaredIndex>,
+    /// ENG-163: the apps whose manifest turns implicit `with` off
+    /// (`NoImplicitWith`), lowercase guids: an in-place fill of
+    /// [`Model::declared`] settles each object's flags from them, as the
+    /// assembly's `mark_no_implicit_with` does.
+    pub no_implicit_with_apps: std::sync::Arc<std::collections::HashSet<String>>,
     /// ENG-163 (review sol r12): each app's dependency closure, so a name a
     /// declaration writes binds only an object its app can see. `None` for a
     /// model built without a program build (every app counts).
@@ -4824,6 +4939,55 @@ pub struct Model {
     /// UI surfaces and the sited graph's page lifecycle agree. Empty for a
     /// model built without a program build.
     pub page_ui_blocked: std::collections::BTreeMap<String, crate::program::page_ui::PageUiBlocks>,
+}
+
+/// ENG-163: every object's declared references, parallel to
+/// `Model::workspace.objects` (`None`: the object declares none).
+#[derive(Debug, Clone, Default)]
+pub struct DeclaredIndex {
+    pub by_object: Vec<Option<Box<ModelDeclaredRefs>>>,
+}
+
+impl Model {
+    /// Whether [`Model::declared`] holds the declared references.
+    #[must_use]
+    pub fn declared_filled(&self) -> bool {
+        self.declared.get().is_some()
+    }
+
+    /// The declared references of `o`, an object of this model's
+    /// `workspace.objects`. Panics when the model holds none (a view that
+    /// reads them declares `ViewNeeds::declared_refs`; a resident revision
+    /// fills them in place first).
+    #[must_use]
+    pub fn declared_of(&self, o: &ModelObject) -> Option<&ModelDeclaredRefs> {
+        let index = self.declared.get().expect(
+            "declared references not built: declare ViewNeeds::declared_refs \
+             (AssemblyNeeds::declared_refs)",
+        );
+        let objects = &self.workspace.objects;
+        let i = (o as *const ModelObject as usize).wrapping_sub(objects.as_ptr() as usize)
+            / std::mem::size_of::<ModelObject>().max(1);
+        assert!(
+            i < objects.len() && std::ptr::eq(&objects[i], o),
+            "declared_of: the object is not this model's"
+        );
+        index.by_object.get(i).and_then(|d| d.as_deref())
+    }
+
+    /// Move each object's declared rows (`ModelObject::declared_refs`, the
+    /// assembly's transport) into [`Model::declared`]. The model's rows keep
+    /// none, so no reader can see a copy that [`Model::declared`] does not
+    /// hold.
+    pub fn take_declared_rows(&mut self) {
+        let by_object = self
+            .workspace
+            .objects
+            .iter_mut()
+            .map(|o| o.declared_refs.take())
+            .collect();
+        let _ = self.declared.set(DeclaredIndex { by_object });
+    }
 }
 
 impl Model {

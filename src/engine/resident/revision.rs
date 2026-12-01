@@ -496,6 +496,19 @@ impl Revision {
         self.needs
     }
 
+    /// Whether this revision's model holds every fact `wanted` asks for: its
+    /// build needs, plus (ENG-163) declared references filled in place after
+    /// the build (`ResidentSession::pin_needs`).
+    #[must_use]
+    pub fn model_covers(&self, wanted: AssemblyNeeds) -> bool {
+        let declared_filled = self.target.resolved().declared_filled();
+        let have = AssemblyNeeds {
+            declared_refs: self.needs.declared_refs || declared_filled,
+            ..self.needs
+        };
+        have.covers(wanted)
+    }
+
     /// Whether an effects read over `roots` roots memoizes their witnesses
     /// ([`WITNESS_MEMO_MAX_ROOTS`]).
     fn memoizes(&self, roots: usize) -> bool {
@@ -1838,7 +1851,7 @@ impl Revision {
         // `REVISION_NEEDS` leaves out, and the panic killed the engine). The
         // front end pins with `pin_needs` and asks again.
         let wanted = d.needs.assembly();
-        if !self.needs.covers(wanted) {
+        if !self.model_covers(wanted) {
             return Err(PrepareError::Needs(wanted));
         }
         let model = self.target.resolved();

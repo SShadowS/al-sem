@@ -2488,6 +2488,31 @@ landing (the first run on each workspace is a cold build of both).
   the first `--field` ask. The pragma walk runs only in a file whose text names `implicitwith`
   (any case; alc reads `#pragma`, `#Pragma`, `# pragma`, any spacing; `implicit with` is another
   pragma), and it now reads `# pragma implicitwith` too, which the r15 walk missed.
+  Measured on CDO (2026-12-01, user-mode instructions, against `28bd647ee`): cdo-speed passes,
+  build x1.0061, warm-tests x1.0112, round total x0.9989 (the first version: x1.053 and
+  x1.089). The declaring commands pay for the pass, which parses every source file again
+  (one-shot, IR cache off, single runs):
+
+  | | base 28bd647ee | first version e8766a2be | now 732eed3db | now / first |
+  |---|---|---|---|---|
+  | `query touches --field` | 417.6e9 | 456.8e9 | 604.7e9 | x1.32 |
+  | `explain --field` | 448.5e9 | 489.6e9 | 621.4e9 | x1.27 |
+  | resident, table-only ask | | 516.9e9 | 479.1e9 | x0.93 |
+  | resident, first `--field` ask | | 461.1e9 | 690.4e9 | x1.50 |
+
+  The table-only ask got cheaper (x0.93), since no ask but `--field` pays for the declared
+  references now. A resident engine (`alsem mcp`, the LSP's engine child) fills them into its
+  published revision **in place** on the first `--field` ask, with no rebuild and no new
+  generation: the declared references live in `Model::declared` (a `OnceLock`, one index per
+  model, read through `Model::declared_of`), and `ResidentSession::pin_needs`, under the
+  session's builder lock (a refresh waits; a second ask finds them filled), builds the index
+  from what the session retains (`WorkspaceSession::declared_index`: each file's tree and text;
+  under `--low-mem` the dependency files are lowered again from their kept text). The index is
+  set only when the whole fill succeeds; otherwise the revision is rebuilt as before. A
+  measured first `--field` ask before this (a widening was a whole revision rebuild): 19 s →
+  72 s wall. Bringing the `--field` commands back to the first version's cost (collecting
+  while lowering when declared, and each file's declared rows cached on its content) is the
+  open task ENG-258.
 - **What is searched.** Page, page-extension and report request-page columns (their source
   expression walked: `Rec.F`, a bare `F`, `V.F`, a field inside an expression, a field passed
   to a call or used as its receiver); `CalcFormula` (the source field of

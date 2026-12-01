@@ -90,6 +90,10 @@ struct Retained {
     /// file whose tree is needed is parsed from it. In the default mode the
     /// tier's trees hold the same texts, so only the lists are extra.
     _dependency_sources: Vec<Arc<Vec<crate::snapshot::embedded::SourceFile>>>,
+    /// Each entry of `_dependency_sources`'s app guid, same order: an in-place
+    /// fill of the declared references names a dependency file
+    /// `dep:<guid>:<path>`, as the assembly does (ENG-163).
+    dependency_guids: Vec<String>,
 }
 
 /// What a workspace session keeps between revisions (context-server design
@@ -269,6 +273,89 @@ impl WorkspaceSession {
         }
         parts.push(("dep_cache", Box::new(std::mem::take(&mut self.dep_cache))));
         parts
+    }
+
+    /// ENG-163: the declared references of `model`, the model of this
+    /// session's last refresh, built in place from what the session retains:
+    /// each workspace file's tree and text, each dependency file's tree from
+    /// the tier (the default mode) or lowered again from its kept text
+    /// (`--low-mem`). Only the files whose objects the model holds are read.
+    /// The resident engine calls it, under its builder lock, for a revision
+    /// built without them that takes its first `--field` ask, and sets
+    /// `Model::declared` with the result: no new revision, no rebuild.
+    /// `Err` when nothing is retained (no refresh yet) or a file's two walks
+    /// disagree; then nothing is set.
+    pub fn declared_index(
+        &self,
+        model: &crate::program::model::workspace::Model,
+    ) -> Result<crate::program::model::workspace::DeclaredIndex, String> {
+        use crate::program::model::workspace::{DeclaredFile, declared_index_in_place};
+        let r = self
+            .retained
+            .as_ref()
+            .ok_or("the session holds no refresh to fill declared references from")?;
+        let units: std::collections::HashSet<String> = model
+            .workspace
+            .objects
+            .iter()
+            .filter_map(|o| o.source_anchor.as_ref())
+            .map(|a| a.source_unit_id.to_string())
+            .collect();
+        let mut files: Vec<DeclaredFile<'_>> = r
+            .files
+            .iter()
+            .map(|(path, f)| DeclaredFile {
+                source_unit_id: format!("ws:{path}"),
+                tree: &f.tree,
+                text: &f.text,
+            })
+            .filter(|f| units.contains(&f.source_unit_id))
+            .collect();
+        // Dependency files: the tier's trees, or (`--low-mem`) lowered again
+        // from the kept text, only for the files the model holds objects of.
+        let lowered: Vec<(String, al_syntax::ir::AlFile, &str)> = match &r._tier.bodies {
+            Some(_) => Vec::new(),
+            None => {
+                let wanted: Vec<(String, &crate::snapshot::embedded::SourceFile)> = r
+                    .dependency_guids
+                    .iter()
+                    .zip(&r._dependency_sources)
+                    .flat_map(|(guid, list)| {
+                        list.iter()
+                            .map(move |sf| (format!("dep:{guid}:{}", sf.virtual_path), sf))
+                    })
+                    .filter(|(unit, _)| units.contains(unit))
+                    .collect();
+                // Lowered on the big-stack pool, as every parse is.
+                crate::big_stack::big_stack_pool().install(|| {
+                    use rayon::prelude::*;
+                    wanted
+                        .into_par_iter()
+                        .map(|(unit, sf)| (unit, al_syntax::parse(&sf.text), &*sf.text))
+                        .collect()
+                })
+            }
+        };
+        if let Some(bodies) = &r._tier.bodies {
+            for u in bodies.iter() {
+                for pf in &u.files {
+                    let unit = format!("dep:{}:{}", u.app.guid, pf.virtual_path);
+                    if units.contains(&unit) {
+                        files.push(DeclaredFile {
+                            source_unit_id: unit,
+                            tree: &pf.file,
+                            text: &pf.text,
+                        });
+                    }
+                }
+            }
+        }
+        files.extend(lowered.iter().map(|(unit, tree, text)| DeclaredFile {
+            source_unit_id: unit.clone(),
+            tree,
+            text,
+        }));
+        declared_index_in_place(model, files)
     }
 
     /// ENG-163 byte census: the declared-reference rows the session keeps, per
@@ -578,13 +665,17 @@ impl WorkspaceSession {
         // content hash) instead of extracting it again. In the default mode
         // the tier's trees hold the same text handles, so this costs only
         // the lists.
-        let dependency_sources: Vec<_> = ctx
+        let (dependency_guids, dependency_sources): (Vec<String>, Vec<_>) = ctx
             .snap
             .apps
             .iter()
             .filter(|u| u.id != ctx.snap.workspace_app)
-            .filter_map(|u| u.source.as_ref().map(|s| Arc::clone(&s.files)))
-            .collect();
+            .filter_map(|u| {
+                u.source
+                    .as_ref()
+                    .map(|s| (u.id.guid.clone(), Arc::clone(&s.files)))
+            })
+            .unzip();
         #[cfg(test)]
         if let (Some(p), Some(bodies)) = (self.probe.as_mut(), ctx.dep_bodies()) {
             p.extend(
@@ -631,6 +722,7 @@ impl WorkspaceSession {
             dependency: dependency_arc,
             dep_record: dep_rec,
             _dependency_sources: dependency_sources,
+            dependency_guids,
         });
         self.last = Some(RefreshReport {
             class,
@@ -777,12 +869,18 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         workspace_diagnostics,
         dependency_diagnostics,
         dependency_package_not_loaded,
-        declared_refs_built,
+        declared,
+        no_implicit_with_apps,
         table_scope,
         calls,
         events,
         page_ui_blocked,
     } = resolved;
+    let declared_filled = declared.get().is_some();
+    let declared_rows: &[Option<Box<crate::program::model::workspace::ModelDeclaredRefs>>] =
+        declared.get().map_or(&[], |d| &d.by_object[..]);
+    let mut no_implicit_with_apps: Vec<_> = no_implicit_with_apps.iter().collect();
+    no_implicit_with_apps.sort();
     let table_scope = table_scope.as_deref().map(|s| s.sorted());
     let ModelEntities {
         objects,
@@ -822,9 +920,10 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Text(Box::new(move |w| {
             writeln!(
                 w,
-                "{primary_app:?}\n{infra_diagnostics:?}\n{workspace_diagnostics:?}\n{dependency_diagnostics:?}\n{dependency_package_not_loaded}\n{declared_refs_built}\n{table_scope:?}"
+                "{primary_app:?}\n{infra_diagnostics:?}\n{workspace_diagnostics:?}\n{dependency_diagnostics:?}\n{dependency_package_not_loaded}\n{declared_filled}\n{no_implicit_with_apps:?}\n{table_scope:?}"
             )
         })),
+        Part::Seq("declared", Box::new(declared_rows)),
         Part::Seq("calls.edges", Box::new(&edges[..])),
         Part::Seq("calls.upgraded_bindings", Box::new(bindings)),
         Part::Text(Box::new(move |w| {

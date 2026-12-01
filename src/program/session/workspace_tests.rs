@@ -332,7 +332,7 @@ fn declared_rows_stay_shared_across_refreshes(mode: MemoryMode) {
             .objects
             .iter()
             .filter_map(|o| {
-                let d = o.declared_refs.as_deref()?;
+                let d = m.resolved.declared_of(o)?;
                 Some((o.name.clone(), Arc::as_ptr(&d.rows) as usize))
             })
             .collect()
@@ -380,7 +380,7 @@ fn declared_refs_are_built_only_when_declared() {
     let ws = Ws::new(&[("SrItem.Table.al", DR_TABLE), ("SrCard.Page.al", DR_PAGE)]);
     let plain = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
         .expect("model");
-    assert!(!plain.resolved.declared_refs_built);
+    assert!(!plain.resolved.declared_filled());
     assert!(
         plain
             .resolved
@@ -392,13 +392,22 @@ fn declared_refs_are_built_only_when_declared() {
     );
     let declared =
         assemble_and_resolve_cross_app_program(&ws.inputs(), false, COMPARED).expect("model");
-    assert!(declared.resolved.declared_refs_built);
-    let holders: Vec<&str> = declared
-        .resolved
+    assert!(declared.resolved.declared_filled());
+    assert!(
+        declared
+            .resolved
+            .workspace
+            .objects
+            .iter()
+            .all(|o| o.declared_refs.is_none()),
+        "the rows moved to `Model::declared`: none left on an object"
+    );
+    let m = &declared.resolved;
+    let holders: Vec<&str> = m
         .workspace
         .objects
         .iter()
-        .filter(|o| o.declared_refs.is_some())
+        .filter(|o| m.declared_of(o).is_some())
         .map(|o| o.name.as_str())
         .collect();
     assert_eq!(holders, ["SR Card", "SR Item"]);
@@ -434,6 +443,45 @@ fn the_byte_census_of_undeclared_declared_refs_panics() {
     crate::engine::l4::declared_census::census_model(&plain.resolved, &mut c);
 }
 
+/// ENG-163 (c): an in-place fill reads only what the session retains; a
+/// model the session did not build (here another session's) is an error,
+/// never a partly filled index: the model stays unfilled. Stated
+/// precondition: the two sessions hold different workspaces.
+#[test]
+fn a_declared_fill_of_a_model_the_session_did_not_build_fails_whole() {
+    let a = Ws::new(&[("SrItem.Table.al", DR_TABLE), ("SrCard.Page.al", DR_PAGE)]);
+    let b = Ws::new(&[("Callee.Codeunit.al", CALLEE)]);
+    let mut sa = WorkspaceSession::with_mode(MemoryMode::Default);
+    let mut sb = WorkspaceSession::with_mode(MemoryMode::Default);
+    let model_of = |s: &mut WorkspaceSession, ws: &Ws| {
+        let inputs = ws.inputs();
+        let program = s.refresh_program(&inputs);
+        s.refresh_model(program, &inputs, false, AssemblyNeeds::RULES)
+            .expect("session model")
+    };
+    let ma = model_of(&mut sa, &a);
+    let _ = model_of(&mut sb, &b);
+    let e = sb.declared_index(&ma.resolved).unwrap_err();
+    assert!(e.contains("not the session's model"), "{e}");
+    assert!(!ma.resolved.declared_filled(), "nothing set on an error");
+    // Its own session fills it, with the same rows as a cold declaring build.
+    let index = sa.declared_index(&ma.resolved).expect("its own session");
+    let _ = ma.resolved.declared.set(index);
+    let cold = assemble_and_resolve_cross_app_program(&a.inputs(), false, COMPARED).unwrap();
+    let text = |m: &crate::program::model::workspace::Model| -> Vec<String> {
+        m.workspace
+            .objects
+            .iter()
+            .filter_map(|o| m.declared_of(o).map(|d| format!("{} {d:?}", o.name)))
+            .collect()
+    };
+    assert_eq!(text(&ma.resolved), text(&cold.resolved));
+    assert!(
+        !text(&cold.resolved).is_empty(),
+        "precondition: rows to compare"
+    );
+}
+
 /// ENG-163 (spec §7, "Incremental session"): after a column edit and a
 /// `TableRelation` edit the refreshed model carries the new declared references (the model text prints each object's
 /// `declared_refs`); an edit elsewhere reuses the page's rows from the row
@@ -454,12 +502,12 @@ fn declared_refs_follow_column_and_relation_edits(mode: MemoryMode) {
     let refs = |ws: &Ws, object: &str| -> Vec<String> {
         let x = assemble_and_resolve_cross_app_program(&ws.inputs(), false, COMPARED)
             .expect("cold model");
-        x.resolved
-            .workspace
+        let m = &x.resolved;
+        m.workspace
             .objects
             .iter()
             .filter(|o| o.name == object)
-            .flat_map(|o| o.declared_refs.iter().flat_map(|d| d.rows.iter()))
+            .flat_map(|o| m.declared_of(o).into_iter().flat_map(|d| d.rows.iter()))
             .map(|r| format!("{:?}", r.row.target))
             .collect()
     };

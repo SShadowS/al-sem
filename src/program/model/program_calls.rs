@@ -642,6 +642,19 @@ fn attach_program_calls_with(
             .map(|(id, b)| (crate::program::model::model_object_id(graph, &id), b))
             .collect()
     };
+    // ENG-163: the apps that turn implicit `with` off, for an in-place fill of
+    // the declared references (`Model::declared`).
+    let no_implicit_with_apps = std::sync::Arc::new(
+        program
+            .body()
+            .ctx
+            .snapshot()
+            .apps
+            .iter()
+            .filter(|u| u.compilation.no_implicit_with)
+            .map(|u| u.id.guid.to_ascii_lowercase())
+            .collect::<std::collections::HashSet<String>>(),
+    );
     let (meta, body) = program.into_parts();
     body.release();
     // #160 §4.1.4: everything retained from here on is post-attach.
@@ -658,12 +671,18 @@ fn attach_program_calls_with(
             ),
         dependency_diagnostics: meta.coverage.dependency_diagnostics(),
         dependency_package_not_loaded: meta.coverage.a_package_not_loaded(),
-        declared_refs_built: rows.declared_refs,
+        declared: std::sync::OnceLock::new(),
+        no_implicit_with_apps,
         table_scope: Some(table_scope),
         calls: std::sync::Arc::new(calls),
         events: std::sync::Arc::new(events),
         page_ui_blocked,
     };
+    // ENG-163: a view that declared them holds the declared references in
+    // `Model::declared`, never on the rows.
+    if rows.declared_refs {
+        resolved.take_declared_rows();
+    }
     // The three whole-model final passes, each its own span (context-server
     // design r4 §12 stage 1: they gate stage 4's per-revision cost).
     // Intent evidence §4.2: rules built at assembly settle here.
@@ -3863,7 +3882,8 @@ mod tests {
             ],
             dependency_diagnostics: vec![],
             dependency_package_not_loaded: false,
-            declared_refs_built: false,
+            declared: Default::default(),
+            no_implicit_with_apps: Default::default(),
             table_scope: None,
             calls: Default::default(),
             events: Default::default(),

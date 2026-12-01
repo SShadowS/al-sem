@@ -1169,6 +1169,170 @@ fn a_revision_without_table_events_is_rebuilt_for_a_request_that_needs_them() {
     assert_eq!(again.rebuilt_for, None);
 }
 
+/// ENG-163: each object's declared references, one line per object that
+/// declares some (its name, anchor and rows), for comparing two models.
+fn declared_text(m: &crate::program::model::workspace::Model) -> Vec<String> {
+    m.workspace
+        .objects
+        .iter()
+        .filter_map(|o| {
+            m.declared_of(o)
+                .map(|d| format!("{} {:?} {d:?}", o.name, o.source_anchor))
+        })
+        .collect()
+}
+
+/// ENG-163 (c): a revision built without declared references fills them in
+/// place on its first `--field` need: no rebuild, the same revision (no new
+/// generation), and the same rows as a session that declared them from the
+/// start (a cold declaring build), in both memory modes. A second ask finds
+/// them filled.
+///
+/// DISCRIMINATION P74 (2026-12-01): break: `pin_needs` skips the in-place
+/// branch (always rebuilds): fails at "filled in place, no rebuild"
+/// (`Some("needs")`); reverted, passes.
+#[test]
+fn declared_refs_are_filled_in_place_without_a_rebuild() {
+    for low_mem in [false, true] {
+        for fixture in [
+            "tests/fixtures/declared-refs/ws",
+            "tests/fixtures/lsp-diff-deps",
+        ] {
+            let dir = copy_fixture(fixture);
+            let ws = dir.path();
+            let s = Arc::new(
+                ResidentSession::new(ws.to_path_buf(), false, "test".into()).with_low_mem(low_mem),
+            );
+            let first = s.pin(Freshness::Fresh, &never).unwrap();
+            let rev = Arc::clone(revision(&first));
+            assert!(
+                !rev.target().resolved().declared_filled(),
+                "precondition ({fixture}, low_mem {low_mem}): built without them"
+            );
+            let needs = crate::engine::batch::job::ViewNeeds {
+                declared_refs: true,
+                ..REVISION_NEEDS
+            }
+            .assembly();
+            let p = s.pin_needs(Freshness::Fresh, needs, &never).unwrap();
+            assert_eq!(
+                p.rebuilt_for, None,
+                "filled in place, no rebuild ({fixture})"
+            );
+            assert!(
+                Arc::ptr_eq(revision(&p), &rev),
+                "the same revision ({fixture})"
+            );
+            assert!(rev.target().resolved().declared_filled());
+            assert_eq!(s.stats().declared_fills, 1);
+            assert_eq!(s.stats().needs_rebuilds, 0);
+            assert_eq!(s.stats().last_declared_fill_error, None);
+            // The same rows as a build that declared them from the start.
+            let cold = Arc::new(
+                ResidentSession::new(ws.to_path_buf(), false, "cold".into())
+                    .with_low_mem(low_mem)
+                    .with_needs(crate::engine::batch::job::ViewNeeds {
+                        declared_refs: true,
+                        ..REVISION_NEEDS
+                    }),
+            );
+            let c = cold.pin(Freshness::Fresh, &never).unwrap();
+            assert_eq!(
+                declared_text(rev.target().resolved()),
+                declared_text(revision(&c).target().resolved()),
+                "{fixture}, low_mem {low_mem}: in place equals cold"
+            );
+            let again = s.pin_needs(Freshness::Fresh, needs, &never).unwrap();
+            assert_eq!(again.rebuilt_for, None);
+            assert_eq!(s.stats().declared_fills, 1, "filled once");
+        }
+    }
+}
+
+/// ENG-163 (c), concurrency: the fill holds the session's builder lock, so a
+/// refresh that starts during it waits, and two asks fill once. Forced: the
+/// hook, inside the lock before the fill, starts a refresh (an edit, then a
+/// fresh pin) and a second `--field` ask on other threads and checks neither
+/// has finished; once the fill returns both complete, the second ask finds
+/// the model filled (one fill), and the refresh's revision (built with the
+/// widened needs) holds the declared references from its assembly.
+#[test]
+fn a_declared_fill_waits_for_nothing_and_nothing_runs_beside_it() {
+    let dir = copy_fixture("tests/fixtures/declared-refs/ws");
+    let ws = dir.path().to_path_buf();
+    let s_cell: Arc<std::sync::OnceLock<Arc<ResidentSession>>> = Arc::default();
+    let threads: Arc<Mutex<Vec<std::thread::JoinHandle<Pinned>>>> = Arc::default();
+    let done = Arc::new(AtomicUsize::new(0));
+    let (sc, th, dn, wsp) = (
+        Arc::clone(&s_cell),
+        Arc::clone(&threads),
+        Arc::clone(&done),
+        ws.clone(),
+    );
+    let needs = crate::engine::batch::job::ViewNeeds {
+        declared_refs: true,
+        ..REVISION_NEEDS
+    }
+    .assembly();
+    let hook: BuildHook = Box::new(move |point, _| {
+        if point != BuildPoint::BeforeDeclaredFill || !th.lock().unwrap().is_empty() {
+            return;
+        }
+        let s = Arc::clone(sc.get().expect("the session"));
+        // A refresh: an edit, then a fresh pin.
+        let src = std::fs::read_dir(wsp.join("src"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "al"))
+            .expect("a source file");
+        let text = std::fs::read_to_string(&src).unwrap();
+        std::fs::write(&src, format!("{text}\n")).unwrap();
+        let (s1, s2, d1, d2) = (Arc::clone(&s), s, Arc::clone(&dn), Arc::clone(&dn));
+        let mut t = th.lock().unwrap();
+        t.push(std::thread::spawn(move || {
+            let p = s1.pin(Freshness::Fresh, &never).unwrap();
+            d1.fetch_add(1, Ordering::SeqCst);
+            p
+        }));
+        t.push(std::thread::spawn(move || {
+            let p = s2.pin_needs(Freshness::LatestBuilt, needs, &never).unwrap();
+            d2.fetch_add(1, Ordering::SeqCst);
+            p
+        }));
+        drop(t);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(
+            dn.load(Ordering::SeqCst),
+            0,
+            "nothing completes while the fill holds the builder lock"
+        );
+    });
+    let s = Arc::new(ResidentSession::new(ws.clone(), false, "test".into()).with_hook(hook));
+    s_cell.set(Arc::clone(&s)).ok().unwrap();
+    let first = s.pin(Freshness::Fresh, &never).unwrap();
+    let p = s.pin_needs(Freshness::LatestBuilt, needs, &never).unwrap();
+    assert!(
+        Arc::ptr_eq(revision(&p), revision(&first)),
+        "filled in place"
+    );
+    assert!(revision(&first).target().resolved().declared_filled());
+    let joined: Vec<Pinned> = threads
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|t| t.join().unwrap())
+        .collect();
+    assert_eq!(done.load(Ordering::SeqCst), 2);
+    assert_eq!(s.stats().declared_fills, 1, "two asks, one fill");
+    for p in &joined {
+        assert!(
+            revision(p).target().resolved().declared_filled(),
+            "every revision either side of the fill holds them"
+        );
+    }
+}
+
 /// M0-6's descriptor (agent-tasks design §1.2): the published state's
 /// manifest, with every file entry's stat, round-trips through the
 /// descriptor; a cached observation against the rebuilt manifest finds the

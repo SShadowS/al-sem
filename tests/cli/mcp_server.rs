@@ -441,11 +441,10 @@ fn a_transcript_answers_what_the_cli_answers() {
         // `wrap` fails here (`null`); restored, it passes.
         assert_eq!(env["lineBase"], 1, "{tool}: {env}");
         // The resident child: every call off one revision of the workspace,
-        // widened once per need a call adds (`pin_needs`): explain `--field`'s
-        // declared references (ENG-163), then `events table`'s inventory.
-        if (*tool == "alsem_explain" && args.get("field").is_some())
-            || *tool == "alsem_events_table"
-        {
+        // widened by a rebuild once, for `events table`'s inventory. Explain
+        // `--field`'s declared references are filled into the revision in
+        // place: no new generation (ENG-163).
+        if *tool == "alsem_events_table" {
             widenings += 1;
         }
         assert_eq!(
@@ -583,8 +582,8 @@ fn a_transcript_answers_what_the_cli_answers() {
     assert_eq!(refresh["structuredContent"]["kind"], "refresh", "{refresh}");
     assert_eq!(refresh["isError"], false);
     // `alsem_refresh` is `session/refresh`: with `wait`, the child's
-    // revision after its freshness check (nothing changed: generation 3, the
-    // revision explain `--field` and `events table` widened);
+    // revision after its freshness check (nothing changed: generation 2, the
+    // revision `events table` widened; explain `--field` filled in place);
     // without, `{started: true}` at once. DISCRIMINATION (2026-11-02): not
     // calling `front.refresh` (the stage-2 reset-only refresh) fails the
     // generation assertion (`engine: {}`).

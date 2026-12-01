@@ -1386,7 +1386,7 @@ pub fn census(model: &Model) -> Value {
         }
     }
     for o in &model.workspace.objects {
-        let Some(d) = o.declared_refs.as_deref() else {
+        let Some(d) = model.declared_of(o) else {
             continue;
         };
         let s = sides.entry(model.object_role(o).as_str()).or_default();
@@ -1409,7 +1409,7 @@ pub fn census(model: &Model) -> Value {
 /// object's are `None` for "not built", which must never read as "none".
 pub(crate) fn assert_built(model: &Model) {
     assert!(
-        model.declared_refs_built,
+        model.declared_filled(),
         "declared references not built: declare ViewNeeds::declared_refs \
          (AssemblyNeeds::declared_refs)"
     );
@@ -1435,7 +1435,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
     // none: from its declared rows (as spelled), else the model's name (its
     // quotes gone).
     let page_tables = |p: &ModelObject| -> (Vec<ObjRef>, bool) {
-        match p.declared_refs.as_deref() {
+        match model.declared_of(p) {
             Some(d) if !d.rows.host_tables.is_empty() => (
                 d.rows
                     .host_tables
@@ -1563,7 +1563,7 @@ fn resolve<'m>(model: &'m Model, ask: &Ask<'m>) -> DeclAnswer<'m> {
             };
             *m.entry(o.object_type.clone()).or_insert(0) += 1;
         }
-        let Some(d) = o.declared_refs.as_deref() else {
+        let Some(d) = model.declared_of(o) else {
             continue;
         };
         let ctx = ctx_of(o);
