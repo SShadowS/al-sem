@@ -232,8 +232,27 @@ impl AnalysisTarget {
         no_roots_config: bool,
         command: &str,
     ) -> Result<AnalysisTarget, String> {
+        Self::build_needs(
+            inputs,
+            single_app,
+            no_roots_config,
+            ViewNeeds::MODEL,
+            command,
+        )
+    }
+
+    /// [`AnalysisTarget::build_with`] with the model needs a caller declares
+    /// (ENG-163: the field census and the tests that read declared references
+    /// declare `declared_refs`).
+    pub fn build_needs(
+        inputs: &Arc<WorkspaceInputs>,
+        single_app: bool,
+        no_roots_config: bool,
+        needs: ViewNeeds,
+        command: &str,
+    ) -> Result<AnalysisTarget, String> {
         let key = ViewKey::new(&inputs.workspace, single_app, no_roots_config);
-        match build_view_model(inputs, &key, ViewNeeds::MODEL, |_| {}) {
+        match build_view_model(inputs, &key, needs, |_| {}) {
             Ok(view) => Ok(view.expect("a model view").target),
             Err(f) => Err(f.target.message(command)),
         }
@@ -1379,6 +1398,10 @@ pub(crate) fn empty_output_result(
                 infra_diagnostics: vec![],
                 workspace_diagnostics: vec![],
                 dependency_diagnostics: vec![],
+                dependency_package_not_loaded: false,
+                declared: Default::default(),
+                no_implicit_with_apps: Default::default(),
+                table_scope: None,
                 calls: Default::default(),
                 events: Default::default(),
                 page_ui_blocked: Default::default(),
@@ -1661,6 +1684,10 @@ mod tests {
             }],
             workspace_diagnostics: vec![d("discover")],
             dependency_diagnostics: vec![d("dependencies")],
+            dependency_package_not_loaded: false,
+            declared: Default::default(),
+            no_implicit_with_apps: Default::default(),
+            table_scope: None,
             calls: Default::default(),
             events: Default::default(),
             page_ui_blocked: Default::default(),

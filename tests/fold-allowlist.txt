@@ -25,7 +25,7 @@
 11 src/engine/deps/app_manifest.rs
 1 src/engine/deps/app_package_zip.rs
 1 src/engine/deps/dep_artifact_l4.rs
-13 src/engine/deps/symbol_reference.rs
+14 src/engine/deps/symbol_reference.rs
 1 src/engine/follow_up.rs
 2 src/engine/gate/diff/cli.rs
 2 src/engine/gate/diff/passes.rs
@@ -37,6 +37,7 @@
 5 src/engine/impact/scan.rs
 1 src/engine/l4/capability_cone.rs
 1 src/engine/l4/combined_graph.rs
+5 src/engine/l4/declared_refs.rs
 1 src/engine/l4/effect_query_cli.rs
 2 src/engine/l4/query_v5.rs
 1 src/engine/l5/callers_context.rs
@@ -81,7 +82,7 @@
 7 src/program/abi_ingest.rs
 2 src/program/attributes.rs
 10 src/program/body/ir_walk.rs
-4 src/program/build.rs
+3 src/program/build.rs
 2 src/program/graph.rs
 2 src/program/graphify_export.rs
 1 src/program/impact_graph/configured_dispatch.rs
@@ -92,12 +93,13 @@
 1 src/program/ir_cache/mod.rs
 2 src/program/model/events.rs
 2 src/program/model/platform_natives.rs
-7 src/program/model/program_calls.rs
+8 src/program/model/program_calls.rs
 3 src/program/model/program_calls_adapter_tests.rs
 3 src/program/model/projection.rs
 1 src/program/model/record_types.rs
 2 src/program/model/role.rs
-1 src/program/model/workspace.rs
+1 src/program/model/symbol_table.rs
+5 src/program/model/workspace.rs
 1 src/program/model/rules_tests.rs
 1 src/program/node.rs
 11 src/program/node_extract.rs

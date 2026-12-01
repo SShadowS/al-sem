@@ -142,7 +142,8 @@ const TEST_GUID: &str = "cccc3333-0000-0000-0000-0000000000a7";
 /// A test app that depends on the workspace (as a test app does) calls the
 /// workspace's `internal` procedure. `friend` decides whether the workspace's
 /// app.json lists the test app in `internalsVisibleTo` (with its GUID upper-cased:
-/// GUIDs compare case-insensitively; and a stale name, so only the GUID can match).
+/// GUIDs compare case-insensitively; and a stale name, which alc does not read:
+/// the GUID and the publisher must match, ENG-163 r17 alc probe).
 fn friend_workspace(dir: &Path, friend: bool) {
     let friends = if friend {
         format!(

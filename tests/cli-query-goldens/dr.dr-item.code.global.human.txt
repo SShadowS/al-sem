@@ -1,0 +1,43 @@
+query touches field 1 "Code" of Table "DR Item" (16316316-0000-4000-8000-000000000163/table/50200)   [cross-app]
+answer: consumers: none observed (searched: 1 workspace routine body, 0 dependency routine bodies; not searched: report/query/XMLport columns and other declarations (declaration-level); dependency code (none loaded)), which is not proof of absence:
+analysis complete · assumptions: loaded program; unloaded implementations and subscribers are not enumerated · limits: none · scope: dependencies: 0 apps
+more: --all lists every witness, no fold; --format json for every row
+  field: Code[20], Normal
+  searched: 1 workspace routine body, 0 dependency routine bodies (scope: every routine body); not searched: report/query/XMLport columns and other declarations (declaration-level); dependency code (none loaded)
+  consumers (as in answer):
+    declaration-level consumers are listed apart (declared references below); not searched: report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass
+  filters: none observed (same search)
+  declared keys: key 1 (Code)
+  declared references (metadata, not runtime reads or writes): 30 in 7 objects — column 11, request-page column 1, CalcFormula filter value 10, TableRelation target 4, link value 4; candidates: 1 (source-table-differs-by-arm 1)
+    Page "DR Arms": column "ArmCol" ws:src/DRPages.al:62 [Rec] [candidate: source-table-differs-by-arm]
+    Page "DR Card": column "C1" ws:src/DRPages.al:11 [Rec]
+    Page "DR Card": column "C2" ws:src/DRPages.al:12 [bare name]
+    Page "DR Card": column "C4" ws:src/DRPages.al:14 [variable V]
+    Page "DR Card": column "C5" ws:src/DRPages.al:15 [in an expression]
+    Page "DR Card": column "C6" ws:src/DRPages.al:16 [in a call argument]
+    Page "DR Card": column "C7" ws:src/DRPages.al:17 [in a call argument]
+    Page "DR Card": column "C8" ws:src/DRPages.al:18 [in a call argument]
+    Page "DR Card": field "C10" TableRelation target ws:src/DRPages.al:20
+    Page "DR Card": SubPageLink "Lines" value ws:src/DRPages.al:21
+    Page "DR Card": SubPageLink "Lines" value [field(filter)] ws:src/DRPages.al:21
+    Page "DR Cond": column "K1" ws:src/DRPages.al:79 [Rec] (in an #if arm)
+    Page "DR Plain": column "P1" ws:src/DRPages.al:45 [bare name]
+    PageExtension "DR Card Ext": column "E1" ws:src/DRPages.al:91 [Rec]
+    PageExtension "DR Card Ext": column "E2" ws:src/DRPages.al:92 [bare name]
+    Report "DR Report2": request-page column "R2" ws:src/DRPages.al:116 [Rec]
+    Table "DR Item": field "Total" CalcFormula sum filter value ws:src/DRTables.al:39
+    Table "DR Item": field "Total" CalcFormula sum filter value [field(filter)] ws:src/DRTables.al:39
+    Table "DR Item": field "Cnt" CalcFormula count filter value ws:src/DRTables.al:41
+    Table "DR Item": field "Ex" CalcFormula exist filter value ws:src/DRTables.al:42
+    Table "DR Item": field "Mx" CalcFormula max filter value ws:src/DRTables.al:43
+    Table "DR Item": field "Mn" CalcFormula min filter value ws:src/DRTables.al:44
+    Table "DR Item": field "Av" CalcFormula average filter value ws:src/DRTables.al:45
+    Table "DR Item": field "Lk" CalcFormula lookup filter value ws:src/DRTables.al:46
+    Table "DR Item": field "NsSum" CalcFormula sum filter value ws:src/DRTables.al:47
+    Table "DR Item": field "NsCnt" CalcFormula count filter value ws:src/DRTables.al:48
+    Table "DR Line": field "Item No." TableRelation target ws:src/DRTables.al:93
+    Table "DR Line": field "Item Ref" TableRelation target (the table's primary key) ws:src/DRTables.al:94
+    Table "DR Line": field "No." TableRelation target, branch 3 of 3 ws:src/DRTables.al:100
+    … and 2 more rows (every row: --format json)
+  declared references searched: 7 workspace pages and page extensions, 5 tables and table extensions, 2 report request pages; not searched: dependency objects (none in the model: single-app, or no dependency); report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass
+  not a complete rename inventory: report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass are not searched (the compiler finds them); keys holding the field are listed above

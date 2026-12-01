@@ -495,6 +495,7 @@ mod tests {
             name: format!("Obj{object_number}"),
             source_table_name: None,
             extends_target_name: None,
+            namespace: Default::default(),
             implements_interfaces: Some(Vec::new()),
             interface_bases: Vec::new(),
             interface_members: Vec::new(),
@@ -513,6 +514,7 @@ mod tests {
             declaration_only_routines: Vec::new(),
             run_actions: None,
             enum_impls: None,
+            declared_refs: None,
         }
     }
 

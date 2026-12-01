@@ -99,6 +99,12 @@ pub struct ViewNeeds {
     /// and the global-trigger consumers set it. Out of [`ViewKey`] for the
     /// same reason as `rules`.
     pub table_events: bool,
+    /// ENG-163: each object's declared field references
+    /// (`ModelObject::declared_refs`), built at assembly by a pass of their own
+    /// over each file's text: `query touches --field`, `explain --field` and
+    /// the field census set it. Out of [`ViewKey`] for the same reason as
+    /// `rules`.
+    pub declared_refs: bool,
 }
 
 impl ViewNeeds {
@@ -111,6 +117,7 @@ impl ViewNeeds {
         sited: false,
         site_guards: false,
         table_events: false,
+        declared_refs: false,
     };
     /// `alsem events table`: the model with its table-event inventory.
     pub const TABLE_EVENTS: ViewNeeds = ViewNeeds {
@@ -130,6 +137,7 @@ impl ViewNeeds {
         sited: false,
         site_guards: false,
         table_events: false,
+        declared_refs: false,
     };
     /// `alsem prove` with a filter (agent-tasks design §9, E1): the model with
     /// its rules (the error message texts) and its sites' guard arms.
@@ -184,6 +192,7 @@ impl ViewNeeds {
             sited: self.sited || other.sited,
             site_guards: self.site_guards || other.site_guards,
             table_events: self.table_events || other.table_events,
+            declared_refs: self.declared_refs || other.declared_refs,
         }
     }
 
@@ -195,6 +204,7 @@ impl ViewNeeds {
             card_text: self.card_text,
             site_guards: self.site_guards,
             table_events: self.table_events,
+            declared_refs: self.declared_refs,
         }
     }
 }

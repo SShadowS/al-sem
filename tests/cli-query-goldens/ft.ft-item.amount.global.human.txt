@@ -3,12 +3,15 @@ answer: consumers: 20 sites, 3 candidates (23 sites in 5 routines of 3 objects) 
 analysis complete · assumptions: loaded program; unloaded implementations and subscribers are not enumerated · limits: none · scope: dependencies: 0 apps
 more: --format json for every row
   field: Decimal, Normal
-  searched: 11 workspace routine bodies, 0 dependency routine bodies (scope: every routine body); not searched: CalcFormula, TableRelation, page/report/query/XMLport columns (declaration-level); dependency code (none loaded); dynamic field numbers (1 site not matched)
+  searched: 11 workspace routine bodies, 0 dependency routine bodies (scope: every routine body); not searched: report/query/XMLport columns and other declarations (declaration-level); dependency code (none loaded); dynamic field numbers (1 site not matched)
   consumers (as in answer):
     confirmed named references: 21 sites; numeric candidates (RecordRef.Field by number): 2 sites — a numeric reference does not break on a rename (it may on a renumbering)
   filters: 3 sites
   declared keys: key 2 (Amount, Unit Price)
-  not a complete rename inventory: page and report columns, CalcFormula and TableRelation are not searched (the compiler finds them); keys holding the field are listed above
+  declared references (metadata, not runtime reads or writes): 1 in 1 object — CalcFormula source 1
+    Table "FT Item": field "Total" CalcFormula sum source ws:src/FTFields.al:27
+  declared references searched: 1 workspace page or page extension, 3 tables and table extensions, 0 report request pages; not searched: dependency objects (none in the model: single-app, or no dependency); report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass
+  not a complete rename inventory: report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass are not searched (the compiler finds them); keys holding the field are listed above
   legend: access: a field named on a record (Rec.Field); caller-dependent: the record is a parameter: temporary or not as its caller passes it; candidate: recordref-table-unknown: a RecordRef whose table is not resolved, so the number may name another table's field; candidate: table-not-resolved: the record's table is not resolved, so the site may not name this field; implicit-access: a bare field name inside the table's own code; persistent: the record is not temporary; temporary: a temporary record; unknown: the record's temp state is not resolved; a method name (Field, SetRange, …): the record method that names the field
   Codeunit "FT Consumers": 19 sites in 3 routines (read 2, field assignment 3, record write (ModifyAll) 1, validate 1, filter 3, key-use 1, load 1, calc 1, rule 2, metadata 1, copy-candidate 2, by-number 2)
     ByNumberUnknown ws:src/FTFields.al:97 by-number [unknown, Field, candidate: recordref-table-unknown]

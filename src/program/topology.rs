@@ -34,6 +34,13 @@ impl DependencyGraph {
         }
         seen
     }
+
+    /// `from`'s declared dependencies (implicit Microsoft-tier ones included),
+    /// not transitively. ENG-163 (Fable r13): alc lets an app name only these
+    /// apps' objects and what they propagate.
+    pub fn direct_of(&self, from: AppRef) -> &[AppRef] {
+        self.direct.get(&from).map_or(&[], Vec::as_slice)
+    }
 }
 
 #[cfg(test)]

@@ -42,14 +42,17 @@ pub struct AppMetadata {
     /// the declaring app lists here — one-directional, declared BY the app
     /// exposing the internals, not by the caller (Task 1.5).
     pub internals_visible_to: Vec<FriendApp>,
+    /// The manifest's `<Features><Feature>…</Feature></Features>` texts, as written
+    /// (`NOIMPLICITWITH`, `TRANSLATIONFILE`, …). ENG-163 reads `NoImplicitWith`.
+    pub features: Vec<String>,
 }
 
 /// A friend app declared in this app's manifest `<InternalsVisibleTo>` —
 /// grants that app's callers visibility into THIS app's `internal` members.
 /// Unlike [`crate::dependencies::AppDependency`], a `<Module>` friend entry
-/// carries no version (`Id`/`Name`/`Publisher` only), so friend resolution
-/// falls back to name+publisher (never name+version) when the GUID is absent
-/// or unmatched.
+/// carries no version (`Id`/`Name`/`Publisher` only). Friend resolution
+/// (`program::build::loaded_friend`) reads the id and the publisher, as alc
+/// does; an entry without an id names no app (ENG-163 r17).
 #[derive(Debug, Clone)]
 pub struct FriendApp {
     /// The friend app's stable GUID (`Module@Id`). May be empty for a
@@ -432,6 +435,12 @@ fn parse_manifest_xml(content: &str) -> Result<AppMetadata> {
         application: attr("Application"),
         dependencies,
         internals_visible_to,
+        features: doc
+            .descendants()
+            .filter(|n| n.has_tag_name("Feature"))
+            .filter_map(|n| n.text())
+            .map(|t| t.trim().to_string())
+            .collect(),
     })
 }
 

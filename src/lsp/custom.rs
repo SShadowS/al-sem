@@ -962,6 +962,7 @@ mod tests {
                 application: String::new(),
                 dependencies: vec![],
                 internals_visible_to: vec![],
+                features: vec![],
             },
             objects: vec![ExternalObject {
                 name: "H13DepCu".to_string(),

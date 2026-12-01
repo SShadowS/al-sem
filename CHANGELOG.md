@@ -2590,6 +2590,610 @@ by Fable).
 - **Speed (cdo-speed, 9300584d against c6f61f04):** PASS; instructions build x1.0003, round total
   x0.9991; peak memory x0.979.
 
+### Added (ENG-163: declared field references in `query touches --field` and `explain --field`)
+
+Spec `docs/superpowers/specs/2026-11-24-eng163-declared-field-references-design.md`
+(revision 3), first landing. Both answers now list the places outside code that name the
+field, in a section of their own, never counted or merged with the code sites: a page column
+is not a read, a `TableRelation` target is not a write. `PACK_SCHEMA` moves to 26 and the IR
+cache's `IR_FORMAT` to 4: every cached dependency pack and every cached IR is rebuilt once after
+landing (the first run on each workspace is a cold build of both).
+- **Speed: built on demand, never by the lowerer.** The landing speed check measured the first
+  version at build instructions x1.053 and warm-tests x1.089: a samply profile on CDO put the
+  cost in the lowerer, which every command pays (the declared-reference walk ~1.6 s of CPU per
+  lowering of CDO, the `#pragma implicitwith` walk over every node ~0.5 s). Now the declared
+  references are a pass of their own over each file's text (`al_syntax::declared_refs`, the
+  lowerer's own object walk, matched to the lowered objects by kind and start byte, a mismatch a
+  loud error), run at model assembly only when a view declares `ViewNeeds::declared_refs`:
+  `query touches --field`, `explain --field` and the census do; nothing else does, and reading
+  them from a model that did not declare them panics. A resident engine widens its revision on
+  the first `--field` ask. The pragma walk runs only in a file whose text names `implicitwith`
+  (any case; alc reads `#pragma`, `#Pragma`, `# pragma`, any spacing; `implicit with` is another
+  pragma), and it now reads `# pragma implicitwith` too, which the r15 walk missed.
+  Measured on CDO (2026-12-01, user-mode instructions, against `28bd647ee`): cdo-speed passes,
+  build x1.0061, warm-tests x1.0112, round total x0.9989 (the first version: x1.053 and
+  x1.089). The declaring commands pay for the pass, which parses every source file again
+  (one-shot, IR cache off, single runs):
+
+  | | base 28bd647ee | first version e8766a2be | now 732eed3db | now / first |
+  |---|---|---|---|---|
+  | `query touches --field` | 417.6e9 | 456.8e9 | 604.7e9 | x1.32 |
+  | `explain --field` | 448.5e9 | 489.6e9 | 621.4e9 | x1.27 |
+
+  A resident engine, at the in-place fill below (`cd6bbc7c3`, profiling builds, IR cache off):
+
+  | | first version e8766a2be | now cd6bbc7c3 | now / first |
+  |---|---|---|---|
+  | `alsem mcp`, first ask (a table ask: builds the revision), 2 runs each, alternating | 522.3e9, 515.2e9 | 471.7e9, 480.2e9 | x0.92 |
+  | `engine-ask`, a first `--field` ask (builds with the declared references) | 451.3e9 | 615.6e9 | x1.36 (ENG-258) |
+  | `alsem mcp`, a first `--field` ask after a table ask | 4.95e9 | 176.7e9 (4.3 s) | |
+
+  The plain revision build got cheaper (x0.92), since no ask but `--field` pays for the
+  declared references now; the first version paid for them in every build, so its warm
+  `--field` ask had nothing left to do. Before the in-place fill, that warm ask rebuilt the
+  whole revision: 690.4e9 (71.7 s); now it parses each file again and fills the index:
+  176.7e9 (4.3 s). Its answers equal the first version's apart from `generatedAt`, warm and
+  cold. A resident engine (`alsem mcp`, the LSP's engine child) fills them into its
+  published revision **in place** on the first `--field` ask, with no rebuild and no new
+  generation: the declared references live in `Model::declared` (a `OnceLock`, one index per
+  model, read through `Model::declared_of`), and `ResidentSession::pin_needs`, under the
+  session's builder lock (a refresh waits; a second ask finds them filled), builds the index
+  from what the session retains (`WorkspaceSession::declared_index`: each file's tree and text;
+  under `--low-mem` the dependency files are lowered again from their kept text). The index is
+  set only when the whole fill succeeds, and the fill reads the session's state only when that
+  state was built from the revision's own inputs (a refresh discarded as unstable leaves newer
+  trees and texts behind, which an edit that moves no object would pass unseen); otherwise the
+  revision is rebuilt as before.
+  Bringing the `--field` commands back to the first version's cost (collecting
+  while lowering when declared, and each file's declared rows cached on its content) is the
+  open task ENG-258.
+- **What is searched.** Page, page-extension and report request-page columns (their source
+  expression walked: `Rec.F`, a bare `F`, `V.F`, a field inside an expression, a field passed
+  to a call or used as its receiver); `CalcFormula` (the source field of
+  sum/average/min/max/lookup, every `where` left side and every `field(…)` value form:
+  `field(Y)`, `field(upperlimit(Y))`, `field(filter(Y))`, `field(upperlimit(filter(Y)))`);
+  `TableRelation` on table fields, table-extension `modify` blocks and page controls, every
+  branch of a conditional relation (`branch k of n`), its `if (C = …)` condition and its
+  `where`; `SubPageLink` and `RunPageLink` (the left side a field of the linked page's source
+  table, the value one of the host page's). Every `#if` arm's rows are kept and marked.
+- **How a reference resolves** (one resolver, `engine::l4::declared_refs`). A bare column name
+  binds the source table's field whenever the table has one, over a same-named global,
+  procedure or built-in (alc 18.0.41 probes P1a, P1c; the code walk's own rule differs and is
+  filed as F3, not changed here), and never in an app whose manifest lists `NoImplicitWith`
+  (P1e; `app.json` `features` and a dependency's `<Features>` are now read for this). A dotted
+  `count`/`exist`/`TableRelation` target is read both ways (all segments a table, or `T.F`);
+  one reading resolving decides, both give a candidate. A relation to a table alone names its
+  primary key (one field: that field, `implied: primary-key`; more: a candidate for each).
+- **Unknown is not no.** A reference the engine cannot decide is a candidate with its reason
+  (`table-not-resolved`, `source-table-differs-by-arm`, `base-page-ambiguous`,
+  `table-ambiguous`, `target-reading-ambiguous`, `variable-type-not-resolved`,
+  `linked-page-not-resolved`, `linked-page-ambiguous`, `linked-page-differs-by-arm`,
+  `relation-key-field-not-decided`, `field-list-incomplete`), counted apart, never dropped.
+- **Output.** `query touches --field` (query schema 3.11.0 → 3.12.0, additive; ENG-217 took
+  3.11.0 first):
+  `payload.declaredReferences` (statement, searched, notSearched, counts, rows with kind,
+  object, holder, via, site, conditional, candidate and detail), `absence.declared`, and a
+  human block after the code consumers folded to 10 rows per object and 30 in all (text only).
+  `explain --field`: one summary line after the writers, the rows under `--detail`, and
+  `field.declaredReferences` (the same builder; additive within `al-sem.explain/4`). A declared
+  row's `site` carries `role: declaration`. `search.notSearched` keeps every entry kind: `columns`
+  now names report, query and XMLport columns; `calcformula` and `tablerelation` appear only for
+  a scope still not searched (symbol-only dependency apps; dependency objects when the model
+  holds none); new entries `declared-kinds-not-searched`, `symbol-only-dependency-declarations`,
+  `dependency-declarations` and `declarations-not-read`. The code consumers' `not searched`
+  sentence and `not a complete rename inventory` name only what is still not searched.
+- **Where the rows live.** The lowerer records each reference as written
+  (`ObjectDecl::declared_refs`, `request_page_tables`); model assembly shares them onto
+  `ModelObject::declared_refs` for every source object (workspace and, cross-app, every object
+  of a required dependency source app), and the session's row cache keeps them with the other
+  projected rows. The declared rows are not in the pack; `PACK_SCHEMA` moves to 26 for
+  `ObjectNode::symbol_internal` (Fable r16, below), so every cached dependency pack is rebuilt
+  once after this lands (the first run on each workspace is a cold pack build); the IR cache's format moves
+  to `IR_FORMAT = 3` (2 for the rows, 3 for `ObjectDecl::host_table_absent`). Symbol-only dependencies are not parsed (card F2) and are named in
+  `notSearched` with their app count.
+- **`field-list-incomplete`** is given when a name resolves only to a table-extension stub, or
+  when the build could not load a dependency package (missing, unreadable, failed to ingest, or a
+  package whose manifest cannot be read; `FreshCoverage::a_package_not_loaded`, kept on the
+  model as `Model::dependency_package_not_loaded`): then a `T.F` reading that fails only on T's
+  field list does not let the other reading decide, and a one-segment relation to a stub-only
+  table is a candidate.
+- **Code review r1 (Fable) fixes.** A part whose page name starts with an object-kind word
+  (`part(P; "Report Lines")`) is a page: the kind word is stripped only from a `RunObject`. A
+  column `X.Method` where `X` binds a host field names that field, under the bare-name rule:
+  when `X` is no global (`Pic.HasValue`), and also when a global `X` exists (probe P1a: the
+  field wins in a page), so `X.HasValue` with a Blob field `X` and a global `X` is the field.
+  `Recs[i, j].F` on an `array[n] of Record T` global names `T.F` (the lowerer reads the
+  subscript's array and walks every index, the model the array's element type). A one-segment `TableRelation` to a
+  table name two apps declare is a `table-ambiguous` candidate when one of them has the field in
+  its key. A table's host lookup takes the real table, never an extension's stub. Every model
+  assembly sets `NoImplicitWith` through one `settle_object_rows`. JSON: the
+  `dependency-declarations` entry says "single-app, or no dependency" as the human text does, and
+  the `declaration-consumers-not-searched` reason's `kinds` is an array (the one list the
+  human phrase is joined from).
+  `aldump --declared-refs-bytes <ws> [--low-mem]` prints the byte census below. Not changed:
+  a split table field's shared body is still marked as in an `#if` arm as a whole (display only).
+- **Code review sol r1 fixes.** A dotted `count` / `exist` / `TableRelation` target whose
+  `T.F` reading names a table two apps declare keeps that reading in play: with the table reading
+  also possible, the target and every `where` row are `target-reading-ambiguous` candidates (one
+  `readings` decision serves both), never a confirmed match on the other table. A column
+  receiver's precedence (`V.F`: a source-table field `V` before a global `V`) is decided per
+  `SourceTable` arm before the arms combine, so a receiver that is a field in one arm and a
+  global in the other is a `source-table-differs-by-arm` candidate on both readings. `(Rec).F`
+  and `(V).F` report what `Rec.F` and `V.F` report. A table object's host lookup uses the id
+  index, and a row's variable tables are walked once beside the rows (no per-row scan). The
+  session test now pins that an unrelated refresh hands the next model the same row allocation
+  (workspace and source dependency, both memory modes) and an edit replaces only the edited
+  file's. Those are the two fixed scans; the `T.F` reading still scans its table's field list
+  once per target, so a wide table named by many relations is rescanned per relation (no
+  linearity claim beyond the two).
+- **Code review sol r2 fixes.** A `SourceTable` arm whose table two apps declare gives
+  candidates, never a match: the host field is a `table-ambiguous` candidate where one of the
+  tables has the field, and the global's reading is a candidate where one lacks it. The
+  `field-list-incomplete` guard lives in the shared `readings` decision and holds for a `T`
+  that two apps declare as for one `T`, so with a package not loaded neither `F.Id` (the table
+  reading) nor its `where` row on `F` is confirmed.
+- **Code review sol r3 fixes.** One `holds` answer (yes, no, or maybe) decides "does this table
+  have the field" for every reading: a stub's field list, or any list while a package is not
+  loaded, is "maybe", never "no". So a `T.F` target whose `T` names only a table extension
+  leaves the table reading and its `where` rows `field-list-incomplete` candidates, and a column
+  receiver `V` that no loaded source table lists as a field, with a package not loaded, makes
+  the global `V`'s reading a `field-list-incomplete` candidate (one source table or two apps'
+  alike), never a confirmed match.
+- **Code review sol r4 fixes.** Every reading is yes, no or maybe end to end, with no yes/no
+  flag left in between: a dotted target's table reading and field reading, a `where` row's, a
+  column receiver's host and the census all go through `holds` and one `combine` rule. A yes
+  reading confirms only when no other reading is yes or maybe; a maybe reading never confirms
+  and never rules out. So a `T.F` target whose `F` is also a stub-only name, and a `where` row
+  under a `T.F` that only a missing package could complete, are candidates; a host the engine
+  cannot name (a base page not loaded, or a source table not loaded while a package is missing)
+  never lets a global receiver confirm; and the census keeps a possible `T.F` as a
+  `field-list-incomplete` candidate, not a row with no field. Of two apps' source tables, only
+  some with the receiver's field, the host is a maybe (was: yes plus a separate flag). A
+  stub-only name still says which tables it is (the extensions' stubs), only not their
+  fields: it is a candidate for those tables' fields alone, never for another table's field of
+  the same name (was: a candidate for every query). (Round r6 replaced the namespace rule: a
+  segment not loaded is a maybe whenever a package is missing.)
+- **Code review sol r5 fixes.** No possible reading is dropped before `combine`. A table
+  extension's stub answers a name lookup even when it shares its number with a real table (was:
+  the id index dropped it first). A `RunPageLink` whose `RunObject` is a page in one `#if` arm
+  and another object kind in another is a `linked-page-differs-by-arm` candidate, never a match
+  on the page. Under the table reading the last segment is the table's name, so one not loaded
+  while a package is missing is a maybe. A
+  relation to a table whose primary key the model holds no fields for is a
+  `relation-key-field-not-decided` candidate (was: no row). A candidate's tables now name a
+  stub-only table and a table not loaded, the readings that made the row uncertain. A `where`
+  row's table reading not loaded stays in play but is never the asked table (which is loaded,
+  so its name would have found it): it never makes another table's same-named field a
+  candidate.
+- **Code review sol r6 fixes.** A reference of digits only is read as a number and as a name
+  (`"8675309"` may be a table's name; the lowerer drops quotes). The asked table is matched by id
+  and by kind, so an extension's stub that shares its number with a real table is never that
+  table. Under the field reading a table not loaded while a package is missing is a maybe too,
+  like any segment (was: a no, as a possible namespace); for an asked field it is never the asked
+  table, so it adds no candidate for another table. The lowerer marks a build that takes no
+  `RunObject` (an `#if` chain without `#else`, or an arm of a chain that lacks one) with an
+  empty entry, which, like another object kind, keeps the page's field from confirming; a
+  chain with `#else` whose every arm runs the same page still confirms. A stub-only name whose extension's base
+  is loaded names an extension, not a table: with every package loaded it is a no, not a maybe;
+  a stub whose base is not loaded stays a maybe. A candidate between a column's host and its
+  global receiver names the global's table too. A generated test
+  (`generated_workspaces_keep_the_invariants`, 145 cases over each segment's state, name form,
+  host and `RunObject` arms, built with every package loaded, with one missing and completed
+  with what it could hold) checks that a missing package only turns a confirm into a candidate,
+  never makes or moves one, and that the answers do not depend on how names are written. Its
+  first run found candidates naming a global's table and a table not loaded by their quoted
+  text: a candidate's tables are now table names (the global's resolved through the lookup, a
+  name not loaded unquoted).
+- **Spec change: `table-not-resolved` (§4.4, revised 2026-11-27).** A reference whose table
+  resolves nowhere, by name or by number, is no longer a candidate for an asked field: it gives
+  no row. The asked table is loaded, and the lookup reads every reference both ways, so a name it
+  cannot find is not the asked table. Under the old rule such a row was a candidate for every
+  table's field of that name: the generated test counted 7,203 of them in its first 145 cases
+  (forms the generator writes).
+  The census, which asks about every table, still counts these rows, and a reference the lookup
+  cannot read at all stays a `table-not-resolved` candidate. A page extension whose base page is
+  not loaded has its own reason now, `base-page-not-resolved` (its host table is not known, so
+  it stays a candidate). The fixture's `DR Nowhere` column leaves `DR Item.Code`'s rows
+  (candidates 2 to 1). The generated test drops the exemption that let a `table-not-resolved`
+  candidate name another table, and checks a new invariant (w): with every package loaded, no
+  `table-not-resolved` row for a reference the lookup reads.
+- **Review Fable r7 fixes.** The new rule dropped true references written with a namespace
+  (`SourceTable = Ns."T"`, a global `Record Ns."T"`, a request page's `SourceTable`): they
+  reached the lookup as raw text, namespace on, so it found nothing. The model now strips the
+  namespace (quote-aware, `receiver::strip_namespace`) where it projects these texts, and from a
+  quoted dataitem table and a `RunObject` page; the lowerer keeps a request page's `SourceTable`
+  raw, quotes on, so the strip is safe. Such rows are matches now (they were weak
+  `table-not-resolved` candidates before the rule, and gone with it). A reference is readable
+  when, outside quotes, it holds no `::`, bracket or `.`: `"Item (Old)"` not loaded gives no
+  noise, while a dotted name whose quotes are gone stays a candidate. A `RunObject` and its
+  `RunPageLink` in one `#if` arm confirm (every build with the link runs the page). An
+  unresolved `#if` arm of a `SourceTable` is named without its quotes. The generated test writes
+  `SourceTable`, the global's `Record` type and a request page's `SourceTable` quoted, numeric,
+  namespaced and by object number, adds a `SourceTable` per `#if` arm with one resolving nowhere,
+  and checks three more invariants: (d) a row confirmed in the completed workspace is still there
+  with the package missing (a drop check), (r) the request page's column confirms in every form,
+  (m) the arm case stays a `source-table-differs-by-arm` candidate; it now has 168 cases.
+  Putting the dropped namespace back fails it at (n), (r) and (m). Spec §4.2 rule 2 and §4.4
+  say the same.
+- **Review sol r7 fixes.** The no-row rule now holds only for a reference that is positively one
+  name or number: one quoted name, one plain identifier, or digits, after the namespace strip, or
+  a segment of a dotted target (split from the syntax, comments dropped). It was a blacklist,
+  which let `SourceTable = Ns./* inventory */ "P Item"` through as a no; anything not on the
+  list now stays a `table-not-resolved` candidate, naming no table for an asked field. A
+  `RunObject` page's namespace strips without quotes too (`page Ns.Card`; the text is raw). A
+  link's pages and its absence check read only the builds that hold the link: a sibling `#if`
+  arm's codeunit no longer downgrades it, and a sibling arm's page adds no row. The generated
+  test checks expected rows directly: a commented `SourceTable` (a candidate) and relation (a
+  match), the linked page spelled quoted, unquoted, namespaced both ways and by number (each a
+  match), the link inside one arm with a sibling codeunit or page (a match, and no row for the
+  sibling's page); it now has 176 cases. The r7 blacklist back fails it at the commented column;
+  reading every arm's `RunObject` fails it at the sibling cases and the lowerer test. Spec §4.4
+  says when a miss proves absence and which arms a link reads.
+- **Review sol r8 / Fable r8 fixes.** A host whose `SourceTable` is not one name (a comment
+  inside) is never proof that it lacks a field: `holds` answers maybe, so a global named like a
+  host field is not confirmed through it (the global's row is a `table-not-resolved` candidate,
+  and the host's own field keeps its row; it was a false confirm and a silent drop together). A
+  dotted target's segment is a table NAME only: alc 18.0.41 rejects a number there in a
+  `TableRelation` and a `CalcFormula` (AL0107, probed), so `"50100".Code` no longer matches the
+  table numbered 50100 (a false confirm when the table named "50100" was in a missing package,
+  a `table-ambiguous` candidate when loaded). A `RunObject` whose value is a whole-value `#if`
+  without an `#else` leaves a build with no page: the link is `linked-page-differs-by-arm`, no
+  longer confirmed. The generated test adds a commented host with a shadowing global (u), the
+  quoted-digits name against a table of that number with the named table loaded and missing
+  (z), and whole-value `#if` `RunObject`s in (p); Fable's two probes are a test of their own
+  (`review_r8_probes`); it now has 186 cases. Undoing each fix fails it: (u), (z) with (s),
+  and (p). Spec §4.4 says so.
+- **Review sol r9 / Fable r9 fixes.** A page's or request page's `SourceTable` set in some
+  builds only (an `#if` without `#else`, or a whole-value `#if` without one) now leaves a build
+  with no host: the lowerer marks it (`ObjectDecl::host_table_absent`, IR format 3) by the same
+  rule that decides a link's `RunObject`, and the resolver reads that build as one with no
+  host table (no host field, and `V.F` reads the global `V`). Such a column is a
+  `source-table-differs-by-arm` candidate for the host's field and the global's alike; the host
+  was confirmed and the global's row dropped. A page extension and a linked page read their
+  page's mark. Table and page references are typed once from their spelling and looked up by
+  that type, never by re-quoted text: a name by its key, a number by the object number. alc
+  18.0.41 rejects a quoted number as an object reference (`SourceTable`, a `Record` type, a
+  dataitem's table, `RunObject`, a part: AL0806, probed) and any number as a dotted segment
+  (AL0107), so no reference is read both ways any more: `SourceTable = 50370` no longer
+  matches a table named "50370", and `RunObject = page 50370` no longer a page named so. A
+  dotted reference to a table whose name holds a quote (`"Q ""X"" T".Code`) matches again: it
+  was re-quoted and its inner quote doubled twice (a regression of the r8 fix, which dropped
+  those rows). The generated test adds a host set in some builds only (y), a number against a
+  table and a page named by those digits (x1, x2), and a name holding a quote in every name
+  form; it drops the quoted-digits form for hosts, globals and request pages (not valid AL).
+  Fable's r9 probe is a test (`review_r9_probes`); it now has 236 cases. Undoing each fix fails
+  it: (y); (x1), (x2) with (s); (n) for the escaped form. No golden moved. Spec §4.4 says so.
+- **Review sol r10 / Fable r10 fixes, and a self-audit matrix.** Spec §4.7 now lists every
+  input a verdict reads against every hazard the rounds have found, each cell handled (with the
+  check that pins it), a candidate (and why), or not reachable; the cells that could confirm or
+  drop wrongly are fixed here:
+  - A host's field named like a global, declared in an `#if` arm only, no longer confirms the
+    host and drops the global: the lowerer marks such a field (`FieldDecl::conditional`, also
+    on `ModelField`) and both builds are read; when they differ, both asks are a new
+    `host-field-differs-by-arm` candidate.
+  - Namespaces are checked. Each source object carries its file's namespace and its `extends`
+    qualifier (`ObjectDecl::namespace`, `extends_namespace`; `ModelObject::namespace`). A
+    qualified reference (a dotted target, a `SourceTable`, a `Record` type, a `RunObject` page,
+    an `extends`) reads only tables and pages of that namespace, so
+    `sum(Vendor.Inventory.Item.Amount)` no longer confirms a loaded `Item` of another namespace;
+    one whose namespace is not known is a new `namespace-not-decided` candidate. Symbol-only
+    objects carry theirs: the symbol loader already walked `SymbolReference.json`'s
+    `Namespaces[]` nodes for their objects and now keeps the nodes' `Name`s
+    (`AbiObject::namespace`, `ProjectedObject::namespace`), so a qualified reference to a
+    base-app table is checked like a source one. An unqualified name takes the file's own namespace first (alc 18.0.41, probed:
+    own beats `using`; two `using`s holding it are AL0275), and with a package missing it is
+    `namespace-not-decided` when the loaded table is not in the file's own namespace. A dotted
+    target's table reading (`T.F` as table `F` in namespace `T`) now needs a table `F` in
+    namespace `T`, so it no longer makes `T.F` ambiguous with an unrelated table `F`.
+  - An `extends` target written as a number (`extends 50140`, alc takes it) is a number again:
+    a table extension's rows were dropped and a page extension's columns were
+    `base-page-not-resolved` (a regression of the r9 fix, Fable r10). An extension stub's base
+    by number counts as loaded.
+  - The IR format stays 3 for this unreleased change (`FieldDecl::conditional`,
+    `ObjectDecl::namespace`, `extends_namespace` join `host_table_absent`).
+  The generated test writes its objects in a namespace (`ZNS`) and adds a conditional host field
+  (h), qualified references of another namespace (v1 a dotted target, v3 a `SourceTable`, v4 a
+  `Record` type), an unqualified name the file's own namespace takes from a missing package
+  (v2), and extensions by number and of another namespace (e1, e2, e3). Fable's r10 probes are a
+  test (`review_r10_probes`). It now has 244 cases. Undoing each fix fails it: the conditional
+  field at (h), the qualified-name namespace at (v1), (v3), (v4), (e3) with (s), `extends` by
+  number at (e) and `review_r10_probes`, the file's own namespace at (v2) with (s). No golden
+  moved.
+  - Fixtures respelled as valid AL, each test's intent kept, no golden moved: the namespace
+    check showed five fixtures relied on the old namespace-blind table reading. The DR fixture
+    wrote `Ns."DR Entry"` with no namespace `Ns` declared: its two files now declare
+    `namespace Ns;` (on their first line, so no line moves). Four inline fixtures read `"MI
+    Item"."MI Key"`, `"ZM T".F`, `"ZS T".F2` and `"Dep Twin".K` as a table of a namespace named
+    with a space, which AL cannot declare: they are now `MI."MI Key"`, `ZMT.F`, `ZST.F2` and
+    `DepTwin.K`, the target table declared in that namespace. In the DR fixture `"DR Item"."DR
+    Pair"` is the field reading alone (a match), so `"DR Pair".A` keeps one candidate, not two
+    (its hand-count comment says so).
+- **Review sol r11 / Fable r11 fixes.** Spec §4.7's matrix now names, in every handled or
+  candidate cell, the code that enforces it and the check that exercises it; the cells found
+  wrong are fixed:
+  - Visibility follows the compiler (alc 18.0.41, probed): a file with a namespace sees its
+    own namespace, then its `using`s (`ObjectDecl::using_namespaces`), then the global one, and
+    no other namespace; the best tier wins. A file whose `namespace` line sits only in an `#if`
+    arm has no known namespace, so its lookups are a maybe.
+  - A linked page that writes no reference keeps its typed host: the projection keeps every
+    page with a `SourceTable`.
+  - A linked page found only uncertainly gives `namespace-not-decided`, a "no" included.
+  - The extension-field merge binds a name target without its namespace (an engine card; a number
+    it binds right since ENG-194/ENG-218). A host field an extension the merge placed nowhere may
+    add (a name two namespaces' tables share), or, with a package missing, one an extension placed
+    by name adds, is a maybe; where that changes the answer, the reference is a new
+    `extension-base-not-decided` candidate.
+  - The primary-key reading uses ENG-217's `ModelKey::resolved()`: a key with a member naming no
+    field is not known, so a relation to its table alone is a candidate.
+  - The query schema is 3.12.0 (ENG-217 took 3.11.0 first).
+  - A field whose header is split by `#if` is conditional; a key declared in an `#if` arm, split,
+    or with a grouped member list is conditional (`ModelKey::conditional`), and a relation to its
+    table alone is `relation-key-field-not-decided`.
+  - A report dataitem's table written `Ns."T"` was read as the table `Ns` by the lowerer (it took
+    the first of the grammar's `table_name` segments), for every consumer. It now reads the name
+    (the last segment), and the declared-reference projection keeps the qualifier
+    (`ObjectDecl::dataitem_tables_written`). The consumers that read the table:
+    `ObjectDecl::dataitems` (the dataitem's record variable in every routine: `ir_walk`'s
+    variable seeding, `receiver`'s and `arg_dispatch`'s receiver typing, the impact graph's facts,
+    the LSP definition surface), `RoutineDecl::dataitem_source_table` (a dataitem trigger's `Rec`:
+    `ir_walk`, `resolve::extract`, `receiver`, the model) and `ObjectDecl::dataset_items`
+    (`node_extract`, the LSP definition surface).
+  - A part target by number (`part(X; 50162)`, which alc compiles) is parsed by tree-sitter-al
+    `88bb6871` as an ERROR that swallows the next object, for every consumer; filed upstream as
+    https://github.com/SShadowS/tree-sitter-al/issues/51. The generated test's case p1 (a part by
+    number) waits on #51.
+  The generated test adds a linked page with no rows (q1), an uncertain linked page (q2), a
+  namespace the file does not see and one it reaches by `using` (q3, q3b), an extension by
+  number (q4) and one the merge placed nowhere (q4b), a split header (q5), a conditional key
+  (q6), a quoted variable (hq), dataitem spellings (d1-d4), a qualified part target (p2) and
+  commented spellings (c1-c3). The completed workspace's extra files no longer overwrite a base
+  file of the same name (they hid q2's link page). Fable's r11 probes are a test
+  (`review_r11_probes`). No golden moved.
+- **Review sol r12 / Fable r12 and its adversarial pass.** Each wrong confirm or drop they found
+  is fixed (spec §4.7 now has an app-visibility column and a bare-name row):
+  - A field an extension of a missing namespace's table lent the loaded table of its name no
+    longer confirms through a direct `Rec.X`: `extension-base-not-decided`.
+  - App visibility: a table, page or extension field of an app outside the referring app's
+    dependency closure is never the one named, before the namespace tiers
+    (`Model::table_scope`, from the program build's `TableScope`). `dependency_cases` moves with
+    it: a dependency page whose `SourceTable` the workspace also declares now binds its own app's
+    table (a match there), not `table-ambiguous` (observed: the old expectation failed with only
+    that row gone).
+  - A `using` inside an `#if` arm: when the builds with and without it take different objects,
+    `namespace-not-decided` (`ObjectDecl::using_namespaces_in_arms`).
+  - A split field header: every arm's name is a conditional field, so a name only a later arm
+    declares shadows a global (either order, three arms).
+  - An object inside an `#if` arm (a table extension behind a feature symbol, a table declared
+    once per arm): all its fields and keys are conditional.
+  - A bare column name over a host field some builds lack, with a global of its name:
+    `host-field-differs-by-arm`.
+  - A symbol-only linked page's own namespace counts as not known (its file's `using`s are not
+    in the symbols), so its source table in another namespace is not dropped.
+  - The section names the missing packages when the model counts one as not loaded
+    (`packagesNotLoaded`).
+  The generated test adds q7 (a mismerged extension field), q8 (a `using` in an arm), q9 (an
+  extension in an arm), q10 (a bare name) and two more q5 forms; `review_r12_probes` holds
+  Fable's `s.al` (both orders), `e1.al` and `t1.al`; `review_r12_app_visibility`,
+  `review_r12_field_visibility` and `review_r12_symbol_only_linked_page` are two- and three-app
+  workspaces.
+- **Review sol r13 / Fable r13.** Each wrong confirm they found is fixed as a class:
+  - A table declared once per `#if` arm: every copy's field names count (the lookups index one
+    copy), so a name some copies lack is in some builds only, in either arm order.
+  - Extension fields sharing a number across one extension's arms (two whole fields, a split
+    header, or an extension declared once per arm): the extension-field merge keeps every name
+    (conditional) instead of the first only; a number the base or another extension holds stays
+    first-wins.
+  - A host field some builds lack is never confirmed through a receiver or a bare name, whatever
+    else binds the name without it (a global, a base page's `protected var`, a page procedure, a
+    built-in such as `Today`).
+  - An object or field of an app outside the referring app's declared dependencies (seen only
+    through the transitive closure) is never proof: alc 18.0.41 rejects naming it (AL0185) unless
+    a dependency propagates it, which the engine does not read yet (engine card).
+  The generated test adds q11 (four forms), q12 (`Today`, a procedure), q13 (both orders) and q14
+  (an inherited `protected var`); `review_r12_probes` adds `t1.al` reversed and `Today`;
+  `review_r13_probes` holds Fable's `x1.al`, `p1.al` and `t1-rev.al`;
+  `review_r13_transitive_visibility` is a four-app workspace.
+- **Review Fable r14.** Two silent wrong answers, fixed as classes:
+  - A table renamed per `#if` arm (one id, two names): a reference by the name of the copy the
+    lookups did not index was missing, with no candidate, and `--table` by that name matched no
+    table. Every copy's name now finds the table, and `query touches --field` and `explain
+    --field` also find a field only another copy declares.
+  - Two different table extensions in `#if`/`#else` sharing a field number: the merge kept the
+    first one's name only. A conditional field whose number only conditional fields hold merges
+    too, whichever extension declared it (shared model).
+  The generated test adds q15 (a table renamed per arm) and q16 (two extensions, either order);
+  `review_r14_probes` holds Fable's `n1.al`, `n2.al` and `x2.al`.
+- **Review Fable r15 and the CDO census sample.**
+  - `#pragma implicitwith disable` is read: each object takes the pragma state where it starts,
+    joined with the app's `NoImplicitWith`, so under the pragma a column `V.F` reads the global
+    `V` and a bare name is no host field. A pragma inside an object, or in an `#if` arm before
+    it, leaves the state not known: a new `implicit-with-not-decided` candidate where it
+    matters. Only declared references read implicit `with`.
+  - The 612 dependency `namespace-not-decided` rows on the CDO baseline came from no missing
+    package (the model loads every package): 604 were relations to tables Microsoft moved to
+    Business Foundation, whose Base Application copy (`ObsoleteState = Moved`, its file inside
+    `#if not CLEANSCHEMA27`) has a namespace not known. The lookups now apply the program
+    resolver's "gone" rule before the namespace tiers (one shared definition,
+    `TableScope::retain_live`): a Moved/Removed object gives way to a live one of the name.
+  The generated test adds q17 (a file under the pragma); `review_r15_probes` holds Fable's
+  `i1.al` with restore and inside variants, `review_r15_moved_table` a moved copy and its live
+  twin in two apps.
+- **Review Fable r16: `Access` is read.** Before a table, page or field counts as the one a
+  declared reference names, the lookups drop what the referring app may not access: an
+  `Access = Internal` table or page (source or symbols; symbols carry it on the object, now
+  kept as `ObjectNode::symbol_internal`; `PACK_SCHEMA` 25 → 26, so every cached dependency
+  pack is rebuilt once after landing, a cold pack build on each workspace's first run) outside
+  its app and the apps its
+  `internalsVisibleTo` lists, an `Internal` field likewise, and a `Local` field outside its
+  own object. A `Protected` field read from another object is a new `access-not-decided`
+  candidate, never a match or a "no". Field `Access` now reaches the model (`ModelField::access`,
+  from source and from symbols). `review_r16_access` holds Fable's probes (an internal field,
+  its friend app, an internal table and page beside public twins); the generated test adds
+  q18 (a host's `Internal`, `Local` and `Protected` fields). Deciding `Protected` from the
+  table's extensions is ENG-245. The lowerer test
+  `a_field_opened_in_several_arms_reads_the_first_arms_header` now lists the other arms'
+  names that sol r12's split-header rule adds as conditional fields (it was not re-run then).
+- **Review Fable r17.**
+  - An `internalsVisibleTo` entry makes a friend only when its id and its publisher match the
+    app, both ignoring case, as alc 18.0.41 reads it; the name is not read (an alc probe of
+    nine entries: a stale name still grants, a wrong publisher or id is AL0161; alc rejects
+    an entry with no id, AL1040/AL1057, so such an entry names no app). The engine matched
+    the id first, then name and publisher, and the detector context's own map the id alone,
+    so an entry whose publisher changed granted access alc refuses. Fixed where the friend
+    map is built (`build::loaded_friend`); the detector context's map now reads the same
+    function. Its readers (`graph.friends`: the resolver's `internal` visibility, G28's closed
+    internal interfaces, the impact graph's friended apps; the detector context's map: d13)
+    move only for a workspace with an entry whose publisher differs from the app's, or with
+    no id: none on the CDO baseline (7 entries name a loaded app, all with its publisher) and
+    none for DO's test app (its entry matches on id and publisher), by reading the manifests.
+    The no-id fallback's one user, `assemble_program_graph_matches_build_program_graph_field_by_field`,
+    now gives its friend entry an id.
+  - `Access` written in only some builds (an `#if` around the line, or one arm of a split
+    field header) counted as written in every build. A build without the line has the
+    default, `Public`: such a field keeps each build's value (`ModelField::access` now holds
+    them, e.g. `internal,public`), and access is decided only when every build agrees;
+    otherwise `access-not-decided`.
+  `review_r17_access` holds Fable's `friend/` probe (stale and upper-case-id entries) and both
+  arm shapes; the generated test's q18 adds an `Internal` and a `Local` in an `#if` arm.
+  - The full task gate found what the narrow loops had not run since r15: the walk that finds
+    `#pragma implicitwith` lines recursed over every node, so a 50k-deep expression
+    overflowed a 1 MiB stack (`parse::tests`' two deep-nesting tests, which the lowerer's
+    depth budget is there to pass). It is now a loop over an explicit stack, its pragmas
+    sorted into document order. Also fixed for the gate: three dev-clippy errors, and the
+    fold guard's counts (the new folds are GUIDs and fixed `Access` keywords).
+  - The CDO census after the rebase showed 3 dependency rows turn from matches into
+    `table-not-resolved`: Microsoft's Base Application names System Application's internal
+    `Plan` table in a `TableRelation` and a `CalcFormula` (under `#pragma warning disable
+    AL0602`). An alc probe shows the rule: in a `TableRelation` or `CalcFormula` another
+    app's `Access = Internal` table is warning AL0602 only, so the reference stands; an
+    internal field there is an error (AL0161, AL0186), as is an internal `SourceTable`. And
+    alc takes the internal table only when no accessible table has the name: beside a public
+    twin it takes the public one, without AL0602 (Fable r18; probe `r18-calc-probe.sh` for
+    the `CalcFormula`). The order matters (Fable r19; probe `r19-tier-probe.sh`): alc
+    picks among the accessible tables the file reaches, by the namespace tiers, and takes an
+    internal one only when that picks nothing. A public twin in an unreached namespace (no
+    `using`) hides nothing, so the internal table binds (AL0602); a public twin in the
+    global namespace beats an internal one in the file's own. So on those rows
+    (`RefCtx::metadata`) `RefCtx::pick_accessible` runs the gone rule and the tiers over the
+    accessible tables, then over the internal ones only when the first pass leaves none;
+    every table and page lookup uses it, and the field filter is unchanged.
+    Two more (Fable r20): an answer from the internal pass is never certain while a package
+    is missing (an accessible twin there would win; without this a confirmed public answer
+    became a confirmed internal one with the package gone), and a Moved/Removed accessible
+    twin gives way to a live internal table before the passes (alc binds the internal one,
+    AL0602; probe `r20-moved-probe.sh`). `review_r17_metadata_access` holds the twin,
+    no-`using`, global, missing-package and moved-twin shapes.
+- **AL system fields are fields.** The census after the moved-table fix showed two relations
+  `"Reason Code".SystemId` turn from candidates into "names no field": the tables' field lists
+  do not carry the system fields every table has. A reference to `SystemId`,
+  `SystemCreatedAt`, `SystemCreatedBy`, `SystemModifiedAt` or `SystemModifiedBy` (the model's
+  `SYSTEM_FIELDS`) now counts as present. A table whose only copy is declared in an `#if` arm
+  stays a `namespace-not-decided` candidate (the other build may lack it).
+- **Where this differs from the spec, and why.** A column or `TableRelation` edit refreshes as
+  a body-level (B) change, not S: the declaration hash covers the resolver's nodes, which hold
+  no column; the refreshed model is still the cold build's (a file's rows are reused only for
+  equal text; the session test compares both modes). No LIGHT-vs-FULL test was added: no
+  profile field gates the rows and the lowerer takes no profile, so the lowered `AlFile` is the
+  same under every profile, and the existing `full_and_light_profiles_give_the_same_report`
+  still guards every other fact. `X = upperlimit(Y)` without `field(` is not a form: alc
+  18.0.41 rejects it (AL0104 / AL0292, probe P8). A page extension's `modify(Action)` is out
+  with `modify(Control)`. A link `F = DataItem.Field` is a query/report `DataItemLink` (card
+  F1).
+- **Lowerer review (r2) fixes.** Columns inside a `preproc_split_*` brace close or container
+  reopen are marked as in an `#if` arm; an `#if` group as an `if`'s `then` relation keeps the
+  `if`'s condition (its condition row and `branch` detail); an `#if` inside a column's call
+  arguments gives each arm's field instead of one unread value; a field named like a keyword
+  (`field(K; Action)`) is a bare column; a property recovery left without a value is counted
+  as not read.
+- Note: Base Application 28.1's manifest lists `NOIMPLICITWITH` (the spec's §4.2.4 said no CDO
+  dependency did), so its bare column names give no row.
+- **One copy of the rows, compact (spec §7 stop rule).** The first build kept the rows four
+  times in a resident session (the dependency trees, the model, the row cache's copy of the
+  model rows, the workspace trees) and the session's resident set grew 3.0-5.4 % on CDO, over
+  the 1 % limit. Now `ObjectDecl::declared_refs` is an `Arc<[DeclaredFieldRef]>` that the model
+  (`ModelDeclRows::refs`) and the row cache share, the sites and variable tables are projected
+  once per file into a shared `ModelDeclRows`, `NoImplicitWith` stays outside the shared part,
+  and a row is 120 bytes instead of 224 (boxed strings, `CalcFunction` / `ValueForm` /
+  `LinkKind` enums for the function, value form and link). Byte census on CDO (walk of every
+  holder, each buffer once, allocator overhead excluded; one run each): 85.3 MiB in 891,670
+  allocations before, 18.8 MiB in 282,305 after (`--low-mem`: 60.6 MiB in 614,624 before, 18.8
+  MiB after); live heap after a session build 2,136.3 MiB before, 2,069.8 MiB after. Every fact
+  is kept; the session tests compare each refresh with a cold build in both modes.
+- **Stage-A cost on CDO (spec §7, §9.3), master `c6f61f04` against this branch, two runs per
+  side.** `aldump --session-refresh <copy> --verify` resident set on the steps where two runs of
+  one binary agree within 0.4 %: body edit +0.87 %, cold +0.97 %, noop +1.06 % (about +26 MiB, the
+  census' 18.8 MiB plus allocator overhead): at the spec's 1 % limit, with the noop step over it.
+  The later steps move up to 4.4 % between two runs of the same binary and decide nothing. Every
+  step equals a cold build. Refresh peak 6,315,882 -> 6,401,782 KiB (means, +1.4 %, inside base's
+  own 3.3 % spread). `aldump --snapshot-memory` peak: warm 3,781,774 -> 3,804,668 KiB (means,
+  +0.6 %), cold 3,842,030 -> 3,935,820 KiB (means, +2.4 %; one head run, 3,992,648, is an
+  outlier); the parse phase +20-24 MiB (the kept dependency trees' rows). ENG-110 IR cache on
+  disk 151,276,520 -> 156,631,322 bytes (+3.5 %). What is left is the kept trees' own copy
+  (`FULL` keeps every dependency tree). **Both stop-rule lines are passed:** the resident set
+  (refresh noop +1.06 % in round 2; noop +1.14 % and body edit +1.38 % in round 3, against 1 %)
+  and the cdo-speed peak-memory ratio (x1.026 against the spec's x1.01; one run, CLOCK-labelled,
+  under cdo-speed's own 1.10 limit). **The rows are kept anyway. Decision on question Q1, settled
+  2026-11-24 by the coordinator (kraken) applying the owner's principle 17, not by the owner
+  directly:** keep everything by default and build no slim switch now: at about +1 % resident
+  memory, with the peak under the 8 GiB cross-app budget, there is no measured need; an opt-in
+  switch is added only when a measured memory limit asks for it.
+- **The rest of spec §9.3, on the committed head `811957623` (one run each).** `scripts/cdo-speed`
+  against `c6f61f04`: PASS (labelled CLOCK: the sides' clocks differed x0.74-0.85, so its CPU and
+  wall ratios are not readable); peak memory 6,758 -> 6,936 MiB x1.026 (every server's VmHWM
+  summed; one run, CLOCK-labelled), beside the stage-A numbers above; the model build's
+  instructions x1.0032 (IR cache warm), the rounds' x0.9998. The session refresh again: cold
+  +0.83 %, noop +1.14 %, body edit +1.38 %; `--snapshot-memory` cold +1.5 %, warm +0.4 %.
+- **Deviation from spec §7: the `LIGHT` rule's lowerer switch is not built.** The cold dependency
+  parse (`aldump --program-call-graph-stats` with an empty cache home and the IR cache off, user
+  instructions on the P-cores) costs +2.20 %: 172.98e9 -> 176.78e9, two runs per side agreeing
+  within 0.01 %, over the spec's 1 % accept line for an ungated lowering. Not built because the
+  cost is a cache miss only (with the IR cache warm the model build is x1.0032 and the rounds
+  x0.9998), and the settled rule for this task is no slim switch until a measured limit asks for
+  one; a +2.2 % cold-parse cost is not such a limit. It would be added, as a `BuildProfile` field
+  joining the IR cache key, if a measured cold-start budget asks for it.
+- **Ten sampled CDO fields (spec §9.2), hand counts written first.** Nine equal the hand count
+  in rows and kinds (CalcFormula sources, page columns, a column commented out giving none, a
+  workspace table-extension field on a Base Application table shown by three pages, a field
+  named by three `SubPageLink`s, a `count` filter and a column). The tenth, the system table
+  `Field`'s `"No."` (19 relation targets from two conditional relations and ten plain ones, 5
+  relation filters, 2 columns), found 4 more `CalcFormula` filter rows than the hand count's 8;
+  each was read and is a real `lookup(Field.… where(… "No." = field(…)))` the hand count missed.
+  `explain --field` gives the query's counts for all ten.
+- **Fingerprints (`scripts/cdo-before-after c6f61f04 .`, on `d20132422` and again on
+  `811957623` after the review r1 fixes).** 0 added, 0 removed, no detector moved (primary 2,306
+  findings, `--scope all` 32,429), call-graph numbers unchanged.
+- **CDO census (`aldump --field-census`, `declaredReferencesByRole`, re-run on `ed40ebd72`, after
+  the review fixes) against the spec's §3 text scan.** Workspace rows (resolved): columns 1,664 (1,257; the scan counted 1,669 columns, and a
+  column naming no identifier gives no row while one naming two gives two; the 5 were not traced
+  one by one), request-page columns 84 (0: no CDO request page has a `SourceTable`; the scan
+  said 86, not traced), CalcFormula sources 101
+  (66: the 35 `count`/`exist` targets are tables), where left sides 188 (= 124 `field` + 64
+  `const`), filter values 124 (exact), TableRelation targets 218, conditions 41 (exact),
+  filters 132 (the scan's 173 counted the 41 `if (C = const(V))` conditions as well), filter
+  values 40 (exact), link values 296 (= 198 + 98), link filters 421. Candidates: 24, all
+  `relation-key-field-not-decided`. Dependency source rows: columns 40,411 (scan 40,497),
+  request-page columns 1,962 (1,963), CalcFormula sources 2,285 (exact), filter values 4,903
+  (= 4,798 + 78 + 27), TableRelation filter values 1,715 (exact), conditions 2,036 (the scan's
+  1,949 if-branches: a condition may name several fields), link values 4,225 (4,226);
+  candidates `relation-key-field-not-decided` 379, `table-ambiguous` 961,
+  `variable-type-not-resolved` 24, `target-reading-ambiguous` 15 (rare, so no namespace task),
+  `linked-page-not-resolved` 4, `linked-page-differs-by-arm` 3. Against the census of
+  `868dd935b` (before the review fixes) the workspace numbers are unchanged; in the dependency
+  source resolved rows 73,203 -> 73,472 (columns 32,618 -> 32,868 and request-page columns 212
+  -> 230, link filters 5,114 -> 5,115), `table-ambiguous` 167 -> 961, rows naming no field
+  11,004 -> 9,941: the review fixes' shapes (`X.Method` on a host field, `Recs[i].F`, a part named
+  like a kind word, one-segment relations to a table name two apps declare), attributed by kind,
+  not traced row by row. The `table-ambiguous` rise is real ambiguity, not a resolver
+  regression: 8 table names are declared by both Base Application and Business Foundation
+  (No. Series, No. Series Line, No. Series Relationship, No. Series Tenant, Reason Code, Return
+  Reason, Source Code, Source Code Setup), and exactly 794 one-segment TableRelation targets name
+  them (= 961 - 167); a 15-row sample was all of that shape. These are the tables of ENG-194 (the
+  model binds a table name last-wins); ENG-194 decides them, and these candidates resolve then.
+  No value was left
+  unread. No
+  `SourceTable` on CDO (workspace or the 2,803 in the dependency source) is
+  namespace-qualified, so the namespace-blind table lookup misreads none there.
+
 ### Fixed (ENG-178: table procedures named like record built-ins: four follow-ups from ENG-173)
 
 From Fable's second review of ENG-173 (`/work/.al-sem/engine-notes/eng173/fable-eng173-r2.md`).

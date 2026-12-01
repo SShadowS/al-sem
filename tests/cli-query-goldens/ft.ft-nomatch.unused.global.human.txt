@@ -1,12 +1,13 @@
 query touches field 5 "Unused" of Table "FT NoMatch" (08080808-0000-4000-8000-000000000081/table/50802)   [cross-app]
-answer: consumers: none observed (searched: 11 workspace routine bodies, 0 dependency routine bodies; not searched: CalcFormula, TableRelation, page/report/query/XMLport columns (declaration-level); dependency code (none loaded); dynamic field numbers (1 site not matched)), which is not proof of absence:
+answer: consumers: none observed (searched: 11 workspace routine bodies, 0 dependency routine bodies; not searched: report/query/XMLport columns and other declarations (declaration-level); dependency code (none loaded); dynamic field numbers (1 site not matched)), which is not proof of absence:
 analysis complete · assumptions: loaded program; unloaded implementations and subscribers are not enumerated · limits: none · scope: dependencies: 0 apps
 more: --all lists every witness, no fold; --format json for every row
   field: Integer, Normal
-  searched: 11 workspace routine bodies, 0 dependency routine bodies (scope: every routine body); not searched: CalcFormula, TableRelation, page/report/query/XMLport columns (declaration-level); dependency code (none loaded); dynamic field numbers (1 site not matched)
+  searched: 11 workspace routine bodies, 0 dependency routine bodies (scope: every routine body); not searched: report/query/XMLport columns and other declarations (declaration-level); dependency code (none loaded); dynamic field numbers (1 site not matched)
   consumers (as in answer):
-    declaration-level consumers (CalcFormula, TableRelation, columns) are not searched
+    declaration-level consumers are listed apart (declared references below); not searched: report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass
     1 site uses RecordRef.Field with a number that is not a literal (any field; not matched)
   filters: none observed (same search)
   declared keys holding the field: none
-  not a complete rename inventory: page and report columns, CalcFormula and TableRelation are not searched (the compiler finds them); keys holding the field are listed above
+  declared references (metadata, not runtime reads or writes): no declared reference observed (searched: 1 workspace page or page extension, 3 tables and table extensions, 0 report request pages; not searched: dependency objects (none in the model: single-app, or no dependency); report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass)
+  not a complete rename inventory: report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass are not searched (the compiler finds them); keys holding the field are listed above

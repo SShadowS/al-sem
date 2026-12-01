@@ -266,6 +266,10 @@ mod tests {
             calls: Default::default(),
             events: Default::default(),
             page_ui_blocked: Default::default(),
+            dependency_package_not_loaded: false,
+            declared: Default::default(),
+            no_implicit_with_apps: Default::default(),
+            table_scope: None,
         };
         let ctx = detector_context(&resolved, &art, None, None);
         let out = detect_d55(&resolved, &ctx).unwrap();

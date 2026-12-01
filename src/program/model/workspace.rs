@@ -33,6 +33,25 @@ use std::sync::Arc;
 // L3 model types — workspace-level, in-memory (NOT the serde projection shape).
 // ---------------------------------------------------------------------------
 
+/// ENG-163: what the engine knows of an object's namespace, so a qualified
+/// reference is matched against it (review sol r10).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObjectNamespace {
+    /// The namespace its file declares, or the symbol file holds it under
+    /// (`""`: the global one); `None` when not known (its file's only
+    /// `namespace` line is in an `#if` arm, or an object built without a file,
+    /// as test helpers do).
+    pub own: Option<String>,
+    /// The qualifier of its `extends` target (`extends A.B."T"` → `A.B`), when
+    /// written.
+    pub extends: Option<String>,
+    /// The namespaces its file imports (`using A.B;`) in every build, review
+    /// sol r11.
+    pub usings: Vec<String>,
+    /// The namespaces its file imports in an `#if` arm only (sol r12).
+    pub usings_in_arms: Vec<String>,
+}
+
 /// A workspace object (the L3-relevant subset of al-sem's `ObjectDecl`).
 #[derive(Debug, Clone)]
 pub struct ModelObject {
@@ -52,6 +71,9 @@ pub struct ModelObject {
     pub source_table_name: Option<String>,
     /// TableExtension / PageExtension `extends` target (unquoted, LOGICAL), else None.
     pub extends_target_name: Option<String>,
+    /// ENG-163: the object's namespace facts (see [`ObjectNamespace`]); the
+    /// default (nothing known) for a symbol-only object.
+    pub namespace: ObjectNamespace,
     /// Implemented interfaces (Codeunit / Enum / Interface): `Some([])` known-none,
     /// `Some([...])` listed, `None` unknown. Other object types: `None`.
     pub implements_interfaces: Option<Vec<String>>,
@@ -142,6 +164,109 @@ pub struct ModelObject {
     /// reach narrows an interface call on a variable assigned from a known
     /// enum value to that value's implementation.
     pub enum_impls: Option<ModelEnumImpls>,
+    /// ENG-163: the object's declared field references (page columns,
+    /// `CalcFormula`, `TableRelation`, page links), raw and unresolved, as the
+    /// assembly projects them (`al_syntax::declared_refs`) when the view
+    /// declares `ViewNeeds::declared_refs`. A transport only: the session's
+    /// row cache keeps them here, and the attach moves them into
+    /// `Model::declared`, so a finished model's objects hold none; read them
+    /// with `Model::declared_of`. `None` when the object declares none, and
+    /// for a symbol-only object (its declarations are not parsed, spec §4.7).
+    pub declared_refs: Option<Box<ModelDeclaredRefs>>,
+}
+
+/// ENG-163: one object's declared field references ([`ModelObject::declared_refs`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelDeclaredRefs {
+    /// Shared: the session's row cache and every model of an unchanged file hold
+    /// the same rows (the byte census found four copies before).
+    pub rows: std::sync::Arc<ModelDeclRows>,
+    /// The declaring app lists `NoImplicitWith` (spec §4.2.4, N1), or the
+    /// object sits under `#pragma implicitwith disable` (Fable r15): a bare
+    /// column name never binds to `Rec`. Set per assembly from the app and the
+    /// pragma, outside the shared rows.
+    pub no_implicit_with: bool,
+    /// The object's `#pragma implicitwith` state, from its file
+    /// (`ObjectDecl::implicit_with_off`; `None`: not known).
+    pub pragma_implicit_with_off: Option<bool>,
+    /// Whether implicit `with` is in effect is not known (a pragma switching
+    /// inside the object, or in an `#if` arm before it) and the app does not
+    /// turn it off: a reading it decides is a candidate.
+    pub implicit_with_not_known: bool,
+}
+
+/// The table of each global (or dataitem) a `Variable` row's variable may be:
+/// `Some(table)` for a `Record`, `None` for another type.
+pub type VarTables = Box<[Option<Box<str>>]>;
+
+/// ENG-163: an object's declared rows with their sites, projected once per file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ModelDeclRows {
+    /// The syntax tree's own rows (the same allocation as
+    /// `ObjectDecl::declared_refs`).
+    pub refs: std::sync::Arc<[al_syntax::ir::DeclaredFieldRef]>,
+    /// Each row's site, in `refs` order.
+    pub anchors: Box<[crate::program::body::features::PAnchor]>,
+    /// `Variable` rows (by index into `refs`): the table of each object global
+    /// named like the variable (`Some(name)` for a `Record`, `None` for any other
+    /// type), every `#if` arm's; a report's dataitem of that name counts as a
+    /// `Record` of its table. A `Variable` row absent here: no such name. Each
+    /// table as spelled (quotes kept, namespace off; a dataitem's, which the
+    /// lowerer unquotes, quoted again unless digits or dotted), so the resolver
+    /// tells a name from a number.
+    pub var_tables: Box<[(u32, VarTables)]>,
+    /// The host table of a page's (`SourceTable`) or a report's request page
+    /// (its `SourceTable`) columns, as spelled (quotes kept, namespace off), one
+    /// per `#if` arm; empty when none is declared. A table, table extension or
+    /// page extension finds its host from the object itself.
+    pub host_tables: Box<[Box<str>]>,
+    /// That host table is set in some builds only (`ObjectDecl::host_table_absent`).
+    pub host_absent: bool,
+}
+
+/// ENG-163: one declared reference with its source site (a view of
+/// [`ModelDeclRows`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ModelDeclaredRef<'a> {
+    pub row: &'a al_syntax::ir::DeclaredFieldRef,
+    pub anchor: &'a crate::program::body::features::PAnchor,
+    /// See [`ModelDeclRows::var_tables`]; empty when the object declares no such
+    /// name (or the row is not a `Variable` row).
+    pub var_tables: &'a [Option<Box<str>>],
+}
+
+impl ModelDeclRows {
+    /// Every row with its site, in document order. `var_tables` is sorted by row
+    /// index (projected in row order), so it is walked once beside the rows.
+    pub fn iter(&self) -> impl Iterator<Item = ModelDeclaredRef<'_>> {
+        let mut vars = self.var_tables.iter().peekable();
+        self.refs
+            .iter()
+            .zip(self.anchors.iter())
+            .enumerate()
+            .map(move |(i, (row, anchor))| {
+                let var_tables = if vars.peek().is_some_and(|(j, _)| *j as usize == i) {
+                    &vars.next().expect("peeked").1[..]
+                } else {
+                    &[][..]
+                };
+                ModelDeclaredRef {
+                    row,
+                    anchor,
+                    var_tables,
+                }
+            })
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.refs.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.refs.is_empty()
+    }
 }
 
 /// One interface implementation as an enum names it: (interface, folded,
@@ -228,6 +353,36 @@ pub struct ModelField {
     /// formula is not known, never that the field reads nothing
     /// ([`super::flow_fields`], engine limits B5).
     pub calc_formula: Vec<String>,
+    /// ENG-163: declared in an `#if` arm (`FieldDecl::conditional`), so some
+    /// builds may lack it; `false` for a symbol-only field.
+    pub conditional: bool,
+    /// ENG-163 (Fable r16): the field's `Access`, lowercased, when not
+    /// `Public` (`internal`, `local`, `protected`; every build's value joined
+    /// by `,` when builds differ, e.g. `internal,public`); `None` for a
+    /// public field ([`access_of`]).
+    pub access: Option<String>,
+}
+
+/// ENG-163: a field's or an object's `Access` texts (one per `#if` arm) as
+/// [`ModelField::access`] keeps them: `None` when every arm is `Public` (or
+/// none is written), else the distinct values lowercased, sorted and joined
+/// by `,` (`internal`, or `internal,public` when builds differ). A build
+/// without the line counts as `Public`: the lowerer adds it for an `Access`
+/// only some builds have (Fable r17), so one arm `Internal` and one without
+/// is `internal,public`, never `internal`.
+#[must_use]
+pub fn access_of(values: &[impl AsRef<str>]) -> Option<String> {
+    let mut seen: Vec<String> = values
+        .iter()
+        .map(|v| v.as_ref().trim().to_ascii_lowercase())
+        .collect();
+    seen.sort();
+    seen.dedup();
+    match seen.as_slice() {
+        [] => None,
+        [one] if one == "public" => None,
+        _ => Some(seen.join(",")),
+    }
 }
 
 /// A workspace table key (the L3-relevant subset of al-sem's `Key`). Only the
@@ -257,6 +412,10 @@ pub struct ModelKey {
     /// for the table's own keys. An extension adds secondary keys only: the
     /// table's primary key is always its own first key.
     pub declared_by: Option<String>,
+    /// ENG-163: some builds may declare other members (`ObjectDecl::keys_conditional`:
+    /// an `#if` group in its list, a split header, or the key in an arm), so a
+    /// relation to the table alone never confirms through it (review sol r11).
+    pub conditional: bool,
 }
 
 /// A workspace table (the L3-relevant subset of al-sem's `Table`). Both `Table`
@@ -1210,6 +1369,8 @@ fn index_table_ir(
             is_blob_like: f.is_blob_like,
             captions: f.caption.clone(),
             calc_formula: f.calc_formula.clone(),
+            conditional: f.conditional,
+            access: access_of(&f.access),
         })
         .collect();
     let fields_by_name: std::collections::HashMap<String, String> = fields
@@ -1239,6 +1400,7 @@ fn index_table_ir(
                 .collect(),
             members: members.clone(),
             declared_by: None,
+            conditional: o.keys_conditional.get(index).copied().unwrap_or(false),
         })
         .collect();
     // Engine limits B2: only a `TableType = Temporary` every build has makes
@@ -1314,6 +1476,335 @@ fn signature_hash(
     crate::engine::ids::normalized_signature_hash(name, &specs, return_type)
 }
 
+/// ENG-163: each object's declared references in `ir_file`, by its position in
+/// `ir_file.objects`: one pass over the file's text (`al_syntax::declared_refs`,
+/// the lowerer's own object walk). The two walks read the same text with the
+/// same code, so they find the same objects; an object one finds and the other
+/// does not is a broken invariant, and a loud one ([`match_declared_refs`]).
+fn declared_refs_by_object(
+    ir_file: &al_syntax::ir::AlFile,
+    source: &str,
+    file_label: &str,
+) -> Vec<al_syntax::ir::ObjectDeclaredRefs> {
+    let found = al_syntax::declared_refs(source);
+    match match_declared_refs(ir_file, found) {
+        Ok(by_object) => by_object,
+        Err(e) => panic!("ENG-163 declared references, {file_label}: {e}"),
+    }
+}
+
+/// ENG-163: the pass's objects matched to `ir_file.objects`, position by
+/// position, by kind and start byte; `Err` names the first object one walk has
+/// and the other lacks.
+pub(crate) fn match_declared_refs(
+    ir_file: &al_syntax::ir::AlFile,
+    found: Vec<al_syntax::ir::ObjectDeclaredRefs>,
+) -> Result<Vec<al_syntax::ir::ObjectDeclaredRefs>, String> {
+    if found.len() != ir_file.objects.len() {
+        return Err(format!(
+            "the lowerer has {} objects, the declared-reference pass {}",
+            ir_file.objects.len(),
+            found.len()
+        ));
+    }
+    for (o, d) in ir_file.objects.iter().zip(&found) {
+        if o.kind != d.kind || o.origin.byte().start != d.start {
+            return Err(format!(
+                "object {:?} {:?} at byte {} has no match in the declared-reference pass \
+                 ({:?} at byte {})",
+                o.kind,
+                o.name,
+                o.origin.byte().start,
+                d.kind,
+                d.start
+            ));
+        }
+    }
+    Ok(found)
+}
+
+/// ENG-163: one source file a [`declared_index_in_place`] fill reads: its
+/// `source_unit_id` (`ws:<path>`, `dep:<guid>:<path>`, as the assembly names
+/// it), its lowered tree and its text.
+pub struct DeclaredFile<'a> {
+    pub source_unit_id: String,
+    pub tree: &'a al_syntax::ir::AlFile,
+    pub text: &'a str,
+}
+
+/// ENG-163: `model`'s declared references, built from `files` by the
+/// assembly's own steps (the pass, [`match_declared_refs`],
+/// `project_declared_refs`, the `NoImplicitWith` settling), mapped onto the
+/// model's objects by each object's source anchor. For a resident revision
+/// built without them: the caller sets [`Model::declared`] with the result,
+/// in place. Returns `Err` (and the caller sets nothing, so no half-filled
+/// index is ever read) when a file's two walks disagree. An object the model
+/// does not hold (a dependency object nothing demands) is skipped, as the
+/// assembly never projects it.
+pub fn declared_index_in_place<'a>(
+    model: &Model,
+    files: impl IntoIterator<Item = DeclaredFile<'a>>,
+) -> Result<DeclaredIndex, String> {
+    let mut by_anchor: HashMap<(String, u32, u32), Vec<usize>> = HashMap::new();
+    for (i, o) in model.workspace.objects.iter().enumerate() {
+        if let Some(a) = &o.source_anchor {
+            by_anchor
+                .entry((a.source_unit_id.to_string(), a.start_line, a.start_column))
+                .or_default()
+                .push(i);
+        }
+    }
+    // Each file on its own (a parse and one walk per object), in parallel on
+    // the big-stack pool the lowerer runs on.
+    let files: Vec<DeclaredFile<'a>> = files.into_iter().collect();
+    // Per file: every model object position it declares, and the rows.
+    type FileOut = (Vec<usize>, Vec<(usize, Box<ModelDeclaredRefs>)>);
+    let per_file: Vec<Result<FileOut, String>> = crate::big_stack::big_stack_pool().install(|| {
+        use rayon::prelude::*;
+        files
+            .par_iter()
+            .map(|f| {
+                let found = al_syntax::declared_refs(f.text);
+                let d = match_declared_refs(f.tree, found)
+                    .map_err(|e| format!("{}: {e}", f.source_unit_id))?;
+                let cols = Utf16Cols::new(f.text);
+                let (mut seen, mut out) = (Vec::new(), Vec::new());
+                for (oi, o) in f.tree.objects.iter().enumerate() {
+                    let a = anchor_from_origin(&o.origin, &f.source_unit_id, &cols);
+                    let key = (a.source_unit_id.to_string(), a.start_line, a.start_column);
+                    // An object the model does not hold (a dependency object
+                    // nothing demands) has no position: no row reads it.
+                    let positions = by_anchor.get(&key).map_or(&[][..], |p| &p[..]);
+                    seen.extend_from_slice(positions);
+                    if positions.is_empty() {
+                        continue;
+                    }
+                    if let Some(rows) = project_declared_refs(o, &d[oi], &f.source_unit_id, &cols) {
+                        out.extend(positions.iter().map(|&i| (i, rows.clone())));
+                    }
+                }
+                Ok((seen, out))
+            })
+            .collect()
+    });
+    let mut by_object: Vec<Option<Box<ModelDeclaredRefs>>> =
+        vec![None; model.workspace.objects.len()];
+    let mut seen = vec![false; model.workspace.objects.len()];
+    let mut all_rows = Vec::new();
+    for file in per_file {
+        let (s, rows) = file?;
+        for i in s {
+            seen[i] = true;
+        }
+        all_rows.extend(rows);
+    }
+    // Every source object of the model was read: a model object whose file
+    // the session does not hold (a refresh the published model is not from)
+    // would otherwise read as "declares none".
+    if let Some((_, o)) = model
+        .workspace
+        .objects
+        .iter()
+        .enumerate()
+        .find(|(i, o)| o.source_anchor.is_some() && !seen[*i])
+    {
+        let unit = o
+            .source_anchor
+            .as_ref()
+            .map(|a| a.source_unit_id.to_string())
+            .unwrap_or_default();
+        return Err(format!(
+            "object {} ({unit}) has no source file among the session's: not the session's model",
+            o.name
+        ));
+    }
+    for (i, mut rows) in all_rows {
+        let app_off = model
+            .no_implicit_with_apps
+            .contains(&model.workspace.objects[i].app_guid.to_ascii_lowercase());
+        rows.no_implicit_with = app_off || rows.pragma_implicit_with_off == Some(true);
+        rows.implicit_with_not_known = !app_off && rows.pragma_implicit_with_off.is_none();
+        by_object[i] = Some(rows);
+    }
+    Ok(DeclaredIndex { by_object })
+}
+
+/// ENG-163: an object's declared references as model rows
+/// ([`ModelObject::declared_refs`]); `None` when it declares none. Raw: the
+/// resolver (`engine::l4::declared_refs`) reads them on the `--field` path only.
+/// `no_implicit_with` is set later from the app (`mark_no_implicit_with`).
+fn project_declared_refs(
+    o: &al_syntax::ir::ObjectDecl,
+    d: &al_syntax::ir::ObjectDeclaredRefs,
+    source_unit_id: &str,
+    cols: &Utf16Cols,
+) -> Option<Box<ModelDeclaredRefs>> {
+    use al_syntax::ir::{ObjectKind as K, RefTarget};
+    // A page with no rows still carries its host as written: a link or a page
+    // extension reads its host tables from here. The model's
+    // `source_table_name` has lost the qualifier (`Vendor.Item` → `Item`) and
+    // does not say a build has none (review sol r11, finding 1; Fable r11).
+    let page_host = o.kind == K::Page
+        && o.properties
+            .iter()
+            .any(|p| p.name == "sourcetable" && !p.value.is_empty());
+    if d.refs.is_empty() && !d.host_table_absent && !page_host {
+        return None;
+    }
+    // A table reference as written, quotes and any namespace kept: the
+    // resolver splits the qualifier off (quote-aware) and checks it against
+    // the table's namespace (review Fable r7, finding 1; sol r10, finding 2).
+    let host_tables: Box<[Box<str>]> = match o.kind {
+        K::Page | K::PageExtension => o
+            .properties
+            .iter()
+            .filter(|p| p.name == "sourcetable" && !p.value.is_empty())
+            .map(|p| p.value.trim().into())
+            .collect(),
+        K::Report | K::ReportExtension => d
+            .request_page_tables
+            .iter()
+            .map(|t| t.trim().into())
+            .collect(),
+        _ => Box::default(),
+    };
+    // A variable's table: each global of that name (`Record X` → `Some(X)`, any other
+    // type `None`), then each report dataitem of that name.
+    let var_tables = |var: &str| -> Box<[Option<Box<str>>]> {
+        let mut out: Vec<Option<Box<str>>> = o
+            .globals
+            .iter()
+            .filter(|g| g.name.eq_fold_identifier(var))
+            .map(|g| {
+                let ty = g.ty.as_deref().unwrap_or("").trim();
+                // `array[n] of Record "T"`: its element type (review r1, finding 3).
+                let ty = match ty.split_once(']') {
+                    Some((h, t))
+                        if h.trim_start()
+                            .get(..5)
+                            .is_some_and(|a| a.eq_fold_identifier("array")) =>
+                    {
+                        match t.trim_start().split_once(char::is_whitespace) {
+                            Some((of, elem)) if of.eq_fold_identifier("of") => elem.trim(),
+                            _ => ty,
+                        }
+                    }
+                    _ => ty,
+                };
+                let (head, rest) = ty.split_once(char::is_whitespace).unwrap_or((ty, ""));
+                head.eq_fold_identifier("record").then(|| {
+                    let rest = rest.trim();
+                    // `Record "T" temporary`, any case.
+                    match rest.rsplit_once(char::is_whitespace) {
+                        Some((t, w)) if w.eq_fold_identifier("temporary") => t.trim(),
+                        _ => rest,
+                    }
+                    .into()
+                })
+            })
+            .collect();
+        // A dataitem's table is unquoted by the lowerer when wholly quoted
+        // (inner `""` kept), so it is spelled again here (review sol r9,
+        // finding 2): digits are a number (alc 18.0.41 rejects a quoted number
+        // as a dataitem's table, AL0806); a text with quotes and a qualifier
+        // before them is raw (`Ns."T"`), kept whole; a text with quotes and no
+        // qualifier was a wholly quoted name with a doubled quote (`T ""Q""`),
+        // quoted again (sol r11's matrix check d4); a dotted text without quotes
+        // may be a qualified name or a quoted name with a `.` whose quotes are
+        // gone, so it is marked unread (`?`: no spelling reads it; ENG-222);
+        // anything else was one name, quoted again.
+        let spelled = |t: &str| -> Box<str> {
+            let qualified =
+                crate::program::resolve::receiver::strip_namespace(t).len() < t.trim().len();
+            let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+            if digits || (t.contains('"') && qualified) {
+                t.into()
+            } else if t.contains('.') && !t.contains('"') {
+                format!("?{t}").into()
+            } else {
+                format!("\"{t}\"").into()
+            }
+        };
+        out.extend(
+            o.dataitems
+                .iter()
+                .zip(&o.dataitem_tables_written)
+                .filter(|((n, _), _)| n.eq_fold_identifier(var))
+                .map(|(_, t)| Some(spelled(t))),
+        );
+        out.into()
+    };
+    let anchors = d
+        .refs
+        .iter()
+        .map(|r| anchor_from_origin(&r.origin, source_unit_id, cols))
+        .collect();
+    let var_tables = d
+        .refs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match &r.target {
+            RefTarget::Variable { var, .. } => {
+                let t = var_tables(var);
+                (!t.is_empty()).then(|| (u32::try_from(i).unwrap_or(u32::MAX), t))
+            }
+            _ => None,
+        })
+        .collect();
+    Some(Box::new(ModelDeclaredRefs {
+        rows: std::sync::Arc::new(ModelDeclRows {
+            refs: std::sync::Arc::clone(&d.refs),
+            anchors,
+            var_tables,
+            host_tables,
+            host_absent: d.host_table_absent,
+        }),
+        no_implicit_with: false,
+        pragma_implicit_with_off: o.implicit_with_off,
+        implicit_with_not_known: false,
+    }))
+}
+
+/// The model-level passes every assembly entry (single-app, single-app edited,
+/// cross-app and the session's cached cross-app) runs on its rows, in one place so
+/// none can skip one: each object's `NoImplicitWith` (ENG-163), then the join of
+/// an id's alternative declarations.
+fn settle_object_rows(
+    ws: &mut ModelEntities,
+    node_of: &[Option<crate::program::node::RoutineNodeId>],
+    ctx: &crate::program::resolve::full::ProgramContext,
+) {
+    mark_no_implicit_with(ws, ctx);
+    join_alternative_declarations(ws, node_of, &ctx.graph().workspace_rows.declarations);
+}
+
+/// ENG-163: set each object's [`ModelDeclaredRefs::no_implicit_with`] from its
+/// app's manifest (`app.json` `features`, a dependency's `<Features>`) joined
+/// with its file's `#pragma implicitwith` state (Fable r15), and
+/// [`ModelDeclaredRefs::implicit_with_not_known`] where the pragma state is
+/// not known and the app does not turn implicit `with` off. Every assembly
+/// sets them again on every object, so a row reused from the session's row
+/// cache never keeps an older value.
+fn mark_no_implicit_with(
+    ws: &mut ModelEntities,
+    ctx: &crate::program::resolve::full::ProgramContext,
+) {
+    let apps: std::collections::HashSet<String> = ctx
+        .snapshot()
+        .apps
+        .iter()
+        .filter(|u| u.compilation.no_implicit_with)
+        .map(|u| u.id.guid.to_ascii_lowercase())
+        .collect();
+    for o in &mut ws.objects {
+        if let Some(d) = o.declared_refs.as_deref_mut() {
+            let app_off = apps.contains(&o.app_guid.to_ascii_lowercase());
+            d.no_implicit_with = app_off || d.pragma_implicit_with_off == Some(true);
+            d.implicit_with_not_known = !app_off && d.pragma_implicit_with_off.is_none();
+        }
+    }
+}
+
 /// PAnchor from an owned-IR `Origin` — byte-identical to the legacy node anchor on the
 /// node the origin came from (same row + utf16 column basis + raw `kind_text`).
 fn anchor_from_origin(
@@ -1366,6 +1857,13 @@ pub struct AssemblyNeeds {
     /// consumers read it. `false` leaves it `None` (not built; reading it
     /// panics).
     pub table_events: bool,
+    /// ENG-163: build each object's declared field references
+    /// (`ModelObject::declared_refs`) by a pass over its file's syntax tree
+    /// (`al_syntax::declared_refs`): `query touches --field`, `explain --field`
+    /// and the field census read them. `false` builds none, and reading them
+    /// panics ([`Model::declared_refs_built`]); the lowerer never collects
+    /// them (ENG-163 speed: ~1.6 s of CPU per lowering of CDO).
+    pub declared_refs: bool,
 }
 
 impl AssemblyNeeds {
@@ -1376,6 +1874,7 @@ impl AssemblyNeeds {
             && (self.card_text || !other.card_text)
             && (self.site_guards || !other.site_guards)
             && (self.table_events || !other.table_events)
+            && (self.declared_refs || !other.declared_refs)
     }
 
     /// Both needs.
@@ -1386,6 +1885,7 @@ impl AssemblyNeeds {
             card_text: self.card_text || other.card_text,
             site_guards: self.site_guards || other.site_guards,
             table_events: self.table_events || other.table_events,
+            declared_refs: self.declared_refs || other.declared_refs,
         }
     }
 
@@ -1396,6 +1896,7 @@ impl AssemblyNeeds {
         card_text: false,
         site_guards: false,
         table_events: false,
+        declared_refs: false,
     };
     /// The base rows and the rules.
     pub const RULES: AssemblyNeeds = AssemblyNeeds {
@@ -1503,6 +2004,12 @@ fn project_ir(
     // id as one alternative of the others.
     let mut next_base_by_id: HashMap<String, (crate::program::body::ir_walk::SiteIdBase, u32)> =
         HashMap::new();
+    // ENG-163: the declared references, by their own pass over this file's
+    // text, only when a consumer declared them (the lowerer no longer
+    // collects them: ENG-163 speed).
+    let declared = needs
+        .declared_refs
+        .then(|| declared_refs_by_object(ir_file, source, source_unit_id));
     for (oi, routine_ixs) in population {
         let oi = *oi;
         let o = &ir_file.objects[oi];
@@ -1694,6 +2201,12 @@ fn project_ir(
             name: name.clone(),
             source_table_name: source_table_name.clone(),
             extends_target_name,
+            namespace: ObjectNamespace {
+                own: o.namespace.clone(),
+                extends: o.extends_namespace.clone(),
+                usings: o.using_namespaces.clone(),
+                usings_in_arms: o.using_namespaces_in_arms.clone(),
+            },
             implements_interfaces,
             interface_bases: o.interface_extends.clone(),
             interface_members: if object_type == "Interface" {
@@ -1728,6 +2241,9 @@ fn project_ir(
                     .collect()
             }),
             enum_impls: crate::program::node_extract::enum_value_impls(o),
+            declared_refs: declared
+                .as_ref()
+                .and_then(|d| project_declared_refs(o, &d[oi], source_unit_id, cols)),
         });
 
         if object_type == "Table" || object_type == "TableExtension" {
@@ -2775,7 +3291,7 @@ pub fn assemble_and_resolve_workspace_from_program(
 ) -> Option<ModelRows> {
     let (mut ws, node_of) =
         assemble_l3_workspace_from_program(inputs, ctx, parenless, needs, None)?;
-    join_alternative_declarations(&mut ws, &node_of, &ctx.graph().workspace_rows.declarations);
+    settle_object_rows(&mut ws, &node_of, ctx);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     let scope = super::symbol_table::TableScope::of(ctx.graph());
     finish_resolved(ws, inputs, skip_roots_config, row_nodes, &scope, needs)
@@ -2833,7 +3349,7 @@ pub fn assemble_and_resolve_workspace_from_program_edited(
 ) -> Option<ModelRows> {
     let (mut ws, mut node_of) =
         assemble_l3_workspace_from_program(inputs, ctx, parenless, needs, None)?;
-    join_alternative_declarations(&mut ws, &node_of, &ctx.graph().workspace_rows.declarations);
+    settle_object_rows(&mut ws, &node_of, ctx);
     edit(&mut ws, &mut node_of);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     let scope = super::symbol_table::TableScope::of(ctx.graph());
@@ -3218,7 +3734,7 @@ pub(crate) fn assemble_and_resolve_cross_app_from_program_cached(
         let _s = pt::span("l3", "l3.dependency_rows");
         append_dependency_rows(&mut ws, &mut node_of, ctx, demand, parenless, needs, cache)
     };
-    join_alternative_declarations(&mut ws, &node_of, &ctx.graph().workspace_rows.declarations);
+    settle_object_rows(&mut ws, &node_of, ctx);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     Some((
         finish_resolved(
@@ -3978,6 +4494,7 @@ fn finish_resolved(
             infra_diagnostics,
             row_nodes,
             table_events: needs.table_events,
+            declared_refs: needs.declared_refs,
         }
     };
     // Empty fail-closed model (no objects/routines) → treat as not-analyzable.
@@ -4096,6 +4613,9 @@ pub struct ModelRows {
     /// `AssemblyNeeds::table_events`: the attach builds the per-table event
     /// inventory (`ProgramEvents::tables`) only when set.
     pub table_events: bool,
+    /// `AssemblyNeeds::declared_refs`: the rows hold each object's declared
+    /// references ([`Model::declared_refs_built`]).
+    pub declared_refs: bool,
 }
 
 /// #160 step 11a (§4.6): each row's node and J2's answer, recorded once at
@@ -4397,6 +4917,28 @@ pub struct Model {
     /// on the model so every command's analyzer diagnostics carry them, as
     /// `alsem analyze`'s do (#91). Empty for a model built without a program build.
     pub dependency_diagnostics: Vec<crate::engine::l5::registry::Diagnostic>,
+    /// ENG-163: the program build could not load a dependency package the
+    /// primary app's closure asks for (`FreshCoverage::a_package_not_loaded`), so a
+    /// table's field list may lack an extension's fields (`field-list-incomplete`).
+    /// `false` for a model built without a program build.
+    pub dependency_package_not_loaded: bool,
+    /// ENG-163: each object's declared references, by its position in
+    /// `workspace.objects` ([`Model::declared_of`]). Set once: at attach, when
+    /// the view declared `ViewNeeds::declared_refs` (the rows' own
+    /// `ModelObject::declared_refs` move here), or later in place, when a
+    /// resident revision built without them takes its first `--field` ask
+    /// (`WorkspaceSession::declared_index`, under the session's builder lock).
+    /// Empty means "not built", never "none": reading it panics.
+    pub declared: std::sync::OnceLock<DeclaredIndex>,
+    /// ENG-163: the apps whose manifest turns implicit `with` off
+    /// (`NoImplicitWith`), lowercase guids: an in-place fill of
+    /// [`Model::declared`] settles each object's flags from them, as the
+    /// assembly's `mark_no_implicit_with` does.
+    pub no_implicit_with_apps: std::sync::Arc<std::collections::HashSet<String>>,
+    /// ENG-163 (review sol r12): each app's dependency closure, so a name a
+    /// declaration writes binds only an object its app can see. `None` for a
+    /// model built without a program build (every app counts).
+    pub table_scope: Option<std::sync::Arc<super::symbol_table::TableScope>>,
     /// The program engine's calls, adapted to the model's call shape
     /// (`program_calls::attach_program_calls`).
     pub calls: std::sync::Arc<super::calls::ResolvedCalls>,
@@ -4412,6 +4954,55 @@ pub struct Model {
     /// UI surfaces and the sited graph's page lifecycle agree. Empty for a
     /// model built without a program build.
     pub page_ui_blocked: std::collections::BTreeMap<String, crate::program::page_ui::PageUiBlocks>,
+}
+
+/// ENG-163: every object's declared references, parallel to
+/// `Model::workspace.objects` (`None`: the object declares none).
+#[derive(Debug, Clone, Default)]
+pub struct DeclaredIndex {
+    pub by_object: Vec<Option<Box<ModelDeclaredRefs>>>,
+}
+
+impl Model {
+    /// Whether [`Model::declared`] holds the declared references.
+    #[must_use]
+    pub fn declared_filled(&self) -> bool {
+        self.declared.get().is_some()
+    }
+
+    /// The declared references of `o`, an object of this model's
+    /// `workspace.objects`. Panics when the model holds none (a view that
+    /// reads them declares `ViewNeeds::declared_refs`; a resident revision
+    /// fills them in place first).
+    #[must_use]
+    pub fn declared_of(&self, o: &ModelObject) -> Option<&ModelDeclaredRefs> {
+        let index = self.declared.get().expect(
+            "declared references not built: declare ViewNeeds::declared_refs \
+             (AssemblyNeeds::declared_refs)",
+        );
+        let objects = &self.workspace.objects;
+        let i = (o as *const ModelObject as usize).wrapping_sub(objects.as_ptr() as usize)
+            / std::mem::size_of::<ModelObject>().max(1);
+        assert!(
+            i < objects.len() && std::ptr::eq(&objects[i], o),
+            "declared_of: the object is not this model's"
+        );
+        index.by_object.get(i).and_then(|d| d.as_deref())
+    }
+
+    /// Move each object's declared rows (`ModelObject::declared_refs`, the
+    /// assembly's transport) into [`Model::declared`]. The model's rows keep
+    /// none, so no reader can see a copy that [`Model::declared`] does not
+    /// hold.
+    pub fn take_declared_rows(&mut self) {
+        let by_object = self
+            .workspace
+            .objects
+            .iter_mut()
+            .map(|o| o.declared_refs.take())
+            .collect();
+        let _ = self.declared.set(DeclaredIndex { by_object });
+    }
 }
 
 impl Model {
@@ -4737,6 +5328,31 @@ impl TableView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ENG-163 speed fix: the declared-reference pass and the lowerer read the
+    /// same text with one object walk, so they match object by object; a pass
+    /// that found an object the lowerer lacks, or one at another byte, is a
+    /// loud error, never a silent drop of that object's references. Stated
+    /// precondition: the mismatches are made by hand.
+    #[test]
+    fn declared_refs_match_the_lowered_objects_or_fail_loudly() {
+        let src = "table 50100 T { }\npage 50101 P { SourceTable = T; }\n";
+        let ir_file = al_syntax::parse(src);
+        let found = al_syntax::declared_refs(src);
+        assert_eq!(
+            match_declared_refs(&ir_file, found.clone()).map(|v| v.len()),
+            Ok(2),
+            "the same text: every object matches"
+        );
+        let mut fewer = found.clone();
+        fewer.pop();
+        let e = match_declared_refs(&ir_file, fewer).unwrap_err();
+        assert!(e.contains("2 objects") && e.contains("pass 1"), "{e}");
+        let mut moved = found;
+        moved[1].start += 1;
+        let e = match_declared_refs(&ir_file, moved).unwrap_err();
+        assert!(e.contains("\"P\"") && e.contains("no match"), "{e}");
+    }
 
     fn var(name: &str, ty: &str, scope: &str) -> ModelVariable {
         ModelVariable {

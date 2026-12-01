@@ -731,6 +731,8 @@ fn ingest_abi_objects(
             // mappings are not modelled (#264, Discovery D1).
             closed_enum: false,
             internal: false,
+            // ENG-163 (Fable r16): the symbols' `Access = Internal`.
+            symbol_internal: abi_obj.access_internal,
             enum_impls: Vec::new(),
             // Symbol-only tables' `LookupPageID` is not read (yet).
             lookup_pages: Vec::new(),
@@ -2192,6 +2194,7 @@ codeunit 50900 "Subscriber CU"
                             field_class: "Normal".into(),
                             is_blob_like: false,
                             calc_formula: None,
+                            access: None,
                         },
                         AbiField {
                             field_number: 2,
@@ -2204,6 +2207,7 @@ codeunit 50900 "Subscriber CU"
                             field_class: "Normal".into(),
                             is_blob_like: false,
                             calc_formula: None,
+                            access: None,
                         },
                     ],
                     keys: vec![],

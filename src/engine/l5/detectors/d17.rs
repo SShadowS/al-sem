@@ -367,6 +367,7 @@ mod tests {
             name: format!("Obj{object_number}"),
             source_table_name: None,
             extends_target_name: None,
+            namespace: Default::default(),
             implements_interfaces: Some(Vec::new()),
             interface_bases: Vec::new(),
             interface_members: Vec::new(),
@@ -385,6 +386,7 @@ mod tests {
             declaration_only_routines: Vec::new(),
             run_actions: None,
             enum_impls: None,
+            declared_refs: None,
         }
     }
 
@@ -506,6 +508,10 @@ mod tests {
             infra_diagnostics: Vec::new(),
             workspace_diagnostics: Vec::new(),
             dependency_diagnostics: Vec::new(),
+            dependency_package_not_loaded: false,
+            declared: Default::default(),
+            no_implicit_with_apps: Default::default(),
+            table_scope: None,
             calls: Default::default(),
             events: Default::default(),
             page_ui_blocked: Default::default(),

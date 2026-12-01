@@ -1781,6 +1781,7 @@ pub(crate) mod tests {
                 parse_incomplete: false,
                 closed_enum: false,
                 internal: false,
+                symbol_internal: false,
                 enum_impls: Vec::new(),
                 lookup_pages: Vec::new(),
                 obsolete_gone: false,

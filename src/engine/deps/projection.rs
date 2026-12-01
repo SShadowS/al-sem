@@ -88,6 +88,8 @@ pub struct ProjectedField {
     pub is_blob_like: bool,
     /// The symbols' `CalcFormula` text ([`super::symbol_reference::AbiField`]).
     pub calc_formula: Option<String>,
+    /// The symbols' `Access` when not `Public` (ENG-163, Fable r16).
+    pub access: Option<String>,
 }
 
 /// A projected dependency key (resolved field-id list, in FieldNames[] order).
@@ -135,6 +137,9 @@ pub struct ProjectedObject {
     pub page_type: Option<String>,
     pub source_table_name: Option<String>,
     pub extends_target_name: Option<String>,
+    /// ENG-163: the namespace the symbol file holds the object under
+    /// ([`super::symbol_reference::AbiObject::namespace`]).
+    pub namespace: Option<String>,
     pub implements_interfaces: Option<Vec<String>>,
     /// An interface's bases (`AbiObject::extended_interfaces`, ENG-142/151).
     pub interface_bases: Vec<String>,
@@ -315,6 +320,7 @@ pub fn project_abi_to_index(abi: &SymbolReferenceAbi, app_guid: &str) -> Project
                 data_type: f.data_type.clone(),
                 is_blob_like: f.is_blob_like,
                 calc_formula: f.calc_formula.clone(),
+                access: f.access.clone(),
             })
             .collect();
 
@@ -379,6 +385,7 @@ pub fn project_abi_to_index(abi: &SymbolReferenceAbi, app_guid: &str) -> Project
             page_type: o.page_type.clone(),
             source_table_name: o.source_table_name.clone(),
             extends_target_name: o.extends_target_name.clone(),
+            namespace: o.namespace.clone(),
             implements_interfaces: o.implemented_interfaces.clone(),
             interface_bases: o.extended_interfaces.clone(),
             inherent_commit_behavior: o.inherent_commit_behavior.clone(),

@@ -1824,6 +1824,7 @@ mod tests {
             name: name.into(),
             source_table_name: None,
             extends_target_name: None,
+            namespace: Default::default(),
             implements_interfaces: None,
             interface_bases: Vec::new(),
             interface_members: Vec::new(),
@@ -1842,6 +1843,7 @@ mod tests {
             declaration_only_routines: Vec::new(),
             run_actions: None,
             enum_impls: None,
+            declared_refs: None,
         };
         m.workspace.objects = vec![
             object("ws/Codeunit/1", "ws", "Send Mail Mgt", 1),

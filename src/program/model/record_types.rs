@@ -1001,6 +1001,7 @@ mod tests {
             name: "Temp Page".to_string(),
             source_table_name: None,
             extends_target_name: None,
+            namespace: Default::default(),
             implements_interfaces: None,
             interface_bases: Vec::new(),
             interface_members: Vec::new(),
@@ -1019,6 +1020,7 @@ mod tests {
             declaration_only_routines: Vec::new(),
             run_actions: None,
             enum_impls: None,
+            declared_refs: None,
         };
         let symbols = SymbolTable::build(std::slice::from_ref(&page), &[]);
         let op = |name: &str| ModelRecordOperation {
