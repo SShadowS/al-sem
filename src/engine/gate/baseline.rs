@@ -149,18 +149,19 @@ fn old_scheme_steps(v: &serde_json::Value, path: &str) -> String {
         .flatten()
         .collect();
     // The flags the old file's own records give; schema 1 records none.
+    // An update adds only the findings the run shows: dependency entries need a run
+    // that shows dependency findings, or they come back as new.
+    let dependency = entries
+        .iter()
+        .any(|e| e.get("scope").and_then(|s| s.as_str()) == Some("dependency"));
     let mut flags = String::new();
     match v.get("universe").and_then(|u| u.as_str()) {
         Some("single-app") => flags.push_str(" --single-app"),
         Some(_) => {}
+        None if dependency => flags.push_str(" [--single-app] (as the runs that wrote it)"),
         None => flags.push_str(" [--single-app] [--scope all] (as the runs that wrote it)"),
     }
-    // An update adds only the findings the run shows: dependency entries need a run
-    // that shows dependency findings, or they come back as new.
-    if entries
-        .iter()
-        .any(|e| e.get("scope").and_then(|s| s.as_str()) == Some("dependency"))
-    {
+    if dependency {
         flags.push_str(" --scope all");
     }
     let detectors: BTreeSet<&str> = entries

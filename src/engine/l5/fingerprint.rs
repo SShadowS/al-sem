@@ -1573,6 +1573,14 @@ mod tests {
                                     "{name}: {} a derived-set detector without a stated subject",
                                     f.id
                                 )),
+                                // Fable code r2 P3-2: structural, so `DERIVED_SET` cannot be
+                                // dodged: several tables are a derived set, and the fallback
+                                // would hash it.
+                                None if tables.len() > 1 => bad.push(format!(
+                                    "{name}: {} {} tables and no stated subject",
+                                    f.id,
+                                    tables.len()
+                                )),
                                 _ => {}
                             }
                             if derived {
@@ -1603,8 +1611,10 @@ mod tests {
                 .join("\n")
         );
         for want in [
+            "one:d4-repeated-lookup-in-loop",
             "one:d18-constant-filter-in-loop",
             "one:d22-flowfield-without-calcfields",
+            "one:d60-upgrade-loop-should-be-datatransfer",
             "one:d43-event-ishandled-skip",
             "one:d45-event-transitive-table-exposure",
             "derived",
