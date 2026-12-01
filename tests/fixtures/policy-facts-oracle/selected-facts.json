@@ -270,15 +270,15 @@
       "any": 0,
       "direct": 0,
       "inherited": 0,
-      "routines": 7,
-      "sha256": "55dd572cd22830785ef900d2bf865d979249a366c933552db0b6e104684eed5f"
+      "routines": 8,
+      "sha256": "68529a892b028f9463e4ee784822a712974b8a570ca6032bdbf4ba737a7cd448"
     },
     "r0/ws-codeunit-rec single": {
       "any": 0,
       "direct": 0,
       "inherited": 0,
-      "routines": 7,
-      "sha256": "55dd572cd22830785ef900d2bf865d979249a366c933552db0b6e104684eed5f"
+      "routines": 8,
+      "sha256": "68529a892b028f9463e4ee784822a712974b8a570ca6032bdbf4ba737a7cd448"
     },
     "r0/ws-combined cross": {
       "any": 0,

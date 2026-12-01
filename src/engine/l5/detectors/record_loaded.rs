@@ -55,7 +55,8 @@ use crate::engine::l5::detectors::may_load::{
 };
 use crate::engine::l5::detectors::{
     RECORD_LOAD_OPS, bare_rec_assignments, before_anchor, is_platform_loaded_trigger_rec,
-    is_table_receiver_rec, record_loaded_by_assignment_before, record_loaded_by_call_before,
+    is_table_receiver_rec, names_implicit_rec, record_loaded_by_assignment_before,
+    record_loaded_by_call_before,
 };
 use crate::program::body::features::{PAnchor, PCallee};
 use crate::program::model::workspace::{ModelRecordOperation, ModelRoutine};
@@ -272,36 +273,33 @@ pub(crate) fn no_load_needed(
 /// A report or XMLport dataitem's `OnAfterGetRecord`: the platform fetched the row into the
 /// implicit `Rec` before the trigger runs.
 fn is_dataitem_row_rec(routine: &ModelRoutine, name: &str) -> bool {
-    name.eq_fold_identifier("rec")
+    names_implicit_rec(routine, name)
         && routine.kind == "trigger"
         && matches!(
             routine.object_type.as_str(),
             "Report" | "ReportExtension" | "XmlPort"
         )
         && routine.name.eq_fold_identifier("OnAfterGetRecord")
-        && implicit_rec(routine)
 }
 
 /// A page's `OnNewRecord`: the platform hands the trigger a new record, initialised (as `Init`
 /// leaves it), before the user fills it (ENG-179 (iii)). Not in `is_platform_loaded_trigger_rec`,
 /// which d37's "persisted by the platform" question reads too.
 fn is_new_record_rec(routine: &ModelRoutine, name: &str) -> bool {
-    name.eq_fold_identifier("rec")
+    names_implicit_rec(routine, name)
         && routine.kind == "trigger"
         && matches!(routine.object_type.as_str(), "Page" | "PageExtension")
         && routine.name.eq_fold_identifier("OnNewRecord")
-        && implicit_rec(routine)
 }
 
 /// The implicit `Rec` of a codeunit's `OnRun` (a codeunit with `TableNo`): the record the caller
 /// handed to `Codeunit.Run`, its state the caller's, as a table method's `Rec` is (ENG-179 (r2)).
 /// Only a seeded implicit row: a codeunit without `TableNo` has none.
 fn is_run_rec(routine: &ModelRoutine, name: &str) -> bool {
-    name.eq_fold_identifier("rec")
+    names_implicit_rec(routine, name)
         && routine.kind == "trigger"
         && routine.object_type == "Codeunit"
         && routine.name.eq_fold_identifier("OnRun")
-        && implicit_rec(routine)
 }
 
 /// The implicit `Rec` of a Page / PageExtension procedure: the page's current record, whose state
@@ -312,16 +310,7 @@ fn is_run_rec(routine: &ModelRoutine, name: &str) -> bool {
 /// it, a page extension, a field expression, `CurrPage.SetRecord`, a loop's next pass); the exact
 /// answer needs the page's entry order, ENG-240.
 fn is_page_procedure_rec(routine: &ModelRoutine, name: &str) -> bool {
-    name.eq_fold_identifier("rec")
+    names_implicit_rec(routine, name)
         && routine.kind != "trigger"
         && matches!(routine.object_type.as_str(), "Page" | "PageExtension")
-        && implicit_rec(routine)
-}
-
-/// Whether the routine's `Rec` is the object's implicit one (no declared `Rec` shadows it).
-fn implicit_rec(routine: &ModelRoutine) -> bool {
-    routine
-        .record_variables
-        .iter()
-        .any(|rv| rv.is_implicit_rec && rv.name.eq_fold_identifier("rec"))
 }

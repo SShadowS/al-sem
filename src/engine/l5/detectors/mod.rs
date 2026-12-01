@@ -600,7 +600,8 @@ pub(crate) fn is_platform_loaded_trigger_rec(
     routine: &ModelRoutine,
     record_variable_name: &str,
 ) -> bool {
-    if !record_variable_name.eq_fold_identifier("rec") {
+    // ENG-246: the implicit record by its row, never the text `Rec` (a declared `Rec` is another record).
+    if !names_implicit_rec(routine, record_variable_name) {
         return false;
     }
     if routine.kind != "trigger" {
@@ -621,6 +622,19 @@ pub(crate) fn is_platform_loaded_trigger_rec(
         }
         _ => false,
     }
+}
+
+/// ENG-246: whether `name` (a record operation's, an argument's, a receiver's) names the routine's implicit record:
+/// the row of that name is the one `ir_record_variables` seeded (the model's `is_implicit_rec`). That row is `Rec`
+/// unless a parameter, named return value, local or global named `Rec` shadows it; then it has a reserved name, the bare operations
+/// carry that name, and `Rec` names the declared variable (alc compiles a `Rec` of any type in a table, a page or a
+/// codeunit; BC 28.4 binds bare fields and record methods to the implicit record: tests/bc-probes/eng246-bare-rec).
+/// A reader that means "the implicit record" asks this, never the text `Rec`.
+pub(crate) fn names_implicit_rec(routine: &ModelRoutine, name: &str) -> bool {
+    routine
+        .record_variables
+        .iter()
+        .any(|rv| rv.is_implicit_rec && rv.name.eq_fold_identifier(name))
 }
 
 /// Page / pageext triggers after which a modifiable page writes `Rec` itself
@@ -716,14 +730,13 @@ pub(crate) fn table_rec_persisted_by_owner(routine: &ModelRoutine) -> bool {
 /// #299: is `record_variable_name` the implicit receiver `Rec` of a Table /
 /// TableExtension routine, the record its caller (or, for a trigger, the
 /// platform) handed it? Read from the receiver flag `ir_record_variables` sets
-/// on the seeded row only; a declared `Rec` of any type gets no seeded row, and
-/// a missing flag reads `false`, so the detectors keep reporting.
+/// on the seeded row only (ENG-246: under a reserved name when a declared `Rec` shadows it; the declared one is
+/// never the receiver), and a missing flag reads `false`, so the detectors keep reporting.
 pub(crate) fn is_table_receiver_rec(routine: &ModelRoutine, record_variable_name: &str) -> bool {
-    record_variable_name.eq_fold_identifier("rec")
-        && routine
-            .record_variables
-            .iter()
-            .any(|rv| rv.is_receiver && rv.name.eq_fold_identifier("rec"))
+    routine
+        .record_variables
+        .iter()
+        .any(|rv| rv.is_receiver && rv.name.eq_fold_identifier(record_variable_name))
 }
 
 /// #299: the anchors of every bare whole-record replacement `Rec := Other` in
@@ -734,7 +747,8 @@ pub(crate) fn bare_rec_assignments(routine: &ModelRoutine) -> impl Iterator<Item
     routine
         .var_assignments
         .iter()
-        .filter(|asg| asg.lhs_name == "rec" && asg.rhs_identifier.is_some())
+        // ENG-246: only an assignment to the implicit record (a declared `Rec` is another variable).
+        .filter(|asg| names_implicit_rec(routine, &asg.lhs_name) && asg.rhs_identifier.is_some())
         .map(|asg| &asg.source_anchor)
 }
 
@@ -750,16 +764,20 @@ pub(crate) fn bare_rec_assignments(routine: &ModelRoutine) -> impl Iterator<Item
 /// `Clear(Rec)` never reaches here: d37's helper verdict already suppresses a
 /// `Validate` followed by a call that takes the record through an unresolved
 /// binding (`suppress-unknown`), which a builtin `Clear(Rec)` is.
+///
+/// ENG-246: `receiver` is the judged operation's own record name, the receiver row's (`Rec`, or the reserved name
+/// when a declared `Rec` shadows it), so a load of a declared `Rec` is not read as one of the receiver.
 pub(crate) fn receiver_reset_after(
     routine: &ModelRoutine,
     points: &HashMap<String, Vec<LoadPoint<'_>>>,
+    receiver: &str,
     anchor: &PAnchor,
     op_id: &str,
 ) -> bool {
     load_point_after(
         points,
         routine.statement_tree.as_deref(),
-        "rec",
+        &receiver.fold_identifier(),
         None,
         anchor,
         op_id,
@@ -878,7 +896,7 @@ pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &st
             return true;
         }
         if let Some(callee) = receiver_procedure(ctx, cs)
-            && callee_loads_param(ctx, callee, "rec")
+            && receiver_name_lc(callee).is_some_and(|n| callee_loads_param(ctx, callee, &n))
         {
             return true;
         }
@@ -923,7 +941,18 @@ fn receiver_procedure<'a>(ctx: &DetectorContext<'a>, cs: &PCallSite) -> Option<&
         .get(&cs.id)
         .and_then(|e| e.to.as_deref())
         .and_then(|to| ctx.routine_by_id.get(to).copied())
-        .filter(|c| is_table_receiver_rec(c, "rec"))
+        .filter(|c| receiver_name_lc(c).is_some())
+}
+
+/// ENG-246: the lowercased name of `routine`'s receiver row (the table routine's own record, seeded by
+/// `ir_record_variables`): `rec`, or the reserved name when a declared `Rec` shadows it. `None` when it has none.
+/// A callee-side reader of "the record the routine was called on" asks this, never the text `rec`.
+pub(crate) fn receiver_name_lc(routine: &ModelRoutine) -> Option<String> {
+    routine
+        .record_variables
+        .iter()
+        .find(|rv| rv.is_receiver)
+        .map(|rv| rv.name.fold_identifier())
 }
 
 /// G-10/G-16 tier 2: does the RESOLVED callee of `cs` load the by-`var` record parameter bound
@@ -1046,9 +1075,11 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
                             .any(|m| m.eq_fold_identifier(method))
                     {
                         queue.push((r.id.clone(), recv));
-                    } else if let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c)) {
+                    } else if let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
+                        && let Some(n) = receiver_name_lc(c)
+                    {
                         callers
-                            .entry((c.id.clone(), "rec".to_string()))
+                            .entry((c.id.clone(), n))
                             .or_default()
                             .push((r.id.clone(), recv));
                     }
@@ -1426,7 +1457,8 @@ fn callee_net_filters_implicit_self(callee: &ModelRoutine) -> bool {
     }
     let mut last: Option<(&PAnchor, bool)> = None;
     for op in &callee.record_operations {
-        if !op.record_variable_name.eq_fold_identifier("rec") {
+        // ENG-246: the callee's implicit record by its row (a declared `Rec` there is another variable).
+        if !names_implicit_rec(callee, &op.record_variable_name) {
             continue;
         }
         if let Some(is_filter) = filter_event(&op.op) {
@@ -1436,7 +1468,7 @@ fn callee_net_filters_implicit_self(callee: &ModelRoutine) -> bool {
     for cs in &callee.call_sites {
         let name = match &cs.callee {
             PCallee::Bare { name } => Some(name.as_str()),
-            PCallee::Member { receiver, method } if receiver.eq_fold_identifier("rec") => {
+            PCallee::Member { receiver, method } if names_implicit_rec(callee, receiver) => {
                 Some(method.as_str())
             }
             _ => None,

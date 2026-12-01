@@ -458,12 +458,25 @@ pub fn resolve_routine_record_types(
     };
 
     if let Some(own_id) = &own_table_id {
+        // ENG-246: the implicit record's own name too (a reserved one when a declared `Rec` shadows it).
+        let implicit_names: Vec<String> = routine
+            .record_variables
+            .iter()
+            .filter(|v| v.is_implicit_rec)
+            .map(|v| v.name.fold_identifier())
+            .collect();
+        // ENG-246 (Fable r1 F7): only the implicit record (by its row) and an undeclared `xRec`; a declared `Rec` or
+        // `xRec` whose table did not resolve is not the object's own record.
+        let xrec_declared = routine
+            .record_variables
+            .iter()
+            .any(|v| !v.is_implicit_rec && v.name.eq_fold_identifier("xrec"));
         for op in routine.record_operations.iter_mut() {
             if op.table_id.is_some() {
                 continue;
             }
             let name = op.record_variable_name.fold_identifier();
-            if name != "rec" && name != "xrec" {
+            if !implicit_names.contains(&name) && (name != "xrec" || xrec_declared) {
                 continue;
             }
             op.table_id = Some(own_id.clone());
@@ -477,8 +490,8 @@ pub fn resolve_routine_record_types(
             if rv.table_id.is_some() {
                 continue;
             }
-            let name = rv.name.fold_identifier();
-            if name != "rec" && name != "xrec" {
+            // ENG-246 (F7): the implicit row only, never a declared `Rec`/`xRec` row.
+            if !rv.is_implicit_rec {
                 continue;
             }
             // ENG-99: copy-on-write (a shared global named `Rec` is filled for this routine).
@@ -905,16 +918,21 @@ pub fn resolve_routine_record_types(
     if object.and_then(page_temp) == Some(true) {
         // Only the IMPLICIT `Rec` / `xRec` (#302 F5): a declared param, local or
         // global of that name is its own record, temporary only if declared so.
-        let declared = |name: &str| {
-            routine
-                .record_variables
-                .iter()
-                .any(|v| !v.is_implicit_rec && v.name.eq_fold_identifier(name))
-        };
-        let (rec_declared, xrec_declared) = (declared("rec"), declared("xrec"));
+        // ENG-246: the implicit `Rec` by its row, under its own name (`Rec`, or a reserved one when a declared `Rec`
+        // shadows it: the bare operations carry that name).
+        let implicit_names: Vec<String> = routine
+            .record_variables
+            .iter()
+            .filter(|v| v.is_implicit_rec)
+            .map(|v| v.name.fold_identifier())
+            .collect();
+        let xrec_declared = routine
+            .record_variables
+            .iter()
+            .any(|v| !v.is_implicit_rec && v.name.eq_fold_identifier("xrec"));
         for op in routine.record_operations.iter_mut() {
             let name = &op.record_variable_name;
-            if (name.eq_fold_identifier("rec") && !rec_declared)
+            if implicit_names.contains(&name.fold_identifier())
                 || (name.eq_fold_identifier("xrec") && !xrec_declared)
             {
                 op.temp_state

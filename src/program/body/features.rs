@@ -41,6 +41,7 @@
 //!   - `PRecordOperation.receiver_is_record_ref`
 //!   - `PLoop.exhausting_advance`
 //!   - `PRecordVariable.is_receiver`
+//!   - `PRecordVariable.is_implicit`
 //!   - `PVariableSymbol.fixed_local`
 //!   - `PFieldAccess.access`
 //!   - `PVarAssignment.rhs_identifier`
@@ -739,6 +740,11 @@ pub struct PRecordVariable {
     /// `false`, so every reader fails closed (the detectors keep reporting).
     #[serde(skip)]
     pub is_receiver: bool,
+    /// ENG-246: this row is the object's implicit record (the one bare fields and bare record methods work on),
+    /// set only where `ir_record_variables` seeds it. Its name is `Rec`, or a reserved name when a parameter, local
+    /// or global named `Rec` shadows it (`ir_walk::implicit_rec_name`). Not serialized, as `is_receiver`.
+    #[serde(skip)]
+    pub is_implicit: bool,
 }
 
 /// MANUAL PartialEq: compares exactly the SERIALIZED L2 contract surface.
@@ -1673,7 +1679,7 @@ mod tests {
                 pending = false;
             }
         }
-        assert_eq!(actual.len(), 25, "scanner found {actual:?}");
+        assert_eq!(actual.len(), 26, "scanner found {actual:?}");
         assert_eq!(documented, actual);
     }
 
@@ -1695,6 +1701,7 @@ mod tests {
             parameter_index: None,
             scope: None,
             is_receiver: true,
+            is_implicit: true,
         };
         let json = serde_json::to_string(&row).unwrap();
         assert!(!json.contains("eceiver"), "flag leaked into {json}");

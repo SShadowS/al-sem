@@ -52,7 +52,7 @@
 use std::collections::{HashMap, HashSet};
 
 use al_syntax::IdentifierFoldExt;
-use al_syntax::ir::{AlFile, ExprKind, ObjectDecl, ObjectKind};
+use al_syntax::ir::{AlFile, ExprKind, ObjectDecl, ObjectKind, RoutineDecl};
 use serde::{Deserialize, Serialize};
 
 use crate::program::graph::ProgramGraph;
@@ -216,6 +216,8 @@ pub fn editable_setters(file: &AlFile) -> Vec<Vec<EditableSetter>> {
         };
         for i in owners {
             let obj = &file.objects[i];
+            // The routine the call is in: its parameters and locals may declare the receiver's name.
+            let routine = obj.routines.iter().find(|r| r.origin.byte().contains(&at));
             let setter = match bare {
                 // An unqualified `Editable(…)` in a page: `CurrPage`'s,
                 // unless the object declares a procedure of that name.
@@ -225,7 +227,7 @@ pub fn editable_setters(file: &AlFile) -> Vec<Vec<EditableSetter>> {
                         .iter()
                         .any(|r| r.name.eq_fold_identifier("editable")))
                 .then_some(EditableSetter::CurrPage),
-                Some(recv) => setter_of_receiver(file, obj, recv),
+                Some(recv) => setter_of_receiver(file, obj, routine, recv),
             };
             if let Some(s) = setter
                 && !out[i].contains(&s)
@@ -271,6 +273,10 @@ fn declared_types<'f>(o: &'f ObjectDecl, name: &str) -> Vec<&'f str> {
                 .filter(|v| v.name.eq_fold_identifier(name))
                 .filter_map(|v| v.ty.as_deref()),
         );
+        // ENG-246 (Fable r2 N2): a named return value declares the name too.
+        if r.return_name().is_some_and(|n| n.eq_fold_identifier(name)) {
+            tys.extend(r.return_type.as_deref());
+        }
     }
     tys
 }
@@ -282,12 +288,24 @@ fn declared_types<'f>(o: &'f ObjectDecl, name: &str) -> Vec<&'f str> {
 fn setter_of_receiver(
     file: &AlFile,
     obj: &ObjectDecl,
+    routine: Option<&RoutineDecl>,
     recv: al_syntax::ir::ExprId,
 ) -> Option<EditableSetter> {
     use crate::program::resolve::receiver::{ParsedType, classify_type_text};
     let ident = |id: al_syntax::ir::ExprId| ident_name(file, id);
+    // ENG-246: `CurrPage` is the current page only when no parameter, named return value (Fable r2 N2: alc 18.0.41
+    // binds `CurrPage.X` in `procedure P() CurrPage: Page "O"` to the return value), local or global declares the name.
+    let current_page = |name: &str| {
+        name.eq_fold_identifier("currpage")
+            && !obj.globals.iter().any(|v| v.name.eq_fold_identifier(name))
+            && !routine.is_some_and(|r| {
+                r.params.iter().any(|p| p.name.eq_fold_identifier(name))
+                    || r.return_name().is_some_and(|n| n.eq_fold_identifier(name))
+                    || r.locals.iter().any(|v| v.name.eq_fold_identifier(name))
+            })
+    };
     if let Some(name) = ident(recv) {
-        if name.eq_fold_identifier("currpage") {
+        if current_page(&name) {
             return Some(EditableSetter::CurrPage);
         }
         let tys = declared_types(obj, &name);
@@ -315,7 +333,7 @@ fn setter_of_receiver(
     // `CurrPage.<part>.Page` (and `CurrPage.<part>`): the part's page.
     let part_of = |id: al_syntax::ir::ExprId| match &file.ir.expr(id).kind {
         ExprKind::Member { object, member, .. }
-            if ident(*object).is_some_and(|r| r.eq_fold_identifier("currpage")) =>
+            if ident(*object).is_some_and(|r| current_page(&r)) =>
         {
             Some(
                 crate::program::body::node_util::strip_quotes(member)
@@ -643,6 +661,49 @@ codeunit 50865 "PU Run Read Only Set"
             "{pages}codeunit 50870 \"PU Any\" {{ trigger OnRun() begin Undeclared.Editable(true); end; }}\n"
         ));
         assert_eq!(blocks_of(&g, "PU Read Only Page").candidate, edits);
+    }
+
+    /// ENG-246: a local named `CurrPage` (alc 18.0.41 compiles `CurrPage: Page "X"` in a page trigger) is that
+    /// page, not the current one: its setter makes the named page's blocks candidates and leaves the current
+    /// page's certain.
+    #[test]
+    fn a_local_named_currpage_is_the_page_it_declares() {
+        let src = r#"page 50880 "PU Shadow Target" { SourceTable = "PU Rec"; Editable = false; }
+page 50881 "PU Shadow" { SourceTable = "PU Rec"; Editable = false;
+    trigger OnOpenPage()
+    var
+        CurrPage: Page "PU Shadow Target";
+    begin
+        CurrPage.Editable(true);
+    end;
+}
+"#;
+        let g = graph_of(src);
+        let edits = op::INSERT | op::MODIFY | op::RENAME | op::VALIDATE;
+        let (own, target) = (
+            blocks_of(&g, "PU Shadow"),
+            blocks_of(&g, "PU Shadow Target"),
+        );
+        assert_eq!(
+            (
+                (own.certain, own.candidate),
+                (target.certain, target.candidate)
+            ),
+            ((edits, 0), (0, edits))
+        );
+        // ENG-246 (Fable r2 N2): a named return value `CurrPage` is the page it declares too (alc 18.0.41), so the
+        // current page's blocks stay certain.
+        let src = r#"page 50882 "PU Ret Target" { SourceTable = "PU Rec"; Editable = false; }
+page 50883 "PU Ret" { SourceTable = "PU Rec"; Editable = false;
+    procedure P() CurrPage: Page "PU Ret Target"
+    begin
+        CurrPage.Editable(true);
+    end;
+}
+"#;
+        let g = graph_of(src);
+        let own = blocks_of(&g, "PU Ret");
+        assert_eq!((own.certain, own.candidate), (edits, 0));
     }
 
     /// A property blocks only when every `#if` arm writes it `false`.

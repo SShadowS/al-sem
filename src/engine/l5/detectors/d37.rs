@@ -169,6 +169,7 @@ pub fn detect_d37(
                 && !receiver_reset_after(
                     routine,
                     load_points.get(routine, ctx),
+                    &op.record_variable_name,
                     &op.source_anchor,
                     &op.id,
                 )

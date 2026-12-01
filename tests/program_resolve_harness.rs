@@ -7975,15 +7975,17 @@ fn ws_codeunit_rec_cross_app_ambiguous_table_no_declines_to_unknown() {
     assert!(matches!(route.evidence, Evidence::Unknown(_)));
 }
 
-/// Test 26e: a LOCAL `var Rec: Record "Other Table"` in `OnRun` shadows the
-/// implicit Rec (variable lookup, step 2 of `infer_receiver_type`, runs
-/// BEFORE step 3's implicit-Rec/TableNo resolution). Even though `Shadow Var
-/// Codeunit`'s own `TableNo = Item`, `Rec.OtherProc()` must resolve against
-/// the DECLARED type "Other Table" (id 50975), never against Item.
+/// Test 26e: a LOCAL `var Rec: Record "Other Table"` in a `TableNo = Item`
+/// codeunit (variable lookup, step 2 of `infer_receiver_type`, runs BEFORE
+/// step 3's implicit-Rec/TableNo resolution). `Rec.OtherProc()` must resolve
+/// against the DECLARED type "Other Table" (id 50975), never against Item.
+/// ENG-246: the local is in the procedure `CallOther`, not in `OnRun`: alc
+/// 18.0.41 refuses a local `Rec` in a `TableNo` codeunit's `OnRun` (AL0121),
+/// so the fixture is legal AL; `OnRun` only calls `CallOther`.
 #[test]
 fn ws_codeunit_rec_local_var_shadows_implicit_table_no() {
     let report = ws_codeunit_rec_report();
-    let edges = edges_for_object_routine(&report, 50976, "onrun");
+    let edges = edges_for_object_routine(&report, 50976, "callother");
     assert_eq!(edges.len(), 1);
     let route = &edges[0].edge.routes[0];
     assert_eq!(route.evidence, Evidence::Source);

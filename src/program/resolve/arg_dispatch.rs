@@ -1048,9 +1048,11 @@ fn type_one_arg(
             ) =>
         {
             let global_lc = unquote_identifier(member).fold_identifier();
-            let mut decls = object_globals
-                .iter()
-                .filter(|v| v.name.fold_identifier() == global_lc);
+            // ENG-246 (Fable r3 R1): every global, the one a `TableNo` `OnRun` hides by name included.
+            let mut decls =
+                crate::program::body::ir_walk::this_globals(file, routine, object_globals)
+                    .iter()
+                    .filter(|v| v.name.fold_identifier() == global_lc);
             match (decls.next().and_then(|v| v.ty.as_deref()), decls.next()) {
                 (Some(ty), None) => ArgDispatchInfo {
                     canonical: dispatch_canonical_type_text(ty, from, graph, index),
@@ -1652,7 +1654,8 @@ fn type_call_result_arg_member(
             ) =>
         {
             let global_lc = unquote_identifier(member).fold_identifier();
-            match object_globals
+            // ENG-246 (Fable r3 R1): every global, the one a `TableNo` `OnRun` hides by name included.
+            match crate::program::body::ir_walk::this_globals(file, routine, object_globals)
                 .iter()
                 .find(|v| v.name.fold_identifier() == global_lc)
                 .and_then(|v| v.ty.as_deref())

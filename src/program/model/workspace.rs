@@ -403,10 +403,11 @@ pub struct ModelRecordVariable {
     /// never rewritten by `record_types` (a temporary table or an entry guard
     /// turns the receiver's PD temp state into `Known(true)`).
     pub is_receiver: bool,
-    /// #302 F5: the routine's IMPLICIT `Rec` (the row `ir_record_variables` seeds
-    /// when no param / local / global named `Rec` shadows it), as opposed to a
-    /// declared `Rec`. Set at L3 assembly; `record_types`' page
-    /// `SourceTableTemporary` override marks only this row temporary.
+    /// #302 F5: the routine's IMPLICIT `Rec`, as opposed to a declared `Rec`: the row
+    /// `ir_record_variables` seeds (`PRecordVariable::is_implicit`). ENG-246: it is
+    /// seeded even when a param, local, return value or global named `Rec` shadows it,
+    /// then under a reserved name (`ir_walk::implicit_rec_name`). Set at L3 assembly;
+    /// `record_types`' page `SourceTableTemporary` override marks only this row temporary.
     pub is_implicit_rec: bool,
 }
 
@@ -1875,14 +1876,8 @@ fn project_ir(
 
             // The routine's OWN record vars (params + locals), built first so they
             // take precedence over any same-named promoted global.
-            // A `Rec` row that no param / local declares is the seeded implicit one
-            // (a shadowing global suppresses the seed and is promoted below).
-            let declares_rec = ir_routine
-                .params
-                .iter()
-                .map(|p| &p.name)
-                .chain(ir_routine.locals.iter().map(|v| &v.name))
-                .any(|n| n.eq_fold_identifier("rec"));
+            // ENG-246: the implicit row is the one `ir_record_variables` seeded (`is_implicit`), named `Rec` or, where
+            // a param, local or global `Rec` shadows it, a reserved name (`ir_walk::implicit_rec_name`).
             let mut record_variables: Vec<std::sync::Arc<ModelRecordVariable>> = features
                 .record_variables
                 .iter()
@@ -1899,7 +1894,7 @@ fn project_ir(
                     temp_state: rv.temp_state.clone(),
                     scope: rv.scope.as_deref().map(VarScope::from),
                     is_receiver: rv.is_receiver,
-                    is_implicit_rec: !declares_rec && rv.name.eq_fold_identifier("rec"),
+                    is_implicit_rec: rv.is_implicit,
                 })
                 .map(std::sync::Arc::new)
                 .collect();
@@ -1998,7 +1993,22 @@ fn project_ir(
                     fixed_local: v.fixed_local.clone(),
                 })
                 .collect();
-            let variables = RoutineVariables::new(own_variables, Arc::clone(&object_globals));
+            // ENG-246 (Fable r2 N1): a `TableNo` codeunit's `OnRun` does not see a global `Rec`
+            // (`ir_walk::routine_globals`), as `ir_variables` builds its list.
+            let routine_globals = if crate::program::body::ir_walk::tableno_rec(o, ir_routine)
+                && object_globals.iter().any(|g| g.name == "rec")
+            {
+                Arc::from(
+                    object_globals
+                        .iter()
+                        .filter(|g| g.name != "rec")
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                Arc::clone(&object_globals)
+            };
+            let variables = RoutineVariables::new(own_variables, routine_globals);
             // The round trip that makes this a representation change and nothing more:
             // the shared form must re-yield the L2 list element-for-element, in order.
             // (`initializer` is excluded only because it is `None` for every global and
@@ -2269,6 +2279,10 @@ fn project_ir(
                         )
                     })
                     .collect();
+                let implicit_rec = record_variables
+                    .iter()
+                    .find(|rv| rv.is_implicit_rec)
+                    .map(|rv| rv.name.clone());
                 let rule_base = next_base_by_id.get(&routine_id).map_or(0, |&(_, r)| r);
                 let drafts = crate::program::body::rules::build_rule_drafts(
                     &crate::program::body::rules::RuleInputs {
@@ -2279,6 +2293,7 @@ fn project_ir(
                         source,
                         error_readings: &error_readings,
                         record_variables: &record_vars,
+                        implicit_rec: implicit_rec.as_deref(),
                         anchor: &|origin| anchor_from_origin(origin, source_unit_id, cols),
                         rule_base,
                     },

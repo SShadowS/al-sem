@@ -1,0 +1,17 @@
+{
+  "id": "9b4e2c71-5f3a-4d1e-9a72-246000000002",
+  "name": "P246 Bare Rec Probe",
+  "publisher": "bc-measure",
+  "version": "1.0.0.0",
+  "brief": "ENG-246: which record a bare field or record method works on in a table procedure with a local named Rec",
+  "description": "A table procedure declares a local named Rec of another table; bare V, bare TestField and bare Modify are measured",
+  "platform": "28.0.0.0",
+  "runtime": "17.0",
+  "target": "OnPrem",
+  "idRanges": [
+    {
+      "from": 71720,
+      "to": 71729
+    }
+  ]
+}

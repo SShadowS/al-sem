@@ -365,6 +365,10 @@ pub struct RuleInputs<'a> {
     /// The routine's record variables (after global promotion): name as
     /// written, table name.
     pub record_variables: &'a [(String, Option<String>)],
+    /// ENG-246: the name of the row that is the object's implicit record (`Rec`, or a reserved name when a declared
+    /// `Rec` shadows it), `None` when the routine has none. A bare `TestField(F)` or bare field works on that
+    /// record, never on a declared `Rec` (BC 28.4, tests/bc-probes/eng246-bare-rec).
+    pub implicit_rec: Option<&'a str>,
     /// The anchor of an IR origin, as the model spells anchors.
     pub anchor: &'a dyn Fn(&Origin) -> PAnchor,
     /// The first `rule` number: 0 for a routine's first declaration, the
@@ -530,7 +534,13 @@ impl Walker<'_, '_> {
             .iter()
             .find(|(n, _)| unquote(n).eq_fold_identifier(name))
             .map(|(_, t)| t.clone())?;
-        if table.is_none() && name.eq_fold_identifier("Rec") {
+        // ENG-246: the implicit record by its row's name, never a declared `Rec` whose table did not resolve.
+        if table.is_none()
+            && self
+                .cx
+                .implicit_rec
+                .is_some_and(|n| n.eq_fold_identifier(name))
+        {
             let o = self.cx.object;
             let own = match o.kind {
                 ObjectKind::Table => Some(o.name.clone()),
@@ -574,8 +584,9 @@ impl Walker<'_, '_> {
                 {
                     return None;
                 }
-                let table = self.record_table("Rec")?;
-                Some(("Rec".to_string(), table, f))
+                let rec = self.cx.implicit_rec?;
+                let table = self.record_table(rec)?;
+                Some((rec.to_string(), table, f))
             }
             _ => None,
         }
@@ -1114,8 +1125,9 @@ impl Walker<'_, '_> {
                 ) {
                     return None;
                 }
-                let table = self.record_table("Rec")?;
-                Some((kind, Some(("Rec".to_string(), table))))
+                let rec = self.cx.implicit_rec?;
+                let table = self.record_table(rec)?;
+                Some((kind, Some((rec.to_string(), table))))
             }
             ExprKind::Member { object, member, .. } => {
                 let kind = builtin(unquote(member))?;

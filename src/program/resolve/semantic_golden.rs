@@ -1070,7 +1070,7 @@ fn build_fan_out_site_context(
                                 let recv = infer_receiver_type(
                                     &receiver_lc,
                                     routine,
-                                    &obj.globals,
+                                    &crate::program::body::ir_walk::routine_globals(obj, routine),
                                     obj_node,
                                     graph,
                                     index,
@@ -1100,11 +1100,19 @@ fn build_fan_out_site_context(
                                     continue;
                                 };
                                 // ENG-12: an array element is typed by its
-                                // element, as production types it.
+                                // element, as production types it. ENG-246 (Fable r5 T2): the
+                                // globals as the resolver's record-operation arm reads them.
+                                let routine_view =
+                                    crate::program::body::ir_walk::routine_globals(obj, routine);
                                 let recv = infer_receiver_type(
                                     &receiver_lc,
                                     routine,
-                                    &obj.globals,
+                                    crate::program::body::ir_walk::record_op_globals(
+                                        &pf.file,
+                                        routine,
+                                        *receiver,
+                                        &routine_view,
+                                    ),
                                     obj_node,
                                     graph,
                                     index,
