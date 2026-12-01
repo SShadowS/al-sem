@@ -62,6 +62,18 @@ codeunit 50254 "EC Pub"
     end;
 #endif
 
+#if CLEAN
+    [IntegrationEvent(false, false)]
+    procedure OnSplitDiff(A: Integer)
+    begin
+    end;
+#else
+    [IntegrationEvent(false, false)]
+    procedure OnSplitDiff(B: Integer)
+    begin
+    end;
+#endif
+
     procedure Post(var Doc: Record "EC Doc")
     var
         IsHandled: Boolean;
@@ -100,6 +112,17 @@ codeunit 50254 "EC Pub"
         Message('x');
     end;
 
+    procedure ReadBefore()
+    var
+        Doc: Record "EC Doc";
+        H: Boolean;
+    begin
+        if H then
+            exit;
+        OnBeforePost(Doc, H, 5); // RAISE-BEFORE
+        Message('x');
+    end;
+
     procedure ExitWith(): Boolean
     var
         Doc: Record "EC Doc";
@@ -127,6 +150,7 @@ codeunit 50254 "EC Pub"
     procedure Split()
     begin
         OnSplit(1); // RAISE-SPLIT
+        OnSplitDiff(1); // RAISE-SPLITDIFF
     end;
 
 #if CLEAN
@@ -283,7 +307,7 @@ fn case_arm_values_and_a_later_exit() {
 ///
 /// Red proofs: `Loop`'s `until` dropped from the lowerer (until: None) -> RAISE-UNTIL false (red);
 /// `ExitValue` not set -> RAISE-EXIT false (red); `Unknown` read as not-read -> RAISE-UNKNOWN false
-/// (red).
+/// (red); reads before the call counted too -> RAISE-BEFORE true (red).
 #[test]
 fn tested_after_call() {
     let d = doc();
@@ -292,6 +316,8 @@ fn tested_after_call() {
         ("RAISE-UNTIL", "IsHandled", Value::Bool(true)),
         ("RAISE-EXIT", "IsHandled", Value::Bool(true)),
         ("RAISE-NOTTESTED", "IsHandled", Value::Bool(false)),
+        // A read BEFORE the call is not a test of what the subscribers set.
+        ("RAISE-BEFORE", "IsHandled", Value::Bool(false)),
         ("RAISE-UNKNOWN", "IsHandled", Value::Null),
     ] {
         let r = row(&d, marker);
@@ -353,6 +379,15 @@ fn if_arms_and_a_split_publisher() {
     assert_eq!(s["publisher"]["event"], "OnSplit");
     assert_eq!(param(s, "A")["argument"], "1");
     assert_eq!(param(s, "A")["argumentKind"], "integer");
+    // Arms with different parameters stay two event symbols with ONE event id: still one
+    // publisher and one row (`row` asserts one), whose parameters are not guessed from either arm.
+    let s = row(&d, "RAISE-SPLITDIFF");
+    assert_eq!(s["publisher"]["event"], "OnSplitDiff");
+    assert_eq!(
+        s["raiseSite"]["parametersUnknown"],
+        "publisher declared in two #if arms with different parameters",
+        "{s:#}"
+    );
 }
 
 /// The human form names each publisher once, with "never raised" and the conditions.

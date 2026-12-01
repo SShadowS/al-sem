@@ -1264,7 +1264,8 @@ fn route_guard_counts_are_the_full_enclosing_count() {
         // `repeat … until C` guard still prints `C`. Red proof (ENG-254 notes): `Loop` dropped
         // from `guards_at`'s text match -> the text is empty (red).
         assert!(
-            g.iter().any(|g| g["text"] == "Rec.Next() = 0"),
+            g.iter()
+                .any(|g| g["kind"] == "repeat" && g["condition"] == "Rec.Next() = 0"),
             "the repeat's until text: {e}"
         );
         lines.push(e["evidence"]["line"].as_u64().unwrap_or_default());
