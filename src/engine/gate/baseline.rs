@@ -121,6 +121,17 @@ fn scheme_refusal(v: &serde_json::Value, path: &str) -> Option<String> {
                  '{FINGERPRINT_SCHEME}'"
             )),
         },
+        // A JSON file with neither a version nor a `fingerprints` array (`[]`, `{}`, some
+        // other file) is not a baseline at all: no re-mint steps (they would move it aside).
+        Ok(1)
+            if v.get("schemaVersion").is_none()
+                && !v.get("fingerprints").is_some_and(|f| f.is_array()) =>
+        {
+            Some(
+                "it is not a baseline file (no 'schemaVersion' and no 'fingerprints' array)"
+                    .to_string(),
+            )
+        }
         Ok(_) => Some(old_scheme_steps(v, path)),
     }
 }
@@ -131,26 +142,39 @@ fn scheme_refusal(v: &serde_json::Value, path: &str) -> Option<String> {
 /// since (no rebuild mode, ENG-154 design).
 fn old_scheme_steps(v: &serde_json::Value, path: &str) -> String {
     use crate::engine::l5::fingerprint::FINGERPRINT_SCHEME;
-    let flag = match v.get("universe").and_then(|u| u.as_str()) {
-        Some("single-app") => " --single-app",
-        Some(_) => "",
-        // Schema 1 records no universe: the run's own choice.
-        None => " [--single-app, if the runs that wrote it used it]",
-    };
-    let detectors: BTreeSet<&str> = v
+    let entries: Vec<&serde_json::Value> = v
         .get("entries")
         .and_then(|e| e.as_array())
         .into_iter()
         .flatten()
+        .collect();
+    // The flags the old file's own records give; schema 1 records none.
+    let mut flags = String::new();
+    match v.get("universe").and_then(|u| u.as_str()) {
+        Some("single-app") => flags.push_str(" --single-app"),
+        Some(_) => {}
+        None => flags.push_str(" [--single-app] [--scope all] (as the runs that wrote it)"),
+    }
+    // An update adds only the findings the run shows: dependency entries need a run
+    // that shows dependency findings, or they come back as new.
+    if entries
+        .iter()
+        .any(|e| e.get("scope").and_then(|s| s.as_str()) == Some("dependency"))
+    {
+        flags.push_str(" --scope all");
+    }
+    let detectors: BTreeSet<&str> = entries
+        .iter()
         .filter_map(|e| e.get("detector").and_then(|d| d.as_str()))
         .collect();
     let detectors = if detectors.is_empty() {
         String::new()
     } else {
         format!(
-            "\n  (its entries name the detectors {}: pass the same --detector or --preset the \
-             runs that wrote it used)",
-            detectors.into_iter().collect::<Vec<_>>().join(", ")
+            "\n  (its entries name the detectors {}: if the runs that wrote it chose them, \
+             add --detector {} or their --preset)",
+            detectors.iter().copied().collect::<Vec<_>>().join(", "),
+            detectors.into_iter().collect::<Vec<_>>().join(",")
         )
     };
     format!(
@@ -158,7 +182,7 @@ fn old_scheme_steps(v: &serde_json::Value, path: &str) -> String {
          cannot match. Re-mint it with this alsem on the commit the baseline was valid for:\n  \
          git checkout <the commit the baseline was valid for>\n  \
          mv '{path}' '{path}.v1'\n  \
-         alsem analyze <workspace> --baseline '{path}' --update-baseline{flag}{detectors}"
+         alsem analyze <workspace> --baseline '{path}' --update-baseline{flags}{detectors}"
     )
 }
 
@@ -200,7 +224,7 @@ impl EntryScope {
     }
 }
 
-/// One schema-2 entry. Sorted by (fingerprint, detector, scope).
+/// One baseline entry (schema 3). Sorted by (fingerprint, detector, scope).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Entry {
     pub fingerprint: String,
@@ -335,7 +359,7 @@ impl BaselineUpdate {
     }
 }
 
-/// What a schema-2 file binds.
+/// What a schema-3 file binds.
 struct Stamp {
     universe: String,
     /// Empty: not stamped yet.
@@ -367,7 +391,15 @@ pub fn check_update_file(file: &FileInput) -> Result<(), String> {
 fn read_old(file: &FileInput, update: bool) -> Result<OldFile, Refusal> {
     let path = file.path.display().to_string();
     let tail = if update { "; nothing written" } else { "" };
-    let bad = |why: String| Refusal::Malformed(format!("baseline '{path}': {why}{tail}"));
+    // A multi-line reason ends with commands to run (the re-mint steps): "nothing written"
+    // goes after the path then, never onto a printed command line.
+    let bad = |why: String| {
+        Refusal::Malformed(if why.contains('\n') && update {
+            format!("baseline '{path}' (nothing written): {why}")
+        } else {
+            format!("baseline '{path}': {why}{tail}")
+        })
+    };
     let text = match file.text() {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -994,19 +1026,28 @@ mod tests {
         let v2_cross = v2(&[p("aa", D1), p("bb", D3)]);
         let v2_single = v2_cross.replace("\"cross-app\"", "\"single-app\"");
         assert_ne!(v2_single, v2_cross, "the break applied");
+        // Fable code r1 P2-5: dependency entries need a run that shows them.
+        let v2_dep = v2(&[p("aa", D1), e("cc", D1, EntryScope::Dependency)]);
         let schema_1 = "{\n  \"schemaVersion\": \"1\",\n  \"fingerprints\": [\"aa\"]\n}\n";
+        let unknown_flags = "[--single-app] [--scope all] (as the runs that wrote it)";
         for (case, old, flag, detectors) in [
-            ("schema 1", schema_1, "[--single-app, if", false),
+            ("schema 1", schema_1, unknown_flags, false),
             (
                 "schema 1, numeric",
                 "{\"schemaVersion\": 1, \"fingerprints\": [\"aa\"]}",
-                "[--single-app, if",
+                unknown_flags,
                 false,
             ),
             (
                 "schema 1, no version",
                 "{\"fingerprints\": [\"aa\"]}",
-                "[--single-app, if",
+                unknown_flags,
+                false,
+            ),
+            (
+                "schema 2, a dependency entry",
+                v2_dep.as_str(),
+                "--update-baseline --scope all",
                 false,
             ),
             (
@@ -1025,7 +1066,7 @@ mod tests {
             (
                 "schema 2, broken",
                 "{\"schemaVersion\": \"2\", \"fingerprints\": 7}",
-                "[--single-app, if",
+                unknown_flags,
                 false,
             ),
         ] {
@@ -1041,8 +1082,14 @@ mod tests {
                 ),
             ] {
                 let m = refusal.expect_err(&format!("{case}, {mode}: refused"));
+                let head = if mode == "read" {
+                    "baseline 'b.json': it holds fingerprints of an older scheme (before al-sem/v2)"
+                } else {
+                    "baseline 'b.json' (nothing written): it holds fingerprints of an older \
+                     scheme (before al-sem/v2)"
+                };
                 for want in [
-                    "baseline 'b.json': it holds fingerprints of an older scheme (before al-sem/v2)",
+                    head,
                     "git checkout <the commit the baseline was valid for>",
                     "mv 'b.json' 'b.json.v1'",
                     "alsem analyze <workspace> --baseline 'b.json' --update-baseline",
@@ -1055,12 +1102,18 @@ mod tests {
                     detectors,
                     "{case}, {mode}: {m}"
                 );
-                assert_eq!(
-                    m.ends_with("; nothing written"),
-                    mode != "read",
-                    "{case}, {mode}: {m}"
-                );
+                // Never on the end of a printed command line (Fable code r1 P3).
+                assert!(!m.ends_with("nothing written"), "{case}, {mode}: {m}");
             }
+        }
+        // Not a baseline at all (no version, no `fingerprints` array): no re-mint steps,
+        // which would tell the user to move the file aside.
+        for not_one in ["[]", "{}", "{\"name\": \"x\"}"] {
+            let m = load_baseline_bytes(&file(Some(not_one))).expect_err(not_one);
+            assert!(
+                m.contains("is not a baseline file") && !m.contains("mv '"),
+                "{not_one}: {m}"
+            );
         }
     }
 

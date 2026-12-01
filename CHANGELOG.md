@@ -123,11 +123,13 @@ and the baseline file and SARIF say so instead of silently matching nothing.
    ```
    git checkout <the commit the baseline was valid for>
    mv 'al-sem.baseline.json' 'al-sem.baseline.json.v1'
-   alsem analyze <workspace> --baseline 'al-sem.baseline.json' --update-baseline [--single-app]
+   alsem analyze <workspace> --baseline 'al-sem.baseline.json' --update-baseline [--single-app] [--scope all]
    ```
    then return to your branch. The checkout is the point: a re-mint on today's code would accept every finding added
-   since the old baseline was written. Pass the same `--single-app`, `--detector` or `--preset` the old baseline's runs
-   used (the refusal prints the `--single-app` it records and the detectors its entries name).
+   since the old baseline was written. Pass the same `--single-app`, `--scope all`, `--detector` or `--preset` the old
+   baseline's runs used: the refusal prints the `--single-app` its file records, `--scope all` when it holds
+   dependency entries (an update adds only the findings the run shows, so without it they come back as new), and the
+   detectors its entries name.
 2. **SARIF:** the `fingerprints` key is now `al-sem/v2` (was `al-sem/v1`). A code-scanning server sees the alerts as
    new once.
 3. **JSON reports:** `analyze --format json` has `fingerprintScheme: "al-sem/v2"` in its envelope (`policy check`:
@@ -153,9 +155,11 @@ What ENG-154 changes:
   two cursors on two tables).
 - **The `looseFingerprint` hashes the tables only where they are the finding's own:** the fallback key (a check with no
   stated subject: the routine and its site cut out, the operation's table kept) and the checks whose subject is a
-  table (d4, d18, d22, d43, d45, d60) keep their value exactly. The derived-set checks state a subject without tables
-  (d9, d8, d50 one per object; d2 the event; a policy pin the rule). On CDO this changes the loose classes of d9 only
-  (33 to 26).
+  table (d4, d18, d22, d43, d45, d60) hash exactly the input they hashed after ENG-28, so their loose values do not
+  move in ENG-154 itself (ENG-28 moved some: its site keys). Moving in ENG-154: the derived-set checks, which state a
+  subject without tables (d9, d8, d50 one per object; d2 the event; a policy pin the rule), d56 (its key text) and the
+  four policy kinds (their keys), and object-anchored findings (d64), whose loose key is now their `fingerprint`, as
+  #247 promised. By the census, before the code, this changes the loose classes on CDO of d9 only (33 to 26).
 - **Every fingerprint value moves** anyway in this release (the strict input lost a part; ENG-28's site keys), so the
   baseline file moves to **schema 3**: `fingerprintScheme: "al-sem/v2"`, every field required, every fingerprint with
   its entry (a fingerprint without one, a hand edit, is refused, so the schema-1 "no detector known" path is gone). An
@@ -165,10 +169,14 @@ What ENG-154 changes:
   schema 3 (`old_scheme_files_are_refused_with_the_re_mint_steps`, `a_schema_3_file_of_another_scheme_is_refused`, the
   reverse check in `bad_and_foreign_files_are_refused`), r4's `d56_keeps_two_writes_of_one_loop_apart` (fixture
   `ws-d56` gains `CloneTwoCursorsInOneLoop`) and `d22_keeps_tables_apart`, cli
-  `eng154_d9_loose_key_is_its_constant_subject`, and on CDO `output_cdo::cdo_every_finding_site_id_has_a_stable_key`
-  now runs every registered detector and also requires one table set per fingerprint. `ids_parent_baseline`'s record
-  is re-minted (every fingerprint moved; stable ids unchanged but `ws-d56`'s new routine), and its schema-1 sample
-  now proves an old baseline is refused. Each correctness guard has a red proof.
+  `eng154_d9_loose_key_is_its_constant_subject` and `an_old_scheme_baseline_is_refused_before_analysis` (through the
+  command, on a workspace with no model), `fingerprint::tests::eng154_every_fixture_keeps_the_table_rules` (every
+  `r0-corpus` app with every registered detector: one table set per fingerprint, an `own_table` subject lists at most
+  one table, a subject that leaves out a finding's tables is a derived-set detector's and every derived-set finding
+  states one), and on CDO `output_cdo::cdo_every_finding_site_id_has_a_stable_key` now runs every registered detector
+  and also requires one table set per fingerprint. `ids_parent_baseline`'s record is re-minted (every fingerprint
+  moved; stable ids unchanged but `ws-d56`'s new routine); its schema-1 sample (11 fixtures, none cross-app) now
+  proves an old baseline is refused. Each correctness guard has a red proof.
 
 ### Changed (ENG-28: a finding's fingerprint no longer moves when an unrelated site is added above it; fingerprint release part 1)
 

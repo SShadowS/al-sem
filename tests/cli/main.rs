@@ -157,9 +157,6 @@ pub(crate) fn batch_in_process(
         .collect()
 }
 
-/// What `fingerprint`, `digest`, `prove` and `diff` read besides the build's
-/// inputs (#160 §4.2.6): the snapshot hash rows. Harnesses that call those
-/// pipelines read their `WorkspaceInputs` with it.
 /// ENG-154: a hand-written schema-3 baseline (`baseline.rs`'s format) listing `fingerprints`,
 /// each with one primary entry of `detector`: the smallest file a plain `--baseline` read and
 /// a cross-app update accept (primary app not stamped yet, no dependency apps).
@@ -189,6 +186,9 @@ pub(crate) fn schema3_baseline_in(universe: &str, fingerprints: &[&str], detecto
     .to_string()
 }
 
+/// What `fingerprint`, `digest`, `prove` and `diff` read besides the build's
+/// inputs (#160 §4.2.6): the snapshot hash rows. Harnesses that call those
+/// pipelines read their `WorkspaceInputs` with it.
 pub(crate) fn fingerprint_needs() -> al_sem::program::inputs::WorkspaceNeeds {
     al_sem::program::inputs::WorkspaceNeeds {
         fingerprint_rows: true,

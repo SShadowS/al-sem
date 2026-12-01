@@ -554,6 +554,7 @@ mod tests {
     use crate::engine::ids::sha256_hex;
     use crate::engine::l5::finding::{Evidence, FindingConfidence, LooseSubject, SourceAnchor};
     use crate::program::model::workspace::{ModelRoutine, RoutineVariables};
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn dummy_anchor(enclosing: &str) -> SourceAnchor {
         SourceAnchor {
@@ -1473,5 +1474,145 @@ mod tests {
         // A second index (another run of the same process) starts at zero.
         let again = FingerprintIndex::build(routines, &objects);
         assert_eq!(again.unmapped().total(), 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // ENG-154: the table rules over every fixture (design r3 tests 2a, 2b)
+    // -----------------------------------------------------------------------
+
+    /// The derived-set detectors: their tables are a span's or a cone's, so their loose key
+    /// is a stated subject without tables (design r3).
+    const DERIVED_SET: [&str; 4] = [
+        "d2-event-fanout-in-loop",
+        "d8-commit-in-transaction",
+        "d9-transaction-span-summary",
+        "d50-checked-run-implicit-commit",
+    ];
+
+    /// Every `tests/r0-corpus/` app, every registered detector (the opt-in ones too), the
+    /// findings as the registry returns them (`loose_subject` included):
+    /// - 2a: no two findings of one detector share a `fingerprint` with different tables
+    ///   (the fingerprint no longer hashes them);
+    /// - `own_table`: a subject that hashes its finding's tables lists at most one;
+    /// - 2b: a derived-set detector states a subject without tables, and a stated subject
+    ///   that leaves out a finding's tables belongs to a derived-set detector. So a flag
+    ///   flipped on d4/d18/d22/d43/d45/d60 (their single table no longer hashed) fails.
+    ///
+    /// Preconditions (so the rules are not met vacuously): own-table findings of d18, d22,
+    /// d43 and d45 with a table, and derived-set findings, were seen.
+    ///
+    /// Red proofs (ENG-154 notes, Fable code r1 P2-3/P2-4): d45's `own_table` made false
+    /// -> "a stated subject leaves out its tables" (red); d9's subject made `None` ->
+    /// "a derived-set detector without a stated subject" (red).
+    #[test]
+    fn eng154_every_fixture_keeps_the_table_rules() {
+        use rayon::prelude::*;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/r0-corpus");
+        let mut dirs: Vec<std::path::PathBuf> = walkdir::WalkDir::new(&root)
+            .into_iter()
+            .map(|e| e.unwrap().into_path())
+            .filter(|p| p.join("app.json").is_file())
+            .collect();
+        dirs.sort();
+        assert!(
+            dirs.len() > 150,
+            "precondition: the corpus ({})",
+            dirs.len()
+        );
+        let detectors = crate::engine::l5::detectors::registered_detectors();
+        let needs = crate::engine::l5::registry::assembly_needs(&detectors);
+        let per_fixture: Vec<(Vec<String>, Vec<String>)> = crate::big_stack::big_stack_pool()
+            .install(|| {
+                dirs.par_iter()
+                    .map(|dir| {
+                        let name = dir.strip_prefix(&root).unwrap().display().to_string();
+                        let inputs = crate::program::inputs::WorkspaceInputs::read(
+                            dir,
+                            &Default::default(),
+                        );
+                        let Some(model) =
+                            crate::program::model::program_calls::assemble_and_resolve_workspace_program(
+                                &inputs, false, needs,
+                            )
+                        else {
+                            return (Vec::new(), Vec::new());
+                        };
+                        let out = crate::engine::l5::registry::run_detectors(&model, &detectors);
+                        let mut bad = Vec::new();
+                        let mut seen = Vec::new();
+                        let mut tables_of: BTreeMap<(&str, &str), BTreeSet<Vec<String>>> =
+                            BTreeMap::new();
+                        for f in &out.findings {
+                            let tables: Vec<String> =
+                                f.affected_tables.iter().map(|t| t.to_string()).collect();
+                            tables_of
+                                .entry((&f.detector, f.fingerprint.as_deref().unwrap_or("")))
+                                .or_default()
+                                .insert(tables.clone());
+                            let derived = DERIVED_SET.contains(&f.detector.as_str());
+                            // Whatever its flag says: a flipped flag must meet the rules
+                            // below, not escape them through the precondition.
+                            if tables.len() == 1 && f.loose_subject.is_some() {
+                                seen.push(format!("one:{}", f.detector));
+                            }
+                            match &f.loose_subject {
+                                Some(s) if s.own_table => {
+                                    if tables.len() > 1 {
+                                        bad.push(format!(
+                                            "{name}: {} own_table with {} tables",
+                                            f.id,
+                                            tables.len()
+                                        ));
+                                    }
+                                }
+                                Some(_) if !tables.is_empty() && !derived => bad.push(format!(
+                                    "{name}: {} a stated subject leaves out its tables",
+                                    f.id
+                                )),
+                                None if derived => bad.push(format!(
+                                    "{name}: {} a derived-set detector without a stated subject",
+                                    f.id
+                                )),
+                                _ => {}
+                            }
+                            if derived {
+                                seen.push("derived".to_string());
+                            }
+                        }
+                        for ((det, fp), sets) in &tables_of {
+                            if sets.len() > 1 {
+                                bad.push(format!(
+                                    "{name}: {det} fingerprint {fp} shared by {} table sets",
+                                    sets.len()
+                                ));
+                            }
+                        }
+                        (bad, seen)
+                    })
+                    .collect()
+            });
+        let bad: Vec<&String> = per_fixture.iter().flat_map(|(b, _)| b).collect();
+        let seen: BTreeSet<&String> = per_fixture.iter().flat_map(|(_, s)| s).collect();
+        assert!(
+            bad.is_empty(),
+            "{} broken table rule(s):\n{}",
+            bad.len(),
+            bad.iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        for want in [
+            "one:d18-constant-filter-in-loop",
+            "one:d22-flowfield-without-calcfields",
+            "one:d43-event-ishandled-skip",
+            "one:d45-event-transitive-table-exposure",
+            "derived",
+        ] {
+            assert!(
+                seen.iter().any(|s| s.as_str() == want),
+                "precondition: {want} seen in the corpus (seen: {seen:?})"
+            );
+        }
     }
 }

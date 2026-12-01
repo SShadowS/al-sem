@@ -104,7 +104,9 @@
 //! scheme IS the new content), so the format-only mint `record_is_in_the_minters_format`
 //! asks for cannot be split out. Every stable id is byte-identical except `ws-d56`'s new
 //! routine, and the [`SCHEMA1_SAMPLE`] baselines stay schema 1, now to prove an old file is
-//! refused with the re-mint steps.
+//! refused with the re-mint steps. The six cross-app fixtures left the sample (Fable code r1
+//! P2-2), so their schema-3 baselines keep proving that a cross-app baseline suppresses:
+//! 11 sample fixtures, 138 schema-3 baselines.
 //!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
@@ -127,19 +129,14 @@ const MINT_ENV: &str = "IDS_PARENT_BASELINE_MINT";
 /// user's old baseline still suppresses; since the fingerprint release (`al-sem/v2`) an
 /// old file must be REFUSED with the re-mint steps, never silently match nothing, and
 /// the suppression test proves that on them. Every other recorded baseline is what
-/// `--update-baseline` writes today, and must suppress every finding. The six with `.alpackages`
-/// (cross-app models) are all here; the rest is every 14th other fixture with
-/// findings. A mint writes these from the same run's fingerprints, in exactly the
-/// bytes a schema-1 alsem wrote ([`schema1_baseline`]).
+/// `--update-baseline` writes today, and must suppress every finding. Every 14th
+/// fixture with findings; since ENG-154 (Fable code r1 P2-2) none of the six with
+/// `.alpackages` (cross-app models), so their minted baselines keep proving that a
+/// cross-app baseline suppresses. A mint writes these from the same run's
+/// fingerprints, in exactly the bytes a schema-1 alsem wrote ([`schema1_baseline`]).
 const SCHEMA1_SAMPLE: &[&str] = &[
     "fixtures/analyze-json",
-    "r0-corpus/ws-compound-call-result",
-    "r0-corpus/ws-cross-object-chain",
     "r0-corpus/ws-d1",
-    "r0-corpus/ws-d13-internal-call",
-    "r0-corpus/ws-d13-member-call",
-    "r0-corpus/ws-d16-obsolete",
-    "r0-corpus/ws-d17-drift",
     "r0-corpus/ws-d2",
     "r0-corpus/ws-d37",
     "r0-corpus/ws-d52",
