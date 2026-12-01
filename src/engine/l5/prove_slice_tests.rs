@@ -1260,6 +1260,14 @@ fn route_guard_counts_are_the_full_enclosing_count() {
         let g = e["routeGuards"].as_array().cloned().unwrap_or_default();
         let exits = g.iter().filter(|g| g["kind"] == "exit").count();
         assert_eq!((g.len() - exits, exits), (8, 2), "{e}");
+        // ENG-254 (Fable design r3): the `until` expression lives inside `FlowFact::Loop`, so a
+        // `repeat … until C` guard still prints `C`. Red proof (ENG-254 notes): `Loop` dropped
+        // from `guards_at`'s text match -> the text is empty (red).
+        assert!(
+            g.iter()
+                .any(|g| g["kind"] == "repeat" && g["condition"] == "Rec.Next() = 0"),
+            "the repeat's until text: {e}"
+        );
         lines.push(e["evidence"]["line"].as_u64().unwrap_or_default());
     }
     lines.sort_unstable();

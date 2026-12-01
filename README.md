@@ -25,7 +25,7 @@ your `app.json`. Run `alsem <command> --help` for every flag.
 | `alsem digest <ws> --diff <patch>` | What the changed code touches. |
 | `alsem impact <ws> --diff <patch>` | The impact of a change: who reaches each changed procedure, its effects and its tests. `--base <rev>` adds a before/after comparison against the merge base of `<rev>` and HEAD. |
 | `alsem tests <ws> --diff <patch>` | Which tests to run first for a change, and whether that selection is complete. |
-| `alsem events fanout` / `chains` / `table` | Event publishers and their subscribers; what runs when a table's records are inserted, modified, deleted or renamed. |
+| `alsem events fanout` / `chains` / `table` / `contract` | Event publishers and their subscribers; what runs when a table's records are inserted, modified, deleted or renamed; and per workspace publisher, where it is raised, under which conditions and with which arguments (`contract`). |
 | `alsem graph <ws>` | The call graph as JSONL (schema `al-sem.callgraph`), for test-selection tools. |
 | `alsem fingerprint <ws>`, `alsem diff <old> <new>` | A capability summary per entry point, and what changed between two versions (the public surface other apps compile against, table schema, events, permissions). |
 | `alsem policy check <ws>` | Checks team rules from a policy file (or the bundled default rules). |

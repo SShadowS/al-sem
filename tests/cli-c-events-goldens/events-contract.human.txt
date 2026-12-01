@@ -1,0 +1,92 @@
+Codeunit "EC Impl"::OnIface (integration, 0 subscribers): 1 call that may raise it
+  Codeunit "EC Caller"::UseIface  ws:src/Pub.Codeunit.al:297  (may raise it: an ambiguous call or an interface dispatch)
+    when: always (no condition around it)
+    passes: unknown (an interface dispatch: this publisher is one of its implementations)
+Codeunit "EC Pub"::OnAfterPost (integration, 0 subscribers): raised at 8 sites
+  Codeunit "EC Pub"::Post  ws:src/Pub.Codeunit.al:58
+    when: not (if Doc."No." = '' then exit) (line 47); not (if IsHandled then exit) (line 54); case-arm Doc.Status in Doc.Status::Open (line 56)
+    +1 other exit(s) before it, not shown
+    passes: Name = 'open' (string_literal)
+  Codeunit "EC Pub"::Armed  ws:src/Pub.Codeunit.al:126
+    when: then 1 = 1 (line 125, must be true)
+    passes: Name = 'a' (string_literal)
+  Codeunit "EC Pub"::Armed  ws:src/Pub.Codeunit.al:132
+    when: then 2 = 2 (line 131, must be true)
+    passes: Name = 'b' (string_literal)
+  Codeunit "EC Pub"::ElseArm  ws:src/Pub.Codeunit.al:231
+    when: else Doc.Amount > 0 (line 228, must be false)
+    passes: Name = 'else' (string_literal)
+  Codeunit "EC Pub"::CaseElse  ws:src/Pub.Codeunit.al:240
+    when: case-else Doc.Status (line 236)
+    passes: Name = 'case-else' (string_literal)
+  Codeunit "EC Pub"::Arguments  ws:src/Pub.Codeunit.al:262
+    when: always (no condition around it)
+    passes: Name = Doc."No." (member_expression)
+  Codeunit "EC Pub"::ByValue  ws:src/Pub.Codeunit.al:268
+    when: always (no condition around it)
+    passes: Name = N (identifier, the caller's own parameter)
+  Codeunit "EC Caller"::Run  ws:src/Pub.Codeunit.al:292
+    when: always (no condition around it)
+    passes: Name = 'member' (string_literal)
+Codeunit "EC Pub"::OnBeforePost (integration, 0 subscribers): raised at 12 sites
+  Codeunit "EC Pub"::Post  ws:src/Pub.Codeunit.al:53
+    when: not (if Doc."No." = '' then exit) (line 47); then Doc.Amount > 0 (line 52, must be true)
+    +1 other exit(s) before it, not shown
+    passes: Rec = Doc (var, identifier, tested after the call: unknown, the caller's own var parameter), IsHandled = IsHandled (var, identifier, tested after the call), Amount = Doc.Amount (member_expression)
+  Codeunit "EC Pub"::Loop  ws:src/Pub.Codeunit.al:68
+    when: continuation Done (line 67)
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = Done (var, identifier, tested after the call), Amount = 1 (integer)
+  Codeunit "EC Pub"::NotTested  ws:src/Pub.Codeunit.al:77
+    when: always (no condition around it)
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = H (var, identifier, not tested after the call), Amount = 2 (integer)
+  Codeunit "EC Pub"::ReadBefore  ws:src/Pub.Codeunit.al:88
+    when: not (if H then exit) (line 86)
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = H (var, identifier, not tested after the call), Amount = 5 (integer)
+  Codeunit "EC Pub"::ExitWith  ws:src/Pub.Codeunit.al:97
+    when: always (no condition around it)
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = H (var, identifier, tested after the call), Amount = 3 (integer)
+  Codeunit "EC Pub"::Unknown  ws:src/Pub.Codeunit.al:106
+    when: always (no condition around it)
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = H (var, identifier, tested after the call: unknown), Amount = 4 (integer)
+  Codeunit "EC Pub"::ReadsInUnknown  ws:src/Pub.Codeunit.al:185
+    when: always (no condition around it)
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = H (var, identifier, tested after the call: unknown), Amount = 6 (integer)
+  Codeunit "EC Pub"::ReadsInCallArg  ws:src/Pub.Codeunit.al:195
+    when: always (no condition around it)
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = H (var, identifier, tested after the call: unknown), Amount = 7 (integer)
+  Codeunit "EC Pub"::OtherInUnknown  ws:src/Pub.Codeunit.al:207
+    when: always (no condition around it)
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = H (var, identifier, not tested after the call), Amount = 8 (integer)
+  Codeunit "EC Pub"::QuotedActual  ws:src/Pub.Codeunit.al:218
+    when: always (no condition around it)
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = "Is-Handled" (var, quoted_identifier, tested after the call: unknown), Amount = 9 (integer)
+  Codeunit "EC Pub"::QuotedActual  ws:src/Pub.Codeunit.al:221
+    when: always (no condition around it)
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = "Is Handled" (var, quoted_identifier, tested after the call), Amount = 10 (integer)
+  Codeunit "EC Pub"::WhileAround  ws:src/Pub.Codeunit.al:256
+    when: loop-entry not H (line 253)
+    +1 other exit(s) before it, not shown
+    passes: Rec = Doc (var, identifier, not tested after the call), IsHandled = H (var, identifier, tested after the call), Amount = 11 (integer)
+Codeunit "EC Pub"::OnCountArms (integration, 0 subscribers): raised at 2 sites
+  Codeunit "EC Pub"::CountArms  ws:src/Pub.Codeunit.al:163
+    when: always (no condition around it)
+    passes: A = 1 (integer)
+  Codeunit "EC Pub"::CountArms  ws:src/Pub.Codeunit.al:168
+    when: always (no condition around it)
+    passes: A = 1 (integer), B = 2 (integer)
+Codeunit "EC Pub"::OnNeverRaised (integration, 0 subscribers): never raised in the loaded code
+Codeunit "EC Pub"::OnSplit (integration, 0 subscribers): raised at 2 sites
+  Codeunit "EC Pub"::Split  ws:src/Pub.Codeunit.al:118
+    when: always (no condition around it)
+    passes: A = 1 (integer)
+  Codeunit "EC Pub"::Arguments  ws:src/Pub.Codeunit.al:263
+    when: always (no condition around it)
+    passes: A = Doc.Status::Open (qualified_enum_value)
+Codeunit "EC Pub"::OnSplitDiff (integration, 0 subscribers): raised at 1 site
+  Codeunit "EC Pub"::Split  ws:src/Pub.Codeunit.al:119
+    when: always (no condition around it)
+    passes: unknown (two declarations of the publisher (#if arms or overloads) take these arguments with different parameters)
+Codeunit "EC Pub"::OnVarArms (integration, 0 subscribers): 1 call that may raise it
+  Codeunit "EC Pub"::VarArms  ws:src/Pub.Codeunit.al:176  (may raise it: an ambiguous call or an interface dispatch)
+    when: always (no condition around it)
+    passes: unknown (an ambiguous call: the resolver could not bind it to one declaration)

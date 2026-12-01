@@ -2363,10 +2363,12 @@ impl<'a> IrCfn<'a> {
     }
 
     /// A loop's [`FlowFact::Loop`]: its condition as written (`raw`), folded
-    /// as a [`FlowFact::Cond`]'s text is.
-    fn flow_loop(raw: &str) -> Option<Box<FlowFact>> {
+    /// as a [`FlowFact::Cond`]'s text is, and (ENG-254) a `repeat`'s `until`
+    /// condition as an expression.
+    fn flow_loop(raw: &str, until: Option<FlowExpr>) -> Option<Box<FlowFact>> {
         Some(Box::new(FlowFact::Loop {
             text: flow_text(raw),
+            until,
         }))
     }
 
@@ -3302,13 +3304,16 @@ impl<'a> IrCfn<'a> {
                     n.rare_mut().value_fact = Some(v);
                 }
                 // The text `site_guards` gives a `for` (`V := A to B`).
-                n.flow = Self::flow_loop(&format!(
-                    "{} := {} {} {}",
-                    self.expr_text(*var).trim(),
-                    self.expr_text(*from).trim(),
-                    if *down { "downto" } else { "to" },
-                    self.expr_text(*to).trim()
-                ));
+                n.flow = Self::flow_loop(
+                    &format!(
+                        "{} := {} {} {}",
+                        self.expr_text(*var).trim(),
+                        self.expr_text(*from).trim(),
+                        if *down { "downto" } else { "to" },
+                        self.expr_text(*to).trim()
+                    ),
+                    None,
+                );
                 n
             }
             Foreach {
@@ -3322,11 +3327,14 @@ impl<'a> IrCfn<'a> {
                 if let Some(v) = self.bare_name(*var).map(ValueFact::LoopVar) {
                     n.rare_mut().value_fact = Some(v);
                 }
-                n.flow = Self::flow_loop(&format!(
-                    "{} in {}",
-                    self.expr_text(*var).trim(),
-                    self.expr_text(*iterable).trim()
-                ));
+                n.flow = Self::flow_loop(
+                    &format!(
+                        "{} in {}",
+                        self.expr_text(*var).trim(),
+                        self.expr_text(*iterable).trim()
+                    ),
+                    None,
+                );
                 n
             }
             Repeat { body, until } => {
@@ -3336,7 +3344,8 @@ impl<'a> IrCfn<'a> {
                 let mut leaves = self.harvest_vec(*until);
                 self.mark_condition(&mut n, *until, &mut leaves);
                 n.condition_leaves = some_if(leaves);
-                n.flow = Self::flow_loop(self.expr_text(*until));
+                // ENG-254: the `until` expression too, for readers of what it reads.
+                n.flow = Self::flow_loop(self.expr_text(*until), Some(self.flow_expr(*until)));
                 n
             }
             Try { .. } => {
@@ -3352,6 +3361,13 @@ impl<'a> IrCfn<'a> {
                     _ => None,
                 }) {
                     n.rare_mut().path_hint = Some(h);
+                }
+                // ENG-254: the returned value, for readers of what an exit returns.
+                if let Some(e) = *x {
+                    n.flow = Some(Box::new(FlowFact::ExitValue {
+                        expr: self.flow_expr(e),
+                        text: flow_text(self.expr_text(e)),
+                    }));
                 }
                 n
             }
