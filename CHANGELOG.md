@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-164: the cdo-slot deadline tests run on a clock the test moves, not the host's)
+
+- **The failure.** `cdo_slot_gate_entry_waits_one_deadline_in_all` failed three real gates under
+  host load, last the readme+TLS-172 landing on 2026-12-01: "the wait never napped". Its first part
+  gives the gate 10 s, and the gate's first check alone took all 10 s, so it refused before any
+  nap. Its second part failed the ENG-28 gate on 2026-11-30: timing A's end, the gate's decision
+  and timing B's start had to fit in 40 s of real time. `cdo_slot_timed_waits_for_builds_and_refuses_beside_one`
+  had the same 10 s exposure on the timed side.
+- **The fix.** A new test hook in `scripts/awake-clock`, `CDO_AWAKE_TEST_CLOCK_FILE`: a file that
+  holds the awake clock in microseconds. Under it, the clock moves only when the test writes the
+  file (written to a temporary file and renamed, so never half-written), and a nap sleeps 0.05 s
+  before the script reads the clock again. The two tests now set the clock themselves, read the
+  time left from each nap's test line exactly, and move the clock to the deadline to end the wait.
+  No host load can spend any of a deadline now, and no window was widened. Both tests went from
+  33-100 s under load to about 8 s.
+  - The deadline test: with the clock at 0, the first nap must say 10 s (not the 120 s poll). In
+    part two, 20 s are spent in round one, and round two's first nap must say 40 s; at 60 s the
+    gate refuses in its wait behind timing B.
+  - The timed drain: with the clock at 0, the first nap must say 10 s; at 10 s the run refuses.
+- **Test hooks.** `CDO_SPEED_INSTR_ATTACH_S` and `CDO_SPEED_INSTR_STOP_S` are now in cdo-speed's
+  `TEST_HOOKS`, and the new hook is declared with a `# test-hooks:` line, so `scripts/land`
+  refuses all three. `land_no_speed_takes_a_reason_and_passes_the_flag` checks that it refuses
+  each. agentflow's conftest needed no change: its `CDO_` prefix already clears all three.
+- **Proofs (2026-12-01).** Each break was red, then restored and green:
+  - `awake_start` moved into `enter_wait`'s round loop (a deadline per round): round two's nap said
+    60 s.
+  - `enter_wait`'s nap not capped to the time left: the nap said 120 s.
+  - The timed drain's nap not capped: "the nap was not capped to the time left".
+  - Load, forced: a `sleep 11` after `enter_wait`'s `awake_start`. The old test failed "the wait
+    never napped", as in the landing. The new test passed.
+  - The land check: with the two names out of `TEST_HOOKS`, the land test failed on
+    `CDO_SPEED_INSTR_ATTACH_S`; with them back and the `# test-hooks:` line removed, it failed on
+    `CDO_AWAKE_TEST_CLOCK_FILE`.
+- **Not done here.** The other slot tests still wait on real time with a 60 s `until` budget,
+  and CLAUDE.md's test-tier times still need a re-measure on a calm host (both in the card).
+
 ### Fixed (TLS-185: two cdo-slot tests read a result file the shell had made but not yet written)
 
 - **The failure.** `cdo_slot_an_unread_descriptor_keeps_a_match_and_makes_a_no_unknown` failed the

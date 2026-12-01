@@ -34,6 +34,13 @@
 # a real one lasts far longer).
 # Only processes that sleep lose time this way: a loop that counts its own
 # iterations (spawn_keeper's 1200 x 0.05 s) is frozen with the host and needs none.
+#
+# ⟨TLS-164⟩ Test hook: CDO_AWAKE_TEST_CLOCK_FILE names a file that holds the
+# awake clock in microseconds (no suspend). The test moves it; a nap then sleeps
+# only 0.05 s, and the caller reads the clock again. A test of a deadline then
+# never depends on how fast a loaded host runs (two gate tests failed landings
+# when a first check alone took the whole 10 s). A real gate never sets it.
+# test-hooks: CDO_AWAKE_TEST_CLOCK_FILE
 awake_tool="$(dirname "${BASH_SOURCE[0]}")/host-suspended"
 awake_read() {
     local _b m="" w tail clocks
@@ -45,7 +52,11 @@ awake_read() {
     # lock descriptors (cdo-slot's hold and timing), and one still ending after
     # its caller exited held them past it (the refused-run test, once, under a
     # suite's load).
-    clocks=$(timeout -k 1 5 "$awake_tool" --clocks 2>/dev/null) || true
+    if [[ -n "${CDO_AWAKE_TEST_CLOCK_FILE:-}" ]]; then
+        clocks="0 0 $(cat "$CDO_AWAKE_TEST_CLOCK_FILE" 2>/dev/null)"
+    else
+        clocks=$(timeout -k 1 5 "$awake_tool" --clocks 2>/dev/null) || true
+    fi
     read -r awake_s _b m <<<"$clocks" || true
     # The wall clock read AFTER the clocks (review r2, sol): a suspend between
     # the two then makes awake_off smaller, so a later fall back counts less
@@ -83,7 +94,10 @@ awake_start() {
     awake_read
     awake_s0=$awake_s awake_t0=$awake_now awake_us=0 awake_msg=""
 }
-awake_nap() { sleep "$(($1 / 1000000)).$(printf '%06d' $(($1 % 1000000)))"; }
+awake_nap() {
+    [[ -z "${CDO_AWAKE_TEST_CLOCK_FILE:-}" ]] || { sleep 0.05; return; }
+    sleep "$(($1 / 1000000)).$(printf '%06d' $(($1 % 1000000)))"
+}
 # One clock per wait (review r2, sol): the first call after awake_start chooses
 # /proc/uptime, or the wall clock when it cannot be read, and the wait keeps it;
 # a later failed /proc/uptime read keeps its last value (mixing the two would
