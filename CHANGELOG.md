@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-164: the cdo-slot deadline tests run on a clock the test moves, not the host's)
+
+- **The failure.** `cdo_slot_gate_entry_waits_one_deadline_in_all` failed three real gates under
+  host load, last the readme+TLS-172 landing on 2026-12-01: "the wait never napped". Its first part
+  gives the gate 10 s, and the gate's first check alone took all 10 s, so it refused before any
+  nap. Its second part failed the ENG-28 gate on 2026-11-30: timing A's end, the gate's decision
+  and timing B's start had to fit in 40 s of real time. `cdo_slot_timed_waits_for_builds_and_refuses_beside_one`
+  had the same 10 s exposure on the timed side.
+- **The fix.** A new test hook in `scripts/awake-clock`, `CDO_AWAKE_TEST_CLOCK_FILE`: a file that
+  holds the awake clock in microseconds. Under it, the clock moves only when the test writes the
+  file (written to a temporary file and renamed, so never half-written), and a nap sleeps 0.05 s
+  before the script reads the clock again. The two tests now set the clock themselves, read the
+  time left from each nap's test line exactly, and move the clock to the deadline to end the wait.
+  No host load can spend any of a deadline now, and no window was widened. Both tests went from
+  33-100 s under load to about 8 s.
+  - The deadline test: with the clock at 0, the first nap must say 10 s (not the 120 s poll). In
+    part two, 20 s are spent in round one, and round two's first nap must say 40 s; at 60 s the
+    gate refuses in its wait behind timing B.
+  - The timed drain: with the clock at 0, the first nap must say 10 s; at 10 s the run refuses.
+- **Test hooks.** `CDO_SPEED_INSTR_ATTACH_S` and `CDO_SPEED_INSTR_STOP_S` are now in cdo-speed's
+  `TEST_HOOKS`, and the new hook is declared with a `# test-hooks:` line, so `scripts/land`
+  refuses all three. `land_no_speed_takes_a_reason_and_passes_the_flag` checks that it refuses
+  each. agentflow's conftest needed no change: its `CDO_` prefix already clears all three.
+- **Proofs (2026-12-01).** Each break was red, then restored and green:
+  - `awake_start` moved into `enter_wait`'s round loop (a deadline per round): round two's nap said
+    60 s.
+  - `enter_wait`'s nap not capped to the time left: the nap said 120 s.
+  - The timed drain's nap not capped: "the nap was not capped to the time left".
+  - Load, forced: a `sleep 11` after `enter_wait`'s `awake_start`. The old test failed "the wait
+    never napped", as in the landing. The new test passed.
+  - The land check: with the two names out of `TEST_HOOKS`, the land test failed on
+    `CDO_SPEED_INSTR_ATTACH_S`; with them back and the `# test-hooks:` line removed, it failed on
+    `CDO_AWAKE_TEST_CLOCK_FILE`.
+- **Not done here.** The other slot tests still wait on real time with a 60 s `until` budget,
+  and CLAUDE.md's test-tier times still need a re-measure on a calm host (both in the card).
+
+### Fixed (TLS-185: two cdo-slot tests read a result file the shell had made but not yet written)
+
+- **The failure.** `cdo_slot_an_unread_descriptor_keeps_a_match_and_makes_a_no_unknown` failed the
+  fingerprint release landing on 2026-12-01 under host load: `its own gate: left: "" right: "0"`.
+  The release branches touch neither `scripts/` nor this test.
+- **The cause.** The timed command ran `... ; echo $? >ownrc`, and the test waited until `ownrc`
+  existed, then read it. The shell makes (truncates) the file before it writes the number, so the
+  test could see the file and read it empty.
+- **The fix.** The command writes `ownrc.w` and then renames it to `ownrc` with `mv`. A rename is
+  atomic, so the file the test waits for is always whole. The sweep of every wait for a file
+  followed by a read of it in `tests/cli/cdo_slot.rs` and `tests/cli/gate_scripts.rs` found one
+  more of this shape: `cdo_slot_only_a_descriptor_with_the_lock_holds_a_timing` waited for `id` and
+  read it, so it now writes `id.w` and renames it too. The other waits were already safe: they
+  wait for empty marker files, read a file only after its writer ended, write `rc.w` and rename
+  it, or (gate_scripts' build PID) wait until the file reads as a whole number.
+- **Proof (2026-12-01).** A `sleep 2` put between making `ownrc` and writing it: with the old
+  `echo $? >ownrc` the test failed exactly as in the landing (`left: ""`); with the rename it
+  passed.
+
 ### Changed (ENG-251: a `prove` "unknown" leads with its blockers and never reads as "nothing found")
 
 - **The problem.** An `unknown` answer with blockers printed `answer: unknown (blocked by: …) — no matching effect was
@@ -33,6 +88,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matching effect was found"), the callers' context unit test pins its two lines, three dataset-operation prefixes and
   the MCP description phrase follow. Goldens: three human prove goldens (two regenerated, one hand-maintained, its
   edit log extended).
+
+### Fixed (TLS-172: the last host inputs in cdo-speed's stub tests)
+
+- **Peak memory is declared.**
+  - Under the stub clock (`CDO_SPEED_TEST_WALL_IS_CPU`), a stub server declares its peak
+    (`stubPeakKiB`), and cdo-speed takes it in place of the server's `VmHWM` (`peak_mib`).
+    The declared peak is a fixed 12,288 KiB plus its 4 MiB ballast on both sides, plus
+    `STUB_PEAK_HEAD_KIB` on head, which is declared but never allocated.
+  - Why: host memory pressure could reclaim one side's mapped interpreter pages before its
+    peak, and a few MiB on about 16 MiB crosses `MEM_LIMIT` x1.10.
+  - Not measured first. A fair measurement needed a peer holding about 30 GiB beside CDO
+    gates (a landing needs 35 GB free; a gate peaks at 16-28 GB). And the fix removes the
+    input whatever the measurement would show.
+  - New test `speed_stub_peak_memory_is_declared`:
+    - with 8,192 KiB more declared on head, the peaks are exactly 16 and 24 MiB and the run
+      fails on peak memory x1.50;
+    - with the stub clock off (the control), the peaks are the sampled `VmHWM` (above 0),
+      not the declared 24 MiB.
+- **`speed_close_does_not_wait_on_a_zombie` judges no real duration.**
+  - The plain zombie must never enter `close()`'s wait: its sleeps are counted, and a 0.3 s
+    limit turns any wait into a "still alive" line.
+  - The leader-gone case may wait for its thread up to 600 s, and must log no "still alive".
+  - The kill case checks its "killed" line, then waits (up to 120 s) for the child to be a
+    reaped zombie, instead of relying on `close()`'s 5 s.
+- **The real-perf tests.**
+  - `speed_counts_instructions_with_the_real_perf` also skips, saying so, when every call is
+    refused with a PMU `<not counted>` at 0 ns and 100.00 %. That shape means another
+    pinned perf user holds the counters.
+  - Its "not covered" rows stay; the test's comment says why they can't be made always
+    covered:
+    - under the stub clock, a call's CPU is declared, while the real perf times the real
+      fixed burn;
+    - that burn's length differs between P-cores and E-cores by more than `covers`' band;
+    - declaring the measured CPU would let host load move CPU verdicts again.
+  - `speed_perf_groups_keep_a_pmus_running_times_equal` waits for its spinners' CPU masks
+    with no limit but the test harness's. Its ack and stop waits are 600 s. Its spinners
+    still end by themselves after 120 s, which bounds orphan CPU use if the test is killed.
+- **The other wait limits take env values** (each is a wait, not a verdict tolerance):
+  - in cdo-speed: `CDO_SPEED_CALL_TIMEOUT_S`, `CDO_SPEED_PROBE_TIMEOUT_S`,
+    `CDO_SPEED_SERVER_EXIT_S`, `CDO_SPEED_CLOSE_WAIT_S`;
+  - in the stub reaper: `STUB_REAPER_WAIT_S`;
+  - `speed_with_stub` sets them, and `CDO_SPEED_INSTR_STOP_S`, to 600 s.
+- **The stub's `another_alive`** reads a `live/` marker inside `try`, so a marker removed
+  after the listing counts as gone (Fable r2 on TLS-171). TLS-171's entry now names TLS-172.
 
 ### Fixed (TLS-143, TLS-173: cdo-speed judges a count whole from perf -v's exact times, not perf's rounded %)
 
@@ -271,7 +370,7 @@ What ENG-154 changes:
   And a stub server's `live/` marker (another server holds a built model) now holds that
   server's start time, so a killed server's pid taken by a new process no longer counts. The
   remaining host inputs (peak memory, `close()`'s real elapsed time, the two real-`perf` tests,
-  the other wait limits) are a follow-up task.
+  the other wait limits) are TLS-172.
 - **A wait limit too.** `speed_with_stub` gives the stub perf 60 s to answer its `ack`
   (`CDO_SPEED_INSTR_ATTACH_S`; the default 5 s could, at load 50-150, leave a call uncounted and
   a row without its clock or label). A wait limit, not a verdict tolerance; a test of the limit
