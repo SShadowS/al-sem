@@ -1157,7 +1157,18 @@ pub enum FlowFact {
     /// written, for a witness to name it as a guard of the sites in its body
     /// (`V := A to B`, `V in X`, the `until` condition; folded as
     /// [`FlowFact::Cond`]'s text). The flow reads no value from it.
-    Loop { text: Box<str> },
+    /// `until` (ENG-254): a `repeat`'s `until` condition as an expression, so a
+    /// reader can tell which names it reads (`None` for `for`/`foreach`). Kept
+    /// in this variant: a node has one `flow` slot, and prove's guard text
+    /// reads `text` from it.
+    Loop {
+        text: Box<str>,
+        until: Option<FlowExpr>,
+    },
+    /// On an `exit(value)` node (ENG-254): the returned value and its text
+    /// (folded as [`FlowFact::Cond`]'s), so a reader can tell which names the
+    /// exit returns (`exit(IsHandled)`). An `exit` with no value carries none.
+    ExitValue { expr: FlowExpr, text: Box<str> },
     /// On a call leaf: its arguments, by position.
     Args(Vec<FlowExpr>),
     /// A `with` statement: inside it a bare name may be a field.

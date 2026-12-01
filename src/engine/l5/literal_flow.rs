@@ -1294,8 +1294,9 @@ pub(crate) struct RouteGuard {
 }
 
 /// The guards `site` sits under in `tree`, outermost first: (guard node,
-/// kind). `None` when the site is not in the tree.
-pub(super) fn guards_of<'t>(
+/// kind). `None` when the site is not in the tree. ENG-254: `events contract`
+/// reads its earlier exits ([`GuardKind::Exit`]) too.
+pub(crate) fn guards_of<'t>(
     tree: &'t PCFNNode,
     site: &str,
 ) -> Option<Vec<(&'t PCFNNode, GuardKind)>> {

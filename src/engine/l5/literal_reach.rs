@@ -86,7 +86,7 @@ pub mod stats;
 #[path = "literal_flow_tests.rs"]
 mod lflow_tests;
 
-pub(crate) use lflow::{GuardKind, LoopKind, RouteGuard};
+pub(crate) use lflow::{GuardKind, LoopKind, RouteGuard, guards_of};
 use values::{VSet, ValueFrame, ValueReq};
 
 /// r3 E2: the most cached flow evaluations kept at once; past it the cache
@@ -4951,7 +4951,7 @@ impl<'a> LiteralReach<'a> {
                 text: match node.flow.as_deref() {
                     Some(
                         crate::program::body::features::FlowFact::Cond { text, .. }
-                        | crate::program::body::features::FlowFact::Loop { text },
+                        | crate::program::body::features::FlowFact::Loop { text, .. },
                     ) => text.to_string(),
                     _ => String::new(),
                 },

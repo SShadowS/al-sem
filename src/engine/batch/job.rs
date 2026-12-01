@@ -124,6 +124,12 @@ impl ViewNeeds {
         table_events: true,
         ..ViewNeeds::MODEL
     };
+    /// `alsem events contract` (ENG-254): the model with its sites' guard arms
+    /// (the conditions around each raise).
+    pub const EVENTS_CONTRACT: ViewNeeds = ViewNeeds {
+        site_guards: true,
+        ..ViewNeeds::MODEL
+    };
     pub const ANALYZE: ViewNeeds = ViewNeeds {
         analyze_extras: true,
         ..ViewNeeds::MODEL

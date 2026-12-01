@@ -62,6 +62,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `echo $? >ownrc` the test failed exactly as in the landing (`left: ""`); with the rename it
   passed.
 
+### Added (ENG-254: `alsem events contract`, the event contract of the workspace's publishers)
+
+- **What.** One row per (publisher, raise site) for the workspace's own event publishers, so the
+  contract table a partner keeps for its events by hand comes from the code: where each event is
+  raised (the caller and the line), the conditions around the raise, and the parameters passed. A
+  publisher no loaded code raises gets one row with no raise site ("never raised"). Human by
+  default; `--format json` (schema `al-sem.events-contract/1`); `--event` narrows by name or id.
+- **Conditions**: the enclosing `if`/`case`/loop (a `case` arm with its values, from the routine's
+  site guards) and every earlier `if C then exit;`, in source order, each with `mustBe` (what it
+  must evaluate to for the raise to run). `otherExitsBefore` counts the other leaving statements
+  before the raise (by position). `conditions: null` with a reason when they cannot be read,
+  never an empty list (which means "unconditional").
+- **Parameters**: name, type, `var`, the argument as written and its kind (`identifier`,
+  `quoted_identifier`, `string_literal`, `integer`, …). For a `var` parameter, `testedAfterCall`:
+  whether the raiser reads the actual after the call (a later condition, `until` or `exit` value,
+  or the condition of a loop around the call), from the statement tree, so a quoted name and
+  `exit(IsHandled)` count; `null` when it cannot tell (the actual is read inside a call). The
+  IsHandled-style contract, by structure, not by the parameter's name. What an IsHandled exit
+  skips is ENG-166 (phase 2).
+- **One owner of "raise sites"**: `engine::l5::raise_sites`, the rule d43 used (exact, resolved
+  calls into a publisher; the caller's `#if` arm row); d43 now reads it there (its goldens are
+  unchanged). ENG-255, TLS-154 and ENG-166 will read it too.
+- **Statement tree**: `FlowFact::Loop` gains `until` (a `repeat`'s condition as an expression) and
+  a new `FlowFact::ExitValue` carries an `exit(value)`; in memory only (no output moves), and
+  `prove`'s `repeat` guard text is unchanged (pinned).
+- **Scope**: workspace publishers only; the model holds only the dependency code the workspace
+  demands, so "never raised" would not be honest for a dependency's event. Dependency events the
+  workspace raises are counted in the summary. Interface dispatch and unresolved calls are not
+  raises (stated in the output's assumptions).
+- **Tests**: `cli_events_contract` (conditions with exits and `mustBe`, a nested exit counted and
+  a listed one not, case arm values, `testedAfterCall` true/false/null with `until`, `exit(H)`
+  and `Check(H)`, never raised, a member raise from another object, `#if` arms of a caller and a
+  split publisher, the human form), `event_contract::tests::conditions_unknown_is_not_none`, and
+  the `repeat` guard text in `prove_slice_tests`. Each correctness guard has a red proof.
+
 ### Changed (ENG-251: a `prove` "unknown" leads with its blockers and never reads as "nothing found")
 
 - **The problem.** An `unknown` answer with blockers printed `answer: unknown (blocked by: …) — no matching effect was

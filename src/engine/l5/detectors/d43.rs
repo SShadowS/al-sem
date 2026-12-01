@@ -75,57 +75,24 @@ fn is_boolean_type(type_text: &str) -> bool {
 }
 
 /// `enumerateDispatchSites` — bridge the event-flow substrate with d43's dispatch-site
-/// guard analysis. A port, except that it also follows member calls (#271).
+/// guard analysis. A port, except that it also follows member calls (#271). ENG-254: the
+/// sites themselves come from [`raise_sites`](crate::engine::l5::raise_sites::raise_sites),
+/// the one owner of that rule (sorted as before: event id, caller, call site).
 fn enumerate_dispatch_sites(
     ctx: &DetectorContext,
     routine_by_id: &HashMap<&str, &ModelRoutine>,
 ) -> Vec<DispatchSite> {
     let mut out: Vec<DispatchSite> = Vec::new();
 
-    // publisher routine id → event id (from the event graph; authoritative EventId).
-    let mut publisher_event_id: HashMap<&str, &str> = HashMap::new();
-    for ev in &ctx.event_graph.events {
-        if let Some(pr) = &ev.publisher_routine_id {
-            publisher_event_id.insert(pr.as_str(), ev.id.as_str());
-        }
-    }
-
-    for edge in ctx.cone.iter() {
-        // Every exact, resolved call: bare, member (`Cu.`/`Rec.`/`Page.`/`this.`)
-        // and object run. Not `interface-dispatch`: a may-call candidate set that
-        // the confidence ladder would call `confirmed` (#271).
-        if edge.kind != "direct-call"
-            && edge.kind != "variable-typed-call"
-            && edge.kind != "object-run-resolved"
-        {
-            continue;
-        }
-        let Some(to) = &edge.to else {
-            continue;
-        };
-        let Some(event_id) = publisher_event_id.get(to.as_str()).copied() else {
-            continue; // target is not a publisher
-        };
-        let Some(callsite_id) = &edge.callsite_id else {
-            continue;
-        };
-        // Engine limits B2: the caller's row (its `#if` arm) that holds the
-        // call; the rest of the site's analysis reads that row.
-        let Some(caller) = routine_by_id
-            .get(edge.from.as_str())
-            .copied()
-            .map(|r| ctx.arm_rows.row_for(&edge.from, callsite_id, r))
-        else {
-            continue;
-        };
-        let Some(publisher) = routine_by_id.get(to.as_str()).copied() else {
-            continue;
-        };
-
-        // Find the callsite in the caller's call sites matching the edge's callsiteId.
-        let Some(call_site) = caller.call_sites.iter().find(|cs| &cs.id == callsite_id) else {
-            continue;
-        };
+    for site in crate::engine::l5::raise_sites::raise_sites(
+        &ctx.cone,
+        &ctx.event_graph,
+        &ctx.arm_rows,
+        routine_by_id,
+    ) {
+        let (event_id, caller, publisher, call_site) =
+            (site.event_id, site.caller, site.publisher, site.call_site);
+        let callsite_id = &call_site.id;
 
         // Publisher's IsHandled-shaped formal: var Boolean matching IS_HANDLED_RE.
         let mut handled_formal_index: Option<usize> = None;
