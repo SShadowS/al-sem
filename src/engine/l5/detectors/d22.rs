@@ -140,8 +140,12 @@ pub fn detect_d22(
                 fa.source_anchor.start_line,
                 fa.source_anchor.start_column
             );
-            // rootCauseKey does NOT have the line:col suffix
-            let root_cause_key = format!("d22/{}/{}/{}", routine.id, record_var_key, field_name_lc);
+            // rootCauseKey does NOT have the line:col suffix. ENG-28: the variable is tagged `var:`, so a variable
+            // named like a site id (`op1`) is never read as one after the routine id.
+            let root_cause_key = format!(
+                "d22/{}/var:{}/{}",
+                routine.id, record_var_key, field_name_lc
+            );
 
             let affected_objects = vec![routine.object_id.clone()];
             let affected_tables = vec![table.id.clone()];

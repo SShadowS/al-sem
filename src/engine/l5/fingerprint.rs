@@ -74,6 +74,14 @@ pub struct FingerprintIndex<'a> {
     /// occurrences by scanning for these prefixes instead of trying every id at
     /// every byte — turning the per-finding O(F·(R log R + L·R)) scan into O(L).
     routine_id_prefixes: Vec<String>,
+    /// ENG-28: every model row of each routine id (`#if` arms, split declarations), for the stable site keys.
+    rows_by_id: HashMap<&'a str, Vec<&'a ModelRoutine>>,
+    /// ENG-28: the stable site keys of each routine id, built on demand (detectors fingerprint under `par_iter`).
+    /// Keyed by an owned id: a `&'a str` inside the `Mutex` would make the index invariant in `'a`.
+    site_keys:
+        std::sync::Mutex<HashMap<String, std::sync::Arc<crate::engine::l5::stable_site::SiteKeys>>>,
+    /// ENG-28: the site ids this index hashed as written, by cause (reported per run, never a panic).
+    unmapped: crate::engine::l5::stable_site::UnmappedCounts,
 }
 
 impl FingerprintIndex<'_> {
@@ -84,7 +92,15 @@ impl FingerprintIndex<'_> {
             .buf::<(&str, &ModelObject)>(self.objects_by_id.len())
             .buf::<(&str, &str)>(self.stable_by_id.len())
             .buf::<String>(self.routine_id_prefixes.len())
-            .strs(&self.routine_id_prefixes);
+            .strs(&self.routine_id_prefixes)
+            // ENG-28: the rows per id (one `Vec` per routine id) and the site-key memo's slots (its keys are only
+            // the routine ids a finding's key named; their contents are not walked).
+            .buf::<(&str, Vec<&ModelRoutine>)>(self.rows_by_id.len())
+            .buf::<&ModelRoutine>(self.rows_by_id.values().map(Vec::len).sum())
+            .buf::<(
+                String,
+                std::sync::Arc<crate::engine::l5::stable_site::SiteKeys>,
+            )>(self.site_keys.lock().map_or(0, |m| m.len()));
         t
     }
 }
@@ -135,12 +151,42 @@ impl<'a> FingerprintIndex<'a> {
             v
         };
 
+        let mut rows_by_id: HashMap<&str, Vec<&ModelRoutine>> = HashMap::new();
+        for r in routines {
+            rows_by_id.entry(r.id.as_str()).or_default().push(r);
+        }
+
         FingerprintIndex {
             routines_by_id,
             objects_by_id,
             stable_by_id,
             routine_id_prefixes,
+            rows_by_id,
+            site_keys: std::sync::Mutex::new(HashMap::new()),
+            unmapped: crate::engine::l5::stable_site::UnmappedCounts::default(),
         }
+    }
+
+    /// ENG-28: the site ids this index could not key, by cause (a run reports them through
+    /// [`UnmappedCounts::diagnostic`](crate::engine::l5::stable_site::UnmappedCounts::diagnostic)).
+    #[must_use]
+    pub fn unmapped(&self) -> &crate::engine::l5::stable_site::UnmappedCounts {
+        &self.unmapped
+    }
+
+    /// ENG-28: the stable site keys of routine id `id` (memoized; `None` for an id the model does not hold).
+    fn site_keys_of(
+        &self,
+        id: &str,
+    ) -> Option<std::sync::Arc<crate::engine::l5::stable_site::SiteKeys>> {
+        let (key, rows) = self.rows_by_id.get_key_value(id)?;
+        if let Some(k) = self.site_keys.lock().expect("site-key memo").get(*key) {
+            return Some(k.clone());
+        }
+        // Built outside the lock (detectors fingerprint in parallel); a race builds twice, keeps the first.
+        let built = std::sync::Arc::new(crate::engine::l5::stable_site::site_keys(key, rows));
+        let mut memo = self.site_keys.lock().expect("site-key memo");
+        Some(memo.entry((*key).to_string()).or_insert(built).clone())
     }
 
     /// The model routine with internal id `id`.
@@ -247,9 +293,85 @@ impl<'a> FingerprintIndex<'a> {
         if self.stable_by_id.is_empty() {
             key.to_string()
         } else {
-            substitute_stable_ids(key, &self.stable_by_id, &self.routine_id_prefixes)
+            // ENG-28: a site id `{routine}/{tag}{n}` (and a row minted on a call site) becomes
+            // `{stable routine}/{stable site key}`.
+            use crate::engine::l5::stable_site::Unmapped;
+            let site = |rid: &str, rest: &str| -> Option<(usize, String)> {
+                let Some(len) = site_id_len(rest) else {
+                    // An ordinal that no key format reads: hashed as written, so counted.
+                    if let Some(why) = unkeyed_ordinal(rest) {
+                        self.unmapped.note(why, &format!("{rid}{rest}"));
+                    }
+                    return None;
+                };
+                let suffix = &rest[1..len];
+                let keys = self.site_keys_of(rid)?;
+                match keys.get(suffix) {
+                    Some(k) => Some((len, format!("/{k}"))),
+                    None => {
+                        self.unmapped
+                            .note(Unmapped::NoSuchSite, &format!("{rid}/{suffix}"));
+                        None
+                    }
+                }
+            };
+            substitute_ids_and_sites(
+                key,
+                &self.stable_by_id,
+                &self.routine_id_prefixes,
+                &site,
+                Some(&self.unmapped),
+            )
         }
     }
+}
+
+/// ENG-28: why a leading `/{letters}{digits}` after a routine id that [`site_id_len`] does not read is still an
+/// ordinal hashed as written: a site tag followed by a character no key format puts there (`op3#x`, `cs1,cs2`), or a
+/// routine-minted ordinal no site key covers (`rule{n}`). `None` for anything else (a name, `p{n}`, a hex id).
+fn unkeyed_ordinal(rest: &str) -> Option<crate::engine::l5::stable_site::Unmapped> {
+    use crate::engine::l5::stable_site::Unmapped;
+    let seg = rest.strip_prefix('/')?;
+    let letters = seg.bytes().take_while(u8::is_ascii_lowercase).count();
+    let digits = seg[letters..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    if letters == 0 || digits == 0 {
+        return None;
+    }
+    let tag = &seg[..letters];
+    if tag == "rule" {
+        return Some(Unmapped::UnkeyedOrdinal);
+    }
+    (ROUTINE_SITE_TAGS.contains(&tag)).then_some(Unmapped::UnknownBoundary)
+}
+
+/// ENG-28: the byte length of a leading site id after a routine id: `/{tag}<digits>` (a [`ROUTINE_SITE_TAGS`] tag),
+/// and after a `cs` segment a row minted on the call site (`/dataset<digits>`, `/callresult`, `/fieldref`). The
+/// segment must end the key or be followed by `/` or `|` (as [`site_segment_len`]).
+fn site_id_len(rest: &str) -> Option<usize> {
+    let base = site_segment_len(rest)?;
+    if !rest[1..].starts_with("cs") {
+        return Some(base);
+    }
+    let after = &rest[base..];
+    let ends = |n: usize| matches!(after.as_bytes().get(n), None | Some(b'/' | b'|'));
+    for tail in [
+        crate::program::model::workspace::CALL_RESULT_OP_SUFFIX,
+        crate::program::model::workspace::FIELD_REF_OP_SUFFIX,
+    ] {
+        if after.starts_with(tail) && ends(tail.len()) {
+            return Some(base + tail.len());
+        }
+    }
+    if let Some(d) = after.strip_prefix("/dataset") {
+        let digits = d.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && ends("/dataset".len() + digits) {
+            return Some(base + "/dataset".len() + digits);
+        }
+    }
+    Some(base)
 }
 
 /// The object KEY part: the number for a numbered object (the same bytes as before
@@ -325,10 +447,28 @@ fn site_segment_len(rest: &str) -> Option<usize> {
 /// same length and at most one can match at any position, however many apps the
 /// model holds) — pinned by the `structural_substitution_matches_scan_oracle`
 /// equivalence test, whose second map carries two app scopes.
+#[cfg(test)]
 fn substitute_stable_ids(
     key: &str,
     stable_by_id: &HashMap<&str, &str>,
     prefixes: &[String],
+) -> String {
+    substitute_ids_and_sites(key, stable_by_id, prefixes, &|_, _| None, None)
+}
+
+/// [`substitute_stable_ids`] plus ENG-28's site ids: after a routine-id hit, `site(id, rest)` may consume a site
+/// segment of `rest` and give its replacement text (`/{stable site key}`); `None` leaves the segment as written. A
+/// site segment after an id-shaped candidate the map does not hold is counted
+/// ([`stable_site::Unmapped::UnknownRoutine`](crate::engine::l5::stable_site::Unmapped)).
+/// ENG-28: given a routine id and the key after it, the bytes of a site segment consumed and its replacement text.
+type SiteHook<'a> = dyn Fn(&str, &str) -> Option<(usize, String)> + 'a;
+
+fn substitute_ids_and_sites(
+    key: &str,
+    stable_by_id: &HashMap<&str, &str>,
+    prefixes: &[String],
+    site: &SiteHook<'_>,
+    unmapped: Option<&crate::engine::l5::stable_site::UnmappedCounts>,
 ) -> String {
     let bytes = key.as_bytes();
     let len = bytes.len();
@@ -350,7 +490,19 @@ fn substitute_stable_ids(
                 if let Some(stable) = stable_by_id.get(candidate) {
                     out.push_str(stable);
                     pos += plen + 64;
+                    if let Some((used, text)) = site(candidate, &key[pos..]) {
+                        out.push_str(&text);
+                        pos += used;
+                    }
                     continue 'outer;
+                }
+                if let Some(u) = unmapped
+                    && site_segment_len(&key[pos + plen + 64..]).is_some()
+                {
+                    u.note(
+                        crate::engine::l5::stable_site::Unmapped::UnknownRoutine,
+                        candidate,
+                    );
                 }
             }
         }
@@ -815,6 +967,13 @@ mod tests {
         let dep_id = format!("d6f39ce9665a51a0/{}", "b2".repeat(32));
         let mut r_ws = minimal_routine(&ws_id, "ws/Codeunit/1", "WsProc");
         r_ws.stable_routine_id = "ws:Codeunit:1#WS".to_string();
+        // ENG-28: the key's `/cs0` is a call of `Foo` in WsProc.
+        r_ws.call_sites
+            .push(crate::engine::l5::test_support::call_site(
+                &format!("{ws_id}/cs0"),
+                "Foo",
+                Vec::new(),
+            ));
         let mut r_dep = minimal_routine(&dep_id, "dep/Codeunit/2", "DepProc");
         r_dep.stable_routine_id = "dep:Codeunit:2#DEP".to_string();
         let routines = vec![r_ws, r_dep];
@@ -826,9 +985,9 @@ mod tests {
         assert_eq!(idx.routine_id_prefixes.len(), 2, "one prefix per app scope");
         let key = format!("d16/{ws_id}/cs0|{dep_id}");
         let fp = idx.fingerprint_of(&dummy_finding("d16-x", &key, &ws_id));
-        let expected =
-            &sha256_hex("d16-x|Codeunit/1|WsProc||d16/ws:Codeunit:1#WS/cs0|dep:Codeunit:2#DEP")
-                [..16];
+        let expected = &sha256_hex(
+            "d16-x|Codeunit/1|WsProc||d16/ws:Codeunit:1#WS/cs:foo#0|dep:Codeunit:2#DEP",
+        )[..16];
         assert_eq!(fp, expected, "both apps' ids must be stabilized");
     }
 
@@ -974,5 +1133,232 @@ mod tests {
         assert_ne!(idx.loose_fingerprint_of(&a), idx.loose_fingerprint_of(&b));
         // The ordinary fingerprint never reads the subject.
         assert_eq!(idx.fingerprint_of(&a), idx.fingerprint_of(&b));
+    }
+
+    // -----------------------------------------------------------------------
+    // ENG-28: site ids through the index (Fable code review r1, P2-2 to P2-4)
+    // -----------------------------------------------------------------------
+
+    use crate::engine::l5::stable_site::Unmapped;
+    use crate::engine::l5::test_support::{call_site, loop_def, record_op};
+
+    fn rid(seed: &str) -> String {
+        format!("9af645a8fef33e6d/{}", seed.repeat(32))
+    }
+
+    fn index_of(rows: &[ModelRoutine]) -> (Vec<ModelObject>, &[ModelRoutine]) {
+        (vec![minimal_object("ws/Codeunit/1", "Codeunit", 1)], rows)
+    }
+
+    /// Every kind of site id is read through `stabilize`: a call site's tails (`/dataset{n}` keyed by its row,
+    /// `/callresult`), an operation site that is not a record op (`op:{kind}`), a call's operation id (`cso:`), and
+    /// a loop. A tail hashed raw (the `/dataset` branch of `site_id_len` deleted) fails here.
+    #[test]
+    fn eng28_every_site_shape_is_keyed_through_the_index() {
+        let id = rid("a1");
+        let mut r = minimal_routine(&id, "ws/Codeunit/1", "P");
+        r.call_sites = vec![{
+            let mut c = call_site(&format!("{id}/cs0"), "Foo", Vec::new());
+            c.operation_id = format!("{id}/op1");
+            c
+        }];
+        let item = "Xmlport \"X\".Item";
+        r.record_operations = vec![
+            record_op(
+                &format!("{id}/cs0/dataset1"),
+                "Insert",
+                item,
+                None,
+                Vec::new(),
+                false,
+            ),
+            record_op(
+                &format!("{id}/cs0/callresult"),
+                "Get",
+                "x",
+                None,
+                Vec::new(),
+                false,
+            ),
+        ];
+        let mut commit = crate::engine::l5::test_support::op_commit_routine(
+            &id,
+            "procedure",
+            &[&format!("{id}/op0")],
+        );
+        r.operation_sites = std::mem::take(&mut commit.operation_sites);
+        r.loops = vec![loop_def(&format!("{id}/loop0"))];
+        let rows = vec![r];
+        let (objects, routines) = index_of(&rows);
+        let idx = FingerprintIndex::build(routines, &objects);
+        let s = |suffix: &str| idx.stabilize(&format!("dX/{id}/{suffix}"));
+        let base = format!("dX/stable::{id}");
+        assert_eq!(s("cs0"), format!("{base}/cs:foo#0"));
+        assert_eq!(s("op1"), format!("{base}/cso:foo#0"));
+        assert_eq!(s("op0"), format!("{base}/op:commit#0"));
+        assert_eq!(s("loop0"), format!("{base}/loop:for#0"));
+        assert_eq!(
+            s("cs0/dataset1"),
+            format!("{base}/cs:foo#0/ds:insert:xmlport \"x\".item#0")
+        );
+        assert_eq!(s("cs0/callresult"), format!("{base}/cs:foo#0/callresult"));
+        assert_eq!(idx.unmapped().total(), 0);
+    }
+
+    /// The sites of every model row of one routine id (`#if` arms) are keyed: a site in an earlier row is not
+    /// unmapped (a last-wins index fails here), and the rows count together.
+    #[test]
+    fn eng28_every_row_of_a_routine_id_is_keyed() {
+        let id = rid("b2");
+        let mut arm1 = minimal_routine(&id, "ws/Codeunit/1", "P");
+        arm1.record_operations = vec![record_op(
+            &format!("{id}/op0"),
+            "Modify",
+            "Cust",
+            None,
+            Vec::new(),
+            false,
+        )];
+        let mut arm2 = minimal_routine(&id, "ws/Codeunit/1", "P");
+        arm2.record_operations = vec![record_op(
+            &format!("{id}/op1"),
+            "Modify",
+            "Cust",
+            None,
+            Vec::new(),
+            false,
+        )];
+        let rows = vec![arm1, arm2];
+        let (objects, routines) = index_of(&rows);
+        let idx = FingerprintIndex::build(routines, &objects);
+        assert_eq!(
+            idx.stabilize(&format!("d1/{id}/op0")),
+            format!("d1/stable::{id}/op:modify:cust#0")
+        );
+        assert_eq!(
+            idx.stabilize(&format!("d1/{id}/op1")),
+            format!("d1/stable::{id}/op:modify:cust#1")
+        );
+    }
+
+    /// d43's key names a call site of ANOTHER routine (the publisher's): it is keyed by that routine's sites.
+    #[test]
+    fn eng28_a_foreign_routines_site_is_keyed() {
+        let (anchor, publisher) = (rid("c3"), rid("d4"));
+        let a = minimal_routine(&anchor, "ws/Codeunit/1", "Sub");
+        let mut p = minimal_routine(&publisher, "ws/Codeunit/1", "Pub");
+        p.call_sites = vec![call_site(&format!("{publisher}/cs3"), "OnX", Vec::new())];
+        let rows = vec![a, p];
+        let (objects, routines) = index_of(&rows);
+        let idx = FingerprintIndex::build(routines, &objects);
+        let key = format!("d43/ev|{publisher}|{publisher}/cs3|{anchor}");
+        assert_eq!(
+            idx.stabilize(&key),
+            format!("d43/ev|stable::{publisher}|stable::{publisher}/cs:onx#0|stable::{anchor}")
+        );
+    }
+
+    /// Renumbering invariance: the same sites under other ordinals (every number shifted, as one record op added
+    /// earlier in the walk shifts them) give the same fingerprint.
+    #[test]
+    fn eng28_shifting_every_site_number_keeps_the_fingerprint() {
+        let id = rid("e5");
+        let routine = |shift: u32| {
+            let mut r = minimal_routine(&id, "ws/Codeunit/1", "P");
+            r.record_operations = vec![
+                record_op(
+                    &format!("{id}/op{}", shift),
+                    "Get",
+                    "T",
+                    None,
+                    Vec::new(),
+                    false,
+                ),
+                record_op(
+                    &format!("{id}/op{}", shift + 1),
+                    "Modify",
+                    "T",
+                    None,
+                    Vec::new(),
+                    false,
+                ),
+            ];
+            r.call_sites = vec![{
+                let mut c = call_site(&format!("{id}/cs{}", shift), "Foo", Vec::new());
+                c.operation_id = format!("{id}/op{}", shift + 2);
+                c
+            }];
+            r.loops = vec![loop_def(&format!("{id}/loop{shift}"))];
+            r
+        };
+        let fp = |shift: u32| {
+            let rows = vec![routine(shift)];
+            let (objects, routines) = index_of(&rows);
+            let idx = FingerprintIndex::build(routines, &objects);
+            let key = format!(
+                "d1/{id}/op{}|{id}/op{}|{id}/cs{}|{id}/loop{shift}",
+                shift + 1,
+                shift + 2,
+                shift
+            );
+            idx.fingerprint_of(&dummy_finding("d1-x", &key, &id))
+        };
+        assert_eq!(fp(0), fp(5));
+    }
+
+    /// The counted fallback (P2-4): a site id with no such site, one at an unknown boundary, and an unkeyed ordinal
+    /// are hashed as written and counted by cause on THIS index, which reports them as one warning diagnostic.
+    #[test]
+    fn eng28_unmapped_site_ids_are_counted_per_index_and_reported() {
+        let id = rid("f6");
+        let mut r = minimal_routine(&id, "ws/Codeunit/1", "P");
+        r.record_operations = vec![record_op(
+            &format!("{id}/op0"),
+            "Get",
+            "T",
+            None,
+            Vec::new(),
+            false,
+        )];
+        let rows = vec![r];
+        let (objects, routines) = index_of(&rows);
+        let idx = FingerprintIndex::build(routines, &objects);
+        idx.unmapped().allow_in_test();
+        assert!(idx.unmapped().diagnostic().is_none(), "nothing counted yet");
+        assert_eq!(
+            idx.stabilize(&format!("d1/{id}/op9")),
+            format!("d1/stable::{id}/op9"),
+            "hashed as written"
+        );
+        assert_eq!(
+            idx.stabilize(&format!("d1/{id}/op0#x")),
+            format!("d1/stable::{id}/op0#x")
+        );
+        assert_eq!(
+            idx.stabilize(&format!("d1/{id}/rule2")),
+            format!("d1/stable::{id}/rule2")
+        );
+        let u = idx.unmapped();
+        assert_eq!(
+            (
+                u.get(Unmapped::NoSuchSite),
+                u.get(Unmapped::UnknownBoundary),
+                u.get(Unmapped::UnkeyedOrdinal)
+            ),
+            (1, 1, 1)
+        );
+        let d = u.diagnostic().expect("a warning");
+        assert_eq!(
+            (d.severity.as_str(), d.stage.as_str()),
+            ("warning", "fingerprint")
+        );
+        assert!(
+            d.message.starts_with("3 site id occurrence(s)"),
+            "{}",
+            d.message
+        );
+        // A second index (another run of the same process) starts at zero.
+        let again = FingerprintIndex::build(routines, &objects);
+        assert_eq!(again.unmapped().total(), 0);
     }
 }

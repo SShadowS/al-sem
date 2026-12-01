@@ -89,6 +89,13 @@
 //! changes only what moved. `parent_baseline_record_is_in_the_minters_format`
 //! fails first, with what to do, when `--update-baseline`'s format moves again.
 //!
+//! Re-minted 2026-11-30 (ENG-28, the fingerprint release part 1; owner decision
+//! q-20261113T035844-2c83f9d5) at `79b20dc41+ENG-28`: a finding's fingerprint maps each site
+//! id in its `rootCauseKey` to a stable site key (kind, receiver or callee, nth of its class),
+//! and d22/d57 tag their variable segment `var:`. Every fingerprint whose key names a site, or
+//! is d22's or d57's, moved once, on purpose; every stable id is byte-identical, and the
+//! stored baselines changed only in their fingerprint lists (schema 1 and 2 kept as minted).
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.

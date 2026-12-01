@@ -1404,3 +1404,41 @@ fn cdo_run_report_id_lists_calc_sales_disc_commits() {
 fn cdo_round2_size_ratchets() {
     crate::output_invariants_w3::cdo_round2_size_ratchets();
 }
+
+/// ENG-28 (design invariant 4(b), Fable code review r1 P2-3): on CDO every site id in every finding's key has a
+/// stable site key, so `analyze --scope all` reports no `fingerprint` warning (a site id hashed as written would move
+/// with an unrelated edit). The debug assertion is off in the `cdo` profile, so this is the hard `== 0`.
+#[test]
+fn cdo_every_finding_site_id_has_a_stable_key() {
+    let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
+        return;
+    };
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["analyze"])
+        .arg(&ws)
+        .args(["--scope", "all", "--format", "json"])
+        .env("RUST_LOG", "off")
+        .output()
+        .expect("alsem runs");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "analyze json: {e}; stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    let findings = v["payload"]["findings"].as_array().map_or(0, Vec::len);
+    assert!(
+        findings > 30_000,
+        "precondition: CDO's findings at all scopes ({findings})"
+    );
+    let warnings: Vec<&Value> = v["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["stage"] == "fingerprint")
+        .collect();
+    assert!(
+        warnings.is_empty(),
+        "site ids hashed as written: {warnings:?}"
+    );
+}

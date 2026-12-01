@@ -94,7 +94,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "f2ba58bdf33e98ad"
+      "fingerprint": "d41db1952033a679"
     },
     {
       "detector": "d5-set-based-opportunity",
@@ -185,7 +185,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "66bda8f322282317"
+      "fingerprint": "eea9f374b87c1707"
     },
     {
       "detector": "d5-set-based-opportunity",
@@ -276,7 +276,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "ec92836eeaec66ee"
+      "fingerprint": "0eb1ddc176e577d8"
     },
     {
       "detector": "d5-set-based-opportunity",
@@ -367,7 +367,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "6d91567aa41411b2"
+      "fingerprint": "1ea7fbe4763e4ad3"
     },
     {
       "detector": "d5-set-based-opportunity",
@@ -458,7 +458,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "9f8c8bbbcfde4658"
+      "fingerprint": "e7b1fdd0c1726e90"
     }
   ]
 }

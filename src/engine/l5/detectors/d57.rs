@@ -209,7 +209,8 @@ fn build_finding(
     let id = format!("d57/{}/{}", routine.id, site_id);
     let mut finding = Finding {
         id: id.clone(),
-        root_cause_key: format!("d57/{}/{}", routine.id, var_name.to_lowercase()),
+        // ENG-28: the global is tagged `var:`, so one named like a site id (`op1`) is never read as one.
+        root_cause_key: format!("d57/{}/var:{}", routine.id, var_name.to_lowercase()),
         detector: DETECTOR.to_string(),
         title: "Growing global state in SingleInstance subscriber".into(),
         root_cause: root_cause.to_string(),

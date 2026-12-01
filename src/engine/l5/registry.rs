@@ -663,8 +663,10 @@ pub(crate) fn finish_run(
 ) -> RunOutput {
     let summarize_diagnostics: Vec<Diagnostic> =
         summarize.iter().map(from_summarize_diagnostic).collect();
-    let (findings, diagnostics, detector_stats, d1_cohort_index) =
+    let (findings, mut diagnostics, detector_stats, d1_cohort_index) =
         run_each(resolved, ctx, detectors);
+    // ENG-28: the site ids this run's detectors fingerprinted as written (none on any fixture or on CDO).
+    diagnostics.extend(ctx.fingerprint_index.unmapped().diagnostic());
     let Scoped {
         findings,
         primary: finding_is_primary,
@@ -2102,5 +2104,54 @@ mod tests {
             .count();
         assert!(ties > 50, "precondition: many full ties ({ties})");
         assert_eq!(new, old);
+    }
+
+    /// ENG-28 (Fable code review r1, P2-4): a site id the detectors' fingerprint index hashed as written reaches the
+    /// run's diagnostics (what `analyze` prints), from that run's own index.
+    #[test]
+    fn eng28_a_runs_unmapped_site_ids_reach_its_diagnostics() {
+        let m = crate::engine::l5::test_support::minimal_ctx(
+            &[],
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        );
+        let ctx = m.ctx();
+        let clean = finish_run(
+            &crate::engine::l5::test_support::empty_resolved(),
+            &ctx,
+            &[],
+            None,
+            false,
+            &[],
+        );
+        assert!(
+            clean.diagnostics.iter().all(|d| d.stage != "fingerprint"),
+            "no warning when nothing was unmapped"
+        );
+        let u = ctx.fingerprint_index.unmapped();
+        u.allow_in_test();
+        u.note(
+            crate::engine::l5::stable_site::Unmapped::NoSuchSite,
+            "r/op9",
+        );
+        let run = finish_run(
+            &crate::engine::l5::test_support::empty_resolved(),
+            &ctx,
+            &[],
+            None,
+            false,
+            &[],
+        );
+        let w: Vec<_> = run
+            .diagnostics
+            .iter()
+            .filter(|d| d.stage == "fingerprint")
+            .collect();
+        assert_eq!(w.len(), 1, "{:?}", run.diagnostics);
+        assert!(
+            w[0].message.starts_with("1 site id occurrence(s)"),
+            "{}",
+            w[0].message
+        );
     }
 }

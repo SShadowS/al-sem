@@ -8,7 +8,7 @@
     {
       "detector": "d22-flowfield-without-calcfields",
       "id": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#f2f4eca61ff0459a2d5ba3eebb4120504c59e1e07caf8526b403622818d6f45c/customer/balance (lcy)/20:18",
-      "rootCauseKey": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#f2f4eca61ff0459a2d5ba3eebb4120504c59e1e07caf8526b403622818d6f45c/customer/balance (lcy)",
+      "rootCauseKey": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#f2f4eca61ff0459a2d5ba3eebb4120504c59e1e07caf8526b403622818d6f45c/var:customer/balance (lcy)",
       "title": "FlowField read without prior CalcFields",
       "rootCause": "ReadFlowFieldThrice reads Customer.Balance (LCY) (a FlowField) but never called CalcFields(Balance (LCY)) on Customer — the read returns the AL default (0 / empty), not the live value.",
       "severity": "medium",
@@ -91,12 +91,12 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "f4782989c8c86957"
+      "fingerprint": "9bc21a8abd7b7e80"
     },
     {
       "detector": "d22-flowfield-without-calcfields",
       "id": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#4d8387f30c340483e1995e24a64bc75c0b58c7f9900e1f35690c9f7bbaadde89/r/balance (lcy)/56:18",
-      "rootCauseKey": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#4d8387f30c340483e1995e24a64bc75c0b58c7f9900e1f35690c9f7bbaadde89/r/balance (lcy)",
+      "rootCauseKey": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#4d8387f30c340483e1995e24a64bc75c0b58c7f9900e1f35690c9f7bbaadde89/var:r/balance (lcy)",
       "title": "FlowField read without prior CalcFields",
       "rootCause": "ReadBalanceArm reads Customer.Balance (LCY) (a FlowField) but never called CalcFields(Balance (LCY)) on R — the read returns the AL default (0 / empty), not the live value.",
       "severity": "medium",
@@ -149,12 +149,12 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "fd40bd13736d743b"
+      "fingerprint": "3a0ea752c0d8c1a7"
     },
     {
       "detector": "d22-flowfield-without-calcfields",
       "id": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#4d8387f30c340483e1995e24a64bc75c0b58c7f9900e1f35690c9f7bbaadde89/r/balance (lcy)/65:18",
-      "rootCauseKey": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#4d8387f30c340483e1995e24a64bc75c0b58c7f9900e1f35690c9f7bbaadde89/r/balance (lcy)",
+      "rootCauseKey": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#4d8387f30c340483e1995e24a64bc75c0b58c7f9900e1f35690c9f7bbaadde89/var:r/balance (lcy)",
       "title": "FlowField read without prior CalcFields",
       "rootCause": "ReadBalanceArm reads Vendor.Balance (LCY) (a FlowField) but never called CalcFields(Balance (LCY)) on R — the read returns the AL default (0 / empty), not the live value.",
       "severity": "medium",
@@ -207,12 +207,12 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "c618ecc83ea70c7e"
+      "fingerprint": "c1ab2f55eab218ef"
     },
     {
       "detector": "d22-flowfield-without-calcfields",
       "id": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#1c770c02d93c8675f81ecdca501bfa726e636597a58dc33f476dc3cb2b71d4eb/customer/balance (lcy)/9:18",
-      "rootCauseKey": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#1c770c02d93c8675f81ecdca501bfa726e636597a58dc33f476dc3cb2b71d4eb/customer/balance (lcy)",
+      "rootCauseKey": "d22/11111111-0000-0000-0000-00000000d220:Codeunit:50800#1c770c02d93c8675f81ecdca501bfa726e636597a58dc33f476dc3cb2b71d4eb/var:customer/balance (lcy)",
       "title": "FlowField read without prior CalcFields",
       "rootCause": "ReadFlowFieldWithoutCalc reads Customer.Balance (LCY) (a FlowField) but never called CalcFields(Balance (LCY)) on Customer — the read returns the AL default (0 / empty), not the live value.",
       "severity": "medium",
@@ -265,7 +265,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "b6ec729f708325e2"
+      "fingerprint": "23b1793ba34bd30e"
     }
   ]
 }

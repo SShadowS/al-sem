@@ -26,7 +26,7 @@
           "level": "likely"
         },
         "detector": "d8-commit-in-transaction",
-        "fingerprint": "dc5877f64fbaacd7",
+        "fingerprint": "dc4cbe875b8018ec",
         "fixHint": {
           "description": "Remove the Commit, or restructure so the surrounding transaction completes (returns control to its caller) before this code runs.",
           "safety": "low"
@@ -60,7 +60,7 @@
           "level": "possible"
         },
         "detector": "d9-transaction-span-summary",
-        "fingerprint": "9bef4dcd57f24bdd",
+        "fingerprint": "7b97900aa0eac619",
         "fixHint": {
           "description": "If the span includes operations that are logically independent, split them into separate transactions with their own Commit boundaries.",
           "safety": "low"
