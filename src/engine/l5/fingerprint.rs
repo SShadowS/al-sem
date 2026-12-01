@@ -387,8 +387,8 @@ fn object_type_key(o: &ModelObject) -> String {
     format!("{}/{}", o.object_type, o.object_key)
 }
 
-/// The fingerprint scheme this build mints (ENG-28's site keys + ENG-154's table rule + ENG-53a's
-/// ids). Every place a user keeps a fingerprint carries it: the baseline file's
+/// The fingerprint scheme this build mints (ENG-28's site keys + ENG-154's table rule). Every
+/// place a user keeps a fingerprint carries it: the baseline file's
 /// `fingerprintScheme`, the analyze and policy JSON envelopes, and the SARIF `fingerprints` key.
 /// A reader refuses fingerprints of another scheme instead of silently matching nothing.
 pub const FINGERPRINT_SCHEME: &str = "al-sem/v2";
