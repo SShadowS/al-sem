@@ -1,0 +1,1493 @@
+{
+  "assumptions": [
+    "raise sites are resolved calls, plus calls that may bind the publisher (resolution ambiguous-overload or interface-dispatch); a call the resolver could not resolve at all names no publisher and is not a row",
+    "conditions are as written, not evaluated",
+    "otherExitsBefore counts by position",
+    "testedAfterCall true does not check that the actual is not reassigned between the call and the test",
+    "testedAfterCall reads by position: a test later in the text counts (also one in the other branch of an if), and a loop around the call counts only its own condition"
+  ],
+  "dependencies": {
+    "apps": [],
+    "mode": "singleApp"
+  },
+  "diagnostics": [],
+  "rows": [
+    {
+      "publisher": {
+        "event": "OnIface",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50257/event/oniface",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Impl\"::OnIface",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50257#c31528592b2e9cef19354791435918d725ab00995de74f496b34e6c50db2eae4",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 297
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": null,
+        "parametersUnknown": "an interface dispatch: this publisher is one of its implementations",
+        "primary": true,
+        "publisherArmLine": null,
+        "resolution": "interface-dispatch",
+        "routine": "Codeunit \"EC Caller\"::UseIface",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50255#50c43d63e331d4779a527bfeb3cef694684e8abece3d6a3ef2b07130fd77e0d3"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnAfterPost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onafterpost",
+        "globalVarAccess": false,
+        "includeSender": true,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnAfterPost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#930d174556ba54031b328158a4a7482ec11ff81671431fcddd8a1eff689093ed",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 17,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 58
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [
+          {
+            "arm": null,
+            "construct": "if",
+            "kind": "exit",
+            "line": 47,
+            "mustBe": false,
+            "text": "Doc.\"No.\" = ''"
+          },
+          {
+            "arm": null,
+            "construct": "if",
+            "kind": "exit",
+            "line": 54,
+            "mustBe": false,
+            "text": "IsHandled"
+          },
+          {
+            "arm": "Doc.Status::Open",
+            "construct": "case",
+            "kind": "case-arm",
+            "line": 56,
+            "mustBe": null,
+            "text": "Doc.Status"
+          }
+        ],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 1,
+        "parameters": [
+          {
+            "argument": "'open'",
+            "argumentKind": "string_literal",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Name",
+            "testedAfterCall": null,
+            "type": "Text",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 10,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::Post",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#76075af748f261e9c8858033a84ef03d534475cf53b1d6108c38b87bff4954ab"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnAfterPost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onafterpost",
+        "globalVarAccess": false,
+        "includeSender": true,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnAfterPost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#930d174556ba54031b328158a4a7482ec11ff81671431fcddd8a1eff689093ed",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 13,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 126
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [
+          {
+            "arm": null,
+            "construct": "if",
+            "kind": "then",
+            "line": 125,
+            "mustBe": true,
+            "text": "1 = 1"
+          }
+        ],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "'a'",
+            "argumentKind": "string_literal",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Name",
+            "testedAfterCall": null,
+            "type": "Text",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 10,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::Armed",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#6c0770b817e8c75f08e11d6d43ac6d2cf49f35cf5cf71c91371237f5e1a3377a"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnAfterPost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onafterpost",
+        "globalVarAccess": false,
+        "includeSender": true,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnAfterPost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#930d174556ba54031b328158a4a7482ec11ff81671431fcddd8a1eff689093ed",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 13,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 132
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [
+          {
+            "arm": null,
+            "construct": "if",
+            "kind": "then",
+            "line": 131,
+            "mustBe": true,
+            "text": "2 = 2"
+          }
+        ],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "'b'",
+            "argumentKind": "string_literal",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Name",
+            "testedAfterCall": null,
+            "type": "Text",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 10,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::Armed",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#6c0770b817e8c75f08e11d6d43ac6d2cf49f35cf5cf71c91371237f5e1a3377a"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnAfterPost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onafterpost",
+        "globalVarAccess": false,
+        "includeSender": true,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnAfterPost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#930d174556ba54031b328158a4a7482ec11ff81671431fcddd8a1eff689093ed",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 13,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 231
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [
+          {
+            "arm": null,
+            "construct": "if",
+            "kind": "else",
+            "line": 228,
+            "mustBe": false,
+            "text": "Doc.Amount > 0"
+          }
+        ],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "'else'",
+            "argumentKind": "string_literal",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Name",
+            "testedAfterCall": null,
+            "type": "Text",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 10,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::ElseArm",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#500ea88fd6915120422f6fd169aa2787d55c783e1ed34494832718d3e276cb1e"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnAfterPost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onafterpost",
+        "globalVarAccess": false,
+        "includeSender": true,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnAfterPost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#930d174556ba54031b328158a4a7482ec11ff81671431fcddd8a1eff689093ed",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 17,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 240
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [
+          {
+            "arm": null,
+            "construct": "case",
+            "kind": "case-else",
+            "line": 236,
+            "mustBe": null,
+            "text": "Doc.Status"
+          }
+        ],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "'case-else'",
+            "argumentKind": "string_literal",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Name",
+            "testedAfterCall": null,
+            "type": "Text",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 10,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::CaseElse",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#b1d02578c1066e74b11b0a1201af92b6b60d4f396b013792f3f237dc05b5174c"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnAfterPost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onafterpost",
+        "globalVarAccess": false,
+        "includeSender": true,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnAfterPost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#930d174556ba54031b328158a4a7482ec11ff81671431fcddd8a1eff689093ed",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 262
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc.\"No.\"",
+            "argumentKind": "member_expression",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Name",
+            "testedAfterCall": null,
+            "type": "Text",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 10,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::Arguments",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#c3e7446aeb3ea3243ba12cef06675302a09a7b8896c8cb37e206ff64c076a5c3"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnAfterPost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onafterpost",
+        "globalVarAccess": false,
+        "includeSender": true,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnAfterPost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#930d174556ba54031b328158a4a7482ec11ff81671431fcddd8a1eff689093ed",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 268
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "N",
+            "argumentKind": "identifier",
+            "callerParameter": true,
+            "callerParameterVar": false,
+            "name": "Name",
+            "testedAfterCall": null,
+            "type": "Text",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 10,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::ByValue",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#f297fd4b9642ee98293426eeff4fbf5208f8150442e426c924e639aa17f9795e"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnAfterPost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onafterpost",
+        "globalVarAccess": false,
+        "includeSender": true,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnAfterPost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#930d174556ba54031b328158a4a7482ec11ff81671431fcddd8a1eff689093ed",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 292
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "'member'",
+            "argumentKind": "string_literal",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Name",
+            "testedAfterCall": null,
+            "type": "Text",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 10,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Caller\"::Run",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50255#234129ee000c7de20fad2dc35dbe5676a8ba94802c5c0d9c411bf712350377a6"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 13,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 53
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [
+          {
+            "arm": null,
+            "construct": "if",
+            "kind": "exit",
+            "line": 47,
+            "mustBe": false,
+            "text": "Doc.\"No.\" = ''"
+          },
+          {
+            "arm": null,
+            "construct": "if",
+            "kind": "then",
+            "line": 52,
+            "mustBe": true,
+            "text": "Doc.Amount > 0"
+          }
+        ],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 1,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": true,
+            "callerParameterVar": true,
+            "name": "Rec",
+            "testedAfterCall": null,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "IsHandled",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": true,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "Doc.Amount",
+            "argumentKind": "member_expression",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::Post",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#76075af748f261e9c8858033a84ef03d534475cf53b1d6108c38b87bff4954ab"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 13,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 68
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [
+          {
+            "arm": null,
+            "construct": "repeat",
+            "kind": "continuation",
+            "line": 67,
+            "mustBe": null,
+            "text": "Done"
+          }
+        ],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "Done",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": true,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "1",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::Loop",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#1669cca77a0e1d2fb7e11ba2486ca35404514a505bfc7de706920cf2cd5cda0a"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 77
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "H",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": false,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "2",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::NotTested",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#bac304b220bcb75fcd781d9d1e437dc455fcb03b5ce83874db21eb5dde92b71a"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 88
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [
+          {
+            "arm": null,
+            "construct": "if",
+            "kind": "exit",
+            "line": 86,
+            "mustBe": false,
+            "text": "H"
+          }
+        ],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "H",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": false,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "5",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::ReadBefore",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#3940a07f982fe8a1c7a889af78b0a2d399ea8561247c3f07060496c8cf27defc"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 97
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "H",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": true,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "3",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::ExitWith",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#f56a400ea03cd4591a755c781405b9e677143ef62c09c64a6abe415f9327a23f"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 106
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "H",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": null,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "4",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::Unknown",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#418ed48a0dfc0c6fd31963fee2e14726c022c59bb6968dc814e1b2042abe5e59"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 185
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "H",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": null,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "6",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::ReadsInUnknown",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#f2213088aa9370528904abe8a81a16ad38d03ea8d31578c723990ea04dc4caab"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 195
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "H",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": null,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "7",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::ReadsInCallArg",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#48c9009d677b521c04d43bb79bde8d8c4a5ac063fc81c553b609f7c3100e5ab1"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 207
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "H",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": false,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "8",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::OtherInUnknown",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#6ea05ba9b5de7e64130a30d7a5793e25ec129347c65e6a732abcd9f135f77df2"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 218
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "\"Is-Handled\"",
+            "argumentKind": "quoted_identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": null,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "9",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::QuotedActual",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#aa1a3ffe0d3ed492e99fe128df6c448c12672de2317dd4b4ee7aaed06ecd9807"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 221
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "\"Is Handled\"",
+            "argumentKind": "quoted_identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": true,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "10",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::QuotedActual",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#aa1a3ffe0d3ed492e99fe128df6c448c12672de2317dd4b4ee7aaed06ecd9807"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnBeforePost",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onbeforepost",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnBeforePost",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4da30c00decb5b84906ded458d0a8ffbc76c6781d2034913f76ac5e92f9c5cc9",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 13,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 256
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [
+          {
+            "arm": null,
+            "construct": "while",
+            "kind": "loop-entry",
+            "line": 253,
+            "mustBe": null,
+            "text": "not H"
+          }
+        ],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 1,
+        "parameters": [
+          {
+            "argument": "Doc",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Rec",
+            "testedAfterCall": false,
+            "type": "Record \"EC Doc\"",
+            "var": true
+          },
+          {
+            "argument": "H",
+            "argumentKind": "identifier",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "IsHandled",
+            "testedAfterCall": true,
+            "type": "Boolean",
+            "var": true
+          },
+          {
+            "argument": "11",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "Amount",
+            "testedAfterCall": null,
+            "type": "Decimal",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 5,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::WhileAround",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#fae17cc1589ec977d4f3b63be68508b5ac18a864d61cc251ee58bc418eac1abf"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnCountArms",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/oncountarms",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnCountArms",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#05f52b250512e6a243150561972c49014757063ac096a40e2f8a9bb4beddc5dd",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 163
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "1",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "A",
+            "testedAfterCall": null,
+            "type": "Integer",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 138,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::CountArms",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#9cc04bedf07c4212816980354d9550a1387b23118ea0a7543b282bdd7a072025"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnCountArms",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/oncountarms",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnCountArms",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#05f52b250512e6a243150561972c49014757063ac096a40e2f8a9bb4beddc5dd",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 168
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "1",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "A",
+            "testedAfterCall": null,
+            "type": "Integer",
+            "var": false
+          },
+          {
+            "argument": "2",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "B",
+            "testedAfterCall": null,
+            "type": "Integer",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 143,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::CountArms",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#9cc04bedf07c4212816980354d9550a1387b23118ea0a7543b282bdd7a072025"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnNeverRaised",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onneverraised",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnNeverRaised",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#203fddad2958d0abe13753ebe4c4caa15a4040055ff23dd2cf9dda47c5d9bfb0",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": null
+    },
+    {
+      "publisher": {
+        "event": "OnSplit",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onsplit",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnSplit",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#819e514f9a70563a196bcbd8727b18201854ff84aff3481560e63d34c88438ae",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 118
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "1",
+            "argumentKind": "integer",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "A",
+            "testedAfterCall": null,
+            "type": "Integer",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 21,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::Split",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#3e956417cc3d13c496fd2ccdd905247a0d5c491e720c1dada1d1e72708701bc9"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnSplit",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onsplit",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnSplit",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#819e514f9a70563a196bcbd8727b18201854ff84aff3481560e63d34c88438ae",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 263
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": [
+          {
+            "argument": "Doc.Status::Open",
+            "argumentKind": "qualified_enum_value",
+            "callerParameter": false,
+            "callerParameterVar": null,
+            "name": "A",
+            "testedAfterCall": null,
+            "type": "Integer",
+            "var": false
+          }
+        ],
+        "parametersUnknown": null,
+        "primary": true,
+        "publisherArmLine": 21,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::Arguments",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#c3e7446aeb3ea3243ba12cef06675302a09a7b8896c8cb37e206ff64c076a5c3"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnSplitDiff",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onsplitdiff",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnSplitDiff",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#94ede9f7be788b123d6f4dbd7e37c792bbb26022b35f8b620094a9b2cd2ebfce",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 119
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": null,
+        "parametersUnknown": "two declarations of the publisher (#if arms or overloads) take these arguments with different parameters",
+        "primary": true,
+        "publisherArmLine": null,
+        "resolution": "exact",
+        "routine": "Codeunit \"EC Pub\"::Split",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#3e956417cc3d13c496fd2ccdd905247a0d5c491e720c1dada1d1e72708701bc9"
+      }
+    },
+    {
+      "publisher": {
+        "event": "OnVarArms",
+        "eventId": "11111111-0000-0000-0000-000000000254/Codeunit/50254/event/onvararms",
+        "globalVarAccess": false,
+        "includeSender": false,
+        "kind": "integration",
+        "routine": "Codeunit \"EC Pub\"::OnVarArms",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#eb2a23de5758b3692895d894be48dd9ad6aded49f0729606de4ec424493690ce",
+        "subscribers": 0,
+        "subscribersConditional": 0
+      },
+      "raiseSite": {
+        "anchor": {
+          "column": 9,
+          "file": "ws:src/Pub.Codeunit.al",
+          "line": 176
+        },
+        "app": "11111111-0000-0000-0000-000000000254",
+        "conditions": [],
+        "conditionsUnknown": null,
+        "otherExitsBefore": 0,
+        "parameters": null,
+        "parametersUnknown": "an ambiguous call: the resolver could not bind it to one declaration",
+        "primary": true,
+        "publisherArmLine": null,
+        "resolution": "ambiguous-overload",
+        "routine": "Codeunit \"EC Pub\"::VarArms",
+        "stableId": "11111111-0000-0000-0000-000000000254:Codeunit:50254#4b7efdb13288fe9985912b318892b44b39de6593c9e172659823b86d72d0b1ee"
+      }
+    }
+  ],
+  "schema": "al-sem.events-contract/1",
+  "summary": {
+    "dependencyEventsRaised": [],
+    "neverRaised": 1,
+    "publishers": 8,
+    "raiseSites": 27
+  }
+}

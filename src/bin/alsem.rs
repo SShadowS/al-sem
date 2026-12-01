@@ -978,7 +978,9 @@ struct EventsContractCli {
     out: Option<String>,
 
     /// Analyse the workspace alone. The default loads the dependency code it
-    /// demands, so raise sites in it are seen too.
+    /// demands, so the dependency events the workspace raises are resolved and
+    /// named in the summary; the rows are the same (dependency code cannot call
+    /// a workspace publisher).
     #[arg(long = "single-app", default_value_t = false)]
     single_app: bool,
 

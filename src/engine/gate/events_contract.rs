@@ -3,9 +3,13 @@
 //! around the raise, and the parameters passed. The facts are
 //! [`crate::engine::l5::event_contract`]'s; this module is the batch job and the envelope.
 //!
-//! Cross-app by default (the dependency code the workspace demands is loaded, so a workspace
-//! publisher raised from it is seen); `--single-app` the workspace alone.
+//! Cross-app by default: the exact rows are the same as `--single-app`'s (dependency code cannot
+//! name a workspace publisher; it can reach one only through an interface the publisher
+//! implements, an `interface-dispatch` row only this mode sees), and the dependency events the
+//! workspace raises are named in the summary. `--single-app` reads the workspace alone, so a
+//! dependency publisher it calls is not resolved there.
 
+use al_syntax::IdentifierFoldExt;
 use serde_json::json;
 
 use crate::engine::batch::job::{
@@ -67,14 +71,9 @@ impl Job for EventsContractJob<'_> {
         let view = cx.view();
         let model = view.model();
         let deps = view.target().dependencies();
-        // The resolved cone over the model's calls and events: the raise sites' one rule
-        // (`raise_sites`) reads its typed edges, as d43 does.
-        let rel = crate::engine::l4::exec_relation::ExecRelation::new(
-            &model.workspace,
-            &model.calls.edges,
-            &[],
-            &model.events.graph,
-        );
+        // The view's own exec relation (cross-app: the base's, built once with it; r1 P2-1): the
+        // raise sites' one rule (`raise_sites`) reads its typed edges, as d43 does.
+        let rel = crate::engine::session::relation_of(view.target());
         let c = contract(model, rel.cone_shared(), &self.req.events);
         let unknown: Vec<&String> = self
             .req
@@ -83,10 +82,12 @@ impl Job for EventsContractJob<'_> {
             .filter(|f| {
                 !c.publishers
                     .iter()
-                    .any(|p| &&p.event_id == f || p.event_name.eq_ignore_ascii_case(f))
+                    .any(|p| &&p.event_id == f || p.event_name.eq_fold_identifier(f))
             })
             .collect();
-        let exit = u8::from(!self.req.events.is_empty() && c.publishers.is_empty()) * 2;
+        // r2 P3-6: any `--event` that names no workspace publisher is exit 2 (its diagnostic is
+        // printed), also next to one that matched.
+        let exit = u8::from(!unknown.is_empty()) * 2;
         let text = if self.req.format == "json" {
             let mut doc = json!({
                 "schema": "al-sem.events-contract/1",

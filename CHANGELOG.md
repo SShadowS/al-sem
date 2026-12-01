@@ -78,24 +78,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `quoted_identifier`, `string_literal`, `integer`, …). For a `var` parameter, `testedAfterCall`:
   whether the raiser reads the actual after the call (a later condition, `until` or `exit` value,
   or the condition of a loop around the call), from the statement tree, so a quoted name and
-  `exit(IsHandled)` count; `null` when it cannot tell (the actual is read inside a call). The
-  IsHandled-style contract, by structure, not by the parameter's name. What an IsHandled exit
-  skips is ENG-166 (phase 2).
+  `exit(IsHandled)` count; `null` when it cannot tell (the actual is read where the condition is
+  not modelled, e.g. inside a call or next to `xor`/`mod`, and the text names it). Also
+  `callerParameter`/`callerParameterVar`: the actual is the raiser's own (`var`) parameter, so
+  what a subscriber sets flows on to the raiser's caller. The IsHandled-style contract, by
+  structure, not by the parameter's name. What an IsHandled exit skips is ENG-166 (phase 2).
+- **Publisher `#if` arms and overloads**: declarations of one event id are one row set; an exact
+  raise reads the declaration the resolver bound, otherwise the one with its argument count;
+  declarations of one count that differ in a name, type or `var` leave the parameters unknown
+  rather than guess. An `[IntegrationEvent]` publisher can implement an interface method (alc
+  18.0.41 compiles it), so a dispatch through that interface is an `interface-dispatch` row.
+- **Inexact raises are rows**: a call the resolver could not bind to one declaration
+  (`resolution: "ambiguous-overload"`, e.g. two `#if` arms of one arity) or an interface dispatch
+  with the publisher among its implementations (`"interface-dispatch"`) is a row with its
+  conditions and unknown parameters, so such a publisher is never reported "never raised".
 - **One owner of "raise sites"**: `engine::l5::raise_sites`, the rule d43 used (exact, resolved
   calls into a publisher; the caller's `#if` arm row); d43 now reads it there (its goldens are
-  unchanged). ENG-255, TLS-154 and ENG-166 will read it too.
+  unchanged). ENG-255, TLS-154 and ENG-166 will read it too. The command reads the view's own exec
+  relation (cross-app: the base's), the one d43 reads.
 - **Statement tree**: `FlowFact::Loop` gains `until` (a `repeat`'s condition as an expression) and
-  a new `FlowFact::ExitValue` carries an `exit(value)`; in memory only (no output moves), and
-  `prove`'s `repeat` guard text is unchanged (pinned).
+  a new `FlowFact::ExitValue` carries an `exit(value)`. No command's output moves;
+  `tests/ir-l2-goldens/l2_features.snapshot` re-hashes the 172 routines with an `exit(value)` or a
+  loop (191 lines: overloads share a key; it hashes the in-memory form, which now carries the
+  facts). `prove`'s `repeat` guard text
+  is unchanged (pinned).
 - **Scope**: workspace publishers only; the model holds only the dependency code the workspace
-  demands, so "never raised" would not be honest for a dependency's event. Dependency events the
-  workspace raises are counted in the summary. Interface dispatch and unresolved calls are not
-  raises (stated in the output's assumptions).
-- **Tests**: `cli_events_contract` (conditions with exits and `mustBe`, a nested exit counted and
-  a listed one not, case arm values, `testedAfterCall` true/false/null with `until`, `exit(H)`
-  and `Check(H)`, never raised, a member raise from another object, `#if` arms of a caller and a
-  split publisher, the human form), `event_contract::tests::conditions_unknown_is_not_none`, and
-  the `repeat` guard text in `prove_slice_tests`. Each correctness guard has a red proof.
+  demands, so "never raised" would not be honest for a dependency's event. The default
+  (cross-app) mode gives the same exact rows as `--single-app` (dependency code cannot name a
+  workspace publisher; it can only reach one through an interface the publisher implements, an
+  `interface-dispatch` row only that mode sees) and also names the dependency events the
+  workspace raises, with their workspace raise sites, in the summary.
+- **Envelope**: as `events table`'s (`schema`, `dependencies`, `diagnostics`); no version or time,
+  so the output is deterministic and `--deterministic` is accepted for symmetry only.
+- **Tests**: `cli_events_contract` (conditions with exits and `mustBe`, `else`, `case else`, loop
+  conditions with their construct, a nested exit counted, a listed one not, `break`/`continue`
+  only inside an enclosing loop; `testedAfterCall` true/false/null for `if`, `until`, `while`,
+  `exit(H)`, `Check(H)`, `xor`, quoted names, a read before the call; caller parameters; the
+  event attribute's flags; never raised; a member raise; `#if` arms of a caller and of
+  publishers (by name, by count, by `var`); an interface dispatch; `--event` by name and id and
+  exit code 2, also beside a match; the default mode with a dependency event; the JSON and human
+  goldens), `event_contract::tests` (no tree, the call not in the tree, parameters by argument
+  count and by the bound declaration, the attribute flags' null rules, the name tokens), and the
+  `repeat` guard text
+  in `prove_slice_tests`. Each correctness guard has a red proof (ENG-254 notes).
 
 ### Changed (ENG-251: a `prove` "unknown" leads with its blockers and never reads as "nothing found")
 

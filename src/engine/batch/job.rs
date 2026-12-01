@@ -91,7 +91,7 @@ pub struct ViewNeeds {
     pub sited: bool,
     /// Each routine's guard arms (`ModelRoutine::site_guards`: the enclosing
     /// conditions of its sites, agent-tasks design §9.4), built at assembly
-    /// from the IR. Only `alsem prove` with a filter sets it. Out of
+    /// from the IR. `alsem prove` with a filter and `alsem events contract` set it. Out of
     /// [`ViewKey`] for the same reason as `rules`.
     pub site_guards: bool,
     /// The per-table event inventory (`ProgramEvents::tables`, ENG-167),

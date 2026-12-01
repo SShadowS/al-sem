@@ -11,7 +11,7 @@
 //!   dependency events the workspace raises are counted in the summary instead.
 //! - **Conditions**: the enclosing ones from the caller row's site guards (`case` arm values, the
 //!   guard text up to 120 characters) and the earlier `if C then exit/Error` from the statement tree
-//!   ([`guards_of`]'s `Exit`), merged in source order. `null` with a reason when the tree is missing
+//!   ([`guards_of`]'s `Exit`, its text up to 80 characters), merged in source order. `null` with a reason when the tree is missing
 //!   or the call is not in it; `[]` only when the walk found the call with nothing around it.
 //!   `otherExitsBefore` counts the other leaving statements before the call (by position).
 //! - **Parameters**: matched against the publisher arm whose parameter count equals the call's
@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use al_syntax::IdentifierFoldExt;
 use serde_json::{Value, json};
 
 use crate::engine::l5::literal_reach::{GuardKind as FlowGuardKind, guards_of};
@@ -34,14 +35,18 @@ use crate::program::body::features::{FlowExpr, FlowFact, PCFNNode, PCallSite};
 use crate::program::body::site_guards::GuardKind as ArmKind;
 use crate::program::model::events::EventSymbol;
 use crate::program::model::projection::ArmRows;
+use crate::program::model::taxonomy::Resolution;
 use crate::program::model::workspace::{Model, ModelParameter, ModelRoutine};
 
 /// One condition around a raise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Condition {
-    /// `then`, `else`, `case-arm`, `case-else`, `while`, `repeat`, `for`, `foreach`, or `exit`
-    /// (an earlier `if C then exit;`).
+    /// What the condition is to the raise: `then`, `else`, `case-arm`, `case-else`, `loop-entry`
+    /// (`while`/`for`/`foreach`), `continuation` (`repeat … until`), or `exit` (an earlier
+    /// `if C then exit;`).
     pub kind: &'static str,
+    /// The statement it belongs to: `if`, `case`, `while`, `repeat`, `for` or `foreach`.
+    pub construct: &'static str,
     /// The condition as written (the case scrutinee for an arm).
     pub text: String,
     /// A `case` arm's values.
@@ -78,6 +83,12 @@ pub struct Param {
     /// For a `var` parameter: whether the caller reads the actual after the call; `None` when it
     /// cannot tell (or the parameter is not `var`).
     pub tested_after_call: Option<bool>,
+    /// The actual is one of the caller's own parameters (design R1): what a subscriber sets then
+    /// flows on to the caller's caller when that parameter is `var`, so `testedAfterCall: false`
+    /// does not mean the value is ignored.
+    pub caller_parameter: bool,
+    /// Whether that caller parameter is `var`; `None` when the actual is not one.
+    pub caller_parameter_var: Option<bool>,
 }
 
 /// The parameters of one raise, or why they are unknown.
@@ -97,12 +108,21 @@ pub struct SiteRow {
     pub caller_stable_id: String,
     pub caller_display: String,
     pub caller_primary: bool,
+    /// The caller's app (its GUID).
+    pub app: String,
     pub file: String,
     /// 1-based.
     pub line: u32,
     pub column: u32,
     pub conditions: Conditions,
     pub params: Params,
+    /// `exact` (a resolved call, [`raise_sites`]'s rule), `ambiguous-overload` (a call the
+    /// resolver could not bind to one declaration, with this publisher among its candidates) or
+    /// `interface-dispatch` (this publisher among the implementations). r1 P2-3: a publisher with
+    /// only such rows is not "never raised".
+    ///
+    /// [`raise_sites`]: crate::engine::l5::raise_sites::raise_sites
+    pub resolution: &'static str,
 }
 
 /// One publisher and its raise sites.
@@ -115,7 +135,42 @@ pub struct PublisherBlock {
     pub publisher_display: String,
     pub subscribers: usize,
     pub subscribers_conditional: usize,
+    /// The event attribute's `IncludeSender` (its first argument); `None` when the attribute or
+    /// argument is missing, conditional (`#if`), or the arms disagree.
+    pub include_sender: Option<bool>,
+    /// An `[IntegrationEvent]`'s `GlobalVarAccess` (its second argument); `None` otherwise, as
+    /// for `include_sender`.
+    pub global_var_access: Option<bool>,
     pub sites: Vec<SiteRow>,
+}
+
+/// The publisher arms' event attribute argument `ix` (0: IncludeSender, 1: GlobalVarAccess, the
+/// latter for `IntegrationEvent` only), when every arm states the same value.
+fn event_flag(arms: &[&ModelRoutine], ix: usize) -> Option<bool> {
+    let mut out: Option<bool> = None;
+    for r in arms {
+        let a = r.attributes_parsed.iter().find(|a| {
+            ["IntegrationEvent", "BusinessEvent", "InternalEvent"]
+                .iter()
+                .any(|n| a.name.eq_fold_identifier(n))
+        })?;
+        if !a.in_every_build() || (ix == 1 && !a.name.eq_fold_identifier("IntegrationEvent")) {
+            return None;
+        }
+        let t = a.args.get(ix)?.text.trim();
+        let v = if t.eq_fold_identifier("true") {
+            true
+        } else if t.eq_fold_identifier("false") {
+            false
+        } else {
+            return None;
+        };
+        if out.is_some_and(|o| o != v) {
+            return None;
+        }
+        out = Some(v);
+    }
+    out
 }
 
 /// The whole report's facts.
@@ -152,8 +207,57 @@ pub fn contract(
         filter.is_empty()
             || filter
                 .iter()
-                .any(|f| f == &e.id || f.eq_ignore_ascii_case(&e.event_name))
+                .any(|f| f == &e.id || f.eq_fold_identifier(&e.event_name))
     };
+    // Indexes built once (r2 P2-1: the per-publisher loop scanned every edge, symbol, routine,
+    // call and cone edge for each publisher).
+    let mut edges_by_event: HashMap<&str, Vec<&crate::program::model::events::EventEdge>> =
+        HashMap::new();
+    for x in &graph.edges {
+        edges_by_event
+            .entry(x.event_id.as_str())
+            .or_default()
+            .push(x);
+    }
+    let mut arm_ids_by_event: HashMap<&str, std::collections::BTreeSet<&str>> = HashMap::new();
+    for x in &graph.events {
+        if let Some(id) = x.publisher_routine_id.as_deref() {
+            arm_ids_by_event
+                .entry(x.id.as_str())
+                .or_default()
+                .insert(id);
+        }
+    }
+    let mut rows_by_id: HashMap<&str, Vec<&ModelRoutine>> = HashMap::new();
+    for r in routines {
+        rows_by_id.entry(r.id.as_str()).or_default().push(r);
+    }
+    // Calls that may reach a routine without being bound to it alone: an ambiguous call by each of
+    // its candidates, an interface dispatch by each implementation.
+    let mut inexact_by_target: HashMap<&str, Vec<(&str, &str, &'static str)>> = HashMap::new();
+    for ce in &model.calls.edges {
+        if ce.resolution == Resolution::Ambiguous {
+            for c in ce.candidates.iter().flatten() {
+                inexact_by_target.entry(c.as_str()).or_default().push((
+                    ce.from.as_str(),
+                    ce.callsite_id.as_str(),
+                    "ambiguous-overload",
+                ));
+            }
+        }
+    }
+    for te in cone {
+        if te.kind == "interface-dispatch"
+            && let (Some(to), Some(cs)) = (te.to.as_deref(), te.callsite_id.as_deref())
+        {
+            inexact_by_target.entry(to).or_default().push((
+                te.from.as_str(),
+                cs,
+                "interface-dispatch",
+            ));
+        }
+    }
+    let no_ids = std::collections::BTreeSet::new();
     let mut out = Contract::default();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut dep_raised: BTreeMap<(String, String), usize> = BTreeMap::new();
@@ -179,28 +283,45 @@ pub fn contract(
                 *dep_raised
                     .entry((
                         e.event_name.clone(),
-                        names.display_with(stable, false).unwrap_or_default(),
+                        // r1 P3-8: the stable id, never `""`, when there is no display.
+                        names
+                            .display_with(stable, false)
+                            .unwrap_or_else(|| stable.clone()),
                     ))
                     .or_default() += from_ws;
             }
             continue;
         }
-        let edges: Vec<_> = graph.edges.iter().filter(|x| x.event_id == e.id).collect();
-        let arms: Vec<&ModelRoutine> = e
-            .publisher_routine_id
-            .as_deref()
-            .map(|id| routines.iter().filter(|r| r.id == id).collect())
-            .unwrap_or_default();
+        let edges: &[&crate::program::model::events::EventEdge] =
+            edges_by_event.get(e.id.as_str()).map_or(&[], Vec::as_slice);
+        // Every symbol of this event id (r1 P1-1): `#if` arms that differ in a parameter type, `var`
+        // or count have their own routine ids under the one event id.
+        let arm_ids = arm_ids_by_event.get(e.id.as_str()).unwrap_or(&no_ids);
+        let arms: Vec<&ModelRoutine> = arm_ids
+            .iter()
+            .flat_map(|id| rows_by_id.get(id).into_iter().flatten().copied())
+            .collect();
+        let mut display = names
+            .display_with(stable, false)
+            .unwrap_or_else(|| stable.clone());
+        // r2 P3-3: declarations with different signatures share the block, so it is named without
+        // the first one's signature (`OnX`, not `OnX(Integer)`).
+        if arm_ids.len() > 1
+            && display.ends_with(')')
+            && let Some(i) = display.rfind('(')
+        {
+            display.truncate(i);
+        }
         let mut block = PublisherBlock {
             event_id: e.id.clone(),
             event_name: e.event_name.clone(),
             event_kind: e.event_kind.clone(),
             publisher_stable_id: stable.clone(),
-            publisher_display: names
-                .display_with(stable, false)
-                .unwrap_or_else(|| stable.clone()),
+            publisher_display: display,
             subscribers: edges.len(),
             subscribers_conditional: edges.iter().filter(|x| x.conditional).count(),
+            include_sender: event_flag(&arms, 0),
+            global_var_access: event_flag(&arms, 1),
             sites: Vec::new(),
         };
         for s in event_sites {
@@ -211,13 +332,58 @@ pub fn contract(
                     .display_with(&s.caller.stable_routine_id, false)
                     .unwrap_or_else(|| s.caller.stable_routine_id.clone()),
                 caller_primary: names.is_primary(&s.caller.stable_routine_id),
+                app: s.caller.app_guid.clone(),
                 file: a.source_unit_id.to_string(),
                 line: a.start_line + 1,
                 column: a.start_column + 1,
                 conditions: conditions(s.caller, s.call_site),
-                params: params(&arms, s.caller, s.call_site),
+                params: params(&arms, Some(s.publisher), s.caller, s.call_site),
+                resolution: "exact",
             });
         }
+        // The raises the resolver could not bind to this publisher alone (r1 P2-3), each a row
+        // whose parameters are not guessed: an ambiguous call with one of its declarations among
+        // the candidates (two `#if` arms of one arity, overloads), and an interface dispatch with
+        // it among the implementations.
+        let inexact: std::collections::BTreeSet<(&str, &str, &'static str)> = arm_ids
+            .iter()
+            .flat_map(|id| inexact_by_target.get(id).into_iter().flatten().copied())
+            .collect();
+        for (from, callsite_id, resolution) in inexact {
+            let Some(caller) = routine_by_id
+                .get(from)
+                .copied()
+                .map(|r| arm_rows.row_for(from, callsite_id, r))
+            else {
+                continue;
+            };
+            let Some(cs) = caller.call_sites.iter().find(|c| c.id == callsite_id) else {
+                continue;
+            };
+            let a = &cs.source_anchor;
+            block.sites.push(SiteRow {
+                caller_stable_id: caller.stable_routine_id.clone(),
+                caller_display: names
+                    .display_with(&caller.stable_routine_id, false)
+                    .unwrap_or_else(|| caller.stable_routine_id.clone()),
+                caller_primary: names.is_primary(&caller.stable_routine_id),
+                app: caller.app_guid.clone(),
+                file: a.source_unit_id.to_string(),
+                line: a.start_line + 1,
+                column: a.start_column + 1,
+                conditions: conditions(caller, cs),
+                params: Params::Unknown(if resolution == "interface-dispatch" {
+                    "an interface dispatch: this publisher is one of its implementations"
+                } else {
+                    "an ambiguous call: the resolver could not bind it to one declaration"
+                }),
+                resolution,
+            });
+        }
+        // Rows in source order (r1 P3-3), not by internal id.
+        block
+            .sites
+            .sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
         out.publishers.push(block);
     }
     out.publishers.sort_by(|a, b| {
@@ -248,6 +414,7 @@ pub fn conditions(caller: &ModelRoutine, cs: &PCallSite) -> Conditions {
         .into_iter()
         .map(|g| Condition {
             kind: g.kind.role(),
+            construct: g.kind.construct(),
             text: g.text.to_string(),
             arm: g.arm.as_deref().map(str::to_string),
             line: g.line + 1,
@@ -268,6 +435,7 @@ pub fn conditions(caller: &ModelRoutine, cs: &PCallSite) -> Conditions {
         let (line, col) = n.source_range.map_or((0, 0), |r| (r.0, r.1));
         list.push(Condition {
             kind: "exit",
+            construct: "if",
             text: match n.flow.as_deref() {
                 Some(FlowFact::Cond { text, .. }) => text.to_string(),
                 _ => String::new(),
@@ -325,20 +493,47 @@ fn other_exits_before(tree: &PCFNNode, site: (u32, u32), listed: &[&PCFNNode]) -
 
 /// The parameters of `cs`, a raise of the publisher whose rows (`#if` arms) are `arms`.
 #[must_use]
-pub fn params(arms: &[&ModelRoutine], caller: &ModelRoutine, cs: &PCallSite) -> Params {
+pub fn params(
+    arms: &[&ModelRoutine],
+    bound: Option<&ModelRoutine>,
+    caller: &ModelRoutine,
+    cs: &PCallSite,
+) -> Params {
     let n = cs.argument_texts.len();
-    let fitting: Vec<&&ModelRoutine> = arms.iter().filter(|r| r.parameters.len() == n).collect();
+    let of_count = |r: &&&ModelRoutine| r.parameters.len() == n;
+    // r2 P3-4: an exact raise names the declaration the resolver bound (by its id); its rows
+    // (`#if` arms of that one id) decide, when one takes this many arguments. Otherwise every
+    // declaration of the event of that count.
+    let bound_rows: Vec<&&ModelRoutine> = bound.map_or_else(Vec::new, |b| {
+        arms.iter()
+            .filter(|r| r.id == b.id)
+            .filter(of_count)
+            .collect()
+    });
+    let fitting: Vec<&&ModelRoutine> = if bound_rows.is_empty() {
+        arms.iter().filter(of_count).collect()
+    } else {
+        bound_rows
+    };
     let Some(first) = fitting.first() else {
         return Params::Unknown("no publisher declaration takes this many arguments");
     };
     let sig = |r: &ModelRoutine| -> Vec<(String, String, bool)> {
         r.parameters
             .iter()
-            .map(|p| (p.name.to_lowercase(), p.type_text.to_lowercase(), p.is_var))
+            .map(|p| {
+                (
+                    al_syntax::fold_identifier(&p.name),
+                    al_syntax::fold_identifier(&p.type_text),
+                    p.is_var,
+                )
+            })
             .collect()
     };
     if fitting.iter().any(|r| sig(r) != sig(first)) {
-        return Params::Unknown("publisher declared in two #if arms with different parameters");
+        return Params::Unknown(
+            "two declarations of the publisher (#if arms or overloads) take these arguments with different parameters",
+        );
     }
     let mut ps: Vec<&ModelParameter> = first.parameters.iter().collect();
     ps.sort_by_key(|p| p.index);
@@ -348,7 +543,16 @@ pub fn params(arms: &[&ModelRoutine], caller: &ModelRoutine, cs: &PCallSite) -> 
         .enumerate()
         .map(|(i, p)| {
             let info = cs.argument_infos.get(i);
+            // AL forbids a local of a parameter's name, so a name match is the parameter.
+            let caller_param = actual_var(info).and_then(|v| {
+                caller
+                    .parameters
+                    .iter()
+                    .find(|q| al_syntax::fold_identifier(&q.name) == v)
+            });
             Param {
+                caller_parameter: caller_param.is_some(),
+                caller_parameter_var: caller_param.map(|q| q.is_var),
                 name: p.name.clone(),
                 type_text: p.type_text.clone(),
                 var: p.is_var,
@@ -379,7 +583,7 @@ fn actual_var(info: Option<&crate::program::body::features::PExpressionInfo>) ->
     match &*info.kind {
         "identifier" | "quoted_identifier" => {
             let v = info.value.as_deref().unwrap_or(&info.text);
-            Some(al_syntax::fold_identifier(v.trim().trim_matches('"')))
+            Some(al_syntax::fold_identifier(&unquote(v.trim())))
         }
         _ => None,
     }
@@ -411,15 +615,68 @@ fn reads(e: &FlowExpr, var: &str) -> Read {
     }
 }
 
-/// Whether `text` names `var` as a word (case-insensitive, quotes ignored), or was cut.
+/// `"A ""B"""` -> `A "B"`; a name with no surrounding quotes as it is.
+fn unquote(s: &str) -> String {
+    match s.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
+        Some(inner) => inner.replace("\"\"", "\""),
+        None => s.to_string(),
+    }
+}
+
+/// Whether `text` names the folded name `var` as a token, or was cut. A token is a quoted name
+/// whole (`""` inside it is one quote) or a bare word (letters, digits, `_`); every other
+/// character, whitespace and operators included, ends a bare word (ENG-254 r1 P1-2: `H xor S`,
+/// `Check(not H)` and `"Is-Handled"` name their variable).
 fn text_names(text: &str, var: &str) -> bool {
     if text.ends_with('…') {
         return true;
     }
-    let t = al_syntax::fold_identifier(text);
-    t.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ' ' || c == '"'))
-        .flat_map(|w| w.split('"'))
-        .any(|w| w.trim() == var)
+    let mut tokens: Vec<String> = Vec::new();
+    let mut chars = text.chars().peekable();
+    let mut word = String::new();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            if !word.is_empty() {
+                tokens.push(std::mem::take(&mut word));
+            }
+            let mut q = String::new();
+            while let Some(d) = chars.next() {
+                if d == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        q.push('"');
+                        continue;
+                    }
+                    break;
+                }
+                q.push(d);
+            }
+            tokens.push(q);
+        } else if c == '\'' {
+            // r2 P3-5: a string literal names no variable; skip it whole (`''` is one quote), so a
+            // `"` inside it does not open a quoted name.
+            if !word.is_empty() {
+                tokens.push(std::mem::take(&mut word));
+            }
+            while let Some(d) = chars.next() {
+                if d == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        chars.next();
+                        continue;
+                    }
+                    break;
+                }
+            }
+        } else if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+        } else if !word.is_empty() {
+            tokens.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        tokens.push(word);
+    }
+    tokens.iter().any(|t| al_syntax::fold_identifier(t) == var)
 }
 
 /// Whether the caller reads `var` after the call at `call` (module doc), from `tree`.
@@ -480,6 +737,8 @@ pub fn to_json(c: &Contract) -> Value {
             "stableId": p.publisher_stable_id,
             "subscribers": p.subscribers,
             "subscribersConditional": p.subscribers_conditional,
+            "includeSender": p.include_sender,
+            "globalVarAccess": p.global_var_access,
         });
         if p.sites.is_empty() {
             never += 1;
@@ -497,6 +756,7 @@ pub fn to_json(c: &Contract) -> Value {
                             .map(|c| {
                                 json!({
                                     "kind": c.kind,
+                                    "construct": c.construct,
                                     "text": c.text,
                                     "arm": c.arm,
                                     "line": c.line,
@@ -522,6 +782,8 @@ pub fn to_json(c: &Contract) -> Value {
                                     "argument": p.argument,
                                     "argumentKind": p.argument_kind,
                                     "testedAfterCall": if p.var { json!(p.tested_after_call) } else { Value::Null },
+                                    "callerParameter": p.caller_parameter,
+                                    "callerParameterVar": p.caller_parameter_var,
                                 })
                             })
                             .collect(),
@@ -537,7 +799,9 @@ pub fn to_json(c: &Contract) -> Value {
                     "routine": s.caller_display,
                     "stableId": s.caller_stable_id,
                     "primary": s.caller_primary,
+                    "app": s.app,
                     "anchor": { "file": s.file, "line": s.line, "column": s.column },
+                    "resolution": s.resolution,
                     "conditions": conds,
                     "conditionsUnknown": conds_unknown,
                     "otherExitsBefore": other,
@@ -559,10 +823,11 @@ pub fn to_json(c: &Contract) -> Value {
             })).collect::<Vec<_>>(),
         },
         "assumptions": [
-            "raise sites are exact, resolved calls (interface dispatch and unresolved calls are not raises)",
+            "raise sites are resolved calls, plus calls that may bind the publisher (resolution ambiguous-overload or interface-dispatch); a call the resolver could not resolve at all names no publisher and is not a row",
             "conditions are as written, not evaluated",
             "otherExitsBefore counts by position",
             "testedAfterCall true does not check that the actual is not reassigned between the call and the test",
+            "testedAfterCall reads by position: a test later in the text counts (also one in the other branch of an if), and a loop around the call counts only its own condition",
         ],
         "rows": rows,
     })
@@ -593,7 +858,17 @@ pub fn to_human(c: &Contract) -> String {
             if p.sites.len() == 1 { "" } else { "s" }
         ));
         for s in &p.sites {
-            out.push_str(&format!("  {}  {}:{}\n", s.caller_display, s.file, s.line));
+            out.push_str(&format!(
+                "  {}  {}:{}{}\n",
+                s.caller_display,
+                s.file,
+                s.line,
+                if s.resolution == "exact" {
+                    ""
+                } else {
+                    "  (may raise it: an ambiguous call or an interface dispatch)"
+                }
+            ));
             match &s.conditions {
                 Conditions::Unknown(why) => out.push_str(&format!("    when: unknown ({why})\n")),
                 Conditions::Known {
@@ -615,7 +890,12 @@ pub fn to_human(c: &Contract) -> String {
                                     .arm
                                     .as_deref()
                                     .map_or(String::new(), |a| format!(" in {a}"));
-                                format!("{} {}{arm} (line {}{must})", c.kind, c.text, c.line)
+                                if c.kind == "exit" {
+                                    // r1 P3-7: "exit C" read as "exit when C".
+                                    format!("not (if {} then exit) (line {})", c.text, c.line)
+                                } else {
+                                    format!("{} {}{arm} (line {}{must})", c.kind, c.text, c.line)
+                                }
                             })
                             .collect();
                         out.push_str(&format!("    when: {}\n", parts.join("; ")));
@@ -639,8 +919,13 @@ pub fn to_human(c: &Contract) -> String {
                                 (true, None) => ", tested after the call: unknown",
                                 _ => "",
                             };
+                            let from_caller = match p.caller_parameter_var {
+                                Some(true) => ", the caller's own var parameter",
+                                Some(false) => ", the caller's own parameter",
+                                None => "",
+                            };
                             format!(
-                                "{} = {} ({}{}{tested})",
+                                "{} = {} ({}{}{tested}{from_caller})",
                                 p.name,
                                 p.argument.as_deref().unwrap_or("?"),
                                 if p.var { "var, " } else { "" },
@@ -684,6 +969,161 @@ mod tests {
         assert_eq!(
             conditions(&r, &cs),
             Conditions::Unknown("the caller has no statement tree")
+        );
+    }
+
+    fn block() -> PCFNNode {
+        PCFNNode {
+            kind: "block".to_string(),
+            operation_id: None,
+            callsite_id: None,
+            condition_guard: None,
+            condition_leaves: None,
+            children: Some(Vec::new()),
+            else_children: None,
+            rare: None,
+            source_range: None,
+            flow: None,
+        }
+    }
+
+    /// R5: a tree that does not hold the call gives `Unknown`, never `[]`. Red proof (ENG-254
+    /// notes): that arm returning `Known { list: [] }` -> this fails.
+    #[test]
+    fn conditions_call_not_in_tree_is_unknown() {
+        let mut r = routine("R", "procedure");
+        r.statement_tree = Some(std::sync::Arc::new(block()));
+        let cs = call_site("R/cs0", "OnX", Vec::new());
+        assert_eq!(
+            conditions(&r, &cs),
+            Conditions::Unknown("the call is not in the caller's statement tree")
+        );
+    }
+
+    fn param(index: u32, name: &str) -> ModelParameter {
+        ModelParameter {
+            index,
+            name: name.to_string(),
+            type_text: "Integer".to_string(),
+            is_var: false,
+            is_record: false,
+            table_name: None,
+        }
+    }
+
+    /// R7: the parameters come from the arm whose count equals the call's argument count; no arm
+    /// of that count is `Unknown` with its reason. Red proof (ENG-254 notes): `fitting` taking
+    /// every arm -> the two-argument call reads the one-parameter arm (`["A"]`).
+    #[test]
+    fn params_by_argument_count() {
+        let mut one = routine("P", "event-publisher");
+        one.parameters = vec![param(0, "A")];
+        let mut two = routine("P", "event-publisher");
+        two.parameters = vec![param(0, "A"), param(1, "B")];
+        let caller = routine("C", "procedure");
+        let mut cs = call_site("C/cs0", "P", Vec::new());
+        cs.argument_texts = vec!["1".into(), "2".into()];
+        match params(&[&one, &two], None, &caller, &cs) {
+            Params::Known { list, .. } => assert_eq!(
+                list.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+                ["A", "B"]
+            ),
+            other => panic!("{other:?}"),
+        }
+        cs.argument_texts.push("3".into());
+        assert_eq!(
+            params(&[&one, &two], None, &caller, &cs),
+            Params::Unknown("no publisher declaration takes this many arguments")
+        );
+    }
+
+    /// r2 P3-4: two overloads of one event of the same count (two routine ids) are told apart by
+    /// the declaration the resolver bound; with no bound declaration they are unknown. Red proof
+    /// (ENG-254 notes): `bound` ignored -> the bound call reads Unknown.
+    #[test]
+    fn params_follow_the_bound_declaration() {
+        let mut x = routine("PX", "event-publisher");
+        x.parameters = vec![param(0, "A")];
+        let mut y = routine("PY", "event-publisher");
+        y.parameters = vec![param(0, "B")];
+        let caller = routine("C", "procedure");
+        let mut cs = call_site("C/cs0", "P", Vec::new());
+        cs.argument_texts = vec!["1".into()];
+        match params(&[&x, &y], Some(&y), &caller, &cs) {
+            Params::Known { list, .. } => assert_eq!(list[0].name, "B"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            params(&[&x, &y], None, &caller, &cs),
+            Params::Unknown(_)
+        ));
+    }
+
+    fn attr(
+        name: &str,
+        args: &[&str],
+        conditional: bool,
+    ) -> crate::program::attributes::AttributeInfo {
+        crate::program::attributes::AttributeInfo {
+            name: name.to_string(),
+            args: args
+                .iter()
+                .map(|t| crate::program::attributes::AttributeArg {
+                    kind: "boolean".to_string(),
+                    text: (*t).to_string(),
+                    value: Some((*t).to_string()),
+                    qualifier: None,
+                    member: None,
+                })
+                .collect(),
+            raw: String::new(),
+            conditional,
+            another_declaration_lacks: false,
+        }
+    }
+
+    /// `text_names` tokens (r1 P1-2, r2 P3-5): a bare word next to a keyword or punctuation, a
+    /// quoted name whole (`""` one quote), and nothing inside a string literal. Red proof (ENG-254
+    /// notes): the string-literal branch dropped -> `'say "' + H` misses `h`.
+    #[test]
+    fn text_names_tokens() {
+        assert!(text_names("H xor Skip", "h"));
+        assert!(text_names("Check(not H)", "h"));
+        assert!(text_names("Check(\"Is-Handled\")", "is-handled"));
+        assert!(text_names("\"A \"\"B\"\"\" = 1", "a \"b\""));
+        assert!(!text_names("Other xor Skip", "h"));
+        assert!(
+            !text_names("Check('H')", "h"),
+            "a string literal names nothing"
+        );
+        assert!(text_names("Check('say \"' + H)", "h"));
+    }
+
+    /// `event_flag`'s null rules (r2 P2-2): a conditional attribute, arms that disagree, and
+    /// `GlobalVarAccess` asked of a non-integration event are `None`; agreeing arms are the value.
+    /// Red proofs (ENG-254 notes): the `conditional` check dropped -> the conditional arm reads
+    /// `Some`; the disagreement check dropped -> the last arm's value.
+    #[test]
+    fn event_flag_null_rules() {
+        let with = |name: &str, args: &[&str], cond: bool| {
+            let mut r = routine("P", "event-publisher");
+            r.attributes_parsed = vec![attr(name, args, cond)];
+            r
+        };
+        let a = with("IntegrationEvent", &["true", "false"], false);
+        let b = with("IntegrationEvent", &["true", "false"], false);
+        assert_eq!(event_flag(&[&a, &b], 0), Some(true));
+        assert_eq!(event_flag(&[&a, &b], 1), Some(false));
+        let c = with("IntegrationEvent", &["false", "false"], false);
+        assert_eq!(event_flag(&[&a, &c], 0), None, "arms disagree");
+        let d = with("IntegrationEvent", &["true", "false"], true);
+        assert_eq!(event_flag(&[&d], 0), None, "conditional attribute");
+        let e = with("BusinessEvent", &["true", "false"], false);
+        assert_eq!(event_flag(&[&e], 0), Some(true));
+        assert_eq!(
+            event_flag(&[&e], 1),
+            None,
+            "GlobalVarAccess is an integration event's"
         );
     }
 }
