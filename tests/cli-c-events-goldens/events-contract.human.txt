@@ -1,4 +1,4 @@
-Codeunit "EC Impl"::OnIface (integration, 0 subscribers): raised at 1 site
+Codeunit "EC Impl"::OnIface (integration, 0 subscribers): 1 call that may raise it
   Codeunit "EC Caller"::UseIface  ws:src/Pub.Codeunit.al:297  (may raise it: an ambiguous call or an interface dispatch)
     when: always (no condition around it)
     passes: unknown (an interface dispatch: this publisher is one of its implementations)
@@ -86,7 +86,7 @@ Codeunit "EC Pub"::OnSplitDiff (integration, 0 subscribers): raised at 1 site
   Codeunit "EC Pub"::Split  ws:src/Pub.Codeunit.al:119
     when: always (no condition around it)
     passes: unknown (two declarations of the publisher (#if arms or overloads) take these arguments with different parameters)
-Codeunit "EC Pub"::OnVarArms (integration, 0 subscribers): raised at 1 site
+Codeunit "EC Pub"::OnVarArms (integration, 0 subscribers): 1 call that may raise it
   Codeunit "EC Pub"::VarArms  ws:src/Pub.Codeunit.al:176  (may raise it: an ambiguous call or an interface dispatch)
     when: always (no condition around it)
     passes: unknown (an ambiguous call: the resolver could not bind it to one declaration)

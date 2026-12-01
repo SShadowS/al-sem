@@ -3,6 +3,7 @@
     "raise sites are resolved calls, plus calls that may bind the publisher (resolution ambiguous-overload or interface-dispatch); a call the resolver could not resolve at all names no publisher and is not a row",
     "conditions are as written, not evaluated",
     "otherExitsBefore counts by position",
+    "a publisher is keyed by eventId: one with several declarations (#if arms, overloads) is one block, its stableId the first declaration's",
     "testedAfterCall true does not check that the actual is not reassigned between the call and the test",
     "testedAfterCall reads by position: a test later in the text counts (also one in the other branch of an if), and a loop around the call counts only its own condition"
   ],
@@ -1486,6 +1487,8 @@
   "schema": "al-sem.events-contract/1",
   "summary": {
     "dependencyEventsRaised": [],
+    "mayRaiseSites": 2,
+    "mayRaisesWithoutCallerRow": 0,
     "neverRaised": 1,
     "publishers": 8,
     "raiseSites": 27

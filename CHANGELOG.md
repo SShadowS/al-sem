@@ -91,10 +91,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Inexact raises are rows**: a call the resolver could not bind to one declaration
   (`resolution: "ambiguous-overload"`, e.g. two `#if` arms of one arity) or an interface dispatch
   with the publisher among its implementations (`"interface-dispatch"`) is a row with its
-  conditions and unknown parameters, so such a publisher is never reported "never raised".
+  conditions and unknown parameters, so such a publisher is never reported "never raised". The
+  summary counts them apart (`mayRaiseSites`, and the human header says "N calls that may raise
+  it"), and counts such calls whose caller row this model does not hold
+  (`mayRaisesWithoutCallerRow`) rather than dropping them.
 - **One owner of "raise sites"**: `engine::l5::raise_sites`, the rule d43 used (exact, resolved
   calls into a publisher; the caller's `#if` arm row); d43 now reads it there (its goldens are
-  unchanged). ENG-255, TLS-154 and ENG-166 will read it too. The command reads the view's own exec
+  unchanged). Its second half, `inexact_raise_sites`, holds the may-raise calls; d43 does not read
+  it. ENG-255, TLS-154 and ENG-166 will read it too. The command reads the view's own exec
   relation (cross-app: the base's), the one d43 reads.
 - **Statement tree**: `FlowFact::Loop` gains `until` (a `repeat`'s condition as an expression) and
   a new `FlowFact::ExitValue` carries an `exit(value)`. No command's output moves;

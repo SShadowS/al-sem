@@ -29,13 +29,12 @@ use al_syntax::IdentifierFoldExt;
 use serde_json::{Value, json};
 
 use crate::engine::l5::literal_reach::{GuardKind as FlowGuardKind, guards_of};
-use crate::engine::l5::raise_sites::{RaiseSite, raise_sites};
+use crate::engine::l5::raise_sites::{InexactRaise, RaiseSite, inexact_raise_sites, raise_sites};
 use crate::engine::l5::routine_rollup::RoutineNames;
 use crate::program::body::features::{FlowExpr, FlowFact, PCFNNode, PCallSite};
 use crate::program::body::site_guards::GuardKind as ArmKind;
 use crate::program::model::events::EventSymbol;
 use crate::program::model::projection::ArmRows;
-use crate::program::model::taxonomy::Resolution;
 use crate::program::model::workspace::{Model, ModelParameter, ModelRoutine};
 
 /// One condition around a raise.
@@ -144,6 +143,25 @@ pub struct PublisherBlock {
     pub sites: Vec<SiteRow>,
 }
 
+/// Where the signature of a routine display (`Codeunit "X"::OnY(Record "A (B)")`) starts: the first
+/// `(` outside quotes after the first `::` outside quotes (r3 P3-2: a `(` inside a quoted type or
+/// object name is not it).
+fn signature_start(display: &str) -> Option<usize> {
+    let mut quoted = false;
+    let mut after_member = false;
+    let mut prev = '\0';
+    for (i, c) in display.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ':' if !quoted && prev == ':' => after_member = true,
+            '(' if !quoted && after_member => return Some(i),
+            _ => {}
+        }
+        prev = c;
+    }
+    None
+}
+
 /// The publisher arms' event attribute argument `ix` (0: IncludeSender, 1: GlobalVarAccess, the
 /// latter for `IntegrationEvent` only), when every arm states the same value.
 fn event_flag(arms: &[&ModelRoutine], ix: usize) -> Option<bool> {
@@ -180,6 +198,9 @@ pub struct Contract {
     /// Dependency events the workspace raises: (event name, publisher display, workspace raise
     /// sites). Their other raise sites are not loaded.
     pub dependency_events_raised: Vec<(String, String, usize)>,
+    /// Calls that may raise an event (ambiguous overload, interface dispatch) whose caller row or
+    /// call site this model does not hold (r3 P3-3): counted in the summary, not dropped silently.
+    pub inexact_unplaced: usize,
 }
 
 /// The contract of `model`'s workspace publishers. `cone` is the model's exec relation's typed
@@ -232,33 +253,19 @@ pub fn contract(
     for r in routines {
         rows_by_id.entry(r.id.as_str()).or_default().push(r);
     }
-    // Calls that may reach a routine without being bound to it alone: an ambiguous call by each of
-    // its candidates, an interface dispatch by each implementation.
-    let mut inexact_by_target: HashMap<&str, Vec<(&str, &str, &'static str)>> = HashMap::new();
-    for ce in &model.calls.edges {
-        if ce.resolution == Resolution::Ambiguous {
-            for c in ce.candidates.iter().flatten() {
-                inexact_by_target.entry(c.as_str()).or_default().push((
-                    ce.from.as_str(),
-                    ce.callsite_id.as_str(),
-                    "ambiguous-overload",
-                ));
-            }
-        }
-    }
-    for te in cone {
-        if te.kind == "interface-dispatch"
-            && let (Some(to), Some(cs)) = (te.to.as_deref(), te.callsite_id.as_deref())
-        {
-            inexact_by_target.entry(to).or_default().push((
-                te.from.as_str(),
-                cs,
-                "interface-dispatch",
-            ));
-        }
+    // The calls that may raise an event without being bound to its publisher alone: the second
+    // half of `raise_sites`' fact (ENG-255 reads it there too).
+    let (inexact, inexact_unplaced) =
+        inexact_raise_sites(cone, &model.calls.edges, graph, &arm_rows, &routine_by_id);
+    let mut inexact_by_event: HashMap<&str, Vec<&InexactRaise>> = HashMap::new();
+    for x in &inexact {
+        inexact_by_event.entry(x.event_id).or_default().push(x);
     }
     let no_ids = std::collections::BTreeSet::new();
-    let mut out = Contract::default();
+    let mut out = Contract {
+        inexact_unplaced,
+        ..Contract::default()
+    };
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut dep_raised: BTreeMap<(String, String), usize> = BTreeMap::new();
     for e in &graph.events {
@@ -307,8 +314,7 @@ pub fn contract(
         // r2 P3-3: declarations with different signatures share the block, so it is named without
         // the first one's signature (`OnX`, not `OnX(Integer)`).
         if arm_ids.len() > 1
-            && display.ends_with(')')
-            && let Some(i) = display.rfind('(')
+            && let Some(i) = signature_start(&display)
         {
             display.truncate(i);
         }
@@ -345,21 +351,8 @@ pub fn contract(
         // whose parameters are not guessed: an ambiguous call with one of its declarations among
         // the candidates (two `#if` arms of one arity, overloads), and an interface dispatch with
         // it among the implementations.
-        let inexact: std::collections::BTreeSet<(&str, &str, &'static str)> = arm_ids
-            .iter()
-            .flat_map(|id| inexact_by_target.get(id).into_iter().flatten().copied())
-            .collect();
-        for (from, callsite_id, resolution) in inexact {
-            let Some(caller) = routine_by_id
-                .get(from)
-                .copied()
-                .map(|r| arm_rows.row_for(from, callsite_id, r))
-            else {
-                continue;
-            };
-            let Some(cs) = caller.call_sites.iter().find(|c| c.id == callsite_id) else {
-                continue;
-            };
+        for x in inexact_by_event.get(e.id.as_str()).into_iter().flatten() {
+            let (caller, cs, resolution) = (x.caller, x.call_site, x.resolution);
             let a = &cs.source_anchor;
             block.sites.push(SiteRow {
                 caller_stable_id: caller.stable_routine_id.clone(),
@@ -510,6 +503,14 @@ pub fn params(
             .filter(of_count)
             .collect()
     });
+    // r3 P3-4: a bound declaration that takes another number of arguments is not overruled by the
+    // count rule: the answer is unknown, never another declaration's parameters.
+    if let Some(b) = bound
+        && bound_rows.is_empty()
+        && arms.iter().any(|r| r.id == b.id)
+    {
+        return Params::Unknown("the declaration the call binds takes another number of arguments");
+    }
     let fitting: Vec<&&ModelRoutine> = if bound_rows.is_empty() {
         arms.iter().filter(of_count).collect()
     } else {
@@ -728,6 +729,7 @@ pub fn to_json(c: &Contract) -> Value {
     let mut rows = Vec::new();
     let mut never = 0usize;
     let mut sites = 0usize;
+    let mut may = 0usize;
     for p in &c.publishers {
         let publisher = json!({
             "event": p.event_name,
@@ -746,6 +748,7 @@ pub fn to_json(c: &Contract) -> Value {
         }
         for s in &p.sites {
             sites += 1;
+            may += usize::from(s.resolution != "exact");
             let (conds, conds_unknown, other) = match &s.conditions {
                 Conditions::Known {
                     list,
@@ -816,6 +819,8 @@ pub fn to_json(c: &Contract) -> Value {
         "summary": {
             "publishers": c.publishers.len(),
             "raiseSites": sites,
+            "mayRaiseSites": may,
+            "mayRaisesWithoutCallerRow": c.inexact_unplaced,
             "neverRaised": never,
             "dependencyEventsRaised": c.dependency_events_raised.iter().map(|(e, p, n)| json!({
                 "event": e, "publisher": p, "workspaceRaiseSites": n,
@@ -826,6 +831,7 @@ pub fn to_json(c: &Contract) -> Value {
             "raise sites are resolved calls, plus calls that may bind the publisher (resolution ambiguous-overload or interface-dispatch); a call the resolver could not resolve at all names no publisher and is not a row",
             "conditions are as written, not evaluated",
             "otherExitsBefore counts by position",
+            "a publisher is keyed by eventId: one with several declarations (#if arms, overloads) is one block, its stableId the first declaration's",
             "testedAfterCall true does not check that the actual is not reassigned between the call and the test",
             "testedAfterCall reads by position: a test later in the text counts (also one in the other branch of an if), and a loop around the call counts only its own condition",
         ],
@@ -850,12 +856,29 @@ pub fn to_human(c: &Contract) -> String {
             ));
             continue;
         }
+        // r3 P3-5: the may-raise rows are not counted as raises in the header.
+        let may = p.sites.iter().filter(|s| s.resolution != "exact").count();
+        let exact = p.sites.len() - may;
+        let may_text = if may == 0 {
+            String::new()
+        } else {
+            format!(
+                "{}{may} call{} that may raise it",
+                if exact == 0 { "" } else { "; " },
+                if may == 1 { "" } else { "s" }
+            )
+        };
+        let raised = if exact == 0 {
+            String::new()
+        } else {
+            format!(
+                "raised at {exact} site{}",
+                if exact == 1 { "" } else { "s" }
+            )
+        };
         out.push_str(&format!(
-            "{} ({}, {subs}): raised at {} site{}\n",
-            p.publisher_display,
-            p.event_kind,
-            p.sites.len(),
-            if p.sites.len() == 1 { "" } else { "s" }
+            "{} ({}, {subs}): {raised}{may_text}\n",
+            p.publisher_display, p.event_kind
         ));
         for s in &p.sites {
             out.push_str(&format!(
@@ -948,6 +971,12 @@ pub fn to_human(c: &Contract) -> String {
     for (e, publ, n) in &c.dependency_events_raised {
         out.push_str(&format!(
             "dependency event {e} ({publ}): raised at {n} workspace site(s); its other raise sites are not loaded\n"
+        ));
+    }
+    if c.inexact_unplaced > 0 {
+        out.push_str(&format!(
+            "{} call(s) that may raise an event have no caller row in this model and are not listed\n",
+            c.inexact_unplaced
         ));
     }
     out
@@ -1124,6 +1153,44 @@ mod tests {
             event_flag(&[&e], 1),
             None,
             "GlobalVarAccess is an integration event's"
+        );
+        let mut f = with("IntegrationEvent", &["true", "false"], false);
+        f.attributes_parsed[0].another_declaration_lacks = true;
+        assert_eq!(event_flag(&[&f], 0), None, "another declaration lacks it");
+    }
+
+    /// r3 P3-2: the signature starts at the first `(` outside quotes after the member `::`.
+    #[test]
+    fn signature_start_skips_quoted_parens() {
+        let d = "Codeunit \"EC (Pub)\"::OnX(Record \"G/L Account (Analysis View)\")";
+        assert_eq!(
+            &d[..signature_start(d).unwrap()],
+            "Codeunit \"EC (Pub)\"::OnX"
+        );
+        assert_eq!(signature_start("Codeunit \"EC\"::OnX"), None);
+        // A `::` and a `(` inside a quoted object name are not the member and the signature.
+        let q = "Codeunit \"A::B (x)\"::OnY(Integer)";
+        assert_eq!(
+            &q[..signature_start(q).unwrap()],
+            "Codeunit \"A::B (x)\"::OnY"
+        );
+    }
+
+    /// r3 P3-4: a call bound to a declaration of another count is unknown, never another
+    /// declaration's parameters. Red proof (ENG-254 notes): the early return dropped -> the
+    /// one-argument call reads `Y`'s parameter.
+    #[test]
+    fn params_bound_to_another_count_is_unknown() {
+        let mut x = routine("PX", "event-publisher");
+        x.parameters = vec![param(0, "A"), param(1, "B")];
+        let mut y = routine("PY", "event-publisher");
+        y.parameters = vec![param(0, "C")];
+        let caller = routine("C", "procedure");
+        let mut cs = call_site("C/cs0", "P", Vec::new());
+        cs.argument_texts = vec!["1".into()];
+        assert_eq!(
+            params(&[&x, &y], Some(&x), &caller, &cs),
+            Params::Unknown("the declaration the call binds takes another number of arguments")
         );
     }
 }

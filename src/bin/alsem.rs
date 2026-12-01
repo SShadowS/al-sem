@@ -979,8 +979,9 @@ struct EventsContractCli {
 
     /// Analyse the workspace alone. The default loads the dependency code it
     /// demands, so the dependency events the workspace raises are resolved and
-    /// named in the summary; the rows are the same (dependency code cannot call
-    /// a workspace publisher).
+    /// named in the summary. The exact rows are the same (dependency code cannot
+    /// name a workspace publisher); it may add an interface-dispatch row from
+    /// dependency code that dispatches into a workspace publisher.
     #[arg(long = "single-app", default_value_t = false)]
     single_app: bool,
 
