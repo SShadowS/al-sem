@@ -49,6 +49,8 @@ pub(crate) struct ClosedEnumCx<'a> {
     pub file: &'a AlFile,
     pub routine: &'a RoutineDecl,
     pub obj: &'a ObjectDecl,
+    /// The globals `routine` sees by name ([`crate::program::body::ir_walk::routine_globals`]; ENG-246).
+    pub globals: &'a [al_syntax::ir::VarDecl],
     pub from_object: &'a ObjectNode,
     pub graph: &'a dyn GraphReads,
     pub index: &'a dyn IndexReads,
@@ -174,7 +176,7 @@ fn is_interface_local(cx: &ClosedEnumCx, v_lc: &str, iface: &ObjectNodeId) -> bo
         && locals.all(|l| is_i(l.ty.as_deref()))
         && !r.params.iter().any(|p| named(&p.name))
         && !r.return_name().is_some_and(named)
-        && !cx.obj.globals.iter().any(|g| named(&g.name))
+        && !cx.globals.iter().any(|g| named(&g.name))
 }
 
 /// Rule 3: the assigned VALUE of every write to `v_lc` in `body` (at least
@@ -409,7 +411,7 @@ fn field_enum(cx: &ClosedEnumCx, object: ExprId, member: &str) -> Option<ObjectN
     let ReceiverType::Record { table: Some(table) } = infer_receiver_type(
         &receiver_lc,
         cx.routine,
-        &cx.obj.globals,
+        cx.globals,
         cx.from_object,
         cx.graph,
         cx.index,
@@ -466,15 +468,13 @@ fn implicit_rec_may_have_field(cx: &ClosedEnumCx, name_lc: &str) -> bool {
     ) {
         return true;
     }
-    match infer_receiver_type(
-        "rec",
+    // ENG-246 (Fable r2 N3): a bare name reaches the implicit record's fields even where a declared `Rec` of another
+    // type shadows the name `Rec` (BC 28.4, tests/bc-probes/eng246-bare-rec), so ask for the implicit record itself.
+    match crate::program::resolve::receiver::infer_implicit_rec(
         cx.routine,
-        &cx.obj.globals,
         cx.from_object,
         cx.graph,
         cx.index,
-        None,
-        Some((cx.surface, cx.with_state)),
     ) {
         // May the name be a field (even an ambiguous one), not "does it type".
         ReceiverType::Record { table: Some(table) } => {
@@ -564,7 +564,7 @@ fn unique_enum(cx: &ClosedEnumCx, from: &ObjectNodeId, r: &ObjectRef) -> Option<
 /// it (`receiver::extension_base_object`). An extension whose base cannot be
 /// resolved counts as shadowing every name: its inherited scope is unknown.
 fn in_scope(cx: &ClosedEnumCx, name_lc: &str) -> bool {
-    name_shadows_bare_call(cx.routine, &cx.obj.globals, name_lc)
+    name_shadows_bare_call(cx.routine, cx.globals, name_lc)
         || match extension_base_object(cx.from_object, cx.graph, cx.index) {
             None => false,
             Some(None) => true,
@@ -589,7 +589,7 @@ pub(super) fn unparen(ir: &Ir, mut e: ExprId) -> ExprId {
 /// declarations conflict (`#if` arms with different types, a return name that
 /// clashes with a parameter or local: `MalformedDuplicate`).
 fn declared_type<'a>(cx: &ClosedEnumCx<'a>, name_lc: &str) -> Option<&'a str> {
-    match caller_scope_symbol(name_lc, cx.routine, &cx.obj.globals) {
+    match caller_scope_symbol(name_lc, cx.routine, cx.globals) {
         CallerScopeSymbol::Found(ty) => ty,
         _ => None,
     }
@@ -2112,8 +2112,13 @@ enum 50106 "Other Kind" implements "Other Strategy"
         let body = format!(
             "\n    procedure Dispatch()\n    var\n{S_VAR}\n    begin\n        S := \"Demo Kind\"::Standard;\n        S.NextKm(1);\n    end;\n"
         );
+        // ENG-246 (Fable r2 N3): a local `Rec` of another table does not hide the implicit record's field: a bare
+        // name still reaches it (BC 28.4, tests/bc-probes/eng246-bare-rec).
+        let shadowed = format!(
+            "\n    procedure Dispatch3()\n    var\n{S_VAR}\n        Rec: Record \"Other T\";\n    begin\n        S := \"Demo Kind\"::Standard;\n        S.NextKm(1);\n    end;\n"
+        );
         let table = format!(
-            "table 50100 \"Demo Item\"\n{{\n    fields\n    {{\n        field(1; \"No.\"; Code[20]) {{ }}\n        field(2; \"Demo Kind\"; Enum \"Open Kind\") {{ }}\n    }}\n{body}}}\n"
+            "table 50100 \"Demo Item\"\n{{\n    fields\n    {{\n        field(1; \"No.\"; Code[20]) {{ }}\n        field(2; \"Demo Kind\"; Enum \"Open Kind\") {{ }}\n    }}\n{body}{shadowed}}}\n\ntable 50101 \"Other T\"\n{{\n    fields\n    {{\n        field(1; \"No.\"; Code[20]) {{ }}\n    }}\n}}\n"
         );
         let page = format!(
             "page 50133 \"Item Card\"\n{{\n    SourceTable = \"Demo Item\";\n{}}}\n",
@@ -2131,6 +2136,10 @@ enum 50106 "Other Kind" implements "Other Strategy"
             .expect("resolves");
         assert!(is_open(site_completeness(&report, "dispatch")), "table");
         assert!(is_open(site_completeness(&report, "dispatch2")), "page");
+        assert!(
+            is_open(site_completeness(&report, "dispatch3")),
+            "a local Rec of another table"
+        );
     }
 
     /// Final panel FC5: the enum variable is declared in two `#if` arms of the

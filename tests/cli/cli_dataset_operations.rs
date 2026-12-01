@@ -566,7 +566,7 @@ fn a_run_by_another_name_runs_the_triggers_and_a_dynamic_one_is_unknown() {
     for routine in ["DynSave", "DynPrint"] {
         let a = prove(ws, routine, "writes-table:DS Side");
         assert!(
-            a.starts_with("answer: unknown (blocked by: call not resolved 1)"),
+            a.starts_with("answer: unknown — blocked by: call not resolved 1;"),
             "{routine}: {a}"
         );
     }
@@ -1085,7 +1085,7 @@ fn a_call_binds_the_reports_own_procedure_when_its_arguments_fit_it() {
     for table in ["BO Own", "BO Pre"] {
         let a = prove_bo(ws, "CallUndecided", &format!("writes-table:{table}"));
         assert!(
-            a.starts_with("answer: unknown (blocked by: call not resolved 1)"),
+            a.starts_with("answer: unknown — blocked by: call not resolved 1;"),
             "{table}: {a}"
         );
     }
@@ -1147,7 +1147,7 @@ fn a_per_record_trigger_is_conditional_on_the_run() {
         );
         let commit = prove_bo(ws, routine, "commits-on-success-path");
         assert!(
-            commit.starts_with("answer: unknown (blocked by: conditional effect exists 1)"),
+            commit.starts_with("answer: unknown — blocked by: conditional effect exists 1;"),
             "{routine}: {commit}"
         );
     }

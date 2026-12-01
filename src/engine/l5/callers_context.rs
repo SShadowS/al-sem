@@ -2379,6 +2379,15 @@ fn population(q: CallersQuestion) -> &'static str {
     }
 }
 
+/// [`population`] with its article ("an intercepting caller"), for ENG-251's "could hide …".
+fn a_population(q: CallersQuestion) -> &'static str {
+    match q {
+        CallersQuestion::PendingWrites => "a pending write",
+        CallersQuestion::InterceptErrors => "an intercepting caller",
+        CallersQuestion::NonInteractive => "a non-interactive route",
+    }
+}
+
 /// What an `unknown` does not establish (§4.4, F20, F21, F79), in the
 /// question's terms.
 fn not_established(q: CallersQuestion) -> &'static str {
@@ -2628,24 +2637,16 @@ pub fn reanalysis_follow_up(
 /// The `plain reading:` line of an `unknown` (§4.4): what the analyzed
 /// callers show, and why the answer is still unknown.
 fn plain_reading(a: &CallersAnswer) -> String {
-    let found = match (a.question, a.witness_count > 0) {
-        (CallersQuestion::NonInteractive, true) => {
+    // What the analyzed callers show when they found witnesses (each only over a hub).
+    let found = match a.question {
+        CallersQuestion::NonInteractive => {
             "every non-interactive route found passes a hub, which may lead anywhere"
         }
-        (CallersQuestion::PendingWrites, true) => {
+        CallersQuestion::PendingWrites => {
             "every pending write found reaches it over a hub, which may lead anywhere"
         }
-        (CallersQuestion::InterceptErrors, true) => {
+        CallersQuestion::InterceptErrors => {
             "every interception found reaches it over a hub, which may lead anywhere"
-        }
-        (CallersQuestion::NonInteractive, false) => {
-            "no non-interactive entry was found in the analyzed callers"
-        }
-        (CallersQuestion::PendingWrites, false) => {
-            "no pending write was found in the analyzed callers"
-        }
-        (CallersQuestion::InterceptErrors, false) => {
-            "no interception was found in the analyzed callers"
         }
     };
     let why: Vec<String> = blocker_counts(a)
@@ -2664,10 +2665,20 @@ fn plain_reading(a: &CallersAnswer) -> String {
             _ => format!("{k} {n}"),
         })
         .collect();
-    format!(
-        "  plain reading: {found}; unknown because of {}",
-        why.join(", ")
-    )
+    // ENG-251: the blockers lead; an absence is said only as "none found outside them", never as a bare "no … was
+    // found" a reader takes for "all clear".
+    if a.witness_count > 0 {
+        format!(
+            "  plain reading: unknown because of {}; {found}",
+            why.join(", ")
+        )
+    } else {
+        format!(
+            "  plain reading: unknown because of {}, any of which could hide {}; none was found outside them",
+            why.join(", "),
+            a_population(a.question)
+        )
+    }
 }
 
 /// explain's "callers' context" section for one card (agent-tasks §6.6): the
@@ -2838,10 +2849,8 @@ fn found_among_line(a: &CallersAnswer) -> String {
             _ => format!("{k} {n}"),
         })
         .collect();
-    format!(
-        "{label}: unknown — {found}; unknown because of {}",
-        why.join(", ")
-    )
+    // ENG-251: the blockers lead; what was (not) found among the callers follows.
+    format!("{label}: unknown because of {}; {found}", why.join(", "))
 }
 
 /// prove's human answer for a callers' context question.
@@ -2866,22 +2875,24 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
         // evidence.
         ProveAnswer::Unknown if candidates > 0 => {
             let hubs = candidate_hubs(a, 3);
+            // ENG-251: the blocker (the hub) leads.
             format!(
-                "  answer:   unknown — no {} without a hub was established in the analyzed graph; \
-                 {} a hub{}",
-                population(q),
+                "  answer:   unknown — blocked by: {} a hub{}; no {} without a hub was established in \
+                 the analyzed graph",
                 plural(candidates, "candidate passes", "candidates pass"),
                 if hubs.is_empty() {
                     String::new()
                 } else {
                     format!(" ({})", hubs.join(", "))
-                }
+                },
+                population(q)
             )
         }
+        // ENG-251: the blockers lead, and the line never says "no … was found" (read as "all clear").
         ProveAnswer::Unknown => format!(
-            "  answer:   unknown (blocked by: {}) — no {} was found in the analyzed callers",
+            "  answer:   unknown — blocked by: {}; any of these could hide {}",
             blockers_named(&kinds, 3, false, hcx),
-            population(q)
+            a_population(q)
         ),
     });
     // §4.4 (F19-F21, F79): on `unknown`, the plain reading, the conclusion

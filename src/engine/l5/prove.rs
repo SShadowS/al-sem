@@ -3042,11 +3042,13 @@ pub fn format_prove_human(
         // (`paths` is `None` only for the no-root document: nothing was
         // looked at there.) Output validation V2 (§8.1): an `unknown` names
         // its blockers in the negative-certainty form, never softened.
+        // ENG-251: with a blocker the answer leads with it and never says "no matching effect was found": a reader
+        // skimming the line took that for "all clear" while the blocker (an unresolved write's table) could be one.
         ProveAnswer::Unknown if paths.is_some() && !kinds.is_empty() => format!(
-            "  answer:   unknown (blocked by: {}) — {}",
+            "  answer:   unknown — blocked by: {}; {}",
             named_kinds(&kinds, 3),
             if no_evidence {
-                "no matching effect was found in the analyzed cone"
+                "any of these could be or hide a matching effect"
             } else {
                 "matching effects exist, none established on every success path"
             }
@@ -3699,15 +3701,20 @@ fn unknown_lines(
     let detail = p.detail;
     let mut out = Vec::new();
     if !kinds.is_empty() {
-        out.push(format!(
-            "  plain reading: {}; unknown because of {}",
-            if no_evidence {
-                "no matching effect was found in the analyzed cone"
-            } else {
-                "the matching effects found do not hold on every success path"
-            },
-            named_kinds(kinds, 3)
-        ));
+        // ENG-251: the blocker first; the absence of a found effect only after it, and only as "none found outside
+        // them", so the line never reads as a clean "no".
+        out.push(if no_evidence {
+            format!(
+                "  plain reading: unknown because of {}, any of which could be or hide a matching effect; none was \
+                 found outside them",
+                named_kinds(kinds, 3)
+            )
+        } else {
+            format!(
+                "  plain reading: unknown because of {}; the matching effects found do not hold on every success path",
+                named_kinds(kinds, 3)
+            )
+        });
     }
     out.push(format!(
         "  not established: {}",
@@ -5091,9 +5098,10 @@ fn format_prove_slice_human(
                  returns and before the next B{}",
                 b.relation.map(|r| format!(" ({r})")).unwrap_or_default()
             ),
+            // ENG-251: the blockers lead; the absence follows only as "none outside them".
             ProveAnswer::Unknown => format!(
-                "  answer:   unknown (blocked by: {}) — no commit was found between A and B, \
-                 and the analysis cannot rule one out ({STATIC_LABEL})",
+                "  answer:   unknown — blocked by: {}; any of these could be or hide a commit between A and B; \
+                 none was found outside them ({STATIC_LABEL})",
                 named_kinds(&kinds, 3)
             ),
         });
@@ -5104,9 +5112,10 @@ fn format_prove_slice_human(
             plural(matching, "matching site", "matching sites")
         ),
         ProveAnswer::No => negative_answer(&filtered),
+        // ENG-251: the blockers lead; the absence follows only as "none outside them".
         ProveAnswer::Unknown => format!(
-            "  answer:   unknown (blocked by: {}) — no {filtered} was found reachable, and some \
-             sites or the analysis cannot rule one out ({STATIC_LABEL})",
+            "  answer:   unknown — blocked by: {}; any of these could be or hide a reachable {filtered}; \
+             none was found outside them ({STATIC_LABEL})",
             named_kinds(&kinds, 3)
         ),
     });

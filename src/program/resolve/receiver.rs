@@ -888,6 +888,8 @@ pub fn infer_receiver_type(
 
     let lookup_lc: String = step2_lookup_key(receiver_lc);
 
+    // ENG-246 (Fable r1 F6): `object_globals` is the routine's view (`ir_walk::routine_globals`): in a `TableNo`
+    // codeunit's `OnRun` it hides a global `Rec`, so `Rec` there is the record handed to `Codeunit.Run`.
     match caller_scope_symbol(&lookup_lc, routine, object_globals) {
         // SAME-SCOPE malformed duplicate (T3 round-2 closer): the routine's
         // named-return binding collides with a param/local of the identical
@@ -1102,7 +1104,13 @@ pub fn infer_receiver_type(
     // spelling).
     // -----------------------------------------------------------------------
 
-    if receiver_lc == "rec" || receiver_lc == "xrec" {
+    // ENG-246: a bare record operation's receiver in a routine whose declared `Rec` shadows the implicit one
+    // carries the implicit record's reserved name (`ir_walk::implicit_rec_name`): no declaration has it, so Step 2
+    // never matched it, and it is the implicit record.
+    if receiver_lc == "rec"
+        || receiver_lc == "xrec"
+        || crate::program::body::ir_walk::is_reserved_implicit_rec_name(receiver_lc)
+    {
         return infer_implicit_rec(routine, from_object, graph, index);
     }
 
@@ -1888,7 +1896,9 @@ fn infer_compound_member_receiver(
                 })
                 .unwrap_or(ReceiverType::Unknown);
         }
-        return infer_this_member(&member_lc, object_globals, from_object, graph, index);
+        // ENG-246 (Fable r3 R1): `this.` reads every global, the one a `TableNo` `OnRun` hides by name included.
+        let globals = crate::program::body::ir_walk::this_globals(file, routine, object_globals);
+        return infer_this_member(&member_lc, globals, from_object, graph, index);
     }
 
     let base_ty = infer_receiver_type_for_expr(
@@ -2552,7 +2562,7 @@ fn collection_type_text_of_expr(
         }
         ExprKind::Member { object, member, .. } if is_this_identifier(file, *object) => {
             let member_lc = unquote_identifier(member).fold_identifier();
-            object_globals
+            crate::program::body::ir_walk::this_globals(file, routine, object_globals)
                 .iter()
                 .find(|v| v.name.fold_identifier() == member_lc)
                 .and_then(|v| v.ty.as_deref().map(str::to_string))

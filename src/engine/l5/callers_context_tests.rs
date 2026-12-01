@@ -874,7 +874,10 @@ fn a_hub_witness_is_a_candidate_never_an_established_witness() {
     );
     assert!(human.contains("    [via-hub] pending-write: "), "{human}");
     assert!(
-        human.contains("without a hub was established in the analyzed graph")
+        // ENG-251: the blocker (the hub) leads.
+        human.contains("\nanswer: unknown — blocked by: ")
+            && human
+                .contains("; no pending write without a hub was established in the analyzed graph")
             && human.contains("[hub Codeunit.Run of a variable at ws:src/C.al:"),
         "{human}"
     );
@@ -900,10 +903,15 @@ fn an_unknown_names_the_assumption_and_what_it_removes() {
     );
     assert_eq!(answer(&v), "unknown", "{v:#}");
     assert!(
-        human.contains("\nanswer: unknown (blocked by: external callers 1)"),
+        human.contains("\nanswer: unknown — blocked by: external callers 1;"),
         "{human}"
     );
-    assert!(human.contains("  plain reading: no pending write was found in the analyzed callers"));
+    // ENG-251: the blockers lead; never a bare "no … was found".
+    assert!(human.contains(
+        "  plain reading: unknown because of 1 routine other apps may call, any of which could hide a pending write; \
+         none was found outside them"
+    ), "{human}");
+    assert!(!human.contains("was found in the analyzed"), "{human}");
     assert!(human.contains("  not established: that no caller has a write pending"));
     assert!(
         human.contains(

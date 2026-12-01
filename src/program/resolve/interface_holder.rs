@@ -152,7 +152,7 @@ fn write_source(cx: &ClosedEnumCx, routine: &RoutineDecl, value: ExprId) -> Opti
         &cx.from_object.id,
         &n,
         routine,
-        &cx.obj.globals,
+        &crate::program::body::ir_walk::routine_globals(cx.obj, routine),
     )
     .map(HolderSource::Codeunit)
 }

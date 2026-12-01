@@ -298,9 +298,15 @@ pub(crate) fn implicit_error_call(
         }
         PCallee::Member { receiver, method } if method.eq_fold_identifier("fielderror") => {
             let r = receiver.fold_identifier();
-            let is_record = r == "rec"
-                || r == "xrec"
-                || receiver_type_of(&r).fold_identifier().starts_with("record");
+            // ENG-246 (Fable r1 F11): a declared type decides (a local `Rec: Codeunit "X"` with its own `FieldError`
+            // procedure compiles, and its call raises nothing by itself); only an undeclared `Rec`/`xRec` is the
+            // implicit record.
+            let declared = receiver_type_of(&r).fold_identifier();
+            let is_record = if declared == "unknown" {
+                r == "rec" || r == "xrec"
+            } else {
+                declared.starts_with("record")
+            };
             is_record.then_some("FieldError")
         }
         PCallee::Bare { name } if name.eq_fold_identifier("fielderror") => Some("FieldError"),

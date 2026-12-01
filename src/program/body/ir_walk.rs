@@ -380,15 +380,83 @@ fn record_ref_names(o: &al_syntax::ir::ObjectDecl, routine: &RoutineDecl) -> Nam
         .collect()
 }
 
-/// Does the object expose an implicit `Rec` (legacy `implicit_base_receiver` +
+/// Does `routine` see an implicit `Rec` of its object (legacy `implicit_base_receiver` +
 /// codeunit `TableNo`)? table/tableext methods + pageext always; a page only with a
-/// resolved SourceTable; a codeunit only with a `TableNo` property.
-fn has_implicit_rec(o: &al_syntax::ir::ObjectDecl, source_table_name: Option<&str>) -> bool {
-    let codeunit_tableno = o.kind == ObjectKind::Codeunit
+/// resolved SourceTable; a codeunit only with a `TableNo` property, and then in its
+/// `OnRun` only (ENG-246, alc 18.0.41: in the codeunit's other routines `Rec` and bare
+/// record methods do not exist, AL0118).
+fn has_implicit_rec(
+    o: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+    source_table_name: Option<&str>,
+) -> bool {
+    has_own_record_rec(o, source_table_name) || tableno_rec(o, routine)
+}
+
+/// Whether `routine` is a `TableNo` codeunit's `OnRun`, the one routine whose implicit `Rec` is the record
+/// handed to `Codeunit.Run` (alc 18.0.41; there a declared `Rec` is AL0121).
+pub(crate) fn tableno_rec(o: &al_syntax::ir::ObjectDecl, routine: &RoutineDecl) -> bool {
+    o.kind == ObjectKind::Codeunit
         && o.properties
             .iter()
-            .any(|p| p.name == "tableno" && !p.value.trim().is_empty());
-    has_own_record_rec(o, source_table_name) || codeunit_tableno
+            .any(|p| p.name == "tableno" && !p.value.trim().is_empty())
+        && routine.kind == al_syntax::ir::RoutineKind::Trigger
+        && routine.name.eq_fold_identifier("OnRun")
+}
+
+/// The object globals `routine` sees by name. ENG-246 (Fable r1 F6, r2 N1): in a `TableNo` codeunit's `OnRun` a
+/// global named `Rec` is hidden by the run record (alc 18.0.41: `Rec.X`, `Take(Rec)` and bare record methods there
+/// all bind to the `TableNo` record); everywhere else, and for every other name, the object's globals as declared.
+/// Every scope lookup of a routine's names (receiver and argument typing, chain roots, the temp guard) takes its
+/// globals from here.
+pub(crate) fn routine_globals<'a>(
+    o: &'a al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+) -> std::borrow::Cow<'a, [al_syntax::ir::VarDecl]> {
+    let is_rec = |g: &al_syntax::ir::VarDecl| g.name.eq_fold_identifier("rec");
+    if tableno_rec(o, routine) && o.globals.iter().any(is_rec) {
+        std::borrow::Cow::Owned(o.globals.iter().filter(|g| !is_rec(g)).cloned().collect())
+    } else {
+        std::borrow::Cow::Borrowed(&o.globals)
+    }
+}
+
+/// The globals a `this.<name>` of `routine` reads: every global its object declares, the one [`routine_globals`]
+/// hides included (ENG-246, Fable r3 R1: alc 18.0.41 binds `this.Rec` in a `TableNo` codeunit's `OnRun` to the global
+/// `Rec`). Found from the routine's own file; `seen` (the routine's view) when `routine` is not one of the file's.
+pub(crate) fn this_globals<'a>(
+    file: &'a AlFile,
+    routine: &RoutineDecl,
+    seen: &'a [al_syntax::ir::VarDecl],
+) -> &'a [al_syntax::ir::VarDecl] {
+    file.objects
+        .iter()
+        .find(|o| o.routines.iter().any(|r| std::ptr::eq(r, routine)))
+        .map_or(seen, |o| o.globals.as_slice())
+}
+
+/// The globals a record operation's receiver reads. A record operation keeps `this.` only in its receiver
+/// expression (`this.Rec.Insert()` has the text `Rec`; `(this.Rec).Insert()` too, parentheses read through), and
+/// `this.X` names a global: then [`this_globals`], else the routine's view `seen` (ENG-246, Fable r4 S1, r5 T1-T2).
+/// Shared by the resolver's record-operation arm and the semantic audit's.
+pub(crate) fn record_op_globals<'a>(
+    file: &'a AlFile,
+    routine: &RoutineDecl,
+    receiver: Option<al_syntax::ir::ExprId>,
+    seen: &'a [al_syntax::ir::VarDecl],
+) -> &'a [al_syntax::ir::VarDecl] {
+    use al_syntax::ir::ExprKind;
+    let Some(mut id) = receiver else { return seen };
+    while let ExprKind::Parenthesized(inner) = &file.ir.expr(id).kind {
+        id = *inner;
+    }
+    let this_member = matches!(&file.ir.expr(id).kind, ExprKind::Member { object, .. }
+        if matches!(&file.ir.expr(*object).kind, ExprKind::Identifier(t) if t.eq_fold_identifier("this")));
+    if this_member {
+        this_globals(file, routine, seen)
+    } else {
+        seen
+    }
 }
 
 /// [`has_implicit_rec`] without the codeunit `TableNo` case: the object's `Rec` is
@@ -403,7 +471,7 @@ fn has_own_record_rec(o: &al_syntax::ir::ObjectDecl, source_table_name: Option<&
 }
 
 /// Does a declaration take the implicit name `name` (`Rec` / `xRec`) away from the
-/// implicit record (#272)? A parameter or local of ANY type always does (a scalar
+/// implicit record (#272)? A parameter, named return value or local of ANY type always does (a scalar
 /// `Rec` must not bind to a phantom record). An object global does only where the
 /// object's own record is `Rec` (`own_record_rec`, O15): a codeunit `TableNo` /
 /// report dataitem `Rec` keeps its typed row. The one rule behind both the
@@ -415,26 +483,107 @@ fn shadows_implicit_rec(
     own_record_rec: bool,
     name: &str,
 ) -> bool {
+    // ENG-246 (Fable r1 F4): the named return value too (AL scope order: parameters, the return value, locals).
+    // alc 18.0.41 binds `Rec.X` in `procedure P() Rec: Record "O"` to the return value and bare names to the
+    // object's own record, as for a local.
     routine
         .params
         .iter()
-        .map(|p| &p.name)
-        .chain(routine.locals.iter().map(|v| &v.name))
+        .map(|p| p.name.as_str())
+        .chain(routine.return_name())
+        .chain(routine.locals.iter().map(|v| v.name.as_str()))
         .any(|n| n.eq_fold_identifier(name))
         || (own_record_rec && o.globals.iter().any(|v| v.name.eq_fold_identifier(name)))
+}
+
+/// ENG-246: the name the object's implicit record goes by in `routine`: `Rec`, unless a parameter, the named return
+/// value, a local or (in an
+/// object with an own-record `Rec`) a global declares `Rec` ([`shadows_implicit_rec`]); then `Rec (implicit)`, or
+/// that with a number when the routine or object declares it too, so the routine's record rows stay name-unique.
+/// BC 28.4 (tests/bc-probes/eng246-bare-rec): there a bare field or record method still works on the implicit
+/// record, and only `Rec.X` names the declared one. alc accepts any quoted name, so uniqueness comes from this
+/// check, not from the spelling.
+pub(crate) fn implicit_rec_name(
+    o: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+    own_record_rec: bool,
+) -> String {
+    implicit_rec_name_of(implicit_rec_suffix(o, routine, own_record_rec))
+}
+
+/// [`implicit_rec_name`] as a number, for a context that must stay `Copy` (the resolver's `WithCtx`): 0 for `Rec`,
+/// 1 for `Rec (implicit)`, `n` for `Rec (implicit n)` ([`implicit_rec_name_of`]).
+pub(crate) fn implicit_rec_suffix(
+    o: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+    own_record_rec: bool,
+) -> u32 {
+    if !shadows_implicit_rec(o, routine, own_record_rec, "Rec") {
+        return 0;
+    }
+    let declared = |n: &str| {
+        routine
+            .params
+            .iter()
+            .map(|p| p.name.as_str())
+            .chain(routine.return_name())
+            .chain(routine.locals.iter().map(|v| v.name.as_str()))
+            .chain(o.globals.iter().map(|v| v.name.as_str()))
+            .any(|d| d.eq_fold_identifier(n))
+    };
+    let mut i = 1;
+    while declared(&implicit_rec_name_of(i)) {
+        i += 1;
+    }
+    i
+}
+
+/// The implicit record's name for an [`implicit_rec_suffix`].
+pub(crate) fn implicit_rec_name_of(suffix: u32) -> String {
+    match suffix {
+        0 => "Rec".to_string(),
+        1 => "Rec (implicit)".to_string(),
+        n => format!("Rec (implicit {n})"),
+    }
+}
+
+/// Whether `name` is one of the reserved names [`implicit_rec_name_of`] gives a shadowed implicit record (not
+/// `Rec` itself). The resolver's receiver typer reads it as the implicit record; no declaration of the routine has
+/// the name ([`implicit_rec_suffix`] skips declared ones), so it never hides a variable.
+pub(crate) fn is_reserved_implicit_rec_name(name: &str) -> bool {
+    let lc = name.fold_identifier();
+    lc == "rec (implicit)"
+        || lc
+            .strip_prefix("rec (implicit ")
+            .and_then(|r| r.strip_suffix(')'))
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n >= 2))
+}
+
+/// [`has_own_record_rec`] with the page's `SourceTable` read from `o` itself, as
+/// [`object_has_implicit_rec`] reads it (the resolver's extractor).
+pub(crate) fn object_has_own_record_rec(o: &al_syntax::ir::ObjectDecl) -> bool {
+    let source_table = o
+        .properties
+        .iter()
+        .find(|p| p.name == "sourcetable")
+        .map(|p| p.value.as_str());
+    has_own_record_rec(o, source_table)
 }
 
 /// [`has_implicit_rec`] with the page's `SourceTable` read from `o` itself, the
 /// way [`ir_object_metadata`] reads it. The program extractor's base implicit
 /// frame (`program::resolve::extract`), so the two engines agree on which bare
 /// calls are record operations.
-pub(crate) fn object_has_implicit_rec(o: &al_syntax::ir::ObjectDecl) -> bool {
+pub(crate) fn object_has_implicit_rec(
+    o: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+) -> bool {
     let source_table = o
         .properties
         .iter()
         .find(|p| p.name == "sourcetable")
         .map(|p| p.value.as_str());
-    has_implicit_rec(o, source_table)
+    has_implicit_rec(o, routine, source_table)
 }
 
 /// Build the per-routine scope (record receiver sets) for `object`/`routine`. The
@@ -483,8 +632,8 @@ fn build_scope(
     // so a bare `Modify(true)` / `Validate(F, V)` there operates on it (DO's
     // `CDO Update Customer Setup`, `dataitem(Customer; Customer)` …
     // `OnAfterGetRecord` … `Modify(true)`).
-    let implicit_rec =
-        has_implicit_rec(o, source_table_name) || routine.dataitem_source_table().is_some();
+    let implicit_rec = has_implicit_rec(o, routine, source_table_name)
+        || routine.dataitem_source_table().is_some();
 
     let params_locals: Vec<String> = routine
         .params
@@ -599,6 +748,11 @@ struct SpineCtx<'a> {
     unreachable_index: u32,
     /// ENG-80: how each bare `Error(...)` statement ends the path ([`error_readings`]).
     error_readings: HashMap<ExprId, ErrorReading>,
+    /// ENG-246: `CurrReport` here is the report's own (a report or report extension, and no parameter, local or
+    /// global declares the name), so `CurrReport.Quit()` ends the path. alc compiles a local or parameter
+    /// `CurrReport` of a codeunit type with its own `Quit`, which BC then runs as an ordinary call (ENG-232's
+    /// `tests/bc-probes/eng232-currreport`, R21).
+    currreport_is_platform: bool,
     record_operations: Vec<PRecordOperation>,
     operation_sites: Vec<POperationSite>,
     /// asserterror nesting depth (only error-call operation_sites carry under_asserterror).
@@ -1110,7 +1264,8 @@ impl<'a> SpineCtx<'a> {
                 }
                 match &self.file.ir.expr(*function).kind {
                     Member { object, member, .. } => {
-                        let obj_is = matches!(&self.file.ir.expr(*object).kind,
+                        let obj_is = self.currreport_is_platform
+                            && matches!(&self.file.ir.expr(*object).kind,
                             Identifier(o) | QuotedIdentifier(o) if o.eq_fold_identifier("currreport"));
                         if obj_is && member.eq_fold_identifier("quit") {
                             Some("currreport-quit")
@@ -1857,9 +2012,15 @@ pub fn walk_spine(
         // Base implicit frame: an object with an implicit `Rec` (table/tableext/
         // pageext, page-with-SourceTable, codeunit-TableNo) seeds a record frame so a
         // bare record-op call resolves to `Rec`.
+        // ENG-246: the implicit record's own name (`Rec`, or a reserved one when the routine shadows `Rec`), so a
+        // bare record operation binds to it and never to a declared `Rec`.
         implicit: vec![ImplicitFrame {
             is_record: implicit_rec,
-            text: "Rec".to_string(),
+            text: implicit_rec_name(
+                &file.objects[object_idx],
+                routine,
+                has_own_record_rec(&file.objects[object_idx], source_table_name),
+            ),
         }],
         cur_loops: Vec::new(),
         op_id_by_expr: HashMap::new(),
@@ -1874,6 +2035,15 @@ pub fn walk_spine(
         unreachable_statements: Vec::new(),
         unreachable_index: base.unreachable,
         error_readings: error_readings(file, object_idx, routine, parenless_calls),
+        currreport_is_platform: matches!(
+            file.objects[object_idx].kind,
+            ObjectKind::Report | ObjectKind::ReportExtension
+        ) && !shadows_implicit_rec(
+            &file.objects[object_idx],
+            routine,
+            true,
+            "currreport",
+        ),
         record_operations: Vec::new(),
         operation_sites: Vec::new(),
         assert_depth: 0,
@@ -3655,7 +3825,7 @@ pub fn routine_features_partial(
         .map(|(i, p)| (p.name.fold_identifier(), (i as u32, p.by_ref)))
         .collect();
     // #272: a bare `Rec`/`xRec` is the implicit record only when the object has its
-    // own record AND no parameter, local or object global of any type takes the name.
+    // own record AND no parameter, named return value, local or object global of any type takes the name.
     let obj = &file.objects[object_idx];
     let own_record_rec = has_own_record_rec(obj, source_table_name);
     let mut call_sites = spine.call_sites;
@@ -3671,7 +3841,14 @@ pub fn routine_features_partial(
             super::features::PCallee::Member { receiver, .. } => {
                 Some(receiver.trim().trim_matches('"').fold_identifier())
             }
-            super::features::PCallee::Bare { .. } => Some("rec".to_string()),
+            // ENG-246: the implicit record under its own name (a reserved one when a declared `Rec` shadows it).
+            // Only where the object has one: elsewhere a bare call runs on no record (Fable r1 F12, r2 N5).
+            super::features::PCallee::Bare { .. }
+                if has_implicit_rec(obj, routine, source_table_name)
+                    || routine.dataitem_source_table().is_some() =>
+            {
+                Some(implicit_rec_name(obj, routine, own_record_rec).fold_identifier())
+            }
             _ => None,
         };
         // Under `with R do`, a bare table-method call may run on R rather than `Rec`, and a
@@ -4001,18 +4178,17 @@ pub fn ir_record_variables(
             parameter_index: Some(i as u32),
             scope: None,
             is_receiver: false,
+            is_implicit: false,
         });
     }
 
     // The named return value of a record type (AL scope order: parameters, the
     // return value, locals). It is the routine's own copy, as temporary as its
-    // declared type says. Not a `Rec` in an object with an implicit `Rec`: #299
-    // keeps the implicit row there and does not guess which one AL binds.
+    // declared type says. ENG-246 (Fable r1 F4): a return value named `Rec` is the
+    // name's referent (alc 18.0.41: `Rec.X` binds to it, bare names to the object's
+    // own record), so it keeps its row and the implicit one takes a reserved name.
     if let Some((name, ty)) = named_return_var(routine)
         && is_record_type_str(ty)
-        && !(name.eq_fold_identifier("rec")
-            && (has_implicit_rec(o, source_table_name)
-                || routine.dataitem_source_table().is_some()))
     {
         out.push(PRecordVariable {
             id: format!("{}/rv/{}", routine_id, name.fold_identifier()).into(),
@@ -4023,6 +4199,7 @@ pub fn ir_record_variables(
             parameter_index: None,
             scope: None,
             is_receiver: false,
+            is_implicit: false,
         });
     }
 
@@ -4041,6 +4218,7 @@ pub fn ir_record_variables(
             parameter_index: None,
             scope: None,
             is_receiver: false,
+            is_implicit: false,
         });
     }
 
@@ -4058,7 +4236,8 @@ pub fn ir_record_variables(
     // would also eat a trailing escaped quote (`"Q ""X"""`).
     let logical =
         |s: &str| super::scope::unescape_al_identifier(super::node_util::strip_quotes(s.trim()));
-    let codeunit_tableno = if o.kind == ObjectKind::Codeunit {
+    // ENG-246: a `TableNo` codeunit's implicit `Rec` exists in its `OnRun` only ([`tableno_rec`]).
+    let codeunit_tableno = if tableno_rec(o, routine) {
         prop("tableno").map(logical).filter(|s| !s.is_empty())
     } else {
         None
@@ -4079,7 +4258,10 @@ pub fn ir_record_variables(
     // A declared `Rec` shadows the implicit one ([`shadows_implicit_rec`]); a global
     // record `Rec` is then promoted at L3 (`workspace.rs`), which skips names
     // already present.
-    if has_implicit_rec && !shadows_implicit_rec(o, routine, own_record_rec, "Rec") {
+    // ENG-246: seeded even when shadowed, under a reserved name then ([`implicit_rec_name`]): bare fields and bare
+    // record methods still work on it (BC 28.4, tests/bc-probes/eng246-bare-rec).
+    if has_implicit_rec {
+        let name = implicit_rec_name(o, routine, own_record_rec);
         // A table (extension) PROCEDURE runs on the record it is called on, so its
         // `Rec` is as temporary as the caller's receiver: parameter-dependent on
         // the reserved receiver index, substituted at each call site from
@@ -4096,22 +4278,20 @@ pub fn ir_record_variables(
         } else {
             ts_known(false)
         };
-        // #299: the Table / TableExtension receiver, unless a named return value
-        // `Rec` could be the name's referent (`shadows_implicit_rec` does not look
-        // at return names; fail closed instead of guessing which one AL binds).
-        let is_receiver = matches!(o.kind, ObjectKind::Table | ObjectKind::TableExtension)
-            && !routine
-                .return_name()
-                .is_some_and(|n| n.eq_fold_identifier("rec"));
+        // #299: the Table / TableExtension receiver.
+        // ENG-246: a return value named `Rec` now shadows it ([`shadows_implicit_rec`]), so this row, under its
+        // reserved name then, is the receiver either way.
+        let is_receiver = matches!(o.kind, ObjectKind::Table | ObjectKind::TableExtension);
         out.push(PRecordVariable {
-            id: format!("{}/rv/rec", routine_id).into(),
-            name: "Rec".to_string(),
+            id: format!("{}/rv/{}", routine_id, name.fold_identifier()).into(),
+            name,
             table_name: direct_rec_table,
             temp_state: rec_temp_state,
             is_parameter: false,
             parameter_index: None,
             scope: None,
             is_receiver,
+            is_implicit: true,
         });
     }
 
@@ -4143,6 +4323,7 @@ pub fn ir_record_variables(
                 parameter_index: None,
                 scope: None,
                 is_receiver: false,
+                is_implicit: false,
             });
         }
     }
@@ -4180,6 +4361,7 @@ pub fn ir_object_global_record_vars(
             parameter_index: None,
             scope: Some("global".to_string()),
             is_receiver: false,
+            is_implicit: false,
         });
     }
     out
@@ -4320,6 +4502,11 @@ pub fn ir_table_has_temp_contract_guard(file: &AlFile, o: &al_syntax::ir::Object
             r.name.fold_identifier().as_str(),
             "oninsert" | "onmodify" | "ondelete" | "onrename"
         ) {
+            continue;
+        }
+        // ENG-246 (Fable r1 F5): `Rec` must be the table's own record, not a parameter, local or return value of
+        // that name (alc compiles one; its guard says nothing of the table).
+        if shadows_implicit_rec(o, r, true, "Rec") {
             continue;
         }
         let Some(body) = r.body else { continue };
@@ -4532,11 +4719,13 @@ pub fn ir_variables(
     //    deduped the object's own globals first-wins by lowercased name, so the only
     //    filter left here is the routine's own params/locals — which is exactly what
     //    seeding `emitted` from `out` did when this loop was inlined.
+    //    ENG-246 (Fable r2 N1): a `TableNo` codeunit's `OnRun` does not see a global `Rec` ([`routine_globals`]).
     let emitted: HashSet<String> = out.iter().map(|v| v.name.clone()).collect();
+    let hide_rec = tableno_rec(&file.objects[object_idx], routine);
     out.extend(
         ir_object_globals(file, object_idx, &cols, source_unit_id)
             .into_iter()
-            .filter(|g| !emitted.contains(&g.name)),
+            .filter(|g| !(emitted.contains(&g.name) || (hide_rec && g.name == "rec"))),
     );
 
     out
@@ -5551,7 +5740,63 @@ table 50011 T
                 row("Temp", "Ret", Some("B"), true),
                 row("ClashParam", "Ret", Some("A"), false),
                 row("ClashLocal", "Ret", Some("A"), false),
-                row("RecReturn", "Rec", None, false),
+                // ENG-246 (Fable r1 F4): a return value named `Rec` is the name's referent (alc 18.0.41: `Rec.X`
+                // binds to it, bare names to the table's own record), so it keeps its row and the implicit record
+                // takes the reserved name.
+                row("RecReturn", "Rec", Some("B"), false),
+                row("RecReturn", "Rec (implicit)", None, false),
+            ]
+        );
+    }
+
+    /// ENG-246: a shadowed implicit record keeps a row of its own under a reserved name (a table procedure with a
+    /// local `Rec`), but a `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc 18.0.41): its other
+    /// routines get no implicit row, shadowed or not.
+    #[test]
+    fn a_shadowed_implicit_rec_keeps_a_row_only_where_it_exists() {
+        const SRC: &str = r#"
+table 50020 T
+{
+    fields { field(1; K; Integer) { } }
+    procedure Shadowed()
+    var
+        Rec: Record O;
+    begin
+    end;
+}
+codeunit 50021 C
+{
+    TableNo = T;
+    trigger OnRun()
+    begin
+    end;
+    procedure Shadowed()
+    var
+        Rec: Record O;
+    begin
+    end;
+    procedure Plain()
+    begin
+    end;
+}
+"#;
+        let file = al_syntax::parse(SRC);
+        let mut got: Vec<(String, String, bool)> = Vec::new();
+        for (oi, o) in file.objects.iter().enumerate() {
+            for r in &o.routines {
+                for v in super::ir_record_variables(&file, oi, r, "rid", Some("T")) {
+                    got.push((format!("{}.{}", o.name, r.name), v.name, v.is_implicit));
+                }
+            }
+        }
+        let row = |r: &str, n: &str, implicit: bool| (r.to_string(), n.to_string(), implicit);
+        assert_eq!(
+            got,
+            vec![
+                row("T.Shadowed", "Rec", false),
+                row("T.Shadowed", "Rec (implicit)", true),
+                row("C.OnRun", "Rec", true),
+                row("C.Shadowed", "Rec", false),
             ]
         );
     }

@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-251: a `prove` "unknown" leads with its blockers and never reads as "nothing found")
+
+- **The problem.** An `unknown` answer with blockers printed `answer: unknown (blocked by: …) — no matching effect was
+  found in the analyzed cone`, and its plain reading began with the same clause. Read quickly, the line said "nothing
+  found": a user asked `prove <routine> "writes-table:Sales Invoice Header"` and took the answer for a clean "no",
+  while its blocker (a write through a RecordRef on a table the engine cannot name) could be exactly that write.
+- **Now** every human `unknown` with blockers leads with them, and the absence follows only as "none was found
+  outside them":
+  - `prove` (existing effects): `answer: unknown — blocked by: <kinds>; any of these could be or hide a matching
+    effect` and `plain reading: unknown because of <kinds>, any of which could be or hide a matching effect; none was
+    found outside them` ("or hide": a coverage gap or a cap is not itself an effect, but it can hide one). With
+    evidence: `…; matching effects exist, none established on every success path`, unchanged in meaning.
+  - The two order questions (commit between A and B, a filtered reachable site): the same order.
+  - The callers' context questions: `answer: unknown — blocked by: <kinds>; any of these could hide a pending write`
+    (an intercepting caller, a non-interactive route), and the plain reading likewise; the three "no … was found in
+    the analyzed callers" phrasings are gone. When only candidates over a hub were found: `unknown — blocked by: N
+    candidates pass a hub (…); no … without a hub was established in the analyzed graph`. explain's callers' context
+    lines: `<question>: unknown because of <blockers>; none found among N analyzed direct callers`.
+  - The MCP `alsem_prove` tool description and the server's word list say what `unknown — blocked by: …` means:
+    a blocker could be or hide the effect, or the effects found do not hold on every success path.
+- **Not moved:** the JSON (answer, blockers, every field), so no outside reader that parses JSON changes. A reader
+  that matches the human text `unknown (blocked by:` must match `unknown — blocked by:`.
+- **Tests:** `output_invariants::prove_states_coverage_assumptions_and_limits` pins the contract (an `unknown` with blockers leads with them and never says "no
+  matching effect was found"), the callers' context unit test pins its two lines, three dataset-operation prefixes and
+  the MCP description phrase follow. Goldens: three human prove goldens (two regenerated, one hand-maintained, its
+  edit log extended).
+
 ### Fixed (TLS-143, TLS-173: cdo-speed judges a count whole from perf -v's exact times, not perf's rounded %)
 
 - **The failure.** ENG-246's landing (2026-11-30) failed its speed check:
@@ -206,6 +233,101 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exact bytes the minter's schema-1 writer gives for its fingerprints. Proofs (2026-11-29), each red
   and restored green: a sample name the record lacks; the writer's `generatedAt` changed; the
   sample minted in schema 2 (a full mint with its branch dropped) -> "stored as schema 2".
+
+### Fixed (ENG-246: a framework name counts only when it binds to the framework, never by its text)
+
+- **The failure.** alc 18.0.41 compiles a parameter, local or named return value called `Rec`, `xRec`,
+  `CurrPage` or `CurrReport` of any type (a table procedure's local `Rec: Record "Other"`, a page trigger's
+  local `Rec`, a report's local `CurrReport: Codeunit "X"` with its own `Quit`). A global of such a name is
+  AL0155 where the object has the framework name (a report's `CurrReport`, a page's `CurrPage`, a table's or
+  page's `Rec`/`xRec`), and compiles where it has not (a `Rec` in a codeunit, which in a `TableNo` codeunit's
+  `OnRun` is still the run record). Several readers took the name for the platform's anyway:
+  - `CurrReport.Quit()` ended the path by its name alone, so d20 called the code after a shadowed one
+    unreachable (BC 28.4 runs the codeunit's `Quit` and goes on: ENG-232's R21);
+  - a page trigger's local `Rec` read as the platform-loaded row, so d3, d11, d21 and d37 went silent on it
+    (with ENG-179's record-change triggers, d3 in `OnModifyRecord` too);
+  - d39 read a bare table-procedure call as working on a local named `Rec`;
+  - `page_ui` read a local `CurrPage: Page "Other"` as the current page, so the wrong page's UI blocks became
+    candidates;
+  - a bare field or bare record method in a routine that declares a `Rec` was bound to that declared `Rec`.
+    BC 28.4 binds it to the object's own record (`tests/bc-probes/eng246-bare-rec`, new: bare `V`, bare
+    `TestField` and bare `Modify` in a table procedure with a local `Rec` all work on the table's own row), so
+    d11 and d21 reported the table's own, caller-owned record as never loaded, and the resolver ran the declared
+    record's triggers and table events for it.
+- **The fix: the binding, not the text.** The implicit record is a row of its own: seeded even when shadowed,
+  then under a reserved name (`Rec (implicit)`, numbered if that is declared too; `ir_walk::implicit_rec_name`),
+  which the bare record operations, the resolver's bare receiver and a bare call's receiver temp state carry. The
+  readers that mean "the implicit record" ask the row (`detectors::names_implicit_rec`, the model's
+  `is_implicit_rec`, now the seeded row's own flag `PRecordVariable::is_implicit`), and `CurrReport.Quit` ends the
+  path only in a report or report extension where nothing declares `CurrReport`; `page_ui`'s `CurrPage` only
+  where nothing (a parameter, named return value, local or global) declares `CurrPage`. Routines that shadow
+  nothing keep their rows, ids and names.
+- **Moves.**
+  - Only routines that declare a `Rec` while their object has an implicit one gain a row and rename their bare
+    operations' record (`Rec (implicit)` in finding text); ids gain `/rv/rec (implicit)`. The l2 features snapshot
+    moves by the new field in every routine's `Debug` text and, in content, only in `ws-codeunit-rec`'s
+    `ShadowVarCodeunit`, whose fixture was rewritten (below): `OnRun` lost its local `Rec` and calls the new
+    `CallOther`; and in 15 codeunit routines that declare a parameter or local `Rec` while the object has no
+    implicit record there, whose bare calls no longer take that variable as a made-up receiver
+    (`receiver_temp_state` `None`: a bare call there runs on no record). That fixture did not compile: alc
+    18.0.41 refuses a local `Rec` in a `TableNo` codeunit's `OnRun` (AL0121, `Rec` is already defined). It is now
+    legal AL: the local `Rec` lives in a procedure, `CallOther`, that `OnRun` calls, and the resolver test of it
+    (`ws_codeunit_rec_local_var_shadows_implicit_table_no`) still asserts that `Rec.OtherProc()` binds to the
+    declared "Other Table". Re-mint licensed by the orchestrator 2026-11-29 for ENG-246: ws-codeunit-rec's fixture
+    made legal AL (alc 18.0.41), adds one routine (CallOther); additive, no stable id lost, no fingerprint moved.
+    `tests/ids-parent-baseline/record.json` gains that routine's one stable id (added by hand to the record TLS-169
+    re-minted to schema 2; every other fixture's `findings` and `stableIds` compared equal to a fresh mint), and the
+    policy facts oracle's two `r0/ws-codeunit-rec` cases go from 7 routines to 8 (no other case moved).
+  - A `TableNo` codeunit has its implicit `Rec` in `OnRun` only (alc: in its other routines `Rec` and bare record
+    methods do not exist; AL0118), so its other routines get no implicit row at all (before, each was seeded one),
+    and a `Rec` declared there is just a variable. In `OnRun` a global named `Rec` is hidden by the run record for
+    the plain name (`ir_walk::routine_globals`, the one view every resolver lookup of a routine's names takes):
+    `Rec.X` and bare record methods, an argument `Take(Rec)` and its overload, the table-event temp guard, and the
+    capability pass's variables (`Rec.FieldError`). In the resolver `this.Rec` still names the global (alc 18.0.41;
+    `ir_walk::this_globals`, which every `this.` lookup takes; a record operation `this.Rec.Insert()` or
+    `(this.Rec).Insert()` through `ir_walk::record_op_globals`, which the semantic audit's record-operation arm
+    shares). A global record array's element `this.Rec[1].Insert()` types no table, as before ENG-246: ENG-249.
+    Before, the global won for the plain name too: a false trigger edge and write to its table, the wrong overload,
+    or a lost subscriber edge. The model's record rows are keyed by name, so its `this.Rec` there is bound to the
+    run record (a record operation; a RecordRef holder is left unresolved), as before ENG-246: ENG-248. The only r0
+    routine of that kind is `CallOther`, which declares its own `Rec`, so no golden shows either change.
+    `tests/cli/cli_eng246_framework_names.rs` pins the `OnRun` binding, one receiver form per routine
+    (`receiver_form_matrix_in_a_tableno_on_run` and the rows before it): query effects of `Rec.Insert`, a bare
+    `Insert`, `this.Rec.Insert`, `(this.Rec).Insert` and `((this.Rec)).Insert` beside a plain and beside a temporary
+    global (whose `OnInsert` and whose temporary-exiting subscriber run), `Take(Rec)`, `Take(this.Rec)` and
+    `Take((this.Rec))` against overloads, `this.Rec.Work()` on a codeunit global, a parameter and a local `Rec` outside
+    `OnRun`, d33 on `Rec.DeleteAll()`, and `prove throws-error` of `Rec.FieldError`. The "no row in the other
+    routines" half is pinned by the `ir_walk` unit test `a_shadowed_implicit_rec_keeps_a_row_only_where_it_exists`.
+    The semantic audit's use of `record_op_globals` has no row of its own: no r0 or CDO routine has the shape.
+    Older gaps the form-by-reader matrix found, the same on master: `this.Rec[1]` (ENG-249), `this.X.FieldError`
+    never raising (ENG-250), the model's `this.Rec` rows (ENG-248).
+  - A variable named `Rec` in an object with no implicit record (a global in a page without `SourceTable`, a
+    codeunit without `TableNo`) no longer counts as the implicit record: it is a declared variable.
+  - `SUMMARY_SCHEMA` (impact) 19 → 20, so cached impact summaries rebuild: a bare operation's site ident moves in
+    shadowing routines. The analyze
+    dependency cache's version does not move (the cross-app model is built fresh; the IR cache is keyed by the
+    binary).
+- **Readers checked (`tests/cli/cli_eng246_framework_names.rs`, and unit tests in `ir_walk`, `page_ui` and
+  `table_event_guard`).** Fixed: the trigger and page-procedure `Rec` rules, the table receiver rule, d39's bare
+  call and its table-procedure and helper checks (which read the receiver row's name), and d11/d21's load by a
+  table procedure (a bare `Get` loads the caller's record beside a local `Rec`), d37's reset after a
+  `Validate` (`receiver_reset_after`, `bare_rec_assignments`), d33's table method that filters its own record,
+  the temporary page's `Rec` and `xRec`, the own-table fill (only the implicit row and an undeclared `xRec`, never
+  a declared `Rec`/`xRec` whose table did not resolve), the `CurrReport.Quit` terminator, `page_ui`'s `CurrPage`,
+  the explain rules' own record, the resolver's bare receiver, its `TableNo` `OnRun` `Rec` and the temp guard
+  (a declaration decides before the reserved name), a bare call's receiver temp state, a table's temp-contract
+  guard, a named return value `Rec`, `Rec.FieldError` (a raising record method only when `Rec` is a record:
+  `prove throws-error`), and the closed-enum rule's "may `X` be a field of the implicit record?" (it asked the
+  text `rec`, so a local `Rec` of another table hid the field and a `"X"::V` site closed). A named return value
+  `Rec` of a non-record type before `FieldError` still reads as the implicit record: ENG-247. Already right and
+  now pinned: the receiver seeding, d39's `implicit-rec` binding, a
+  codeunit-typed local `Rec` (no record receiver), a local `Rec` on a temporary page (d33, table-event edges).
+  No reachable shape: the resolver's singletons. Each fix has a red proof (the name match restored, the row
+  fails); logs in the task notes.
+- **CDO (pinned `bc3ccb18`, `cdo-before-after --census`, master 3cef9f61 (ENG-179 landed) against 1ab20d67, the
+  final code with every Fable fix through r6): nothing moved.** Both scopes keep every finding and every fingerprint (2,138 and
+  31,244; 0 added, 0 removed), `alsem fingerprint`'s output is byte-identical, and the call graph and the census
+  are unchanged: no CDO routine has a shadowed framework name where the binding changes an answer.
 
 ### Fixed (TLS-167: the engine child exits without freeing its model, so a shutdown keeps its report)
 

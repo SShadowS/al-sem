@@ -135,7 +135,7 @@ fn descriptions_name_exactly_the_inputs_the_schemas_take() {
         "`Owner::Routine(Integer, Text)`",
         // Output validation V4: the header's words (§5.2), the temporary
         // records sentence (§5.3) and the exit-code outcomes (§6.3).
-        "`unknown (blocked by: …)`",
+        "`unknown — blocked by: …`",
         "`analysis partial (<reasons>)`",
         "`assumptions`",
         "Writes to temporary records do not directly persist those records",
