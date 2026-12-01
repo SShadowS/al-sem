@@ -115,7 +115,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (ENG-154: no derived table set in a fingerprint; the fingerprint scheme `al-sem/v2`; fingerprint release part 2)
 
-**The fingerprint release (ENG-28, ENG-154, ENG-53a): what to do.** Every `fingerprint` changes once in this release,
+**The fingerprint release (ENG-28, ENG-154): what to do.** Every `fingerprint` changes once in this release,
 and the baseline file and SARIF say so instead of silently matching nothing.
 
 1. **A baseline file** written before this release is refused, by a plain `--baseline` read and by
@@ -180,9 +180,9 @@ What ENG-154 changes:
 
 ### Changed (ENG-28: a finding's fingerprint no longer moves when an unrelated site is added above it; fingerprint release part 1)
 
-- **Re-baseline once.** This release moves fingerprints, on purpose and once. ENG-154 (part 2) and ENG-53a land in
-  the same release, so it is one re-mint for all three; ENG-154's entry above has the steps (an old baseline file is
-  refused with them, and SARIF's key becomes `al-sem/v2`).
+- **Re-baseline once.** This release moves fingerprints, on purpose and once. ENG-154 (part 2) lands in the same
+  release, so it is one re-mint for both; ENG-154's entry above has the steps (an old baseline file is refused with
+  them, and SARIF's key becomes `al-sem/v2`).
 - **The failure.** A finding's `rootCauseKey` names its site by an ordinal in source order (`{routine}/op3`, `/cs1`,
   `/loop0`, `/u0`; and rows minted on a call site, `/dataset{n}`, `/callresult`, `/fieldref`). The fingerprint hashed
   that ordinal, so one record op added above a finding's op moved its fingerprint, and one record op added anywhere in a
