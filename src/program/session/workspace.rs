@@ -94,6 +94,10 @@ struct Retained {
     /// fill of the declared references names a dependency file
     /// `dep:<guid>:<path>`, as the assembly does (ENG-163).
     dependency_guids: Vec<String>,
+    /// The inputs this state was built from: an in-place fill reads it only
+    /// for a model built from these very inputs (ENG-163 review r23; a refresh
+    /// the resident engine discarded as unstable leaves newer state behind).
+    inputs: Arc<WorkspaceInputs>,
 }
 
 /// What a workspace session keeps between revisions (context-server design
@@ -283,17 +287,24 @@ impl WorkspaceSession {
     /// The resident engine calls it, under its builder lock, for a revision
     /// built without them that takes its first `--field` ask, and sets
     /// `Model::declared` with the result: no new revision, no rebuild.
-    /// `Err` when nothing is retained (no refresh yet) or a file's two walks
-    /// disagree; then nothing is set.
+    /// `Err` when nothing is retained (no refresh yet), when what is retained
+    /// was not built from `inputs` (the model's own inputs: the same
+    /// `Arc`), or when a file's two walks disagree; then nothing is set.
     pub fn declared_index(
         &self,
         model: &crate::program::model::workspace::Model,
+        inputs: &Arc<WorkspaceInputs>,
     ) -> Result<crate::program::model::workspace::DeclaredIndex, String> {
         use crate::program::model::workspace::{DeclaredFile, declared_index_in_place};
         let r = self
             .retained
             .as_ref()
             .ok_or("the session holds no refresh to fill declared references from")?;
+        if !Arc::ptr_eq(&r.inputs, inputs) {
+            return Err(
+                "the session's retained state was built from other inputs than the model's".into(),
+            );
+        }
         let units: std::collections::HashSet<String> = model
             .workspace
             .objects
@@ -723,6 +734,7 @@ impl WorkspaceSession {
             dep_record: dep_rec,
             _dependency_sources: dependency_sources,
             dependency_guids,
+            inputs: Arc::clone(inputs),
         });
         self.last = Some(RefreshReport {
             class,

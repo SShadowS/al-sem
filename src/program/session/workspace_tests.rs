@@ -456,16 +456,24 @@ fn a_declared_fill_of_a_model_the_session_did_not_build_fails_whole() {
     let model_of = |s: &mut WorkspaceSession, ws: &Ws| {
         let inputs = ws.inputs();
         let program = s.refresh_program(&inputs);
-        s.refresh_model(program, &inputs, false, AssemblyNeeds::RULES)
-            .expect("session model")
+        let m = s
+            .refresh_model(program, &inputs, false, AssemblyNeeds::RULES)
+            .expect("session model");
+        (inputs, m)
     };
-    let ma = model_of(&mut sa, &a);
-    let _ = model_of(&mut sb, &b);
-    let e = sb.declared_index(&ma.resolved).unwrap_err();
+    let (ia, ma) = model_of(&mut sa, &a);
+    let (ib, _) = model_of(&mut sb, &b);
+    // Other inputs than the retained state's (review r23).
+    let e = sa.declared_index(&ma.resolved, &ib).unwrap_err();
+    assert!(e.contains("other inputs"), "{e}");
+    // The inputs check passed, the walk guard refuses: the objects are not there.
+    let e = sb.declared_index(&ma.resolved, &ib).unwrap_err();
     assert!(e.contains("not the session's model"), "{e}");
     assert!(!ma.resolved.declared_filled(), "nothing set on an error");
     // Its own session fills it, with the same rows as a cold declaring build.
-    let index = sa.declared_index(&ma.resolved).expect("its own session");
+    let index = sa
+        .declared_index(&ma.resolved, &ia)
+        .expect("its own session");
     let _ = ma.resolved.declared.set(index);
     let cold = assemble_and_resolve_cross_app_program(&a.inputs(), false, COMPARED).unwrap();
     let text = |m: &crate::program::model::workspace::Model| -> Vec<String> {

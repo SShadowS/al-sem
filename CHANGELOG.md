@@ -2518,7 +2518,10 @@ landing (the first run on each workspace is a cold build of both).
   session's builder lock (a refresh waits; a second ask finds them filled), builds the index
   from what the session retains (`WorkspaceSession::declared_index`: each file's tree and text;
   under `--low-mem` the dependency files are lowered again from their kept text). The index is
-  set only when the whole fill succeeds; otherwise the revision is rebuilt as before.
+  set only when the whole fill succeeds, and the fill reads the session's state only when that
+  state was built from the revision's own inputs (a refresh discarded as unstable leaves newer
+  trees and texts behind, which an edit that moves no object would pass unseen); otherwise the
+  revision is rebuilt as before.
   Bringing the `--field` commands back to the first version's cost (collecting
   while lowering when declared, and each file's declared rows cached on its content) is the
   open task ENG-258.

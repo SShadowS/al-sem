@@ -343,12 +343,27 @@ impl ResidentSession {
             n.table_events |= needs.table_events;
             n.declared_refs |= needs.declared_refs;
         }
+        // `stale` and `changed_paths` describe `pinned.built`; a revision
+        // published since (built under this lock from the disk just read) is
+        // reported as current (ENG-163 review r23).
+        let answered = |built: Built, pinned: Pinned, waited: u64| {
+            // One build, one inputs `Arc`.
+            let same = Arc::ptr_eq(built.inputs(), pinned.built.inputs());
+            Pinned {
+                built,
+                waited_for_build_ms: waited,
+                rebuilt_for: if same { pinned.rebuilt_for } else { None },
+                stale: same && pinned.stale,
+                changed_paths: if same {
+                    pinned.changed_paths
+                } else {
+                    Vec::new()
+                },
+            }
+        };
         if covered(self) {
-            return Ok(Pinned {
-                built: self.published().expect("published"),
-                waited_for_build_ms: start.elapsed().as_millis() as u64,
-                ..pinned
-            });
+            let built = self.published().expect("published");
+            return Ok(answered(built, pinned, start.elapsed().as_millis() as u64));
         }
         // ENG-163: declared references are the only gap: fill them into the
         // published revision's model in place, from what the session retains,
@@ -366,20 +381,16 @@ impl ResidentSession {
             if gap_is_declared_only {
                 self.hook(BuildPoint::BeforeDeclaredFill, 0);
                 let model = rev.target().resolved();
-                match b.workspace.declared_index(model) {
+                match b.workspace.declared_index(model, &rev.inputs) {
                     Ok(index) => {
                         let _ = model.declared.set(index);
                         {
                             let mut s = lock(&self.stats);
                             s.declared_fills += 1;
                         }
-                        return Ok(Pinned {
-                            built: Built::Revision(rev),
-                            waited_for_build_ms: pinned.waited_for_build_ms
-                                + start.elapsed().as_millis() as u64,
-                            rebuilt_for: None,
-                            ..pinned
-                        });
+                        let waited =
+                            pinned.waited_for_build_ms + start.elapsed().as_millis() as u64;
+                        return Ok(answered(Built::Revision(rev), pinned, waited));
                     }
                     Err(e) => {
                         lock(&self.stats).last_declared_fill_error = Some(e);

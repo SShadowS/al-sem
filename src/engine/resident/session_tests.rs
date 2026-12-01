@@ -2,7 +2,7 @@
 //! §11): a resident session over a temporary copy of a fixture with
 //! packages, cross-app (the stage-4 workspace session refreshes it).
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use super::*;
 use crate::engine::batch::output::JobOutput;
@@ -1247,6 +1247,79 @@ fn declared_refs_are_filled_in_place_without_a_rebuild() {
             assert_eq!(s.stats().declared_fills, 1, "filled once");
         }
     }
+}
+
+/// ENG-163 review r23: a refresh discarded as unstable leaves the workspace
+/// session holding newer trees and texts than the published revision's; a
+/// `--field` ask must not fill that revision from them. Forced: after R1, an
+/// edit that moves no object (a page column's expression, `Rec.Code` →
+/// `Rec.Name`, same line) and inputs that move on every attempt (the
+/// unstable test's hook), so the refresh ends `Unstable` with R1 still
+/// published; the disk is put back at R1's content, then a `latest-built`
+/// `--field` ask. Its answer must equal a cold declaring build of R1's
+/// content: the fill refuses (other inputs) and the revision is rebuilt.
+///
+/// DISCRIMINATION P75 (2026-12-01): break: `declared_index` skips its inputs
+/// check: fails at "the answer is R1's content" (C1's row names `Name`, the
+/// discarded refresh's, against R1's `Code`); reverted, passes.
+#[test]
+fn a_declared_fill_never_reads_a_discarded_refresh() {
+    let dir = copy_fixture("tests/fixtures/declared-refs/ws");
+    let ws = dir.path().to_path_buf();
+    let page = ws.join("src/DRPages.al");
+    let original = std::fs::read_to_string(&page).unwrap();
+    let old = "field(C1; Rec.Code) { }";
+    assert_eq!(original.matches(old).count(), 1, "precondition: the column");
+    let edited = original.replace(old, "field(C1; Rec.Name) { }");
+    let moving = Arc::new(AtomicBool::new(false));
+    let (mv, pp) = (Arc::clone(&moving), page.clone());
+    let hook: BuildHook = Box::new(move |point, i| {
+        if point == BuildPoint::AfterRead && mv.load(Ordering::SeqCst) {
+            let t = std::fs::read_to_string(&pp).unwrap();
+            std::fs::write(&pp, format!("{t}// {i}\n")).unwrap();
+        }
+    });
+    let s = Arc::new(ResidentSession::new(ws.clone(), false, "test".into()).with_hook(hook));
+    let first = s.pin(Freshness::Fresh, &never).unwrap();
+    std::fs::write(&page, &edited).unwrap();
+    moving.store(true, Ordering::SeqCst);
+    let err = s.pin(Freshness::Fresh, &never).err().unwrap();
+    assert!(
+        matches!(err, PinError::Unstable(_)),
+        "precondition: {err:?}"
+    );
+    moving.store(false, Ordering::SeqCst);
+    // Back at R1's content first: a `latest-built` pin is then a fresh hit
+    // and starts no background build.
+    std::fs::write(&page, &original).unwrap();
+    let again = s.pin(Freshness::LatestBuilt, &never).unwrap();
+    assert!(
+        Arc::ptr_eq(revision(&again), revision(&first)) && !again.stale,
+        "precondition: R1 still published, and fresh"
+    );
+    let needs = crate::engine::batch::job::ViewNeeds {
+        declared_refs: true,
+        ..REVISION_NEEDS
+    };
+    let p = s
+        .pin_needs(Freshness::LatestBuilt, needs.assembly(), &never)
+        .unwrap();
+    let cold = Arc::new(ResidentSession::new(ws.clone(), false, "cold".into()).with_needs(needs));
+    let c = cold.pin(Freshness::Fresh, &never).unwrap();
+    assert_eq!(
+        declared_text(revision(&p).target().resolved()),
+        declared_text(revision(&c).target().resolved()),
+        "the answer is R1's content, not the discarded refresh's"
+    );
+    assert_eq!(s.stats().declared_fills, 0, "the fill refused");
+    assert!(
+        s.stats()
+            .last_declared_fill_error
+            .is_some_and(|e| e.contains("other inputs")),
+        "{:?}",
+        s.stats().last_declared_fill_error
+    );
+    assert_eq!(p.rebuilt_for, Some("needs"));
 }
 
 /// ENG-163 (c), concurrency: the fill holds the session's builder lock, so a
