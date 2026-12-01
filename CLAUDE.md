@@ -478,6 +478,7 @@ with the IR cache off.
   - `Owner: ...` is the owner's own words.
 
   Secrets, money, pushes not covered by a standing yes, and new capability always go to the owner.
+- **A timed run that overlaps a host suspend is VOID** (owner rule, 2026-12-01). server1 is a laptop, suspended ~30 min when carried, 2-3 times a week; every suspend is logged in `/coord/host/sleep.jsonl` (read-only, UTC). Re-run such a gate, landing, speed or perf check, timed-out test or benchmark; never score it, report it as a failure or file it as flaky or slow. When a run fails on time, check that log first (TLS-190 makes the scripts read it).
 - **A stack snapshot of a running process** (a hung or slow engine, where samply cannot attach)
   is taken with `gdb -p <pid> -batch -ex 'thread apply all bt'` (gdb is in the image since
   TLS-85). Frames have names only in a build with symbols: `profiling`, `cdo` or dev.
