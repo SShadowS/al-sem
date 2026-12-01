@@ -15,10 +15,11 @@ mod expr;
 mod stmt;
 
 pub use decl::{
-    ActionDecl, AttributeIr, DatasetItemDecl, DatasetItemKind, EnumValueDecl, FieldDecl,
-    LabelValue, ObjectDecl, ObjectKind, ObjectProperty, PageControl, Param, REQUEST_PAGE_MEMBER,
-    RoutineDecl, RoutineKind, RoutineRare, SHARED_TYPE_TEXT_CAP, SourceComment, TypeText, VarDecl,
-    al_string_literal_text, shared_type_text,
+    ActionDecl, AttributeIr, CalcFunction, DatasetItemDecl, DatasetItemKind, DeclRefDetail,
+    DeclRefKind, DeclaredFieldRef, EnumValueDecl, FieldDecl, LabelValue, LinkKind, ObjectDecl,
+    ObjectDeclaredRefs, ObjectKind, ObjectProperty, PageControl, Param, REQUEST_PAGE_MEMBER,
+    RefTarget, RoutineDecl, RoutineKind, RoutineRare, SHARED_TYPE_TEXT_CAP, SourceComment,
+    TypeText, ValueForm, VarDecl, Via, al_string_literal_text, shared_type_text,
 };
 pub use expr::{BinaryOp, Expr, ExprKind, Literal, TypeOp, UnaryOp};
 pub use stmt::{Block, BlockItem, CaseBranch, PreprocGroup, Stmt, StmtKind};

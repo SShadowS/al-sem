@@ -694,22 +694,21 @@ fn wire_friend_authorizations(
 }
 
 /// The index in `snap.apps` of the loaded app a friend entry names, or `None`
-/// when no loaded app matches. Same GUID-first, name+publisher-fallback
-/// resolution as the dependency wiring above — a `<Module>` friend entry
-/// carries no version, so the fallback compares publisher instead.
-fn loaded_friend(snap: &AppSetSnapshot, friend: &crate::app_package::FriendApp) -> Option<usize> {
-    let by_guid = (!friend.app_id.is_empty())
-        .then(|| {
-            snap.apps.iter().position(|u| {
-                !u.id.guid.is_empty() && u.id.guid.eq_ignore_ascii_case(&friend.app_id)
-            })
-        })
-        .flatten();
-    by_guid.or_else(|| {
-        snap.apps.iter().position(|u| {
-            u.id.name.eq_ignore_ascii_case(&friend.name)
-                && u.id.publisher.eq_ignore_ascii_case(&friend.publisher)
-        })
+/// when no loaded app matches. alc 18.0.41 grants a friend when the entry's
+/// id and publisher match the app, both ignoring case; the name is not read
+/// (ENG-163, Fable r17; probe `tools-notes/eng163/r17-friend-probe.sh`: a
+/// wrong name still grants, a wrong publisher or id is AL0161). An entry
+/// with no id names no app (alc rejects one, AL1040/AL1057).
+pub(crate) fn loaded_friend(
+    snap: &AppSetSnapshot,
+    friend: &crate::app_package::FriendApp,
+) -> Option<usize> {
+    if friend.app_id.is_empty() {
+        return None;
+    }
+    snap.apps.iter().position(|u| {
+        u.id.guid.eq_ignore_ascii_case(&friend.app_id)
+            && u.id.publisher.eq_ignore_ascii_case(&friend.publisher)
     })
 }
 
@@ -1588,7 +1587,11 @@ mod tests {
     #[test]
     fn assemble_program_graph_matches_build_program_graph_field_by_field() {
         let ws_id = layer_split_app_id("Ws");
-        let dep_id = layer_split_app_id("Dep");
+        // A friend entry names its app by id (alc rejects one without, AL1040).
+        let dep_id = AppId {
+            guid: "d0d0d0d0-0000-4000-8000-000000000001".into(),
+            ..layer_split_app_id("Dep")
+        };
 
         let ws_src = r#"
 codeunit 50000 "Ws Cu"
@@ -1616,7 +1619,7 @@ codeunit 60000 "Dep Cu"
             version: dep_id.version.clone(),
         }];
         ws_unit_snap.internals_visible_to = vec![crate::app_package::FriendApp {
-            app_id: String::new(),
+            app_id: dep_id.guid.clone(),
             name: dep_id.name.clone(),
             publisher: dep_id.publisher.clone(),
         }];

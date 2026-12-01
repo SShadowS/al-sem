@@ -610,11 +610,16 @@ fn attach_program_calls_with(
         appended.entry(ri).or_insert(r.record_operations.len());
         r.record_operations.extend(ops);
     }
+    // ENG-218: each app's visibility; kept on the model for ENG-163's
+    // declared references (sol r12).
+    let table_scope = std::sync::Arc::new(crate::program::model::symbol_table::TableScope::of(
+        program.body().ctx.graph(),
+    ));
     crate::program::model::flow_fields::attach_appended_flow_field_reads(
         &mut rows.workspace,
         &appended,
         // ENG-218: the table names they read bind as the record types did.
-        &crate::program::model::symbol_table::TableScope::of(program.body().ctx.graph()),
+        &table_scope,
     );
     for (ri, ci) in dataset_ops.may_fail_sites {
         rows.workspace.routines[ri].call_sites[ci].start_may_fail = true;
@@ -637,6 +642,19 @@ fn attach_program_calls_with(
             .map(|(id, b)| (crate::program::model::model_object_id(graph, &id), b))
             .collect()
     };
+    // ENG-163: the apps that turn implicit `with` off, for an in-place fill of
+    // the declared references (`Model::declared`).
+    let no_implicit_with_apps = std::sync::Arc::new(
+        program
+            .body()
+            .ctx
+            .snapshot()
+            .apps
+            .iter()
+            .filter(|u| u.compilation.no_implicit_with)
+            .map(|u| u.id.guid.to_ascii_lowercase())
+            .collect::<std::collections::HashSet<String>>(),
+    );
     let (meta, body) = program.into_parts();
     body.release();
     // #160 §4.1.4: everything retained from here on is post-attach.
@@ -652,10 +670,19 @@ fn attach_program_calls_with(
                 Some(&meta.coverage.files_without_object),
             ),
         dependency_diagnostics: meta.coverage.dependency_diagnostics(),
+        dependency_package_not_loaded: meta.coverage.a_package_not_loaded(),
+        declared: std::sync::OnceLock::new(),
+        no_implicit_with_apps,
+        table_scope: Some(table_scope),
         calls: std::sync::Arc::new(calls),
         events: std::sync::Arc::new(events),
         page_ui_blocked,
     };
+    // ENG-163: a view that declared them holds the declared references in
+    // `Model::declared`, never on the rows.
+    if rows.declared_refs {
+        resolved.take_declared_rows();
+    }
     // The three whole-model final passes, each its own span (context-server
     // design r4 §12 stage 1: they gate stage 4's per-revision cost).
     // Intent evidence §4.2: rules built at assembly settle here.
@@ -1197,17 +1224,19 @@ fn cross_app_program_census(
     let ctx = &body.ctx;
     let mut friends: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
         std::collections::HashMap::new();
-    for u in &ctx.snapshot().apps {
+    let snap = ctx.snapshot();
+    // The loaded apps each entry names by id, name and publisher, as alc and
+    // `graph.friends` read it (`loaded_friend`; Fable r17: no id-only match).
+    for u in &snap.apps {
         for f in &u.internals_visible_to {
-            if !f.app_id.is_empty() {
+            if let Some(i) = crate::program::build::loaded_friend(snap, f) {
                 friends
                     .entry(u.id.guid.to_ascii_lowercase())
                     .or_default()
-                    .insert(f.app_id.to_ascii_lowercase());
+                    .insert(snap.apps[i].id.guid.to_ascii_lowercase());
             }
         }
     }
-    let snap = ctx.snapshot();
     let declared_dependencies = snap
         .apps
         .iter()
@@ -3852,6 +3881,10 @@ mod tests {
                 n
             ],
             dependency_diagnostics: vec![],
+            dependency_package_not_loaded: false,
+            declared: Default::default(),
+            no_implicit_with_apps: Default::default(),
+            table_scope: None,
             calls: Default::default(),
             events: Default::default(),
             page_ui_blocked: Default::default(),

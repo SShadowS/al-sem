@@ -389,10 +389,33 @@ pub(crate) const CORPUS: &[Case] = &[
         args: &["--table", "FT Item", "--field", "No Such Field"],
         exit_code: 2,
     },
+    // ---- ENG-163: `tests/fixtures/declared-refs` (its `DRTables.al` header
+    // holds the hand counts; `cli_declared_refs` asserts them). Every declared
+    // reference to "DR Item".Code, folded (the default human shape).
+    Case {
+        slug: "dr.dr-item.code.global",
+        workspace: DR_WS,
+        sub: "touches",
+        args: &["--table", "DR Item", "--field", "Code"],
+        exit_code: 0,
+    },
 ];
 
 /// The milestone D fixture, beside `QT_WS` (under `ws/` for the same reason).
 pub(crate) const FT_WS: &str = "../fixtures/field-touches/ws";
+
+/// ENG-163's declared-references fixture.
+const DR_WS: &str = "../fixtures/declared-refs/ws";
+
+/// ENG-163: the declared-references fixture's golden (`query touches --field`).
+#[test]
+fn query_touches_declared_refs_golden() {
+    let dr: Vec<&Case> = CORPUS.iter().filter(|c| c.workspace == DR_WS).collect();
+    assert_eq!(dr.len(), 1);
+    for c in dr {
+        check_case(c);
+    }
+}
 
 fn check_case(c: &Case) {
     let ws = fixtures_dir().join(c.workspace);

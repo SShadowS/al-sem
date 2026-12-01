@@ -176,15 +176,31 @@ fn a_field_opened_in_several_arms_reads_the_first_arms_header() {
         .map(|f| (f.number, f.name.clone(), f.data_type.clone()))
         .collect();
     let f = |n: i64, a: &str, b: &str| (n, a.to_string(), b.to_string());
+    // After each header, the other arms' names as conditional fields (the
+    // first arm's id; ENG-163 sol r12, finding 4: a name only a later arm
+    // declares is in the model). `Qty`'s second arm shares its name.
     assert_eq!(
         fields,
         vec![
             f(10, "Qty", "Decimal"),
             f(11, "Nested B", "Integer"),
+            f(11, "Other", "Integer"),
+            f(11, "Nested NotB", "Integer"),
             f(13, "Deep", "Integer"),
+            f(13, "NotA", "Integer"),
+            f(13, "NotB", "Integer"),
+            f(13, "Deep NotC", "Integer"),
             f(16, "One", "Integer"),
             f(20, "Removed", "Integer")
         ]
+    );
+    assert!(
+        af.objects[0]
+            .fields
+            .iter()
+            .skip(1)
+            .all(|f| f.name == "Nested B" || f.number >= 16 || f.conditional),
+        "every other arm's name is conditional"
     );
     let qty = &af.objects[0].fields[0];
     assert_eq!(

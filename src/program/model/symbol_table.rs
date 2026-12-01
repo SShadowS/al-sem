@@ -211,9 +211,8 @@ impl<'a> SymbolTable<'a> {
             .map(|&i| &self.objects[i])
             .filter(|o| self.sees(from, &o.app_guid))
             .collect();
-        let gone = |o: &ModelObject| self.scope.is_some_and(|s| s.gone.contains(&o.id));
-        if found.iter().any(|o| !gone(o)) {
-            found.retain(|o| !gone(o));
+        if let Some(s) = self.scope {
+            s.retain_live(&mut found, |o| o.id.as_str());
         }
         found
     }
@@ -281,12 +280,11 @@ impl<'a> SymbolTable<'a> {
         mut found: Vec<&'t ModelTable>,
         own: Option<&str>,
     ) -> Option<&'t ModelTable> {
-        let gone = |t: &ModelTable| self.scope.is_some_and(|s| s.gone.contains(&t.id));
         if found.iter().any(|t| !t.is_extension_stub) {
             found.retain(|t| !t.is_extension_stub);
         }
-        if found.iter().any(|t| !gone(t)) {
-            found.retain(|t| !gone(t));
+        if let Some(s) = self.scope {
+            s.retain_live(&mut found, |t| t.id.as_str());
         }
         // One table can have several rows (an `#if`-split declaration), not
         // always adjacent: the first row of each id stands for it.
@@ -332,6 +330,16 @@ impl<'a> SymbolTable<'a> {
     }
 }
 
+/// The apps known to set `PropagateDependencies="True"` in their manifest
+/// (read from BC 28.1's packages): Microsoft's Application and Base
+/// Application. An app that declares one of them sees its dependencies too.
+/// shortcut: a fixed list, not the manifest flag (the loader does not keep
+/// it yet); upgrade with card `ENG-163-followup-visibility-declared-dependencies`.
+const PROPAGATING_APPS: [&str; 2] = [
+    "c1335042-3002-4257-bf8a-75c898ccb1b8",
+    "437dbf0e-84ff-417a-965d-ed2bb9650972",
+];
+
 /// ENG-194: what a table name may bind to, from the program graph: each app's
 /// dependency closure (its own guid included) and the model ids of the tables
 /// declared `ObsoleteState = Moved`/`Removed` ([`SymbolTable::table_by_name_from`]).
@@ -344,6 +352,17 @@ pub struct TableScope {
     /// Model ids of the moved or removed objects: each one's model object id,
     /// and a table's model table id (`{guid}/table/{n}`) too.
     gone: std::collections::HashSet<String>,
+    /// app guid → itself and its declared dependencies (implicit
+    /// Microsoft-tier ones included), not transitively: ENG-163 (Fable r13,
+    /// alc AL0185) — an app outside these is seen only through propagation,
+    /// which the engine does not read.
+    direct: HashMap<String, std::collections::HashSet<String>>,
+    /// ENG-163 (Fable r16): model ids (each object's, and a table's table id)
+    /// of the objects declared `Access = Internal`, in source or in the
+    /// symbols: only their app and its `internalsVisibleTo` friends name them.
+    internal: std::collections::HashSet<String>,
+    /// app guid → the app guids it lists in `internalsVisibleTo`.
+    friends: HashMap<String, std::collections::HashSet<String>>,
 }
 
 impl TableScope {
@@ -352,6 +371,7 @@ impl TableScope {
     pub fn of(graph: &crate::program::graph::ProgramGraph) -> TableScope {
         use crate::program::node::AppRef;
         let mut visible: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        let mut direct: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
         let mut i = 0u32;
         while let Some(app) = graph.apps.try_resolve(AppRef(i)) {
             // `closure` holds the app itself. Two units of one guid (only an
@@ -362,6 +382,26 @@ impl TableScope {
                 .into_iter()
                 .filter_map(|a| graph.apps.try_resolve(a).map(|x| x.guid.clone()));
             visible.entry(app.guid.clone()).or_default().extend(seen);
+            // Its declared dependencies, and through a dependency that
+            // propagates, that one's own (recursively while they propagate).
+            let near = direct.entry(app.guid.clone()).or_default();
+            near.insert(app.guid.clone());
+            let mut stack: Vec<AppRef> = graph.topology.direct_of(AppRef(i)).to_vec();
+            let mut walked = std::collections::HashSet::new();
+            while let Some(d) = stack.pop() {
+                let Some(dep) = graph.apps.try_resolve(d) else {
+                    continue;
+                };
+                if walked.insert(d) {
+                    near.insert(dep.guid.clone());
+                    if PROPAGATING_APPS
+                        .iter()
+                        .any(|g| g.eq_ignore_ascii_case(&dep.guid))
+                    {
+                        stack.extend(graph.topology.direct_of(d).iter().copied());
+                    }
+                }
+            }
             i += 1;
         }
         let mut gone = std::collections::HashSet::new();
@@ -375,24 +415,141 @@ impl TableScope {
                 gone.insert(format!("{}/table/{n}", graph.apps.resolve(o.id.app).guid));
             }
         }
-        TableScope { visible, gone }
+        let mut internal = std::collections::HashSet::new();
+        for o in graph
+            .objects
+            .iter()
+            .filter(|o| o.internal || o.symbol_internal)
+        {
+            internal.insert(crate::program::model::model_object_id(graph, &o.id));
+            if o.id.kind == al_syntax::ir::ObjectKind::Table
+                && let Some(n) = o.declared_id
+            {
+                internal.insert(format!("{}/table/{n}", graph.apps.resolve(o.id.app).guid));
+            }
+        }
+        let friends = graph
+            .friends
+            .iter()
+            .filter_map(|(owner, trusted)| {
+                let owner = graph.apps.try_resolve(*owner)?.guid.clone();
+                let trusted = trusted
+                    .iter()
+                    .filter_map(|a| graph.apps.try_resolve(*a).map(|x| x.guid.clone()))
+                    .collect();
+                Some((owner, trusted))
+            })
+            .collect();
+        TableScope {
+            visible,
+            gone,
+            direct,
+            internal,
+            friends,
+        }
+    }
+
+    /// ENG-163 (Fable r16): code of app `from` may access what app `owner`
+    /// declares `Access = Internal`: the same app, or one `owner` lists in
+    /// `internalsVisibleTo`.
+    #[must_use]
+    pub fn internal_access(&self, from: &str, owner: &str) -> bool {
+        from == owner || self.friends.get(owner).is_some_and(|f| f.contains(from))
+    }
+
+    /// ENG-163 (Fable r16): code of app `from` may access the object of model
+    /// id `id` declared by app `owner`: a public one always, an internal one
+    /// per [`Self::internal_access`].
+    #[must_use]
+    pub fn object_accessible(&self, from: &str, owner: &str, id: &str) -> bool {
+        !self.internal.contains(id) || self.internal_access(from, owner)
+    }
+
+    /// ENG-194's "gone" rule, the one definition its readers share (the
+    /// resolver's name lookups, ENG-163's declared references): a table or
+    /// object declared `ObsoleteState = Moved`/`Removed` gives way to a live
+    /// one of the name, so when any of `found` is live the gone ones are
+    /// dropped; when all are gone, all stay. `id`: each one's model id.
+    pub fn retain_live<T: ?Sized>(&self, found: &mut Vec<&T>, id: impl Fn(&T) -> &str) {
+        if found.iter().any(|x| !self.gone.contains(id(x))) {
+            found.retain(|x| !self.gone.contains(id(x)));
+        }
+    }
+
+    /// Whether `owner` is `from` or one of its declared dependencies: what
+    /// `from` sees without relying on propagation (ENG-163, Fable r13).
+    #[must_use]
+    pub fn sees_directly(&self, from: &str, owner: &str) -> bool {
+        from == owner || self.direct.get(from).is_some_and(|d| d.contains(owner))
+    }
+
+    /// Whether code of app `from` sees what app `owner` declares: `owner` is
+    /// in `from`'s closure, or is `from` itself for an app the program does
+    /// not hold (ENG-163 review sol r12: the declared-reference resolver's
+    /// lookups).
+    #[must_use]
+    pub fn sees(&self, from: &str, owner: &str) -> bool {
+        match self.visible.get(from) {
+            Some(v) => v.contains(owner),
+            None => from == owner,
+        }
+    }
+
+    /// The scope in a fixed order (each app with the apps it sees, then the
+    /// gone ids), for a comparison of two models (the session tests).
+    #[must_use]
+    #[allow(clippy::type_complexity)]
+    pub fn sorted(&self) -> [Vec<(&str, Vec<&str>)>; 5] {
+        fn order(m: &HashMap<String, std::collections::HashSet<String>>) -> Vec<(&str, Vec<&str>)> {
+            let mut v: Vec<(&str, Vec<&str>)> = m
+                .iter()
+                .map(|(a, vs)| {
+                    let mut vs: Vec<&str> = vs.iter().map(String::as_str).collect();
+                    vs.sort_unstable();
+                    (a.as_str(), vs)
+                })
+                .collect();
+            v.sort_unstable();
+            v
+        }
+        // A set as one entry, so every part has one shape.
+        fn set<'a>(
+            name: &'static str,
+            s: &'a std::collections::HashSet<String>,
+        ) -> Vec<(&'a str, Vec<&'a str>)> {
+            let mut v: Vec<&str> = s.iter().map(String::as_str).collect();
+            v.sort_unstable();
+            vec![(name, v)]
+        }
+        [
+            order(&self.visible),
+            set("gone", &self.gone),
+            order(&self.direct),
+            set("internal", &self.internal),
+            order(&self.friends),
+        ]
     }
 
     /// A scope stated by hand (tests): `visible` as (app, apps it sees),
     /// `gone` as table model ids.
     #[cfg(test)]
     pub(crate) fn stated(visible: &[(&str, &[&str])], gone: &[&str]) -> TableScope {
+        // Every app stated visible is a declared dependency here.
+        let visible: HashMap<String, std::collections::HashSet<String>> = visible
+            .iter()
+            .map(|(a, vs)| {
+                (
+                    (*a).to_string(),
+                    vs.iter().map(|s| (*s).to_string()).collect(),
+                )
+            })
+            .collect();
         TableScope {
-            visible: visible
-                .iter()
-                .map(|(a, vs)| {
-                    (
-                        (*a).to_string(),
-                        vs.iter().map(|s| (*s).to_string()).collect(),
-                    )
-                })
-                .collect(),
+            direct: visible.clone(),
+            visible,
             gone: gone.iter().map(|s| (*s).to_string()).collect(),
+            internal: std::collections::HashSet::new(),
+            friends: HashMap::new(),
         }
     }
 }
@@ -572,6 +729,7 @@ pub(crate) mod tests {
             name: name.to_string(),
             source_table_name: None,
             extends_target_name: None,
+            namespace: Default::default(),
             implements_interfaces: Some(Vec::new()),
             interface_bases: Vec::new(),
             interface_members: Vec::new(),
@@ -590,6 +748,7 @@ pub(crate) mod tests {
             declaration_only_routines: Vec::new(),
             run_actions: None,
             enum_impls: None,
+            declared_refs: None,
         }
     }
 

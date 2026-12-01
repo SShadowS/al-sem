@@ -118,6 +118,13 @@ fn program_text(p: &ResolvedProgram) -> String {
     s
 }
 
+/// The needs the refresh comparisons build with: the rules and (ENG-163) the
+/// declared references, so a refresh of each is compared with a cold build.
+const COMPARED: AssemblyNeeds = AssemblyNeeds {
+    declared_refs: true,
+    ..AssemblyNeeds::RULES
+};
+
 fn model_text(x: &CrossAppProgram) -> String {
     let mut s = String::new();
     write_model(x, &mut s).unwrap();
@@ -151,7 +158,7 @@ fn refresh_and_compare(s: &mut WorkspaceSession, ws: &Ws, what: &str) -> Refresh
         "{what}: program differs from cold: {}",
         first_diff(&a, &b)
     );
-    compare_model(s, &inputs, Ok(program), AssemblyNeeds::RULES, what);
+    compare_model(s, &inputs, Ok(program), COMPARED, what);
     s.last_report().cloned().unwrap_or(report)
 }
 
@@ -285,6 +292,261 @@ fn model_fingerprint_sees_background_starts_and_loaded_only_tables() {
         "precondition: a new loaded-only routine"
     );
     assert_ne!(fp, model_fingerprint(&c), "one more loaded-only routine");
+}
+
+const DR_TABLE: &str = "table 50170 \"SR Item\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Other; Code[20]) { }\n        field(3; Rel; Code[20]) { TableRelation = \"SR Item\".Code; }\n    }\n}\n";
+const DR_PAGE: &str = "page 50171 \"SR Card\"\n{\n    SourceTable = \"SR Item\";\n    layout { area(Content) { field(C1; Rec.Code) { } } }\n}\n";
+const DR_DEP_TABLE: &str = "table 70171 \"SR Dep\"\n{\n    fields\n    {\n        field(1; K; Code[20]) { TableRelation = \"SR Dep\".K; }\n    }\n}\n";
+
+/// ENG-163 (review sol r1, finding 4): the declared rows stay ONE allocation
+/// across refreshes. A refresh that changes nothing of a file hands the next
+/// model the same `ModelDeclRows` (the row cache's), for a workspace object
+/// and a source dependency's object alike; an edit to the page replaces only
+/// the page's rows. Every model is held while the next is built, so a freed
+/// address cannot be reused and pass for sharing.
+///
+/// DISCRIMINATION (2026-11-25): `CachedFile::rows_for` deep-copying every
+/// reused object's rows into a fresh `Arc`: both modes fail at "an unrelated
+/// edit shares every object's rows"; reverted, passes.
+fn declared_rows_stay_shared_across_refreshes(mode: MemoryMode) {
+    use std::collections::BTreeMap;
+    let ws = Ws::new(&[
+        ("Callee.Codeunit.al", CALLEE),
+        ("SrItem.Table.al", DR_TABLE),
+        ("SrCard.Page.al", DR_PAGE),
+    ]);
+    ws.write_dep(&[
+        ("src/DepLib.Codeunit.al", DEP_LIB),
+        ("src/SrDep.Table.al", DR_DEP_TABLE),
+    ]);
+    let mut s = WorkspaceSession::with_mode(mode);
+    let model = |s: &mut WorkspaceSession| {
+        let inputs = ws.inputs();
+        let program = s.refresh_program(&inputs);
+        s.refresh_model(program, &inputs, false, COMPARED)
+            .expect("session model")
+    };
+    let ptrs = |m: &CrossAppProgram| -> BTreeMap<String, usize> {
+        m.resolved
+            .workspace
+            .objects
+            .iter()
+            .filter_map(|o| {
+                let d = m.resolved.declared_of(o)?;
+                Some((o.name.clone(), Arc::as_ptr(&d.rows) as usize))
+            })
+            .collect()
+    };
+    let m1 = model(&mut s);
+    let p1 = ptrs(&m1);
+    assert_eq!(
+        p1.keys().collect::<Vec<_>>(),
+        ["SR Card", "SR Dep", "SR Item"],
+        "precondition: workspace and dependency objects carry rows"
+    );
+    ws.edit(
+        "Callee.Codeunit.al",
+        "        exit(X);",
+        "        X += 1;\n        exit(X);",
+    );
+    let m2 = model(&mut s);
+    assert_eq!(
+        ptrs(&m2),
+        p1,
+        "an unrelated edit shares every object's rows"
+    );
+    ws.edit("SrCard.Page.al", "Rec.Code", "Rec.Other");
+    let m3 = model(&mut s);
+    let p3 = ptrs(&m3);
+    assert_ne!(
+        p3["SR Card"], p1["SR Card"],
+        "the edited page's rows are new"
+    );
+    assert_eq!(p3["SR Item"], p1["SR Item"], "the table's rows stay shared");
+    assert_eq!(
+        p3["SR Dep"], p1["SR Dep"],
+        "the dependency's rows stay shared"
+    );
+    drop((m1, m2, m3));
+}
+
+/// ENG-163 speed fix: a model built without `declared_refs` holds none (every
+/// object's `None` means "not built", the model says so), and one built with
+/// it holds the page's, the table's and the dependency's. The rows themselves
+/// are the same as before the fix: `cli_declared_refs` and the goldens read
+/// them through the declaring commands.
+#[test]
+fn declared_refs_are_built_only_when_declared() {
+    let ws = Ws::new(&[("SrItem.Table.al", DR_TABLE), ("SrCard.Page.al", DR_PAGE)]);
+    let plain = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+        .expect("model");
+    assert!(!plain.resolved.declared_filled());
+    assert!(
+        plain
+            .resolved
+            .workspace
+            .objects
+            .iter()
+            .all(|o| o.declared_refs.is_none()),
+        "a model that did not declare them builds none"
+    );
+    let declared =
+        assemble_and_resolve_cross_app_program(&ws.inputs(), false, COMPARED).expect("model");
+    assert!(declared.resolved.declared_filled());
+    assert!(
+        declared
+            .resolved
+            .workspace
+            .objects
+            .iter()
+            .all(|o| o.declared_refs.is_none()),
+        "the rows moved to `Model::declared`: none left on an object"
+    );
+    let m = &declared.resolved;
+    let holders: Vec<&str> = m
+        .workspace
+        .objects
+        .iter()
+        .filter(|o| m.declared_of(o).is_some())
+        .map(|o| o.name.as_str())
+        .collect();
+    assert_eq!(holders, ["SR Card", "SR Item"]);
+}
+
+/// Reading the declared references of a model that did not declare them
+/// panics with the declaration's name, never answers "no references".
+///
+/// DISCRIMINATION P72 (2026-11-30): break: `query touches --field` stops
+/// declaring `ViewNeeds::declared_refs`: `cli_declared_refs::review_r16_access`
+/// fails (the CLI panics, exit 101); reverted, passes.
+#[test]
+#[should_panic(expected = "declared references not built: declare ViewNeeds::declared_refs")]
+fn reading_undeclared_declared_refs_panics() {
+    let ws = Ws::new(&[("SrItem.Table.al", DR_TABLE), ("SrCard.Page.al", DR_PAGE)]);
+    let plain = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+        .expect("model");
+    let _ = crate::engine::l4::declared_refs::census(&plain.resolved);
+}
+
+/// The byte census likewise (Fable r22): on a model that did not declare the
+/// declared references it panics, never reports zero bytes, which would read
+/// as a measurement.
+/// DISCRIMINATION P73 (2026-12-01): break: `census_model` skips
+/// `assert_built`: fails (no panic: zero bytes); reverted, passes.
+#[test]
+#[should_panic(expected = "declared references not built: declare ViewNeeds::declared_refs")]
+fn the_byte_census_of_undeclared_declared_refs_panics() {
+    let ws = Ws::new(&[("SrItem.Table.al", DR_TABLE), ("SrCard.Page.al", DR_PAGE)]);
+    let plain = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+        .expect("model");
+    let mut c = crate::engine::l4::declared_census::DeclCensus::default();
+    crate::engine::l4::declared_census::census_model(&plain.resolved, &mut c);
+}
+
+/// ENG-163 (c): an in-place fill reads only what the session retains; a
+/// model the session did not build (here another session's) is an error,
+/// never a partly filled index: the model stays unfilled. Stated
+/// precondition: the two sessions hold different workspaces.
+#[test]
+fn a_declared_fill_of_a_model_the_session_did_not_build_fails_whole() {
+    let a = Ws::new(&[("SrItem.Table.al", DR_TABLE), ("SrCard.Page.al", DR_PAGE)]);
+    let b = Ws::new(&[("Callee.Codeunit.al", CALLEE)]);
+    let mut sa = WorkspaceSession::with_mode(MemoryMode::Default);
+    let mut sb = WorkspaceSession::with_mode(MemoryMode::Default);
+    let model_of = |s: &mut WorkspaceSession, ws: &Ws| {
+        let inputs = ws.inputs();
+        let program = s.refresh_program(&inputs);
+        let m = s
+            .refresh_model(program, &inputs, false, AssemblyNeeds::RULES)
+            .expect("session model");
+        (inputs, m)
+    };
+    let (ia, ma) = model_of(&mut sa, &a);
+    let (ib, _) = model_of(&mut sb, &b);
+    // Other inputs than the retained state's (review r23).
+    let e = sa.declared_index(&ma.resolved, &ib).unwrap_err();
+    assert!(e.contains("other inputs"), "{e}");
+    // The inputs check passed, the walk guard refuses: the objects are not there.
+    let e = sb.declared_index(&ma.resolved, &ib).unwrap_err();
+    assert!(e.contains("not the session's model"), "{e}");
+    assert!(!ma.resolved.declared_filled(), "nothing set on an error");
+    // Its own session fills it, with the same rows as a cold declaring build.
+    let index = sa
+        .declared_index(&ma.resolved, &ia)
+        .expect("its own session");
+    let _ = ma.resolved.declared.set(index);
+    let cold = assemble_and_resolve_cross_app_program(&a.inputs(), false, COMPARED).unwrap();
+    let text = |m: &crate::program::model::workspace::Model| -> Vec<String> {
+        m.workspace
+            .objects
+            .iter()
+            .filter_map(|o| m.declared_of(o).map(|d| format!("{} {d:?}", o.name)))
+            .collect()
+    };
+    assert_eq!(text(&ma.resolved), text(&cold.resolved));
+    assert!(
+        !text(&cold.resolved).is_empty(),
+        "precondition: rows to compare"
+    );
+}
+
+/// ENG-163 (spec §7, "Incremental session"): after a column edit and a
+/// `TableRelation` edit the refreshed model carries the new declared references (the model text prints each object's
+/// `declared_refs`); an edit elsewhere reuses the page's rows from the row
+/// cache, and they equal a cold build's. Stated precondition: the cold model
+/// holds the page's and the table's rows.
+///
+/// DISCRIMINATION (session, proof 10, 2026-11-24): `CachedFile::rows_for`
+/// dropping every reused object's `declared_refs`: both modes fail at "an
+/// unrelated edit reuses the page's rows: model differs from cold"; reverted,
+/// passes. Re-run on the shared-rows layout (`ModelDeclRows` behind an `Arc`):
+/// the same failure, both modes; reverted, passes.
+fn declared_refs_follow_column_and_relation_edits(mode: MemoryMode) {
+    let ws = Ws::new(&[
+        ("Callee.Codeunit.al", CALLEE),
+        ("SrItem.Table.al", DR_TABLE),
+        ("SrCard.Page.al", DR_PAGE),
+    ]);
+    let refs = |ws: &Ws, object: &str| -> Vec<String> {
+        let x = assemble_and_resolve_cross_app_program(&ws.inputs(), false, COMPARED)
+            .expect("cold model");
+        let m = &x.resolved;
+        m.workspace
+            .objects
+            .iter()
+            .filter(|o| o.name == object)
+            .flat_map(|o| m.declared_of(o).into_iter().flat_map(|d| d.rows.iter()))
+            .map(|r| format!("{:?}", r.row.target))
+            .collect()
+    };
+    assert_eq!(
+        refs(&ws, "SR Card").len(),
+        1,
+        "precondition: the column's row"
+    );
+    assert_eq!(
+        refs(&ws, "SR Item").len(),
+        1,
+        "precondition: the relation's row"
+    );
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.edit(
+        "Callee.Codeunit.al",
+        "        exit(X);",
+        "        X += 1;\n        exit(X);",
+    );
+    refresh_and_compare(&mut s, &ws, "an unrelated edit reuses the page's rows");
+    // The class is not asserted: the declaration projection hashes the
+    // resolver's nodes, which hold no column, so a column edit may classify B.
+    // The model is right either way: a file's rows are reused only for equal
+    // text (`row_cache`).
+    ws.edit("SrCard.Page.al", "Rec.Code", "Rec.Other");
+    refresh_and_compare(&mut s, &ws, "a column edit");
+    assert!(refs(&ws, "SR Card")[0].contains("Other"));
+    ws.edit("SrItem.Table.al", "\"SR Item\".Code", "\"SR Item\".Other");
+    refresh_and_compare(&mut s, &ws, "a relation edit");
+    assert!(refs(&ws, "SR Item")[0].contains("Other"));
 }
 
 const BG_JOB: &str = "codeunit 50160 \"BG Job\"\n{\n    trigger OnRun()\n    begin\n    end;\n}\ncodeunit 50162 \"BG Other\"\n{\n    trigger OnRun()\n    begin\n    end;\n}\n";
@@ -1668,8 +1930,9 @@ fn refresh_holding_the_model(
     let r = refresh_and_compare(s, ws, what);
     let inputs = ws.inputs();
     let program = s.refresh_program(&inputs);
+    // The needs `refresh_and_compare` built with, so the row cache serves it.
     let model = s
-        .refresh_model(program, &inputs, false, AssemblyNeeds::RULES)
+        .refresh_model(program, &inputs, false, COMPARED)
         .expect("session model");
     let (_, alive) = s.probed_dependency_trees();
     drop(model);
@@ -1782,7 +2045,7 @@ fn refresh_counting_extractions(
         "{what}: program differs from cold: {}",
         first_diff(&a, &b)
     );
-    compare_model(s, &inputs, Ok(program), AssemblyNeeds::RULES, what);
+    compare_model(s, &inputs, Ok(program), COMPARED, what);
     (s.last_report().cloned().unwrap_or(report), extracted)
 }
 
@@ -1929,4 +2192,6 @@ in_both_modes!(
     dependency_rows_keep_their_control_flow_trees,
     dependency_text_is_extracted_once_per_package,
     background_starts_and_loaded_only_tables_follow_edits,
+    declared_refs_follow_column_and_relation_edits,
+    declared_rows_stay_shared_across_refreshes,
 );

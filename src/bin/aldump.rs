@@ -66,6 +66,7 @@ fn usage() -> ExitCode {
          \x20      aldump --dump-dependency-source <workspace> <out-dir>\n\
          \x20      aldump --switch-compare <dump-dir-A> <dump-dir-B> [--sample N] [--width N]\n\
          \x20      aldump --snapshot-memory <workspace> [--single-app] [--hash] [--pd-dump <file>]\n\
+         \x20      aldump --declared-refs-bytes <workspace> [--low-mem]\n\
          \x20      aldump --session-refresh <workspace-copy> [--file <src-relative .al>] [--implements <interface>] [--verify] [--low-mem] [--sited]\n\
          \x20      aldump --reverse-cone <workspace> (--routine <Object::Routine|stableId>)... [--roots-file F] [--multi] [--no-dependents]\n\
          \x20      aldump --caller-diff <workspace> \"<Object Name>::<Routine>\" [--code-calls]\n\
@@ -198,6 +199,70 @@ fn reverse_cone_cmd(args: &[String]) -> ExitCode {
     }
 }
 
+/// `aldump --declared-refs-bytes <workspace> [--low-mem]` (ENG-163): the
+/// declared-reference rows a resident session and its model keep, per holder
+/// (the dependency trees, the workspace trees, the row cache, the model), by walk
+/// (`engine::l4::declared_census`: each string and slice at its length, each
+/// buffer counted once in the first holder that reaches it, allocator overhead
+/// excluded). One JSON document; the session is built as `alsem engine-host`
+/// builds it.
+fn declared_refs_bytes_cmd(args: &[String]) -> ExitCode {
+    use al_sem::engine::l4::declared_census::{DeclCensus, census_model};
+    use al_sem::engine::resident::session::{REVISION_NEEDS, REVISION_READ, build_target_with};
+    use al_sem::program::session::{MemoryMode, WorkspaceSession};
+    const USAGE: &str = "usage: aldump --declared-refs-bytes <workspace> [--low-mem]";
+    let low_mem = args.iter().any(|a| a == "--low-mem");
+    let Some(ws) = args.iter().find(|a| !a.starts_with("--")) else {
+        eprintln!("{USAGE}");
+        return ExitCode::FAILURE;
+    };
+    let inputs =
+        al_sem::program::inputs::WorkspaceInputs::read(std::path::Path::new(ws), &REVISION_READ);
+    let mut session = WorkspaceSession::with_mode(if low_mem {
+        MemoryMode::LowMem
+    } else {
+        MemoryMode::Default
+    });
+    let needs = al_sem::engine::batch::job::ViewNeeds {
+        declared_refs: true,
+        ..REVISION_NEEDS
+    };
+    let Ok(target) = build_target_with(&mut session, &inputs, false, needs, &mut |_| {}) else {
+        eprintln!("aldump --declared-refs-bytes: the model did not build");
+        return ExitCode::FAILURE;
+    };
+    let mut c = DeclCensus::default();
+    session.declared_refs_census(&mut c);
+    census_model(target.resolved(), &mut c);
+    let holders: Vec<serde_json::Value> = c
+        .buckets
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "holder": b.holder, "rows": b.rows, "sharedRows": b.shared_rows,
+                "bytes": b.bytes, "allocations": b.allocs,
+            })
+        })
+        .collect();
+    let out = serde_json::json!({
+        "workspace": ws,
+        "mode": if low_mem { "lowMem" } else { "default" },
+        "accounting": "walk: string and slice lengths, each buffer once, allocator overhead excluded",
+        "holders": holders,
+        "totalBytes": c.buckets.iter().map(|b| b.bytes).sum::<usize>(),
+        "totalAllocations": c.buckets.iter().map(|b| b.allocs).sum::<usize>(),
+        "sizeOf": {
+            "DeclaredFieldRef": size_of::<al_syntax::ir::DeclaredFieldRef>(),
+            "ModelDeclaredRefs": size_of::<al_sem::program::model::workspace::ModelDeclaredRefs>(),
+        },
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).expect("serializes")
+    );
+    ExitCode::SUCCESS
+}
+
 /// `aldump --field-census <workspace> [--single-app]`: the D1 probe of the
 /// agent-tasks design (§7.3). Builds the model `alsem query` reads (cross-app
 /// by default) and prints, by role, the field facts it holds
@@ -214,24 +279,35 @@ fn field_census_cmd(args: &[String]) -> ExitCode {
         std::path::Path::new(ws),
         &al_sem::program::inputs::WorkspaceNeeds::default(),
     ));
-    let target =
-        match al_sem::engine::gate::run::AnalysisTarget::build(&inputs, single_app, "query") {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("aldump --field-census: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
+    let needs = al_sem::engine::batch::job::ViewNeeds {
+        declared_refs: true,
+        ..al_sem::engine::batch::job::ViewNeeds::MODEL
+    };
+    let target = match al_sem::engine::gate::run::AnalysisTarget::build_needs(
+        &inputs, single_app, false, needs, "query",
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("aldump --field-census: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let built_ms = t0.elapsed().as_millis();
     let t1 = std::time::Instant::now();
     let census = al_sem::engine::l4::field_touches::census(target.resolved());
     let census_ms = t1.elapsed().as_millis();
+    // ENG-163 spec §9.1: the declared references, per role.
+    let t2 = std::time::Instant::now();
+    let declared = al_sem::engine::l4::declared_refs::census(target.resolved());
+    let declared_ms = t2.elapsed().as_millis();
     let out = serde_json::json!({
         "workspace": ws,
         "singleApp": single_app,
         "buildMs": built_ms,
         "censusMs": census_ms,
         "byRole": census,
+        "declaredReferencesMs": declared_ms,
+        "declaredReferencesByRole": declared,
     });
     println!("{}", serde_json::to_string_pretty(&out).expect("json"));
     ExitCode::SUCCESS
@@ -1467,6 +1543,7 @@ fn run_main() -> ExitCode {
         Some("--session-refresh") => return session_refresh_cmd(&raw[1..]),
         Some("--reverse-cone") => return reverse_cone_cmd(&raw[1..]),
         Some("--field-census") => return field_census_cmd(&raw[1..]),
+        Some("--declared-refs-bytes") => return declared_refs_bytes_cmd(&raw[1..]),
         Some("--caller-diff") => return caller_diff_cmd(&raw[1..]),
         Some("--configured-dispatch-candidates") => {
             return configured_dispatch_candidates_cmd(&raw[1..]);

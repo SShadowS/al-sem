@@ -411,6 +411,12 @@ pub struct ObjectNode {
     /// interface's dispatch once every friend is loaded,
     /// `build::closed_internal_interfaces`). `false` for a symbol-only object.
     pub internal: bool,
+    /// ENG-163 (Fable r16): a SYMBOL-ONLY object the symbols declare
+    /// `Access = Internal` (`AbiObject::access_internal`). Kept apart from
+    /// [`Self::internal`], whose readers (G28, the sited graph) stay as they
+    /// are; read by `TableScope` for the declared-reference lookups. `false`
+    /// for a source object.
+    pub symbol_internal: bool,
     /// `(interface, implementing codeunit)` for every value's `Implementation`
     /// pair, every `DefaultImplementation` and every
     /// `UnknownValueImplementation`, union over `#if` arms, document order, no
@@ -1313,6 +1319,7 @@ pub fn extract_nodes(
                 p.name.eq_ignore_ascii_case("access")
                     && p.value.trim().eq_ignore_ascii_case("internal")
             }),
+            symbol_internal: false,
             page_ui: crate::program::page_ui::PageUiDecl {
                 editable_setters: editable_setters[obj_ix].clone(),
                 ..crate::program::page_ui::PageUiDecl::from_properties(obj)
@@ -1506,6 +1513,7 @@ pub(crate) mod test_fixtures {
             obsolete_gone: true,
             page_ui: Default::default(),
             internal: true,
+            symbol_internal: false,
         }
     }
 }

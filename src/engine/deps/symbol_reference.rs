@@ -268,6 +268,9 @@ pub struct AbiField {
     /// The `CalcFormula` property text from `SymbolReference.json` (a
     /// FlowField's formula), `None` when the symbols carry none.
     pub calc_formula: Option<String>,
+    /// ENG-163 (Fable r16): the symbols' `Access` property, lowercased, when
+    /// not `Public` (`workspace::access_of`).
+    pub access: Option<String>,
 }
 
 /// An ABI key — references fields by name; index is array position.
@@ -319,8 +322,15 @@ pub struct AbiObject {
     /// it), so a live object of its name or number takes its place, as for a
     /// source object (`ObjectNode::obsolete_gone`).
     pub obsolete_gone: bool,
+    /// ENG-163 (Fable r16): the object declares `Access = Internal` in the
+    /// symbols (`ObjectNode::symbol_internal`).
+    pub access_internal: bool,
     /// ENG-26: the object's `protected var` globals, `(name, type text)`.
     pub protected_vars: Vec<(String, String)>,
+    /// ENG-163: the namespace the object sits under: the `Name`s of the
+    /// `Namespaces[]` nodes holding it, joined with `.` (`""`: at the root,
+    /// the global namespace). `None` only where no symbol file was read.
+    pub namespace: Option<String>,
 }
 
 /// A page's `Editable` / `InsertAllowed` / `ModifyAllowed` / `DeleteAllowed` /
@@ -360,6 +370,8 @@ fn apply_access_properties(abi_object: &mut AbiObject, properties: &Option<Vec<R
         let v = v.trim();
         v.eq_ignore_ascii_case("Moved") || v.eq_ignore_ascii_case("Removed")
     });
+    abi_object.access_internal = raw_object_property(properties, "Access")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("Internal"));
 }
 
 impl AbiRoutine {
@@ -1205,10 +1217,15 @@ fn parse_field(f: &RawField) -> AbiField {
         reconstruct_param_field_type(f.type_definition.as_ref());
     let mut field_class = "Normal".to_string();
     let mut calc_formula = None;
+    let mut access = None;
     for p in f.properties.clone().unwrap_or_default().iter() {
         let name = p.name.clone().unwrap_or_default().fold_identifier();
         if name == "calcformula" {
             calc_formula = p.value.clone().filter(|v| !v.trim().is_empty());
+        }
+        if name == "access" {
+            access =
+                crate::program::model::workspace::access_of(&[p.value.clone().unwrap_or_default()]);
         }
         if name == "fieldclass" {
             let v = p.value.clone().unwrap_or_default().fold_identifier();
@@ -1232,6 +1249,7 @@ fn parse_field(f: &RawField) -> AbiField {
         field_class,
         is_blob_like: blob_like(&base_token),
         calc_formula,
+        access,
     }
 }
 
@@ -1275,20 +1293,34 @@ fn collect_page_controls(controls: &[RawControl], out: &mut Vec<(String, String,
 /// object set — without namespace recursion ~99% of a modern Base Application's
 /// objects (and every routine/table they carry) are silently dropped, which is the
 /// dominant cross-app resolution hole.
-fn raw_objects(sections: &Sections<'_>, key: &str) -> Vec<RawObject> {
+fn raw_objects(sections: &Sections<'_>, key: &str) -> Vec<(RawObject, String)> {
     let mut out = Vec::new();
-    collect_raw_objects(sections, key, &mut out);
+    collect_raw_objects(sections, key, "", &mut out);
     out
 }
 
-fn collect_raw_objects(sections: &Sections<'_>, key: &str, out: &mut Vec<RawObject>) {
+/// ENG-163: each object with the namespace it sits under (`path`: the
+/// enclosing `Namespaces[]` nodes' `Name`s, joined with `.`), so a qualified
+/// reference can be checked against a symbol-only object (review sol r10).
+fn collect_raw_objects(
+    sections: &Sections<'_>,
+    key: &str,
+    path: &str,
+    out: &mut Vec<(RawObject, String)>,
+) {
     if let Some(raw) = sections.members.get(key)
         && let Some(objs) = section_objects(raw.get())
     {
-        out.extend(objs);
+        out.extend(objs.into_iter().map(|o| (o, path.to_string())));
     }
     for ns in &sections.namespaces {
-        collect_raw_objects(ns, key, out);
+        let name = ns.str_prop("Name");
+        let child = match (path.is_empty(), name.is_empty()) {
+            (_, true) => path.to_string(),
+            (true, false) => name,
+            (false, false) => format!("{path}.{name}"),
+        };
+        collect_raw_objects(ns, key, &child, out);
     }
 }
 
@@ -1466,7 +1498,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
         ("Interfaces", "Interface"),
     ];
     for (key, object_type) in ROUTINE_BEARING {
-        for o in raw_objects(root, key) {
+        for (o, ns) in raw_objects(root, key) {
             let mut abi_object = AbiObject {
                 object_type: object_type.to_string(),
                 object_number: o.id.unwrap_or(0),
@@ -1478,6 +1510,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
                     .iter()
                     .map(parse_method)
                     .collect(),
+                namespace: Some(ns),
                 ..Default::default()
             };
             if object_type == "Codeunit"
@@ -1535,7 +1568,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
         ("PageExtensions", "PageExtension"),
     ];
     for (key, object_type) in EXTENSION_ROUTINE_BEARING {
-        for o in raw_objects(root, key) {
+        for (o, ns) in raw_objects(root, key) {
             let mut abi_object = AbiObject {
                 object_type: object_type.to_string(),
                 object_number: o.id.unwrap_or(0),
@@ -1547,6 +1580,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
                     .iter()
                     .map(parse_method)
                     .collect(),
+                namespace: Some(ns),
                 ..Default::default()
             };
             if let Some(target) = &o.target_object {
@@ -1581,7 +1615,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
     }
 
     // Tables → both an AbiTable and an AbiObject.
-    for t in raw_objects(root, "Tables") {
+    for (t, ns) in raw_objects(root, "Tables") {
         let object_number = t.id.unwrap_or(0);
         tables.push(AbiTable {
             object_number,
@@ -1614,6 +1648,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
                 .iter()
                 .map(parse_method)
                 .collect(),
+            namespace: Some(ns),
             ..Default::default()
         };
         apply_access_properties(&mut table_object, &t.properties);
@@ -1640,7 +1675,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
         ("DotNetPackages", "DotNetPackage"),
     ];
     for (key, object_type) in BARE {
-        for o in raw_objects(root, key) {
+        for (o, ns) in raw_objects(root, key) {
             // A control add-in's `Methods` are its AL-callable procedures, as
             // source lowers them; its `Events` are raised by the client, never
             // called, so (as in source) they are no routines.
@@ -1654,6 +1689,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
                 object_number: o.id.unwrap_or(0),
                 name: o.name.clone().unwrap_or_default(),
                 routines,
+                namespace: Some(ns),
                 ..Default::default()
             };
             if let Some(ifaces) = &o.implemented_interfaces {
@@ -1902,6 +1938,31 @@ mod tests {
         assert!(gone("Cu", "Codeunit"), "any object kind");
     }
 
+    /// ENG-163 (Fable r16): the symbols' object `Access = Internal` and a
+    /// field's `Access` reach the ABI (`Public` and none read as public).
+    /// DISCRIMINATION P62 (2026-11-28, break then restored, green): reading
+    /// no object `Access` fails "internal table".
+    #[test]
+    fn symbol_access_reaches_the_abi() {
+        let json = r#"{"AppId":"g","Name":"D","Publisher":"p","Version":"1.0.0.0",
+            "Tables":[
+              {"Id":1,"Name":"In","Properties":[{"Name":"Access","Value":"Internal"}],
+               "Fields":[{"Id":1,"Name":"L","TypeDefinition":{"Name":"Code"},"Properties":[{"Name":"Access","Value":"Local"}]},
+                         {"Id":2,"Name":"P","TypeDefinition":{"Name":"Code"},"Properties":[{"Name":"Access","Value":"Public"}]},
+                         {"Id":3,"Name":"N","TypeDefinition":{"Name":"Code"}}]},
+              {"Id":2,"Name":"Pub","Properties":[{"Name":"Access","Value":"Public"}]}],
+            "Pages":[{"Id":3,"Name":"Pg","Properties":[{"Name":"Access","Value":"internal"}]}]}"#;
+        let abi = parse_symbol_reference(json);
+        assert_eq!(abi.error, None);
+        let obj = |n: &str| abi.objects.iter().find(|o| o.name == n).unwrap();
+        assert!(obj("In").access_internal, "internal table");
+        assert!(!obj("Pub").access_internal, "public table");
+        assert!(obj("Pg").access_internal, "internal page, any case");
+        let table = abi.tables.iter().find(|t| t.name == "In").unwrap();
+        let access: Vec<Option<&str>> = table.fields.iter().map(|f| f.access.as_deref()).collect();
+        assert_eq!(access, [Some("local"), None, None]);
+    }
+
     #[test]
     fn interface_name_strips_guid_prefix_and_quotes() {
         assert_eq!(parse_abi_interface_name("\"IFoo\""), "IFoo");
@@ -1975,6 +2036,29 @@ mod tests {
         };
         assert_eq!(names(not_array), ["Root"]);
         assert_eq!(names(bad_entry), ["Root", "In"]);
+    }
+
+    /// ENG-163 (review sol r10): each object carries the namespace its
+    /// `Namespaces[]` nodes give it, their `Name`s joined with `.`; a root
+    /// object the global one (`""`); a node without a `Name` adds nothing.
+    #[test]
+    fn objects_carry_their_namespace() {
+        let json = r#"{"Tables":[{"Id":1,"Name":"Root"}],"Namespaces":[{"Name":"Microsoft","Namespaces":[{"Name":"Sales","Tables":[{"Id":2,"Name":"Customer"}]},{"Tables":[{"Id":3,"Name":"NoName"}]}]}]}"#;
+        let abi = parse_symbol_reference(json);
+        assert_eq!(abi.error, None);
+        let got: Vec<(String, Option<String>)> = abi
+            .objects
+            .into_iter()
+            .map(|o| (o.name, o.namespace))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Root".to_string(), Some(String::new())),
+                ("Customer".to_string(), Some("Microsoft.Sales".to_string())),
+                ("NoName".to_string(), Some("Microsoft".to_string())),
+            ]
+        );
     }
 
     /// H-3 (Tier-1 remediation, Task T1.2): some `.app` emitters pad

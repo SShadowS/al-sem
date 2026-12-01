@@ -240,6 +240,18 @@ struct FieldAnswer {
     declared_at: Option<String>,
     /// The field's own `OnValidate` trigger, by selector, when it has one.
     on_validate: Option<String>,
+    /// ENG-163: the declared references (metadata, never writers).
+    declared: DeclaredSection,
+}
+
+/// ENG-163: [`FieldAnswer::declared`], rendered once by the query's builder.
+struct DeclaredSection {
+    /// `field.declaredReferences` (`declared_refs::section_json`).
+    json: Value,
+    /// The summary words (`declared_refs::summary_words`).
+    line: String,
+    /// Every row's words (printed under `--detail`).
+    rows: Vec<String>,
 }
 
 /// Round 2 G23: the 1-based line declaring field number `number` in the
@@ -291,6 +303,11 @@ impl Job for ExplainJob<'_> {
             }
         } else {
             ViewNeeds::EXPLAIN
+        };
+        // ENG-163: `--field` lists the field's declared references.
+        let needs = ViewNeeds {
+            declared_refs: matches!(self.req.mode, ExplainMode::Field { .. }),
+            ..needs
         };
         ViewDemand::one(self.req.inputs, self.req.single_app, false, needs)
     }
@@ -1008,12 +1025,22 @@ pub(crate) fn find_field<'m>(
     };
     let number: Option<i64> = field.trim().parse().ok();
     let want = field.trim().fold_identifier();
-    let Some(mf) = mt
-        .fields
-        .iter()
-        .find(|f| f.name.fold_identifier() == want)
-        .or_else(|| number.and_then(|n| mt.fields.iter().find(|f| f.field_number == n)))
-    else {
+    let in_copy = |c: &'m ModelTable| {
+        c.fields
+            .iter()
+            .find(|f| f.name.fold_identifier() == want)
+            .or_else(|| number.and_then(|n| c.fields.iter().find(|f| f.field_number == n)))
+    };
+    // ENG-163 (Fable r14 finding 1): a field only another `#if` copy of the
+    // table declares (the index keeps one copy per id).
+    let Some(mf) = in_copy(mt).or_else(|| {
+        model
+            .workspace
+            .tables
+            .iter()
+            .filter(|c| !c.is_extension_stub && c.id == mt.id && !std::ptr::eq(*c, mt))
+            .find_map(in_copy)
+    }) else {
         return Err((
             json!({ "kind": "field-not-found", "table": mt.name, "field": field }),
             format!("explain: table '{}' has no field '{field}'", mt.name),
@@ -1057,6 +1084,23 @@ fn resolve_field(model: &Model, table: &str, field: &str) -> Resolved {
         &touches.coverage,
         touches.coverage.dependency_bodies > 0,
     );
+    // ENG-163 (spec §5.3): the declared references, the query's own builder; a
+    // declared reference is never a writer. A model with no dependency object is
+    // a single-app one.
+    let declared = {
+        use crate::engine::l4::declared_refs as dr;
+        let cross_app = model
+            .workspace
+            .objects
+            .iter()
+            .any(|o| model.object_role(o) == crate::program::model::role::Role::Dependency);
+        let a = dr::declared_refs(model, mt, mf);
+        DeclaredSection {
+            json: dr::section_json(&a, cross_app, false),
+            line: dr::summary_words(&a, cross_app),
+            rows: a.rows.iter().map(dr::row_words).collect(),
+        }
+    };
     let candidates: Vec<String> = touches
         .sites
         .iter()
@@ -1124,6 +1168,7 @@ fn resolve_field(model: &Model, table: &str, field: &str) -> Resolved {
             declaring_unit,
             declared_at: None,
             on_validate,
+            declared,
         }),
         unresolved: false,
     }
@@ -2616,7 +2661,7 @@ fn render(
         header.human()
     };
     if let Some(f) = &resolved.field {
-        human.push_str(&field_human(&ix, f, entry, fcx));
+        human.push_str(&field_human(&ix, f, entry, fcx, opts.detail));
     }
     // Round 2 G23: a field answer is the field card only; its writers'
     // cards are follow-up calls (the JSON keeps them).
@@ -2964,6 +3009,8 @@ fn field_json(ix: &Indexes<'_>, f: &FieldAnswer, entry: Option<&FieldWriters>) -
         "fieldNumber": f.number,
         "searched": {"searched": f.search.0, "notSearched": f.search.1},
         "referenceCandidates": f.candidates,
+        // ENG-163 (additive within al-sem.explain/4): the query's object.
+        "declaredReferences": f.declared.json,
     })
 }
 
@@ -2972,6 +3019,7 @@ fn field_human(
     f: &FieldAnswer,
     entry: Option<&FieldWriters>,
     fcx: crate::engine::follow_up::Cx,
+    detail: bool,
 ) -> String {
     // Output validation V2 (§4.2, F17): a count with its search, never a
     // bare `0`; confirmed writers and reference candidates counted apart.
@@ -3075,6 +3123,21 @@ fn field_human(
     out.push_str(&format!(
         "  searched: {searched}; not searched: {not_searched}\n"
     ));
+    // ENG-163 (spec §5.3): one line after the writers; the rows under --detail.
+    let more = if f.declared.rows.is_empty() || detail {
+        String::new()
+    } else {
+        " (all: --detail, or the reads, filters and validations call below)".to_string()
+    };
+    out.push_str(&format!(
+        "  declared references (metadata, not code): {}{more}\n",
+        f.declared.line
+    ));
+    if detail {
+        for r in &f.declared.rows {
+            out.push_str(&format!("    {r}\n"));
+        }
+    }
     // Round 2 G23: complete calls for both follow-ups: the field's own
     // trigger (its card is not repeated here) and its other uses.
     use crate::engine::follow_up::{FollowUp, Tool};

@@ -6,9 +6,21 @@
   "payload": {
     "absence": {
       "answer": "unknown",
+      "declared": {
+        "candidates": 0,
+        "references": 0
+      },
       "reasons": [
         {
-          "kind": "declaration-consumers-not-searched"
+          "kind": "declaration-consumers-not-searched",
+          "kinds": [
+            "report, query and XMLport columns and links",
+            "table views",
+            "field groups",
+            "DataCaptionFields",
+            "SumIndexFields",
+            "CaptionClass"
+          ]
         },
         {
           "kind": "by-number-not-literal",
@@ -18,6 +30,49 @@
       "statement": "no indexed consumer observed"
     },
     "declaredKeys": [],
+    "declaredReferences": {
+      "counts": {
+        "byKind": {},
+        "candidates": 0,
+        "candidatesByReason": {},
+        "notRead": 0,
+        "objects": 0,
+        "references": 0
+      },
+      "notSearched": [
+        {
+          "kind": "declared-kinds-not-searched",
+          "what": "report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass"
+        },
+        {
+          "kind": "dependency-declarations",
+          "what": "dependency objects (none in the model: single-app, or no dependency)"
+        }
+      ],
+      "rows": [],
+      "searched": {
+        "dependencyObjects": {},
+        "dependencySourceApps": 0,
+        "kinds": [
+          "column",
+          "request-page-column",
+          "calc-formula-source",
+          "calc-formula-filter",
+          "calc-formula-filter-value",
+          "table-relation-target",
+          "table-relation-filter",
+          "table-relation-filter-value",
+          "table-relation-condition",
+          "link-filter",
+          "link-value"
+        ],
+        "workspaceObjects": {
+          "Page": 1,
+          "Table": 3
+        }
+      },
+      "statement": "declared references are metadata (page columns, CalcFormula, TableRelation, page links): not runtime reads or writes"
+    },
     "dependencies": {
       "mode": "crossApp"
     },
@@ -61,7 +116,15 @@
     "lineBase": 1,
     "reasons": [
       {
-        "kind": "declaration-consumers-not-searched"
+        "kind": "declaration-consumers-not-searched",
+        "kinds": [
+          "report, query and XMLport columns and links",
+          "table views",
+          "field groups",
+          "DataCaptionFields",
+          "SumIndexFields",
+          "CaptionClass"
+        ]
       },
       {
         "kind": "by-number-not-literal",
@@ -99,19 +162,27 @@
       "notSearched": [
         {
           "kind": "calcformula",
-          "what": "CalcFormula of FlowFields (declaration-level, D2)"
+          "what": "CalcFormula of FlowFields in dependency objects (none in the model: single-app, or no dependency)"
         },
         {
           "kind": "tablerelation",
-          "what": "TableRelation properties (declaration-level, D2)"
+          "what": "TableRelation properties in dependency objects (none in the model: single-app, or no dependency)"
         },
         {
           "kind": "columns",
-          "what": "page, report, query and XMLport columns and controls (declaration-level, D2)"
+          "what": "report, query and XMLport columns (page and request-page columns are searched)"
         },
         {
           "kind": "dependency-code",
           "what": "no dependency code is loaded (single-app, or no dependency)"
+        },
+        {
+          "kind": "declared-kinds-not-searched",
+          "what": "report, query and XMLport columns and links, table views, field groups, DataCaptionFields, SumIndexFields, CaptionClass"
+        },
+        {
+          "kind": "dependency-declarations",
+          "what": "dependency objects (none in the model: single-app, or no dependency)"
         }
       ],
       "scope": "every routine body",

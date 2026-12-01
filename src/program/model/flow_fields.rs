@@ -1231,6 +1231,8 @@ codeunit 50102 "C"
                     is_blob_like: false,
                     captions: Vec::new(),
                     calc_formula: Vec::new(),
+                    conditional: false,
+                    access: None,
                 })
                 .collect(),
             keys: Vec::new(),
@@ -1283,6 +1285,7 @@ codeunit 50102 "C"
             name: name.to_string(),
             source_table_name: None,
             extends_target_name: ext.map(str::to_string),
+            namespace: Default::default(),
             implements_interfaces: None,
             interface_bases: Vec::new(),
             interface_members: Vec::new(),
@@ -1301,6 +1304,7 @@ codeunit 50102 "C"
             declaration_only_routines: Vec::new(),
             run_actions: None,
             enum_impls: None,
+            declared_refs: None,
         };
         assert_eq!(
             object_groups(&obj("p", "Page", "Q Card", None), None),

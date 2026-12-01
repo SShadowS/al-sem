@@ -42,6 +42,13 @@ pub mod query_v5;
 // Agent-tasks milestone D: `query touches --field`'s consumer sites of one
 // field, read from the model alone, and the D1 field-fact census.
 pub mod field_touches;
+// ENG-163: the declared references to one field (page columns, CalcFormula,
+// TableRelation, page links), resolved from the model's raw rows on the
+// `--field` path only.
+pub mod declared_refs;
+// ENG-163: the declared rows' byte census (`tools/census-probe declared`).
+#[doc(hidden)]
+pub mod declared_census;
 // #160 step 4: the one execution relation a view builds (graph, SCC, the
 // dependency half's uncertainty), from one call split.
 pub mod exec_relation;

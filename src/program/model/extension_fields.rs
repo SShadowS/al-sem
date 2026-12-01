@@ -12,6 +12,8 @@
 //! table's existing fields and grows as fields are appended). Because objects are
 //! walked in al-sem's deterministic ingestion order, two extensions colliding on
 //! a field number resolve identically on both sides: the FIRST-ingested wins.
+//! One exception (ENG-163): a conditional field (only some builds declare it)
+//! whose number only conditional fields hold, under other names, merges too.
 
 use super::workspace::{ModelEntities, ModelField, ModelKey};
 use crate::engine::ids::{encode_field_id, encode_table_id};
@@ -135,8 +137,26 @@ pub fn merge_extension_fields(
             .collect();
 
         let ext_fields = workspace.tables[ext_idx].fields.clone();
+        // ENG-163 (sol r13 finding 2, Fable r13 finding 1, Fable r14 finding
+        // 2): fields only some builds declare may share a number across
+        // `#if` arms (a split header's names, two whole fields, an extension
+        // declared once per arm, two different extensions in `#if`/`#else`).
+        // A conditional field whose number only conditional fields hold, under
+        // other names, merges as a twin, whichever object declared them; a
+        // number an unconditional field holds is still first-wins.
         for field in ext_fields {
-            if existing.contains(&field.field_number) {
+            let held: Vec<&ModelField> = workspace.tables[base_idx]
+                .fields
+                .iter()
+                .filter(|f| f.field_number == field.field_number)
+                .collect();
+            let split_twin = field.conditional
+                && !held.is_empty()
+                && held.iter().all(|f| f.conditional)
+                && !held.iter().any(|f| {
+                    al_syntax::fold_identifier(&f.name) == al_syntax::fold_identifier(&field.name)
+                });
+            if existing.contains(&field.field_number) && !split_twin {
                 continue;
             }
             let merged = ModelField {
@@ -151,6 +171,8 @@ pub fn merge_extension_fields(
                 is_blob_like: field.is_blob_like,
                 captions: field.captions.clone(),
                 calc_formula: field.calc_formula.clone(),
+                conditional: field.conditional,
+                access: field.access.clone(),
             };
             workspace.tables[base_idx].fields.push(merged);
             existing.insert(field.field_number);
@@ -273,6 +295,7 @@ pub fn merge_extension_fields(
                 fields,
                 members: k.members.clone(),
                 declared_by: Some(object.name.clone()),
+                conditional: k.conditional,
             });
         }
         let stub = &mut workspace.tables[ext_idx];

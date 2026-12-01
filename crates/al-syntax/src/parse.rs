@@ -18,6 +18,21 @@ pub fn parse(source: &str) -> AlFile {
     lower::lower_file(RawNode::new(tree.root_node()), source)
 }
 
+/// ENG-163: every object's declared references in `source`, document order
+/// (the objects [`parse`] lowers, by the same object walk): a parse and one
+/// walk per object, no lowering. Only the consumers that declare declared
+/// references call it; the lowerer does not (ENG-163 speed).
+pub fn declared_refs(source: &str) -> Vec<crate::ir::ObjectDeclaredRefs> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&crate::language::language())
+        .expect("load AL grammar");
+    let tree = parser
+        .parse(source, None)
+        .expect("tree-sitter parse returned None");
+    lower::declared_refs_of(RawNode::new(tree.root_node()), source)
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse;

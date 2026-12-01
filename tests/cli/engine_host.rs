@@ -557,6 +557,52 @@ fn an_edit_between_asks_is_answered_from_a_refreshed_revision() {
     );
 }
 
+/// ENG-163 (spec §4.6): the declared references of a dependency's source
+/// objects reach the `--low-mem` engine (its rows come from re-parsed trees or
+/// the row cache) as they reach the default one and the CLI: the answer is
+/// the CLI's bytes in both modes, and it holds the dependency page's row.
+#[test]
+fn declared_references_answer_the_cli_bytes_in_both_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = format!(
+        "{}\npage 12 \"Dep Cust Card\"\n{{\n    SourceTable = Customer;\n    layout {{ area(Content) {{ field(DepNo; Rec.\"No.\") {{ }} }} }}\n}}\n",
+        "codeunit 10 \"Dep Lib\"\n{\n    procedure Outer()\n    begin\n    end;\n}\n"
+    );
+    crate::dep_dispatch_fixture::write_own_lib(tmp.path(), "", &lib);
+    let w = tmp.path().to_str().unwrap().to_string();
+    let argv = [
+        "query",
+        "touches",
+        &w,
+        "--table",
+        "Customer",
+        "--field",
+        "No.",
+        "--format",
+        "json",
+        "--deterministic",
+    ];
+    let expected = cli(&argv);
+    assert_eq!(expected.2, 0);
+    assert!(
+        String::from_utf8_lossy(&expected.0).contains("\"DepNo\""),
+        "precondition: the dependency page's row is in the CLI's answer"
+    );
+    for low_mem in [false, true] {
+        let mut cfg = FrontConfig::new(ALSEM, tmp.path());
+        if low_mem {
+            cfg.args.push("--low-mem".into());
+        }
+        let mut front = EngineFront::new(cfg).expect("front end");
+        assert_eq!(
+            cli_answer(front.ask(ask(&argv)).outcome),
+            expected,
+            "low_mem {low_mem}"
+        );
+        front.shutdown();
+    }
+}
+
 /// The child's allocator hands freed large blocks back to the OS
 /// (`al_sem::release_alloc`, design §7's per-refresh RSS creep): `alsem
 /// engine-host` turns the release on at `RELEASE_MIN` and its status says
