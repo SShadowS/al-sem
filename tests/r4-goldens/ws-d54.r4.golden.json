@@ -90,7 +90,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "34657a46739e1e49"
+      "fingerprint": "4eb26e3194c0e970"
     },
     {
       "detector": "d54-publish-in-tryfunction-cone",
@@ -162,7 +162,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "fb3e1b8a9a6c2e3c"
+      "fingerprint": "c1c4c95670183fbf"
     },
     {
       "detector": "d54-publish-in-tryfunction-cone",
@@ -249,7 +249,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "bdb94bf96595923b"
+      "fingerprint": "5a5407a08f07dc4f"
     },
     {
       "detector": "d54-publish-in-tryfunction-cone",
@@ -321,7 +321,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "6af98d8f02354235"
+      "fingerprint": "39248d03ad97f40d"
     },
     {
       "detector": "d54-publish-in-tryfunction-cone",
@@ -393,7 +393,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "170843cba645b8f2"
+      "fingerprint": "081acdcd05b87c42"
     },
     {
       "detector": "d54-publish-in-tryfunction-cone",
@@ -465,7 +465,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "35a5369e35ff6909"
+      "fingerprint": "fd22ee9f71580139"
     },
     {
       "detector": "d54-publish-in-tryfunction-cone",
@@ -537,7 +537,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "8280e3e206ed0d49"
+      "fingerprint": "be72437b09f890af"
     },
     {
       "detector": "d54-publish-in-tryfunction-cone",
@@ -609,7 +609,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "8bd4f8172c521c25"
+      "fingerprint": "5335a1ec2d62ae02"
     },
     {
       "detector": "d54-publish-in-tryfunction-cone",
@@ -681,7 +681,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "f5ce9754042d28af"
+      "fingerprint": "dc52ea815b642751"
     },
     {
       "detector": "d54-publish-in-tryfunction-cone",
@@ -753,7 +753,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "c25b302857cd81f3"
+      "fingerprint": "6a4e49ca2a961235"
     },
     {
       "detector": "d54-publish-in-tryfunction-cone",
@@ -825,7 +825,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "67768275bd851e19"
+      "fingerprint": "9df83a81c3136e53"
     }
   ]
 }

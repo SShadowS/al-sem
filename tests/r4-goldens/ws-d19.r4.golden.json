@@ -59,7 +59,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "b5f9700a593bfa82"
+      "fingerprint": "8c9bc9921e892b23"
     },
     {
       "detector": "d19-unused-parameter",
@@ -115,7 +115,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "aa239286a014297f"
+      "fingerprint": "d5b78cd89c150679"
     }
   ]
 }

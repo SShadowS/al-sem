@@ -449,6 +449,7 @@ ws-d56/src/Codeunit.al::0::CloneReadOnly	18b2a076d2e456f1
 ws-d56/src/Codeunit.al::0::MaterializeBuffer	b1815185a92e5046
 ws-d56/src/Codeunit.al::0::CloneAndRemapPrimaryKey	7618fb48213817b3
 ws-d56/src/Codeunit.al::0::CloneAndRemapCurrentKey	0f2be454d676c897
+ws-d56/src/Codeunit.al::0::CloneTwoCursorsInOneLoop	a095c3e95312ba43
 ws-d57/src/Codeunit.al::0::OnThing	3a343126cb74640a
 ws-d57/src/Codeunit.al::1::OnThingSub	b1adfaf1d5a1cc43
 ws-d57/src/Codeunit.al::2::OnThingSub	248b9b484fba2f5a

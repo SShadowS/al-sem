@@ -327,6 +327,11 @@ pub struct LooseSubject {
     pub object_id: Option<String>,
     /// The key text (`dNN/…`), hashed after `stabilize`, never stripped.
     pub key: String,
+    /// ENG-154: the finding's one table (its own operation's, `affected_tables`) is part
+    /// of the subject, hashed with the key. True where the table is what the subject is
+    /// about and the key leaves it out (d4, d18, d22, d43, d45, d60); false for a subject
+    /// with no table or a derived table set (d9's span tables would churn the key).
+    pub own_table: bool,
 }
 
 /// Build the `Arc<str>` id list [`Finding::affected_objects`] /

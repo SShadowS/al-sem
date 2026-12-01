@@ -405,7 +405,7 @@
             "text": "External IO inside a loop — A repeat loop in ProcessAll reaches HTTP Send in SendOne on every iteration."
           },
           "fingerprints": {
-            "al-sem/v1": "2ceb27da1c981caf"
+            "al-sem/v2": "717963ccdff224a8"
           },
           "locations": [
             {
@@ -507,7 +507,7 @@
             "text": "External IO inside a loop — A repeat loop in ExportAll directly calls FILE IO on every iteration."
           },
           "fingerprints": {
-            "al-sem/v1": "8d34f0d4cf0d4d4a"
+            "al-sem/v2": "434ab42f14888711"
           },
           "locations": [
             {

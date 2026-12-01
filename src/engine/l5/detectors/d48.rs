@@ -89,6 +89,7 @@ fn loose_subject(loop_object_id: &str, terminal: &IoTerminal) -> LooseSubject {
             terminal.io_kind,
             terminal.method_name.as_deref().unwrap_or("")
         ),
+        own_table: false,
     }
 }
 

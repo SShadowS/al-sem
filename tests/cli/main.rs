@@ -157,6 +157,35 @@ pub(crate) fn batch_in_process(
         .collect()
 }
 
+/// ENG-154: a hand-written schema-3 baseline (`baseline.rs`'s format) listing `fingerprints`,
+/// each with one primary entry of `detector`: the smallest file a plain `--baseline` read and
+/// a cross-app update accept (primary app not stamped yet, no dependency apps).
+pub(crate) fn schema3_baseline(fingerprints: &[&str], detector: &str) -> String {
+    schema3_baseline_in("cross-app", fingerprints, detector)
+}
+
+/// [`schema3_baseline`] bound to `universe` (`cross-app` or `single-app`: an update of
+/// another universe is refused).
+pub(crate) fn schema3_baseline_in(universe: &str, fingerprints: &[&str], detector: &str) -> String {
+    let mut fps: Vec<&str> = fingerprints.to_vec();
+    fps.sort_unstable();
+    fps.dedup();
+    serde_json::json!({
+        "schemaVersion": "3",
+        "fingerprintScheme": al_sem::engine::l5::fingerprint::FINGERPRINT_SCHEME,
+        "generatedAt": "1970-01-01T00:00:00.000Z",
+        "universe": universe,
+        "primaryApp": "",
+        "bodiedApps": [],
+        "loadedApps": [],
+        "fingerprints": fps,
+        "entries": fps.iter().map(|fp| serde_json::json!({
+            "fingerprint": fp, "detector": detector, "scope": "primary"
+        })).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
 /// What `fingerprint`, `digest`, `prove` and `diff` read besides the build's
 /// inputs (#160 §4.2.6): the snapshot hash rows. Harnesses that call those
 /// pipelines read their `WorkspaceInputs` with it.

@@ -113,12 +113,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - With whole counts, a run failed "warm-tests: instructions x1.1104 … on a CLOCK x1.157
     row". With the fixed work it passed 4 of 4.
 
+### Changed (ENG-154: no derived table set in a fingerprint; the fingerprint scheme `al-sem/v2`; fingerprint release part 2)
+
+**The fingerprint release (ENG-28, ENG-154): what to do.** Every `fingerprint` changes once in this release,
+and the baseline file and SARIF say so instead of silently matching nothing.
+
+1. **A baseline file** written before this release is refused, by a plain `--baseline` read and by
+   `--update-baseline`, before any analysis (exit 2), with the steps to re-mint it. Run them with this alsem:
+   ```
+   git checkout <the commit the baseline was valid for>
+   mv 'al-sem.baseline.json' 'al-sem.baseline.json.v1'
+   alsem analyze <workspace> --baseline 'al-sem.baseline.json' --update-baseline [--single-app] [--scope all]
+   ```
+   then return to your branch. The checkout is the point: a re-mint on today's code would accept every finding added
+   since the old baseline was written. Pass the same `--single-app`, `--scope all`, `--detector` or `--preset` the old
+   baseline's runs used: the refusal prints the `--single-app` its file records, `--scope all` when it holds
+   dependency entries (an update adds only the findings the run shows, so without it they come back as new), and the
+   detectors its entries name.
+2. **SARIF:** the `fingerprints` key is now `al-sem/v2` (was `al-sem/v1`). A code-scanning server sees the alerts as
+   new once.
+3. **JSON reports:** `analyze --format json` has `fingerprintScheme: "al-sem/v2"` in its envelope (`policy check`:
+   `fingerprint_scheme`). Compare two reports' `fingerprint` or `looseFingerprint` only when it is equal.
+4. **Policy findings:** the four kinds of one rule and routine (pin violated, match, coverage, unknown) now have four
+   ids and fingerprints (`policy-{rule}/{kind}/{routine}`; before: one, `policy-{rule}/{routine}`). A code-scanning
+   server sees an "unknown" that becomes "violated" as two alerts, as it should; `--format json` ids and their order
+   move.
+5. **Outside readers to update:** CI pipelines that keep a baseline file (step 1) or upload SARIF (step 2), or that
+   compare two JSON reports (step 3); bc-dev-mcp and ConTinAI where they store or compare `fingerprint`,
+   `looseFingerprint` or finding ids (step 3, 4); al-lsp-for-agents reads no fingerprint (display only).
+
+What ENG-154 changes:
+
+- **The problem.** The fingerprint hashed `affectedTables`. For d9 that is every table a transaction span writes, so
+  one more table found by a precision change moved every d9 fingerprint (ENG-30: 21 on CDO primary, same findings,
+  only because one more table counted as a write). d8, d50, d2 and a policy pin's tables are such derived sets too.
+- **Now the strict `fingerprint` hashes no tables:** `detector | object | routine | key`. A census over all 55 detectors
+  on the pinned CDO workspace (42,464 fingerprinted findings) found no two findings of one detector, object, routine
+  and key that differed only in their tables. Two keys that relied on the tables on shapes CDO lacks now hold their
+  own: **d22** gains the table (`d22/{routine}/var:{v}/table:{table}/{field}`: the `#if` arms of one routine can give
+  one variable name two tables) and **d56** keys on the write site, as its id does (one loop can write back clones of
+  two cursors on two tables).
+- **The `looseFingerprint` hashes the tables only where they are the finding's own:** the fallback key (a check with no
+  stated subject: the routine and its site cut out, the operation's table kept) and the checks whose subject is a
+  table (d4, d18, d22, d43, d45, d60) hash exactly the input they hashed after ENG-28, so their loose values do not
+  move in ENG-154 itself (ENG-28 moved some: its site keys). Moving in ENG-154: the derived-set checks, which state a
+  subject without tables (d9, d8, d50 one per object; d2 the event; a policy pin the rule), d56 (its key text) and the
+  four policy kinds (their keys), and object-anchored findings (d64), whose loose key is now their `fingerprint`, as
+  #247 promised. By the census, before the code, this changes the loose classes on CDO of d9 only (33 to 26).
+- **Every fingerprint value moves** anyway in this release (the strict input lost a part; ENG-28's site keys), so the
+  baseline file moves to **schema 3**: `fingerprintScheme: "al-sem/v2"`, every field required, every fingerprint with
+  its entry (a fingerprint without one, a hand edit, is refused, so the schema-1 "no detector known" path is gone). An
+  alsem from before this release refuses a schema-3 file the same way (an unknown `schemaVersion`).
+- **Tests:** `fingerprint::tests::eng154_*` (strict ignores tables; loose by subject; own-table loose keys keep their
+  pre-release value on the literal input), `the_sarif_key_is_the_fingerprint_scheme`, the baseline tests rewritten for
+  schema 3 (`old_scheme_files_are_refused_with_the_re_mint_steps`, `a_schema_3_file_of_another_scheme_is_refused`, the
+  reverse check in `bad_and_foreign_files_are_refused`), r4's `d56_keeps_two_writes_of_one_loop_apart` (fixture
+  `ws-d56` gains `CloneTwoCursorsInOneLoop`) and `d22_keeps_tables_apart`, cli
+  `eng154_d9_loose_key_is_its_constant_subject` and `an_old_scheme_baseline_is_refused_before_analysis` (through the
+  command, on a workspace with no model), `fingerprint::tests::eng154_every_fixture_keeps_the_table_rules` (every
+  `r0-corpus` app with every registered detector: one table set per fingerprint, an `own_table` subject lists at most
+  one table, a subject that leaves out a finding's tables is a derived-set detector's and every derived-set finding
+  states one), and on CDO `output_cdo::cdo_every_finding_site_id_has_a_stable_key` now runs every registered detector
+  and also requires one table set per fingerprint. `ids_parent_baseline`'s record is re-minted (every fingerprint
+  moved; stable ids unchanged but `ws-d56`'s new routine); its schema-1 sample (11 fixtures, none cross-app) now
+  proves an old baseline is refused. Each correctness guard has a red proof.
+
 ### Changed (ENG-28: a finding's fingerprint no longer moves when an unrelated site is added above it; fingerprint release part 1)
 
-- **Re-baseline once.** This release moves fingerprints, on purpose and once: a `--baseline` file written before it
-  stops suppressing the findings whose fingerprint moved (they come back as new), so write the baseline again with
-  `--update-baseline` after upgrading. SARIF readers that track `partialFingerprints` (`al-sem/v1`) see the same
-  one-time move. ENG-154 (part 2) and ENG-53a land in the same release, so it is one re-baseline for all three.
+- **Re-baseline once.** This release moves fingerprints, on purpose and once. ENG-154 (part 2) lands in the same
+  release, so it is one re-mint for both; ENG-154's entry above has the steps (an old baseline file is refused with
+  them, and SARIF's key becomes `al-sem/v2`).
 - **The failure.** A finding's `rootCauseKey` names its site by an ordinal in source order (`{routine}/op3`, `/cs1`,
   `/loop0`, `/u0`; and rows minted on a call site, `/dataset{n}`, `/callresult`, `/fieldref`). The fingerprint hashed
   that ordinal, so one record op added above a finding's op moved its fingerprint, and one record op added anywhere in a

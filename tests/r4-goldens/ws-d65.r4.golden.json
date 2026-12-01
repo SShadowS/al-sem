@@ -61,7 +61,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "1e559cf7e0c4778d"
+      "fingerprint": "8fb3014754638174"
     },
     {
       "detector": "d65-guard-bypass",
@@ -119,7 +119,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "03e11dbdbc5d4061"
+      "fingerprint": "7113f5e92c203bad"
     },
     {
       "detector": "d65-guard-bypass",
@@ -177,7 +177,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "b57196fc3d3c6f08"
+      "fingerprint": "fdd9dcf31f250f7c"
     },
     {
       "detector": "d65-guard-bypass",
@@ -235,7 +235,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "fd30fe76996dbead"
+      "fingerprint": "23449d9424fe6440"
     },
     {
       "detector": "d65-guard-bypass",
@@ -293,7 +293,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "cbdf5e3194c3c300"
+      "fingerprint": "3015c31b98691772"
     }
   ]
 }

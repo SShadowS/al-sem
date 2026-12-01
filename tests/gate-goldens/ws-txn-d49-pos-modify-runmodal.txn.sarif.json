@@ -405,7 +405,7 @@
             "text": "Uncommitted write before window-opening UI — ModifyThenRunModal opens a window-opening UI (UI_WINDOW_OPEN) while a database write is still pending (uncommitted). BC's runtime throws \"you cannot open a window after modifying the database\" — the write transaction must be committed or rolled back before opening a window."
           },
           "fingerprints": {
-            "al-sem/v1": "76cbf83505db0d97"
+            "al-sem/v2": "c850dd07d3bb8eed"
           },
           "locations": [
             {

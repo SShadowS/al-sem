@@ -432,10 +432,10 @@ fn baseline_edit_after_read() {
         .iter()
         .map(|f| f["fingerprint"].as_str().unwrap())
         .collect();
+    // ENG-154: a schema-3 file (a plain read checks no entry's detector).
     std::fs::write(
         &base,
-        serde_json::json!({"schemaVersion": "1", "generatedAt": "x", "fingerprints": all})
-            .to_string(),
+        crate::schema3_baseline(&all, "d8-commit-in-transaction"),
     )
     .unwrap();
     assert_eq!(

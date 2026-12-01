@@ -405,7 +405,7 @@
             "text": "External request may be duplicated on retry — PostThenError is configured as a job-queue (retryable) entrypoint and issues an HTTP Post request that can then raise an uncaught error on the same path. When the platform retries a failed attempt, the request path is reached again; unless the endpoint is idempotent or guarded by durable state, the external side effect may be duplicated."
           },
           "fingerprints": {
-            "al-sem/v1": "4874ec6d5a651866"
+            "al-sem/v2": "c9152a39905ff63d"
           },
           "locations": [
             {

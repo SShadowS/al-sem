@@ -17,8 +17,8 @@
 //! Stage 3B — baseline (ws-d8-commit-in-tx, transaction-integrity preset):
 //!   - --baseline full → .baselined.sarif.json (0 results).
 //!   - --baseline partial → .partial-baselined.sarif.json (1 result).
-//!   - --update-baseline → writes the committed .baseline.json's fingerprints (schema 2
-//!     since TLS-106).
+//!   - --update-baseline → writes the committed .baseline.json byte for byte (schema 3
+//!     since ENG-154; the committed files were minted by this command).
 //!   - the exit-code matrix (no-baseline / full / partial × fail-on) matches
 //!     suppress-baseline-exit.json.
 
@@ -380,11 +380,10 @@ fn baseline_partial_one_result_byte_matches() {
 }
 
 /// `--update-baseline` writes exactly the fingerprints the committed full baseline
-/// (schema 1) lists (proves the edit-stable fingerprints + sorted-dedup). Since
-/// TLS-106 the file is schema 2, so the compare is on `fingerprints`, not the bytes
-/// (§7: an unfiltered update of a clean run writes the same `fingerprints` as
-/// before). Updating the committed schema-1 file itself gives every fingerprint an
-/// entry and keeps nothing unchecked. The pipeline returns the bytes the bin writes
+/// lists (proves the edit-stable fingerprints + sorted-dedup). Since ENG-154 the
+/// committed file is schema 3, minted by this command on the fixture, so an update
+/// of no file writes its bytes, and an update of the committed file itself keeps
+/// every entry and nothing unchecked. The pipeline returns the bytes the bin writes
 /// (#277 D2.4); the path is never written here.
 #[test]
 fn update_baseline_writes_the_committed_fingerprints() {
@@ -421,9 +420,11 @@ fn update_baseline_writes_the_committed_fingerprints() {
         let update = update.expect("baseline update");
         let written = String::from_utf8(update.bytes.clone()).unwrap();
         let v: serde_json::Value = serde_json::from_str(&written).unwrap();
-        assert_eq!(v["schemaVersion"], "2", "{case}");
+        assert_eq!(v["schemaVersion"], "3", "{case}");
         assert_eq!(fingerprints(&written), fingerprints(&committed), "{case}");
         assert_eq!(v["entries"].as_array().unwrap().len(), 2, "{case}");
+        // ENG-154: the committed file is this command's own output, byte for byte.
+        assert_eq!(written, committed, "{case}");
         assert!(update.kept_unchecked.is_empty(), "{case}");
     }
 }

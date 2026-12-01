@@ -405,7 +405,7 @@
             "text": "External IO inside an open write transaction — ExportAfterModify performs FILE while a database write is still pending (uncommitted). The external call happens inside an open write transaction — if it blocks or fails the transaction is held open across the network round-trip, and BC's runtime forbids FILE during a write transaction."
           },
           "fingerprints": {
-            "al-sem/v1": "befa7b1fd4892ae2"
+            "al-sem/v2": "566ce34cf2c99d57"
           },
           "locations": [
             {

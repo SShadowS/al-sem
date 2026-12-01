@@ -1870,11 +1870,13 @@ const A6D_WS: &str = r#"codeunit 50101 "Ws Caller"
 /// lists itself under "partly analysed". Its id, severity, confidence and
 /// fingerprint are the base 08c58d63 values (recorded from a run on that base,
 /// as is the reasons string's leading `interface-open-world`), in the default
-/// selection and with `--detector d35` alone.
+/// selection and with `--detector d35` alone. The fingerprint moved once since, on
+/// purpose, in the fingerprint release (ENG-154: no tables part in the hash input;
+/// was `84abf5ea8c006512`); id, severity and confidence are still the base values.
 #[test]
 fn dependency_subscriber_names_its_own_sites() {
     const REASONS: &str = "interface-open-world; unresolved: S.NextKm (line 8)";
-    const BASE_FINGERPRINT: &str = "84abf5ea8c006512";
+    const BASE_FINGERPRINT: &str = "02805915971a121d";
     let (_tmp, ws) = dependency_subscriber_ws();
     for detector in [None, Some(D35)] {
         let label = format!("A1 {detector:?}");

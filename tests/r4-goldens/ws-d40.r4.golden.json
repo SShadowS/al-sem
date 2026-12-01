@@ -76,7 +76,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "ff1103f4402b4529"
+      "fingerprint": "fa4cb5179c27fef8"
     },
     {
       "detector": "d40-transitive-load-missing",
@@ -149,7 +149,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "d2ca8e209e4a0450"
+      "fingerprint": "8124c3e66e2214c1"
     }
   ]
 }

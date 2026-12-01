@@ -2,6 +2,7 @@
   "alsemVersion": "cli-a-json-v1",
   "deterministic": true,
   "diagnostics": [],
+  "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "analyze-report",
   "payload": {
@@ -16,7 +17,7 @@
           "level": "likely"
         },
         "detector": "d48-io-in-loop",
-        "fingerprint": "2ceb27da1c981caf",
+        "fingerprint": "717963ccdff224a8",
         "fixHint": {
           "description": "Move the HTTP call outside the loop or batch requests to avoid N external calls per iteration.",
           "safety": "medium"
@@ -46,7 +47,7 @@
           "level": "likely"
         },
         "detector": "d48-io-in-loop",
-        "fingerprint": "8d34f0d4cf0d4d4a",
+        "fingerprint": "434ab42f14888711",
         "fixHint": {
           "description": "Move the FILE call outside the loop or batch requests to avoid N external calls.",
           "safety": "medium"

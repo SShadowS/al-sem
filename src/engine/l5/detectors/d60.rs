@@ -267,14 +267,15 @@ pub fn detect_d60(
                 event_kind: None,
                 cross_extension_subscribers: None,
                 cohort_contexts: None,
-                // #252: the table (hashed part); the record variable only when the
-                // table is unknown.
+                // #252: the table (its own, `own_table`); the record variable only when
+                // the table is unknown.
                 loose_subject: Some(LooseSubject {
                     object_id: None,
                     key: match &op.table_id {
                         Some(_) => "d60".to_string(),
                         None => format!("d60/{var_lc}"),
                     },
+                    own_table: true,
                 }),
             };
             finding.fingerprint = Some(fp_index.fingerprint_of(&finding));

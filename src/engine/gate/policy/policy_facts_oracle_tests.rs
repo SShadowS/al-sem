@@ -110,6 +110,11 @@
 //! those three fixtures): the same three moved, no count down: `ws-d22` routines 4 -> 5,
 //! `direct`/`any` 10 -> 14; `ws-d54` routines 14 -> 15, `inherited` 12 -> 13, `any` 20 -> 21;
 //! `ws-d55` routines 5 -> 6, `direct` 8 -> 12, `inherited` 4 -> 5, `any` 12 -> 17.
+//!
+//! Re-recorded (2026-12-01, ENG-154: `ws-d56` gains `CloneTwoCursorsInOneLoop` and the
+//! `D56 Vendor` table, at the end of its files) with `REMINT_POLICY_FACTS_ORACLE=1`: only
+//! `r0/ws-d56` (single and cross) moved, by the new routine's facts, no count down: routines
+//! 7 -> 8, `direct`/`any` 26 -> 34, `inherited` 0.
 
 use super::*;
 use crate::engine::gate::policy::policy_loader::{LoadResult, load_policy_from_string};
@@ -489,7 +494,7 @@ fn matched_steps<'o>(
     rule: &str,
     routine: &ModelRoutine,
 ) -> &'o [crate::engine::l5::finding::EvidenceStep] {
-    let id = format!("policy-{rule}/{}", routine.id);
+    let id = format!("policy-{rule}/match/{}", routine.id);
     let f = out
         .findings
         .iter()
@@ -618,9 +623,11 @@ rules:
     );
     assert_eq!(out.rule_summaries[0].routines_evaluated, 2);
     assert!(
+        // ENG-154: any kind (the id holds the kind since then).
         !out.findings
             .iter()
-            .any(|f| f.id == format!("policy-t8-inherited/{}", writer.id)),
+            .any(|f| f.id.starts_with("policy-t8-inherited/")
+                && f.id.ends_with(&format!("/{}", writer.id))),
         "Writer inherits nothing"
     );
     assert_eq!(

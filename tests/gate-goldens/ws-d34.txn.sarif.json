@@ -405,7 +405,7 @@
             "text": "Commit inside a nested loop — NestedCommit calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely."
           },
           "fingerprints": {
-            "al-sem/v1": "d797462a0d9b2576"
+            "al-sem/v2": "567b88834bfe6be3"
           },
           "locations": [
             {
@@ -475,7 +475,7 @@
             "text": "Loop reaches a Commit through a callee — TransitiveCommit's for loop calls Persist, which commits — per-iteration commits break atomicity even when the Commit isn't visible at the loop site."
           },
           "fingerprints": {
-            "al-sem/v1": "91736a1115099e83"
+            "al-sem/v2": "359e46389835e5ab"
           },
           "locations": [
             {
@@ -545,7 +545,7 @@
             "text": "Commit inside a loop — DirectCommitInLoop calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely."
           },
           "fingerprints": {
-            "al-sem/v1": "f9d8d4ec4444c67c"
+            "al-sem/v2": "5d72d4ffd244bc51"
           },
           "locations": [
             {

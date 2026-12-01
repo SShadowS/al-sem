@@ -155,11 +155,15 @@ struct SarifResult {
     code_flows: Option<Vec<CodeFlow>>,
 }
 
-/// `fingerprints: { "al-sem/v1": <fp> }`.
+/// `fingerprints: { "al-sem/v2": <fp> }`. The key is the fingerprint scheme
+/// ([`FINGERPRINT_SCHEME`](crate::engine::l5::fingerprint::FINGERPRINT_SCHEME); a serde
+/// rename must be a literal, so `the_sarif_key_is_the_fingerprint_scheme` pins the two
+/// equal). ENG-154: `al-sem/v1` values were of the older scheme, so a code-scanning server
+/// sees the new values as new alerts once, explicitly.
 #[derive(Serialize)]
 struct Fingerprints {
-    #[serde(rename = "al-sem/v1")]
-    al_sem_v1: String,
+    #[serde(rename = "al-sem/v2")]
+    al_sem: String,
 }
 
 #[derive(Serialize)]
@@ -299,7 +303,7 @@ fn build_result(summary: &FindingSummary, raw: &Finding) -> SarifResult {
             text: format!("{} — {}", summary.title, summary.root_cause),
         },
         fingerprints: Fingerprints {
-            al_sem_v1: summary.fingerprint.clone(),
+            al_sem: summary.fingerprint.clone(),
         },
         locations: vec![ResultLocation {
             physical_location: PhysicalLocation {
@@ -365,6 +369,22 @@ pub fn format_sarif(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ENG-154: the serde rename literal is the fingerprint scheme, so the SARIF key can
+    /// never name another scheme than the values it carries.
+    #[test]
+    fn the_sarif_key_is_the_fingerprint_scheme() {
+        let v = serde_json::to_value(Fingerprints {
+            al_sem: "fp".to_string(),
+        })
+        .unwrap();
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            [crate::engine::l5::fingerprint::FINGERPRINT_SCHEME],
+            "{v}"
+        );
+    }
 
     #[test]
     fn level_mapping() {

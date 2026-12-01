@@ -59,7 +59,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "37cac7de987e5da2"
+      "fingerprint": "b3ca233d9570d451"
     },
     {
       "detector": "d35-commit-in-event-subscriber",
@@ -131,7 +131,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "5d43771b187fda7f"
+      "fingerprint": "aa8df1015850eade"
     }
   ]
 }

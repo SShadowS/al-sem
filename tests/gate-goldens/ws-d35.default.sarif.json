@@ -405,7 +405,7 @@
             "text": "Commit reachable from event subscriber (via callee) — OnAfterValidateTransitive is an event subscriber that transitively reaches Commit through its callees — the publisher cannot roll back the committed state if its work later fails."
           },
           "fingerprints": {
-            "al-sem/v1": "37cac7de987e5da2"
+            "al-sem/v2": "b3ca233d9570d451"
           },
           "locations": [
             {
@@ -459,7 +459,7 @@
             "text": "Commit reachable from event subscriber — OnAfterPostDirect is an event subscriber that calls Commit directly — the publisher cannot roll back the committed state if its work later fails."
           },
           "fingerprints": {
-            "al-sem/v1": "5d43771b187fda7f"
+            "al-sem/v2": "aa8df1015850eade"
           },
           "locations": [
             {

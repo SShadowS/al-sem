@@ -172,6 +172,7 @@ pub fn detect_d12(
             loose_subject: Some(LooseSubject {
                 object_id: None,
                 key: format!("d12/{}", ev.id),
+                own_table: false,
             }),
         };
         finding.fingerprint = Some(fp_index.fingerprint_of(&finding));

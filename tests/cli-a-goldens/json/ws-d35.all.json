@@ -8,6 +8,7 @@
       "severity": "warning"
     }
   ],
+  "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "analyze-report",
   "payload": {
@@ -21,7 +22,7 @@
           "level": "possible"
         },
         "detector": "d35-commit-in-event-subscriber",
-        "fingerprint": "37cac7de987e5da2",
+        "fingerprint": "b3ca233d9570d451",
         "fixHint": {
           "description": "Remove the Commit from the subscriber path. If durable side effects are required, schedule them outside the publisher's transaction (e.g. a job-queue entry written without Commit, processed later).",
           "safety": "medium"
@@ -51,7 +52,7 @@
           "level": "likely"
         },
         "detector": "d35-commit-in-event-subscriber",
-        "fingerprint": "5d43771b187fda7f",
+        "fingerprint": "aa8df1015850eade",
         "fixHint": {
           "description": "Remove the Commit from the subscriber path. If durable side effects are required, schedule them outside the publisher's transaction (e.g. a job-queue entry written without Commit, processed later).",
           "safety": "medium"

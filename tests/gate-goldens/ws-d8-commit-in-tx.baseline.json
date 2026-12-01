@@ -1,8 +1,25 @@
 {
-  "schemaVersion": "1",
+  "schemaVersion": "3",
+  "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00.000Z",
+  "universe": "cross-app",
+  "primaryApp": "11111111-0000-0000-0000-00000000d80a",
+  "bodiedApps": [],
+  "loadedApps": [],
   "fingerprints": [
-    "1bc4584bf1de491e",
-    "dc4cbe875b8018ec"
+    "5cd454a40f16b1f1",
+    "e82b21c4153c8d6d"
+  ],
+  "entries": [
+    {
+      "fingerprint": "5cd454a40f16b1f1",
+      "detector": "d8-commit-in-transaction",
+      "scope": "primary"
+    },
+    {
+      "fingerprint": "e82b21c4153c8d6d",
+      "detector": "d35-commit-in-event-subscriber",
+      "scope": "primary"
+    }
   ]
 }

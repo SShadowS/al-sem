@@ -1,5 +1,6 @@
 {
   "al_sem_version": "cli-c-v1",
+  "fingerprint_scheme": "al-sem/v2",
   "generated_at": "0",
   "kind": "policy.check",
   "dependencies": {
@@ -22,8 +23,8 @@
   ],
   "findings": [
     {
-      "id": "policy-pin-pin-order-amount-testfield-a26942f8/e396038741277ffb/ae8cd4408ee23c9abc9ee9fbf3e40aae63dbb20b7cdd73cbad7afb787d65d71b",
-      "rootCauseKey": "policy-pin-pin-order-amount-testfield-a26942f8/e396038741277ffb/ae8cd4408ee23c9abc9ee9fbf3e40aae63dbb20b7cdd73cbad7afb787d65d71b",
+      "id": "policy-pin-pin-order-amount-testfield-a26942f8/pin/e396038741277ffb/ae8cd4408ee23c9abc9ee9fbf3e40aae63dbb20b7cdd73cbad7afb787d65d71b",
+      "rootCauseKey": "policy-pin-pin-order-amount-testfield-a26942f8/pin/e396038741277ffb/ae8cd4408ee23c9abc9ee9fbf3e40aae63dbb20b7cdd73cbad7afb787d65d71b",
       "detector": "policy-pin-pin-order-amount-testfield-a26942f8",
       "title": "Writers of Pin Order.Amount apply: TestField: status <> ::open",
       "rootCause": "Bypass writes Pin Order.Amount without the rule this policy pins: rejects when O.Status <> O.Status::Open (TestField)",
@@ -72,11 +73,11 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "ed6aa761d3d32805"
+      "fingerprint": "c3d6e01a41aa84b4"
     },
     {
-      "id": "policy-pin-pin-order-amount-testfield-a26942f8/e396038741277ffb/ebed9fc83121248b2c18a2204bbfc023c0539bf1a8a6c073cb6bb05da845917c",
-      "rootCauseKey": "policy-pin-pin-order-amount-testfield-a26942f8/e396038741277ffb/ebed9fc83121248b2c18a2204bbfc023c0539bf1a8a6c073cb6bb05da845917c",
+      "id": "policy-pin-pin-order-amount-testfield-a26942f8/pin/e396038741277ffb/ebed9fc83121248b2c18a2204bbfc023c0539bf1a8a6c073cb6bb05da845917c",
+      "rootCauseKey": "policy-pin-pin-order-amount-testfield-a26942f8/pin/e396038741277ffb/ebed9fc83121248b2c18a2204bbfc023c0539bf1a8a6c073cb6bb05da845917c",
       "detector": "policy-pin-pin-order-amount-testfield-a26942f8",
       "title": "Writers of Pin Order.Amount apply: TestField: status <> ::open",
       "rootCause": "Collect writes Pin Order.Amount without the rule this policy pins: rejects when O.Status <> O.Status::Open (TestField)",
@@ -125,7 +126,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "08fa7fa5539e32bf"
+      "fingerprint": "f0493eda476e7ea9"
     }
   ],
   "diagnostics": []

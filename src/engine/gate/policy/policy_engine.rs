@@ -566,7 +566,9 @@ fn emit_pin_finding(
     model: &PolicyModel,
     violated: &[&PinFact],
 ) -> Finding {
-    let root_cause_key = format!("policy-{}/{}", rule.id, routine.id);
+    // ENG-154: the kind is in the key (`pin`, `match`, `coverage`, `unknown`): the four
+    // kinds of one rule and routine shared a fingerprint once the tables left it.
+    let root_cause_key = format!("policy-{}/pin/{}", rule.id, routine.id);
     let anchor_of =
         |f: &PinFact| crate::engine::l5::detectors::anchor_of(&f.sites[0].anchor, routine);
     let primary_location = anchor_of(violated[0]);
@@ -630,7 +632,13 @@ fn emit_pin_finding(
         event_kind: None,
         cross_extension_subscribers: None,
         cohort_contexts: None,
-        loose_subject: None,
+        // ENG-154: a constant subject per rule. The tables are the union the routine
+        // violated (a derived set), so one more violated table must not move the key.
+        loose_subject: Some(crate::engine::l5::finding::LooseSubject {
+            object_id: None,
+            key: format!("policy-{}/pin", rule.id),
+            own_table: false,
+        }),
     };
     finding.fingerprint = Some(model.fingerprint_index.fingerprint_of(&finding));
     finding
@@ -664,7 +672,7 @@ fn emit_match_finding(
     model: &PolicyModel,
     matched: &[FactRef<'_>],
 ) -> Finding {
-    let root_cause_key = format!("policy-{}/{}", rule.id, routine.id);
+    let root_cause_key = format!("policy-{}/match/{}", rule.id, routine.id);
     let primary_location = build_primary_location(routine);
 
     let first_note = rule
@@ -755,7 +763,7 @@ fn emit_coverage_finding(
     status: &str,
     effective_gate: &str,
 ) -> Finding {
-    let root_cause_key = format!("policy-{}/{}", rule.id, routine.id);
+    let root_cause_key = format!("policy-{}/coverage/{}", rule.id, routine.id);
     let primary_location = build_primary_location(routine);
     let mut finding = Finding {
         id: root_cause_key.clone(),
@@ -800,7 +808,7 @@ fn emit_coverage_finding(
 }
 
 fn emit_unknown_finding(rule: &Rule, routine: &ModelRoutine, model: &PolicyModel) -> Finding {
-    let root_cause_key = format!("policy-{}/{}", rule.id, routine.id);
+    let root_cause_key = format!("policy-{}/unknown/{}", rule.id, routine.id);
     let primary_location = build_primary_location(routine);
     let mut finding = Finding {
         id: root_cause_key.clone(),

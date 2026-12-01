@@ -1,5 +1,6 @@
 {
   "al_sem_version": "cli-c-v1",
+  "fingerprint_scheme": "al-sem/v2",
   "generated_at": "0",
   "kind": "policy.check",
   "dependencies": {
@@ -98,8 +99,8 @@
   ],
   "findings": [
     {
-      "id": "policy-exposed-root-no-direct-ledger-write/ff286a0829013fc7/6e5901bedc0eda408891306a136b2f7868b850728bb2cb9d3cdeea2462d23093",
-      "rootCauseKey": "policy-exposed-root-no-direct-ledger-write/ff286a0829013fc7/6e5901bedc0eda408891306a136b2f7868b850728bb2cb9d3cdeea2462d23093",
+      "id": "policy-exposed-root-no-direct-ledger-write/match/ff286a0829013fc7/6e5901bedc0eda408891306a136b2f7868b850728bb2cb9d3cdeea2462d23093",
+      "rootCauseKey": "policy-exposed-root-no-direct-ledger-write/match/ff286a0829013fc7/6e5901bedc0eda408891306a136b2f7868b850728bb2cb9d3cdeea2462d23093",
       "detector": "policy-exposed-root-no-direct-ledger-write",
       "title": "API/web-service roots must not directly write ledger tables",
       "rootCause": "Policy exposed-root-no-direct-ledger-write matched 1 fact(s) on routine ff286a0829013fc7/6e5901bedc0eda408891306a136b2f7868b850728bb2cb9d3cdeea2462d23093.",
@@ -162,7 +163,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "5f979ec367115bd0"
+      "fingerprint": "e6f55ff98ed3b5b8"
     }
   ],
   "diagnostics": []
