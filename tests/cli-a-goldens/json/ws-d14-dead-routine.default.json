@@ -2,6 +2,7 @@
   "alsemVersion": "cli-a-json-v1",
   "deterministic": true,
   "diagnostics": [],
+  "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "analyze-report",
   "payload": {
@@ -15,7 +16,7 @@
           "level": "possible"
         },
         "detector": "d14-dead-routine",
-        "fingerprint": "7fec3cd01a787b49",
+        "fingerprint": "8fe74e63d2a7b4e2",
         "fixHint": {
           "description": "Remove the routine if truly unused, or wire it up to an entry point if intended to be invoked.",
           "safety": "low"

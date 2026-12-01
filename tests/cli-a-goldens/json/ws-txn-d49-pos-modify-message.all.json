@@ -2,6 +2,7 @@
   "alsemVersion": "cli-a-json-v1",
   "deterministic": true,
   "diagnostics": [],
+  "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "analyze-report",
   "payload": {
@@ -15,7 +16,7 @@
           "level": "likely"
         },
         "detector": "d49-uncommitted-write-before-ui",
-        "fingerprint": "63a5de46c01d838c",
+        "fingerprint": "5cef0adaba0d4ea2",
         "fixHint": {
           "description": "Add a Commit() call before the window-opening UI call, or restructure the code so the UI interaction happens outside the write transaction. Alternatively, consider whether the write can be deferred until after the user interaction.",
           "safety": "medium"

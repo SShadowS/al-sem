@@ -405,7 +405,7 @@
             "text": "Procedure parameter is never used — DoWork declares parameter '_n' (Integer) at position 0 but the body never references it."
           },
           "fingerprints": {
-            "al-sem/v1": "ca8240f5a8dbc5c2"
+            "al-sem/v2": "44cb8ee13ebd0cd9"
           },
           "locations": [
             {
@@ -459,7 +459,7 @@
             "text": "Procedure parameter is never used — Persist declares parameter '_n' (Integer) at position 0 but the body never references it."
           },
           "fingerprints": {
-            "al-sem/v1": "ec27544ca4d71533"
+            "al-sem/v2": "a9096532f23fe9ec"
           },
           "locations": [
             {
@@ -513,7 +513,7 @@
             "text": "Commit inside a nested loop — NestedCommit calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely."
           },
           "fingerprints": {
-            "al-sem/v1": "bdec731f19cb4510"
+            "al-sem/v2": "567b88834bfe6be3"
           },
           "locations": [
             {
@@ -583,7 +583,7 @@
             "text": "Loop reaches a Commit through a callee — TransitiveCommit's for loop calls Persist, which commits — per-iteration commits break atomicity even when the Commit isn't visible at the loop site."
           },
           "fingerprints": {
-            "al-sem/v1": "52b05acb79ffafd4"
+            "al-sem/v2": "359e46389835e5ab"
           },
           "locations": [
             {
@@ -653,7 +653,7 @@
             "text": "Commit inside a loop — DirectCommitInLoop calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely."
           },
           "fingerprints": {
-            "al-sem/v1": "ff28c67e2c5c328d"
+            "al-sem/v2": "5d72d4ffd244bc51"
           },
           "locations": [
             {

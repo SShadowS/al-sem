@@ -135,7 +135,14 @@ pub fn detect_d9(
             event_kind: None,
             cross_extension_subscribers: None,
             cohort_contexts: None,
-            loose_subject: None,
+            // ENG-154: a constant subject. The tables are a derived set (every table the span
+            // writes) that moves with every precision change, and the span has no finer
+            // routine-independent identity, so one loose class per object.
+            loose_subject: Some(crate::engine::l5::finding::LooseSubject {
+                object_id: None,
+                key: "d9".to_string(),
+                own_table: false,
+            }),
         };
         finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
         findings.push(finding);

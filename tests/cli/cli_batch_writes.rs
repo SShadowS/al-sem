@@ -1955,8 +1955,8 @@ fn batch_claims_an_explicit_read() {
     let ws = ws_a();
     let d = tempfile::tempdir().unwrap();
     let base = d.path().join("base.json");
-    let text = r#"{"schemaVersion":"1","fingerprints":[]}"#;
-    std::fs::write(&base, text).unwrap();
+    let text = crate::schema3_baseline_in("single-app", &[], "d1-db-op-in-loop");
+    std::fs::write(&base, &text).unwrap();
     let b = base.to_string_lossy().into_owned();
     let out = late_link_run(
         d.path(),
@@ -1964,7 +1964,7 @@ fn batch_claims_an_explicit_read() {
         &ws,
         &base,
     );
-    assert_claim_refused("(late link) a --baseline", &out, &base, text);
+    assert_claim_refused("(late link) a --baseline", &out, &base, &text);
 }
 
 /// TLS-109/TLS-110 (review r2): a refused job's named file is kept from its
@@ -2094,8 +2094,8 @@ fn batch_worker_needs_its_claim_folder() {
 fn batch_updates_a_relative_baseline() {
     let ws = ws_a();
     let d = tempfile::tempdir().unwrap();
-    let text = r#"{"schemaVersion":"1","fingerprints":[]}"#;
-    std::fs::write(d.path().join("base.json"), text).unwrap();
+    let text = crate::schema3_baseline_in("single-app", &[], "d1-db-op-in-loop");
+    std::fs::write(d.path().join("base.json"), &text).unwrap();
     let (out, _) = run_manifest(
         d.path(),
         &[job(
@@ -2136,7 +2136,8 @@ fn batch_legitimate_manifests_still_run() {
     let ws = ws_a();
     let d = tempfile::tempdir().unwrap();
     let base = d.path().join("base.json");
-    std::fs::write(&base, r#"{"schemaVersion":"1","fingerprints":[]}"#).unwrap();
+    let before = crate::schema3_baseline_in("single-app", &[], "d1-db-op-in-loop");
+    std::fs::write(&base, &before).unwrap();
     let shards = d.path().join("shards");
     std::fs::create_dir(&shards).unwrap();
     let p = |f: &Path| f.to_string_lossy().into_owned();
@@ -2195,7 +2196,7 @@ fn batch_legitimate_manifests_still_run() {
     }
     assert_ne!(
         std::fs::read_to_string(&base).unwrap(),
-        r#"{"schemaVersion":"1","fingerprints":[]}"#,
+        before,
         "the baseline updated"
     );
 }

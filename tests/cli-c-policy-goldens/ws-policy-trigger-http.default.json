@@ -1,5 +1,6 @@
 {
   "al_sem_version": "cli-c-v1",
+  "fingerprint_scheme": "al-sem/v2",
   "generated_at": "0",
   "kind": "policy.check",
   "dependencies": {
@@ -98,8 +99,8 @@
   ],
   "findings": [
     {
-      "id": "policy-no-http-from-table-triggers/3ccdb74497797a23/e2d6d5fb812251f4909bf17a00c13d25fe326ee75fb753f61e15fcf391bedde2",
-      "rootCauseKey": "policy-no-http-from-table-triggers/3ccdb74497797a23/e2d6d5fb812251f4909bf17a00c13d25fe326ee75fb753f61e15fcf391bedde2",
+      "id": "policy-no-http-from-table-triggers/match/3ccdb74497797a23/e2d6d5fb812251f4909bf17a00c13d25fe326ee75fb753f61e15fcf391bedde2",
+      "rootCauseKey": "policy-no-http-from-table-triggers/match/3ccdb74497797a23/e2d6d5fb812251f4909bf17a00c13d25fe326ee75fb753f61e15fcf391bedde2",
       "detector": "policy-no-http-from-table-triggers",
       "title": "Database triggers should not perform HTTP calls",
       "rootCause": "Policy no-http-from-table-triggers matched 1 fact(s) on routine 3ccdb74497797a23/e2d6d5fb812251f4909bf17a00c13d25fe326ee75fb753f61e15fcf391bedde2.",
@@ -162,7 +163,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "fe18b5e89741376a"
+      "fingerprint": "0e6d41d7acbbb581"
     }
   ],
   "diagnostics": []

@@ -405,7 +405,7 @@
             "text": "Commit reachable from Install/Upgrade lifecycle trigger — OnInstallAppPerCompany is an Install codeunit trigger that reaches Commit — the platform's deploy transaction becomes non-atomic and cannot be rolled back if an error occurs after the Commit."
           },
           "fingerprints": {
-            "al-sem/v1": "1ee058c974ab36e7"
+            "al-sem/v2": "02040076f55823e8"
           },
           "locations": [
             {
@@ -491,7 +491,7 @@
             "text": "Commit reachable from Install/Upgrade lifecycle trigger — OnUpgradePerCompany is an Upgrade codeunit trigger that reaches Commit — the platform's deploy transaction becomes non-atomic and cannot be rolled back if an error occurs after the Commit."
           },
           "fingerprints": {
-            "al-sem/v1": "3cbdd68f4d6bd9c7"
+            "al-sem/v2": "faf1e1a9d7883921"
           },
           "locations": [
             {

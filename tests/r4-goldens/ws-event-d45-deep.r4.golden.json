@@ -74,7 +74,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "804690440b93eb15",
+      "fingerprint": "644814235c03c9ad",
       "eventKind": "integration"
     },
     {
@@ -131,7 +131,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "5a049c8bdbd5d341",
+      "fingerprint": "ad55abb9cb219aae",
       "eventKind": "integration"
     }
   ]

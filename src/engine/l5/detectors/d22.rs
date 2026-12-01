@@ -140,8 +140,14 @@ pub fn detect_d22(
                 fa.source_anchor.start_line,
                 fa.source_anchor.start_column
             );
-            // rootCauseKey does NOT have the line:col suffix
-            let root_cause_key = format!("d22/{}/{}/{}", routine.id, record_var_key, field_name_lc);
+            // rootCauseKey does NOT have the line:col suffix. ENG-28: the variable is tagged `var:`, so a variable
+            // named like a site id (`op1`) is never read as one after the routine id. ENG-154: the table is in the
+            // key (`table:`): the `#if` arms of one routine share its id, and one variable name can be a different
+            // table per arm, so the key alone kept them apart only while the fingerprint hashed the tables.
+            let root_cause_key = format!(
+                "d22/{}/var:{}/table:{}/{}",
+                routine.id, record_var_key, table.id, field_name_lc
+            );
 
             let affected_objects = vec![routine.object_id.clone()];
             let affected_tables = vec![table.id.clone()];
@@ -186,10 +192,11 @@ pub fn detect_d22(
                 event_kind: None,
                 cross_extension_subscribers: None,
                 cohort_contexts: None,
-                // #252: the table (hashed part, always resolved here) and the field.
+                // #252: the table (its own, `own_table`; always resolved here) and the field.
                 loose_subject: Some(LooseSubject {
                     object_id: None,
                     key: format!("d22/{field_name_lc}"),
+                    own_table: true,
                 }),
             };
             finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
@@ -218,7 +225,8 @@ pub fn detect_d22(
 ///
 /// The table is part of the group (sol r1): the `#if` arms of one routine share
 /// its id, and one variable name can be a different table per arm. Their findings
-/// have different fingerprints (the fingerprint hashes the table) and stay apart.
+/// stay apart: since ENG-154 the key holds the table (`table:`), so grouping on
+/// (key, tables) equals grouping on the key, and their fingerprints differ by it.
 fn merge_reads(findings: Vec<Finding>) -> Vec<Finding> {
     type Group = (String, Vec<std::sync::Arc<str>>);
     let mut groups: std::collections::BTreeMap<Group, Vec<Finding>> =

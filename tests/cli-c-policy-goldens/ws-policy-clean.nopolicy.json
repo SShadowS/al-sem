@@ -1,5 +1,6 @@
 {
   "al_sem_version": "cli-c-v1",
+  "fingerprint_scheme": "al-sem/v2",
   "generated_at": "0",
   "kind": "policy.check",
   "dependencies": {

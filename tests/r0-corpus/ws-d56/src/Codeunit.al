@@ -99,4 +99,27 @@ codeunit 50926 "D56 Demo"
                 CustCopy.Modify();
             until Cust.Next() = 0;
     end;
+
+    // FLAGGED TWICE (ENG-154): one loop writes back clones of TWO live cursors on two
+    // tables, so two findings in one loop. Their key holds the write site (as the id
+    // does): with the key `d56/{routine}/{loop}` alone they were kept apart only by
+    // their tables, which the fingerprint no longer hashes.
+    procedure CloneTwoCursorsInOneLoop()
+    var
+        Cust: Record "D56 Customer";
+        CustCopy: Record "D56 Customer";
+        Vend: Record "D56 Vendor";
+        VendCopy: Record "D56 Vendor";
+    begin
+        Vend.FindFirst();
+        if Cust.FindSet() then
+            repeat
+                CustCopy := Cust;
+                CustCopy.Name := 'X';
+                CustCopy.Modify();
+                VendCopy := Vend;
+                VendCopy.Name := 'Y';
+                VendCopy.Modify();
+            until Cust.Next() = 0;
+    end;
 }

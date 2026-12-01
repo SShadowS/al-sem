@@ -7,7 +7,7 @@
 //! of sha256 over the app guid). Nothing a user keeps may move with it:
 //!
 //! - **finding fingerprints** — what a `--baseline` file stores and what SARIF's
-//!   `fingerprints` (`al-sem/v1`) carries. `l5::fingerprint` hashes the `rootCauseKey`
+//!   `fingerprints` (`al-sem/v2` since ENG-154) carries. `l5::fingerprint` hashes the `rootCauseKey`
 //!   with every internal id swapped for its stable image, by scanning for
 //!   `{prefix}/{64 hex}`;
 //! - **stable ids** — `{stableObjectId}#{64 hex}` and the stable sub-ids
@@ -89,6 +89,25 @@
 //! changes only what moved. `parent_baseline_record_is_in_the_minters_format`
 //! fails first, with what to do, when `--update-baseline`'s format moves again.
 //!
+//! Re-minted 2026-11-30 (ENG-28, the fingerprint release part 1; owner decision
+//! q-20261113T035844-2c83f9d5) at `79b20dc41+ENG-28`: a finding's fingerprint maps each site
+//! id in its `rootCauseKey` to a stable site key (kind, receiver or callee, nth of its class),
+//! and d22/d57 tag their variable segment `var:`. Every fingerprint whose key names a site, or
+//! is d22's or d57's, moved once, on purpose; every stable id is byte-identical, and the
+//! stored baselines changed only in their fingerprint lists (schema 1 and 2 kept as minted).
+//!
+//! Re-minted 2026-12-01 (ENG-154, the fingerprint release part 2; same owner decision) at
+//! `085a3e9fa+ENG-154`: the strict fingerprint hashes no tables, d22's key gains its table
+//! and d56's its write site, and the baseline file moves to schema 3 (`fingerprintScheme:
+//! "al-sem/v2"`). So every fingerprint moved once, on purpose, and every non-sample baseline
+//! is today's schema 3: the format and the content move together here, by design (the
+//! scheme IS the new content), so the format-only mint `record_is_in_the_minters_format`
+//! asks for cannot be split out. Every stable id is byte-identical except `ws-d56`'s new
+//! routine, and the [`SCHEMA1_SAMPLE`] baselines stay schema 1, now to prove an old file is
+//! refused with the re-mint steps. The six cross-app fixtures left the sample (Fable code r1
+//! P2-2), so their schema-3 baselines keep proving that a cross-app baseline suppresses:
+//! 11 sample fixtures, 138 schema-3 baselines.
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.
@@ -105,22 +124,19 @@ use serde::{Deserialize, Serialize};
 const VERSION: &str = "ids-parent-baseline-v1";
 const MINT_ENV: &str = "IDS_PARENT_BASELINE_MINT";
 
-/// ⟨TLS-169⟩ The fixtures whose recorded baseline stays in schema 1 (the file an
-/// alsem before TLS-106 wrote: fingerprints only), so the suppression test keeps
-/// proving that a user's old baseline still suppresses. Every other recorded
-/// baseline is what `--update-baseline` writes today. The six with `.alpackages`
-/// (cross-app models) are all here; the rest is every 14th other fixture with
-/// findings. A mint writes these from the same run's fingerprints, in exactly the
-/// bytes a schema-1 alsem wrote ([`schema1_baseline`]).
+/// ⟨TLS-169, ENG-154⟩ The fixtures whose recorded baseline stays in schema 1 (the file
+/// an alsem before TLS-106 wrote: fingerprints only). Until ENG-154 they proved that a
+/// user's old baseline still suppresses; since the fingerprint release (`al-sem/v2`) an
+/// old file must be REFUSED with the re-mint steps, never silently match nothing, and
+/// the suppression test proves that on them. Every other recorded baseline is what
+/// `--update-baseline` writes today, and must suppress every finding. Every 14th
+/// fixture with findings; since ENG-154 (Fable code r1 P2-2) none of the six with
+/// `.alpackages` (cross-app models), so their minted baselines keep proving that a
+/// cross-app baseline suppresses. A mint writes these from the same run's
+/// fingerprints, in exactly the bytes a schema-1 alsem wrote ([`schema1_baseline`]).
 const SCHEMA1_SAMPLE: &[&str] = &[
     "fixtures/analyze-json",
-    "r0-corpus/ws-compound-call-result",
-    "r0-corpus/ws-cross-object-chain",
     "r0-corpus/ws-d1",
-    "r0-corpus/ws-d13-internal-call",
-    "r0-corpus/ws-d13-member-call",
-    "r0-corpus/ws-d16-obsolete",
-    "r0-corpus/ws-d17-drift",
     "r0-corpus/ws-d2",
     "r0-corpus/ws-d37",
     "r0-corpus/ws-d52",
@@ -647,7 +663,12 @@ fn record_is_in_the_minters_format() {
     );
 }
 
-/// A baseline the parent minted still suppresses every finding.
+/// A baseline the parent minted still suppresses every finding; since ENG-154 a
+/// [`SCHEMA1_SAMPLE`] baseline (the old scheme) is instead refused, by the same read a
+/// `--baseline` run makes, with the re-mint steps.
+///
+/// Red proof (ENG-154 notes): `scheme_refusal`'s old-schema arm made `None` -> every
+/// sample baseline is read ("not refused").
 #[test]
 fn parent_minted_baselines_still_suppress_every_finding() {
     on_big_stack(minted_baselines_still_suppress_every_finding);
@@ -677,6 +698,19 @@ fn minted_baselines_still_suppress_every_finding() {
             let tmp = tempfile::tempdir().expect("tempdir");
             let path = tmp.path().join("baseline.json");
             std::fs::write(&path, f.baseline.as_deref().expect("filtered")).expect("write");
+            if SCHEMA1_SAMPLE.contains(&name.as_str()) {
+                // ENG-154: an old-scheme file is refused, with the steps.
+                return match al_sem::engine::gate::baseline::load_baseline(&path) {
+                    Ok(_) => Some(format!("{name}: an old-scheme baseline was not refused")),
+                    Err(e)
+                        if e.contains("older scheme (before al-sem/v2)")
+                            && e.contains("--update-baseline") =>
+                    {
+                        None
+                    }
+                    Err(e) => Some(format!("{name}: refused without the re-mint steps: {e}")),
+                };
+            }
             let unbaselined =
                 sarif_findings(&analyze(&analyze_args(ws.as_path(), OutputFormat::Sarif, None)).0);
             let kept = sarif_findings(

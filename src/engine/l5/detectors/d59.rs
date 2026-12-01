@@ -131,6 +131,7 @@ pub fn detect_d59(
                         encode_event_id(&routine.object_id, &routine.name),
                         fold_guard_name(&p.name)
                     ),
+                    own_table: false,
                 }),
             };
             finding.fingerprint = Some(fp_index.fingerprint_of(&finding));

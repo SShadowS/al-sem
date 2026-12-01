@@ -161,6 +161,9 @@ pub fn detect_d45(
                         .join(",")
                 )
             },
+            // ENG-154: one finding per exposed table (`affected_tables`, one table), so the
+            // table is the subject's own: without it every table of one publisher shares a key.
+            own_table: true,
         };
 
         for (table, writer_set) in &writer_subs_by_table {

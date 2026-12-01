@@ -1107,18 +1107,18 @@
       "sha256": "5d60a8f4e79e61b816db7c8a85e52f141c7e1ae6c3fc0a613331e63d765bba75"
     },
     "r0/ws-d56 cross": {
-      "any": 26,
-      "direct": 26,
+      "any": 34,
+      "direct": 34,
       "inherited": 0,
-      "routines": 7,
-      "sha256": "9b48c61d628e696ed3c73600a0b1579184c1012c79b784dfb97f1fe21af215e7"
+      "routines": 8,
+      "sha256": "ed1ad2e4dd690e8a1a1f3d471f926eb32407ab37ea7b97b4abebc056c186a3fd"
     },
     "r0/ws-d56 single": {
-      "any": 26,
-      "direct": 26,
+      "any": 34,
+      "direct": 34,
       "inherited": 0,
-      "routines": 7,
-      "sha256": "9b48c61d628e696ed3c73600a0b1579184c1012c79b784dfb97f1fe21af215e7"
+      "routines": 8,
+      "sha256": "ed1ad2e4dd690e8a1a1f3d471f926eb32407ab37ea7b97b4abebc056c186a3fd"
     },
     "r0/ws-d57 cross": {
       "any": 9,

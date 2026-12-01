@@ -233,14 +233,15 @@ pub fn detect_d4(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                     event_kind: None,
                     cross_extension_subscribers: None,
                     cohort_contexts: None,
-                    // #252: the table (hashed part) and the literal key; the record
-                    // variable only when the table is unknown.
+                    // #252: the table (its own, `own_table`) and the literal key; the
+                    // record variable only when the table is unknown.
                     loose_subject: Some(LooseSubject {
                         object_id: None,
                         key: match &first.table_id {
                             Some(_) => format!("d4/{literal_key}"),
                             None => format!("d4/{first_rec_var_lower}/{literal_key}"),
                         },
+                        own_table: true,
                     }),
                 };
                 finding.fingerprint = Some(fp_index.fingerprint_of(&finding));

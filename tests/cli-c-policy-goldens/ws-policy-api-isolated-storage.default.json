@@ -1,5 +1,6 @@
 {
   "al_sem_version": "cli-c-v1",
+  "fingerprint_scheme": "al-sem/v2",
   "generated_at": "0",
   "kind": "policy.check",
   "dependencies": {
@@ -98,8 +99,8 @@
   ],
   "findings": [
     {
-      "id": "policy-exposed-root-no-isolated-storage-write/ab9fde18e9afaf6f/156f9b05f0a159334d95a6b03ede875c7b0e28c0ef547c37b9c5d046105d48dd",
-      "rootCauseKey": "policy-exposed-root-no-isolated-storage-write/ab9fde18e9afaf6f/156f9b05f0a159334d95a6b03ede875c7b0e28c0ef547c37b9c5d046105d48dd",
+      "id": "policy-exposed-root-no-isolated-storage-write/match/ab9fde18e9afaf6f/156f9b05f0a159334d95a6b03ede875c7b0e28c0ef547c37b9c5d046105d48dd",
+      "rootCauseKey": "policy-exposed-root-no-isolated-storage-write/match/ab9fde18e9afaf6f/156f9b05f0a159334d95a6b03ede875c7b0e28c0ef547c37b9c5d046105d48dd",
       "detector": "policy-exposed-root-no-isolated-storage-write",
       "title": "API/web-service roots must not write to IsolatedStorage",
       "rootCause": "Policy exposed-root-no-isolated-storage-write matched 1 fact(s) on routine ab9fde18e9afaf6f/156f9b05f0a159334d95a6b03ede875c7b0e28c0ef547c37b9c5d046105d48dd.",
@@ -162,7 +163,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "f5d3378864e10aac"
+      "fingerprint": "49d6ae606edb5729"
     }
   ],
   "diagnostics": []

@@ -91,7 +91,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "1ee058c974ab36e7"
+      "fingerprint": "02040076f55823e8"
     },
     {
       "detector": "d46-commit-in-lifecycle",
@@ -179,7 +179,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "3cbdd68f4d6bd9c7"
+      "fingerprint": "faf1e1a9d7883921"
     }
   ]
 }

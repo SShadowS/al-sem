@@ -1,13 +1,16 @@
 //! Baseline file load / apply / update — first a port of al-sem `src/cli/baseline.ts`;
-//! since TLS-106 a schema-2 file that an update merges into instead of replacing.
+//! since TLS-106 a file that an update merges into instead of replacing.
 //!
-//! Schema 2 (`--update-baseline` writes it):
-//! `{ schemaVersion: "2", generatedAt, universe, primaryApp, bodiedApps: string[],
-//! loadedApps: string[], fingerprints: string[], entries: [{ fingerprint, detector,
-//! scope }] }`.
-//!   - `fingerprints` is what suppression reads ([`load_baseline`]), so a schema-1
-//!     reader still works. A fingerprint listed with no entry is a schema-1 entry (no
-//!     detector known): a schema-1 file, a hand edit, an old binary's rewrite.
+//! Schema 3 (ENG-154; `--update-baseline` writes it):
+//! `{ schemaVersion: "3", fingerprintScheme: "al-sem/v2", generatedAt, universe,
+//! primaryApp, bodiedApps: string[], loadedApps: string[], fingerprints: string[],
+//! entries: [{ fingerprint, detector, scope }] }`, every field required.
+//!   - `fingerprintScheme` names the scheme of every fingerprint in the file
+//!     ([`FINGERPRINT_SCHEME`](crate::engine::l5::fingerprint::FINGERPRINT_SCHEME)); a
+//!     file of another scheme is refused, never silently matched.
+//!   - `fingerprints` is what suppression reads ([`load_baseline`]). Every fingerprint
+//!     has at least one entry and every entry's fingerprint is listed; a file that
+//!     breaks either is refused as inconsistent.
 //!   - `entries` says which detector produced each fingerprint and whether it was in
 //!     the primary scope or a dependency's, so an update can tell "fixed" from "not
 //!     looked at" ([`update_baseline`], the rule of TLS-106 §3).
@@ -18,21 +21,23 @@
 //!     found) may have lost findings through it: it prunes nothing (its inputs are
 //!     not whole). A dependency that is new, or was never bodied, is accepted. The
 //!     list only grows (the union of the file's and the run's), so a lost body keeps
-//!     blocking until it returns or the file is rebuilt. A schema-2 file without the
-//!     key (written before it existed) reads as an empty list.
+//!     blocking until it returns or the file is rebuilt.
 //!   - `loadedApps` lists the dependency apps the file's runs found in any form
 //!     (with source or symbol-only). A run that cannot find one of them at all lost
 //!     what its symbols gave (a version, an obsolete tag): it prunes nothing either.
 //!     It grows and reads like `bodiedApps`. A new symbol-only dependency is
 //!     accepted.
 //!
-//! Versions: `"1"`, the number `1` or a missing `schemaVersion` are schema 1 (a file
-//! of fingerprints only); `"2"` is schema 2; any other value is a schema this alsem
-//! does not know, refused by a plain read AND an update (fail closed: a later schema
-//! may give `fingerprints` another meaning).
+//! Versions: only schema 3 of this scheme is read. Schema 1 (`"1"`, the number `1` or a
+//! missing `schemaVersion`) and schema 2 (`"2"`, TLS-106) hold fingerprints of the scheme
+//! before `al-sem/v2`: refused, by a plain read AND an update, with the exact steps to
+//! re-mint the file. Any other value is a schema this alsem does not know, refused too
+//! (fail closed: a later schema may give `fingerprints` another meaning; an alsem from
+//! before ENG-154 refuses schema 3 the same way).
 //!
-//! Plain reads ([`load_baseline`]): a missing file is an empty set; a file that is
-//! not JSON, has no `fingerprints` array or an unknown version is an error (exit 2).
+//! Plain reads ([`load_baseline`]) validate exactly as an update does, before the
+//! analysis ([`check_read_file`]): a missing file is an empty set; anything an update
+//! refuses is an error (exit 2).
 //!
 //! Byte-stability: `generatedAt` is pinned to the Unix epoch, lists are sorted
 //! (byte order) and deduped, and the text mirrors `JSON.stringify(file, null, 2) +
@@ -65,51 +70,121 @@ pub fn load_baseline(path: &Path) -> Result<BTreeSet<String>, String> {
 }
 
 /// [`load_baseline`] over a file already read (the command's `RequestInputs`, #160).
-/// Reads [`FileInput::text`], so a non-UTF-8 file is still a READ error
-/// (`cannot read baseline`), never `is not valid JSON`.
+/// ENG-154: the same validation as an update ([`read_old`]), so a plain read refuses
+/// exactly the files an update refuses: a missing file is an empty set; an unreadable,
+/// non-JSON, malformed or inconsistent file, or one of another schema or fingerprint
+/// scheme, is an error (exit 2). [`check_read_file`] runs it before the analysis.
 pub fn load_baseline_bytes(file: &FileInput) -> Result<BTreeSet<String>, String> {
-    let path = &file.path;
-    let text = match file.text() {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // Missing file → graceful empty set, no error (mirrors al-sem existsSync guard).
-            return Ok(BTreeSet::new());
-        }
-        Err(e) => return Err(format!("cannot read baseline '{}': {e}", path.display())),
-    };
-    let v = serde_json::from_str::<serde_json::Value>(text)
-        .map_err(|e| format!("baseline '{}' is not valid JSON: {e}", path.display()))?;
-    if let Err(version) = schema_of(&v) {
-        return Err(format!(
-            "baseline '{}': schemaVersion {version} is not one this alsem knows (1 or 2)",
-            path.display()
-        ));
+    match read_old(file, false) {
+        Ok(old) => Ok(old.fingerprints),
+        Err(Refusal::Malformed(m) | Refusal::OtherRun(m)) => Err(m),
     }
-    let arr = v
-        .get("fingerprints")
-        .and_then(|f| f.as_array())
-        .ok_or_else(|| {
-            format!(
-                "baseline '{}': 'fingerprints' is missing or not an array",
-                path.display()
-            )
-        })?;
-    Ok(arr
-        .iter()
-        .filter_map(|x| x.as_str().map(|s| s.to_string()))
-        .collect())
 }
 
-/// The schema a file's `schemaVersion` names: 1 for `"1"`, the number `1` or
-/// a missing field (TLS-106: such files were read before); 2 for `"2"`;
-/// `Err(the value as JSON)` for anything else.
+/// Check the file a plain `--baseline` read will use, before any analysis (ENG-154,
+/// as [`check_update_file`] for an update): a refusal costs the user no analysis.
+pub fn check_read_file(file: &FileInput) -> Result<(), String> {
+    load_baseline_bytes(file).map(|_| ())
+}
+
+/// The schema a file's `schemaVersion` names: 1 for `"1"`, the number `1` or a
+/// missing field; 2 for `"2"`; 3 for `"3"`; `Err(the value as JSON)` for anything else.
 fn schema_of(v: &serde_json::Value) -> Result<u8, String> {
     match v.get("schemaVersion") {
         None => Ok(1),
         Some(x) if x.as_str() == Some("1") || x.as_u64() == Some(1) => Ok(1),
         Some(x) if x.as_str() == Some("2") => Ok(2),
+        Some(x) if x.as_str() == Some("3") => Ok(3),
         Some(x) => Err(x.to_string()),
     }
+}
+
+/// ENG-154: why a file's fingerprints cannot be matched by this alsem, or `None` when
+/// they can (schema 3 naming exactly [`FINGERPRINT_SCHEME`]). Checked before any other
+/// field, so an old file always gets the re-mint steps, never a shape complaint.
+///
+/// [`FINGERPRINT_SCHEME`]: crate::engine::l5::fingerprint::FINGERPRINT_SCHEME
+fn scheme_refusal(v: &serde_json::Value, path: &str) -> Option<String> {
+    use crate::engine::l5::fingerprint::FINGERPRINT_SCHEME;
+    match schema_of(v) {
+        Err(other) => Some(format!(
+            "schemaVersion {other} is not one this alsem knows (3)"
+        )),
+        Ok(3) => match v.get("fingerprintScheme").and_then(|s| s.as_str()) {
+            Some(s) if s == FINGERPRINT_SCHEME => None,
+            Some(s) => Some(format!(
+                "it holds fingerprints of scheme '{s}'; this alsem mints '{FINGERPRINT_SCHEME}' \
+                 and cannot match them"
+            )),
+            None => Some(format!(
+                "'fingerprintScheme' is missing or not a string; this alsem mints \
+                 '{FINGERPRINT_SCHEME}'"
+            )),
+        },
+        // A JSON file with neither a version nor a `fingerprints` array (`[]`, `{}`, some
+        // other file) is not a baseline at all: no re-mint steps (they would move it aside).
+        Ok(1)
+            if v.get("schemaVersion").is_none()
+                && !v.get("fingerprints").is_some_and(|f| f.is_array()) =>
+        {
+            Some(
+                "it is not a baseline file (no 'schemaVersion' and no 'fingerprints' array)"
+                    .to_string(),
+            )
+        }
+        Ok(_) => Some(old_scheme_steps(v, path)),
+    }
+}
+
+/// The refusal of a schema-1 or schema-2 file: its fingerprints are of the scheme before
+/// `al-sem/v2`, and the exact steps to re-mint it. The steps check out the commit the
+/// baseline was valid for: a re-mint on today's code would accept every finding added
+/// since (no rebuild mode, ENG-154 design).
+fn old_scheme_steps(v: &serde_json::Value, path: &str) -> String {
+    use crate::engine::l5::fingerprint::FINGERPRINT_SCHEME;
+    let entries: Vec<&serde_json::Value> = v
+        .get("entries")
+        .and_then(|e| e.as_array())
+        .into_iter()
+        .flatten()
+        .collect();
+    // The flags the old file's own records give; schema 1 records none.
+    // An update adds only the findings the run shows: dependency entries need a run
+    // that shows dependency findings, or they come back as new.
+    let dependency = entries
+        .iter()
+        .any(|e| e.get("scope").and_then(|s| s.as_str()) == Some("dependency"));
+    let mut flags = String::new();
+    match v.get("universe").and_then(|u| u.as_str()) {
+        Some("single-app") => flags.push_str(" --single-app"),
+        Some(_) => {}
+        None if dependency => flags.push_str(" [--single-app] (as the runs that wrote it)"),
+        None => flags.push_str(" [--single-app] [--scope all] (as the runs that wrote it)"),
+    }
+    if dependency {
+        flags.push_str(" --scope all");
+    }
+    let detectors: BTreeSet<&str> = entries
+        .iter()
+        .filter_map(|e| e.get("detector").and_then(|d| d.as_str()))
+        .collect();
+    let detectors = if detectors.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n  (its entries name the detectors {}: if the runs that wrote it chose them, \
+             add --detector {} or their --preset)",
+            detectors.iter().copied().collect::<Vec<_>>().join(", "),
+            detectors.into_iter().collect::<Vec<_>>().join(",")
+        )
+    };
+    format!(
+        "it holds fingerprints of an older scheme (before {FINGERPRINT_SCHEME}) that this alsem \
+         cannot match. Re-mint it with this alsem on the commit the baseline was valid for:\n  \
+         git checkout <the commit the baseline was valid for>\n  \
+         mv '{path}' '{path}.v1'\n  \
+         alsem analyze <workspace> --baseline '{path}' --update-baseline{flags}{detectors}"
+    )
 }
 
 /// Return only findings whose fingerprint is NOT in the baseline. Order-preserving.
@@ -150,7 +225,7 @@ impl EntryScope {
     }
 }
 
-/// One schema-2 entry. Sorted by (fingerprint, detector, scope).
+/// One baseline entry (schema 3). Sorted by (fingerprint, detector, scope).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Entry {
     pub fingerprint: String,
@@ -162,8 +237,6 @@ pub struct Entry {
 /// entry is counted under one reason: the first that applies, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum KeptUnchecked {
-    /// A schema-1 fingerprint (no entry) that no run has seen yet.
-    NoDetectorKnown,
     /// Its detector is no longer registered (removed or renamed).
     DetectorNotRegistered,
     /// Its detector was not selected (`--detector`, `--preset`, opt-in).
@@ -180,7 +253,6 @@ impl KeptUnchecked {
     /// The `keptUnchecked` key in `payload.summary.baselineUpdate`.
     pub fn key(self) -> &'static str {
         match self {
-            KeptUnchecked::NoDetectorKnown => "noDetectorKnown",
             KeptUnchecked::DetectorNotRegistered => "detectorNotRegistered",
             KeptUnchecked::DetectorNotRun => "detectorNotRun",
             KeptUnchecked::DetectorIncomplete => "detectorIncomplete",
@@ -192,7 +264,6 @@ impl KeptUnchecked {
     /// The words on stderr.
     pub fn words(self) -> &'static str {
         match self {
-            KeptUnchecked::NoDetectorKnown => "no detector known",
             KeptUnchecked::DetectorNotRegistered => "detector no longer registered",
             KeptUnchecked::DetectorNotRun => "detector not run",
             KeptUnchecked::DetectorIncomplete => "detector incomplete",
@@ -250,7 +321,7 @@ pub struct BaselineUpdate {
     pub dropped: usize,
     /// Fingerprints the file did not list before.
     pub added: usize,
-    /// Old entries kept unchecked, by reason (a schema-1 fingerprint counts as one).
+    /// Old entries kept unchecked, by reason.
     pub kept_unchecked: BTreeMap<KeptUnchecked, usize>,
 }
 
@@ -289,7 +360,7 @@ impl BaselineUpdate {
     }
 }
 
-/// What a schema-2 file binds.
+/// What a schema-3 file binds.
 struct Stamp {
     universe: String,
     /// Empty: not stamped yet.
@@ -298,29 +369,38 @@ struct Stamp {
     loaded_apps: BTreeSet<String>,
 }
 
-/// The old file, as an update reads it.
+/// The old file, as an update (or a plain read) reads it.
 struct OldFile {
-    /// `None` for schema 1 or no file.
+    /// `None` for no file.
     stamp: Option<Stamp>,
     fingerprints: BTreeSet<String>,
-    /// Sorted and deduped.
+    /// Sorted and deduped; every fingerprint has at least one.
     entries: Vec<Entry>,
 }
 
 /// Check the file an update will merge into, before any analysis (TLS-106):
-/// `Err` (exit 2, nothing written) when it is unreadable, not JSON, of an
-/// unknown schema, malformed or inconsistent. A missing file passes.
+/// `Err` (exit 2, nothing written) when it is unreadable, not JSON, of another
+/// schema or fingerprint scheme, malformed or inconsistent. A missing file passes.
 pub fn check_update_file(file: &FileInput) -> Result<(), String> {
-    match read_old(file) {
+    match read_old(file, true) {
         Ok(_) => Ok(()),
         Err(Refusal::Malformed(m) | Refusal::OtherRun(m)) => Err(m),
     }
 }
 
-fn read_old(file: &FileInput) -> Result<OldFile, Refusal> {
-    let path = file.path.display();
-    let bad =
-        |why: String| Refusal::Malformed(format!("baseline '{path}': {why}; nothing written"));
+/// Read and validate a baseline file. `update`: the refusal says "nothing written".
+fn read_old(file: &FileInput, update: bool) -> Result<OldFile, Refusal> {
+    let path = file.path.display().to_string();
+    let tail = if update { "; nothing written" } else { "" };
+    // A multi-line reason ends with commands to run (the re-mint steps): "nothing written"
+    // goes after the path then, never onto a printed command line.
+    let bad = |why: String| {
+        Refusal::Malformed(if why.contains('\n') && update {
+            format!("baseline '{path}' (nothing written): {why}")
+        } else {
+            format!("baseline '{path}': {why}{tail}")
+        })
+    };
     let text = match file.text() {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -334,6 +414,10 @@ fn read_old(file: &FileInput) -> Result<OldFile, Refusal> {
     };
     let v: serde_json::Value =
         serde_json::from_str(text).map_err(|e| bad(format!("not valid JSON: {e}")))?;
+    // ENG-154: the schema and the fingerprint scheme first, before any other field.
+    if let Some(why) = scheme_refusal(&v, &path) {
+        return Err(bad(why));
+    }
     let text_field = |o: &serde_json::Value, key: &str| -> Result<String, Refusal> {
         o.get(key)
             .and_then(|x| x.as_str())
@@ -346,66 +430,59 @@ fn read_old(file: &FileInput) -> Result<OldFile, Refusal> {
             .and_then(|a| a.iter().map(|x| x.as_str().map(str::to_string)).collect())
             .ok_or_else(|| bad(format!("'{key}' is missing or not an array of strings")))
     };
+    // Schema 3 (`scheme_refusal` passed): the schema-2 shape, every field required.
     let fingerprints = strings("fingerprints")?;
-    match schema_of(&v) {
-        Ok(1) => Ok(OldFile {
-            stamp: None,
-            fingerprints,
-            entries: Vec::new(),
-        }),
-        Ok(_) => {
-            let universe = text_field(&v, "universe")?;
-            if universe != "cross-app" && universe != "single-app" {
-                return Err(bad(format!("unknown universe '{universe}'")));
-            }
-            let primary_app = text_field(&v, "primaryApp")?;
-            // Absent in a schema-2 file written before it existed: none.
-            let optional = |key: &str| match v.get(key) {
-                None => Ok(BTreeSet::new()),
-                Some(_) => strings(key),
-            };
-            let bodied_apps = optional("bodiedApps")?;
-            let loaded_apps = optional("loadedApps")?;
-            let rows = v
-                .get("entries")
-                .and_then(|e| e.as_array())
-                .ok_or_else(|| bad("'entries' is missing or not an array".to_string()))?;
-            let mut entries = Vec::with_capacity(rows.len());
-            for row in rows {
-                let fingerprint = text_field(row, "fingerprint")?;
-                let scope = match text_field(row, "scope")?.as_str() {
-                    "primary" => EntryScope::Primary,
-                    "dependency" => EntryScope::Dependency,
-                    other => return Err(bad(format!("unknown entry scope '{other}'"))),
-                };
-                if !fingerprints.contains(&fingerprint) {
-                    return Err(bad(format!(
-                        "inconsistent: the entry for {fingerprint} is not in 'fingerprints'"
-                    )));
-                }
-                entries.push(Entry {
-                    fingerprint,
-                    detector: text_field(row, "detector")?,
-                    scope,
-                });
-            }
-            entries.sort();
-            entries.dedup();
-            Ok(OldFile {
-                stamp: Some(Stamp {
-                    universe,
-                    primary_app,
-                    bodied_apps,
-                    loaded_apps,
-                }),
-                fingerprints,
-                entries,
-            })
-        }
-        Err(other) => Err(bad(format!(
-            "schemaVersion {other} is not one this alsem knows (1 or 2)"
-        ))),
+    let universe = text_field(&v, "universe")?;
+    if universe != "cross-app" && universe != "single-app" {
+        return Err(bad(format!("unknown universe '{universe}'")));
     }
+    let primary_app = text_field(&v, "primaryApp")?;
+    let bodied_apps = strings("bodiedApps")?;
+    let loaded_apps = strings("loadedApps")?;
+    let rows = v
+        .get("entries")
+        .and_then(|e| e.as_array())
+        .ok_or_else(|| bad("'entries' is missing or not an array".to_string()))?;
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        let fingerprint = text_field(row, "fingerprint")?;
+        let scope = match text_field(row, "scope")?.as_str() {
+            "primary" => EntryScope::Primary,
+            "dependency" => EntryScope::Dependency,
+            other => return Err(bad(format!("unknown entry scope '{other}'"))),
+        };
+        if !fingerprints.contains(&fingerprint) {
+            return Err(bad(format!(
+                "inconsistent: the entry for {fingerprint} is not in 'fingerprints'"
+            )));
+        }
+        entries.push(Entry {
+            fingerprint,
+            detector: text_field(row, "detector")?,
+            scope,
+        });
+    }
+    entries.sort();
+    entries.dedup();
+    // ENG-154: the reverse check. An update writes an entry for every fingerprint, so one
+    // with none is a hand edit; refused rather than kept with no detector known.
+    let with_entry: BTreeSet<&str> = entries.iter().map(|e| e.fingerprint.as_str()).collect();
+    if let Some(fp) = fingerprints
+        .iter()
+        .find(|fp| !with_entry.contains(fp.as_str()))
+    {
+        return Err(bad(format!("inconsistent: fingerprint {fp} has no entry")));
+    }
+    Ok(OldFile {
+        stamp: Some(Stamp {
+            universe,
+            primary_app,
+            bodied_apps,
+            loaded_apps,
+        }),
+        fingerprints,
+        entries,
+    })
 }
 
 /// Why `entry`, which this run did not report, must be kept unchecked, or
@@ -432,15 +509,15 @@ fn unchecked_reason(entry: &Entry, run: &UpdateRun, inputs_whole: bool) -> Optio
 /// - **Drop** an old entry only when its fingerprint is absent from the run's
 ///   findings before every filter, its detector ran completely, the entry is in
 ///   the run's scope and the run's inputs were whole.
-/// - **Keep** every other old entry as it was; a schema-1 fingerprint the run
-///   saw gets the entries of the findings that carry it.
+/// - **Keep** every other old entry as it was; a fingerprint the run saw takes
+///   the entries of the findings that carry it.
 /// - **Add** the findings the run shows.
 ///
-/// Refuses (writing nothing) a malformed or inconsistent file, an unknown
-/// schema, and a file bound to another universe or primary app. A missing
-/// file is a new one.
+/// Refuses (writing nothing) a malformed or inconsistent file, another schema or
+/// fingerprint scheme (ENG-154: with the re-mint steps), and a file bound to
+/// another universe or primary app. A missing file is a new one.
 pub fn update_baseline(old: &FileInput, run: &UpdateRun) -> Result<BaselineUpdate, Refusal> {
-    let old = read_old(old)?;
+    let old = read_old(old, true)?;
     // An empty primary app on either side is "not stamped": never a refusal.
     if let Some(s) = &old.stamp
         && (s.universe != run.universe
@@ -492,18 +569,12 @@ pub fn update_baseline(old: &FileInput, run: &UpdateRun) -> Result<BaselineUpdat
     let mut kept_unchecked: BTreeMap<KeptUnchecked, usize> = BTreeMap::new();
     let mut fingerprints: BTreeSet<String> = BTreeSet::new();
     let mut entries: Vec<Entry> = Vec::new();
-    for fp in &old.fingerprints {
-        match (seen.get(fp.as_str()), old_by_fp.get(fp.as_str())) {
+    // Every old fingerprint has its entries (`read_old` refuses one without).
+    for (fp, rows) in &old_by_fp {
+        match seen.get(fp) {
             // Seen: the run's own entries (detector and scope) replace the old.
-            (Some(found), _) => entries.extend(found.iter().map(|e| (*e).clone())),
-            // A schema-1 fingerprint no run has seen.
-            (None, None) => {
-                fingerprints.insert(fp.clone());
-                *kept_unchecked
-                    .entry(KeptUnchecked::NoDetectorKnown)
-                    .or_default() += 1;
-            }
-            (None, Some(rows)) => {
+            Some(found) => entries.extend(found.iter().map(|e| (*e).clone())),
+            None => {
                 for e in rows {
                     if let Some(reason) = unchecked_reason(e, run, inputs_whole) {
                         *kept_unchecked.entry(reason).or_default() += 1;
@@ -527,7 +598,7 @@ pub fn update_baseline(old: &FileInput, run: &UpdateRun) -> Result<BaselineUpdat
         loaded_apps: &loaded_apps,
     };
     Ok(BaselineUpdate {
-        bytes: serialize_v2(&header, &fingerprints, &entries).into_bytes(),
+        bytes: serialize_v3(&header, &fingerprints, &entries).into_bytes(),
         written,
         dropped,
         added,
@@ -535,7 +606,7 @@ pub fn update_baseline(old: &FileInput, run: &UpdateRun) -> Result<BaselineUpdat
     })
 }
 
-/// The schema-2 header an update writes.
+/// The header an update writes (schema 3).
 struct Header<'a> {
     universe: &'a str,
     primary_app: &'a str,
@@ -557,11 +628,15 @@ fn json_str(s: &str) -> String {
     serde_json::to_string(s).expect("string encodes")
 }
 
-/// The schema-2 text: `JSON.stringify(file, null, 2) + "\n"`.
-fn serialize_v2(header: &Header, fingerprints: &BTreeSet<String>, entries: &[Entry]) -> String {
+/// The schema-3 text: `JSON.stringify(file, null, 2) + "\n"`.
+fn serialize_v3(header: &Header, fingerprints: &BTreeSet<String>, entries: &[Entry]) -> String {
     let mut out = String::new();
     out.push_str("{\n");
-    out.push_str("  \"schemaVersion\": \"2\",\n");
+    out.push_str("  \"schemaVersion\": \"3\",\n");
+    out.push_str(&format!(
+        "  \"fingerprintScheme\": {},\n",
+        json_str(crate::engine::l5::fingerprint::FINGERPRINT_SCHEME)
+    ));
     out.push_str(&format!("  \"generatedAt\": \"{EPOCH_GENERATED_AT}\",\n"));
     out.push_str(&format!("  \"universe\": {},\n", json_str(header.universe)));
     out.push_str(&format!(
@@ -696,11 +771,11 @@ mod tests {
             std::process::id(),
             "fix3c"
         ));
-        std::fs::write(
-            &tmp,
-            br#"{"schemaVersion":"1","generatedAt":"1970-01-01T00:00:00.000Z","fingerprints":42}"#,
-        )
-        .unwrap();
+        // ENG-154: a schema-3 file (an older one is refused for its scheme first).
+        let good = v3(&[]);
+        let bad = good.replace("\"fingerprints\": []", "\"fingerprints\": 42");
+        assert_ne!(bad, good, "the break applied");
+        std::fs::write(&tmp, bad).unwrap();
         let result = load_baseline(&tmp);
         let _ = std::fs::remove_file(&tmp);
         assert!(
@@ -770,10 +845,9 @@ mod tests {
         }
     }
 
-    /// The schema-2 bytes of `entries`, with `extra` fingerprints that have no entry.
-    fn v2(entries: &[Entry], extra: &[&str]) -> String {
-        let mut fps: BTreeSet<String> = entries.iter().map(|e| e.fingerprint.clone()).collect();
-        fps.extend(extra.iter().map(|s| s.to_string()));
+    /// The schema-3 bytes of `entries` (every fingerprint with its entries).
+    fn v3(entries: &[Entry]) -> String {
+        let fps: BTreeSet<String> = entries.iter().map(|e| e.fingerprint.clone()).collect();
         let mut entries = entries.to_vec();
         entries.sort();
         let bodied = set(&[BODIED]);
@@ -784,7 +858,25 @@ mod tests {
             bodied_apps: &bodied,
             loaded_apps: &loaded,
         };
-        serialize_v2(&header, &fps, &entries)
+        serialize_v3(&header, &fps, &entries)
+    }
+
+    /// The schema-2 bytes of `entries` (TLS-106's format, before ENG-154): `v3` with the
+    /// version "2" and no `fingerprintScheme`.
+    fn v2(entries: &[Entry]) -> String {
+        let s = v3(entries);
+        let line = format!(
+            "  \"fingerprintScheme\": \"{}\",\n",
+            crate::engine::l5::fingerprint::FINGERPRINT_SCHEME
+        );
+        assert_eq!(s.matches(&line).count(), 1, "the scheme line");
+        assert_eq!(
+            s.matches("\"schemaVersion\": \"3\"").count(),
+            1,
+            "the version"
+        );
+        s.replace(&line, "")
+            .replace("\"schemaVersion\": \"3\"", "\"schemaVersion\": \"2\"")
     }
 
     fn update(old: &str, run: &UpdateRun) -> BaselineUpdate {
@@ -810,12 +902,12 @@ mod tests {
     /// restored, green.
     #[test]
     fn a_fixed_finding_is_dropped() {
-        let old = v2(&[p("aa", D1), p("bb", D1)], &[]);
+        let old = v3(&[p("aa", D1), p("bb", D1)]);
         let mut r = run();
         r.before_filters = vec![p("bb", D1)];
         r.shown = vec![p("bb", D1)];
         let u = update(&old, &r);
-        assert_eq!(text(&u), v2(&[p("bb", D1)], &[]));
+        assert_eq!(text(&u), v3(&[p("bb", D1)]));
         assert_eq!((u.written, u.dropped, u.added), (1, 1, 0));
         assert!(u.kept_unchecked.is_empty() && u.stderr_line().is_none());
     }
@@ -869,7 +961,7 @@ mod tests {
             ),
         ];
         for (case, entry, tweak, reason) in cases {
-            let old = v2(std::slice::from_ref(&entry), &[]);
+            let old = v3(std::slice::from_ref(&entry));
             let mut r = run();
             tweak(&mut r);
             let u = update(&old, &r);
@@ -882,11 +974,11 @@ mod tests {
     /// `--scope all` (cross-app) is the one run that prunes a dependency entry.
     #[test]
     fn a_scope_all_run_prunes_a_gone_dependency_entry() {
-        let old = v2(&[e("aa", D1, EntryScope::Dependency)], &[]);
+        let old = v3(&[e("aa", D1, EntryScope::Dependency)]);
         let mut r = run();
         r.prunes_dependency = true;
         let u = update(&old, &r);
-        assert_eq!(text(&u), v2(&[], &[]));
+        assert_eq!(text(&u), v3(&[]));
         assert_eq!(u.dropped, 1);
     }
 
@@ -898,12 +990,12 @@ mod tests {
     /// `run.before_filters` -> "aa" is dropped (red); restored, green.
     #[test]
     fn a_finding_present_before_the_filters_keeps_its_entry() {
-        let old = v2(&[p("aa", D1)], &[]);
+        let old = v3(&[p("aa", D1)]);
         let mut r = run();
         r.before_filters = vec![p("aa", D1), p("bb", D1), p("cc", D3)];
         r.shown = vec![p("bb", D1)];
         let u = update(&old, &r);
-        assert_eq!(text(&u), v2(&[p("aa", D1), p("bb", D1)], &[]));
+        assert_eq!(text(&u), v3(&[p("aa", D1), p("bb", D1)]));
         assert_eq!((u.written, u.dropped, u.added), (2, 0, 1));
         assert!(u.kept_unchecked.is_empty());
     }
@@ -919,41 +1011,154 @@ mod tests {
         r.before_filters = vec![p("aa", D1), p("aa", D1)];
         r.shown = r.before_filters.clone();
         let u = update_baseline(&file(None), &r).expect("update");
-        assert_eq!(text(&u), v2(&[p("aa", D1)], &[]));
+        assert_eq!(text(&u), v3(&[p("aa", D1)]));
     }
 
-    /// Schema 1: suppression reads it unchanged; an update keeps every unseen
-    /// fingerprint (counted as no detector known), gives a seen one the
-    /// detector that produced it, and writes schema 2 stamped with the run.
-    /// Its unseen fingerprints survive a second update byte for byte.
+    /// ENG-154: a file of the scheme before `al-sem/v2` (schema 1 in every spelling,
+    /// schema 2) is refused by a plain read AND an update, before any other field, with
+    /// the exact re-mint steps: its path, the checkout, the move aside, the command, and
+    /// the flags its own records give (`--single-app`, the detectors its entries name).
+    /// A refused update returns no bytes, so the file is left as it was.
     ///
-    /// Mutation (2026-11-20): the schema-1 loop's `Some(found)` arm made a
-    /// no-op -> "bb" is written with no entry (red); restored, green.
+    /// Red proof: see `old_scheme_red_proof` in the ENG-154 notes (the `Ok(_)` arm of
+    /// `scheme_refusal` made `None`: every case reads its fingerprints, red).
     #[test]
-    fn schema_1_moves_to_schema_2() {
-        let v1 = "{\n  \"schemaVersion\": \"1\",\n  \"generatedAt\": \
-                  \"1970-01-01T00:00:00.000Z\",\n  \"fingerprints\": [\n    \"aa\",\n    \
-                  \"bb\"\n  ]\n}\n";
+    fn old_scheme_files_are_refused_with_the_re_mint_steps() {
+        let v2_cross = v2(&[p("aa", D1), p("bb", D3)]);
+        let v2_single = v2_cross.replace("\"cross-app\"", "\"single-app\"");
+        assert_ne!(v2_single, v2_cross, "the break applied");
+        // Fable code r1 P2-5: dependency entries need a run that shows them.
+        let v2_dep = v2(&[p("aa", D1), e("cc", D1, EntryScope::Dependency)]);
+        let schema_1 = "{\n  \"schemaVersion\": \"1\",\n  \"fingerprints\": [\"aa\"]\n}\n";
+        let unknown_flags = "[--single-app] [--scope all] (as the runs that wrote it)";
+        for (case, old, flag, detectors) in [
+            ("schema 1", schema_1, unknown_flags, false),
+            (
+                "schema 1, numeric",
+                "{\"schemaVersion\": 1, \"fingerprints\": [\"aa\"]}",
+                unknown_flags,
+                false,
+            ),
+            (
+                "schema 1, no version",
+                "{\"fingerprints\": [\"aa\"]}",
+                unknown_flags,
+                false,
+            ),
+            (
+                "schema 2, a dependency entry",
+                v2_dep.as_str(),
+                "--update-baseline --scope all",
+                false,
+            ),
+            (
+                "schema 2, cross-app",
+                v2_cross.as_str(),
+                "--update-baseline\n",
+                true,
+            ),
+            (
+                "schema 2, single-app",
+                v2_single.as_str(),
+                "--update-baseline --single-app",
+                true,
+            ),
+            // A broken old file still gets the steps, not a shape complaint.
+            (
+                "schema 2, broken",
+                "{\"schemaVersion\": \"2\", \"fingerprints\": 7}",
+                unknown_flags,
+                false,
+            ),
+        ] {
+            for (mode, refusal) in [
+                ("read", load_baseline_bytes(&file(Some(old))).map(|_| ())),
+                ("update check", check_update_file(&file(Some(old)))),
+                (
+                    "update",
+                    match update_baseline(&file(Some(old)), &run()) {
+                        Ok(_) => Ok(()),
+                        Err(Refusal::Malformed(m) | Refusal::OtherRun(m)) => Err(m),
+                    },
+                ),
+            ] {
+                let m = refusal.expect_err(&format!("{case}, {mode}: refused"));
+                let head = if mode == "read" {
+                    "baseline 'b.json': it holds fingerprints of an older scheme (before al-sem/v2)"
+                } else {
+                    "baseline 'b.json' (nothing written): it holds fingerprints of an older \
+                     scheme (before al-sem/v2)"
+                };
+                for want in [
+                    head,
+                    "git checkout <the commit the baseline was valid for>",
+                    "mv 'b.json' 'b.json.v1'",
+                    "alsem analyze <workspace> --baseline 'b.json' --update-baseline",
+                    flag,
+                ] {
+                    assert!(m.contains(want), "{case}, {mode}: {want:?} in {m}");
+                }
+                assert_eq!(
+                    m.contains(&format!("the detectors {D1}, {D3}")),
+                    detectors,
+                    "{case}, {mode}: {m}"
+                );
+                // Never on the end of a printed command line (Fable code r1 P3).
+                assert!(!m.ends_with("nothing written"), "{case}, {mode}: {m}");
+            }
+        }
+        // Not a baseline at all (no version, no `fingerprints` array): no re-mint steps,
+        // which would tell the user to move the file aside.
+        for not_one in ["[]", "{}", "{\"name\": \"x\"}"] {
+            let m = load_baseline_bytes(&file(Some(not_one))).expect_err(not_one);
+            assert!(
+                m.contains("is not a baseline file") && !m.contains("mv '"),
+                "{not_one}: {m}"
+            );
+        }
+    }
+
+    /// ENG-154: a schema-3 file is read only when its `fingerprintScheme` is exactly this
+    /// build's; missing, another value or not a string is refused (read and update).
+    ///
+    /// Red proof (the second guard, ENG-154 notes): `scheme_refusal`'s `Some(s)` arm made
+    /// `None` for any string -> the `al-sem/v1` case is read (red).
+    #[test]
+    fn a_schema_3_file_of_another_scheme_is_refused() {
+        let good = v3(&[p("aa", D1)]);
         assert_eq!(
-            load_baseline_bytes(&file(Some(v1))).unwrap(),
-            set(&["aa", "bb"])
+            load_baseline_bytes(&file(Some(&good))).unwrap(),
+            set(&["aa"])
         );
-        let mut r = run();
-        r.before_filters = vec![p("bb", D3)];
-        let u = update(v1, &r);
-        let written = text(&u);
-        assert_eq!(written, v2(&[p("bb", D3)], &["aa"]));
-        assert_eq!(reasons(&u), vec![("noDetectorKnown", 1)]);
-        assert_eq!(
-            u.stderr_line().as_deref(),
-            Some("al-sem: baseline: kept 1 entries unchecked: 1 no detector known")
+        let scheme = format!(
+            "\"fingerprintScheme\": \"{}\"",
+            crate::engine::l5::fingerprint::FINGERPRINT_SCHEME
         );
-        // Read back: suppression sees both; a second update keeps "aa" as it was.
-        assert_eq!(
-            load_baseline_bytes(&file(Some(&written))).unwrap(),
-            set(&["aa", "bb"])
-        );
-        assert_eq!(text(&update(&written, &r)), written);
+        assert_eq!(good.matches(&scheme).count(), 1, "precondition");
+        for (case, bad) in [
+            (
+                "al-sem/v1",
+                good.replace(&scheme, "\"fingerprintScheme\": \"al-sem/v1\""),
+            ),
+            ("missing", good.replace(&format!("  {scheme},\n"), "")),
+            (
+                "not a string",
+                good.replace(&scheme, "\"fingerprintScheme\": 2"),
+            ),
+        ] {
+            assert_ne!(bad, good, "{case}: the break applied");
+            assert!(
+                load_baseline_bytes(&file(Some(&bad))).is_err(),
+                "{case}: read"
+            );
+            assert!(
+                matches!(
+                    update_baseline(&file(Some(&bad)), &run()),
+                    Err(Refusal::Malformed(_))
+                ),
+                "{case}: update"
+            );
+        }
     }
 
     /// Malformed, inconsistent and unknown-version files are refused (exit 2);
@@ -964,14 +1169,25 @@ mod tests {
     /// inconsistent file is accepted (red); restored, green.
     /// Mutation (2026-11-20): the stamp comparison deleted -> the single-app
     /// update of a cross-app file is accepted (red); restored, green.
+    /// Red proof (ENG-154 notes): the reverse check in `read_old` deleted -> "a
+    /// fingerprint with no entry" is accepted (red).
     #[test]
     fn bad_and_foreign_files_are_refused() {
-        let good = v2(&[p("aa", D1)], &[]);
+        let good = v3(&[p("aa", D1)]);
         let malformed = [
             ("not json", "nope".to_string()),
-            ("unknown version", good.replace("\"2\"", "\"3\"")),
-            ("boolean version", good.replace("\"2\"", "true")),
-            ("numeric version 3", good.replace("\"2\"", "3")),
+            (
+                "unknown version",
+                good.replace("\"schemaVersion\": \"3\"", "\"schemaVersion\": \"4\""),
+            ),
+            (
+                "boolean version",
+                good.replace("\"schemaVersion\": \"3\"", "\"schemaVersion\": true"),
+            ),
+            (
+                "numeric version 3",
+                good.replace("\"schemaVersion\": \"3\"", "\"schemaVersion\": 3"),
+            ),
             (
                 "bodiedApps not strings",
                 good.replace(&format!("    \"{BODIED}\""), "    7"),
@@ -992,6 +1208,23 @@ mod tests {
                 good.replace(
                     "\"fingerprints\": [\n    \"aa\"\n  ]",
                     "\"fingerprints\": []",
+                ),
+            ),
+            // ENG-154: the reverse check (a hand edit; an update always writes the entry).
+            (
+                "a fingerprint with no entry",
+                good.replace(
+                    "\"fingerprints\": [\n    \"aa\"\n  ]",
+                    "\"fingerprints\": [\n    \"aa\",\n    \"zz\"\n  ]",
+                ),
+            ),
+            // ENG-154: every schema-3 field is required (the schema-2 era's optional
+            // `bodiedApps`/`loadedApps` were written by every schema-3 writer).
+            (
+                "bodiedApps missing",
+                good.replace(
+                    &format!("  \"bodiedApps\": [\n    \"{BODIED}\"\n  ],\n"),
+                    "",
                 ),
             ),
         ];
@@ -1019,21 +1252,18 @@ mod tests {
             );
         }
         let u = update_baseline(&file(None), &run()).expect("a missing file is new");
-        assert_eq!(text(&u), v2(&[], &[]));
+        assert_eq!(text(&u), v3(&[]));
     }
 
     /// The counts on stderr and in `payload.summary.baselineUpdate`, by reason.
     #[test]
     fn kept_unchecked_counts_by_reason() {
-        let old = v2(
-            &[
-                p("aa", D3),
-                p("bb", D3),
-                e("cc", D1, EntryScope::Dependency),
-                p("dd", D1),
-            ],
-            &["ee"],
-        );
+        let old = v3(&[
+            p("aa", D3),
+            p("bb", D3),
+            e("cc", D1, EntryScope::Dependency),
+            p("dd", D1),
+        ]);
         let mut r = run();
         r.selected = set(&[D1]);
         r.complete = set(&[D1]);
@@ -1042,16 +1272,13 @@ mod tests {
         let u = update(&old, &r);
         assert_eq!(
             u.stderr_line().as_deref(),
-            Some(
-                "al-sem: baseline: kept 4 entries unchecked: 1 no detector known, \
-                 2 detector not run, 1 out of scope"
-            )
+            Some("al-sem: baseline: kept 3 entries unchecked: 2 detector not run, 1 out of scope")
         );
         assert_eq!(
             u.to_json(),
             serde_json::json!({
-                "written": 5, "dropped": 1, "added": 1,
-                "keptUnchecked": {"noDetectorKnown": 1, "detectorNotRun": 2, "outOfScope": 1}
+                "written": 4, "dropped": 1, "added": 1,
+                "keptUnchecked": {"detectorNotRun": 2, "outOfScope": 1}
             })
         );
     }
@@ -1064,19 +1291,19 @@ mod tests {
     /// `found` -> the `dependency` row is kept (red); restored, green.
     #[test]
     fn a_seen_fingerprint_takes_the_runs_entries() {
-        let old = v2(&[e("aa", D1, EntryScope::Dependency)], &[]);
+        let old = v3(&[e("aa", D1, EntryScope::Dependency)]);
         let mut r = run();
         r.before_filters = vec![p("aa", D1)];
         let u = update(&old, &r);
-        assert_eq!(text(&u), v2(&[p("aa", D1)], &[]));
+        assert_eq!(text(&u), v3(&[p("aa", D1)]));
     }
 
     /// A dependency the file knew with source and the run lacks the body of
     /// (symbol-only now, or not found) stops pruning, and the file keeps it in
     /// `bodiedApps`. A dependency without a body that the file never knew with
     /// one is accepted: `a_fixed_finding_is_dropped` prunes beside the
-    /// symbol-only "opaque-dep". A schema-2 file with no `bodiedApps` reads as
-    /// none (it accepts the run).
+    /// symbol-only "opaque-dep". (Since ENG-154 every schema-3 file has the key;
+    /// one without it is refused: `bad_and_foreign_files_are_refused`.)
     ///
     /// Mutation (2026-11-20): the intersection test removed from
     /// `update_baseline` -> the stale entry is dropped (red); restored, green.
@@ -1085,29 +1312,20 @@ mod tests {
     /// green.
     #[test]
     fn a_lost_body_stops_pruning_a_new_unbodied_app_does_not() {
-        let old = v2(&[p("aa", D1)], &[]);
+        let old = v3(&[p("aa", D1)]);
         let mut r = run();
         r.dependencies.bodied = set(&[]);
         r.dependencies.symbol_only = set(&[OPAQUE, BODIED]);
         let u = update(&old, &r);
         assert_eq!(text(&u), old, "kept, the lost body still listed");
         assert_eq!(reasons(&u), vec![("inputsNotWhole", 1)]);
-        // A file written before `bodiedApps` existed: accepted, then stamped.
-        let pre = old.replace(
-            &format!("  \"bodiedApps\": [\n    \"{BODIED}\"\n  ],\n"),
-            "",
-        );
-        assert_ne!(pre, old, "precondition: the key removed");
-        let u = update(&pre, &run());
-        assert_eq!(text(&u), v2(&[], &[]), "pruned, then stamped");
     }
 
     /// TLS-106 (review r3, sol): a dependency the file's runs found only
     /// symbol-only, and this run cannot find at all, lost what its symbols gave
     /// (d17's version drift): it stops pruning, and the file keeps it in
     /// `loadedApps`. A dependency the file never found, missing now, is
-    /// accepted; so is a new symbol-only one. A schema-2 file with no
-    /// `loadedApps` reads as none.
+    /// accepted; so is a new symbol-only one.
     ///
     /// Mutation (2026-11-20): the `lost_app` test removed from
     /// `update_baseline` -> the stale entry is dropped (red); restored, green.
@@ -1116,7 +1334,7 @@ mod tests {
     /// restored, green.
     #[test]
     fn a_lost_symbol_only_app_stops_pruning_a_never_found_one_does_not() {
-        let old = v2(&[p("aa", D1)], &[]);
+        let old = v3(&[p("aa", D1)]);
         let mut r = run();
         r.dependencies.symbol_only = set(&[]);
         r.dependencies.missing = set(&[OPAQUE]);
@@ -1127,16 +1345,7 @@ mod tests {
         let mut r = run();
         r.dependencies.missing = set(&["never-found"]);
         let u = update(&old, &r);
-        assert_eq!(text(&u), v2(&[], &[]), "pruned");
-        // A file written before `loadedApps` existed, and a symbol-only app
-        // it never had: accepted.
-        let pre = old.replace(
-            &format!("  \"loadedApps\": [\n    \"{BODIED}\",\n    \"{OPAQUE}\"\n  ],\n"),
-            "",
-        );
-        assert_ne!(pre, old, "precondition: the key removed");
-        let u = update(&pre, &run());
-        assert_eq!(text(&u), v2(&[], &[]), "pruned, then stamped");
+        assert_eq!(text(&u), v3(&[]), "pruned");
     }
 
     /// Duplicate rows in the old file count once and are written once
@@ -1146,7 +1355,7 @@ mod tests {
     /// count reads 2 (red); restored, green.
     #[test]
     fn duplicate_rows_count_once() {
-        let old = v2(&[p("aa", D3)], &[]);
+        let old = v3(&[p("aa", D3)]);
         let row = "    {\n      \"fingerprint\": \"aa\",\n      \"detector\": \
                    \"d3-missing-setloadfields\",\n      \"scope\": \"primary\"\n    }";
         assert_eq!(old.matches(row).count(), 1, "precondition: the row");
@@ -1158,34 +1367,18 @@ mod tests {
         assert_eq!(reasons(&u), vec![("detectorNotRun", 1)]);
     }
 
-    /// Versions (review, Fable 3, round 2): a missing `schemaVersion` or the
-    /// number `1` is schema 1, for an update and a plain read; any other
-    /// value (the string "3", the number 3) is refused by both.
+    /// Versions (review, Fable 3, round 2; ENG-154): a version this alsem does not know
+    /// (the string "4", the number 3, a boolean) is refused by a plain read and an
+    /// update alike (schema 1 and 2: `old_scheme_files_are_refused_with_the_re_mint_steps`).
     ///
-    /// Mutation (2026-11-20): the missing-or-numeric arm of `read_old`
-    /// deleted -> the update refuses them (red); restored, green.
-    /// Mutation (2026-11-20): the `unknown_version` check in
-    /// `load_baseline_bytes` deleted -> the plain read of "3" passes (red);
-    /// restored, green.
     /// Mutation (2026-11-20, round 2): `schema_of` accepting any number as
     /// schema 1 -> the number 3 is read (red); restored, green.
     #[test]
-    fn missing_and_numeric_versions_are_schema_1_unknown_strings_refused() {
-        for (case, old) in [
-            ("missing", "{\"fingerprints\": [\"aa\"]}"),
-            (
-                "numeric",
-                "{\"schemaVersion\": 1, \"fingerprints\": [\"aa\"]}",
-            ),
-        ] {
-            assert_eq!(load_baseline_bytes(&file(Some(old))).unwrap(), set(&["aa"]));
-            let u = update(old, &run());
-            assert_eq!(text(&u), v2(&[], &["aa"]), "{case}");
-            assert_eq!(reasons(&u), vec![("noDetectorKnown", 1)], "{case}");
-        }
+    fn unknown_versions_are_refused_by_a_read_and_an_update() {
         for unknown in [
-            "{\"schemaVersion\": \"3\", \"fingerprints\": [\"aa\"]}",
+            "{\"schemaVersion\": \"4\", \"fingerprints\": [\"aa\"]}",
             "{\"schemaVersion\": 3, \"fingerprints\": [\"aa\"]}",
+            "{\"schemaVersion\": true, \"fingerprints\": [\"aa\"]}",
         ] {
             assert!(
                 load_baseline_bytes(&file(Some(unknown))).is_err(),
@@ -1207,11 +1400,11 @@ mod tests {
     /// stamp comparison -> the update is refused (red); restored, green.
     #[test]
     fn an_empty_primary_app_is_stamped_by_the_first_update_with_an_id() {
-        let unstamped = v2(&[p("aa", D1)], &[]).replace(APP, "");
+        let unstamped = v3(&[p("aa", D1)]).replace(APP, "");
         assert!(unstamped.contains("\"primaryApp\": \"\""), "precondition");
         let mut r = run();
         r.before_filters = vec![p("aa", D1)];
         let u = update(&unstamped, &r);
-        assert_eq!(text(&u), v2(&[p("aa", D1)], &[]));
+        assert_eq!(text(&u), v3(&[p("aa", D1)]));
     }
 }

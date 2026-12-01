@@ -405,7 +405,7 @@
             "text": "Database operation inside a loop — A loop in UnsuppressedD3 reaches Get on IS Rec."
           },
           "fingerprints": {
-            "al-sem/v1": "c32d65d4af73484f"
+            "al-sem/v2": "022864c759a0ad9e"
           },
           "locations": [
             {
@@ -478,7 +478,7 @@
             "text": "Missing SetLoadFields before a record retrieval — UnsuppressedD3 runs FindSet on Rec3 and then accesses field(s) [name] — no SetLoadFields was set."
           },
           "fingerprints": {
-            "al-sem/v1": "91d57a61239f81ab"
+            "al-sem/v2": "46f14778a605a8e0"
           },
           "locations": [
             {
@@ -564,7 +564,7 @@
             "text": "Missing SetLoadFields before a record retrieval — UnsuppressedD3 runs Get on Rec3 and then accesses field(s) [name] — no SetLoadFields was set."
           },
           "fingerprints": {
-            "al-sem/v1": "87b9ffdf36de03aa"
+            "al-sem/v2": "d8e4ae36e645da5a"
           },
           "locations": [
             {
@@ -650,7 +650,7 @@
             "text": "External IO inside an open write transaction — WrongDirectiveIo performs HTTP Get while a database write is still pending (uncommitted). The external call happens inside an open write transaction — if it blocks or fails the transaction is held open across the network round-trip, and BC's runtime forbids HTTP during a write transaction."
           },
           "fingerprints": {
-            "al-sem/v1": "10f15fb02136b3ca"
+            "al-sem/v2": "874578a11bdf2fa8"
           },
           "locations": [
             {

@@ -752,12 +752,15 @@ impl<'a> AnalyzeJob<'a> {
             resolve_analyze_detectors(args.preset.as_deref(), args.detector.as_deref())?;
         // TLS-106: the file an update merges into is checked before any build,
         // so a malformed one is refused (exit 2, nothing written) even when the
-        // workspace yields no model.
-        if args.update_baseline
-            && let Some(file) = &request.baseline
-        {
-            crate::engine::gate::baseline::check_update_file(file)
-                .map_err(|e| format!("analysis failure — {e}"))?;
+        // workspace yields no model. ENG-154: a plain read is checked here too
+        // (same validation), so an old-scheme baseline costs no analysis.
+        if let Some(file) = &request.baseline {
+            if args.update_baseline {
+                crate::engine::gate::baseline::check_update_file(file)
+            } else {
+                crate::engine::gate::baseline::check_read_file(file)
+            }
+            .map_err(|e| format!("analysis failure — {e}"))?;
         }
         let version = args
             .sarif_version_override
@@ -907,7 +910,7 @@ fn analyze_view(
     // Capture diagnostics + detector stats for the Json formatter (consumed after
     // filtering), through the aggregation every other command uses, over THIS
     // run (the selected detectors), so analyze and the rest report one set (#91).
-    let run_diagnostics: Vec<crate::engine::l5::registry::Diagnostic> = {
+    let mut run_diagnostics: Vec<crate::engine::l5::registry::Diagnostic> = {
         let _s = pt::span("gate", "gate.workspace_diagnostics");
         analyzer_diagnostics_of_run(resolved, &run)
     };
@@ -928,6 +931,9 @@ fn analyze_view(
         .iter()
         .map(|f| (project_finding(f, &idx), f))
         .collect();
+    // ENG-28: the site ids the projection (loose fingerprints) hashed as written; the detector run reported its own
+    // through `run.diagnostics`. Each index counts its own run, so `alsem batch` reports each job's.
+    run_diagnostics.extend(idx.fingerprints.unmapped().diagnostic());
     // `--update-baseline` (TLS-106): every finding the detectors emitted, each
     // with its scope by the registry's own predicate: the run's findings, and
     // those the primary-scope tail dropped (always `dependency`), all before

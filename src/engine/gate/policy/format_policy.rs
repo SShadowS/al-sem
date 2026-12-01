@@ -226,6 +226,11 @@ pub fn format_policy_json(
     };
     let envelope = Jv::Obj(vec![
         ("al_sem_version".to_string(), Jv::s(driver_version)),
+        // ENG-154: the scheme of every `fingerprint` below.
+        (
+            "fingerprint_scheme".to_string(),
+            Jv::s(crate::engine::l5::fingerprint::FINGERPRINT_SCHEME),
+        ),
         ("generated_at".to_string(), Jv::s(&generated_at)),
         ("kind".to_string(), Jv::s("policy.check")),
         (
@@ -342,7 +347,10 @@ pub fn format_policy_sarif(result: &PolicyRunResult, driver_version: &str) -> St
                 if let Some(fp) = &f.fingerprint {
                     pairs.push((
                         "fingerprints".to_string(),
-                        Jv::Obj(vec![("al-sem/v1".to_string(), Jv::s(fp))]),
+                        Jv::Obj(vec![(
+                            crate::engine::l5::fingerprint::FINGERPRINT_SCHEME.to_string(),
+                            Jv::s(fp),
+                        )]),
                     ));
                 }
                 Jv::Obj(pairs)

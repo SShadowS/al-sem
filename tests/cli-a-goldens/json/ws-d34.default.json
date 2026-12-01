@@ -2,6 +2,7 @@
   "alsemVersion": "cli-a-json-v1",
   "deterministic": true,
   "diagnostics": [],
+  "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "analyze-report",
   "payload": {
@@ -15,7 +16,7 @@
           "level": "likely"
         },
         "detector": "d19-unused-parameter",
-        "fingerprint": "ca8240f5a8dbc5c2",
+        "fingerprint": "44cb8ee13ebd0cd9",
         "fixHint": {
           "description": "Remove the parameter, or wire it into the procedure body. If callers must keep the existing signature, leave it and silence with an `_` prefix on the name.",
           "safety": "low"
@@ -45,7 +46,7 @@
           "level": "likely"
         },
         "detector": "d19-unused-parameter",
-        "fingerprint": "ec27544ca4d71533",
+        "fingerprint": "a9096532f23fe9ec",
         "fixHint": {
           "description": "Remove the parameter, or wire it into the procedure body. If callers must keep the existing signature, leave it and silence with an `_` prefix on the name.",
           "safety": "low"
@@ -75,7 +76,7 @@
           "level": "likely"
         },
         "detector": "d34-commit-in-loop",
-        "fingerprint": "bdec731f19cb4510",
+        "fingerprint": "567b88834bfe6be3",
         "fixHint": {
           "description": "Move the Commit outside the loop. If progress-saving is genuinely required, document a chunking strategy and consider a job queue.",
           "safety": "medium"
@@ -105,7 +106,7 @@
           "level": "possible"
         },
         "detector": "d34-commit-in-loop",
-        "fingerprint": "52b05acb79ffafd4",
+        "fingerprint": "359e46389835e5ab",
         "fixHint": {
           "description": "Verify the callee really needs to Commit. If the loop is correct as written, hoist the work that requires a Commit (or the Commit itself) outside the loop.",
           "safety": "medium"
@@ -135,7 +136,7 @@
           "level": "likely"
         },
         "detector": "d34-commit-in-loop",
-        "fingerprint": "ff28c67e2c5c328d",
+        "fingerprint": "5d72d4ffd244bc51",
         "fixHint": {
           "description": "Move the Commit outside the loop. If progress-saving is genuinely required, document a chunking strategy and consider a job queue.",
           "safety": "medium"

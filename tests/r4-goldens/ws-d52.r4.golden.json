@@ -62,7 +62,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "a2ce87df44a4e5f9"
+      "fingerprint": "993c163b4ffb3b67"
     },
     {
       "detector": "d52-bulk-write-param-no-temp-guard",
@@ -121,7 +121,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "1cd40b5968cc4db9"
+      "fingerprint": "ba313684458dfc60"
     }
   ]
 }

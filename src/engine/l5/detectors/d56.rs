@@ -322,7 +322,10 @@ pub fn detect_d56(
             let id = format!("d56/{}/{}/{}", routine.id, lp.id, write.id);
             let mut finding = Finding {
                 id: id.clone(),
-                root_cause_key: format!("d56/{}/{}", routine.id, lp.id),
+                // ENG-154: the write site is in the key, as in the id: one finding per write, and two
+                // write-backs in one loop (clones of two cursors, two tables) kept apart only while the
+                // fingerprint hashed the tables.
+                root_cause_key: id.clone(),
                 detector: DETECTOR.to_string(),
                 title: format!("Record cloned before {} in loop", write.op).into(),
                 root_cause: format!(

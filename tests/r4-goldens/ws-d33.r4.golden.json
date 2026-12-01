@@ -62,7 +62,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "29fe6ff03e2089aa"
+      "fingerprint": "50d2819fa126969c"
     },
     {
       "detector": "d33-unfiltered-bulk-write",
@@ -121,7 +121,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "c1d99ed0af1c6ac6"
+      "fingerprint": "8b27bf0ebf519632"
     },
     {
       "detector": "d33-unfiltered-bulk-write",
@@ -180,7 +180,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "a0ebda1cceaf21aa"
+      "fingerprint": "ee51ae2b094a08c6"
     }
   ]
 }

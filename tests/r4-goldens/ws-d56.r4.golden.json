@@ -3,12 +3,164 @@
   "detectors": [
     "d56-clone-before-write-in-loop"
   ],
-  "findingCount": 1,
+  "findingCount": 3,
   "findings": [
     {
       "detector": "d56-clone-before-write-in-loop",
+      "id": "d56/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/loop0/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/op2",
+      "rootCauseKey": "d56/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/loop0/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/op2",
+      "title": "Record cloned before Modify in loop",
+      "rootCause": "CloneTwoCursorsInOneLoop copies the loop cursor cust into custcopy and calls Modify on the copy inside the loop — an extra SQL round-trip per row; the cursor already holds the row.",
+      "severity": "medium",
+      "confidence": {
+        "level": "likely",
+        "evidence": []
+      },
+      "primaryLocation": {
+        "sourceUnitId": "ws:src/Codeunit.al",
+        "range": {
+          "startLine": 118,
+          "startColumn": 16,
+          "endLine": 118,
+          "endColumn": 33
+        },
+        "enclosingRoutineId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2",
+        "syntaxKind": "call_expression"
+      },
+      "evidencePath": [
+        {
+          "routineId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Codeunit.al",
+            "range": {
+              "startLine": 116,
+              "startColumn": 16,
+              "endLine": 116,
+              "endColumn": 32
+            },
+            "enclosingRoutineId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2",
+            "syntaxKind": "assignment_statement"
+          },
+          "note": "clone custcopy := cust inside repeat loop",
+          "loopId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/loop0"
+        },
+        {
+          "routineId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Codeunit.al",
+            "range": {
+              "startLine": 118,
+              "startColumn": 16,
+              "endLine": 118,
+              "endColumn": 33
+            },
+            "enclosingRoutineId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2",
+            "syntaxKind": "call_expression"
+          },
+          "note": "Modify on the clone",
+          "operationId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/op2",
+          "loopId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/loop0"
+        }
+      ],
+      "affectedObjects": [
+        "11111111-0000-0000-0000-00000000d560:Codeunit:50926"
+      ],
+      "affectedTables": [
+        "11111111-0000-0000-0000-00000000d560:Table:50926"
+      ],
+      "fixOptions": [
+        {
+          "description": "Call Modify on the cursor (cust) directly, or restructure to a set-based write (ModifyAll/DeleteAll) outside the loop.",
+          "safety": "medium"
+        }
+      ],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "fingerprint": "295ced1da76305d1"
+    },
+    {
+      "detector": "d56-clone-before-write-in-loop",
+      "id": "d56/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/loop0/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/op3",
+      "rootCauseKey": "d56/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/loop0/11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/op3",
+      "title": "Record cloned before Modify in loop",
+      "rootCause": "CloneTwoCursorsInOneLoop copies the loop cursor vend into vendcopy and calls Modify on the copy inside the loop — an extra SQL round-trip per row; the cursor already holds the row.",
+      "severity": "medium",
+      "confidence": {
+        "level": "likely",
+        "evidence": []
+      },
+      "primaryLocation": {
+        "sourceUnitId": "ws:src/Codeunit.al",
+        "range": {
+          "startLine": 121,
+          "startColumn": 16,
+          "endLine": 121,
+          "endColumn": 33
+        },
+        "enclosingRoutineId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2",
+        "syntaxKind": "call_expression"
+      },
+      "evidencePath": [
+        {
+          "routineId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Codeunit.al",
+            "range": {
+              "startLine": 119,
+              "startColumn": 16,
+              "endLine": 119,
+              "endColumn": 32
+            },
+            "enclosingRoutineId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2",
+            "syntaxKind": "assignment_statement"
+          },
+          "note": "clone vendcopy := vend inside repeat loop",
+          "loopId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/loop0"
+        },
+        {
+          "routineId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Codeunit.al",
+            "range": {
+              "startLine": 121,
+              "startColumn": 16,
+              "endLine": 121,
+              "endColumn": 33
+            },
+            "enclosingRoutineId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2",
+            "syntaxKind": "call_expression"
+          },
+          "note": "Modify on the clone",
+          "operationId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/op3",
+          "loopId": "11111111-0000-0000-0000-00000000d560:Codeunit:50926#222b8923b853bda4560b4bc47e03aa2c57e3ec0ea001575caee8a436178a1bb2/loop0"
+        }
+      ],
+      "affectedObjects": [
+        "11111111-0000-0000-0000-00000000d560:Codeunit:50926"
+      ],
+      "affectedTables": [
+        "11111111-0000-0000-0000-00000000d560:Table:50927"
+      ],
+      "fixOptions": [
+        {
+          "description": "Call Modify on the cursor (vend) directly, or restructure to a set-based write (ModifyAll/DeleteAll) outside the loop.",
+          "safety": "medium"
+        }
+      ],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "fingerprint": "da13d693bad93ae5"
+    },
+    {
+      "detector": "d56-clone-before-write-in-loop",
       "id": "d56/11111111-0000-0000-0000-00000000d560:Codeunit:50926#297dbcb920d19a276c07e00334f894db39e477df687922303f5fb72bbdf9d791/11111111-0000-0000-0000-00000000d560:Codeunit:50926#297dbcb920d19a276c07e00334f894db39e477df687922303f5fb72bbdf9d791/loop0/11111111-0000-0000-0000-00000000d560:Codeunit:50926#297dbcb920d19a276c07e00334f894db39e477df687922303f5fb72bbdf9d791/op1",
-      "rootCauseKey": "d56/11111111-0000-0000-0000-00000000d560:Codeunit:50926#297dbcb920d19a276c07e00334f894db39e477df687922303f5fb72bbdf9d791/11111111-0000-0000-0000-00000000d560:Codeunit:50926#297dbcb920d19a276c07e00334f894db39e477df687922303f5fb72bbdf9d791/loop0",
+      "rootCauseKey": "d56/11111111-0000-0000-0000-00000000d560:Codeunit:50926#297dbcb920d19a276c07e00334f894db39e477df687922303f5fb72bbdf9d791/11111111-0000-0000-0000-00000000d560:Codeunit:50926#297dbcb920d19a276c07e00334f894db39e477df687922303f5fb72bbdf9d791/loop0/11111111-0000-0000-0000-00000000d560:Codeunit:50926#297dbcb920d19a276c07e00334f894db39e477df687922303f5fb72bbdf9d791/op1",
       "title": "Record cloned before Modify in loop",
       "rootCause": "CloneAndModify copies the loop cursor cust into custcopy and calls Modify on the copy inside the loop — an extra SQL round-trip per row; the cursor already holds the row.",
       "severity": "medium",
@@ -79,7 +231,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "390c9e1c38e5c884"
+      "fingerprint": "321d4c57b329ebd3"
     }
   ]
 }

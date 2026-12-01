@@ -405,7 +405,7 @@
             "text": "Transaction span summary — Transaction ending at HandlePosted's Commit spans 3 routines, writes 3 known table(s) before it, publishes 1 event(s) before it. Consider whether all of this needs to be atomic."
           },
           "fingerprints": {
-            "al-sem/v1": "9bef4dcd57f24bdd"
+            "al-sem/v2": "c642223888c48af4"
           },
           "locations": [
             {
@@ -459,7 +459,7 @@
             "text": "Commit reachable from event subscriber — HandlePosted is an event subscriber that calls Commit directly — the publisher cannot roll back the committed state if its work later fails."
           },
           "fingerprints": {
-            "al-sem/v1": "1bc4584bf1de491e"
+            "al-sem/v2": "e82b21c4153c8d6d"
           },
           "locations": [
             {

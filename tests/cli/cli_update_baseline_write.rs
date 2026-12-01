@@ -625,6 +625,38 @@ fn a_malformed_baseline_is_refused_before_analysis() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
 }
 
+/// ENG-154 (Fable code r1 P2-1): a plain `--baseline` read is checked before any
+/// analysis too, through the command: an old-scheme (schema-1) baseline is refused (exit
+/// 2) with the re-mint steps even when the workspace yields no model, and left as it was.
+///
+/// Red proof (ENG-154 notes): the `check_read_file` call removed from
+/// `AnalyzeJob::new` -> exit 0 (red).
+#[test]
+fn an_old_scheme_baseline_is_refused_before_analysis() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("empty");
+    std::fs::create_dir(&ws).unwrap();
+    let path = dir.path().join("b.json");
+    let old = "{\"schemaVersion\": \"1\", \"fingerprints\": [\"aa\"]}";
+    std::fs::write(&path, old).unwrap();
+    let out = alsem(&[
+        "analyze",
+        ws.to_str().unwrap(),
+        "--baseline",
+        path.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.starts_with("al-sem: analysis failure — baseline")
+            && stderr.contains("older scheme (before al-sem/v2)")
+            && stderr.contains("--update-baseline"),
+        "{stderr}"
+    );
+    assert!(out.stdout.is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+}
+
 /// TLS-106: an update narrowed by `--min-severity`, `--detector`, `--preset`
 /// or `--limit` keeps the file byte for byte (presence is tested before the
 /// gate's filters; detectors outside the view keep their entries), and a

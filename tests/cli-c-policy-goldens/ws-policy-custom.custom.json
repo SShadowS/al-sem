@@ -1,5 +1,6 @@
 {
   "al_sem_version": "cli-c-v1",
+  "fingerprint_scheme": "al-sem/v2",
   "generated_at": "0",
   "kind": "policy.check",
   "dependencies": {
@@ -80,8 +81,8 @@
   ],
   "findings": [
     {
-      "id": "policy-cust-all-rule/0fd22cc3ac0f4bb1/a9ffaf7ccd12db8c002c28121ef3178329ca0c9b776b4b6b701fe7205f0ba1d0",
-      "rootCauseKey": "policy-cust-all-rule/0fd22cc3ac0f4bb1/a9ffaf7ccd12db8c002c28121ef3178329ca0c9b776b4b6b701fe7205f0ba1d0",
+      "id": "policy-cust-all-rule/match/0fd22cc3ac0f4bb1/a9ffaf7ccd12db8c002c28121ef3178329ca0c9b776b4b6b701fe7205f0ba1d0",
+      "rootCauseKey": "policy-cust-all-rule/match/0fd22cc3ac0f4bb1/a9ffaf7ccd12db8c002c28121ef3178329ca0c9b776b4b6b701fe7205f0ba1d0",
       "detector": "policy-cust-all-rule",
       "title": "Event subscribers must not commit (all-kind rule)",
       "rootCause": "Policy cust-all-rule matched 1 fact(s) on routine 0fd22cc3ac0f4bb1/a9ffaf7ccd12db8c002c28121ef3178329ca0c9b776b4b6b701fe7205f0ba1d0.",
@@ -144,11 +145,11 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "83e29b84714a594b"
+      "fingerprint": "2d1adbce4d37132e"
     },
     {
-      "id": "policy-cust-any-rule/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
-      "rootCauseKey": "policy-cust-any-rule/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
+      "id": "policy-cust-any-rule/match/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
+      "rootCauseKey": "policy-cust-any-rule/match/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
       "detector": "policy-cust-any-rule",
       "title": "Writes to order or setup tables must be reviewed",
       "rootCause": "Policy cust-any-rule matched 2 fact(s) on routine 0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc.",
@@ -227,11 +228,11 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "6b0b6ab45dac454c"
+      "fingerprint": "5fe84d646355cf6b"
     },
     {
-      "id": "policy-cust-any-rule/0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b",
-      "rootCauseKey": "policy-cust-any-rule/0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b",
+      "id": "policy-cust-any-rule/match/0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b",
+      "rootCauseKey": "policy-cust-any-rule/match/0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b",
       "detector": "policy-cust-any-rule",
       "title": "Writes to order or setup tables must be reviewed",
       "rootCause": "Policy cust-any-rule matched 1 fact(s) on routine 0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b.",
@@ -294,11 +295,11 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "4c93efe94de59856"
+      "fingerprint": "95b6b3e7aa457df8"
     },
     {
-      "id": "policy-cust-field-rule/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
-      "rootCauseKey": "policy-cust-field-rule/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
+      "id": "policy-cust-field-rule/match/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
+      "rootCauseKey": "policy-cust-field-rule/match/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
       "detector": "policy-cust-field-rule",
       "title": "This app must not modify records from certain routines",
       "rootCause": "Policy cust-field-rule matched 1 fact(s) on routine 0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc.",
@@ -361,11 +362,11 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "691f58cefde1edef"
+      "fingerprint": "b38ee90cf885f4ec"
     },
     {
-      "id": "policy-cust-not-rule/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
-      "rootCauseKey": "policy-cust-not-rule/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
+      "id": "policy-cust-not-rule/match/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
+      "rootCauseKey": "policy-cust-not-rule/match/0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc",
       "detector": "policy-cust-not-rule",
       "title": "Table facts with non-write ops (exercises not-kind predicate)",
       "rootCause": "Policy cust-not-rule matched 1 fact(s) on routine 0fd22cc3ac0f4bb1/212614c37504340719fa075588df93fa92db7c3123e96a5b330150588d57eebc.",
@@ -428,11 +429,11 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "177d2838c4e74646"
+      "fingerprint": "f2065106be500d67"
     },
     {
-      "id": "policy-cust-not-rule/0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b",
-      "rootCauseKey": "policy-cust-not-rule/0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b",
+      "id": "policy-cust-not-rule/match/0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b",
+      "rootCauseKey": "policy-cust-not-rule/match/0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b",
       "detector": "policy-cust-not-rule",
       "title": "Table facts with non-write ops (exercises not-kind predicate)",
       "rootCause": "Policy cust-not-rule matched 1 fact(s) on routine 0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b.",
@@ -495,11 +496,11 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "a3be1218f04dba42"
+      "fingerprint": "f77b1f90d7e83bd1"
     },
     {
-      "id": "policy-cust-not-rule/0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab",
-      "rootCauseKey": "policy-cust-not-rule/0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab",
+      "id": "policy-cust-not-rule/match/0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab",
+      "rootCauseKey": "policy-cust-not-rule/match/0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab",
       "detector": "policy-cust-not-rule",
       "title": "Table facts with non-write ops (exercises not-kind predicate)",
       "rootCause": "Policy cust-not-rule matched 1 fact(s) on routine 0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab.",
@@ -562,11 +563,11 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "116efbba49fa2da2"
+      "fingerprint": "2e4cbab37c4b6d11"
     },
     {
-      "id": "policy-cust-unknown-table/0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab",
-      "rootCauseKey": "policy-cust-unknown-table/0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab",
+      "id": "policy-cust-unknown-table/unknown/0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab",
+      "rootCauseKey": "policy-cust-unknown-table/unknown/0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab",
       "detector": "policy-cust-unknown-table",
       "title": "Reads of unresolved ledger entries (exercises unknown tri-state)",
       "rootCause": "Predicate could not be resolved on any fact; onUnknown=fail-closed.",
@@ -613,7 +614,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "9dc8ab0ca320ede8"
+      "fingerprint": "e778745b26b9646d"
     }
   ],
   "diagnostics": []

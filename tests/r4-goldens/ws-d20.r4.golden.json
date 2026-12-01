@@ -74,7 +74,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "a9c0a45685e41b93"
+      "fingerprint": "ebc391b43c4730ad"
     },
     {
       "detector": "d20-unreachable-after-exit",
@@ -145,7 +145,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "3da8dbb16f42d326"
+      "fingerprint": "e952a00d4bb88ff5"
     }
   ]
 }

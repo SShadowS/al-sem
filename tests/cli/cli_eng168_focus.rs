@@ -152,13 +152,7 @@ fn hidden_counts_are_taken_before_the_baseline() {
     assert_eq!(d19.len(), 2, "precondition: two d19 fingerprints");
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().join("baseline.json");
-    std::fs::write(
-        &base,
-        serde_json::json!({"schemaVersion": "1", "generatedAt": "1970-01-01T00:00:00Z",
-            "fingerprints": d19})
-        .to_string(),
-    )
-    .unwrap();
+    std::fs::write(&base, crate::schema3_baseline(&d19, "d19-unused-parameter")).unwrap();
 
     let mut a = args(&ws, OutputFormat::Json, Some("behaviour"));
     a.baseline = Some(base.to_string_lossy().to_string());

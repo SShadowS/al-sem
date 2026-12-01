@@ -8,6 +8,7 @@
       "severity": "warning"
     }
   ],
+  "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "analyze-report",
   "payload": {
@@ -26,13 +27,13 @@
           "level": "likely"
         },
         "detector": "d8-commit-in-transaction",
-        "fingerprint": "dc5877f64fbaacd7",
+        "fingerprint": "5cd454a40f16b1f1",
         "fixHint": {
           "description": "Remove the Commit, or restructure so the surrounding transaction completes (returns control to its caller) before this code runs.",
           "safety": "low"
         },
         "id": "d8/469fd5cc0952e4c7/de44ffb97b75e0364873d48d89b13d9c03c4f18ce271401a46c0eb6e39b89574/op2",
-        "looseFingerprint": "904b37f00430162c",
+        "looseFingerprint": "abbbc674b39b7739",
         "pathCount": 1,
         "primaryLocation": {
           "column": 9,
@@ -60,13 +61,13 @@
           "level": "possible"
         },
         "detector": "d9-transaction-span-summary",
-        "fingerprint": "9bef4dcd57f24bdd",
+        "fingerprint": "c642223888c48af4",
         "fixHint": {
           "description": "If the span includes operations that are logically independent, split them into separate transactions with their own Commit boundaries.",
           "safety": "low"
         },
         "id": "d9/469fd5cc0952e4c7/de44ffb97b75e0364873d48d89b13d9c03c4f18ce271401a46c0eb6e39b89574/op2",
-        "looseFingerprint": "19cd310b4d6e8a9c",
+        "looseFingerprint": "5d2ef0d2f54b1c99",
         "pathCount": 1,
         "primaryLocation": {
           "column": 5,
@@ -90,7 +91,7 @@
           "level": "likely"
         },
         "detector": "d35-commit-in-event-subscriber",
-        "fingerprint": "1bc4584bf1de491e",
+        "fingerprint": "e82b21c4153c8d6d",
         "fixHint": {
           "description": "Remove the Commit from the subscriber path. If durable side effects are required, schedule them outside the publisher's transaction (e.g. a job-queue entry written without Commit, processed later).",
           "safety": "medium"
@@ -120,7 +121,7 @@
           "level": "likely"
         },
         "detector": "d45-event-transitive-table-exposure",
-        "fingerprint": "ba1ff2b8710a181d",
+        "fingerprint": "43b059bd7d75dd28",
         "fixHint": {
           "description": "Treat 11111111-0000-0000-0000-00000000d80a/table/50100 as part of this event's effect surface for permission/transaction reasoning.",
           "safety": "high"

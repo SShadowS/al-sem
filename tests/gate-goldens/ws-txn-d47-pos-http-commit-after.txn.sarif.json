@@ -405,7 +405,7 @@
             "text": "External IO inside an open write transaction — SendThenCommit performs HTTP Get while a database write is still pending (uncommitted). The external call happens inside an open write transaction — if it blocks or fails the transaction is held open across the network round-trip, and BC's runtime forbids HTTP during a write transaction."
           },
           "fingerprints": {
-            "al-sem/v1": "e819210cb39c361e"
+            "al-sem/v2": "ade5845908d0efa6"
           },
           "locations": [
             {
