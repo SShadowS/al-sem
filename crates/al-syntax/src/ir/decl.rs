@@ -118,6 +118,12 @@ pub struct ObjectDecl {
     /// blocks, in `#if` arms (every arm) and in a report's request page. A
     /// page-extension `modify(X)` block is not a declaration and gives no entry.
     pub actions: Vec<ActionDecl>,
+    /// ENG-256: the object is declared inside an `#if` arm, or its header is
+    /// split across arms, so only some builds declare it. Two such
+    /// declarations of one kind and id may be alternatives (`#if X … #else …`),
+    /// which alc compiles; only declarations outside every arm are sure to
+    /// meet in one build.
+    pub conditional: bool,
     pub origin: Origin,
 }
 
@@ -922,6 +928,7 @@ impl ObjectDecl {
             implicit_with_off: _,
             keys_conditional,
             dataitem_tables_written,
+            conditional: _,
             origin: _,
         } = self;
         exact_size(using_namespaces_in_arms);

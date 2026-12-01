@@ -298,17 +298,14 @@ impl RootState {
 
 /// The `window/showMessage` (Error) a root whose build failed sends once
 /// (ENG-256): the shared layout refusal every command prints when the root
-/// is no app folder, else the build's own reason, and what to open instead.
+/// is no app folder (read without the `.al` texts), worded for an editor; else
+/// the build's own reason.
 fn root_failure_message(root: &Path, reason: &str) -> Message {
-    let inputs = al_sem::program::inputs::WorkspaceInputs::read(root, &Default::default());
-    let why = al_sem::engine::gate::workspace_diagnostics::workspace_layout_error(&inputs)
+    let why = al_sem::engine::gate::workspace_diagnostics::layout_error_on_disk(root)
         .unwrap_or_else(|| format!("{}: {reason}", root.display()));
     let params = lsp_types::ShowMessageParams {
         typ: lsp_types::MessageType::ERROR,
-        message: format!(
-            "al-call-hierarchy: no call hierarchy for this folder: {why}. \
-             Open an AL app's folder (the one holding its app.json)."
-        ),
+        message: format!("al-call-hierarchy: no call hierarchy for this folder: {why}."),
     };
     Message::Notification(Notification::new("window/showMessage".to_string(), params))
 }
@@ -1466,7 +1463,10 @@ mod tests {
             shown[0]
                 .message
                 .contains("2 app folders below it: App, Test")
-                && shown[0].message.contains("Open an AL app's folder"),
+                && shown[0]
+                    .message
+                    .contains("Open one of them as the workspace folder")
+                && !shown[0].message.contains("alsem tests"),
             "{}",
             shown[0].message
         );

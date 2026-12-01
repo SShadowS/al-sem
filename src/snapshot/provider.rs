@@ -7,7 +7,7 @@ use crate::snapshot::cache::cached_source;
 use crate::snapshot::embedded::SourceFile;
 use crate::snapshot::identity::{AppId, TrustTier};
 use crate::snapshot::verify::{IdentityCheck, verify_local_source};
-use crate::source_text::{NestedApps, discover_al_files, read_al_source};
+use crate::source_text::{discover_al_files, read_al_source};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -40,8 +40,8 @@ pub(crate) fn walk_al_source(
     root: &std::path::Path,
     tier: TrustTier,
 ) -> Result<Option<SourceRoot>> {
-    let found = discover_al_files(root, NestedApps::Walk)
-        .with_context(|| format!("walking source {}", root.display()))?;
+    let found =
+        discover_al_files(root).with_context(|| format!("walking source {}", root.display()))?;
     let mut files: Vec<SourceFile> = Vec::with_capacity(found.len());
     for f in found {
         let text = read_al_source(&f.abs_path)

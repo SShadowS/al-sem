@@ -580,8 +580,7 @@ impl Manifest {
             "ws:app.json-paths".into(),
             Ident::List(paths.iter().map(|p| path_key(p)).collect()),
         );
-        let walk =
-            crate::source_text::discover_al_files(workspace, crate::source_text::NestedApps::Walk);
+        let walk = crate::source_text::discover_al_files(workspace);
         let listing = match walk {
             Err(err) => Ident::Unreadable(err.to_string()),
             Ok(found) => {

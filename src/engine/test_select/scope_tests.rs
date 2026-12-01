@@ -666,3 +666,38 @@ fn a_named_test_app_inside_the_workspace_is_skipped() {
     assert_eq!(s.skipped.len(), 1);
     assert_eq!(s.skipped[0].reason, SkipReason::InsideWorkspace);
 }
+
+/// ENG-256 (Fable r1 F8): a test app linked into the workspace (`App/Test`
+/// a link to `../Test`) is inside it too: the walk follows the link, so its
+/// files are the workspace's; and a sibling named as `<ws>/../Test` is not.
+#[cfg(unix)]
+#[test]
+fn a_test_app_linked_into_the_workspace_is_inside_and_a_sibling_is_not() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("App");
+    app(&ws, PROD, "Prod", &[]);
+    let real = t.path().join("Test");
+    app(
+        &real,
+        "22222222-2222-2222-2222-222222222222",
+        "Prod Tests",
+        &[PROD],
+    );
+    al(&real, "T.al", TEST_CU);
+    std::os::unix::fs::symlink(&real, ws.join("Test")).unwrap();
+    let linked = discover(
+        &ws,
+        &ScopeRequest {
+            test_apps: Some(vec![ws.join("Test")]),
+        },
+    );
+    assert!(linked.apps.is_empty(), "{:?}", linked.apps);
+    assert_eq!(linked.skipped[0].reason, SkipReason::InsideWorkspace);
+    let sibling = discover(
+        &ws,
+        &ScopeRequest {
+            test_apps: Some(vec![ws.join("..").join("Test")]),
+        },
+    );
+    assert_eq!(sibling.apps.len(), 1, "{:?}", sibling.skipped);
+}

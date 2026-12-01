@@ -4445,21 +4445,55 @@ pub struct FreshCoverage {
     /// left no object readable, so its code is missing: a warning, not the info
     /// row).
     pub files_without_object: Vec<FileWithoutObject>,
-    /// ENG-256: the workspace objects declared more than once with one kind
-    /// and id (alc refuses them, AL0264). The program keeps one of each and
-    /// would merge their routines quietly, so the diagnostics name them.
+    /// ENG-256: the workspace's definite duplicate objects
+    /// ([`definite_duplicate_objects`]): one kind and merge key declared more
+    /// than once outside every `#if` arm, sure to meet in one build (alc
+    /// refuses them, AL0264 by number, AL0197 by name). The program keeps one
+    /// object of each and would merge their routines quietly, so the
+    /// diagnostics name them.
     pub duplicate_objects: Vec<DuplicateObject>,
 }
 
-/// One workspace (kind, id) declared in several files (see
-/// [`FreshCoverage::duplicate_objects`]).
+/// One workspace object (kind and merge key) declared more than once outside
+/// every `#if` arm (see [`definite_duplicate_objects`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DuplicateObject {
-    pub kind: String,
-    pub id: i64,
-    /// Every declaring file, by `rel_posix`, sorted (a file twice when it
-    /// declares the object twice).
-    pub files: Vec<String>,
+    pub kind: al_syntax::ir::ObjectKind,
+    /// The merge's own key ([`crate::program::node::ObjKey::from_source`]):
+    /// the number, or the folded name for an object with none.
+    pub key: crate::program::node::ObjKey,
+    /// The name as the first declaration writes it (logical, unescaped).
+    pub name: String,
+    /// Every declaration, in (file, start byte) order.
+    pub decls: Vec<DuplicateDecl>,
+}
+
+/// One declaration of a [`DuplicateObject`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateDecl {
+    /// The declaring file, by `rel_posix`.
+    pub file: String,
+    /// The object declaration's first line, 1-based.
+    pub line: u32,
+    /// The object declaration's byte range in the file.
+    pub span: std::ops::Range<usize>,
+    /// Declared in an `#if` arm (`ObjectDecl::conditional`): always `false`
+    /// here, since only declarations outside every arm are counted; kept for
+    /// ENG-268, which reads the same rows.
+    pub conditional: bool,
+    /// The declaring file had a syntax error the parser recovered from
+    /// (`ParseStatus::Recovered`, the parse's own record): the recovery can
+    /// produce a false second declaration.
+    pub parse_recovered: bool,
+}
+
+impl DuplicateObject {
+    /// The declaring files, in order (a file twice when it declares the
+    /// object twice).
+    #[must_use]
+    pub fn files(&self) -> Vec<&str> {
+        self.decls.iter().map(|d| d.file.as_str()).collect()
+    }
 }
 
 /// One workspace file whose parse declared no object (see
@@ -4875,6 +4909,61 @@ pub fn readable_locations(apps: &[serde_json::Value], text: String) -> String {
     }
 }
 
+/// ENG-256: the definite duplicate objects among `units` (the workspace's
+/// parsed units): each object kind and merge key
+/// ([`crate::program::node::ObjKey::from_source`]: the number, or the folded
+/// name for an object with none) declared more than once outside every `#if`
+/// arm, in (kind, key) order, each with every declaration's file, line, span
+/// and arm flag. Only declarations with `ObjectDecl::conditional == false` are
+/// counted: two in arms may be alternatives (`#if X … #else …`), which alc
+/// compiles, and every collision that involves an arm is ENG-268's.
+///
+/// The one counting rule. It needs no program context, so ENG-268, its next
+/// user, calls it unchanged at the build's refusal point and in the LSP's
+/// rung 2, before a context exists, and turns these rows into a refusal.
+#[must_use]
+pub fn definite_duplicate_objects<'a>(
+    units: impl IntoIterator<Item = &'a ParsedUnit>,
+) -> Vec<DuplicateObject> {
+    use crate::program::node::ObjKey;
+    type Found<'o> = (&'o al_syntax::ir::ObjectDecl, DuplicateDecl);
+    let mut by_key: std::collections::BTreeMap<
+        (al_syntax::ir::ObjectKind, ObjKey),
+        Vec<Found<'a>>,
+    > = std::collections::BTreeMap::new();
+    for f in units.into_iter().flat_map(|u| &u.files) {
+        for o in f.file.objects.iter().filter(|o| !o.conditional) {
+            let key = ObjKey::from_source(o);
+            // A declaration with neither number nor name (a header the
+            // parser lost) identifies nothing to collide with.
+            if key.raw_text().is_empty() {
+                continue;
+            }
+            let decl = DuplicateDecl {
+                file: f.virtual_path.clone(),
+                line: o.origin.start.row + 1,
+                span: o.origin.byte(),
+                conditional: o.conditional,
+                parse_recovered: f.file.parse_status == al_syntax::ir::ParseStatus::Recovered,
+            };
+            by_key.entry((o.kind, key)).or_default().push((o, decl));
+        }
+    }
+    by_key
+        .into_iter()
+        .filter(|(_, found)| found.len() > 1)
+        .map(|((kind, key), mut found)| {
+            found.sort_by(|a, b| (&a.1.file, a.1.span.start).cmp(&(&b.1.file, b.1.span.start)));
+            DuplicateObject {
+                kind,
+                key,
+                name: crate::program::body::ir_walk::ir_object_name(found[0].0),
+                decls: found.into_iter().map(|(_, d)| d).collect(),
+            }
+        })
+        .collect()
+}
+
 /// Reduce a [`fresh_program_from_snapshot`] result to the preflight status.
 /// `unreadable` is the dependency loader's list of packages it could not read
 /// (`DependencyLoadReport::unreadable`); `workspace_root` keys the encrypted
@@ -4931,33 +5020,11 @@ pub fn reduce_fresh_coverage(
         })
         .collect();
     files_without_object.sort_by(|a, b| a.rel.cmp(&b.rel));
-    let duplicate_objects = {
-        let mut by_key: std::collections::BTreeMap<(String, i64), Vec<String>> =
-            std::collections::BTreeMap::new();
-        for f in ctx
-            .parsed()
+    let duplicate_objects = definite_duplicate_objects(
+        ctx.parsed()
             .iter()
-            .filter(|u| u.app == ctx.snap.workspace_app)
-            .flat_map(|u| &u.files)
-        {
-            for o in &f.file.objects {
-                if let Some(id) = o.id {
-                    by_key
-                        .entry((format!("{:?}", o.kind), id))
-                        .or_default()
-                        .push(f.virtual_path.clone());
-                }
-            }
-        }
-        by_key
-            .into_iter()
-            .filter(|(_, files)| files.len() > 1)
-            .map(|((kind, id), mut files)| {
-                files.sort();
-                DuplicateObject { kind, id, files }
-            })
-            .collect()
-    };
+            .filter(|u| u.app == ctx.snap.workspace_app),
+    );
     FreshCoverage {
         files_without_object,
         duplicate_objects,
@@ -5105,6 +5172,100 @@ mod tests {
     use crate::program::node::ObjKey;
     use crate::program::resolve::edge::{Condition, SourcePos};
     use crate::snapshot::parse_snapshot;
+
+    /// One workspace unit of `files` (path, source), as the build parses it.
+    fn dup_unit(files: &[(&str, &str)]) -> ParsedUnit {
+        let app = crate::snapshot::AppId {
+            guid: String::new(),
+            name: "Ws".into(),
+            publisher: "T".into(),
+            version: "1.0.0.0".into(),
+        };
+        ParsedUnit {
+            app: app.clone(),
+            files: files
+                .iter()
+                .map(|(path, src)| ParsedFile {
+                    virtual_path: (*path).to_string(),
+                    file: Arc::new(al_syntax::parse(src)),
+                    provenance: crate::snapshot::Provenance {
+                        app: app.clone(),
+                        tier: crate::snapshot::TrustTier::Workspace,
+                        content_hash: String::new(),
+                    },
+                    text: (*src).into(),
+                })
+                .collect(),
+        }
+    }
+
+    /// ENG-256: `definite_duplicate_objects` returns, per duplicate, its kind,
+    /// the merge's key and every declaration's file, 1-based line, byte span,
+    /// arm flag and whether the file's parse recovered from a syntax error
+    /// (ENG-268 places its LSP ranges from them). A number key (codeunit
+    /// 50100) and a name key (two `interface "IFoo"`, AL0197) are both found;
+    /// declarations in an `#if` arm are not counted. `src/C.al` has a syntax
+    /// error inside its interface (recovered).
+    ///
+    /// DISCRIMINATION P10 (2026-12-01): break: name keys are skipped (only
+    /// `ObjKey::Id` counted): fails (no `Interface` row), as does the CLI's
+    /// `a_duplicate_interface_name_is_named_too`; reverted, both pass.
+    #[test]
+    fn definite_duplicates_carry_kind_key_and_each_declaration() {
+        type Decl = (String, u32, usize, bool, bool);
+        let a = "codeunit 50100 \"A\" { }\ninterface \"IFoo\" { }\n";
+        let b = "\ncodeunit 50100 \"B\" { }\n#if X\ninterface \"IFoo\" { }\n#endif\n";
+        let c = "interface \"ifoo\"\n{\n    procedure Q(;\n}\n";
+        let unit = dup_unit(&[("src/A.al", a), ("src/B.al", b), ("src/C.al", c)]);
+        let got = definite_duplicate_objects([&unit]);
+        let rows: Vec<(String, ObjKey, String, Vec<Decl>)> = got
+            .iter()
+            .map(|d| {
+                (
+                    format!("{:?}", d.kind),
+                    d.key.clone(),
+                    d.name.clone(),
+                    d.decls
+                        .iter()
+                        .map(|x| {
+                            (
+                                x.file.clone(),
+                                x.line,
+                                x.span.start,
+                                x.conditional,
+                                x.parse_recovered,
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "Codeunit".to_string(),
+                    ObjKey::Id(50100),
+                    "A".to_string(),
+                    vec![
+                        ("src/A.al".to_string(), 1, 0, false, false),
+                        ("src/B.al".to_string(), 2, 1, false, false)
+                    ]
+                ),
+                (
+                    "Interface".to_string(),
+                    ObjKey::Name("ifoo".into()),
+                    "IFoo".to_string(),
+                    vec![
+                        ("src/A.al".to_string(), 2, 23, false, false),
+                        ("src/C.al".to_string(), 1, 0, false, true)
+                    ]
+                ),
+            ]
+        );
+        let first = &got[0].decls[0];
+        assert_eq!(&a[first.span.clone()], "codeunit 50100 \"A\" { }");
+    }
 
     fn call_site(caller: &str, line: u32) -> ObligationId {
         ObligationId::CallSite {

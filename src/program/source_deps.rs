@@ -8,7 +8,7 @@
 //! ```
 //!
 //! A relative path is relative to the workspace root. Each folder must hold an
-//! `app.json`; ALL its `.al` files are read ([`NestedApps::Walk`], as the
+//! `app.json`; ALL its `.al` files are read (`discover_al_files`, as the
 //! workspace's own walk), including folders under it with an `app.json` of their
 //! own: in BC.History those are the app's modules (110 in System Application, 39
 //! in Base Application), compiled into the one app. A test app is a separate
@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::snapshot::embedded::SourceFile;
-use crate::source_text::{NestedApps, discover_al_files, read_al_source};
+use crate::source_text::{discover_al_files, read_al_source};
 
 /// The config file's name at the workspace root.
 pub const CONFIG_FILE: &str = "al-sem.dependencies.json";
@@ -285,8 +285,7 @@ fn walk_one<T>(
     {
         return Err(format!("{} has no \"id\"", app_json_path.display()));
     }
-    let found = discover_al_files(&root, NestedApps::Walk)
-        .map_err(|e| format!("walking {}: {e}", root.display()))?;
+    let found = discover_al_files(&root).map_err(|e| format!("walking {}: {e}", root.display()))?;
     let mut files = Vec::with_capacity(found.len());
     for f in found {
         let made = per_file(spelled, &f.rel_posix, &f.abs_path)

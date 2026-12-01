@@ -438,7 +438,7 @@ fn a12_a14_reachable_count() {
     // nothing. (Until ENG-256 a nested `TQ Twin Nested` was codeunit 50260 too,
     // two apps sharing one id; one app may not declare an id twice (alc
     // AL0264), and the nested folder is the root app's own now, so that twin
-    // is gone: duplicates are ENG-256-followup-duplicate-object-merge.)
+    // is gone: duplicates are ENG-268.)
     // Precondition: the call resolves.
     assert!(fan_in("src/Helpers/Twin.Codeunit.al", "Twin") >= 1);
     assert_eq!(counts(proc_at(&v, MAIN, 192)), c(0, 0, false), "CallsTwin");

@@ -74,8 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the L2 projection left them out. Before (master `ead714384`, probed): `prove A.DoIt
   throws-error` answered `unknown`, blocked by the unresolved call `B.Foo`, where alc
   resolves it to an `Error`; now `yes`. analyze, fingerprint, `events fanout` and `policy
-  check` printed "multi-app source workspace unsupported" and analyze reported no findings;
-  now they analyze the root app with the nested files, and an `info` note names each nested
+  check` printed "multi-app source workspace unsupported" beside a report of the root app
+  without the nested files; now they analyze the root app with them, and an `info` note names
+  each nested
   folder ("nested app folder(s) Test: their .al files are compiled into this app, as alc
   compiles them, and analyzed as its own; their app.json (id, dependencies) is not read").
   `WorkspaceInputs::app_scoped_files`, the `nested_app` flag and `NestedApps::Skip` are gone:
@@ -85,13 +86,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0 → 1 reachable; Main's sums 39 → 40 reachable, 4 → 3 zero-assert; the nested `TQ Twin
   Nested`, a second codeunit 50260, is removed: one app may not declare an id twice, and its
   routine shared the root `Twin`'s stable id, so the ids-parent record does not move).
-- **A (kind, id) declared twice is named, never picked quietly.** alc refuses it (AL0264);
-  the program kept one object and merged the other's routines into it with no word (master:
-  codeunit `C.Other`, a second codeunit 50100, exported as `A.Other`). Now an `error`
-  diagnostic names the kind, the id and every declaring file
-  (`FreshCoverage::duplicate_objects`). The merge itself, and the consumers that print no
-  diagnostics (`alsem graph`, the LSP call hierarchy, every lookup keyed on (kind, id)), are
-  the follow-up card `ENG-256-followup-duplicate-object-merge` (to be routed).
+  A copy of the app inside the workspace (a git worktree or backup folder under the app
+  root, with its own `app.json`) is now part of the model too: every object of the copy is a
+  duplicate, one error row each (below), until ENG-268.
+- **An object declared twice is named, never picked quietly.** alc refuses it (AL0264 by
+  number, AL0197 by name); the program kept one object and merged the other's routines into
+  it with no word (master: codeunit `C.Other`, a second codeunit 50100, exported as
+  `A.Other`). Now an `error` diagnostic names the kind, the number or name and every
+  declaring file (`FreshCoverage::duplicate_objects`, counted by one public helper,
+  `resolve::full::definite_duplicate_objects`: it takes the workspace's parsed units, keys
+  on the merge's own key, `ObjKey::from_source` (the number, or the folded name for an
+  object with none, so two `interface "IFoo"` are caught), and returns per duplicate the
+  kind, the key and every declaration's file, line, byte span and arm flag). Only
+  declarations outside every `#if` arm are counted: `#if X … #else …` declaring one object in each arm is legal (alc compiles
+  it), so the lowerer now marks an object declared in an arm, or with its header split
+  across arms (`ObjectDecl::conditional`; the IR cache's `IR_FORMAT` moves to 5, so every
+  cached IR is rebuilt once). The repository's own arm pairs (`analyze-test-quality`'s
+  codeunit 50205, `table-events/ws`'s table extensions 50112 and 50114) give no row.
+  **Follow-up, ENG-268, builds on this:** it reuses `ObjectDecl::conditional` and
+  `definite_duplicate_objects` (no second flag, no second count), turns the row into a
+  refusal, and owns every collision that involves an arm, the merge itself and the
+  consumers that print no diagnostics (`alsem graph`, the LSP call hierarchy, every lookup
+  keyed on (kind, id)).
 - **A test app inside the workspace is skipped, said so.** `alsem tests <app> --test-app
   <app>/Test` took the nested folder twice, once inside the workspace's own source and once
   as the test app (master: "2 selected test procedures" for one `[Test]`). It is now skipped
@@ -107,8 +123,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not pushed fails `a_duplicate_object_id_is_named_never_picked_quietly`; P4 the inside check
   never holding fails `a_named_test_app_inside_the_workspace_is_skipped` (the nested folder is
   taken as a test app); P5 the LSP message built but not sent fails
-  `a_parent_folder_root_tells_the_client_why` (no showMessage). With a duplicate-id error,
-  analyze keeps its usual exit (0 with no finding), pinned in the test.
+  `a_parent_folder_root_tells_the_client_why` (no showMessage); P6 counting declarations
+  in `#if` arms too fails `an_if_else_pair_of_one_object_is_no_duplicate` (the pair gets an
+  error row; the plain-duplicate test stays green under the break); P7 / P8 the
+  `app_json_count > 1` guard back in the R0 snapshot / the L2 projection fails
+  `the_r0_snapshot_and_the_l2_projection_hold_nested_objects` at "R0" / "L2" (empty); P9 a
+  split header not marked conditional fails `an_object_in_an_if_arm_is_conditional` at
+  "split header"; P10 name keys skipped fails
+  `definite_duplicates_carry_kind_key_and_each_declaration` and
+  `a_duplicate_interface_name_is_named_too`. With a duplicate-id error, analyze keeps its
+  usual exit (0 with no finding), pinned in the test.
 
 ### Changed (ENG-256: one refusal for a folder that is no app; `analyze` exits 2 on it)
 
@@ -127,11 +151,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "the folder holds no readable app.json of its own; it holds 2 app folders below it: App,
   Test. al-sem analyzes one app per run: run it on one of them (for one app's tests against
   another: `alsem tests <app folder> --test-app <test app folder>`)". A root `app.json` with
-  no string `id`, and an `.al` walk that failed, are named the same way. `analyze` exits 2
+  no string `id` ("the folder's app.json has no string `id` …"), an unparseable one ("could
+  not be parsed (<error>)"), a folder that does not exist ("the folder does not exist"), and
+  an `.al` walk that failed are each named. The message names no path for the folder itself
+  (a batch reads two spellings of one folder once, and must print what each standalone run
+  prints); `diff` puts the side's folder first ("workspace '<dir>': …"). `analyze` exits 2
   ("analysis failure — …"): a CI job pointed at the wrong folder now fails instead of
-  passing. The LSP sends the message to the client once, as an Error `window/showMessage`,
-  and keeps its log line. `TargetFailure::NoModelInstanceId` and
-  `ModelFailure::NoModelInstanceId` become `Layout(String)`, carrying the message.
+  passing. The LSP sends the message to the client once, as an Error `window/showMessage`
+  with an editor's advice ("Open one of them as the workspace folder"), read without the
+  `.al` texts (`layout_error_on_disk`), and keeps its log line.
+  `TargetFailure::NoModelInstanceId` and `ModelFailure::NoModelInstanceId` become
+  `Layout(String)`, carrying the message.
+- **Links.** The `app.json` walk now follows links like the `.al` walk, so a nested app
+  folder reached through a link is named in the note; a test app named through a link inside
+  the workspace counts as inside it (by its path as written, `.`/`..` resolved, besides its
+  canonical path).
 
 ### Changed (ENG-251: a `prove` "unknown" leads with its blockers and never reads as "nothing found")
 

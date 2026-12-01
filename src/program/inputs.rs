@@ -30,7 +30,7 @@ use crate::app_image::{AppImage, PackageManifest, PackageState};
 use crate::dependencies::DiscoveredAppFile;
 use crate::engine::l5::snapshot_full::SnapshotInput;
 use crate::engine::perf_trace as pt;
-use crate::source_text::{NestedApps, count_app_json_paths, discover_al_files, read_al_source};
+use crate::source_text::{count_app_json_paths, discover_al_files, read_al_source};
 
 #[cfg(test)]
 #[path = "../../tests/common/unreadable.rs"]
@@ -68,7 +68,8 @@ pub struct WorkspaceInputs {
     /// were the whole app. The slot keeps the `io::Error` itself (its `source()`
     /// chain), not its text; the `Arc` lets a shared set hand `anyhow` an owned error.
     pub al_walk: Result<(), Arc<std::io::Error>>,
-    /// Every `.al` file of the `NestedApps::Walk` list, sorted by `rel_posix`.
+    /// Every `.al` file of the walk (`discover_al_files`, nested app folders
+    /// included), sorted by `rel_posix`.
     pub al_files: Vec<WsFile>,
     /// `driver_version()` read once.
     pub driver_version: String,
@@ -435,7 +436,7 @@ impl WorkspaceInputs {
             p
         };
 
-        let (al_walk, al_files) = match discover_al_files(workspace, NestedApps::Walk) {
+        let (al_walk, al_files) = match discover_al_files(workspace) {
             Ok(found) => {
                 // Every file, nested app folders included: alc compiles a
                 // nested app.json folder's .al files into the root app (ENG-256).
@@ -861,7 +862,7 @@ mod tests {
 
     /// The workspace source from the set equals the disk walk's, file for file
     /// and hash for hash: a BOM-prefixed file (BOM dropped), a lossy (invalid
-    /// UTF-8) file and a nested-app file (listed: the `NestedApps::Walk` list).
+    /// UTF-8) file and a nested-app file (listed: the walk lists it).
     #[test]
     fn workspace_root_equals_walk_al_source() {
         use crate::snapshot::TrustTier;

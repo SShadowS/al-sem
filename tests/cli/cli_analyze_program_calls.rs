@@ -132,7 +132,7 @@ fn analyze_of_a_missing_workspace_is_refused() {
     )
     .expect_err("a missing workspace is refused");
     assert!(
-        e.starts_with("analysis failure — ") && e.contains("holds no readable app.json"),
+        e == "analysis failure — the folder does not exist (or is no folder)",
         "{e}"
     );
 }

@@ -48,12 +48,11 @@ use std::path::Path;
 
 /// A discovered workspace `.al` file (the shared walk's type).
 pub(crate) use crate::source_text::AlFile;
-use crate::source_text::NestedApps;
 
 /// Every workspace `.al` file, nested apps included: the program engine's
 /// file set (`crate::source_text::discover_al_files`).
 pub(crate) fn discover_al_files(workspace: &Path) -> std::io::Result<Vec<AlFile>> {
-    crate::source_text::discover_al_files(workspace, NestedApps::Walk)
+    crate::source_text::discover_al_files(workspace)
 }
 
 /// The stable object id (`{appGuid}:{ObjectType}:{objectKey}`) of a source object:
@@ -455,8 +454,9 @@ fn apply_capabilities(routine: &mut PRoutine) {
 ///
 /// Errors: a missing / unreadable workspace surfaces as `Err` for a clean
 /// non-zero exit (thin CLI helper — the engine pipeline itself never throws).
-/// An UNSOUND layout (no root app.json `id`, or multi-app source tree) is NOT an
-/// error — it yields an EMPTY projection (fail-closed), matching R0.
+/// No root app.json `id` is NOT an error — it yields an EMPTY projection
+/// (fail-closed), matching R0. A nested app.json folder's files are the root
+/// app's (alc compiles them into it, ENG-256).
 pub fn project_workspace(workspace: &Path) -> anyhow::Result<L2Projection> {
     if !workspace.is_dir() {
         anyhow::bail!("workspace is not a directory: {}", workspace.display());

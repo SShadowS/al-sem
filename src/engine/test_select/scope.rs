@@ -17,7 +17,7 @@
 //!    the workspace itself (its nested folders are its own app), every
 //!    folder whose name starts with `.` (`.git`, `.alpackages`, `.claude`, …),
 //!    `node_modules`, `target` and `target-*`. A folder holding an `app.json`
-//!    is one app: its subfolders are its own (the engine's `NestedApps::Walk`),
+//!    is one app: its subfolders are its own (the engine's walk, as alc's),
 //!    so the walk does not enter it.
 //!
 //!    **A project-collection marker** ([`PROJECTS_MARKER`]) stops the search
@@ -76,7 +76,7 @@ use std::sync::Mutex;
 
 use crate::file_stamp::FileStamp;
 use crate::git_env::path_from_git;
-use crate::source_text::{NestedApps, discover_al_files, parse_app_json, read_al_source};
+use crate::source_text::{discover_al_files, parse_app_json, read_al_source};
 
 /// How deep under the search root auto-discovery looks for an `app.json`
 /// (the root is depth 0; `root/a/b/c/app.json` is depth 3).
@@ -328,10 +328,15 @@ pub fn discover(workspace: &Path, req: &ScopeRequest) -> Scope {
             } else {
                 workspace.join(root)
             };
-            // Canonical, so `<ws>/../Test` is a sibling, not inside.
-            let abs = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            let (r, w) = (abs(&root), abs(workspace));
-            if r != w && r.starts_with(&w) {
+            // Inside by its canonical path (`<ws>/../Test` is a sibling), or as
+            // written with `.`/`..` resolved (a link inside the workspace to a
+            // folder outside it: the walk follows links, so its files are the
+            // workspace's too, Fable r1 F8).
+            let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let inside = |r: &Path, w: &Path| r != w && r.starts_with(w);
+            if inside(&canon(&root), &canon(workspace))
+                || inside(&lexical(&root), &lexical(workspace))
+            {
                 scope.skipped.push(Skipped {
                     root,
                     name: String::new(),
@@ -439,7 +444,7 @@ fn same_key(prev: &ScanKey, now: &ScanKey) -> bool {
 
 /// Scan an app's `.al` files (cached, see the module doc).
 fn scan(root: &Path) -> Result<Scan, String> {
-    let found = discover_al_files(root, NestedApps::Walk).map_err(|e| e.to_string())?;
+    let found = discover_al_files(root).map_err(|e| e.to_string())?;
     let mut key: ScanKey = Vec::with_capacity(found.len() + 1);
     let app_json = root.join("app.json");
     key.push((app_json.clone(), FileStamp::at(&app_json)));
@@ -540,6 +545,23 @@ fn classify(scope: &mut Scope, root: &Path, app: &serde_json::Value, origin: Ori
             found: origin,
         }),
     }
+}
+
+/// `p` made absolute, with `.` dropped and `..` taking off the last part,
+/// without the file system (links are not followed).
+fn lexical(p: &Path) -> PathBuf {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn classify_named(scope: &mut Scope, root: &Path, origin: Origin) {
