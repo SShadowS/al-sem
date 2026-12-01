@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-185: two cdo-slot tests read a result file the shell had made but not yet written)
+
+- **The failure.** `cdo_slot_an_unread_descriptor_keeps_a_match_and_makes_a_no_unknown` failed the
+  fingerprint release landing on 2026-12-01 under host load: `its own gate: left: "" right: "0"`.
+  The release branches touch neither `scripts/` nor this test.
+- **The cause.** The timed command ran `... ; echo $? >ownrc`, and the test waited until `ownrc`
+  existed, then read it. The shell makes (truncates) the file before it writes the number, so the
+  test could see the file and read it empty.
+- **The fix.** The command writes `ownrc.w` and then renames it to `ownrc` with `mv`. A rename is
+  atomic, so the file the test waits for is always whole. The sweep of every wait for a file
+  followed by a read of it in `tests/cli/cdo_slot.rs` and `tests/cli/gate_scripts.rs` found one
+  more of this shape: `cdo_slot_only_a_descriptor_with_the_lock_holds_a_timing` waited for `id` and
+  read it, so it now writes `id.w` and renames it too. The other waits were already safe: they
+  wait for empty marker files, read a file only after its writer ended, write `rc.w` and rename
+  it, or (gate_scripts' build PID) wait until the file reads as a whole number.
+- **Proof (2026-12-01).** A `sleep 2` put between making `ownrc` and writing it: with the old
+  `echo $? >ownrc` the test failed exactly as in the landing (`left: ""`); with the rename it
+  passed.
+
 ### Changed (ENG-251: a `prove` "unknown" leads with its blockers and never reads as "nothing found")
 
 - **The problem.** An `unknown` answer with blockers printed `answer: unknown (blocked by: …) — no matching effect was

@@ -6686,7 +6686,7 @@ fn cdo_slot_only_a_descriptor_with_the_lock_holds_a_timing() {
          for f in /proc/$$/fd/*; do [ \"$(readlink \"$f\")\" = \"$id\" ] && n=${{f##*/}}; done; \
          eval \"exec 9>&$n $n>&-\"; \
          bash '{gate_script}' fmt >{td}/dup.log 2>&1; echo $? >{td}/duprc; \
-         echo \"$id\" >{td}/id; {w_done}",
+         echo \"$id\" >{td}/id.w; mv {td}/id.w {td}/id; {w_done}",
         w_done = wait_for(&format!("{td}/done"))
     );
     let mut run = s.bg(
@@ -7162,6 +7162,12 @@ fn cdo_slot_a_worker_with_only_the_id_lock_keeps_the_timing() {
 /// unknown -> the timed command's own gate refuses (red); the incomplete "no"
 /// taken as a plain "no" -> the unrelated gate parks and refuses after its
 /// wait instead (red); each restored, green.
+///
+/// ⟨TLS-185⟩ The exit code goes to `ownrc.w`, then `mv` to `ownrc`: the test
+/// waits for `ownrc`, so it never reads a file the shell made but has not
+/// written. Proof (2026-12-01): a `sleep 2` between making and writing the
+/// file -> with the old `echo $? >ownrc`, "its own gate: left: \"\"" (red,
+/// the landing failure); with the rename, green.
 #[test]
 fn cdo_slot_an_unread_descriptor_keeps_a_match_and_makes_a_no_unknown() {
     let s = Slot::on_repo_fs();
@@ -7176,7 +7182,7 @@ fn cdo_slot_an_unread_descriptor_keeps_a_match_and_makes_a_no_unknown() {
     let gate_script = gate.join(&script).display().to_string();
     let body = format!(
         "CDO_SLOT_TEST_FDINFO_UNREADABLE=0 bash '{gate_script}' fmt >{td}/own.log 2>&1; \
-         echo $? >{td}/ownrc; {w_done}",
+         echo $? >{td}/ownrc.w; mv {td}/ownrc.w {td}/ownrc; {w_done}",
         w_done = wait_for(&format!("{td}/done"))
     );
     let mut run = s.bg(
