@@ -733,12 +733,15 @@ impl<'a> AnalyzeJob<'a> {
             resolve_analyze_detectors(args.preset.as_deref(), args.detector.as_deref())?;
         // TLS-106: the file an update merges into is checked before any build,
         // so a malformed one is refused (exit 2, nothing written) even when the
-        // workspace yields no model.
-        if args.update_baseline
-            && let Some(file) = &request.baseline
-        {
-            crate::engine::gate::baseline::check_update_file(file)
-                .map_err(|e| format!("analysis failure — {e}"))?;
+        // workspace yields no model. ENG-154: a plain read is checked here too
+        // (same validation), so an old-scheme baseline costs no analysis.
+        if let Some(file) = &request.baseline {
+            if args.update_baseline {
+                crate::engine::gate::baseline::check_update_file(file)
+            } else {
+                crate::engine::gate::baseline::check_read_file(file)
+            }
+            .map_err(|e| format!("analysis failure — {e}"))?;
         }
         let version = args
             .sarif_version_override

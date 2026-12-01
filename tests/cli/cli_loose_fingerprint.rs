@@ -306,6 +306,31 @@ fn t5_object_level_finding_loose_equals_fingerprint() {
     }
 }
 
+/// ENG-154 (design r3, invariant 2b): a derived-set detector's loose key is its stated
+/// constant subject, never the #247 fallback (which hashes the tables, the very derived
+/// set that moves with every precision change). Pinned on the literal hash input of the
+/// one d9 finding of `ws-d8-commit-in-tx` (Codeunit 50109): `detector | object | "" | ""
+/// (no tables) | d9`. The fallback would hash the span's tables and `d9/~`.
+///
+/// Red proof (ENG-154 notes): d9's `loose_subject` made `None` -> the pin fails.
+#[test]
+fn eng154_d9_loose_key_is_its_constant_subject() {
+    let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/r0-corpus/ws-d8-commit-in-tx");
+    let d9 = "d9-transaction-span-summary";
+    let json = analyze_json_with(&ws, Some(d9), false);
+    let fs = findings_of(&json, d9);
+    assert_eq!(fs.len(), 1, "precondition: one d9 finding: {json:#}");
+    assert!(
+        fs[0]["affectedTables"]
+            .as_array()
+            .is_some_and(|t| t.len() > 1),
+        "precondition: a derived set of several tables: {:#}",
+        fs[0]
+    );
+    let want = &al_sem::engine::ids::sha256_hex(&format!("{d9}|Codeunit/50109|||d9"))[..16];
+    assert_eq!(str_of(&fs[0], "looseFingerprint"), want, "{:#}", fs[0]);
+}
+
 /// T6: one upgrade trigger, row-by-row loops on `P1` and `P2` (both `Item`) and on
 /// `P3` (`Customer`).
 const T6: &str = r#"

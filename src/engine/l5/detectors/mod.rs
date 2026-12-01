@@ -1827,6 +1827,8 @@ pub(crate) fn callee_param_table_subject(
             "{prefix}/{callee_id}/{idx}/{}",
             binding_source_table(vars, binding).unwrap_or("?")
         ),
+        // The source table is in the key already.
+        own_table: false,
     }
 }
 

@@ -140,7 +140,7 @@ Useful flags:
 | `--detector d1-db-op-in-loop,d8-commit-in-transaction` | Run only the checks you name. This and `--preset` are how you reach the 15 opt-in checks; they're mutually exclusive |
 | `--min-severity high` | Drop everything below a severity |
 | `--group-by object \| routine \| table \| detector \| file` | Reorganize terminal output |
-| `--baseline al-sem.baseline.json` | Suppress findings listed in the file — adopt the tool on an old codebase without fixing 500 things first. `--update-baseline` adds the current findings and drops only those the run proves fixed (a filtered run keeps what it did not look at) |
+| `--baseline al-sem.baseline.json` | Suppress findings listed in the file — adopt the tool on an old codebase without fixing 500 things first. `--update-baseline` adds the current findings and drops only those the run proves fixed (a filtered run keeps what it did not look at). A baseline written before the `al-sem/v2` fingerprints is refused with the steps to re-mint it: on the commit it was valid for, move it aside and run `--update-baseline` again |
 | `--fail-on high` | Exit 1 when anything at or above that severity survives filtering — this is the CI gate |
 | `--require-dependencies` | Exit 4 if dependencies are missing, instead of quietly analyzing less code |
 
@@ -157,7 +157,16 @@ Each finding in `--format json` carries two keys:
   Move the code into another procedure of the same object and it stays the same. For
   d4, d18, d22 and d60 a renamed record variable does not matter either (when its table
   is known), and for d59 neither does a parameter that changes position. It is **not
-  unique**: several findings can share one (same check, object and tables).
+  unique**: several findings can share one (same check, object and loose key below).
+
+Neither key holds a count or a set of tables that a more precise analysis can change:
+`affectedTables` is in the report, not in `fingerprint`. A check whose finding is about
+one table keeps that table in its key.
+
+The report's `fingerprintScheme` (`al-sem/v2`) names how both keys are built. **Compare
+two reports only when their `fingerprintScheme` is equal**: across schemes every key
+differs, so every finding would look new. SARIF carries the same name as its
+`fingerprints` key.
 
 Neither key drives inline `// al-sem-ignore` suppression; that matches check, file and line.
 
@@ -177,22 +186,28 @@ Limits:
 
 - Counting cancels out: fix one problem and add another with the same key in the same
   object, and you get 0 new.
-- Each check below keeps these parts in its loose key, on top of the check, the object
-  and the tables. The object is the anchor's object, except for d7 (the cycle's first
-  object) and d45 (the publisher's object).
+- Each check below keeps these parts in its loose key, on top of the check and the
+  object. The object is the anchor's object, except for d7 (the cycle's first object)
+  and d45 (the publisher's object).
   - d4, d18, d22, d60: the table (and the literal key or field). The record variable
     name only when the table is unknown.
+  - d9, d8, d50: nothing more. Their tables are every table a transaction span writes,
+    which a more precise analysis can change, so all such findings of one object share
+    one loose key (the `fingerprint` still tells them apart). The same for a policy
+    pin's tables (its loose key is the rule). d2: the event raised in the loop.
   - d39–d42: the called routine, its parameter position and the caller's record table.
     When the caller's table does not resolve it is `?`, so two such findings through
     one called routine and parameter position share a key.
   - d16: the obsolete routine called. d57: the global variable.
-  - d43: the event and the object of the code that raises it.
-  - d12, d45, d59: the event (the event is the routine, so renaming it is a new key);
+  - d43: the event, the object of the code that raises it, and the table.
+  - d12, d45, d59: the event (the event is the routine, so renaming it is a new key;
+    d45 also the exposed table);
     d59 also the parameter name; two overloads of one event whose guard parameter has
     the same name share a d59 key.
   - d48: the object that holds the loop, and the IO kind and method.
   - d7: the events and objects of the cycle.
-- Every other check builds its loose key by cutting the routine out of `rootCauseKey`.
+- Every other check builds its loose key by cutting the routine out of `rootCauseKey`,
+  and adds the table of the finding's own operation.
   What is left can still hold text that belongs to the routine, so for these a move can
   change `looseFingerprint`: a parameter that changes position (d19, d32) and the event
   (d38).

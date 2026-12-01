@@ -8,6 +8,7 @@
       "severity": "warning"
     }
   ],
+  "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "analyze-report",
   "payload": {
@@ -21,7 +22,7 @@
           "level": "confirmed"
         },
         "detector": "d51-retry-side-effect-duplication",
-        "fingerprint": "4874ec6d5a651866",
+        "fingerprint": "c9152a39905ff63d",
         "fixHint": {
           "description": "Guard the external call with a durable idempotency key stored in the database before the call, or ensure the external endpoint is idempotent. Alternatively, restructure the routine so errors are raised before the external call, or move the external call to an after-commit step.",
           "safety": "medium"

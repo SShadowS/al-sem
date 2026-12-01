@@ -187,7 +187,12 @@ pub fn detect_d50(
             event_kind: None,
             cross_extension_subscribers: None,
             cohort_contexts: None,
-            loose_subject: None,
+            // ENG-154: a constant subject; the tables are the span's pending set (d9's doc).
+            loose_subject: Some(crate::engine::l5::finding::LooseSubject {
+                object_id: None,
+                key: "d50/pending-write".to_string(),
+                own_table: false,
+            }),
         };
         finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
         findings.push(finding);

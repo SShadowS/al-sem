@@ -188,7 +188,12 @@ pub fn detect_d8(
             event_kind: None,
             cross_extension_subscribers: None,
             cohort_contexts: None,
-            loose_subject: None,
+            // ENG-154: a constant subject; the tables are the span's derived set (d9's doc).
+            loose_subject: Some(crate::engine::l5::finding::LooseSubject {
+                object_id: None,
+                key: "d8".to_string(),
+                own_table: false,
+            }),
         };
         finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
         findings.push(finding);

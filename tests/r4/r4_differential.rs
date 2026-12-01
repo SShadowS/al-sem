@@ -2114,6 +2114,36 @@ fn evidence_lines(f: &Value) -> Vec<u64> {
         .collect()
 }
 
+/// ENG-154: d56 keys each finding on its write site. Precondition, stated in the
+/// fixture `ws-d56`: `CloneTwoCursorsInOneLoop` writes back clones of two cursors on two
+/// tables in one loop. So: two findings, two tables, two fingerprints. Under the old key
+/// (`d56/{routine}/{loop}`) the two differed only in their tables, which the fingerprint
+/// no longer hashes.
+///
+/// Red proof (ENG-154 notes): the key back to `d56/{routine}/{loop}` -> two findings,
+/// ONE fingerprint (red).
+#[test]
+fn d56_keeps_two_writes_of_one_loop_apart() {
+    let writes = findings_of(
+        "ws-d56",
+        "d56-clone-before-write-in-loop",
+        "CloneTwoCursorsInOneLoop",
+    );
+    let tables: BTreeSet<String> = writes
+        .iter()
+        .map(|f| f["affectedTables"].to_string())
+        .collect();
+    let fps: BTreeSet<&str> = writes
+        .iter()
+        .map(|f| f["fingerprint"].as_str().expect("a fingerprint"))
+        .collect();
+    assert_eq!(
+        (writes.len(), tables.len(), fps.len()),
+        (2, 2, 2),
+        "one finding and one fingerprint per write: {writes:#?}"
+    );
+}
+
 /// ⟨ENG-101 sol r1⟩ d22 merges the reads of one field on one record variable only
 /// within ONE table. Precondition, stated in the fixture `ws-d22`: `ReadBalanceArm`
 /// is declared in both arms of an `#if` (one routine id), and `R` is a `Customer` in
@@ -2122,6 +2152,9 @@ fn evidence_lines(f: &Value) -> Vec<u64> {
 ///
 /// Discrimination (2026-11-25): `merge_reads` grouped by `rootCauseKey` alone (the
 /// table dropped) -> "one finding per table" fails (1 != 2). Restored, green.
+/// ENG-154: the fingerprint no longer hashes the tables, so the two keep two
+/// fingerprints only through d22's key (`table:`). Red proof (ENG-154 notes): the
+/// `table:` part dropped from the key -> two findings, ONE fingerprint (red).
 #[test]
 fn d22_keeps_tables_apart() {
     let arms = findings_of(

@@ -1,5 +1,6 @@
 {
   "al_sem_version": "cli-c-v1",
+  "fingerprint_scheme": "al-sem/v2",
   "generated_at": "0",
   "kind": "policy.check",
   "dependencies": {
@@ -98,8 +99,8 @@
   ],
   "findings": [
     {
-      "id": "policy-api-no-user-dynamic-dispatch/3ac2c599b28ff1ce/727e1d45baad13c4e423be835c50c77cbbae30e6939aff233226d9f3093ce54a",
-      "rootCauseKey": "policy-api-no-user-dynamic-dispatch/3ac2c599b28ff1ce/727e1d45baad13c4e423be835c50c77cbbae30e6939aff233226d9f3093ce54a",
+      "id": "policy-api-no-user-dynamic-dispatch/match/3ac2c599b28ff1ce/727e1d45baad13c4e423be835c50c77cbbae30e6939aff233226d9f3093ce54a",
+      "rootCauseKey": "policy-api-no-user-dynamic-dispatch/match/3ac2c599b28ff1ce/727e1d45baad13c4e423be835c50c77cbbae30e6939aff233226d9f3093ce54a",
       "detector": "policy-api-no-user-dynamic-dispatch",
       "title": "API/web-service roots must not perform user-driven dynamic dispatch",
       "rootCause": "Policy api-no-user-dynamic-dispatch matched 1 fact(s) on routine 3ac2c599b28ff1ce/727e1d45baad13c4e423be835c50c77cbbae30e6939aff233226d9f3093ce54a.",
@@ -162,7 +163,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "fbfad8384d70113c"
+      "fingerprint": "631ec5091d43f947"
     }
   ],
   "diagnostics": []

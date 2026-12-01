@@ -97,7 +97,7 @@
           }
         }
       ],
-      "fingerprint": "099761d3f3db95bc"
+      "fingerprint": "eace77ba85325590"
     },
     {
       "detector": "d1-db-op-in-loop",
@@ -191,7 +191,7 @@
           }
         }
       ],
-      "fingerprint": "9e9afc3b167c3f8b"
+      "fingerprint": "1ea2bf0f8fb4a1f7"
     },
     {
       "detector": "d1-db-op-in-loop",
@@ -285,7 +285,7 @@
           }
         }
       ],
-      "fingerprint": "3e590c1ecb1715bc"
+      "fingerprint": "9e46396b4f6e8d94"
     }
   ],
   "loopCatalog": [

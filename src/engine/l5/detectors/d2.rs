@@ -546,7 +546,13 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 event_kind: None,
                 cross_extension_subscribers: None,
                 cohort_contexts: None,
-                loose_subject: None,
+                // ENG-154: the event (routine-independent already); the tables are every
+                // table its subscribers' cones write, a derived set.
+                loose_subject: Some(crate::engine::l5::finding::LooseSubject {
+                    object_id: None,
+                    key: format!("d2/{event_id}"),
+                    own_table: false,
+                }),
             };
             // Fingerprint deferred until AFTER merge_by_terminal.
             findings.push(finding);

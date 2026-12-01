@@ -79,7 +79,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "687b5cb8d0108bac"
+      "fingerprint": "21931994a0940761"
     },
     {
       "detector": "d60-upgrade-loop-should-be-datatransfer",
@@ -155,7 +155,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "a1cac97a01e8e602"
+      "fingerprint": "9cc4c47c86da64c1"
     },
     {
       "detector": "d60-upgrade-loop-should-be-datatransfer",
@@ -231,7 +231,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "852fbd3106edc404"
+      "fingerprint": "b77f10215a0a1da3"
     }
   ]
 }

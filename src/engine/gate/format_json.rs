@@ -457,6 +457,12 @@ pub fn build_analyze_json(inputs: &JsonFormatInputs<'_>) -> String {
         "diagnostics".to_string(),
         project_diagnostics(inputs.diagnostics),
     );
+    // ENG-154: the scheme of every `fingerprint`/`looseFingerprint` below; compare two
+    // reports' fingerprints only when this is equal.
+    envelope.insert(
+        "fingerprintScheme".to_string(),
+        crate::engine::l5::fingerprint::FINGERPRINT_SCHEME.into(),
+    );
     envelope.insert("generatedAt".to_string(), generated_at.into());
     envelope.insert("kind".to_string(), "analyze-report".into());
     envelope.insert("payload".to_string(), serde_json::Value::Object(payload));

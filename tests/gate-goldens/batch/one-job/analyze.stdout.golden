@@ -2,6 +2,7 @@
   "alsemVersion": "2.0.3",
   "deterministic": true,
   "diagnostics": [],
+  "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "analyze-report",
   "payload": {
@@ -17,7 +18,7 @@
           "level": "likely"
         },
         "detector": "d1-db-op-in-loop",
-        "fingerprint": "015fee73825c2b81",
+        "fingerprint": "4cb07c00b750d2f7",
         "fixHint": {
           "description": "Move the database operation outside the loop, or batch it into a set-based operation.",
           "safety": "medium"

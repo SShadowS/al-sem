@@ -107,7 +107,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "d6b2ffc5f7042f7a"
+      "fingerprint": "183e57e36b37188b"
     },
     {
       "detector": "d3-missing-setloadfields",
@@ -182,7 +182,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "4660c6d9c4263738"
+      "fingerprint": "191d0612f6617e19"
     },
     {
       "detector": "d3-missing-setloadfields",
@@ -286,7 +286,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "a0c9bad0682144dd"
+      "fingerprint": "c77138fb579e4f00"
     }
   ]
 }

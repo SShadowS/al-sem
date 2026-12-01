@@ -1,5 +1,6 @@
 {
   "al_sem_version": "cli-c-v1",
+  "fingerprint_scheme": "al-sem/v2",
   "generated_at": "0",
   "kind": "policy.check",
   "dependencies": {
@@ -98,8 +99,8 @@
   ],
   "findings": [
     {
-      "id": "policy-api-no-interactive-ui/791901cf085682e2/63e9bdd4d363ea0590b948e4f20bd770cb78d0211919176f397725369792005a",
-      "rootCauseKey": "policy-api-no-interactive-ui/791901cf085682e2/63e9bdd4d363ea0590b948e4f20bd770cb78d0211919176f397725369792005a",
+      "id": "policy-api-no-interactive-ui/match/791901cf085682e2/63e9bdd4d363ea0590b948e4f20bd770cb78d0211919176f397725369792005a",
+      "rootCauseKey": "policy-api-no-interactive-ui/match/791901cf085682e2/63e9bdd4d363ea0590b948e4f20bd770cb78d0211919176f397725369792005a",
       "detector": "policy-api-no-interactive-ui",
       "title": "API/web-service roots must not use interactive UI",
       "rootCause": "Policy api-no-interactive-ui matched 1 fact(s) on routine 791901cf085682e2/63e9bdd4d363ea0590b948e4f20bd770cb78d0211919176f397725369792005a.",
@@ -162,7 +163,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "59096ddf7863d0b2"
+      "fingerprint": "af7fcb0a07e5d06b"
     }
   ],
   "diagnostics": []

@@ -59,7 +59,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "f866cb30ec6e6f4d"
+      "fingerprint": "9e256518e7d487d0"
     },
     {
       "detector": "d57-singleinstance-growing-state",
@@ -115,7 +115,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "2643dcb0135e9da4"
+      "fingerprint": "361c25323920c659"
     }
   ]
 }

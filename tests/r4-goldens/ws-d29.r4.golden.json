@@ -77,7 +77,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "950a4dadf6bb8a04"
+      "fingerprint": "9a27927143aea628"
     },
     {
       "detector": "d29-subscriber-modify-on-event-record",
@@ -151,7 +151,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "25d6ca573ddf6e10"
+      "fingerprint": "56a98f32b96fc683"
     }
   ]
 }

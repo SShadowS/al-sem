@@ -78,7 +78,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "22c9878a7a68a9c9"
+      "fingerprint": "99e3889b9000717b"
     },
     {
       "detector": "d18-constant-filter-in-loop",
@@ -153,7 +153,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "25fd272f0223d1ec"
+      "fingerprint": "bd5bdf9f2c1f8098"
     }
   ]
 }

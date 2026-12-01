@@ -125,6 +125,7 @@ pub fn detect_d16(
                 loose_subject: Some(LooseSubject {
                     object_id: None,
                     key: format!("d16/{}", e.to),
+                    own_table: false,
                 }),
             };
             finding.fingerprint = Some(fp_index.fingerprint_of(&finding));

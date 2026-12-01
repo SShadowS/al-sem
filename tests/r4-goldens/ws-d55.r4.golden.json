@@ -78,7 +78,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "f51d837866bc7b69"
+      "fingerprint": "9f3adfee7c54f338"
     },
     {
       "detector": "d55-event-publish-in-loop",
@@ -153,7 +153,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "45602b7b65635d04"
+      "fingerprint": "bdf414214b476405"
     },
     {
       "detector": "d55-event-publish-in-loop",
@@ -228,7 +228,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "a6bacba79060da93"
+      "fingerprint": "4b5360a7d69285d1"
     },
     {
       "detector": "d55-event-publish-in-loop",
@@ -303,7 +303,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "4342cb7682c6d207"
+      "fingerprint": "e05d580605fed8a2"
     },
     {
       "detector": "d55-event-publish-in-loop",
@@ -378,7 +378,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "cdbf8b626c43ec83"
+      "fingerprint": "2681051a631e58db"
     },
     {
       "detector": "d55-event-publish-in-loop",
@@ -453,7 +453,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "ef04fe471abc6785"
+      "fingerprint": "424eca8c51843154"
     }
   ]
 }

@@ -2,6 +2,7 @@
   "alsemVersion": "cli-a-json-v1",
   "deterministic": true,
   "diagnostics": [],
+  "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "analyze-report",
   "payload": {
@@ -15,7 +16,7 @@
           "level": "likely"
         },
         "detector": "d47-io-unsafe-txn",
-        "fingerprint": "e819210cb39c361e",
+        "fingerprint": "ade5845908d0efa6",
         "fixHint": {
           "description": "Commit (or complete) the write transaction before making the external call, or move the external IO out of the transactional path entirely. Holding a write transaction open across a network call risks deadlocks and orphaned side effects.",
           "safety": "medium"

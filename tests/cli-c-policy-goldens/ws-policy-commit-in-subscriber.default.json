@@ -1,5 +1,6 @@
 {
   "al_sem_version": "cli-c-v1",
+  "fingerprint_scheme": "al-sem/v2",
   "generated_at": "0",
   "kind": "policy.check",
   "dependencies": {
@@ -98,8 +99,8 @@
   ],
   "findings": [
     {
-      "id": "policy-no-commit-in-event-subscribers/4a58af98ed8d6fcc/6d6de6c790dc8fd8e69a94bacef3576c44fb23cab96744fc79ab7028219fa18c",
-      "rootCauseKey": "policy-no-commit-in-event-subscribers/4a58af98ed8d6fcc/6d6de6c790dc8fd8e69a94bacef3576c44fb23cab96744fc79ab7028219fa18c",
+      "id": "policy-no-commit-in-event-subscribers/match/4a58af98ed8d6fcc/6d6de6c790dc8fd8e69a94bacef3576c44fb23cab96744fc79ab7028219fa18c",
+      "rootCauseKey": "policy-no-commit-in-event-subscribers/match/4a58af98ed8d6fcc/6d6de6c790dc8fd8e69a94bacef3576c44fb23cab96744fc79ab7028219fa18c",
       "detector": "policy-no-commit-in-event-subscribers",
       "title": "Event subscribers must not perform Commit",
       "rootCause": "Policy no-commit-in-event-subscribers matched 1 fact(s) on routine 4a58af98ed8d6fcc/6d6de6c790dc8fd8e69a94bacef3576c44fb23cab96744fc79ab7028219fa18c.",
@@ -162,7 +163,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "3aab96a1ee8f0411"
+      "fingerprint": "6d609d5c8d66f9b9"
     }
   ],
   "diagnostics": []

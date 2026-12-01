@@ -64,7 +64,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "fecf6679388560d9"
+      "fingerprint": "bea23e10dff2cada"
     },
     {
       "detector": "d50-checked-run-implicit-commit",
@@ -124,7 +124,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "ab1e59d82b1d430e"
+      "fingerprint": "e33d3e8826889a68"
     }
   ]
 }

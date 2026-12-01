@@ -250,6 +250,7 @@ fn build_finding(
         loose_subject: Some(LooseSubject {
             object_id: None,
             key: format!("d57/{}", var_name.to_lowercase()),
+            own_table: false,
         }),
     };
     finding.fingerprint = Some(fp_index.fingerprint_of(&finding));

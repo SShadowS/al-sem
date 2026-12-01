@@ -260,6 +260,7 @@ pub fn detect_d7(
                 event_ids.into_iter().collect::<Vec<_>>().join(","),
                 affected_objects.join(",")
             ),
+            own_table: false,
         };
 
         let mut finding = Finding {

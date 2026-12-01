@@ -405,7 +405,7 @@
             "text": "Commit inside a posting transaction span — HandlePosted calls Commit while reachable from PostSalesDoc, which writes 2 tables before it. A mid-transaction Commit breaks rollback semantics — if the surrounding operation later fails, the data is left half-written."
           },
           "fingerprints": {
-            "al-sem/v1": "dc4cbe875b8018ec"
+            "al-sem/v2": "5cd454a40f16b1f1"
           },
           "locations": [
             {
@@ -475,7 +475,7 @@
             "text": "Commit reachable from event subscriber — HandlePosted is an event subscriber that calls Commit directly — the publisher cannot roll back the committed state if its work later fails."
           },
           "fingerprints": {
-            "al-sem/v1": "1bc4584bf1de491e"
+            "al-sem/v2": "e82b21c4153c8d6d"
           },
           "locations": [
             {

@@ -39,8 +39,19 @@ fn merged(args: &[&str]) -> (Vec<u8>, i32) {
     )
 }
 
-/// `text` with every `"alsemVersion": "<v>"` value replaced by `<version>`.
+/// `text` with every `"alsemVersion": "<v>"` value replaced by `<version>`, and without
+/// the analyze envelope's `"fingerprintScheme"` line: a version stamp like `alsemVersion`
+/// (ENG-154 added it after the base binary printed these records), not stream order.
 fn normalize(text: &[u8]) -> String {
+    let text: String = String::from_utf8(text.to_vec())
+        .unwrap()
+        .split_inclusive('\n')
+        .filter(|l| !l.trim_start().starts_with("\"fingerprintScheme\": "))
+        .collect();
+    normalize_version(text.as_bytes())
+}
+
+fn normalize_version(text: &[u8]) -> String {
     const KEY: &str = "\"alsemVersion\": \"";
     let text = String::from_utf8(text.to_vec()).unwrap();
     let mut out = String::new();
