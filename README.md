@@ -17,19 +17,20 @@ your `app.json`. Run `alsem <command> --help` for every flag.
 
 | Command | What it answers |
 |---------|-----------------|
-| `alsem analyze <ws>` | Code-quality findings (a database call inside a loop, a `Commit` in the wrong place, and more). Formats: terminal, JSON, SARIF, HTML, PR summary. `--baseline` and `--fail-on` make it a CI gate. |
+| `alsem analyze <ws>` | Code-quality findings (a database call inside a loop, a `Commit` in the wrong place, and more). Formats: terminal, JSON, SARIF, HTML, PR summary. `--baseline` and `--fail-on` make it a check that fails a CI build. |
 | `alsem explain <ws> --routine <name>` | One procedure's "evidence card": the checks it makes, what it writes, commits and raises, what reaches it, which tests reach it, and what the engine could not see. |
 | `alsem prove <ws> <routine> <question>` | Yes, no or unknown, with the reason, for one question such as `may-commit` or `writes-table:<table>`. |
 | `alsem query touches <ws> --table <table>` | Which procedures touch a table, directly or through calls. |
 | `alsem query effects <ws> --routine <name>` | Every database effect a procedure has, and through which calls. |
 | `alsem digest <ws> --diff <patch>` | What the changed code touches. |
-| `alsem impact <ws> --diff <patch>` | The impact of a change: who reaches each changed procedure, its effects and its tests. `--base <rev>` compares with a git revision. |
+| `alsem impact <ws> --diff <patch>` | The impact of a change: who reaches each changed procedure, its effects and its tests. `--base <rev>` adds a before/after comparison against the merge base of `<rev>` and HEAD. |
 | `alsem tests <ws> --diff <patch>` | Which tests to run first for a change, and whether that selection is complete. |
 | `alsem events fanout` / `chains` / `table` | Event publishers and their subscribers; what runs when a table's records are inserted, modified, deleted or renamed. |
 | `alsem graph <ws>` | The call graph as JSONL (schema `al-sem.callgraph`), for test-selection tools. |
-| `alsem fingerprint <ws>`, `alsem diff <old> <new>` | A capability summary per entry point, and what changed between two versions (ABI, table schema, events, permissions). |
+| `alsem fingerprint <ws>`, `alsem diff <old> <new>` | A capability summary per entry point, and what changed between two versions (the public surface other apps compile against, table schema, events, permissions). |
 | `alsem policy check <ws>` | Checks team rules from a policy file (or the bundled default rules). |
 | `alsem batch <manifest>` | Runs many commands on one workspace with one shared build. |
+| `alsem cache prune --dry-run` | Tidies the dependency cache under `~/.al-sem/cache/`. |
 | `alsem mcp` | The context server for AI agents (see below). |
 
 Two small examples:
@@ -42,10 +43,18 @@ alsem prove ./MyApp PostDocument may-commit
 By default the commands load the dependencies the workspace needs. `--single-app` (on most
 commands) analyses the workspace alone, which is faster but sees less.
 
+Some checks are opt-in: name them with `--detector <ids>` or a bundle with
+`--preset <name>`. To accept one finding, put `// al-sem-ignore <check-id>: <reason>` on
+the line above it. In CI, add `--require-dependencies`: without it, a dependency that
+cannot be read only warns, and the run reports fewer findings. Comparing two JSON
+reports: [docs/fingerprints.md](docs/fingerprints.md).
+
 ## Install
 
 Prebuilt `alsem` and `al-call-hierarchy` binaries for Linux x64 and Windows x64 are
-attached to each [GitHub release](https://github.com/SShadowS/al-sem/releases).
+attached to each [GitHub release](https://github.com/SShadowS/al-sem/releases). The files
+are named per platform (for example `alsem-linux-x64`): rename the one you need to `alsem`
+(or `alsem.exe`), make it executable on Linux, and put it on your `PATH`.
 
 ### Build from source
 
@@ -54,8 +63,11 @@ You need:
 - **Rust 1.96.0.** It is pinned in [rust-toolchain.toml](rust-toolchain.toml); rustup
   installs it on the first build.
 - **The AL grammar**, a plain clone of `tree-sitter-al` at the repository root. It is not
-  a submodule and not pinned to a commit: builds use its `main` branch.
-- **On Windows**, the MSVC toolchain with its C compiler.
+  a submodule and not pinned to a commit: builds use its `main` branch. Update it with
+  `git -C tree-sitter-al pull`.
+- **On Windows**, the MSVC toolchain with its C compiler. If a path is too long, run
+  `git config --global core.longpaths true` before cloning, and use a short
+  `CARGO_TARGET_DIR` such as `C:\t`.
 
 ```bash
 git clone https://github.com/SShadowS/al-sem
@@ -78,8 +90,9 @@ checkout's `tree-sitter-al/` folder.
 
 `scripts/install-windows.ps1` builds `alsem`, `aldump` and `al-call-hierarchy`, stamps
 them (an unstamped Windows binary runs, but without the dependency parse cache), checks
-them, and copies them to `~/.al-sem/bin/`. Pass `-LspDir <folder>` to also copy the editor
-server into an LSP package folder:
+them, and copies `alsem` and `aldump` to `~/.al-sem/bin/`. The editor server is copied
+only where you ask: pass `-LspDir <folder>` (repeatable) to put `al-call-hierarchy.exe`
+and `alsem.exe` in an LSP package folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 [-LspDir <dir>]
@@ -109,8 +122,8 @@ for language features. It gives call hierarchy ("who calls this?" and "what does
 call?", across app boundaries), code lens with reference counts, and diagnostics.
 
 Its binary is still called `al-call-hierarchy`, the project's name before it was renamed
-to al-sem. Editor packages start the server by that name and key on its wire strings, so
-the name stays. With no arguments it serves LSP over stdin/stdout. Wiring it into an
+to al-sem. Editor packages start the server by that name and depend on the names it sends
+over the protocol, so the name stays. With no arguments it serves LSP over stdin/stdout. Wiring it into an
 editor extension: [LSP.md](LSP.md).
 
 `al-call-hierarchy --project <ws> --analyze` instead prints a one-shot quality report
@@ -123,7 +136,7 @@ One engine, several consumers:
 ```
 workspace + .alpackages
   -> snapshot        find the apps and their source or symbols
-  -> al-syntax       parse each file (tree-sitter) and lower it to an owned syntax tree
+  -> al-syntax       parse each file (tree-sitter) and turn it into the engine's own syntax tree
   -> program graph   every object and procedure, with app-qualified identity
   -> resolver        decide what each call targets
   -> model           calls, events, database effects per procedure
@@ -153,8 +166,8 @@ method is in [docs/resolution.md](docs/resolution.md).
 
 - Settings: `~/.al-sem/config.json`, and `.al-sem.json` in a workspace. Files from before
   the rename (`.al-call-hierarchy` names) are still read when the new ones are absent.
-- The editor server can send anonymous failure-diagnostics telemetry (`alsem` sends
-  none). It is off in development builds and CI. Turn it off with
+- The editor server sends anonymous failure-diagnostics telemetry by default in released
+  builds (`alsem` sends none). It is off in development builds and CI. Turn it off with
   `AL_SEM_TELEMETRY=0`, `DO_NOT_TRACK=1`, `--no-telemetry` or the config file. What is
   sent and how it is anonymized: [docs/telemetry.md](docs/telemetry.md).
 
