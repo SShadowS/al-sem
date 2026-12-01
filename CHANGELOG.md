@@ -2844,14 +2844,17 @@ landing (the first run on each workspace is a cold build of both).
   | | first version e8766a2be | now cd6bbc7c3 | now / first |
   |---|---|---|---|
   | `alsem mcp`, first ask (a table ask: builds the revision), 2 runs each, alternating | 522.3e9, 515.2e9 | 471.7e9, 480.2e9 | x0.92 |
-  | `engine-ask`, a first `--field` ask (builds with the declared references) | 451.3e9 | 615.6e9 | x1.36 (ENG-258) |
+  | `engine-ask`, a first `--field` ask (one cold process: the first version builds the revision with the declared references; now it builds the revision without them, then fills them in place) | 451.3e9 | 615.6e9 | x1.36 (ENG-258) |
   | `alsem mcp`, a first `--field` ask after a table ask | 4.95e9 | 176.7e9 (4.3 s) | |
 
   The plain revision build got cheaper (x0.92), since no ask but `--field` pays for the
   declared references now; the first version paid for them in every build, so its warm
-  `--field` ask had nothing left to do. Before the in-place fill, that warm ask rebuilt the
-  whole revision: 690.4e9 (71.7 s); now it parses each file again and fills the index:
-  176.7e9 (4.3 s). Its answers equal the first version's apart from `generatedAt`, warm and
+  `--field` ask had nothing left to do. Before the in-place fill (at `732eed3db`), a first
+  `--field` ask rebuilt the whole revision. That rebuild alone was not measured: the
+  690.4e9 (71.7 s) measured then is one cold `engine-ask` process, its first build without
+  the declared references (479.1e9, 19.5 s, measured on its own) plus the rebuild, so the
+  rebuild was about 211e9 (52 s), an estimate by subtraction. Now the warm `--field` ask
+  parses each file again and fills the index: 176.7e9 (4.3 s), measured. Its answers equal the first version's apart from `generatedAt`, warm and
   cold. A resident engine (`alsem mcp`, the LSP's engine child) fills them into its
   published revision **in place** on the first `--field` ask, with no rebuild and no new
   generation: the declared references live in `Model::declared` (a `OnceLock`, one index per
