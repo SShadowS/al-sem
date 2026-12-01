@@ -24,8 +24,8 @@ pub struct ProcedureMetrics {
     pub access: String,
     pub is_event_subscriber: bool,
     pub is_trigger: bool,
-    /// alsem's `stableRoutineId`; `None` without an app id, for a file in a
-    /// nested app, for Interface / ControlAddIn members, object kinds alsem
+    /// alsem's `stableRoutineId`; `None` without an app id, for Interface /
+    /// ControlAddIn members, object kinds alsem
     /// gives no id, and nameless routines. Independent of the call graph.
     pub routine_id: Option<String>,
     /// Distinct callers in the resolved call graph; `None` = no graph for
@@ -265,8 +265,7 @@ pub fn analyze_project(
     use rayon::prelude::*;
 
     let want_tests = graph.is_some();
-    let files =
-        crate::source_text::discover_al_files(project, crate::source_text::NestedApps::Walk)?;
+    let files = crate::source_text::discover_al_files(project)?;
     let snap = graph.and_then(|source| {
         LspSnapshot::build_full_with(project, source)
             .map_err(|reason| {
@@ -287,21 +286,15 @@ pub fn analyze_project(
     });
     let graph = snap.as_ref().map(Graph::new);
     let app_guid = crate::source_text::read_root_app_guid(project);
-    let roots: HashMap<String, String> = files
-        .iter()
-        .map(|f| (f.rel_posix.clone(), app_root(project, &f.rel_posix)))
-        .collect();
 
     // Big-stack pool: the complexity walk recurses (see `big_stack`'s doc).
     let per_file: Vec<FileRows> = crate::big_stack::big_stack_pool().install(|| {
         files
             .par_iter()
             .map(|f| {
-                // A nested app's file belongs to another app: the root's
-                // guid would mint a wrong routine_id, so it gets none.
-                let guid = app_guid
-                    .as_deref()
-                    .filter(|_| roots[&f.rel_posix].is_empty());
+                // Every file is the root app's, a nested app.json folder's
+                // too: alc compiles them into it (ENG-256).
+                let guid = app_guid.as_deref();
                 file_metrics(
                     &f.rel_posix,
                     &f.abs_path,
@@ -325,8 +318,8 @@ pub fn analyze_project(
         own_at.insert(&f.rel_posix, rows.own_at.into_iter().collect());
     }
     if let Some(g) = &graph {
-        let calls = crate::test_quality::CallMap::new(g.snap, &roots, &own_at);
-        fill_reachable(&mut tests, &calls, &roots);
+        let calls = crate::test_quality::CallMap::new(g.snap, &own_at);
+        fill_reachable(&mut tests, &calls);
     }
     let mut findings: Vec<Finding> = metrics
         .iter()
@@ -343,35 +336,14 @@ pub fn analyze_project(
     })
 }
 
-/// The app root of the file at `rel_posix`: the deepest folder below `project`
-/// that holds its own `app.json` (a nested app; `discover_al_files` walks into
-/// those), as a `/`-separated relative path, else `""` (the project itself).
-fn app_root(project: &Path, rel_posix: &str) -> String {
-    let mut dir = project.to_path_buf();
-    let mut folders: Vec<&str> = rel_posix.split('/').collect();
-    folders.pop(); // the file name
-    let mut root_len = 0;
-    for (i, folder) in folders.iter().enumerate() {
-        dir.push(folder);
-        if dir.join("app.json").is_file() {
-            root_len = i + 1;
-        }
-    }
-    folders[..root_len].join("/")
-}
-
 /// With a call graph, every test's reachable count. A test the graph does not
 /// hold (no matching declaration) has no known callees, so it gets its own
 /// count: one such test must not make the codeunit and workspace sums `null`.
-fn fill_reachable(
-    tests: &mut [TestProcedure],
-    calls: &crate::test_quality::CallMap<'_>,
-    roots: &HashMap<String, String>,
-) {
+fn fill_reachable(tests: &mut [TestProcedure], calls: &crate::test_quality::CallMap<'_>) {
     for t in tests {
-        let n = match (&t.node, roots.get(&t.path)) {
-            (Some(id), Some(root)) => calls.reachable(root, id, t.assert_count),
-            _ => t.assert_count,
+        let n = match &t.node {
+            Some(id) => calls.reachable(id, t.assert_count),
+            None => t.assert_count,
         };
         t.assert_count_reachable = Some(n);
         t.zero_assert = Some(n == 0);
@@ -1386,7 +1358,6 @@ mod tests {
 
         let mut tests = Vec::new();
         let mut own_at: HashMap<&str, HashMap<usize, usize>> = HashMap::new();
-        let mut roots = HashMap::new();
         for (rel, abs) in [
             ("Held.Codeunit.al", &held),
             ("Missing.Codeunit.al", &missing),
@@ -1394,7 +1365,6 @@ mod tests {
             let rows = file_metrics(rel, abs, Some(&graph), Some("g"), false, true);
             own_at.insert(rel, rows.own_at.into_iter().collect());
             tests.extend(rows.tests);
-            roots.insert(rel.to_string(), String::new());
         }
         assert_eq!(tests.len(), 2, "precondition: two test rows");
         assert!(
@@ -1406,8 +1376,8 @@ mod tests {
             "precondition: Missing.T is a join miss"
         );
 
-        let calls = crate::test_quality::CallMap::new(&snap, &roots, &own_at);
-        fill_reachable(&mut tests, &calls, &roots);
+        let calls = crate::test_quality::CallMap::new(&snap, &own_at);
+        fill_reachable(&mut tests, &calls);
         assert_eq!(tests[0].assert_count_reachable, Some(1));
         assert_eq!(
             tests[1].assert_count_reachable,

@@ -515,6 +515,12 @@ fn scratch_ws(tag: &str) -> (tempfile::TempDir, PathBuf) {
 /// Run the JSON pipeline directly over an arbitrary workspace path (not a corpus
 /// fixture). Caller sets `ALCH_DRIVER_VERSION_OVERRIDE` and holds `ENV_LOCK`.
 fn run_json_path(ws: &Path, detector_csv: &str) -> String {
+    run_json_result(ws, detector_csv)
+        .unwrap_or_else(|e| panic!("{TEST_NAME}: run_analyze failed for {}: {e}", ws.display()))
+}
+
+/// [`run_json_path`]'s analyze run, its error kept.
+fn run_json_result(ws: &Path, detector_csv: &str) -> Result<String, String> {
     let args = AnalyzeArgs {
         workspace: ws.to_string_lossy().to_string(),
         min_severity: None,
@@ -541,18 +547,18 @@ fn run_json_path(ws: &Path, detector_csv: &str) -> String {
         &args,
         "engine-default",
     ) {
-        Ok((out, ..)) => format!("{out}\n"),
-        Err(e) => panic!("{TEST_NAME}: run_analyze failed for {}: {e}", ws.display()),
+        Ok((out, ..)) => Ok(format!("{out}\n")),
+        Err(e) => Err(e.to_string()),
     }
 }
 
-/// (b) Fail-closed oracle: a MULTI-APP workspace (two `app.json` files) produces
-/// an empty model, but its envelope `diagnostics` MUST contain the provider error
-/// projected as `DIAG-discover`. This proves `empty_output_result` now threads the
-/// real provider diagnostics (it previously hardcoded `diagnostics:&[]` — so before
-/// the fix this assertion FAILS: the array was empty).
+/// (b) A root app holding a nested `app.json` folder (ENG-256): the nested
+/// folder is the root app's own, as alc compiles it, so the workspace is
+/// analyzed and the envelope's `diagnostics` carry the provider note projected
+/// as `DIAG-discover` (severity `info`). Until ENG-256 this layout failed
+/// closed with a "multi-app source workspace unsupported" error.
 #[test]
-fn fail_closed_multi_app_emits_discover_diagnostic() {
+fn nested_app_folder_emits_discover_note() {
     let _env = crate::env_guard();
     let (_tmp, ws) = scratch_ws("multiapp");
     // Root app.json WITH a valid id (so the only fail-closed trigger is multi-app).
@@ -582,33 +588,25 @@ fn fail_closed_multi_app_emits_discover_diagnostic() {
 
     let v: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
     let diags = v["diagnostics"].as_array().expect("diagnostics array");
-    assert!(
-        !diags.is_empty(),
-        "fail-closed multi-app MUST emit ≥1 diagnostic (empty_output_result must thread provider diagnostics)"
-    );
-    let has_multi_app_discover = diags.iter().any(|d| {
+    let has_note = diags.iter().any(|d| {
         d["code"] == "DIAG-discover"
-            && d["severity"] == "error"
+            && d["severity"] == "info"
             && d["message"]
                 .as_str()
-                .is_some_and(|m| m.contains("multi-app source workspace unsupported"))
+                .is_some_and(|m| m.starts_with("nested app folder(s) sub:"))
     });
+    assert!(has_note, "expected the nested-folder note; got {diags:?}");
     assert!(
-        has_multi_app_discover,
-        "expected a DIAG-discover error for the multi-app workspace; got {diags:?}"
-    );
-    // Empty model ⇒ zero findings.
-    assert_eq!(
-        v["payload"]["findings"].as_array().map(|a| a.len()),
-        Some(0),
-        "fail-closed workspace yields zero findings"
+        !diags.iter().any(|d| d["severity"] == "error"),
+        "a nested app folder is no error: {diags:?}"
     );
 }
 
-/// (b') Fail-closed oracle: an id-LESS root `app.json` (readable JSON, no `id`)
-/// also fails closed with a `DIAG-discover` error.
+/// (b') An id-LESS root `app.json` (readable JSON, no `id`) is refused with
+/// the shared layout message (ENG-256): an analysis failure, never an empty
+/// "no findings" report.
 #[test]
-fn fail_closed_idless_app_json_emits_discover_diagnostic() {
+fn fail_closed_idless_app_json_is_refused() {
     let _env = crate::env_guard();
     let (_tmp, ws) = scratch_ws("idless");
     std::fs::write(
@@ -622,22 +620,14 @@ fn fail_closed_idless_app_json_emits_discover_diagnostic() {
     let _guard = ENV_LOCK.lock().unwrap();
     // TODO: Audit that the environment access only happens in single-threaded code.
     unsafe { std::env::set_var("ALCH_DRIVER_VERSION_OVERRIDE", JSON_VERSION_OVERRIDE) };
-    let out = run_json_path(&ws, &default_csv);
+    let out = run_json_result(&ws, &default_csv);
     // TODO: Audit that the environment access only happens in single-threaded code.
     unsafe { std::env::remove_var("ALCH_DRIVER_VERSION_OVERRIDE") };
 
-    let v: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
-    let diags = v["diagnostics"].as_array().expect("diagnostics array");
-    let has_idless_discover = diags.iter().any(|d| {
-        d["code"] == "DIAG-discover"
-            && d["severity"] == "error"
-            && d["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("has no string `id`"))
-    });
+    let e = out.expect_err("an id-less root app.json is refused");
     assert!(
-        has_idless_discover,
-        "expected a DIAG-discover error for the id-less root app.json; got {diags:?}"
+        e.starts_with("analysis failure — ") && e.contains("has no string `id`"),
+        "{e}"
     );
 }
 

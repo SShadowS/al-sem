@@ -5,9 +5,11 @@
 //! `RUST_LOG=off`, so a logger line can never add to stderr) over tempdir
 //! workspaces:
 //!   - a CLEAN workspace: a copy of `tests/fixtures/ws-diff-removed-field/a`;
-//!   - an ERROR workspace: the same plus a nested `sub/app.json` (another id, no
-//!     `.al` beside it), which yields the `multi-app source workspace
-//!     unsupported` error diagnostic while the root app still loads (T2).
+//!   - an ERROR workspace: the same plus `sub/Dup.al` declaring a second
+//!     `table 50100`, which yields the duplicate-object error diagnostic while
+//!     the root app still loads (T2). (Until ENG-256 a nested `sub/app.json`
+//!     gave the error; a nested app folder is now the root app's own, as alc
+//!     compiles it, with an info note only.)
 //!
 //! Every failing case also asserts stderr has no `failed to load snapshot` line:
 //! the input loaded, and the gate is what failed.
@@ -19,7 +21,9 @@ use crate::copy_dir;
 use al_sem::engine::gate::diff::CoveragePolicy;
 use al_sem::engine::gate::diff::cli::{DiffCliOptions, WORKSPACE_MODE_NOTE, run_diff};
 
-pub(crate) const MULTI_APP_ERROR: &str = "error: multi-app source workspace unsupported";
+/// The error line's start; `error_ws`'s full line names `(src/customer.al,
+/// sub/Dup.al)` next.
+pub(crate) const STRICT_ERROR: &str = "error: Table 50100 is declared in 2 files";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -44,17 +48,18 @@ fn clean_ws(root: &Path, name: &str) -> PathBuf {
     ws
 }
 
-/// A clean workspace plus a nested second `app.json` (no `.al` beside it).
-/// Also `cli_strict_events_policy`'s error workspace.
+/// A clean workspace plus a second `table 50100` (a duplicate object id).
+/// Also `cli_strict_events_policy`'s and `cli_decision7_precedence`'s error
+/// workspace.
 pub(crate) fn error_ws(root: &Path, name: &str) -> PathBuf {
     let ws = clean_ws(root, name);
     let sub = ws.join("sub");
     std::fs::create_dir_all(&sub).expect("mkdir sub");
     std::fs::write(
-        sub.join("app.json"),
-        r#"{ "id": "dd1f1e1d-0002-0002-0002-000000000002", "name": "Nested", "publisher": "DiffTest", "version": "1.0.0.0" }"#,
+        sub.join("Dup.al"),
+        "table 50100 CustomerDup\n{\n    fields\n    {\n        field(1; X; Integer) { }\n    }\n}\n",
     )
-    .expect("write nested app.json");
+    .expect("write the duplicate table");
     ws
 }
 
@@ -100,7 +105,7 @@ fn assert_gate_failed(out: &Output) -> Vec<String> {
     );
     let errors: Vec<String> = lines
         .iter()
-        .filter(|l| l.starts_with(MULTI_APP_ERROR))
+        .filter(|l| l.starts_with(STRICT_ERROR))
         .cloned()
         .collect();
     assert!(
@@ -264,15 +269,18 @@ fn t8_old_side_lines_before_new_side_lines() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let old = error_ws(tmp.path(), "old");
     let new = error_ws(tmp.path(), "new");
+    // The duplicate's file name tells the two sides' lines apart (the line
+    // names no workspace path).
+    std::fs::rename(new.join("sub/Dup.al"), new.join("sub/DupNew.al")).expect("rename");
     let out = alsem_diff(&[&s(&old), &s(&new), "--strict", "--deterministic"]);
     let errors = assert_gate_failed(&out);
     assert_eq!(errors.len(), 2, "one line per side; got {errors:?}");
     assert!(
-        errors[0].contains(&s(&old)) && !errors[0].contains(&s(&new)),
+        errors[0].contains("sub/Dup.al)"),
         "first line is the old side's; got {errors:?}"
     );
     assert!(
-        errors[1].contains(&s(&new)),
+        errors[1].contains("sub/DupNew.al)"),
         "second line is the new side's; got {errors:?}"
     );
 }
@@ -323,7 +331,7 @@ fn t10_non_error_lines_of_both_sides_are_printed_in_order() {
         .unwrap_or_else(|| panic!("the old side's info line; stderr={lines:?}"));
     let error = lines
         .iter()
-        .position(|l| l.starts_with(MULTI_APP_ERROR))
+        .position(|l| l.starts_with(STRICT_ERROR))
         .unwrap_or_else(|| panic!("the new side's error line; stderr={lines:?}"));
     assert!(info < error, "old side first; stderr={lines:?}");
 }

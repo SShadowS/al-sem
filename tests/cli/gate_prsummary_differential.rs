@@ -857,7 +857,7 @@ fn scratch_failclosed_ws() -> (tempfile::TempDir, PathBuf) {
 
 /// Run the analyze pipeline directly over an arbitrary workspace `Path` (not a
 /// named `tests/r0-corpus/` fixture) — used only by the fail-closed probe below.
-fn run_analyze_path(ws: &Path, require_dependencies: bool) -> (String, u8, Option<String>) {
+fn run_analyze_path(ws: &Path, require_dependencies: bool) -> Result<String, String> {
     let args = AnalyzeArgs {
         workspace: ws.to_string_lossy().to_string(),
         min_severity: None,
@@ -878,26 +878,28 @@ fn run_analyze_path(ws: &Path, require_dependencies: bool) -> (String, u8, Optio
         single_app: false,
         focus: None,
     };
-    analyze(&args)
+    run_analyze_with_exit(
+        &args.read_inputs(),
+        &args.read_request(),
+        &args,
+        "engine-default",
+    )
+    .map(|(out, ..)| out)
 }
 
-/// Fail-closed workspace (unanalyzable — root `app.json` missing `id`) →
-/// could-not-verify warning, never silent clean; exit 4 under
-/// `--require-dependencies`.
+/// Fail-closed workspace (unanalyzable — root `app.json` missing `id`) is
+/// refused with the shared layout message (ENG-256), an analysis failure
+/// (exit 2), with or without `--require-dependencies`: never a silent clean.
+/// Until ENG-256 it was a could-not-verify warning over an empty report (exit
+/// 4 only under `--require-dependencies`).
 #[test]
 fn fail_closed_workspace_could_not_verify() {
     let (_tmp, ws) = scratch_failclosed_ws();
-    let (_o1, exit_open, warning) = run_analyze_path(&ws, false);
-    let (_o2, exit_required, _w2) = run_analyze_path(&ws, true);
-
-    let w = warning.expect("fail-closed must warn, not silent-clean");
-    assert!(w.contains("coverage could not be verified"), "got: {w}");
-    // The reason must be the REAL provider diagnostic for this workspace (spec §3),
-    // not a generic fallback — this fixture's root `app.json` is readable but has no
-    // string `id`, so `compute_workspace_diagnostics` emits that exact fail-closed
-    // reason (`src/engine/gate/workspace_diagnostics.rs`); a stable fragment of it
-    // must survive into the preflight message end to end.
-    assert!(w.contains("has no string"), "got: {w}");
-    assert_ne!(exit_open, 4, "fail-open without --require-dependencies");
-    assert_eq!(exit_required, 4);
+    for required in [false, true] {
+        let e = run_analyze_path(&ws, required).expect_err("refused");
+        assert!(
+            e.starts_with("analysis failure — ") && e.contains("has no string `id`"),
+            "require_dependencies {required}: {e}"
+        );
+    }
 }

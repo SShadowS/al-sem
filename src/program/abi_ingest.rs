@@ -1853,6 +1853,7 @@ codeunit 50900 "Subscriber CU"
             encrypted_packages: vec![],
             unbound_subscriptions: 0,
             files_without_object: vec![],
+            duplicate_objects: vec![],
         };
         let messages: Vec<String> = fc
             .dependency_diagnostics()

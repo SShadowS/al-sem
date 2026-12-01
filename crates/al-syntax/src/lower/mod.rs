@@ -497,6 +497,8 @@ fn collect_objects(
         if in_arm {
             o.fields.iter_mut().for_each(|f| f.conditional = true);
             o.keys_conditional.iter_mut().for_each(|k| *k = true);
+            // ENG-256: only some builds declare the object itself.
+            o.conditional = true;
         }
         out.push(o);
     }
@@ -910,6 +912,8 @@ fn lower_object(
         run_objects,
         enum_values,
         actions,
+        // A header split across arms; `collect_objects` adds "in an arm".
+        conditional: node.kind() == RawKind::PreprocSplitDeclaration,
         origin: origin_of(node),
     }
 }
@@ -5891,6 +5895,55 @@ mod tests {
     use crate::parse;
 
     use super::holds_preproc_walk;
+
+    /// ENG-256: an object declared in an `#if` arm is `conditional` (only some
+    /// builds declare it): in either arm, inside a namespace too, in an
+    /// `#elif` arm, in a nested `#if`, and an object whose header is split
+    /// across arms (`PreprocSplitDeclaration`). An object outside every arm
+    /// is not, a `#region` included (no build leaves it out).
+    ///
+    /// DISCRIMINATION P9 (2026-12-01): break: `lower_object` sets
+    /// `conditional: false` for a split header (the `PreprocSplitDeclaration`
+    /// side): fails at "split header" (`(50100, false)`); reverted, passes.
+    #[test]
+    fn an_object_in_an_if_arm_is_conditional() {
+        let cases: [(&str, &str, &[(i64, bool)]); 5] = [
+            (
+                "if/else, namespace",
+                "namespace N;\n#if X\ncodeunit 50100 \"A\" { }\n#else\ncodeunit 50100 \"A\" { }\n#endif\ncodeunit 50101 \"B\" { }\n",
+                &[(50100, true), (50100, true), (50101, false)],
+            ),
+            (
+                "split header",
+                "#if A\ncodeunit 50100 \"A\"\n#else\ncodeunit 50100 \"B\"\n#endif\n{\n}\ncodeunit 50101 \"C\" { }\n",
+                &[(50100, true), (50101, false)],
+            ),
+            (
+                "elif",
+                "#if A\ncodeunit 50100 \"A\" { }\n#elif B\ncodeunit 50100 \"B\" { }\n#endif\n",
+                &[(50100, true), (50100, true)],
+            ),
+            (
+                "nested if",
+                "#if A\n#if B\ncodeunit 50100 \"A\" { }\n#endif\n#endif\ncodeunit 50101 \"C\" { }\n",
+                &[(50100, true), (50101, false)],
+            ),
+            (
+                "region",
+                "#region R\ncodeunit 50100 \"A\" { }\n#endregion\n",
+                &[(50100, false)],
+            ),
+        ];
+        for (name, src, want) in cases {
+            let af = parse(src);
+            let got: Vec<(i64, bool)> = af
+                .objects
+                .iter()
+                .map(|o| (o.id.unwrap_or(-1), o.conditional))
+                .collect();
+            assert_eq!(got, want, "{name}");
+        }
+    }
 
     /// Every named node of `src`: (`holds_preproc`, the subtree walk) disagreements, and how
     /// many nodes hold a build-varying preproc node. `walk_on_errors` sets the fallback as

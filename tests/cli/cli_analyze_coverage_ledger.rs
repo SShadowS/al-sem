@@ -27,9 +27,10 @@ fn app_json(guid: &str, name: &str) -> String {
     )
 }
 
-/// S5.1: a child directory with its own `app.json` is another app. The model
-/// analyses the root app only, so coverage must not count the nested app's file
-/// as a parsed source unit.
+/// Coverage counts exactly the files the model analyses. ENG-256: a child
+/// directory with its own `app.json` is the root app's own code (alc compiles
+/// it into the root app; it was another app since S5.1), so the model and
+/// coverage both hold the nested file.
 #[test]
 fn coverage_counts_only_the_files_the_model_analysed() {
     let dir = tempfile::tempdir().unwrap();
@@ -60,13 +61,17 @@ fn coverage_counts_only_the_files_the_model_analysed() {
         .iter()
         .map(|r| r.name.as_str())
         .collect();
-    assert_eq!(names, vec!["A"], "the model analyses the root app only");
+    assert_eq!(
+        names,
+        vec!["B", "A"],
+        "the model holds the nested folder's code"
+    );
 
     let c = analysis_coverage(resolved, &inputs, &built.fresh);
     assert_eq!(
         (c.source_units_total, c.source_units_parsed),
-        (1, 1),
-        "nested/src/Nested.al is not a unit of this analysis"
+        (2, 2),
+        "nested/src/Nested.al is a unit of this analysis"
     );
 }
 

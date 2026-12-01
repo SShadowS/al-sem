@@ -263,10 +263,9 @@ impl Job for DiffJob<'_> {
 
     fn view_failed(&self, side: SideIx, failure: &ViewFailure) -> Result<SideDoc, JobFailure> {
         let dir = self.arg(side);
-        Err(load_failure(match failure.target {
-            TargetFailure::NoModelInstanceId => {
-                format!("could not compute modelInstanceId for workspace '{dir}'")
-            }
+        Err(load_failure(match &failure.target {
+            // The shared refusal (ENG-256), after the side's own folder.
+            TargetFailure::Layout(why) => format!("workspace '{dir}': {why}"),
             _ => format!("workspace '{dir}' did not resolve"),
         }))
     }

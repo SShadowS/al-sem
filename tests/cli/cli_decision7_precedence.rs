@@ -106,7 +106,7 @@ fn decision7_precedence_policy_and_strict() {
     let (o, _) = spawn_traced(&["policy", "check", ws, "--strict"], &[]);
     assert_eq!(o.status.code(), Some(1));
     assert!(
-        stderr(&o).starts_with(crate::cli_diff_strict::MULTI_APP_ERROR),
+        stderr(&o).starts_with(crate::cli_diff_strict::STRICT_ERROR),
         "{}",
         stderr(&o)
     );
@@ -127,10 +127,7 @@ fn decision7_precedence_policy_and_strict() {
     assert_eq!(o.status.code(), Some(1));
     let err = stderr(&o);
     assert!(err.starts_with("policy load error: "), "{err}");
-    assert!(
-        !err.contains(crate::cli_diff_strict::MULTI_APP_ERROR),
-        "{err}"
-    );
+    assert!(!err.contains(crate::cli_diff_strict::STRICT_ERROR), "{err}");
     assert!(o.stdout.is_empty());
     assert_eq!(count(&m, "build.program"), 0, "{m:?}");
 }

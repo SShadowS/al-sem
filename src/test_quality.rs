@@ -436,48 +436,43 @@ fn is_unmodelled_literal(ir: &Ir, e: ExprId) -> bool {
     )
 }
 
-/// The resolved call graph the reachable count walks, per app root.
+/// The resolved call graph the reachable count walks, over the workspace's
+/// files (one app: a nested app folder's files are the root app's, as alc
+/// compiles them, ENG-256).
 pub struct CallMap<'s> {
-    /// (caller's app root, caller) -> resolved routine targets.
-    calls: HashMap<(&'s str, &'s RoutineNodeId), Vec<&'s RoutineNodeId>>,
-    /// (app root, id) -> own count summed over that root's declarations.
-    own: HashMap<(&'s str, &'s RoutineNodeId), usize>,
+    /// Caller -> resolved routine targets.
+    calls: HashMap<&'s RoutineNodeId, Vec<&'s RoutineNodeId>>,
+    /// Id -> own count summed over its workspace declarations.
+    own: HashMap<&'s RoutineNodeId, usize>,
 }
 
 impl<'s> CallMap<'s> {
-    /// `root_of`: every workspace file's app root. `own_at`: per file, the
-    /// own count of each routine with a body, by its start byte.
-    pub fn new(
-        snap: &'s LspSnapshot,
-        root_of: &'s HashMap<String, String>,
-        own_at: &HashMap<&str, HashMap<usize, usize>>,
-    ) -> Self {
-        let mut own: HashMap<(&str, &RoutineNodeId), usize> = HashMap::new();
+    /// `own_at`: per workspace file, the own count of each routine with a
+    /// body, by its start byte; a file it does not hold is not the
+    /// workspace's and is skipped.
+    pub fn new(snap: &'s LspSnapshot, own_at: &HashMap<&str, HashMap<usize, usize>>) -> Self {
+        let mut own: HashMap<&RoutineNodeId, usize> = HashMap::new();
         for (path, decls) in &snap.decls_by_file {
-            let Some(root) = root_of.get(path) else {
+            let Some(at) = own_at.get(path.as_str()) else {
                 continue;
             };
             for d in decls.iter() {
-                let n = own_at
-                    .get(path.as_str())
-                    .and_then(|m| m.get(&d.origin.byte().start))
-                    .copied()
-                    .unwrap_or(0);
-                *own.entry((root.as_str(), &d.id)).or_default() += n;
+                let n = at.get(&d.origin.byte().start).copied().unwrap_or(0);
+                *own.entry(&d.id).or_default() += n;
             }
         }
-        let mut calls: HashMap<(&str, &RoutineNodeId), Vec<&RoutineNodeId>> = HashMap::new();
+        let mut calls: HashMap<&RoutineNodeId, Vec<&RoutineNodeId>> = HashMap::new();
         for (path, edges) in &snap.edges_by_file {
-            let Some(root) = root_of.get(path) else {
+            if !own_at.contains_key(path.as_str()) {
                 continue;
-            };
+            }
             for e in edges.iter().filter(|e| {
                 matches!(
                     e.kind,
                     EdgeKind::Call | EdgeKind::Run | EdgeKind::ImplicitTrigger
                 )
             }) {
-                let targets = calls.entry((root.as_str(), &e.from)).or_default();
+                let targets = calls.entry(&e.from).or_default();
                 for t in e.targets.iter() {
                     if let LspTarget::Routine(id) = t {
                         targets.push(id);
@@ -489,15 +484,15 @@ impl<'s> CallMap<'s> {
     }
 
     /// The test's own declaration count plus the own count of every other
-    /// routine it reaches in its app root, each once.
-    pub fn reachable(&self, root: &str, test: &RoutineNodeId, own: usize) -> usize {
+    /// workspace routine it reaches, each once.
+    pub fn reachable(&self, test: &RoutineNodeId, own: usize) -> usize {
         let mut visited: HashSet<&RoutineNodeId> = HashSet::from([test]);
         let mut stack = vec![test];
         let mut total = own;
         while let Some(id) = stack.pop() {
-            for &t in self.calls.get(&(root, id)).into_iter().flatten() {
-                // Same app root only: a target with no declaration there is skipped.
-                let Some(&n) = self.own.get(&(root, t)) else {
+            for &t in self.calls.get(id).into_iter().flatten() {
+                // Workspace routines only: a target with no declaration there is skipped.
+                let Some(&n) = self.own.get(t) else {
                     continue;
                 };
                 if visited.insert(t) {

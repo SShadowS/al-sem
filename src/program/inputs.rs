@@ -30,9 +30,7 @@ use crate::app_image::{AppImage, PackageManifest, PackageState};
 use crate::dependencies::DiscoveredAppFile;
 use crate::engine::l5::snapshot_full::SnapshotInput;
 use crate::engine::perf_trace as pt;
-use crate::source_text::{
-    NestedApps, count_app_json_paths, dir_has_app_json, discover_al_files, read_al_source,
-};
+use crate::source_text::{count_app_json_paths, discover_al_files, read_al_source};
 
 #[cfg(test)]
 #[path = "../../tests/common/unreadable.rs"]
@@ -70,7 +68,8 @@ pub struct WorkspaceInputs {
     /// were the whole app. The slot keeps the `io::Error` itself (its `source()`
     /// chain), not its text; the `Arc` lets a shared set hand `anyhow` an owned error.
     pub al_walk: Result<(), Arc<std::io::Error>>,
-    /// Every `.al` file of the `NestedApps::Walk` list, sorted by `rel_posix`.
+    /// Every `.al` file of the walk (`discover_al_files`, nested app folders
+    /// included), sorted by `rel_posix`.
     pub al_files: Vec<WsFile>,
     /// `driver_version()` read once.
     pub driver_version: String,
@@ -235,9 +234,6 @@ impl ClosureEntries {
 pub struct WsFile {
     pub rel_posix: String,
     pub abs_path: PathBuf,
-    /// Under a child directory that holds its own `app.json`: the file the
-    /// `NestedApps::Skip` walk would not list.
-    pub nested_app: bool,
     /// `Err(os message)`: the slot stays so the diagnostics can warn from it.
     pub text: Result<Arc<str>, String>,
 }
@@ -247,10 +243,10 @@ pub struct WsFile {
 pub struct WorkspaceNeeds {
     /// Only what the snapshot build reads: `app.json`, the `.al` walk and texts,
     /// the closure. Set by `SnapshotBuilder::build*`, by no command. `read` then
-    /// skips the `app.json` walk, the `nested_app` checks (all `false`), the
-    /// model-instance id (`None`), `roots.config.json`, the coverage yaml and
-    /// hash rows. `app_scoped_files()` and `roots_config_loaded()` assert
-    /// `!build_only`, so an empty slot is never read as an answer.
+    /// skips the `app.json` walk, the model-instance id (`None`),
+    /// `roots.config.json`, the coverage yaml and hash rows.
+    /// `roots_config_loaded()` asserts `!build_only`, so an empty slot is never
+    /// read as an answer.
     pub build_only: bool,
     pub fingerprint_rows: bool,
 }
@@ -440,14 +436,13 @@ impl WorkspaceInputs {
             p
         };
 
-        let (al_walk, al_files) = match discover_al_files(workspace, NestedApps::Walk) {
+        let (al_walk, al_files) = match discover_al_files(workspace) {
             Ok(found) => {
-                let mut nested_dirs: HashMap<PathBuf, bool> = HashMap::new();
+                // Every file, nested app folders included: alc compiles a
+                // nested app.json folder's .al files into the root app (ENG-256).
                 let files = found
                     .into_iter()
                     .map(|f| WsFile {
-                        nested_app: !build_only
-                            && is_nested_app(workspace, &f.abs_path, &mut nested_dirs),
                         text: read_al_source(&f.abs_path)
                             .map(Arc::from)
                             .map_err(|e| e.to_string()),
@@ -524,15 +519,6 @@ impl WorkspaceInputs {
     /// The `.al` file at `rel_posix`, if the walk listed it.
     pub fn file(&self, rel_posix: &str) -> Option<&WsFile> {
         self.index.get(rel_posix).map(|&i| &self.al_files[i])
-    }
-
-    /// The files the `NestedApps::Skip` walk lists (`!nested_app`), sorted.
-    pub fn app_scoped_files(&self) -> impl Iterator<Item = &WsFile> {
-        assert!(
-            !self.build_only,
-            "WorkspaceInputs read with build_only: nested_app was not computed"
-        );
-        self.al_files.iter().filter(|f| !f.nested_app)
     }
 
     /// The root `app.json` `id`, verbatim, when it is a non-empty string.
@@ -737,22 +723,6 @@ impl WorkspaceInputs {
     }
 }
 
-/// True when a directory between `root` (exclusive) and the file holds its
-/// own `app.json`. `cache` keeps one answer per directory. Walks the real
-/// path's ancestors, never the lossy `rel_posix`, so a folder name that is not
-/// valid Unicode still names a folder that exists.
-fn is_nested_app(root: &Path, abs_path: &Path, cache: &mut HashMap<PathBuf, bool>) -> bool {
-    abs_path
-        .ancestors()
-        .skip(1) // the file itself
-        .take_while(|dir| *dir != root)
-        .any(|dir| {
-            *cache
-                .entry(dir.to_path_buf())
-                .or_insert_with(|| dir_has_app_json(dir))
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -798,8 +768,10 @@ mod tests {
         assert_eq!(t.allocs, 4);
     }
 
+    /// ENG-256: a nested app.json folder's files are the root app's (alc
+    /// compiles them into it): listed, with both app.json files counted.
     #[test]
-    fn nested_app_files_are_listed_and_flagged() {
+    fn nested_app_files_are_the_root_apps() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("app.json"), r#"{"id":"11111111-1111-1111-1111-111111111111","name":"A","publisher":"p","version":"1.0.0.0"}"#).unwrap();
         std::fs::create_dir_all(d.path().join("src")).unwrap();
@@ -808,42 +780,9 @@ mod tests {
         std::fs::write(d.path().join("sub/app.json"), "{}").unwrap();
         std::fs::write(d.path().join("sub/src/B.al"), "codeunit 50101 B { }").unwrap();
         let i = WorkspaceInputs::read(d.path(), &WorkspaceNeeds::default());
-        let all: Vec<_> = i
-            .al_files
-            .iter()
-            .map(|f| (f.rel_posix.as_str(), f.nested_app))
-            .collect();
-        assert_eq!(all, [("src/A.al", false), ("sub/src/B.al", true)]);
-        assert_eq!(
-            i.app_scoped_files()
-                .map(|f| f.rel_posix.as_str())
-                .collect::<Vec<_>>(),
-            ["src/A.al"]
-        );
+        let all: Vec<_> = i.al_files.iter().map(|f| f.rel_posix.as_str()).collect();
+        assert_eq!(all, ["src/A.al", "sub/src/B.al"]);
         assert_eq!(i.app_json_paths.len(), 2);
-    }
-
-    /// Code review CR6: a nested app under a folder whose name is not valid
-    /// Unicode is still flagged. `rel_posix` spells that folder lossily, so a
-    /// path rebuilt from it names a folder that does not exist.
-    #[test]
-    fn nested_app_under_a_non_unicode_folder_is_flagged() {
-        #[cfg(windows)]
-        let name: std::ffi::OsString =
-            std::os::windows::ffi::OsStringExt::from_wide(&[0xD800, u16::from(b'x')]);
-        #[cfg(unix)]
-        let name: std::ffi::OsString =
-            <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xffx").to_owned();
-        assert!(name.to_str().is_none(), "precondition: not valid Unicode");
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("app.json"), r#"{"id":"11111111-1111-1111-1111-111111111111","name":"A","publisher":"p","version":"1.0.0.0"}"#).unwrap();
-        let sub = d.path().join(&name);
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join("app.json"), "{}").unwrap();
-        std::fs::write(sub.join("B.al"), "codeunit 50101 B { }").unwrap();
-        let i = WorkspaceInputs::read(d.path(), &WorkspaceNeeds::default());
-        assert_eq!(i.al_files.len(), 1, "precondition: the walk lists B.al");
-        assert!(i.al_files[0].nested_app, "{}", i.al_files[0].rel_posix);
     }
 
     #[test]
@@ -862,16 +801,6 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/r0-corpus/ws-d1-multi-caller");
         let i = WorkspaceInputs::read(&root, &WorkspaceNeeds::build_only());
         assert!(i.build_only && i.model_instance_id.is_none() && i.app_json_paths.is_empty());
-        assert!(i.al_files.iter().all(|f| !f.nested_app));
-    }
-
-    #[test]
-    #[should_panic(expected = "build_only")]
-    fn build_only_set_refuses_app_scoped_reads() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/r0-corpus/ws-d1-multi-caller");
-        let _ = WorkspaceInputs::read(&root, &WorkspaceNeeds::build_only())
-            .app_scoped_files()
-            .count();
     }
 
     #[test]
@@ -933,7 +862,7 @@ mod tests {
 
     /// The workspace source from the set equals the disk walk's, file for file
     /// and hash for hash: a BOM-prefixed file (BOM dropped), a lossy (invalid
-    /// UTF-8) file and a nested-app file (listed: the `NestedApps::Walk` list).
+    /// UTF-8) file and a nested-app file (listed: the walk lists it).
     #[test]
     fn workspace_root_equals_walk_al_source() {
         use crate::snapshot::TrustTier;
@@ -1020,16 +949,30 @@ mod tests {
             p = sub.display()
         );
         assert_eq!(err, want);
-        // The diagnostics return the provider rows alone (here none: one
-        // readable `app.json` with an id), never an index row, even when
+        // The diagnostics return the provider row alone (ENG-256: the failed
+        // walk, the shared layout refusal), never an index row, even when
         // handed an objectless-file list: a failed walk parsed nothing.
         use crate::engine::gate::workspace_diagnostics::compute_workspace_diagnostics;
-        assert!(compute_workspace_diagnostics(&inputs, None).is_empty());
+        let only_the_walk = |d: Vec<crate::engine::l5::registry::Diagnostic>| {
+            d.len() == 1
+                && d[0]
+                    .message
+                    .starts_with("could not list the folder's .al files: ")
+        };
+        assert!(only_the_walk(compute_workspace_diagnostics(
+            &inputs,
+            None,
+            &[]
+        )));
         let listed = [crate::program::resolve::full::FileWithoutObject {
             rel: "locked/X.al".to_string(),
             parse_failed: false,
         }];
-        assert!(compute_workspace_diagnostics(&inputs, Some(&listed)).is_empty());
+        assert!(only_the_walk(compute_workspace_diagnostics(
+            &inputs,
+            Some(&listed),
+            &[]
+        )));
     }
 
     /// Case (a) of A1.7: a directory symlink loop at the root. Unix only: on
