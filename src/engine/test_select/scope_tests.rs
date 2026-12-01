@@ -635,3 +635,34 @@ fn a_common_git_dir_ending_in_cr_or_lf_is_read_exactly() {
         assert!(s.ignore_files.contains(&exclude), "{:?}", s.ignore_files);
     }
 }
+
+/// ENG-256: a named test app inside the workspace is skipped, said so: its
+/// files are already the workspace app's (alc compiles them into it), and
+/// taking it as a test app too counted each of its tests twice (master
+/// ead714384: "2 selected test procedures" for one `[Test]`).
+///
+/// DISCRIMINATION P4 (2026-12-01): break: the inside check never holds:
+/// fails (the nested folder is taken as test app "Prod Tests"); reverted,
+/// passes.
+#[test]
+fn a_named_test_app_inside_the_workspace_is_skipped() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("App");
+    app(&ws, PROD, "Prod", &[]);
+    app(
+        &ws.join("Test"),
+        "22222222-2222-2222-2222-222222222222",
+        "Prod Tests",
+        &[PROD],
+    );
+    al(&ws.join("Test"), "T.al", TEST_CU);
+    let s = discover(
+        &ws,
+        &ScopeRequest {
+            test_apps: Some(vec![ws.join("Test")]),
+        },
+    );
+    assert!(s.apps.is_empty(), "{:?}", s.apps);
+    assert_eq!(s.skipped.len(), 1);
+    assert_eq!(s.skipped[0].reason, SkipReason::InsideWorkspace);
+}

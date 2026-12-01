@@ -105,12 +105,6 @@ pub(crate) use crate::source_text::read_al_source;
 /// The shared root-`app.json` reader (moved to `source_text` in engine-switch S1).
 pub(crate) use crate::source_text::read_root_app_guid;
 
-/// Count `app.json` files anywhere under `workspace`, excluding the shared
-/// skip folders (`crate::source_text::SKIP_DIRS`, any case).
-pub(crate) fn count_app_json(workspace: &Path) -> usize {
-    crate::source_text::count_app_json_paths(workspace).len()
-}
-
 /// Build one fully-populated [`PRoutine`] from an IR routine (features →
 /// control-context → operation-order → capabilities), the single shared per-routine
 /// path for BOTH [`project_file`] and [`project_named_routine`] so they cannot drift.
@@ -484,14 +478,8 @@ pub fn project_workspace(workspace: &Path) -> anyhow::Result<L2Projection> {
             return Ok(empty());
         }
     };
-    let app_json_count = count_app_json(workspace);
-    if app_json_count > 1 {
-        eprintln!(
-            "fail-closed: multi-app source workspace at {} ({app_json_count} app.json files, excl. node_modules/.alpackages) — emitting empty projection",
-            workspace.display()
-        );
-        return Ok(empty());
-    }
+    // A nested app.json folder's files are the root app's (alc compiles them
+    // into it, ENG-256): the walk lists them.
 
     let files = discover_al_files(workspace)
         .map_err(|e| anyhow::anyhow!("failed to discover .al files: {e}"))?;

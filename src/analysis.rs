@@ -24,8 +24,8 @@ pub struct ProcedureMetrics {
     pub access: String,
     pub is_event_subscriber: bool,
     pub is_trigger: bool,
-    /// alsem's `stableRoutineId`; `None` without an app id, for a file in a
-    /// nested app, for Interface / ControlAddIn members, object kinds alsem
+    /// alsem's `stableRoutineId`; `None` without an app id, for Interface /
+    /// ControlAddIn members, object kinds alsem
     /// gives no id, and nameless routines. Independent of the call graph.
     pub routine_id: Option<String>,
     /// Distinct callers in the resolved call graph; `None` = no graph for
@@ -287,9 +287,12 @@ pub fn analyze_project(
     });
     let graph = snap.as_ref().map(Graph::new);
     let app_guid = crate::source_text::read_root_app_guid(project);
+    // One app per project: every file's app root is the project itself (a
+    // nested app.json folder's files are the root app's, as alc compiles
+    // them, ENG-256).
     let roots: HashMap<String, String> = files
         .iter()
-        .map(|f| (f.rel_posix.clone(), app_root(project, &f.rel_posix)))
+        .map(|f| (f.rel_posix.clone(), String::new()))
         .collect();
 
     // Big-stack pool: the complexity walk recurses (see `big_stack`'s doc).
@@ -297,11 +300,9 @@ pub fn analyze_project(
         files
             .par_iter()
             .map(|f| {
-                // A nested app's file belongs to another app: the root's
-                // guid would mint a wrong routine_id, so it gets none.
-                let guid = app_guid
-                    .as_deref()
-                    .filter(|_| roots[&f.rel_posix].is_empty());
+                // Every file is the root app's, a nested app.json folder's
+                // too: alc compiles them into it (ENG-256).
+                let guid = app_guid.as_deref();
                 file_metrics(
                     &f.rel_posix,
                     &f.abs_path,
@@ -341,23 +342,6 @@ pub fn analyze_project(
         summary,
         test_quality: TestQuality::new(tests),
     })
-}
-
-/// The app root of the file at `rel_posix`: the deepest folder below `project`
-/// that holds its own `app.json` (a nested app; `discover_al_files` walks into
-/// those), as a `/`-separated relative path, else `""` (the project itself).
-fn app_root(project: &Path, rel_posix: &str) -> String {
-    let mut dir = project.to_path_buf();
-    let mut folders: Vec<&str> = rel_posix.split('/').collect();
-    folders.pop(); // the file name
-    let mut root_len = 0;
-    for (i, folder) in folders.iter().enumerate() {
-        dir.push(folder);
-        if dir.join("app.json").is_file() {
-            root_len = i + 1;
-        }
-    }
-    folders[..root_len].join("/")
 }
 
 /// With a call graph, every test's reachable count. A test the graph does not

@@ -1,8 +1,8 @@
 //! `--strict` on `events fanout`, `events chains` and `policy check` (#160 Task 26
 //! review, minor 7): the strict gate moved into `events_view` and policy's
 //! `View` path, so these pin it. The error workspace is `cli_diff_strict`'s: a
-//! clean app plus a nested `sub/app.json`, which yields the `multi-app source
-//! workspace unsupported` error diagnostic while the root app still loads.
+//! clean app plus a second `table 50100` in `sub/`, which yields the
+//! duplicate-object error diagnostic (ENG-256) while the root app still loads.
 //!
 //! Each case first runs WITHOUT `--strict` (the precondition: exit 0, the error
 //! line is printed), then with it: exit 1, no output text, and stderr is exactly
@@ -20,16 +20,14 @@ use al_sem::engine::gate::policy::pipeline::{
 use al_sem::engine::l5::event_flow::Scope;
 use al_sem::program::inputs::{RequestInputs, WorkspaceInputs};
 
-use crate::cli_diff_strict::{MULTI_APP_ERROR, error_ws};
+use crate::cli_diff_strict::{STRICT_ERROR, error_ws};
 
-/// The one multi-app error line `workspace_diagnostics` prints for `ws`.
-fn expected_lines(ws: &Path) -> Vec<String> {
-    let mut paths = [ws.join("app.json"), ws.join("sub").join("app.json")]
-        .map(|p| p.to_string_lossy().into_owned());
-    paths.sort();
+/// The one duplicate-object error line `workspace_diagnostics` prints.
+fn expected_lines(_ws: &Path) -> Vec<String> {
     vec![format!(
-        "{MULTI_APP_ERROR} — al-sem analyzes one app project per run; point workspaceRoot at the app root. Found 2 app.json files: {}",
-        paths.join(", ")
+        "{STRICT_ERROR} (src/customer.al, sub/Dup.al): alc refuses this (AL0264), and \
+         al-sem's answers about it are unreliable until one declaration is removed or \
+         renumbered"
     )]
 }
 

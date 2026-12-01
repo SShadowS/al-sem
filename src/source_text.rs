@@ -38,15 +38,13 @@ pub fn has_al_extension(path: &Path) -> bool {
 }
 
 /// What the walk does at a folder (below the root) that holds its own
-/// `app.json`: a separate AL project.
+/// `app.json`. One rule, alc's: it walks in, because alc compiles that
+/// folder's `.al` files into the root app (ENG-256, probed with alc
+/// 18.0.41). Pinned by `program_calls::tests::nested_app_json_folder_is_the_root_apps`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NestedApps {
-    /// Walk into it (the program engine's snapshot and L2's projection).
+    /// Walk into it: its files are the root app's.
     Walk,
-    /// Stop there (L3's app-scoped discovery). This difference from the
-    /// program engine is deliberate and pinned by
-    /// `program_calls::tests::nested_app_json_folder_is_program_only`.
-    Skip,
 }
 
 /// One workspace `.al` file.
@@ -148,15 +146,12 @@ fn os_bytes(s: &OsStr) -> Vec<u8> {
 /// A walk error (an unreadable folder, a link loop) fails the walk: a
 /// partial file list would be analyzed as if it were the whole app. A
 /// dangling link is skipped: there is no content behind it to lose.
-pub fn discover_al_files(root: &Path, nested: NestedApps) -> std::io::Result<Vec<AlFile>> {
+pub fn discover_al_files(root: &Path, _nested: NestedApps) -> std::io::Result<Vec<AlFile>> {
     let walker = walkdir::WalkDir::new(root)
         .follow_links(true)
         .into_iter()
         .filter_entry(|e| {
-            e.depth() == 0
-                || !e.file_type().is_dir()
-                || !(is_skipped_dir_name(e.file_name())
-                    || (nested == NestedApps::Skip && dir_has_app_json(e.path())))
+            e.depth() == 0 || !e.file_type().is_dir() || !is_skipped_dir_name(e.file_name())
         });
     let mut files = Vec::new();
     for entry in walker {
@@ -185,16 +180,6 @@ pub fn discover_al_files(root: &Path, nested: NestedApps) -> std::io::Result<Vec
     }
     files.sort_by(|a, b| a.rel_posix.cmp(&b.rel_posix));
     Ok(files)
-}
-
-/// True when `dir` directly holds an `app.json` file (any case).
-pub(crate) fn dir_has_app_json(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries.flatten().any(|e| {
-            e.file_name().eq_ignore_ascii_case("app.json")
-                && e.file_type().is_ok_and(|t| t.is_file())
-        })
-    })
 }
 
 /// Decode `.al` source bytes: drop a leading UTF-8 BOM, then UTF-8 (lossy).

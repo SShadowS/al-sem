@@ -34,6 +34,9 @@ use crate::program::inputs::WorkspaceInputs;
 /// `files_without_object` is the program build's list of workspace files that
 /// parsed to no object (`FreshCoverage::files_without_object`); `None` when the
 /// build failed, which then emits no index row (#160 §4.2.4: no fallback parse).
+/// `duplicate_objects` (`FreshCoverage::duplicate_objects`, empty when the
+/// build failed): each (kind, id) declared in several files is an error row
+/// (ENG-256; alc refuses them, and the program would merge them quietly).
 ///
 /// Engine-never-throws: any read/IO failure degrades to fewer diagnostics, never
 /// a panic. Returns an empty vec for a clean sound workspace with objects in every
@@ -42,63 +45,32 @@ use crate::program::inputs::WorkspaceInputs;
 pub fn compute_workspace_diagnostics(
     inputs: &WorkspaceInputs,
     files_without_object: Option<&[crate::program::resolve::full::FileWithoutObject]>,
+    duplicate_objects: &[crate::program::resolve::full::DuplicateObject],
 ) -> Vec<Diagnostic> {
     assert!(
         !inputs.build_only,
-        "WorkspaceInputs read with build_only: the app.json list and nested flags were not read"
+        "WorkspaceInputs read with build_only: the app.json list was not read"
     );
-    let workspace = inputs.workspace.as_path();
     let mut out: Vec<Diagnostic> = Vec::new();
 
     // --- 1. PROVIDER diagnostics (remapped to "discover") ----------------------
-    // Mirror `WorkspaceProvider.collect`'s fail-closed layout detection EXACTLY:
-    //   isMultiApp = (count app.json > 1);  appGuid = readable root id (non-empty).
-    let app_json_paths = &inputs.app_json_paths;
-    let is_multi_app = app_json_paths.len() > 1;
-
-    // `readable` is true iff the file parsed as JSON (al-sem sets
-    // `rootAppJsonReadable = true` AFTER `JSON.parse`).
-    let root_app_json_readable = matches!(inputs.app_json_value, Some(Ok(_)));
-    let app_guid = inputs.app_id();
-
-    if is_multi_app || app_guid.is_none() {
-        if is_multi_app {
-            // al-sem: `appJsonPaths.slice().sort().join(", ")` over ABSOLUTE paths.
-            let mut sorted: Vec<String> = app_json_paths
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect();
-            sorted.sort();
-            let found_list = sorted.join(", ");
-            out.push(Diagnostic {
-                severity: "error".to_string(),
-                stage: "discover".to_string(),
-                message: format!(
-                    "multi-app source workspace unsupported — al-sem analyzes one app project per run; point workspaceRoot at the app root. Found {} app.json files: {found_list}",
-                    app_json_paths.len()
-                ),
-            });
-        }
-        if app_guid.is_none() {
-            let root = workspace.to_string_lossy();
-            let message = if root_app_json_readable {
-                format!(
-                    "root app.json at {root} has no string `id` — cannot assign object identity; emitting no source units (fail-closed)"
-                )
-            } else {
-                format!(
-                    "no readable root app.json with an `id` at {root} — cannot assign object identity; emitting no source units (fail-closed)"
-                )
-            };
-            out.push(Diagnostic {
-                severity: "error".to_string(),
-                stage: "discover".to_string(),
-                message,
-            });
-        }
-        // Fail-closed: the provider returns NO units, so `buildSemanticIndex` runs
-        // over an empty unit list and produces NO index diagnostics. Done.
+    // No root app to analyze (ENG-256): the one refusal every command prints;
+    // no source unit, so no index diagnostics follow.
+    if let Some(message) = workspace_layout_error(inputs) {
+        out.push(Diagnostic {
+            severity: "error".to_string(),
+            stage: "discover".to_string(),
+            message,
+        });
         return out;
+    }
+    // A root app with nested app.json folders: their files are the root app's.
+    if let Some(message) = nested_apps_note(inputs) {
+        out.push(Diagnostic {
+            severity: "info".to_string(),
+            stage: "discover".to_string(),
+            message,
+        });
     }
 
     // --- 1b. PROVIDER per-file read warnings ------------------------------------
@@ -154,6 +126,93 @@ pub fn compute_workspace_diagnostics(
             }
         });
     }
+    // ENG-256: a (kind, id) declared twice is never resolved by a quiet pick.
+    for d in duplicate_objects {
+        out.push(Diagnostic {
+            severity: "error".to_string(),
+            stage: "index".to_string(),
+            message: format!(
+                "{} {} is declared in {} files ({}): alc refuses this (AL0264), and al-sem's \
+                 answers about it are unreliable until one declaration is removed or renumbered",
+                d.kind,
+                d.id,
+                d.files.len(),
+                d.files.join(", ")
+            ),
+        });
+    }
 
     out
+}
+
+/// The folders below the workspace holding an `app.json` (not the root's
+/// own), relative and `/`-separated, sorted.
+fn app_folders_below(inputs: &WorkspaceInputs) -> Vec<String> {
+    let mut found: Vec<String> = inputs
+        .app_json_paths
+        .iter()
+        .filter_map(|p| p.parent()?.strip_prefix(&inputs.workspace).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .map(|rel| {
+            rel.components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// ENG-256: why `inputs`' workspace has no root app to analyze, or `None`.
+/// The one refusal every command, the LSP and analyze print: no readable root
+/// `app.json`, a root `app.json` with no string `id`, or an `.al` walk that
+/// failed. It names the app folders found below and how to pick one. It names
+/// no path for the folder itself (the caller typed it): two spellings of one
+/// folder, which a batch reads once, give the same text.
+pub fn workspace_layout_error(inputs: &WorkspaceInputs) -> Option<String> {
+    if inputs.app_id().is_some() {
+        return inputs
+            .al_walk
+            .as_ref()
+            .err()
+            .map(|e| format!("could not list the folder's .al files: {e}"));
+    }
+    let what = match &inputs.app_json_value {
+        Some(Ok(_)) => {
+            "the folder's app.json has no string `id`, which al-sem needs to identify the app"
+                .to_string()
+        }
+        Some(Err(e)) => format!("the folder's app.json could not be parsed ({e})"),
+        None => "the folder holds no readable app.json of its own".to_string(),
+    };
+    let below = app_folders_below(inputs);
+    Some(match below.len() {
+        0 => format!("{what}; run al-sem on an AL app's folder (the one holding its app.json)"),
+        1 => format!(
+            "{what}; it holds one app folder below it: {}. Run al-sem on that folder",
+            below[0]
+        ),
+        n => format!(
+            "{what}; it holds {n} app folders below it: {}. al-sem analyzes one app per run: \
+             run it on one of them (for one app's tests against another: \
+             `alsem tests <app folder> --test-app <test app folder>`)",
+            below.join(", ")
+        ),
+    })
+}
+
+/// ENG-256: a root app holding nested `app.json` folders. alc compiles their
+/// `.al` files into the root app, so the model holds them as the root app's;
+/// the nested apps' own `app.json` (its id and dependencies) is not read.
+pub fn nested_apps_note(inputs: &WorkspaceInputs) -> Option<String> {
+    inputs.app_id()?;
+    let below = app_folders_below(inputs);
+    (!below.is_empty()).then(|| {
+        format!(
+            "nested app folder(s) {}: their .al files are compiled into this app, as alc \
+             compiles them, and analyzed as its own; their app.json (id, dependencies) is not read",
+            below.join(", ")
+        )
+    })
 }

@@ -661,10 +661,10 @@ fn unusable_app_json_warning_names_the_builder_reason() {
     );
 }
 
-// ── A nested app's files get no routine_id (the root guid is not theirs) ──
+// ── A nested app's files are the root app's (ENG-256: alc compiles them in) ──
 
 #[test]
-fn nested_app_files_get_no_routine_id() {
+fn nested_app_files_get_the_root_apps_routine_id() {
     let ws = tempfile::tempdir().expect("workspace");
     let app = |guid: &str, name: &str| {
         format!(
@@ -706,9 +706,12 @@ fn nested_app_files_get_no_routine_id() {
         ),
         "a root-app file keeps its routine_id: {root}"
     );
-    assert_eq!(
-        field(nested, "routine_id"),
-        &Value::Null,
-        "a nested-app file must not get an id minted with the root's guid: {nested}"
+    // ENG-256: alc compiles a nested app.json folder's files into the root
+    // app, so they are the root app's routines, with the root's guid.
+    assert!(
+        field(nested, "routine_id").as_str().is_some_and(
+            |id| id.starts_with("15900000-0000-4000-8000-0000000000aa:Codeunit:50101#")
+        ),
+        "a nested-app file is the root app's: {nested}"
     );
 }

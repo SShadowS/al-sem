@@ -927,7 +927,9 @@ fn digest_of(ws: &Path) -> (i32, String, String) {
     ])
 }
 
-const NO_ID: &str = "could not compute modelInstanceId";
+/// ENG-256: the shared layout refusal for an id-less `app.json` (was "could
+/// not compute modelInstanceId").
+const NO_ID: &str = "the folder's app.json has no string `id`";
 
 /// #73: `graph` applies the gate's identity rule — an `app.json` whose `id` is
 /// missing, empty or not a string is rejected, not exported with an empty id.
@@ -982,15 +984,20 @@ fn graph_and_digest_agree_on_workspace_identity() {
     }
 }
 
-/// #73: a missing or unparseable `app.json` fails in the build first and keeps
-/// its existing error; the id check never sees it.
+/// #73, ENG-256: a missing or unparseable `app.json` gets the shared layout
+/// refusal, which says which (the parse error kept), never the id message.
+/// Until ENG-256 graph built first and said "snapshot build failed: read" /
+/// "… parse".
 #[test]
 fn graph_keeps_its_errors_for_a_missing_or_unparseable_app_json() {
     for (app_json, want) in [
-        (None, "al-sem graph: snapshot build failed: read"),
+        (
+            None,
+            "al-sem graph: the folder holds no readable app.json of its own",
+        ),
         (
             Some("not json"),
-            "al-sem graph: snapshot build failed: parse",
+            "al-sem graph: the folder's app.json could not be parsed (",
         ),
     ] {
         let ws = d8_copy(app_json);

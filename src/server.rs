@@ -275,6 +275,8 @@ impl RootState {
                              there; other configured roots are unaffected.",
                             self.root.display()
                         );
+                        // ENG-256: tell the user, never only the log.
+                        (self.build.sink)(root_failure_message(&self.root, &reason));
                         None
                     }
                 }
@@ -292,6 +294,23 @@ impl RootState {
     fn into_built(self) -> Option<ServerState> {
         self.state.into_inner().flatten()
     }
+}
+
+/// The `window/showMessage` (Error) a root whose build failed sends once
+/// (ENG-256): the shared layout refusal every command prints when the root
+/// is no app folder, else the build's own reason, and what to open instead.
+fn root_failure_message(root: &Path, reason: &str) -> Message {
+    let inputs = al_sem::program::inputs::WorkspaceInputs::read(root, &Default::default());
+    let why = al_sem::engine::gate::workspace_diagnostics::workspace_layout_error(&inputs)
+        .unwrap_or_else(|| format!("{}: {reason}", root.display()));
+    let params = lsp_types::ShowMessageParams {
+        typ: lsp_types::MessageType::ERROR,
+        message: format!(
+            "al-call-hierarchy: no call hierarchy for this folder: {why}. \
+             Open an AL app's folder (the one holding its app.json)."
+        ),
+    };
+    Message::Notification(Notification::new("window/showMessage".to_string(), params))
 }
 
 /// A sender for a root's file watcher that forwards every event to the
@@ -1401,6 +1420,56 @@ mod tests {
             engines: None,
             build_hook: None,
         }
+    }
+
+    /// ENG-256: a root that is a parent of two app folders (no app.json of
+    /// its own) fails to build and tells the client once, with an Error
+    /// `window/showMessage` carrying the shared layout refusal; before, only
+    /// the server log said so and every request answered empty.
+    ///
+    /// DISCRIMINATION P5 (2026-12-01): break: the message is built but not
+    /// sent: fails (no showMessage, `[]`); reverted, passes.
+    #[test]
+    fn a_parent_folder_root_tells_the_client_why() {
+        let dir = tempfile::tempdir().unwrap();
+        for (app, id) in [("App", "1"), ("Test", "2")] {
+            std::fs::create_dir_all(dir.path().join(app)).unwrap();
+            std::fs::write(
+                dir.path().join(app).join("app.json"),
+                format!(
+                    r#"{{"id":"25600000-0000-4000-8000-00000000000{id}","name":"{app}","publisher":"P","version":"1.0.0.0"}}"#
+                ),
+            )
+            .unwrap();
+        }
+        let (server_conn, client_conn) = Connection::memory();
+        let sink = message_sink(&server_conn);
+        let root = RootState {
+            root: crate::protocol::normalize_path(dir.path()),
+            state: OnceCell::new(),
+            build: test_build(&sink, false),
+        };
+        assert!(root.state().is_none(), "precondition: the build fails");
+        let shown: Vec<lsp_types::ShowMessageParams> = client_conn
+            .receiver
+            .try_iter()
+            .filter_map(|m| match m {
+                Message::Notification(n) if n.method == "window/showMessage" => {
+                    serde_json::from_value(n.params).ok()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].typ, lsp_types::MessageType::ERROR);
+        assert!(
+            shown[0]
+                .message
+                .contains("2 app folders below it: App, Test")
+                && shown[0].message.contains("Open an AL app's folder"),
+            "{}",
+            shown[0].message
+        );
     }
 
     /// T5: `build_server_state` on the fixture workspace with `--l4-host` on

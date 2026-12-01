@@ -4445,6 +4445,21 @@ pub struct FreshCoverage {
     /// left no object readable, so its code is missing: a warning, not the info
     /// row).
     pub files_without_object: Vec<FileWithoutObject>,
+    /// ENG-256: the workspace objects declared more than once with one kind
+    /// and id (alc refuses them, AL0264). The program keeps one of each and
+    /// would merge their routines quietly, so the diagnostics name them.
+    pub duplicate_objects: Vec<DuplicateObject>,
+}
+
+/// One workspace (kind, id) declared in several files (see
+/// [`FreshCoverage::duplicate_objects`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateObject {
+    pub kind: String,
+    pub id: i64,
+    /// Every declaring file, by `rel_posix`, sorted (a file twice when it
+    /// declares the object twice).
+    pub files: Vec<String>,
 }
 
 /// One workspace file whose parse declared no object (see
@@ -4916,8 +4931,36 @@ pub fn reduce_fresh_coverage(
         })
         .collect();
     files_without_object.sort_by(|a, b| a.rel.cmp(&b.rel));
+    let duplicate_objects = {
+        let mut by_key: std::collections::BTreeMap<(String, i64), Vec<String>> =
+            std::collections::BTreeMap::new();
+        for f in ctx
+            .parsed()
+            .iter()
+            .filter(|u| u.app == ctx.snap.workspace_app)
+            .flat_map(|u| &u.files)
+        {
+            for o in &f.file.objects {
+                if let Some(id) = o.id {
+                    by_key
+                        .entry((format!("{:?}", o.kind), id))
+                        .or_default()
+                        .push(f.virtual_path.clone());
+                }
+            }
+        }
+        by_key
+            .into_iter()
+            .filter(|(_, files)| files.len() > 1)
+            .map(|((kind, id), mut files)| {
+                files.sort();
+                DuplicateObject { kind, id, files }
+            })
+            .collect()
+    };
     FreshCoverage {
         files_without_object,
+        duplicate_objects,
         unbound_subscriptions,
         unknown: report.primary_histogram.unknown,
         coverage_holds: coverage_holds(&report.coverage),

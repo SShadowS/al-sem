@@ -568,8 +568,9 @@ fn preset_member_of_another_concern_is_hidden_and_counted() {
     );
 }
 
-/// No model (fail-closed workspace): every format says "focus requested,
-/// analysis unavailable", never a count.
+/// No model (an app whose only `.al` file declares no object, so the model
+/// assembles to nothing; an id-less app.json is refused since ENG-256): every
+/// format says "focus requested, analysis unavailable", never a count.
 ///
 /// Mutation (2026-11-20): `empty_output_result`'s focus statement forced to `None`
 /// (`.filter(|_| false)`) -> the JSON's `summary.hidden` was `Null` (red);
@@ -579,10 +580,10 @@ fn no_model_says_analysis_unavailable_in_every_format() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("app.json"),
-        r#"{"name":"Fail Closed","publisher":"p","version":"1.0.0.0"}"#,
+        r#"{"id":"16800000-0000-4000-8000-000000000001","name":"No Model","publisher":"p","version":"1.0.0.0"}"#,
     )
     .unwrap();
-    std::fs::write(dir.path().join("Foo.al"), "codeunit 50100 Foo { }").unwrap();
+    std::fs::write(dir.path().join("Foo.al"), "// only a comment\n").unwrap();
     let ws = dir.path();
     let line = "--focus behaviour: focus requested, analysis unavailable";
 

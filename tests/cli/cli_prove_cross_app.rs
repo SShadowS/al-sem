@@ -863,10 +863,10 @@ fn no_app_json_keeps_its_error_prove() {
             a.extend_from_slice(extra);
             let (_, err, code) = alsem(&a);
             assert_eq!(code, 1, "{a:?}");
-            assert_eq!(
-                err.trim_end(),
-                "prove: could not compute modelInstanceId",
-                "{a:?}"
+            // ENG-256: the shared layout refusal.
+            assert!(
+                err.starts_with("prove: the folder holds no readable app.json of its own"),
+                "{a:?}: {err}"
             );
         }
     }

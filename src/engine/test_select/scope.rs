@@ -161,6 +161,10 @@ pub enum SkipReason {
     NotADependent,
     /// A named folder that is no app (no readable `app.json`), with the reason.
     Unreadable(String),
+    /// A named app inside the workspace (ENG-256): its files are already the
+    /// workspace app's (alc compiles a nested app.json folder into it), so
+    /// taking it as a test app too would count its tests twice.
+    InsideWorkspace,
 }
 
 impl SkipReason {
@@ -171,6 +175,7 @@ impl SkipReason {
             SkipReason::NoTestCodeunit => "no-test-codeunit",
             SkipReason::NotADependent => "not-a-dependent",
             SkipReason::Unreadable(_) => "unreadable",
+            SkipReason::InsideWorkspace => "inside-workspace",
         }
     }
 
@@ -182,6 +187,10 @@ impl SkipReason {
             SkipReason::NoTestCodeunit => "depends on the workspace, no test codeunit".into(),
             SkipReason::NotADependent => "does not depend on the workspace app".into(),
             SkipReason::Unreadable(e) => format!("unreadable: {e}"),
+            SkipReason::InsideWorkspace => "inside the workspace: its files are already the \
+                 workspace app's (alc compiles them into it), counted with the workspace's own \
+                 tests"
+                .into(),
         }
     }
 }
@@ -319,6 +328,17 @@ pub fn discover(workspace: &Path, req: &ScopeRequest) -> Scope {
             } else {
                 workspace.join(root)
             };
+            // Canonical, so `<ws>/../Test` is a sibling, not inside.
+            let abs = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let (r, w) = (abs(&root), abs(workspace));
+            if r != w && r.starts_with(&w) {
+                scope.skipped.push(Skipped {
+                    root,
+                    name: String::new(),
+                    reason: SkipReason::InsideWorkspace,
+                });
+                continue;
+            }
             classify_named(&mut scope, &root, origin);
         }
         return scope;

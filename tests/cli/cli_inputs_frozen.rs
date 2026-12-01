@@ -241,9 +241,9 @@ fn objectless_file_removed_after_read() {
     assert_eq!(analyze_json(&inputs), untouched);
 }
 
-/// Spec §8.2 `inputs::app_json_paths_edit_after_read`: the multi-app check
-/// reads the `app.json` list of the set, so a nested `app.json` written after
-/// the read adds no multi-app error.
+/// Spec §8.2 `inputs::app_json_paths_edit_after_read`: the nested-app note
+/// (ENG-256; the multi-app error before) reads the `app.json` list of the set,
+/// so a nested `app.json` written after the read adds no note.
 #[test]
 fn app_json_paths_edit_after_read() {
     let d = tempfile::tempdir().unwrap();
@@ -257,7 +257,7 @@ fn app_json_paths_edit_after_read() {
             .iter()
             .any(|x| x["message"]
                 .as_str()
-                .is_some_and(|m| m.starts_with("multi-app source workspace unsupported"))),
+                .is_some_and(|m| m.starts_with("nested app folder(s) sub:"))),
         "precondition: a fresh read sees the second app.json"
     );
     assert_eq!(analyze_json(&inputs), untouched);
@@ -485,10 +485,18 @@ fn update_baseline_applies_the_set_just_written() {
 /// captured (`inputs.driver_version`, §4.2.1), never a second environment read.
 /// The precondition is stated by assignment: the set's version differs from any
 /// version the environment could give. Both JSON paths: findings (a model) and
-/// the empty output (no `app.json`, so no model instance id).
+/// the empty output (an app whose only `.al` file declares no object: the
+/// model assembles to nothing; a folder with no `app.json` is refused since
+/// ENG-256).
 #[test]
 fn analyze_json_reports_the_captured_driver_version() {
     let empty = tempfile::tempdir().unwrap();
+    std::fs::write(
+        empty.path().join("app.json"),
+        r#"{"id":"11111111-1111-1111-1111-111111111111","name":"A","publisher":"p","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(empty.path().join("Empty.al"), "// only a comment\n").unwrap();
     for (case, ws) in [
         ("findings", r0("ws-d1-multi-caller")),
         ("empty", empty.path().to_path_buf()),

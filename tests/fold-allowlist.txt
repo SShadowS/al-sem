@@ -73,7 +73,7 @@
 1 src/engine/resident/budget.rs
 1 src/engine/result_header.rs
 2 src/engine/root_classification.rs
-5 src/engine/snapshot.rs
+3 src/engine/snapshot.rs
 5 src/engine/source_excerpt.rs
 4 src/engine/test_select/scope.rs
 3 src/engine/test_select/select.rs

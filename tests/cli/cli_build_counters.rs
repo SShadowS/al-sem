@@ -840,10 +840,14 @@ fn diff_failed_old_side_builds_no_new_side() {
     let new = ws_a();
     let (out, m) = spawn_traced(&["diff", old, &new, "--format", "json"], &[]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
+    // ENG-256: the shared layout refusal (was "could not compute
+    // modelInstanceId for workspace '<old>'").
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
         format!(
-            "failed to load snapshot: could not compute modelInstanceId for workspace '{old}'\n"
+            "failed to load snapshot: workspace '{old}': the folder's app.json has no string \
+             `id`, which al-sem needs to identify the app; run al-sem on an AL app's folder (the \
+             one holding its app.json)\n"
         )
     );
     assert_eq!(count(&m, "build.program"), 0, "{m:?}");
@@ -1978,11 +1982,11 @@ fn digest_build_failed_row_carries_the_build_error() {
     );
 }
 
-/// Spec §4.4.5 row 1 (A2.7): no id, one `Workspace` build, and the warning
-/// text captured from the binary before step 2 (Windows: the sharing
-/// violation's OS text). The text is the same under both profiles (the
-/// snapshot fails first), so the profile is pinned by the trace: a `CrossApp`
-/// build opens `crossapp.program_build_full`.
+/// Spec §4.4.5 row 1 (A2.7), ENG-256: no id (with an unreadable `.al` file
+/// beside it) is refused before any build, with the shared layout message,
+/// exit 2. Until ENG-256 it ran one single-app build for a coverage warning
+/// ("coverage could not be verified: snapshot build failed: …") and printed
+/// an empty report with exit 0.
 #[test]
 fn run_no_id_row_runs_one_build_and_keeps_the_text() {
     let Some((d, _g)) = unreadable_ws(r#"{"name":"A","publisher":"p","version":"1.0.0.0"}"#) else {
@@ -1995,39 +1999,14 @@ fn run_no_id_row_runs_one_build_and_keeps_the_text() {
         &[],
     );
     let m = last_counters(&events);
-    assert_eq!(count(&m, "build.program"), 1, "{m:?}");
-    assert!(
-        !events
-            .iter()
-            .any(|e| e.get("name").and_then(Value::as_str) == Some("crossapp.program_build_full")),
-        "the no-id row builds under the single-app profile"
-    );
+    assert_eq!(count(&m, "build.program"), 0, "{m:?}");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
     let err = String::from_utf8_lossy(&out.stderr);
-    let warning: Vec<&str> = err
-        .lines()
-        .filter(|l| l.starts_with("al-sem: warning: "))
-        .collect();
-    // Captured from the binary at 77577a4b, before this classification
-    // change (Windows).
-    let prefix = format!(
-        "al-sem: warning: coverage could not be verified: snapshot build failed: \
-         workspace source provider: reading source {}: ",
-        d.path().join("A.al").display()
-    );
-    #[cfg(windows)]
-    assert_eq!(
-        warning,
-        [format!(
-            "{prefix}The process cannot access the file because it is being used by \
-             another process. (os error 32)"
-        )],
-        "stderr: {err}"
-    );
-    // Linux: captured in WSL at 8e8d2c9f (final panel P1-2).
-    #[cfg(unix)]
-    assert_eq!(
-        warning,
-        [format!("{prefix}Permission denied (os error 13)")],
+    assert!(
+        err.starts_with(
+            "al-sem: analysis failure — the folder's app.json has no string `id`, which al-sem \
+             needs to identify the app"
+        ),
         "stderr: {err}"
     );
 }

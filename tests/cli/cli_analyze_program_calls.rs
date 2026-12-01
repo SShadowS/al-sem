@@ -117,22 +117,23 @@ fn analyze_matches_the_detectors_over_the_program_model_on_r0_fixtures() {
     }
 }
 
-/// An unreadable workspace still gives the could-not-verify output (Ok), not
-/// an error: the program build fails with the L3 assembly, and the error is
-/// only raised when L3 assembles but the program build does not.
+/// A missing workspace is refused with the shared layout message (ENG-256),
+/// an analysis failure (exit 2). Until ENG-256 it gave the could-not-verify
+/// empty output (Ok), a report a CI job read as clean.
 #[test]
-fn analyze_of_a_missing_workspace_is_still_could_not_verify() {
+fn analyze_of_a_missing_workspace_is_refused() {
     let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/r0-corpus/__t7_no_such_ws__");
     assert!(!ws.exists());
+    let e = run_analyze_with_exit(
+        &args(&ws).read_inputs(),
+        &args(&ws).read_request(),
+        &args(&ws),
+        "test",
+    )
+    .expect_err("a missing workspace is refused");
     assert!(
-        run_analyze_with_exit(
-            &args(&ws).read_inputs(),
-            &args(&ws).read_request(),
-            &args(&ws),
-            "test"
-        )
-        .is_ok(),
-        "a missing workspace is empty output, not an error"
+        e.starts_with("analysis failure — ") && e.contains("holds no readable app.json"),
+        "{e}"
     );
 }
 

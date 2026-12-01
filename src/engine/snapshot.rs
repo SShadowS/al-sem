@@ -298,39 +298,6 @@ fn read_root_app_guid(workspace: &Path) -> Option<String> {
     }
 }
 
-/// Count `app.json` files anywhere under `workspace`, EXCLUDING dirs named
-/// `node_modules` and `.alpackages` (case-insensitive). Mirrors al-sem's
-/// `WorkspaceProvider.collect` layout check: `walk` skips `SKIP_DIR_EXACT`
-/// (`node_modules`, `.alpackages`) and counts every remaining file whose basename
-/// lowercases to `app.json`. More than one ⇒ multi-app source tree (unsound).
-fn count_app_json(workspace: &Path) -> usize {
-    let mut count = 0usize;
-    let mut stack = vec![workspace.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(ftype) = entry.file_type() else {
-                continue;
-            };
-            if ftype.is_dir() {
-                let dname_lc = entry.file_name().to_string_lossy().to_lowercase();
-                // Mirror al-sem SKIP_DIR_EXACT (node_modules / .alpackages).
-                if dname_lc == "node_modules" || dname_lc == ".alpackages" {
-                    continue;
-                }
-                stack.push(entry.path());
-            } else if ftype.is_file()
-                && entry.file_name().to_string_lossy().to_lowercase() == "app.json"
-            {
-                count += 1;
-            }
-        }
-    }
-    count
-}
-
 /// Build the identity-subset snapshot for a workspace directory.
 ///
 /// Errors (non-throwing-contract note): this is a CLI helper, so a missing /
@@ -343,13 +310,9 @@ pub fn snapshot_workspace(workspace: &Path) -> anyhow::Result<IdentitySnapshot> 
     }
 
     // --- fail-closed layout detection (identity soundness, al-sem GAP 2) -------
-    // A sound workspace is exactly ONE AL app: a readable root app.json with a
-    // non-empty string `id`, plus deps under skipped dirs. Anything else mints
-    // colliding object identities (one appGuid stamped onto files belonging to
-    // distinct apps), so al-sem's WorkspaceProvider.collect emits NO source units.
-    // We mirror that: an unsound layout yields an EMPTY identity snapshot.
-    //   (a) no readable <root>/app.json with a string `id`, OR
-    //   (b) MORE THAN ONE app.json under <root> (excl. node_modules/.alpackages).
+    // The workspace is ONE AL app: a readable root app.json with a non-empty
+    // string `id`. Without it the snapshot is EMPTY. A nested app.json folder's
+    // files are the root app's: alc compiles them into it (ENG-256).
     let app_guid = match read_root_app_guid(workspace) {
         Some(g) => g,
         None => {
@@ -363,17 +326,6 @@ pub fn snapshot_workspace(workspace: &Path) -> anyhow::Result<IdentitySnapshot> 
             });
         }
     };
-    let app_json_count = count_app_json(workspace);
-    if app_json_count > 1 {
-        eprintln!(
-            "fail-closed: multi-app source workspace at {} ({app_json_count} app.json files, excl. node_modules/.alpackages) — emitting empty snapshot",
-            workspace.display()
-        );
-        return Ok(IdentitySnapshot {
-            objects: Vec::new(),
-            routines: Vec::new(),
-        });
-    }
 
     let files = discover_al_files(workspace)
         .map_err(|e| anyhow::anyhow!("failed to discover .al files: {e}"))?;
@@ -450,26 +402,6 @@ mod tests {
         // Valid non-empty `id` → verbatim.
         std::fs::write(tmp.join("app.json"), "{\"id\":\"ABC-123\"}").unwrap();
         assert_eq!(read_root_app_guid(&tmp), Some("ABC-123".to_string()));
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// Layout count: `count_app_json` counts app.json anywhere under the root but
-    /// skips `node_modules` and `.alpackages` (mirrors al-sem SKIP_DIR_EXACT). A
-    /// two-app tree (`a/app.json` + `b/app.json`) counts 2 ⇒ multi-app (unsound).
-    #[test]
-    fn count_app_json_skips_node_modules_and_alpackages() {
-        let tmp = std::env::temp_dir().join(format!("alch-r0-countapp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("a")).unwrap();
-        std::fs::create_dir_all(tmp.join("b")).unwrap();
-        std::fs::create_dir_all(tmp.join(".alpackages")).unwrap();
-        std::fs::create_dir_all(tmp.join("node_modules").join("pkg")).unwrap();
-        std::fs::write(tmp.join("a").join("app.json"), "{\"id\":\"a\"}").unwrap();
-        std::fs::write(tmp.join("b").join("app.json"), "{\"id\":\"b\"}").unwrap();
-        // These two must NOT be counted (under skipped dirs).
-        std::fs::write(tmp.join(".alpackages").join("app.json"), "{}").unwrap();
-        std::fs::write(tmp.join("node_modules").join("pkg").join("app.json"), "{}").unwrap();
-        assert_eq!(count_app_json(&tmp), 2);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

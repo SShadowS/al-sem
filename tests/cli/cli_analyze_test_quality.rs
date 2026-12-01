@@ -6,11 +6,10 @@
 //! so no call graph).
 //!
 //! The nested app's `app.json` is committed as `nested/app.json.tmpl` and
-//! written only into a tempdir copy (as #159's nested-app test does): a
-//! committed nested app would break the #160 cross-app fixture sweep
-//! (`adapter_loses_nothing_cross_app_on_the_fixtures`), because a nested
-//! folder's sites are program-only by design
-//! (`program_calls::tests::nested_app_json_folder_is_program_only`).
+//! written only into a tempdir copy (as #159's nested-app test does), so the
+//! fixture sweeps see one app. A nested folder's files are the root app's
+//! (ENG-256: alc compiles them into it;
+//! `program_calls::tests::nested_app_json_folder_is_the_root_apps`).
 //!
 //! Every expected number is hand-counted from the fixture text.
 
@@ -161,7 +160,8 @@ fn fixtures_parse_without_error() {
             files += 1;
         }
     }
-    assert_eq!(files, 11, "fixture precondition: .al file count");
+    // 10 since ENG-256 removed the nested twin (a second codeunit 50260).
+    assert_eq!(files, 10, "fixture precondition: .al file count");
 }
 
 // ── A1: the row set, and the join with `metrics` ─────────────────────────
@@ -202,15 +202,12 @@ fn a1_rows_are_the_tests_and_join_their_metrics_rows() {
         ] {
             assert_eq!(field(r, k), field(joined[0], k), "{k} of {r}");
         }
+        // ENG-256: the nested app's files are the root app's too (alc compiles
+        // them into it), so every row has the root app's ids.
         let stable = field(r, "object_stable_id");
-        if r["path"] == NESTED {
-            assert_eq!(field(r, "routine_id"), &Value::Null, "nested: {r}");
-            assert_eq!(stable, &Value::Null, "nested object_stable_id: {r}");
-        } else {
-            assert!(field(r, "routine_id").is_string(), "root routine_id: {r}");
-            let want = format!("{GUID}/Codeunit/{}", r["object_id"]);
-            assert_eq!(stable, want.as_str(), "object_stable_id of {r}");
-        }
+        assert!(field(r, "routine_id").is_string(), "routine_id: {r}");
+        let want = format!("{GUID}/Codeunit/{}", r["object_id"]);
+        assert_eq!(stable, want.as_str(), "object_stable_id of {r}");
     }
 }
 
@@ -419,9 +416,9 @@ fn a12_a14_reachable_count() {
         "NestedTest"
     );
 
-    // A14: a root test does not count a nested app's helper. Precondition:
-    // the call resolves (the helper has callers), so the app filter is what
-    // excludes it.
+    // A14 (ENG-256): a root test counts the nested folder's helper, which is
+    // the root app's own code (alc compiles it into the root app). Before,
+    // an app filter excluded it (0). Precondition: the call resolves.
     let metrics = v["metrics"].as_array().expect("metrics");
     let fan_in = |path: &str, name: &str| {
         metrics
@@ -433,14 +430,16 @@ fn a12_a14_reachable_count() {
     assert!(fan_in("nested/src/NestedHelper.Codeunit.al", "NestedHelper") >= 1);
     assert_eq!(
         counts(proc_at(&v, MAIN, 186)),
-        c(0, 0, false),
+        c(0, 1, false),
         "CallsNested"
     );
 
-    // A14b: root `TQ Twin` and nested `TQ Twin Nested` are both codeunit
-    // 50260, so their `Twin` routines share one RoutineNodeId. Only the nested
-    // one calls the root assert helper. Precondition: that call resolves.
-    assert!(fan_in("src/Helpers/RootAssertHelper.Codeunit.al", "Check") >= 1);
+    // A14b: `CallsTwin` reaches root `TQ Twin`'s `Twin`, which asserts
+    // nothing. (Until ENG-256 a nested `TQ Twin Nested` was codeunit 50260 too,
+    // two apps sharing one id; one app may not declare an id twice (alc
+    // AL0264), and the nested folder is the root app's own now, so that twin
+    // is gone: duplicates are ENG-256-followup-duplicate-object-merge.)
+    // Precondition: the call resolves.
     assert!(fan_in("src/Helpers/Twin.Codeunit.al", "Twin") >= 1);
     assert_eq!(counts(proc_at(&v, MAIN, 192)), c(0, 0, false), "CallsTwin");
 }
@@ -492,7 +491,9 @@ fn a4_sums_equal_their_procedures() {
     // Hand totals: (assert, reachable, zero, asserterror, tests), are_equal.
     let hand = [
         (NESTED, vec![1, 2, 0, 0, 1], vec![0, 0, 0]),
-        (MAIN, vec![34, 39, 4, 2, 15], vec![15, 12, 3]),
+        // ENG-256: CallsNested reaches the nested helper's assert (+1
+        // reachable, one fewer zero-assert test).
+        (MAIN, vec![34, 40, 3, 2, 15], vec![15, 12, 3]),
         (SPLIT, vec![3, 12, 0, 0, 3], vec![0, 0, 0]),
         (SPLIT_OBJECT, vec![2, 2, 0, 0, 2], vec![0, 0, 0]),
     ];
@@ -521,7 +522,7 @@ fn a4_sums_equal_their_procedures() {
     assert_eq!(read(ws), (sum(&all), are_equal(&all)), "workspace computed");
     assert_eq!(
         read(ws),
-        (vec![40, 55, 4, 2, 21], vec![15, 12, 3]),
+        (vec![40, 56, 3, 2, 21], vec![15, 12, 3]),
         "workspace hand totals"
     );
 }

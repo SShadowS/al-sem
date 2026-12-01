@@ -62,6 +62,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `echo $? >ownrc` the test failed exactly as in the landing (`left: ""`); with the rename it
   passed.
 
+### Fixed (ENG-256: a nested app folder's code is the root app's, as alc compiles it; a folder that is no app is refused the same way everywhere)
+
+- **Nested app folders: the model now holds them, as alc does.** alc 18.0.41 compiles every
+  `.al` file below a project's root into the root app, a folder with its own `app.json`
+  included (probed: the root project resolves a codeunit defined only in `Test/` beside a
+  `Test/app.json`, packs `src/Test/B.Codeunit.al` into the root `.app`, fails AL0185 without
+  it and AL0264 on a duplicate id there). The program engine and `alsem graph` already held
+  those files, but the model (and so prove, explain, digest, query, events, fingerprint,
+  diff, policy, the HTML report, the LSP's diagnostics), coverage, the R0 identity snapshot
+  and the L2 projection left them out. Before (master `ead714384`, probed): `prove A.DoIt
+  throws-error` answered `unknown`, blocked by the unresolved call `B.Foo`, where alc
+  resolves it to an `Error`; now `yes`. analyze, fingerprint, `events fanout` and `policy
+  check` printed "multi-app source workspace unsupported" and analyze reported no findings;
+  now they analyze the root app with the nested files, and an `info` note names each nested
+  folder ("nested app folder(s) Test: their .al files are compiled into this app, as alc
+  compiles them, and analyzed as its own; their app.json (id, dependencies) is not read").
+  `WorkspaceInputs::app_scoped_files`, the `nested_app` flag and `NestedApps::Skip` are gone:
+  one walk, alc's. `al-call-hierarchy --analyze` follows the same rule: a nested folder's
+  rows get the root app's `routine_id` and `object_stable_id` (they were null), and a root
+  test's reachable asserts count a nested folder's helper (test-quality fixture: `CallsNested`
+  0 → 1 reachable; Main's sums 39 → 40 reachable, 4 → 3 zero-assert; the nested `TQ Twin
+  Nested`, a second codeunit 50260, is removed: one app may not declare an id twice, and its
+  routine shared the root `Twin`'s stable id, so the ids-parent record does not move).
+- **A (kind, id) declared twice is named, never picked quietly.** alc refuses it (AL0264);
+  the program kept one object and merged the other's routines into it with no word (master:
+  codeunit `C.Other`, a second codeunit 50100, exported as `A.Other`). Now an `error`
+  diagnostic names the kind, the id and every declaring file
+  (`FreshCoverage::duplicate_objects`). The merge itself, and the consumers that print no
+  diagnostics (`alsem graph`, the LSP call hierarchy, every lookup keyed on (kind, id)), are
+  the follow-up card `ENG-256-followup-duplicate-object-merge` (to be routed).
+- **A test app inside the workspace is skipped, said so.** `alsem tests <app> --test-app
+  <app>/Test` took the nested folder twice, once inside the workspace's own source and once
+  as the test app (master: "2 selected test procedures" for one `[Test]`). It is now skipped
+  with reason `inside-workspace` (its tests count once, as the workspace's own).
+- **Microsoft's side:** `altool graph extract` drops the nested folder's objects and the calls
+  into them although alc compiles them: hole A28 in `docs/al-compiler-callgraph-holes.md`.
+- **Pinned, each with a discrimination proof (2026-12-01; break, the test fails; reverted, it
+  passes):** P1 `workspace_layout_error` returning `None` fails
+  `every_command_refuses_a_parent_folder_with_the_shared_message` (the commands fall back to
+  "snapshot build failed: read <folder>/app.json" and "the cross-app model could not be
+  built"); P2 the old nested filter back in `select_program_files` fails
+  `a_nested_app_folders_code_is_the_root_apps` (`unknown`, not `yes`); P3 the duplicate rows
+  not pushed fails `a_duplicate_object_id_is_named_never_picked_quietly`; P4 the inside check
+  never holding fails `a_named_test_app_inside_the_workspace_is_skipped` (the nested folder is
+  taken as a test app); P5 the LSP message built but not sent fails
+  `a_parent_folder_root_tells_the_client_why` (no showMessage). With a duplicate-id error,
+  analyze keeps its usual exit (0 with no finding), pinned in the test.
+
+### Changed (ENG-256: one refusal for a folder that is no app; `analyze` exits 2 on it)
+
+- **The problem.** On a folder holding several app folders and no `app.json` of its own (an
+  app beside its Test app), every command failed with an internal id error, and `analyze`
+  passed: exit 0, "No findings". Before (master `ead714384`, probed on every command):
+  prove, explain, digest, `query effects`/`touches`, `events fanout`/`table`, fingerprint,
+  tests, `policy check` and impact: "<cmd>: could not compute modelInstanceId" (exit 1);
+  diff: "failed to load snapshot: could not compute modelInstanceId for workspace …"; graph:
+  "snapshot build failed: read <folder>/app.json: No such file or directory"; analyze: exit 0
+  with `findings: []`; the LSP: nothing for the user (a server-log warning, every request
+  empty).
+- **Now** one message, from one function (`workspace_diagnostics::workspace_layout_error`),
+  checked first in the view builder (`build_view_model`) before any build, so every command,
+  the engine child (MCP, the LSP's engine requests) and `aldump --snapshot-memory` print it:
+  "the folder holds no readable app.json of its own; it holds 2 app folders below it: App,
+  Test. al-sem analyzes one app per run: run it on one of them (for one app's tests against
+  another: `alsem tests <app folder> --test-app <test app folder>`)". A root `app.json` with
+  no string `id`, and an `.al` walk that failed, are named the same way. `analyze` exits 2
+  ("analysis failure — …"): a CI job pointed at the wrong folder now fails instead of
+  passing. The LSP sends the message to the client once, as an Error `window/showMessage`,
+  and keeps its log line. `TargetFailure::NoModelInstanceId` and
+  `ModelFailure::NoModelInstanceId` become `Layout(String)`, carrying the message.
+
 ### Changed (ENG-251: a `prove` "unknown" leads with its blockers and never reads as "nothing found")
 
 - **The problem.** An `unknown` answer with blockers printed `answer: unknown (blocked by: …) — no matching effect was
