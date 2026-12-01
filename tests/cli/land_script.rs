@@ -1104,6 +1104,11 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
     for env in [
         ("CI_STEPS_PERF_BOUNDS_BIN", "/bin/true"),
         ("CDO_SPEED_PERF", "/bin/true"),
+        // TLS-164: the instruction count's perf limits, and the awake clock's
+        // declared stand-in (scripts/awake-clock).
+        ("CDO_SPEED_INSTR_ATTACH_S", "1"),
+        ("CDO_SPEED_INSTR_STOP_S", "1"),
+        ("CDO_AWAKE_TEST_CLOCK_FILE", "/tmp/x"),
     ] {
         let (code, text) = r.land(&["tools/tls-58-x"], &[env]);
         assert_eq!(code, Some(2), "{env:?}: {text}");

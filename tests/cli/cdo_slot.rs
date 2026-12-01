@@ -494,6 +494,15 @@ fn until(what: &str, ok: &dyn Fn() -> bool) {
     }
 }
 
+/// ⟨TLS-164⟩ Sets the declared awake clock (`CDO_AWAKE_TEST_CLOCK_FILE`,
+/// scripts/awake-clock) at `clock` to `secs`. Atomic: a script never reads a
+/// half-written clock.
+fn set_awake_clock(clock: &std::path::Path, secs: u64) {
+    let tmp = clock.with_extension("w");
+    std::fs::write(&tmp, (secs * 1_000_000).to_string()).unwrap();
+    std::fs::rename(&tmp, clock).unwrap();
+}
+
 /// Whether child `pid` still runs (a zombie, not yet reaped, has ended).
 fn running(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -2600,7 +2609,8 @@ fn cdo_slot_decides_from_locks_alone() {
 /// Mutations (2026-11-18): the timeout's refusal made `break` -> the run starts
 /// beside the build (red); the ancestor exclusion dropped from `foreign_builds`
 /// -> the run under the stand-in build refuses itself (red). Each restored,
-/// green.
+/// green. (2026-12-01, TLS-164, on the declared clock) the drain's nap not
+/// capped -> "the nap was not capped to the time left" (red); restored, green.
 #[test]
 fn cdo_slot_timed_waits_for_builds_and_refuses_beside_one() {
     let s = Slot::new();
@@ -2710,40 +2720,52 @@ fn cdo_slot_timed_waits_for_builds_and_refuses_beside_one() {
     assert!(!text.contains("refused"), "{text}");
 
     // Review r3 (sol): the wait never sleeps past its deadline. A build still
-    // running at the 10 s deadline refuses then, even with a 120 s poll (a
-    // 1 s deadline could pass within the first scan, before any nap: then the
-    // break went unseen; TLS-150).
-    // Break: sleeping a whole poll -> the refusal comes after 120 s (red on the
-    // time). The build runs until the test ends it: one that ended by itself at
-    // 3 s could end before a loaded host's first scan, which then rightly saw
-    // nothing and started (TLS-102's stress run).
+    // running at the 10 s deadline refuses then, even with a 120 s poll.
+    // ⟨TLS-164⟩ On a declared awake clock (`CDO_AWAKE_TEST_CLOCK_FILE`, moved
+    // only here), so no first scan on a loaded host spends the deadline before
+    // a nap: with 10 s left the nap says 10 s; the break (sleeping a whole
+    // poll) says 120 s. Then the clock reaches 10 s and the run refuses. The
+    // build runs until the test ends it: one that ended by itself at 3 s could
+    // end before a loaded host's first scan (TLS-102's stress run).
     let b7 = stand_in(&s, &fake, &["-c".as_ref(), "sleep 600; true".as_ref()]);
-    let poll = 120;
-    let poll_s = poll.to_string();
-    let started = std::time::Instant::now();
-    let (code, text) = s.run(
-        "A",
-        &["run", "lane", "deadline", "--timed", "--", "true"],
-        &[
-            names,
-            ("CDO_SLOT_TIMED_WAIT_S", "10"),
-            ("CDO_SLOT_POLL_S", poll_s.as_str()),
-            ("CDO_SLOT_TEST_SAY_NAP", "1"),
-        ],
+    let clock = s.0.path().join("awake-us");
+    set_awake_clock(&clock, 0);
+    let log = s.0.path().join("deadline.log");
+    let text = || std::fs::read_to_string(&log).unwrap_or_default();
+    let mut run = Reap(
+        s.cmd(
+            "A",
+            &["run", "lane", "deadline", "--timed", "--", "true"],
+            &[
+                names,
+                ("CDO_SLOT_TIMED_WAIT_S", "10"),
+                ("CDO_SLOT_POLL_S", "120"),
+                ("CDO_SLOT_TEST_SAY_NAP", "1"),
+                ("CDO_AWAKE_TEST_CLOCK_FILE", clock.to_str().unwrap()),
+            ],
+        )
+        .stdout(log_file(&log))
+        .stderr(std::fs::OpenOptions::new().append(true).open(&log).unwrap())
+        .spawn()
+        .unwrap(),
     );
+    until("the drain naps", &|| text().contains(": test: nap "));
+    let said = text();
+    let nap = said.lines().find(|l| l.contains(": test: nap ")).unwrap();
+    assert!(
+        nap.ends_with(": test: nap 10000000 us"),
+        "the nap was not capped to the time left: {said}"
+    );
+    set_awake_clock(&clock, 10);
+    let rid = run.id();
+    until("the run ends at its deadline", &|| !running(rid));
+    let code = run.wait().unwrap().code();
     drop(b7);
+    let text = text();
     assert_eq!(code, Some(6), "started beside a build: {text}");
-    // A nap was reached (sol, TLS-150 r1): else the bound below judges nothing.
     assert!(
-        text.contains(": test: nap "),
-        "the drain never napped: {text}"
-    );
-    // The bound is half the poll (TLS-150: derived from the feature, not a
-    // guess at host speed): the break sleeps a whole poll.
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(poll / 2),
-        "slept past the deadline: {:?}",
-        started.elapsed()
+        text.contains("build processes still running after 10 s"),
+        "{text}"
     );
 
     // Review r1 (sol): a reason with a CR (which text-mode readers break into a
@@ -4833,56 +4855,69 @@ fn cdo_slot_a_timers_own_ancestor_admits_no_step_beside_it() {
 /// second timing begins; the nap no longer capped to the time left -> the 1 s
 /// wait takes its 15 s poll. (TLS-150 widened both to 60 s and 120 s, with
 /// bounds derived from them; proofs in TLS-150's CHANGELOG entry.)
+///
+/// ⟨TLS-164⟩ The gate's awake clock is declared (`CDO_AWAKE_TEST_CLOCK_FILE`),
+/// moved only by this test: each nap says the time left, read exactly, and no
+/// host load spends any of a deadline. On the real clock both parts failed
+/// landings under load: a first check that took the whole 10 s (no nap), and
+/// the second part's 40 s for A's end, the decision and B's start.
+/// Mutations (2026-12-01), each red, restored, green: `awake_start` moved into
+/// the round loop -> round two's nap says 60 s; the nap not capped -> it says
+/// 120 s. Load (a `sleep 11` after `enter_wait`'s `awake_start`): the old test
+/// failed "the wait never napped" (the landing failure), this one passes.
 #[test]
 fn cdo_slot_gate_entry_waits_one_deadline_in_all() {
     let s = Slot::new();
     let (gate, script) = gate_folder(&s);
     let t = s.0.path();
     let log = t.join("gate.log");
-    let log_has = |w: &str| {
-        std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .contains(w)
+    let text = || std::fs::read_to_string(&log).unwrap_or_default();
+    let clock = t.join("awake-us");
+    let clock_env = clock.display().to_string();
+    let set_clock = |secs| set_awake_clock(&clock, secs);
+    // The first nap the log says from byte `from` on.
+    let nap_after = |from: usize| {
+        let all = text();
+        all.get(from..)
+            .and_then(|l| l.lines().find(|l| l.contains(": test: nap ")))
+            .map(str::to_owned)
+    };
+    let spawn_gate = |env: &[(&str, &str)]| {
+        Reap(
+            gate_cmd(&s, &gate, &script, &[], env)
+                .stdout(log_file(&log))
+                .stderr(std::fs::OpenOptions::new().append(true).open(&log).unwrap())
+                .spawn()
+                .unwrap(),
+        )
     };
 
-    // No sleep past the deadline.
+    // No sleep past the deadline: with 10 s left of its 10 s, the nap is
+    // 10 s, not the 120 s poll.
+    set_clock(0);
     let mut timing = test_timing(&s, &[]);
     until("the timing runs", &|| t.join("on").exists());
-    let started = std::time::Instant::now();
-    let out = gate_cmd(
-        &s,
-        &gate,
-        &script,
-        &[],
-        // A 10 s deadline, not 1 s: the gate's first check alone can take
-        // over 1 s, so it refused before it ever napped and the break went
-        // unseen (TLS-150's proof run: green with the nap uncapped).
-        &[
-            ("CDO_SLOT_ENTRY_WAIT_S", "10"),
-            ("CDO_SLOT_POLL_S", "120"),
-            ("CDO_SLOT_TEST_SAY_NAP", "1"),
-        ],
-    )
-    .output()
-    .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    // A nap was reached (sol, TLS-150 r1): else the bound below judges nothing.
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let mut g = spawn_gate(&[
+        ("CDO_SLOT_ENTRY_WAIT_S", "10"),
+        ("CDO_SLOT_POLL_S", "120"),
+        ("CDO_SLOT_TEST_SAY_NAP", "1"),
+        ("CDO_AWAKE_TEST_CLOCK_FILE", &clock_env),
+    ]);
+    until("the wait naps", &|| nap_after(0).is_some());
+    let nap = nap_after(0).unwrap();
     assert!(
-        said.contains(": test: nap "),
-        "the wait never napped: {said}"
+        nap.ends_with(": test: nap 10000000 us"),
+        "the nap was not capped to the time left: {}",
+        text()
     );
-    // Half the 120 s poll (TLS-150: derived from the feature, not a guess at
-    // host speed): the break sleeps a whole poll; the 10 s deadline stays far
-    // below.
+    set_clock(10);
+    let gid = g.id();
+    until("the gate ends at its deadline", &|| !running(gid));
+    assert_eq!(g.wait().unwrap().code(), Some(1), "{}", text());
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(60),
-        "the wait slept past its deadline: {:?}",
-        started.elapsed()
+        text().contains("refused: a CDO timing still runs after 10 s"),
+        "{}",
+        text()
     );
     std::fs::write(t.join("end"), "").unwrap();
     assert_eq!(timing.wait().unwrap().code(), Some(0));
@@ -4890,40 +4925,27 @@ fn cdo_slot_gate_entry_waits_one_deadline_in_all() {
         std::fs::remove_file(t.join(f)).unwrap();
     }
 
-    // 60 s with 20 s spent before the second round: 40 s left for timing A to
-    // end and the gate to decide on a loaded host (Fable, TLS-150 r1).
-    let wait_s = 60u64;
-    let wait = std::time::Duration::from_secs(wait_s);
-    let wait_env = wait_s.to_string();
+    // One deadline of 60 s, 20 s of it spent in round one: round two's first
+    // nap has 40 s left (the break, a deadline per round, says 60 s).
+    set_clock(0);
     // Timing A, the gate waits; A ends, and at the gate's next decision (the
-    // ENTER hook holds it there) timing B begins.
+    // ENTER hook holds it there) timing B begins. The hook's 600 s is only how
+    // long it holds: the declared clock does not move meanwhile.
     let mut a = test_timing(&s, &[]);
     until("timing A runs", &|| t.join("on").exists());
-    let mut g = Reap(
-        gate_cmd(
-            &s,
-            &gate,
-            &script,
-            &[],
-            &[
-                ("CDO_SLOT_ENTRY_WAIT_S", wait_env.as_str()),
-                ("CDO_SLOT_TEST_PAUSE_ENTER_S", "60"),
-            ],
-        )
-        .stdout(log_file(&log))
-        .stderr(std::fs::OpenOptions::new().append(true).open(&log).unwrap())
-        .spawn()
-        .unwrap(),
-    );
+    let mut g = spawn_gate(&[
+        ("CDO_SLOT_ENTRY_WAIT_S", "60"),
+        ("CDO_SLOT_POLL_S", "120"),
+        ("CDO_SLOT_TEST_SAY_NAP", "1"),
+        ("CDO_SLOT_TEST_PAUSE_ENTER_S", "600"),
+        ("CDO_AWAKE_TEST_CLOCK_FILE", &clock_env),
+    ]);
     s.wait_paused();
     s.resume();
     until("the gate waits", &|| {
-        log_has("waiting for the CDO timing to end")
+        text().contains("waiting for the CDO timing to end")
     });
-    // Its deadline runs from before this line: whatever passes from here on is
-    // spent of it (e, measured below).
-    let waiting = std::time::Instant::now();
-    std::thread::sleep(std::time::Duration::from_secs(20));
+    set_clock(20);
     std::fs::write(t.join("end"), "").unwrap();
     assert_eq!(a.wait().unwrap().code(), Some(0));
     let gid = g.id();
@@ -4956,26 +4978,25 @@ fn cdo_slot_gate_entry_waits_one_deadline_in_all() {
             .1
             .contains("timed by lane since")
     });
-    let resumed = std::time::Instant::now();
-    let spent = (resumed - waiting).min(wait);
+    let mark = text().len();
     s.resume();
+    until("round two naps", &|| nap_after(mark).is_some());
+    let nap = nap_after(mark).unwrap();
+    assert!(
+        nap.ends_with(": test: nap 40000000 us"),
+        "round two did not count from round one's start: {nap}\n{}",
+        text()
+    );
+    set_clock(60);
+    until("the gate ends at its deadline", &|| !running(gid));
     assert_eq!(g.wait().unwrap().code(), Some(1), "the gate under timing B");
     // It reached round two: it parked behind B and refused there, in its wait
     // (which names the timing), not at the first round's deadline check right
-    // after the decision ("CDO timings still ran"), which the reset break would
-    // pass (sol, TLS-150 r1).
-    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    // after the decision ("CDO timings still ran") (sol, TLS-150 r1).
+    let text = text();
     assert!(
-        text.contains("refused: a CDO timing still runs after") && text.contains("(b)"),
+        text.contains("refused: a CDO timing still runs after 60 s") && text.contains("(b)"),
         "the gate did not park behind timing B: {text}"
-    );
-    // TLS-150: derived, not a guess at host speed. One deadline leaves at most
-    // `wait - spent` (spent >= 20 s); the break waits the whole `wait` again.
-    // The bound sits half way: `wait - spent / 2`, at least `wait / 2`.
-    assert!(
-        resumed.elapsed() < wait - spent / 2,
-        "the second round waited from zero: {:?} (spent {spent:?} of {wait:?})",
-        resumed.elapsed()
     );
 }
 
@@ -6686,7 +6707,7 @@ fn cdo_slot_only_a_descriptor_with_the_lock_holds_a_timing() {
          for f in /proc/$$/fd/*; do [ \"$(readlink \"$f\")\" = \"$id\" ] && n=${{f##*/}}; done; \
          eval \"exec 9>&$n $n>&-\"; \
          bash '{gate_script}' fmt >{td}/dup.log 2>&1; echo $? >{td}/duprc; \
-         echo \"$id\" >{td}/id; {w_done}",
+         echo \"$id\" >{td}/id.w; mv {td}/id.w {td}/id; {w_done}",
         w_done = wait_for(&format!("{td}/done"))
     );
     let mut run = s.bg(
@@ -7162,6 +7183,12 @@ fn cdo_slot_a_worker_with_only_the_id_lock_keeps_the_timing() {
 /// unknown -> the timed command's own gate refuses (red); the incomplete "no"
 /// taken as a plain "no" -> the unrelated gate parks and refuses after its
 /// wait instead (red); each restored, green.
+///
+/// ⟨TLS-185⟩ The exit code goes to `ownrc.w`, then `mv` to `ownrc`: the test
+/// waits for `ownrc`, so it never reads a file the shell made but has not
+/// written. Proof (2026-12-01): a `sleep 2` between making and writing the
+/// file -> with the old `echo $? >ownrc`, "its own gate: left: \"\"" (red,
+/// the landing failure); with the rename, green.
 #[test]
 fn cdo_slot_an_unread_descriptor_keeps_a_match_and_makes_a_no_unknown() {
     let s = Slot::on_repo_fs();
@@ -7176,7 +7203,7 @@ fn cdo_slot_an_unread_descriptor_keeps_a_match_and_makes_a_no_unknown() {
     let gate_script = gate.join(&script).display().to_string();
     let body = format!(
         "CDO_SLOT_TEST_FDINFO_UNREADABLE=0 bash '{gate_script}' fmt >{td}/own.log 2>&1; \
-         echo $? >{td}/ownrc; {w_done}",
+         echo $? >{td}/ownrc.w; mv {td}/ownrc.w {td}/ownrc; {w_done}",
         w_done = wait_for(&format!("{td}/done"))
     );
     let mut run = s.bg(
