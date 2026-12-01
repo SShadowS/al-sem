@@ -888,17 +888,17 @@ metric-definition change is never stat-juked.
   bc-dev-mcp altool workaround) gets an entry with a repro, versions and how al-sem compares.
   Always name which side a tool is on.
 - **New advisory L5 detector = triage on a real workspace BEFORE shipping DEFAULT.**
-  Run it on DO/CDO, triage every finding against real source (the `triage-findings`
-  skill; or `/triage-wave` to fan out one subagent per detector). `alsem analyze` is
-  cross-app by default; `--single-app` leaves d43/d44/d45 with no findings on CDO
-  (0, against 195 at `--scope primary` and 1380 at `--scope all`, measured 2026-10-13 on
-  `U:/Git/DO-cdo-baseline/Cloud`). Measure event detectors in the default mode, at both
-  `--scope primary` and `--scope all`. A detector with
-  **> 30% false positives on its sample ships OPT-IN, not default.** When a detector
-  is systematically wrong, **fix the root cause — do not demote-and-ship-broken**
-  (the BCQuality wave found d56/d60/d63 broken on real code and fixed all three; only
-  d56's residual key-remap shape kept it opt-in). Measure the population before
-  building taxonomy for it.
+  Run it on the pinned CDO workspace (`/work/src/cdo-baseline/Cloud` in kraken,
+  `U:/Git/DO-cdo-baseline/Cloud` on Windows) and triage every finding against real source
+  (the `triage-findings` skill; or `/triage-wave` to fan out one subagent per detector).
+  Measure in `alsem analyze`'s default (cross-app) mode: `--single-app` hides findings that
+  need dependency code (d43/d44/d45 report none there). Measure event detectors at both
+  `--scope primary` and `--scope all`. Quote the counts from that run, never older ones.
+  A detector with **> 30% false positives on its sample ships OPT-IN, not default, and gets
+  a card to fix the root cause** of its false positives: opt-in is not a resting place.
+  When a detector is systematically wrong, **fix the root cause — do not
+  demote-and-ship-broken** (the BCQuality wave found d56/d60/d63 broken on real code and
+  fixed all three). Measure the population before building taxonomy for it.
 - **Detector substrate gotcha — "is there a branch in this loop?" uses
   `statement_tree`, NOT `condition_references`.** `ModelRoutine.condition_references`
   (built by `ir_walk::collect_cond_idents`) records unquoted IDENTIFIER names only: a
