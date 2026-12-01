@@ -2497,20 +2497,29 @@ landing (the first run on each workspace is a cold build of both).
   |---|---|---|---|---|
   | `query touches --field` | 417.6e9 | 456.8e9 | 604.7e9 | x1.32 |
   | `explain --field` | 448.5e9 | 489.6e9 | 621.4e9 | x1.27 |
-  | resident, table-only ask | | 516.9e9 | 479.1e9 | x0.93 |
-  | resident, first `--field` ask | | 461.1e9 | 690.4e9 | x1.50 |
 
-  The table-only ask got cheaper (x0.93), since no ask but `--field` pays for the declared
-  references now. A resident engine (`alsem mcp`, the LSP's engine child) fills them into its
+  A resident engine, at the in-place fill below (`cd6bbc7c3`, profiling builds, IR cache off):
+
+  | | first version e8766a2be | now cd6bbc7c3 | now / first |
+  |---|---|---|---|
+  | `alsem mcp`, first ask (a table ask: builds the revision), 2 runs each, alternating | 522.3e9, 515.2e9 | 471.7e9, 480.2e9 | x0.92 |
+  | `engine-ask`, a first `--field` ask (builds with the declared references) | 451.3e9 | 615.6e9 | x1.36 (ENG-258) |
+  | `alsem mcp`, a first `--field` ask after a table ask | 4.95e9 | 176.7e9 (4.3 s) | |
+
+  The plain revision build got cheaper (x0.92), since no ask but `--field` pays for the
+  declared references now; the first version paid for them in every build, so its warm
+  `--field` ask had nothing left to do. Before the in-place fill, that warm ask rebuilt the
+  whole revision: 690.4e9 (71.7 s); now it parses each file again and fills the index:
+  176.7e9 (4.3 s). Its answers equal the first version's apart from `generatedAt`, warm and
+  cold. A resident engine (`alsem mcp`, the LSP's engine child) fills them into its
   published revision **in place** on the first `--field` ask, with no rebuild and no new
   generation: the declared references live in `Model::declared` (a `OnceLock`, one index per
   model, read through `Model::declared_of`), and `ResidentSession::pin_needs`, under the
   session's builder lock (a refresh waits; a second ask finds them filled), builds the index
   from what the session retains (`WorkspaceSession::declared_index`: each file's tree and text;
   under `--low-mem` the dependency files are lowered again from their kept text). The index is
-  set only when the whole fill succeeds; otherwise the revision is rebuilt as before. A
-  measured first `--field` ask before this (a widening was a whole revision rebuild): 19 s →
-  72 s wall. Bringing the `--field` commands back to the first version's cost (collecting
+  set only when the whole fill succeeds; otherwise the revision is rebuilt as before.
+  Bringing the `--field` commands back to the first version's cost (collecting
   while lowering when declared, and each file's declared rows cached on its content) is the
   open task ENG-258.
 - **What is searched.** Page, page-extension and report request-page columns (their source
