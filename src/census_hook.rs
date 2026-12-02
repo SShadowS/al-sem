@@ -46,7 +46,11 @@ mod tests {
             "codeunit 50000 Cu\n{\n    procedure Foo()\n    begin\n    end;\n}\n",
         )
         .unwrap();
-        crate::lsp::snapshot::LspSnapshot::build_full(dir.path()).expect("build");
+        crate::lsp::snapshot::LspSnapshot::build_full(
+            dir.path(),
+            crate::program::resolve::full::OnDuplicate::Label,
+        )
+        .expect("build");
         let me = std::thread::current().id();
         let mine: Vec<&str> = SEEN
             .lock()

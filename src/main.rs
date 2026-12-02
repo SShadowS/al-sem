@@ -165,7 +165,14 @@ fn main() -> Result<()> {
 /// (`dep_meta` — real per-routine identities, unlike a `.app`'s
 /// symbol-only ABI catalog, which has no equivalent "definition" to count).
 fn report_index_stats(project: &Path, dependency_source: DependencySource) -> Result<()> {
-    let snap = LspSnapshot::build_full_with(project, dependency_source).map_err(|reason| {
+    // ENG-268: a command, so a definite duplicate object is refused (exit
+    // non-zero with the refusal), never counted from the merged program.
+    let snap = LspSnapshot::build_full_with(
+        project,
+        al_sem::program::resolve::full::OnDuplicate::Refuse,
+        dependency_source,
+    )
+    .map_err(|reason| {
         anyhow::anyhow!(
             "Failed to build the program snapshot for {}: {reason}",
             project.display()

@@ -1896,12 +1896,13 @@ fn run_main() -> ExitCode {
         // Engine-switch S7.1: the dependency bodies' call sites, resolved from each
         // dependency's own view. Kept out of `--program-call-graph-stats`.
         use al_sem::program::resolve::edge::{Histogram, unknown_reason_breakdown};
-        let Some(ctx) = al_sem::program::resolve::full::build_context(&workspace) else {
-            eprintln!(
-                "aldump: error: snapshot build failed at {}",
-                workspace.display()
-            );
-            return ExitCode::FAILURE;
+        // ENG-268: the build's own reason, a refusal's text included.
+        let ctx = match al_sem::program::resolve::full::build_context_res(&workspace) {
+            Ok(ctx) => ctx,
+            Err(e) => {
+                eprintln!("aldump: error: {e}");
+                return ExitCode::FAILURE;
+            }
         };
         let res = ctx.resolve_dependency_bodies();
         let graph = ctx.graph();
@@ -2296,12 +2297,20 @@ fn run_main() -> ExitCode {
             unknown_reason_breakdown, unknown_receiver_tier_breakdown,
         };
         use al_sem::program::resolve::full::{
-            coverage_holds, is_primary_scope, resolve_full_program,
+            build_context_res, coverage_holds, is_primary_scope, resolve_full_program_with,
         };
 
-        let Some(r) = resolve_full_program(&workspace) else {
-            eprintln!("aldump: error: resolve_full_program failed (snapshot build error)");
-            return ExitCode::FAILURE;
+        // `resolve_full_program`'s own steps, with the build's reason printed
+        // (ENG-268: a refusal's text included).
+        let r = match build_context_res(&workspace) {
+            Ok(ctx) => resolve_full_program_with(
+                &ctx,
+                al_sem::program::resolve::abi_check::AbiIntegrity::Check,
+            ),
+            Err(e) => {
+                eprintln!("aldump: error: {e}");
+                return ExitCode::FAILURE;
+            }
         };
 
         let h = &r.histogram;

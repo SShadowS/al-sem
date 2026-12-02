@@ -171,6 +171,9 @@ pub enum ModelFailure {
     /// The program engine build failed while the model assembled: an error, since
     /// detectors must never quietly fall back to L3's own calls.
     ProgramBuildFailed(String),
+    /// The program build refused the workspace (ENG-268): analyze prints the
+    /// refusal and exits 2, with no document.
+    Refused(crate::program::resolve::full::Refusal),
 }
 
 /// Why [`AnalysisTarget::build_target`] built no target.
@@ -182,6 +185,9 @@ pub enum TargetFailure {
     /// The single-app workspace did not resolve.
     DidNotResolve,
     CrossApp(crate::program::model::program_calls::CrossAppFailure),
+    /// The program build refused the workspace (ENG-268): printed
+    /// `{command}: {refusal}`, like `Layout`.
+    Refused(crate::program::resolve::full::Refusal),
 }
 
 /// The shared refusal for a workspace with no model instance id. `None` from
@@ -201,8 +207,21 @@ impl TargetFailure {
     pub fn message(&self, command: &str) -> String {
         match self {
             TargetFailure::Layout(why) => format!("{command}: {why}"),
+            TargetFailure::Refused(r) => format!("{command}: {r}"),
             TargetFailure::DidNotResolve => format!("{command}: workspace did not resolve"),
             TargetFailure::CrossApp(e) => AnalysisTarget::cross_app_failure_message(command, e),
+        }
+    }
+
+    /// A failed cross-app build as a target failure: a refused program build
+    /// (ENG-268) is the refusal itself, never "the cross-app model could not
+    /// be built".
+    pub fn of_cross_app(e: crate::program::model::program_calls::CrossAppFailure) -> Self {
+        use crate::program::model::program_calls::CrossAppFailure;
+        use crate::program::resolve::full::ProgramBuildError;
+        match e {
+            CrossAppFailure::Build(ProgramBuildError::Refused(r)) => TargetFailure::Refused(r),
+            e => TargetFailure::CrossApp(e),
         }
     }
 }
@@ -265,10 +284,22 @@ impl AnalysisTarget {
         needs: ViewNeeds,
         command: &str,
     ) -> Result<AnalysisTarget, String> {
+        Self::build_typed(inputs, single_app, no_roots_config, needs)
+            .map_err(|f| f.message(command))
+    }
+
+    /// [`AnalysisTarget::build_needs`] with the failure as data, for a caller
+    /// that tells a refusal (ENG-268) from a failure (the l4 host).
+    pub fn build_typed(
+        inputs: &Arc<WorkspaceInputs>,
+        single_app: bool,
+        no_roots_config: bool,
+        needs: ViewNeeds,
+    ) -> Result<AnalysisTarget, TargetFailure> {
         let key = ViewKey::new(&inputs.workspace, single_app, no_roots_config);
         match build_view_model(inputs, &key, needs, |_| {}) {
             Ok(view) => Ok(view.expect("a model view").target),
-            Err(f) => Err(f.target.message(command)),
+            Err(f) => Err(f.target),
         }
     }
 
@@ -453,7 +484,13 @@ pub fn build_view_model(
     let program = ResolvedProgram::build(inputs, ProgramScope::CrossApp);
     if needs.graph {
         drop(span);
-        on_program(program.as_ref().map_err(String::as_str));
+        // The graph prints the reason, a refusal's text included (ENG-268).
+        let why = program.as_ref().err().map(ToString::to_string);
+        on_program(
+            program
+                .as_ref()
+                .map_err(|_| why.as_deref().unwrap_or_default()),
+        );
         span = base_span();
     }
     let _span = span;
@@ -477,9 +514,10 @@ pub fn build_view_model(
         // spec §4.4.5), with no second build.
         Err(e) => {
             let analyze = extras.then(|| match &e {
-                CrossAppFailure::Build(why) => {
-                    (Err(why.clone()), program_build_failure(inputs, why.clone()))
-                }
+                CrossAppFailure::Build(why) => (
+                    Err(why.to_string()),
+                    program_build_failure(inputs, why.clone()),
+                ),
                 CrossAppFailure::Assembly { fresh } => {
                     (Ok((**fresh).clone()), ModelFailure::AssemblyFailed)
                 }
@@ -493,7 +531,7 @@ pub fn build_view_model(
                 ),
             });
             Err(ViewFailure {
-                target: TargetFailure::CrossApp(e),
+                target: TargetFailure::of_cross_app(e),
                 analyze: analyze.map(Box::new),
                 inputs: Arc::clone(inputs),
             })
@@ -540,14 +578,20 @@ fn build_single_app_lending(
     let program = match program {
         Ok(program) => program,
         Err(why) => {
+            use crate::program::resolve::full::ProgramBuildError;
+            let target = match (&why, id) {
+                // ENG-268: the refusal, never "did not resolve".
+                (ProgramBuildError::Refused(r), Some(_)) => TargetFailure::Refused(r.clone()),
+                _ => target_failure(),
+            };
             return Err(ViewFailure {
-                target: target_failure(),
+                target,
                 analyze: extras.then(|| {
                     let model = match id {
                         None => ModelFailure::Layout(layout_message(inputs)),
                         Some(_) => program_build_failure(inputs, why.clone()),
                     };
-                    Box::new((Err(why), model))
+                    Box::new((Err(why.to_string()), model))
                 }),
                 inputs: Arc::clone(inputs),
             });
@@ -601,12 +645,19 @@ fn build_single_app_lending(
 /// A failed program build with an id: an error, unless the workspace has no
 /// AL file (the empty-output case). (Engine-switch S9.1: this used to
 /// assemble L3's model from disk only to tell the two apart.) A failed walk
-/// left `al_files` empty, so it does not assemble either.
-fn program_build_failure(inputs: &WorkspaceInputs, why: String) -> ModelFailure {
-    if !inputs.al_files.is_empty() {
-        ModelFailure::ProgramBuildFailed(why)
-    } else {
-        ModelFailure::AssemblyFailed
+/// left `al_files` empty, so it does not assemble either. A refusal (ENG-268)
+/// is always the refusal.
+fn program_build_failure(
+    inputs: &WorkspaceInputs,
+    why: crate::program::resolve::full::ProgramBuildError,
+) -> ModelFailure {
+    use crate::program::resolve::full::ProgramBuildError;
+    match why {
+        ProgramBuildError::Refused(r) => ModelFailure::Refused(r),
+        ProgramBuildError::Failed(why) if !inputs.al_files.is_empty() => {
+            ModelFailure::ProgramBuildFailed(why)
+        }
+        ProgramBuildError::Failed(_) => ModelFailure::AssemblyFailed,
     }
 }
 
@@ -822,6 +873,8 @@ impl Job for AnalyzeJob<'_> {
             // No root app to analyze (ENG-256): the shared refusal, exit 2,
             // never an empty "no findings" report.
             ModelFailure::Layout(why) => Err(format!("analysis failure — {why}")),
+            // ENG-268: a definite duplicate object; the refusal, exit 2.
+            ModelFailure::Refused(r) => Err(format!("analysis failure — {r}")),
             ModelFailure::AssemblyFailed => {
                 empty_output_result(&view.inputs, self.args, &self.version, fresh)
                     .map(|(out, exit, warns)| -> AnalyzeOutput { (out, exit, warns, None) })
@@ -1321,9 +1374,6 @@ pub(crate) fn empty_output_result(
             .as_ref()
             .ok()
             .map(|f| f.files_without_object.as_slice()),
-        fresh
-            .as_ref()
-            .map_or(&[][..], |f| f.duplicate_objects.as_slice()),
     );
 
     let out = match args.format {
@@ -1575,6 +1625,15 @@ pub(crate) fn diagnostic_lines(diags: &[crate::engine::l5::registry::Diagnostic]
         .collect()
 }
 
+/// `--strict`'s one test over [`diagnostic_lines`]: an error-severity line
+/// stops the command (`events`, `policy check`, `diff`, `fingerprint`).
+/// ENG-268: a workspace that would carry an error-severity workspace
+/// diagnostic is refused before any model, so the CLI cases reach this only
+/// through detector diagnostics; it is pinned over a hand-written list.
+pub(crate) fn strict_stops(lines: &[String]) -> bool {
+    lines.iter().any(|l| l.starts_with("error:"))
+}
+
 /// [`analyzer_diagnostics_of_run`] over the run `key` of a prepared `View`
 /// (#160 §4.4.4): what `fingerprint`, `diff --strict`, digest, prove, `events
 /// fanout` / `events chains` and `policy check` report, from the view's own run
@@ -1664,6 +1723,21 @@ fn analyzer_diagnostics_of_run(
 mod tests {
     use crate::engine::l5::registry::{Diagnostic, RunOutput};
     use crate::program::model::workspace::{Model, ModelEntities};
+
+    /// ENG-268: `--strict` stops on an `error:` line and only on one, over a
+    /// hand-written list (no workspace can carry an error-severity workspace
+    /// diagnostic beside a model any more). Mutation: `contains("error")` ->
+    /// the warning that mentions an error stops it, and this fails.
+    #[test]
+    fn strict_stops_on_an_error_line_only() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(super::strict_stops(&v(&["info: i", "error: e"])));
+        assert!(!super::strict_stops(&v(&[
+            "warning: an error: in the text",
+            "info: no error here"
+        ])));
+        assert!(!super::strict_stops(&[]));
+    }
 
     /// #91: the shared aggregation returns every source, in analyze's order:
     /// (1) workspace, (2) dependency, (3) summarize, (5) overlay, (6) detect.

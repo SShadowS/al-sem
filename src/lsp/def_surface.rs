@@ -51,6 +51,9 @@
 //!     alongside item 2's lowercased form, not instead of it)
 //! 24. `interface_bases` (ENG-142: an `extends` edit changes which
 //!     implementers a call through a base reaches, in every file)
+//! 25. `conditional`, the object's `#if`-arm bit (ENG-268: wrapping a copy in
+//!     `#if` or unwrapping it makes or ends a definite duplicate, whose label
+//!     rung 2 recomputes; rung 1 forwards it unchanged)
 //!
 //! Then, for each routine of that object, in `RoutineNodeId` order (sorted by
 //! `(name_lc, enclosing_member_lc, params_count, sig_fp)` — audit §4 item 3's
@@ -191,7 +194,7 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
     let mut object_iter = object_nodes.into_iter();
     let mut routine_iter = routine_nodes.into_iter();
 
-    let mut objects: Vec<(ObjectNode, Vec<RoutineEntry>)> =
+    let mut objects: Vec<(ObjectNode, Vec<RoutineEntry>, bool)> =
         Vec::with_capacity(pf.file.objects.len());
     for obj_ir in &pf.file.objects {
         let object = object_iter
@@ -212,18 +215,18 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
             };
             routines.push(RoutineEntry { node, raw });
         }
-        objects.push((object, routines));
+        objects.push((object, routines, obj_ir.conditional));
     }
 
     // Stable, deterministic order (independent of source declaration order —
     // see the audit's §4 "e.g. sorted by ObjectNodeId" suggestion).
     objects.sort_by(|a, b| a.0.id.cmp(&b.0.id));
-    for (_, routines) in &mut objects {
+    for (_, routines, _) in &mut objects {
         routines.sort_by(|a, b| a.node.id.cmp(&b.node.id));
     }
 
     let mut h = Hasher::new();
-    write_list(&mut h, &objects, |h, (obj, routines)| {
+    write_list(&mut h, &objects, |h, (obj, routines, conditional)| {
         write_object_identity(h, &obj.id); // 1
         write_str(h, &obj.name.fold_identifier()); // 2 (see module doc's "object name" section)
         write_opt_i64(h, obj.declared_id); // 3
@@ -238,6 +241,7 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
         write_bool(h, obj.parse_incomplete); // 11
         write_str(h, &obj.name); // 22 (LSP-surface addition — see module doc)
         write_list(h, &obj.interface_bases, write_iface_ref); // 24
+        write_bool(h, *conditional); // 25 (ENG-268: an `#if`-arm wrap or unwrap takes rung 2)
 
         write_list(h, routines, |h, entry| {
             write_routine_identity(h, &entry.node.id); // 12
@@ -504,6 +508,49 @@ mod tests {
 
     fn fp(src: &str) -> DefSurface {
         def_surface_fingerprint(&parsed_file(src))
+    }
+
+    /// T11 (ENG-268, G7): wrapping a codeunit in `#if` (or unwrapping it)
+    /// changes only its arm bit, and the surface must move with it, so the
+    /// save takes rung 2 and the duplicate label is recomputed. Precondition,
+    /// stated first: every node `extract_nodes` gives for the two texts is
+    /// equal (the comment lines keep every byte offset; a codeunit has no
+    /// field entries that move with the arm), and only the arm bit differs.
+    /// Break: drop item 25 (`write_bool(h, *conditional)`) -> the two
+    /// fingerprints are equal and this fails.
+    #[test]
+    fn wrapping_an_object_in_an_if_arm_changes_fingerprint() {
+        let plain =
+            "// XY\ncodeunit 50100 C\n{\n    procedure P()\n    begin\n    end;\n}\n// end\n";
+        let armed =
+            "#if X\ncodeunit 50100 C\n{\n    procedure P()\n    begin\n    end;\n}\n#endif\n";
+        assert_eq!(plain.len(), armed.len(), "precondition: same byte offsets");
+        let nodes = |src: &str| {
+            let pf = parsed_file(src);
+            let (mut objects, mut routines) = (Vec::new(), Vec::new());
+            extract_nodes(
+                AppRef(0),
+                &pf.file,
+                pf.provenance.tier,
+                &mut objects,
+                &mut routines,
+            );
+            let arms: Vec<bool> = pf.file.objects.iter().map(|o| o.conditional).collect();
+            (objects, routines, arms)
+        };
+        let (plain_objects, plain_routines, plain_arms) = nodes(plain);
+        let (armed_objects, armed_routines, armed_arms) = nodes(armed);
+        assert_eq!(
+            plain_objects, armed_objects,
+            "precondition: equal object nodes"
+        );
+        assert_eq!(
+            plain_routines, armed_routines,
+            "precondition: equal routine nodes"
+        );
+        assert_eq!(plain_arms, [false], "precondition");
+        assert_eq!(armed_arms, [true], "precondition");
+        assert_ne!(fp(plain), fp(armed));
     }
 
     // ── determinism (Step 3) ─────────────────────────────────────────────

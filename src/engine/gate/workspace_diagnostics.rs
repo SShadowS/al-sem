@@ -36,9 +36,8 @@ use crate::program::inputs::WorkspaceInputs;
 /// `files_without_object` is the program build's list of workspace files that
 /// parsed to no object (`FreshCoverage::files_without_object`); `None` when the
 /// build failed, which then emits no index row (#160 §4.2.4: no fallback parse).
-/// `duplicate_objects` (`FreshCoverage::duplicate_objects`, empty when the
-/// build failed): each (kind, id) declared in several files is an error row
-/// (ENG-256; alc refuses them, and the program would merge them quietly).
+/// A definite duplicate object has no row: the build refuses the workspace
+/// (ENG-268, `OnDuplicate::Refuse`), so no model reaches here with one.
 ///
 /// Engine-never-throws: any read/IO failure degrades to fewer diagnostics, never
 /// a panic. Returns an empty vec for a clean sound workspace with objects in every
@@ -47,7 +46,6 @@ use crate::program::inputs::WorkspaceInputs;
 pub fn compute_workspace_diagnostics(
     inputs: &WorkspaceInputs,
     files_without_object: Option<&[crate::program::resolve::full::FileWithoutObject]>,
-    duplicate_objects: &[crate::program::resolve::full::DuplicateObject],
 ) -> Vec<Diagnostic> {
     assert!(
         !inputs.build_only,
@@ -126,46 +124,6 @@ pub fn compute_workspace_diagnostics(
                 stage: "index".to_string(),
                 message: format!("No object declaration found in {rel}"),
             }
-        });
-    }
-    // ENG-256: a (kind, id) declared twice outside every `#if` arm
-    // (`definite_duplicate_objects`) is never resolved by a quiet pick.
-    for d in duplicate_objects {
-        // By number (AL0264) or, for an object with none, by name (AL0197).
-        let (what, code, fix) = match &d.key {
-            crate::program::node::ObjKey::Id(n) => {
-                (format!("{:?} {n}", d.kind), "AL0264", "renumbered")
-            }
-            crate::program::node::ObjKey::Name(_) => {
-                (format!("{:?} \"{}\"", d.kind, d.name), "AL0197", "renamed")
-            }
-        };
-        // A file the parser recovered from a syntax error may show a
-        // declaration that is not there.
-        let mut recovered: Vec<&str> = d
-            .decls
-            .iter()
-            .filter(|x| x.parse_recovered)
-            .map(|x| x.file.as_str())
-            .collect();
-        recovered.dedup();
-        let caveat = if recovered.is_empty() {
-            String::new()
-        } else {
-            format!(
-                " ({} has a syntax error, which can produce a false second declaration)",
-                recovered.join(", ")
-            )
-        };
-        out.push(Diagnostic {
-            severity: "error".to_string(),
-            stage: "index".to_string(),
-            message: format!(
-                "{what} is declared in {} files ({}): alc refuses this ({code}), and al-sem's \
-                 answers about it are unreliable until one declaration is removed or {fix}{caveat}",
-                d.decls.len(),
-                d.files().join(", ")
-            ),
         });
     }
 

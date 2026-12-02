@@ -332,6 +332,8 @@ impl Job for DiffJob<'_> {
         Err(load_failure(match &failure.target {
             // The shared refusal (ENG-256), after the side's own folder.
             TargetFailure::Layout(why) => format!("workspace '{dir}': {why}"),
+            // ENG-268: a definite duplicate object, refused the same way.
+            TargetFailure::Refused(r) => format!("workspace '{dir}': {r}"),
             _ => format!("workspace '{dir}' did not resolve"),
         }))
     }
@@ -425,11 +427,8 @@ fn finish_diff(
     // workspace is its list printed once. Without an error the run continues
     // unchanged and the warning/info lines are not printed. Diff reads no
     // diagnostics from a snapshot file, so `--strict` is a no-op for that side.
-    let any_error = old_diag_lines
-        .iter()
-        .chain(&new_diag_lines)
-        .any(|l| l.starts_with("error:"));
-    if any_error {
+    use crate::engine::gate::run::strict_stops;
+    if strict_stops(&old_diag_lines) || strict_stops(&new_diag_lines) {
         let same = same_workspace(opts.old_arg, old_kind, opts.new_arg, new_kind);
         return DiffRunOutcome {
             output: None,

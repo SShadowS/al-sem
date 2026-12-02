@@ -278,6 +278,7 @@ mod cli_digest_temp_state;
 mod cli_digest_test_coverage;
 mod cli_dotnet_var_overload;
 mod cli_dump_dependency_source;
+mod cli_duplicate_objects;
 mod cli_eng07_request_page;
 mod cli_eng08_xmlport_import_error;
 mod cli_eng09_checked_run_commit;

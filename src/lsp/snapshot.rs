@@ -63,7 +63,8 @@ use crate::program::resolve::decl_surface::{DeclSurface, DepMeta};
 use crate::program::resolve::edge::{AbiRoutineKey, Edge, EdgeKind, RouteTarget, SourcePos};
 use crate::program::resolve::emit_event_flow_edges;
 use crate::program::resolve::full::{
-    ClassifiedEdge, ObligationId, ProgramContext, app_object_map, build_context_with,
+    ClassifiedEdge, DuplicateObject, ObligationId, OnDuplicate, ProgramBuildError, ProgramContext,
+    app_object_map, build_context_with,
 };
 use crate::program::resolve::index::ResolveIndex;
 use crate::program::{DepLayer, ProgramGraph};
@@ -582,6 +583,14 @@ pub struct LspSnapshot {
     /// `dep_layer`: identical across every rung (the workspace root a
     /// running server watches never changes mid-session).
     pub workspace_root: Arc<PathBuf>,
+    /// ENG-268: the workspace's definite duplicate objects, used for their
+    /// identities `(kind, key)` and each declaration's file and name only,
+    /// never for a position (rung 1 moves positions without recomputing
+    /// this). Filled from the context on a full build and rung 3, from the
+    /// spliced working unit on rung 2, forwarded on rung 1 (which cannot
+    /// change an identity, a file or a name). Empty on a snapshot built with
+    /// [`OnDuplicate::Refuse`] (that build has none or failed).
+    pub duplicate_objects: Arc<Vec<DuplicateObject>>,
 }
 
 impl LspSnapshot {
@@ -590,29 +599,44 @@ impl LspSnapshot {
     /// snapshot/program context build fails (fail-closed, mirrors
     /// [`crate::program::resolve::full::resolve_full_program`]), e.g.
     /// `snapshot build failed: parse app.json: …`.
-    pub fn build_full(workspace_root: &Path) -> Result<LspSnapshot, String> {
-        Self::build_full_with(workspace_root, DependencySource::default())
+    ///
+    /// `on_duplicate` (ENG-268, no default): the language server labels a
+    /// definite duplicate object ([`OnDuplicate::Label`]); a command built on
+    /// a snapshot (`--project`, `--analyze --format json`) refuses it.
+    pub fn build_full(
+        workspace_root: &Path,
+        on_duplicate: OnDuplicate,
+    ) -> Result<LspSnapshot, ProgramBuildError> {
+        Self::build_full_with(workspace_root, on_duplicate, DependencySource::default())
     }
 
     /// [`Self::build_full`] with an explicit [`DependencySource`].
     pub fn build_full_with(
         workspace_root: &Path,
+        on_duplicate: OnDuplicate,
         dependency_source: DependencySource,
-    ) -> Result<LspSnapshot, String> {
-        Self::build_full_with_cache(workspace_root, dependency_source, &DepCache::default())
+    ) -> Result<LspSnapshot, ProgramBuildError> {
+        Self::build_full_with_cache(
+            workspace_root,
+            on_duplicate,
+            dependency_source,
+            &DepCache::default(),
+        )
     }
 
     /// [`Self::build_full_with`], sharing the dependency tier through
     /// `dep_cache` with every other root that loads the same dependencies.
     pub fn build_full_with_cache(
         workspace_root: &Path,
+        on_duplicate: OnDuplicate,
         dependency_source: DependencySource,
         dep_cache: &DepCache,
-    ) -> Result<LspSnapshot, String> {
+    ) -> Result<LspSnapshot, ProgramBuildError> {
         let ctx = build_context_with(
             workspace_root,
             dependency_source,
             BuildProfile::LIGHT,
+            on_duplicate,
             dep_cache,
         )?;
         Ok(Self::from_context(ctx, workspace_root).0)
@@ -645,18 +669,21 @@ impl LspSnapshot {
     /// server-construction surface, not test-only scaffolding.
     pub fn build_full_with_parsed(
         workspace_root: &Path,
-    ) -> Result<(LspSnapshot, ParsedUnit), String> {
-        Self::build_full_with_parsed_with(workspace_root, DependencySource::default())
+        on_duplicate: OnDuplicate,
+    ) -> Result<(LspSnapshot, ParsedUnit), ProgramBuildError> {
+        Self::build_full_with_parsed_with(workspace_root, on_duplicate, DependencySource::default())
     }
 
     /// [`Self::build_full_with_parsed`] with an explicit [`DependencySource`]
     /// — what the server's first build and the updater's full rebuild use.
     pub fn build_full_with_parsed_with(
         workspace_root: &Path,
+        on_duplicate: OnDuplicate,
         dependency_source: DependencySource,
-    ) -> Result<(LspSnapshot, ParsedUnit), String> {
+    ) -> Result<(LspSnapshot, ParsedUnit), ProgramBuildError> {
         Self::build_full_with_parsed_with_cache(
             workspace_root,
+            on_duplicate,
             dependency_source,
             &DepCache::default(),
         )
@@ -666,13 +693,15 @@ impl LspSnapshot {
     /// through `dep_cache` — what the server's per-root builds use.
     pub fn build_full_with_parsed_with_cache(
         workspace_root: &Path,
+        on_duplicate: OnDuplicate,
         dependency_source: DependencySource,
         dep_cache: &DepCache,
-    ) -> Result<(LspSnapshot, ParsedUnit), String> {
+    ) -> Result<(LspSnapshot, ParsedUnit), ProgramBuildError> {
         let ctx = build_context_with(
             workspace_root,
             dependency_source,
             BuildProfile::LIGHT,
+            on_duplicate,
             dep_cache,
         )?;
         Ok(Self::from_context(ctx, workspace_root))
@@ -712,6 +741,7 @@ impl LspSnapshot {
             files: _,
             dep_trees: _,
             dep_files_parsed: _,
+            duplicate_objects,
         } = ctx;
 
         // Locate the ONE primary (workspace) `ParsedUnit` — `snap.apps` is
@@ -865,6 +895,7 @@ impl LspSnapshot {
             dep_lines,
             dep_meta,
             workspace_root: Arc::new(crate::protocol::normalize_path(workspace_root)),
+            duplicate_objects: Arc::new(duplicate_objects),
         };
 
         // `parsed` holds only the workspace unit (dependency trees never
@@ -1441,12 +1472,14 @@ mod tests {
     #[test]
     fn build_full_accepts_a_bom_in_app_json() {
         let dir = fixture_dir();
-        let plain = LspSnapshot::build_full(dir.path()).expect("build_full without BOM");
+        let plain = LspSnapshot::build_full(dir.path(), OnDuplicate::Label)
+            .expect("build_full without BOM");
         let app_json = dir.path().join("app.json");
         let mut bytes = b"\xEF\xBB\xBF".to_vec();
         bytes.extend(std::fs::read(&app_json).expect("read app.json"));
         std::fs::write(&app_json, bytes).expect("write BOM app.json");
-        let bom = LspSnapshot::build_full(dir.path()).expect("build_full with BOM");
+        let bom =
+            LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full with BOM");
         let edges = |s: &LspSnapshot| s.edges_by_file.values().map(|v| v.len()).sum::<usize>();
         assert!(edges(&plain) > 0);
         assert_eq!(edges(&bom), edges(&plain));
@@ -1474,7 +1507,7 @@ mod tests {
              codeunit 50101 Bg\n{\n    trigger OnRun()\n    begin\n    end;\n}\n",
         )
         .expect("write S.al");
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let report = resolve_full_program(dir.path()).expect("resolve_full_program");
         let start = report
             .edges
@@ -1499,7 +1532,7 @@ mod tests {
     #[test]
     fn build_full_edges_match_resolve_full_program() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let report = resolve_full_program(dir.path()).expect("resolve_full_program");
 
         let mut got: Vec<LspEdge> = snap
@@ -1554,8 +1587,8 @@ mod tests {
     #[test]
     fn build_full_is_deterministic_across_two_builds() {
         let dir = fixture_dir();
-        let s1 = LspSnapshot::build_full(dir.path()).expect("build 1");
-        let s2 = LspSnapshot::build_full(dir.path()).expect("build 2");
+        let s1 = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build 1");
+        let s2 = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build 2");
 
         let mut files1: Vec<_> = s1.decls_by_file.keys().cloned().collect();
         let mut files2: Vec<_> = s2.decls_by_file.keys().cloned().collect();
@@ -1599,7 +1632,7 @@ mod tests {
     #[test]
     fn decl_at_hits_name_then_falls_back_to_whole_decl_then_none() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
 
         let alpha_decls = snap
             .decls_by_file
@@ -1652,7 +1685,7 @@ mod tests {
     #[test]
     fn build_incoming_finds_cross_file_caller_and_event_subscriber_publisher() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
 
         let beta_process = snap.decls_by_file["Beta.al"]
             .iter()
@@ -1704,7 +1737,7 @@ mod tests {
     #[test]
     fn publisher_fanout_counts_real_routes_and_omits_unpublished_routines() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
 
         // Beta.OnAfterProcess is a real publisher with exactly one real
         // subscriber (Gamma.HandleAfterProcess, per the fixture) — its
@@ -1776,7 +1809,7 @@ mod tests {
         )
         .expect("write Lonely.al");
 
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let publisher = snap.decls_by_file["Lonely.al"]
             .iter()
             .find(|d| d.name == "OnNobodyListens")
@@ -1895,7 +1928,7 @@ mod tests {
             "codeunit 50100 \"A\"\n{\n    procedure Go()\n    begin\n        Message('x');\n        Other();\n    end;\n\n    procedure Other()\n    begin\n    end;\n}\n",
         )
         .unwrap();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let report = resolve_full_program(dir.path()).expect("resolve_full_program");
         let sites: Vec<&LspEdge> = snap.edges_by_file.values().flat_map(|v| v.iter()).collect();
         assert!(
@@ -2091,7 +2124,7 @@ mod tests {
     #[test]
     fn parsed_file_entry_line_table_is_memoized() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let entry = snap.parsed.get("Alpha.al").expect("Alpha.al entry");
 
         let first: *const LineTable = entry.line_table();
@@ -2109,7 +2142,7 @@ mod tests {
         use crate::lsp::encoding::PositionEncoding;
 
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let entry = snap.parsed.get("Alpha.al").expect("Alpha.al entry");
 
         let cached = entry.line_table();

@@ -266,24 +266,31 @@ pub fn analyze_project(
 
     let want_tests = graph.is_some();
     let files = crate::source_text::discover_al_files(project)?;
-    let snap = graph.and_then(|source| {
-        LspSnapshot::build_full_with(project, source)
-            .map_err(|reason| {
-                // A missing app.json gets a plain reason; the builder's names
-                // the file and the OS error, whose wording varies by platform.
-                let reason = if project.join("app.json").is_file() {
-                    reason
-                } else {
-                    "no app.json at the project root".to_string()
-                };
-                eprintln!(
-                    "warning: call graph unavailable for {} ({reason}): \
-                     fan_in and fan_out are null and unused procedures are not reported",
-                    project.display()
-                );
-            })
-            .ok()
-    });
+    use crate::program::resolve::full::{OnDuplicate, ProgramBuildError};
+    // ENG-268: a command, so a definite duplicate object is refused (the
+    // error, exit non-zero, no document); any other failure keeps the warning.
+    let snap = match graph
+        .map(|source| LspSnapshot::build_full_with(project, OnDuplicate::Refuse, source))
+    {
+        None => None,
+        Some(Ok(snap)) => Some(snap),
+        Some(Err(ProgramBuildError::Refused(r))) => anyhow::bail!("{r}"),
+        Some(Err(ProgramBuildError::Failed(reason))) => {
+            // A missing app.json gets a plain reason; the builder's names
+            // the file and the OS error, whose wording varies by platform.
+            let reason = if project.join("app.json").is_file() {
+                reason
+            } else {
+                "no app.json at the project root".to_string()
+            };
+            eprintln!(
+                "warning: call graph unavailable for {} ({reason}): \
+                 fan_in and fan_out are null and unused procedures are not reported",
+                project.display()
+            );
+            None
+        }
+    };
     let graph = snap.as_ref().map(Graph::new);
     let app_guid = crate::source_text::read_root_app_guid(project);
 
@@ -1283,7 +1290,11 @@ mod tests {
             "codeunit 50100 \"Held\"\n{\n    procedure Uncalled()\n    begin\n    end;\n}\n";
         let held = dir.path().join("Held.Codeunit.al");
         std::fs::write(&held, held_src).expect("held");
-        let snap = LspSnapshot::build_full(dir.path()).expect("snapshot");
+        let snap = LspSnapshot::build_full(
+            dir.path(),
+            crate::program::resolve::full::OnDuplicate::Refuse,
+        )
+        .expect("snapshot");
         let missing = dir.path().join("Missing.Codeunit.al");
         std::fs::write(
             &missing,
@@ -1351,7 +1362,11 @@ mod tests {
         let one = "        Assert.IsTrue(true, '');\n";
         let held = dir.path().join("Held.Codeunit.al");
         std::fs::write(&held, unit(50100, "Held", one)).expect("held");
-        let snap = LspSnapshot::build_full(dir.path()).expect("snapshot");
+        let snap = LspSnapshot::build_full(
+            dir.path(),
+            crate::program::resolve::full::OnDuplicate::Refuse,
+        )
+        .expect("snapshot");
         let missing = dir.path().join("Missing.Codeunit.al");
         std::fs::write(&missing, unit(50101, "Missing", &one.repeat(2))).expect("missing");
         let graph = Graph::new(&snap);

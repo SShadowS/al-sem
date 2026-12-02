@@ -37,6 +37,7 @@ use al_sem::lsp::encoding::PositionEncoding;
 use al_sem::lsp::handlers::{self, ItemData};
 use al_sem::lsp::snapshot::LspSnapshot;
 use al_sem::lsp::updater::{ChangeEvent, Rung, Updater};
+use al_sem::program::resolve::full::OnDuplicate;
 use al_sem::protocol::path_to_uri;
 use perf_support::{
     EVENT_ROUTINES_PER_FILE, HUB_INDEX, PROCS_PER_FILE, file_name, generate_corpus,
@@ -100,7 +101,7 @@ fn indexes_with_expected_definitions_and_hub_fan_in() {
     let file_count = 20;
     generate_corpus(dir.path(), file_count);
 
-    let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+    let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
     let total_decls: usize = snap.decls_by_file.values().map(|v| v.len()).sum();
     assert_eq!(total_decls, file_count * ROUTINES_PER_FILE);
 
@@ -166,8 +167,8 @@ fn rewrite_with_extra_procedure_adds_one_definition_and_takes_rung2() {
     let file_count = 5;
     generate_corpus(dir.path(), file_count);
 
-    let (base, parsed) =
-        LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+    let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+        .expect("build_full_with_parsed");
     let file1 = file_name(1);
     assert_eq!(base.decls_by_file[&file1].len(), ROUTINES_PER_FILE);
 
@@ -197,8 +198,8 @@ fn body_only_comment_edit_adds_no_definitions_and_stays_rung1() {
     let file_count = 5;
     generate_corpus(dir.path(), file_count);
 
-    let (base, parsed) =
-        LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+    let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+        .expect("build_full_with_parsed");
     let file1 = file_name(1);
     assert_eq!(base.decls_by_file[&file1].len(), ROUTINES_PER_FILE);
 

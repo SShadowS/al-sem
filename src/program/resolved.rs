@@ -328,10 +328,13 @@ impl ResolvedProgram {
     /// choice; the call-graph export must not apply it (it would remove dependency
     /// code reachable only through interface implementations, extension triggers
     /// or run hubs).
+    ///
+    /// A command entry: it refuses a definite duplicate object (ENG-268,
+    /// [`crate::program::resolve::full::OnDuplicate::Refuse`]).
     pub fn build(
         inputs: &Arc<WorkspaceInputs>,
         scope: ProgramScope,
-    ) -> Result<ResolvedProgram, String> {
+    ) -> Result<ResolvedProgram, crate::program::resolve::full::ProgramBuildError> {
         use crate::engine::perf_trace as pt;
         let cross_app = scope == ProgramScope::CrossApp;
         let (ctx, report, coverage) = {
