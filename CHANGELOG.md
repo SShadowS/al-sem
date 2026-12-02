@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-02
+
+### Highlights
+
+- **Re-baseline once: every finding fingerprint changes (ENG-28, ENG-154).** A baseline file
+  written before this release is refused (exit 2) with the steps to re-mint it; the file moves
+  to schema 3 and an older alsem refuses the new one. SARIF's fingerprint key is now
+  `al-sem/v2`, so a code-scanning server sees every alert as new once, and policy findings get
+  one id per kind. See "The fingerprint release (ENG-28, ENG-154): what to do" below. Kept as
+  a minor version by the owner's decision.
+- **Dependency IR cache (ENG-110, TLS-116, TLS-117).** The first process of a binary keeps each
+  dependency package's lowered IR on disk and later processes read it instead of parsing again
+  (CDO: 10,881 dependency files, ~24 CPU-s a process before). On by default, Windows included
+  for stamped binaries; `alsem batch` uses it too. `ALSEM_IR_CACHE=off` turns it off.
+- **New questions:** `alsem events contract` (where each of the workspace's events is raised,
+  under which conditions, with which parameters; ENG-254), `alsem events table` (the
+  subscribers of a table's insert, modify, delete, rename and validate events; ENG-167),
+  `prove ... commit-between --after A --before B` (ENG-165), `analyze --focus` by concern
+  (performance, behaviour, maintainability; ENG-168), and declared field references in
+  `query touches --field` and `explain --field` (ENG-163).
+- **Engine precision:** RecordRef handles through aliases, `this.G`, conditional expressions,
+  `Get(RecordId)` and kept holders (ENG-145, 159, 160, 162, 175, 176, 189, 192); interfaces by
+  identity and through inheritance (ENG-142, 148, 152); table and object names bind as the
+  resolver binds them (ENG-193, 194, 218); identifiers fold as the AL compiler compares them
+  (ENG-131, TLS-43, which moves some keys for identifiers with non-ASCII capitals); d11 and
+  d21's default-scope findings were nearly all false and are fixed (ENG-177, 179).
+- **Nested app folders** are the root app's, as alc compiles them, in every command; a folder
+  that is no app is refused the same way everywhere and `analyze` exits 2 on it (ENG-256).
+- **Memory and speed:** 21 measured cuts in resident memory on CDO (the largest, ENG-109,
+  284.2 MiB), `alsem fingerprint` at 0.43x the CPU (ENG-100), `alsem impact`'s up part 41 %
+  less CPU on CDO's 699 roots (ENG-125).
+- **Grammar:** tree-sitter-al v5.3.0 (GRM-04), then v5.4.0, `main` at `88bb6871` (GRM-05).
+- **Windows builds need no cmake** (TLS-121).
+
 ### Fixed (ENG-271: `alsem tests` and `alsem impact` never keep a test part asked about stale roots)
 
 - **The problem.** When a test universe was built from other production bytes than the roots part, the run asked
