@@ -206,14 +206,16 @@ fn the_shared_event_walk_equals_selects_own_walk_on_cdo() {
                 WorkspaceInputs::read_scoped(&u.test_root, &Default::default(), &u.injected());
             let p = ResolvedProgram::build(&inputs, ProgramScope::CrossApp).expect("builds");
             let g = sited_from_program(&p, &|| false).expect("not cancelled");
-            let publishers: Vec<NodeIx> = (0..g.node_count() as u32)
-                .filter(|&n| {
-                    g.sites().iter().any(|s| {
-                        s.from == n
-                            && s.boundary
-                                == crate::program::impact_graph::sited::Boundary::EventDispatch
-                    })
+            // One pass over the sites (code review r2: linear on CDO).
+            let publishers: Vec<NodeIx> = g
+                .sites()
+                .iter()
+                .filter(|s| {
+                    s.boundary == crate::program::impact_graph::sited::Boundary::EventDispatch
                 })
+                .map(|s| s.from)
+                .collect::<BTreeSet<NodeIx>>()
+                .into_iter()
                 .collect();
             let specs: Vec<RootSpec> = raise_callers(&g, &publishers)
                 .into_keys()
@@ -388,6 +390,54 @@ fn a_publisher_missing_from_the_graph_is_incomplete() {
     let roots = agreement_roots();
     let parts = [agreement_part(&g, &map, &roots)];
     assert_eq!(status(&roots, 3, &parts), "analysis-incomplete", "P9");
+}
+
+/// Code review r1 P3-4, the production half (r2): `event_roots` over the `Prod` model with a
+/// production graph that does not hold its publishers (`tests/fixtures/test-universe`'s graph:
+/// none of `TUE Events`) names `publisher-not-in-graph` on the publisher, so it can never read
+/// "never raised" from an empty graph; over a graph that holds them (the ProdTest universe, where
+/// `Prod` is loaded), no such failure.
+///
+/// Red proof (red-proofs.md, row 44): the production-side push made false -> no agreement
+/// failure on `OnC`.
+#[test]
+fn a_publisher_missing_from_the_production_graph_is_an_agreement_failure() {
+    let ws = fixtures().join("test-universe-events/Prod");
+    let inputs = WorkspaceInputs::read(&ws, &crate::engine::resident::session::REVISION_READ);
+    let model = crate::program::model::program_calls::assemble_and_resolve_workspace_program(
+        &inputs,
+        true,
+        crate::program::model::workspace::AssemblyNeeds::BASE,
+    )
+    .expect("the Prod model builds");
+    let rel = crate::engine::l4::exec_relation::ExecRelation::single_app(&model);
+    let problems = |g: &SitedGraph| -> Vec<Value> {
+        let v = event_roots(&model, rel.cone_shared(), Some(g), &["OnC".to_string()]);
+        v["publishers"][0]["agreement"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let other = universe_graph(
+        "test-universe/Test",
+        "7d3c1a20-5b8e-4f61-9a2d-0c4e6b1f8a02",
+        "test-universe/App",
+        "7d3c1a20-5b8e-4f61-9a2d-0c4e6b1f8a01",
+    );
+    let missing = problems(&other);
+    assert!(
+        missing
+            .iter()
+            .any(|a| a["problem"] == "publisher-not-in-graph"),
+        "{missing:?}"
+    );
+    let own = universe_graph(
+        "test-universe-events/ProdTest",
+        "e5e70000-0000-4000-8000-000000000002",
+        "test-universe-events/Prod",
+        "e5e70000-0000-4000-8000-000000000001",
+    );
+    assert_eq!(problems(&own), Vec::<Value>::new(), "OnC is in this graph");
 }
 
 /// The event-select arguments (P3-5): a raiser's stable id keeps every `:` after the first two;

@@ -1613,6 +1613,33 @@ mod tests {
         );
     }
 
+    /// ENG-255 (code review r1 P3-9, r2): `alsem_tests` with `events` takes no `schema`, `tier`
+    /// or `maxTests` (one JSON document, no ranking), and `event` goes with `events`; with
+    /// `events` alone the CLI's `--events` is passed.
+    #[test]
+    fn tests_events_refuses_what_it_does_not_take() {
+        let bad = |args: Value| match parse_call("alsem_tests", Some(&args), &defaults()) {
+            Err(Some(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(bad(json!({"events": true, "schema": 2})).contains("'schema'"));
+        assert!(bad(json!({"events": true, "tier": "all"})).contains("'tier'"));
+        assert!(bad(json!({"events": true, "maxTests": 3})).contains("'maxTests'"));
+        assert!(bad(json!({"routines": ["A"], "event": ["OnX"]})).contains("'event'"));
+        match parse_call("alsem_tests", Some(&json!({"events": true})), &defaults()) {
+            Ok(ToolCall::Tests(t)) => {
+                assert!(t.request.events);
+                assert!(
+                    t.command.argv.iter().any(|a| a == "--events"),
+                    "{:?}",
+                    t.command.argv
+                );
+                assert!(!t.command.argv.iter().any(|a| a.starts_with("--schema")));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// Exclusive modes, empty selector arrays, unknown arguments and wrong
     /// types are refused with a message; an unknown tool is `Err(None)`.
     #[test]

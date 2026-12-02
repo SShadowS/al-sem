@@ -572,8 +572,8 @@ fn g15b_the_universal_hub_line_counts_its_sites() {
     assert_eq!(code, 0, "{human}");
     assert!(
         human.contains(
-            "OnL (integration): FLAGGED, no resolved test path (the universal hub stands for \
-             3 sites in \"TUE Production Tests 3\" (parseRecovered 3) with no static target)"
+            "OnL (integration): FLAGGED, no resolved test path (only through the universal hub: \
+             3 sites into it in \"TUE Production Tests 3\" (parseRecovered 3))"
         ),
         "{human}"
     );
@@ -711,6 +711,17 @@ fn event_filter_and_refusals() {
     assert_eq!(code, 1);
     let (_, code) = events(&ws, &["--tier", "all"]);
     assert_eq!(code, 1);
+    // Code review r1 P3-9: one JSON document, so no `--schema`.
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["tests", ws.to_str().unwrap(), "--events", "--schema", "2"])
+        .output()
+        .expect("spawn alsem");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--events does not take --schema"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// The answer's bytes on copy A, human and JSON.

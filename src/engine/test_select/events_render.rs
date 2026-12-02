@@ -640,7 +640,7 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
                     .map(|(via, n)| format!("{via} {n}"))
                     .collect();
                 format!(
-                    "{} in \"{}\" ({})",
+                    "{} into it in \"{}\" ({})",
                     n_of(
                         v["universalHubSites"]["total"].as_u64().unwrap_or(0) as usize,
                         "site",
@@ -701,7 +701,9 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
                 v.reasons.join("; ")
             ),
             "no-resolved-path" => format!(
-                "{head}: FLAGGED, no resolved test path (the universal hub stands for {} with no static target)",
+                // Code review r2: neutral wording; the per-`via` counts say what the sites are
+                // (an unresolved call, a recovered parse, a coverage miss).
+                "{head}: FLAGGED, no resolved test path (only through the universal hub: {})",
                 hub_sites.join("; ")
             ),
             _ => format!("{head}: FLAGGED, no test reaches a product raise"),
