@@ -33,7 +33,7 @@ computed: current effects of the 5 routines these files touches, in the working 
 
 --- Codeunit "D48 File Loop"::ExportAll ---
   summary — writes: none observed (searched: the cone through every resolved call; not searched: unresolved-call)
-  transaction, UI and errors: commits: none observed (searched: the cone through every resolved call; not searched: calls not resolved); UI and errors: none observed
+  transaction, UI and errors: commits: none observed (searched: the cone through every resolved call; not searched: unresolved-call); UI and errors: none observed
   other effects: events: 0 (0 raised in workspace code); file at 1 place
   uncertainty: gaps: 1 in workspace code, 0 in dependency code, 0 not placed
   analysis partial (unresolved-call)

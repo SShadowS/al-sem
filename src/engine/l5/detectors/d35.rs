@@ -56,7 +56,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::l4::capability_cone::{DeadSites, site_of};
-use crate::engine::l4::db_effect_solver::is_callsite_local_kind;
 use crate::engine::l5::capability_query::{EffectPresence, may_commit_derived};
 use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
 use crate::engine::l5::detector_context::DetectorContext;
@@ -324,11 +323,10 @@ fn coverage_reasons(
     let mut sites: BTreeMap<(u32, u32, &str), String> = BTreeMap::new();
     let mut every_site_found = true;
     for u in ctx.own_uncertainty_edges(&routine.id) {
-        // A dead site is no gap (the coverage fold leaves it out), so it is not
-        // missing evidence either (#288).
-        if !is_callsite_local_kind(&u.kind)
-            || dead.contains(&routine.id, site_of(&u.callsite_id, &u.operation_id))
-        {
+        // Every kind is a hole, as in the coverage fold (ENG-283,
+        // `capability_cone::coverage_hole_reasons`). A dead site is no gap (the
+        // coverage fold leaves it out), so it is not missing evidence either (#288).
+        if dead.contains(&routine.id, site_of(&u.callsite_id, &u.operation_id)) {
             continue;
         }
         // This row's own site: rows sharing the id share the edge list, and
@@ -344,10 +342,15 @@ fn coverage_reasons(
         {
             continue;
         }
+        // A `dynamic-dispatch` edge is keyed by the call's operation id.
         let cs = u
             .callsite_id
             .as_deref()
             .and_then(|id| routine.call_sites.iter().find(|cs| cs.id == id))
+            .or_else(|| {
+                let op = u.operation_id.as_deref()?;
+                routine.call_sites.iter().find(|cs| cs.operation_id == op)
+            })
             // A dead site that is live in another row of the id is that row's
             // gap, not this one's.
             .filter(|cs| !routine.site_is_dead_marked(cs.control_context.as_deref()));
@@ -620,7 +623,9 @@ mod tests {
 
     /// #265 A4: own sites in (line, column) order, one per site (an edge
     /// repeated adjacent and non-adjacent prints once; two sites with equal
-    /// text both count), the `unresolved-call` kind left out, three shown.
+    /// text both count), three shown. ENG-283: the `unresolved-call` site is a
+    /// hole like the others and is named (it was left out before; putting
+    /// `is_callsite_local_kind` back in the site loop fails this test).
     #[test]
     fn own_sites_source_order_dedup_and_more() {
         let mut sub = routine("sub", "event-subscriber");
@@ -649,8 +654,8 @@ mod tests {
         );
         assert_unknown_with(
             &f,
-            "interface-open-world; unresolved: Alpha (line 3), Beta (line 6), Yak (line 8), \
-             +2 more",
+            "interface-open-world; unresolved: Unres (line 2), Alpha (line 3), Beta (line 6), \
+             +3 more",
         );
     }
 

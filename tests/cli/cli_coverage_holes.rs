@@ -15,14 +15,14 @@
 //! | SendF | a method call on a `Variant` | `dynamic-dispatch` |
 //! | SendD | `Codeunit.Run(Id)` | `object-run-unresolved` |
 //! | SendR | `Codeunit.Run` of a codeunit that is not loaded | `object-run-unresolved` |
+//! | SendE | an interface call | `interface-open-world` |
+//! | SendC | a call into a codeunit that is not loaded | `external-target` |
+//! | SendH | `Deep()`, whose body has the unresolved call | rolled up |
 //!
 //! An unresolved object run also carries an uncertainty edge (`dynamic-dispatch`
 //! for SendD, `unresolved-call` for SendR), so after ENG-283 its routine is in
 //! its own `unknownTargets` through the one rule, with no object-run special
 //! case.
-//! | SendE | an interface call | `interface-open-world` |
-//! | SendC | a call into a codeunit that is not loaded | `external-target` |
-//! | SendH | `Deep()`, whose body has the unresolved call | rolled up |
 //!
 //! Before ENG-283 SendB, SendF and SendH read `complete`: `diff` said
 //! `capability-lost` and impact's `analysis` said `complete` while `prove` said

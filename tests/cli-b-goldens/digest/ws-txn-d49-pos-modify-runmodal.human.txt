@@ -4,7 +4,7 @@ analysis partial (object-run-unresolved; unresolved-call) · assumptions: loaded
 more: --detail lists every list in full; --format json for every effect row
 computed: current effects of the 1 routine these files touches, in the working tree (every routine in the files); no before/after computed — alsem impact --base compares two revisions
 --- Codeunit "D49 Sender"::ModifyThenRunModal ---
-  transaction, UI and errors: commits: none observed (searched: the cone through every resolved call; not searched: calls not resolved); UI at 1 place; errors at 2 places
+  transaction, UI and errors: commits: none observed (searched: the cone through every resolved call; not searched: object-run-unresolved, unresolved-call); UI at 1 place; errors at 2 places
   other effects: events: 0 (0 raised in workspace code)
   uncertainty: gaps: 1 in workspace code, 0 in dependency code, 0 not placed
   commits: none observed (searched: the cone through every resolved call; not searched: object-run-unresolved, unresolved-call)

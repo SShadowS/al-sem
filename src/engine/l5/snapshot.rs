@@ -4556,7 +4556,12 @@ mod step6_tree_tests {
     /// - a listed row on a live site (not dead, #288) means `directStatus` is
     ///   not `complete`;
     /// - a reason `unresolved-call` or `dynamic-dispatch` (the two kinds ENG-283
-    ///   added) means one of the record's `unknownTargets` has a listed row.
+    ///   added) means one of the record's `unknownTargets` has a live listed row.
+    ///
+    /// Both rules take "dead" from the same `DeadSites` the coverage fold uses,
+    /// so they cannot catch `DeadSites` marking a live site dead (the row would
+    /// be skipped); `eng283_a_live_dynamic_run_beside_a_dead_one_stays_a_hole`
+    /// in `detector_context_288_tests.rs` guards that.
     ///
     /// Break: put the `is_callsite_local_kind` filter back in
     /// `coverage_hole_reasons` -> the first rule fails on
@@ -4602,12 +4607,15 @@ mod step6_tree_tests {
                     .iter()
                     .map(|c| (c.subject.as_str(), c))
                     .collect();
+                // Routines with a LIVE listed row: both rules read live rows only.
                 let mut has_listed: HashSet<&str> = HashSet::new();
                 for row in snap.callsite_resolutions.iter().filter(|r| is_listed(r)) {
-                    has_listed.insert(row.from.as_str());
                     let live = internal_of
                         .get(&row.from)
                         .is_none_or(|i| !dead.contains(i, Some(row.callsite_id.as_str())));
+                    if live {
+                        has_listed.insert(row.from.as_str());
+                    }
                     let Some(c) = cov.get(row.from.as_str()) else {
                         continue;
                     };
