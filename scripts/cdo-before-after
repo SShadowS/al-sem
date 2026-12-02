@@ -36,6 +36,11 @@ Usage:
    --pattern matches in the fingerprint output, and the census lines that moved.
    The workspace sha and dirty count are read before and after each side; all
    four readings must agree, or the report says VOID and the run exits 1.
+   ⟨TLS-190⟩ A step whose window a host suspend overlapped (the shared reader,
+   scripts/suspend_log.py) has `seconds: null` and `void: {seconds, source}` in
+   meta.json, and report.md says `VOID timings: <steps>`; its outputs are no time
+   result and stay compared, and the exit is unchanged. A later comparison of
+   `seconds` must read `void` first.
 
 Limits (review r1, Fable): the equal-binaries check guards two revisions; a
 working-tree head always differs in bytes (its build path is embedded). The
@@ -87,6 +92,21 @@ def load_speed():
 
 speed = load_speed()
 git = speed.git
+# ⟨TLS-190⟩ The shared suspend reader (cdo-speed put scripts/ on the path).
+suspend_log = speed.suspend_log
+
+
+def record_seconds(meta, step, t0, window):
+    """A step's seconds, or None with `void[step]` when a host suspend overlapped
+    its window: no time result. Its outputs stay valid (not time results)."""
+    rc, line, info = suspend_log.window_check(*window)
+    if rc == suspend_log.VOID_EXIT:
+        meta["seconds"][step] = None
+        meta.setdefault("void", {})[step] = dict(seconds=info["seconds"],
+                                                source="+".join(info["sources"]))
+        log(f"{step}: its timing is VOID: {line}")
+    else:
+        meta["seconds"][step] = round(time.monotonic() - t0, 1)
 
 
 def log(msg):
@@ -258,11 +278,11 @@ def measure(name, bindir, ws, out, census, repo):
                   "callgraph-stats.json"))
     for step, cmd, to_stdout, fname in steps:
         log(f"{name}: {step}")
-        t0 = time.monotonic()
+        t0, window = time.monotonic(), suspend_log.window_start()
         with open(os.path.join(d, fname if to_stdout else f"{step}.stdout"), "w") as fh, \
                 open(os.path.join(d, f"{step}.stderr"), "w") as eh:
             rc = subprocess.run(cmd, stdout=fh, stderr=eh, env=env).returncode
-        meta["seconds"][step] = round(time.monotonic() - t0, 1)
+        record_seconds(meta, step, t0, window)
         meta["exit"][step] = rc
         if rc != 0:
             _write_json(os.path.join(d, "meta.json"), meta)
@@ -273,10 +293,10 @@ def measure(name, bindir, ws, out, census, repo):
         exe, src = census
         cenv = dict(speed.child_env(), CDO_WS=ws)
         log(f"{name}: census")
-        t0 = time.monotonic()
+        t0, window = time.monotonic(), suspend_log.window_start()
         r = subprocess.run([exe, CENSUS_TEST, "--nocapture", "--test-threads=1"],
                            cwd=src, env=cenv, capture_output=True, text=True)
-        meta["seconds"]["census"] = round(time.monotonic() - t0, 1)
+        record_seconds(meta, "census", t0, window)
         meta["exit"]["census"] = r.returncode
         with open(os.path.join(d, "census.log"), "w") as fh:
             fh.write(r.stdout + r.stderr)
@@ -427,6 +447,9 @@ def render(rep, base, head):
         md.append(f"- {side}: {m['version']} | alsem {m['alsem_sha256'][:12]} | ws "
                   f"{m['workspace_sha'][:12]} dirty={m['workspace_dirty_paths']} | seconds "
                   f"{m['seconds']}")
+        if m.get("void"):
+            md.append(f"  - VOID timings: {', '.join(sorted(m['void']))} (a host suspend "
+                      "overlapped them: no time result; their outputs are compared below)")
     if rep["void"]:
         md += ["", f"**VOID: {rep['void']}.** Nothing below is a comparison."]
     for scope, f in rep["findings"].items():

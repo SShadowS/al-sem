@@ -222,6 +222,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fail-closed` reports it, so a CI run that passed can now fail. It passed before because the
   status was wrong: the engine could not rule the effect in or out.
 
+### Added
+
+- **A timed run that overlaps a host suspend is VOID, exit 66 (TLS-190).** server1 is a laptop
+  that sleeps 2-3 times a week; the host now logs every suspend in `/coord/host/sleep.jsonl`
+  (with a heartbeat every 5 min). One reader, `scripts/suspend_log.py`, answers "did a suspend
+  overlap this window?" from that log OR the clocks (TLS-104's CLOCK_BOOTTIME minus
+  CLOCK_MONOTONIC, now compared in nanoseconds): clear (0), VOID (66), or unknown (1) when
+  neither can say (the log does not cover the window: no heartbeat at or before its start and
+  at or after its end, or a gap over 330 s; a line it cannot parse; no clock). Bash tools reach
+  it through `scripts/host-suspended --window-start`, `--window-check "<token>"` and
+  `--overlap <start> <end>` (a past window, the log only: run it first on a failure found
+  later); the plain and `--clocks` modes never open the log. `CDO_SLEEP_LOG` is its test hook.
+  - `cdo-speed`: a suspend anywhere from before the slot wait to the verdict makes the run VOID,
+    pass or fail: exit 66, the line `cdo-speed: VOID: host suspended N s (...): nothing is
+    judged; re-run`, speed.json `verdict: "VOID"` with `void` (and the line in `failed`). A
+    "cannot run" is VOID only when the suspend fell inside the timed calls.
+  - `ci-steps perf-bounds`: VOID (66) on any overlap, pass or fail, from before its slot and
+    calm waits to the binary's end; a bare 66 from the binary is a FAIL (1). `ci-steps all`
+    gives each step a window: a failed step that a suspend overlapped is VOID; it exits 1 when
+    any step really failed, else 66 with the last line `ci-steps: VOID at '<step>'`.
+  - `cdo-gate`: a failed phase that a suspend overlapped, or cdo-speed's own VOID, is
+    `VOID (66)` in the summary (stored as `<phase>.void`, so `--summary=` replays it); the gate
+    exits 1 on any real failure, else 66 ending with `cdo-gate: VOID`, and records no
+    presubmit pass.
+  - `land`: a ci or cdo step's 66 with that script's own line (matched anchored) is
+    `[step] VOID`; land stops with `VOID at <step>: re-run scripts/land ...` and exits 66,
+    never pushing. A bare 66 stays FAILED.
+  - `cdo-before-after`: a step whose window a suspend overlapped has `seconds: null` and `void`
+    in meta.json, and report.md says `VOID timings`; its outputs are still compared.
+  - agentflow: a gate's 66 with its own anchored line is `failure: "void"` from `run`;
+    post-merge re-runs a VOID gate once (same tree, same check), continues on a pass, and HALTs
+    with the new code `gate-void` (never the revert) when the re-run is VOID again or fails.
+    The last case departs from revert-on-FAIL on purpose (orchestrator's decision, flagged for
+    the owner).
+
+### Changed
+
+- `cdo-speed`'s `Suspends` reads the clocks through `scripts/suspend_log.py`; `ci-steps all`
+  can exit 66 (TLS-190).
+
 ## [3.1.0] - 2026-12-02
 
 ### Highlights

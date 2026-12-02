@@ -429,6 +429,8 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
         "require-rttime",
         "cdo-speed",
         "host-suspended",
+        // TLS-190: host-suspended's window modes run it.
+        "suspend_log.py",
         "ir-cache-report-check",
     ] {
         let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -448,11 +450,16 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     // phase commits a new file there (a commit landing during the run).
     // STUB_SUSPEND=<n> (TLS-104): a test phase sets the host's suspended-seconds
     // reading (CDO_HOST_SUSPENDED_FILE) to n: the host "slept" during it.
+    // STUB_SLEEP_LINE (TLS-190): a test phase appends a suspend line of the
+    // current second to the host's suspend log (CDO_SLEEP_LOG): kraken's format.
     std::fs::write(
         stub.path().join("cargo"),
         "#!/bin/sh\n\
          case \" $* \" in *' --no-run '*) ;; *)\n\
            if [ -n \"$STUB_SUSPEND\" ]; then echo \"$STUB_SUSPEND\" > \"$CDO_HOST_SUSPENDED_FILE\"; fi\n\
+           if [ -n \"$STUB_SLEEP_LINE\" ]; then t=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n\
+             printf '{\"suspended\":\"%s\",\"resumed\":\"%s\",\"seconds\":0,\"kind\":\"suspend\"}\\n' \"$t\" \"$t\" >> \"$CDO_SLEEP_LOG\"\n\
+           fi\n\
            if [ -n \"$STUB_FAIL\" ]; then\n\
              echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101\n\
            fi\n\
@@ -488,6 +495,8 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     // <subset>, the folder it runs from, extra environment, the exit it must give.
     let gate = |only: &str, cwd: &std::path::Path, env: &[(&str, &str)], rc: i32| {
         let mut cmd = crate::clean_env::command("bash");
+        // TLS-190: never the host's real suspend log (none here: the clock decides).
+        cmd.env("CDO_SLEEP_LOG", target.path().join("sleep.jsonl"));
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -607,6 +616,145 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
         0,
     );
     assert!(!text.contains("suspended"), "{text}");
+
+    // ⟨TLS-190⟩ A failing phase with a suspend line inside its window (the
+    // stub appends it to the fake log while the phase runs): VOID, the gate
+    // exits 66 ending with `cdo-gate: VOID`, records no presubmit pass, and the
+    // decision is stored (`<phase>.void`), so `--summary=` replays it; with the
+    // file gone (a run from before TLS-190) the replay says FAILED as before.
+    // The same failure with the log's only suspend months before: FAILED, 1.
+    // Planned proofs: `phase_void` printing nothing -> the first run exits 1
+    // (red); the summary ignoring `.void` -> the replay says FAILED (red);
+    // `record_presubmit` on a 66 -> a second record appears (red).
+    let sleep_log = target.path().join("sleep.jsonl");
+    let sleep_log_s = sleep_log.to_str().unwrap().to_string();
+    let _ = std::fs::remove_file(&sleep_log);
+    let n_records = std::fs::read_dir(&records).unwrap().count();
+    let text = gate(
+        "harness,l4",
+        here,
+        &[
+            ("STUB_FAIL", "1"),
+            ("STUB_SLEEP_LINE", "1"),
+            ("CDO_SLEEP_LOG", sleep_log_s.as_str()),
+        ],
+        66,
+    );
+    let row = |text: &str, phase: &str| {
+        text.lines()
+            .find(|l| l.starts_with(&format!("cdo-gate:   {phase} ")))
+            .unwrap_or_else(|| panic!("a {phase} row: {text}"))
+            .to_string()
+    };
+    assert!(
+        row(&text, "program_resolve_harness").contains("VOID (101)"),
+        "{text}"
+    );
+    assert!(text.lines().any(|l| l == "cdo-gate: VOID"), "{text}");
+    assert!(!text.contains("cdo-gate: FAIL"), "{text}");
+    assert_eq!(
+        std::fs::read_dir(&records).unwrap().count(),
+        n_records,
+        "a VOID gate recorded a presubmit pass"
+    );
+    let void_run = std::fs::read_dir(target.path().join("cdo-gate-logs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.join("program_resolve_harness.void").exists())
+        .expect("the VOID decision is stored with the phase");
+    let replay = |dir: &std::path::Path| {
+        let out = crate::clean_env::command("bash")
+            .arg(scripts.join("cdo-gate"))
+            .arg(format!("--summary={}", dir.display()))
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (code, text) = replay(&void_run);
+    assert_eq!(code, Some(66), "{text}");
+    assert!(
+        row(&text, "program_resolve_harness").contains("VOID (101)"),
+        "{text}"
+    );
+    for p in ["program_resolve_harness", "l4_summary_differential"] {
+        let _ = std::fs::remove_file(void_run.join(format!("{p}.void")));
+    }
+    let (code, text) = replay(&void_run);
+    assert_eq!(code, Some(1), "an old run reads as before: {text}");
+    assert!(
+        row(&text, "program_resolve_harness").contains("FAILED (101)"),
+        "{text}"
+    );
+
+    std::fs::write(
+        &sleep_log,
+        "{\"alive\":\"2026-01-01T00:00:00Z\"}\n\
+         {\"suspended\":\"2026-01-01T00:01:00Z\",\"resumed\":\"2026-01-01T00:30:00Z\",\"seconds\":1740,\"kind\":\"suspend\"}\n",
+    )
+    .unwrap();
+    let text = gate(
+        "harness,l4",
+        here,
+        &[("STUB_FAIL", "1"), ("CDO_SLEEP_LOG", sleep_log_s.as_str())],
+        1,
+    );
+    assert!(
+        row(&text, "program_resolve_harness").contains("FAILED (101)") && !text.contains("VOID"),
+        "{text}"
+    );
+
+    // ⟨TLS-190⟩ The speed phase is VOID only on cdo-speed's own anchored line
+    // with its exit 66 (a full gate, cdo-speed a stub; lib_cdo fails on the stub
+    // cargo's listing, so the gate exits 1 either way: a real failure beats a
+    // VOID). A 66 whose log has the words only inside another line: FAILED (66).
+    // An untracked product file keeps the speed phase (a diff of scripts only
+    // skips it). Planned proof: the anchor dropped from phase_void's grep -> the
+    // foreign line reads VOID (red).
+    std::fs::write(
+        scripts.join("cdo-speed"),
+        "#!/bin/sh\ncase \" $* \" in *' --build-only '*) exit 0 ;; esac\neval \"$STUB_SPEED\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.path().join("src")).unwrap();
+    std::fs::write(repo.path().join("src/x.rs"), "").unwrap();
+    let full = |speed: &str| {
+        let out = crate::clean_env::command("bash")
+            .current_dir(here)
+            .arg(scripts.join("cdo-gate"))
+            .arg(ws.path())
+            .env("PATH", &path)
+            .env("HOME", stub.path())
+            .env("CARGO_TARGET_DIR", target.path())
+            .env("CDO_SLOT_DIR", target.path().join("slot"))
+            .env("CDO_SLOT_MEM_MIN_GB", "0")
+            .env("CDO_SLEEP_LOG", target.path().join("no-sleep.jsonl"))
+            .env("STUB_SPEED", speed)
+            .output()
+            .expect("spawn bash scripts/cdo-gate");
+        (
+            out.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let (code, text) = full(
+        "echo 'cdo-speed: VOID: host suspended 5 s (clock: +5 s): nothing is judged; re-run'; exit 66",
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        row(&text, "speed").contains("VOID (66)")
+            && row(&text, "speed").contains("VOID: host suspended 5 s"),
+        "{text}"
+    );
+    let (code, text) = full("echo 'a test said: cdo-speed: VOID: host suspended 5 s'; exit 66");
+    assert_eq!(code, Some(1), "{text}");
+    assert!(row(&text, "speed").contains("FAILED (66)"), "{text}");
 }
 
 /// TLS-58 review r1: a real `--only harness,l4,lsp,output` run, with a stub
@@ -1961,6 +2109,19 @@ fn ci_steps_all_runs_and_judges_the_agentflow_suite() {
     ] {
         exe(repo.join("scripts").join(s), "echo stub");
     }
+    // TLS-190: the suspend windows. `--window-start` hands out tokens 1, 2, ...
+    // in call order (fmt 1, clippy 2, gen-syntax 3, locale 4, agentflow 5, the
+    // background build 6, test 7, perf-bounds' own 8); `--window-check` says
+    // VOID for the tokens VOID_WINDOWS lists, clear for the rest. Every other
+    // mode prints `stub` as before.
+    exe(
+        repo.join("scripts/host-suspended"),
+        r#"case "$1" in
+--window-start) n=$(( $(cat "$WIN_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$WIN_COUNT"; echo "$n 0" ;;
+--window-check) set -- $2; case " ${VOID_WINDOWS:-} " in *" $1 "*) echo "VOID: host suspended 5 s (log: stub)"; exit 66 ;; esac ;;
+*) echo stub ;;
+esac"#,
+    );
     // TLS-108: `perf-bounds` asks `cargo test --no-run` for its test binary (the
     // JSON artifact line); the stub names `/bin/true`.
     // TLS-113: the stand-in lists the one timing test the temp repo's
@@ -1979,7 +2140,7 @@ fn ci_steps_all_runs_and_judges_the_agentflow_suite() {
     exe(
         bin.join("cargo"),
         &format!(
-            r#"case " $* " in *" --no-run "*) echo '{{"profile":{{"test":true}},"target":{{"name":"perf_bounds"}},"executable":"{}"}}' ;; esac; exit 0"#,
+            r#"case " $* " in *" --no-run "*) echo '{{"profile":{{"test":true}},"target":{{"name":"perf_bounds"}},"executable":"{}"}}' ;; " build "*) exit "${{BUILD_RC:-0}}" ;; esac; exit 0"#,
             perf.display()
         ),
     );
@@ -1990,10 +2151,12 @@ fn ci_steps_all_runs_and_judges_the_agentflow_suite() {
     crate::git::run(&repo, &["init", "-q"]);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let log = dir.path().join("py.log");
-    let run = |rc: &str| {
+    let count = dir.path().join("windows");
+    let run_with = |rc: &str, extra: &[(&str, &str)]| {
         let _ = std::fs::remove_file(&log);
-        let out = crate::clean_env::command("bash")
-            .arg(repo.join("scripts/ci-steps"))
+        let _ = std::fs::remove_file(&count);
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.arg(repo.join("scripts/ci-steps"))
             .arg("all")
             .current_dir(&repo)
             .env("PATH", &path)
@@ -2002,11 +2165,14 @@ fn ci_steps_all_runs_and_judges_the_agentflow_suite() {
             .env("CARGO_TARGET_DIR", dir.path().join("target"))
             .env("PY_LOG", &log)
             .env("PY_RC", rc)
+            .env("WIN_COUNT", &count)
             // TLS-108: the temp repo has no cdo-slot; a slot folder that cannot
             // be made takes perf-bounds' no-slot path (said in its line).
-            .env("CDO_SLOT_DIR", "/proc/no-slot-here")
-            .output()
-            .expect("spawn bash scripts/ci-steps all");
+            .env("CDO_SLOT_DIR", "/proc/no-slot-here");
+        for (k, v) in extra {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("spawn bash scripts/ci-steps all");
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -2014,6 +2180,7 @@ fn ci_steps_all_runs_and_judges_the_agentflow_suite() {
         );
         (out.status.code(), text)
     };
+    let run = |rc: &str| run_with(rc, &[]);
     let (code, text) = run("0");
     assert_eq!(code, Some(0), "{text}");
     let called = std::fs::read_to_string(&log).unwrap_or_default();
@@ -2030,6 +2197,37 @@ fn ci_steps_all_runs_and_judges_the_agentflow_suite() {
         "a red agentflow suite must fail `all`: {text}"
     );
     assert!(text.contains("FAILED at 'agentflow'"), "{text}");
+
+    // ⟨TLS-190⟩ Each step's own window (the stub's tokens, above). perf-bounds
+    // VOID with every other step green: `all` exits 66, its last line the
+    // anchored `ci-steps: VOID at 'perf-bounds'`. The same VOID beside a real
+    // failure (agentflow red, its window clear): exit 1, the failure not hidden.
+    // A failed step whose own window a suspend overlapped (agentflow, window 5;
+    // the background build, window 6) is VOID, not FAILED: exit 66. The same
+    // build failure with its window clear: FAILED, 1.
+    // Planned proofs: `all_step` treating every non-zero as FAILED -> the
+    // agentflow and build VOID cases exit 1 (red); the VOID exit taken even
+    // when `rc` is 1 -> the mixed case exits 66 (red); the build's window token
+    // taken after its join -> (the stub hands out tokens in order) the build
+    // case's token is no longer 6 and it exits 1 (red).
+    // (stdout and stderr are joined here, so the line is looked for, not placed.)
+    let said = |text: &str, line: &str| text.lines().any(|l| l == line);
+    let (code, text) = run_with("0", &[("VOID_WINDOWS", "8")]);
+    assert_eq!(code, Some(66), "{text}");
+    assert!(said(&text, "ci-steps: VOID at 'perf-bounds'"), "{text}");
+    let (code, text) = run_with("1", &[("VOID_WINDOWS", "8")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAILED at 'agentflow'"), "{text}");
+    let (code, text) = run_with("1", &[("VOID_WINDOWS", "5")]);
+    assert_eq!(code, Some(66), "{text}");
+    assert!(!text.contains("FAILED at"), "{text}");
+    assert!(said(&text, "ci-steps: VOID at 'agentflow'"), "{text}");
+    let (code, text) = run_with("0", &[("VOID_WINDOWS", "6"), ("BUILD_RC", "1")]);
+    assert_eq!(code, Some(66), "{text}");
+    assert!(said(&text, "ci-steps: VOID at 'build'"), "{text}");
+    let (code, text) = run_with("0", &[("BUILD_RC", "1")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAILED at 'build'"), "{text}");
 }
 
 /// TLS-141 review r3 (sol): the bin folder of the venv `ALSEM_TEST_PYTHON` names,
@@ -2411,6 +2609,16 @@ if os.environ.get("STUB_IR_DEAD") and os.environ.get("ALSEM_IR_CACHE") == "on":
     print(json.dumps({"jsonrpc": "2.0", "id": first["id"], "result": {}}), flush=True)
     time.sleep(5)
     sys.exit(0)
+# TLS-190: STUB_SLEEP_AT_START: the first server to start appends a suspend line
+# of this second to the fake host suspend log (CDO_SLEEP_LOG, kraken's format):
+# a suspend after the timing began and before its first timed call.
+if os.environ.get("STUB_SLEEP_AT_START"):
+    mark = os.path.join(os.environ["STUB_DIR"], "slept-at-start")
+    if not os.path.exists(mark):
+        open(mark, "w").close()
+        t = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(os.environ["CDO_SLEEP_LOG"], "a") as f:
+            f.write(json.dumps({"suspended": t, "resumed": t, "seconds": 0, "kind": "suspend"}) + "\n")
 calls = 0
 # TLS-126: the IR cache report (ALSEM_IR_CACHE_REPORT), as the engine writes it
 # (src/program/ir_cache/report.rs): a `start` line at the first build, an `end`
@@ -2526,9 +2734,30 @@ def another_alive():
     return any(p != str(os.getpid()) and start_time(p) is not None
                and start_time(p) == marker(p)
                for p in os.listdir(live))
+# TLS-190: STUB_CLOCK_AT_START=<side>:<s>: the first server of <side> to start
+# raises the suspended reading (CDO_HOST_SUSPENDED_FILE) by <s>: a clock-seen
+# suspend at an exact point, no PAD (base's first server starts after the
+# timing began and before its first timed call; head's after base's build).
+spec = os.environ.get("STUB_CLOCK_AT_START", "")
+if spec and spec.split(":")[0] == ("head" if head else "base"):
+    mark = os.path.join(os.environ["STUB_DIR"], "clock-at-start")
+    if not os.path.exists(mark):
+        open(mark, "w").close()
+        path = os.environ["CDO_HOST_SUSPENDED_FILE"]
+        now = float(open(path).read().split()[0])
+        with open(path, "w") as f:
+            f.write(str(now + float(spec.split(":")[1])))
+# TLS-190: STUB_INIT_FAIL_HEAD: head's server refuses `initialize` (cdo-speed
+# cannot run: SystemExit). STUB_FAIL_CALL_HEAD=N: head's N-th call (per server)
+# exits 3 (a failed call: CallFailed).
+fail_call = os.environ.get("STUB_FAIL_CALL_HEAD") if head else None
 for line in sys.stdin:
     msg = json.loads(line)
     if "id" not in msg:
+        continue
+    if msg.get("method") == "initialize" and head and os.environ.get("STUB_INIT_FAIL_HEAD"):
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
+                          "error": {"code": -1, "message": "stub refuses"}}), flush=True)
         continue
     if msg.get("method") == "tools/call":
         calls += 1
@@ -2687,7 +2916,8 @@ for line in sys.stdin:
                 if state in ("Z", "X"):
                     break
                 time.sleep(0.01)
-        result = {"structuredContent": {"exitCode": 0, "stdoutText": "ok", "stubSleptS": slept,
+        code = 3 if fail_call and str(calls) == fail_call else 0
+        result = {"structuredContent": {"exitCode": code, "stdoutText": "ok", "stubSleptS": slept,
                                         "stubUserS": declared_user, "stubSysS": declared_sys,
                                         "stubPeakKiB": peak_kib}}
     else:
@@ -2966,7 +3196,10 @@ fn speed_with_stub(
         .env("CDO_SPEED_CLOSE_WAIT_S", "600")
         .env("CDO_SPEED_INSTR_STOP_S", "600")
         .env("STUB_REAPER_WAIT_S", "600")
-        .env("CDO_HOST_SUSPENDED_FILE", dir.join("suspended-default"));
+        .env("CDO_HOST_SUSPENDED_FILE", dir.join("suspended-default"))
+        // TLS-190: never the host's real suspend log (a real suspend would void
+        // the run); none at this path, so the clock decides unless a test gives one.
+        .env("CDO_SLEEP_LOG", dir.join("sleep-default.jsonl"));
     // An empty value removes the variable (a test turning a default off).
     for (k, v) in env {
         if v.is_empty() {
@@ -5901,13 +6134,16 @@ print("ok")
 
 /// ⟨TLS-104⟩ A host suspend during a timed call is labelled, never hidden: the
 /// stub "sleeps" 5 s (the reading `CDO_HOST_SUSPENDED_FILE` rises) during head's
-/// 2nd call. The run logs `host suspended 5 s during ...`, its verdict line
-/// carries ` SUSPENDED:`, `speed.json` lists it, and the verdict itself (PASS,
-/// exit 0) is the same limits' (label, never weaken). The control: the same run
-/// with no suspend has no label and an empty list.
+/// 2nd call. The run logs `host suspended 5 s during ...` and `speed.json` lists
+/// it. ⟨TLS-190⟩ And the run is VOID, never PASS: exit 66, the anchored line
+/// `cdo-speed: VOID: host suspended ...: nothing is judged; re-run`, speed.json
+/// `verdict: "VOID"`, its `void` list, the line in `failed` (so `not failed`
+/// never reads as a pass). The control: the same run with no suspend PASSes
+/// with no label and empty lists.
 ///
 /// Mutation (2026-11-20): `Suspends.note` never recording a rise -> no
-/// "host suspended" line, no label (red); restored, green.
+/// "host suspended" line, no label (red); restored, green. Planned (TLS-190):
+/// `Suspends.void` always None -> exit 0 PASS (red).
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_labels_a_host_suspend() {
@@ -5928,12 +6164,30 @@ fn speed_labels_a_host_suspend() {
         (code, text, json)
     };
     let (code, text, json) = run(true);
-    assert_eq!(code, Some(0), "the same limits judge it: {text}");
+    assert_eq!(code, Some(66), "VOID, never judged: {text}");
     assert!(text.contains("host suspended 5 s during r0.1"), "{text}");
     assert!(
         text.lines()
-            .any(|l| l.contains("cdo-speed: PASS SUSPENDED: the host slept")),
+            .any(|l| l.starts_with("cdo-speed: VOID: host suspended ")
+                && l.contains("(clock: +")
+                && l.ends_with(": nothing is judged; re-run")),
         "{text}"
+    );
+    assert!(!text.contains("cdo-speed: PASS"), "{text}");
+    assert_eq!(json["verdict"], "VOID", "{json}");
+    assert!(
+        json["failed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f.as_str().unwrap().starts_with("VOID: host suspended")),
+        "{json}"
+    );
+    assert!(
+        json["void"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty() && v.iter().all(|e| e["source"] == "clock")),
+        "{json}"
     );
     // Each suspend is attributed to the head call it happened in (review: not to
     // the call after it), and that call's record carries it.
@@ -5962,6 +6216,146 @@ fn speed_labels_a_host_suspend() {
         "{text}"
     );
     assert_eq!(json["suspended"], serde_json::json!([]), "{json}");
+    assert_eq!(json["void"], serde_json::json!([]), "{json}");
+    assert_eq!(json["verdict"], "PASS", "{json}");
+}
+
+/// ⟨TLS-190⟩ VOID is decided before FAIL: a run whose memory ratio fails
+/// (head declares 8 MiB more peak, x1.5) exits 1 FAIL with no suspend, and 66
+/// VOID with one during a call. And the window is the whole timing, not only
+/// the calls, and reads the host's suspend log: a suspend line written when the
+/// first server starts (after the timing began, before its first timed call;
+/// the clock flat) voids a run that would PASS. The same log line months
+/// before: PASS.
+///
+/// Planned proofs: the VOID check moved after the FAIL return -> the first
+/// suspended run exits 1 (red); `Suspends.void` reading the clock only (the
+/// log arm of `window_check` dropped) -> the log case exits 0 (red).
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_is_void_before_fail_and_reads_the_suspend_log() {
+    let run = |env: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let reading = dir.path().join("suspended");
+        std::fs::write(&reading, "100").unwrap();
+        let (reading, log) = (
+            reading.to_str().unwrap().to_string(),
+            dir.path().join("sleep.jsonl").to_str().unwrap().to_string(),
+        );
+        std::fs::write(
+            &log,
+            "{\"suspended\":\"2026-01-01T00:00:00Z\",\"resumed\":\"2026-01-01T00:30:00Z\",\"seconds\":1800,\"kind\":\"suspend\"}\n",
+        )
+        .unwrap();
+        let mut all = vec![
+            ("CDO_HOST_SUSPENDED_FILE", reading.as_str()),
+            ("CDO_SLEEP_LOG", log.as_str()),
+        ];
+        all.extend_from_slice(env);
+        let (code, text) = speed_with_stub(dir.path(), "1.0", &[], &all);
+        (code, text, speed_json(dir.path()))
+    };
+    let mem = ("STUB_PEAK_HEAD_KIB", "8192");
+    let (code, text, json) = run(&[mem]);
+    assert_eq!(
+        code,
+        Some(1),
+        "precondition: the memory ratio fails: {text}"
+    );
+    assert_eq!(json["verdict"], "FAIL", "{json}");
+    let (code, text, json) = run(&[mem, ("STUB_SUSPEND_CALL", "2"), ("STUB_SUSPEND_S", "5")]);
+    assert_eq!(code, Some(66), "{text}");
+    assert_eq!(json["verdict"], "VOID", "{json}");
+    assert!(!text.contains("cdo-speed: FAIL"), "{text}");
+    let (code, text, json) = run(&[("STUB_SLEEP_AT_START", "1")]);
+    assert_eq!(code, Some(66), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("cdo-speed: VOID: host suspended 0 s (log: ")),
+        "{text}"
+    );
+    assert!(
+        json["void"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|e| e["source"] == "log")),
+        "{json}"
+    );
+    let (code, text, _) = run(&[]);
+    assert_eq!(
+        code,
+        Some(0),
+        "an old suspend in the log is no overlap: {text}"
+    );
+}
+
+/// ⟨TLS-190⟩ cdo-speed's runs that stop early (design test 7d). The suspends
+/// are the clock's (`STUB_CLOCK_AT_START`: a 30 s rise at an exact point, no
+/// PAD to straddle); the log is absent, so nothing near a window can drift into
+/// it under load.
+/// - "cannot run" (head's server refuses `initialize`) after a suspend only
+///   before the first timed call (base's first server starts after the timing
+///   began): exit 2, the setup error seen at once, not VOID;
+/// - the same "cannot run" with the suspend inside the calls (head's server
+///   starts after base's timed build): exit 66 VOID;
+/// - a suspend before the first call and a call that then fails (head's build
+///   exits 3): exit 66 VOID, not FAIL (the first call after a resume runs cold);
+///   the control (the same failed call, no suspend) is FAIL, exit 1.
+///
+/// Planned proofs: the "cannot run" path checking the whole window instead of
+/// the calls' -> the first case exits 66 (red); its VOID check removed -> the
+/// second exits 2 (red); the CallFailed path's VOID check removed -> the third
+/// exits 1 (red).
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_void_when_a_run_stops_early() {
+    let run = |env: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let reading = dir.path().join("suspended");
+        std::fs::write(&reading, "100").unwrap();
+        let reading = reading.to_str().unwrap().to_string();
+        let mut all = vec![("CDO_HOST_SUSPENDED_FILE", reading.as_str())];
+        all.extend_from_slice(env);
+        speed_with_stub(dir.path(), "1.0", &[], &all)
+    };
+    let void_line = |text: &str| {
+        text.lines()
+            .any(|l| l.starts_with("cdo-speed: VOID: host suspended 30 s (clock: +30 s)"))
+    };
+
+    let (code, text) = run(&[
+        ("STUB_INIT_FAIL_HEAD", "1"),
+        ("STUB_CLOCK_AT_START", "base:30"),
+    ]);
+    assert_eq!(code, Some(2), "a suspend before the calls only: {text}");
+    assert!(text.contains("initialize failed"), "{text}");
+    assert!(!text.contains("cdo-speed: VOID"), "{text}");
+
+    let (code, text) = run(&[
+        ("STUB_INIT_FAIL_HEAD", "1"),
+        ("STUB_CLOCK_AT_START", "head:30"),
+    ]);
+    assert_eq!(code, Some(66), "a suspend inside the calls: {text}");
+    assert!(void_line(&text), "{text}");
+
+    let (code, text) = run(&[("STUB_FAIL_CALL_HEAD", "1")]);
+    assert_eq!(
+        code,
+        Some(1),
+        "precondition: the failed call is a FAIL: {text}"
+    );
+    assert!(text.contains("cdo-speed: FAIL: r0.1 build"), "{text}");
+
+    let (code, text) = run(&[
+        ("STUB_FAIL_CALL_HEAD", "1"),
+        ("STUB_CLOCK_AT_START", "base:30"),
+    ]);
+    assert_eq!(code, Some(66), "{text}");
+    assert!(
+        text.contains("cdo-speed: call failed: r0.1 build"),
+        "{text}"
+    );
+    assert!(void_line(&text), "{text}");
+    assert!(!text.contains("cdo-speed: FAIL"), "{text}");
 }
 
 /// ⟨TLS-104⟩ `scripts/host-suspended` reads the host's suspended seconds (a
@@ -6584,7 +6978,10 @@ fn perf_bounds_cmd(
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env("CI_STEPS_PERF_BOUNDS_BIN", &bin)
         // TLS-149: no host pressure (no wait for the real host) unless `extra` gives one.
-        .env("CDO_SPEED_HOST_PRESSURE_FILE", "/dev/null");
+        .env("CDO_SPEED_HOST_PRESSURE_FILE", "/dev/null")
+        // TLS-190: never the host's real suspend log unless `extra` gives one
+        // (none here: the clock decides).
+        .env("CDO_SLEEP_LOG", dir.join("sleep.jsonl"));
     for (k, v) in extra {
         cmd.env(k, v);
     }
@@ -7029,20 +7426,122 @@ fn perf_bounds_labels_load() {
 #[cfg(target_os = "linux")]
 #[test]
 fn perf_bounds_labels_a_suspend() {
+    // TLS-190: a suspend in the window makes the run VOID (66), pass or fail;
+    // the labels stay.
     let (code, text) = perf_bounds_with_load(SHARE_RUN_S * 240_000, 0, 4, SHARE_RUN_S + 4, 0);
-    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(code, Some(66), "{text}");
+    assert!(
+        text.contains("exit 0; VOID: host suspended 4 s (clock: +4 s): nothing is judged; re-run;"),
+        "{text}"
+    );
     assert!(
         text.contains("SUSPENDED: the host slept 4 s during the timing"),
         "{text}"
     );
     assert!(text.contains("UNDER LOAD: "), "share of awake time: {text}");
     let (code, text) = perf_bounds_with_load(0, 0, 5, 1, 0);
-    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(code, Some(66), "{text}");
     assert!(
         text.contains("(load not checked: no awake time measured over the run)")
             && text.contains("SUSPENDED: the host slept 5 s during the timing"),
         "{text}"
     );
+}
+
+/// ⟨TLS-190⟩ The stand-in appends a suspend line to the fake host suspend log
+/// (CDO_SLEEP_LOG, kraken's format), `ago` seconds before now; the clock is held
+/// flat (CDO_HOST_SUSPENDED_FILE), so the log alone decides. Exits `rc`.
+#[cfg(target_os = "linux")]
+fn perf_bounds_with_sleep_line(
+    ago: Option<u64>,
+    rc: i32,
+    extra: &[(&str, &std::ffi::OsStr)],
+) -> (Option<i32>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let (log, clock) = (dir.path().join("sleep.jsonl"), dir.path().join("suspended"));
+    std::fs::write(&clock, "100").unwrap();
+    // A suspend months before: the log is then readable, the window not in it.
+    std::fs::write(
+        &log,
+        "{\"suspended\":\"2026-01-01T00:00:00Z\",\"resumed\":\"2026-01-01T00:30:00Z\",\"seconds\":1800,\"kind\":\"suspend\"}\n",
+    )
+    .unwrap();
+    let line = match ago {
+        Some(a) => format!(
+            "t=$(date -u -d @$(( $(date +%s) - {a} )) +%Y-%m-%dT%H:%M:%SZ)\n\
+             printf '{{\"suspended\":\"%s\",\"resumed\":\"%s\",\"seconds\":0,\"kind\":\"hibernate\"}}\\n' \"$t\" \"$t\" >> '{}'\n",
+            log.display()
+        ),
+        None => String::new(),
+    };
+    let mut env: Vec<(&str, &std::ffi::OsStr)> = vec![
+        ("CDO_SLEEP_LOG", log.as_os_str()),
+        ("CDO_HOST_SUSPENDED_FILE", clock.as_os_str()),
+    ];
+    env.extend_from_slice(extra);
+    perf_bounds_step(dir.path(), &format!("{line}exit {rc}"), &env)
+}
+
+/// ⟨TLS-190⟩ perf-bounds is VOID (66) whenever a host suspend overlaps its
+/// timing, pass or fail: the binary failing (101) or passing (0) with a
+/// suspend line inside the run. A suspend outside the run leaves the 101 a
+/// failure. A 66 from the binary itself, with no suspend, is a FAIL (1), never
+/// a VOID it did not decide. The window starts before the calm wait: a suspend
+/// that ended 10 s before the binary started (during a 20 s calm wait on a
+/// loaded host; 10 s keeps it far beyond PAD's 2 s from a binary-only window,
+/// whatever the load) is VOID too (the first tests after a resume run cold).
+/// The "outside" suspend is months before the run.
+///
+/// Planned proofs: `perf_bounds_suspend_verdict` returning the binary's code
+/// on an overlap only when it is non-zero (`prc != 0` restored) -> the passing
+/// case exits 0 (red); a bare 66 trusted -> exit 66 (red); the window token
+/// taken just before the binary instead of before the waits -> the calm-wait
+/// case exits 0 (red).
+#[cfg(target_os = "linux")]
+#[test]
+fn perf_bounds_is_void_on_a_suspend_in_its_window() {
+    let (code, text) = perf_bounds_with_sleep_line(Some(0), 101, &[]);
+    assert_eq!(code, Some(66), "{text}");
+    assert!(
+        text.contains("exit 101; VOID: host suspended 0 s (log: ")
+            && text.contains(" hibernate): nothing is judged; re-run;"),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|l| l == "ci-steps: VOID at 'perf-bounds'"),
+        "{text}"
+    );
+
+    let (code, text) = perf_bounds_with_sleep_line(Some(0), 0, &[]);
+    assert_eq!(code, Some(66), "a pass voids too: {text}");
+    assert!(text.contains("exit 0; VOID: host suspended"), "{text}");
+
+    let (code, text) = perf_bounds_with_sleep_line(None, 101, &[]);
+    assert_eq!(code, Some(101), "{text}");
+    assert!(!text.contains("VOID"), "{text}");
+
+    let (code, text) = perf_bounds_with_sleep_line(None, 66, &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("(the binary's own exit 66 is no VOID: FAIL)") && !text.contains("VOID at"),
+        "{text}"
+    );
+
+    // A loaded host: the calm wait runs its 20 s; the suspend ended 10 s
+    // before the binary (far more than PAD before it), inside the wait.
+    let dir = tempfile::tempdir().unwrap();
+    let host = dir.path().join("host.pressure");
+    std::fs::write(&host, host_pressure_line("90.00", 5000)).unwrap();
+    let (code, text) = perf_bounds_with_sleep_line(
+        Some(10),
+        0,
+        &[
+            ("CDO_SPEED_HOST_PRESSURE_FILE", host.as_os_str()),
+            ("CDO_SPEED_CALM_WAIT_S", "20".as_ref()),
+            ("CDO_SPEED_CALM_POLL_S", "1".as_ref()),
+        ],
+    );
+    assert_eq!(code, Some(66), "the window covers the calm wait: {text}");
 }
 
 /// ⟨TLS-149⟩ Other projects' load, as in TLS-122's landing (this cgroup 3 %, the

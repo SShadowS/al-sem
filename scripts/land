@@ -76,8 +76,14 @@
 # LAND_SLOT_TIMEOUT_S (how long to wait for the CDO slot; default: no limit),
 # CDO_SLOT_OWNER (the slot's owner label; default "land") and scripts/cdo-slot's
 # own CDO_SLOT_DIR / CDO_SLOT_MEM_MIN_GB.
-# Exit: 0 PASS (or a clean dry run); 1 refused or failed; 2 usage.
+# Exit: 0 PASS (or a clean dry run); 1 refused or failed; 2 usage; 66 VOID
+# (TLS-190): the ci or cdo step exited 66 AND its log holds that script's own VOID
+# line (`ci-steps: VOID at '<step>'`, `cdo-gate: VOID`, matched anchored): a host
+# suspend overlapped a timed or failed step. Nothing is pushed; re-run land (the
+# next run makes `landing/<name>-2`). A bare 66 is a FAIL. Its flow-timings line
+# has `rc: 66`: a tool that averages landing times skips it.
 set -euo pipefail
+SUSPEND_VOID_EXIT=66
 
 usage() {
     echo "usage: scripts/land [--push] [--dry-run] [--name <x>] [--worktree <dir>] [--no-speed=<reason>] <branch>..."
@@ -475,12 +481,31 @@ mark() { # mark <step> start|end [exit]
         '{ts: $ts, issue: $issue, step: "land", run_id: $run, phase: $phase, event: $event}
          + (if $rc == "" then {} else {rc: ($rc | tonumber)} end)' >>"$flow_log"
 }
+# ⟨TLS-190⟩ step_void <step> <exit>: true when a 66 is the step script's own
+# VOID, its one line matched anchored and exactly (a loose "VOID:" would match
+# a test's output, or cdo-before-after's moved-workspace text, in the same log).
+step_void() {
+    (($2 == SUSPEND_VOID_EXIT)) && [[ -f "$run/$1.log" ]] || return 1
+    case "$1" in
+        ci) grep -qE "^ci-steps: VOID at '[a-z-]+'\$" "$run/ci.log" ;;
+        cdo) grep -qxF 'cdo-gate: VOID' "$run/cdo.log" ;;
+        *) return 1 ;;
+    esac
+}
+# void_stop <step> <what was not run>: the stop for a VOID step (exit 66).
+void_stop() {
+    echo "land: VOID at $1: re-run scripts/land; $2 ($landing kept)" >&2
+    exit "$SUSPEND_VOID_EXIT"
+}
 verdict() { # verdict <step> <exit> <start>
     local secs=$((SECONDS - $3))
     mark "$1" end "$2"
     echo "$1 $2 $secs" >>"$run/verdict"
     if (($2 == 0)); then
         echo "land: [$1] ok ($secs s)"
+    elif step_void "$1" "$2"; then
+        echo "land: [$1] VOID, exit $2 (re-run: a host suspend overlapped a timed step; log $run/$1.log)"
+        grep -E 'VOID' "$run/$1.log" | tail -n 8 | sed 's/^/land:   | /' || true
     else
         echo "land: [$1] FAILED, exit $2 ($secs s; log $run/$1.log)"
         # The failing step's own verdict lines, so nobody needs to open its log
@@ -587,6 +612,7 @@ mark ci start
 rc=0
 (cd "$worktree" && bash scripts/ci-steps all) >"$run/ci.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
 verdict ci "$rc" "$start"
+((rc == 0)) || ! step_void ci "$rc" || void_stop ci "cdo-gate not run, nothing pushed"
 ((rc == 0)) || die "FAIL at ci: cdo-gate not run, nothing pushed ($landing kept)"
 recheck ci
 
@@ -642,6 +668,7 @@ fi
 (cd "$worktree" && bash scripts/cdo-gate "${cdo_flags[@]}" "$cdo_ws") >>"$run/cdo.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
 verdict cdo "$rc" "$start"
 ((no_speed_given == 0)) || echo "cdo no-speed: $no_speed" >>"$run/verdict"
+((rc == 0)) || ! step_void cdo "$rc" || void_stop cdo "nothing pushed"
 ((rc == 0)) || die "FAIL at cdo: nothing pushed ($landing kept)"
 recheck cdo
 

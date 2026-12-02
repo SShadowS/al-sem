@@ -254,6 +254,106 @@ fn land_quotes_a_failed_perf_bounds_verdict() {
     );
 }
 
+/// ⟨TLS-190⟩ A step's VOID (exit 66 AND that script's own line: `ci-steps:
+/// VOID at '<step>'`, `cdo-gate: VOID`) stops land with VOID, exit 66, `ci 66`
+/// in the run's verdict, and never pushes, `--push` or not. A 66 without the
+/// line is FAILED (exit 1): bare, or with `VOID` only inside other output (a
+/// test's captured text earlier in the log, an indented copy, cdo-speed's own
+/// line in cdo-gate's log). The stubs print the lines (the precondition stated
+/// by assignment); each script's own decision is tested in gate_scripts.
+///
+/// Planned proofs: `step_void` always false -> the first case says FAILED,
+/// exit 1 (red); the ci stop line removed so a VOID ci runs on -> cdo-gate and
+/// merge-and-push are called (red); `grep -qE 'VOID'` loosely in `step_void`
+/// -> the foreign-66 cases say VOID (red).
+#[test]
+fn land_stops_on_a_void_step_and_never_pushes() {
+    let r = repo();
+    let ci_void = "echo 'test t ... FAILED'; echo \"ci-steps: VOID at 'perf-bounds'\"";
+    let (code, text) = r.land(
+        &["--push", "tools/tls-58-x"],
+        &[("STUB_CI_STEPS_RC", "66"), ("STUB_CI_STEPS_HOOK", ci_void)],
+    );
+    assert_eq!(code, Some(66), "{text}");
+    assert!(
+        text.contains("land: [ci] VOID, exit 66 (re-run: a host suspend overlapped a timed step;"),
+        "{text}"
+    );
+    assert!(!text.contains("FAILED, exit"), "{text}");
+    assert!(
+        text.contains("land: VOID at ci: re-run scripts/land; cdo-gate not run, nothing pushed ("),
+        "{text}"
+    );
+    assert_eq!(
+        r.calls(),
+        ["ci-steps all"],
+        "a VOID ci runs nothing after it"
+    );
+    let run = std::fs::read_dir(r.root.join("logs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let verdict = std::fs::read_to_string(run.join("verdict")).unwrap();
+    assert!(verdict.contains("\nci 66 "), "{verdict}");
+    let flow = std::fs::read_to_string(r.root.join("flow.jsonl")).unwrap();
+    assert!(
+        flow.lines()
+            .any(|l| l.contains("\"phase\":\"ci\"") && l.contains("\"rc\":66")),
+        "{flow}"
+    );
+
+    // cdo-gate's VOID: the same stop, after ci, still no push.
+    r.reset_calls();
+    let (code, text) = r.land(
+        &["--push", "tools/tls-59-x"],
+        &[
+            ("STUB_CDO_GATE_RC", "66"),
+            (
+                "STUB_CDO_GATE_HOOK",
+                "echo 'cdo-gate:   speed  VOID (66)'; echo 'cdo-gate: VOID'",
+            ),
+        ],
+    );
+    assert_eq!(code, Some(66), "{text}");
+    assert!(text.contains("land: [cdo] VOID, exit 66 ("), "{text}");
+    assert!(
+        text.contains("land: VOID at cdo: re-run scripts/land; nothing pushed ("),
+        "{text}"
+    );
+    assert_eq!(
+        r.calls(),
+        ["ci-steps all", "cdo-gate /cdo-ws"],
+        "never pushed"
+    );
+
+    // Foreign 66s: FAILED, exit 1.
+    for (var, hook) in [
+        ("CI_STEPS", ""),
+        (
+            "CI_STEPS",
+            "echo 'thread t panicked: VOID: host suspended 5 s'; echo \"  ci-steps: VOID at 'test'\"",
+        ),
+        (
+            "CDO_GATE",
+            "echo '  812 cdo-speed: VOID: host suspended 5 s (clock: +5 s)'",
+        ),
+    ] {
+        r.reset_calls();
+        let rc = format!("STUB_{var}_RC");
+        let hk = format!("STUB_{var}_HOOK");
+        let (code, text) = r.land(&["--push", "tools/tls-58-x"], &[(&rc, "66"), (&hk, hook)]);
+        assert_eq!(code, Some(1), "{var} {hook:?}: {text}");
+        assert!(text.contains("FAILED, exit 66 ("), "{text}");
+        assert!(!text.contains("VOID at"), "{text}");
+        assert!(
+            !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+            "{text}"
+        );
+    }
+}
+
 /// A batch with a CHANGELOG-only conflict of additions merges (both entries
 /// kept, master's first, a blank line between), prints the merge order and a
 /// verdict per step, runs ci, mem-wait, then cdo-gate in that order, and

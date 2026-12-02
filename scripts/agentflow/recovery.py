@@ -148,6 +148,9 @@ MAX_DIRTY_LISTED = 20
 # record and the issue comment all say which one happened.
 TREE_DIRTY = "tree-dirty-after-gates"
 GATE_TIMED_OUT = "gate-timed-out"
+# ⟨TLS-190⟩ A gate said VOID (exit 66 with its own verdict line: a host suspend
+# overlapped it), and its one re-run was VOID again or failed.
+GATE_VOID = "gate-void"
 
 
 def post_merge_failure(ctx: Ctx, git: Git, gh: Gh, issue: int, merge_sha: str,
@@ -322,6 +325,9 @@ def post_merge_unverified(ctx: Ctx, gh: Gh, issue: int, merge_sha: str,
                                 would revert a commit on the strength of a
                                 clock. A gate that never finished returned no
                                 verdict at all.
+      `gate-void`               (TLS-190) a gate said VOID (a host suspend
+                                overlapped it) and its one re-run was VOID
+                                again or failed (`detail` says which).
 
     Overloading the dirty-file text for the second case was the alternative
     and is exactly the lie this function exists to stop telling: "passed every
@@ -379,6 +385,14 @@ def post_merge_unverified(ctx: Ctx, gh: Gh, issue: int, merge_sha: str,
             f"any gate after it never ran. A killed gate is **not** a gate that said no: it is a "
             f"clock running out, which says nothing at all about the merged commit. The gate's "
             f"log is under `.agent/runs/` in this checkout.")
+    elif code == GATE_VOID:
+        what = f"a gate was VOID (a host suspend overlapped it) and its one re-run did not pass ({detail})"
+        evidence = (
+            f"{detail}. A VOID gate proved nothing either way: a host suspend overlapped a timed "
+            f"or failed step (`/coord/host/sleep.jsonl`). After one VOID the re-run is the only "
+            f"evidence, so it is not acted on alone: nothing was reverted. Re-run the gate, or "
+            f"check the log with `scripts/host-suspended --overlap <start> <end>`. The gate logs "
+            f"are under `.agent/runs/` in this checkout.")
     else:
         what = (f"every post-merge gate passed but the tree came back with {len(dirty)} tracked "
                 f"file(s) modified")

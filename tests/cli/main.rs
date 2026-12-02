@@ -433,4 +433,5 @@ mod output_shared_evidence;
 mod output_vocabulary;
 mod perf_probe;
 mod regen_atomic_writes;
+mod suspend_log;
 mod temp_storage_failure;
