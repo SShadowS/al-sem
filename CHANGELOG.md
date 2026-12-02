@@ -134,7 +134,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The fix.** One rule: every live uncertainty edge out of a routine is a hole in its coverage
   (`capability_cone::coverage_hole_reasons`, renamed from `callsite_local_coverage_reasons`; every
   coverage producer calls it). There is no kind filter, so a kind added later is a hole too. Dead
-  sites (#288) still add nothing. `is_callsite_local_kind` keeps its own job, the solver's; its doc
+  sites (#288) still add nothing: `DeadSites` now also counts a call site under its operation id,
+  because the combined graph keys a call's `dynamic-dispatch` uncertainty by that id (without it a
+  dead `Codeunit.Run(Id)` became a hole; `c1_dead_object_run_is_no_gap` caught it).
+  `is_callsite_local_kind` keeps its own job, the solver's; its doc
   now says coverage does not read it. The cone already carries a hole up to every caller.
 - **What moves.** A routine whose cone holds such a call reads `partial`, with the reason
   `unresolved-call` or `dynamic-dispatch`, and is named in `unknownTargets`. A dynamic object run

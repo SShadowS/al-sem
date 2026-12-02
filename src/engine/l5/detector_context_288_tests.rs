@@ -1010,7 +1010,9 @@ fn p4_cross_app_base_drops_a_trusted_dead_dependency_gap() {
 // C1-C6: the cone drops a trusted dead edge
 // ---------------------------------------------------------------------------
 
-/// C1: a dead `Codeunit.Run(Id)` adds no `object-run-unresolved` gap.
+/// C1: a dead `Codeunit.Run(Id)` adds no `object-run-unresolved` gap, and
+/// (ENG-283) no `dynamic-dispatch` gap: that uncertainty is keyed by the call's
+/// operation id, which `DeadSites` counts as the call site.
 #[test]
 fn c1_dead_object_run_is_no_gap() {
     let m = build(SRC);
@@ -1683,12 +1685,26 @@ fn fs1_escaped_quote_parameter_keeps_the_edge() {
 
 /// FS1, the argument side: `Error("""StopText""")` names the ErrorInfo local
 /// `"StopText"` (quotes included), not the Text global `StopText` that the
-/// argument's quote-stripped `value` spells. The gap stays.
+/// argument's quote-stripped `value` spells. The gap stays. ENG-283: the
+/// routine also has an `unresolved-call` hole of its own (the resolver does not
+/// bind `"""StopText""".Collectible(true)`'s receiver), which coverage now
+/// counts, so the reasons are both.
 #[test]
 fn fs1_escaped_quote_argument_keeps_the_gap() {
     let m = build(SRC);
     assert_live_site(&m, "OnEscapedArg", "NextKm");
-    assert_keeps_gap(&seen1(&m, "OnEscapedArg"), "OnEscapedArg");
+    let s = seen1(&m, "OnEscapedArg");
+    assert_eq!(
+        (s.direct_status.as_str(), s.reasons.as_slice()),
+        (
+            "partial",
+            &[
+                "interface-open-world".to_string(),
+                "unresolved-call".to_string()
+            ] as &[String]
+        ),
+        "OnEscapedArg: the interface gap is kept"
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -5191,12 +5191,19 @@ impl<'a> DeadSites<'a> {
     pub(crate) fn of(routines: &'a [ModelRoutine]) -> Self {
         // Built once per producer and once in d35; the span shows its cost.
         let _span = crate::engine::perf_trace::span("cone", "dead_sites");
-        // A row's call and operation sites with their control context.
+        // A row's call and operation sites with their control context. A call
+        // site counts under its own id AND its operation id: the combined graph
+        // keys a call's `dynamic-dispatch` uncertainty by the operation id
+        // (ENG-283: that kind became a coverage hole, so a dead dynamic run
+        // must be found by it).
         fn sites(r: &ModelRoutine) -> impl Iterator<Item = (&str, Option<&str>)> {
             let calls = r.call_sites.iter();
             let ops = r.operation_sites.iter();
             calls
-                .map(|cs| (cs.id.as_str(), cs.control_context.as_deref()))
+                .flat_map(|cs| {
+                    let cc = cs.control_context.as_deref();
+                    [(cs.id.as_str(), cc), (cs.operation_id.as_str(), cc)]
+                })
                 .chain(ops.map(|op| (op.id.as_str(), op.control_context.as_deref())))
         }
         // The candidates: every site a row believes dead.
