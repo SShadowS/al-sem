@@ -237,8 +237,11 @@ fn assert_unknown_finding(findings: &[Value], label: &str) {
     );
     assert_eq!(
         f["rootCause"],
+        // ENG-283: the dynamic run is also a `dynamic-dispatch` hole of
+        // `PromptForReason`'s own, so the record names it.
         "OnBeforeDeleteOrder is an event subscriber whose call coverage is incomplete \
-         (object-run-unresolved); a Commit cannot be ruled out \u{2014} the publisher could \
+         (dynamic-dispatch, object-run-unresolved; partly analysed: PromptForReason \
+         (Codeunit 50100)); a Commit cannot be ruled out \u{2014} the publisher could \
          not roll back committed state if one exists.",
         "{label}: rootCause"
     );
@@ -255,13 +258,15 @@ fn assert_unknown_finding(findings: &[Value], label: &str) {
     assert_eq!(
         path[0]["note"],
         "[EventSubscriber] OnBeforeDeleteOrder may commit (mayCommit(summary) == \"unknown\"; \
-         incomplete coverage: object-run-unresolved)",
+         incomplete coverage: dynamic-dispatch, object-run-unresolved; partly analysed: \
+         PromptForReason (Codeunit 50100))",
         "{label}: evidence note"
     );
     assert_eq!(
         f["fixHint"]["description"],
-        "Check what could not be analysed (object-run-unresolved); if a Commit is \
-         reachable, move it out of the subscriber or defer it.",
+        "Check what could not be analysed (dynamic-dispatch, object-run-unresolved; partly \
+         analysed: PromptForReason (Codeunit 50100)); if a Commit is reachable, move it out \
+         of the subscriber or defer it.",
         "{label}: fixHint"
     );
 }

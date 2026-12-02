@@ -1,11 +1,15 @@
 Rendering 1 root classification.
 
 Codeunit "D47 Sender"::ExportAfterModify  [public-procedure]
-  coverage:   complete
+  coverage:   partial — unresolved-call
+              1 opaque/unresolved targets: ExportAfterModify
+  writes:     none known reachable
   reads:      TableData "11111111-0000-0000-0000-0000000d4706/table/50100"
   commit:     yes
+  publish:    none known reachable
   file:       "line"
-  permissions:
+  no known http/storage/background/telemetry/ui capabilities — cone partial
+  permissions (inferred, may be incomplete):
     TableData "11111111-0000-0000-0000-0000000d4706/table/50100" RM
 
   witnesses:

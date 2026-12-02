@@ -491,8 +491,10 @@
             "loaded-program"
           ],
           "limits": [],
-          "reasons": [],
-          "status": "complete"
+          "reasons": [
+            "unresolved-call"
+          ],
+          "status": "partial"
         },
         "crossings": {},
         "effects": [
@@ -536,7 +538,7 @@
         "summary": {
           "callerDependentTables": 0,
           "commits": {
-            "answer": "none",
+            "answer": "no observed",
             "callSites": 0,
             "dependencyCalls": 0,
             "ownSites": 0,
@@ -595,12 +597,14 @@
     "pathCap": 1,
     "result": {
       "scope": {
-        "analysis": "complete",
+        "analysis": "partial",
         "assumptions": [
           "loaded program; unloaded implementations and subscribers are not enumerated"
         ],
         "limits": [],
-        "reasons": [],
+        "reasons": [
+          "unresolved-call"
+        ],
         "scope": "dependency code followed through every resolved call with literal arguments; no lock facts; dependencies: 0 apps",
         "universe": "cross-app"
       }

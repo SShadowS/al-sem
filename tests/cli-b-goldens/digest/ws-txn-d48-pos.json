@@ -289,8 +289,10 @@
       },
       {
         "coverage": {
-          "reasons": [],
-          "status": "complete"
+          "reasons": [
+            "unresolved-call"
+          ],
+          "status": "partial"
         },
         "effects": [
           {

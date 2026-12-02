@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use crate::engine::l4::analysis::{CoreSummaries, L4Analysis, L4Request, build_l4};
 use crate::engine::l4::capability_cone::{
-    CapabilityFact, DeadSites, callsite_local_coverage_reasons, direct_facts_for_routine,
+    CapabilityFact, DeadSites, coverage_hole_reasons, direct_facts_for_routine,
     fold_uncertainty_reasons,
 };
 use crate::engine::l4::combined_graph::{PrimaryGraph, TypedEdge};
@@ -1540,8 +1540,7 @@ pub(crate) fn det_cone_inputs_over<'e>(
     let t_direct = cones_census::start();
     // #160 step 11b §4.6: per row, then the projection (R2a): a collided id's
     // direct facts are the full-value union, its coverage the least complete.
-    let uncertainty_reasons =
-        callsite_local_coverage_reasons(uncertainty, &DeadSites::of(&ws.routines));
+    let uncertainty_reasons = coverage_hole_reasons(uncertainty, &DeadSites::of(&ws.routines));
     // Plan 2026-11-03 L5: each row's extraction is a pure function of the row,
     // its publisher events and its uncertainty reasons (no shared mutable
     // state), so the rows run in parallel; the indexed collect keeps row

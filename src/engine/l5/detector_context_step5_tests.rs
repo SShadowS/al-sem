@@ -28,8 +28,9 @@ use std::path::{Path, PathBuf};
 
 const APP: &str = "55555555-0000-0000-0000-000000160005";
 
-/// The four call-site-local kinds the fold maps, written out (not read from
-/// `is_callsite_local_kind`).
+/// The four call-site-local kinds these fixtures make, written out (not read
+/// from `is_callsite_local_kind`). Since ENG-283 the fold maps every
+/// uncertainty kind; the tests here only need these four as preconditions.
 const FOUR_KINDS: [&str; 4] = [
     "ambiguous-overload",
     "external-target",

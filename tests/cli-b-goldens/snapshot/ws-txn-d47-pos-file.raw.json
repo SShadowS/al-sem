@@ -146,11 +146,15 @@
   ],
   "coverage": [
     {
-      "directStatus": "complete",
-      "inheritedStatus": "complete",
-      "reasons": [],
+      "directStatus": "partial",
+      "inheritedStatus": "partial",
+      "reasons": [
+        "unresolved-call"
+      ],
       "subject": "11111111-0000-0000-0000-0000000d4706:Codeunit:50000#8eddb8fcb017e354df7f111bc5a03539c310344f795db1755a2e0bf490ecd9f5",
-      "unknownTargets": []
+      "unknownTargets": [
+        "11111111-0000-0000-0000-0000000d4706:Codeunit:50000#8eddb8fcb017e354df7f111bc5a03539c310344f795db1755a2e0bf490ecd9f5"
+      ]
     }
   ],
   "eventDeclarations": [],
@@ -230,7 +234,7 @@
   ],
   "permissionFacts": [
     {
-      "coverage": "complete",
+      "coverage": "partial",
       "derivedFromCapability": {
         "op": "modify"
       },
@@ -243,7 +247,7 @@
       "targetKind": "TableData"
     },
     {
-      "coverage": "complete",
+      "coverage": "partial",
       "derivedFromCapability": {
         "op": "read"
       },

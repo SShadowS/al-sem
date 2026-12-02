@@ -122,6 +122,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   question by the select command it was asked with (test app, how it was found, ids), so any change to the
   question asks it again.
 
+### Fixed (ENG-283: an unresolved call or a dynamic call leaves a routine's coverage incomplete)
+
+- **The defect.** A routine's coverage record (`inheritedStatus`, read by `diff`, the detectors'
+  `presence()`, `policy check`, digest, explain, query and impact) stayed `complete` when its cone
+  held an unresolved call (`NoSuchProc();`) or a dynamic call that is no object run (a method call
+  on a `Variant`). The coverage fold chose its reasons with `is_callsite_local_kind`, the solver's
+  list of the kinds it keeps off a caller, and these two kinds are not on it. So `alsem diff` said
+  `capability-lost` (a definite loss), and a detector's `presence()` said `No`, where `prove` said
+  `unknown`. Found by Fable's ENG-253 design review.
+- **The fix.** One rule: every live uncertainty edge out of a routine is a hole in its coverage
+  (`capability_cone::coverage_hole_reasons`, renamed from `callsite_local_coverage_reasons`; every
+  coverage producer calls it). There is no kind filter, so a kind added later is a hole too. Dead
+  sites (#288) still add nothing. `is_callsite_local_kind` keeps its own job, the solver's; its doc
+  now says coverage does not read it. The cone already carries a hole up to every caller.
+- **What moves.** A routine whose cone holds such a call reads `partial`, with the reason
+  `unresolved-call` or `dynamic-dispatch`, and is named in `unknownTargets`. A dynamic object run
+  (`Codeunit.Run(Id)`) gains `dynamic-dispatch` beside `object-run-unresolved`, and its routine is
+  now named in `unknownTargets` (it was not before). Through `presence()`, an absent effect in such a
+  cone is `unknown`, not `no`: digest and explain print "none observed (… not searched:
+  unresolved-call)" where they printed "no (every candidate decided)", fingerprint's rollup
+  `presence` reads `unknown`, a commit's `transactionContext` past such a call reads `unknown`, and
+  d35's root cause names the routine with the hole. `prove`'s answers do not move: its own list of
+  unresolved call sites already counted these calls. Golden files moved only in those ways (r3a3,
+  cli-b digest/fingerprint/snapshot, cli-output digest/explain/impact, the r5b split record, the
+  `coverage_rollup_partial` r3a3 vector, edited by hand with its reason; the r3a3 manifest's corpus
+  counts: partial inherited coverage 36 → 44, partial direct coverage 20 → 37 of 598 routines; d35's
+  V7 root cause, evidence note and fix hint). No fingerprint key formula
+  changed: this is not a fingerprint release.
+- **Tests.** `cli_coverage_holes` (one routine per hole kind, two controls): the coverage record,
+  and a contract that `diff`, `prove` and impact's `analysis` agree on every routine.
+  `eng283_coverage_and_the_ledger_see_the_same_holes` checks, on every r0-corpus and fixtures app,
+  single-app and cross-app, that prove's ledger and the coverage record see the same holes both
+  ways; the new fixture `tests/fixtures/coverage-holes/ws` holds routines whose only holes are the
+  two kinds (without it no corpus routine would show the rule). Red proof: the old filter back fails
+  all four tests (the scan test, the invariant on several fixture dirs, both cli tests).
+
+### Changed (ENG-283: `policy check --coverage-policy fail-closed` can fail where it passed)
+
+- `policy check` gates on the same coverage status. A rule with `requireCoverage: complete` now
+  skips a routine whose cone holds an unresolved call or a dynamic call, and under
+  `fail-closed` reports it, so a CI run that passed can now fail. It passed before because the
+  status was wrong: the engine could not rule the effect in or out.
+
 ### Fixed (TLS-164: the cdo-slot deadline tests run on a clock the test moves, not the host's)
 
 - **The failure.** `cdo_slot_gate_entry_waits_one_deadline_in_all` failed three real gates under

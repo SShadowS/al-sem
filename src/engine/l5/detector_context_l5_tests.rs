@@ -14,7 +14,7 @@ use crate::engine::l4::capability_cone::callsite_local_scan_tests::{
     FIXTURE_ROOTS, app_dirs, workspace_model,
 };
 use crate::engine::l4::capability_cone::{
-    DeadSites, build_cross_app_base, callsite_local_coverage_reasons, direct_facts_for_routine,
+    DeadSites, build_cross_app_base, coverage_hole_reasons, direct_facts_for_routine,
     fold_uncertainty_reasons,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -32,8 +32,7 @@ fn serial_oracle(m: &Model, rel: &ExecRelation) -> (Direct, Coverage) {
             pubs.entry(pr.clone()).or_default().push(evt);
         }
     }
-    let reasons =
-        callsite_local_coverage_reasons(rel.uncertainty_all(), &DeadSites::of(&ws.routines));
+    let reasons = coverage_hole_reasons(rel.uncertainty_all(), &DeadSites::of(&ws.routines));
     let mut facts_per_row = Vec::new();
     let mut coverage_per_row = Vec::new();
     for r in &ws.routines {

@@ -40,7 +40,7 @@
           "line": 18,
           "sourceKind": "source"
         },
-        "transactionContext": "span-has-known-writes",
+        "transactionContext": "unknown",
         "type": "COMMIT"
       },
       "e:2": {
@@ -97,8 +97,10 @@
             "loaded-program"
           ],
           "limits": [],
-          "reasons": [],
-          "status": "complete"
+          "reasons": [
+            "unresolved-call"
+          ],
+          "status": "partial"
         },
         "crossings": {},
         "effects": [
@@ -305,12 +307,14 @@
     "pathCap": 1,
     "result": {
       "scope": {
-        "analysis": "complete",
+        "analysis": "partial",
         "assumptions": [
           "loaded program; unloaded implementations and subscribers are not enumerated"
         ],
         "limits": [],
-        "reasons": [],
+        "reasons": [
+          "unresolved-call"
+        ],
         "scope": "dependency code: none reached; no lock facts; dependencies: 0 apps",
         "universe": "cross-app"
       }

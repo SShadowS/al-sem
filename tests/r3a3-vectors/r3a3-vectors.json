@@ -570,10 +570,10 @@
 						"capabilityFactsInherited": [],
 						"coverage": {
 							"subject": "3a300000-0000-0000-0000-00000000003a:Codeunit:50100#a15fbfb887bf1826e3f04ea76d6346e88cbd57b0a934f4d9a6a5b5385f360d7e",
-							"directStatus": "complete",
+							"directStatus": "partial",
 							"inheritedStatus": "partial",
-							"reasons": ["object-run-unresolved"],
-							"unknownTargets": []
+							"reasons": ["dynamic-dispatch", "object-run-unresolved"],
+							"unknownTargets": ["3a300000-0000-0000-0000-00000000003a:Codeunit:50100#a15fbfb887bf1826e3f04ea76d6346e88cbd57b0a934f4d9a6a5b5385f360d7e"]
 						}
 					},
 					{
@@ -629,8 +629,8 @@
 							"subject": "3a300000-0000-0000-0000-00000000003a:Codeunit:50101#234129ee000c7de20fad2dc35dbe5676a8ba94802c5c0d9c411bf712350377a6",
 							"directStatus": "complete",
 							"inheritedStatus": "partial",
-							"reasons": ["object-run-unresolved"],
-							"unknownTargets": []
+							"reasons": ["dynamic-dispatch", "object-run-unresolved"],
+							"unknownTargets": ["3a300000-0000-0000-0000-00000000003a:Codeunit:50100#a15fbfb887bf1826e3f04ea76d6346e88cbd57b0a934f4d9a6a5b5385f360d7e"]
 						}
 					}
 				]
