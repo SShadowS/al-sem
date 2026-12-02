@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-271: `alsem tests` and `alsem impact` never keep a test part asked about stale roots)
+
+- **The problem.** When a test universe was built from other production bytes than the roots part, the run asked
+  for the roots again (the production-stamp retry) but then asked the test universe about the FIRST roots' ids.
+  A routine new in the fresh roots was never walked, and nothing said so. A universe answered before a later
+  universe's retry stayed on the old stamp too.
+- **Now** every ask uses the ids of the current roots. When all universes are done, the parts are reconciled with
+  the FINAL roots: their test apps (one the final roots no longer name is dropped, one they newly name is asked),
+  their stamp and their ids. A part asked on other bytes or about other ids is asked once more with the final ids
+  (never with another production retry); if its stamp still differs, that test app is "not analyzed", as the
+  single-universe rule already said. A part already "not analyzed" stays so when its question did not change
+  (a changed question is asked again). `select_parts` takes the
+  universes and ids from the roots it holds (`test_select::run::root_ids`, now shared with impact).
+- **`alsem impact`:** when a retry moved the production stamp, the `up` part (who reaches each root, the ancestors
+  behind the nearest tested caller) is asked again on the final bytes, and the inputs stamp follows, so every
+  block of the answer reads one production state.
+- **Tests:** `test_select::run` `a_retry_asks_about_the_fresh_roots`, `an_earlier_part_is_re_asked_after_a_later_retry`,
+  `the_parts_follow_the_final_scope`, `a_part_about_other_ids_is_re_asked_under_one_stamp`, and impact's
+  `a_retry_asks_the_up_part_again` (hand-stated parts), each guard with a red proof. A part is matched to its final
+  question by the select command it was asked with (test app, how it was found, ids), so any change to the
+  question asks it again.
+
 ### Fixed (TLS-164: the cdo-slot deadline tests run on a clock the test moves, not the host's)
 
 - **The failure.** `cdo_slot_gate_entry_waits_one_deadline_in_all` failed three real gates under
