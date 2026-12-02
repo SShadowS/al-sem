@@ -8174,7 +8174,8 @@ codeunit 50111 "Cell Calls"
         // 70: + `table-events/{ws,dep-src,dep-sym}` (ENG-167, 2026-11-25).
         // 72: + `table-events-lookalike/{ws,dep}` (ENG-167 sol r9, 2026-11-26).
         // 74: + `declared-refs/ws`, `declared-refs/ws-niw` (ENG-163, 2026-11-24).
-        ("fixtures", 74),
+        // 79: + `test-universe-events/{Prod,Dep,ProdTest,ProdTest2,ProdTest3}` (ENG-255, 2026-12-02).
+        ("fixtures", 79),
         ("r3a4-fixtures", 1),
         ("r3a5-fixtures", 1),
         ("r2-5b-fixtures", 1),

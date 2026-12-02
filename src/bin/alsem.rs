@@ -160,7 +160,10 @@ enum Commands {
     /// workspace's own [Test] procedures and the sibling test apps, named,
     /// configured or discovered), each changed routine's status, the ranked
     /// tests that reach it, and whether the selection is complete (when not:
-    /// run the whole suite as well, with the reasons).
+    /// run the whole suite as well, with the reasons). With `--events`: per
+    /// workspace event publisher, the tests that reach one of its raises
+    /// through product code, apart from tests that raise it from test code;
+    /// a publisher no test reaches so is flagged.
     Tests(TestsCli),
     /// The impact of a change on the current revision: every changed line
     /// accounted first, then per changed routine who reaches it (callers,
@@ -407,11 +410,31 @@ struct TestsCli {
     #[arg(long = "test-app")]
     test_app: Vec<String>,
 
+    /// ENG-255: instead of a change, every workspace event publisher (one
+    /// per event id; publishers in a `Subtype = Test` codeunit are counted,
+    /// not listed): the tests that reach one of its raises THROUGH PRODUCT
+    /// CODE, the tests that only raise it from test code or dependency code,
+    /// and a status: reached, reached-conditional (only through an inexact
+    /// raise, a named open site or a runtime-editable page), never raised in
+    /// product code (FLAGGED), analysis incomplete (with the reasons, not
+    /// flagged), no resolved path (only through the universal hub, FLAGGED)
+    /// or no known path (FLAGGED). A flag is advisory: exit 0. Exit 2 when an
+    /// `--event` names no workspace publisher, or when there is no test code
+    /// at all (no workspace [Test] procedure and no test app: unlike `alsem
+    /// tests`, every publisher would be flagged). Refuses --routine, --file,
+    /// --diff, --tier, --max-tests and --schema. JSON: `al-sem.tests-events/1`.
+    #[arg(long = "events", default_value_t = false)]
+    events: bool,
+
+    /// With `--events`: only this event (a name or an event id). Repeatable.
+    #[arg(long = "event")]
+    event: Vec<String>,
+
     /// Which tests `run first` lists: local (default: every hop in the
     /// workspace or a test app), dependency (also paths through dependency
     /// code), all (also paths over open sites).
-    #[arg(long = "tier", default_value = "local")]
-    tier: String,
+    #[arg(long = "tier")]
+    tier: Option<String>,
 
     /// List at most N tests in `runFirst` (the counts stay whole).
     #[arg(long = "max-tests")]
@@ -468,6 +491,21 @@ struct TestsCli {
     /// tested caller); it never joins the selection.
     #[arg(long = "probe-id", hide = true)]
     probe_id: Vec<String>,
+
+    /// Internal (`--part event-select`): opens publisher number k (by
+    /// position) with its first StableRoutineId.
+    #[arg(long = "publisher", hide = true)]
+    publisher: Vec<String>,
+
+    /// Internal (`--part event-select`): `<k>:<StableRoutineId>`, another
+    /// `#if` arm of publisher k.
+    #[arg(long = "publisher-arm", hide = true)]
+    publisher_arm: Vec<String>,
+
+    /// Internal (`--part event-select`): `<class>:<k>:<StableRoutineId>`, a
+    /// raiser of publisher k.
+    #[arg(long = "raiser", hide = true)]
+    raiser: Vec<String>,
 }
 
 /// `ImpactCli` — arguments for `alsem impact <ws>` (agent-tasks design §8).
@@ -666,6 +704,8 @@ impl TestsCli {
             diff_root: self.diff_root.clone(),
             test_apps: self.test_app.clone(),
             single_app: self.single_app,
+            events: self.events,
+            event_filter: self.event.clone(),
         }
     }
 }
@@ -2098,7 +2138,7 @@ fn job_paths(command: &Commands, streams: &JobStreams) -> JobPaths {
             // `--part select` reads the production app as a source dependency.
             p.workspaces
                 .extend(t.production_root.iter().map(PathBuf::from));
-            if t.part.as_deref() == Some("roots") {
+            if matches!(t.part.as_deref(), Some("roots" | "event-roots")) {
                 test_scope_reads(&t.workspace, &t.test_app, &mut p);
             }
             (Some(&t.workspace), t.out.as_ref())
@@ -2455,6 +2495,8 @@ fn reads_sited(command: &Commands) -> bool {
             }
             QueryCommands::Effects(_) => false,
         },
+        // ENG-255: the event-roots part reads the production sited graph.
+        Commands::Tests(t) => t.part.as_deref() == Some("event-roots"),
         _ => false,
     }
 }
@@ -2492,10 +2534,10 @@ fn job_kind(command: &Commands) -> Option<JobKind> {
             QueryCommands::Effects(e) => ("query effects", universe(e.single_app)),
         },
         Commands::Graph(_) => ("graph", ViewUniverse::CrossApp),
-        Commands::Tests(t) if t.part.as_deref() == Some("roots") => {
+        Commands::Tests(t) if matches!(t.part.as_deref(), Some("roots" | "event-roots")) => {
             ("tests", universe(t.single_app))
         }
-        Commands::Tests(t) if t.part.as_deref() == Some("select") => {
+        Commands::Tests(t) if matches!(t.part.as_deref(), Some("select" | "event-select")) => {
             ("tests-select", ViewUniverse::CrossApp)
         }
         Commands::Tests(_) => return None,
@@ -2670,6 +2712,50 @@ fn plan_tests(t: TestsCli, cx: &PlanCx) -> Planned {
                 }),
             }
         }
+        Some("event-roots") => {
+            let scope = ScopeRequest {
+                test_apps: absolute_test_apps(&t.test_app),
+            };
+            let (single_app, events) = (t.single_app, t.event.clone());
+            ready(
+                &t.workspace.clone(),
+                WorkspaceNeeds::default(),
+                move |slot, inputs| {
+                    let inputs = hold(slot, inputs);
+                    Box::new(al_sem::engine::test_select::events::EventRootsJob {
+                        inputs,
+                        single_app,
+                        events,
+                        scope,
+                    })
+                },
+            )
+        }
+        Some("event-select") => {
+            let publishers = match al_sem::engine::test_select::events::parse_ask(
+                &t.publisher,
+                &t.publisher_arm,
+                &t.raiser,
+            ) {
+                Ok(p) => p,
+                Err(e) => return failed(format!("al-sem: {e}"), exit::CONFIG_ERROR, 1),
+            };
+            let universe = t.universe();
+            let injected = universe.injected();
+            let echo = t.raiser.clone();
+            let path = PathBuf::from(&t.workspace);
+            let needs = WorkspaceNeeds::default();
+            Planned::Ready {
+                reads: vec![(path.clone(), needs)],
+                make: Box::new(move |reader, slot| {
+                    let read = reader.read_scoped(&path, needs, &injected);
+                    let inputs = hold(slot, HandOff::new(read));
+                    Box::new(al_sem::engine::test_select::events::EventSelectJob::new(
+                        inputs, universe, publishers, echo,
+                    ))
+                }),
+            }
+        }
         Some(other) => failed(
             format!("al-sem: tests: unknown --part '{other}'"),
             exit::CONFIG_ERROR,
@@ -2695,7 +2781,25 @@ fn run_tests_cmd(t: TestsCli) -> ExitCode {
         );
         return ExitCode::from(1);
     }
-    let tier = match TierPick::parse(&t.tier) {
+    if t.events {
+        // ENG-255: `--events` asks about every publisher, never a change.
+        let refused = [
+            (!t.routine.is_empty(), "--routine"),
+            (!t.file.is_empty(), "--file"),
+            (t.diff.is_some(), "--diff"),
+            (t.tier.is_some(), "--tier"),
+            (t.max_tests.is_some(), "--max-tests"),
+            (t.schema.is_some(), "--schema"),
+        ];
+        if let Some((_, flag)) = refused.iter().find(|r| r.0) {
+            eprintln!("al-sem tests: --events does not take {flag}");
+            return ExitCode::from(1);
+        }
+    } else if !t.event.is_empty() {
+        eprintln!("al-sem tests: --event goes with --events");
+        return ExitCode::from(1);
+    }
+    let tier = match TierPick::parse(t.tier.as_deref().unwrap_or("local")) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{e}");
@@ -3393,14 +3497,16 @@ fn diff_root_of(command: &Commands, cx: &PlanCx) -> Option<Result<PathRoot, Stri
             None,
         )),
         // `tests --diff` reads its diff paths as digest does (the roots part).
-        Commands::Tests(t) if t.part.as_deref() != Some("select") => Some(decide_diff_root(
-            "tests",
-            &t.workspace,
-            t.diff_root.as_deref(),
-            t.diff.is_some(),
-            cx,
-            None,
-        )),
+        Commands::Tests(t) if !matches!(t.part.as_deref(), Some("select" | "event-select")) => {
+            Some(decide_diff_root(
+                "tests",
+                &t.workspace,
+                t.diff_root.as_deref(),
+                t.diff.is_some(),
+                cx,
+                None,
+            ))
+        }
         // `--path-anchor`: only the base part (`--part main --diff`) takes it,
         // and then it replaces the anchors (#363 spec §5).
         Commands::Impact(t)
@@ -5071,7 +5177,8 @@ mod engine {
             ask.argv.iter().any(|a| *a == format!("--part={p}"))
                 || ask.argv.windows(2).any(|w| w[0] == "--part" && w[1] == p)
         };
-        let reads_sited = ((ask.argv.first().is_some_and(|c| c == "tests") && part_is("select"))
+        let reads_sited = ((ask.argv.first().is_some_and(|c| c == "tests")
+            && (part_is("select") || part_is("event-select")))
             || (ask.argv.first().is_some_and(|c| c == "impact") && part_is("up"))
             || wants_sited)
             && !open.session.is_graph_only();

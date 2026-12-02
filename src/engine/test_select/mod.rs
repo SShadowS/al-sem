@@ -13,7 +13,12 @@
 //!   universe's sited graph) as jobs.
 //! - [`run`]: one answer, part by part (the CLI and the MCP tool alike).
 //! - [`render`]: the answer, human or `al-sem.tests/1`.
+//! - [`events`] and [`events_render`] (ENG-255, `alsem tests --events`): per
+//!   workspace event publisher, the tests that reach a raise of it through
+//!   product code, and the publishers no test reaches so (flagged).
 
+pub mod events;
+pub mod events_render;
 pub mod jobs;
 pub mod render;
 pub mod run;

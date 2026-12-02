@@ -31,6 +31,11 @@ pub struct TestsRequest {
     pub diff_root: Option<String>,
     pub test_apps: Vec<String>,
     pub single_app: bool,
+    /// ENG-255 `--events`: per workspace event publisher, which tests reach a
+    /// raise of it through product code ([`super::events`]).
+    pub events: bool,
+    /// `--event`: event names or ids (repeatable); empty: every publisher.
+    pub event_filter: Vec<String>,
 }
 
 impl TestsRequest {
@@ -112,6 +117,9 @@ pub fn orchestrate(
     opts: RenderOpts,
     run: &mut RunPart<'_>,
 ) -> Result<Rendered, String> {
+    if req.events {
+        return super::events_render::orchestrate_events(req, opts, run);
+    }
     let mut roots = run(Target::Production, req.roots_argv())?;
     if root_ids(&roots).is_empty() {
         return Ok(render(&roots, &[], opts));
@@ -181,6 +189,21 @@ pub fn select_parts(
     run: &mut RunPart<'_>,
     roots_argv: &[String],
 ) -> Result<Vec<Part>, String> {
+    select_parts_with(roots, workspace, run, roots_argv, &|u, r| {
+        select_argv(u, &root_ids(r))
+    })
+}
+
+/// [`select_parts`] with each universe's question built by `argv_of` from
+/// the current roots part (ENG-255: `tests --events` asks its event-select
+/// part about publishers and raisers, not ids). The same consistency rule.
+pub fn select_parts_with(
+    roots: &mut Value,
+    workspace: &str,
+    run: &mut RunPart<'_>,
+    roots_argv: &[String],
+    argv_of: &dyn Fn(&TestUniverse, &Value) -> Vec<String>,
+) -> Result<Vec<Part>, String> {
     let mismatch = |roots: &Value, v: &Value| {
         Err(format!(
             "test universe built from different production bytes (production {}, test universe {}); retry",
@@ -191,7 +214,7 @@ pub fn select_parts(
     // test app, how it was found and the ids: equal argv = the same question.
     let mut asked: Vec<(Vec<String>, Result<Value, String>)> = Vec::new();
     for (_, u) in universes(roots, workspace) {
-        let mut argv = select_argv(&u, &root_ids(roots));
+        let mut argv = argv_of(&u, roots);
         let mut result = run(Target::Tests(&u), argv.clone());
         let mut retried = false;
         loop {
@@ -203,7 +226,7 @@ pub fn select_parts(
                     }
                     retried = true;
                     *roots = run(Target::Production, roots_argv.to_vec())?;
-                    argv = select_argv(&u, &root_ids(roots));
+                    argv = argv_of(&u, roots);
                     result = run(Target::Tests(&u), argv.clone());
                 }
                 _ => break,
@@ -213,10 +236,9 @@ pub fn select_parts(
     }
     // Reconcile with the final roots: the question each of its universes is
     // asked now, answered on its stamp.
-    let ids = root_ids(roots);
     let mut parts: Vec<Part> = Vec::new();
     for (app, u) in universes(roots, workspace) {
-        let argv = select_argv(&u, &ids);
+        let argv = argv_of(&u, roots);
         let earlier = asked
             .iter()
             .position(|(a, _)| *a == argv)

@@ -1,0 +1,27 @@
+{
+  "id": "e5e70000-0000-4000-8000-000000000004",
+  "name": "TUE Production Tests 3",
+  "publisher": "al-sem tests",
+  "version": "1.0.0.0",
+  "runtime": "17.0",
+  "dependencies": [
+    {
+      "id": "e5e70000-0000-4000-8000-000000000001",
+      "name": "TUE Production",
+      "publisher": "al-sem tests",
+      "version": "1.0.0.0"
+    },
+    {
+      "id": "e5e70000-0000-4000-8000-000000000005",
+      "name": "TUE Dep",
+      "publisher": "al-sem tests",
+      "version": "1.0.0.0"
+    }
+  ],
+  "idRanges": [
+    {
+      "from": 53140,
+      "to": 53159
+    }
+  ]
+}

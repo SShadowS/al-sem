@@ -382,3 +382,43 @@ fn a_composite_answer_carries_its_parts_engine_stderr() {
     );
     let _ = s.finish();
 }
+
+/// ENG-255: `alsem_tests` with `events: true` answers exactly what `alsem tests --events`
+/// prints (human and JSON), its event-roots part on the production engine (which reads the
+/// production sited graph) and its event-select parts on the test engines.
+#[test]
+fn alsem_tests_events_answers_the_clis_bytes() {
+    let t = tempfile::tempdir().unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-universe-events");
+    for f in ["Prod", "Dep", "ProdTest", "ProdTest2"] {
+        copy_dir(&fixture.join(f), &t.path().join(f));
+    }
+    std::fs::create_dir(t.path().join(".git")).unwrap();
+    let ws = t.path().join("Prod");
+    let mut s = Server::ready(&ws, None);
+    for (i, (args, cli_args)) in [
+        (json!({"events": true}), vec!["--events", "--format=human"]),
+        (
+            json!({"events": true, "event": ["OnA"], "format": "json"}),
+            vec!["--events", "--event=OnA", "--format=json"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = s.call(1 + i as i64, "alsem_tests", args);
+        let env = envelope(&r);
+        let (stdout, _, exit) = cli_bytes(&env);
+        let mut cli_args = cli_args;
+        cli_args.push("--surface=mcp");
+        let (want, want_exit) = cli(&ws, &cli_args);
+        assert_eq!(
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&want),
+            "the CLI's bytes"
+        );
+        assert_eq!(exit, want_exit);
+    }
+    assert!(s.finish().success());
+}
