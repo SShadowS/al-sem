@@ -166,6 +166,7 @@ fn diff_workspace_mode_follows_the_program_engines_calls() {
         strict: false,
         deterministic: true,
         driver_version: "s6",
+        raise: None,
     });
     let json = out.output.expect("diff output");
     let v: serde_json::Value = serde_json::from_str(&json).expect("json");

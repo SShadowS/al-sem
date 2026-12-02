@@ -58,6 +58,12 @@ pub static KIND_PEAK_KIB: &[(JobKind, u64)] = &[
     (("prove", S), 3 * STEP),
     // Part 4b: max(`df`, `dfs` 1,473,272) KiB → 1.5 GiB.
     (("diff", S), 6 * STEP),
+    // ENG-253 step 0: the raise view (`diff --entry/--entry-kind/--raises`) on CDO,
+    // two workspace sides. Single-app: max(edited 1,969,912, `--raises` 1,970,752)
+    // KiB → 2 GiB (above plain diff's row). Cross-app: max(3,374,088, 3,380,804)
+    // KiB → 3.25 GiB.
+    (("diff raises", S), 8 * STEP),
+    (("diff raises", X), 13 * STEP),
     // Part 4b: `ev` 3,184,072 KiB → 3.25 GiB.
     (("events fanout", X), 13 * STEP),
     // Part 4b: `evs` 719,668 KiB → 0.75 GiB.

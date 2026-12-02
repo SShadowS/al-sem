@@ -8182,7 +8182,9 @@ codeunit 50111 "Cell Calls"
         // 74: + `declared-refs/ws`, `declared-refs/ws-niw` (ENG-163, 2026-11-24).
         // 79: + `test-universe-events/{Prod,Dep,ProdTest,ProdTest2,ProdTest3}` (ENG-255, 2026-12-02).
         // 80: + `coverage-holes/ws` (ENG-283, 2026-12-02).
-        ("fixtures", 80),
+        // 90: + `raise-diff/{dropped,moved,holes,unknown,pairing}/{old,new}`
+        // (ENG-253, 2026-12-02).
+        ("fixtures", 90),
         ("r3a4-fixtures", 1),
         ("r3a5-fixtures", 1),
         ("r2-5b-fixtures", 1),

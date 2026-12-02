@@ -269,6 +269,7 @@ mod cli_dependency_diagnostics;
 mod cli_dependency_lookup_page_run;
 mod cli_dependency_roots;
 mod cli_dependency_symbol_control_addin;
+mod cli_diff_raises;
 mod cli_diff_strict;
 mod cli_digest_changed_spans;
 mod cli_digest_include_reads;

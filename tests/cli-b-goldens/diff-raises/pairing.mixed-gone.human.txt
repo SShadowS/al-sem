@@ -1,0 +1,5 @@
+Codeunit "RD Old Home"::Send @ src/Send.al:44
+  entry-missing-new 'Codeunit "RD Old Home"::Send' matches no routine on the new side
+                    nearest names: Codeunit "RD New Home"::Send; Codeunit "RD Events"::OnSend
+                    selector forms: Object::Routine, Object::Routine(<parameter types>), Object."Field"::Trigger, Object.action(Name)::OnAction, or a stable id
+  raised-before     OnSend  (Codeunit "RD Events")

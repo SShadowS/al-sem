@@ -1,0 +1,181 @@
+{
+  "alsemVersion": "raise-v1",
+  "deterministic": true,
+  "diagnostics": [],
+  "generatedAt": "1970-01-01T00:00:00Z",
+  "kind": "diff-raises",
+  "payload": {
+    "analysisUniverse": "single-app",
+    "dependencyEventsCountedByFailOn": true,
+    "diagnostics": [],
+    "entries": [
+      {
+        "coverage": {
+          "new": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:29",
+          "display": "Codeunit \"RD Helper\"::RaiseHandled",
+          "stableId": "25300000-0000-4000-8000-000000000006:Codeunit:50201#3cd45b345e51d1c23c11364ec9bf27f782cb40b496d9d737a445ccfff2376091"
+        },
+        "rows": [],
+        "status": "present",
+        "unchanged": 1
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:22",
+          "display": "Codeunit \"RD Helper\"::RaiseSend",
+          "stableId": "25300000-0000-4000-8000-000000000006:Codeunit:50201#96e07680832692a449b8c36a9246e8ba4481d06724196b9a3c9ecc259ab7faa4"
+        },
+        "rows": [],
+        "status": "present",
+        "unchanged": 1
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:39",
+          "display": "Codeunit \"RD New Home\"::Send",
+          "stableId": "25300000-0000-4000-8000-000000000006:Codeunit:50203#ec153f32bb5f9293a7b8bb94ab67307516c417438d4fad08c3ff504b6922184b"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000006/Codeunit/50200/event/onsend",
+            "eventName": "OnSend",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "state": "raised-now"
+          }
+        ],
+        "severity": "low",
+        "status": "added",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:44",
+          "display": "Codeunit \"RD Old Home\"::Send",
+          "stableId": "25300000-0000-4000-8000-000000000006:Codeunit:50202#ec153f32bb5f9293a7b8bb94ab67307516c417438d4fad08c3ff504b6922184b"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000006/Codeunit/50200/event/onsend",
+            "eventName": "OnSend",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "state": "raised-before"
+          }
+        ],
+        "severity": "medium",
+        "status": "removed",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:61",
+          "display": "Codeunit \"RD Sig\"::GoesInternal",
+          "stableId": "25300000-0000-4000-8000-000000000006:Codeunit:50204#f06dc747b61646f982cff8c1b34fdb8d1ceb5c79ba816f24aab7babac3578bbb"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000006/Codeunit/50200/event/oninternal",
+            "eventName": "OnInternal",
+            "findingId": "1216d16df72e4841",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "severity": "medium",
+            "state": "dropped"
+          }
+        ],
+        "status": "present",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:49",
+          "display": "Codeunit \"RD Sig\"::SendSig",
+          "stableId": "25300000-0000-4000-8000-000000000006:Codeunit:50204#f06c2c0580d70611b9b269b508efc125dee8266a829f04b649722a035eae026c"
+        },
+        "rows": [],
+        "status": "present",
+        "unchanged": 1
+      }
+    ],
+    "fatal": false,
+    "limits": [
+      "may-raise: literal-argument pruning is not applied, so a raise behind a branch that never runs for this entry point still counts as raised",
+      "reaching a routine that raises an event counts as raising it; a condition inside that routine is not judged",
+      "single-app: a raise that happens only inside dependency code is not seen; the call leaves a hole, so the state is unknown, never 'does not raise'"
+    ]
+  },
+  "schemaVersion": "1.0.0"
+}
