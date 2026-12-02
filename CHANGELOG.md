@@ -22,19 +22,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declared in a test codeunit are counted (`summary.testCodePublishers`), not listed.
 - **Labels** per (test, publisher), the first that holds: `throughProduct`, `throughProductConditional` (a
   candidate UI step, a named open site, an inexact or open raise; the reason named), `testCodeOnly` (`direct`
-  when the test is the raiser), `testCodeOnlyConditional`, `dependencyRaiseOnly`, `universalHubOnly` (counted). A
+  when the test is the raiser), `testCodeOnlyConditional` (also a test-code raise that is an interface dispatch
+  or an ambiguous overload, reason `inexact`), `dependencyRaiseOnly` (`conditional` with its reason),
+  `universalHubOnly` (counted). A
   path through the publisher itself does not count (re-entry: the root is walked again with the publisher's
   callers cut). One row per test, naming every universe it was reached in.
 - **Statuses**, the first that holds: `reached`, `reached-conditional`, `never-raised-in-product` (FLAGGED;
-  decided on the production side alone: the model's raisers, the production sited graph's named hubs and
-  `h:any` callers, and an agreement check between the model's raisers and the graph's raise calls),
-  `analysis-incomplete` (with its reasons; not flagged), `no-resolved-path` (only through the universal hub;
+  it rests on the production side: the model's raisers, the production sited graph's named hubs and `h:any`
+  callers, an agreement check between the model's raisers and that graph's raise calls; and it is blocked when a
+  test universe's agreement check finds a product caller of the publisher or does not have the publisher, never
+  by the test scope), `analysis-incomplete` (with its reasons; not flagged), `no-resolved-path` (every product
+  reach of every test is only through the universal hub, whose sites are counted per universe in the line;
   FLAGGED) and `no-known-path` (FLAGGED). `summary.flagged = {noKnownPath, noResolvedPath,
   neverRaisedInProduct}`. A flag is advisory: exit 0.
 - **Exit 2** when an `--event` names no workspace publisher, and when there is no test code at all (no workspace
   `[Test]` procedure and no test app). This differs from `alsem tests`, which exits 0 on an empty scope: this
   mode's whole answer is the flag, and an empty scope would flag every publisher. `--events` refuses
-  `--routine`, `--file`, `--diff`, `--tier` and `--max-tests`.
+  `--routine`, `--file`, `--diff`, `--tier`, `--max-tests` and `--schema` (the MCP tool refuses `tier`,
+  `maxTests` and `schema` with `events`). An `--event` naming a publisher of a test codeunit says so.
 - **How.** Two new parts on the tests answer's own loop: `tests --part event-roots` (production universe, the
   model and the production sited graph, `ViewNeeds::MODEL_SITED`) and `tests --part event-select` (each test
   universe, its sited graph alone). Each test universe walks every publisher's roots (one per raiser class) in one
@@ -43,9 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   term), and adds a walk bit for "below `h:any`" so a path through the universal hub and a path through a named
   hub stay two states. `select_parts_with` builds each universe's question from the current roots part, so the
   production-stamp retry and ENG-271's reconcile serve this mode too; an event-select answer that was not asked
-  about a raiser the final roots part names is "not analyzed".
+  about a raiser or about the publishers (in order) the final roots part names is "not analyzed". The sink
+  records only the states of tests, hidden channels, hubs and publishers (one mask), so every other state costs
+  one look-up, not one per root.
 - **Not measured yet:** the cost on CDO (the event-select phase, `ALSEM_SELECT_TIMING=1`, and the extra
-  production sited graph of the event-roots part) is the design's §9 plan, run before landing.
+  production sited graph of the event-roots part) is the design's §9 plan, run before landing, with the kept
+  CDO oracle `the_shared_event_walk_equals_selects_own_walk_on_cdo` (`lib_cdo`: the shared walk against select's
+  own on CDO's test universes, the hub bit folded away).
 - **Tests:** `tests/cli/cli_tests_events.rs` over the new fixture `tests/fixtures/test-universe-events` (and the
   goldens `tests/cli-output-goldens/tests/events.copy-a.*`), the lib tests in `test_select::events` (the shared walk
   against select's own per-root walk; the agreement check on hand-built graphs) and `test_select::events_render`

@@ -422,7 +422,7 @@ struct TestsCli {
     /// `--event` names no workspace publisher, or when there is no test code
     /// at all (no workspace [Test] procedure and no test app: unlike `alsem
     /// tests`, every publisher would be flagged). Refuses --routine, --file,
-    /// --diff, --tier and --max-tests. JSON: `al-sem.tests-events/1`.
+    /// --diff, --tier, --max-tests and --schema. JSON: `al-sem.tests-events/1`.
     #[arg(long = "events", default_value_t = false)]
     events: bool,
 
@@ -2789,6 +2789,7 @@ fn run_tests_cmd(t: TestsCli) -> ExitCode {
             (t.diff.is_some(), "--diff"),
             (t.tier.is_some(), "--tier"),
             (t.max_tests.is_some(), "--max-tests"),
+            (t.schema.is_some(), "--schema"),
         ];
         if let Some((_, flag)) = refused.iter().find(|r| r.0) {
             eprintln!("al-sem tests: --events does not take {flag}");

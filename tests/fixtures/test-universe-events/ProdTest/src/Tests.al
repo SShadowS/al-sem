@@ -66,6 +66,16 @@ codeunit 53100 "TUE Tests"
     end;
 
     [Test]
+    procedure TestCallsF()
+    var
+        I: Interface "TUE IF";
+        Impl: Codeunit "TUE FImpl";
+    begin
+        I := Impl;
+        I.OnF();
+    end;
+
+    [Test]
     procedure CallsF2()
     begin
         Post.CallF2();

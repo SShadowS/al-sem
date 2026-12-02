@@ -1213,6 +1213,10 @@ fn parse_known(tool: &'static str, a: &Args<'_>, defaults: &Defaults) -> Result<
             v.switch("single-app", universe == Universe::SingleApp);
             // Output validation r3 T1: `schema: 2` keeps the version 2
             // document for one release (`schema: 1` the version 1 one).
+            // ENG-255 code review r1 P3-9: `events` has one JSON document.
+            if events && a.count("schema")?.is_some() {
+                return Err("'events' does not take 'schema'".into());
+            }
             let schema = match a.count("schema")? {
                 None => 3,
                 Some(n @ (1..=3)) => {

@@ -42,7 +42,9 @@ fn universe_graph(test: &str, test_id: &str, prod: &str, prod_id: &str) -> Sited
 /// relation class with (tier, hops) in it; whether the cone is incomplete; whether it stopped.
 type Summary = (BTreeMap<NodeIx, (Tier, u32, Class, Tier, u32)>, bool, bool);
 
-fn summary_of_facts(g: &SitedGraph, f: &RootFacts) -> Summary {
+/// `universal`: count a reach of `h:any` as incomplete, as select's walk does (the sink keeps
+/// it apart, design §3); folded in for the CDO oracle, whose test universe has `h:any`.
+fn summary_of_facts(g: &SitedGraph, f: &RootFacts, universal: bool) -> Summary {
     let mut best: BTreeMap<NodeIx, (Tier, u32)> = BTreeMap::new();
     let mut by_class: BTreeMap<(NodeIx, Class), (Tier, u32)> = BTreeMap::new();
     for (&(n, class, _), &(t, h, _)) in &f.tests {
@@ -67,7 +69,7 @@ fn summary_of_facts(g: &SitedGraph, f: &RootFacts) -> Summary {
         .collect();
     (
         tests,
-        f.limited || !f.hidden_relevant(g).is_empty(),
+        f.limited || !f.hidden_relevant(g).is_empty() || (universal && f.any),
         f.limited,
     )
 }
@@ -94,7 +96,8 @@ fn summary_of_walk(w: &RootWalk) -> Summary {
 /// complete where select's walk does not.
 ///
 /// Red proof (red-proofs.md, guard 13): the sink keeping a hidden channel's first-reach tier
-/// fails the comparison at `TUE QRunner`'s `OnRun`.
+/// fails the comparison at the first root whose cone reaches `TUE2 Hidden` both ways (the log:
+/// `TUE Events::OnQ`, whose cone holds `TUE QRunner`'s `OnRun`).
 #[test]
 fn the_shared_event_walk_equals_selects_own_walk() {
     let universes = [
@@ -138,6 +141,7 @@ fn the_shared_event_walk_equals_selects_own_walk() {
             .map(|&n| RootSpec {
                 publisher: 0,
                 class: PRODUCT_EXACT,
+                inexact: false,
                 lanes: vec![n],
                 raisers: vec![String::new()],
                 own: None,
@@ -150,7 +154,7 @@ fn the_shared_event_walk_equals_selects_own_walk() {
                 assert_eq!(f.any_states, 0, "no state carries the hub bit");
                 let w = RootWalk::of(&g, &spec.lanes, &nav, &HashSet::new(), budget);
                 assert_eq!(
-                    summary_of_facts(&g, f),
+                    summary_of_facts(&g, f, false),
                     summary_of_walk(&w),
                     "{test}, budget {budget}: root {}",
                     display(&g, spec.lanes[0])
@@ -169,6 +173,78 @@ fn the_shared_event_walk_equals_selects_own_walk() {
         hidden_shape_seen,
         "precondition: TUE QRunner's cone holds the relevant hidden channel"
     );
+}
+
+/// Design §9.3 (code review r1 P2-2): guard 13 on CDO, the kept oracle of the shared walk on
+/// real data, in the `lib_cdo` phase (`cdo` in its name, gated by `cdo_ws_or_enforce`; skipped
+/// without `CDO_WS`). Every test universe the workspace's scope finds, every raise caller of an
+/// event publisher in the production app (a publisher: a node with an event-dispatch site) as a
+/// root, at the default budget. CDO's test universe likely has `h:any`, where the sink walks
+/// more `onlyOpen` states than select's walk (the hub bit), so the comparison folds the bit away:
+/// per test the best (tier, hops) over both kinds, per relation class likewise, and a reach of
+/// `h:any` counted as incomplete as select counts it. The fixtures, with no `h:any`, compare
+/// unfolded and at a small budget too (`the_shared_event_walk_equals_selects_own_walk`).
+#[test]
+fn the_shared_event_walk_equals_selects_own_walk_on_cdo() {
+    let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
+        return;
+    };
+    crate::big_stack::run_with_big_stack(move || {
+        let scope = super::super::scope::discover(&ws, &ScopeRequest::default());
+        let prod_inputs =
+            WorkspaceInputs::read(&ws, &crate::engine::resident::session::REVISION_READ);
+        let prod_id = prod_inputs
+            .app_json_value
+            .as_ref()
+            .and_then(|v| v.as_ref().ok())
+            .and_then(|v| v["id"].as_str().map(str::to_string))
+            .expect("the workspace's app id");
+        assert!(!scope.apps.is_empty(), "CDO's scope finds its test app");
+        for app in &scope.apps {
+            let u = TestUniverse::new(&app.root, &app.app_id, &ws, &prod_id, "auto");
+            let inputs =
+                WorkspaceInputs::read_scoped(&u.test_root, &Default::default(), &u.injected());
+            let p = ResolvedProgram::build(&inputs, ProgramScope::CrossApp).expect("builds");
+            let g = sited_from_program(&p, &|| false).expect("not cancelled");
+            let publishers: Vec<NodeIx> = (0..g.node_count() as u32)
+                .filter(|&n| {
+                    g.sites().iter().any(|s| {
+                        s.from == n
+                            && s.boundary
+                                == crate::program::impact_graph::sited::Boundary::EventDispatch
+                    })
+                })
+                .collect();
+            let specs: Vec<RootSpec> = raise_callers(&g, &publishers)
+                .into_keys()
+                .filter(|&n| {
+                    g.node_app(n)
+                        .is_some_and(|a| g.app_identity(a).0.eq_ignore_ascii_case(&prod_id))
+                })
+                .map(|n| RootSpec {
+                    publisher: 0,
+                    class: PRODUCT_EXACT,
+                    inexact: false,
+                    lanes: vec![n],
+                    raisers: vec![String::new()],
+                    own: None,
+                })
+                .collect();
+            assert!(!specs.is_empty(), "{}: raise callers", app.name);
+            let nav = Arc::new(nav_mask(&g));
+            let (facts, _) = walk_roots(&g, &specs, DEFAULT_STATE_BUDGET);
+            for (spec, f) in specs.iter().zip(&facts) {
+                let w = RootWalk::of(&g, &spec.lanes, &nav, &HashSet::new(), DEFAULT_STATE_BUDGET);
+                assert_eq!(
+                    summary_of_facts(&g, f, true),
+                    summary_of_walk(&w),
+                    "{}: root {}",
+                    app.name,
+                    display(&g, spec.lanes[0])
+                );
+            }
+        }
+    });
 }
 
 /// A hand-built world for the agreement guards: one app `A` (production and test universe at
@@ -221,15 +297,20 @@ fn agreement_roots() -> Value {
         "productionSourceStamp": "s",
         "productionGraph": true,
         "productAnyCallers": [],
-        "publishers": [publisher("1", raiser("r1")), publisher("2", raiser("r2")), publisher("3", json!([]))],
+        "publishers": [publisher("1", raiser("r1")), publisher("2", raiser("r2")), publisher("3", json!([])),
+                       publisher("9", json!([]))],
     })
 }
 
 /// The agreement world's event-select part, asked as the orchestration asks it.
 fn agreement_part(g: &SitedGraph, map: &HashMap<&'static str, Vec<NodeIx>>, roots: &Value) -> Part {
     let echo = raiser_args(roots);
-    let publishers = parse_ask(&["p1".into(), "p2".into(), "p3".into()], &[], &echo)
-        .expect("the roots part's own arguments");
+    let publishers = parse_ask(
+        &["p1".into(), "p2".into(), "p3".into(), "p9".into()],
+        &[],
+        &echo,
+    )
+    .expect("the roots part's own arguments");
     let nodes = |id: &str| map.get(id).cloned().unwrap_or_default();
     let id = |n: NodeIx| {
         map.iter()
@@ -293,6 +374,20 @@ fn agreement_a_unnamed_caller_blocks_never_raised() {
         part["publishers"][2]["agreement"][0]["problem"], "caller-not-a-raiser",
         "{part:#}"
     );
+}
+
+/// Code review r1 P3-4: a publisher with no node in the universe (`p9`, mapped to nothing)
+/// would pass every check (no caller, no agreement failure); it is `analysis-incomplete`, never
+/// `never-raised-in-product`.
+///
+/// Red proof (red-proofs.md, r1-P3-4): the `publisher-not-in-graph` push dropped -> P9 reads
+/// `never-raised-in-product`.
+#[test]
+fn a_publisher_missing_from_the_graph_is_incomplete() {
+    let (g, map) = agreement_world();
+    let roots = agreement_roots();
+    let parts = [agreement_part(&g, &map, &roots)];
+    assert_eq!(status(&roots, 3, &parts), "analysis-incomplete", "P9");
 }
 
 /// The event-select arguments (P3-5): a raiser's stable id keeps every `:` after the first two;

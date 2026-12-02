@@ -1,5 +1,5 @@
 dependencies: TUE Dep (localApproximate)
-test scope: workspace 2 [Test] procedures; 2 test apps (TUE Production Tests, TUE Production Tests 2), 19 tests
+test scope: workspace 2 [Test] procedures; 2 test apps (TUE Production Tests, TUE Production Tests 2), 20 tests
 OnA (integration): reached through product code by 1 test
   raised in product at: Codeunit "TUE Post"::Post (ws:src/Post.al:8)
   Codeunit "TUE Tests"::PostRaisesA (local, 1 hop, via Codeunit "TUE Post"::Post)
@@ -56,8 +56,8 @@ OnQ (integration): reached only conditionally (openSite) by 2 tests
   Codeunit "TUE Tests 2"::RunsDynamic (onlyOpen, 3 hops, via Codeunit "TUE QRunner"::OnRun; openSite)
   Codeunit "TUE Tests 2"::I3Both (onlyOpen, 3 hops, via Codeunit "TUE QRunner"::OnRun; openSite)
 OnR (integration): FLAGGED, never raised in product code
-  raised by test code only: Codeunit "TUE Tests 2"::RunsDynamic (through Codeunit "TUE2 RRunner"::OnRun)
-  raised by test code only: Codeunit "TUE Tests 2"::I3Both (through Codeunit "TUE2 RRunner"::OnRun)
+  raised by test code only: Codeunit "TUE Tests 2"::RunsDynamic (through Codeunit "TUE2 RRunner"::OnRun; over an open site)
+  raised by test code only: Codeunit "TUE Tests 2"::I3Both (through Codeunit "TUE2 RRunner"::OnRun; over an open site)
 OnS (integration): reached only conditionally (openRaise) by 1 test
   Codeunit "TUE Tests"::CallsOpenS (local, 1 hop, via Codeunit "TUE Post"::CallsS; openRaise)
 OnS2 (integration): FLAGGED, no test reaches a product raise
@@ -66,8 +66,9 @@ OnU (integration): FLAGGED, never raised in product code
 OnZ (integration): FLAGGED, never raised in product code
 OnF (integration): reached only conditionally (inexact) by 1 test
   Codeunit "TUE Tests"::CallsF (local, 1 hop, via Codeunit "TUE Post"::CallF; inexact)
+  raised by test code only: Codeunit "TUE Tests"::TestCallsF (its own call; may raise it (interface or ambiguous call))
 OnM (integration): FLAGGED, never raised in product code
-  raised by dependency code only: Codeunit "TUE Tests"::DepRaisesM (Codeunit "Dep Runner"::RunM)
+  raised by dependency code only: Codeunit "TUE Tests"::DepRaisesM (Codeunit "Dep Runner"::RunM; may raise it (interface or ambiguous call))
 OnM2 (integration): FLAGGED, never raised in product code
 26 publishers: 6 reached (0 only through dependency code), 7 conditional (inexact 2, candidate 2, open raise 1, open site 4), 1 incomplete;
 FLAGGED 12 (no path 3, no resolved path 0, never raised 9)

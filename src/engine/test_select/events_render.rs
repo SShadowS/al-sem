@@ -142,11 +142,14 @@ struct Reach {
     hops: u64,
     raiser: String,
     raiser_routine: String,
+    /// The raiser only MAY call the publisher (test code or dependency code, r1 P3-3).
+    inexact: bool,
 }
 
 impl Reach {
     fn of(v: &Value) -> Reach {
         Reach {
+            inexact: v["inexact"] == json!(true),
             class: s(v, "class").to_string(),
             relation: s(v, "relation").to_string(),
             kind: s(v, "kind").to_string(),
@@ -233,27 +236,43 @@ fn label(reaches: &[Reach]) -> Option<Label> {
             return pick(2, Some(reason), best(&of_kind(class, k)));
         }
     }
-    // 3, 4: test code.
-    match kind_of(TEST_CODE) {
-        Some(0) => {
-            if let Some(l) = pick(
-                3,
-                None,
-                best(&|r| r.class == TEST_CODE && r.kind == "resolved" && r.established()),
-            ) {
-                return Some(l);
-            }
-            return pick(4, Some("candidate"), best(&of_kind(TEST_CODE, 0)));
+    // 3, 4: test code. Row 3 wants an EXACT raise (code review r1 P3-3: an interface dispatch
+    // or an ambiguous overload only MAY raise P), resolved, by code or UI navigation; any other
+    // resolved or named-hub reach is row 4, its reason named.
+    let reason_of = |r: &Reach| {
+        if r.inexact {
+            "inexact"
+        } else if r.kind == "namedOpen" {
+            "openSite"
+        } else {
+            "candidate"
         }
-        Some(1) => return pick(4, Some("openSite"), best(&of_kind(TEST_CODE, 1))),
-        _ => {}
+    };
+    if let Some(l) = pick(
+        3,
+        None,
+        best(&|r| r.class == TEST_CODE && !r.inexact && r.kind == "resolved" && r.established()),
+    ) {
+        return Some(l);
     }
-    // 5: dependency code, resolved or over a named hub.
-    if let Some(k @ (0 | 1)) = kind_of(DEPENDENCY) {
+    if let Some(i) = best(&|r| r.class == TEST_CODE && kind_rank(&r.kind) <= 1) {
+        return pick(4, Some(reason_of(&reaches[i])), Some(i));
+    }
+    // 5: dependency code, resolved or over a named hub; conditional unless an exact resolved
+    // raise.
+    if let Some(l) = pick(
+        5,
+        None,
+        best(&|r| r.class == DEPENDENCY && !r.inexact && r.kind == "resolved"),
+    ) {
+        return Some(l);
+    }
+    if let Some(i) = best(&|r| r.class == DEPENDENCY && kind_rank(&r.kind) <= 1) {
+        let r = &reaches[i];
         return pick(
             5,
-            (k == 1).then_some("openSite"),
-            best(&of_kind(DEPENDENCY, k)),
+            Some(if r.inexact { "inexact" } else { "openSite" }),
+            Some(i),
         );
     }
     // 6: only through the universal hub.
@@ -278,6 +297,12 @@ struct Universe<'p> {
 
 fn universes<'p>(roots: &Value, parts: &'p [Part]) -> Vec<Universe<'p>> {
     let expected = raiser_args(roots);
+    let expected_publishers: Vec<&str> = roots["publishers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| p["publisherStableIds"][0].as_str().unwrap_or(""))
+        .collect();
     parts
         .iter()
         .map(|p| {
@@ -297,11 +322,23 @@ fn universes<'p>(roots: &Value, parts: &'p [Part]) -> Vec<Universe<'p>> {
                         .flatten()
                         .filter_map(Value::as_str)
                         .collect();
-                    match expected.iter().find(|a| !echo.contains(a.as_str())) {
-                        Some(missing) => Err(format!(
-                            "the part was not asked about raiser {missing}; ask again"
-                        )),
-                        None => Ok(v),
+                    // Code review r1 P3-7: the parts are read by position, so the publishers it
+                    // was asked about must be the roots part's, in order.
+                    let asked: Vec<&str> = v["publishersAsked"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|x| x.as_str().unwrap_or(""))
+                        .collect();
+                    if asked != expected_publishers {
+                        Err("the part was asked about other publishers; ask again".to_string())
+                    } else {
+                        match expected.iter().find(|a| !echo.contains(a.as_str())) {
+                            Some(missing) => Err(format!(
+                                "the part was not asked about raiser {missing}; ask again"
+                            )),
+                            None => Ok(v),
+                        }
                     }
                 }
             };
@@ -324,6 +361,7 @@ struct Verdict {
     any_count: usize,
     raisers: Vec<Value>,
     open_sites: BTreeSet<String>,
+    notes: Vec<String>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -339,11 +377,17 @@ fn verdict(roots: &Value, k: usize, p: &Value, us: &[Universe<'_>]) -> Verdict {
     let mut agreement_failed = false;
     for a in arr(&p["agreement"]) {
         agreement_failed = true;
-        reasons.push(format!(
-            "{} calls the publisher in the production graph but is not a raiser here",
-            s(&a, "routine")
-        ));
+        reasons.push(if s(&a, "problem") == "publisher-not-in-graph" {
+            "the publisher has no node in the production graph".to_string()
+        } else {
+            format!(
+                "{} calls the publisher in the production graph but is not a raiser here",
+                s(&a, "routine")
+            )
+        });
     }
+    // Code review r1 P3-6: a budget stop on a test-code or dependency root, said on the row.
+    let mut notes: Vec<String> = Vec::new();
     // A hidden channel once, with the universes it is in.
     let mut hidden_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut in_universes: Vec<Vec<Value>> = vec![Vec::new(); raisers.len()];
@@ -380,6 +424,8 @@ fn verdict(roots: &Value, k: usize, p: &Value, us: &[Universe<'_>]) -> Verdict {
                     s(&a, "routine"),
                     u.name
                 )
+            } else if s(&a, "problem") == "publisher-not-in-graph" {
+                format!("the publisher has no node in test universe \"{}\"", u.name)
             } else {
                 format!(
                     "{} calls the publisher in test universe \"{}\" but is not a raiser here",
@@ -391,6 +437,13 @@ fn verdict(roots: &Value, k: usize, p: &Value, us: &[Universe<'_>]) -> Verdict {
         if q["limited"] == json!(true) {
             reasons.push(format!(
                 "a product raiser's walk stopped at its state budget in \"{}\"",
+                u.name
+            ));
+        }
+        for c in arr(&q["limitedOther"]) {
+            notes.push(format!(
+                "the {} raisers' walk stopped at its state budget in \"{}\": the lists below may be short",
+                c.as_str().unwrap_or(""),
                 u.name
             ));
         }
@@ -440,9 +493,13 @@ fn verdict(roots: &Value, k: usize, p: &Value, us: &[Universe<'_>]) -> Verdict {
         let Some(l) = label(&t.reaches) else {
             continue;
         };
+        // Design row 5, "the only product-raiser reaches are anyOnly", read from every test
+        // with a product reach, whatever its label (code review r1 P3-1: a hub test that also
+        // raises P from test code is label 3 or 4).
+        let product: Vec<&Reach> = t.reaches.iter().filter(|r| is_product(&r.class)).collect();
+        product_any_only |= !product.is_empty() && product.iter().all(|r| r.kind == "anyOnly");
         if l.label == 6 {
             any_count += 1;
-            product_any_only |= t.reaches.iter().any(|r| is_product(&r.class));
             continue;
         }
         let r = &t.reaches[l.reach];
@@ -465,12 +522,17 @@ fn verdict(roots: &Value, k: usize, p: &Value, us: &[Universe<'_>]) -> Verdict {
                     row["resolution"] = x["resolution"].clone();
                 }
             }
-            3 => row["direct"] = json!(r.raiser == *id),
+            3 => row["direct"] = json!(r.raiser == *id && !r.inexact),
             4 => {
-                row["direct"] = json!(r.raiser == *id);
+                row["direct"] = json!(r.raiser == *id && !r.inexact);
                 row["reason"] = json!(l.reason);
             }
-            5 => row["conditional"] = json!(l.reason.is_some()),
+            5 => {
+                row["conditional"] = json!(l.reason.is_some());
+                if let Some(reason) = l.reason {
+                    row["reason"] = json!(reason);
+                }
+            }
             _ => {}
         }
         groups.entry(l.label).or_default().push(row);
@@ -491,10 +553,15 @@ fn verdict(roots: &Value, k: usize, p: &Value, us: &[Universe<'_>]) -> Verdict {
         "never-raised-in-product"
     } else {
         if product_raisers.is_empty() && product_any_callers {
-            reasons.push(
-                "a product routine has a call with no static target (productAnyCallers, listed once); it may raise this event"
-                    .into(),
-            );
+            reasons.push(format!(
+                "a product routine has a call with no static target (productAnyCallers, listed once); it may raise this event{}",
+                // Design §5: with `--single-app`, calls into dependencies can be such calls.
+                if roots["singleApp"] == json!(true) {
+                    " (--single-app: the default cross-app mode answers it)"
+                } else {
+                    ""
+                }
+            ));
         }
         if !reasons.is_empty() {
             "analysis-incomplete"
@@ -526,6 +593,7 @@ fn verdict(roots: &Value, k: usize, p: &Value, us: &[Universe<'_>]) -> Verdict {
         any_count,
         raisers,
         open_sites,
+        notes,
     }
 }
 
@@ -558,18 +626,32 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
     let mut cond = BTreeMap::<&str, usize>::new();
     let mut through_dep_only = 0usize;
     let (mut with_test_code, mut with_dependency) = (0usize, 0usize);
-    let hub_universe = us.iter().find_map(|u| {
-        u.analyzed
-            .as_ref()
-            .ok()
-            .filter(|v| v["universalHub"] == json!(true))
-            .map(|v| {
-                (
-                    u.name.clone(),
-                    v["unresolvedTestCalls"].as_u64().unwrap_or(0),
+    // Code review r1 P2-1: what the universal hub stands for, per universe that has it: the
+    // sites into `h:any` (calls with no static target, recovered parses, coverage misses).
+    let hub_sites: Vec<String> = us
+        .iter()
+        .filter_map(|u| {
+            let v = u.analyzed.as_ref().ok()?;
+            (v["universalHub"] == json!(true)).then(|| {
+                let by: Vec<String> = v["universalHubSites"]["byVia"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(via, n)| format!("{via} {n}"))
+                    .collect();
+                format!(
+                    "{} in \"{}\" ({})",
+                    n_of(
+                        v["universalHubSites"]["total"].as_u64().unwrap_or(0) as usize,
+                        "site",
+                        "sites"
+                    ),
+                    u.name,
+                    by.join(", ")
                 )
             })
-    });
+        })
+        .collect();
     let hub_universes: Vec<String> = us
         .iter()
         .filter(|u| {
@@ -619,13 +701,8 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
                 v.reasons.join("; ")
             ),
             "no-resolved-path" => format!(
-                "{head}: FLAGGED, no resolved test path{}",
-                hub_universe
-                    .as_ref()
-                    .map(|(n, c)| format!(
-                        " (the universal hub stands for {c} calls with no static target in \"{n}\")"
-                    ))
-                    .unwrap_or_default()
+                "{head}: FLAGGED, no resolved test path (the universal hub stands for {} with no static target)",
+                hub_sites.join("; ")
             ),
             _ => format!("{head}: FLAGGED, no test reaches a product raise"),
         };
@@ -657,23 +734,37 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
         for t in group(1).iter().chain(&group(2)) {
             human.push(test_line(t));
         }
+        // Labels 4 and 5 carry their conditional mark (code review r1 P3-2).
+        let mark = |t: &Value| match t.get("reason").and_then(Value::as_str) {
+            Some("openSite") => "; over an open site",
+            Some("inexact") => "; may raise it (interface or ambiguous call)",
+            Some("candidate") => "; candidate UI step",
+            _ => "",
+        };
         for t in group(3).iter().chain(&group(4)) {
             human.push(format!(
-                "  raised by test code only: {} ({})",
+                "  raised by test code only: {} ({}{})",
                 s(t, "test"),
                 if t["direct"] == json!(true) {
                     "calls the publisher directly".to_string()
+                } else if t["raiser"] == t["stableId"] {
+                    "its own call".to_string()
                 } else {
                     format!("through {}", s(t, "raiserRoutine"))
-                }
+                },
+                mark(t)
             ));
         }
         for t in group(5) {
             human.push(format!(
-                "  raised by dependency code only: {} ({})",
+                "  raised by dependency code only: {} ({}{})",
                 s(&t, "test"),
-                s(&t, "raiserRoutine")
+                s(&t, "raiserRoutine"),
+                mark(&t)
             ));
+        }
+        for n in &v.notes {
+            human.push(format!("  note: {n}"));
         }
         if v.any_count > 0 {
             human.push(format!(
@@ -685,7 +776,7 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
             "event": p["event"], "eventId": p["eventId"], "kind": p["kind"],
             "publisher": p["publisher"],
             "publisherStableId": arr(&p["publisherStableIds"]).first().cloned(),
-            "status": v.status, "reasons": v.reasons,
+            "status": v.status, "reasons": v.reasons, "notes": v.notes,
             "openSites": v.open_sites.iter().collect::<Vec<_>>(),
             "dependencyCallbacks": p["dependencyCallbacks"],
             "raisers": v.raisers,
@@ -731,6 +822,7 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
                 Ok(v) => {
                     x["key"] = v["universe"].clone();
                     x["universalHub"] = v["universalHub"].clone();
+                    x["universalHubSites"] = v["universalHubSites"].clone();
                     x["unresolvedTestCalls"] = v["unresolvedTestCalls"].clone();
                 }
                 Err(e) => x["reason"] = json!(e),
@@ -738,10 +830,17 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
             x
         })
         .collect();
-    let diagnostics: Vec<String> = unknown
+    let mut diagnostics: Vec<String> = unknown
         .iter()
         .map(|f| format!("no workspace event '{f}'"))
         .collect();
+    // Code review r1 P3-9: an `--event` naming a publisher of a test codeunit is said.
+    for e in arr(&roots["testCodeEventsNamed"]) {
+        diagnostics.push(format!(
+            "event '{}' is declared in a test codeunit: test code, counted in testCodePublishers, not listed",
+            e.as_str().unwrap_or("")
+        ));
+    }
     let text = if opts.json {
         let doc = json!({
             "schema": SCHEMA,
@@ -832,7 +931,29 @@ mod tests {
             hops,
             raiser: "R".into(),
             raiser_routine: "R".into(),
+            inexact: false,
         }
+    }
+
+    /// Code review r1 P3-3: a test-code or dependency raise that only MAY call the publisher (an
+    /// interface dispatch, an ambiguous overload) is conditional (`inexact`), never row 3 and
+    /// never an unconditional row 5; an exact raise of the same class still wins.
+    #[test]
+    fn an_inexact_test_code_or_dependency_raise_is_conditional() {
+        let l = |r: &[Reach]| label(r).map(|l| (l.label, l.reason));
+        let inexact = |class: &str| Reach {
+            inexact: true,
+            ..reach(class, "code", "resolved", "local", 0)
+        };
+        assert_eq!(l(&[inexact(TEST_CODE)]), Some((4, Some("inexact"))));
+        assert_eq!(l(&[inexact(DEPENDENCY)]), Some((5, Some("inexact"))));
+        assert_eq!(
+            l(&[
+                inexact(TEST_CODE),
+                reach(TEST_CODE, "code", "resolved", "local", 2)
+            ]),
+            Some((3, None))
+        );
     }
 
     /// Design §2's table, row by row, on hand-stated reaches (the order is the guard: a
@@ -932,6 +1053,7 @@ mod tests {
             "universalHub": false,
             "unresolvedTestCalls": 0,
             "raisersAsked": raisers.iter().map(|r| format!("{PRODUCT_EXACT}:0:{r}")).collect::<Vec<_>>(),
+            "publishersAsked": ["p"],
             "publishers": [{
                 "raisers": raisers.iter().map(|r| json!({"class": PRODUCT_EXACT, "stableId": r,
                                                          "status": status})).collect::<Vec<_>>(),
@@ -1044,5 +1166,80 @@ mod tests {
         let r = orchestrate_events(&request(), opts(), &mut run).unwrap();
         assert_eq!(publisher_status(&r), "analysis-incomplete", "{}", r.text);
         assert!(r.text.contains("not-in-projection"), "{}", r.text);
+    }
+
+    /// One answer from a roots part and one event-select answer `part` (stamp `s`).
+    fn answer(roots: Value, part: Value) -> Rendered {
+        let mut run = |t: Target<'_>, _: Vec<String>| -> Result<Value, String> {
+            Ok(match t {
+                Target::Production => roots.clone(),
+                Target::Tests(_) => part.clone(),
+            })
+        };
+        orchestrate_events(&request(), opts(), &mut run).unwrap()
+    }
+
+    fn row0(r: &Rendered) -> Value {
+        let v: Value = serde_json::from_str(&r.text).unwrap();
+        v["publishers"][0].clone()
+    }
+
+    /// Code review r1 P3-1: `no-resolved-path` (design row 5: the only product-raiser reaches are
+    /// `anyOnly`) holds when the one hub test also raises P from test code (label 3), not only
+    /// when the hub test is label 6.
+    ///
+    /// Red proof (red-proofs.md, r1-P3-1): the bit read from label-6 tests only -> `no-known-path`.
+    #[test]
+    fn no_resolved_path_reads_every_test_with_a_product_reach() {
+        let mut p = part("s", &["r"], "in-graph");
+        p["publishers"][0]["tests"] = json!([{"stableId": "t", "test": "T", "app": "A", "reaches": [
+            {"class": PRODUCT_EXACT, "relation": "code", "kind": "anyOnly", "tier": "onlyOpen",
+             "hops": 2, "raiser": "r"},
+            {"class": TEST_CODE, "relation": "code", "kind": "resolved", "tier": "local",
+             "hops": 0, "raiser": "t"}]}]);
+        let r = answer(roots("s", &["r"]), p);
+        assert_eq!(publisher_status(&r), "no-resolved-path", "{}", r.text);
+    }
+
+    /// Code review r1 P3-7: the parts are read by position, so a part asked about other
+    /// publishers (another list in a fresher roots part) is "not analyzed".
+    ///
+    /// Red proof (red-proofs.md, r1-P3-7): the publisher echo check dropped -> `no-known-path`.
+    #[test]
+    fn a_part_asked_about_other_publishers_is_not_analyzed() {
+        let mut p = part("s", &["r"], "in-graph");
+        p["publishersAsked"] = json!(["q"]);
+        let r = answer(roots("s", &["r"]), p);
+        assert_eq!(publisher_status(&r), "analysis-incomplete", "{}", r.text);
+        assert!(r.text.contains("other publishers"), "{}", r.text);
+    }
+
+    /// Code review r1 P3-6: a budget stop on a test-code or dependency root is said on the row.
+    ///
+    /// Red proof (red-proofs.md, r1-P3-6): the note dropped -> no note.
+    #[test]
+    fn a_budget_stop_on_a_test_code_root_is_said() {
+        let mut p = part("s", &["r"], "in-graph");
+        p["publishers"][0]["limitedOther"] = json!([TEST_CODE]);
+        let r = answer(roots("s", &["r"]), p);
+        let row = row0(&r);
+        assert!(
+            row["notes"][0]
+                .as_str()
+                .is_some_and(|n| n.contains("test-code raisers' walk stopped")),
+            "{row:#}"
+        );
+    }
+
+    /// Design §5 / code review r1 P3-8: with `--single-app`, a publisher blocked by product
+    /// callers of `h:any` says the default cross-app mode answers it.
+    #[test]
+    fn single_app_blocked_row_3_has_the_hint() {
+        let mut ro = roots("s", &[]);
+        ro["singleApp"] = json!(true);
+        ro["productAnyCallers"] = json!([{"routine": "X", "stableId": "x", "via": "unresolved"}]);
+        let r = answer(ro, part("s", &[], "in-graph"));
+        assert_eq!(publisher_status(&r), "analysis-incomplete", "{}", r.text);
+        assert!(r.text.contains("cross-app mode answers it"), "{}", r.text);
     }
 }

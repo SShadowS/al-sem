@@ -103,10 +103,13 @@ pub fn is_product(class: &str) -> bool {
 /// The routine nodes that raise one of `p` (a publisher's nodes) in `g`: every routine with a
 /// site into it of boundary `Sync` or `Run` and `via` call, interface or run (design §5: the
 /// filter of [`super::select::direct_callers`] without its two counting exclusions; the boundary
-/// is checked because `via: run` also marks an event dispatch and a trigger run).
+/// is checked because `via: run` also marks an event dispatch and a trigger run). Each caller
+/// maps to whether one of its sites is EXACT (a resolved call or run, `Conf::Resolved`, not an
+/// interface dispatch): an interface dispatch or an ambiguous overload (`OverApprox`) only MAY
+/// raise P, as `product-inexact` says on the product side (code review r1 P3-3).
 #[must_use]
-pub fn raise_callers(g: &SitedGraph, p: &[NodeIx]) -> BTreeSet<NodeIx> {
-    let mut out = BTreeSet::new();
+pub fn raise_callers(g: &SitedGraph, p: &[NodeIx]) -> BTreeMap<NodeIx, bool> {
+    let mut out: BTreeMap<NodeIx, bool> = BTreeMap::new();
     for &n in p {
         for &s in g.sites_into(n) {
             let st = &g.sites()[s as usize];
@@ -115,7 +118,9 @@ pub fn raise_callers(g: &SitedGraph, p: &[NodeIx]) -> BTreeSet<NodeIx> {
                 && g.routine_object(st.from).is_some()
                 && g.flags(st.from) & flag::HUB == 0
             {
-                out.insert(st.from);
+                let exact = st.via() != "interface"
+                    && st.conf == crate::program::impact_graph::project::Conf::Resolved;
+                *out.entry(st.from).or_insert(false) |= exact;
             }
         }
     }
@@ -230,6 +235,7 @@ pub fn event_roots(
     let mut known: Vec<(&str, &str)> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
     let mut test_code_publishers = 0usize;
+    let mut test_code_named: Vec<&str> = Vec::new();
     let mut publishers: Vec<Value> = Vec::new();
     for e in &graph.events {
         let (Some(pr), Some(stable)) = (&e.publisher_routine_id, &e.publisher_stable_routine_id)
@@ -254,6 +260,10 @@ pub fn event_roots(
                 .is_some_and(|r| test_objects.contains(r.object_id.as_str()));
         if in_test {
             test_code_publishers += 1;
+            // An `--event` naming it gets a word, not silence (code review r1 P3-9).
+            if !filter.is_empty() {
+                test_code_named.push(e.event_name.as_str());
+            }
             continue;
         }
         // (class, stable id) -> the raiser row; the first call site per pair.
@@ -341,7 +351,13 @@ pub fn event_roots(
             // Agreement (a) on the production side (r3 review P3-2): every product caller of P
             // in the graph is a raiser the model names.
             let named: HashSet<&str> = raisers.keys().map(|(_, id)| id.as_str()).collect();
-            for c in raise_callers(g, &p_nodes) {
+            // A publisher with no node in the graph would pass every check here (no caller, no
+            // hub): it cannot read "never raised" (code review r1 P3-4).
+            if p_nodes.is_empty() {
+                agreement.push(json!({"routine": stable, "stableId": stable,
+                                      "problem": "publisher-not-in-graph"}));
+            }
+            for c in raise_callers(g, &p_nodes).into_keys() {
                 if g.node_app(c) != Some(g.primary_app()) {
                     continue;
                 }
@@ -408,6 +424,7 @@ pub fn event_roots(
         "productionGraph": g.is_some(),
         "inexactUnplaced": unplaced,
         "testCodePublishers": test_code_publishers,
+        "testCodeEventsNamed": test_code_named,
         "productAnyCallers": any_callers.into_iter().map(|(r, id, via)| json!({"routine": r, "stableId": id, "via": via})).collect::<Vec<_>>(),
         "unknownEvents": unknown,
         "publishers": publishers,
@@ -573,6 +590,10 @@ pub struct EventReach<'g> {
     own: Vec<Option<HashSet<NodeIx>>>,
     /// The re-entry walk: no site out of these nodes is followed.
     block: Option<HashSet<NodeIx>>,
+    /// The nodes a reach of which this sink records anything for (a test, a hidden channel, a
+    /// hub, a publisher's node), so every other state costs one look-up, not one per root (code
+    /// review r1 P3-5; ENG-125 counted 81.5 M (state, root) pairs for impact on CDO).
+    kept: Vec<bool>,
     pub roots: Vec<RootFacts>,
 }
 
@@ -584,6 +605,15 @@ impl<'g> EventReach<'g> {
         own: Vec<Option<HashSet<NodeIx>>>,
         block: Option<HashSet<NodeIx>>,
     ) -> EventReach<'g> {
+        let mut kept: Vec<bool> = (0..g.node_count() as u32)
+            .map(|n| {
+                g.flags(n) & (flag::TEST | flag::HUB | flag::UNIVERSAL) != 0
+                    || !g.hidden_callers(n).is_empty()
+            })
+            .collect();
+        for &n in own.iter().flatten().flatten() {
+            kept[n as usize] = true;
+        }
         EventReach {
             g,
             nav,
@@ -591,6 +621,7 @@ impl<'g> EventReach<'g> {
             roots: vec![RootFacts::default(); own.len()],
             own,
             block,
+            kept,
         }
     }
 }
@@ -605,6 +636,9 @@ impl MultiSink for EventReach<'_> {
         _: Option<WalkState>,
         roots: &[u64],
     ) {
+        if !self.kept[s.node as usize] && s.ext & ext::ANY == 0 {
+            return;
+        }
         let g = self.g;
         let f = g.flags(s.node);
         let hidden = !g.hidden_callers(s.node).is_empty();
@@ -673,6 +707,9 @@ fn walk_options(state_budget: usize) -> WalkOptions<'static> {
 pub struct RootSpec {
     pub publisher: usize,
     pub class: &'static str,
+    /// A test-code or dependency root whose raisers only MAY call the publisher (an interface
+    /// dispatch, an ambiguous overload): its reaches are conditional (code review r1 P3-3).
+    pub inexact: bool,
     pub lanes: Vec<NodeIx>,
     /// Per lane: the raiser's stable id (its display when it has none).
     pub raisers: Vec<String>,
@@ -819,10 +856,14 @@ fn plan_roots(
             .collect();
         let callers = raise_callers(g, &p_nodes);
         let asked: HashSet<&str> = p.raisers.iter().map(|(_, id)| id.as_str()).collect();
-        // Per class: (lane node, raiser id), deduplicated by node.
-        let mut lanes: BTreeMap<&'static str, Vec<(NodeIx, String)>> = BTreeMap::new();
+        // Per (class, inexact): (lane node, raiser id), deduplicated by node. A test-code or
+        // dependency lane whose every site into P is an interface dispatch or an ambiguous
+        // overload is inexact (code review r1 P3-3): its own root, so an exact path of the same
+        // class is never hidden behind it.
+        let mut lanes: BTreeMap<(&'static str, bool), Vec<(NodeIx, String)>> = BTreeMap::new();
         let mut push = |class: &'static str, n: NodeIx, id: String| {
-            let l = lanes.entry(class).or_default();
+            let inexact = !is_product(class) && callers.get(&n) == Some(&false);
+            let l = lanes.entry((class, inexact)).or_default();
             if !l.iter().any(|(x, _)| *x == n) {
                 l.push((n, id));
             }
@@ -844,7 +885,7 @@ fn plan_roots(
             // a site into P.
             if class == PRODUCT_EXACT
                 && !nodes.is_empty()
-                && !nodes.iter().any(|n| callers.contains(n))
+                && !nodes.iter().any(|n| callers.contains_key(n))
             {
                 agreement.push(json!({"routine": display(g, nodes[0]), "stableId": id,
                                       "problem": "raiser-without-site"}));
@@ -853,7 +894,15 @@ fn plan_roots(
         // The raise callers found here: the production app's must be named (agreement (a));
         // the test app's are test code; any other is dependency code.
         let mut found: Vec<Value> = Vec::new();
-        for &c in &callers {
+        // A publisher this universe does not have passes every check (no caller, no
+        // agreement failure): its answer here is no answer (code review r1 P3-4).
+        if p_nodes.is_empty() {
+            agreement.push(
+                json!({"routine": p.arms.first(), "stableId": p.arms.first(),
+                                  "problem": "publisher-not-in-graph"}),
+            );
+        }
+        for &c in callers.keys() {
             let id = (ids.id)(c);
             if is_production(c) {
                 if !id.as_deref().is_some_and(|i| asked.contains(i)) {
@@ -872,8 +921,8 @@ fn plan_roots(
             push(class, c, key);
         }
         let own: HashSet<NodeIx> = p_nodes.iter().copied().collect();
-        for class in CLASSES {
-            let Some(l) = lanes.remove(class) else {
+        for (class, inexact) in CLASSES.iter().flat_map(|c| [(*c, false), (*c, true)]) {
+            let Some(l) = lanes.remove(&(class, inexact)) else {
                 continue;
             };
             if l.is_empty() {
@@ -882,6 +931,7 @@ fn plan_roots(
             specs.push(RootSpec {
                 publisher: k,
                 class,
+                inexact,
                 lanes: l.iter().map(|x| x.0).collect(),
                 raisers: l.into_iter().map(|x| x.1).collect(),
                 own: is_product(class).then(|| own.clone()),
@@ -891,7 +941,6 @@ fn plan_roots(
             "raisers": raisers_out,
             "found": found,
             "agreement": agreement,
-            "publisherInGraph": !p_nodes.is_empty(),
         }));
     }
     (specs, pre)
@@ -927,8 +976,13 @@ pub fn event_select_mapped(g: &SitedGraph, args: &EventSelectArgs<'_>, ids: &Ids
         let mut hubs: BTreeSet<NodeIx> = BTreeSet::new();
         let mut reentry: Vec<&str> = Vec::new();
         let mut any_states = 0usize;
+        // A budget stop on a test-code or dependency root: its lists may be short (r1 P3-6).
+        let mut limited_other: BTreeSet<&str> = BTreeSet::new();
         for (spec, f) in specs.iter().zip(&facts).filter(|(s, _)| s.publisher == k) {
             any_states += f.any_states;
+            if f.limited && !is_product(spec.class) {
+                limited_other.insert(spec.class);
+            }
             if is_product(spec.class) {
                 limited |= f.limited;
                 any |= f.any;
@@ -945,6 +999,7 @@ pub fn event_select_mapped(g: &SitedGraph, args: &EventSelectArgs<'_>, ids: &Ids
                     .1
                     .push(json!({
                         "class": spec.class,
+                        "inexact": spec.inexact,
                         "relation": relation_name(class),
                         "kind": kind.as_str(),
                         "tier": tier_name(tier),
@@ -966,6 +1021,7 @@ pub fn event_select_mapped(g: &SitedGraph, args: &EventSelectArgs<'_>, ids: &Ids
                 .collect::<Vec<_>>()
         );
         doc["limited"] = json!(limited);
+        doc["limitedOther"] = json!(limited_other);
         doc["hidden"] = json!(
             hidden
                 .iter()
@@ -984,6 +1040,13 @@ pub fn event_select_mapped(g: &SitedGraph, args: &EventSelectArgs<'_>, ids: &Ids
     let tests_loaded = (0..g.node_count() as u32)
         .filter(|&n| g.flags(n) & flag::TEST != 0 && g.node_app(n) == Some(primary))
         .count();
+    // The sites into `h:any` by `via` (code review r1 P2-1): what the universal hub stands for.
+    let mut any_sites: BTreeMap<&'static str, usize> = BTreeMap::new();
+    if let Some(u) = g.universal_hub() {
+        for &s in g.sites_into(u) {
+            *any_sites.entry(g.sites()[s as usize].via()).or_default() += 1;
+        }
+    }
     json!({
         "schema": SELECT_SCHEMA,
         "version": 1,
@@ -992,9 +1055,12 @@ pub fn event_select_mapped(g: &SitedGraph, args: &EventSelectArgs<'_>, ids: &Ids
         "productionSourceStamp": args.production_stamp,
         "testsLoaded": tests_loaded,
         "universalHub": g.universal_hub().is_some_and(|u| !g.sites_into(u).is_empty()),
+        "universalHubSites": {"total": any_sites.values().sum::<usize>(), "byVia": any_sites},
         "unresolvedTestCalls": super::select::unresolved_test_calls(g),
         "missingDependencies": super::select::missing_dependencies(g, args.declared),
         "raisersAsked": args.echo,
+        // Each publisher's first stable id, by position (r1 P3-7: the parts are read by position).
+        "publishersAsked": args.publishers.iter().map(|p| p.arms.first()).collect::<Vec<_>>(),
         "walk": {"roots": specs.len(), "states": stats.states, "peakBytes": stats.peak_bytes},
         "publishers": publishers,
     })

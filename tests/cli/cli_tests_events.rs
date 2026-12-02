@@ -290,6 +290,19 @@ fn g06_an_inexact_raise_is_conditional() {
     );
 }
 
+/// Code review r1 P3-3: a test that calls an interface method with `OnF` among the
+/// implementations (`TestCallsF`) only MAY raise it: `testCodeOnlyConditional`, reason
+/// `inexact`, never "calls the publisher directly".
+/// Red proof: interface sites read as exact in `raise_callers` -> `TestCallsF` is in
+/// `testCodeOnly` with `direct: true`.
+#[test]
+fn g06b_a_test_calling_an_interface_may_raise_only() {
+    let v = copy_a();
+    let r = row(v, "OnF", "testCodeOnlyConditional", "TestCallsF");
+    assert_eq!(r["reason"], "inexact", "{r:#}");
+    assert_eq!(r["direct"], false, "{r:#}");
+}
+
 /// Guard 7 (a named open site is conditional): `RunsDynamic` (ProdTest2) runs a codeunit by a
 /// variable; `TUE JRunner`'s `OnRun` raises `OnJ`.
 /// Red proof: `onlyOpen` counted as `throughProduct` -> `OnJ` reads `reached`.
@@ -546,6 +559,26 @@ fn g28_a_workspace_test_helper_is_rooted_in_every_universe() {
     );
 }
 
+/// Code review r1 P2-1: the flagged `no-resolved-path` line says what the universal hub stands
+/// for, per universe that has it: the sites into `h:any` by `via`. Copy B's are the three
+/// routines of the recovered file (`T8`, `T10`, `Broken`), `parseRecovered`; the unresolved test
+/// calls are another count.
+/// Red proof: the line printing `unresolvedTestCalls` (the earlier text) -> the count moves.
+#[test]
+fn g15b_the_universal_hub_line_counts_its_sites() {
+    let t = repo(&COPY_B);
+    std::fs::write(t.path().join("ProdTest3/src/Broken.al"), BROKEN_TESTS).unwrap();
+    let (human, code) = events(&t.path().join("Prod"), &["--event", "OnL"]);
+    assert_eq!(code, 0, "{human}");
+    assert!(
+        human.contains(
+            "OnL (integration): FLAGGED, no resolved test path (the universal hub stands for \
+             3 sites in \"TUE Production Tests 3\" (parseRecovered 3) with no static target)"
+        ),
+        "{human}"
+    );
+}
+
 /// Guards 15, 24, 26 (copy B: `h:any` in the ProdTest3 universe).
 /// - 15: `OnL` is raised in product and reached by no test but through `h:any`:
 ///   `no-resolved-path`, flagged under its own key; `OnK` moves to `noResolvedPath` too.
@@ -667,6 +700,13 @@ fn event_filter_and_refusals() {
     let (out, code) = events(&ws, &["--event", "OnNope"]);
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("no workspace event 'OnNope'"), "{out}");
+    // Code review r1 P3-9: a publisher of a test codeunit is named, not passed in silence.
+    let (out, code) = events(&ws, &["--event", "OnT"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("event 'OnT' is declared in a test codeunit"),
+        "{out}"
+    );
     let (_, code) = events(&ws, &["--routine", "TUE Post::Post"]);
     assert_eq!(code, 1);
     let (_, code) = events(&ws, &["--tier", "all"]);
