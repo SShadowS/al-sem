@@ -166,3 +166,161 @@ fn through_dependency_sameness_is_said() {
     );
     assert!(!human.contains("not specific"), "{human}");
 }
+
+/// A roots part with `id` as its one root, two test apps T1 and T2, on `stamp`.
+fn roots2(stamp: &str, id: &str) -> Value {
+    let mut r = roots(stamp);
+    r["roots"] = json!([{"stableId": id, "display": "Codeunit A::R"}]);
+    r["scope"]["apps"] = json!([
+        {"name": "T1", "root": "/ws/T1", "appId": "t1", "found": "auto", "files": 1},
+        {"name": "T2", "root": "/ws/T2", "appId": "t2", "found": "auto", "files": 1},
+    ]);
+    r
+}
+
+/// Run `select_parts` over `first`'s universes with scripted answers, keeping each call's
+/// argv. Returns (parts, final roots, argvs).
+fn select_with(first: Value, answers: Vec<Value>) -> (Vec<Part>, Value, Vec<Vec<String>>) {
+    let mut roots = first;
+    let mut answers = answers.into_iter();
+    let mut argvs: Vec<Vec<String>> = Vec::new();
+    let mut run = |_: Target<'_>, argv: Vec<String>| -> Result<Value, String> {
+        argvs.push(argv);
+        Ok(answers.next().expect("one answer per part"))
+    };
+    let parts = select_parts(&mut roots, "/ws/App", &mut run, &["tests".into()]).unwrap();
+    (parts, roots, argvs)
+}
+
+/// ENG-271: after a retry the select part is asked about the FRESH roots' ids, never the
+/// first part's.
+///
+/// DISCRIMINATION (ENG-271 notes): asking the retry with the ids computed once before the
+/// loop (the old code) puts `aa` in the second select's argv: fails.
+#[test]
+fn a_retry_asks_about_the_fresh_roots() {
+    let first = roots2("A", "p:Codeunit:1#aa");
+    let (parts, roots, argvs) = select_with(
+        first,
+        vec![
+            select("B", reached(), vec![]), // T1 on other bytes
+            roots2("C", "p:Codeunit:1#cc"), // the retry's roots: a new root
+            select("C", reached(), vec![]), // T1 again
+            select("C", reached(), vec![]), // T2
+        ],
+    );
+    assert_eq!(roots["productionSourceStamp"], "C");
+    let t1_again = argvs[2].join(" ");
+    assert!(t1_again.contains("p:Codeunit:1#cc"), "{t1_again}");
+    assert!(!t1_again.contains("p:Codeunit:1#aa"), "{t1_again}");
+    // The next universe's FIRST ask uses the fresh ids too (r1 P2-1: the call site at the
+    // loop's top).
+    let t2_first = argvs[3].join(" ");
+    assert!(t2_first.contains("/ws/T2"), "{t2_first}");
+    assert!(t2_first.contains("p:Codeunit:1#cc"), "{t2_first}");
+    assert!(!t2_first.contains("p:Codeunit:1#aa"), "{t2_first}");
+    assert_eq!(
+        argvs.len(),
+        4,
+        "no part asked again: all on the final stamp and ids"
+    );
+    assert!(parts.iter().all(|p| p.result.is_ok()));
+}
+
+/// ENG-271 (r2 P2-A): a part answered on the FINAL stamp but about other ids (the roots were
+/// asked again and named other routines under the same stamp) is asked once more.
+///
+/// DISCRIMINATION (ENG-271 notes): comparing only the stamp in the reconcile keeps T1's
+/// answer about `aa`: 6 calls, not 7: fails.
+#[test]
+fn a_part_about_other_ids_is_re_asked_under_one_stamp() {
+    let (parts, _, argvs) = select_with(
+        roots2("A", "p:Codeunit:1#aa"),
+        vec![
+            select("B", reached(), vec![]), // T1 on other bytes
+            roots2("C", "p:Codeunit:1#aa"), // T1's retry: stamp C, root aa
+            select("C", reached(), vec![]), // T1 on C about aa
+            select("D", reached(), vec![]), // T2 on other bytes
+            roots2("C", "p:Codeunit:1#cc"), // T2's retry: stamp C again, root cc
+            select("C", reached(), vec![]), // T2 on C about cc
+            select("C", reached(), vec![]), // the reconcile: T1 about cc
+        ],
+    );
+    assert_eq!(argvs.len(), 7, "{argvs:?}");
+    let t1 = argvs[6].join(" ");
+    assert!(
+        t1.contains("/ws/T1") && t1.contains("p:Codeunit:1#cc"),
+        "{t1}"
+    );
+    assert!(parts.iter().all(|p| p.result.is_ok()));
+}
+
+/// ENG-271 (r1 P2-2): the parts follow the FINAL roots' scope. A test app the retry's roots
+/// newly name is asked with the final ids; one they no longer name is dropped.
+///
+/// DISCRIMINATION (ENG-271 notes): reconciling over the first roots' universes leaves T3
+/// unasked and T1 kept: `parts` names T1 and T2, not T2 and T3: fails.
+#[test]
+fn the_parts_follow_the_final_scope() {
+    let mut fresh = roots2("C", "p:Codeunit:1#cc");
+    fresh["scope"]["apps"] = json!([
+        {"name": "T2", "root": "/ws/T2", "appId": "t2", "found": "auto", "files": 1},
+        {"name": "T3", "root": "/ws/T3", "appId": "t3", "found": "auto", "files": 1},
+    ]);
+    let (parts, _, argvs) = select_with(
+        roots2("A", "p:Codeunit:1#aa"),
+        vec![
+            select("A", reached(), vec![]), // T1 on the first roots
+            select("B", reached(), vec![]), // T2 on other bytes
+            fresh,                          // T2's retry: new roots, T1 gone, T3 new
+            select("C", reached(), vec![]), // T2 again
+            select("C", reached(), vec![]), // T3, asked in the reconcile
+        ],
+    );
+    let names: Vec<&str> = parts
+        .iter()
+        .map(|p| p.app["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["T2", "T3"]);
+    let t3 = argvs[4].join(" ");
+    assert!(
+        t3.contains("/ws/T3") && t3.contains("p:Codeunit:1#cc"),
+        "{t3}"
+    );
+    assert!(parts.iter().all(|p| p.result.is_ok()));
+}
+
+/// ENG-271: a part answered before a LATER universe's retry replaced the roots is asked
+/// once more with the final ids; if its stamp still differs it is not analyzed. Never a
+/// part kept on a stamp the final roots do not have.
+///
+/// DISCRIMINATION (ENG-271 notes): dropping the final pass keeps T1 on stamp A beside roots
+/// C: `calls` is 5, and T1's result is Ok on A: fails both halves.
+#[test]
+fn an_earlier_part_is_re_asked_after_a_later_retry() {
+    let answers = |t1_again: &str| {
+        vec![
+            select("A", reached(), vec![]),      // T1 on the first roots
+            select("B", reached(), vec![]),      // T2 on other bytes
+            roots2("C", "p:Codeunit:1#cc"),      // T2's retry: new roots
+            select("C", reached(), vec![]),      // T2 again
+            select(t1_again, reached(), vec![]), // the final pass: T1 again
+        ]
+    };
+    let (parts, roots, argvs) = select_with(roots2("A", "p:Codeunit:1#aa"), answers("C"));
+    assert_eq!(argvs.len(), 5);
+    assert_eq!(roots["productionSourceStamp"], "C");
+    assert!(argvs[4].join(" ").contains("p:Codeunit:1#cc"));
+    assert!(
+        argvs[4].join(" ").contains("/ws/T1"),
+        "the final pass asks T1"
+    );
+    let t1 = parts[0].result.as_ref().expect("T1 re-asked and agreeing");
+    assert_eq!(t1["productionSourceStamp"], "C");
+    let (parts, _, _) = select_with(roots2("A", "p:Codeunit:1#aa"), answers("D"));
+    let e = parts[0]
+        .result
+        .as_ref()
+        .expect_err("T1 still on other bytes");
+    assert!(e.contains("different production bytes"), "{e}");
+}

@@ -11,7 +11,9 @@
 //! universe's. When they differ, the roots part and that select part are
 //! asked once more (fresh); if they still differ the disk is moving, and that
 //! test app is reported not analyzed: `test universe built from different
-//! production bytes; retry`. An answer never mixes stamps.
+//! production bytes; retry`. An answer never mixes stamps: when all universes
+//! are done, every part is reconciled with the final roots part (its test apps,
+//! stamp and ids; ENG-271, [`select_parts`]).
 
 use serde_json::Value;
 
@@ -111,18 +113,22 @@ pub fn orchestrate(
     run: &mut RunPart<'_>,
 ) -> Result<Rendered, String> {
     let mut roots = run(Target::Production, req.roots_argv())?;
-    let ids: Vec<String> = roots["roots"]
+    if root_ids(&roots).is_empty() {
+        return Ok(render(&roots, &[], opts));
+    }
+    let parts = select_parts(&mut roots, &req.workspace, run, &req.roots_argv())?;
+    Ok(render(&roots, &parts, opts))
+}
+
+/// The stable ids of a roots part's `roots`: what each select part is asked about.
+#[must_use]
+pub fn root_ids(roots: &Value) -> Vec<String> {
+    roots["roots"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|r| r["stableId"].as_str().map(str::to_string))
-        .collect();
-    if ids.is_empty() {
-        return Ok(render(&roots, &[], opts));
-    }
-    let us = universes(&roots, &req.workspace);
-    let parts = select_parts(&mut roots, &ids, &us, run, &req.roots_argv())?;
-    Ok(render(&roots, &parts, opts))
+        .collect()
 }
 
 /// The test universes a roots part names: the workspace's own tests (when
@@ -154,41 +160,81 @@ pub fn universes(roots: &Value, workspace: &str) -> Vec<(Value, TestUniverse)> {
     universes
 }
 
-/// One select part per universe over `ids`, with the consistency rule
-/// (§4.3): a part built from other production bytes than `roots` is asked
-/// once more together with the production part (`roots_argv`, whose answer
-/// replaces `roots`); if the stamps still differ, that app is not analyzed.
+/// One select part per universe over the ids of `roots`, with the
+/// consistency rule (§4.3): a part built from other production bytes than
+/// `roots` is asked once more together with the production part
+/// (`roots_argv`, whose answer replaces `roots`); if the stamps still
+/// differ, that app is not analyzed.
+///
+/// ENG-271: every ask uses the ids of the CURRENT `roots` (a retry can bring
+/// new roots and a new scope). When all universes are done, the parts are
+/// reconciled with the FINAL `roots`: the universes are those it names (a
+/// universe it no longer names is dropped; one it newly names is asked); a
+/// part asked on another production stamp or about other ids is asked once
+/// more with the final ids, never with a production retry (that could not
+/// end); if its stamp still differs, that app is not analyzed. No `Ok` part
+/// is ever kept on a stamp, an id set or a scope the final `roots` does not
+/// have.
 pub fn select_parts(
     roots: &mut Value,
-    ids: &[String],
-    universes: &[(Value, TestUniverse)],
+    workspace: &str,
     run: &mut RunPart<'_>,
     roots_argv: &[String],
 ) -> Result<Vec<Part>, String> {
-    let mut parts: Vec<Part> = Vec::new();
-    for (app, u) in universes {
-        let mut result = run(Target::Tests(u), select_argv(u, ids));
+    let mismatch = |roots: &Value, v: &Value| {
+        Err(format!(
+            "test universe built from different production bytes (production {}, test universe {}); retry",
+            roots["productionSourceStamp"], v["productionSourceStamp"]
+        ))
+    };
+    // (the select argv a part was asked with, its answer). The argv names the
+    // test app, how it was found and the ids: equal argv = the same question.
+    let mut asked: Vec<(Vec<String>, Result<Value, String>)> = Vec::new();
+    for (_, u) in universes(roots, workspace) {
+        let mut argv = select_argv(&u, &root_ids(roots));
+        let mut result = run(Target::Tests(&u), argv.clone());
         let mut retried = false;
         loop {
             match &result {
                 Ok(v) if v["productionSourceStamp"] != roots["productionSourceStamp"] => {
                     if retried {
-                        result = Err(format!(
-                            "test universe built from different production bytes (production {}, test universe {}); retry",
-                            roots["productionSourceStamp"], v["productionSourceStamp"]
-                        ));
+                        result = mismatch(roots, v);
                         break;
                     }
                     retried = true;
                     *roots = run(Target::Production, roots_argv.to_vec())?;
-                    result = run(Target::Tests(u), select_argv(u, ids));
+                    argv = select_argv(&u, &root_ids(roots));
+                    result = run(Target::Tests(&u), argv.clone());
                 }
                 _ => break,
             }
         }
+        asked.push((argv, result));
+    }
+    // Reconcile with the final roots: the question each of its universes is
+    // asked now, answered on its stamp.
+    let ids = root_ids(roots);
+    let mut parts: Vec<Part> = Vec::new();
+    for (app, u) in universes(roots, workspace) {
+        let argv = select_argv(&u, &ids);
+        let earlier = asked
+            .iter()
+            .position(|(a, _)| *a == argv)
+            .map(|i| asked.swap_remove(i).1);
+        let current = match earlier {
+            Some(Ok(v)) if v["productionSourceStamp"] == roots["productionSourceStamp"] => Ok(v),
+            Some(Err(e)) => Err(e),
+            // Asked on other bytes, about another question, or newly named: ask it now.
+            _ => match run(Target::Tests(&u), argv) {
+                Ok(v) if v["productionSourceStamp"] != roots["productionSourceStamp"] => {
+                    mismatch(roots, &v)
+                }
+                other => other,
+            },
+        };
         parts.push(Part {
-            app: app.clone(),
-            result,
+            app,
+            result: current,
         });
     }
     Ok(parts)

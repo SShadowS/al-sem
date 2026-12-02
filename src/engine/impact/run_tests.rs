@@ -263,3 +263,58 @@ fn a_base_not_admitted_keeps_the_current_side_and_says_why() {
     assert!(r.text.contains("Codeunit A::R"), "{}", r.text);
     assert!(r.text.contains("direct code callers: 1 ("), "{}", r.text);
 }
+
+/// ENG-271 (r1 P2-3): when a production retry inside the tests part moves the stamp, the up
+/// part is asked again on the final bytes, so "reached from" and the nearest tested caller
+/// read the same production state as the tests block.
+///
+/// DISCRIMINATION (ENG-271 notes): never re-asking `up` (the stamp check made false) leaves 5
+/// calls, the last a select: fails. Re-asking it with the first ids puts `aa`, not `cc`, in
+/// its argv: fails (r2 P2-B). Not refreshing the inputs stamp asks it once, not twice: fails.
+#[test]
+fn a_retry_asks_the_up_part_again() {
+    let mut main2 = main_doc();
+    main2["productionSourceStamp"] = json!("Y");
+    main2["roots"][0]["stableId"] = json!("p:Codeunit:1#cc");
+    let mut sel_x = select("reached", vec![]);
+    sel_x["productionSourceStamp"] = json!("X");
+    let mut sel_y = select("reached", vec![]);
+    sel_y["productionSourceStamp"] = json!("Y");
+    let mut parts = vec![
+        Ok(main_doc()), // main on S
+        Ok(up_doc()),   // up on S
+        Ok(sel_x),      // the test app on other bytes
+        Ok(main2),      // the retry: main on Y
+        Ok(sel_y),      // the test app on Y
+        Ok(up_doc()),   // up again, on Y
+    ]
+    .into_iter();
+    let mut argvs: Vec<Vec<String>> = Vec::new();
+    let mut run = |_: Target<'_>, argv: Vec<String>| -> Result<Value, String> {
+        argvs.push(argv);
+        parts.next().expect("one answer per part")
+    };
+    let stamps = std::cell::Cell::new(0);
+    let inputs_stamp = || {
+        stamps.set(stamps.get() + 1);
+        Some(format!("inputs-{}", stamps.get()))
+    };
+    orchestrate_with(
+        &req(),
+        super::super::compare::Comparison {
+            source: "routines",
+            ..Default::default()
+        },
+        RenderOpts::default(),
+        &mut run,
+        &inputs_stamp,
+        None,
+    )
+    .unwrap();
+    assert_eq!(argvs.len(), 6, "{argvs:?}");
+    assert_eq!(argvs[5][..3], ["impact", "--part", "up"], "{argvs:?}");
+    let up_again = argvs[5].join(" ");
+    assert!(up_again.contains("--root-id=p:Codeunit:1#cc"), "{up_again}");
+    assert!(!up_again.contains("p:Codeunit:1#aa"), "{up_again}");
+    assert_eq!(stamps.get(), 2, "the inputs stamp follows the retry");
+}

@@ -23,7 +23,9 @@ use super::before::BaseCx;
 use super::compare::Comparison;
 use super::render::{RenderOpts, Rendered, render};
 use crate::engine::test_select::render::Part;
-use crate::engine::test_select::run::{RunPart, Target, select_argv_with, select_parts, universes};
+use crate::engine::test_select::run::{
+    RunPart, Target, root_ids, select_argv_with, select_parts, universes,
+};
 
 /// What `alsem impact` / `alsem_impact` asks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -121,16 +123,6 @@ fn config_entries(doc: &Value) -> Result<Vec<(String, u16)>, String> {
         .collect()
 }
 
-/// The ids of a part's roots.
-fn root_ids(doc: &Value) -> Vec<String> {
-    doc["roots"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r["stableId"].as_str().map(str::to_string))
-        .collect()
-}
-
 /// The tests block: the select parts' answer, rendered as `alsem tests`
 /// renders it (al-sem.tests/1), with each changed root's nearest tested
 /// caller filled where a probe found one.
@@ -177,18 +169,24 @@ pub fn orchestrate_with(
     cmp.inputs_stamp = inputs_stamp();
     let ids = root_ids(&main);
     let config = config_entries(&main)?;
-    let up = if ids.is_empty() {
+    let mut up = if ids.is_empty() {
         Err("no changed routine resolved".to_string())
     } else {
         run(Target::Production, req.up_argv(&ids, &config))
     };
+    let stamp_before = main["productionSourceStamp"].clone();
     let tests = if !req.tests {
         Err("not asked (--no-tests; MCP `tests: false`)".to_string())
     } else if ids.is_empty() {
         Err("no changed routine resolved".to_string())
     } else {
-        tests_outcome(req, &mut main, &ids, up.as_ref().ok(), &main_argv, run)
+        tests_outcome(req, &mut main, &mut up, &main_argv, run)
     };
+    // ENG-271: a retry inside the tests part moved the production state; the
+    // inputs stamp follows it.
+    if main["productionSourceStamp"] != stamp_before {
+        cmp.inputs_stamp = inputs_stamp();
+    }
     // The base side last: the production parts hold no child while it is
     // admitted (a composite request never nests waits).
     let delta = match (req.delta, base) {
@@ -251,13 +249,26 @@ fn delta_outcome(
 fn tests_outcome(
     req: &ImpactRequest,
     main: &mut Value,
-    ids: &[String],
-    up: Option<&Value>,
+    up: &mut Result<Value, String>,
     main_argv: &[String],
     run: &mut RunPart<'_>,
 ) -> Result<TestsOutcome, String> {
+    let stamp_before = main["productionSourceStamp"].clone();
+    let parts = select_parts(main, &req.workspace, run, main_argv)?;
+    // ENG-271: the ids and universes of `main` as the select parts last left
+    // it (a retry can replace it), and `up` asked again on those bytes when
+    // the stamp moved, so every block of the answer reads one production state.
+    let ids = root_ids(main);
     let us = universes(main, &req.workspace);
-    let parts = select_parts(main, ids, &us, run, main_argv)?;
+    if main["productionSourceStamp"] != stamp_before {
+        // A failure here leaves `up` an error, never the answer on the old bytes.
+        *up = if ids.is_empty() {
+            Err("no changed routine resolved".to_string())
+        } else {
+            config_entries(main).and_then(|c| run(Target::Production, req.up_argv(&ids, &c)))
+        };
+    }
+    let up = up.as_ref().ok();
     // Roots no test universe has: probe their nearest production ancestors.
     let status_of = |id: &str| -> Vec<String> {
         parts
