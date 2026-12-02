@@ -156,10 +156,15 @@ jobs:
           # The Windows default is on (TLS-117 rev 12): no ALSEM_IR_CACHE here, so every run
           # below also checks the default; the off switch is checked last.
           Remove-Item Env:ALSEM_IR_CACHE -ErrorAction SilentlyContinue
-          # Not RUNNER_TEMP: D: is ReFS on windows-2025 runners and D:\a\_temp hands BUILTIN\Users
-          # add-file/add-folder ACEs to new folders, so the private walk refuses both. The
-          # runner's LOCALAPPDATA (C:, NTFS, SYSTEM/Administrators/runner only) is what users get.
+          # Off D: entirely: on windows-2025 runners D: is ReFS, and the key needs the running
+          # image on local NTFS, the cache folder too (D:\a\_temp also hands BUILTIN\Users
+          # add-file/add-folder ACEs to new folders, which the private walk refuses). The runner's
+          # LOCALAPPDATA (C:, NTFS, SYSTEM/Administrators/runner only) is what users get. The
+          # binaries run from a copy there, the same signed and verified bytes.
           $env:ALSEM_IR_CACHE_DIR = Join-Path $env:LOCALAPPDATA 'alsem-ci-ir-root'
+          $bin = Join-Path $env:LOCALAPPDATA 'alsem-ci-bin'
+          New-Item -ItemType Directory -Force $bin | Out-Null
+          foreach ($b in 'alsem', 'aldump', 'al-call-hierarchy') { Copy-Item "target\release-ship\$b.exe" $bin }
           # judge(<report>, <rule>): the report must carry a key (`--require-key`) and pass <rule>
           function judge($rep, $rule) {
             python scripts/ir-cache-report-check --require-key --rule $rule $rep
@@ -168,37 +173,37 @@ jobs:
           $ws = 'tests\fixtures\tls117\ws'
           # cold: a fresh root; alsem.exe publishes
           $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-cold.jsonl'
-          & target\release-ship\alsem.exe analyze $ws --format json | Out-Null
+          & $bin\alsem.exe analyze $ws --format json | Out-Null
           if ($LASTEXITCODE -notin 0, 1) { throw "alsem analyze failed (exit $LASTEXITCODE)" }
           judge $env:ALSEM_IR_CACHE_REPORT output
           # warm: a second process hits what the first published
           $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-warm.jsonl'
-          & target\release-ship\alsem.exe analyze $ws --format json | Out-Null
+          & $bin\alsem.exe analyze $ws --format json | Out-Null
           if ($LASTEXITCODE -notin 0, 1) { throw "alsem analyze (warm) failed (exit $LASTEXITCODE)" }
           judge $env:ALSEM_IR_CACHE_REPORT warm-build
           # impact with every hit parsed again and compared (sol r-final: VERIFY on the
           # shipped artifacts): disk hits, all verified
           $env:ALSEM_IR_CACHE_VERIFY = '1'
           $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-impact.jsonl'
-          & target\release-ship\alsem.exe impact $ws --routine 'Ws Cu::Run' --format json | Out-Null
+          & $bin\alsem.exe impact $ws --routine 'Ws Cu::Run' --format json | Out-Null
           if ($LASTEXITCODE -notin 0, 1) { throw "alsem impact failed (exit $LASTEXITCODE)" }
           Remove-Item Env:ALSEM_IR_CACHE_VERIFY
           judge $env:ALSEM_IR_CACHE_REPORT impact
           # aldump.exe has its own key (its own bytes): it publishes into its own key folder
           $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-aldump.jsonl'
-          & target\release-ship\aldump.exe --program-call-graph-stats $ws | Out-Null
+          & $bin\aldump.exe --program-call-graph-stats $ws | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "aldump failed (exit $LASTEXITCODE)" }
           judge $env:ALSEM_IR_CACHE_REPORT output
           # the shipped LSP server at runtime (sol r-final): one real LSP request on stdio (a
           # didOpen alone builds nothing), then shutdown; its own key, publishing into its folder
           $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-lsp.jsonl'
-          python scripts/lsp-key-smoke target\release-ship\al-call-hierarchy.exe $ws --no-telemetry
+          python scripts/lsp-key-smoke $bin\al-call-hierarchy.exe $ws --no-telemetry
           if ($LASTEXITCODE -ne 0) { throw "the LSP smoke run failed (exit $LASTEXITCODE)" }
           judge $env:ALSEM_IR_CACHE_REPORT output
           # the off switch: ALSEM_IR_CACHE=off makes no key, so --require-key must refuse
           $env:ALSEM_IR_CACHE = 'off'
           $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-off.jsonl'
-          & target\release-ship\alsem.exe analyze $ws --format json | Out-Null
+          & $bin\alsem.exe analyze $ws --format json | Out-Null
           if ($LASTEXITCODE -notin 0, 1) { throw "alsem analyze (off) failed (exit $LASTEXITCODE)" }
           python scripts/ir-cache-report-check --require-key $env:ALSEM_IR_CACHE_REPORT
           if ($LASTEXITCODE -eq 0) { throw 'ALSEM_IR_CACHE=off still made a key' }
