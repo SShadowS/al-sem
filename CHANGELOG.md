@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the FINAL roots: their test apps (one the final roots no longer name is dropped, one they newly name is asked),
   their stamp and their ids. A part asked on other bytes or about other ids is asked once more with the final ids
   (never with another production retry); if its stamp still differs, that test app is "not analyzed", as the
-  single-universe rule already said. A part that was already "not analyzed" stays so. `select_parts` takes the
+  single-universe rule already said. A part already "not analyzed" stays so when its question did not change
+  (a changed question is asked again). `select_parts` takes the
   universes and ids from the roots it holds (`test_select::run::root_ids`, now shared with impact).
 - **`alsem impact`:** when a retry moved the production stamp, the `up` part (who reaches each root, the ancestors
   behind the nearest tested caller) is asked again on the final bytes, and the inputs stamp follows, so every
