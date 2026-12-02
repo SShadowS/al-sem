@@ -51,10 +51,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about a raiser or about the publishers (in order) the final roots part names is "not analyzed". The sink
   records only the states of tests, hidden channels, hubs and publishers (one mask), so every other state costs
   one look-up, not one per root.
-- **Not measured yet:** the cost on CDO (the event-select phase, `ALSEM_SELECT_TIMING=1`, and the extra
-  production sited graph of the event-roots part) is the design's §9 plan, run before landing, with the kept
-  CDO oracle `the_shared_event_walk_equals_selects_own_walk_on_cdo` (`lib_cdo`: the shared walk against select's
-  own on CDO's test universes, the hub bit folded away).
+- **CDO (pinned `bc3ccb18`, measured before landing, design §9):** 190 publishers: 153 reached through product
+  code (18 only through dependency code), 2 reached-conditional (a named open site), 31 never raised in product,
+  4 with no known path; 0 analysis-incomplete, 0 agreement failures, no universal hub in the test universe.
+  30 of 30 rows checked against the source were right. The kept CDO oracle
+  `the_shared_event_walk_equals_selects_own_walk_on_cdo` (`lib_cdo`: the shared walk against select's own on
+  CDO's test universes, the hub bit folded away) passes (45 s, 1.69 GiB). Cost: `tests --events` against
+  `tests --file` is instructions x1.036 (pinned P-core counts, two blocks equal); CPU and wall were not resolvable
+  on a loaded host; the event-select phase alone walks 104,182 states in about 3 s, peak RSS +2 %. No other
+  output moves (cdo-before-after, `events contract`, `tests --file`: byte-equal).
 - **Tests:** `tests/cli/cli_tests_events.rs` over the new fixture `tests/fixtures/test-universe-events` (and the
   goldens `tests/cli-output-goldens/tests/events.copy-a.*`), the lib tests in `test_select::events` (the shared walk
   against select's own per-root walk; the agreement check on hand-built graphs) and `test_select::events_render`
