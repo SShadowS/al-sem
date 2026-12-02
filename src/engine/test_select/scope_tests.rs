@@ -635,3 +635,69 @@ fn a_common_git_dir_ending_in_cr_or_lf_is_read_exactly() {
         assert!(s.ignore_files.contains(&exclude), "{:?}", s.ignore_files);
     }
 }
+
+/// ENG-256: a named test app inside the workspace is skipped, said so: its
+/// files are already the workspace app's (alc compiles them into it), and
+/// taking it as a test app too counted each of its tests twice (master
+/// ead714384: "2 selected test procedures" for one `[Test]`).
+///
+/// DISCRIMINATION P4 (2026-12-01): break: the inside check never holds:
+/// fails (the nested folder is taken as test app "Prod Tests"); reverted,
+/// passes.
+#[test]
+fn a_named_test_app_inside_the_workspace_is_skipped() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("App");
+    app(&ws, PROD, "Prod", &[]);
+    app(
+        &ws.join("Test"),
+        "22222222-2222-2222-2222-222222222222",
+        "Prod Tests",
+        &[PROD],
+    );
+    al(&ws.join("Test"), "T.al", TEST_CU);
+    let s = discover(
+        &ws,
+        &ScopeRequest {
+            test_apps: Some(vec![ws.join("Test")]),
+        },
+    );
+    assert!(s.apps.is_empty(), "{:?}", s.apps);
+    assert_eq!(s.skipped.len(), 1);
+    assert_eq!(s.skipped[0].reason, SkipReason::InsideWorkspace);
+}
+
+/// ENG-256 (Fable r1 F8): a test app linked into the workspace (`App/Test`
+/// a link to `../Test`) is inside it too: the walk follows the link, so its
+/// files are the workspace's; and a sibling named as `<ws>/../Test` is not.
+#[cfg(unix)]
+#[test]
+fn a_test_app_linked_into_the_workspace_is_inside_and_a_sibling_is_not() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("App");
+    app(&ws, PROD, "Prod", &[]);
+    let real = t.path().join("Test");
+    app(
+        &real,
+        "22222222-2222-2222-2222-222222222222",
+        "Prod Tests",
+        &[PROD],
+    );
+    al(&real, "T.al", TEST_CU);
+    std::os::unix::fs::symlink(&real, ws.join("Test")).unwrap();
+    let linked = discover(
+        &ws,
+        &ScopeRequest {
+            test_apps: Some(vec![ws.join("Test")]),
+        },
+    );
+    assert!(linked.apps.is_empty(), "{:?}", linked.apps);
+    assert_eq!(linked.skipped[0].reason, SkipReason::InsideWorkspace);
+    let sibling = discover(
+        &ws,
+        &ScopeRequest {
+            test_apps: Some(vec![ws.join("..").join("Test")]),
+        },
+    );
+    assert_eq!(sibling.apps.len(), 1, "{:?}", sibling.skipped);
+}

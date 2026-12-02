@@ -300,15 +300,15 @@ impl Model {
 /// order. `sourceUnitsTotal` matches al-sem's unit count. Empty when the walk
 /// failed (`WorkspaceInputs.al_files` is then empty: fail-closed — never throws).
 ///
-/// App-scoped (engine-switch S5.1): a child directory with its own `app.json` is
-/// another app, and the model analyses only the root app's files
-/// (`select_program_files`). Counting the nested app's files here reported them
-/// as parsed although no routine of theirs was analysed.
+/// The same set the model analyses (`select_program_files`): every file, a
+/// nested `app.json` folder's included, as alc compiles them into the root app
+/// (ENG-256).
 pub fn coverage_source_units(
     inputs: &crate::program::inputs::WorkspaceInputs,
 ) -> Vec<CoverageUnit> {
     inputs
-        .app_scoped_files()
+        .al_files
+        .iter()
         .map(|f| CoverageUnit {
             id: format!("ws:{}", f.rel_posix),
             kind: "source".to_string(),

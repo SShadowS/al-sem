@@ -99,7 +99,6 @@ fn ws(rel: &str, text: &str) -> WsFile {
     WsFile {
         rel_posix: rel.into(),
         abs_path: std::path::PathBuf::from("/ws").join(rel),
-        nested_app: false,
         text: Ok(Arc::from(text)),
     }
 }

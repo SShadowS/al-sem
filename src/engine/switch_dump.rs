@@ -56,6 +56,9 @@ pub fn dump_lines(ws: &Path) -> Dump {
                 .as_ref()
                 .ok()
                 .map(|(_, _, fc)| fc.files_without_object.as_slice()),
+            built
+                .as_ref()
+                .map_or(&[][..], |(_, _, fc)| fc.duplicate_objects.as_slice()),
         )),
     );
     if let Ok((ctx, _, _)) = built {
@@ -419,13 +422,14 @@ mod tests {
         }
     }
 
-    /// S2a: the analyze model is projected from the program engine's parse, and the
-    /// file set is L3's app-scoped one. Hand-stated precondition: a root app with a
-    /// nested app inside — the program walks the nested file, L3 must not. Fails if
-    /// selection falls back to disk (`Missing`), takes the nested file, or drops the
+    /// S2a: the analyze model is projected from the program engine's parse.
+    /// ENG-256: its file set is every file, a nested app.json folder's
+    /// included, as alc compiles them into the root app. Hand-stated
+    /// precondition: a root app with a nested app inside. Fails if selection
+    /// falls back to disk (`Missing`), drops the nested file, or drops the
     /// root one.
     #[test]
-    fn analyze_model_selects_app_scoped_files_from_the_program_parse() {
+    fn analyze_model_selects_every_file_from_the_program_parse() {
         use crate::program::model::workspace::{ProgramFiles, select_program_files};
         let root = std::env::temp_dir().join(format!("switch-s2a-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -472,7 +476,10 @@ mod tests {
             None => panic!("failed closed"),
         };
         std::fs::remove_dir_all(&root).ok();
-        assert_eq!(selected, vec!["src/Root.al".to_string()]);
+        assert_eq!(
+            selected,
+            vec!["nested/src/Inner.al".to_string(), "src/Root.al".to_string()]
+        );
     }
 
     /// The view builder's single-app half (`build_analysis_model`'s, since

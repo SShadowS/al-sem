@@ -154,6 +154,10 @@ pub mod digest_v5;
 pub mod field_guard;
 pub mod group_path;
 pub mod literal_reach;
+// ENG-254: the raise sites of event publishers (d43, `events contract`).
+pub mod raise_sites;
+// ENG-254: the event contract of the workspace's publishers (`alsem events contract`).
+pub mod event_contract;
 pub mod recref_flow;
 // MCP output wave 2 (W2-1): the write classifier every reader shares.
 pub mod rollup;

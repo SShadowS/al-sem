@@ -29,7 +29,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use crate::source_text::{NestedApps, discover_al_files, read_root_app_guid};
+use crate::source_text::{discover_al_files, read_root_app_guid};
 
 /// `sha256OfStrings(parts)` — length-prefixed sha256 hex (al-sem `hash.ts`). NOTE:
 /// al-sem prefixes with `String(part.length)` — the JS string LENGTH, i.e. the UTF-16
@@ -78,7 +78,7 @@ fn read_root_app_version(workspace: &Path) -> String {
 pub fn compute_gate_model_instance_id(workspace: &Path) -> Option<String> {
     let app_guid = read_root_app_guid(workspace)?;
     let app_version = read_root_app_version(workspace);
-    let discovered = discover_al_files(workspace, NestedApps::Walk).ok()?;
+    let discovered = discover_al_files(workspace).ok()?;
     Some(model_instance_id_from(
         &app_guid,
         &app_version,

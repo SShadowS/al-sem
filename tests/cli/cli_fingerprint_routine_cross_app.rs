@@ -751,10 +751,11 @@ fn no_app_json_keeps_its_error_fingerprint_routine() {
             a.extend_from_slice(extra);
             let (_, err, code) = alsem(&a);
             assert_eq!(code, 1, "{a:?}");
-            assert_eq!(
-                err.trim_end(),
-                "fingerprint: could not compute modelInstanceId",
-                "{a:?}"
+            // ENG-256: the shared layout refusal (was "could not compute
+            // modelInstanceId").
+            assert!(
+                err.starts_with("fingerprint: the folder holds no readable app.json of its own"),
+                "{a:?}: {err}"
             );
         }
     }

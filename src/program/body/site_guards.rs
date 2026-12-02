@@ -24,8 +24,8 @@
 //! Built at model assembly, from the routine's IR (only the IR has the
 //! condition text), and only when the view declares `ViewNeeds::site_guards`
 //! (`crate::program::model::workspace::AssemblyNeeds`): `alsem prove` with a
-//! filter (`--match`, `--site`, `--op`, `--table`) declares it, and no other
-//! command does.
+//! filter (`--match`, `--site`, `--op`, `--table`) and `alsem events contract`
+//! (ENG-254) declare it.
 
 use al_syntax::ir::{AlFile, BlockId, BlockItem, ExprId, Origin, RoutineDecl, StmtKind};
 

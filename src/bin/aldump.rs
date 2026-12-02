@@ -1016,17 +1016,13 @@ fn snapshot_memory_cmd(args: &[String]) -> ExitCode {
     };
 
     let t = Instant::now();
-    // The presence check `analyze` makes (a root `app.json` with an `id`); the
-    // id itself no longer enters the routine ids.
-    let Some(_) = al_sem::engine::gate::model_instance_id::compute_gate_model_instance_id(&ws)
-    else {
-        eprintln!(
-            "aldump: error: {}: no app.json or unreadable workspace",
-            ws.display()
-        );
-        return ExitCode::FAILURE;
-    };
+    // The layout check every command makes (ENG-256), with its message.
     let inputs = al_sem::program::inputs::WorkspaceInputs::read(&ws, &Default::default());
+    if let Some(why) = al_sem::engine::gate::workspace_diagnostics::workspace_layout_error(&inputs)
+    {
+        eprintln!("aldump: error: {why}");
+        return ExitCode::FAILURE;
+    }
     let needs = al_sem::program::model::workspace::AssemblyNeeds::BASE;
     let model = if single_app {
         al_sem::program::model::program_calls::assemble_and_resolve_workspace_program(

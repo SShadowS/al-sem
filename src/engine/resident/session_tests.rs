@@ -386,7 +386,11 @@ fn a_failed_build_is_published_with_no_revision() {
     let Built::Failed(f) = &pinned.built else {
         panic!("precondition: the build fails");
     };
-    assert!(matches!(f.failure.target, TargetFailure::NoModelInstanceId));
+    assert!(
+        matches!(&f.failure.target, TargetFailure::Layout(why) if why.contains("no string `id`")),
+        "{:?}",
+        f.failure.target
+    );
     assert!(pinned.built.revision_id().is_none());
     assert_eq!(s.stats().builds, 1);
 }

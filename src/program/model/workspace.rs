@@ -4255,17 +4255,21 @@ fn dep_object_node_id(
 
 /// Which files the program-backed assembly projects.
 pub enum ProgramFiles<'c> {
-    /// Every app-scoped file, each from the program's parse, in discovery order.
+    /// Every workspace file, each from the program's parse, in discovery order.
     Selected {
         app_guid: String,
         files: Vec<(&'c str, &'c crate::snapshot::parse::ParsedFile)>,
     },
-    /// An app-scoped file the program did not parse (named): no model.
+    /// A workspace file the program did not parse (named): no model.
     Missing(String),
 }
 
-/// Select L3's app-scoped file set from `ctx`'s parse. `None` on the fail-closed
-/// conditions (no root `app.json` id, a failed `.al` walk).
+/// Select the workspace's file set from `ctx`'s parse. `None` on the
+/// fail-closed conditions (no root `app.json` id, a failed `.al` walk).
+///
+/// Every `.al` file below the root, a nested `app.json` folder's included:
+/// alc compiles them into the root app, so they are the root app's objects
+/// (ENG-256; the program's parse already held them).
 ///
 /// The list is the command's `WorkspaceInputs` (#160 §4.2.3): the build parsed exactly
 /// that set's files, so `Missing` can no longer come from a disk change between
@@ -4285,7 +4289,7 @@ pub fn select_program_files<'c>(
         .map(|f| (f.virtual_path.as_str(), f))
         .collect();
     let mut files = Vec::new();
-    for f in inputs.app_scoped_files() {
+    for f in &inputs.al_files {
         match by_path.get(f.rel_posix.as_str()) {
             // `virtual_path == rel_posix` (the lookup key): both come from
             // `source_text::discover_al_files`.

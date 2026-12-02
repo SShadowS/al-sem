@@ -45,6 +45,7 @@ use crate::engine::gate::inline_suppression::{apply_inline_suppressions, build_s
 use crate::engine::gate::preflight::{evaluate_preflight, inputs_whole};
 use crate::engine::gate::presets::resolve_analyze_detectors;
 use crate::engine::gate::projection::{ProjectionIndex, project_finding};
+use crate::engine::gate::workspace_diagnostics::workspace_layout_error;
 use crate::engine::l5::registry::run_detectors;
 use crate::engine::perf_trace as pt;
 use crate::engine::session::{RunKey, View, analyze_plan};
@@ -162,8 +163,9 @@ fn read_workspace_apps(inputs: &WorkspaceInputs) -> Vec<App> {
 /// Why [`build_analysis_model`] produced no model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelFailure {
-    /// The workspace layout yields no gate model instance id (fail-closed).
-    NoModelInstanceId,
+    /// No root app to analyze (ENG-256): the shared refusal,
+    /// [`workspace_layout_error`]'s message.
+    Layout(String),
     /// The workspace model did not assemble (fail-closed / unreadable).
     AssemblyFailed,
     /// The program engine build failed while the model assembled: an error, since
@@ -174,19 +176,31 @@ pub enum ModelFailure {
 /// Why [`AnalysisTarget::build_target`] built no target.
 #[derive(Debug)]
 pub enum TargetFailure {
-    NoModelInstanceId,
+    /// No root app to analyze (ENG-256): [`workspace_layout_error`]'s message,
+    /// the one every command prints.
+    Layout(String),
     /// The single-app workspace did not resolve.
     DidNotResolve,
     CrossApp(crate::program::model::program_calls::CrossAppFailure),
+}
+
+/// The shared refusal for a workspace with no model instance id. `None` from
+/// the layout check cannot happen for a command's read (the id is missing only
+/// for a layout it refuses); a build-only read says so plainly.
+fn layout_message(inputs: &WorkspaceInputs) -> String {
+    workspace_layout_error(inputs).unwrap_or_else(|| {
+        format!(
+            "{}: the workspace was read for a build only, with no app identity",
+            inputs.workspace.display()
+        )
+    })
 }
 
 impl TargetFailure {
     /// The error line `command` prints.
     pub fn message(&self, command: &str) -> String {
         match self {
-            TargetFailure::NoModelInstanceId => {
-                format!("{command}: could not compute modelInstanceId")
-            }
+            TargetFailure::Layout(why) => format!("{command}: {why}"),
             TargetFailure::DidNotResolve => format!("{command}: workspace did not resolve"),
             TargetFailure::CrossApp(e) => AnalysisTarget::cross_app_failure_message(command, e),
         }
@@ -387,9 +401,10 @@ pub struct ViewModel {
 /// assembled from it (D9); a view with no model demand builds the program
 /// alone (`Ok(None)`).
 ///
-/// A missing model-instance id: `AnalysisTarget`'s callers report it before
-/// any build; analyze builds the single-app program first, for the coverage
-/// its warning reads, or, beside graph, reads that of graph's program.
+/// A workspace with no root app to analyze (no model-instance id) is refused
+/// first, before any build, with the shared message
+/// ([`workspace_layout_error`], ENG-256): every command, the resident engine
+/// and analyze (which then exits 2) say the same.
 pub fn build_view_model(
     inputs: &Arc<WorkspaceInputs>,
     key: &ViewKey,
@@ -399,25 +414,21 @@ pub fn build_view_model(
     use crate::program::resolved::{ProgramScope, ResolvedProgram};
     let extras = needs.analyze_extras;
     let single_app = key.universe == ViewUniverse::SingleApp;
-    let model_instance_id = inputs.model_instance_id.as_deref();
-    let no_id = || ViewFailure {
-        target: TargetFailure::NoModelInstanceId,
-        analyze: None,
-        inputs: Arc::clone(inputs),
-    };
-    if single_app || (!needs.graph && model_instance_id.is_none()) {
+    if let Some(why) = workspace_layout_error(inputs) {
+        return Err(ViewFailure {
+            target: TargetFailure::Layout(why.clone()),
+            analyze: extras.then(|| Box::new((Err(why.clone()), ModelFailure::Layout(why)))),
+            inputs: Arc::clone(inputs),
+        });
+    }
+    if single_app {
         assert!(
             !needs.graph || (needs.sited && needs.model),
             "the call-graph export reads a cross-app program"
         );
-        if !extras && model_instance_id.is_none() {
-            return Err(no_id());
-        }
-        // A cross-app analyze with no id: one build under the single-app
-        // profile, never `FULL`'s dependency bodies. A model demand that also
-        // reads the sited graph (`query touches --field --from`) gets the
-        // workspace-scoped program lent, as a resident single-app revision
-        // builds its graph from it.
+        // A model demand that also reads the sited graph (`query touches
+        // --field --from`) gets the workspace-scoped program lent, as a
+        // resident single-app revision builds its graph from it.
         return build_single_app_lending(
             inputs,
             key.no_roots_config,
@@ -448,23 +459,6 @@ pub fn build_view_model(
     let _span = span;
     if !needs.model {
         return Ok(None);
-    }
-    // The id no longer enters the routine ids (they are scoped per app,
-    // `ids::encode_routine_id`); its absence (no root `app.json` with an `id`)
-    // still fails the model, as before.
-    if model_instance_id.is_none() {
-        // Beside graph, analyze's warning reads the coverage of the program
-        // graph read: one build per view (A12.6; #277 final r1 FR-6). It is
-        // reduced before the dependency bodies resolve; its equality with the
-        // single-app build's is pinned on a workspace with a source-bearing
-        // dependency (`graph_and_analyze_without_an_id_build_once`).
-        return Err(ViewFailure {
-            analyze: extras.then(|| {
-                let coverage = program.map(|p| p.into_parts().0.coverage);
-                Box::new((coverage, ModelFailure::NoModelInstanceId))
-            }),
-            ..no_id()
-        });
     }
     use crate::program::model::program_calls::CrossAppFailure;
     match crate::engine::l4::capability_cone::build_cross_app_base_from(
@@ -540,7 +534,7 @@ fn build_single_app_lending(
     let id = inputs.model_instance_id.as_deref();
     // A missing model-instance id is reported first, as before.
     let target_failure = || match id {
-        None => TargetFailure::NoModelInstanceId,
+        None => TargetFailure::Layout(layout_message(inputs)),
         Some(_) => TargetFailure::DidNotResolve,
     };
     let program = match program {
@@ -550,7 +544,7 @@ fn build_single_app_lending(
                 target: target_failure(),
                 analyze: extras.then(|| {
                     let model = match id {
-                        None => ModelFailure::NoModelInstanceId,
+                        None => ModelFailure::Layout(layout_message(inputs)),
                         Some(_) => program_build_failure(inputs, why.clone()),
                     };
                     Box::new((Err(why), model))
@@ -567,7 +561,10 @@ fn build_single_app_lending(
         inputs: Arc::clone(inputs),
     };
     if id.is_none() {
-        return Err(failed(program, ModelFailure::NoModelInstanceId));
+        return Err(failed(
+            program,
+            ModelFailure::Layout(layout_message(inputs)),
+        ));
     }
     let resolved = {
         let _s = pt::span("l3", "l3.assemble_resolve");
@@ -602,12 +599,11 @@ fn build_single_app_lending(
 }
 
 /// A failed program build with an id: an error, unless the workspace has no
-/// app-scoped AL file (the empty-output case). (Engine-switch S9.1: this used to
-/// assemble L3's model from disk only to tell the two apart.) The same rule as
-/// the `NestedApps::Skip` walk it replaces: a failed walk left `al_files` empty,
-/// so it does not assemble either.
+/// AL file (the empty-output case). (Engine-switch S9.1: this used to
+/// assemble L3's model from disk only to tell the two apart.) A failed walk
+/// left `al_files` empty, so it does not assemble either.
 fn program_build_failure(inputs: &WorkspaceInputs, why: String) -> ModelFailure {
-    if inputs.app_scoped_files().next().is_some() {
+    if !inputs.al_files.is_empty() {
         ModelFailure::ProgramBuildFailed(why)
     } else {
         ModelFailure::AssemblyFailed
@@ -823,7 +819,10 @@ impl Job for AnalyzeJob<'_> {
             // Fail-closed layout / unreadable workspace → empty output; preflight says
             // could-not-verify (never a fabricated clean — spec §3), gated on `fresh`.
             // No finding set, so no baseline is written (as before #277).
-            ModelFailure::NoModelInstanceId | ModelFailure::AssemblyFailed => {
+            // No root app to analyze (ENG-256): the shared refusal, exit 2,
+            // never an empty "no findings" report.
+            ModelFailure::Layout(why) => Err(format!("analysis failure — {why}")),
+            ModelFailure::AssemblyFailed => {
                 empty_output_result(&view.inputs, self.args, &self.version, fresh)
                     .map(|(out, exit, warns)| -> AnalyzeOutput { (out, exit, warns, None) })
             }
@@ -1322,6 +1321,9 @@ pub(crate) fn empty_output_result(
             .as_ref()
             .ok()
             .map(|f| f.files_without_object.as_slice()),
+        fresh
+            .as_ref()
+            .map_or(&[][..], |f| f.duplicate_objects.as_slice()),
     );
 
     let out = match args.format {

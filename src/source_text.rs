@@ -37,18 +37,6 @@ pub fn has_al_extension(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("al"))
 }
 
-/// What the walk does at a folder (below the root) that holds its own
-/// `app.json`: a separate AL project.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NestedApps {
-    /// Walk into it (the program engine's snapshot and L2's projection).
-    Walk,
-    /// Stop there (L3's app-scoped discovery). This difference from the
-    /// program engine is deliberate and pinned by
-    /// `program_calls::tests::nested_app_json_folder_is_program_only`.
-    Skip,
-}
-
 /// One workspace `.al` file.
 #[derive(Clone, Debug)]
 pub struct AlFile {
@@ -143,20 +131,20 @@ fn os_bytes(s: &OsStr) -> Vec<u8> {
     }
 }
 
-/// Every workspace `.al` file under `root`, sorted by `rel_posix`.
+/// Every workspace `.al` file under `root`, sorted by `rel_posix`. A folder
+/// holding its own `app.json` is walked into: alc compiles its `.al` files
+/// into the root app (ENG-256, probed with alc 18.0.41; pinned by
+/// `program_calls::tests::nested_app_json_folder_is_the_root_apps`).
 ///
 /// A walk error (an unreadable folder, a link loop) fails the walk: a
 /// partial file list would be analyzed as if it were the whole app. A
 /// dangling link is skipped: there is no content behind it to lose.
-pub fn discover_al_files(root: &Path, nested: NestedApps) -> std::io::Result<Vec<AlFile>> {
+pub fn discover_al_files(root: &Path) -> std::io::Result<Vec<AlFile>> {
     let walker = walkdir::WalkDir::new(root)
         .follow_links(true)
         .into_iter()
         .filter_entry(|e| {
-            e.depth() == 0
-                || !e.file_type().is_dir()
-                || !(is_skipped_dir_name(e.file_name())
-                    || (nested == NestedApps::Skip && dir_has_app_json(e.path())))
+            e.depth() == 0 || !e.file_type().is_dir() || !is_skipped_dir_name(e.file_name())
         });
     let mut files = Vec::new();
     for entry in walker {
@@ -185,16 +173,6 @@ pub fn discover_al_files(root: &Path, nested: NestedApps) -> std::io::Result<Vec
     }
     files.sort_by(|a, b| a.rel_posix.cmp(&b.rel_posix));
     Ok(files)
-}
-
-/// True when `dir` directly holds an `app.json` file (any case).
-pub(crate) fn dir_has_app_json(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries.flatten().any(|e| {
-            e.file_name().eq_ignore_ascii_case("app.json")
-                && e.file_type().is_ok_and(|t| t.is_file())
-        })
-    })
 }
 
 /// Decode `.al` source bytes: drop a leading UTF-8 BOM, then UTF-8 (lossy).
@@ -229,35 +207,23 @@ pub fn read_root_app_guid(workspace: &Path) -> Option<String> {
     }
 }
 
-/// Collect the absolute paths of every `app.json` anywhere under `workspace`,
-/// excluding the shared skip folders ([`SKIP_DIRS`], any case). Used by the gate's
-/// `workspace_diagnostics` to reproduce the provider's multi-app fail-closed
-/// message (which sorts these paths). (Moved here from
+/// Collect the paths of every `app.json` anywhere under `workspace`, excluding
+/// the shared skip folders ([`SKIP_DIRS`], any case), by the same walk as
+/// [`discover_al_files`] (links followed, ENG-256 Fable r1 F9: a linked nested
+/// app folder is named too), unreadable entries skipped. The gate's
+/// `workspace_diagnostics` names the app folders from them. (Moved here from
 /// `program::body::l2_workspace` in engine-switch S1.)
 pub fn count_app_json_paths(workspace: &Path) -> Vec<std::path::PathBuf> {
-    let mut paths: Vec<std::path::PathBuf> = Vec::new();
-    let mut stack = vec![workspace.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(ftype) = entry.file_type() else {
-                continue;
-            };
-            if ftype.is_dir() {
-                if is_skipped_dir_name(&entry.file_name()) {
-                    continue;
-                }
-                stack.push(entry.path());
-            } else if ftype.is_file()
-                && entry.file_name().to_string_lossy().to_lowercase() == "app.json"
-            {
-                paths.push(entry.path());
-            }
-        }
-    }
-    paths
+    walkdir::WalkDir::new(workspace)
+        .follow_links(true)
+        .into_iter()
+        .filter_entry(|e| {
+            e.depth() == 0 || !e.file_type().is_dir() || !is_skipped_dir_name(e.file_name())
+        })
+        .flatten()
+        .filter(|e| e.file_type().is_file() && e.file_name().eq_ignore_ascii_case("app.json"))
+        .map(walkdir::DirEntry::into_path)
+        .collect()
 }
 
 /// Why [`SourceText::mapped`] refused a range.

@@ -175,10 +175,10 @@ fn no_app_json_keeps_its_error_inventory_only() {
         for extra in [&[][..], &["--single-app"][..]] {
             let (_, err, code) = inventory(dir, extra);
             assert_eq!(code, 1, "{dir:?} {extra:?}");
-            assert_eq!(
-                err.trim_end(),
-                "fingerprint: could not compute modelInstanceId",
-                "{dir:?} {extra:?}"
+            // ENG-256: the shared layout refusal.
+            assert!(
+                err.starts_with("fingerprint: the folder holds no readable app.json of its own"),
+                "{dir:?} {extra:?}: {err}"
             );
         }
     }

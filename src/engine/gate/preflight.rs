@@ -190,6 +190,7 @@ mod tests {
             encrypted_packages: vec![],
             unbound_subscriptions: 0,
             files_without_object: vec![],
+            duplicate_objects: vec![],
         }
     }
 
@@ -269,6 +270,7 @@ mod tests {
             encrypted_packages: vec![],
             unbound_subscriptions: 3,
             files_without_object: vec![],
+            duplicate_objects: vec![],
         };
         let pf = evaluate_preflight(&Ok(fc), false);
         assert_eq!(

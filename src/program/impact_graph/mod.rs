@@ -276,8 +276,15 @@ impl Job for GraphJob<'_> {
         unreachable!("a graph job reads only the program")
     }
 
-    fn view_failed(&self, _: SideIx, _: &ViewFailure) -> Result<SideDoc, JobFailure> {
-        unreachable!("a graph job is done off the program, built or failed")
+    /// Only the shared layout refusal (ENG-256), checked before the program
+    /// is built; any other outcome comes through `program`.
+    fn view_failed(&self, _: SideIx, f: &ViewFailure) -> Result<SideDoc, JobFailure> {
+        match &f.target {
+            crate::engine::gate::run::TargetFailure::Layout(why) => {
+                Ok(SideDoc::new(Err::<ImpactGraph, String>(why.clone())))
+            }
+            _ => unreachable!("a graph job is done off the program, built or failed"),
+        }
     }
 
     fn program(
@@ -390,13 +397,14 @@ fn export_as(
     }
     // The gate's identity rule (#73): `app.json` needs a non-empty string `id`.
     // Read from the input set the build read (#160 §4.3.3), so the id checked
-    // is the id exported, with no second read. After the build, so a missing or
-    // unparseable `app.json` keeps the build's `read`/`parse` error.
+    // is the id exported, with no second read. The job's view refuses such a
+    // workspace before the build (ENG-256); this guards a direct caller, with
+    // the same message.
     if inputs.app_id().is_none() {
-        return Err(format!(
-            "could not compute modelInstanceId for workspace '{}': app.json has no non-empty string id",
-            workspace.display()
-        ));
+        return Err(
+            crate::engine::gate::workspace_diagnostics::workspace_layout_error(inputs)
+                .unwrap_or_else(|| format!("{}: app.json has no string `id`", workspace.display())),
+        );
     }
     let body = program.body();
     let ctx = &body.ctx;

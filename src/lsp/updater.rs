@@ -145,7 +145,7 @@ use crate::program::resolve::full::app_object_map;
 use crate::program::resolve::index::ResolveIndex;
 use crate::protocol::normalize_path;
 use crate::snapshot::{DependencySource, ParsedFile, ParsedUnit, Provenance, TrustTier};
-use crate::source_text::{NestedApps, discover_al_files, has_al_extension};
+use crate::source_text::{discover_al_files, has_al_extension};
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -593,7 +593,7 @@ impl Updater {
         match std::fs::metadata(&target) {
             Ok(m) if m.is_dir() => {
                 // The one folder rule: the build's own walk, whole subtree.
-                let Ok(files) = discover_al_files(&target, NestedApps::Walk) else {
+                let Ok(files) = discover_al_files(&target) else {
                     rc.force_rung3 = true;
                     return;
                 };

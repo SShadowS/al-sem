@@ -86,6 +86,7 @@ use al_sem::engine::batch::{JobLine, JobStreams, run_batch, run_standalone};
 use al_sem::engine::follow_up::Surface;
 use al_sem::engine::gate::cache_prune::{format_prune_report, prune_cache};
 use al_sem::engine::gate::events::{EventsChainsOptions, EventsFanoutOptions, EventsJob};
+use al_sem::engine::gate::events_contract::{EventsContractJob, EventsContractRequest};
 use al_sem::engine::gate::events_table::{EventsTableJob, EventsTableRequest};
 use al_sem::engine::gate::exit_code::{exit, parse_fail_on};
 use al_sem::engine::gate::filter::Scope;
@@ -950,6 +951,44 @@ enum EventsCommands {
     /// triggers and global database triggers, per table, across every app whose
     /// source is loaded; "none-observed" names what was searched and what was not.
     Table(EventsTableCli),
+    /// The event contract of the workspace's publishers: one row per (publisher,
+    /// raise site) with the conditions around the raise and the parameters passed
+    /// (var or not, and whether the caller tests a var after the call); a publisher
+    /// no loaded code raises is listed as never raised.
+    Contract(EventsContractCli),
+}
+
+/// `EventsContractCli` — arguments for `alsem events contract <ws>` (ENG-254).
+#[derive(Parser)]
+struct EventsContractCli {
+    /// Path to the AL workspace root.
+    workspace: String,
+
+    /// An event: its name or internal id. Repeatable; default: every workspace
+    /// publisher.
+    #[arg(long = "event")]
+    event: Vec<String>,
+
+    /// Output format: human | json. Defaults to human.
+    #[arg(long = "format", default_value = "human")]
+    format: String,
+
+    /// Write output to a file instead of stdout.
+    #[arg(long = "out")]
+    out: Option<String>,
+
+    /// Analyse the workspace alone. The default loads the dependency code it
+    /// demands, so the dependency events the workspace raises are resolved and
+    /// named in the summary. The exact rows are the same (dependency code cannot
+    /// name a workspace publisher); it may add an interface-dispatch row from
+    /// dependency code that dispatches into a workspace publisher.
+    #[arg(long = "single-app", default_value_t = false)]
+    single_app: bool,
+
+    /// Accepted for symmetry with the other commands; the output has no
+    /// timestamp or version.
+    #[arg(long, default_value_t = false)]
+    deterministic: bool,
 }
 
 /// `EventsTableCli` — arguments for `alsem events table <ws> --table T`.
@@ -1854,6 +1893,7 @@ fn plan_command(command: Commands, in_batch: bool, cx: &PlanCx) -> Planned {
             EventsCommands::Fanout(f) => plan_events_fanout(f),
             EventsCommands::Chains(c) => plan_events_chains(c),
             EventsCommands::Table(t) => plan_events_table(t),
+            EventsCommands::Contract(c) => plan_events_contract(c),
         },
         Commands::Policy(p) => match p.command {
             PolicyCommands::Check(c) => plan_policy_check(c, cx),
@@ -2038,6 +2078,7 @@ fn job_paths(command: &Commands, streams: &JobStreams) -> JobPaths {
             EventsCommands::Fanout(f) => (Some(&f.workspace), f.out.as_ref()),
             EventsCommands::Chains(c) => (Some(&c.workspace), c.out.as_ref()),
             EventsCommands::Table(t) => (Some(&t.workspace), t.out.as_ref()),
+            EventsCommands::Contract(c) => (Some(&c.workspace), c.out.as_ref()),
         },
         Commands::Policy(PolicyCli {
             command: PolicyCommands::Check(c),
@@ -2440,6 +2481,8 @@ fn job_kind(command: &Commands) -> Option<JobKind> {
             EventsCommands::Chains(c) => ("events chains", universe(c.single_app)),
             // No measured row yet: takes the table's largest (admission).
             EventsCommands::Table(t) => ("events table", universe(t.single_app)),
+            // No measured row yet: takes the table's largest (admission).
+            EventsCommands::Contract(c) => ("events contract", universe(c.single_app)),
         },
         Commands::Policy(PolicyCli {
             command: PolicyCommands::Check(c),
@@ -4172,6 +4215,34 @@ fn plan_events_table(t: EventsTableCli) -> Planned {
                     census: t.census,
                 },
                 t.out.as_deref(),
+            ))
+        },
+    )
+}
+
+// ── events contract command (ENG-254) ───────────────────────────────────────
+
+fn plan_events_contract(c: EventsContractCli) -> Planned {
+    if !["human", "json"].contains(&c.format.as_str()) {
+        return failed(
+            format!("al-sem events contract: invalid --format '{}'", c.format),
+            1,
+            1,
+        );
+    }
+    ready(
+        &c.workspace.clone(),
+        WorkspaceNeeds::default(),
+        move |slot, inputs| {
+            let (c, inputs) = hold(slot, (c, inputs));
+            Box::new(EventsContractJob::new(
+                EventsContractRequest {
+                    inputs,
+                    events: c.event.clone(),
+                    format: &c.format,
+                    single_app: c.single_app,
+                },
+                c.out.as_deref(),
             ))
         },
     )

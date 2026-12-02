@@ -355,9 +355,7 @@ fn non_utf8_twin_names_keep_two_keys() {
 
     // The first twin of each pair, by the walks' order.
     let first_ws = inputs.al_files[0].abs_path.clone();
-    let first_dep =
-        crate::source_text::discover_al_files(&dep, crate::source_text::NestedApps::Walk).unwrap()
-            [0]
+    let first_dep = crate::source_text::discover_al_files(&dep).unwrap()[0]
         .abs_path
         .clone();
     // A message spells the path lossily (both twins alike): the folder and

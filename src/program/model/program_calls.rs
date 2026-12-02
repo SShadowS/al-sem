@@ -668,6 +668,7 @@ fn attach_program_calls_with(
             crate::engine::gate::workspace_diagnostics::compute_workspace_diagnostics(
                 &meta.inputs,
                 Some(&meta.coverage.files_without_object),
+                &meta.coverage.duplicate_objects,
             ),
         dependency_diagnostics: meta.coverage.dependency_diagnostics(),
         dependency_package_not_loaded: meta.coverage.a_package_not_loaded(),
@@ -4370,10 +4371,10 @@ mod tests {
         );
     }
 
-    /// A nested `app.json` hides its folder from L3 (app-scoped discovery),
-    /// while the program engine walks it: its sites are program-only.
+    /// ENG-256: a nested `app.json` folder's files are the root app's (alc
+    /// compiles them into it), in the model as in the program: its sites match.
     #[test]
-    fn nested_app_json_folder_is_program_only() {
+    fn nested_app_json_folder_is_the_root_apps() {
         let a = "codeunit 50100 \"A\"\n{\n    procedure P()\n    begin\n        Message('a');\n    end;\n}\n";
         let b = "codeunit 50101 \"Bn\"\n{\n    procedure P()\n    begin\n        Message('b');\n    end;\n}\n";
         let nested_app = r#"{"id":"b3b3b3b3-0000-0000-0000-000000000002","name":"Nested","publisher":"T","version":"1.0.0.0"}"#;
@@ -4385,10 +4386,9 @@ mod tests {
         assert_eq!(
             counts(&c),
             SiteCensus {
-                l3_call_sites: 1,
+                l3_call_sites: 2,
                 program_sites: 2,
-                matched: 1,
-                program_only_site: 1,
+                matched: 2,
                 ..Default::default()
             },
             "{c:#?}"

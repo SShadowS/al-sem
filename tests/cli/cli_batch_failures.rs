@@ -52,18 +52,20 @@ fn batch_view_failure_per_job() {
     }
     let run = batch(&jobs);
     assert_each_standalone(&run, &jobs, None);
-    // The failing view's program (for graph) and Y's single-app view.
+    // Y's single-app view only: the failing view (X, no `id`) is refused
+    // before any build (ENG-256; graph built X's program first before).
     assert_eq!(
         count(&run.counters, "build.program"),
-        2,
+        1,
         "{:?}",
         run.counters
     );
 }
 
 /// #277 R7-8: two jobs spell one workspace differently and share its read
-/// (the first job's spelling); graph's missing-`id` error still names its own
-/// spelling, as standalone does.
+/// (the first job's spelling); graph's missing-`id` error equals standalone's.
+/// ENG-256: the shared refusal names no path for the folder, so no spelling
+/// can leak from one job into the other.
 #[test]
 fn graph_error_names_its_own_spelling() {
     let x_dir = no_id_ws();
@@ -71,10 +73,10 @@ fn graph_error_names_its_own_spelling() {
     let other = format!("{x}/.");
     let jobs = vec![argv(&["events", "fanout", &x]), argv(&["graph", &other])];
     let (_, stderr, _) = standalone_in(&jobs[1], None);
+    let stderr = String::from_utf8_lossy(&stderr);
     assert!(
-        String::from_utf8_lossy(&stderr).contains(&format!("'{other}'")),
-        "precondition: standalone names its spelling: {}",
-        String::from_utf8_lossy(&stderr)
+        stderr.contains("the folder's app.json has no string `id`") && !stderr.contains(&x),
+        "precondition: standalone gives the shared refusal, no path: {stderr}"
     );
     let run = batch(&jobs);
     assert_eq!(
@@ -151,9 +153,10 @@ fn batch_view_log_lines_once() {
 }
 
 /// #277 final r1 FR-6 (A12.6): graph and analyze on a workspace with no `id`
-/// share ONE program build: analyze's coverage comes off the program graph
-/// read. The workspace carries a source-bearing dependency, so a coverage
-/// that depended on the build's scope would show. Each job equals standalone.
+/// build no program twice. ENG-256: both are refused before any build (the
+/// shared layout check), so none at all; until ENG-256 they shared one build,
+/// analyze reading its coverage off graph's program. Each job equals
+/// standalone.
 #[test]
 fn graph_and_analyze_without_an_id_build_once() {
     let (d, ws) = ws_dep();
@@ -169,7 +172,7 @@ fn graph_and_analyze_without_an_id_build_once() {
     assert_each_standalone(&run, &jobs, None);
     assert_eq!(
         count(&run.counters, "build.program"),
-        1,
+        0,
         "{:?}",
         run.counters
     );
