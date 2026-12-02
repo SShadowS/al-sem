@@ -153,7 +153,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts: partial inherited coverage 36 → 44, partial direct coverage 20 → 37 of 598 routines; d35's
   V7 root cause, evidence note and fix hint). No fingerprint key formula
   changed: this is not a fingerprint release.
-- **CDO** (pinned baseline `bc3ccb18`, `cdo-before-after 82318e95c → 1041400ad`, release-fast):
+- **CDO** (pinned baseline `bc3ccb18`, `cdo-before-after 82318e95c → 0cb472782`, release-fast;
+  the same numbers as on `1041400ad`, before the dead-site fix):
   - `alsem analyze` (cross-app, the default): 2138 findings at `--scope primary` and 31244 at
     `--scope all` on both sides; no fingerprint added or removed, no detector moved, and no field of
     any finding changed under its fingerprint (compared finding by finding). The call graph did not
