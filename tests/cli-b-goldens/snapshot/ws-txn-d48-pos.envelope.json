@@ -358,11 +358,15 @@
         "unknownTargets": []
       },
       {
-        "directStatus": "complete",
-        "inheritedStatus": "complete",
-        "reasons": [],
+        "directStatus": "partial",
+        "inheritedStatus": "partial",
+        "reasons": [
+          "unresolved-call"
+        ],
         "subject": "11111111-0000-0000-0000-00000000d480:Codeunit:50003#c430e2d2f95fd1b5c0bbbf663dc9783e81063456de7781a8cca3c89ebb6c015d",
-        "unknownTargets": []
+        "unknownTargets": [
+          "11111111-0000-0000-0000-00000000d480:Codeunit:50003#c430e2d2f95fd1b5c0bbbf663dc9783e81063456de7781a8cca3c89ebb6c015d"
+        ]
       }
     ],
     "eventDeclarations": [],

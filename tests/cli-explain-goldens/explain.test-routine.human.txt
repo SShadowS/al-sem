@@ -3,7 +3,7 @@ answer: writes: may write 1 table (1 owned by this app, 0 by dependencies): Expl
 analysis partial (external-target) · assumptions: loaded program; unloaded implementations and subscribers are not enumerated · limits: symbol-only-dependency 2 · scope: dependency code: none reached; no lock facts; dependencies: 0 apps
 more: --detail lists every list in full; --format json for every row
 Codeunit "Explain Tests"::PostUnreleasedFails  defined at ws:src/tests.al:9
-  transaction, UI and errors: commits: none observed (searched: the cone through every resolved call; not searched: calls not resolved); UI at 1 place; 3 error places caught on every route by a trap
+  transaction, UI and errors: commits: none observed (searched: the cone through every resolved call; not searched: external-target); UI at 1 place; 3 error places caught on every route by a trap
   other effects: events: 1 (1 raised in workspace code)
   callers: none
   uncertainty: gaps: 2 in workspace code, 0 in dependency code, 0 not placed

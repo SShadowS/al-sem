@@ -25,8 +25,10 @@
     "entries": [
       {
         "coverage": {
-          "reasons": [],
-          "status": "complete"
+          "reasons": [
+            "unresolved-call"
+          ],
+          "status": "partial"
         },
         "effects": [
           {
@@ -92,7 +94,7 @@
                 "validForRefutation": true
               }
             ],
-            "transactionContext": "span-has-known-writes",
+            "transactionContext": "unknown",
             "type": "COMMIT",
             "viaPaths": [
               []

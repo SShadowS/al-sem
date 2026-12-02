@@ -6,10 +6,12 @@
 			"capabilityFactsInherited": [],
 			"coverage": {
 				"subject": "eeeeeeee-0000-0000-0000-0000000000e1:Codeunit:63101#a15fbfb887bf1826e3f04ea76d6346e88cbd57b0a934f4d9a6a5b5385f360d7e",
-				"directStatus": "complete",
-				"inheritedStatus": "complete",
-				"reasons": [],
-				"unknownTargets": []
+				"directStatus": "partial",
+				"inheritedStatus": "partial",
+				"reasons": ["unresolved-call"],
+				"unknownTargets": [
+					"eeeeeeee-0000-0000-0000-0000000000e1:Codeunit:63101#a15fbfb887bf1826e3f04ea76d6346e88cbd57b0a934f4d9a6a5b5385f360d7e"
+				]
 			}
 		}
 	]

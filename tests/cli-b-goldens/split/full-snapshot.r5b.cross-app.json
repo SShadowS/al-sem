@@ -353,7 +353,8 @@
       "inheritedStatus": "partial",
       "reasons": [
         "external-target",
-        "object-run-unresolved"
+        "object-run-unresolved",
+        "unresolved-call"
       ],
       "subject": "11111111-0000-0000-0000-0000000000aa:Codeunit:70002#3e956417cc3d13c496fd2ccdd905247a0d5c491e720c1dada1d1e72708701bc9",
       "unknownTargets": [

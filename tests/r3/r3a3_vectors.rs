@@ -7,9 +7,14 @@
 //! `summaries` array matches the expected projection BYTE-FOR-BYTE (as JSON
 //! values).
 //!
-//! The vectors are the ORACLE: a failure means the Rust port diverged from
-//! al-sem — the fix is in the Rust code (NEVER the vector). A mismatch on the
-//! `equal_distance_tie` vector is a real tie-breaker bug.
+//! The vectors are the ORACLE: a failure means the engine moved, and the fix is
+//! in the Rust code unless the move is an intended engine change. A mismatch on
+//! the `equal_distance_tie` vector is a real tie-breaker bug. The al-sem
+//! reference is retired (CLAUDE.md), so an intended change edits the vector by
+//! hand, with its reason: ENG-283 (2026-12-02) made every uncertainty kind a
+//! coverage hole, so in `coverage_rollup_partial` the dynamic `Codeunit.Run`
+//! routine is `partial` with the reason `dynamic-dispatch` and is named in both
+//! records' `unknownTargets`.
 
 use al_sem::engine::l4::capability_cone::project_r3a3;
 use al_sem::program::model::program_calls::assemble_and_resolve_inline_program as assemble_and_resolve;

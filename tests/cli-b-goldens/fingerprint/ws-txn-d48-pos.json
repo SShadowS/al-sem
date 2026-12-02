@@ -241,11 +241,15 @@
       {
         "classificationSource": "ast",
         "coverage": {
-          "directStatus": "complete",
-          "inheritedStatus": "complete",
-          "reasons": [],
-          "status": "complete",
-          "unknownTargets": []
+          "directStatus": "partial",
+          "inheritedStatus": "partial",
+          "reasons": [
+            "unresolved-call"
+          ],
+          "status": "partial",
+          "unknownTargets": [
+            "11111111-0000-0000-0000-00000000d480:Codeunit:50003#c430e2d2f95fd1b5c0bbbf663dc9783e81063456de7781a8cca3c89ebb6c015d"
+          ]
         },
         "dispatch": {
           "resolved": [],
@@ -253,7 +257,7 @@
         },
         "families": [
           {
-            "coneCoverage": "complete",
+            "coneCoverage": "partial",
             "resourceKind": "file",
             "resources": [
               {
@@ -286,7 +290,7 @@
           }
         ],
         "mayCommit": {
-          "presence": "no"
+          "presence": "unknown"
         },
         "requiredPermissions": [],
         "rootKinds": [

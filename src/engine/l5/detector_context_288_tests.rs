@@ -1010,7 +1010,9 @@ fn p4_cross_app_base_drops_a_trusted_dead_dependency_gap() {
 // C1-C6: the cone drops a trusted dead edge
 // ---------------------------------------------------------------------------
 
-/// C1: a dead `Codeunit.Run(Id)` adds no `object-run-unresolved` gap.
+/// C1: a dead `Codeunit.Run(Id)` adds no `object-run-unresolved` gap, and
+/// (ENG-283) no `dynamic-dispatch` gap: that uncertainty is keyed by the call's
+/// operation id, which `DeadSites` counts as the call site.
 #[test]
 fn c1_dead_object_run_is_no_gap() {
     let m = build(SRC);
@@ -1683,12 +1685,27 @@ fn fs1_escaped_quote_parameter_keeps_the_edge() {
 
 /// FS1, the argument side: `Error("""StopText""")` names the ErrorInfo local
 /// `"StopText"` (quotes included), not the Text global `StopText` that the
-/// argument's quote-stripped `value` spells. The gap stays.
+/// argument's quote-stripped `value` spells. The gap stays. ENG-283: the
+/// routine also has an `unresolved-call` hole of its own (the resolver does not
+/// bind `"""StopText""".Collectible(true)`'s receiver), which coverage now
+/// counts, so the reasons are both. That hole is a resolver gap: ENG-169 is the
+/// card that fixes it, and then this test's `unresolved-call` goes (expected).
 #[test]
 fn fs1_escaped_quote_argument_keeps_the_gap() {
     let m = build(SRC);
     assert_live_site(&m, "OnEscapedArg", "NextKm");
-    assert_keeps_gap(&seen1(&m, "OnEscapedArg"), "OnEscapedArg");
+    let s = seen1(&m, "OnEscapedArg");
+    assert_eq!(
+        (s.direct_status.as_str(), s.reasons.as_slice()),
+        (
+            "partial",
+            &[
+                "interface-open-world".to_string(),
+                "unresolved-call".to_string()
+            ] as &[String]
+        ),
+        "OnEscapedArg: the interface gap is kept"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1748,4 +1765,98 @@ fn controls_live_and_asserterror_stay_unknown() {
             ),
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// ENG-283: the two kinds coverage now counts, in d35 and beside a dead site
+// ---------------------------------------------------------------------------
+
+/// ENG-283's subscribers: one whose only hole is an unresolved call, one with a
+/// dead dynamic run and a live one.
+const SRC_283: &str = r#"codeunit 50292 "C288 Holes"
+{
+    [EventSubscriber(ObjectType::Codeunit, 52, 'OnAfterInsert', '', false, false)]
+    local procedure OnOnlyUnresolved()
+    begin
+        NoSuchProc283();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, 52, 'OnAfterModify', '', false, false)]
+    local procedure OnLiveAndDeadRun(Id: Integer; Id2: Integer)
+    begin
+        Codeunit.Run(Id2);
+        exit;
+        Codeunit.Run(Id);
+    end;
+}
+"#;
+
+fn line_of_283(text: &str) -> usize {
+    let lines: Vec<usize> = SRC_283
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains(text))
+        .map(|(i, _)| i + 1)
+        .collect();
+    assert_eq!(lines.len(), 1, "precondition: one line holds {text}");
+    lines[0]
+}
+
+/// ENG-283 (P2-1): a subscriber whose only hole is an unresolved call is
+/// `partial` (`unresolved-call`), and d35 names that call's site, as it names
+/// an interface site. Break: put `is_callsite_local_kind` back in d35's site
+/// loop -> the site is skipped and the root cause has no `unresolved:` part.
+#[test]
+fn eng283_d35_names_an_unresolved_call_site() {
+    let m = build(SRC_283);
+    let s = seen1(&m, "OnOnlyUnresolved");
+    assert_eq!(
+        (s.direct_status.as_str(), s.reasons.as_slice()),
+        ("partial", &["unresolved-call".to_string()] as &[String]),
+        "OnOnlyUnresolved: its own hole"
+    );
+    assert_d35_reasons(
+        &s,
+        "OnOnlyUnresolved",
+        &format!(
+            "unresolved-call; unresolved: NoSuchProc283 (line {})",
+            line_of_283("NoSuchProc283()")
+        ),
+    );
+}
+
+/// ENG-283 (P3-2): `DeadSites` counts a call site under its operation id too.
+/// A dead `Codeunit.Run(Id)` beside a live `Codeunit.Run(Id2)` must leave the
+/// live one a hole: `dynamic-dispatch` stays. Break: make `DeadSites::contains`
+/// answer "dead" for every site of a routine that has one dead site -> the live
+/// run is dropped too and the routine reads `complete`.
+#[test]
+fn eng283_a_live_dynamic_run_beside_a_dead_one_stays_a_hole() {
+    let m = build(SRC_283);
+    // Precondition: the run of `Id` is marked unreachable, the run of `Id2` not.
+    let runs: Vec<(String, bool)> = row(&m, "OnLiveAndDeadRun")
+        .call_sites
+        .iter()
+        .filter(|cs| cs.callee_text.contains("Codeunit.Run"))
+        .map(|cs| {
+            (
+                cs.argument_texts.join(","),
+                cs.control_context.as_deref() == Some("unreachable"),
+            )
+        })
+        .collect();
+    let mut sorted = runs.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        vec![("Id".to_string(), true), ("Id2".to_string(), false)],
+        "precondition: one dead run and one live run: {runs:?}"
+    );
+    let s = seen1(&m, "OnLiveAndDeadRun");
+    assert_eq!(s.direct_status, "partial", "OnLiveAndDeadRun: the live run");
+    assert!(
+        s.reasons.iter().any(|r| r == "dynamic-dispatch"),
+        "OnLiveAndDeadRun keeps dynamic-dispatch: {:?}",
+        s.reasons
+    );
 }
