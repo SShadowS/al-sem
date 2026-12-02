@@ -332,6 +332,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cdo-speed`'s `Suspends` reads the clocks through `scripts/suspend_log.py`; `ci-steps all`
   can exit 66 (TLS-190).
 
+### Fixed (TLS-178: no cdo-slot keeper or poller of a test outlives the test)
+
+- **The failure.** Test processes outlived their tests by hours or days: three `cdo-slot _keep
+  hold` keepers (one 10 h old, two 2 days old) and, from the 11-27/28 runs, three bash pollers
+  waiting for an `on/end` file and one more keeper. All held throwaway `/tmp` slots, never the
+  real one.
+- **The cause.** A keeper ends when its `--bind` PID ends, else when its Claude PID ends, else
+  never. A test's acquire runs with a cleared environment (no `CLAUDE_PID`), so an unbound test
+  hold took the "never" branch, and only the test's own teardown could end it. That teardown was
+  one sweep (a keeper's `$(...)` subshell forked between the listing and the kill survived it);
+  `land_script` and `before_after` started slot processes no teardown or sentinel covered; and
+  two shell polls in `tests/cli/cdo_slot.rs` had no bound.
+- **The fix.**
+  - `scripts/cdo-slot`: a new declared test hook, `CDO_SLOT_TEST_KEEPER_OWNER=<pid>.<start>`. Every
+    wait of a keeper (`knap`: the go wait, the commit wait and the end loops) then ends the keeper
+    once that process is gone (start time compared, so a reused PID keeps nothing) and naps at most
+    2 s. Unset, `knap` is exactly the old `nap`: a real gate is unchanged. A malformed value is
+    refused.
+  - `tests/common/clean_env.rs` sets the hook to the test process's own `<pid>.<start>` (Linux
+    only, no made-up value elsewhere), so every script a test starts carries it. `scripts/land`
+    refuses every declared hook, so `land_script`'s `land_cmd` removes it (land's own keepers are
+    bound to land and end with it).
+  - The slot tests' teardown sweeps three times, 200 ms apart (the sentinel's rule), for `Slot`
+    and for `land_script`'s `Repo` (which before killed only the status's holder), and names what
+    it killed on stderr. It is not an assertion.
+  - The unowned spawns in `land_script`, `before_after` and `gate_scripts` now go through
+    `cdo_slot::owned` (the sentinel's mark and a process group). `before_after`'s `Ba::run`, which
+    clears the environment itself, gets the hook too.
+  - The two unbounded shell polls are bounded (`wait_for`, `timeout 300`).
+- **Tests.** `a_keeper_ends_when_its_test_owner_ends` (an endless keeper and a keeper in its go
+  wait end once a stand-in owner is killed; a poller is counted too), `clean_env_sets_the_keeper_hook`
+  (the keeper's environment holds this process's mark), `land_cmd_carries_no_keeper_hook`,
+  `teardown_kills_a_poller_the_first_sweep_missed` (a child test leaves an unmarked poller; nothing
+  names its slot after it returns), `slot_tests_own_their_spawns_and_bound_their_polls` (text
+  tripwires over the four slot test files), land's hook-refusal list, and the environment probe
+  (`scripts_see_none_of_the_callers_environment` now pins the hook's exact value).
+- **Proofs.** To be run after the build freeze; recorded here then.
+- **Not proven.** Which gap made the single 10-hour keeper. If one recurs, the teardown's stderr
+  line names the PIDs it had to kill.
+
 ## [3.1.0] - 2026-12-02
 
 ### Highlights
