@@ -196,6 +196,7 @@ fn t4_snapshot_input_strict_is_a_no_op() {
                 strict,
                 deterministic: true,
                 driver_version: "cli-b-v1",
+                raise: None,
             })
         };
         let plain = run(false);

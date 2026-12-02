@@ -1,0 +1,34 @@
+Codeunit "RD Send"::SendB @ src/Send.al:54
+  became-unknown    OnBeforeSend  (Codeunit "RD Events")
+                    may still be raised through: NoSuchProc in SendB (unresolved-receiver-type)
+  unchanged-unknown coverage is incomplete on the new side; an event not listed may be raised there
+
+Codeunit "RD Send"::SendF @ src/Send.al:60
+  became-unknown    OnBeforeSend  (Codeunit "RD Events")
+                    may still be raised through: V.Foo in SendF (dynamic-target)
+  unchanged-unknown coverage is incomplete on the new side; an event not listed may be raised there
+
+Codeunit "RD Send"::SendD @ src/Send.al:65
+  became-unknown    OnBeforeSend  (Codeunit "RD Events")
+                    may still be raised through: Codeunit.Run(<dynamic>) in SendD (dynamic-target)
+  unchanged-unknown coverage is incomplete on the new side; an event not listed may be raised there
+
+Codeunit "RD Send"::SendE @ src/Send.al:70
+  became-unknown    OnBeforeSend  (Codeunit "RD Events")
+                    may still be raised through: I.Go in SendE (polymorphic)
+  unchanged-unknown coverage is incomplete on the new side; an event not listed may be raised there
+
+Codeunit "RD Send"::SendC @ src/Send.al:75
+  became-unknown    OnBeforeSend  (Codeunit "RD Events")
+                    may still be raised through: Missing.DoIt in SendC (external)
+  unchanged-unknown coverage is incomplete on the new side; an event not listed may be raised there
+
+Codeunit "RD Send"::SendG @ src/Send.al:82
+  became-unknown    OnBeforeSend  (Codeunit "RD Events")
+                    may still be raised through: SendG: record operation on an unknown table
+  unchanged-unknown coverage is incomplete on the new side; an event not listed may be raised there
+
+Codeunit "RD Send"::SendH @ src/Send.al:90
+  became-unknown    OnBeforeSend  (Codeunit "RD Events")
+                    may still be raised through: NoSuchDeep in Deep (unresolved-receiver-type)
+  unchanged-unknown coverage is incomplete on the new side; an event not listed may be raised there

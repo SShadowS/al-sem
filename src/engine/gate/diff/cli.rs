@@ -22,8 +22,9 @@ use crate::engine::session::diff_plan;
 use crate::program::inputs::{WorkspaceInputs, WorkspaceNeeds};
 
 use super::format::format_diff;
+use super::raises::{Found, RaiseArgs, RaiseRequest, RaiseView, SideEntries};
 use super::renames::parse_rename_overlay;
-use super::{CoveragePolicy, DiffEngineOptions, Severity, run_diff_engine};
+use super::{CoveragePolicy, DiffEngineOptions, Severity, diff_with, run_diff_engine};
 
 /// What a workspace side reads (#160 §4.2.6): the snapshot's input rows.
 pub const DIFF_NEEDS: WorkspaceNeeds = WorkspaceNeeds {
@@ -65,6 +66,16 @@ pub struct DiffCliOptions<'a> {
     pub strict: bool,
     pub deterministic: bool,
     pub driver_version: &'a str,
+    /// ENG-253: the raise view's flags; `None` (or no view flag) is the plain
+    /// diff.
+    pub raise: Option<&'a RaiseArgs>,
+}
+
+impl DiffCliOptions<'_> {
+    /// The raise view's flags when the view is on.
+    fn view(&self) -> Option<&RaiseArgs> {
+        self.raise.filter(|r| r.is_view())
+    }
 }
 
 fn detect_input_kind(arg: &str) -> Result<InputKind, String> {
@@ -110,15 +121,17 @@ fn load_snapshot_from_path(path: &str) -> Result<CborValue, String> {
     deserialize_snapshot(&bytes, hint)
 }
 
-/// A loaded side: its snapshot tree and, for a `--strict` workspace side, its
-/// analyzer diagnostic lines. A snapshot file contributes no lines, even when
-/// its envelope carried some (deserialization keeps only the payload).
-type Side = (CborValue, Vec<String>);
+/// A loaded side: its snapshot tree, for a `--strict` workspace side its
+/// analyzer diagnostic lines, and under the raise view (ENG-253) a workspace
+/// side's selector results and displays. A snapshot file contributes no lines,
+/// even when its envelope carried some (deserialization keeps only the
+/// payload), and no entries (its selectors are read in `finalize`).
+type Side = (CborValue, Vec<String>, Option<SideEntries>);
 
 /// A snapshot-file side, loaded.
 fn file_side(arg: &str) -> Result<Side, JobFailure> {
     load_snapshot_from_path(arg)
-        .map(|s| (s, Vec::new()))
+        .map(|s| (s, Vec::new(), None))
         .map_err(load_failure)
 }
 
@@ -168,10 +181,18 @@ impl<'a> DiffJob<'a> {
                 2,
             ));
         }
+        // ENG-253: the raise view's refusals, before any side is read.
+        if let Some(raise) = opts.raise {
+            let files = [old_kind, new_kind].map(|k| k != InputKind::Workspace);
+            let strict = opts.coverage_policy == CoveragePolicy::Strict;
+            if let Some(why) = raise.refusal(opts.format, strict, files) {
+                return Err(early_error(why, 2));
+            }
+        }
         let old_file = match old_kind {
             InputKind::Workspace => None,
             _ => match file_side(opts.old_arg) {
-                Ok((snapshot, _)) => Some(snapshot),
+                Ok((snapshot, _, _)) => Some(snapshot),
                 Err(f) => return Err(DiffRunOutcome::failed(f)),
             },
         };
@@ -192,11 +213,21 @@ impl<'a> DiffJob<'a> {
             _ => self.opts.new_arg,
         }
     }
+
+    fn cross_app(&self) -> bool {
+        self.opts.view().is_some_and(|r| r.cross_app)
+    }
 }
 
-/// A workspace side's view (`diff` stays single-app, #70).
-fn view_key(arg: &str) -> ViewKey {
-    ViewKey::new(Path::new(arg), true, false)
+/// The side's name in a selector message.
+fn side_name(side: usize) -> &'static str {
+    if side == 0 { "old" } else { "new" }
+}
+
+/// A workspace side's view: single-app (#70), or cross-app under the raise
+/// view's `--cross-app` (ENG-253).
+fn view_key(arg: &str, cross_app: bool) -> ViewKey {
+    ViewKey::new(Path::new(arg), !cross_app, false)
 }
 
 impl Job for DiffJob<'_> {
@@ -210,7 +241,7 @@ impl Job for DiffJob<'_> {
             .filter_map(|i| {
                 let inputs = inputs[usize::from(i)].take()?;
                 Some(ViewDemand::new(
-                    view_key(self.arg(SideIx(i))),
+                    view_key(self.arg(SideIx(i)), self.cross_app()),
                     SideIx(i),
                     ViewNeeds::MODEL,
                     inputs,
@@ -219,11 +250,31 @@ impl Job for DiffJob<'_> {
             .collect()
     }
 
-    fn resolve(&self, _: SideIx, _: &ResolveCx<'_>) -> Result<PlanPart, JobFailure> {
+    /// Under the raise view (ENG-253) each `--entry` half of this side is read
+    /// on its model here, before any snapshot is composed: an ambiguous one
+    /// stops the run (exit 2), and the old side's failure skips the new
+    /// side's view. A miss is no error: it becomes an `entry-missing-*` row.
+    fn resolve(&self, side: SideIx, cx: &ResolveCx<'_>) -> Result<PlanPart, JobFailure> {
+        let carry = match self.opts.view() {
+            None => None,
+            Some(raise) => {
+                let s = usize::from(side.0);
+                let found = raise
+                    .specs()
+                    .iter()
+                    .map(|spec| {
+                        super::raises::resolve_on_model(cx.model(), spec.half(s), side_name(s))
+                            .map(Some)
+                    })
+                    .collect::<Result<Vec<Option<Found>>, String>>()
+                    .map_err(|m| JobFailure::line(&m, 2))?;
+                Some(Box::new(found) as Box<dyn std::any::Any + Send>)
+            }
+        };
         Ok(PlanPart {
             plan: diff_plan(default_detectors(), self.opts.strict),
             reads: vec![],
-            carry: None,
+            carry,
         })
     }
 
@@ -233,6 +284,7 @@ impl Job for DiffJob<'_> {
     /// (#89); the run and its cells are released before the composition.
     /// Without `--strict` no detector runs and nothing is filled.
     fn compute(&self, _: SideIx, cx: &mut ViewCx<'_>) -> Result<SideDoc, JobFailure> {
+        let found: Option<Vec<Option<Found>>> = self.opts.view().map(|_| cx.take_carry());
         let diag_lines = if self.opts.strict {
             let key = cx.keys()[0].clone();
             let lines = diagnostic_lines(&analyzer_diagnostics_of_view(cx.view(), &key));
@@ -247,9 +299,23 @@ impl Job for DiffJob<'_> {
             driver_version: self.opts.driver_version,
             deterministic: self.opts.deterministic,
             roots_config_ignored: false,
-            universe: crate::engine::l5::snapshot_full::SnapshotUniverse::SingleApp,
+            // Single-app, or the raise view's `--cross-app` (the view's own target).
+            universe: crate::engine::l5::snapshot_full::SnapshotUniverse::of(cx.view().target()),
         };
         let snapshot = compose_full_snapshot(cx.view().model(), &opts);
+        // The model's display of every root and every found routine, while
+        // the model is at hand (the view names entry points after it is gone).
+        let entries = found.map(|found| {
+            let found_ids = found.iter().filter_map(|f| match f {
+                Some(Found::Id(id)) => Some(id.as_str()),
+                _ => None,
+            });
+            let ids = super::raises::root_ids(&snapshot)
+                .into_iter()
+                .chain(found_ids);
+            let displays = super::raises::model_displays(cx.view().model(), ids);
+            SideEntries { found, displays }
+        });
         // A side may wait for the job's other view (D6.3): its size, for the
         // `batch.held` census, measured only when the census is on.
         let bytes = if crate::engine::census::enabled() {
@@ -258,7 +324,7 @@ impl Job for DiffJob<'_> {
         } else {
             0
         };
-        Ok(SideDoc::held((snapshot, diag_lines), bytes))
+        Ok(SideDoc::held((snapshot, diag_lines, entries), bytes))
     }
 
     fn view_failed(&self, side: SideIx, failure: &ViewFailure) -> Result<SideDoc, JobFailure> {
@@ -280,6 +346,7 @@ impl Job for DiffJob<'_> {
                 _ if i == 0 => Ok((
                     self.old_file.take().expect("the old file, loaded once"),
                     Vec::new(),
+                    None,
                 )),
                 _ => file_side(self.opts.new_arg),
             }
@@ -343,8 +410,8 @@ pub fn run_diff(opts: &DiffCliOptions) -> DiffRunOutcome {
 fn finish_diff(
     opts: &DiffCliOptions,
     [old_kind, new_kind]: [InputKind; 2],
-    (old_snap, old_diag_lines): Side,
-    (new_snap, new_diag_lines): Side,
+    (old_snap, old_diag_lines, old_entries): Side,
+    (new_snap, new_diag_lines, new_entries): Side,
 ) -> DiffRunOutcome {
     let mut stderr_lines: Vec<String> = Vec::new();
     let workspace_mode = old_kind == InputKind::Workspace || new_kind == InputKind::Workspace;
@@ -385,6 +452,27 @@ fn finish_diff(
             }
         },
     };
+
+    if let Some(raise) = opts.view() {
+        let sides = [old_entries, new_entries];
+        let outcome = finish_raises(
+            opts,
+            raise,
+            [old_kind, new_kind],
+            sides,
+            rename_overlay,
+            [&old_snap, &new_snap],
+        );
+        return match outcome {
+            Err(why) => early_error(why, 2),
+            Ok(mut outcome) => {
+                if workspace_mode {
+                    outcome.stderr_lines.push(WORKSPACE_MODE_NOTE.to_string());
+                }
+                outcome
+            }
+        };
+    }
 
     // The envelope diagnostics channel stays empty in both modes, matching the
     // snapshot-input and ws-mode goldens (`projectDiagnostics([])`); the `--strict`
@@ -435,6 +523,84 @@ fn finish_diff(
         exit_code,
         error_message: None,
     }
+}
+
+/// The raise view (ENG-253), both sides loaded and the `--strict` gate passed.
+/// A file side's selectors are read here with the identity cascade, in mixed
+/// mode too (Fable r1 P2-1: a moved or deleted entry point must read removed
+/// or missing there as with two workspaces). Only a plain member form, which a
+/// file cannot read, is read on the workspace side alone and its id carried
+/// (`Cx::entries` reads it missing where it is absent); the `--entry old=new` pairs join the rename
+/// overlay; the view is built inside the engine call, off its indexes. `Err`:
+/// a selector error (exit 2).
+fn finish_raises(
+    opts: &DiffCliOptions,
+    raise: &RaiseArgs,
+    kinds: [InputKind; 2],
+    entries: [Option<SideEntries>; 2],
+    overlay: Option<super::RenameOverlay>,
+    snaps: [&CborValue; 2],
+) -> Result<DiffRunOutcome, String> {
+    let specs = raise.specs();
+    let files = kinds.map(|k| k != InputKind::Workspace);
+    let mut sides = entries.map(Option::unwrap_or_default);
+    for s in 0..2 {
+        if !files[s] {
+            continue;
+        }
+        sides[s].found = specs
+            .iter()
+            .map(|spec| {
+                (spec.paired || files[1 - s] || !super::raises::is_member_form(spec.half(s)))
+                    .then(|| {
+                        super::raises::resolve_on_snapshot(snaps[s], spec.half(s), side_name(s))
+                    })
+                    .transpose()
+            })
+            .collect::<Result<_, String>>()?;
+    }
+    // A selector with no routine on either side names nothing to compare: a
+    // typo, not an entry point that was added or removed.
+    for (i, spec) in specs.iter().enumerate() {
+        let id = |s: usize| matches!(sides[s].found.get(i), Some(Some(Found::Id(_))));
+        if id(0) || id(1) {
+            continue;
+        }
+        let mut lines = vec![format!(
+            "diff: --entry '{}' matches no routine on either side",
+            spec.text
+        )];
+        for (s, side) in sides.iter().enumerate() {
+            if let Some(Some(Found::Missing { lines: hints, .. })) = side.found.get(i) {
+                lines.push(format!("  {} side:", side_name(s)));
+                lines.extend(hints.iter().map(|l| format!("    {l}")));
+            }
+        }
+        return Err(lines.join("\n"));
+    }
+    let mut overlay = overlay.unwrap_or_default();
+    super::raises::merge_pairs(&mut overlay, &specs, &sides[0], &sides[1])?;
+    let engine_opts = DiffEngineOptions {
+        coverage_policy: opts.coverage_policy,
+        deterministic: opts.deterministic,
+        rename_overlay: Some(overlay),
+    };
+    let req = RaiseRequest {
+        args: raise,
+        specs: &specs,
+        old: &sides[0],
+        new: &sides[1],
+    };
+    let (result, view) = diff_with(snaps[0], snaps[1], &engine_opts, |r, ix| {
+        super::raises::build_view(r, ix, snaps[0], snaps[1], &req)
+    });
+    let view = view.unwrap_or_else(|| RaiseView::of_fatal(&result));
+    Ok(DiffRunOutcome {
+        output: Some(view.render(opts.format, opts.driver_version, opts.deterministic)),
+        stderr_lines: Vec::new(),
+        exit_code: view.exit_code(opts.fail_on),
+        error_message: None,
+    })
 }
 
 fn early_error(msg: String, exit_code: u8) -> DiffRunOutcome {
@@ -497,6 +663,7 @@ mod tests {
             strict: false,
             deterministic: true,
             driver_version: "t",
+            raise: None,
         };
         let reader = WorkspaceReader::default();
         let job = DiffJob::new(opts, &reader).unwrap_or_else(|_| panic!("inputs exist"));
@@ -606,11 +773,12 @@ mod tests {
             strict: true,
             deterministic: true,
             driver_version: "t",
+            raise: None,
         };
         let reader = WorkspaceReader::default();
         let job = Sides(DiffJob::new(opts, &reader).unwrap_or_else(|_| panic!("inputs exist")));
         let sides = crate::engine::batch::run_doc(&job).take::<Vec<Result<SideDoc, JobFailure>>>();
-        let (_, lines) = sides
+        let (_, lines, _) = sides
             .into_iter()
             .next()
             .expect("the old side")

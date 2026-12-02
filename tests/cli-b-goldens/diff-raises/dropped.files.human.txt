@@ -1,0 +1,3 @@
+Codeunit "RD Send"::Send @ src/Send.al:28
+  dropped           OnBeforeSend  (Codeunit "RD Events")
+  dropped           OnLegacySend  (Codeunit "RD Events") (publisher removed)

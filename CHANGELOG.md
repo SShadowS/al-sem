@@ -66,6 +66,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the label table; the stamp retry, a new raiser after a retry, a raiser not in a universe), and one MCP byte
   contract case. Each correctness guard has a red proof (`/work/.al-sem/engine-notes/eng255/red-proofs.md`).
 
+### Added (ENG-253: `alsem diff --entry`, which events an entry point can raise, old against new)
+
+- **What it answers:** for chosen entry points, could each raise event X before, and can it
+  still? `--entry <selector>` (repeatable; the selector grammar of `query` and `explain`),
+  `--entry '<old selector>=<new selector>'` for an entry point that moved or was renamed (the
+  pair joins the rename overlay, so every pass compares the two as one), `--entry-kind <root
+  kind>` (repeatable) and `--raises` (every root-classified workspace routine; for both, the
+  union of both sides' roots, old ids rename-normalized first). Any of them turns the output
+  into the raise view.
+- **Three states per side:** raises (a `publish` fact), does not raise (no fact and the entry
+  point's coverage record `complete`), unknown (no fact and the record not complete). Rows:
+  `dropped` (medium), `gained` (low), `became-unknown` and `became-known` and
+  `unchanged-unknown` (info: unknown is never a finding, so `--fail-on medium` never fails on
+  one), `entry-removed` and `entry-missing-old`/`-new` (medium: they may hide drops; a
+  selector that misses on one side is never read as added or removed), `entry-added` (low).
+  An unknown row names its holes from the side's call-site ledger (`<call> in <routine>
+  (<status>)`, the rows `prove` lists; a builtin call is never a hole). An entry point whose
+  coverage is incomplete on either side carries `unchanged-unknown` naming that side (an event
+  not listed may be raised there) and never prints "no change".
+- **Mixed sides** (one snapshot file, one workspace): a selector is read on both sides, the
+  file's with the identity cascade, so a moved or deleted entry point reads as it does between
+  two workspaces. A member form, which a file cannot read, is read on the workspace side and
+  its id carried; absent on the file side it reads `entry-missing-*`, never added.
+- **`--cross-app`** builds both workspace sides cross-app (the view only in this version);
+  dependency events are counted per entry point, not listed, and do not count for
+  `--fail-on` unless `--all-events` is given (the line and the JSON say so).
+- **JSON contract:** a new payload, `kind: "diff-raises"`, `schemaVersion: "1.0.0"`, with
+  `analysisUniverse`, `limits`, the diff's `diagnostics` (also printed above the human rows), and
+  per entry point its stable id, display, anchor, status, coverage per side (status, reasons,
+  holes capped at 20 with `holesTotal`) and rows (`state`, `severity`, `eventId`, `eventName`, `publisherObject`,
+  `declaredInWorkspace`, `findingId` where a finding backs the row). The plain `diff` JSON does
+  not change.
+- **Refused (exit 2), part of the contract:** `--coverage-policy strict` with the view (it drops
+  the unknown state), `--format sarif` with the view, a member-form selector read on a snapshot
+  file (the member name is hashed into the id; pass the stable id or use a workspace side),
+  `--cross-app` with a snapshot side or without the view, an unknown `--entry-kind`, an
+  ambiguous selector, a selector that matches nothing on either side, and an `old=new` pair
+  that `--renames` states otherwise. A fatal preflight prints its diagnostic and exits 1.
+- **Tests:** `cli_diff_raises` runs the real `diff` on five fixture pairs under
+  `tests/fixtures/raise-diff/` (`FIXTURE_ROOTS` 80 -> 90), with human and JSON goldens under
+  `tests/cli-b-goldens/diff-raises/` and the `--fail-on medium` exit per case; `raises.rs`
+  unit tests pin the state table, the severities, the event join and the pair check.
+  Discrimination proofs, each break made with Edit, the named test red, reverted, the whole
+  module green (the breaks are listed in the module doc of `tests/cli/cli_diff_raises.rs`):
+  the three-state rule, old-side coverage on gains, the `--entry` filter, the publish filter,
+  entry presence, the union of roots, old-id normalization of roots, the view's severity, the
+  one-side selector miss, and the `old=new` pairing all went red. The publish filter's first
+  break stayed green: a gained table write is never a row (its finding's kind is no raise),
+  so the filter shows only in counts. `Print` now writes `RD Log` on both sides, and the
+  break turns its "1 event" into 2. After review r1 (Fable), five more, each red: mixed mode
+  reading the file side, a carried member form absent there, the note on one incomplete side,
+  the dependency-event filter (a lib test over two hand-stated snapshots through the real
+  engine), and the binary's flag wiring (`alsem diff ... --entry`, one test through the
+  `alsem` binary).
+- **Not yet:** a dead unresolved call (after `exit`) is still named as a hole, as `prove`
+  lists it as a blocker: the snapshot's `callsiteIndex` has no row for an unresolved call, so
+  its control context is not in the snapshot (ENG-302).
+- **Step 0 on CDO** (the design's measure, threshold written before the run; a copy of the
+  pinned baseline with two raises deleted and one raising helper moved, and a copy with edits
+  that must not change any raise). Deleted raises: both read `became-unknown`, not `dropped`,
+  in single-app and in cross-app: the routine whose raise was deleted does a record operation
+  on a RecordRef (`record-table-unresolved`), so the new side is honestly unknown. That fails
+  the first threshold; v1 ships. So on DO a raise that really was dropped reads
+  `became-unknown` today, because every path there has a hole; ENG-303 (a reach-aware unknown:
+  a hole counts only if it could reach the event) fixes that, with these thresholds re-run on
+  DO as its acceptance. The moved helper reads no change. Under `--raises` on the no-op copy (3,856 entry points): no `dropped` or `gained`
+  row in either mode (second threshold passed). Peak memory: 1,970,752 KiB single-app,
+  3,380,804 KiB cross-app. The view gets its own admission kind, `diff raises`: 2 GiB
+  single-app (above plain `diff`'s 1.5 GiB, which stays) and 3.25 GiB cross-app.
+- **CDO before/after** (`cdo-before-after bccf960f8 .`): nothing moved: 2,138 primary and
+  31,244 `--scope all` findings with the same fingerprints, no detector moved, the call graph's
+  unknown count 0 before and after.
+
 ### Fixed (ENG-283: an unresolved call or a dynamic call leaves a routine's coverage incomplete)
 
 - **The defect.** A routine's coverage record (`inheritedStatus`, read by `diff`, the detectors'

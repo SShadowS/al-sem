@@ -1188,6 +1188,31 @@ struct DiffCli {
     /// Pin timestamps / version for byte-stable output.
     #[arg(long, default_value_t = false)]
     deterministic: bool,
+
+    /// The raise view (ENG-253): which events this entry point can raise, old
+    /// against new. A selector (as `query`/`explain` read it), or
+    /// '<old selector>=<new selector>' for an entry point that moved or was
+    /// renamed. Repeatable.
+    #[arg(long = "entry")]
+    entry: Vec<String>,
+
+    /// The raise view over every workspace routine of this root kind
+    /// (`rootClassifications`, either side). Repeatable.
+    #[arg(long = "entry-kind")]
+    entry_kind: Vec<String>,
+
+    /// The raise view over every root-classified workspace routine.
+    #[arg(long = "raises", default_value_t = false)]
+    raises: bool,
+
+    /// Build both workspace sides cross-app (the raise view only).
+    #[arg(long = "cross-app", default_value_t = false)]
+    cross_app: bool,
+
+    /// With --cross-app: list dependency events too (they then count for
+    /// --fail-on).
+    #[arg(long = "all-events", default_value_t = false)]
+    all_events: bool,
 }
 
 #[derive(Parser)]
@@ -2517,6 +2542,11 @@ fn job_kind(command: &Commands) -> Option<JobKind> {
         // No measured row yet: `explain` takes the table's largest (admission).
         Commands::Explain(e) => ("explain", universe(e.single_app)),
         Commands::Fingerprint(f) => ("fingerprint", universe(fingerprint_single_app(f))),
+        // ENG-253: the raise view has its own rows (measured in step 0), and
+        // `--cross-app` goes with it only (a plain `--cross-app` is refused).
+        Commands::Diff(d) if !d.entry.is_empty() || !d.entry_kind.is_empty() || d.raises => {
+            ("diff raises", universe(!d.cross_app))
+        }
         Commands::Diff(_) => ("diff", ViewUniverse::SingleApp),
         Commands::Events(e) => match &e.command {
             EventsCommands::Fanout(f) => ("events fanout", universe(f.single_app)),
@@ -3390,10 +3420,17 @@ fn plan_diff(d: DiffCli) -> Planned {
         }
     };
 
+    let raise = al_sem::engine::gate::diff::raises::RaiseArgs {
+        entries: d.entry.clone(),
+        entry_kinds: d.entry_kind.clone(),
+        raises: d.raises,
+        cross_app: d.cross_app,
+        all_events: d.all_events,
+    };
     Planned::Ready {
         reads: diff_reads(&d.old, &d.new),
         make: Box::new(move |reader, slot| {
-            let (d, version) = hold(slot, (d, driver_version()));
+            let (d, version, raise) = hold(slot, (d, driver_version(), raise));
             let opts = DiffCliOptions {
                 old_arg: &d.old,
                 new_arg: &d.new,
@@ -3405,6 +3442,7 @@ fn plan_diff(d: DiffCli) -> Planned {
                 strict: d.strict,
                 deterministic: d.deterministic,
                 driver_version: version,
+                raise: Some(raise),
             };
 
             // An input error is found before any build, and before either side
@@ -5668,6 +5706,30 @@ mod tests {
         assert_eq!(
             kind(&["--include-reads", "--single-app"]),
             Some(("digest reads", ViewUniverse::SingleApp))
+        );
+    }
+
+    /// ENG-253: the raise view has its own admission kind (step 0 measured it
+    /// above the plain diff's row), cross-app with `--cross-app`; a plain diff
+    /// keeps `diff`. Break: return `("diff", ..)` for the view -> this fails.
+    #[test]
+    fn diff_job_kind_follows_the_raise_view() {
+        let kind = |args: &[&str]| {
+            let cli =
+                Cli::try_parse_from([&["alsem", "diff", "a", "b"][..], args].concat()).unwrap();
+            job_kind(&cli.command)
+        };
+        assert_eq!(kind(&[]), Some(("diff", ViewUniverse::SingleApp)));
+        for view in [
+            &["--entry", "Send"][..],
+            &["--entry-kind", "page-action"],
+            &["--raises"],
+        ] {
+            assert_eq!(kind(view), Some(("diff raises", ViewUniverse::SingleApp)));
+        }
+        assert_eq!(
+            kind(&["--raises", "--cross-app"]),
+            Some(("diff raises", ViewUniverse::CrossApp))
         );
     }
 

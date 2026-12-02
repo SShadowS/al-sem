@@ -758,6 +758,46 @@ pub(crate) fn selector_hints(
     }
 }
 
+/// [`selector_hints`] for a side that is a snapshot file (ENG-253: `diff`'s
+/// raise view on two files), which has no model: the nearest names among
+/// the workspace app's identity rows, each `(owner display, routine name)`.
+/// No member form reaches here (refused on a file side), so a name is near
+/// by the routine name alone.
+pub(crate) fn snapshot_selector_hints<'r>(
+    rows: impl IntoIterator<Item = (String, &'r str)>,
+    selector: &str,
+) -> SelectorHints {
+    let Some((asked, _)) = asked_name(selector).filter(|(a, _)| !a.is_empty()) else {
+        return SelectorHints::default();
+    };
+    // display -> (distance, routines of that display)
+    let mut groups: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for (owner, name) in rows {
+        if let Some(d) = is_near(&asked, name) {
+            let display = crate::engine::l4::effect_query_cli::owner_qualified(&owner, name);
+            groups.entry(display).or_insert((d, 0)).1 += 1;
+        }
+    }
+    let mut near: Vec<(usize, String, usize)> = groups
+        .into_iter()
+        .map(|(display, (d, n))| (d, display, n))
+        .collect();
+    near.sort();
+    near.truncate(NEAREST_MAX);
+    SelectorHints {
+        nearest: near
+            .into_iter()
+            .map(|(distance, display, overloads)| NearName {
+                selector: display.clone(),
+                display,
+                overloads,
+                distance,
+            })
+            .collect(),
+        dependency_only: Vec::new(),
+    }
+}
+
 /// An app's name from the loaded apps' rows (`appId`, `name`), else its
 /// guid.
 pub(crate) fn app_name(apps: &[serde_json::Value], guid: &str) -> String {
