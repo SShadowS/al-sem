@@ -284,18 +284,22 @@ jobs:
           rustup target add aarch64-apple-darwin
           cargo build --profile release-ship --target aarch64-apple-darwin
 
-      - name: Create universal binary
+      - name: Create universal binaries
         run: |
-          lipo -create \
-            target/x86_64-apple-darwin/release-ship/al-call-hierarchy \
-            target/aarch64-apple-darwin/release-ship/al-call-hierarchy \
-            -output al-call-hierarchy
+          for b in al-call-hierarchy alsem; do
+            lipo -create \
+              target/x86_64-apple-darwin/release-ship/$b \
+              target/aarch64-apple-darwin/release-ship/$b \
+              -output $b
+          done
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: al-call-hierarchy-macos
-          path: al-call-hierarchy
+          path: |
+            al-call-hierarchy
+            alsem
 
   # The deploy target is a SEPARATE repo (SShadowS/al-lsp-for-agents, whose local
   # checkout is still named claude-code-lsps) and needs a
@@ -348,13 +352,12 @@ jobs:
           path: claude-code-lsps
 
       - name: Copy binaries to plugin directories
-        # The copy map mirrors the target repo's ACTUAL layout (verified 2026-07-18):
-        # al-call-hierarchy ships in exactly three places — the Windows and Linux Go
+        # The copy map mirrors the target repo's ACTUAL layout (verified 2026-12-02):
+        # al-call-hierarchy ships in four places: the Windows, Linux and macOS Go
         # wrappers plus the generic al-language-server-go plugin (Windows flavor).
-        # The repo has NO python wrapper and NO darwin plugin; the macOS universal
-        # binary is still built and kept as a workflow artifact above, but there is
-        # nowhere to deploy it until such a plugin exists. If the layout grows, add
-        # the target here — a cp to a nonexistent dir fails the job loudly by design.
+        # macOS gets the universal (x86_64 + arm64) binaries from build-macos.
+        # If the layout grows, add the target here; a cp to a nonexistent dir fails
+        # the job loudly by design.
         run: |
           set -euo pipefail
 
@@ -366,7 +369,11 @@ jobs:
           cp binaries/linux/al-call-hierarchy claude-code-lsps/al-language-server-go-linux/bin/
           chmod +x claude-code-lsps/al-language-server-go-linux/bin/al-call-hierarchy
 
-          # alsem — ships only in the two Go wrapper plugins
+          # macOS — Go wrapper (universal binaries)
+          cp binaries/macos/al-call-hierarchy binaries/macos/alsem claude-code-lsps/al-language-server-go-darwin/bin/
+          chmod +x claude-code-lsps/al-language-server-go-darwin/bin/al-call-hierarchy claude-code-lsps/al-language-server-go-darwin/bin/alsem
+
+          # alsem — ships only in the three Go wrapper plugins
           cp binaries/windows/alsem.exe claude-code-lsps/al-language-server-go-windows/bin/
           cp binaries/linux/alsem claude-code-lsps/al-language-server-go-linux/bin/
           chmod +x claude-code-lsps/al-language-server-go-linux/bin/alsem
