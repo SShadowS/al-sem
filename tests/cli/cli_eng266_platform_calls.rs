@@ -2323,8 +2323,9 @@ page 51002 "A Page"
 "#;
 
 /// The alc probe `r6c`: a `protected` `Message(a: Integer)` seen from a page over its table,
-/// called as `Message(1)`. alc compiles it clean: the protected procedure is not visible from
-/// the page, and `Message(1)` binds the builtin.
+/// called as `Message('x')` at the protected one's arity. alc compiles it clean: the protected
+/// procedure is not visible from the page, and the call binds the builtin (`Message(1)` gives
+/// AL0133 against the builtin, so it is no valid fixture).
 const R6C: &str = r#"table 50000 "A T"
 {
     fields { field(1; K; Integer) { } }
@@ -2336,7 +2337,7 @@ page 50002 "A Page"
     SourceTable = "A T";
     procedure FromPage()
     begin
-        Message(1);
+        Message('x');
     end;
 }
 "#;
