@@ -168,6 +168,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     for all 846 routines before and after, and 825 of them gained the new reasons. So on CDO the
     fix adds reasons and flips no answer: every routine on those paths was already partial, mostly
     through calls into dependency code. Peak memory 1.9 GiB (`diff`) and 2.0 GiB (`impact`).
+  - `explain` and `digest` now show the new reasons on CDO: the output gate's rendering goldens
+    (`tests/cli-output-goldens/cdo/`, two routines, the explain card and the digest summary each)
+    move one line apiece, the `analysis partial (…)` text gaining `dynamic-dispatch` (a dynamic
+    object run in a cone that was already partial). No status, verdict, count or witness moved.
+    The before-after's finding JSON cannot see this (it compares findings, fingerprints and the
+    call graph, not rendered analysis lines), which is why the output gate caught it.
 - **Tests.** `cli_coverage_holes` (one routine per hole kind, two controls): the coverage record,
   and a contract that `diff`, `prove` and impact's `analysis` agree on every routine.
   `eng283_coverage_and_the_ledger_see_the_same_holes` checks, on every r0-corpus and fixtures app,
