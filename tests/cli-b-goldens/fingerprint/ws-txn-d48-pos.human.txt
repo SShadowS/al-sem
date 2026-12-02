@@ -34,8 +34,14 @@ Codeunit "D48 Non Loop Caller"::DoSendOnce  [public-procedure]
 
 
 Codeunit "D48 File Loop"::ExportAll  [public-procedure]
-  coverage:   complete
+  coverage:   partial — unresolved-call
+              1 opaque/unresolved targets: ExportAll
+  writes:     none known reachable
+  reads:      none known reachable
+  commit:     unknown
+  publish:    none known reachable
   file:       "line"
+  no known http/storage/background/telemetry/ui capabilities — cone partial
 
   witnesses:
     write-blob file — 1 path shown

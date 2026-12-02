@@ -1452,6 +1452,11 @@ pub struct RollupTotals {
     /// assumptions stated with all of them (`AssumptionRecord::sentences`),
     /// and as `assumptionRecords` entries, one per assumption.
     pub commit_dead_sentences: Vec<String>,
+    /// What a `no observed` commit answer did not search, in the words every
+    /// other absence of the card uses ([`not_searched`]: the coverage
+    /// reasons). Filled by the caller, which holds the entry; empty prints
+    /// "calls not resolved".
+    pub commits_not_searched: String,
     pub commit_dead_records: Vec<Value>,
     /// The COMMIT site search stopped at its depth bound
     /// ([`crate::engine::l5::digest_cli::SITES_PARTIAL`]): the two counts
@@ -1713,6 +1718,11 @@ impl RollupTotals {
                 dead.join(" and ")
             ))
         };
+        let not_searched = if self.commits_not_searched.is_empty() {
+            "calls not resolved"
+        } else {
+            self.commits_not_searched.as_str()
+        };
         let commits = match self.commits {
             // r3 §7 R1: a `no` an assumption decided says so.
             "no observed" | "none" if !self.commit_dead_sentences.is_empty() => format!(
@@ -1722,7 +1732,7 @@ impl RollupTotals {
                 } else {
                     crate::engine::vocab::none_observed(
                         "the cone through every resolved call",
-                        "calls not resolved",
+                        not_searched,
                     )
                 },
                 dead_words("").unwrap_or_default()
@@ -1731,7 +1741,7 @@ impl RollupTotals {
                 "commits: {}",
                 crate::engine::vocab::none_observed(
                     "the cone through every resolved call",
-                    "calls not resolved"
+                    not_searched
                 )
             ),
             "none" => format!(
@@ -2532,6 +2542,7 @@ impl RoutineRollup {
             complete,
             crate::engine::l5::digest_cli::sites_partial(entry, "COMMIT"),
         );
+        r.totals.commits_not_searched = not_searched(entry);
         // r3 §7 R1: the one sentence and record per assumption.
         let records = crate::engine::l5::digest_cli::assumption_records(
             &entry.effects,
@@ -2632,6 +2643,7 @@ impl RoutineRollup {
             commit_dead_assumes: self.commit_dead_assumes.clone(),
             // Filled by the caller, which holds the rows.
             commit_dead_sentences: Vec::new(),
+            commits_not_searched: String::new(),
             commit_dead_records: Vec::new(),
             commit_entries,
             commit_sites_partial,

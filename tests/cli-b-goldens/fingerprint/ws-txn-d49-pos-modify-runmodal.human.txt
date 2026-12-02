@@ -1,7 +1,8 @@
 Rendering 1 root classification.
 
 Codeunit "D49 Sender"::ModifyThenRunModal  [public-procedure]
-  coverage:   partial — object-run-unresolved
+  coverage:   partial — object-run-unresolved, unresolved-call
+              1 opaque/unresolved targets: ModifyThenRunModal
   writes:     none known reachable
   reads:      TableData "11111111-0000-0000-0000-0000000d4902/table/50100"
   commit:     unknown

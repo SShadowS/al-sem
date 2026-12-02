@@ -4548,6 +4548,127 @@ mod step6_tree_tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    /// ENG-283: the coverage record and prove's ledger see the same holes, on
+    /// every `tests/r0-corpus/` and `tests/fixtures/` app dir, single-app and
+    /// cross-app. Coverage counts uncertainty edges; prove counts the call-site
+    /// rows `unresolved_cone::is_listed` keeps. So, per routine with a coverage
+    /// record:
+    /// - a listed row on a live site (not dead, #288) means `directStatus` is
+    ///   not `complete`;
+    /// - a reason `unresolved-call` or `dynamic-dispatch` (the two kinds ENG-283
+    ///   added) means one of the record's `unknownTargets` has a live listed row.
+    ///
+    /// Both rules take "dead" from the same `DeadSites` the coverage fold uses,
+    /// so they cannot catch `DeadSites` marking a live site dead (the row would
+    /// be skipped); `eng283_a_live_dynamic_run_beside_a_dead_one_stays_a_hole`
+    /// in `detector_context_288_tests.rs` guards that.
+    ///
+    /// Break: put the `is_callsite_local_kind` filter back in
+    /// `coverage_hole_reasons` -> the first rule fails on
+    /// `fixtures/coverage-holes/ws` (its routines' only holes are the two kinds).
+    #[test]
+    fn eng283_coverage_and_the_ledger_see_the_same_holes() {
+        use crate::engine::l4::capability_cone::{DeadSites, routine_to_stable_of};
+        use crate::engine::l5::unresolved_cone::is_listed;
+        use crate::program::model::program_calls::{
+            assemble_and_resolve_cross_app_program, assemble_and_resolve_workspace_program,
+        };
+        use crate::program::model::workspace::AssemblyNeeds;
+        use std::collections::HashSet;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let mut dirs: Vec<std::path::PathBuf> = ["r0-corpus", "fixtures"]
+            .iter()
+            .flat_map(|d| walkdir::WalkDir::new(root.join(d)).max_depth(3))
+            .map(|e| e.unwrap().into_path())
+            .filter(|p| p.join("app.json").is_file())
+            .collect();
+        dirs.sort();
+        let (mut models, mut listed_live, mut new_kinds, mut only_new) = (0, 0, 0, 0usize);
+        let mut failures: Vec<String> = Vec::new();
+        for dir in &dirs {
+            let where_ = dir.strip_prefix(&root).unwrap_or(dir).display().to_string();
+            let inputs = crate::program::inputs::WorkspaceInputs::read(dir, &Default::default());
+            let single =
+                assemble_and_resolve_workspace_program(&inputs, false, AssemblyNeeds::BASE);
+            let cross = assemble_and_resolve_cross_app_program(&inputs, false, AssemblyNeeds::BASE)
+                .ok()
+                .map(|r| r.resolved);
+            for (mode, m) in [("single-app", single), ("cross-app", cross)] {
+                let Some(m) = m else { continue };
+                models += 1;
+                let snap = compose_snapshot(&m);
+                let dead = DeadSites::of(&m.workspace.routines);
+                let internal_of: HashMap<String, String> = routine_to_stable_of(&m.workspace)
+                    .iter()
+                    .map(|(i, s)| (s.to_string(), i.to_string()))
+                    .collect();
+                let cov: HashMap<&str, &SnapshotCoverageRecord> = snap
+                    .coverage
+                    .iter()
+                    .map(|c| (c.subject.as_str(), c))
+                    .collect();
+                // Routines with a LIVE listed row: both rules read live rows only.
+                let mut has_listed: HashSet<&str> = HashSet::new();
+                for row in snap.callsite_resolutions.iter().filter(|r| is_listed(r)) {
+                    let live = internal_of
+                        .get(&row.from)
+                        .is_none_or(|i| !dead.contains(i, Some(row.callsite_id.as_str())));
+                    if live {
+                        has_listed.insert(row.from.as_str());
+                    }
+                    let Some(c) = cov.get(row.from.as_str()) else {
+                        continue;
+                    };
+                    if live {
+                        listed_live += 1;
+                        only_new += usize::from(
+                            !c.reasons.is_empty()
+                                && c.reasons.iter().all(|r| {
+                                    &**r == "unresolved-call" || &**r == "dynamic-dispatch"
+                                }),
+                        );
+                        if &*c.direct_status == "complete" {
+                            failures.push(format!(
+                                "{where_} ({mode}): {} has a listed {} row at {} ({}) but \
+                                 directStatus complete",
+                                row.from, row.status, row.callsite_id, row.callee_display
+                            ));
+                        }
+                    }
+                }
+                for c in snap.coverage.iter() {
+                    let added = c
+                        .reasons
+                        .iter()
+                        .any(|r| &**r == "unresolved-call" || &**r == "dynamic-dispatch");
+                    // `reasons` is the cone's set; the routines with a hole of
+                    // their own are `unknownTargets`.
+                    if added {
+                        new_kinds += 1;
+                        if !c.unknown_targets.iter().any(|t| has_listed.contains(&**t)) {
+                            failures.push(format!(
+                                "{where_} ({mode}): {} has reasons {:?} but no listed row",
+                                c.subject, c.reasons
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        // The rules first, so a break reports them, not a precondition.
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+        assert!(models > 100, "precondition: {models} models composed");
+        assert!(listed_live > 0, "precondition: some live listed rows");
+        assert!(new_kinds > 0, "precondition: a routine with a new reason");
+        // The population the first rule discriminates on: a listed row whose
+        // routine's only holes are the ENG-283 kinds (`tests/fixtures/
+        // coverage-holes`). Every other such routine was `partial` already.
+        assert!(
+            only_new > 0,
+            "precondition: a routine with only ENG-283 holes"
+        );
+    }
+
     /// T6 (R6-4, spec §4.5): a hand-stated cone edge `R → A` at `csX`, a call
     /// site absent from `R`'s `call_sites`, carrying a pd link (R's state
     /// reached from A's seed across it). `derive_typed_edges` keeps no row for

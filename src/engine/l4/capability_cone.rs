@@ -5129,10 +5129,19 @@ pub(crate) fn capability_fact_sort_key(f: &PCapabilityFact) -> String {
     .join("|")
 }
 
-/// Per-routine coverage reasons from call-site-local uncertainty (#160 steps 3
-/// and 5): the kind of every uncertainty edge whose kind
-/// [`is_callsite_local_kind`](super::db_effect_solver::is_callsite_local_kind)
-/// selects, keyed by the edge's `from`. The reason text is the kind text.
+/// Per-routine coverage reasons from call-site uncertainty (#160 steps 3 and 5;
+/// ENG-283): the kind of EVERY uncertainty edge, keyed by the edge's `from`.
+/// The reason text is the kind text.
+///
+/// ENG-283: every kind the combined graph emits is a hole (none of them means
+/// "resolved"), so there is no kind filter, and a kind added later is a hole by
+/// default. Until ENG-283 this read
+/// [`is_callsite_local_kind`](super::db_effect_solver::is_callsite_local_kind),
+/// the solver's list of kinds it keeps on their own routine, so an
+/// `unresolved-call` or a `dynamic-dispatch` that is no object run left the
+/// cone `complete`: `diff` said `capability-lost` and the detectors' `presence()`
+/// said `No` where `prove` said unknown. The solver keeps that list for its own
+/// question; the cone (not the solver) carries a hole up to every caller.
 ///
 /// Every coverage producer calls it once over its edges, with
 /// `DeadSites::of(&ws.routines)`, and folds each row with
@@ -5145,33 +5154,23 @@ pub(crate) fn capability_fact_sort_key(f: &PCapabilityFact) -> String {
 /// [`direct_facts_for_routine`]. The site is [`site_of`] (as in the cone); an
 /// edge with neither a call site nor an operation is kept.
 ///
-/// A routine's own edges are its whole contribution, because the L4 solve never
-/// moves these kinds from a callee to a caller or between SCC members:
-/// - a base summary never carries them:
-///   `summary_runner::base_intraprocedural_summary` emits only `opaque-body` or
-///   `parse-incomplete`;
-/// - `db_effect_solver::solve_side_facts` calls `fold_shared` (the set an SCC
-///   shares and its callers inherit) only under `if
-///   !is_callsite_local_kind(&u.kind)`, both for a member's base uncertainties
-///   and for its uncertainty edges; the kinds selected here go only to the
-///   member's own list (`own`, kept per member in `own_by_member`), and each
-///   member takes back only its own list (`own_by_member.remove(&m_ix)`).
+/// A routine's own edges are its whole contribution: the cone roll-up
+/// ([`coverage_cone_for_scc`]) carries each member's reasons to every caller,
+/// so nothing is read from the L4 solve's shared uncertainty sets.
 ///
 /// A `from` with no coverage row may get a key; readers look up row ids only.
 /// The map borrows from `edges`.
-pub(crate) fn callsite_local_coverage_reasons<'e>(
+pub(crate) fn coverage_hole_reasons<'e>(
     edges: impl IntoIterator<Item = &'e UncertaintyEdge>,
     dead: &DeadSites<'_>,
 ) -> HashMap<&'e str, BTreeSet<&'e str>> {
     let mut out: HashMap<&str, BTreeSet<&str>> = HashMap::new();
     for ue in edges {
         let kind = ue.uncertainty.kind.as_str();
-        if super::db_effect_solver::is_callsite_local_kind(kind)
-            && !dead.contains(
-                &ue.from,
-                site_of(&ue.uncertainty.callsite_id, &ue.uncertainty.operation_id),
-            )
-        {
+        if !dead.contains(
+            &ue.from,
+            site_of(&ue.uncertainty.callsite_id, &ue.uncertainty.operation_id),
+        ) {
             out.entry(ue.from.as_str()).or_default().insert(kind);
         }
     }
@@ -5192,12 +5191,19 @@ impl<'a> DeadSites<'a> {
     pub(crate) fn of(routines: &'a [ModelRoutine]) -> Self {
         // Built once per producer and once in d35; the span shows its cost.
         let _span = crate::engine::perf_trace::span("cone", "dead_sites");
-        // A row's call and operation sites with their control context.
+        // A row's call and operation sites with their control context. A call
+        // site counts under its own id AND its operation id: the combined graph
+        // keys a call's `dynamic-dispatch` uncertainty by the operation id
+        // (ENG-283: that kind became a coverage hole, so a dead dynamic run
+        // must be found by it).
         fn sites(r: &ModelRoutine) -> impl Iterator<Item = (&str, Option<&str>)> {
             let calls = r.call_sites.iter();
             let ops = r.operation_sites.iter();
             calls
-                .map(|cs| (cs.id.as_str(), cs.control_context.as_deref()))
+                .flat_map(|cs| {
+                    let cc = cs.control_context.as_deref();
+                    [(cs.id.as_str(), cc), (cs.operation_id.as_str(), cc)]
+                })
                 .chain(ops.map(|op| (op.id.as_str(), op.control_context.as_deref())))
         }
         // The candidates: every site a row believes dead.
@@ -5240,7 +5246,7 @@ pub(crate) fn site_of<'e>(
 }
 
 /// Fold a routine's call-site-local coverage reasons (`extra`, from
-/// [`callsite_local_coverage_reasons`], which has already left out dead sites)
+/// [`coverage_hole_reasons`], which has already left out dead sites)
 /// into its direct coverage. A reason that
 /// is new implies incomplete resolution, so `complete` drops to `partial` and
 /// the reasons come back sorted; with nothing new, both come back unchanged.
@@ -5644,7 +5650,7 @@ pub(crate) fn cross_app_base_of(
     let empty_pub: Vec<&EventSymbol> = Vec::new();
     // #160 step 5: the one coverage fold, both uncertainty halves.
     let uncertainty_reasons =
-        callsite_local_coverage_reasons(rel.uncertainty_all(), &DeadSites::of(&ws.routines));
+        coverage_hole_reasons(rel.uncertainty_all(), &DeadSites::of(&ws.routines));
     for r in &ws.routines {
         let mut leaf = None;
         if dep_routine_ids.contains(&r.id) && r.body_available {
@@ -6105,7 +6111,7 @@ pub fn project_r3a3(resolved: &Model) -> R3a3Projection {
     // forwards the reason (+ adds the routine to unknownTargets). Source-only
     // `interfaceImplsKnowledgePartial` is false, so the
     // `interface-impls-unknown-in-deps` add-on never fires.
-    let uncertainty_reasons = callsite_local_coverage_reasons(&graph.uncertainty_edges, &dead);
+    let uncertainty_reasons = coverage_hole_reasons(&graph.uncertainty_edges, &dead);
 
     // Per-routine direct facts (full) + direct coverage + the dedup-keyed map.
     // #160 step 11b §4.6: R2c, per row, then the projection: a collided id's
@@ -6360,7 +6366,7 @@ pub fn build_r3a3_source_only_base_over(resolved: &Model, graph: CombinedGraph) 
     // Per-routine UNCERTAINTY-DERIVED coverage reasons: a scan of `graph`'s
     // uncertainty edges, no L4 solve (#160 step 3).
     let uncertainty_reasons =
-        callsite_local_coverage_reasons(&graph.uncertainty_edges, &DeadSites::of(&ws.routines));
+        coverage_hole_reasons(&graph.uncertainty_edges, &DeadSites::of(&ws.routines));
 
     // Per-routine direct facts (full) + uncertainty-folded direct coverage.
     // #160 step 11b §4.6: R2c, per row, then the projection (full-value union;
@@ -7978,7 +7984,7 @@ mod step4_tests {
 }
 
 /// #160 steps 3 and 5: the coverage reasons come from a scan of uncertainty
-/// edges ([`callsite_local_coverage_reasons`]), with no L4 solve; the snapshot
+/// edges ([`coverage_hole_reasons`]), with no L4 solve; the snapshot
 /// base folds it into direct coverage and prints no roles-cap line. The other
 /// producers' folds are pinned in `detector_context_step5_tests`.
 #[cfg(test)]
@@ -8146,11 +8152,11 @@ codeunit 50111 "Cell Calls"
 }
 "#;
 
-    /// The four kinds the fold maps, written out (not read from the classifier).
-    /// A deliberate hand-stated copy of `is_callsite_local_kind`'s list: the
-    /// test's expectation must not come from the code under test.
-    /// (The fifth, `unreadable-event-subscriber`, has no fixture site here: it
-    /// is produced at a publisher, and tests/cli's B2 tests pin it.)
+    /// The four kinds [`CELLS_SRC`]'s routines make, written out (not read from
+    /// the code). Since ENG-283 the fold maps every kind; these four are the
+    /// ones this fixture has sites for. (`unreadable-event-subscriber` is
+    /// produced at a publisher, and tests/cli's B2 tests pin it; the two kinds
+    /// ENG-283 added are pinned by `coverage_holes_tests`.)
     const KINDS: [&str; 4] = [
         "ambiguous-overload",
         "external-target",
@@ -8175,7 +8181,8 @@ codeunit 50111 "Cell Calls"
         // 72: + `table-events-lookalike/{ws,dep}` (ENG-167 sol r9, 2026-11-26).
         // 74: + `declared-refs/ws`, `declared-refs/ws-niw` (ENG-163, 2026-11-24).
         // 79: + `test-universe-events/{Prod,Dep,ProdTest,ProdTest2,ProdTest3}` (ENG-255, 2026-12-02).
-        ("fixtures", 79),
+        // 80: + `coverage-holes/ws` (ENG-283, 2026-12-02).
+        ("fixtures", 80),
         ("r3a4-fixtures", 1),
         ("r3a5-fixtures", 1),
         ("r2-5b-fixtures", 1),
@@ -8196,9 +8203,11 @@ codeunit 50111 "Cell Calls"
     /// A3.7: the scan against a hand-built graph. `A` carries all six kinds
     /// the builder emits (`member-not-found` at two call sites), `B` one
     /// `external-target`, and an id that is no workspace routine one
-    /// `ambiguous-overload`. The expected map is written literally.
+    /// `ambiguous-overload`. The expected map is written literally. ENG-283:
+    /// `dynamic-dispatch` and `unresolved-call` are holes too (until then this
+    /// test pinned them as NOT reasons, the defect).
     #[test]
-    fn callsite_local_scan_hand_stated() {
+    fn coverage_hole_scan_hand_stated() {
         let ue = |from: &str, kind: &str, cs: &str| UncertaintyEdge {
             from: from.to_string(),
             uncertainty: Uncertainty {
@@ -8236,16 +8245,18 @@ codeunit 50111 "Cell Calls"
                 "A".to_string(),
                 set(&[
                     "ambiguous-overload",
+                    "dynamic-dispatch",
                     "external-target",
                     "interface-open-world",
                     "member-not-found",
+                    "unresolved-call",
                 ]),
             ),
             ("B".to_string(), set(&["external-target"])),
             ("Orphan".to_string(), set(&["ambiguous-overload"])),
         ]);
         assert_eq!(
-            owned(callsite_local_coverage_reasons(
+            owned(coverage_hole_reasons(
                 &graph.uncertainty_edges,
                 &DeadSites::default()
             )),

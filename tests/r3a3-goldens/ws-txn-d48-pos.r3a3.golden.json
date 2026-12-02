@@ -14,15 +14,15 @@
 					},
 					"witnessCallsiteId": "11111111-0000-0000-0000-00000000d480:Codeunit:50000#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16/cs0",
 					"extra": {
-						"kind": "http",
-						"method": "Send",
 						"bodyArgSource": {
-							"kind": "constant-var",
-							"varName": "req",
 							"initializer": {
 								"kind": "unknown"
-							}
-						}
+							},
+							"kind": "constant-var",
+							"varName": "req"
+						},
+						"kind": "http",
+						"method": "Send"
 					}
 				}
 			],
@@ -50,15 +50,15 @@
 					},
 					"witnessCallsiteId": "11111111-0000-0000-0000-00000000d480:Codeunit:50001#341ea40393c719987aa24f563f883e09ab6132174f4ef8275f8d997ecbf8650e/cs0",
 					"extra": {
-						"kind": "http",
-						"method": "Send",
 						"bodyArgSource": {
-							"kind": "constant-var",
-							"varName": "req",
 							"initializer": {
 								"kind": "unknown"
-							}
-						}
+							},
+							"kind": "constant-var",
+							"varName": "req"
+						},
+						"kind": "http",
+						"method": "Send"
 					}
 				}
 			],
@@ -85,15 +85,15 @@
 					},
 					"witnessCallsiteId": "11111111-0000-0000-0000-00000000d480:Codeunit:50001#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16/cs0",
 					"extra": {
-						"kind": "http",
-						"method": "Send",
 						"bodyArgSource": {
-							"kind": "constant-var",
-							"varName": "req",
 							"initializer": {
 								"kind": "unknown"
-							}
-						}
+							},
+							"kind": "constant-var",
+							"varName": "req"
+						},
+						"kind": "http",
+						"method": "Send"
 					}
 				}
 			],
@@ -120,15 +120,15 @@
 					},
 					"witnessCallsiteId": "11111111-0000-0000-0000-00000000d480:Codeunit:50002#197d34c68565ddcb1cc7fa6474f1b19b163362119fb2dcd8b8eaff37d3af2ce9/cs0",
 					"extra": {
-						"kind": "http",
-						"method": "Send",
 						"bodyArgSource": {
-							"kind": "constant-var",
-							"varName": "req",
 							"initializer": {
 								"kind": "unknown"
-							}
-						}
+							},
+							"kind": "constant-var",
+							"varName": "req"
+						},
+						"kind": "http",
+						"method": "Send"
 					}
 				}
 			],
@@ -159,10 +159,12 @@
 			"capabilityFactsInherited": [],
 			"coverage": {
 				"subject": "11111111-0000-0000-0000-00000000d480:Codeunit:50003#c430e2d2f95fd1b5c0bbbf663dc9783e81063456de7781a8cca3c89ebb6c015d",
-				"directStatus": "complete",
-				"inheritedStatus": "complete",
-				"reasons": [],
-				"unknownTargets": []
+				"directStatus": "partial",
+				"inheritedStatus": "partial",
+				"reasons": ["unresolved-call"],
+				"unknownTargets": [
+					"11111111-0000-0000-0000-00000000d480:Codeunit:50003#c430e2d2f95fd1b5c0bbbf663dc9783e81063456de7781a8cca3c89ebb6c015d"
+				]
 			}
 		}
 	]

@@ -25,7 +25,7 @@
 		"routinesWithInheritedFacts": 145,
 		"factsWithMoreThan1HopWitness": 248,
 		"equalDistanceTies": 5,
-		"coveragesWithNonTrivialInheritedStatus": 36,
+		"coveragesWithNonTrivialInheritedStatus": 44,
 		"provenanceDistribution": {
 			"direct": 866,
 			"inherited": 322
@@ -61,13 +61,13 @@
 			"self": 866
 		},
 		"directStatusDistribution": {
-			"complete": 577,
-			"partial": 20,
+			"complete": 560,
+			"partial": 37,
 			"unknown": 1
 		},
 		"inheritedStatusDistribution": {
-			"complete": 562,
-			"partial": 36
+			"complete": 554,
+			"partial": 44
 		}
 	},
 	"fixtures": [

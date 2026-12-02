@@ -66,6 +66,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the label table; the stamp retry, a new raiser after a retry, a raiser not in a universe), and one MCP byte
   contract case. Each correctness guard has a red proof (`/work/.al-sem/engine-notes/eng255/red-proofs.md`).
 
+### Fixed (ENG-283: an unresolved call or a dynamic call leaves a routine's coverage incomplete)
+
+- **The defect.** A routine's coverage record (`inheritedStatus`, read by `diff`, the detectors'
+  `presence()`, `policy check`, digest, explain, query and impact) stayed `complete` when its cone
+  held an unresolved call (`NoSuchProc();`) or a dynamic call that is no object run (a method call
+  on a `Variant`). The coverage fold chose its reasons with `is_callsite_local_kind`, the solver's
+  list of the kinds it keeps off a caller, and these two kinds are not on it. So `alsem diff` said
+  `capability-lost` (a definite loss), and a detector's `presence()` said `No`, where `prove` said
+  `unknown`. Found by Fable's ENG-253 design review.
+- **The fix.** One rule: every live uncertainty edge out of a routine is a hole in its coverage
+  (`capability_cone::coverage_hole_reasons`, renamed from `callsite_local_coverage_reasons`; every
+  coverage producer calls it). There is no kind filter, so a kind added later is a hole too. Dead
+  sites (#288) still add nothing: `DeadSites` now also counts a call site under its operation id,
+  because the combined graph keys a call's `dynamic-dispatch` uncertainty by that id (without it a
+  dead `Codeunit.Run(Id)` became a hole; `c1_dead_object_run_is_no_gap` caught it).
+  `is_callsite_local_kind` keeps its own job, the solver's; its doc
+  now says coverage does not read it. The cone already carries a hole up to every caller.
+- **What moves.** A routine whose cone holds such a call reads `partial`, with the reason
+  `unresolved-call` or `dynamic-dispatch`, and is named in `unknownTargets`. A dynamic object run
+  (`Codeunit.Run(Id)`) gains `dynamic-dispatch` beside `object-run-unresolved`, and its routine is
+  now named in `unknownTargets` (it was not before). Through `presence()`, an absent effect in such a
+  cone is `unknown`, not `no`: digest and explain print "none observed (… not searched:
+  unresolved-call)" where they printed "no (every candidate decided)", fingerprint's rollup
+  `presence` reads `unknown`, a commit's `transactionContext` past such a call reads `unknown`, and
+  d35's root cause names the routine with the hole. **d35 can now report a subscriber whose only
+  hole is an unresolved call or a dynamic call** (a new finding, not only a reworded one), and it
+  names that call's site: its site list read the same kinds as the coverage record used to
+  (`is_callsite_local_kind`) and now reads every kind, finding a `dynamic-dispatch` site by the
+  call's operation id. The digest card's commit line names the same coverage reasons as the
+  card's other absences ("not searched: unresolved-call", where it said "calls not resolved"
+  beside them). `prove`'s answers do not move: its own list of
+  unresolved call sites already counted these calls. Golden files moved only in those ways (r3a3,
+  cli-b digest/fingerprint/snapshot, cli-output digest/explain/impact, the r5b split record, the
+  `coverage_rollup_partial` r3a3 vector, edited by hand with its reason; the r3a3 manifest's corpus
+  counts: partial inherited coverage 36 → 44, partial direct coverage 20 → 37 of 598 routines; d35's
+  V7 root cause, evidence note and fix hint). No fingerprint key formula
+  changed: this is not a fingerprint release.
+- **CDO** (pinned baseline `bc3ccb18`, `cdo-before-after 79c5af1c6 → 208d4b126`, release-fast, the
+  final engine head with the d35 site-loop change; the same numbers as the earlier runs on
+  `82318e95c → 0cb472782` and `→ 1041400ad`):
+  - `alsem analyze` (cross-app, the default): 2138 findings at `--scope primary` and 31244 at
+    `--scope all` on both sides; no fingerprint added or removed, no detector moved, and no field of
+    any finding changed under its fingerprint (compared finding by finding). The call graph did not
+    move (unknown 0).
+  - The single-app snapshot's coverage records (5479 routines): `directStatus` partial 419 → 482,
+    `inheritedStatus` partial 2809 → 2812, and 1203 records gained `unresolved-call` or
+    `dynamic-dispatch` (almost all were partial already). The call-site ledger is identical.
+  - Plain `diff` and `impact` on a copy of the baseline with three raise calls removed, single-app,
+    both binaries: all 1641 publish findings are `capability-lost-under-coverage` before and after
+    (the same findings, coverage `partial` on both sides); impact's `analysis.status` is `partial`
+    for all 846 routines before and after, and 825 of them gained the new reasons. On this path
+    set every routine was already partial (single-app: every call into dependency code is a hole),
+    so it shows no flip and could not show one; the flips are pinned by the fixture tests, not by
+    this measurement. Peak memory 1.9 GiB (`diff`) and 2.0 GiB (`impact`).
+  - `explain` and `digest` now show the new reasons on CDO: the output gate's rendering goldens
+    (`tests/cli-output-goldens/cdo/`, two routines, the explain card and the digest summary each)
+    move one line apiece, the `analysis partial (…)` text gaining `dynamic-dispatch` (a dynamic
+    object run in a cone that was already partial). No status, verdict, count or witness moved.
+    The before-after's finding JSON cannot see this (it compares findings, fingerprints and the
+    call graph, not rendered analysis lines), which is why the output gate caught it.
+- **Tests.** `cli_coverage_holes` (one routine per hole kind, two controls): the coverage record,
+  and a contract that `diff`, `prove` and impact's `analysis` agree on every routine.
+  `eng283_coverage_and_the_ledger_see_the_same_holes` checks, on every r0-corpus and fixtures app,
+  single-app and cross-app, that prove's ledger and the coverage record see the same holes both
+  ways; the new fixture `tests/fixtures/coverage-holes/ws` holds routines whose only holes are the
+  two kinds (without it no corpus routine would show the rule). Red proof: the old filter back fails
+  all four tests (the scan test, the invariant on several fixture dirs, both cli tests). Two more
+  tests for the review fixes: `eng283_d35_names_an_unresolved_call_site` (a subscriber whose only
+  hole is an unresolved call is `partial` and d35 names that call's site) and
+  `eng283_a_live_dynamic_run_beside_a_dead_one_stays_a_hole`. Red proofs: with
+  `is_callsite_local_kind` put back in d35's site loop, both `eng283_d35_names_an_unresolved_call_site`
+  and `own_sites_source_order_dedup_and_more` fail (the site is not named); with
+  `DeadSites::contains` answering "dead" for every site of a routine that has one dead site, the
+  live-beside-dead test fails on its assertion (the live run is dropped and the routine reads
+  `complete`). Both reverted, green.
+
+### Changed (ENG-283: `policy check --coverage-policy fail-closed` can fail where it passed)
+
+- `policy check` gates on the same coverage status. A rule with `requireCoverage: complete` now
+  skips a routine whose cone holds an unresolved call or a dynamic call, and under
+  `fail-closed` reports it, so a CI run that passed can now fail. It passed before because the
+  status was wrong: the engine could not rule the effect in or out.
+
 ## [3.1.0] - 2026-12-02
 
 ### Highlights

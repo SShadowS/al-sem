@@ -27,3 +27,7 @@ Re-mints:
   `e194b1829f6675cf/3548…1247/rv/cust` → `11111111-0000-0000-0000-0000000000aa/Codeunit/70000/grv/cust`.
   The json diff is that one value and nothing else; the cbor shrank by the 29 bytes the shorter id
   saves. The dd records did not move.
+- 2026-12-02 (ENG-283): full-snapshot.r5b.cross-app.{json,cbor}. Every uncertainty kind is now a
+  coverage hole, so the coverage record of codeunit 70002's routine (already `partial`) gains the
+  reason `unresolved-call`. The json diff is that one added array element and nothing else; the
+  cbor grew by its 16 bytes. The dd records did not move.

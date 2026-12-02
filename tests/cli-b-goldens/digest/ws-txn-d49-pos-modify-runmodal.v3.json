@@ -83,7 +83,8 @@
           ],
           "limits": [],
           "reasons": [
-            "object-run-unresolved"
+            "object-run-unresolved",
+            "unresolved-call"
           ],
           "status": "partial"
         },
@@ -254,7 +255,8 @@
         ],
         "limits": [],
         "reasons": [
-          "object-run-unresolved"
+          "object-run-unresolved",
+          "unresolved-call"
         ],
         "scope": "dependency code: none reached; no lock facts; dependencies: 0 apps",
         "universe": "cross-app"

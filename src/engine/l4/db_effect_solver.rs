@@ -854,11 +854,12 @@ pub fn reconstruct_via(
 /// uncertainty-edges ever produce these kinds, so a future producer is still
 /// filtered correctly on the inherited side without touching this function.
 ///
-/// The same list also defines the coverage-reason kinds (#160 step 3):
-/// `capability_cone::callsite_local_coverage_reasons` maps exactly these kinds
-/// to reasons. Until step 3 the solver's filter and the coverage fold's `match`
-/// were two equal lists; they are now one on purpose (epic §6), so adding a
-/// kind here also adds a coverage reason.
+/// Coverage does NOT read this list (ENG-283). From #160 step 3 it also chose
+/// the coverage reasons, which left an `unresolved-call` or a non-object-run
+/// `dynamic-dispatch` cone `complete`. The two questions differ: this list says
+/// which kinds the SOLVER keeps off a caller; for coverage every uncertainty
+/// kind is a hole (`capability_cone::coverage_hole_reasons`), and the cone, not
+/// the solver, carries it to the callers.
 pub(crate) fn is_callsite_local_kind(kind: &str) -> bool {
     matches!(
         kind,

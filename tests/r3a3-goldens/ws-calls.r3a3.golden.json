@@ -38,10 +38,12 @@
 			"capabilityFactsInherited": [],
 			"coverage": {
 				"subject": "66666666-6666-6666-6666-666666666666:Codeunit:51001#2388ba19c706d95b691743392f37735faff9c5ed44ba8f6b2520b4bd3f584ef4",
-				"directStatus": "complete",
+				"directStatus": "partial",
 				"inheritedStatus": "partial",
-				"reasons": ["object-run-unresolved"],
-				"unknownTargets": []
+				"reasons": ["dynamic-dispatch", "object-run-unresolved"],
+				"unknownTargets": [
+					"66666666-6666-6666-6666-666666666666:Codeunit:51001#2388ba19c706d95b691743392f37735faff9c5ed44ba8f6b2520b4bd3f584ef4"
+				]
 			}
 		},
 		{
