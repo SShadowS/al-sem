@@ -1105,6 +1105,29 @@ fn access_exclusion_reason(
         })
 }
 
+/// ENG-266: the reasons [`access_exclusion_reason`] gives. A candidate set aside for one
+/// of them never takes the call (alc 18.0.41 binds it to the builtin), so its scope
+/// counts as searched; any other reason (`IndexIntegrationGap`: a visible candidate
+/// that failed to resolve) leaves the scope unsearched.
+pub(crate) fn is_access_exclusion(reason: UnknownReason) -> bool {
+    matches!(
+        reason,
+        UnknownReason::LocalNotVisible
+            | UnknownReason::InternalNotVisible
+            | UnknownReason::ProtectedNotVisible
+    )
+}
+
+/// A bare call's candidate was set aside for `excluded` (the extension-base and the
+/// table-scope steps of [`resolve_bare_with_args`]): keep it as the decline reason, and
+/// clear `scope_complete` unless access set it aside ([`is_access_exclusion`]).
+fn note_excluded(excluded: UnknownReason, reason: &mut UnknownReason, scope_complete: &mut bool) {
+    *reason = excluded;
+    if !is_access_exclusion(excluded) {
+        *scope_complete = false;
+    }
+}
+
 /// The outcome of a [`resolve_in_extendable_scope`] search (Table/Page/Report,
 /// via [`resolve_in_table_scope`]/[`resolve_in_page_scope`]/
 /// [`resolve_in_report_scope`]) — sufficient for the caller to know not just
@@ -1737,7 +1760,7 @@ fn is_proven_never_bare_call(name_lc: &str) -> bool {
 
 /// A Page that declares no `SourceTable`, or a PageExtension where neither it
 /// nor its (resolved) base page declares one: no implicit Rec exists (S9.0e).
-fn page_has_no_source_table(
+pub(crate) fn page_has_no_source_table(
     from_object: &ObjectNode,
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
@@ -1957,9 +1980,15 @@ fn resolve_in_extension_base(
 /// `scope_complete` (ENG-80, spec §4.1 rule 3): cleared when a scope before the
 /// catalog could not be searched in full, so a `Catalog` route then does NOT prove
 /// the builtin runs: the call sits inside a `with` (its frame's record may declare
-/// the name), the extension base is not resolved or is symbol-only, or the
-/// implicit-`Rec` table is out of closure, access-excluded or symbol-only (a
-/// symbol-only object's symbols may not list an internal procedure).
+/// the name), the extension base is not resolved, the implicit-`Rec` table is out
+/// of closure, or a candidate was set aside for a reason other than access.
+///
+/// ENG-266: a symbol-only base or table counts as searched. Its symbols omit only
+/// `local` procedures, and a base's `local` procedure never takes a bare call from
+/// an extension or a page over it (alc 18.0.41: the call binds to the builtin).
+/// For the same reason a candidate excluded by `local`/`internal`/`protected`
+/// access ([`is_access_exclusion`]) counts as searched: the search goes on to the
+/// catalog, as alc's does.
 #[allow(clippy::too_many_arguments)] // 7 pre-existing params + `args` (Task 2, argtype-dispatch-and-page-catalog plan) + `report_rec_table` + `scope_complete`.
 pub(crate) fn resolve_bare_with_args(
     from_object: &ObjectNode,
@@ -1975,25 +2004,21 @@ pub(crate) fn resolve_bare_with_args(
     scope_complete: &mut bool,
 ) -> (DispatchShape, Vec<Route>) {
     *scope_complete = with_state == WithState::NoWithProven;
-    // ENG-81: only the `Error` rule's names read `scope_complete` (`full::BareVerdict`), so
-    // only they pay for its scope checks; every other bare call skips them (each was a
-    // recorded index query per call site in a session).
+    // ENG-81: only the names a reader asks the verdict of (`full::BARE_VERDICT_NAMES`) read
+    // `scope_complete` (`full::PlatformVerdict`), so only they pay for its scope checks; every
+    // other bare call skips them (each was a recorded index query per call site in a session).
     let wants_scope = crate::program::resolve::full::BARE_VERDICT_NAMES.contains(&name_lc);
-    if wants_scope && let Some(base_kind) = extension_base_kind(from_object.id.kind) {
-        let base = from_object
+    if wants_scope
+        && let Some(base_kind) = extension_base_kind(from_object.id.kind)
+        && from_object
             .extends_target
             .as_deref()
-            .and_then(|t| graph.resolve_object(from_object.id.app, base_kind, t));
-        // A table base also reaches its other extensions' procedures (`table_code_not_loaded`).
-        if base.is_none_or(|b| {
-            if b.id.kind == ObjectKind::Table {
-                crate::program::resolve::full::table_code_not_loaded(b, graph, index)
-            } else {
-                b.tier == crate::snapshot::identity::TrustTier::SymbolOnly
-            }
-        }) {
-            *scope_complete = false;
-        }
+            .and_then(|t| graph.resolve_object(from_object.id.app, base_kind, t))
+            .is_none()
+    {
+        // ENG-266: only an unresolved base is unsearched; a symbol-only one lists every
+        // member a bare call from here can bind to.
+        *scope_complete = false;
     }
     // 1. Own object.
     if let Some((shape, routes)) = resolve_in_object(
@@ -2043,10 +2068,7 @@ pub(crate) fn resolve_bare_with_args(
         build,
     ) {
         ExtensionBase::Resolved(shape, routes) => return (shape, routes),
-        ExtensionBase::Excluded(r) => {
-            reason = r;
-            *scope_complete = false;
-        }
+        ExtensionBase::Excluded(r) => note_excluded(r, &mut reason, scope_complete),
         ExtensionBase::Miss => {}
     }
 
@@ -2089,15 +2111,8 @@ pub(crate) fn resolve_bare_with_args(
                 implicit_rec_table_id(from_object, graph, index)
             };
             if let Some(table_id) = table_id {
-                // The table or any of its extensions symbol-only: its symbols may
-                // not list an internal procedure (ENG-80 review F2).
-                if wants_scope
-                    && graph.object(&table_id).is_none_or(|t| {
-                        crate::program::resolve::full::table_code_not_loaded(t, graph, index)
-                    })
-                {
-                    *scope_complete = false;
-                }
+                // ENG-266: a symbol-only table (or extension of it) counts as searched;
+                // its symbols omit only `local` procedures, which never take this call.
                 // (3) Visibility-scoped table ∪ extensions search (Task 2):
                 // `NotVisible` falls through to Step 4/5 (tagging WHY when a
                 // candidate existed but was access-excluded); `Resolved` is a
@@ -2140,8 +2155,7 @@ pub(crate) fn resolve_bare_with_args(
                     }
                     TableScopeOutcome::NotVisible { access_excluded } => {
                         if let Some(r) = access_excluded {
-                            reason = r;
-                            *scope_complete = false;
+                            note_excluded(r, &mut reason, scope_complete);
                         }
                     }
                 }
@@ -4446,6 +4460,45 @@ mod tests {
             None,
             "Codeunit still has no instance-builtin catalog"
         );
+    }
+
+    /// ENG-266 row L1: only the three access reasons count as searched. A candidate set
+    /// aside as `IndexIntegrationGap` (`TableScopeOutcome::NotVisible { access_excluded:
+    /// Some(IndexIntegrationGap) }`: a visible candidate that then failed to resolve) most
+    /// likely takes the call, so the scope stays unsearched.
+    ///
+    /// Red proof: make `is_access_exclusion` return `true` for every reason; the
+    /// `IndexIntegrationGap` assertion fails.
+    #[test]
+    fn only_access_exclusions_count_as_searched() {
+        let outcome = TableScopeOutcome::NotVisible {
+            access_excluded: Some(UnknownReason::IndexIntegrationGap),
+        };
+        let TableScopeOutcome::NotVisible {
+            access_excluded: Some(excluded),
+        } = outcome
+        else {
+            unreachable!("built above");
+        };
+        let mut reason = UnknownReason::MemberNotFound;
+        let mut scope_complete = true;
+        note_excluded(excluded, &mut reason, &mut scope_complete);
+        assert!(
+            !scope_complete,
+            "an IndexIntegrationGap candidate leaves the scope unsearched"
+        );
+        assert_eq!(reason, UnknownReason::IndexIntegrationGap);
+        for access in [
+            UnknownReason::LocalNotVisible,
+            UnknownReason::InternalNotVisible,
+            UnknownReason::ProtectedNotVisible,
+        ] {
+            let mut reason = UnknownReason::MemberNotFound;
+            let mut scope_complete = true;
+            note_excluded(access, &mut reason, &mut scope_complete);
+            assert!(scope_complete, "{access:?} counts as searched");
+            assert_eq!(reason, access);
+        }
     }
     use super::*;
 

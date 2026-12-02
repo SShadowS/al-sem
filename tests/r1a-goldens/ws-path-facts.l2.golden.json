@@ -552,14 +552,6 @@
           }
         },
         {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "a304a1a8262ec4b0/97090a643b878ac03ec9a0c0f059aa86c341d462ecd6bfa0ad3f4fd1b0f411ed/cs0"
-        },
-        {
           "op": "error-implicit",
           "resourceKind": "error",
           "confidence": "static",
@@ -1421,16 +1413,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "a304a1a8262ec4b0/280e8b5d1286b4f1bde88671b6d598fb22067d6961f10b70db3538e625a1591a/cs0"
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []
@@ -2325,16 +2308,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "a304a1a8262ec4b0/b133085cd6d7f488b9b5e71cb1cedddfd3a4d1470b1ee599d4de97cdba0c0520/cs0"
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []

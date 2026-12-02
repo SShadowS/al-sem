@@ -92,10 +92,11 @@
 use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
 use crate::engine::l4::cone_derived::ConeDerivedStore;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::pending_writes::{
-    ForwardSites, PendingCtx, PendingReport, pending_before_report,
+    ForwardSites, PendingCtx, PendingReport, cone_binding_undecided, pending_before_report,
 };
 use crate::engine::l5::prove::{BlockerAnchor, ProveAnswer, ProveBlocker};
 use crate::engine::l5::traps::{TrapCallee, TrapKind, call_trap, checked_run, is_try_function};
@@ -107,7 +108,7 @@ use crate::program::impact_graph::reverse::{
 };
 use crate::program::impact_graph::sited::{Anchor, Boundary, RECORD_OPS, flag};
 use crate::program::model::workspace::{Model, ModelObject, ModelRoutine};
-use crate::program::resolve::background::{Starter, starter_of_callee};
+use crate::program::resolve::background::{Starter, starter_of_site};
 
 /// The three questions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -689,13 +690,10 @@ fn attr_member(r: &ModelRoutine, name: &str) -> Option<String> {
 /// A call that starts a new session or task
 /// ([`crate::program::resolve::background::STARTERS`]): `StartSession`,
 /// `Session.StartSession`, `TaskScheduler.CreateTask`,
-/// `CurrPage.EnqueueBackgroundTask`.
+/// `CurrPage.EnqueueBackgroundTask`. ENG-266: never one a declaration takes
+/// ([`starter_of_site`]).
 fn background_start(cs: &PCallSite) -> Option<&'static Starter> {
-    match &cs.callee {
-        PCallee::Member { receiver, method } => starter_of_callee(Some(receiver), method),
-        PCallee::Bare { name } => starter_of_callee(None, name),
-        _ => None,
-    }
+    starter_of_site(cs)
 }
 
 fn boundary_str(b: Boundary) -> &'static str {
@@ -867,6 +865,44 @@ pub(crate) fn classify_gui(guards: &[crate::engine::resident::guards::Guard]) ->
         }
     }
     out
+}
+
+/// ENG-266: `guards` without the GuiAllowed conditions whose `GuiAllowed`
+/// call a declaration takes (an own `GuiAllowed(): Integer`, a base table's):
+/// the guard reads the call site's verdict, not the condition text. A guard
+/// is dropped when a Declared `GuiAllowed` site sits on its line and no
+/// other does; when every `GuiAllowed` site of the routine is Declared,
+/// every GuiAllowed guard is (a condition spread over several lines).
+fn platform_gui_guards(
+    r: &ModelRoutine,
+    guards: Vec<crate::engine::resident::guards::Guard>,
+) -> Vec<crate::engine::resident::guards::Guard> {
+    let gui_sites: Vec<&PCallSite> = r
+        .call_sites
+        .iter()
+        .filter(|cs| matches!(&cs.callee, PCallee::Bare { name } if name.eq_fold_identifier("guiallowed")))
+        .collect();
+    if !gui_sites.iter().any(|cs| cs.platform_declared()) {
+        return guards;
+    }
+    let all_declared = gui_sites.iter().all(|cs| cs.platform_declared());
+    guards
+        .into_iter()
+        .filter(|gd| {
+            if !gd.text.fold_identifier().contains("guiallowed") {
+                return true;
+            }
+            if all_declared {
+                return false;
+            }
+            let mut on_line = gui_sites
+                .iter()
+                .filter(|cs| cs.source_anchor.start_line == gd.line);
+            let declared_only = on_line.clone().any(|cs| cs.platform_declared())
+                && on_line.all(|cs| cs.platform_declared());
+            !declared_only
+        })
+        .collect()
 }
 
 /// The 0-based line of the first guard [`classify_gui`] finds unrecognized:
@@ -1105,6 +1141,22 @@ impl<'a, 'c> Visitor<'a, 'c> {
             return SiteEval::default();
         };
         let at = st.anchor.map(|a| anchor_place(g, c, &a));
+        // ENG-266: a caller with a platform call the resolver could not bind (a
+        // declared procedure may shadow it) has facts that cannot be read either way.
+        if r.binding_undecided() {
+            let d = self.ix.display(g, c);
+            self.block(
+                BINDING_UNDECIDED,
+                d.clone(),
+                format!("{d}: a platform call whose binding the engine could not decide"),
+                at,
+            );
+            // Not followed above it either: what reaches its callers depends on that call.
+            return SiteEval {
+                stop: Some(BINDING_UNDECIDED),
+                bits: 0,
+            };
+        }
         let body = match (&st.anchor, &unit) {
             (Some(a), Some(u)) => body_site(r, u, a),
             _ => None,
@@ -1283,6 +1335,35 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     Some(place.clone()),
                 );
             }
+        }
+        // ENG-266: a call before the site into a cone holding a routine marked
+        // binding-undecided: what that cone writes (or commits) is not known either way.
+        let mut side_marked = false;
+        for (s2, callee) in fwd_own {
+            if s2.as_ref().is_some_and(|s| rep.sites.contains(s))
+                && cone_binding_undecided(self.cx.summaries, callee)
+            {
+                side_marked = true;
+                self.block(
+                    BINDING_UNDECIDED,
+                    format!("{display}#{}", s2.as_deref().unwrap_or("")),
+                    format!(
+                        "{display}: a call before the site reaches a platform call whose binding \
+                         the engine could not decide"
+                    ),
+                    at.clone(),
+                );
+            }
+        }
+        // No witness and no stop is read past such a cone: it may commit a write made
+        // before it, or be the writer itself. The walk stops (the answer reads unknown).
+        // shortcut: an own write AFTER the marked call would still be a sound witness;
+        // order the sites if that precision is ever needed.
+        if side_marked {
+            return SiteEval {
+                stop: Some(BINDING_UNDECIDED),
+                bits: 0,
+            };
         }
         if let Some(t) = rep.pending.tables.iter().next() {
             // The decisive write: the caller's own first write there, else
@@ -1562,7 +1643,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     site,
                     &mut self.guards,
                 ) {
-                    Ok(gs) => (classify_gui(&gs), unrecognized_gui_line(&gs)),
+                    Ok(gs) => {
+                        let gs = platform_gui_guards(r, gs);
+                        (classify_gui(&gs), unrecognized_gui_line(&gs))
+                    }
                     Err(_) => (GuiGuard::None, None),
                 }
             }
@@ -2054,6 +2138,18 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
                 "unresolved-background-target",
                 u.clone(),
                 format!("{u}: a background start whose codeunit is not a literal"),
+                None,
+            );
+        }
+    }
+    // ENG-266: the queried routine itself marked: the first step reads its facts.
+    for &n in roots {
+        if ix.rows_of(g, n).iter().any(|r| r.binding_undecided()) {
+            let d = ix.display(g, n);
+            v.block(
+                BINDING_UNDECIDED,
+                d.clone(),
+                format!("{d}: a platform call whose binding the engine could not decide"),
                 None,
             );
         }

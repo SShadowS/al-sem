@@ -1,0 +1,2445 @@
+//! ENG-266: a platform call is what the resolver bound, never a spelling (design
+//! `/work/.al-sem/engine-notes/eng266/design.md` §7). Each test writes inline AL to a temp
+//! dir, as `cli_eng246_framework_names.rs` does, and every assertion goes through the CLI.
+//!
+//! The AL shapes are the alc 18.0.41 probes in `/work/.al-sem/engine-notes/eng266/alc/`
+//! (r1a, r1b, r1d, r2b, r2c, r2d, r3a, r3b, r3d, r5a, r6b, r6c, r6d, ws1, ws2, p1, p4); each
+//! fixture names the probe it copies. r5aneg (AL0133, AL0122) and r6dneg (four errors against
+//! the builtins) are the compiler's side of T15 and T15b: the same locals at the builtin's
+//! arity do not compile, so the rows call at the locals' arity.
+//!
+//! The `binding-undecided` mark (design §3): a routine with a listed platform spelling the
+//! resolver could not bind (here: always inside `with`, or in an extension whose base is not
+//! loaded) keeps the platform reading, and every answer that could depend on it reads
+//! `unknown`. Where a row needs that, it asserts the answer and that the output names
+//! `binding-undecided` somewhere (prove's blocker kind, digest's notes, a finding's note):
+//! the exact field the note lands in is not pinned here.
+//!
+//! Each row's red proof is the break of design §7's red-proof table; the test doc names it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+const MARK: &str = "binding-undecided";
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// `root/ws/app.json` and `root/ws/src/<file>`; `deps` is the dependencies JSON array
+/// (`""` for none).
+fn write_ws(root: &Path, guid: &str, name: &str, files: &[(&str, &str)], deps: &str) -> PathBuf {
+    let ws = root.join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    let deps = if deps.is_empty() {
+        String::new()
+    } else {
+        format!(r#","dependencies":{deps}"#)
+    };
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"{guid}","name":"{name}","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{{"from":50000,"to":59999}}]{deps}}}"#
+        ),
+    )
+    .unwrap();
+    for (file, text) in files {
+        std::fs::write(ws.join("src").join(file), text).unwrap();
+    }
+    ws
+}
+
+fn alsem(args: &[&str]) -> (String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(args)
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).replace('\r', ""),
+        String::from_utf8_lossy(&out.stderr).replace('\r', ""),
+    )
+}
+
+fn json_of(args: &[&str]) -> (Value, String) {
+    let (out, err) = alsem(args);
+    let v = serde_json::from_str(&out)
+        .unwrap_or_else(|e| panic!("{args:?}: {e}\nstdout: {out}\nstderr: {err}"));
+    (v, out)
+}
+
+fn ws_str(ws: &Path) -> &str {
+    ws.to_str().unwrap()
+}
+
+/// One `prove` answer: the JSON document and its text.
+struct Proved {
+    v: Value,
+    raw: String,
+}
+
+impl Proved {
+    fn answer(&self) -> &str {
+        self.v["payload"]["result"]["answer"]
+            .as_str()
+            .unwrap_or("?")
+    }
+
+    fn blockers(&self) -> BTreeSet<String> {
+        self.v["payload"]["result"]["blockedBy"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b["kind"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    fn marked(&self) -> bool {
+        self.raw.contains(MARK)
+    }
+
+    /// The text of `payload.result.stopped` (callers questions).
+    fn stopped(&self) -> String {
+        self.v["payload"]["result"]["stopped"].to_string()
+    }
+}
+
+fn prove_with(ws: &Path, routine: &str, question: &str, extra: &[&str]) -> Proved {
+    let mut args = vec!["prove", ws_str(ws), routine, question];
+    args.extend_from_slice(extra);
+    let (v, raw) = json_of(&args);
+    Proved { v, raw }
+}
+
+fn prove(ws: &Path, routine: &str, question: &str) -> Proved {
+    prove_with(ws, routine, question, &[])
+}
+
+/// `answer` is "unknown" and the output names the mark.
+fn assert_undecided(p: &Proved, what: &str) {
+    assert_eq!(p.answer(), "unknown", "{what}: {}", p.raw);
+    assert!(p.marked(), "{what}: names {MARK}: {}", p.raw);
+}
+
+/// The same answer as the control, and no mark.
+fn assert_decided(p: &Proved, want: &str, what: &str) {
+    assert_eq!(p.answer(), want, "{what}: {}", p.raw);
+    assert!(!p.marked(), "{what}: no {MARK}: {}", p.raw);
+}
+
+/// `digest <ws> --routine <r>` (JSON), as text.
+fn digest(ws: &Path, routine: &str) -> String {
+    json_of(&["digest", ws_str(ws), "--routine", routine]).1
+}
+
+/// `digest <ws> --file <f>` (JSON), as text.
+fn digest_file(ws: &Path, file: &str) -> String {
+    json_of(&["digest", ws_str(ws), "--file", file]).1
+}
+
+fn human(ws: &Path, cmd: &str, routine: &str) -> String {
+    let (out, err) = alsem(&[cmd, ws_str(ws), "--routine", routine, "--format", "human"]);
+    assert!(!out.is_empty(), "{cmd} {routine}: no output; stderr: {err}");
+    out
+}
+
+/// `fingerprint <ws> --routine <r> --format json`: the document and every fact of every block
+/// (the families' facts, and each `dispatch` entry as an `execute` fact: fingerprint lists the
+/// execute facts there, not under a family).
+fn fingerprint(ws: &Path, routine: &str) -> (String, Vec<Value>) {
+    let (v, raw) = json_of(&[
+        "fingerprint",
+        ws_str(ws),
+        "--routine",
+        routine,
+        "--format",
+        "json",
+    ]);
+    let mut facts = Vec::new();
+    for b in v["payload"]["blocks"].as_array().into_iter().flatten() {
+        for f in b["families"].as_array().into_iter().flatten() {
+            for r in f["resources"].as_array().into_iter().flatten() {
+                facts.extend(r["facts"].as_array().into_iter().flatten().cloned());
+            }
+        }
+        for side in ["resolved", "unresolved"] {
+            for d in b["dispatch"][side].as_array().into_iter().flatten() {
+                let mut d = d.clone();
+                d["op"] = "execute".into();
+                facts.push(d);
+            }
+        }
+    }
+    (raw, facts)
+}
+
+/// `alsem graph <ws>`: every edge as `(caller, callee, kind)`, each node named
+/// `Object::Member` (an object node by its object name alone).
+fn graph(ws: &Path) -> BTreeSet<(String, String, String)> {
+    let (out, err) = alsem(&["graph", ws_str(ws)]);
+    let lines: Vec<Value> = out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}\nstderr: {err}")))
+        .collect();
+    let mut names = BTreeMap::new();
+    for l in lines.iter().filter(|l| l["t"] == "node") {
+        let v = &l["v"];
+        let object = v["objectName"].as_str().unwrap_or("?");
+        let name = match v["memberName"].as_str() {
+            Some(m) => format!("{object}::{m}"),
+            None => object.to_string(),
+        };
+        names.insert(v["id"].as_str().unwrap_or("?").to_string(), name);
+    }
+    let name = |id: &Value| {
+        let id = id.as_str().unwrap_or("?");
+        names.get(id).cloned().unwrap_or_else(|| id.to_string())
+    };
+    lines
+        .iter()
+        .filter(|l| l["t"] == "edge")
+        .map(|l| {
+            let v = &l["v"];
+            (
+                name(&v["caller"]),
+                name(&v["callee"]),
+                v["kind"].as_str().unwrap_or("?").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn edges_from<'g>(
+    g: &'g BTreeSet<(String, String, String)>,
+    caller: &'g str,
+) -> impl Iterator<Item = &'g (String, String, String)> + 'g {
+    g.iter().filter(move |(c, _, _)| c == caller)
+}
+
+/// The 1-based line of the line of `src` ending with `// <tag>`.
+fn line_of(src: &str, tag: &str) -> usize {
+    let marker = format!("// {tag}");
+    src.lines()
+        .position(|l| l.trim_end().ends_with(&marker))
+        .unwrap_or_else(|| panic!("no line marked {tag}"))
+        + 1
+}
+
+/// `src` with every `with L do ` removed, on the same lines: the unmarked control.
+fn without_with(src: &str) -> String {
+    assert!(
+        src.contains("with L do "),
+        "precondition: the fixture has a `with`"
+    );
+    src.replace("with L do ", "")
+}
+
+// ---------------------------------------------------------------------------
+// The marked fixture (M1-M4, M6-M8, M10, M12-M14, T3(b)): every mark comes from a listed
+// bare name inside `with L do` (r3a, alc: warning AL0606). The control is the same text with
+// the `with`s removed, line for line, under the same app id (so ids and fingerprints match).
+// ---------------------------------------------------------------------------
+
+const M_GUID: &str = "e2660000-0000-4000-8000-0000000000a1";
+
+const M_SRC: &str = r#"table 50700 "M T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+table 50701 "M T2"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 50703 "M Rows"
+{
+    // M1 (r3a): each listed call inside the `with` is undecided.
+    procedure InWith()
+    var
+        L: Record "M T";
+    begin
+        L.Insert();
+        with L do begin
+            Message('x');
+            if Confirm('q') then;
+            Commit();
+        end;
+    end;
+
+    // M1 (r4 item 1): a decided commit before an undecided Error.
+    procedure BeforeError()
+    var
+        L: Record "M T";
+    begin
+        Commit();
+        with L do Error('x');
+    end;
+
+    // M2: the commit that would clear the pending write is undecided. The helpers the
+    // callers questions start from are `local`, so no outside caller blocks the control.
+    procedure PendingCaller()
+    var
+        L: Record "M T";
+    begin
+        L.Insert();
+        with L do Commit();
+        Helper2();
+    end;
+
+    local procedure Helper2()
+    begin
+    end;
+
+    // M3: the walk up from Helper3 passes the marked Mid3.
+    procedure A3()
+    var
+        L: Record "M T";
+    begin
+        L.Insert();
+        Mid3();
+    end;
+
+    procedure Mid3()
+    var
+        L: Record "M T";
+        N: Integer;
+    begin
+        with L do Clear(N);
+        Helper3();
+    end;
+
+    local procedure Helper3()
+    begin
+    end;
+
+    // M4, M6, M7: Mid4's Message is decided; Mid4 is marked by the Clear.
+    procedure R4()
+    begin
+        Mid4();
+    end;
+
+    procedure Mid4()
+    var
+        L: Record "M T";
+        N: Integer;
+    begin
+        Message('x');
+        with L do Clear(N);
+    end;
+
+    // M8: d34's shape.
+    procedure LoopCommit()
+    var
+        L: Record "M T";
+        I: Integer;
+    begin
+        for I := 1 to 3 do
+            with L do Commit();
+    end;
+
+    // M10: the only write is in the marked side cone Mid10.
+    procedure A10()
+    begin
+        Mid10();
+        Helper10();
+    end;
+
+    procedure Mid10()
+    var
+        L: Record "M T";
+        L2: Record "M T2";
+        N: Integer;
+    begin
+        with L do Clear(N);
+        L2.Insert();
+    end;
+
+    local procedure Helper10()
+    begin
+    end;
+
+    // M12: a route A12 -> Mid12 -> B, Mid12 marked and committing.
+    procedure A12()
+    var
+        L: Record "M T";
+    begin
+        L.Insert(); // M12A
+        Mid12();
+        L.Modify(); // M12B
+    end;
+
+    procedure Mid12()
+    var
+        L: Record "M T";
+        N: Integer;
+    begin
+        with L do Clear(N);
+        Commit();
+    end;
+
+    // M13: the other callers questions through a marked caller.
+    procedure Mid13()
+    var
+        L: Record "M T";
+        N: Integer;
+    begin
+        with L do Clear(N);
+        if GuiAllowed then
+            Helper13();
+        asserterror Helper13();
+    end;
+
+    procedure Helper13()
+    begin
+    end;
+
+    // M14: four paths to one Message (more than the three a witness lists), and a marked
+    // routine in R14's cone off every witness path.
+    procedure R14()
+    begin
+        P14a();
+        P14b();
+        P14c();
+        P14d();
+        Off14();
+    end;
+
+    procedure P14a()
+    begin
+        Leaf14();
+    end;
+
+    procedure P14b()
+    begin
+        Leaf14();
+    end;
+
+    procedure P14c()
+    begin
+        Leaf14();
+    end;
+
+    procedure P14d()
+    begin
+        Leaf14();
+    end;
+
+    procedure Leaf14()
+    begin
+        Message('x');
+    end;
+
+    procedure Off14()
+    var
+        L: Record "M T";
+        N: Integer;
+    begin
+        with L do Clear(N);
+    end;
+
+    // T3(b): a bare StartSession inside `with` (r3a).
+    procedure StartInWith(CuId: Integer)
+    var
+        L: Record "M T";
+        Id: Integer;
+    begin
+        with L do StartSession(Id, CuId);
+        Target3();
+    end;
+
+    procedure Target3()
+    begin
+    end;
+}
+"#;
+
+/// The marked workspace and its control, each in its own temp dir.
+fn m_pair() -> (tempfile::TempDir, PathBuf, tempfile::TempDir, PathBuf) {
+    let a = tempfile::tempdir().unwrap();
+    let marked = write_ws(a.path(), M_GUID, "M266", &[("m.al", M_SRC)], "");
+    let b = tempfile::tempdir().unwrap();
+    let control = write_ws(
+        b.path(),
+        M_GUID,
+        "M266",
+        &[("m.al", without_with(M_SRC).as_str())],
+        "",
+    );
+    (a, marked, b, control)
+}
+
+/// M1 (prove admission and the coverage reason): in `InWith` the `Message`, `Confirm` and
+/// `Commit` inside `with L do` are undecided, so `reaches-ui` and `may-commit` read unknown,
+/// not yes; in `BeforeError` the decided commit precedes an undecided `Error`, so
+/// `commits-on-success-path` reads unknown. Control (no `with`): yes, yes, yes (HEAD's
+/// answer for a commit before a decided `Error`; a conditional one reads unknown on HEAD
+/// already, so it could not show the mark).
+///
+/// Red: "the walk never sets binding_undecided" and "admit witnesses from marked routines"
+/// give back yes.
+#[test]
+fn m1_prove_admits_no_witness_from_a_marked_routine() {
+    let (_a, marked, _b, control) = m_pair();
+    for (q, routine, want) in [
+        ("reaches-ui", "M Rows::InWith", "yes"),
+        ("may-commit", "M Rows::InWith", "yes"),
+        ("commits-on-success-path", "M Rows::BeforeError", "yes"),
+    ] {
+        assert_decided(&prove(&control, routine, q), want, &format!("control {q}"));
+        let p = prove(&marked, routine, q);
+        assert_undecided(&p, q);
+        assert!(
+            p.blockers().contains(MARK),
+            "{q}: blocked {MARK}: {}",
+            p.raw
+        );
+    }
+}
+
+/// M2 (callers `eval`): `PendingCaller` inserts, then commits inside `with`, then calls
+/// `Helper2`. Whether the write is still pending depends on the undecided `Commit`: unknown,
+/// blocked binding-undecided. Control: the commit is decided: no.
+///
+/// Red: "no block for a marked caller" gives no.
+#[test]
+fn m2_callers_with_an_undecided_commit_are_unknown() {
+    let (_a, marked, _b, control) = m_pair();
+    let q = "callers-have-pending-writes";
+    assert_decided(&prove(&control, "M Rows::Helper2", q), "no", "control");
+    let p = prove(&marked, "M Rows::Helper2", q);
+    assert_undecided(&p, "marked");
+    assert!(p.blockers().contains(MARK), "{}", p.raw);
+}
+
+/// M3 (§3.2 up): `A3` inserts and calls `Mid3`, which is marked and calls `Helper3`. The
+/// walk up from `Helper3` passes `Mid3`: unknown. Control (`Mid3` unmarked): yes.
+///
+/// Red: "no block for a marked caller" gives yes.
+#[test]
+fn m3_callers_walk_through_a_marked_caller_is_unknown() {
+    let (_a, marked, _b, control) = m_pair();
+    let q = "callers-have-pending-writes";
+    assert_decided(&prove(&control, "M Rows::Helper3", q), "yes", "control");
+    assert_undecided(&prove(&marked, "M Rows::Helper3", q), "marked");
+}
+
+/// M4 (§3.2 down: admission and coverage): `R4` calls `Mid4`, whose `Message` is decided but
+/// which is marked. The witness's path passes `Mid4`: `reaches-ui` unknown; nothing commits,
+/// yet `may-commit` reads unknown through the coverage. Control: yes / no.
+///
+/// Red: "admit witnesses from marked routines" gives `reaches-ui` yes; "the coverage reason
+/// omitted" gives `may-commit` no.
+#[test]
+fn m4_a_marked_callee_reaches_its_root() {
+    let (_a, marked, _b, control) = m_pair();
+    assert_decided(
+        &prove(&control, "M Rows::R4", "reaches-ui"),
+        "yes",
+        "control ui",
+    );
+    assert_decided(
+        &prove(&control, "M Rows::R4", "may-commit"),
+        "no",
+        "control commit",
+    );
+    assert_undecided(&prove(&marked, "M Rows::R4", "reaches-ui"), "reaches-ui");
+    assert_undecided(&prove(&marked, "M Rows::R4", "may-commit"), "may-commit");
+}
+
+/// M6 (listing label): `digest` and `explain` of `R4` list the `UI_MESSAGE` row with the
+/// note `binding-undecided` (JSON), and digest's human text says "(binding-undecided)".
+/// Control: no note anywhere.
+///
+/// Weaker than the design row: the note's JSON field (`notes`) and the gaps line's count of
+/// `Mid4` are not pinned, only that the output names the mark beside a `UI_MESSAGE` row.
+///
+/// Red: "drop the label".
+#[test]
+fn m6_digest_and_explain_label_the_marked_row() {
+    let (_a, marked, _b, control) = m_pair();
+    let d = digest(&marked, "M Rows::R4");
+    assert!(d.contains("UI_MESSAGE") && d.contains(MARK), "{d}");
+    let c = digest(&control, "M Rows::R4");
+    assert!(
+        c.contains("UI_MESSAGE") && !c.contains(MARK),
+        "control: {c}"
+    );
+    let h = human(&marked, "digest", "M Rows::R4");
+    assert!(h.contains(&format!("({MARK})")), "{h}");
+    assert!(!human(&control, "digest", "M Rows::R4").contains(MARK));
+    let (e, _) = alsem(&[
+        "explain",
+        ws_str(&marked),
+        "--routine",
+        "M Rows::R4",
+        "--format",
+        "json",
+    ]);
+    assert!(e.contains(MARK), "explain: {e}");
+    let (e, _) = alsem(&[
+        "explain",
+        ws_str(&control),
+        "--routine",
+        "M Rows::R4",
+        "--format",
+        "json",
+    ]);
+    assert!(!e.contains(MARK), "explain control: {e}");
+}
+
+/// M7 (coverage): `fingerprint` of `R4` names the mark (its coverage is partial), and its
+/// facts equal the control's (the presence lines do not move). A `policy check` rule that
+/// R4 has no `Confirm`, under `requireCoverage: complete` and `onUnknown: fail-closed`, is
+/// not satisfied (a coverage finding); the control satisfies it (no finding).
+///
+/// Red: "the coverage reason omitted" (the fingerprint names no mark, the policy is
+/// satisfied).
+#[test]
+fn m7_fingerprint_and_policy_read_the_coverage() {
+    let (_a, marked, _b, control) = m_pair();
+    let (raw, facts) = fingerprint(&marked, "M Rows::R4");
+    let (craw, cfacts) = fingerprint(&control, "M Rows::R4");
+    assert!(raw.contains(MARK), "{raw}");
+    assert!(!craw.contains(MARK), "control: {craw}");
+    assert!(!facts.is_empty(), "precondition: R4 has facts: {raw}");
+    assert_eq!(facts, cfacts, "the presence lines do not move");
+
+    const POLICY: &str = r#"version: 1
+defaults:
+  onUnknown: fail-closed
+  requireCoverage: complete
+rules:
+  - id: r4-no-confirm
+    title: "R4 asks no confirmation"
+    severity: high
+    when:
+      routine.name: "R4"
+      capability.op: ui-confirm
+"#;
+    let findings = |ws: &Path| -> Vec<Value> {
+        let policy = ws.parent().unwrap().join("policy.yaml");
+        std::fs::write(&policy, POLICY).unwrap();
+        let (v, _) = json_of(&[
+            "policy",
+            "check",
+            ws_str(ws),
+            "--policy",
+            policy.to_str().unwrap(),
+            "--single-app",
+            "--format",
+            "json",
+            "--deterministic",
+        ]);
+        v["findings"].as_array().cloned().unwrap_or_default()
+    };
+    let c = findings(&control);
+    assert!(c.is_empty(), "control: R4 has no Confirm: {c:?}");
+    let m = findings(&marked);
+    assert!(
+        m.iter().any(|f| f["detector"] == "policy-r4-no-confirm"),
+        "marked: the rule is not satisfied: {m:?}"
+    );
+}
+
+/// The analyze findings of `detector` on routine `routine`.
+fn findings_of(ws: &Path, detector: &str, routine: &str) -> (Vec<Value>, String) {
+    let (v, raw) = json_of(&["analyze", ws_str(ws), "--format", "json"]);
+    let f = v["payload"]["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["detector"] == detector && f["primaryLocation"]["routineName"] == routine)
+        .cloned()
+        .collect();
+    (f, raw)
+}
+
+/// M8 (detector note, outside the ids): a `Commit` in a loop inside `with` (d34). The finding
+/// is reported, with the note `binding-undecided`, and its fingerprint and rootCauseKey equal
+/// the control's (the same code without `with`, no note). The run names the routine in its
+/// coverage note.
+///
+/// Red: "drop the note" (no note); "put the note into the fingerprint input" (the fingerprint
+/// differs from the control's).
+#[test]
+fn m8_a_detector_finding_carries_the_note_outside_its_ids() {
+    let (_a, marked, _b, control) = m_pair();
+    let d = "d34-commit-in-loop";
+    let (c, _) = findings_of(&control, d, "LoopCommit");
+    let (m, raw) = findings_of(&marked, d, "LoopCommit");
+    assert_eq!(c.len(), 1, "precondition: the control's finding: {c:?}");
+    assert_eq!(m.len(), 1, "the finding is reported: {raw}");
+    assert!(
+        !c[0].to_string().contains(MARK),
+        "control: no note: {}",
+        c[0]
+    );
+    assert!(m[0].to_string().contains(MARK), "the note: {}", m[0]);
+    assert_eq!(m[0]["fingerprint"], c[0]["fingerprint"], "fingerprint");
+    assert_eq!(m[0]["rootCauseKey"], c[0]["rootCauseKey"], "rootCauseKey");
+    assert!(
+        raw.contains("LoopCommit"),
+        "the coverage note lists the routine"
+    );
+}
+
+/// M10 (side cone, yes direction): `A10` calls `Mid10` (marked, holding the only write), then
+/// `Helper10`. The write sits in a marked side cone: unknown, not yes. Control: yes.
+///
+/// Red: "do not read the callee's coverage where its cone is read" gives yes.
+#[test]
+fn m10_a_marked_side_cone_blocks_a_yes() {
+    let (_a, marked, _b, control) = m_pair();
+    let q = "callers-have-pending-writes";
+    assert_decided(&prove(&control, "M Rows::Helper10", q), "yes", "control");
+    assert_undecided(&prove(&marked, "M Rows::Helper10", q), "marked");
+}
+
+/// M12 (`commit_between`, route and side cone): `A12` inserts (A), calls `Mid12` (marked,
+/// committing), then modifies (B). The commit row reads the label `binding-undecided` (and is
+/// blocked), not committed or pending. Control: no mark in the answer.
+///
+/// Red: "the same in `commit_between`".
+#[test]
+fn m12_commit_between_reads_the_mark() {
+    let (_a, marked, _b, control) = m_pair();
+    let a = format!("m.al:{}", line_of(M_SRC, "M12A"));
+    let b = format!("m.al:{}", line_of(M_SRC, "M12B"));
+    let args = ["--after", a.as_str(), "--before", b.as_str()];
+    let c = prove_with(&control, "M Rows::A12", "commit-between", &args);
+    assert!(!c.marked(), "control: {}", c.raw);
+    assert_ne!(c.answer(), "?", "precondition: answered: {}", c.raw);
+    let m = prove_with(&marked, "M Rows::A12", "commit-between", &args);
+    assert!(m.marked(), "{}", m.raw);
+    assert_ne!(m.answer(), "yes", "a marked route is no witness: {}", m.raw);
+}
+
+/// M13 (`eval`'s per-question branches): `Mid13` is marked and calls `Helper13` under
+/// `if GuiAllowed then` and under `asserterror`. `callers-intercept-errors` and
+/// `callers-may-run-noninteractive` are blocked binding-undecided; the control is not.
+///
+/// Weaker than the design row: the control's answers are not pinned (HEAD's are read under
+/// "publication data not loaded" too), only that the mark is the block that appears.
+///
+/// Red: "no block for a marked caller".
+#[test]
+fn m13_other_callers_questions_block_on_a_marked_caller() {
+    let (_a, marked, _b, control) = m_pair();
+    for q in ["callers-intercept-errors", "callers-may-run-noninteractive"] {
+        let c = prove(&control, "M Rows::Helper13", q);
+        assert!(!c.blockers().contains(MARK), "control {q}: {}", c.raw);
+        let m = prove(&marked, "M Rows::Helper13", q);
+        assert_eq!(m.answer(), "unknown", "{q}: {}", m.raw);
+        assert!(m.blockers().contains(MARK), "{q}: {}", m.raw);
+    }
+}
+
+/// M14 (the truncated-path rule): `R14` reaches `Leaf14`'s `Message` over four paths, more
+/// than a witness lists, so its paths are cut; the marked `Off14` is in `R14`'s cone, off
+/// every listed path. The cut part could pass a marked routine: unknown, by design. Control
+/// (no marked routine in the cone): yes.
+///
+/// Red: "admit a truncated witness without reading the root's coverage" gives yes.
+#[test]
+fn m14_a_truncated_witness_reads_the_roots_coverage() {
+    let (_a, marked, _b, control) = m_pair();
+    let d = digest(&control, "M Rows::R14");
+    assert!(
+        d.contains("\"pathsProducerTruncated\":true"),
+        "precondition: the witness's paths are cut: {d}"
+    );
+    assert_decided(
+        &prove(&control, "M Rows::R14", "reaches-ui"),
+        "yes",
+        "control",
+    );
+    assert_undecided(&prove(&marked, "M Rows::R14", "reaches-ui"), "marked");
+}
+
+/// T3(b) (6-undecided): a bare `StartSession` inside `with` keeps the platform reading: the
+/// unresolved-start blocker stays, and the routine is marked.
+///
+/// Red: "treat Undecided as Declared" (the blocker goes).
+#[test]
+fn t3b_an_undecided_start_keeps_its_blocker() {
+    let (_a, marked, _b, control) = m_pair();
+    let q = "callers-may-run-noninteractive";
+    let c = prove(&control, "M Rows::Target3", q);
+    assert!(
+        c.blockers().contains("unresolved-background-target"),
+        "precondition: the control's start: {}",
+        c.raw
+    );
+    let m = prove(&marked, "M Rows::Target3", q);
+    assert!(
+        m.blockers().contains("unresolved-background-target"),
+        "the blocker is kept: {}",
+        m.raw
+    );
+    assert!(m.marked(), "{}", m.raw);
+}
+
+// ---------------------------------------------------------------------------
+// An extension whose base is not loaded (`Unsearchable`): M5, M9, M11, T7's last row.
+// ---------------------------------------------------------------------------
+
+const U_SRC: &str = r#"table 50750 "U T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 50751 "U Run"
+{
+    trigger OnRun()
+    var
+        L: Record "U T";
+    begin
+        L.Insert();
+    end;
+}
+
+pageextension 50752 "U PExt" extends "U Missing Page"
+{
+    // M5, M9, T7: `Codeunit` could be the missing base's protected var.
+    procedure Go5()
+    begin
+        if Codeunit.Run(Codeunit::"U Run") then;
+        Helper5();
+    end;
+
+    procedure Helper5()
+    begin
+    end;
+
+    // M11
+    procedure A11()
+    var
+        L: Record "U T";
+    begin
+        L.Insert();
+        Mid11();
+        Helper11();
+    end;
+
+    procedure Mid11()
+    begin
+        if Codeunit.Run(Codeunit::"U Run") then;
+    end;
+
+    procedure Helper11()
+    begin
+    end;
+}
+
+// M11's control: the same routines, a real checked run.
+codeunit 50753 "U Ctl"
+{
+    procedure A11()
+    var
+        L: Record "U T";
+    begin
+        L.Insert();
+        Mid11();
+        Helper11();
+    end;
+
+    procedure Mid11()
+    begin
+        if Codeunit.Run(Codeunit::"U Run") then;
+    end;
+
+    procedure Helper11()
+    begin
+    end;
+}
+"#;
+
+fn u_ws(t: &Path) -> PathBuf {
+    write_ws(
+        t,
+        "e2660000-0000-4000-8000-0000000000b1",
+        "U266",
+        &[("u.al", U_SRC)],
+        "",
+    )
+}
+
+/// M5 (r4 item 4): `Go5`'s checked keyword run is undecided (the extension's base is not
+/// loaded, `Unsearchable`); its target writes; then `Helper5` is called. Whether the write is
+/// pending at `Helper5` is unknown, not "no" from a cleaned cone.
+///
+/// Red: "the walk never sets binding_undecided" gives no; lookup `Unsearchable` mapped to
+/// `NotDeclared` gives no (the run is decided).
+#[test]
+fn m5_an_undecided_checked_run_does_not_clean_the_cone() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = u_ws(t.path());
+    let p = prove(&ws, "U PExt::Helper5", "callers-have-pending-writes");
+    assert_ne!(p.answer(), "no", "{}", p.raw);
+    assert!(p.marked(), "{}", p.raw);
+}
+
+/// M9 and T7's last row (lookup `Unsearchable`): `alsem graph` keeps the undecided run's edge
+/// as on HEAD (a `Run` edge to `U Run`), and the routine is binding-undecided.
+///
+/// Red: lookup `Unsearchable` mapped to `NotDeclared` (no mark).
+#[test]
+fn m9_t7_an_undecided_run_keeps_its_edge() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = u_ws(t.path());
+    let g = graph(&ws);
+    assert!(
+        edges_from(&g, "U PExt::Go5")
+            .any(|(_, callee, kind)| kind == "Run" && callee.starts_with("U Run")),
+        "the run edge: {g:?}"
+    );
+    assert!(prove(&ws, "U PExt::Go5", "may-commit").marked());
+}
+
+/// M11 (side cone, no direction): `A11` inserts, calls `Mid11` (marked, holding an undecided
+/// checked run whose cone is cleaned), then `Helper11`: unknown, not "no" from the cleaned
+/// run. Control (`U Ctl`, a real checked run): no mark.
+///
+/// Red: "do not read the callee's coverage where its cone is read" gives no.
+#[test]
+fn m11_a_marked_cleaned_cone_does_not_say_no() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = u_ws(t.path());
+    let q = "callers-have-pending-writes";
+    let c = prove(&ws, "U Ctl::Helper11", q);
+    assert!(!c.marked(), "control: {}", c.raw);
+    assert_undecided(&prove(&ws, "U PExt::Helper11", q), "marked");
+}
+
+// ---------------------------------------------------------------------------
+// T1, N1: ws1 (shadowed starts) and real starts.
+// ---------------------------------------------------------------------------
+
+/// The alc probe `ws1`, as compiled.
+const WS1: &str = r#"table 50000 "W Log" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 50001 "W Src"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    procedure StartSession(var Id: Integer; Cu: Integer) begin Commit(); end;
+}
+codeunit 50002 "W Bg" { trigger OnRun() begin end; }
+codeunit 50010 "W F Local" { procedure EnqueueBackgroundTask(var T: Integer; C: Integer) begin Commit(); end; }
+codeunit 50011 "W F Param" { procedure CreateTask(C: Integer; F: Integer) begin Commit(); end; }
+codeunit 50012 "W F Ret" { procedure EnqueueBackgroundTask(var T: Integer; C: Integer) begin Commit(); end; }
+codeunit 50013 "W F Glob" { procedure CreateTask(C: Integer; F: Integer) begin Commit(); end; }
+codeunit 50014 "W F Sess" { procedure StartSession(var Id: Integer; C: Integer) begin Commit(); end; }
+codeunit 50015 "W F Ctl" { procedure EnqueueBackgroundTask(var T: Integer; C: Integer) begin Commit(); end; }
+page 50020 "W Page"
+{
+    SourceTable = "W Src";
+    procedure ShadowLocal()
+    var
+        CurrPage: Codeunit "W F Local";
+        L: Record "W Log";
+        T: Integer;
+    begin
+        L.Insert();
+        CurrPage.EnqueueBackgroundTask(T, Codeunit::"W Bg");
+    end;
+    procedure ShadowRet() CurrPage: Codeunit "W F Ret"
+    var
+        L: Record "W Log";
+        T: Integer;
+    begin
+        L.Insert();
+        CurrPage.EnqueueBackgroundTask(T, Codeunit::"W Bg");
+    end;
+    procedure BareViaSourceTable()
+    var
+        L: Record "W Log";
+        Id: Integer;
+    begin
+        L.Insert();
+        StartSession(Id, Codeunit::"W Bg");
+    end;
+    procedure Control()
+    var
+        F: Codeunit "W F Ctl";
+        L: Record "W Log";
+        T: Integer;
+    begin
+        L.Insert();
+        F.EnqueueBackgroundTask(T, Codeunit::"W Bg");
+    end;
+    procedure RealStart()
+    var
+        L: Record "W Log";
+        T: Integer;
+    begin
+        L.Insert();
+        CurrPage.EnqueueBackgroundTask(T, Codeunit::"W Bg");
+        Helper();
+    end;
+    procedure Helper() begin end;
+}
+codeunit 50021 "W Sched"
+{
+    var
+        TaskScheduler: Codeunit "W F Glob";
+    procedure ShadowParam(TaskScheduler: Codeunit "W F Param")
+    var
+        L: Record "W Log";
+    begin
+        L.Insert();
+        TaskScheduler.CreateTask(Codeunit::"W Bg", 0);
+    end;
+    procedure ShadowGlobal()
+    var
+        L: Record "W Log";
+    begin
+        L.Insert();
+        TaskScheduler.CreateTask(Codeunit::"W Bg", 0);
+    end;
+    procedure ShadowSession()
+    var
+        Session: Codeunit "W F Sess";
+        L: Record "W Log";
+        Id: Integer;
+    begin
+        L.Insert();
+        Session.StartSession(Id, Codeunit::"W Bg");
+    end;
+}
+"#;
+
+/// N1, N3, T3(a), T8 and N2's UI rows: the real platform calls, one started codeunit per
+/// start form.
+const N_SRC: &str = r#"table 50030 "N Log" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+codeunit 50031 "N Bg1" { trigger OnRun() begin end; }
+codeunit 50032 "N Bg2" { trigger OnRun() begin end; }
+codeunit 50033 "N Bg3" { trigger OnRun() begin end; }
+codeunit 50034 "N Bg4" { trigger OnRun() begin end; }
+codeunit 50035 "N Real"
+{
+    procedure S1()
+    var
+        L: Record "N Log";
+        Id: Integer;
+    begin
+        L.Insert();
+        StartSession(Id, Codeunit::"N Bg1");
+    end;
+
+    procedure S2()
+    var
+        L: Record "N Log";
+        Id: Integer;
+    begin
+        L.Insert();
+        Session.StartSession(Id, Codeunit::"N Bg2");
+    end;
+
+    procedure S3()
+    var
+        L: Record "N Log";
+    begin
+        L.Insert();
+        TaskScheduler.CreateTask(Codeunit::"N Bg3", 0);
+    end;
+
+    // N2: every UI and commit spelling, real.
+    procedure Ui()
+    var
+        S: Integer;
+    begin
+        Message('x');
+        if not Confirm('q') then
+            Error('no');
+        S := StrMenu('a,b');
+        Hyperlink('https://example.com');
+        Commit();
+    end;
+
+    // N3: the real runs (`local`: no outside caller reaches N Bg1 through it, for N1).
+    local procedure Runs()
+    begin
+        Codeunit.Run(Codeunit::"N Bg1");
+        Page.RunModal(Page::"N Page");
+        Report.Run(Report::"N Rep");
+    end;
+
+    // T8: a report variable's RunModal between a write and B.
+    procedure RepRun()
+    var
+        L: Record "N Log";
+        Rep: Report "N Rep";
+    begin
+        L.Insert(); // T8A
+        Rep.RunModal();
+        L.Modify(); // T8B
+    end;
+}
+page 50036 "N Page"
+{
+    // A run edge needs a trigger to run (as on HEAD).
+    trigger OnOpenPage() begin end;
+
+    procedure S4()
+    var
+        L: Record "N Log";
+        T: Integer;
+    begin
+        L.Insert();
+        CurrPage.EnqueueBackgroundTask(T, Codeunit::"N Bg4");
+    end;
+}
+report 50037 "N Rep"
+{
+    trigger OnPreReport() begin end;
+}
+codeunit 50040 "N Fake Page" { procedure EnqueueBackgroundTask(var T: Integer; C: Integer) begin end; }
+codeunit 50041 "N Shadow"
+{
+    // T3(a): a declared CurrPage starting a codeunit held in a variable.
+    procedure DeclaredStart(CuId: Integer)
+    var
+        CurrPage: Codeunit "N Fake Page";
+        T: Integer;
+    begin
+        CurrPage.EnqueueBackgroundTask(T, CuId);
+        Target3a();
+    end;
+
+    procedure Target3a()
+    begin
+    end;
+}
+"#;
+
+fn ws1_ws(t: &Path) -> PathBuf {
+    write_ws(
+        t,
+        "e2660000-0000-4000-8000-0000000000c1",
+        "WS1266",
+        &[("a.al", WS1), ("n.al", N_SRC)],
+        "",
+    )
+}
+
+/// T1 (6, 12): each shadowed start (a local, a return value, a parameter, a global and a
+/// local `Session`, all of a codeunit with the start's method) is an ordinary call, so the
+/// write before it is pending in the callee: yes. HEAD stopped each at a "background start":
+/// no. The control (`W F Ctl`, a plain codeunit variable) is yes on HEAD too.
+///
+/// Red: "the start stop by name" gives no.
+#[test]
+fn t1_a_shadowed_start_is_an_ordinary_call() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = ws1_ws(t.path());
+    let q = "callers-have-pending-writes";
+    for callee in [
+        "W F Ctl::EnqueueBackgroundTask",
+        "W F Local::EnqueueBackgroundTask",
+        "W F Ret::EnqueueBackgroundTask",
+        "W F Param::CreateTask",
+        "W F Glob::CreateTask",
+        "W F Sess::StartSession",
+    ] {
+        let p = prove(&ws, callee, q);
+        if callee == "W F Sess::StartSession" {
+            // `W Page::BareViaSourceTable`'s bare StartSession is the open-hub resolver gap
+            // carded apart (design, decisions item 3): unresolved, so its routine is marked,
+            // and the hub makes it a caller of every `StartSession`. The answer stays yes.
+            assert_eq!(p.answer(), "yes", "{callee}: {}", p.raw);
+        } else {
+            assert_decided(&p, "yes", callee);
+        }
+    }
+    // The page's bare StartSession is the source table's procedure: never "no".
+    let p = prove(&ws, "W Src::StartSession", q);
+    assert_ne!(p.answer(), "no", "{}", p.raw);
+}
+
+/// N1 (6 keeps the real ones): the four real start forms after an Insert. Each started
+/// `OnRun` has no pending write (a new session), stopped at a start.
+///
+/// Red: "`platform()` always Declared" (no start, the write reaches the target: yes).
+#[test]
+fn n1_real_starts_still_stop() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = ws1_ws(t.path());
+    for bg in ["N Bg1", "N Bg2", "N Bg3", "N Bg4"] {
+        let p = prove(&ws, &format!("{bg}::OnRun"), "callers-have-pending-writes");
+        assert_eq!(p.answer(), "no", "{bg}: {}", p.raw);
+        assert!(p.stopped().contains("background-start"), "{bg}: {}", p.raw);
+    }
+}
+
+/// T3(a) (7): a declared `CurrPage` "starting" a codeunit held in a variable is an ordinary
+/// call: no unresolved-start blocker.
+///
+/// Red: "restore `literal_or_none` by name".
+#[test]
+fn t3a_a_declared_start_has_no_unresolved_target() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = ws1_ws(t.path());
+    let p = prove(&ws, "N Shadow::Target3a", "callers-may-run-noninteractive");
+    assert!(
+        !p.blockers().contains("unresolved-background-target"),
+        "{}",
+        p.raw
+    );
+    assert!(!p.marked(), "{}", p.raw);
+}
+
+/// N2 (4, 8-18), the UI half: the real spellings are recognised as before.
+///
+/// Red: "`platform()` always Declared".
+#[test]
+fn n2_real_ui_and_commit_calls_are_recognised() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = ws1_ws(t.path());
+    let d = digest(&ws, "N Real::Ui");
+    for ty in [
+        "UI_MESSAGE",
+        "UI_CONFIRM",
+        "ERROR_THROW",
+        "UI_WINDOW_OPEN",
+        "UI_HYPERLINK",
+        "COMMIT",
+    ] {
+        assert!(d.contains(ty), "{ty}: {d}");
+    }
+    assert!(!d.contains(MARK), "{d}");
+    let e = human(&ws, "explain", "N Real::Ui");
+    assert!(
+        e.contains("[ConfirmError"),
+        "if not Confirm then Error: {e}"
+    );
+}
+
+/// N3 (1, 3): the real `Codeunit.Run`, `Page.RunModal` and `Report.Run` keep their run edges.
+///
+/// Red: "`platform()` always Declared".
+#[test]
+fn n3_real_runs_keep_their_edges() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = ws1_ws(t.path());
+    let g = graph(&ws);
+    let runs: BTreeSet<&str> = edges_from(&g, "N Real::Runs")
+        .filter(|(_, _, k)| k == "Run")
+        .map(|(_, callee, _)| callee.as_str())
+        .collect();
+    for target in ["N Bg1", "N Page", "N Rep"] {
+        assert!(
+            runs.iter().any(|c| c.starts_with(target)),
+            "{target}: {runs:?}\n{g:?}"
+        );
+    }
+}
+
+/// T8 (19, wording): `Rep: Report X; Rep.RunModal()` between a write and B is a report run:
+/// the label "unmeasured: report run …", not a page's.
+#[test]
+fn t8_a_report_variables_run_is_labelled_a_report_run() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = ws1_ws(t.path());
+    let a = format!("n.al:{}", line_of(N_SRC, "T8A"));
+    let b = format!("n.al:{}", line_of(N_SRC, "T8B"));
+    let p = prove_with(
+        &ws,
+        "N Real::RepRun",
+        "commit-between",
+        &["--after", a.as_str(), "--before", b.as_str()],
+    );
+    assert!(p.raw.contains("unmeasured: report run"), "{}", p.raw);
+}
+
+// ---------------------------------------------------------------------------
+// r2b (T2, T4, T10), r2c (T9)
+// ---------------------------------------------------------------------------
+
+/// The alc probe `r2b`, as compiled: every listed name a procedure of the base table at
+/// arity 3, called bare from its extension.
+const R2B: &str = r#"table 50000 "B T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    procedure Message(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure Confirm(a: Boolean; b: Boolean; c: Boolean): Boolean begin end;
+    procedure Error(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure StrMenu(a: Boolean; b: Boolean; c: Boolean): Integer begin end;
+    procedure Hyperlink(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure GuiAllowed(a: Boolean; b: Boolean; c: Boolean): Boolean begin end;
+    procedure LogMessage(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure StartSession(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure Clear(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure Evaluate(a: Boolean; b: Boolean; c: Boolean): Boolean begin end;
+    procedure CopyArray(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure UploadIntoStream(a: Boolean; b: Boolean; c: Boolean): Boolean begin end;
+    procedure FieldError(a: Boolean; b: Boolean; c: Boolean) begin end;
+}
+table 50001 "B Log" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+tableextension 50002 "B TExt" extends "B T"
+{
+    procedure UseAll()
+    var L: Record "B Log";
+    begin
+        L.Insert(); // INSERT
+        Message(true, true, true);
+        if Confirm(true, true, true) then;
+        Error(true, true, true);
+        if StrMenu(true, true, true) = 0 then;
+        Hyperlink(true, true, true);
+        if GuiAllowed(true, true, true) then Target();
+        LogMessage(true, true, true);
+        StartSession(true, true, true);
+        Clear(true, true, true);
+        if Evaluate(true, true, true) then;
+        CopyArray(true, true, true);
+        if UploadIntoStream(true, true, true) then;
+        FieldError(true, true, true);
+    end;
+    procedure Target() begin end;
+}
+"#;
+
+fn r2b_ws(t: &Path) -> PathBuf {
+    write_ws(
+        t,
+        "e2660000-0000-4000-8000-0000000000d1",
+        "R2B266",
+        &[("a.al", R2B)],
+        "",
+    )
+}
+
+/// T2 (6): the bare `StartSession` is the base table's procedure, so `UseAll`'s write is
+/// pending when it runs: yes (HEAD: no, stopped at a start).
+///
+/// Red: "the start stop by name".
+#[test]
+fn t2_a_bare_start_taken_by_the_base_table_is_a_call() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = r2b_ws(t.path());
+    assert_decided(
+        &prove(&ws, "B T::StartSession", "callers-have-pending-writes"),
+        "yes",
+        "StartSession",
+    );
+}
+
+/// T4 (4, 9, 11, 13, 15, 16, 17, 20): every listed call of `UseAll` is the table's own:
+/// `reaches-ui` no; `throws-error` only the Insert.
+///
+/// Red: "`is_error` ignores the verdict" (the `Error` row returns); each UI family by name
+/// (its row returns to `reaches-ui`).
+#[test]
+fn t4_declared_ui_and_error_names_are_ordinary_calls() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = r2b_ws(t.path());
+    assert_decided(
+        &prove(&ws, "B TExt::UseAll", "reaches-ui"),
+        "no",
+        "reaches-ui",
+    );
+    let p = prove(&ws, "B TExt::UseAll", "throws-error");
+    assert_decided(&p, "yes", "throws-error");
+    let lines: BTreeSet<u64> = p.v["payload"]["result"]["evidence"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["evidence"]["line"].as_u64())
+        .collect();
+    assert_eq!(
+        lines,
+        BTreeSet::from([line_of(R2B, "INSERT") as u64]),
+        "only the Insert: {}",
+        p.raw
+    );
+}
+
+/// T10 (8), r2b's half: `if GuiAllowed(true, true, true) then Target()` is the table's
+/// procedure, not the GUI guard: no "guard not recognized" from it, no gui-allowed stop.
+///
+/// Red: "`eval_gui` / guard classification by text".
+#[test]
+fn t10_r2b_a_declared_gui_allowed_is_no_guard() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = r2b_ws(t.path());
+    let p = prove(&ws, "B TExt::Target", "callers-may-run-noninteractive");
+    assert!(!p.blockers().contains("unrecognized-guard"), "{}", p.raw);
+    assert!(!p.stopped().contains("gui-allowed"), "{}", p.raw);
+}
+
+/// The alc probe `r2c`: a bare `Commit` at the base table's procedure's arity.
+const R2C: &str = r#"table 50000 "C T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    procedure Commit(a: Boolean; b: Boolean; c: Boolean) begin end;
+}
+tableextension 50002 "C TExt" extends "C T"
+{
+    procedure UseCommit()
+    begin
+        Commit(true, true, true);
+    end;
+}
+"#;
+
+/// T9 (2, 4): `Commit(true, true, true)` is the table's procedure: `may-commit` no, and the
+/// graph has the call edge to it.
+///
+/// Red: "the Commit arm back to arity 0".
+#[test]
+fn t9_a_declared_commit_commits_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-0000000000d2",
+        "R2C266",
+        &[("a.al", R2C)],
+        "",
+    );
+    assert_decided(
+        &prove(&ws, "C TExt::UseCommit", "may-commit"),
+        "no",
+        "may-commit",
+    );
+    let g = graph(&ws);
+    assert!(
+        g.contains(&(
+            "C TExt::UseCommit".to_string(),
+            "C T::Commit".to_string(),
+            "Direct".to_string()
+        )),
+        "{g:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// T10: r1d (own GuiAllowed procedures), with a real GuiAllowed control.
+// ---------------------------------------------------------------------------
+
+/// The alc probe `r1d` (a.al and b.al), plus `D Real3`, the real `GuiAllowed` (N2).
+const R1D: &str = r#"codeunit 50000 "D Own"
+{
+    trigger OnRun()
+    begin
+        if GuiAllowed(1) then
+            Target();
+    end;
+    procedure Ctl()
+    begin
+        if Other(1) then
+            Target2();
+    end;
+    local procedure Target() begin end;
+    local procedure Target2() begin end;
+    local procedure GuiAllowed(a: Integer): Boolean begin exit(a = 1); end;
+    local procedure Other(a: Integer): Boolean begin exit(a = 1); end;
+}
+codeunit 50001 "D Job" { trigger OnRun() begin Codeunit.Run(Codeunit::"D Own"); end; }
+codeunit 50002 "D Own2"
+{
+    trigger OnRun()
+    var I: Integer;
+    begin
+        I := GuiAllowed;
+        if GuiAllowed() = 1 then
+            Target();
+    end;
+    local procedure Target() begin end;
+    local procedure GuiAllowed(): Integer begin exit(1); end;
+}
+codeunit 50003 "D Job2" { trigger OnRun() begin Codeunit.Run(Codeunit::"D Own2"); end; }
+codeunit 50004 "D Own3"
+{
+    trigger OnRun()
+    begin
+        if GuiAllowed() then
+            Target();
+    end;
+    local procedure Target() begin end;
+    local procedure GuiAllowed(): Boolean begin exit(true); end;
+}
+codeunit 50005 "D Job3" { trigger OnRun() begin Codeunit.Run(Codeunit::"D Own3"); end; }
+codeunit 50006 "D Real3"
+{
+    trigger OnRun()
+    begin
+        if GuiAllowed() then
+            Target();
+    end;
+    local procedure Target() begin end;
+}
+codeunit 50007 "D Job4" { trigger OnRun() begin Codeunit.Run(Codeunit::"D Real3"); end; }
+"#;
+
+/// T10 (8): an own `GuiAllowed` procedure (with an argument, returning an Integer, or a
+/// Boolean at arity 0) is no GUI guard: no "guard not recognized" and no gui-allowed stop on
+/// `Target`. The real `GuiAllowed` (`D Real3`, N2) still stops the path.
+///
+/// Red: "`eval_gui` / guard classification by text" (D Own3 stops again; D Own and D Own2 read
+/// an unrecognized guard).
+#[test]
+fn t10_an_own_gui_allowed_is_no_guard() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-0000000000d3",
+        "R1D266",
+        &[("a.al", R1D)],
+        "",
+    );
+    let q = "callers-may-run-noninteractive";
+    let real = prove(&ws, "D Real3::Target", q);
+    assert!(
+        real.stopped().contains("gui-allowed"),
+        "precondition: the real guard stops: {}",
+        real.raw
+    );
+    for routine in ["D Own::Target", "D Own2::Target", "D Own3::Target"] {
+        let p = prove(&ws, routine, q);
+        assert!(
+            !p.blockers().contains("unrecognized-guard"),
+            "{routine}: {}",
+            p.raw
+        );
+        assert!(!p.stopped().contains("gui-allowed"), "{routine}: {}", p.raw);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// T5, N2 (p1, r3d), T6, N3 (ws2), T7 (p4, r1a)
+// ---------------------------------------------------------------------------
+
+/// The alc probe `p1`, as compiled.
+const P1: &str = r#"codeunit 50000 "Q Fake"
+{
+    procedure LogMessage(a: Text; b: Text) begin end;
+    procedure Set(k: Text; v: Text) begin end;
+    procedure RunModal(i: Integer) begin end;
+    procedure Execute(i: Integer) begin end;
+    procedure Run(i: Integer) begin end;
+}
+table 50001 "Q T"
+{
+    fields { field(1; K; Integer) { } field(2; IsolatedStorage; Text[30]) { } }
+    keys { key(PK; K) { } }
+    procedure FieldShadow(): Boolean
+    begin
+        exit(IsolatedStorage.Contains('k'));
+    end;
+    procedure StartSession(var Id: Integer; Cu: Integer) begin end;
+    procedure LogMessage(a: Text; b: Text) begin end;
+}
+codeunit 50003 "Q Bg" { trigger OnRun() begin end; }
+codeunit 50004 "Q Locals"
+{
+    procedure LocalSession()
+    var Session: Codeunit "Q Fake";
+    begin
+        Session.LogMessage('a', 'b');
+    end;
+    procedure LocalIso()
+    var IsolatedStorage: Codeunit "Q Fake";
+    begin
+        IsolatedStorage.Set('k', 'v');
+    end;
+}
+page 50008 "Q Pg"
+{
+    SourceTable = "Q T";
+    procedure FieldShadowPage(): Boolean
+    begin
+        exit(IsolatedStorage.Contains('k'));
+    end;
+}
+codeunit 50009 "Q Real"
+{
+    procedure R()
+    var Id: Integer; v: Text;
+    begin
+        Session.LogMessage('a', 'b', Verbosity::Normal, DataClassification::SystemMetadata, TelemetryScope::All, 'k', 'v');
+        IsolatedStorage.Set('k', 'v');
+        Page.RunModal(Page::"Q Pg");
+    end;
+}
+"#;
+
+/// The alc probe `r3d`: an XmlPort `textelement` named `IsolatedStorage` (lowered as an
+/// object global), ids moved clear of p1's.
+const R3D: &str = r#"table 50100 "X T" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+xmlport 50101 "X Port"
+{
+    schema
+    {
+        textelement(Root)
+        {
+            textelement(IsolatedStorage) { }
+            tableelement(XT; "X T")
+            {
+                fieldelement(K; XT.K) { }
+                trigger OnAfterGetRecord()
+                var B: Boolean;
+                begin
+                    B := IsolatedStorage.Contains('k'); B := IsolatedStorage.EndsWith('k');
+                end;
+            }
+        }
+    }
+}
+"#;
+
+/// T5 (10): a local `IsolatedStorage`, a source-table `Text` field `IsolatedStorage` (from
+/// the table and from a page over it) and an XmlPort `textelement` of that name: no
+/// `ISOLATED_STORAGE`. N2: the real `IsolatedStorage.Set` and `Session.LogMessage` keep
+/// theirs; a local `Session`'s `LogMessage` has no `TELEMETRY`.
+///
+/// Red: the isolated-storage and telemetry families by name, one at a time.
+#[test]
+fn t5_n2_isolated_storage_and_telemetry_names() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-0000000000e1",
+        "P1266",
+        &[("a.al", P1), ("x.al", R3D)],
+        "",
+    );
+    for routine in [
+        "Q Locals::LocalIso",
+        "Q T::FieldShadow",
+        "Q Pg::FieldShadowPage",
+    ] {
+        let d = digest(&ws, routine);
+        assert!(!d.contains("ISOLATED_STORAGE"), "{routine}: {d}");
+    }
+    let x = digest_file(&ws, "src/x.al");
+    assert!(!x.contains("ISOLATED_STORAGE"), "XmlPort: {x}");
+    let s = digest(&ws, "Q Locals::LocalSession");
+    assert!(!s.contains("TELEMETRY"), "{s}");
+    let real = digest(&ws, "Q Real::R");
+    for ty in ["ISOLATED_STORAGE", "TELEMETRY", "UI_WINDOW_OPEN"] {
+        assert!(real.contains(ty), "{ty}: {real}");
+    }
+}
+
+/// The alc probe `ws2`, as compiled.
+const WS2: &str = r#"codeunit 50000 "V Fake"
+{
+    procedure LogMessage(a: Text; b: Text) begin end;
+    procedure Set(k: Text; v: Text) begin end;
+    procedure RunModal(i: Integer) begin end;
+    procedure Execute(i: Integer) begin end;
+    procedure Run(i: Integer) begin end;
+}
+page 50001 "V Pg" { }
+codeunit 50002 "V Shadow"
+{
+    procedure ShadowPageRunModal()
+    var Page: Codeunit "V Fake";
+    begin
+        Page.RunModal(1);
+    end;
+    procedure ShadowPageRun()
+    var Page: Codeunit "V Fake";
+    begin
+        Page.Run(1);
+    end;
+    procedure ShadowReportExecute()
+    var Report: Codeunit "V Fake";
+    begin
+        Report.Execute(1);
+    end;
+    procedure RealRunModal()
+    begin
+        Page.RunModal(Page::"V Pg");
+    end;
+}
+"#;
+
+/// T6 (14, 15): a local `Page`/`Report` of a codeunit type: `reaches-ui` no and no `execute`
+/// fact. N3: the real `Page.RunModal(Page::"V Pg")` keeps both.
+///
+/// Red: "`classify_callee` ignores the verdict".
+#[test]
+fn t6_a_local_page_or_report_runs_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-0000000000e2",
+        "WS2266",
+        &[("a.al", WS2)],
+        "",
+    );
+    for r in ["ShadowPageRunModal", "ShadowPageRun", "ShadowReportExecute"] {
+        let routine = format!("V Shadow::{r}");
+        assert_decided(&prove(&ws, &routine, "reaches-ui"), "no", &routine);
+        let (raw, facts) = fingerprint(&ws, &routine);
+        assert!(
+            facts.iter().all(|f| f["op"] != "execute"),
+            "{routine}: {raw}"
+        );
+    }
+    assert_decided(
+        &prove(&ws, "V Shadow::RealRunModal", "reaches-ui"),
+        "yes",
+        "real",
+    );
+    let (raw, facts) = fingerprint(&ws, "V Shadow::RealRunModal");
+    assert!(facts.iter().any(|f| f["op"] == "execute"), "real: {raw}");
+}
+
+/// The alc probe `p4`: keyword-named locals of a codeunit type.
+const P4: &str = r#"table 50002 "K Log" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+codeunit 50000 "K Fake"
+{
+    procedure Run(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure RunModal(a: Boolean; b: Boolean; c: Boolean) begin end;
+}
+codeunit 50001 "K Use"
+{
+    procedure C()
+    var Codeunit: Codeunit "K Fake"; L: Record "K Log";
+    begin
+        L.Insert();
+        Codeunit.Run(true, true, true);
+    end;
+    procedure P()
+    var Page: Codeunit "K Fake"; L: Record "K Log";
+    begin
+        L.Insert();
+        Page.RunModal(true, true, true);
+    end;
+}
+"#;
+
+/// The alc probe `r1a` (base.al + ext.al): the base page's and report's `protected var`
+/// `Page`, `Codeunit`, `TaskScheduler`, `Report` of a codeunit type, seen from their
+/// extensions; and a `Blob` field named `XmlPort` (`Report`) in a table, its extension and a
+/// page over it.
+const R1A_BASE: &str = r#"table 50002 "K Log" { fields { field(1; K; Integer) { } field(2; XmlPort; Blob) { } field(3; Report; Blob) { } } keys { key(PK; K) { } }
+    var
+        protected var Dummy: Integer;
+    procedure FieldImport()
+    begin
+        XmlPort.Import('f');
+        XmlPort.Export('f');
+    end;
+}
+codeunit 50000 "K Fake"
+{
+    procedure Run(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure RunModal(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure Execute(a: Boolean) begin end;
+    procedure CreateTask(C: Integer; F: Integer) begin end;
+}
+page 50010 "K Base Page"
+{
+    SourceTable = "K Log";
+    protected var
+        Page: Codeunit "K Fake";
+        Codeunit: Codeunit "K Fake";
+        TaskScheduler: Codeunit "K Fake";
+    procedure ViaSourceField()
+    begin
+        XmlPort.Export('f');
+    end;
+}
+report 50020 "K Base Rep"
+{
+    dataset { dataitem(Query; "K Log") { } }
+    protected var
+        Report: Codeunit "K Fake";
+}
+"#;
+
+const R1A_EXT: &str = r#"pageextension 50011 "K PExt" extends "K Base Page"
+{
+    procedure ExtCall()
+    var L: Record "K Log";
+    begin
+        L.Insert();
+        Page.RunModal(true, true, true);
+        Page.Run(true, true, true);
+        Codeunit.Run(true, true, true);
+        TaskScheduler.CreateTask(1, 2);
+    end;
+}
+reportextension 50021 "K RExt" extends "K Base Rep"
+{
+    procedure ExtCall()
+    begin
+        Report.Execute(true);
+    end;
+}
+tableextension 50003 "K TExt" extends "K Log"
+{
+    procedure ExtField()
+    begin
+        XmlPort.Import('f');
+    end;
+}
+"#;
+
+/// The callees of `caller`'s edges of `kind`.
+fn callees(g: &BTreeSet<(String, String, String)>, caller: &str, kind: &str) -> BTreeSet<String> {
+    edges_from(g, caller)
+        .filter(|(_, _, k)| k == kind)
+        .map(|(_, c, _)| c.clone())
+        .collect()
+}
+
+/// T7 (1, 3; one row per lookup result `Declared`): a keyword receiver that names a
+/// declaration (p4's locals; r1a's base `protected var`s from page and report extensions) is
+/// a call of that declaration's procedure, never a run; a `Blob` field named `XmlPort` is a
+/// Blob call, no run. (The `Unsearchable` row is `m9_t7_an_undecided_run_keeps_its_edge`.)
+///
+/// Red: "the ObjectRun arm skips the lookup" (the runs return, the call edges go).
+#[test]
+fn t7_a_declared_keyword_receiver_is_a_call() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-0000000000e3",
+        "P4266",
+        &[("a.al", P4)],
+        "",
+    );
+    let g = graph(&ws);
+    for (caller, callee) in [
+        ("K Use::C", "K Fake::Run"),
+        ("K Use::P", "K Fake::RunModal"),
+    ] {
+        assert!(
+            callees(&g, caller, "Direct").contains(callee),
+            "{caller}: {g:?}"
+        );
+        assert!(
+            callees(&g, caller, "Run").is_empty(),
+            "{caller}: no run: {g:?}"
+        );
+    }
+
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-0000000000e4",
+        "R1A266",
+        &[("base.al", R1A_BASE), ("ext.al", R1A_EXT)],
+        "",
+    );
+    let g = graph(&ws);
+    assert_eq!(
+        callees(&g, "K PExt::ExtCall", "Direct"),
+        BTreeSet::from(
+            ["K Fake::RunModal", "K Fake::Run", "K Fake::CreateTask"].map(str::to_string)
+        ),
+        "{g:?}"
+    );
+    assert!(
+        callees(&g, "K RExt::ExtCall", "Direct").contains("K Fake::Execute"),
+        "{g:?}"
+    );
+    for caller in [
+        "K PExt::ExtCall",
+        "K RExt::ExtCall",
+        "K Log::FieldImport",
+        "K TExt::ExtField",
+        "K Base Page::ViaSourceField",
+    ] {
+        assert!(
+            callees(&g, caller, "Run").is_empty(),
+            "{caller}: no run: {g:?}"
+        );
+    }
+    // T1's r1a half (12): the base page's `TaskScheduler` is a codeunit, so the write is
+    // pending in `CreateTask`.
+    assert_decided(
+        &prove(&ws, "K Fake::CreateTask", "callers-have-pending-writes"),
+        "yes",
+        "r1a TaskScheduler",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// T11: two apps.
+// ---------------------------------------------------------------------------
+
+const T11_DEP_GUID: &str = "e2660000-0000-4000-8000-0000000000f0";
+
+const T11_DEP: &str = r#"codeunit 50800 "Dep Log"
+{
+    procedure RealLog()
+    begin
+        Session.LogMessage('k', 'm', Verbosity::Normal, DataClassification::SystemMetadata, TelemetryScope::All, 'a', 'b');
+    end;
+
+    procedure OwnLog()
+    begin
+        LogMessage('a', 'b');
+    end;
+
+    local procedure LogMessage(a: Text; b: Text)
+    begin
+    end;
+
+    procedure DoCommit()
+    var
+        T: Record "Dep T";
+    begin
+        T.UseCommit();
+    end;
+}
+
+table 50801 "Dep T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    procedure Commit(a: Boolean; b: Boolean; c: Boolean) begin end;
+}
+
+tableextension 50802 "Dep TExt" extends "Dep T"
+{
+    procedure UseCommit()
+    begin
+        Commit(true, true, true);
+    end;
+}
+"#;
+
+const T11_SYMBOLS: &str = r#"{"RuntimeVersion":"15.0","Tables":[{"Id":50801,"Name":"Dep T","Fields":[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]}],"Codeunits":[{"Id":50800,"Name":"Dep Log","Methods":[{"Name":"RealLog","Parameters":[]},{"Name":"OwnLog","Parameters":[]},{"Name":"DoCommit","Parameters":[]}]}],"AppId":"e2660000-0000-4000-8000-0000000000f0","Name":"Dep266","Publisher":"t","Version":"1.0.0.0"}"#;
+
+const T11_MAIN: &str = r#"codeunit 50900 "Main Use"
+{
+    procedure CallReal()
+    var
+        D: Codeunit "Dep Log";
+    begin
+        D.RealLog();
+    end;
+
+    procedure CallOwn()
+    var
+        D: Codeunit "Dep Log";
+    begin
+        D.OwnLog();
+    end;
+
+    procedure CallCommit()
+    var
+        D: Codeunit "Dep Log";
+    begin
+        D.DoCommit();
+    end;
+}
+"#;
+
+/// T11 (9, 2 on dependency rows; the cold dependency copy `full.rs:4020`): in a source
+/// dependency, the real `Session.LogMessage` keeps `TELEMETRY` at its workspace caller, an own
+/// `LogMessage` called bare has none, and a table extension's bare `Commit(true, true, true)`
+/// of its base's procedure commits nothing.
+///
+/// Red: "cold dependency copy: leave `member` out" (every dependency member call reads
+/// undecided); the telemetry family by name.
+#[test]
+fn t11_dependency_bodies_read_the_verdicts() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-0000000000f1",
+        "Main266",
+        &[("main.al", T11_MAIN)],
+        &format!(
+            r#"[{{"id":"{T11_DEP_GUID}","name":"Dep266","publisher":"t","version":"1.0.0.0"}}]"#
+        ),
+    );
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/t_Dep266_1.0.0.0.app"),
+        T11_DEP_GUID,
+        "Dep266",
+        "1.0.0.0",
+        T11_SYMBOLS,
+        &[("src/Dep.al", T11_DEP)],
+        "",
+    );
+    let real = digest(&ws, "Main Use::CallReal");
+    assert!(real.contains("TELEMETRY"), "{real}");
+    assert!(!real.contains(MARK), "{real}");
+    let own = digest(&ws, "Main Use::CallOwn");
+    assert!(!own.contains("TELEMETRY") && !own.contains(MARK), "{own}");
+    assert_decided(
+        &prove(&ws, "Main Use::CallCommit", "may-commit"),
+        "no",
+        "commit",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// T12: own Clear / ClearAll / Evaluate / CopyArray / SetAutoCalcFields / Format.
+// ---------------------------------------------------------------------------
+
+const T12_OWN: &str = r#"
+    procedure Clear(var X: Record "T12 Other") begin end;
+    procedure ClearAll() begin end;
+    procedure Evaluate(var X: Integer; T: Text): Boolean begin end;
+    procedure CopyArray(var X: Integer; Y: Integer; Z: Integer) begin end;
+    procedure SetAutoCalcFields(X: Integer) begin end;
+    procedure Format(X: Integer): Text begin end;
+"#;
+
+const T12_SRC: &str = r#"table 50600 "T12 Other"
+{
+    fields { field(1; K; Integer) { } field(2; A; Integer) { } field(3; B; Integer) { } }
+    keys { key(PK; K) { } }
+}
+table 50601 "T12 T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    // OWN
+}
+tableextension 50602 "T12 TExt" extends "T12 T"
+{
+    // d3: with an own `Clear`, the bare call resets nothing, so `C.B` is read in the loaded
+    // window, outside the SetLoadFields set.
+    procedure ReadAfterClear()
+    var
+        C: Record "T12 Other";
+    begin
+        C.SetLoadFields(A);
+        C.Get(1);
+        Clear(C);
+        if C.B = 0 then;
+    end;
+
+    procedure UseOthers()
+    var
+        N: Integer;
+        S: Text;
+    begin
+        ClearAll();
+        if Evaluate(N, 'x') then;
+        CopyArray(N, 1, 2);
+        SetAutoCalcFields(N);
+        S := Format(N);
+    end;
+}
+"#;
+
+/// T12 (21-24): the base table declares `Clear`, `ClearAll`, `Evaluate`, `CopyArray`,
+/// `SetAutoCalcFields` and `Format`; its extension calls them bare. d3 reads the own `Clear`
+/// as an ordinary call (no window reset: the finding the platform `Clear` control does not
+/// have), and the graph has a call edge to each own procedure.
+///
+/// Weaker than the design row: d57 and the recref flow are not compared, and the edges are
+/// the resolver's (they may hold on HEAD too); only the d3 row reads a T12 reader.
+///
+/// Red: "each by name" (d3: `is_clear_call_on` by name closes the window again: no finding).
+#[test]
+fn t12_own_clear_and_friends_are_ordinary_calls() {
+    let own = T12_SRC.replace("    // OWN\n", T12_OWN);
+    assert_ne!(own, T12_SRC, "precondition: the procedures are added");
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-000000000121",
+        "T12266",
+        &[("a.al", own.as_str())],
+        "",
+    );
+    let c = tempfile::tempdir().unwrap();
+    let control = write_ws(
+        c.path(),
+        "e2660000-0000-4000-8000-000000000121",
+        "T12266",
+        &[("a.al", T12_SRC)],
+        "",
+    );
+    let d3 = "d3-missing-setloadfields";
+    let (cf, _) = findings_of(&control, d3, "ReadAfterClear");
+    assert!(
+        cf.is_empty(),
+        "control: the platform Clear resets C: {cf:?}"
+    );
+    let (f, raw) = findings_of(&ws, d3, "ReadAfterClear");
+    assert_eq!(f.len(), 1, "the own Clear resets nothing: {raw}");
+
+    let g = graph(&ws);
+    let calls = callees(&g, "T12 TExt::UseOthers", "Direct");
+    for name in [
+        "ClearAll",
+        "Evaluate",
+        "CopyArray",
+        "SetAutoCalcFields",
+        "Format",
+    ] {
+        assert!(calls.contains(&format!("T12 T::{name}")), "{name}: {g:?}");
+    }
+    assert!(
+        callees(&g, "T12 TExt::ReadAfterClear", "Direct").contains("T12 T::Clear"),
+        "{g:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// T14: Confirm rules (r3b, r1b).
+// ---------------------------------------------------------------------------
+
+/// The alc probe `r3b`, plus `D OwnC` (r1b's own `Confirm`, called as `if not Confirm then
+/// Error`).
+const R3B: &str = r#"codeunit 50000 "D Fake" { procedure Confirm(a: Boolean; b: Boolean; c: Boolean): Boolean begin end; procedure ClearAll(a: Boolean; b: Boolean; c: Boolean) begin end; }
+codeunit 50001 "D Use"
+{
+    var G: Integer;
+    procedure UseDialog()
+    var Dialog: Codeunit "D Fake";
+    begin
+        if not Dialog.Confirm(true, true, true) then
+            Error('x');
+    end;
+}
+codeunit 50002 "D OwnC"
+{
+    procedure UseOwn()
+    begin
+        if not Confirm(true, true, true) then
+            Error('x');
+    end;
+    procedure Confirm(a: Boolean; b: Boolean; c: Boolean): Boolean begin end;
+}
+codeunit 50003 "D Real"
+{
+    procedure UseReal()
+    begin
+        if not Confirm('q') then
+            Error('x');
+    end;
+}
+"#;
+
+/// T14 (18): a local `Dialog`'s `Confirm` and an own `Confirm` are no confirmation: explain
+/// lists no `[ConfirmError]` rule for them; the real `Confirm` keeps it.
+///
+/// Red: "`is_confirm_call` by name".
+#[test]
+fn t14_an_own_confirm_makes_no_confirm_rule() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-000000000141",
+        "R3B266",
+        &[("a.al", R3B)],
+        "",
+    );
+    let real = human(&ws, "explain", "D Real::UseReal");
+    assert!(real.contains("[ConfirmError"), "precondition: {real}");
+    for routine in ["D Use::UseDialog", "D OwnC::UseOwn"] {
+        let e = human(&ws, "explain", routine);
+        assert!(!e.contains("ConfirmError"), "{routine}: {e}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// T15, T15b, T15c, N4: an excluded or unlisted candidate counts as searched.
+// ---------------------------------------------------------------------------
+
+/// `reaches-ui` (and `may-commit` with `commit`) of each routine: yes, no mark.
+fn assert_platform(ws: &Path, routines: &[&str], commit: bool) {
+    for routine in routines {
+        assert_decided(
+            &prove(ws, routine, "reaches-ui"),
+            "yes",
+            &format!("{routine} ui"),
+        );
+        if commit {
+            assert_decided(
+                &prove(ws, routine, "may-commit"),
+                "yes",
+                &format!("{routine} commit"),
+            );
+        }
+    }
+}
+
+/// The alc probe `r5a`: the base table's `local` procedures at the called arity. r5aneg (the
+/// same at the builtins' arity) gives AL0133 and AL0122: alc resolves `Message('x')` and
+/// `Commit()` to the builtins.
+const R5A: &str = r#"table 50000 "A T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    local procedure Message(a: Integer) begin end;
+    local procedure Commit(): Integer begin end;
+}
+"#;
+
+const R5A_USERS: &str = r#"tableextension 50001 "A TExt" extends "A T"
+{
+    procedure FromExt()
+    begin
+        Message('x');
+        Commit();
+    end;
+}
+page 50002 "A Page"
+{
+    SourceTable = "A T";
+    procedure FromPage()
+    begin
+        Message('x');
+        Commit();
+    end;
+}
+"#;
+
+/// T15 (§1 item 2): the base table's `local` `Message` and `Commit` are excluded candidates,
+/// so the scope counts as searched: from its extension and from a page over it, both calls
+/// are the platform's, no mark. The same with the base as a symbol-only dependency (its
+/// locals are not listed): `Platform` under both rules (agreement, not the rule).
+///
+/// Red: "excluded = searched" breaks, `Local` kind: the `Excluded` arm (extension-base site)
+/// fails the extension row; the `NotVisible` arm (table-scope site) fails the page row; each
+/// reads unknown, marked.
+#[test]
+fn t15_a_local_base_procedure_is_no_candidate() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-000000000151",
+        "R5A266",
+        &[("t.al", R5A), ("u.al", R5A_USERS)],
+        "",
+    );
+    assert_platform(&ws, &["A TExt::FromExt", "A Page::FromPage"], true);
+
+    // The base as a symbol-only dependency.
+    const DEP: &str = "e2660000-0000-4000-8000-000000000152";
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-000000000153",
+        "R5AMain266",
+        &[("u.al", R5A_USERS)],
+        &format!(r#"[{{"id":"{DEP}","name":"R5ABase","publisher":"t","version":"1.0.0.0"}}]"#),
+    );
+    crate::symbol_app::write_symbol_app(
+        &ws.join(".alpackages/t_R5ABase_1.0.0.0.app"),
+        DEP,
+        "R5ABase",
+        "1.0.0.0",
+        &format!(
+            r#"{{"RuntimeVersion":"15.0","Tables":[{{"Id":50000,"Name":"A T","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{DEP}","Name":"R5ABase","Publisher":"t","Version":"1.0.0.0"}}"#
+        ),
+    );
+    assert_platform(&ws, &["A TExt::FromExt", "A Page::FromPage"], true);
+}
+
+/// The alc probe `r6d`: a sibling table extension's, a base page's and a base report's
+/// `local` procedures at the called arity (r6dneg: the same at the builtins' arity, four
+/// errors).
+const R6D: &str = r#"table 50000 "V T" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+tableextension 50001 "V TExt A" extends "V T"
+{
+    local procedure Message(a: Integer) begin end;
+}
+tableextension 50002 "V TExt B" extends "V T"
+{
+    procedure FromSibling()
+    begin
+        Message('x');
+    end;
+}
+page 50003 "V Base Page"
+{
+    SourceTable = "V T";
+    local procedure Message(a: Integer) begin end;
+    local procedure Commit(): Integer begin end;
+}
+pageextension 50004 "V PExt" extends "V Base Page"
+{
+    procedure FromPageExt()
+    begin
+        Message('x');
+        Commit();
+    end;
+}
+report 50005 "V Rep" { local procedure Message(a: Integer) begin end; }
+reportextension 50006 "V RExt" extends "V Rep" { procedure FromRepExt() begin Message('x'); end; }
+"#;
+
+/// T15b: the extension-base, table-scope and report-base paths of the rule: `Platform`, no
+/// mark, from a sibling table extension, a page extension and a report extension.
+///
+/// Red: "excluded = searched", `Local` kind: the `Excluded` arm fails the page-extension and
+/// report-extension rows; the `NotVisible` arm fails the sibling-extension row.
+#[test]
+fn t15b_extension_and_report_locals_are_no_candidates() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-000000000154",
+        "R6D266",
+        &[("a.al", R6D)],
+        "",
+    );
+    assert_platform(&ws, &["V TExt B::FromSibling", "V RExt::FromRepExt"], false);
+    assert_platform(&ws, &["V PExt::FromPageExt"], true);
+}
+
+/// The alc probe `r6b`: a dependency table's `local` and `internal` `Message`, no friend
+/// grant.
+const R6B_DEP: &str = r#"table 50000 "A T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    local procedure Message(a: Integer) begin end;
+    internal procedure Message(a: Boolean) begin end;
+}
+"#;
+
+const R6B_MAIN: &str = r#"tableextension 51001 "A TExt" extends "A T"
+{
+    procedure FromExt()
+    begin
+        Message('x');
+    end;
+}
+page 51002 "A Page"
+{
+    SourceTable = "A T";
+    procedure FromPage()
+    begin
+        Message('x');
+    end;
+}
+"#;
+
+/// The alc probe `r6c`: a `protected` `Message(a: Integer)` seen from a page over its table,
+/// called as `Message(1)`. alc compiles it clean: the protected procedure is not visible from
+/// the page, and `Message(1)` binds the builtin.
+const R6C: &str = r#"table 50000 "A T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    protected procedure Message(a: Integer) begin end;
+}
+page 50002 "A Page"
+{
+    SourceTable = "A T";
+    procedure FromPage()
+    begin
+        Message(1);
+    end;
+}
+"#;
+
+/// T15c: every access kind of exclusion counts as searched: a dependency's `local` and
+/// `internal` (r6b, from the main app's table extension and page) and a `protected` (r6c,
+/// from a page over its table): `Platform`, no mark.
+///
+/// Red: "excluded = searched", `Internal` kind: the `Excluded` arm fails r6b's
+/// table-extension row, the `NotVisible` arm r6b's page row; `Protected` kind: the
+/// `NotVisible` arm fails r6c's row.
+#[test]
+fn t15c_every_access_kind_counts_as_searched() {
+    const DEP: &str = "e2660000-0000-4000-8000-000000000155";
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-000000000156",
+        "R6BMain266",
+        &[("a.al", R6B_MAIN)],
+        &format!(r#"[{{"id":"{DEP}","name":"R6BDep","publisher":"t","version":"1.0.0.0"}}]"#),
+    );
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/t_R6BDep_1.0.0.0.app"),
+        DEP,
+        "R6BDep",
+        "1.0.0.0",
+        &format!(
+            r#"{{"RuntimeVersion":"15.0","Tables":[{{"Id":50000,"Name":"A T","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{DEP}","Name":"R6BDep","Publisher":"t","Version":"1.0.0.0"}}"#
+        ),
+        &[("src/a.al", R6B_DEP)],
+        "",
+    );
+    assert_platform(&ws, &["A TExt::FromExt", "A Page::FromPage"], false);
+
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-000000000157",
+        "R6C266",
+        &[("a.al", R6C)],
+        "",
+    );
+    assert_platform(&ws, &["A Page::FromPage"], false);
+}
+
+/// The alc probe `r2d`: pages over the platform table `Integer` and over an own table.
+const R2D: &str = r#"page 50000 "E Over Integer"
+{
+    SourceTable = Integer;
+    procedure Raise()
+    begin
+        Error('x');
+    end;
+    procedure Say()
+    begin
+        Message('x');
+        Commit();
+    end;
+}
+table 50001 "E Own" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+page 50002 "E Over Own"
+{
+    SourceTable = "E Own";
+    procedure Raise()
+    begin
+        Error('x');
+    end;
+}
+"#;
+
+/// N4 (§1 item 2, a symbol scope counts as searched): a page over `Integer` calling
+/// `Message`, `Commit` and `Error('x')`: `reaches-ui` and `may-commit` yes, and the `Error`
+/// reading decided: `throws-error --match x` yes, as for the page over an own table; no mark.
+///
+/// `Integer` comes from a symbol-only `System` app, as in a real workspace: a table the
+/// workspace does not load at all is an unsearched scope (design §1 item 2), so without the
+/// app the page's routines would be marked.
+///
+/// Red: "restore the symbol-only clauses" (the page over `Integer` reads undecided).
+#[test]
+fn n4_a_page_over_a_platform_table_is_searched() {
+    const SYS: &str = "e2660000-0000-4000-8000-000000000159";
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-000000000158",
+        "R2D266",
+        &[("a.al", R2D)],
+        &format!(r#"[{{"id":"{SYS}","name":"System","publisher":"t","version":"1.0.0.0"}}]"#),
+    );
+    crate::symbol_app::write_symbol_app(
+        &ws.join(".alpackages/t_System_1.0.0.0.app"),
+        SYS,
+        "System",
+        "1.0.0.0",
+        &format!(
+            r#"{{"RuntimeVersion":"15.0","Tables":[{{"Id":2000000026,"Name":"Integer","Fields":[{{"Id":1,"Name":"Number","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{SYS}","Name":"System","Publisher":"t","Version":"1.0.0.0"}}"#
+        ),
+    );
+    assert_platform(&ws, &["E Over Integer::Say"], true);
+    for routine in ["E Over Own::Raise", "E Over Integer::Raise"] {
+        let p = prove_with(&ws, routine, "throws-error", &["--match", "x"]);
+        assert_decided(&p, "yes", routine);
+    }
+}

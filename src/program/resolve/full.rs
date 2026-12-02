@@ -70,8 +70,8 @@ use crate::program::resolve::receiver::{
     FrameworkKind, ReceiverType, infer_receiver_type, is_atomic_receiver_token,
 };
 use crate::program::resolve::resolver::{
-    emit_event_flow_edges, record_catalog_route, resolve_bare, resolve_bare_with_args,
-    resolve_implicit_trigger, resolve_member_with_args, resolve_object_run, table_procedure_routes,
+    emit_event_flow_edges, record_catalog_route, resolve_bare_with_args, resolve_implicit_trigger,
+    resolve_member_with_args, resolve_object_run, table_procedure_routes,
 };
 use crate::snapshot::{
     AppSetSnapshot, AppUnit, DependencySource, ParsedFile, ParsedUnit, SnapshotBuilder,
@@ -286,8 +286,13 @@ pub(crate) struct FileResolution {
     pub site_facts: Vec<(ObligationId, SiteFacts)>,
     /// The parens-less value reads this file's resolution kept as calls.
     pub parenless: Vec<al_syntax::ir::ExprId>,
-    /// ENG-80: the bare calls to a [`BARE_VERDICT_NAMES`] name, with what they bind to.
-    pub bare_verdicts: Vec<(al_syntax::ir::ExprId, BareVerdict)>,
+    /// ENG-80: the bare calls to a [`BARE_VERDICT_NAMES`] name (and ENG-266: every bare
+    /// `Commit`), with what they bind to.
+    pub bare_verdicts: Vec<(al_syntax::ir::ExprId, PlatformVerdict)>,
+    /// ENG-266: the member calls a reader asks about ([`member_verdict_asked`]: a keyword
+    /// run, `CurrPage.EnqueueBackgroundTask`, `Session.LogMessage`, …), with what their
+    /// receiver name binds to.
+    pub member_verdicts: Vec<(al_syntax::ir::ExprId, PlatformVerdict)>,
     /// ENG-173: the record-operation calls a table procedure of their name may take
     /// ([`RareSiteFacts::table_procedure`]), with whether only it runs
     /// ([`RareSiteFacts::platform_cannot`]).
@@ -297,32 +302,76 @@ pub(crate) struct FileResolution {
 /// What the resolver decided about one file's call sites that its body walk reads,
 /// by expression: the parens-less value reads (`X.M` / `M` without `()`) it kept as
 /// calls (the body walk takes these as calls too, so its call sites match the
-/// program's edges), and the binding of bare calls to the names the `Error` rule
-/// reads (ENG-80, spec §4.1 rule 3).
+/// program's edges), and the binding of the calls whose spelling names a platform call
+/// some reader asks about (ENG-80, spec §4.1 rule 3; ENG-266): the bare names of
+/// [`BARE_VERDICT_NAMES`] and `Commit`, and the member pairs of [`member_verdict_asked`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileBindings {
     pub parenless: HashSet<al_syntax::ir::ExprId>,
-    pub bare: HashMap<al_syntax::ir::ExprId, BareVerdict>,
+    pub bare: HashMap<al_syntax::ir::ExprId, PlatformVerdict>,
+    /// ENG-266: the listed member calls (a keyword run, `Session.LogMessage`, …), by the
+    /// call's expression, with what their receiver name binds to.
+    pub member: HashMap<al_syntax::ir::ExprId, PlatformVerdict>,
     /// ENG-173: a record operation's call a table procedure of its name may take (BC 28.4: the
     /// procedure overloads, or with exactly a platform overload's types hides, the platform
     /// method), with whether only the procedure runs. The body walk makes it an ordinary call
     /// site (and, when only the procedure runs, no record operation), so every reader of call
     /// sites reads it: bindings, the statement tree, the operation order.
     pub table_procedure: HashMap<al_syntax::ir::ExprId, bool>,
+    /// ENG-266: the resolver built these bindings. A listed site with no verdict then reads
+    /// [`PlatformVerdict::Undecided`]. `false` for [`FileBindings::default`] (a walk with no
+    /// resolution: lib tests, `aldump --l2`'s fallback), where every listed site reads as it
+    /// did before ENG-266 and no routine is marked `binding-undecided`.
+    pub resolved: bool,
 }
 
 impl FileBindings {
+    /// No entry to keep: every resolved file keeps its entry (ENG-266), so "no entry"
+    /// still means "no resolution" at every lookup.
     pub fn is_empty(&self) -> bool {
-        self.parenless.is_empty() && self.bare.is_empty() && self.table_procedure.is_empty()
+        !self.resolved
+            && self.parenless.is_empty()
+            && self.bare.is_empty()
+            && self.member.is_empty()
+            && self.table_procedure.is_empty()
+    }
+
+    /// ENG-266: the verdict of a listed bare site (or a `Commit`) at `call`.
+    #[must_use]
+    pub fn bare_verdict(&self, call: al_syntax::ir::ExprId) -> PlatformVerdict {
+        self.verdict_in(&self.bare, call)
+    }
+
+    /// ENG-266: the verdict of a listed member site at `call`.
+    #[must_use]
+    pub fn member_verdict(&self, call: al_syntax::ir::ExprId) -> PlatformVerdict {
+        self.verdict_in(&self.member, call)
+    }
+
+    /// A resolved file's listed site with no recorded verdict is `Undecided`; with no
+    /// resolution at all every listed site reads as the platform, as before ENG-266.
+    fn verdict_in(
+        &self,
+        map: &HashMap<al_syntax::ir::ExprId, PlatformVerdict>,
+        call: al_syntax::ir::ExprId,
+    ) -> PlatformVerdict {
+        match map.get(&call) {
+            Some(v) => *v,
+            None if self.resolved => PlatformVerdict::Undecided,
+            None => PlatformVerdict::Platform,
+        }
     }
 }
 
 /// [`FileBindings`] by owning app and file (`ParsedFile::virtual_path`).
 pub type ParenlessCalls = HashMap<(AppRef, String), FileBindings>;
 
-/// The bare-call names whose binding the `Error` rule reads: `Error` itself and the
-/// catalog functions rule 2 accepts as a Text argument.
-pub const BARE_VERDICT_NAMES: [&str; 12] = [
+/// The one list of bare-call names whose binding a reader asks (ENG-266): the names the
+/// `Error` rule reads (ENG-80: `Error` itself and the catalog functions rule 2 accepts as
+/// a Text argument), and the platform calls the capability, callers', rules and
+/// substrate readers recognise by name. A bare `Commit` gets a verdict too (it is its
+/// own call shape, `CalleeShape::Commit`).
+pub const BARE_VERDICT_NAMES: [&str; 30] = [
     "error",
     "strsubstno",
     "format",
@@ -335,29 +384,86 @@ pub const BARE_VERDICT_NAMES: [&str; 12] = [
     "selectstr",
     "padstr",
     "incstr",
+    "message",
+    "confirm",
+    "strmenu",
+    "hyperlink",
+    "guiallowed",
+    "logmessage",
+    "startsession",
+    "commit",
+    "clear",
+    "clearall",
+    "evaluate",
+    "copyarray",
+    "uploadintostream",
+    "downloadfromstream",
+    "upload",
+    "download",
+    "fielderror",
+    "setautocalcfields",
 ];
 
-/// ENG-80 (spec §4.1 rule 3): what a bare call binds to, taken from the resolver's
-/// own routes for its site (no second lookup).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BareVerdict {
-    /// Exactly one `Catalog` route, and every scope before the catalog searched in
-    /// full: the builtin runs.
-    Builtin,
-    /// Exactly one route to a user routine (source, ABI or opaque), every scope
-    /// searched in full (inside `with R do`, `R`'s members come first): an ordinary
-    /// call.
-    User,
-    /// Anything else: no route, several, an `Unresolved` one, or a `Catalog` route
-    /// after a scope that could not be searched (a `with`, an unloaded or
-    /// symbol-only base or table).
-    Unknown,
+/// ENG-266: whether a reader asks the binding of the member call `receiver.method`
+/// (both folded): the starts (`CurrPage.EnqueueBackgroundTask`,
+/// `TaskScheduler.CreateTask`, `Session.StartSession`), telemetry (`Session.LogMessage`),
+/// isolated storage, the keyword runs (`dataset::keyword_run_kind`), `CurrReport.Quit`,
+/// `Database.Commit` and the `Dialog` calls the rules read.
+#[must_use]
+pub fn member_verdict_asked(receiver_lc: &str, method_lc: &str) -> bool {
+    match receiver_lc {
+        "currpage" => method_lc == "enqueuebackgroundtask",
+        "taskscheduler" => method_lc == "createtask",
+        "session" => matches!(method_lc, "startsession" | "logmessage"),
+        "isolatedstorage" => matches!(
+            method_lc,
+            "get" | "contains" | "set" | "setencrypted" | "delete"
+        ),
+        "currreport" => method_lc == "quit",
+        "database" => method_lc == "commit",
+        "dialog" => matches!(method_lc, "confirm" | "message" | "strmenu"),
+        "codeunit" | "page" | "report" | "xmlport" | "query" => {
+            crate::program::resolve::dataset::keyword_run_kind(receiver_lc, method_lc).is_some()
+        }
+        _ => false,
+    }
 }
 
-impl BareVerdict {
+/// ENG-80 (spec §4.1 rule 3), widened by ENG-266: what a call whose spelling names a
+/// platform call binds to. For a bare call it is taken from the resolver's own routes
+/// for its site (no second lookup); for a member call, from its receiver name's
+/// declared-value lookup (`receiver::declared_value_lookup`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PlatformVerdict {
+    /// The platform runs: exactly one `Catalog` route and every scope before the
+    /// catalog searched in full, or a receiver name no declaration takes.
+    Platform,
+    /// A declaration takes the call: exactly one route to a user routine (source, ABI or
+    /// opaque), every scope searched in full (inside `with R do`, `R`'s members come
+    /// first), or a declared receiver name. An ordinary call.
+    Declared,
+    /// Anything else: no route, several, an `Unresolved` one, a `Catalog` route after a
+    /// scope that could not be searched (a `with`, an unresolved base, a table not
+    /// found), or a receiver name whose scope could not be searched. Readers keep the
+    /// platform reading, and the routine is marked `binding-undecided`.
+    Undecided,
+}
+
+impl PlatformVerdict {
+    /// The verdict of a member site from its receiver's declared-value lookup.
+    #[must_use]
+    pub(crate) fn of_lookup(lookup: crate::program::resolve::receiver::DeclaredValue) -> Self {
+        use crate::program::resolve::receiver::DeclaredValue;
+        match lookup {
+            DeclaredValue::Declared => Self::Declared,
+            DeclaredValue::NotDeclared => Self::Platform,
+            DeclaredValue::Unsearchable => Self::Undecided,
+        }
+    }
+
     /// `in_every_build(route)`: the route's target exists in every build the call site
     /// runs in. A user routine declared only under a `#if` arm the call does not imply
-    /// binds in some builds and the builtin in the others, so it is `Unknown` (ENG-80
+    /// binds in some builds and the builtin in the others, so it is `Undecided` (ENG-80
     /// review F1).
     pub(crate) fn of(
         routes: &[crate::program::resolve::edge::Route],
@@ -366,7 +472,7 @@ impl BareVerdict {
     ) -> Self {
         use crate::program::resolve::edge::Evidence;
         match routes {
-            [r] if matches!(r.evidence, Evidence::Catalog) && scope_complete => Self::Builtin,
+            [r] if matches!(r.evidence, Evidence::Catalog) && scope_complete => Self::Platform,
             [r] if scope_complete
                 && in_every_build(r)
                 && matches!(
@@ -374,9 +480,9 @@ impl BareVerdict {
                     Evidence::Source | Evidence::Abi | Evidence::Opaque
                 ) =>
             {
-                Self::User
+                Self::Declared
             }
-            _ => Self::Unknown,
+            _ => Self::Undecided,
         }
     }
 }
@@ -420,7 +526,7 @@ pub struct SiteFacts {
     pub request_page_may_cancel: bool,
     /// ENG-80: a bare call's lookup searched every scope before the catalog in full
     /// ([`crate::program::resolve::resolver::resolve_bare_with_args`]'s
-    /// `scope_complete`); read into the call's [`BareVerdict`]. `false` elsewhere.
+    /// `scope_complete`); read into the call's [`PlatformVerdict`]. `false` elsewhere.
     pub bare_scope_complete: bool,
     /// ENG-25: the record operation's table declares a FIELD of the method's
     /// name (`Count`, `Next`, …), so a parens-less `R.Count` there reads the
@@ -2137,9 +2243,12 @@ fn resolve_call_site_obligation(
             object_kind,
             target_ref,
             target_is_name,
+            ..
         } => {
             // A keyword run starts its object (`extract::classify_call` made
-            // it an `ObjectRun` by `dataset::starts_object`).
+            // it an `ObjectRun` by `dataset::starts_object`; ENG-266: a declared
+            // receiver name never reaches here, `resolve_file_obligations` made it a
+            // member call; an undecided one keeps the run).
             facts_out.starts_object = crate::program::resolve::dataset::ObjectStart::Yes;
             let okind_opt = match object_kind.as_str() {
                 "Codeunit" => Some(ObjectKind::Codeunit),
@@ -2514,19 +2623,36 @@ fn resolve_call_site_obligation(
         }
 
         CalleeShape::Commit => {
-            // `commit` is a global builtin — resolve_bare finds it in the
-            // catalog (Step 4). Threading the real shape through (Task 4)
-            // rather than hardcoding `Exact` costs nothing here (Step 4
-            // always yields `Exact`) and stays consistent with the `Bare`
-            // arm above for the case an object declares its OWN overloaded
-            // 0-arity `commit` procedure (Step 1 would then reach it before
-            // Step 4 ever runs) — structurally impossible in valid AL
-            // (`Commit` is a reserved statement keyword; no compiling AL
-            // source can declare a procedure that collides with it), so
-            // this arm stays defensive-only rather than a live path any
-            // real CDO/workspace source can reach.
+            // `commit` is a global builtin, but a procedure named `Commit` compiles
+            // (alc 18.0.41, ENG-266 probe r2c: a table's `procedure Commit(a, b, c:
+            // Boolean)`, called bare as `Commit(true, true, true)` from its extension,
+            // binds to the procedure). So the call is resolved as the `Bare` arm resolves
+            // one, at its real arity and with its scope recorded; the caller records the
+            // verdict (`PlatformVerdict::of`), and a declared one is no commit.
             let (shape, routes) = if let Some(obj_node) = obj_node_opt {
-                resolve_bare(obj_node, "commit", 0, graph, index, surface, with_state)
+                let report_rec_table = matches!(
+                    obj_node.id.kind,
+                    ObjectKind::Report | ObjectKind::ReportExtension
+                )
+                .then(|| {
+                    crate::program::resolve::receiver::resolve_report_implicit_rec_table(
+                        routine, obj_node, graph, index,
+                    )
+                })
+                .flatten();
+                resolve_bare_with_args(
+                    obj_node,
+                    "commit",
+                    arity,
+                    graph,
+                    index,
+                    surface,
+                    with_state,
+                    &args_info,
+                    build,
+                    report_rec_table.as_ref(),
+                    &mut facts_out.bare_scope_complete,
+                )
             } else {
                 (
                     DispatchShape::Exact,
@@ -2584,7 +2710,8 @@ pub(crate) fn resolve_file_obligations(
     let mut indeterminate: Vec<IndeterminateBuiltinDispatchSite> = Vec::new();
     let mut site_facts: Vec<(ObligationId, SiteFacts)> = Vec::new();
     let mut parenless: Vec<al_syntax::ir::ExprId> = Vec::new();
-    let mut bare_verdicts: Vec<(al_syntax::ir::ExprId, BareVerdict)> = Vec::new();
+    let mut bare_verdicts: Vec<(al_syntax::ir::ExprId, PlatformVerdict)> = Vec::new();
+    let mut member_verdicts: Vec<(al_syntax::ir::ExprId, PlatformVerdict)> = Vec::new();
     let mut table_procedure: Vec<(al_syntax::ir::ExprId, bool)> = Vec::new();
     // Each declaration's own node (a split subscriber's declarations have
     // one each, `program::split_decls`).
@@ -2726,9 +2853,71 @@ pub(crate) fn resolve_file_obligations(
                 if !build_context.is_empty() {
                     facts.rare_mut().build_context = build_context.to_vec();
                 }
+                // ENG-266, the binding step: a listed member call (a keyword run included)
+                // asks its receiver name's declared-value lookup first. A declared keyword
+                // receiver (`Page: Codeunit X; Page.RunModal()`) makes the call the member
+                // call it is; the run happens only when no declaration takes the name.
+                let mut member_verdict: Option<PlatformVerdict> = None;
+                let declared_run: Option<CalleeShape> = match &site.shape {
+                    CalleeShape::ObjectRun {
+                        object_kind,
+                        receiver,
+                        ..
+                    } => {
+                        let verdict = member_site_verdict(
+                            &al_syntax::fold_identifier(object_kind),
+                            routine,
+                            obj,
+                            obj_node_opt,
+                            graph,
+                            index,
+                            surface,
+                            site.with_state,
+                        );
+                        member_verdict = Some(verdict);
+                        (verdict == PlatformVerdict::Declared).then(|| CalleeShape::Member {
+                            receiver_text: pf.text[pf.file.ir.expr(*receiver).origin.byte()]
+                                .to_string(),
+                            method: site
+                                .callee_text
+                                .rsplit('.')
+                                .next()
+                                .unwrap_or_default()
+                                .trim_matches('"')
+                                .to_string(),
+                            receiver: Some(*receiver),
+                        })
+                    }
+                    CalleeShape::Member {
+                        receiver_text,
+                        method,
+                        ..
+                    } => {
+                        let receiver_lc = receiver_text.fold_identifier();
+                        // Unquoted, as the body walk reads a quoted receiver name.
+                        if member_verdict_asked(
+                            receiver_lc.trim_matches('"'),
+                            &method.fold_identifier(),
+                        ) {
+                            member_verdict = Some(member_site_verdict(
+                                &receiver_lc,
+                                routine,
+                                obj,
+                                obj_node_opt,
+                                graph,
+                                index,
+                                surface,
+                                site.with_state,
+                            ));
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+                let site_shape: &CalleeShape = declared_run.as_ref().unwrap_or(&site.shape);
                 let mut table_events: Vec<Route> = Vec::new();
                 let (kind, shape, completeness, routes, finding) = resolve_call_site_obligation(
-                    &site.shape,
+                    site_shape,
                     site.arity,
                     &site.callee_text,
                     obj_node_opt,
@@ -2825,12 +3014,16 @@ pub(crate) fn resolve_file_obligations(
                 if !facts.rare().table_procedure.is_empty() {
                     table_procedure.push((site.expr, facts.rare().platform_cannot));
                 }
-                // ENG-80: what a bare call to a name the `Error` rule reads binds to.
-                if let CalleeShape::Bare { name } = &site.shape
-                    && BARE_VERDICT_NAMES
+                // ENG-80, ENG-266: what a bare call to a listed name (or a `Commit`) binds to.
+                let bare_listed = match &site.shape {
+                    CalleeShape::Bare { name } => BARE_VERDICT_NAMES
                         .iter()
-                        .any(|n| name.eq_fold_identifier(n))
-                {
+                        .any(|n| name.eq_fold_identifier(n)),
+                    CalleeShape::Commit => true,
+                    _ => false,
+                };
+                let mut bare_verdict: Option<PlatformVerdict> = None;
+                if bare_listed {
                     // A target routine exists in every build of the call when some
                     // copy of it carries no build condition the call's own context
                     // does not already hold.
@@ -2842,10 +3035,13 @@ pub(crate) fn resolve_file_obligations(
                         }),
                         _ => true,
                     };
-                    bare_verdicts.push((
-                        site.expr,
-                        BareVerdict::of(&routes, facts.bare_scope_complete, in_every_build),
-                    ));
+                    let verdict =
+                        PlatformVerdict::of(&routes, facts.bare_scope_complete, in_every_build);
+                    bare_verdict = Some(verdict);
+                    bare_verdicts.push((site.expr, verdict));
+                }
+                if let Some(verdict) = member_verdict {
+                    member_verdicts.push((site.expr, verdict));
                 }
                 if facts.rare().open.is_empty() {
                     let rule = |method_lc: &str| {
@@ -2853,7 +3049,7 @@ pub(crate) fn resolve_file_obligations(
                             method_lc, &site.args, &pf.file, &pf.text,
                         )
                     };
-                    let open = site_open_bounds(&site.shape, site.arity, shape, &routes, &rule);
+                    let open = site_open_bounds(site_shape, site.arity, shape, &routes, &rule);
                     if !open.is_empty() {
                         facts.rare_mut().open = open;
                     }
@@ -2926,7 +3122,9 @@ pub(crate) fn resolve_file_obligations(
                 // #155: `Commit()` and `Database.Commit()` alike. The routes
                 // decide the member spelling, so a declared `Database` that
                 // shadows the platform's (a variable, a field) is no commit.
-                let commit = matches!(site.shape, CalleeShape::Commit)
+                // ENG-266: a bare `Commit` a declared procedure takes is no commit.
+                let commit = (matches!(site.shape, CalleeShape::Commit)
+                    && bare_verdict != Some(PlatformVerdict::Declared))
                     || routes.iter().any(|r| {
                         matches!(&r.target, RouteTarget::Builtin(b)
                             if crate::program::resolve::member_catalog::is_commit_builtin(b))
@@ -3021,8 +3219,39 @@ pub(crate) fn resolve_file_obligations(
         site_facts,
         parenless,
         bare_verdicts,
+        member_verdicts,
         table_procedure,
     }
+}
+
+/// ENG-266: the binding step of a listed member site (a keyword run included): its
+/// receiver name's declared-value lookup, with the site's own `with` state (the same
+/// `(surface, with_state)` pair the `Bare` arm passes). No calling object resolved: the
+/// scope could not be searched.
+#[allow(clippy::too_many_arguments)]
+fn member_site_verdict(
+    receiver_lc: &str,
+    routine: &al_syntax::ir::RoutineDecl,
+    obj: &al_syntax::ir::ObjectDecl,
+    obj_node_opt: Option<&ObjectNode>,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+    with_state: WithState,
+) -> PlatformVerdict {
+    let Some(obj_node) = obj_node_opt else {
+        return PlatformVerdict::Undecided;
+    };
+    let globals = crate::program::body::ir_walk::routine_globals(obj, routine);
+    PlatformVerdict::of_lookup(crate::program::resolve::receiver::declared_value_lookup(
+        receiver_lc,
+        routine,
+        &globals,
+        obj_node,
+        graph,
+        index,
+        Some((surface, with_state)),
+    ))
 }
 
 /// The routes of a background start's edge (F3): each literal codeunit's run
@@ -3423,8 +3652,11 @@ fn resolve_full_program_from_parts(
         let bindings = FileBindings {
             parenless: file_res.parenless.into_iter().collect(),
             bare: file_res.bare_verdicts.into_iter().collect(),
+            member: file_res.member_verdicts.into_iter().collect(),
             table_procedure: file_res.table_procedure.into_iter().collect(),
+            resolved: true,
         };
+        // ENG-266: every resolved file keeps its entry (`is_empty` is false once resolved).
         if !bindings.is_empty() {
             parenless_calls.insert((primary_app_ref, path), bindings);
         }
@@ -4031,7 +4263,9 @@ impl ProgramContext {
             let bindings = FileBindings {
                 parenless: r.parenless.into_iter().collect(),
                 bare: r.bare_verdicts.into_iter().collect(),
+                member: r.member_verdicts.into_iter().collect(),
                 table_procedure: r.table_procedure.into_iter().collect(),
+                resolved: true,
             };
             if !bindings.is_empty() {
                 parenless_calls.insert((*app, pf.virtual_path.clone()), bindings);

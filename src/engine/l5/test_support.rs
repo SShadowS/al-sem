@@ -154,6 +154,7 @@ pub fn routine(id: &str, kind: &str) -> ModelRoutine {
         enclosing_member_range: None,
         entry_temp_guard_receiver: None,
         table_event_exits: Default::default(),
+        binding_undecided: false,
         recordref_bindings: Vec::new(),
         field_ref_operations: Vec::new(),
         rules: None,
@@ -212,6 +213,7 @@ pub fn object_run_call_site(id: &str, object_kind: &str, return_used: Option<boo
         checked_run: false,
         write_txn_query: false,
         try_call: false,
+        platform: Default::default(),
     }
 }
 
@@ -307,6 +309,7 @@ pub fn call_site(id: &str, callee_name: &str, loop_stack: Vec<String>) -> PCallS
         checked_run: false,
         write_txn_query: false,
         try_call: false,
+        platform: Default::default(),
     }
 }
 

@@ -312,6 +312,7 @@ mod tests {
             enclosing_member_range: None,
             entry_temp_guard_receiver: None,
             table_event_exits: Default::default(),
+            binding_undecided: false,
             recordref_bindings: Vec::new(),
             field_ref_operations: Vec::new(),
             rules: None,
@@ -378,6 +379,7 @@ mod tests {
             checked_run: false,
             write_txn_query: false,
             try_call: false,
+            platform: Default::default(),
         }
     }
 

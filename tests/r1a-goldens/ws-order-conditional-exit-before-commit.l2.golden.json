@@ -708,14 +708,6 @@
           "witnessOperationId": "e637661c663a98da/888909c28a715282be9199de64baff3a4038230c9badc39b8b6905a9840e5929/op2"
         },
         {
-          "op": "ui-error",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "e637661c663a98da/888909c28a715282be9199de64baff3a4038230c9badc39b8b6905a9840e5929/cs0"
-        },
-        {
           "op": "error-throw",
           "resourceKind": "error",
           "confidence": "static",

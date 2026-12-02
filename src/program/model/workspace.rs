@@ -1062,6 +1062,10 @@ pub struct ModelRoutine {
     /// (`program_calls`). Empty for any other routine. A few bits per row,
     /// kept by every profile.
     pub table_event_exits: crate::program::table_event_guard::EntryExits,
+    /// ENG-266: the routine is marked `binding-undecided` (`PFeatures::binding_undecided`):
+    /// a call in it names a platform call the resolver could not bind. Read it through
+    /// [`ModelRoutine::binding_undecided`], or [`Model::marked`] by id.
+    pub binding_undecided: bool,
     /// The local RecordRefs whose every binding is provable
     /// ([`crate::program::recordref_table::local_recordref_bindings_all`]):
     /// `record_types` gives their operations the one table the bindings
@@ -1192,7 +1196,26 @@ pub struct CardAction {
     pub anchor: crate::program::body::features::PAnchor,
 }
 
+/// ENG-266: the ids of the routines marked `binding-undecided`. One routine id can have
+/// several rows (`#if` arms, collided ids): an id is marked when ANY of its rows is, so a
+/// reader that holds an id (not a row) never misses a marked arm.
+#[must_use]
+pub fn marked_routine_ids(routines: &[ModelRoutine]) -> std::collections::HashSet<&str> {
+    routines
+        .iter()
+        .filter(|r| r.binding_undecided)
+        .map(|r| r.id.as_str())
+        .collect()
+}
+
 impl ModelRoutine {
+    /// ENG-266: a call in this row names a platform call the resolver could not bind
+    /// (`PFeatures::binding_undecided`). Readers that hold an id use [`Model::marked`].
+    #[must_use]
+    pub fn binding_undecided(&self) -> bool {
+        self.binding_undecided
+    }
+
     /// Every field access of the routine's body: the qualified ones
     /// (`R.F`, `field_accesses`, tagged `"access"`) first, then the bare ones
     /// through the implicit record (`F := …` in a table, table-extension or
@@ -2706,6 +2729,7 @@ fn project_ir(
             let unreachable_statements = std::mem::take(&mut features.unreachable_statements);
             // d43 branch-slice surface: hasBranching + varAssignments + conditionReferences.
             let has_branching = features.has_branching;
+            let binding_undecided = features.binding_undecided;
             let var_assignments = std::mem::take(&mut features.var_assignments);
             let condition_references = std::mem::take(&mut features.condition_references);
             // The routine's OWN declaration anchor (al-sem routine-indexer.ts:419):
@@ -2808,6 +2832,7 @@ fn project_ir(
                         routine_id: &routine_id,
                         source,
                         error_readings: &error_readings,
+                        bindings: parenless_calls,
                         record_variables: &record_vars,
                         implicit_rec: implicit_rec.as_deref(),
                         anchor: &|origin| anchor_from_origin(origin, source_unit_id, cols),
@@ -2891,6 +2916,7 @@ fn project_ir(
                 table_event_exits: crate::program::table_event_guard::subscriber_entry_exits(
                     ir_file, ir_routine,
                 ),
+                binding_undecided,
                 recordref_bindings: crate::program::recordref_table::local_recordref_bindings_all(
                     ir_file, ir_routine,
                 ),
@@ -3480,6 +3506,7 @@ fn rewrite_routine_site_ids(r: &mut ModelRoutine, f: &dyn Fn(&str) -> String) {
         enclosing_member_range: _,
         entry_temp_guard_receiver: _,
         table_event_exits: _,
+        binding_undecided: _,
         recordref_bindings: _,
         field_ref_operations,
         rules,
@@ -3530,6 +3557,7 @@ fn rewrite_routine_site_ids(r: &mut ModelRoutine, f: &dyn Fn(&str) -> String) {
             checked_run: _,
             write_txn_query: _,
             try_call: _,
+            platform: _,
         } = c;
         *id = f(id);
         *operation_id = f(operation_id);
@@ -4968,6 +4996,16 @@ pub struct DeclaredIndex {
 }
 
 impl Model {
+    /// ENG-266: whether routine `id` is marked `binding-undecided`: the OR over every row of
+    /// the id ([`marked_routine_ids`]). A reader that asks many ids builds that set once.
+    #[must_use]
+    pub fn marked(&self, id: &str) -> bool {
+        self.workspace
+            .routines
+            .iter()
+            .any(|r| r.id == id && r.binding_undecided)
+    }
+
     /// Whether [`Model::declared`] holds the declared references.
     #[must_use]
     pub fn declared_filled(&self) -> bool {
@@ -6233,6 +6271,153 @@ page 50814 "CP4 Wizard"
             .collect();
         kinds.sort_unstable();
         assert_eq!(kinds, ["dataitem", "requestpage"]);
+    }
+
+    /// ENG-266 (mark over rows): one routine id with two rows (two `#if` arms), only the
+    /// SECOND marked `binding-undecided`. The id is marked: `marked_routine_ids` and
+    /// `Model::marked` read every row of an id, so a reader holding the id never misses the
+    /// marked arm. Hand-stated: the two rows carry one id by assignment.
+    ///
+    /// Red: `Model::marked` (or `marked_routine_ids`) reading only the first row of an id.
+    #[test]
+    fn a_mark_on_any_row_marks_the_id() {
+        use crate::engine::l5::test_support::{empty_resolved, routine};
+        let first = routine("cu/Work", "procedure");
+        let mut second = routine("cu/Work", "procedure");
+        second.binding_undecided = true;
+        let other = routine("cu/Other", "procedure");
+        assert_eq!(first.id, second.id, "precondition: one id, two rows");
+        assert!(
+            !first.binding_undecided,
+            "precondition: the first arm is unmarked"
+        );
+        let rows = vec![first, second, other];
+        let ids = marked_routine_ids(&rows);
+        assert_eq!(
+            ids,
+            std::collections::HashSet::from(["cu/Work"]),
+            "the id of the marked second arm, and no other"
+        );
+        let mut model = empty_resolved();
+        model.workspace.routines = rows;
+        assert!(model.marked("cu/Work"));
+        assert!(!model.marked("cu/Other"));
+    }
+
+    /// ENG-266 design §4, the CDO census (a `lib_cdo` test): over the real cross-app model,
+    /// per app (the workspace, or a dependency by name) and per listed spelling, the counts of
+    /// `Platform` / `Declared` / `Undecided` sites, and every `Declared` and `Undecided` site
+    /// by place. Asserted, as the design's table writes them first: the workspace has no
+    /// `Declared` site; no app has an `Undecided` site (no `with`, every base app loaded); the
+    /// dependencies' `Declared` sites are only the grep's names (`LogMessage`, `FieldError`,
+    /// `Upload`, `Download`), at most its 23 sites; no routine is marked.
+    ///
+    /// Not counted here: the lookups' `Found` / `NotDeclared` / `Unsearchable` (a member site's
+    /// `Declared` / `Platform` / `Undecided` is its lookup's result) and ENG-80's
+    /// `Unproven::Binding` count before and after (that needs HEAD's binary: the CDO run's
+    /// `cdo-before-after`).
+    #[test]
+    fn eng266_platform_verdicts_on_cdo() {
+        use crate::program::body::features::{PCallee, PlatformBinding};
+        use std::collections::BTreeMap;
+        let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
+            return;
+        };
+        let inputs = crate::program::inputs::WorkspaceInputs::read(&ws, &Default::default());
+        let x = crate::program::model::program_calls::assemble_and_resolve_cross_app_program(
+            &inputs,
+            false,
+            AssemblyNeeds::BASE,
+        )
+        .unwrap_or_else(|_| panic!("the cross-app model"));
+        let dep_name = |guid: &str| {
+            x.dependency_apps
+                .iter()
+                .find(|a| a.guid.eq_ignore_ascii_case(guid))
+                .map(|a| a.name.clone())
+        };
+        // (app, spelling) -> [Platform, Declared, Undecided]
+        let mut counts: BTreeMap<(String, String), [usize; 3]> = BTreeMap::new();
+        let mut places: Vec<String> = Vec::new();
+        let (mut ws_declared, mut undecided, mut dep_declared) = (0usize, 0usize, 0usize);
+        let mut dep_declared_names: std::collections::BTreeSet<String> = Default::default();
+        let mut marked = Vec::new();
+        for r in &x.resolved.workspace.routines {
+            let app = dep_name(&r.app_guid);
+            if r.binding_undecided {
+                marked.push(format!("{} {}", r.object_id, r.name));
+            }
+            for cs in &r.call_sites {
+                let slot = match cs.platform() {
+                    PlatformBinding::NotAsked => continue,
+                    PlatformBinding::Platform => 0,
+                    PlatformBinding::Declared => 1,
+                    PlatformBinding::Undecided => 2,
+                };
+                let spelling = match &cs.callee {
+                    PCallee::Bare { name } => name.fold_identifier(),
+                    PCallee::Member { receiver, method } => {
+                        format!(
+                            "{}.{}",
+                            receiver.fold_identifier(),
+                            method.fold_identifier()
+                        )
+                    }
+                    _ => cs.callee_text.fold_identifier(),
+                };
+                let app_label = app.clone().unwrap_or_else(|| "(workspace)".to_string());
+                counts
+                    .entry((app_label.clone(), spelling.clone()))
+                    .or_default()[slot] += 1;
+                if slot > 0 {
+                    places.push(format!(
+                        "{} {} {} {}:{} {}",
+                        ["", "Declared", "Undecided"][slot],
+                        app_label,
+                        r.name,
+                        cs.source_anchor.source_unit_id,
+                        cs.source_anchor.start_line,
+                        cs.callee_text
+                    ));
+                }
+                match (slot, app.is_some()) {
+                    (1, false) => ws_declared += 1,
+                    (1, true) => {
+                        dep_declared += 1;
+                        dep_declared_names.insert(match &cs.callee {
+                            PCallee::Bare { name } => name.fold_identifier(),
+                            PCallee::Member { method, .. } => method.fold_identifier(),
+                            _ => cs.callee_text.fold_identifier(),
+                        });
+                    }
+                    (2, _) => undecided += 1,
+                    _ => {}
+                }
+            }
+        }
+        for ((app, spelling), [p, d, u]) in &counts {
+            println!("eng266 {app} {spelling}: Platform {p} Declared {d} Undecided {u}");
+        }
+        places.sort();
+        for p in &places {
+            println!("eng266 site {p}");
+        }
+        assert!(!counts.is_empty(), "precondition: listed sites were asked");
+        assert_eq!(ws_declared, 0, "workspace Declared");
+        assert_eq!(undecided, 0, "Undecided anywhere");
+        assert!(marked.is_empty(), "marked routines: {marked:?}");
+        let allowed: std::collections::BTreeSet<String> =
+            ["logmessage", "fielderror", "upload", "download"]
+                .map(str::to_string)
+                .into();
+        assert!(
+            dep_declared_names.is_subset(&allowed),
+            "dependency Declared names beyond the grep: {dep_declared_names:?}"
+        );
+        assert!(
+            dep_declared <= 23,
+            "dependency Declared: {dep_declared} (the grep's 23 at most)"
+        );
     }
 }
 

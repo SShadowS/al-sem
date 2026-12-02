@@ -1,11 +1,10 @@
-//! Port of al-sem `src/index/capability/ui.ts`, `ui-window-open.ts`,
-//! `events.ts` (SUBSCRIBE only), `error.ts`.
+//! Port of al-sem `src/index/capability/events.ts` (SUBSCRIBE only),
+//! `error.ts`; plus the call-site rules the model's cone shares
+//! ([`ui_dialog_call`], [`implicit_error_call`], [`implicit_error_record_op`]).
+//! ENG-266 deleted the L2 UI families (`ui.ts`, `ui-window-open.ts`, the dialog
+//! extractor), which read a platform name before resolution; the cone keeps
+//! those facts.
 //!
-//! - `extract_ui` — bare `Confirm`/`Message`/`Error` → ui-confirm/ui-message/
-//!   ui-error (presence facts, static, no resourceArgSource).
-//! - `extract_ui_window_open` — `StrMenu` (bare), `Page.Run`/`Report.Run`
-//!   (object-run), `Run`/`RunModal` on the static keyword OR a Page/Report-typed
-//!   variable → ui-window-open.
 //! - `extract_events` — a routine with an `[EventSubscriber(...)]` attribute →
 //!   one `subscribe` fact (EventExtra eventClass=Integration). Publisher-decorated
 //!   routines emit NOTHING (publish is L4-injected).
@@ -17,106 +16,6 @@ use super::super::features::{FixedLocal, PCallSite, PExpressionInfo};
 use super::{CapabilityExtra, CapabilityFact, CoverageReason, EventExtra, ExtractionContext};
 use al_syntax::IdentifierFoldExt;
 
-// ─── UI primitives ───────────────────────────────────────────────────────────
-
-fn ui_primitive_op(name_lc: &str) -> Option<&'static str> {
-    match name_lc {
-        "confirm" => Some("ui-confirm"),
-        "message" => Some("ui-message"),
-        "error" => Some("ui-error"),
-        _ => None,
-    }
-}
-
-pub fn extract_ui(
-    ctx: &ExtractionContext,
-    _routine: &PRoutine,
-) -> (Vec<CapabilityFact>, Vec<CoverageReason>) {
-    let mut facts = Vec::new();
-
-    for cs in &ctx.features.call_sites {
-        let PCallee::Bare { name } = &cs.callee else {
-            continue;
-        };
-        let Some(op) = ui_primitive_op(&name.fold_identifier()) else {
-            continue;
-        };
-
-        facts.push(CapabilityFact {
-            op: op.to_string(),
-            resource_kind: "ui".to_string(),
-            confidence: "static".to_string(),
-            provenance: "direct".to_string(),
-            via: "self".to_string(),
-            resource_arg_source: None,
-            witness_operation_id: None,
-            witness_callsite_id: Some(cs.id.clone()),
-            extra: None,
-        });
-    }
-
-    (facts, vec![])
-}
-
-// ─── UI window-open ──────────────────────────────────────────────────────────
-
-fn is_page_or_report_type(declared_type: &str) -> bool {
-    let lower = declared_type.fold_identifier();
-    if lower == "page" || lower == "report" {
-        return true;
-    }
-    lower.starts_with("page ") || lower.starts_with("report ")
-}
-
-pub fn extract_ui_window_open(
-    ctx: &ExtractionContext,
-    _routine: &PRoutine,
-) -> (Vec<CapabilityFact>, Vec<CoverageReason>) {
-    let mut facts = Vec::new();
-
-    for cs in &ctx.features.call_sites {
-        let matched = match &cs.callee {
-            PCallee::Bare { name } => name.fold_identifier() == "strmenu",
-            PCallee::ObjectRun { object_kind, .. } => {
-                object_kind == "Page" || object_kind == "Report"
-            }
-            PCallee::Member { receiver, method } => {
-                let method_lc = method.fold_identifier();
-                let receiver_lc = receiver.fold_identifier();
-                // `Run` too (G15): `MyPage.Run()` opens the page as `RunModal`
-                // does, only without waiting; it was missed.
-                if method_lc == "runmodal" || method_lc == "run" {
-                    if receiver_lc == "page" || receiver_lc == "report" {
-                        true
-                    } else {
-                        let declared_type = ctx.receiver_type_of(&receiver_lc);
-                        declared_type != "unknown" && is_page_or_report_type(&declared_type)
-                    }
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        };
-
-        if matched {
-            facts.push(CapabilityFact {
-                op: "ui-window-open".to_string(),
-                resource_kind: "ui".to_string(),
-                confidence: "static".to_string(),
-                provenance: "direct".to_string(),
-                via: "self".to_string(),
-                resource_arg_source: None,
-                witness_operation_id: None,
-                witness_callsite_id: Some(cs.id.clone()),
-                extra: None,
-            });
-        }
-    }
-
-    (facts, vec![])
-}
-
 // ─── Client dialogs (G26) ────────────────────────────────────────────────────
 
 /// The client dialog a CALL SITE opens (G26), as its capability op:
@@ -127,11 +26,16 @@ pub fn extract_ui_window_open(
 ///
 /// Both are interactive UI that needs a client, which is what `prove …
 /// reaches-ui` asks. Other `File` members (`Open`, `Read`, …) and anything
-/// else: `None`.
+/// else: `None`. ENG-266: nor a call a declaration takes (an own
+/// `UploadIntoStream` procedure).
 pub(crate) fn ui_dialog_call(
-    callee: &PCallee,
+    cs: &PCallSite,
     receiver_type_of: &dyn Fn(&str) -> String,
 ) -> Option<&'static str> {
+    if cs.platform_declared() {
+        return None;
+    }
+    let callee = &cs.callee;
     let is_file_dialog = |name: &str| {
         matches!(
             name.fold_identifier().as_str(),
@@ -155,33 +59,6 @@ pub(crate) fn ui_dialog_call(
         }
         _ => None,
     }
-}
-
-pub fn extract_ui_dialog(
-    ctx: &ExtractionContext,
-    _routine: &PRoutine,
-) -> (Vec<CapabilityFact>, Vec<CoverageReason>) {
-    let receiver_type_of = |r: &str| ctx.receiver_type_of(r);
-    let facts = ctx
-        .features
-        .call_sites
-        .iter()
-        .filter_map(|cs| {
-            let op = ui_dialog_call(&cs.callee, &receiver_type_of)?;
-            Some(CapabilityFact {
-                op: op.to_string(),
-                resource_kind: "ui".to_string(),
-                confidence: "static".to_string(),
-                provenance: "direct".to_string(),
-                via: "self".to_string(),
-                resource_arg_source: None,
-                witness_operation_id: None,
-                witness_callsite_id: Some(cs.id.clone()),
-                extra: None,
-            })
-        })
-        .collect();
-    (facts, vec![])
 }
 
 // ─── Events (SUBSCRIBE only) ─────────────────────────────────────────────────
@@ -283,6 +160,10 @@ pub(crate) fn implicit_error_call(
     receiver_type_of: &dyn Fn(&str) -> String,
     var_facts: &VarFacts,
 ) -> Option<&'static str> {
+    // ENG-266: a bare `Evaluate` / `FieldError` a declaration takes is an ordinary call.
+    if cs.platform_declared() {
+        return None;
+    }
     let in_statement_position = cs.in_statement_position;
     match &cs.callee {
         PCallee::Bare { name } if in_statement_position && name.eq_fold_identifier("evaluate") => {

@@ -866,3 +866,91 @@ fn a_changed_subject_is_re_emitted_and_an_unchanged_one_adopted() {
         go = moved;
     }
 }
+
+// ---------------------------------------------------------------------------
+// ENG-266: a verdict a declaration elsewhere decides (design §7, the resident rows)
+// ---------------------------------------------------------------------------
+
+/// `routine`'s digest answer off `rev`.
+fn digest_of(rev: &Revision, routine: &str) -> crate::engine::batch::output::JobOutput {
+    use super::incr_tests::{Cmd, job};
+    rev.answer(
+        &*job(Cmd::Digest, &rev.inputs, routine),
+        &crate::engine::resident::store::Control::unreserved(),
+    )
+    .unwrap_or_else(|e| panic!("digest {routine}: {e:?}"))
+}
+
+/// One verdict flip in a resident session: `edit` then `undo` on `file`, each step's answers
+/// and fold equal to cold, and `root`'s digest moving with the verdict (the precondition: the
+/// edit changes what `root` does, through a file whose text does not change).
+fn verdict_flip(files: &[(&str, &str)], root: &str, file: &str, from: &str, to: &str) {
+    let (dir, s) = session(files);
+    let ws = dir.path();
+    let (rev, _, _) = step("cold", &s, ws, &[root]);
+    let before = digest_of(&rev, root);
+    drop(rev);
+    edit(ws, file, from, to);
+    let (rev, _, _) = step("declaration added", &s, ws, &[root]);
+    let after = digest_of(&rev, root);
+    assert_ne!(
+        before, after,
+        "precondition: the verdict moves {root}'s digest"
+    );
+    drop(rev);
+    edit(ws, file, to, from);
+    let (rev, _, _) = step("declaration removed", &s, ws, &[root]);
+    assert_eq!(digest_of(&rev, root), before, "removed: as before");
+}
+
+/// ENG-266 S-a, resident: a `procedure LogMessage` added to the base table makes the
+/// extension's bare `LogMessage(…)` the table's (no telemetry), then removed. Every answer and
+/// the fold equal cold at each step.
+///
+/// Red: "the workspace copy break" (`full.rs:3425` leaving the verdicts out): a step's fold or
+/// answers differ from cold.
+#[test]
+fn a_base_table_log_message_flips_the_extension_call() {
+    verdict_flip(
+        &[
+            (
+                "src/T.al",
+                "table 50140 \"RLog T\"\n{\n    fields\n    {\n        field(1; Id; Integer)\n        {\n        }\n    }\n}\n",
+            ),
+            (
+                "src/X.al",
+                "tableextension 50141 \"RLog X\" extends \"RLog T\"\n{\n    procedure Go()\n    begin\n        LogMessage('k', 'm', Verbosity::Normal, DataClassification::SystemMetadata, TelemetryScope::All, 'a', 'b');\n    end;\n}\n",
+            ),
+        ],
+        "Go",
+        "src/T.al",
+        "    }\n}\n",
+        "    }\n\n    procedure LogMessage(EventId: Text; Msg: Text; V: Verbosity; D: DataClassification; S: TelemetryScope; N: Text; W: Text)\n    begin\n    end;\n}\n",
+    );
+}
+
+/// ENG-266 S-b, resident: a `Text` field `IsolatedStorage` added to a page's source table
+/// makes the page's `IsolatedStorage.Contains('k')` a field read (no isolated-storage fact),
+/// then removed. The typed out-edge may not change, so this row shows the row digest carries
+/// the member verdict.
+///
+/// Red: "the workspace copy break" (`full.rs:3425` leaving `member` out).
+#[test]
+fn a_source_table_field_flips_the_pages_isolated_storage() {
+    verdict_flip(
+        &[
+            (
+                "src/T.al",
+                "table 50142 \"RIso T\"\n{\n    fields\n    {\n        field(1; Id; Integer)\n        {\n        }\n    }\n}\n",
+            ),
+            (
+                "src/P.al",
+                "page 50143 \"RIso P\"\n{\n    SourceTable = \"RIso T\";\n\n    procedure Has(): Boolean\n    begin\n        exit(IsolatedStorage.Contains('k'));\n    end;\n}\n",
+            ),
+        ],
+        "Has",
+        "src/T.al",
+        "        field(1; Id; Integer)\n        {\n        }\n",
+        "        field(1; Id; Integer)\n        {\n        }\n        field(2; IsolatedStorage; Text[30])\n        {\n        }\n",
+    );
+}

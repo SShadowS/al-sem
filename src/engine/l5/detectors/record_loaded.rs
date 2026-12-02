@@ -129,7 +129,10 @@ pub(crate) fn global_loads<'a>(ctx: &'a DetectorContext) -> &'a GlobalLoads {
                 }
             }
             for c in &r.call_sites {
-                if matches!(&c.callee, PCallee::Bare { name } if name.eq_fold_identifier("clear")) {
+                // ENG-266: an own `Clear` procedure is an ordinary call.
+                if matches!(&c.callee, PCallee::Bare { name } if name.eq_fold_identifier("clear"))
+                    && !c.platform_declared()
+                {
                     continue;
                 }
                 // Only the names this call can touch: its receiver and its arguments.
@@ -193,6 +196,7 @@ fn own_evidence_before(routine: &ModelRoutine, v: &str, anchor: &PAnchor) -> boo
     }) || routine.call_sites.iter().any(|c| {
         before_anchor(&c.source_anchor, anchor)
             && matches!(&c.callee, PCallee::Bare { name } if name.eq_fold_identifier("clear"))
+            && !c.platform_declared()
             && c.argument_texts.iter().any(|t| {
                 crate::record_ops::receiver_key_text(t)
                     .trim_matches('"')

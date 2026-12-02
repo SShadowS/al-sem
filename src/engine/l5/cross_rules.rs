@@ -830,8 +830,9 @@ impl<'m> CrossRules<'m> {
                     crate::program::body::features::PCallee::Member { method, .. } => {
                         method.eq_fold_identifier("gettable")
                     }
+                    // ENG-266: not an own `Format` procedure.
                     crate::program::body::features::PCallee::Bare { name } => {
-                        name.eq_fold_identifier("format")
+                        name.eq_fold_identifier("format") && !cs.platform_declared()
                     }
                     _ => false,
                 },

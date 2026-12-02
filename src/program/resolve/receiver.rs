@@ -886,7 +886,115 @@ pub fn infer_receiver_type(
     // its own documented "bare identifier" scope).
     // -----------------------------------------------------------------------
 
+    // Steps 2, 2c, 2b and 3a: the declared values, in one function shared with the
+    // binding step's lookup (ENG-266, [`declared_value_lookup`]), so there is one order.
+    if let (Some(typed), _) = declared_value_steps(
+        receiver_lc,
+        routine,
+        object_globals,
+        from_object,
+        graph,
+        index,
+        bare_ctx,
+        false,
+    ) {
+        return typed;
+    }
+
+    // -----------------------------------------------------------------------
+    // Step 3b — implicit Rec / xRec identity (fallback: no variable named
+    // rec/xrec found in Step 2; Step 3a's quoted-field lookup never applies
+    // here since `receiver_lc` is never quoted for the literal `rec`/`xrec`
+    // spelling).
+    // -----------------------------------------------------------------------
+
+    // ENG-246: a bare record operation's receiver in a routine whose declared `Rec` shadows the implicit one
+    // carries the implicit record's reserved name (`ir_walk::implicit_rec_name`): no declaration has it, so Step 2
+    // never matched it, and it is the implicit record.
+    if receiver_lc == "rec"
+        || receiver_lc == "xrec"
+        || crate::program::body::ir_walk::is_reserved_implicit_rec_name(receiver_lc)
+    {
+        return infer_implicit_rec(routine, from_object, graph, index);
+    }
+
+    infer_receiver_type_after_values(
+        receiver_lc,
+        routine,
+        object_globals,
+        from_object,
+        graph,
+        index,
+        receiver_expr,
+        bare_ctx,
+    )
+}
+
+/// ENG-266: what the declared-value steps of [`infer_receiver_type`] (2: parameters,
+/// locals, named return, globals; 2c: a base object's `protected var`; 2b: a report
+/// dataitem or XmlPort table element; 3a: an implicit-`Rec` field) say about a name,
+/// before any platform reading of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeclaredValue {
+    /// A declaration takes the name (typed or not, or a malformed duplicate: declared
+    /// either way).
+    Declared,
+    /// Every scope that could declare the name was searched, and none does.
+    NotDeclared,
+    /// A scope that could declare the name could not be searched: a base that does not
+    /// resolve uniquely, an implicit `Rec` inside a `with` or with no site context, a
+    /// source table not found, a field name that may be ambiguous, or a same-named routine
+    /// (a field read and a parens-less call cannot be told apart).
+    Unsearchable,
+}
+
+/// ENG-266: the binding step's lookup of a receiver name (`CurrPage`, `Page`, `Codeunit`,
+/// `Session`, …) among the declared values, with the same steps in the same order as
+/// [`infer_receiver_type`] (which calls the same [`declared_value_steps`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn declared_value_lookup(
+    receiver_lc: &str,
+    routine: &RoutineDecl,
+    object_globals: &[VarDecl],
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    bare_ctx: Option<(&dyn SurfaceReads, WithState)>,
+) -> DeclaredValue {
+    declared_value_steps(
+        receiver_lc,
+        routine,
+        object_globals,
+        from_object,
+        graph,
+        index,
+        bare_ctx,
+        true,
+    )
+    .1
+}
+
+/// Steps 2, 2c, 2b and 3a of [`infer_receiver_type`]: the receiver's type when a step
+/// types it (`None` for an untyped declaration, which `infer_receiver_type` passes on to
+/// its later steps, as it always did), and what the steps say about the name. The
+/// `Unsearchable` checks cost index reads, so they run only when `want_verdict` is set
+/// (the binding step's listed sites, ENG-81's discipline); otherwise the verdict reads
+/// `NotDeclared` where it would be `Unsearchable`.
+#[allow(clippy::too_many_arguments)]
+fn declared_value_steps(
+    receiver_lc: &str,
+    routine: &RoutineDecl,
+    object_globals: &[VarDecl],
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    bare_ctx: Option<(&dyn SurfaceReads, WithState)>,
+    want_verdict: bool,
+) -> (Option<ReceiverType>, DeclaredValue) {
     let lookup_lc: String = step2_lookup_key(receiver_lc);
+    // The name is declared (Step 2 found it untyped): later steps may still type it.
+    let mut declared = false;
+    let mut unsearchable = false;
 
     // ENG-246 (Fable r1 F6): `object_globals` is the routine's view (`ir_walk::routine_globals`): in a `TableNo`
     // codeunit's `OnRun` it hides a global `Rec`, so `Rec` there is the record handed to `Codeunit.Run`.
@@ -895,16 +1003,27 @@ pub fn infer_receiver_type(
         // named-return binding collides with a param/local of the identical
         // name — never legal AL, so decline outright for this identifier
         // rather than guess which one wins.
-        CallerScopeSymbol::MalformedDuplicate => return ReceiverType::Unknown,
-        CallerScopeSymbol::Found(Some(ty)) => {
-            return parsed_type_to_receiver(classify_type_text(ty), from_object, graph, index);
+        CallerScopeSymbol::MalformedDuplicate => {
+            return (Some(ReceiverType::Unknown), DeclaredValue::Declared);
         }
-        // Found but no declared type text, or not found at all in caller
-        // scope — fall through (never a guess); Step 2b/3a/3b/4+ may still
-        // resolve this identifier via a different mechanism entirely (a
-        // dataitem name / implicit-Rec field / framework static name — none
-        // of which are "the same symbol found here with no type").
-        CallerScopeSymbol::Found(None) | CallerScopeSymbol::NotFound => {}
+        CallerScopeSymbol::Found(Some(ty)) => {
+            return (
+                Some(parsed_type_to_receiver(
+                    classify_type_text(ty),
+                    from_object,
+                    graph,
+                    index,
+                )),
+                DeclaredValue::Declared,
+            );
+        }
+        // Found but no declared type text: declared, though untyped. Fall through
+        // (never a guess); Step 2b/3a/3b/4+ may still resolve this identifier via a
+        // different mechanism entirely (a dataitem name / implicit-Rec field /
+        // framework static name — none of which are "the same symbol found here with
+        // no type").
+        CallerScopeSymbol::Found(None) => declared = true,
+        CallerScopeSymbol::NotFound => {}
     }
 
     // -----------------------------------------------------------------------
@@ -915,8 +1034,20 @@ pub fn infer_receiver_type(
     // -----------------------------------------------------------------------
 
     if let Some((ty, app)) = base_protected_var_type(&lookup_lc, from_object, graph, index) {
-        return parsed_type_to_receiver(classify_type_text(&ty), from_object, graph, index)
-            .declared_in(app);
+        return (
+            Some(
+                parsed_type_to_receiver(classify_type_text(&ty), from_object, graph, index)
+                    .declared_in(app),
+            ),
+            DeclaredValue::Declared,
+        );
+    }
+    // An extension whose base does not resolve uniquely: its inherited scope is unknown.
+    if want_verdict
+        && !declared
+        && matches!(extension_base_object(from_object, graph, index), Some(None))
+    {
+        unsearchable = true;
     }
 
     // -----------------------------------------------------------------------
@@ -953,9 +1084,12 @@ pub fn infer_receiver_type(
     ) && let Some(table_id) =
         resolve_dataitem_source_table(&lookup_lc, from_object, graph, index)
     {
-        return ReceiverType::Record {
-            table: Some(table_id),
-        };
+        return (
+            Some(ReceiverType::Record {
+                table: Some(table_id),
+            }),
+            DeclaredValue::Declared,
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -1041,10 +1175,8 @@ pub fn infer_receiver_type(
     // bare `rec`/`xrec` spelling Step 3b matches on.
     // -----------------------------------------------------------------------
 
-    if is_atomic_receiver_token(receiver_lc)
+    let implicit_rec_kind = is_atomic_receiver_token(receiver_lc)
         && (receiver_lc.starts_with('"') || (receiver_lc != "rec" && receiver_lc != "xrec"))
-        && let Some((_, with_state)) = bare_ctx
-        && with_state == WithState::NoWithProven
         && matches!(
             from_object.id.kind,
             ObjectKind::Table
@@ -1053,19 +1185,46 @@ pub fn infer_receiver_type(
                 | ObjectKind::PageExtension
                 | ObjectKind::Report
                 | ObjectKind::ReportExtension
-        )
-    {
-        // A report's implicit Rec is its dataitem's, so only inside a dataitem
-        // trigger (S9.0e): `resolve_report_implicit_rec_table` is routine-contextual.
-        let is_report = matches!(
-            from_object.id.kind,
-            ObjectKind::Report | ObjectKind::ReportExtension
         );
+    // A report's implicit Rec is its dataitem's, so only inside a dataitem
+    // trigger (S9.0e): `resolve_report_implicit_rec_table` is routine-contextual.
+    let is_report = matches!(
+        from_object.id.kind,
+        ObjectKind::Report | ObjectKind::ReportExtension
+    );
+    // ENG-266: whether this routine has an implicit `Rec` whose fields could declare the
+    // name (a page with no `SourceTable`, or a report routine outside a dataitem, has none).
+    let has_implicit_rec = || {
+        if is_report {
+            routine.dataitem_source_table().is_some()
+                || (routine.in_dataset_modify_context && routine.enclosing_member.is_some())
+        } else {
+            !crate::program::resolve::resolver::page_has_no_source_table(from_object, graph, index)
+        }
+    };
+    match bare_ctx {
+        Some((_, with_state)) if implicit_rec_kind && with_state == WithState::NoWithProven => {}
+        // Inside a `with` (or no site context to tell): the implicit `Rec`'s fields were
+        // not searched.
+        _ => {
+            if want_verdict && !declared && implicit_rec_kind && has_implicit_rec() {
+                unsearchable = true;
+            }
+        }
+    }
+    if implicit_rec_kind
+        && let Some((_, with_state)) = bare_ctx
+        && with_state == WithState::NoWithProven
+    {
         let table_id = if is_report {
             resolve_report_implicit_rec_table(routine, from_object, graph, index)
         } else {
             implicit_rec_table_id(from_object, graph, index)
         };
+        if want_verdict && !declared && table_id.is_none() && has_implicit_rec() {
+            // The source table is not found.
+            unsearchable = true;
+        }
         if let Some(table_id) = table_id {
             let field_lc = unquote_identifier(receiver_lc);
             // A ReportExtension reaches its base report's procedures bare too.
@@ -1087,33 +1246,52 @@ pub fn infer_receiver_type(
             if !routine_shadowed
                 && let Some(field) = index.field_in_table(graph, from_object, &table_id, &field_lc)
             {
-                return parsed_type_to_receiver(
-                    classify_type_text(&field.type_text),
-                    from_object,
-                    graph,
-                    index,
+                return (
+                    Some(parsed_type_to_receiver(
+                        classify_type_text(&field.type_text),
+                        from_object,
+                        graph,
+                        index,
+                    )),
+                    DeclaredValue::Declared,
                 );
+            }
+            // A same-named routine (a field read and a parens-less call cannot be told
+            // apart), or a field name the table scope may hold more than once.
+            if want_verdict
+                && !declared
+                && (routine_shadowed
+                    || index.table_scope_may_have_field(graph, from_object, &table_id, &field_lc))
+            {
+                unsearchable = true;
             }
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Step 3b — implicit Rec / xRec identity (fallback: no variable named
-    // rec/xrec found in Step 2; Step 3a's quoted-field lookup never applies
-    // here since `receiver_lc` is never quoted for the literal `rec`/`xrec`
-    // spelling).
-    // -----------------------------------------------------------------------
+    let verdict = if declared {
+        DeclaredValue::Declared
+    } else if unsearchable {
+        DeclaredValue::Unsearchable
+    } else {
+        DeclaredValue::NotDeclared
+    };
+    (None, verdict)
+}
 
-    // ENG-246: a bare record operation's receiver in a routine whose declared `Rec` shadows the implicit one
-    // carries the implicit record's reserved name (`ir_walk::implicit_rec_name`): no declaration has it, so Step 2
-    // never matched it, and it is the implicit record.
-    if receiver_lc == "rec"
-        || receiver_lc == "xrec"
-        || crate::program::body::ir_walk::is_reserved_implicit_rec_name(receiver_lc)
-    {
-        return infer_implicit_rec(routine, from_object, graph, index);
-    }
-
+/// [`infer_receiver_type`] past its declared-value steps and the implicit `Rec`
+/// identity (Step 3b): the platform singletons, framework type names, enum types and
+/// compound receivers.
+#[allow(clippy::too_many_arguments)]
+fn infer_receiver_type_after_values(
+    receiver_lc: &str,
+    routine: &RoutineDecl,
+    object_globals: &[VarDecl],
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    receiver_expr: Option<(&AlFile, ExprId)>,
+    bare_ctx: Option<(&dyn SurfaceReads, WithState)>,
+) -> ReceiverType {
     // -----------------------------------------------------------------------
     // Step 3c — platform singletons (T1.5, deep-review remediation plan —
     // formerly Step 1, which ran BEFORE Step 2's variable lookup; see the

@@ -29,6 +29,7 @@ use crate::engine::batch::job::{
 };
 use crate::engine::batch::output::JobOutput;
 use crate::engine::gate::format_json::serialize_document_value;
+use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
 #[cfg(doc)]
 use crate::engine::l4::effect_query_cli::RECEIVER_TEMP_STATE;
 use crate::engine::l4::effect_query_cli::{OwnerIndex, owner_qualified};
@@ -491,7 +492,8 @@ fn compute_obligations(
         && entry
             .coverage_reasons
             .iter()
-            .all(|r| blocker_kind_of_coverage_reason(r).is_some());
+            // ENG-266: a marked routine is no call site a literal rules out.
+            .all(|r| r != BINDING_UNDECIDED && blocker_kind_of_coverage_reason(r).is_some());
 
     ProveObligations {
         unresolved_callsites,
@@ -649,6 +651,22 @@ fn build_obligation_blockers(
         });
     }
 
+    // ENG-266: a routine in the cone has a platform call the resolver could not
+    // bind (a declared procedure may shadow it): no "no" holds over it.
+    if entry
+        .coverage_reasons
+        .iter()
+        .any(|r| r == BINDING_UNDECIDED)
+    {
+        blockers.push(ProveBlocker {
+            kind: BINDING_UNDECIDED,
+            detail: "a routine in the cone calls a platform name whose binding the engine could \
+                     not decide"
+                .to_string(),
+            anchor: None,
+        });
+    }
+
     if oblg.analysis_gaps > 0 {
         blockers.push(ProveBlocker {
             kind: "analysis-gap",
@@ -728,6 +746,7 @@ fn blocker_kind_of_coverage_reason(reason: &str) -> Option<&'static str> {
         "unresolved-call" | "member-not-found" | "ambiguous-overload" | "dynamic-dispatch" => {
             Some("unresolved-callsite")
         }
+        BINDING_UNDECIDED => Some(BINDING_UNDECIDED),
         _ => None,
     }
 }
@@ -974,6 +993,19 @@ fn effect_matches(eff: &DigestEffectFull, question: &ProveQuestion) -> bool {
     }
 }
 
+/// ENG-266: whether a row may stand as a `yes` witness. Not when its origin or a
+/// listed path passes a routine marked `binding-undecided` (the call may run a
+/// declared procedure, not the platform one); a row whose paths were cut only when
+/// the root's cone holds no marked routine (the cut part could pass one).
+fn witness_admitted(eff: &DigestEffectFull, entry: &DigestEntryFull) -> bool {
+    !(eff.binding_undecided()
+        || eff.via_paths_truncated
+            && entry
+                .coverage_reasons
+                .iter()
+                .any(|r| r == BINDING_UNDECIDED))
+}
+
 // ---------------------------------------------------------------------------
 // MAY-question evaluation
 // ---------------------------------------------------------------------------
@@ -1003,6 +1035,7 @@ fn evaluate_may_question(
                 || field_guarded.get(i) == Some(&true))
                 && !ruled_out(e, oblg.world)
                 && caught_at(e).is_none()
+                && witness_admitted(e, entry)
         })
         .map(|(i, _)| i)
         .collect();
@@ -4140,6 +4173,10 @@ pub(crate) fn evidence_value(eff: &DigestEffectFull) -> serde_json::Value {
         .collect();
     m.insert("viaPaths".into(), serde_json::Value::Array(via));
     m.insert("viaPathsTruncated".into(), eff.via_paths_truncated.into());
+    // ENG-266: present only when the row passes a routine marked binding-undecided.
+    if !eff.notes.is_empty() {
+        m.insert("notes".into(), eff.notes.clone().into());
+    }
     if eff.literal_unreachable {
         m.insert("literalUnreachable".into(), true.into());
     }
@@ -5760,6 +5797,7 @@ mod tests {
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
+            notes: Vec::new(),
         };
         let entry = minimal_entry(
             "complete",
@@ -5836,6 +5874,7 @@ mod tests {
             literal_unreachable: dead,
             crossing: None,
             flow_notes: None,
+            notes: Vec::new(),
         };
         let entry = minimal_entry(
             "complete",
@@ -6024,11 +6063,121 @@ mod tests {
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
+            notes: Vec::new(),
         };
         let entry = minimal_entry("complete", vec![], vec![effect], vec![], false);
         let result = prove(&entry, 0, &ProveQuestion::MayCommit);
         assert_eq!(result.answer, ProveAnswer::No, "{:?}", result.blocked_by);
         assert!(result.blocked_by.is_none());
+    }
+
+    /// ENG-266 (design §3.1): one hand-stated COMMIT row, the root's coverage
+    /// partial with `binding-undecided` (a marked routine in its cone). `notes`
+    /// and `truncated` are the row's; the answer of may-commit.
+    fn eng266_may_commit(notes: Vec<&'static str>, truncated: bool) -> ProveResult {
+        let mut entry = minimal_entry(
+            "partial",
+            vec![],
+            vec![eng266_row(notes, truncated)],
+            vec![],
+            false,
+        );
+        entry.coverage_reasons = vec![BINDING_UNDECIDED.to_string()];
+        prove(&entry, 0, &ProveQuestion::MayCommit)
+    }
+
+    fn eng266_row(notes: Vec<&'static str>, truncated: bool) -> DigestEffectFull {
+        use crate::engine::l5::conditionality::UNKNOWN;
+        DigestEffectFull {
+            effect_type: "COMMIT".to_string(),
+            detail: vec![],
+            provenance: "direct",
+            evidence: FullAnchor {
+                source_kind: "source",
+                file: Some("ws:src/Test.al".to_string()),
+                line: Some(5),
+                column: Some(4),
+                excerpt: None,
+            },
+            via_paths: vec![],
+            via_paths_truncated: truncated,
+            conditionality: UNKNOWN,
+            transaction_context: "unknown",
+            guarantees: vec![],
+            fact_id: "abcdef1234567890".to_string(),
+            scoped_guarantees: vec![],
+            group_resources: vec![],
+            group_resource_paths: vec![],
+            group_terminal_path: None,
+            own_path: None,
+            origin_operation_ids: vec![],
+            effect_is_kt: false,
+            literal_unreachable: false,
+            flow_notes: None,
+            crossing: None,
+            notes,
+        }
+    }
+
+    /// ENG-266: a row through a marked routine is no `yes` witness; the answer is
+    /// `unknown`, blocked by `binding-undecided` alone (the coverage reason is
+    /// listed by it, so no second `coverage-incomplete`). The same row with no
+    /// note is a `yes`: the guard, not the coverage, decides.
+    /// DISCRIMINATION: drop `witness_admitted` from the MAY filter → the noted
+    /// row answers `yes`, this fails.
+    #[test]
+    fn eng266_a_noted_row_is_no_witness() {
+        let r = eng266_may_commit(vec![BINDING_UNDECIDED], false);
+        assert_eq!(r.answer, ProveAnswer::Unknown, "{:?}", r.evidence);
+        let kinds: Vec<&str> = r
+            .blocked_by
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|b| b.kind)
+            .collect();
+        assert_eq!(kinds, vec![BINDING_UNDECIDED]);
+        let clean = eng266_may_commit(Vec::new(), false);
+        assert_eq!(clean.answer, ProveAnswer::Yes);
+    }
+
+    /// ENG-266: a row whose paths were cut is admitted only when the root's cone
+    /// holds no marked routine (the cut part could pass one).
+    /// DISCRIMINATION: drop the `via_paths_truncated` arm of `witness_admitted` →
+    /// the truncated row answers `yes`, this fails.
+    #[test]
+    fn eng266_a_truncated_row_is_no_witness_over_a_marked_cone() {
+        let r = eng266_may_commit(Vec::new(), true);
+        assert_eq!(r.answer, ProveAnswer::Unknown);
+        let entry = minimal_entry(
+            "complete",
+            vec![],
+            vec![eng266_row(Vec::new(), true)],
+            vec![],
+            false,
+        );
+        assert_eq!(
+            prove(&entry, 0, &ProveQuestion::MayCommit).answer,
+            ProveAnswer::Yes,
+            "no marked routine in the cone: a truncated row stands"
+        );
+    }
+
+    /// ENG-266: the marked coverage reason alone (no row) never closes by
+    /// literals and blocks a `no` with `binding-undecided`.
+    #[test]
+    fn eng266_marked_coverage_blocks_no() {
+        let mut entry = minimal_entry("partial", vec![], vec![], vec![], false);
+        entry.coverage_reasons = vec![BINDING_UNDECIDED.to_string()];
+        let r = prove(&entry, 0, &ProveQuestion::MayCommit);
+        assert_eq!(r.answer, ProveAnswer::Unknown);
+        assert!(
+            r.blocked_by
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .any(|b| b.kind == BINDING_UNDECIDED)
+        );
     }
 
     /// The MUST question judges "unconditional" over a COMMIT's paths, so a
@@ -6062,6 +6211,7 @@ mod tests {
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
+            notes: Vec::new(),
         };
         let entry = minimal_entry("complete", vec![], vec![commit], vec![], false);
         let result = prove(&entry, 0, &ProveQuestion::CommitsOnSuccessPath);
@@ -6200,6 +6350,7 @@ mod tests {
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
+            notes: Vec::new(),
         };
         let entry = minimal_entry("complete", vec![], vec![effect], vec![], false);
         let result = prove(&entry, 0, &ProveQuestion::CommitsOnSuccessPath);
@@ -6255,6 +6406,7 @@ mod tests {
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
+            notes: Vec::new(),
         };
         let entry = minimal_entry("complete", vec![], vec![effect], vec![], false);
         let result = prove(&entry, 0, &ProveQuestion::CommitsOnSuccessPath);

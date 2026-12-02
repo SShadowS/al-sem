@@ -589,6 +589,44 @@ fn from_summarize_diagnostic(
     }
 }
 
+/// ENG-266: a finding whose anchor routine or an evidence step's routine is marked
+/// binding-undecided says so in its confidence (`cappedBy` "binding-undecided", one
+/// evidence note per marked routine). Confidence is outside the finding's id,
+/// fingerprint and rootCauseKey, so the finding keeps its identity; a finding with
+/// no marked routine is unchanged.
+pub(crate) fn note_binding_undecided(
+    routines: &[crate::program::model::workspace::ModelRoutine],
+    findings: &mut [Finding],
+) {
+    use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
+    let marked = crate::program::model::workspace::marked_routine_ids(routines);
+    if marked.is_empty() {
+        return;
+    }
+    for f in findings {
+        let mut hit: Vec<&str> = std::iter::once(f.primary_location.enclosing_routine_id.as_str())
+            .chain(f.evidence_path.iter().map(|s| s.routine_id.as_str()))
+            .filter(|r| marked.contains(r))
+            .collect();
+        if hit.is_empty() {
+            continue;
+        }
+        hit.sort_unstable();
+        hit.dedup();
+        let capped = f.confidence.capped_by.get_or_insert_with(Vec::new);
+        if !capped.iter().any(|c| c == BINDING_UNDECIDED) {
+            capped.push(BINDING_UNDECIDED.to_string());
+        }
+        for r in hit {
+            f.confidence
+                .evidence
+                .push(crate::engine::l5::finding::ConfidenceEvidence {
+                    note: Some(format!("{BINDING_UNDECIDED} at {r}").into()),
+                });
+        }
+    }
+}
+
 /// `primaryLocationKey(f) = ${sourceUnitId}:${startLine}:${startColumn}` over the
 /// INTERNAL anchor.
 fn primary_location_key(f: &Finding) -> String {
@@ -663,8 +701,9 @@ pub(crate) fn finish_run(
 ) -> RunOutput {
     let summarize_diagnostics: Vec<Diagnostic> =
         summarize.iter().map(from_summarize_diagnostic).collect();
-    let (findings, mut diagnostics, detector_stats, d1_cohort_index) =
+    let (mut findings, mut diagnostics, detector_stats, d1_cohort_index) =
         run_each(resolved, ctx, detectors);
+    note_binding_undecided(&resolved.workspace.routines, &mut findings);
     // ENG-28: the site ids this run's detectors fingerprinted as written (none on any fixture or on CDO).
     diagnostics.extend(ctx.fingerprint_index.unmapped().diagnostic());
     let Scoped {
@@ -1751,6 +1790,43 @@ mod tests {
             cohort_contexts: None,
             loose_subject: None,
         }
+    }
+
+    /// ENG-266 (design §3.1): a finding anchored in a marked routine carries the
+    /// note in its confidence (`cappedBy` and one evidence note), outside its id,
+    /// rootCauseKey and fingerprint; a finding elsewhere is unchanged. Hand-stated
+    /// mark on routine `r0`.
+    /// DISCRIMINATION: make `note_binding_undecided` return before its loop → the
+    /// marked finding keeps `capped_by: None`; this fails.
+    #[test]
+    fn eng266_a_finding_in_a_marked_routine_is_noted_outside_its_identity() {
+        use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
+        let mut marked = crate::engine::l5::test_support::routine("r0", "procedure");
+        marked.binding_undecided = true;
+        let other = crate::engine::l5::test_support::routine("r1", "procedure");
+        let mut elsewhere = test_finding("b");
+        elsewhere.primary_location.enclosing_routine_id = "r1".to_string();
+        let mut findings = vec![test_finding("a"), elsewhere.clone()];
+        let before = findings[0].clone();
+        note_binding_undecided(&[marked, other], &mut findings);
+        let f = &findings[0];
+        assert_eq!(
+            f.confidence.capped_by.as_deref(),
+            Some(&[BINDING_UNDECIDED.to_string()][..])
+        );
+        assert_eq!(
+            f.confidence
+                .evidence
+                .iter()
+                .map(|e| e.note.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("binding-undecided at r0")]
+        );
+        assert_eq!(
+            (&f.id, &f.root_cause_key, &f.fingerprint),
+            (&before.id, &before.root_cause_key, &before.fingerprint)
+        );
+        assert_eq!(findings[1], elsewhere, "no marked routine: unchanged");
     }
 
     fn ok_detector(

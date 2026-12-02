@@ -56,6 +56,7 @@ use std::rc::Rc;
 
 use al_syntax::IdentifierFoldExt;
 
+use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
 use crate::engine::l5::group_path::GroupPaths;
 use crate::engine::l5::literal_reach::routes::ROUTE_CAP;
 use crate::engine::l5::literal_reach::{EdgeSite, LiteralReach, LiveTree, Step};
@@ -835,6 +836,13 @@ impl<'a> Cone<'a> {
 }
 
 impl<'a, 'w> Walk<'a, 'w> {
+    /// ENG-266: the routine is marked binding-undecided.
+    fn marked(&self, stable: &str) -> bool {
+        self.reach
+            .routine(stable)
+            .is_some_and(|r| r.binding_undecided())
+    }
+
     fn display(&self, stable: &str) -> String {
         match self.reach.routine(stable) {
             Some(r) => match self.names.get(r.object_id.as_str()) {
@@ -946,6 +954,18 @@ impl<'a, 'w> Walk<'a, 'w> {
             for &r in &cone.visited {
                 if self.out.region_routines.insert(r.to_string()) {
                     let opaque = self.reach.routine(r).is_none_or(|row| !row.body_available);
+                    // ENG-266: a reached routine with a platform call the resolver could
+                    // not bind: whether it commits is not known either way.
+                    if self.marked(r) {
+                        let d = self.display(r);
+                        self.out.blockers.push((
+                            BINDING_UNDECIDED,
+                            format!(
+                                "{d} may run between A and B and calls a platform name whose \
+                                 binding the engine could not decide"
+                            ),
+                        ));
+                    }
                     if opaque {
                         let d = self.display(r);
                         self.out.blockers.push((
@@ -1268,17 +1288,29 @@ fn window_kind(w: &Walk<'_, '_>, rec: &TerminalRecord<'_>) -> Option<&'static st
     use crate::program::body::features::PCallee;
     use al_syntax::IdentifierFoldExt;
     let id = rec.terminal.id();
-    let cs = w
-        .reach
-        .row_at(rec.owner, id)?
+    let row = w.reach.row_at(rec.owner, id)?;
+    let cs = row
         .call_sites
         .iter()
         .find(|c| c.id == id || c.operation_id == id)?;
+    // ENG-266: a `Page.RunModal` a declaration takes opens no window.
+    if cs.platform_declared() {
+        return None;
+    }
     let (kind, method) = match &cs.callee {
         PCallee::ObjectRun { object_kind, .. } => (object_kind.fold_identifier(), None),
         PCallee::Member { receiver, method } => {
             let r = receiver.fold_identifier();
-            let k = if r == "report" {
+            // The keyword, or a variable read by its declared type (a
+            // `Report` variable's run is a report's, not a page's).
+            let declared = row
+                .variables
+                .iter()
+                .find(|v| v.name.fold_identifier() == r)
+                .map(|v| v.declared_type.fold_identifier());
+            let k = if r == "report"
+                || declared.is_some_and(|t| t == "report" || t.starts_with("report "))
+            {
                 "report".to_string()
             } else {
                 "page".to_string()
@@ -2518,6 +2550,12 @@ fn judge<'a>(
             if nc.loop_carried {
                 labels.push("loop-carried");
             }
+            // ENG-266: a route through a routine marked binding-undecided is no witness.
+            let through_marked =
+                w.marked(p.routine) || full.iter().any(|s| w.marked(s.from) || w.marked(s.to));
+            if through_marked {
+                labels.push(BINDING_UNDECIDED);
+            }
             let kind = if class == 2 && steps.is_empty() {
                 "run-commit"
             } else {
@@ -2546,7 +2584,16 @@ fn judge<'a>(
                     .clone();
                 row.errors_after = e;
                 row.errors_same_cone = s;
-                push_commit(&mut w.out, BETWEEN, row);
+                if through_marked {
+                    w.out.blockers.push((
+                        BINDING_UNDECIDED,
+                        "a commit between A and B is reached through a routine that calls a \
+                         platform name whose binding the engine could not decide"
+                            .to_string(),
+                    ));
+                } else {
+                    push_commit(&mut w.out, BETWEEN, row);
+                }
             }
         }
     }

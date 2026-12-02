@@ -1577,6 +1577,8 @@ fn compute_routine_order(r: &ModelRoutine) -> RoutineOrder {
         condition_references: Vec::new(),
         statement_tree: r.statement_tree.as_deref().cloned(),
         scope_frames: Vec::new(),
+        // The order walker does not read it.
+        binding_undecided: false,
     };
     let attr_names_lc = routine_attr_names_lc(r);
     apply_operation_order(&mut features, &attr_names_lc);

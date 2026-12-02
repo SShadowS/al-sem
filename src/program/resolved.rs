@@ -524,8 +524,12 @@ impl ResolvedProgram {
             r.buf::<al_syntax::ir::ExprId>(ids.parenless.len());
             r.buf::<(
                 al_syntax::ir::ExprId,
-                crate::program::resolve::full::BareVerdict,
+                crate::program::resolve::full::PlatformVerdict,
             )>(ids.bare.len());
+            r.buf::<(
+                al_syntax::ir::ExprId,
+                crate::program::resolve::full::PlatformVerdict,
+            )>(ids.member.len());
         }
         r
     }

@@ -115,6 +115,14 @@
 //! `D56 Vendor` table, at the end of its files) with `REMINT_POLICY_FACTS_ORACLE=1`: only
 //! `r0/ws-d56` (single and cross) moved, by the new routine's facts, no count down: routines
 //! 7 -> 8, `direct`/`any` 26 -> 34, `inherited` 0.
+//!
+//! Re-recorded (2026-12-02, ENG-266: a platform call is what the resolver bound) with
+//! `REMINT_POLICY_FACTS_ORACLE=1`: only `r0/ws-builtin-shadow` and `r0/ws-rules` (single and
+//! cross) moved, each by the `error-throw` and `ui-error` of one bare `Error(...)` that binds
+//! to the object's own `procedure Error` (a declared call raises nothing): `ws-builtin-shadow`
+//! `direct`/`any` 3 -> 1; `ws-rules` `direct` 43 -> 41, `any` 44 -> 42, `inherited` unchanged.
+//! In `ws-rules` the `TestField` fact after that call keeps its anchor; its operation index
+//! moves `op1` -> `op0`, since the declared call makes no operation site.
 
 use super::*;
 use crate::engine::gate::policy::policy_loader::{LoadResult, load_policy_from_string};

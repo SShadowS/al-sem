@@ -55,6 +55,8 @@ const ANNOTATIONS: &[&str] = &[
     "pathsProducerTruncated",
     "pathUnavailable",
     "viaPathsTruncated",
+    // ENG-266: whether a row passes a marked routine depends on the root's paths.
+    "notes",
 ];
 /// The `detail` keys that can differ by root.
 const DETAIL_ANNOTATIONS: &[&str] = &["tempState", "resourceCount"];
