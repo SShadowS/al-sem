@@ -142,7 +142,10 @@ jobs:
           }
           # As in release.yml: the default (on, no ALSEM_IR_CACHE), then the off switch last.
           Remove-Item Env:ALSEM_IR_CACHE -ErrorAction SilentlyContinue
-          $env:ALSEM_IR_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'ir-root'
+          # Not RUNNER_TEMP: D: is ReFS on windows-2025 runners and D:\a\_temp hands BUILTIN\Users
+          # add-file/add-folder ACEs to new folders, so the private walk refuses both. The
+          # runner's LOCALAPPDATA (C:, NTFS, SYSTEM/Administrators/runner only) is what users get.
+          $env:ALSEM_IR_CACHE_DIR = Join-Path $env:LOCALAPPDATA 'alsem-ci-ir-root'
           function judge($rep, $rule) {
             python scripts/ir-cache-report-check --require-key --rule $rule $rep
             if ($LASTEXITCODE -ne 0) { throw "IR cache check failed: $rep ($rule)" }

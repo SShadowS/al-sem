@@ -156,7 +156,10 @@ jobs:
           # The Windows default is on (TLS-117 rev 12): no ALSEM_IR_CACHE here, so every run
           # below also checks the default; the off switch is checked last.
           Remove-Item Env:ALSEM_IR_CACHE -ErrorAction SilentlyContinue
-          $env:ALSEM_IR_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'ir-root'
+          # Not RUNNER_TEMP: D: is ReFS on windows-2025 runners and D:\a\_temp hands BUILTIN\Users
+          # add-file/add-folder ACEs to new folders, so the private walk refuses both. The
+          # runner's LOCALAPPDATA (C:, NTFS, SYSTEM/Administrators/runner only) is what users get.
+          $env:ALSEM_IR_CACHE_DIR = Join-Path $env:LOCALAPPDATA 'alsem-ci-ir-root'
           # judge(<report>, <rule>): the report must carry a key (`--require-key`) and pass <rule>
           function judge($rep, $rule) {
             python scripts/ir-cache-report-check --require-key --rule $rule $rep
