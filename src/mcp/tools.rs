@@ -547,7 +547,7 @@ pub fn tool_list() -> Vec<Value> {
         ),
         tool(
             "alsem_tests",
-            "Which tests to run first for a change, and whether that is enough. Exactly one of `routines` (selectors), `files` (workspace-relative .al files: every routine in them) or `diff` (a unified diff's text; `diffRoot` is the folder its paths are relative to, default the git top level). The test scope comes first: the workspace's own [Test] procedures and the sibling test apps, from `testApps` (folders), else `testApps` in .al-sem.json (`[]` turns them off), else found under the git top level (at most 3 levels and 64 app.json files; a cap says discovery incomplete). Each test app is analyzed in a test universe of its own (the workspace app loaded into it as source; nothing is written into the test app), started on the first call; the production engine resolves the changed routines. Then each changed routine's status (reached, no-known-path, analysis-incomplete, not-loaded, not-in-projection), the tests to run first ranked by tier, hops and codeunit, grouped per codeunit with the first test's path, `selection complete: yes|no` and, when no, every reason the whole suite must run as well (ways to run no edge shows, calls from test code that resolve nowhere, a root not in a test universe), and a codeunit filter. Default (`format: human`): one line per test codeunit (the first 5), 2-6 KB. Ask for more: `tier: dependency` (also tests whose path passes dependency code) or `tier: all` (also paths over open sites), `maxTests: N` (at most N tests in runFirst), `format: json` (schema al-sem.tests/3: runFirst, each row with its selector and every changed routine it reaches (`reaches`: the changed routine's `key`, hops, relation `code` when any code path reaches it, `UI navigation` when every path opens a page, `candidate` when the page may be read-only at runtime), requiredFallback, selectionComplete, byTier, hidden by class, next; `schema: 2` for version 2, one release). Lines are 1-based. Dependency code: a test reaching the routine only through dependency code is counted in its own tier, never as local, and when those paths go through nodes that may execute most of the program the answer calls the set broad and says why. Static reachability, not coverage. Next: run the runFirst filter, then the whole suite when selection complete is no. Returns the exact `alsem tests` stdout.",
+            "Which tests to run first for a change, and whether that is enough. Exactly one of `routines` (selectors), `files` (workspace-relative .al files: every routine in them) or `diff` (a unified diff's text; `diffRoot` is the folder its paths are relative to, default the git top level), or `events: true` instead of a change (every workspace event publisher, or those `event: [names or ids]` names: the tests that reach one of its raises through product code, apart from tests that only raise it from test code or dependency code, and a publisher no test reaches so flagged; exit 2 with no test code at all). The test scope comes first: the workspace's own [Test] procedures and the sibling test apps, from `testApps` (folders), else `testApps` in .al-sem.json (`[]` turns them off), else found under the git top level (at most 3 levels and 64 app.json files; a cap says discovery incomplete). Each test app is analyzed in a test universe of its own (the workspace app loaded into it as source; nothing is written into the test app), started on the first call; the production engine resolves the changed routines. Then each changed routine's status (reached, no-known-path, analysis-incomplete, not-loaded, not-in-projection), the tests to run first ranked by tier, hops and codeunit, grouped per codeunit with the first test's path, `selection complete: yes|no` and, when no, every reason the whole suite must run as well (ways to run no edge shows, calls from test code that resolve nowhere, a root not in a test universe), and a codeunit filter. Default (`format: human`): one line per test codeunit (the first 5), 2-6 KB. Ask for more: `tier: dependency` (also tests whose path passes dependency code) or `tier: all` (also paths over open sites), `maxTests: N` (at most N tests in runFirst), `format: json` (schema al-sem.tests/3: runFirst, each row with its selector and every changed routine it reaches (`reaches`: the changed routine's `key`, hops, relation `code` when any code path reaches it, `UI navigation` when every path opens a page, `candidate` when the page may be read-only at runtime), requiredFallback, selectionComplete, byTier, hidden by class, next; `schema: 2` for version 2, one release). Lines are 1-based. Dependency code: a test reaching the routine only through dependency code is counted in its own tier, never as local, and when those paths go through nodes that may execute most of the program the answer calls the set broad and says why. Static reachability, not coverage. Next: run the runFirst filter, then the whole suite when selection complete is no. Returns the exact `alsem tests` stdout.",
             schema(
                 vec![
                     (
@@ -563,6 +563,14 @@ pub fn tool_list() -> Vec<Value> {
                     (
                         "diff",
                         json!({"type": "string", "description": "Mode 3, a unified diff's text: the routines its hunks touch."}),
+                    ),
+                    (
+                        "events",
+                        json!({"type": "boolean", "description": "Mode 4 (no routines, files or diff; no tier or maxTests): per workspace event publisher, the tests that reach one of its raises THROUGH PRODUCT CODE, apart from tests that only raise it from test code or dependency code, with a status: reached, reached-conditional (only through an inexact raise, a named open site or a runtime-editable page), never raised in product code (flagged), analysis incomplete (with reasons, not flagged), no resolved path (only through the universal hub, flagged) or no known path (flagged). JSON: al-sem.tests-events/1."}),
+                    ),
+                    (
+                        "event",
+                        string_array("With `events`: only these events (names or event ids)."),
                     ),
                     (
                         "diffRoot",
@@ -1137,11 +1145,18 @@ fn parse_known(tool: &'static str, a: &Args<'_>, defaults: &Defaults) -> Result<
             let routines = a.strings("routines")?;
             let files = a.strings("files")?;
             let diff = a.string("diff")?;
-            let modes = [routines.is_some(), files.is_some(), diff.is_some()];
+            // ENG-255: `events` is the fourth mode (every publisher, no change).
+            let events = a.flag("events")?;
+            let modes = [routines.is_some(), files.is_some(), diff.is_some(), events];
             if modes.iter().filter(|m| **m).count() != 1 {
                 return Err(
-                    "alsem_tests takes exactly one of 'routines', 'files' or 'diff'".into(),
+                    "alsem_tests takes exactly one of 'routines', 'files', 'diff' or 'events'"
+                        .into(),
                 );
+            }
+            let event = a.strings("event")?.unwrap_or_default();
+            if !event.is_empty() && !events {
+                return Err("'event' goes with 'events'".into());
             }
             if a.string("diffRoot")?.is_some() && diff.is_none() {
                 return Err("'diffRoot' goes with 'diff'".into());
@@ -1173,9 +1188,23 @@ fn parse_known(tool: &'static str, a: &Args<'_>, defaults: &Defaults) -> Result<
                 v.opt("test-app", &t);
                 req.test_apps.push(t);
             }
-            let tier = a.enumerated("tier", &["local", "dependency", "all"], "local")?;
-            v.opt("tier", &tier);
-            let max_tests = a.count("maxTests")?;
+            let tier = if events {
+                if a.string("tier")?.is_some() || a.count("maxTests")?.is_some() {
+                    return Err("'events' does not take 'tier' or 'maxTests'".into());
+                }
+                v.switch("events", true);
+                for e in event {
+                    v.opt("event", e);
+                    req.event_filter.push(e.to_string());
+                }
+                req.events = true;
+                "local".to_string()
+            } else {
+                let tier = a.enumerated("tier", &["local", "dependency", "all"], "local")?;
+                v.opt("tier", &tier);
+                tier
+            };
+            let max_tests = if events { None } else { a.count("maxTests")? };
             if let Some(n) = max_tests {
                 v.opt("max-tests", &n.to_string());
             }

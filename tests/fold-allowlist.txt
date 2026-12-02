@@ -75,6 +75,8 @@
 2 src/engine/root_classification.rs
 3 src/engine/snapshot.rs
 5 src/engine/source_excerpt.rs
+1 src/engine/test_select/events.rs
+1 src/engine/test_select/events_tests.rs
 4 src/engine/test_select/scope.rs
 3 src/engine/test_select/select.rs
 6 src/engine/test_select/universe.rs

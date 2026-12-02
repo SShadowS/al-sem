@@ -105,35 +105,16 @@ impl Job for RootsJob<'_> {
                 v
             })
             .collect();
-        let primary = primary_guid_of(model).map(str::to_string);
-        let workspace_tests = ws
-            .routines
-            .iter()
-            .filter(|r| {
-                model.routine_role(r) == crate::program::model::role::Role::Primary
-                    && crate::program::attributes::find_attribute(&r.attributes_parsed, "Test")
-                        .is_some()
-            })
-            .count();
-        let scope = super::scope::discover(&inputs.workspace, &self.scope);
-        let app = inputs
-            .app_json_value
-            .as_ref()
-            .and_then(|v| v.as_ref().ok())
-            .cloned()
-            .unwrap_or(Value::Null);
-        let doc = json!({
-            "schema": ROOTS_SCHEMA,
-            "version": 1,
-            "workspace": inputs.workspace.to_string_lossy(),
-            "appId": primary,
-            "appName": app.get("name"),
-            "productionSourceStamp": primary.as_deref().and_then(|p| production_source_stamp(inputs, p)),
-            "workspaceTests": workspace_tests,
-            "roots": roots,
-            "diagnostics": changed.diagnostics.iter().map(changed_roots_diagnostic_human).collect::<Vec<_>>(),
-            "scope": scope_json(&scope),
-        });
+        let mut doc = production_header(model, inputs, &self.scope);
+        doc["schema"] = json!(ROOTS_SCHEMA);
+        doc["roots"] = json!(roots);
+        doc["diagnostics"] = json!(
+            changed
+                .diagnostics
+                .iter()
+                .map(changed_roots_diagnostic_human)
+                .collect::<Vec<_>>()
+        );
         Ok(PlanPart {
             plan: crate::engine::session::Plan::merge(std::iter::empty()),
             reads: vec![],
@@ -157,7 +138,44 @@ impl Job for RootsJob<'_> {
     }
 }
 
-fn part_output(doc: Doc) -> JobOutput {
+/// What every production part of a tests answer carries (the roots part and
+/// ENG-255's event-roots part): the workspace, its app, the production stamp,
+/// the workspace's own `[Test]` count and the test scope.
+pub(crate) fn production_header(
+    model: &crate::program::model::workspace::Model,
+    inputs: &crate::program::inputs::WorkspaceInputs,
+    scope: &ScopeRequest,
+) -> Value {
+    let primary = primary_guid_of(model).map(str::to_string);
+    let workspace_tests = model
+        .workspace
+        .routines
+        .iter()
+        .filter(|r| {
+            model.routine_role(r) == crate::program::model::role::Role::Primary
+                && crate::program::attributes::find_attribute(&r.attributes_parsed, "Test")
+                    .is_some()
+        })
+        .count();
+    let scope = super::scope::discover(&inputs.workspace, scope);
+    let app = inputs
+        .app_json_value
+        .as_ref()
+        .and_then(|v| v.as_ref().ok())
+        .cloned()
+        .unwrap_or(Value::Null);
+    json!({
+        "version": 1,
+        "workspace": inputs.workspace.to_string_lossy(),
+        "appId": primary,
+        "appName": app.get("name"),
+        "productionSourceStamp": primary.as_deref().and_then(|p| production_source_stamp(inputs, p)),
+        "workspaceTests": workspace_tests,
+        "scope": scope_json(&scope),
+    })
+}
+
+pub(crate) fn part_output(doc: Doc) -> JobOutput {
     match doc.one::<Result<Value, String>>() {
         Err(f) => f,
         Ok(Ok(v)) => JobOutput::text(
@@ -316,7 +334,7 @@ impl Job for SelectJob<'_> {
 }
 
 /// The `(id, name, publisher)` of every dependency the test app declares.
-fn declared_dependencies(
+pub(crate) fn declared_dependencies(
     inputs: &crate::program::inputs::WorkspaceInputs,
 ) -> Vec<(String, String, String)> {
     let s = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();

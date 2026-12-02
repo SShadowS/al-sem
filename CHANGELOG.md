@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-255: `alsem tests --events`, which tests reach an event's raise through product code)
+
+- **The question.** Many event tests call the publisher themselves, so they stay green when the product stops
+  raising the event. `alsem tests --events <ws> [--event <name|id>]…` (and the MCP tool `alsem_tests` with
+  `events: true`, `event: [...]`, byte-equal) lists, per workspace event publisher (one per event id), the tests
+  that reach one of its raise sites THROUGH PRODUCT CODE, apart from the tests that only raise it from test code or
+  dependency code, and flags a publisher no test reaches so. JSON: `al-sem.tests-events/1`. Design:
+  `/work/.al-sem/engine-notes/eng255/design.md` (Fable r1-r3).
+- **Raisers** come from ENG-254's `raise_sites` and `inexact_raise_sites` (the one owner of the fact), in classes:
+  `product-exact`, `product-inexact` (an ambiguous overload, an interface dispatch), `product-open` (a product call
+  that reaches the publisher only through a named hub), `test-code` and `dependency`. Product code is the
+  production app without its `Subtype = Test` codeunits (a `Normal` helper codeunit is product). Publishers
+  declared in a test codeunit are counted (`summary.testCodePublishers`), not listed.
+- **Labels** per (test, publisher), the first that holds: `throughProduct`, `throughProductConditional` (a
+  candidate UI step, a named open site, an inexact or open raise; the reason named), `testCodeOnly` (`direct`
+  when the test is the raiser), `testCodeOnlyConditional`, `dependencyRaiseOnly`, `universalHubOnly` (counted). A
+  path through the publisher itself does not count (re-entry: the root is walked again with the publisher's
+  callers cut). One row per test, naming every universe it was reached in.
+- **Statuses**, the first that holds: `reached`, `reached-conditional`, `never-raised-in-product` (FLAGGED;
+  decided on the production side alone: the model's raisers, the production sited graph's named hubs and
+  `h:any` callers, and an agreement check between the model's raisers and the graph's raise calls),
+  `analysis-incomplete` (with its reasons; not flagged), `no-resolved-path` (only through the universal hub;
+  FLAGGED) and `no-known-path` (FLAGGED). `summary.flagged = {noKnownPath, noResolvedPath,
+  neverRaisedInProduct}`. A flag is advisory: exit 0.
+- **Exit 2** when an `--event` names no workspace publisher, and when there is no test code at all (no workspace
+  `[Test]` procedure and no test app). This differs from `alsem tests`, which exits 0 on an empty scope: this
+  mode's whole answer is the flag, and an empty scope would flag every publisher. `--events` refuses
+  `--routine`, `--file`, `--diff`, `--tier` and `--max-tests`.
+- **How.** Two new parts on the tests answer's own loop: `tests --part event-roots` (production universe, the
+  model and the production sited graph, `ViewNeeds::MODEL_SITED`) and `tests --part event-select` (each test
+  universe, its sited graph alone). Each test universe walks every publisher's roots (one per raiser class) in one
+  shared bit-parallel walk (ENG-125's `multi_walk`) into a new sink, `EventReach`, which reuses select's step rule
+  (`class_step`, now shared) and select's hidden-channel rule (`hidden_relevant_at`, without the universal-hub
+  term), and adds a walk bit for "below `h:any`" so a path through the universal hub and a path through a named
+  hub stay two states. `select_parts_with` builds each universe's question from the current roots part, so the
+  production-stamp retry and ENG-271's reconcile serve this mode too; an event-select answer that was not asked
+  about a raiser the final roots part names is "not analyzed".
+- **Not measured yet:** the cost on CDO (the event-select phase, `ALSEM_SELECT_TIMING=1`, and the extra
+  production sited graph of the event-roots part) is the design's §9 plan, run before landing.
+- **Tests:** `tests/cli/cli_tests_events.rs` over the new fixture `tests/fixtures/test-universe-events` (and the
+  goldens `tests/cli-output-goldens/tests/events.copy-a.*`), the lib tests in `test_select::events` (the shared walk
+  against select's own per-root walk; the agreement check on hand-built graphs) and `test_select::events_render`
+  (the label table; the stamp retry, a new raiser after a retry, a raiser not in a universe), and one MCP byte
+  contract case. Each correctness guard has a red proof (`/work/.al-sem/engine-notes/eng255/red-proofs.md`).
+
 ## [3.1.0] - 2026-12-02
 
 ### Highlights

@@ -1,0 +1,13 @@
+{
+  "id": "e5e70000-0000-4000-8000-000000000005",
+  "name": "TUE Dep",
+  "publisher": "al-sem tests",
+  "version": "1.0.0.0",
+  "runtime": "17.0",
+  "idRanges": [
+    {
+      "from": 53200,
+      "to": 53299
+    }
+  ]
+}
