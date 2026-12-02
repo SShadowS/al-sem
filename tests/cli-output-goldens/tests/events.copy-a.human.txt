@@ -1,0 +1,74 @@
+dependencies: TUE Dep (localApproximate)
+test scope: workspace 2 [Test] procedures; 2 test apps (TUE Production Tests, TUE Production Tests 2), 20 tests
+OnA (integration): reached through product code by 1 test
+  raised in product at: Codeunit "TUE Post"::Post (ws:src/Post.al:8)
+  Codeunit "TUE Tests"::PostRaisesA (local, 1 hop, via Codeunit "TUE Post"::Post)
+  raised by test code only: Codeunit "TUE Tests"::CallsOnADirect (calls the publisher directly)
+OnB (integration): FLAGGED, never raised in product code
+  raised by test code only: Codeunit "TUE Tests"::HelperRaisesB (through Codeunit "TUE Test Helper"::RaiseB)
+  raised by test code only: Codeunit "TUE Tests"::CallsOnBDirect (calls the publisher directly)
+OnC (integration): FLAGGED, never raised in product code
+OnC2 (integration): FLAGGED, never raised in product code
+  raised by test code only: Codeunit "TUE Tests"::RaisesC2 (calls the publisher directly)
+OnD (integration): reached through product code by 2 tests
+  raised in product at: Codeunit "TUE Post"::RaiseD (ws:src/Post.al:13)
+  Codeunit "TUE WS Tests"::WsCallsD (local, 1 hop, via Codeunit "TUE Post"::RaiseD)
+  Codeunit "TUE Tests"::HelperDoesD (local, 2 hops, via Codeunit "TUE Post"::RaiseD)
+OnE (integration): reached through product code by 1 test
+  raised in product at: Codeunit "TUE Post"::PostE (ws:src/Post.al:18)
+  Codeunit "TUE Tests"::PostsE (local, 1 hop, via Codeunit "TUE Post"::PostE)
+  raised by test code only: Codeunit "TUE Tests"::RaisesE (calls the publisher directly)
+OnF2 (integration): reached only conditionally (inexact) by 1 test
+  Codeunit "TUE Tests"::CallsF2 (local, 1 hop, via Codeunit "TUE Post"::CallF2; inexact)
+OnG (integration): analysis incomplete, not flagged: Codeunit "TUE Events"::OnZ: a publisher no site raises: its raiser may be a test no edge shows (in "workspace", "TUE Production Tests", "TUE Production Tests 2")
+  raised in product at: Codeunit "TUE Subs"::OnZHandler (ws:src/Post.al:105)
+OnH (integration): FLAGGED, never raised in product code
+  raised by test code only: Codeunit "TUE WS Tests"::WsCallsH (through Codeunit "TUE WS Tests"::RaiseH)
+OnH2 (integration): reached through product code by 1 test
+  raised in product at: Codeunit "TUE Library"::RaiseH2 (ws:src/Post.al:117)
+  Codeunit "TUE Tests"::CallsLibrary (local, 1 hop, via Codeunit "TUE Library"::RaiseH2)
+OnI (integration): reached through product code by 1 test
+  raised in product at: Codeunit "TUE Post"::RaiseI (ws:src/Post.al:23)
+  Codeunit "TUE Tests"::OpensNavPage (local, 3 hops, via Codeunit "TUE Post"::RaiseI)
+OnI2 (integration): reached only conditionally (candidate, openSite) by 3 tests
+  raised in product at: Table "TUE Rec2"::OnInsert (ws:src/Pages.al:14)
+  Codeunit "TUE Tests"::NewOnRec2 (local, 2 hops, via Table "TUE Rec2"::OnInsert; candidate)
+  Codeunit "TUE Tests 2"::RunsDynamic (onlyOpen, 5 hops, via Table "TUE Rec2"::OnInsert; openSite)
+  Codeunit "TUE Tests 2"::I3Both (onlyOpen, 5 hops, via Table "TUE Rec2"::OnInsert; openSite)
+OnI3 (integration): reached only conditionally (candidate, openSite) by 2 tests
+  raised in product at: Table "TUE Rec3"::OnInsert (ws:src/Pages.al:48)
+  Codeunit "TUE Tests 2"::RunsDynamic (onlyOpen, 4 hops, via Table "TUE Rec3"::OnInsert; openSite)
+  Codeunit "TUE Tests 2"::I3Both (local, 2 hops, via Table "TUE Rec3"::OnInsert; candidate)
+OnJ (integration): reached only conditionally (openSite) by 2 tests
+  raised in product at: Codeunit "TUE JRunner"::OnRun (ws:src/Post.al:127)
+  Codeunit "TUE Tests 2"::RunsDynamic (onlyOpen, 3 hops, via Codeunit "TUE JRunner"::OnRun; openSite)
+  Codeunit "TUE Tests 2"::I3Both (onlyOpen, 3 hops, via Codeunit "TUE JRunner"::OnRun; openSite)
+OnK (integration): FLAGGED, no test reaches a product raise
+  raised in product at: Codeunit "TUE Post"::RaiseK (ws:src/Post.al:28)
+OnL (integration): FLAGGED, no test reaches a product raise
+  raised in product at: Codeunit "TUE Post"::RaiseL (ws:src/Post.al:33)
+OnP (integration): reached through product code by 1 test
+  raised in product at: Codeunit "TUE Post"::RaiseP1 (ws:src/Post.al:38)
+  raised in product at: Codeunit "TUE Post"::RaiseP2 (ws:src/Post.al:43)
+  Codeunit "TUE Tests"::CallsP2 (local, 1 hop, via Codeunit "TUE Post"::RaiseP2)
+OnQ (integration): reached only conditionally (openSite) by 2 tests
+  raised in product at: Codeunit "TUE QRunner"::OnRun (ws:src/Post.al:137)
+  Codeunit "TUE Tests 2"::RunsDynamic (onlyOpen, 3 hops, via Codeunit "TUE QRunner"::OnRun; openSite)
+  Codeunit "TUE Tests 2"::I3Both (onlyOpen, 3 hops, via Codeunit "TUE QRunner"::OnRun; openSite)
+OnR (integration): FLAGGED, never raised in product code
+  raised by test code only: Codeunit "TUE Tests 2"::RunsDynamic (through Codeunit "TUE2 RRunner"::OnRun; over an open site)
+  raised by test code only: Codeunit "TUE Tests 2"::I3Both (through Codeunit "TUE2 RRunner"::OnRun; over an open site)
+OnS (integration): reached only conditionally (openRaise) by 1 test
+  Codeunit "TUE Tests"::CallsOpenS (local, 1 hop, via Codeunit "TUE Post"::CallsS; openRaise)
+OnS2 (integration): FLAGGED, no test reaches a product raise
+OnU (integration): FLAGGED, never raised in product code
+  raised by test code only: Codeunit "TUE Tests"::SiblingCallsWsHelper (through Codeunit "TUE WS Tests"::RaiseU)
+OnZ (integration): FLAGGED, never raised in product code
+OnF (integration): reached only conditionally (inexact) by 1 test
+  Codeunit "TUE Tests"::CallsF (local, 1 hop, via Codeunit "TUE Post"::CallF; inexact)
+  raised by test code only: Codeunit "TUE Tests"::TestCallsF (its own call; may raise it (interface or ambiguous call))
+OnM (integration): FLAGGED, never raised in product code
+  raised by dependency code only: Codeunit "TUE Tests"::DepRaisesM (Codeunit "Dep Runner"::RunM; may raise it (interface or ambiguous call))
+OnM2 (integration): FLAGGED, never raised in product code
+26 publishers: 6 reached (0 only through dependency code), 7 conditional (inexact 2, candidate 2, open raise 1, open site 4), 1 incomplete;
+FLAGGED 12 (no path 3, no resolved path 0, never raised 9)

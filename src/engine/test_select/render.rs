@@ -812,7 +812,7 @@ fn spread_cap<'v>(picked: &[&'v Value], changed: &[Value], cap: usize) -> Vec<&'
 /// validation §9.5 (F64): one clause per part — the test apps by name with
 /// the tests loaded, the skipped apps counted (the JSON's `scope.skipped`
 /// says why); roots, discovery ways and reasons are in the JSON.
-fn scope_line(
+pub(crate) fn scope_line(
     roots: &Value,
     parts: &[Part],
     surface: crate::engine::follow_up::Surface,

@@ -99,23 +99,26 @@ const SAMENESS_ENTRIES: usize = 16;
 /// The per-root walk's consumer bits ([`WalkState::ext`]): the path took a
 /// UI-navigation step (a page the path opens), and a candidate one (a page
 /// lifecycle into a record trigger the page may block, [`SitedGraph::is_ui_candidate`]).
-mod ext {
+pub(crate) mod ext {
     pub const NAV: u8 = 1;
     pub const CANDIDATE: u8 = 2;
+    /// ENG-255 (`tests --events`): the path stepped out of the universal hub
+    /// `h:any`, so a path below it and a path over a named hub are two states.
+    pub const ANY: u8 = 4;
 }
 
 /// A reach's relation class, best first: a code path, an established
 /// UI-navigation path, a path whose only UI step is a candidate (output
 /// validation r3 L3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Class {
+pub(crate) enum Class {
     Code,
     Navigation,
     Candidate,
 }
 
 impl Class {
-    fn of(ext: u8) -> Class {
+    pub(crate) fn of(ext: u8) -> Class {
         if ext & ext::CANDIDATE != 0 {
             Class::Candidate
         } else if ext & ext::NAV != 0 {
@@ -217,26 +220,10 @@ impl ConeVisitor for Sel {
     /// [`ext::CANDIDATE`] too, so a test reached by a code path and by a
     /// UI-navigation path is two states (output validation r3 T1, L3).
     fn step(&mut self, g: &SitedGraph, from: WalkState, site: SiteIx) -> Option<u8> {
-        let st = &g.sites()[site as usize];
-        if st.via() == "clientEvent" {
-            return None;
-        }
         if !self.classes {
-            return Some(from.ext);
+            return (g.sites()[site as usize].via() != "clientEvent").then_some(from.ext);
         }
-        let mut bits = from.ext;
-        if self
-            .nav_nodes
-            .get(st.from as usize)
-            .copied()
-            .unwrap_or(false)
-        {
-            bits |= ext::NAV;
-        }
-        if g.is_ui_candidate(site) {
-            bits |= ext::NAV | ext::CANDIDATE;
-        }
-        Some(bits)
+        class_step(g, &self.nav_nodes, from, site)
     }
     fn limit(&mut self, l: crate::program::impact_graph::reverse::Limit) {
         let ours = self.stop_at_test
@@ -274,10 +261,7 @@ impl Sel {
     fn relevant_hidden(&self, g: &SitedGraph) -> bool {
         self.universal
             || self.hidden.iter().any(|(n, chs)| {
-                self.best
-                    .get(n)
-                    .is_some_and(|b| b.0 <= Tier::ThroughDependency)
-                    && chs.iter().any(|c| hidden_class(g, *n, c).1)
+                hidden_relevant_at(g, *n, chs.iter().copied(), self.best.get(n).map(|b| b.0))
             })
     }
 
@@ -294,6 +278,44 @@ impl Sel {
         }
         out
     }
+}
+
+/// The per-root walk's step (one rule for [`Sel`] and ENG-255's event walk,
+/// which needs it to depend on `(from, site)` alone): a control add-in's
+/// event trigger is not followed (`clientEvent`, [`Sel::step`]); a step onto
+/// a page the path opens sets [`ext::NAV`], a candidate page-lifecycle site
+/// [`ext::CANDIDATE`] too; every bit of `from` is kept.
+pub(crate) fn class_step(
+    g: &SitedGraph,
+    nav_nodes: &[bool],
+    from: WalkState,
+    site: SiteIx,
+) -> Option<u8> {
+    let st = &g.sites()[site as usize];
+    if st.via() == "clientEvent" {
+        return None;
+    }
+    let mut bits = from.ext;
+    if nav_nodes.get(st.from as usize).copied().unwrap_or(false) {
+        bits |= ext::NAV;
+    }
+    if g.is_ui_candidate(site) {
+        bits |= ext::NAV | ext::CANDIDATE;
+    }
+    Some(bits)
+}
+
+/// Whether node `n` of a cone, with hidden channels `chs` and its best tier
+/// in the walk `best`, makes the cone incomplete: a selection-relevant
+/// channel ([`hidden_class`]) in its resolved part. [`Sel`]'s rule without
+/// its universal-hub term, which ENG-255 reads apart.
+pub(crate) fn hidden_relevant_at<'c>(
+    g: &SitedGraph,
+    n: NodeIx,
+    mut chs: impl Iterator<Item = &'c str>,
+    best: Option<Tier>,
+) -> bool {
+    best.is_some_and(|t| t <= Tier::ThroughDependency) && chs.any(|c| hidden_class(g, n, c).1)
 }
 
 /// A node's printed name: the one routine display (output validation V3,
@@ -330,7 +352,7 @@ fn path_name(g: &SitedGraph, n: NodeIx) -> String {
     display(g, n)
 }
 
-fn object_number(g: &SitedGraph, n: NodeIx) -> Option<i64> {
+pub(crate) fn object_number(g: &SitedGraph, n: NodeIx) -> Option<i64> {
     match g.routine_object(n)?.key {
         ObjKey::Id(i) => Some(i),
         ObjKey::Name(_) => None,
@@ -339,7 +361,11 @@ fn object_number(g: &SitedGraph, n: NodeIx) -> Option<i64> {
 
 /// A hidden channel's class and whether it is selection-relevant (see the
 /// module doc).
-fn hidden_class(g: &SitedGraph, n: NodeIx, ch: &str) -> (&'static str, bool, &'static str) {
+pub(crate) fn hidden_class(
+    g: &SitedGraph,
+    n: NodeIx,
+    ch: &str,
+) -> (&'static str, bool, &'static str) {
     match ch {
         "unraisedPublisher" if g.is_platform_publisher(n) => (
             "platform-table-event",
@@ -362,7 +388,7 @@ fn hidden_class(g: &SitedGraph, n: NodeIx, ch: &str) -> (&'static str, bool, &'s
     }
 }
 
-fn tier_name(t: Tier) -> &'static str {
+pub(crate) fn tier_name(t: Tier) -> &'static str {
     match t {
         Tier::Local => "local",
         Tier::ThroughDependency => "throughDependency",
@@ -388,7 +414,7 @@ fn path_relation(g: &SitedGraph, path: &[NodeIx], nav: &mut HashMap<NodeIx, bool
 /// The nodes that are a page a path opens, by [`path_relation`]'s rule: an
 /// object node (a routine's display always names its routine) whose display
 /// is a bare page.
-fn nav_mask(g: &SitedGraph) -> Vec<bool> {
+pub(crate) fn nav_mask(g: &SitedGraph) -> Vec<bool> {
     (0..g.node_count() as u32)
         .map(|n| {
             g.routine_object(n).is_none() && super::render::is_navigation_hop(&path_name(g, n))
@@ -440,23 +466,23 @@ type ReachClass = (Class, Tier, u32);
 /// What a root's own walk leaves once its states are dropped (output
 /// validation r3 L4: the walks run in parallel, then the roots are
 /// summarized in order).
-struct RootWalk {
+pub(crate) struct RootWalk {
     /// The root's tests, (node, tier, hops, state), in (tier, hops, codeunit,
     /// name) order.
-    mine: Vec<(NodeIx, Tier, u32, WalkState)>,
+    pub(crate) mine: Vec<(NodeIx, Tier, u32, WalkState)>,
     /// Per test of `mine`: its relation class and (tier, hops) in that class
     /// (code when ANY path is code, r3 T1; a candidate only when every UI
     /// path takes a candidate step, L3).
-    rel: Vec<(Class, Tier, u32)>,
+    pub(crate) rel: Vec<(Class, Tier, u32)>,
     /// Per test of `mine` whose class is code: its best UI-navigation reach
     /// (an established one, else a candidate), when it has one (round-4
     /// c28: the answer's tier pick can leave the code path out).
     alt: Vec<Option<(Class, Tier, u32)>>,
     /// A cap fired, or a selection-relevant hidden channel is in the cone.
-    incomplete: bool,
+    pub(crate) incomplete: bool,
     /// TLS-53: the walk stopped at its state budget, so `mine` may miss tests
     /// (and code paths) of this root: its reach inventory is incomplete.
-    limited: bool,
+    pub(crate) limited: bool,
     /// Per through-dependency test of `mine`, in order: the first dependency
     /// node of its path.
     via: Vec<Option<NodeIx>>,
@@ -468,7 +494,7 @@ struct RootWalk {
 }
 
 impl RootWalk {
-    fn of(
+    pub(crate) fn of(
         g: &SitedGraph,
         nodes: &[NodeIx],
         nav_nodes: &std::sync::Arc<Vec<bool>>,
@@ -730,6 +756,44 @@ impl Forward {
         }
         seen.len()
     }
+}
+
+/// The unresolved calls the universe's test code makes, one per call site
+/// (caller node, the site's unit, line and column).
+pub(crate) fn unresolved_test_calls(g: &SitedGraph) -> usize {
+    // (caller node, its site's (unit, line, column)): one per call site.
+    type SiteKey = (NodeIx, Option<(u32, u32, u32)>);
+    let primary = g.primary_app();
+    let mut unresolved: BTreeSet<SiteKey> = BTreeSet::new();
+    for s in g.sites() {
+        if s.via() == "unresolved"
+            && g.node_app(s.from) == Some(primary)
+            && g.flags(s.from) & flag::HUB == 0
+        {
+            unresolved.insert((
+                s.from,
+                s.anchor.map(|a| (a.unit, a.start_line, a.start_col)),
+            ));
+        }
+    }
+    unresolved.len()
+}
+
+/// The test app's declared dependencies `(id, name, publisher)` the
+/// universe did not load.
+pub(crate) fn missing_dependencies(
+    g: &SitedGraph,
+    declared: &[(String, String, String)],
+) -> Vec<Value> {
+    let loaded: HashSet<String> = g
+        .apps()
+        .map(|(guid, _)| guid.to_ascii_lowercase())
+        .collect();
+    declared
+        .iter()
+        .filter(|(id, _, _)| !loaded.contains(&id.to_ascii_lowercase()))
+        .map(|(id, name, publisher)| json!({"id": id, "name": name, "publisher": publisher}))
+        .collect()
 }
 
 /// Select over `g` (see the module doc): the select part's JSON.
@@ -994,32 +1058,8 @@ fn select_mapped_with(
         }
         roots_out.push(r);
     }
-    // Unresolved calls made by test code, and the declared dependencies the
-    // universe did not load.
-    // (caller node, its site's (unit, line, column)): one per call site.
-    type SiteKey = (NodeIx, Option<(u32, u32, u32)>);
-    let mut unresolved: BTreeSet<SiteKey> = BTreeSet::new();
-    for s in g.sites() {
-        if s.via() == "unresolved"
-            && g.node_app(s.from) == Some(primary)
-            && g.flags(s.from) & flag::HUB == 0
-        {
-            unresolved.insert((
-                s.from,
-                s.anchor.map(|a| (a.unit, a.start_line, a.start_col)),
-            ));
-        }
-    }
-    let loaded: HashSet<String> = g
-        .apps()
-        .map(|(guid, _)| guid.to_ascii_lowercase())
-        .collect();
-    let missing: Vec<Value> = args
-        .declared
-        .iter()
-        .filter(|(id, _, _)| !loaded.contains(&id.to_ascii_lowercase()))
-        .map(|(id, name, publisher)| json!({"id": id, "name": name, "publisher": publisher}))
-        .collect();
+    let unresolved = unresolved_test_calls(g);
+    let missing = missing_dependencies(g, args.declared);
     let production_local = (0..g.node_count() as u32).any(|n| {
         g.node_app(n)
             .map(|a| {
@@ -1126,7 +1166,7 @@ fn select_mapped_with(
                    "onlyOpen": by_tier(Tier::OnlyOpen)},
         "universalHub": sel.universal,
         "hidden": hidden,
-        "unresolvedTestCalls": unresolved.len(),
+        "unresolvedTestCalls": unresolved,
         "missingDependencies": missing,
         "limits": limits,
         "probes": args.probes.iter().map(|p| probe(g, p, &opts)).collect::<Vec<_>>(),

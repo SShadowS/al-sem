@@ -7,6 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-255: `alsem tests --events`, which tests reach an event's raise through product code)
+
+- **The question.** Many event tests call the publisher themselves, so they stay green when the product stops
+  raising the event. `alsem tests --events <ws> [--event <name|id>]…` (and the MCP tool `alsem_tests` with
+  `events: true`, `event: [...]`, byte-equal) lists, per workspace event publisher (one per event id), the tests
+  that reach one of its raise sites THROUGH PRODUCT CODE, apart from the tests that only raise it from test code or
+  dependency code, and flags a publisher no test reaches so. JSON: `al-sem.tests-events/1`. Design:
+  `/work/.al-sem/engine-notes/eng255/design.md` (Fable r1-r3).
+- **Raisers** come from ENG-254's `raise_sites` and `inexact_raise_sites` (the one owner of the fact), in classes:
+  `product-exact`, `product-inexact` (an ambiguous overload, an interface dispatch), `product-open` (a product call
+  that reaches the publisher only through a named hub), `test-code` and `dependency`. Product code is the
+  production app without its `Subtype = Test` codeunits (a `Normal` helper codeunit is product). Publishers
+  declared in a test codeunit are counted (`summary.testCodePublishers`), not listed.
+- **Labels** per (test, publisher), the first that holds: `throughProduct`, `throughProductConditional` (a
+  candidate UI step, a named open site, an inexact or open raise; the reason named), `testCodeOnly` (`direct`
+  when the test is the raiser), `testCodeOnlyConditional` (also a test-code raise that is an interface dispatch
+  or an ambiguous overload, reason `inexact`), `dependencyRaiseOnly` (`conditional` with its reason),
+  `universalHubOnly` (counted). A
+  path through the publisher itself does not count (re-entry: the root is walked again with the publisher's
+  callers cut). One row per test, naming every universe it was reached in.
+- **Statuses**, the first that holds: `reached`, `reached-conditional`, `never-raised-in-product` (FLAGGED;
+  it rests on the production side: the model's raisers, the production sited graph's named hubs and `h:any`
+  callers, an agreement check between the model's raisers and that graph's raise calls; and it is blocked when a
+  test universe's agreement check finds a product caller of the publisher or does not have the publisher, never
+  by the test scope), `analysis-incomplete` (with its reasons; not flagged), `no-resolved-path` (every product
+  reach of every test is only through the universal hub, whose sites are counted per universe in the line;
+  FLAGGED) and `no-known-path` (FLAGGED). `summary.flagged = {noKnownPath, noResolvedPath,
+  neverRaisedInProduct}`. A flag is advisory: exit 0.
+- **Exit 2** when an `--event` names no workspace publisher, and when there is no test code at all (no workspace
+  `[Test]` procedure and no test app). This differs from `alsem tests`, which exits 0 on an empty scope: this
+  mode's whole answer is the flag, and an empty scope would flag every publisher. `--events` refuses
+  `--routine`, `--file`, `--diff`, `--tier`, `--max-tests` and `--schema` (the MCP tool refuses `tier`,
+  `maxTests` and `schema` with `events`). An `--event` naming a publisher of a test codeunit says so.
+- **How.** Two new parts on the tests answer's own loop: `tests --part event-roots` (production universe, the
+  model and the production sited graph, `ViewNeeds::MODEL_SITED`) and `tests --part event-select` (each test
+  universe, its sited graph alone). Each test universe walks every publisher's roots (one per raiser class) in one
+  shared bit-parallel walk (ENG-125's `multi_walk`) into a new sink, `EventReach`, which reuses select's step rule
+  (`class_step`, now shared) and select's hidden-channel rule (`hidden_relevant_at`, without the universal-hub
+  term), and adds a walk bit for "below `h:any`" so a path through the universal hub and a path through a named
+  hub stay two states. `select_parts_with` builds each universe's question from the current roots part, so the
+  production-stamp retry and ENG-271's reconcile serve this mode too; an event-select answer that was not asked
+  about a raiser or about the publishers (in order) the final roots part names is "not analyzed". The sink
+  records only the states of tests, hidden channels, hubs and publishers (one mask), so every other state costs
+  one look-up, not one per root.
+- **CDO (pinned `bc3ccb18`, measured before landing, design §9):** 190 publishers: 153 reached through product
+  code (18 only through dependency code), 2 reached-conditional (a named open site), 31 never raised in product,
+  4 with no known path; 0 analysis-incomplete, 0 agreement failures, no universal hub in the test universe.
+  30 of 30 rows checked against the source were right. The kept CDO oracle
+  `the_shared_event_walk_equals_selects_own_walk_on_cdo` (`lib_cdo`: the shared walk against select's own on
+  CDO's test universes, the hub bit folded away) passes (45 s, 1.69 GiB). Cost: `tests --events` against
+  `tests --file` is instructions x1.036 (pinned P-core counts, two blocks equal); CPU and wall were not resolvable
+  on a loaded host; the event-select phase alone walks 104,182 states in about 3 s, peak RSS +2 %. No other
+  output moves (cdo-before-after, `events contract`, `tests --file`: byte-equal).
+- **Tests:** `tests/cli/cli_tests_events.rs` over the new fixture `tests/fixtures/test-universe-events` (and the
+  goldens `tests/cli-output-goldens/tests/events.copy-a.*`), the lib tests in `test_select::events` (the shared walk
+  against select's own per-root walk; the agreement check on hand-built graphs) and `test_select::events_render`
+  (the label table; the stamp retry, a new raiser after a retry, a raiser not in a universe), and one MCP byte
+  contract case. Each correctness guard has a red proof (`/work/.al-sem/engine-notes/eng255/red-proofs.md`).
+
 ## [3.1.0] - 2026-12-02
 
 ### Highlights
