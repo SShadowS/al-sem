@@ -256,6 +256,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with the new code `gate-void` (never the revert) when the re-run is VOID again or fails.
     The last case departs from revert-on-FAIL on purpose (orchestrator's decision, flagged for
     the owner).
+  - Discrimination proofs (2026-12-02; each break made with Edit, the narrowest test run, red,
+    reverted, green; all 59 touched Rust tests and the agentflow suite green after):
+    - reader (`suspend_log::`): no log hits -> `a_suspend_inside_the_window_is_void` red; the
+      `resumed >= start - PAD` term dropped, then the `suspended <= end + PAD` term ->
+      `suspends_outside_the_window_are_clear` red each time; `>` for `>=`, then PAD 0 ->
+      `the_pad_edges` red each time; the clock arm dropped, then the log arm ->
+      `window_check_reads_both_sources` red each time (the clock and the log case); an empty
+      log taken as covering, the end-side condition dropped (the window after the last
+      heartbeat), the gap check dropped (331 s) -> `overlap_is_unknown_where_the_log_does_not_cover`
+      red each time; a bad line skipped -> `an_unreadable_log_is_unknown_never_clear` red; a
+      null `suspended`, then an unknown `kind`, read as no suspend -> `kraken_line_shapes` red
+      each time; the plain modes made to open the log -> `plain_modes_never_open_the_log` red
+      (30 s watchdog); whole-second clock compare -> `a_sub_second_clock_offset_is_no_suspend`
+      red; `CDO_SLEEP_LOG` out of the `# test-hooks:` line -> `the_log_hook_is_a_declared_test_hook`
+      red.
+    - perf-bounds (`perf_bounds_is_void_on_a_suspend_in_its_window`): VOID only when the binary
+      failed, a bare 66 trusted, the window taken just before the binary -> red each time (the
+      pass, foreign-66 and calm-wait cases).
+    - `ci-steps all` (`ci_steps_all_runs_and_judges_the_agentflow_suite`): every failed step
+      FAILED (no VOID), the VOID exit taken beside a real failure -> red each time; the build's
+      window taken after its join -> red too, at the first VOID case (the stub's numbered
+      windows all shift, so the build case itself is not what fails).
+    - cdo-gate (`cdo_gate_only_pass_records_the_tree_it_ran_on`): `phase_void` empty -> the
+      VOID run exits 1, red; the summary ignoring `.void` -> red at the same live run (the
+      summary decides the gate's exit too, so the replay is not reached); a presubmit record on
+      66 -> red; the speed line's anchor dropped -> the foreign line reads VOID, red.
+    - cdo-speed: `Suspends.void` always None -> `speed_labels_a_host_suspend` red; a real FAIL
+      returned before the VOID, then the log arm cut (no log path) ->
+      `speed_is_void_before_fail_and_reads_the_suspend_log` red each time; "cannot run" checking
+      the whole window, its VOID check removed, the failed-call path's VOID check removed ->
+      `speed_void_when_a_run_stops_early` red each time (cases 1, 2, 4).
+    - land (`land_stops_on_a_void_step_and_never_pushes`): `step_void` always false, the VOID ci
+      allowed to run on, a loose `VOID` match -> red each time.
+    - cdo-before-after (`before_after_voids_a_timing_a_suspend_overlapped`): the window check
+      skipped -> red; any suspend line in the log taken as an overlap -> the negative run (a
+      line 10 minutes before) red.
+    - agentflow (`test_cli_flow.py`): HALT on the first VOID with no re-run, then two re-runs ->
+      the three VOID tests red each time; the re-run's FAIL routed to the revert -> the
+      VOID-then-FAIL test red; any 66 taken as VOID -> the four foreign-66 cases, the
+      `gate_void` unit test and two `run` cases red; `cmd_run`'s VOID branch removed ->
+      `test_run_reports_a_void_gate[...-void]` red.
 
 ### Changed
 
