@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-217: cdo-speed: the warm-up wall of a row judged on instructions is judged as wall x clock)
+
+- **What happened.** After TLS-182 a CLOCK row judged on instructions still had its raw wall judged. On a host
+  whose clock differs between the sides, wall follows the clock: ENG-268's landing gate (2026-12-03 07:18)
+  had the build at clock x0.413 and x0.728 in passes 1 and 2, wall x1.850 and x1.473 (x1.65, over 1.6,
+  contradicted), so it added the extra pair and ended HOST UNSTABLE on wall passes 2 and 4 (x1.473/x0.718)
+  with instructions x0.999.
+- **Owner decision q-20261203T082138-314489c4:** such a row's warm-up wall is judged (limit, extra pair,
+  same-order check) as wall x the sides' clock ratio, per pass, then the geometric mean (`clock_wall` in
+  speed.json's warm rows), as TLS-188 does for perf-bounds. The clock is cycles per second per thread, not a
+  thread count, so lost parallelism still shows: the same work on fewer threads is more wall at any clock.
+  ENG-268's build reads x0.763 and x1.076, x0.91: no pair, PASS. A row not judged on instructions keeps its
+  raw wall.
+- **The verdict names both:** "CPU x1.62 not judged; its wall x1.65 is, as wall x clock x0.91 (lost
+  parallelism)", and a failure reads "wall time x2.55 (wall x clock x1.70, a CLOCK row) (limit 1.6 ...)". The
+  extra pair and HOST UNSTABLE texts name the measure "wall x clock".
+- **The same-order check** takes the failures after pass 2 on the measures the final judgment judges
+  (`judged_as`): wall x clock for a row judged on instructions after pass 4, CPU and wall for any other. The
+  raw wall's disagreement of a row judged on instructions is named "set aside: judged on instructions and
+  wall x clock", beside its CPU's. The text "agree on the rows still judged on CPU" reads "agree on what is
+  still judged".
+- **What it gives up:** a wall change that tracks the clock ratio exactly is not seen on such a row; any other
+  wall change is. No limit, band or spread moved.
+- **Tests.** `speed_a_clock_rows_wall_is_judged_times_its_clock`: clock only (clock x0.56, wall x1.8) PASSes;
+  lost parallelism at the same clock (wall x1.70) FAILs; a row judged on instructions after pass 4 only has its
+  raw wall set aside and said. The last case of
+  `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall` (clock x0.56, wall x1.8: FAIL on
+  wall) now reads x1.0 and is replaced by a CLOCK row that lost parallelism (wall x2.55 at clock x0.67, wall
+  x clock x1.70: FAIL). ENG-268's case in `speed_a_clock_row_judged_on_instructions_adds_no_pair` now PASSes;
+  ENG-251's names its wall x1.05 as wall x clock x0.73.
+
 ### Changed (TLS-182: cdo-speed: the CPU of a row judged on instructions no longer adds the extra pair or ends the run HOST UNSTABLE)
 
 - **What happened.** Since TLS-168 a CLOCK row (the sides' clocks differ) is judged on its instructions, not its

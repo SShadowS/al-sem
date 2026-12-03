@@ -102,7 +102,10 @@ q-20261128T044232-d365aaec, which replaces TLS-111's narrower CPU-only waiver): 
 instruction ratio at most INSTR_LIMIT passes, above fails, and its CPU limit does not
 decide it, nor its wall limit in the rounds (calls on about one thread). The warm-up's
 parallel rows (the model build, the test universe) keep their wall limit: lost
-parallelism shows there, and instructions do not see it. Peak memory keeps its limit.
+parallelism shows there, and instructions do not see it. That wall is judged as wall x
+the sides' clock ratio (`clock_wall`, TLS-217, owner decision q-20261203T082138-314489c4):
+a lower clock stretches wall too, a lost thread does not change the clock. The verdict
+names both. Peak memory keeps its limit.
 Only a row with a whole count that covers its call on both sides of every pair, and
 its cycles per instruction within CPI_BAND (in the rounds on every pair, on a warm-up
 row on its passes' mean, as its other ratios), is judged so; any other CLOCK row
@@ -491,8 +494,18 @@ def clock_cpi_flags(rows):
 # judged on instructions keeps its CPU checks. Before, its raw CPU ratio added the
 # pair and ended ENG-251's landing (2026-11-30) HOST UNSTABLE with instructions
 # x1.0006; ENG-268's (2026-12-03, instructions x0.999) also disagreed on the
-# build's wall, which still counts.
+# build's wall.
+# ⟨TLS-217⟩ Owner decision q-20261203T082138-314489c4 (2026-12-03): such a row's
+# wall is judged (limit, extra pair, same-order check) as wall x the sides' clock
+# ratio (`clock_wall`; as TLS-188 does for perf-bounds): a side at x0.55 the clock
+# takes x1.8 the wall for the same work, which says nothing about parallelism.
+# The clock is cycles per second per thread, not a thread count, so lost
+# parallelism still shows: the same work on fewer threads is more wall at any
+# clock. ENG-268's build read wall x1.850/x1.473 at clock x0.413/x0.728: x0.76
+# and x1.07 normalised. The verdict names the raw and the normalised wall.
 CLOCK_DECISION_QUESTION = "q-20261128T044232-d365aaec"
+# How a metric is named in the verdict's texts (the trigger, HOST UNSTABLE).
+METRIC_TEXT = {"clock_wall": "wall x clock"}
 
 
 def clock_judgment(row):
@@ -536,17 +549,27 @@ def cpu_decided(row):
     return bool(cj and cj["judged"])
 
 
+def judged_as(decided):
+    """⟨TLS-217⟩ The warm-up measures a row's limits judge: a row judged on its
+    instructions (`cpu_decided`) its wall x clock only, any other its CPU and
+    wall."""
+    return ("clock_wall",) if decided else ("cpu", "wall")
+
+
 def warm_failures(row, raw=False):
     """The limits a judged warm-up row fails: [(metric, ratios)]. The CPU of a
     row judged on its instructions (`cpu_decided`) is not a failure here, so it
-    adds no extra pair (TLS-182); its wall is. `raw`: every failure, that CPU
-    included (the same-order check takes out only the final judgment's)."""
+    adds no extra pair (TLS-182); its wall is, as wall x clock (`clock_wall`,
+    TLS-217), in place of its raw wall. `raw`: every failure on every measure
+    (CPU, wall, wall x clock), whatever the row's judgment now: the same-order
+    check keeps those of the final judgment (`judged_as`)."""
     out = []
     if not row["judged"]:
         return out
-    decided = not raw and cpu_decided(row)
-    for m, lim in (("cpu", WARM_CPU_LIMIT), ("wall", WARM_WALL_LIMIT)):
-        if m == "cpu" and decided:
+    decided = cpu_decided(row)
+    for m, lim in (("cpu", WARM_CPU_LIMIT), ("wall", WARM_WALL_LIMIT),
+                   ("clock_wall", WARM_WALL_LIMIT)):
+        if m not in row or (not raw and m not in judged_as(decided)):
             continue
         if row[m]["ratio"] > lim:
             out.append((m, row[m]["ratios"]))
@@ -582,7 +605,13 @@ def judge_warm(records, keep_judged=()):
             ratios = row[m]["ratios"]
             if ratios and min(ratios) > 0:
                 row[m]["ratio"] = statistics.geometric_mean(ratios)
-        loads = [r["load"] for r in warm_records if r["call"] == row["call"]]
+        # ⟨TLS-217⟩ Wall x clock per pass: how a row judged on its instructions
+        # has its wall judged (`warm_failures`, the verdict).
+        if "clock" in row:
+            ratios = [w * c for w, c in zip(row["wall"]["ratios"], row["clock"]["ratios"])]
+            row["clock_wall"] = dict(ratios=ratios, ratio=(
+                statistics.geometric_mean(ratios) if min(ratios) > 0 else 9.9))
+        loads =[r["load"] for r in warm_records if r["call"] == row["call"]]
         row["load"] = dict(min=min(loads), max=max(loads))
         row["warm"] = True
         row["judged"] = (row["cpu"]["base"] >= WARM_MIN_SECONDS
@@ -617,7 +646,8 @@ def same_order_disagree(warm_rows, fails):
         for i in (0, 1):
             a, b = rs[i], rs[i + 2]
             if min(a, b) <= 0 or max(a, b) / min(a, b) > CONTRADICTED_SPREAD:
-                out.append(f"{call} {m} passes {i + 1} and {i + 3} x{a:.3f}/x{b:.3f}")
+                out.append(f"{call} {METRIC_TEXT.get(m, m)} passes {i + 1} and {i + 3} "
+                           f"x{a:.3f}/x{b:.3f}")
     return out
 
 
@@ -2254,7 +2284,8 @@ def main():
                     passes = 4
                     kept = {r["call"] for r in after2 if r["judged"]}
                     log("a warm-up failure the passes contradict ("
-                        + "; ".join(f"{c} {m} x{'/x'.join(f'{x:.3f}' for x in rs)}"
+                        + "; ".join(f"{c} {METRIC_TEXT.get(m, m)} "
+                                    f"x{'/x'.join(f'{x:.3f}' for x in rs)}"
                                     for c, m, rs in trigger)
                         + f", beyond x{CONTRADICTED_SPREAD}): one more flipped pair")
         if trigger:
@@ -2263,15 +2294,18 @@ def main():
             # list is RAW (the CPU of a row judged on instructions after pass 2
             # included: it may not be after pass 4, and then its CPU is judged;
             # r1, Fable); only the CPU of the rows judged on instructions after
-            # pass 4, the final judgment, is taken out.
+            # pass 4, the final judgment, is taken out (and, TLS-217, their raw
+            # wall, checked as wall x clock).
             after4 = judge_warm(records, kept)
             decided4 = {r["call"] for r in after4 if cpu_decided(r)}
-            unstable = same_order_disagree(after4, [(c, m, None) for c, m, _ in raw2
-                                                    if not (m == "cpu" and c in decided4)])
-            # Said in the verdict, never hidden (principle 6): the CPU
-            # disagreement of those rows, set aside.
-            set_aside = same_order_disagree(after4, [(c, m, None) for c, m, _ in raw2
-                                                     if m == "cpu" and c in decided4])
+            # ⟨TLS-217⟩ Each row is checked on the measures its final judgment
+            # judges (`judged_as`: a row judged on instructions its wall x clock).
+            unstable = same_order_disagree(after4, [
+                (c, m, None) for c, m, _ in raw2 if m in judged_as(c in decided4)])
+            # Said in the verdict, never hidden (principle 6): the CPU and raw
+            # wall disagreement of the rows judged on instructions, set aside.
+            set_aside = same_order_disagree(after4, [
+                (c, m, None) for c, m, _ in raw2 if c in decided4 and m in ("cpu", "wall")])
         # HOST UNSTABLE: nothing the rounds measure changes that verdict.
         if not unstable:
             cur = ("rounds", Stalls())
@@ -2367,7 +2401,8 @@ def main():
                     f"{CLOCK_DECISION_QUESTION}): CPU x{c['ratio']:.2f}"
                     + (f" (system {row['sys']['base']:.2f} -> {row['sys']['head']:.2f} s)"
                        if row.get("sys") else "")
-                    + (" not judged; its wall still is (lost parallelism)" if warm
+                    + (f" not judged; its wall x{w['ratio']:.2f} is, as wall x clock "
+                       f"x{row['clock_wall']['ratio']:.2f} (lost parallelism)" if warm
                        else f" and wall x{w['ratio']:.2f} not judged"))
             (clock_judged if cj["ok"] else failed).append(text)
         # ⟨TLS-83⟩ Advisory: reported, never failing (see INSTR_LIMIT), on the
@@ -2382,9 +2417,13 @@ def main():
             if not decided and c["ratio"] > WARM_CPU_LIMIT:
                 failed.append(f"{row['call']}: CPU time x{c['ratio']:.2f} (limit "
                               f"{WARM_CPU_LIMIT}, warm-up, {len(c['ratios'])} pass(es)){why_not}")
-            if w["ratio"] > WARM_WALL_LIMIT:
+            # ⟨TLS-217⟩ A row judged on instructions: its wall x clock, both named.
+            judged_wall = row["clock_wall"]["ratio"] if decided else w["ratio"]
+            if judged_wall > WARM_WALL_LIMIT:
                 failed.append(f"{row['call']}: wall time x{w['ratio']:.2f} "
-                              f"(limit {WARM_WALL_LIMIT}, warm-up, {len(c['ratios'])} pass(es); "
+                              + (f"(wall x clock x{judged_wall:.2f}, a CLOCK row) " if decided
+                                 else "")
+                              + f"(limit {WARM_WALL_LIMIT}, warm-up, {len(c['ratios'])} pass(es); "
                               f"lost parallelism?){why_not}")
             continue
         if decided:
@@ -2431,16 +2470,17 @@ def main():
                   f"{CLOCK_DECISION_QUESTION}): " + "; ".join(clock_judged))
     # ⟨TLS-111⟩ The extra pair, said in the verdict (note §5.2).
     if trigger:
-        why = "; ".join(f"{c} {m} x{'/x'.join(f'{x:.3f}' for x in rs[:2])}"
+        why = "; ".join(f"{c} {METRIC_TEXT.get(m, m)} x{'/x'.join(f'{x:.3f}' for x in rs[:2])}"
                         for c, m, rs in trigger)
         label += (f" (one more flipped warm-up pair: a failure its passes contradicted "
                   f"beyond x{CONTRADICTED_SPREAD}: {why}; "
                   + (f"the same-order passes still disagree: {'; '.join(unstable)}" if unstable
-                     else "the same-order passes agree" + (" on the rows still judged on CPU"
+                     else "the same-order passes agree" + (" on what is still judged"
                                                            if set_aside else "")
                      + ", judged on 4 passes")
-                  + (f"; {'; '.join(set_aside)} set aside: judged on instructions" if set_aside
-                     else "") + ")")
+                  + (f"; {'; '.join(set_aside)} set aside: judged on instructions"
+                     + (" and wall x clock" if any(" wall passes " in s for s in set_aside)
+                        else "") if set_aside else "") + ")")
     under = [i + 1 for i, (_, loaded) in enumerate(calm) if loaded]
     unknown = any(loaded is None for _, loaded in calm) or any(s is None for _, s in blocks)
     # ⟨TLS-111 review r1⟩ HOST UNSTABLE is in `failed` too, so a reader that
