@@ -307,11 +307,12 @@ fn lossy_twin_names_keep_their_identities() {
         let b0 = builds();
         up_part(&ws, false);
         let unchanged = builds() - b0;
-        std::fs::write(
-            &first,
-            "codeunit 51491 \"UP Twin 51491\"\n{\n    // edited\n}\n",
-        )
-        .unwrap();
+        // Edit the body only: `first` may be either twin, and writing the other
+        // twin's header into it would declare that codeunit twice (ENG-268
+        // refuses such a build).
+        let before = std::fs::read_to_string(&first).unwrap();
+        assert_eq!(before.matches("{\n}").count(), 1, "{before}");
+        std::fs::write(&first, before.replace("{\n}", "{\n    // edited\n}")).unwrap();
         let b1 = builds();
         up_part(&ws, false);
         (unchanged, builds() - b1)

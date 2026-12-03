@@ -56,9 +56,6 @@ pub fn dump_lines(ws: &Path) -> Dump {
                 .as_ref()
                 .ok()
                 .map(|(_, _, fc)| fc.files_without_object.as_slice()),
-            built
-                .as_ref()
-                .map_or(&[][..], |(_, _, fc)| fc.duplicate_objects.as_slice()),
         )),
     );
     if let Ok((ctx, _, _)) = built {

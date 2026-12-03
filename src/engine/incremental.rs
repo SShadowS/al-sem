@@ -51,11 +51,14 @@ struct Baseline {
     core: std::sync::Arc<CoreSummaries>,
 }
 
-/// Why a refresh stopped. The committed baseline is untouched in both.
+/// Why a refresh stopped. The committed baseline is untouched in all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshError {
     Cancelled,
     Build(String),
+    /// The build refused the workspace (ENG-268): the host clears what it
+    /// published, so no stale finding outlives the refusal.
+    Refused(crate::program::resolve::full::Refusal),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,8 +159,16 @@ impl Refresher for IncrementalHost {
             return Err(RefreshError::Cancelled);
         }
         let single_app = self.universe == ViewUniverse::SingleApp;
-        let target =
-            AnalysisTarget::build(&inputs, single_app, "l4-host").map_err(RefreshError::Build)?;
+        let target = AnalysisTarget::build_typed(
+            &inputs,
+            single_app,
+            false,
+            crate::engine::batch::job::ViewNeeds::MODEL,
+        )
+        .map_err(|f| match f {
+            crate::engine::gate::run::TargetFailure::Refused(r) => RefreshError::Refused(r),
+            f => RefreshError::Build(f.message("l4-host")),
+        })?;
         if cancel() {
             return Err(RefreshError::Cancelled);
         }

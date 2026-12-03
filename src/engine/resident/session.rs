@@ -1068,7 +1068,7 @@ impl ResidentSession {
                         Ok(None)
                     }
                     Err(e) => Err(ViewFailure {
-                        target: TargetFailure::CrossApp(
+                        target: TargetFailure::of_cross_app(
                             crate::program::model::program_calls::CrossAppFailure::Build(e),
                         ),
                         analyze: None,
@@ -1265,7 +1265,7 @@ pub fn build_target_with(
         .and_then(crate::engine::l4::capability_cone::cross_app_base_of)
         .map(|base| AnalysisTarget::CrossApp(Box::new(base)))
         .map_err(|e| ViewFailure {
-            target: TargetFailure::CrossApp(e),
+            target: TargetFailure::of_cross_app(e),
             analyze: None,
             inputs: Arc::clone(inputs),
         })

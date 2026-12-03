@@ -434,7 +434,7 @@ impl WorkspaceSession {
     /// `cross_app_program_from(program, …)`.
     pub fn refresh_model(
         &mut self,
-        program: Result<ResolvedProgram, String>,
+        program: Result<ResolvedProgram, crate::program::resolve::full::ProgramBuildError>,
         inputs: &Arc<WorkspaceInputs>,
         skip_roots_config: bool,
         needs: AssemblyNeeds,
@@ -454,11 +454,12 @@ impl WorkspaceSession {
 
     /// The next revision's program (L0-L2b plus the dependency bodies) from
     /// `inputs`, reusing what the rules allow (see the module doc). Equal to
-    /// `ResolvedProgram::build(inputs, ProgramScope::CrossApp)`.
+    /// `ResolvedProgram::build(inputs, ProgramScope::CrossApp)`, a definite
+    /// duplicate object refused alike (ENG-268).
     pub fn refresh_program(
         &mut self,
         inputs: &Arc<WorkspaceInputs>,
-    ) -> Result<ResolvedProgram, String> {
+    ) -> Result<ResolvedProgram, crate::program::resolve::full::ProgramBuildError> {
         use crate::program::resolve::full as f;
         let start = std::time::Instant::now();
         pt::counter_delta("build.program", 1);
@@ -497,8 +498,13 @@ impl WorkspaceSession {
             let r = retained?.files.get(path)?;
             (*r.text == *text).then(|| Arc::clone(&r.tree))
         };
-        let ctx =
-            f::build_context_from_snapshot_reusing(snap, profile, &self.dep_cache, Some(&reuse))?;
+        let ctx = f::build_context_from_snapshot_reusing(
+            snap,
+            profile,
+            f::OnDuplicate::Refuse,
+            &self.dep_cache,
+            Some(&reuse),
+        )?;
         let primary = ctx.primary_app_ref;
 
         // L1: the projections, and the class (§6.1).

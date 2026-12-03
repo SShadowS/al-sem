@@ -1,29 +1,33 @@
-//! `alsem diff --strict` in workspace mode (#89).
+//! `alsem diff --strict` in workspace mode (#89), and a refused side (ENG-268).
 //!
 //! `--strict` promises "Exit 1 on any error-severity analyzer diagnostic
 //! (workspace mode)". These cases drive the real `alsem` binary (with
 //! `RUST_LOG=off`, so a logger line can never add to stderr) over tempdir
 //! workspaces:
 //!   - a CLEAN workspace: a copy of `tests/fixtures/ws-diff-removed-field/a`;
-//!   - an ERROR workspace: the same plus `sub/Dup.al` declaring a second
-//!     `table 50100`, which yields the duplicate-object error diagnostic while
-//!     the root app still loads (T2). (Until ENG-256 a nested `sub/app.json`
-//!     gave the error; a nested app folder is now the root app's own, as alc
-//!     compiles it, with an info note only.)
+//!   - a REFUSED workspace: the same plus `sub/Dup.al` declaring a second
+//!     `table 50100`. alc refuses it (AL0264). Until ENG-268 it built a model
+//!     with a duplicate-object error diagnostic, which was this file's error
+//!     workspace; now the side is refused before any model, with or without
+//!     `--strict`.
 //!
-//! Every failing case also asserts stderr has no `failed to load snapshot` line:
-//! the input loaded, and the gate is what failed.
+//! No workspace can carry an error-severity workspace diagnostic beside a
+//! model any more, so the strict gate itself is pinned at unit level
+//! (`strict_stops_on_an_error_line_only`, `strict_gate_lines_*`), and the CLI
+//! keeps the clean-workspace case (T5) and the refused side.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use crate::copy_dir;
 use al_sem::engine::gate::diff::CoveragePolicy;
-use al_sem::engine::gate::diff::cli::{DiffCliOptions, WORKSPACE_MODE_NOTE, run_diff};
+use al_sem::engine::gate::diff::cli::{DiffCliOptions, run_diff};
 
-/// The error line's start; `error_ws`'s full line names `(src/customer.al,
-/// sub/Dup.al)` next.
-pub(crate) const STRICT_ERROR: &str = "error: Table 50100 is declared in 2 files";
+/// The refusal `refused_ws` gets (ENG-268), its start: the declarations by
+/// file and line, then alc's code.
+pub(crate) const REFUSAL: &str = "Table 50100 is declared twice in this app: \
+     src/customer.al:1 (\"Customer\") and sub/Dup.al:1 (\"CustomerDup\"). alc refuses this \
+     (AL0264)";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -42,16 +46,16 @@ fn diff_goldens_dir() -> PathBuf {
 }
 
 /// A clean workspace under `root/name`.
-fn clean_ws(root: &Path, name: &str) -> PathBuf {
+pub(crate) fn clean_ws(root: &Path, name: &str) -> PathBuf {
     let ws = root.join(name);
     copy_dir(&fixture_side("a"), &ws);
     ws
 }
 
-/// A clean workspace plus a second `table 50100` (a duplicate object id).
-/// Also `cli_strict_events_policy`'s and `cli_decision7_precedence`'s error
-/// workspace.
-pub(crate) fn error_ws(root: &Path, name: &str) -> PathBuf {
+/// A clean workspace plus a second `table 50100` (a duplicate object id),
+/// which every command refuses (ENG-268). Also `cli_strict_events_policy`'s
+/// and `cli_decision7_precedence`'s refused workspace.
+pub(crate) fn refused_ws(root: &Path, name: &str) -> PathBuf {
     let ws = clean_ws(root, name);
     let sub = ws.join("sub");
     std::fs::create_dir_all(&sub).expect("mkdir sub");
@@ -83,44 +87,28 @@ fn stderr_lines(out: &Output) -> Vec<String> {
         .collect()
 }
 
-/// The shared assertions of a strict-gate failure: exit 1, no stdout, no load
-/// failure, no ws-mode note. Returns the stderr lines carrying the multi-app error.
-fn assert_gate_failed(out: &Output) -> Vec<String> {
+/// A refused side: exit 1, no stdout, and the load-failure line naming the
+/// side's folder and the refusal.
+fn assert_refused(out: &Output, side: &Path) {
     let lines = stderr_lines(out);
     assert_eq!(out.status.code(), Some(1), "exit 1; stderr={lines:?}");
     assert!(out.stdout.is_empty(), "no stdout; got {:?}", out.stdout);
-    assert!(
-        !lines.iter().any(|l| l.contains("failed to load snapshot")),
-        "the input must load; stderr={lines:?}"
+    let want = format!(
+        "failed to load snapshot: workspace '{}': {REFUSAL}",
+        s(side)
     );
     assert!(
-        !lines.iter().any(|l| l == WORKSPACE_MODE_NOTE),
-        "no ws-mode note on a gate failure; stderr={lines:?}"
+        lines.iter().any(|l| l.starts_with(&want)),
+        "want a line starting {want:?}; stderr={lines:?}"
     );
-    assert!(
-        lines.iter().all(|l| ["error:", "warning:", "info:"]
-            .iter()
-            .any(|p| l.starts_with(p))),
-        "a gate failure prints analyzer diagnostic lines only; stderr={lines:?}"
-    );
-    let errors: Vec<String> = lines
-        .iter()
-        .filter(|l| l.starts_with(STRICT_ERROR))
-        .cloned()
-        .collect();
-    assert!(
-        !errors.is_empty(),
-        "the analyzer error line; stderr={lines:?}"
-    );
-    errors
 }
 
-/// T1: an error on the NEW side exits 1, prints the error, writes nothing.
+/// T1: a refused NEW side exits 1, prints the refusal, writes nothing.
 #[test]
-fn t1_error_on_new_side_exits_1_and_writes_nothing() {
+fn t1_refused_new_side_exits_1_and_writes_nothing() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let old = clean_ws(tmp.path(), "old");
-    let new = error_ws(tmp.path(), "new");
+    let new = refused_ws(tmp.path(), "new");
 
     // An existing --out file is left byte-unchanged.
     let sentinel = tmp.path().join("sentinel.txt");
@@ -133,7 +121,7 @@ fn t1_error_on_new_side_exits_1_and_writes_nothing() {
         "--out",
         &s(&sentinel),
     ]);
-    assert_gate_failed(&out);
+    assert_refused(&out, &new);
     assert_eq!(
         std::fs::read(&sentinel).expect("read sentinel"),
         b"SENTINEL",
@@ -150,31 +138,28 @@ fn t1_error_on_new_side_exits_1_and_writes_nothing() {
         "--out",
         &s(&absent),
     ]);
-    assert_gate_failed(&out);
+    assert_refused(&out, &new);
     assert!(!absent.exists(), "--out must not be created");
 }
 
-/// T2 (control): the same inputs without --strict load and diff, exit 0.
+/// T2: the refusal is no `--strict` gate: without it the side is refused too.
 #[test]
-fn t2_same_inputs_without_strict_exit_0() {
+fn t2_same_inputs_without_strict_are_refused_too() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let old = clean_ws(tmp.path(), "old");
-    let new = error_ws(tmp.path(), "new");
+    let new = refused_ws(tmp.path(), "new");
     let out = alsem_diff(&[&s(&old), &s(&new), "--deterministic"]);
-    let lines = stderr_lines(&out);
-    assert_eq!(out.status.code(), Some(0), "exit 0; stderr={lines:?}");
-    assert!(!out.stdout.is_empty(), "the diff is printed");
-    assert_eq!(lines, vec![WORKSPACE_MODE_NOTE.to_string()]);
+    assert_refused(&out, &new);
 }
 
-/// T3: an error on the OLD side alone exits 1.
+/// T3: a refused OLD side alone exits 1.
 #[test]
-fn t3_error_on_old_side_exits_1() {
+fn t3_refused_old_side_exits_1() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let old = error_ws(tmp.path(), "old");
+    let old = refused_ws(tmp.path(), "old");
     let new = clean_ws(tmp.path(), "new");
     let out = alsem_diff(&[&s(&old), &s(&new), "--strict", "--deterministic"]);
-    assert_gate_failed(&out);
+    assert_refused(&out, &old);
 }
 
 /// T4 (control): snapshot-input mode is byte-identical with and without --strict.
@@ -242,56 +227,25 @@ fn t5_clean_ws_pair_strict_matches_ws_mode_goldens() {
     );
 }
 
-/// T6 (mixed): a clean snapshot file as old, the error workspace as new.
+/// T6 (mixed): a clean snapshot file as old, the refused workspace as new.
 #[test]
-fn t6_snapshot_old_error_ws_new_exits_1() {
+fn t6_snapshot_old_refused_ws_new_exits_1() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let old = diff_goldens_dir()
         .join("snapshots")
         .join("schema-field-removed-old.snap.json");
-    let new = error_ws(tmp.path(), "new");
+    let new = refused_ws(tmp.path(), "new");
     let out = alsem_diff(&[&s(&old), &s(&new), "--strict", "--deterministic"]);
-    assert_gate_failed(&out);
+    assert_refused(&out, &new);
 }
 
-/// T7 (dedupe): the same error workspace on both sides prints its line once.
+/// T9 (position): a refused side stops the run before the --renames overlay
+/// is loaded.
 #[test]
-fn t7_same_error_ws_both_sides_prints_line_once() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = error_ws(tmp.path(), "ws");
-    let out = alsem_diff(&[&s(&ws), &s(&ws), "--strict", "--deterministic"]);
-    let errors = assert_gate_failed(&out);
-    assert_eq!(errors.len(), 1, "printed exactly once; got {errors:?}");
-}
-
-/// T8 (order): the old side's error line comes before the new side's.
-#[test]
-fn t8_old_side_lines_before_new_side_lines() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let old = error_ws(tmp.path(), "old");
-    let new = error_ws(tmp.path(), "new");
-    // The duplicate's file name tells the two sides' lines apart (the line
-    // names no workspace path).
-    std::fs::rename(new.join("sub/Dup.al"), new.join("sub/DupNew.al")).expect("rename");
-    let out = alsem_diff(&[&s(&old), &s(&new), "--strict", "--deterministic"]);
-    let errors = assert_gate_failed(&out);
-    assert_eq!(errors.len(), 2, "one line per side; got {errors:?}");
-    assert!(
-        errors[0].contains("sub/Dup.al)"),
-        "first line is the old side's; got {errors:?}"
-    );
-    assert!(
-        errors[1].contains("sub/DupNew.al)"),
-        "second line is the new side's; got {errors:?}"
-    );
-}
-
-/// T9 (position): the gate runs before the --renames overlay is loaded.
-#[test]
-fn t9_gate_runs_before_rename_overlay_load() {
+fn t9_refusal_comes_before_rename_overlay_load() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let old = clean_ws(tmp.path(), "old");
-    let new = error_ws(tmp.path(), "new");
+    let new = refused_ws(tmp.path(), "new");
     let missing = tmp.path().join("no-such-overlay.json");
     let out = alsem_diff(&[
         &s(&old),
@@ -308,31 +262,5 @@ fn t9_gate_runs_before_rename_overlay_load() {
             .any(|l| l.contains("failed to load rename overlay")),
         "the overlay must not be loaded; stderr={lines:?}"
     );
-    assert_gate_failed(&out);
-}
-
-/// T10 (collection keeps non-error lines): an old side with only an `info`
-/// diagnostic (an `.al` file declaring no object) and a new side with the error
-/// print BOTH, the old side's info first. Mutations: collect only error lines, or
-/// drop the old side's lines -> the info line is missing.
-#[test]
-fn t10_non_error_lines_of_both_sides_are_printed_in_order() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let old = clean_ws(tmp.path(), "old");
-    std::fs::write(old.join("Empty.al"), "// no object here\n").expect("write Empty.al");
-    let new = error_ws(tmp.path(), "new");
-    let out = alsem_diff(&[&s(&old), &s(&new), "--strict", "--deterministic"]);
-    assert_gate_failed(&out);
-    let lines = stderr_lines(&out);
-    let info = lines
-        .iter()
-        .position(|l| {
-            l.starts_with("info: No object declaration found in") && l.contains("Empty.al")
-        })
-        .unwrap_or_else(|| panic!("the old side's info line; stderr={lines:?}"));
-    let error = lines
-        .iter()
-        .position(|l| l.starts_with(STRICT_ERROR))
-        .unwrap_or_else(|| panic!("the new side's error line; stderr={lines:?}"));
-    assert!(info < error, "old side first; stderr={lines:?}");
+    assert_refused(&out, &new);
 }

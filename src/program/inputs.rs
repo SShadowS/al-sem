@@ -948,7 +948,7 @@ mod tests {
             "snapshot build failed: workspace source provider: walking source {root}: IO error for operation on {p}: Permission denied (os error 13): Permission denied (os error 13)",
             p = sub.display()
         );
-        assert_eq!(err, want);
+        assert_eq!(err.to_string(), want);
         // The diagnostics return the provider row alone (ENG-256: the failed
         // walk, the shared layout refusal), never an index row, even when
         // handed an objectless-file list: a failed walk parsed nothing.
@@ -959,19 +959,14 @@ mod tests {
                     .message
                     .starts_with("could not list the folder's .al files: ")
         };
-        assert!(only_the_walk(compute_workspace_diagnostics(
-            &inputs,
-            None,
-            &[]
-        )));
+        assert!(only_the_walk(compute_workspace_diagnostics(&inputs, None)));
         let listed = [crate::program::resolve::full::FileWithoutObject {
             rel: "locked/X.al".to_string(),
             parse_failed: false,
         }];
         assert!(only_the_walk(compute_workspace_diagnostics(
             &inputs,
-            Some(&listed),
-            &[]
+            Some(&listed)
         )));
     }
 
@@ -1001,6 +996,6 @@ mod tests {
         let want = format!(
             "snapshot build failed: workspace source provider: walking source {root}: File system loop found: {root}/loop points to an ancestor {root}"
         );
-        assert_eq!(err, want);
+        assert_eq!(err.to_string(), want);
     }
 }

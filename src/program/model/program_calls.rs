@@ -668,7 +668,6 @@ fn attach_program_calls_with(
             crate::engine::gate::workspace_diagnostics::compute_workspace_diagnostics(
                 &meta.inputs,
                 Some(&meta.coverage.files_without_object),
-                &meta.coverage.duplicate_objects,
             ),
         dependency_diagnostics: meta.coverage.dependency_diagnostics(),
         dependency_package_not_loaded: meta.coverage.a_package_not_loaded(),
@@ -1036,8 +1035,8 @@ pub struct CrossAppProgram {
 /// `Err` stays small (`clippy::result_large_err`).
 #[derive(Debug)]
 pub enum CrossAppFailure {
-    /// The program build's own `Err`.
-    Build(String),
+    /// The program build's own `Err`: a failure, or a refusal (ENG-268).
+    Build(crate::program::resolve::full::ProgramBuildError),
     /// Build `Ok`, assembly `None`: the build's coverage.
     Assembly {
         fresh: Box<crate::program::resolve::full::FreshCoverage>,
@@ -1072,7 +1071,7 @@ pub fn assemble_and_resolve_cross_app_program(
 /// already: the batch view builder builds it first and lends it to `alsem
 /// graph` before the model is assembled from it (#277 D9).
 pub(crate) fn cross_app_program_from(
-    program: Result<ResolvedProgram, String>,
+    program: Result<ResolvedProgram, crate::program::resolve::full::ProgramBuildError>,
     inputs: &std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
     skip_roots_config: bool,
     needs: AssemblyNeeds,
@@ -1085,7 +1084,7 @@ pub(crate) fn cross_app_program_from(
 /// their inputs are unchanged (`row_cache`), and keeps what it projected.
 /// Every step after the rows is the cold pipeline's.
 pub(crate) fn cross_app_program_from_cached(
-    program: Result<ResolvedProgram, String>,
+    program: Result<ResolvedProgram, crate::program::resolve::full::ProgramBuildError>,
     inputs: &std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
     skip_roots_config: bool,
     needs: AssemblyNeeds,
@@ -1124,7 +1123,7 @@ pub(crate) fn cross_app_assemble(
 /// [`cross_app_assemble`] over `program`, the build's own result; a session
 /// passes its row cache.
 fn cross_app_assemble_from(
-    program: Result<ResolvedProgram, String>,
+    program: Result<ResolvedProgram, crate::program::resolve::full::ProgramBuildError>,
     inputs: &std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
     skip_roots_config: bool,
     needs: AssemblyNeeds,
@@ -1208,7 +1207,7 @@ pub fn cross_app_event_graph_after(
 /// [`assemble_and_resolve_cross_app_program`] plus the adapter's census, from
 /// the same attach (#160 §5.2).
 fn cross_app_program_census(
-    program: Result<ResolvedProgram, String>,
+    program: Result<ResolvedProgram, crate::program::resolve::full::ProgramBuildError>,
     inputs: &std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
     skip_roots_config: bool,
     needs: AssemblyNeeds,

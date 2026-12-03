@@ -307,6 +307,7 @@ mod tests {
     use super::*;
     use crate::engine::deps::app_package_zip::test_apps;
     use crate::lsp::snapshot::LspSnapshot;
+    use crate::program::resolve::full::OnDuplicate;
     use crate::snapshot::DependencySource;
     use std::path::Path;
 
@@ -408,7 +409,8 @@ mod tests {
     }
 
     fn build(root: &Path, source: DependencySource, cache: &DepCache) -> LspSnapshot {
-        LspSnapshot::build_full_with_cache(root, source, cache).expect("snapshot build")
+        LspSnapshot::build_full_with_cache(root, OnDuplicate::Label, source, cache)
+            .expect("snapshot build")
     }
 
     #[test]
@@ -521,8 +523,13 @@ mod tests {
             &fx.alpackages,
             r#",{"Id":81,"Name":"Extra","Methods":[{"Name":"Run","Id":1}]}"#,
         );
-        let old =
-            build_context_from_snapshot_cached(snap, BuildProfile::LIGHT, &cache).expect("context");
+        let old = build_context_from_snapshot_cached(
+            snap,
+            BuildProfile::LIGHT,
+            OnDuplicate::Label,
+            &cache,
+        )
+        .expect("context");
         assert!(
             !old.graph().objects.iter().any(|o| o.name == "Extra"),
             "precondition: the first context was built from the OLD bytes"
@@ -604,10 +611,20 @@ mod tests {
             dep.app_stamp = None;
             snap
         };
-        let one = build_context_from_snapshot_cached(snap(), BuildProfile::LIGHT, &cache)
-            .expect("context");
-        let two = build_context_from_snapshot_cached(snap(), BuildProfile::LIGHT, &cache)
-            .expect("context");
+        let one = build_context_from_snapshot_cached(
+            snap(),
+            BuildProfile::LIGHT,
+            OnDuplicate::Label,
+            &cache,
+        )
+        .expect("context");
+        let two = build_context_from_snapshot_cached(
+            snap(),
+            BuildProfile::LIGHT,
+            OnDuplicate::Label,
+            &cache,
+        )
+        .expect("context");
         assert!(
             !one.graph().routines.shared().is_empty(),
             "precondition: the dependency tier is built"
@@ -1227,6 +1244,7 @@ mod tests {
             &fx.root_a,
             DependencySource::Embedded,
             BuildProfile::LIGHT,
+            OnDuplicate::Label,
             &cache,
         )
         .expect("context");
@@ -1243,6 +1261,7 @@ mod tests {
             &fx.root_b,
             DependencySource::Embedded,
             BuildProfile::LIGHT,
+            OnDuplicate::Label,
             &cache,
         )
         .expect("context");
@@ -1270,6 +1289,7 @@ mod tests {
             &fx.root_a,
             DependencySource::Embedded,
             BuildProfile::LIGHT,
+            OnDuplicate::Label,
             &cache,
         )
         .expect("light");
@@ -1277,6 +1297,7 @@ mod tests {
             &fx.root_b,
             DependencySource::Embedded,
             BuildProfile::FULL,
+            OnDuplicate::Label,
             &cache,
         )
         .expect("full");
@@ -1297,7 +1318,14 @@ mod tests {
         let fx = two_roots_one_alpackages();
         let cache = DepCache::default();
         let ctx = |root: &Path, profile| {
-            build_context_with(root, DependencySource::Embedded, profile, &cache).expect("context")
+            build_context_with(
+                root,
+                DependencySource::Embedded,
+                profile,
+                OnDuplicate::Label,
+                &cache,
+            )
+            .expect("context")
         };
         let bodies = |c: &ProgramContext| {
             let b = c
@@ -1354,6 +1382,7 @@ mod tests {
             &fx.root_a,
             DependencySource::Symbols,
             BuildProfile::LIGHT,
+            OnDuplicate::Label,
             &DepCache::default(),
         )
         .expect("light");
@@ -1361,6 +1390,7 @@ mod tests {
             &fx.root_a,
             DependencySource::Symbols,
             BuildProfile::FULL,
+            OnDuplicate::Label,
             &DepCache::default(),
         )
         .expect("full");
@@ -1393,6 +1423,7 @@ mod tests {
         let _a = build(&fx.root_a, DependencySource::Embedded, &cache);
         let (base, parsed) = LspSnapshot::build_full_with_parsed_with_cache(
             &fx.root_b,
+            OnDuplicate::Label,
             DependencySource::Embedded,
             &cache,
         )
@@ -1449,6 +1480,7 @@ mod tests {
                 &ws,
                 DependencySource::Embedded,
                 profile,
+                OnDuplicate::Label,
                 &DepCache::default(),
             )
             .expect("CDO context");

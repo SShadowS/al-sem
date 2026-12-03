@@ -401,11 +401,15 @@ codeunit 60002 "Plain Cu"
     #[test]
     fn tier_decl_surface_and_recovered_files_match_the_all_units_build() {
         use crate::program::profile::BuildProfile;
-        use crate::program::resolve::full::build_context_from_snapshot;
+        use crate::program::resolve::full::{OnDuplicate, build_context_from_snapshot};
         use crate::snapshot::parse::recovered_file_paths;
 
-        let ctx =
-            build_context_from_snapshot(multi_app_snapshot(), BuildProfile::FULL).expect("context");
+        let ctx = build_context_from_snapshot(
+            multi_app_snapshot(),
+            BuildProfile::FULL,
+            OnDuplicate::Refuse,
+        )
+        .expect("context");
         let fresh = parse_snapshot(&ctx.snap);
         assert_eq!(fresh.len(), 4, "precondition: every unit parsed");
 
@@ -540,7 +544,9 @@ codeunit 60002 "Plain Cu"
     /// and the multi-app snapshot identically.
     #[test]
     fn full_and_light_profiles_give_the_same_report() {
-        use crate::program::resolve::full::{build_context_from_snapshot, build_snapshot_res};
+        use crate::program::resolve::full::{
+            OnDuplicate, build_context_from_snapshot, build_snapshot_res,
+        };
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut snaps: Vec<(String, Box<dyn Fn() -> AppSetSnapshot>)> = [
             "tests/fixtures/ws-d2",
@@ -563,8 +569,11 @@ codeunit 60002 "Plain Cu"
         let mut with_bodies = 0;
         let mut on_demand_hits = 0;
         for (name, snap) in &snaps {
-            let full = build_context_from_snapshot(snap(), BuildProfile::FULL).expect("full");
-            let light = build_context_from_snapshot(snap(), BuildProfile::LIGHT).expect("light");
+            let full = build_context_from_snapshot(snap(), BuildProfile::FULL, OnDuplicate::Refuse)
+                .expect("full");
+            let light =
+                build_context_from_snapshot(snap(), BuildProfile::LIGHT, OnDuplicate::Label)
+                    .expect("light");
             assert!(
                 light.dep_bodies().is_none(),
                 "{name}: LIGHT keeps no bodies"
@@ -601,7 +610,7 @@ codeunit 60002 "Plain Cu"
         full: &crate::program::resolve::full::ProgramContext,
     ) -> bool {
         use crate::program::dep_cache::DepCache;
-        use crate::program::resolve::full::build_context_from_snapshot_cached;
+        use crate::program::resolve::full::{OnDuplicate, build_context_from_snapshot_cached};
         let edges = |c: &crate::program::resolve::full::ProgramContext| {
             format!("{:?}", c.resolve_dependency_bodies().edges)
         };
@@ -625,6 +634,7 @@ codeunit 60002 "Plain Cu"
         let miss = build_context_from_snapshot_cached(
             snap(),
             BuildProfile::ON_DEMAND,
+            OnDuplicate::Refuse,
             &DepCache::default(),
         )
         .expect("on demand");
@@ -641,10 +651,20 @@ codeunit 60002 "Plain Cu"
         assert_eq!(edges(&miss), edges(full), "{name}");
 
         let cache = DepCache::default();
-        let _light =
-            build_context_from_snapshot_cached(snap(), BuildProfile::LIGHT, &cache).expect("light");
-        let hit = build_context_from_snapshot_cached(snap(), BuildProfile::ON_DEMAND, &cache)
-            .expect("on demand hit");
+        let _light = build_context_from_snapshot_cached(
+            snap(),
+            BuildProfile::LIGHT,
+            OnDuplicate::Label,
+            &cache,
+        )
+        .expect("light");
+        let hit = build_context_from_snapshot_cached(
+            snap(),
+            BuildProfile::ON_DEMAND,
+            OnDuplicate::Refuse,
+            &cache,
+        )
+        .expect("on demand hit");
         if !std::sync::Arc::ptr_eq(&hit.dep_layer.dep_nodes, &_light.dep_layer.dep_nodes) {
             // A dependency without a stamp is never shared (no hit to test).
             return false;
@@ -678,8 +698,8 @@ codeunit 60002 "Plain Cu"
     fn a_recovered_dependency_file_is_reported_under_both_profiles() {
         use crate::engine::deps::app_package_zip::test_apps;
         use crate::program::resolve::full::{
-            build_context_from_snapshot, build_program_with_coverage, build_snapshot_res,
-            resolve_full_program_with,
+            OnDuplicate, build_context_from_snapshot, build_program_with_coverage,
+            build_snapshot_res, resolve_full_program_with,
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("ws");
@@ -713,7 +733,8 @@ codeunit 60002 "Plain Cu"
         let expected = vec!["Broken Dep::Broken.al".to_string()];
         for profile in [BuildProfile::FULL, BuildProfile::LIGHT] {
             let snap = build_snapshot_res(&root).expect("snapshot");
-            let ctx = build_context_from_snapshot(snap, profile).expect("context");
+            let ctx =
+                build_context_from_snapshot(snap, profile, OnDuplicate::Refuse).expect("context");
             assert_eq!(
                 resolve_full_program_with(
                     &ctx,

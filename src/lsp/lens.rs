@@ -195,6 +195,7 @@ pub(crate) fn effective_incoming_count(snap: &LspSnapshot, id: &RoutineNodeId) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::program::resolve::full::OnDuplicate;
     use crate::protocol::path_to_uri;
 
     const ALPHA_SRC: &str = r#"codeunit 50100 "LensAlpha"
@@ -269,7 +270,7 @@ mod tests {
     #[test]
     fn code_lenses_one_per_declaration_including_triggers() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let uri = uri_string(dir.path(), "Alpha.al");
         let cfg = DiagnosticConfig::default();
 
@@ -297,7 +298,7 @@ mod tests {
     #[test]
     fn code_lenses_ref_count_matches_incoming() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let uri = uri_string(dir.path(), "Alpha.al");
         let cfg = DiagnosticConfig::default();
 
@@ -353,7 +354,8 @@ mod tests {
 "#,
         )
         .unwrap();
-        let one_snap = LspSnapshot::build_full(one_ref_dir.path()).expect("build_full");
+        let one_snap =
+            LspSnapshot::build_full(one_ref_dir.path(), OnDuplicate::Label).expect("build_full");
         let one_uri = uri_string(one_ref_dir.path(), "One.al");
         let one_lenses = code_lenses(&one_snap, PositionEncoding::Utf16, &one_uri, &cfg);
         let callee_lens = lens_for(&one_lenses, "Callee");
@@ -374,7 +376,7 @@ mod tests {
     #[test]
     fn code_lenses_complexity_matches_routine_complexity_ir() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let uri = uri_string(dir.path(), "Alpha.al");
         let cfg = DiagnosticConfig::default();
 
@@ -406,7 +408,7 @@ mod tests {
     #[test]
     fn code_lenses_shows_warning_marker_past_critical_threshold() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let uri = uri_string(dir.path(), "Alpha.al");
 
         let cfg = DiagnosticConfig {
@@ -429,7 +431,7 @@ mod tests {
     fn code_lenses_empty_for_unknown_uri_and_declaration_free_file() {
         let dir = fixture_dir();
         std::fs::write(dir.path().join("Empty.al"), "// no declarations here\n").unwrap();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let cfg = DiagnosticConfig::default();
 
         let bogus_uri = path_to_uri(&dir.path().join("DoesNotExist.al"))

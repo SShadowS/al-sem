@@ -928,17 +928,21 @@ fn strict_gate(
     opts: &FingerprintOptions,
     analyzer_diags: &[(String, String, String)],
 ) -> Option<FingerprintRunResult> {
-    if !opts.strict || !analyzer_diags.iter().any(|(_, sev, _)| sev == "error") {
+    if !opts.strict {
+        return None;
+    }
+    let lines: Vec<String> = analyzer_diags
+        .iter()
+        .map(|(_, sev, msg)| format!("{sev}: {msg}"))
+        .collect();
+    if !crate::engine::gate::run::strict_stops(&lines) {
         return None;
     }
     Some(FingerprintRunResult {
         output: FingerprintOutput::Text(String::new()),
         exit_code: 1,
         selector_error_message: None,
-        stderr_diagnostics: analyzer_diags
-            .iter()
-            .map(|(_, sev, msg)| format!("{sev}: {msg}"))
-            .collect(),
+        stderr_diagnostics: lines,
     })
 }
 

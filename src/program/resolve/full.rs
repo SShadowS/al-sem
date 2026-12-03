@@ -3810,6 +3810,12 @@ pub struct ProgramContext {
     /// How many dependency files the build's own parse parsed (all of them on
     /// a tier miss, none on a hit).
     pub(crate) dep_files_parsed: usize,
+    /// ENG-268: the workspace's definite duplicate objects
+    /// ([`definite_duplicate_objects`] over the workspace unit alone). Empty
+    /// unless the build was asked to [`OnDuplicate::Label`] them: a
+    /// [`OnDuplicate::Refuse`] build with one returns
+    /// [`ProgramBuildError::Refused`] instead.
+    pub(crate) duplicate_objects: Vec<DuplicateObject>,
 }
 
 impl ProgramContext {
@@ -3817,6 +3823,13 @@ impl ProgramContext {
     #[must_use]
     pub fn profile(&self) -> BuildProfile {
         self.profile
+    }
+
+    /// The workspace's definite duplicate objects (ENG-268): non-empty only
+    /// on a build that labels them ([`OnDuplicate::Label`], the LSP's).
+    #[must_use]
+    pub fn duplicate_objects(&self) -> &[DuplicateObject] {
+        &self.duplicate_objects
     }
 
     /// The [`crate::program::site_key::FileIx`] of `path` in `app` (#160 §4.1).
@@ -4112,8 +4125,80 @@ pub struct DependencyBodyResolution {
     pub parenless_calls: ParenlessCalls,
 }
 
-pub fn build_context_res(workspace_root: &Path) -> Result<ProgramContext, String> {
-    build_context_from_snapshot(build_snapshot_res(workspace_root)?, BuildProfile::FULL)
+/// What a context build does with a definite duplicate object (ENG-268): one
+/// kind and key declared twice in the workspace outside every `#if` arm, which
+/// alc refuses (AL0264 by number, AL0197 by name) and the program would merge
+/// quietly. Required, with no default, like [`BuildProfile`]: every caller
+/// states it, so no new caller gets the merge silently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnDuplicate {
+    /// Return [`ProgramBuildError::Refused`]: the commands, the session.
+    Refuse,
+    /// Build as before and keep the fact on the context
+    /// ([`ProgramContext::duplicate_objects`]): the language server, which
+    /// labels the declarations instead of going dark.
+    Label,
+}
+
+/// Why a program build gave no context (ENG-268).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProgramBuildError {
+    /// The build failed: the reason, as before.
+    Failed(String),
+    /// The build refused the workspace: nothing it would answer is reliable.
+    Refused(Refusal),
+}
+
+/// What a build refuses (ENG-268).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The workspace declares one object more than once (see [`OnDuplicate`]).
+    DuplicateObjects(Vec<DuplicateObject>),
+}
+
+impl std::fmt::Display for ProgramBuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProgramBuildError::Failed(why) => f.write_str(why),
+            ProgramBuildError::Refused(r) => write!(f, "{r}"),
+        }
+    }
+}
+
+impl std::error::Error for ProgramBuildError {}
+
+impl From<String> for ProgramBuildError {
+    fn from(why: String) -> Self {
+        ProgramBuildError::Failed(why)
+    }
+}
+
+/// So a caller whose error is still a `String` keeps its `?`.
+impl From<ProgramBuildError> for String {
+    fn from(e: ProgramBuildError) -> Self {
+        e.to_string()
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    /// One paragraph per duplicate, in (kind, key) order.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::DuplicateObjects(dups) => {
+                let paragraphs: Vec<String> =
+                    dups.iter().map(DuplicateObject::refusal_text).collect();
+                f.write_str(&paragraphs.join("\n\n"))
+            }
+        }
+    }
+}
+
+pub fn build_context_res(workspace_root: &Path) -> Result<ProgramContext, ProgramBuildError> {
+    build_context_from_snapshot(
+        build_snapshot_res(workspace_root)?,
+        BuildProfile::FULL,
+        OnDuplicate::Refuse,
+    )
 }
 
 /// [`build_context`] with an explicit [`DependencySource`] — the LSP server
@@ -4137,8 +4222,9 @@ pub fn build_context_with(
     workspace_root: &Path,
     dependency_source: DependencySource,
     profile: BuildProfile,
+    on_duplicate: OnDuplicate,
     dep_cache: &DepCache,
-) -> Result<ProgramContext, String> {
+) -> Result<ProgramContext, ProgramBuildError> {
     let builder = SnapshotBuilder {
         workspace_root: workspace_root.to_path_buf(),
         // Local providers are NOT part of `DepKey`: a caller that sets them
@@ -4168,7 +4254,7 @@ pub fn build_context_with(
         snap
     };
     crate::census_hook::mark("1.snapshot");
-    let ctx = build_context_from_snapshot_cached(snap, profile, dep_cache);
+    let ctx = build_context_from_snapshot_cached(snap, profile, on_duplicate, dep_cache);
     drop(held);
     ctx
 }
@@ -4191,8 +4277,9 @@ pub fn build_snapshot_res(workspace_root: &Path) -> Result<AppSetSnapshot, Strin
 pub fn build_context_from_snapshot(
     snap: AppSetSnapshot,
     profile: BuildProfile,
-) -> Result<ProgramContext, String> {
-    build_context_from_snapshot_cached(snap, profile, &DepCache::default())
+    on_duplicate: OnDuplicate,
+) -> Result<ProgramContext, ProgramBuildError> {
+    build_context_from_snapshot_cached(snap, profile, on_duplicate, &DepCache::default())
 }
 
 /// [`build_context_from_snapshot`], sharing the dependency tier through
@@ -4200,21 +4287,27 @@ pub fn build_context_from_snapshot(
 pub fn build_context_from_snapshot_cached(
     snap: AppSetSnapshot,
     profile: BuildProfile,
+    on_duplicate: OnDuplicate,
     dep_cache: &DepCache,
-) -> Result<ProgramContext, String> {
-    build_context_from_snapshot_reusing(snap, profile, dep_cache, None)
+) -> Result<ProgramContext, ProgramBuildError> {
+    build_context_from_snapshot_reusing(snap, profile, on_duplicate, dep_cache, None)
 }
 
 /// [`build_context_from_snapshot_cached`], taking each workspace file's tree
 /// from `reuse` when it has one (a workspace session's retained parse,
 /// context-server design §6.3). Everything else is built as the cold build
 /// builds it.
+///
+/// ENG-268: the one place a definite duplicate object is refused or labelled
+/// (`on_duplicate`, see [`OnDuplicate`]). The check reads the workspace unit
+/// alone, so two dependency apps sharing a number are never grouped.
 pub fn build_context_from_snapshot_reusing(
     snap: AppSetSnapshot,
     profile: BuildProfile,
+    on_duplicate: OnDuplicate,
     dep_cache: &DepCache,
     reuse: Option<&crate::snapshot::parse::ParseReuse<'_>>,
-) -> Result<ProgramContext, String> {
+) -> Result<ProgramContext, ProgramBuildError> {
     // ws_file_set: the true workspace source virtual paths (first AppUnit).
     // Excludes embedded dep apps whose AppId matches the workspace AppId.
     let ws_file_set: HashSet<String> = snap
@@ -4302,6 +4395,14 @@ pub fn build_context_from_snapshot_reusing(
             &empty_ws_unit
         }
     };
+    // ENG-268: the one refusal point. The workspace unit alone: a number two
+    // dependency apps share is theirs to decline, never a duplicate.
+    let duplicate_objects = definite_duplicate_objects([ws_unit]);
+    if on_duplicate == OnDuplicate::Refuse && !duplicate_objects.is_empty() {
+        return Err(ProgramBuildError::Refused(Refusal::DuplicateObjects(
+            duplicate_objects,
+        )));
+    }
     let graph = {
         let _s = pt::span("preflight", "preflight.assemble_graph");
         assemble_program_graph(&dep_layer, ws_unit, &snap)
@@ -4363,6 +4464,7 @@ pub fn build_context_from_snapshot_reusing(
         profile,
         dep_trees,
         dep_files_parsed,
+        duplicate_objects,
     })
 }
 
@@ -4445,13 +4547,6 @@ pub struct FreshCoverage {
     /// left no object readable, so its code is missing: a warning, not the info
     /// row).
     pub files_without_object: Vec<FileWithoutObject>,
-    /// ENG-256: the workspace's definite duplicate objects
-    /// ([`definite_duplicate_objects`]): one kind and merge key declared more
-    /// than once outside every `#if` arm, sure to meet in one build (alc
-    /// refuses them, AL0264 by number, AL0197 by name). The program keeps one
-    /// object of each and would merge their routines quietly, so the
-    /// diagnostics name them.
-    pub duplicate_objects: Vec<DuplicateObject>,
 }
 
 /// One workspace object (kind and merge key) declared more than once outside
@@ -4477,6 +4572,9 @@ pub struct DuplicateDecl {
     pub line: u32,
     /// The object declaration's byte range in the file.
     pub span: std::ops::Range<usize>,
+    /// The name this declaration writes (logical, unescaped). ENG-268: the
+    /// refusal and the LSP rows name each declaration by file and name.
+    pub name: String,
     /// Declared in an `#if` arm (`ObjectDecl::conditional`): always `false`
     /// here, since only declarations outside every arm are counted; kept for
     /// ENG-268, which reads the same rows.
@@ -4493,6 +4591,96 @@ impl DuplicateObject {
     #[must_use]
     pub fn files(&self) -> Vec<&str> {
         self.decls.iter().map(|d| d.file.as_str()).collect()
+    }
+
+    /// The object as a person names it: `Codeunit 50100`, or
+    /// `Interface "IFoo"` for a kind keyed by name.
+    #[must_use]
+    pub fn what(&self) -> String {
+        match &self.key {
+            ObjKey::Id(n) => format!("{:?} {n}", self.kind),
+            ObjKey::Name(_) => format!("{:?} \"{}\"", self.kind, self.name),
+        }
+    }
+
+    /// The alc error this duplicate meets: AL0264 by number, AL0197 by name.
+    #[must_use]
+    pub fn alc_code(&self) -> &'static str {
+        match self.key {
+            ObjKey::Id(_) => "AL0264",
+            ObjKey::Name(_) => "AL0197",
+        }
+    }
+
+    /// ENG-268: the refusal paragraph for this duplicate, as the commands
+    /// print it (they answer nothing).
+    #[must_use]
+    pub fn refusal_text(&self) -> String {
+        let (facts, fix, namespace) = self.facts();
+        format!(
+            "{facts}, so al-sem answers nothing about this workspace until one declaration is \
+             removed or given another {fix}.{namespace}"
+        )
+    }
+
+    /// ENG-268: the same facts as the language server's message words them.
+    /// The editor labels the duplicate and keeps answering from the merged
+    /// program; its engine requests (`al-call-hierarchy/explain`, `prove`, ...)
+    /// refuse, and the analyzer host drops its status.
+    #[must_use]
+    pub fn editor_text(&self) -> String {
+        let (facts, fix, namespace) = self.facts();
+        format!(
+            "{facts}. Until one declaration is removed or given another {fix}, the call \
+             hierarchy, code lens and diagnostics about {} merge the declarations, and \
+             explain, prove, digest, query and the analyzer status answer nothing for this \
+             workspace.{namespace}",
+            self.what(),
+        )
+    }
+
+    /// The shared part: what is declared where and the alc error; then the
+    /// word to change (`number` or `name`) and the namespace sentence.
+    fn facts(&self) -> (String, &'static str, &'static str) {
+        let count = match self.decls.len() {
+            2 => "twice".to_string(),
+            n => format!("{n} times"),
+        };
+        let places: Vec<String> = self
+            .decls
+            .iter()
+            .map(|d| {
+                let caveat = if d.parse_recovered {
+                    " (this file has a syntax error; fix it first)"
+                } else {
+                    ""
+                };
+                format!("{}:{} (\"{}\"){caveat}", d.file, d.line, d.name)
+            })
+            .collect();
+        let (fix, namespace) = match self.key {
+            ObjKey::Id(_) => ("number", ""),
+            ObjKey::Name(_) => (
+                "name",
+                " A namespace does not make the name unique: alc refuses it across namespaces.",
+            ),
+        };
+        let facts = format!(
+            "{} is declared {count} in this app: {}. alc refuses this ({})",
+            self.what(),
+            and_list(&places),
+            self.alc_code(),
+        );
+        (facts, fix, namespace)
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
     }
 }
 
@@ -4670,7 +4858,7 @@ fn opaque_dependency_closure(snap: &AppSetSnapshot) -> Vec<String> {
 /// with [`reduce_fresh_coverage`] and keeps it for the B3 adapter.
 pub fn fresh_program_from_snapshot(
     snap: AppSetSnapshot,
-) -> Result<(ProgramContext, ProgramReport), String> {
+) -> Result<(ProgramContext, ProgramReport), ProgramBuildError> {
     // Reads no dependency body; it DOES read edge details, which a later step
     // will declare in the profile (spec §4).
     fresh_program_from_snapshot_with(
@@ -4683,11 +4871,13 @@ pub fn fresh_program_from_snapshot(
 
 /// [`fresh_program_from_snapshot`] under a stated profile: `FULL` for a reader of
 /// dependency bodies (the cross-app model, engine-switch S7.3).
+///
+/// A command entry: it refuses a definite duplicate object (ENG-268).
 pub fn fresh_program_from_snapshot_with(
     snap: AppSetSnapshot,
     profile: BuildProfile,
-) -> Result<(ProgramContext, ProgramReport), String> {
-    let ctx = build_context_from_snapshot(snap, profile)?;
+) -> Result<(ProgramContext, ProgramReport), ProgramBuildError> {
+    let ctx = build_context_from_snapshot(snap, profile, OnDuplicate::Refuse)?;
     let report = {
         let _s = pt::span("preflight", "preflight.resolve_full");
         // The command builders: no command reads the ABI-integrity check
@@ -4706,7 +4896,7 @@ pub fn fresh_program_from_snapshot_with(
 /// CHANGELOG).
 pub fn build_program_with_coverage(
     inputs: &Arc<WorkspaceInputs>,
-) -> Result<(ProgramContext, ProgramReport, FreshCoverage), String> {
+) -> Result<(ProgramContext, ProgramReport, FreshCoverage), ProgramBuildError> {
     build_program_with_coverage_profiled(
         inputs,
         BuildProfile {
@@ -4720,7 +4910,7 @@ pub fn build_program_with_coverage(
 pub fn build_program_with_coverage_profiled(
     inputs: &Arc<WorkspaceInputs>,
     profile: BuildProfile,
-) -> Result<(ProgramContext, ProgramReport, FreshCoverage), String> {
+) -> Result<(ProgramContext, ProgramReport, FreshCoverage), ProgramBuildError> {
     pt::counter_delta("build.program", 1);
     let (snap, load) = {
         let _s = pt::span("preflight", "preflight.snapshot_build");
@@ -4943,6 +5133,8 @@ pub fn definite_duplicate_objects<'a>(
                 file: f.virtual_path.clone(),
                 line: o.origin.start.row + 1,
                 span: o.origin.byte(),
+                // Named below, for the duplicates alone.
+                name: String::new(),
                 conditional: o.conditional,
                 parse_recovered: f.file.parse_status == al_syntax::ir::ParseStatus::Recovered,
             };
@@ -4958,7 +5150,13 @@ pub fn definite_duplicate_objects<'a>(
                 kind,
                 key,
                 name: crate::program::body::ir_walk::ir_object_name(found[0].0),
-                decls: found.into_iter().map(|(_, d)| d).collect(),
+                decls: found
+                    .into_iter()
+                    .map(|(o, mut d)| {
+                        d.name = crate::program::body::ir_walk::ir_object_name(o);
+                        d
+                    })
+                    .collect(),
             }
         })
         .collect()
@@ -5020,14 +5218,8 @@ pub fn reduce_fresh_coverage(
         })
         .collect();
     files_without_object.sort_by(|a, b| a.rel.cmp(&b.rel));
-    let duplicate_objects = definite_duplicate_objects(
-        ctx.parsed()
-            .iter()
-            .filter(|u| u.app == ctx.snap.workspace_app),
-    );
     FreshCoverage {
         files_without_object,
-        duplicate_objects,
         unbound_subscriptions,
         unknown: report.primary_histogram.unknown,
         coverage_holds: coverage_holds(&report.coverage),
@@ -5265,6 +5457,163 @@ mod tests {
         );
         let first = &got[0].decls[0];
         assert_eq!(&a[first.span.clone()], "codeunit 50100 \"A\" { }");
+        // ENG-268: each declaration carries the name it writes.
+        let names = |d: &DuplicateObject| -> Vec<String> {
+            d.decls.iter().map(|x| x.name.clone()).collect()
+        };
+        assert_eq!(names(&got[0]), ["A", "B"]);
+        assert_eq!(names(&got[1]), ["IFoo", "ifoo"]);
+    }
+
+    /// ENG-268: the refusal text names every declaration by `file:line` and
+    /// name, says "twice" or "N times", gives the alc code and the fix, adds
+    /// the namespace sentence for a kind keyed by name, and flags a file with
+    /// a recovered parse. Message shape only (no discrimination proof: wording).
+    #[test]
+    fn refusal_text_names_every_declaration() {
+        let decl = |file: &str, line: u32, name: &str, recovered: bool| DuplicateDecl {
+            file: file.into(),
+            line,
+            span: 0..1,
+            name: name.into(),
+            conditional: false,
+            parse_recovered: recovered,
+        };
+        let by_number = DuplicateObject {
+            kind: ObjectKind::Codeunit,
+            key: ObjKey::Id(50100),
+            name: "A".into(),
+            decls: vec![
+                decl("src/A.Codeunit.al", 1, "A", false),
+                decl("src/C.Codeunit.al", 1, "C", false),
+            ],
+        };
+        assert_eq!(
+            by_number.refusal_text(),
+            "Codeunit 50100 is declared twice in this app: src/A.Codeunit.al:1 (\"A\") and \
+             src/C.Codeunit.al:1 (\"C\"). alc refuses this (AL0264), so al-sem answers nothing \
+             about this workspace until one declaration is removed or given another number."
+        );
+        // The editor keeps answering under the label: same facts, no "answers nothing".
+        assert_eq!(
+            by_number.editor_text(),
+            "Codeunit 50100 is declared twice in this app: src/A.Codeunit.al:1 (\"A\") and \
+             src/C.Codeunit.al:1 (\"C\"). alc refuses this (AL0264). Until one declaration is \
+             removed or given another number, the call hierarchy, code lens and diagnostics \
+             about Codeunit 50100 merge the declarations, and explain, prove, digest, query and \
+             the analyzer status answer nothing for this workspace."
+        );
+        let by_name = DuplicateObject {
+            kind: ObjectKind::Interface,
+            key: ObjKey::Name("ifoo".into()),
+            name: "IFoo".into(),
+            decls: vec![
+                decl("A.al", 1, "IFoo", false),
+                decl("A.al", 5, "IFoo", false),
+                decl("B.al", 2, "ifoo", true),
+            ],
+        };
+        let text = by_name.refusal_text();
+        assert!(text.starts_with(
+            "Interface \"IFoo\" is declared 3 times in this app: A.al:1 (\"IFoo\"), \
+             A.al:5 (\"IFoo\") and B.al:2 (\"ifoo\") (this file has a syntax error; fix it first)."
+        ));
+        assert!(text.contains("(AL0197)"), "{text}");
+        assert!(text.contains("given another name."), "{text}");
+        assert!(
+            text.ends_with(
+                "A namespace does not make the name unique: alc refuses it across namespaces."
+            ),
+            "{text}"
+        );
+        let both = Refusal::DuplicateObjects(vec![by_number.clone(), by_name.clone()]);
+        assert_eq!(
+            both.to_string(),
+            format!("{}\n\n{}", by_number.refusal_text(), by_name.refusal_text())
+        );
+        assert_eq!(
+            ProgramBuildError::Refused(both.clone()).to_string(),
+            both.to_string(),
+            "a refusal prints with no prefix"
+        );
+    }
+
+    /// ENG-268 T7: the workspace's own `.app` (same GUID) in `.alpackages`,
+    /// declaring the workspace's codeunit, is no duplicate: the snapshot
+    /// drops it by GUID, and alc builds that layout. Asserted, not refused.
+    #[test]
+    fn the_workspaces_own_app_in_alpackages_is_no_duplicate() {
+        use crate::engine::deps::app_package_zip::test_apps;
+        const GUID: &str = "26800000-0000-4000-8000-0000000000a7";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join(".alpackages")).unwrap();
+        std::fs::write(
+            root.join("app.json"),
+            format!(r#"{{"id":"{GUID}","name":"Own","publisher":"P","version":"1.0.0.0"}}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/A.Codeunit.al"),
+            "codeunit 50100 \"A\"\n{\n    procedure DoIt()\n    begin\n    end;\n}\n",
+        )
+        .unwrap();
+        let manifest = test_apps::manifest_xml(GUID, "Own");
+        let symbols =
+            r#"{"Codeunits":[{"Id":50100,"Name":"A","Methods":[{"Name":"DoIt","Id":1}]}]}"#;
+        let app = test_apps::build_app(&[
+            ("NavxManifest.xml", manifest.as_bytes()),
+            ("SymbolReference.json", symbols.as_bytes()),
+        ]);
+        std::fs::write(root.join(".alpackages/P_Own_0.9.0.0.app"), app).unwrap();
+        let ctx = build_context_res(root).expect("not refused");
+        assert!(ctx.duplicate_objects().is_empty());
+    }
+
+    /// ENG-268 G2: duplicates are a workspace-only fact. A source dependency
+    /// declaring the workspace's `codeunit 50100` again, with its body kept
+    /// (`FULL`), is not refused. The precondition shows the dependency unit
+    /// would be a duplicate if the check were fed it.
+    #[test]
+    fn a_dependency_redeclaring_a_workspace_object_is_no_duplicate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let dep = "26800000-0000-4000-8000-0000000000d1";
+        write(
+            "d1/app.json",
+            &format!(r#"{{"id":"{dep}","name":"D1","publisher":"P","version":"1.0.0.0"}}"#),
+        );
+        write(
+            "d1/src/X.Codeunit.al",
+            "codeunit 50100 \"X\"\n{\n    procedure P()\n    begin\n    end;\n}\n",
+        );
+        write(
+            "ws/app.json",
+            &format!(
+                r#"{{"id":"26800000-0000-4000-8000-0000000000a8","name":"Ws","publisher":"P","version":"1.0.0.0","dependencies":[{{"id":"{dep}","name":"D1","publisher":"P","version":"1.0.0.0"}}]}}"#
+            ),
+        );
+        write("ws/al-sem.dependencies.json", r#"{"sources":["../d1"]}"#);
+        write(
+            "ws/src/A.Codeunit.al",
+            "codeunit 50100 \"A\"\n{\n    procedure DoIt()\n    begin\n    end;\n}\n",
+        );
+        let ctx = build_context_res(&root.join("ws")).expect("not refused");
+        let deps = ctx
+            .dep_bodies()
+            .expect("precondition: FULL keeps the dependency bodies");
+        assert_eq!(
+            definite_duplicate_objects(ctx.parsed().iter().chain(deps)).len(),
+            1,
+            "precondition: the dependency declares the workspace's codeunit again"
+        );
+        assert!(ctx.duplicate_objects().is_empty());
     }
 
     fn call_site(caller: &str, line: u32) -> ObligationId {
@@ -8290,7 +8639,7 @@ codeunit 50003 \"Check Dimensions\"
         match result {
             Err(err) => {
                 assert!(
-                    err.contains("snapshot build failed"),
+                    matches!(&err, ProgramBuildError::Failed(why) if why.contains("snapshot build failed")),
                     "error text must preserve the real snapshot-build failure, got: {err}"
                 );
             }
@@ -8316,7 +8665,9 @@ codeunit 50003 \"Check Dimensions\"
             ws,
             &crate::program::inputs::WorkspaceNeeds::default(),
         );
-        build_program_with_coverage(&inputs).map(|(_, _, fc)| fc)
+        build_program_with_coverage(&inputs)
+            .map(|(_, _, fc)| fc)
+            .map_err(String::from)
     }
 
     #[test]

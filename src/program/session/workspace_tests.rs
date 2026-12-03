@@ -167,7 +167,7 @@ fn refresh_and_compare(s: &mut WorkspaceSession, ws: &Ws, what: &str) -> Refresh
 fn compare_model(
     s: &mut WorkspaceSession,
     inputs: &Arc<WorkspaceInputs>,
-    program: Result<ResolvedProgram, String>,
+    program: Result<ResolvedProgram, crate::program::resolve::full::ProgramBuildError>,
     needs: AssemblyNeeds,
     what: &str,
 ) {
@@ -2138,6 +2138,46 @@ fn dependency_rows_keep_their_control_flow_trees(mode: MemoryMode) {
     check(&mut s, "body edit");
 }
 
+/// ENG-268 T8: the session refuses a definite duplicate object as a cold
+/// build does, and builds again once it is gone, from the same session. The
+/// duplicate is stated by assignment: a second file declaring `Callee`'s
+/// number. Proved by G1's break (the core `if`, `cli_duplicate_objects`).
+fn a_duplicate_object_is_refused_then_built_again(mode: MemoryMode) {
+    use crate::program::resolve::full::{ProgramBuildError, Refusal};
+    let ws = base_ws();
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.write(
+        "Twin.Codeunit.al",
+        "codeunit 50100 \"Twin\"\n{\n    procedure R()\n    begin\n    end;\n}\n",
+    );
+    let inputs = ws.inputs();
+    match s.refresh_program(&inputs) {
+        Err(ProgramBuildError::Refused(Refusal::DuplicateObjects(d))) => {
+            let files: Vec<Vec<&str>> = d.iter().map(|o| o.files()).collect();
+            assert_eq!(
+                files,
+                [["src/Callee.Codeunit.al", "src/Twin.Codeunit.al"]],
+                "{d:?}"
+            );
+        }
+        Err(e) => panic!("refused, not failed: {e}"),
+        Ok(_) => panic!("a duplicate object must be refused"),
+    }
+    assert!(
+        matches!(
+            crate::program::resolved::ResolvedProgram::build(
+                &inputs,
+                crate::program::resolved::ProgramScope::CrossApp
+            ),
+            Err(ProgramBuildError::Refused(_))
+        ),
+        "precondition: a cold build refuses it too"
+    );
+    ws.remove("Twin.Codeunit.al");
+    refresh_and_compare(&mut s, &ws, "the duplicate removed");
+}
+
 macro_rules! in_both_modes {
     ($($name:ident),* $(,)?) => {
         mod default_mode {
@@ -2194,4 +2234,5 @@ in_both_modes!(
     background_starts_and_loaded_only_tables_follow_edits,
     declared_refs_follow_column_and_relation_edits,
     declared_rows_stay_shared_across_refreshes,
+    a_duplicate_object_is_refused_then_built_again,
 );
