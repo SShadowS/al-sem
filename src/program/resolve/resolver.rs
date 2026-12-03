@@ -2151,6 +2151,10 @@ pub(crate) fn resolve_bare_with_args(
                         // to `Unknown` rather than assume the table wins
                         // (never emit `Catalog` here; Step 4 below is the
                         // only place that does).
+                        // ENG-266 (Fable r4 P3-1): a page whose implicit `with`
+                        // is NOT KNOWN relies on this rule to read undecided (no
+                        // guard of its own; red X10b). Narrowing it needs that
+                        // guard back (`scope_complete = false` for `NotKnown`).
                         if is_bare_builtin_or_page_intrinsic(name_lc) {
                             return (
                                 DispatchShape::Exact,

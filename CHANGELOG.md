@@ -720,10 +720,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`P.RunModal(1, 2)` with the page's `procedure RunModal(a, b)`) opens no window: no `ui-window-open` fact and
     no window label in `commit-between`;
   - a procedure of the calling object named like a platform object (`procedure Page(): Codeunit X`, `Session`,
-    `TaskScheduler`, …) takes that name: `Page.RunModal(1)` is no page run (alc 18.0.41 binds it to the
-    procedure's result, with or without parameters). Edges are as before: the receiver is not yet typed by the
-    procedure's return type. An extension's base procedure of the name makes the call undecided (a base `local`
-    procedure does not take it);
+    `TaskScheduler`, …) takes that name: alc 18.0.41 binds `Page.RunModal(1)` to the procedure's result, with or
+    without parameters. The engine does not type a receiver by a procedure's return type yet (ENG-339), so it has no edge to
+    the procedure nor to the method of its result: the call reads undecided and the routine is marked, so answers
+    over it read "unknown" (no page run "yes", and no decided "no" that would miss the procedure's commit). An
+    extension's base procedure of the name makes the call undecided too (a base `local` procedure does not take
+    it);
   - **`NoImplicitWith` (Fixed; a regression of this change before the fix).** In an app with the feature, or a
     page after `#pragma implicitwith disable`, a page's bare names are not bound to its source table's fields and
     procedures: `Report.Run(…)` there runs the report even when the table has a field `Report` (alc 18.0.41). A

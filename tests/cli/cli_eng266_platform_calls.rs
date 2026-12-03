@@ -3203,7 +3203,11 @@ page 50001 "S P"
 {
     procedure RunModal(a: Integer; b: Integer) begin end;
 }
-codeunit 50002 "S F" { procedure RunModal(a: Integer) begin end; }
+codeunit 50002 "S F"
+{
+    procedure RunModal(a: Integer) begin Message('hi'); end;
+    procedure LogMessage(a: Text; b: Text) begin Commit(); end;
+}
 codeunit 50003 "S Use"
 {
     procedure Own()
@@ -3222,11 +3226,21 @@ codeunit 50003 "S Use"
 
     procedure Page(): Codeunit "S F"
     begin
+        Commit();
     end;
 
     procedure ShadowRun()
     begin
         Page.RunModal(1);
+    end;
+
+    procedure Session(): Codeunit "S F"
+    begin
+    end;
+
+    procedure ShadowLog()
+    begin
+        Session.LogMessage('a', 'b');
     end;
 
     procedure RealBetween()
@@ -3302,19 +3316,27 @@ fn r3_an_own_procedure_gets_no_window_label() {
     }
 }
 
-/// Fable r3 P1-1: the codeunit's own `procedure Page()` takes the name `Page`, so
-/// `Page.RunModal(1)` calls `S F`'s `RunModal`: no page runs, `reaches-ui` no (decided).
+/// Fable r3 P1-1 and r4 P1-1: the codeunit's own `procedure Page()` takes the name `Page`, so
+/// `Page.RunModal(1)` calls `Page()` (which commits) and then `S F`'s `RunModal` (which shows a
+/// message); `Session.LogMessage('a', 'b')` calls `S F`'s `LogMessage` (which commits). alc
+/// 18.0.41 compiles it clean (scratchpad `r3/b`). The model has no edge to either call, so the
+/// sites read undecided and the routines are marked: every answer "unknown", never the
+/// platform's reading (a page run: yes) nor a decided "no".
 ///
-/// Red: "no own-routine search in `declared_value_steps`" reads the keyword run: yes.
+/// Red: "the own procedure reads `Declared`" (r3's rule) gives a decided "no"; "no own-routine
+/// search" reads the keyword run: `reaches-ui` yes, decided.
 #[test]
 fn r3_an_own_procedure_named_page_takes_the_receiver() {
     let t = tempfile::tempdir().unwrap();
     let ws = s_ws(t.path());
-    assert_decided(
-        &prove(&ws, "S Use::ShadowRun", "reaches-ui"),
-        "no",
-        "shadow",
-    );
+    for (routine, q) in [
+        ("ShadowRun", "reaches-ui"),
+        ("ShadowRun", "may-commit"),
+        ("ShadowLog", "may-commit"),
+    ] {
+        let p = prove(&ws, &format!("S Use::{routine}"), q);
+        assert_undecided(&p, &format!("{routine} {q}"));
+    }
 }
 
 const NW_SRC: &str = r#"table 50000 "NW T"

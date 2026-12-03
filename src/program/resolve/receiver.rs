@@ -1102,13 +1102,19 @@ fn declared_value_steps(
     // extension's base procedure, or a sibling table extension's, takes it unless it is
     // `local` to the base (r3 `a`: a base `local procedure Session()` leaves the platform's
     // `Session.LogMessage`), which the scope check does not tell: not searched.
+    // Fable r4 P1-1: the own procedure's case is not searched either, not `Declared`. No step
+    // types a parens-less procedure call as a receiver, so the model would hold no edge to the
+    // procedure nor to the method of its result: `Declared` would turn a call the model lost
+    // into a decided "no". Undecided marks the routine instead.
+    // ENG-339 (call-receiver return typing) types the receiver by the procedure's return type;
+    // with that edge in the model, this case reads `Declared`.
     if want_verdict && !declared && is_atomic_receiver_token(receiver_lc) {
         if index
             .routines_in_object(graph, &from_object.id, &lookup_lc)
             .next()
             .is_some()
         {
-            declared = true;
+            unsearchable = true;
         } else if let Some(Some(base)) = extension_base_object(from_object, graph, index) {
             let taken = if from_object.id.kind == ObjectKind::TableExtension {
                 index.table_scope_has_routine(graph, from_object, &base.id, &lookup_lc)

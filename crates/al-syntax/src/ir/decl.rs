@@ -73,7 +73,10 @@ pub struct ObjectDecl {
     /// whole object (`Some(true)`: a bare name never binds the host's field,
     /// as under the app's `NoImplicitWith`), not in effect (`Some(false)`, the
     /// default), or not known (`None`: an `implicitwith` pragma inside the
-    /// object, or in an `#if` arm before it).
+    /// object, or in an `#if` arm before it). ENG-266 (Fable r4 P3-2): alc
+    /// 18.0.41 keeps implicit `with` on after a `#pragma implicitwith disable`
+    /// placed inside a page (AL0604 on each bare source-table call, probe
+    /// `fr4/inside`); `None` reads such a page as undecided, the safe side.
     pub implicit_with_off: Option<bool>,
     /// ENG-163: parallel to `keys`: the key's member list holds an `#if` group,
     /// or its header is split across arms, or it sits in an arm, so some
