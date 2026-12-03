@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# scripts/instr-count — a command's user-mode instructions as one exact number (TLS-187)
+#
+# ⟨TLS-187⟩ On a hybrid CPU (server1) a plain `perf stat -e instructions:u` prints two rows,
+# cpu_core and cpu_atom. By default perf SCALES each row up to the whole run (count / running
+# share), and each PMU ran only for the part of the run spent on its core type, so the rows'
+# sum counts the work about twice (ENG-163's figures: 417.6e9 printed for ~212e9 retired).
+# This is the one shared way for a lane script to count: it pins the command to the P-cores,
+# counts both PMUs unscaled (`--no-scale`), checks perf's exact running and enabled
+# nanoseconds (`-v`), and prints one integer, or refuses.
+#
+#   scripts/instr-count -- <cmd> [args...]
+#       Runs <cmd> under `taskset -c <P-cores> perf stat`, the P-core list read from
+#       /sys/devices/cpu_core/cpus. Prints the user-mode instructions, one integer, on
+#       stdout; <cmd>'s own stdout goes to stderr, so `n=$(scripts/instr-count -- cmd)`
+#       gets the count only. On stderr, every time, how it counted (quote it with the
+#       number): "pinned to 0-11, cpu_core+cpu_atom, unscaled", or on a CPU that is not
+#       hybrid "one PMU, unpinned, unscaled".
+#       Exit 0: counted. 2: usage, or no P-core list readable as one. 3: refused, the
+#       count is not exact (the reason is printed, no number): work ran on an E-core,
+#       the counter ran less than it was enabled (a rival perf user took it), an event
+#       <not counted> (cpu_core) or <not supported>, or missing from perf's output.
+#       4: <cmd> exited non-zero (its code is printed, no number).
+#   scripts/instr-count --help
+#
+# Wall seconds under the pin are not comparable with unpinned runs (a multi-threaded engine
+# gets 12 cores); instruction counts do not depend on that.
+#
+# test-hooks: INSTR_COUNT_PERF INSTR_COUNT_CORE_CPUS
+set -euo pipefail
+
+if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
+    sed -n '/^#   scripts\/instr-count -- /,/^#   scripts\/instr-count --help/p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+fi
+if [[ "${1:-}" != -- || $# -lt 2 ]]; then
+    echo "usage: scripts/instr-count -- <cmd> [args...]" >&2
+    exit 2
+fi
+shift
+
+# INSTR_COUNT_PERF: a test hook, the perf command to run (a stub in the tests).
+perf=${INSTR_COUNT_PERF:-perf}
+# INSTR_COUNT_CORE_CPUS: a test hook, the file that lists the P-cores.
+cpus_file=${INSTR_COUNT_CORE_CPUS:-/sys/devices/cpu_core/cpus}
+# How far the cpu_core counter's running ns may fall short of its enabled ns: cdo-speed's
+# COUNT_SKEW_NS (TLS-143, measured with every thread present before the count).
+# shortcut: not yet measured on a command that starts its threads inside the count (alsem);
+# set it from the design's recorded run once perf is cleared again.
+skew_ns=100000
+
+# ⟨TLS-187, perf on hold 2026-12-02⟩ The counting method is these two lines only: the
+# events, and the group modifier. `:D` pins each event's group (never time-sliced; it fails
+# outright when another pinned user holds the counter). Pinned hybrid groups on server1 are
+# under suspicion for the 12-02 host crashes. For "P-cores only, no pinned groups, no
+# cpu_atom": events=(cpu_core/instructions/u) and group_mod=""; the running-vs-enabled
+# refusal then catches a time-sliced count, but work escaping the pin is no longer seen.
+if [[ -r "$cpus_file" ]]; then
+    cpus=$(<"$cpus_file")
+    if ! [[ "$cpus" =~ ^[0-9]+([,-][0-9]+)*$ ]]; then
+        echo "instr-count: $cpus_file reads '$cpus', not a CPU list" >&2
+        exit 2
+    fi
+    pin=(taskset -c "$cpus")
+    events=(cpu_core/instructions/u cpu_atom/instructions/u)
+    method="pinned to $cpus, $(IFS=+; echo "${events[*]%%/*}"), unscaled"
+else
+    # Not hybrid: one PMU, nothing to pin to (a rule of its own, not a refusal).
+    pin=()
+    events=(instructions:u)
+    method="one PMU, unpinned, unscaled"
+fi
+group_mod=":D"
+args=()
+for e in "${events[@]}"; do
+    args+=(-e "{$e}$group_mod")
+done
+
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+echo "instr-count: $method" >&2
+rc=0
+# perf's table and its -v lines go to -o, never to stderr, where <cmd>'s own stderr goes.
+"${pin[@]}" "$perf" stat -v --no-scale -x, -o "$dir/perf.out" "${args[@]}" -- "$@" >&2 || rc=$?
+
+refuse() {
+    echo "instr-count: refused: $1" >&2
+    exit 3
+}
+
+# One line per event: name, CSV count, CSV running ns, -v count, -v enabled ns, -v running
+# ns, times seen ("-" where perf printed nothing). A count's space becomes "_".
+parsed=$(awk -F, -v want="${events[*]}" '
+    BEGIN { n = split(want, w, " "); for (i = 1; i <= n; i++) wanted[w[i]] = 1 }
+    { sub(/^[ \t]+/, "") }
+    # perf -v: "<event>: <count> <enabled> <running>"
+    /^[^ ,]+: [0-9]+ [0-9]+ [0-9]+$/ {
+        split($0, a, ": "); split(a[2], v, " ")
+        if (a[1] in wanted) { seen[a[1]]++; vc[a[1]] = v[1]; ve[a[1]] = v[2]; vr[a[1]] = v[3] }
+        next
+    }
+    NF > 4 && ($3 in wanted) {
+        seen[$3]++; c = $1; gsub(/ /, "_", c); cnt[$3] = c; run[$3] = $4
+    }
+    END {
+        for (i = 1; i <= n; i++) {
+            e = w[i]
+            print e, (e in cnt ? cnt[e] : "-"), (e in run ? run[e] : "-"), (e in vc ? vc[e] : "-"),
+                (e in ve ? ve[e] : "-"), (e in vr ? vr[e] : "-"), seen[e] + 0
+        }
+    }' "$dir/perf.out" 2>/dev/null) || parsed=""
+
+for e in "${events[@]}"; do
+    grep -q "^$e [^-]" <<<"$parsed" || refuse "$e is missing from perf's output (perf exit $rc)"
+done
+if ((rc != 0)); then
+    echo "instr-count: the command exited $rc; no count" >&2
+    exit 4
+fi
+
+total=0
+while read -r e count running vcount enabled vrunning seen; do
+    [[ "$count" == "<not_counted>" ]] && count=nc
+    case "$e" in
+    cpu_atom/*)
+        # The expected reading: the pinned command never ran on an E-core.
+        [[ "$count" == nc || "$count" == 0 ]] && continue
+        [[ "$count" =~ ^[0-9]+$ ]] || refuse "$e reads ${count//_/ }"
+        refuse "work ran on an E-core: $e counted $count (the command, or something it ran, left the pin)"
+        ;;
+    esac
+    [[ "$count" == nc ]] && refuse "$e was <not counted> (another pinned perf user holds the counter, or the command never ran)"
+    [[ "$count" =~ ^[0-9]+$ ]] || refuse "$e reads ${count//_/ }"
+    ((seen <= 2)) || refuse "perf printed $e more than once"
+    [[ "$enabled" =~ ^[0-9]+$ ]] || refuse "$e has no enabled time (perf -v)"
+    [[ "$vcount" == "$count" && "$vrunning" == "$running" ]] ||
+        refuse "perf's -v line for $e ($vcount, running $vrunning ns) disagrees with its row ($count, $running ns)"
+    if ((enabled - running > skew_ns)); then
+        refuse "$e ran $((enabled - running)) ns less than it was enabled ($running of $enabled ns): another perf user took the counter part of the time"
+    fi
+    total=$((total + count))
+done <<<"$parsed"
+echo "$total"
