@@ -54,7 +54,36 @@ pub fn clean_env(cmd: &mut Command) -> &mut Command {
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@t")
         .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .env("GIT_COMMITTER_EMAIL", "t@t");
+    // ⟨TLS-178⟩ cdo-slot's declared test hook: every keeper a child starts ends
+    // once this test process is gone (killed outright too, when no Drop runs).
+    // A test's acquire has no Claude PID and often no bind, and such keepers
+    // lived for days. One fact, two variables, on purpose: cdo_slot's
+    // `ALSEM_SLOT_TEST_OWNER` (the sentinel's mark) holds the same value, but
+    // land must refuse this one (a declared hook) and accept that one, so
+    // `land_script`'s `land_cmd` removes this one. Linux only (/proc), and no
+    // made-up value elsewhere: a wrong start time ends every keeper at once.
+    #[cfg(target_os = "linux")]
+    cmd.env("CDO_SLOT_TEST_KEEPER_OWNER", test_process_mark());
+    cmd
+}
+
+/// "<pid>.<start time>" of this test process (`/proc/<pid>/stat`, field 22),
+/// as cdo-slot's `alive <pid> <start>` reads it.
+#[cfg(target_os = "linux")]
+pub fn test_process_mark() -> &'static str {
+    static MARK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MARK.get_or_init(|| {
+        let me = std::process::id();
+        let stat =
+            std::fs::read_to_string(format!("/proc/{me}/stat")).expect("read /proc/<me>/stat");
+        let start = stat
+            .rsplit_once(") ")
+            .and_then(|(_, rest)| rest.split(' ').nth(19))
+            .expect("a start time in /proc/<me>/stat")
+            .to_string();
+        format!("{me}.{start}")
+    })
 }
 
 /// This test process's throwaway slot folder (TLS-160, sol r1): made once per

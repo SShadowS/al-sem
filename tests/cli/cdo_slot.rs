@@ -222,6 +222,33 @@ fn kill_users(dir: &std::path::Path) -> Vec<u32> {
     kill_with_env(&format!("CDO_SLOT_DIR={}", dir.display()))
 }
 
+/// ⟨TLS-178⟩ A test's teardown of slot folder `dir`: [`kill_users`] up to
+/// three times, 200 ms apart (the sentinel's rule: a keeper or its `$(...)`
+/// subshell forked between a sweep's listing and its kill survives that
+/// sweep). It sweeps again only after a sweep that killed something: a sweep
+/// that finds nothing names no process, and a new one could only be the child
+/// of a listed one (review r1, Fable: most tests leave nothing, and a fixed
+/// 400 ms was paid by every one). Names what it killed on stderr. Not an
+/// assertion: a hold never released is normal in many tests, so there is no
+/// list of illegal leftovers; it makes sure a poller (or a keeper inside its
+/// 2 s hook window) does not outlive the test.
+pub(crate) fn teardown_slot(dir: &std::path::Path) {
+    let mut killed = kill_users(dir);
+    let mut last = killed.len();
+    for _ in 0..2 {
+        if last == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let more = kill_users(dir);
+        last = more.len();
+        killed.extend(more);
+    }
+    if !killed.is_empty() {
+        eprintln!("cdo_slot teardown: killed {killed:?}");
+    }
+}
+
 /// ⟨TLS-135 review r18, sol⟩ [`kill_with_env`] kills a process carrying the
 /// exact `NAME=value`, and none that carries another value of it or none.
 /// The verify-before-signal ORDER (a PID reused between the read and the
@@ -458,7 +485,7 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        kill_users(&self.dir());
+        teardown_slot(&self.dir());
     }
 }
 
@@ -501,6 +528,30 @@ fn set_awake_clock(clock: &std::path::Path, secs: u64) {
     let tmp = clock.with_extension("w");
     std::fs::write(&tmp, (secs * 1_000_000).to_string()).unwrap();
     std::fs::rename(&tmp, clock).unwrap();
+}
+
+/// ⟨TLS-186⟩ The declared clock's naps log (`<clock>.naps`, scripts/awake-clock):
+/// one line `<script>:<function> <us>` per nap, what `awake_nap` was given.
+fn naps_file(clock: &std::path::Path) -> std::path::PathBuf {
+    let mut p = clock.as_os_str().to_owned();
+    p.push(".naps");
+    p.into()
+}
+
+/// The naps log's length now: a byte offset for [`nap_of`].
+fn naps_end(clock: &std::path::Path) -> usize {
+    std::fs::metadata(naps_file(clock)).map_or(0, |m| m.len() as usize)
+}
+
+/// The microseconds of the first nap `caller` (`<script>:<function>`) logged
+/// after byte `from`; `None` before one. The log mixes every process and wait
+/// under the hook, and grows every 0.05 s: a reader takes the first line of its
+/// caller after an offset, never "the last nap".
+fn nap_of(clock: &std::path::Path, caller: &str, from: usize) -> Option<u64> {
+    let log = std::fs::read(naps_file(clock)).ok()?;
+    let tail = String::from_utf8_lossy(log.get(from..)?).into_owned();
+    tail.lines()
+        .find_map(|l| l.strip_prefix(caller)?.strip_prefix(' ')?.parse().ok())
 }
 
 /// Whether child `pid` still runs (a zombie, not yet reaped, has ended).
@@ -761,6 +812,328 @@ fn killed_test_leaves_no_process_behind() {
         marked(&mark).is_empty()
     });
     let _ = std::fs::remove_dir_all(slot_tmp);
+}
+
+/// The live PIDs (zombies excluded) whose environment names `dir` as
+/// CDO_SLOT_DIR: keepers, waiters, pollers, stand-ins.
+fn users(dir: &std::path::Path) -> Vec<u32> {
+    let want = format!("CDO_SLOT_DIR={}", dir.display());
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+        .filter(|p| {
+            live_start_of(*p).is_some()
+                && std::fs::read(format!("/proc/{p}/environ"))
+                    .unwrap_or_default()
+                    .split(|b| *b == 0)
+                    .any(|v| v == want.as_bytes())
+        })
+        .collect()
+}
+
+/// ⟨TLS-178⟩ A keeper ends when its test process ends (cdo-slot's keeper hook
+/// `CDO_SLOT_TEST_KEEPER_OWNER`, `knap`), in every wait it has. The owner is a
+/// stand-in, named by assignment (its own `<pid>.<start>`, not this test
+/// process's, so no sentinel and no Drop is what ends the keepers): a bounded
+/// poller naming slot `s`, so the count of `s`'s processes counts a poller too.
+/// Slot `s` gets an unbound hold (the keeper's endless branch: no bind, no
+/// Claude PID); slot `g` a keeper held in its go wait (the acquire paused
+/// before its go: CDO_SLOT_TEST_PAUSE_HOLDGO_S). Before: all alive. The
+/// stand-in killed: every keeper ends, and once the paused acquire is gone,
+/// nothing names either slot. The `until` budget is an observation limit, not
+/// a correctness window (a keeper notices within one 2 s nap). The start-time
+/// comparison (a reused PID keeps no keeper) cannot be forced by a test: no
+/// proof is claimed for it.
+///
+/// Mutations (2026-12-03, TLS-178): `knap` made `nap "$1"` with the hook set
+/// -> "never: both keepers ended with their owner" after 61 s (red); only the
+/// go wait's `knap 0.2` back to `nap 0.2` -> the same (red; re-run with the
+/// 600 s pause, see the CHANGELOG). Each restored, green (4 s).
+#[test]
+fn a_keeper_ends_when_its_test_owner_ends() {
+    let s = Slot::new();
+    let g = Slot::new();
+    let never = s.0.path().join("never");
+    let owner = Reap(
+        scrubbed(std::process::Command::new("bash"))
+            .args(["-c", &wait_for(&never.display().to_string())])
+            .env("CDO_SLOT_DIR", s.dir())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let start = live_start_of(owner.id()).expect("the stand-in owner runs");
+    let mark = format!("{}.{start}", owner.id());
+    let hook = ("CDO_SLOT_TEST_KEEPER_OWNER", mark.as_str());
+    let (code, text) = s.run("A", &["acquire", "t178", "endless"], &[hook]);
+    assert_eq!(code, Some(0), "{text}");
+    let paused = g.bg(
+        "B",
+        &["acquire", "t178", "go wait"],
+        // 600 s, not 60 (Fable r1): a pause that ends by itself inside the
+        // 60 s `until` lets a broken go wait reach its end loop's knap, and
+        // the break could read green.
+        &[hook, ("CDO_SLOT_TEST_PAUSE_HOLDGO_S", "600")],
+    );
+    g.wait_paused();
+    let hold = b"_keep\0hold\0";
+    assert_eq!(
+        keepers(&s, hold).len(),
+        1,
+        "precondition: the endless keeper"
+    );
+    assert_eq!(
+        keepers(&g, hold).len(),
+        1,
+        "precondition: the go-waiting keeper"
+    );
+    assert!(
+        users(&s.dir()).contains(&owner.id()),
+        "precondition: the poller is counted: {:?}",
+        users(&s.dir())
+    );
+    // Its whole group (the poll's `sleep` too): Reap's drop.
+    drop(owner);
+    until("both keepers ended with their owner", &|| {
+        keepers(&s, hold).is_empty() && keepers(&g, hold).is_empty()
+    });
+    // The paused acquire is the test's own, not a keeper: it ends here.
+    drop(paused);
+    // `until`: a killed group's last `sleep 0.05` may be listed for an instant.
+    until("nothing names either slot", &|| {
+        users(&s.dir()).is_empty() && users(&g.dir()).is_empty()
+    });
+}
+
+/// ⟨TLS-178⟩ The use of the keeper hook, not only the hook: an acquire started
+/// the way every slot test starts one (`Slot::cmd`, through
+/// `crate::clean_env`) gives its keeper `CDO_SLOT_TEST_KEEPER_OWNER` = this
+/// test process's `<pid>.<start>` (read by [`owner_mark`], not by clean_env's
+/// own helper). land's command must not carry it: `land_script`'s
+/// `land_cmd_carries_no_keeper_hook`.
+///
+/// Mutation (2026-12-03, TLS-178): the hook's `.env` line in `clean_env()`
+/// deleted -> the keeper's environment lacks it (red; the environment probe
+/// too: "unset"); restored, green.
+#[cfg(target_os = "linux")]
+#[test]
+fn clean_env_sets_the_keeper_hook() {
+    let s = Slot::new();
+    let (code, text) = s.run("A", &["acquire", "t178", "unbound"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let k = keepers(&s, b"_keep\0hold\0");
+    assert_eq!(k.len(), 1, "precondition: one keeper");
+    let env = std::fs::read(format!("/proc/{}/environ", k[0])).unwrap();
+    let want = format!("CDO_SLOT_TEST_KEEPER_OWNER={}", owner_mark());
+    assert!(
+        env.split(|b| *b == 0).any(|v| v == want.as_bytes()),
+        "the keeper's environment lacks {want}"
+    );
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+}
+
+/// The child half of [`teardown_kills_a_poller_its_test_left`] (run
+/// only by it): a slot with a bounded poller that carries no sentinel mark
+/// (only the slot's teardown reaches it), its slot folder written to
+/// `TLS178_TEARDOWN_OUT`; then it returns normally, so `Slot`'s Drop runs.
+#[test]
+#[ignore = "run by teardown_kills_a_poller_its_test_left"]
+fn teardown_child() {
+    let Ok(out) = std::env::var("TLS178_TEARDOWN_OUT") else {
+        return;
+    };
+    let s = Slot::new();
+    let never = s.0.path().join("never");
+    // A plain Child: its drop kills nothing. Unmarked: clean_env, not owned().
+    // Never waited for, on purpose: the Slot's teardown is what must end it
+    // (this child test process then exits, so no zombie is left behind).
+    #[allow(clippy::zombie_processes)]
+    let poller = crate::clean_env::command("bash")
+        .args(["-c", &wait_for(&never.display().to_string())])
+        .env("CDO_SLOT_DIR", s.dir()) // tripwire: unowned on purpose
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the poller runs", &|| {
+        users(&s.dir()).contains(&poller.id())
+    });
+    std::fs::write(&out, format!("{}\n", s.dir().display())).unwrap();
+}
+
+/// ⟨TLS-178⟩ A poller a test leaves (alive up to 300 s, so a missing teardown
+/// is red whatever the load) does not outlive the test that returns normally:
+/// `Slot`'s Drop sweeps its folder ([`teardown_slot`]). One look after the
+/// child test ended, no polling: its Drop has run. What it proves is that the
+/// teardown sweeps at all; one sweep against up to three is not told apart
+/// (a fork between a sweep's listing and its kill cannot be forced), so the
+/// later sweeps have no proof of their own.
+/// A keeper is not the subject: the keeper hook ends one within 2 s anyway,
+/// which would make a keeper-based proof depend on timing.
+///
+/// Mutation (2026-12-03, TLS-178): `Slot::drop` without `teardown_slot` ->
+/// "the child's poller outlived its test" (red); restored, green.
+#[test]
+fn teardown_kills_a_poller_its_test_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("child");
+    let status = scrubbed(std::process::Command::new(std::env::current_exe().unwrap()))
+        .args([
+            "cdo_slot::teardown_child",
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env("TLS178_TEARDOWN_OUT", &out)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "the child test: {status:?}");
+    let slot = std::path::PathBuf::from(std::fs::read_to_string(&out).unwrap().trim_end());
+    let left = users(&slot);
+    // A red run leaves nothing either.
+    kill_users(&slot);
+    assert!(
+        left.is_empty(),
+        "the child's poller outlived its test: {left:?}"
+    );
+}
+
+/// The sentinel-free owners a slot-test spawn may name (TLS-178): through one
+/// of these it is cleaned up when its test ends.
+/// Only the ones that give the sentinel's mark (review r1, Fable: `clean_env`
+/// alone gives the keeper hook, which ends keepers, not a stub's poller). A
+/// spawn left unmarked on purpose says so on its `CDO_SLOT_DIR` line
+/// (`// tripwire: unowned on purpose`).
+const SPAWN_OWNERS: [&str; 4] = [
+    "owned(",
+    "private_slot(",
+    "scrubbed(",
+    "tripwire: unowned on purpose",
+];
+
+/// `src` without its full-line `//` comments.
+fn code_only(src: &str) -> Vec<&str> {
+    src.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect()
+}
+
+/// ⟨TLS-178⟩ The `fn`s of `src` (each from its `fn` to the next) that set
+/// `CDO_SLOT_DIR` on a command and name none of [`SPAWN_OWNERS`].
+fn unowned_slot_spawns(src: &str) -> Vec<String> {
+    let code = code_only(src).join("\n");
+    let b = code.as_bytes();
+    let starts: Vec<usize> = code
+        .match_indices("fn ")
+        .map(|(i, _)| i)
+        .filter(|&i| i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+        .collect();
+    let mut bad = Vec::new();
+    for (n, &i) in starts.iter().enumerate() {
+        let body = &code[i..starts.get(n + 1).copied().unwrap_or(code.len())];
+        if body.contains(".env(\"CDO_SLOT_DIR\"") && !SPAWN_OWNERS.iter().any(|o| body.contains(o))
+        {
+            let name: String = body[3..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            bad.push(name);
+        }
+    }
+    bad
+}
+
+/// ⟨TLS-178⟩ The lines of `src` that start a shell loop (`until ` or `while `,
+/// with its `do` on the same line or the next) that nothing bounds: no
+/// `timeout `, no counter (`-lt `, `n + 1`), not an argument walk (`shift`).
+/// A Rust `while` has no `do`.
+fn unbounded_shell_polls(src: &str) -> Vec<String> {
+    let lines = code_only(src);
+    // A shell `do` word at the start of `s` (not `done`).
+    let is_do = |s: &str| s == "do" || ["do ", "do\\", "do;"].iter().any(|p| s.starts_with(p));
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(i, l)| {
+            let next_do = lines
+                .get(i + 1)
+                .is_some_and(|n| is_do(n.trim_start().trim_start_matches('"')));
+            let t = l.trim_end().trim_end_matches('\\').trim_end();
+            (l.contains("until ") || l.contains("while "))
+                && (l.contains("; do") || t.ends_with(" do") || next_do)
+        })
+        .filter(|(_, l)| {
+            !["timeout ", "-lt ", "n + 1", "shift"]
+                .iter()
+                .any(|b| l.contains(b))
+        })
+        .map(|(_, l)| l.trim().to_string())
+        .collect()
+}
+
+/// ⟨TLS-178⟩ Source tripwires over the four slot test files (other `cli` files
+/// hold AL fixtures with `until ...` loops): (a) every `fn` that sets
+/// `CDO_SLOT_DIR` on a spawn names an owner ([`SPAWN_OWNERS`]); (b) no shell
+/// poll is unbounded (the leaked `on/end` pollers of 2026-11-27/28 were). Text,
+/// not behaviour: [`a_keeper_ends_when_its_test_owner_ends`] and
+/// [`teardown_kills_a_poller_its_test_left`] are the behavioural
+/// guards. Each check is first shown to tell a good snippet from a bad one.
+/// (The snippets are written so this file's own text matches neither check.)
+///
+/// Mutations (2026-12-03, TLS-178): `stand_in`'s `scrubbed(...)` made a plain
+/// `std::process::Command::new(program)` -> (a) names `stand_in` (red); the
+/// probe test's `wait_for(...)` back to `until [ -e '...' ]; do sleep 0.05;
+/// done` -> (b) names that line (red). Each restored, green. After review r1
+/// (Fable), with `clean_env` no longer an owner: gate_scripts' agentflow test's
+/// `ci-steps all` spawn back to a plain `clean_env::command` -> (a) names it
+/// (as `t`, a fixture string's `fn` text; red); restored, green.
+#[test]
+fn slot_tests_own_their_spawns_and_bound_their_polls() {
+    let bad = "fn bad(d: &Path) {\n    // owned( only in a comment\n    \
+               Command::new(\"bash\").env(\"CDO_SLOT_DIR\", d).spawn();\n}\n";
+    let good = "fn good(d: &Path) {\n    \
+                owned(&mut Command::new(\"bash\")).env(\"CDO_SLOT_DIR\", d).spawn();\n}\n";
+    assert_eq!(unowned_slot_spawns(bad), ["bad"]);
+    assert!(unowned_slot_spawns(good).is_empty());
+    let bad = concat!("bash -c 'un", "til [ -e f ]; do sleep 0.05; done'");
+    let good = concat!(
+        "timeout 300 bash -c 'un",
+        "til [ -e f ]; do sleep 0.05; done'"
+    );
+    assert_eq!(unbounded_shell_polls(bad).len(), 1);
+    assert!(unbounded_shell_polls(good).is_empty());
+    let bad = concat!("while", " :; do sleep 1; done");
+    assert_eq!(unbounded_shell_polls(bad).len(), 1);
+    // Review r1 (Fable): a `while [ ... ]` poll, and a `do` on the next line.
+    let bad = concat!("whi", "le [ ! -e f ]; do sleep 0.05; done");
+    assert_eq!(unbounded_shell_polls(bad).len(), 1);
+    let bad = concat!("un", "til [ -e f ]\ndo sleep 0.05\ndone");
+    assert_eq!(unbounded_shell_polls(bad).len(), 1);
+    // Review r1 (Fable): clean_env alone gives no sentinel mark.
+    let bad = "fn cl(d: &Path) {\n    \
+               crate::clean_env::command(\"bash\").env(\"CDO_SLOT_DIR\", d).spawn();\n}\n";
+    assert_eq!(unowned_slot_spawns(bad), ["cl"]);
+
+    for f in ["cdo_slot", "land_script", "before_after", "gate_scripts"] {
+        let path = format!("{}/tests/cli/{f}.rs", env!("CARGO_MANIFEST_DIR"));
+        let src = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            unowned_slot_spawns(&src),
+            Vec::<String>::new(),
+            "{f}.rs: a fn sets CDO_SLOT_DIR on a spawn that no owner covers"
+        );
+        assert_eq!(
+            unbounded_shell_polls(&src),
+            Vec::<String>::new(),
+            "{f}.rs: an unbounded shell poll"
+        );
+    }
 }
 
 /// One holder at a time. A takes the slot; A again is "already yours" (exit 4);
@@ -1543,7 +1916,8 @@ fn cdo_slot_a_probe_never_reads_another_probe_as_a_timing() {
     let queue = s.dir().join("probe.lock");
     let lock = s.dir().join("timed.lock");
     let release = s.0.path().join("release");
-    let wait = format!("until [ -e '{}' ]; do sleep 0.05; done", release.display());
+    // Bounded (TLS-178): a poller never outlives its test.
+    let wait = wait_for(&release.display().to_string());
     let slow = stand_in(
         &s,
         "flock",
@@ -2551,7 +2925,7 @@ fn cdo_slot_decides_from_locks_alone() {
     // taker's end and the check below take on a loaded host (it was 4 s).
     let inner = format!(
         "bash {SLOT} run lane sharer --timed -- sleep 20 >/dev/null 2>&1 & \
-         until bash {SLOT} probe | grep -q timed=1; do sleep 0.1; done"
+         timeout 300 bash -c 'until bash {SLOT} probe | grep -q timed=1; do sleep 0.1; done'"
     );
     let (code, text) = s.run(
         "A",
@@ -2727,6 +3101,10 @@ fn cdo_slot_timed_waits_for_builds_and_refuses_beside_one() {
     // poll) says 120 s. Then the clock reaches 10 s and the run refuses. The
     // build runs until the test ends it: one that ended by itself at 3 s could
     // end before a loaded host's first scan (TLS-102's stress run).
+    // ⟨TLS-186⟩ The nap read is the one `awake_nap` was given (the clock's
+    // naps log), not a second copy of it in the output. Mutation (2026-12-03):
+    // the drain's `awake_nap "$nap_us"` made `awake_nap $((poll * 1000000))`
+    // -> 120000000 (red); restored, green.
     let b7 = stand_in(&s, &fake, &["-c".as_ref(), "sleep 600; true".as_ref()]);
     let clock = s.0.path().join("awake-us");
     set_awake_clock(&clock, 0);
@@ -2740,7 +3118,6 @@ fn cdo_slot_timed_waits_for_builds_and_refuses_beside_one() {
                 names,
                 ("CDO_SLOT_TIMED_WAIT_S", "10"),
                 ("CDO_SLOT_POLL_S", "120"),
-                ("CDO_SLOT_TEST_SAY_NAP", "1"),
                 ("CDO_AWAKE_TEST_CLOCK_FILE", clock.to_str().unwrap()),
             ],
         )
@@ -2749,12 +3126,14 @@ fn cdo_slot_timed_waits_for_builds_and_refuses_beside_one() {
         .spawn()
         .unwrap(),
     );
-    until("the drain naps", &|| text().contains(": test: nap "));
-    let said = text();
-    let nap = said.lines().find(|l| l.contains(": test: nap ")).unwrap();
-    assert!(
-        nap.ends_with(": test: nap 10000000 us"),
-        "the nap was not capped to the time left: {said}"
+    until("the drain naps", &|| {
+        nap_of(&clock, "cdo-slot:timed_start_now", 0).is_some()
+    });
+    assert_eq!(
+        nap_of(&clock, "cdo-slot:timed_start_now", 0),
+        Some(10_000_000),
+        "the nap was not capped to the time left: {}",
+        text()
     );
     set_awake_clock(&clock, 10);
     let rid = run.id();
@@ -4867,6 +5246,13 @@ fn cdo_slot_a_timers_own_ancestor_admits_no_step_beside_it() {
 /// the round loop -> round two's nap says 60 s; the nap not capped -> it says
 /// 120 s. Load (a `sleep 11` after `enter_wait`'s `awake_start`): the old test
 /// failed "the wait never napped" (the landing failure), this one passes.
+///
+/// ⟨TLS-186⟩ Each nap is read from the clock's naps log: the argument
+/// `awake_nap` was given, which a real gate sleeps. Before, the test read an
+/// echo written beside it, and a break of the `awake_nap` line alone stayed
+/// green. Mutation (2026-12-03, TLS-186; the card's proof): only enter_wait's
+/// `awake_nap "$nap_us"` made `awake_nap $((poll * 1000000))` -> the first nap
+/// reads 120000000 (red); restored, green.
 #[test]
 fn cdo_slot_gate_entry_waits_one_deadline_in_all() {
     let s = Slot::new();
@@ -4877,13 +5263,9 @@ fn cdo_slot_gate_entry_waits_one_deadline_in_all() {
     let clock = t.join("awake-us");
     let clock_env = clock.display().to_string();
     let set_clock = |secs| set_awake_clock(&clock, secs);
-    // The first nap the log says from byte `from` on.
-    let nap_after = |from: usize| {
-        let all = text();
-        all.get(from..)
-            .and_then(|l| l.lines().find(|l| l.contains(": test: nap ")))
-            .map(str::to_owned)
-    };
+    // ⟨TLS-186⟩ The first nap enter_wait gave `awake_nap` from byte `from` of
+    // the clock's naps log on (the argument itself, not an echo of it).
+    let nap_after = |from: usize| nap_of(&clock, "cdo-slot:enter_wait", from);
     let spawn_gate = |env: &[(&str, &str)]| {
         Reap(
             gate_cmd(&s, &gate, &script, &[], env)
@@ -4902,13 +5284,12 @@ fn cdo_slot_gate_entry_waits_one_deadline_in_all() {
     let mut g = spawn_gate(&[
         ("CDO_SLOT_ENTRY_WAIT_S", "10"),
         ("CDO_SLOT_POLL_S", "120"),
-        ("CDO_SLOT_TEST_SAY_NAP", "1"),
         ("CDO_AWAKE_TEST_CLOCK_FILE", &clock_env),
     ]);
     until("the wait naps", &|| nap_after(0).is_some());
-    let nap = nap_after(0).unwrap();
-    assert!(
-        nap.ends_with(": test: nap 10000000 us"),
+    assert_eq!(
+        nap_after(0),
+        Some(10_000_000),
         "the nap was not capped to the time left: {}",
         text()
     );
@@ -4938,7 +5319,6 @@ fn cdo_slot_gate_entry_waits_one_deadline_in_all() {
     let mut g = spawn_gate(&[
         ("CDO_SLOT_ENTRY_WAIT_S", "60"),
         ("CDO_SLOT_POLL_S", "120"),
-        ("CDO_SLOT_TEST_SAY_NAP", "1"),
         ("CDO_SLOT_TEST_PAUSE_ENTER_S", "600"),
         ("CDO_AWAKE_TEST_CLOCK_FILE", &clock_env),
     ]);
@@ -4980,13 +5360,14 @@ fn cdo_slot_gate_entry_waits_one_deadline_in_all() {
             .1
             .contains("timed by lane since")
     });
-    let mark = text().len();
+    let mark = naps_end(&clock);
     s.resume();
     until("round two naps", &|| nap_after(mark).is_some());
-    let nap = nap_after(mark).unwrap();
-    assert!(
-        nap.ends_with(": test: nap 40000000 us"),
-        "round two did not count from round one's start: {nap}\n{}",
+    let nap = nap_after(mark);
+    assert_eq!(
+        nap,
+        Some(40_000_000),
+        "round two did not count from round one's start: {nap:?}\n{}",
         text()
     );
     set_clock(60);
@@ -5000,6 +5381,181 @@ fn cdo_slot_gate_entry_waits_one_deadline_in_all() {
         text.contains("refused: a CDO timing still runs after 60 s") && text.contains("(b)"),
         "the gate did not park behind timing B: {text}"
     );
+}
+
+const AWAKE_CLOCK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/awake-clock");
+
+/// `bash <script>` (a file in `dir` that sources scripts/awake-clock) with
+/// `env`; (exit, stdout, stderr).
+fn awake_script(
+    dir: &std::path::Path,
+    body: &str,
+    env: &[(&str, &str)],
+) -> (Option<i32>, String, String) {
+    let script = dir.join("t186.sh");
+    std::fs::write(&script, format!("set -e\nsource '{AWAKE_CLOCK}'\n{body}\n")).unwrap();
+    let mut cmd = crate::clean_env::command("bash");
+    cmd.arg(&script);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// ⟨TLS-186⟩ Under the test clock, `awake_nap` logs what it was given, one
+/// line `<script>:<function> <us>` per nap, so a test sees every call site's
+/// argument (before, the hook dropped it). Two functions and the script's top
+/// level (`main`, as land's mem-wait loop) are told apart by name.
+///
+/// Mutation (2026-12-03, TLS-186): the log line writes a constant (`... 0`)
+/// instead of `$1` -> the values differ (red); restored, green.
+#[test]
+fn awake_nap_logs_its_caller_and_argument_under_the_test_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = dir.path().join("awake-us");
+    set_awake_clock(&clock, 0);
+    let (code, out, err) = awake_script(
+        dir.path(),
+        "first() { awake_nap 1234; }\nsecond() { awake_nap 5678; }\nfirst\nsecond\nawake_nap 42",
+        &[("CDO_AWAKE_TEST_CLOCK_FILE", clock.to_str().unwrap())],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(naps_file(&clock)).unwrap(),
+        "t186.sh:first 1234\nt186.sh:second 5678\nt186.sh:main 42\n"
+    );
+    assert_eq!(nap_of(&clock, "t186.sh:second", 0), Some(5678));
+    let from = "t186.sh:first 1234\n".len();
+    assert_eq!(
+        nap_of(&clock, "t186.sh:first", from),
+        None,
+        "after the offset"
+    );
+}
+
+/// ⟨TLS-186⟩ A test clock file that cannot be read is a test bug: the script
+/// says so on stderr and stops with exit 5 (before, under `set -e`, it ended
+/// with exit 1 and no word).
+///
+/// Mutation (2026-12-03, TLS-186): `awake_read`'s old assignment restored
+/// (`clocks="0 0 $(cat ... 2>/dev/null)"` with no `|| { ...; exit 5; }`) ->
+/// exit 1, no message (red); restored, green. The empty-file check dropped
+/// -> the empty file's case runs on (red); restored, green.
+#[test]
+fn awake_clock_refuses_a_missing_test_clock_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-clock");
+    let (code, out, err) = awake_script(
+        dir.path(),
+        "awake_start\necho unreachable",
+        &[("CDO_AWAKE_TEST_CLOCK_FILE", missing.to_str().unwrap())],
+    );
+    assert_eq!(code, Some(5), "{out}{err}");
+    assert!(
+        err.contains(&format!(
+            "awake-clock: CDO_AWAKE_TEST_CLOCK_FILE names no readable file: {}",
+            missing.display()
+        )),
+        "{err}"
+    );
+    assert!(!out.contains("unreachable"), "{out}");
+
+    // Review r1 (Fable): an empty clock file is no clock either.
+    let empty = dir.path().join("empty-clock");
+    std::fs::write(&empty, "").unwrap();
+    let (code, out, err) = awake_script(
+        dir.path(),
+        "awake_start\necho unreachable",
+        &[("CDO_AWAKE_TEST_CLOCK_FILE", empty.to_str().unwrap())],
+    );
+    assert_eq!(code, Some(5), "{out}{err}");
+    assert!(
+        err.contains(&format!(
+            "awake-clock: CDO_AWAKE_TEST_CLOCK_FILE holds no microsecond count: {}",
+            empty.display()
+        )),
+        "{err}"
+    );
+    assert!(!out.contains("unreachable"), "{out}");
+}
+
+/// ⟨TLS-186⟩ The real nap (no test clock): the hook never runs `awake_nap`'s
+/// own `sleep` line, so its text (microseconds to `sleep`'s seconds) is pinned
+/// here, on a real sleep, through bash's trace: a tiny argument keeps its
+/// leading zeros, a larger one its whole seconds.
+///
+/// Mutations (2026-12-03, TLS-186): `printf '%06d'` made `printf '%d'` -> `sleep
+/// 0.50000` for 50000 us (red); the whole seconds dropped (`sleep "0.$(...)"`)
+/// -> `sleep 0.200000` for 1200000 us (red). Each restored, green.
+#[test]
+fn awake_nap_sleeps_its_argument_on_the_real_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, out, err) = awake_script(
+        dir.path(),
+        "PS4='+ '\nset -x\nawake_nap 50000\nawake_nap 1200000\nset +x",
+        &[],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(err.contains("+ sleep 0.050000\n"), "{err}");
+    assert!(err.contains("+ sleep 1.200000\n"), "{err}");
+}
+
+/// ⟨TLS-186, D5⟩ `acquire --wait --timeout` never sleeps a whole poll past its
+/// timeout: its nap is capped to the awake time left (before, a plain `sleep
+/// "$poll"`: `--timeout 2` with a 15 s poll refused at about 15 s). On the
+/// declared test clock (no real-time bound a loaded host could break; Fable
+/// r1): the slot is held, so the acquire never reaches the `free` branch and
+/// sets no publish deadline, and its waits nap through `awake_nap` only.
+/// With the clock at 0 its nap is the 2 s left, not the 15 s poll; at 2 s it
+/// refuses.
+///
+/// Mutation (2026-12-03, TLS-186): the loop's `awake_nap "$nap_us"` back to
+/// `sleep "$poll"` -> no nap is logged ("never: the acquire naps", red);
+/// restored, green.
+#[test]
+fn cdo_slot_acquire_timeout_never_sleeps_past_its_deadline() {
+    let s = Slot::new();
+    let (code, text) = s.run("A", &["acquire", "t186", "held"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let clock = s.0.path().join("awake-us");
+    set_awake_clock(&clock, 0);
+    let clock_env = clock.display().to_string();
+    let log = s.0.path().join("late.log");
+    let text = || std::fs::read_to_string(&log).unwrap_or_default();
+    let mut late = Reap(
+        s.cmd(
+            "B",
+            &["acquire", "t186", "late", "--wait", "--timeout", "2"],
+            &[
+                ("CDO_SLOT_POLL_S", "15"),
+                ("CDO_AWAKE_TEST_CLOCK_FILE", &clock_env),
+            ],
+        )
+        .stdout(log_file(&log))
+        .stderr(std::fs::OpenOptions::new().append(true).open(&log).unwrap())
+        .spawn()
+        .unwrap(),
+    );
+    until("the acquire naps", &|| {
+        nap_of(&clock, "cdo-slot:acquire", 0).is_some()
+    });
+    assert_eq!(
+        nap_of(&clock, "cdo-slot:acquire", 0),
+        Some(2_000_000),
+        "the nap was not capped to the time left: {}",
+        text()
+    );
+    set_awake_clock(&clock, 2);
+    let lid = late.id();
+    until("the acquire ends at its timeout", &|| !running(lid));
+    assert_eq!(late.wait().unwrap().code(), Some(1), "{}", text());
+    assert!(text().contains("not taken after 2 s"), "{}", text());
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
 }
 
 /// ⟨TLS-135 review r1, sol⟩ What the entry check cannot check, it refuses:
@@ -5238,11 +5794,22 @@ fn cdo_slot_a_timing_scan_during_a_record_write_neither_breaks_nor_misses_it() {
 /// Mutation (2026-11-26): the deadline check after a decision that found a
 /// timing dropped -> the gate never refuses over 12 handovers (red); restored,
 /// green.
+///
+/// ⟨TLS-186⟩ On the declared awake clock (the gate only, never BASE_ENV): on
+/// real time a loaded host could spend the 3 s before the gate first parked,
+/// and the test then failed at "the gate waits" (load changed the outcome).
+/// The clock stays at 0 until round 2's decision, then reads 3 s: the gate
+/// refuses at the check after that decision. Mutation (2026-12-03, re-run on
+/// the converted test): the same break -> "the gate never refused over 12
+/// handovers" (red); restored, green.
 #[test]
 fn cdo_slot_gate_entry_deadline_holds_over_repeated_handovers() {
     let s = Slot::new();
     let (gate, script) = gate_folder(&s);
     let t = s.0.path();
+    let clock = t.join("awake-us");
+    set_awake_clock(&clock, 0);
+    let clock_env = clock.display().to_string();
     let cargo_log = || std::fs::read_to_string(t.join("cargo-log")).unwrap_or_default();
     // The first decision finds timing 0, which then ends; then, each round:
     // ENTER (start timing i), RETRY (end it).
@@ -5284,6 +5851,7 @@ fn cdo_slot_gate_entry_deadline_holds_over_repeated_handovers() {
                 ("CDO_SLOT_ENTRY_WAIT_S", "3"),
                 ("CDO_SLOT_TEST_PAUSE_ENTER_S", "60"),
                 ("CDO_SLOT_TEST_PAUSE_RETRY_S", "60"),
+                ("CDO_AWAKE_TEST_CLOCK_FILE", &clock_env),
             ],
         )
         .stdout(log_file(&t.join("gate.log")))
@@ -5333,6 +5901,10 @@ fn cdo_slot_gate_entry_deadline_holds_over_repeated_handovers() {
         }
         s.wait_paused();
         timings.push(start_timing(i));
+        if i == 2 {
+            // Round 2's decision finds timing 2 with the deadline reached.
+            set_awake_clock(&clock, 3);
+        }
         s.resume();
         // RETRY: the decision found timing i; it ends before the next probe.
         until("the gate's next window", &paused_or_done);
@@ -5347,6 +5919,11 @@ fn cdo_slot_gate_entry_deadline_holds_over_repeated_handovers() {
     }
     assert!(ended, "the gate never refused over 12 handovers");
     assert_eq!(g.wait().unwrap().code(), Some(1), "{}", gate_log());
+    assert!(
+        gate_log().contains("refused: CDO timings still ran after 3 s"),
+        "not refused at the check after a decision: {}",
+        gate_log()
+    );
     assert_eq!(cargo_log(), "", "it built");
     for (i, _) in timings.iter().enumerate() {
         let _ = std::fs::write(t.join(format!("end{i}")), "");
