@@ -836,11 +836,9 @@ impl<'a> Cone<'a> {
 }
 
 impl<'a, 'w> Walk<'a, 'w> {
-    /// ENG-266: the routine is marked binding-undecided.
+    /// ENG-266: the routine is marked binding-undecided, in any of its `#if` arms.
     fn marked(&self, stable: &str) -> bool {
-        self.reach
-            .routine(stable)
-            .is_some_and(|r| r.binding_undecided())
+        self.reach.any_row_marked(stable)
     }
 
     /// ENG-266: a routine marked binding-undecided may run between A and B (a region

@@ -722,7 +722,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     when a tentative run supplied the only route to B), and a codeunit whose every background start is made in
     a marked routine is no background-session entry for the callers questions (it was "yes" for
     `callers-may-run-noninteractive`). Both read "unknown", blocked `binding-undecided`. `alsem graph` and
-    the impact walks keep the edge and the entry: they list what may run;
+    the impact walks keep the edge and the entry: they list what may run. A routine declared in two `#if` arms
+    counts as marked when any arm is (it was read from the first arm only), and `prove writes-table` takes no
+    caller marked binding-undecided as the frame that passes a persistent record (it was "yes"; now "unknown",
+    blocked `temp-state-depends-on-caller`);
   - a `Run`/`RunModal` on a page or report variable that the resolver bound to the object's own procedure
     (`P.RunModal(1, 2)` with the page's `procedure RunModal(a, b)`) opens no window: no `ui-window-open` fact and
     no window label in `commit-between`;

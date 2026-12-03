@@ -3280,6 +3280,43 @@ codeunit 50003 "S Use"
     begin
         Page.RunModal(50005);
     end;
+
+    // sol r5-confirm P1-1: the same, with the tentative run in the SECOND `#if` arm of
+    // `Helper3`; the first arm is empty and unmarked.
+    procedure Cr3()
+    var
+        L: Record "S T";
+    begin
+        L.Insert(); // S3A
+        Commit();
+        Helper3();
+    end;
+
+#if CLEAN266
+    local procedure Helper3()
+    begin
+    end;
+#else
+    local procedure Helper3()
+    begin
+        Page.RunModal(50005);
+    end;
+#endif
+
+    // sol r5-confirm P1-2: a caller marked binding-undecided passes the only persistent
+    // record to `Writer`.
+    procedure Writer(var R: Record "S T")
+    begin
+        R.Insert();
+    end;
+
+    procedure CallW()
+    var
+        L: Record "S T";
+    begin
+        Session.LogMessage('a', 'b');
+        Writer(L);
+    end;
 }
 page 50005 "S B Page"
 {
@@ -3548,4 +3585,81 @@ fn r5_a_tentative_run_is_no_route_to_b() {
     let m = between(&marked, &a, &b);
     assert_undecided(&m, "marked");
     assert!(m.blockers().contains(MARK), "{}", m.raw);
+}
+
+/// sol r5-confirm P1-1: `Cr3` is `Cr2` with the tentative run in the SECOND `#if` arm of
+/// `Helper3` (the first arm is empty, unmarked). The mark is read on every arm, so the commit
+/// between is unknown. Control (no own `Page()`): yes.
+///
+/// Red: "`Walk::marked` reads only the first row of a stable id" gives yes.
+#[test]
+fn r6_a_marked_second_if_arm_is_no_route_to_b() {
+    let t = tempfile::tempdir().unwrap();
+    let marked = s_ws(&t.path().join("m"));
+    let control_src = s_src_without_own_page();
+    let control = write_ws(
+        &t.path().join("c"),
+        "e2660000-0000-4000-8000-0000000003a1",
+        "S266",
+        &[("s.al", control_src.as_str())],
+        "",
+    );
+    let a = format!("s.al:{}", line_of(S_SRC, "S3A"));
+    let b = format!("s.al:{}", line_of(S_SRC, "S2B"));
+    let ca = format!("s.al:{}", line_of(&control_src, "S3A"));
+    let cb = format!("s.al:{}", line_of(&control_src, "S2B"));
+    let between = |ws: &Path, a: &str, b: &str| {
+        prove_with(
+            ws,
+            "S Use::Cr3",
+            "commit-between",
+            &["--after", a, "--before", b],
+        )
+    };
+    assert_decided(&between(&control, &ca, &cb), "yes", "control");
+    let m = between(&marked, &a, &b);
+    assert_undecided(&m, "marked");
+    assert!(m.blockers().contains(MARK), "{}", m.raw);
+}
+
+/// `S_SRC` with `CallW`'s undecided `Session.LogMessage` call removed, so `CallW` is not marked.
+/// (Dropping the own `Session()` instead would not compile: the platform's `LogMessage` takes
+/// more arguments, alc AL0126.)
+fn s_src_callw_unmarked() -> String {
+    let call = "        Session.LogMessage('a', 'b');\n        Writer(L);\n";
+    assert_eq!(
+        S_SRC.matches(call).count(),
+        1,
+        "precondition: one marked call in CallW"
+    );
+    S_SRC.replace(call, "        Writer(L);\n")
+}
+
+/// sol r5-confirm P1-2: `Writer(var R)` writes whatever its caller passes; the only caller,
+/// `CallW`, passes a persistent record but is marked binding-undecided (its `Session.LogMessage`
+/// may be the codeunit's own). A marked caller is no firm frame, so `writes-table` is unknown,
+/// the write staying caller-dependent. Control (`CallW` without that call, unmarked): yes.
+///
+/// Red: "the caller climb admits a marked caller" gives yes.
+#[test]
+fn r6_a_marked_caller_is_no_writes_table_witness() {
+    let t = tempfile::tempdir().unwrap();
+    let marked = s_ws(&t.path().join("m"));
+    let control_src = s_src_callw_unmarked();
+    let control = write_ws(
+        &t.path().join("c"),
+        "e2660000-0000-4000-8000-0000000003a1",
+        "S266",
+        &[("s.al", control_src.as_str())],
+        "",
+    );
+    let q = "writes-table:S T";
+    assert_decided(&prove(&control, "S Use::Writer", q), "yes", "control");
+    let m = prove(&marked, "S Use::Writer", q);
+    assert_eq!(m.answer(), "unknown", "marked: {}", m.raw);
+    assert!(
+        m.blockers().contains("temp-state-depends-on-caller"),
+        "{}",
+        m.raw
+    );
 }

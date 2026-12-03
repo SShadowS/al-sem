@@ -2076,12 +2076,19 @@ impl Visitor<'_, '_> {
         }
         let g = self.cx.g;
         // A background-start entry is the started codeunit's object node: its
-        // place is the first start site into it (the call, in the starter).
+        // place is the first start site into it (the call, in the starter) that
+        // `Index::firm_background` admits, a start from an unmarked routine
+        // (ENG-266, sol r5-confirm P3: never the rejected, marked start).
         let start = (kind == "background-start")
             .then(|| {
                 g.sites_into(s.node).iter().find_map(|&x| {
                     let st = g.sites()[x as usize];
-                    (st.boundary == Boundary::Background)
+                    let firm = !self
+                        .ix
+                        .rows_of(g, st.from)
+                        .iter()
+                        .any(|r| r.binding_undecided());
+                    (st.boundary == Boundary::Background && firm)
                         .then(|| st.anchor.map(|a| anchor_place(g, st.from, &a)))
                         .flatten()
                 })

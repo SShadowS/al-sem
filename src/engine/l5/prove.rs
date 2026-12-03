@@ -1288,6 +1288,11 @@ pub(crate) fn resolve_caller_dependent_writes(
             callers_of.entry(to).or_default().push(e.from.as_str());
         }
     }
+    // ENG-266 (sol r5-confirm P1-2): a caller marked binding-undecided is no firm frame. Its
+    // call may sit behind a guard an undecided call decides (a declared procedure named like a
+    // platform method that always returns false), so it is neither a witness nor climbed
+    // through; the write stays caller-dependent, a `temp-state-depends-on-caller` blocker.
+    let marked = crate::program::model::workspace::marked_routine_ids(routines);
     let mut out = HashMap::new();
     for (i, eff) in entry.effects.iter().enumerate() {
         if !(is_table_write(eff, table) && writes_caller_dependent(eff)) {
@@ -1299,7 +1304,7 @@ pub(crate) fn resolve_caller_dependent_writes(
             let mut next = Vec::new();
             for callee in frontier {
                 for &caller in callers_of.get(callee).into_iter().flatten() {
-                    if !visited.insert(caller) {
+                    if !visited.insert(caller) || marked.contains(caller) {
                         continue;
                     }
                     let Some(&(stable, name)) = stable_of.get(caller) else {
