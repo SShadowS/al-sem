@@ -511,9 +511,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   diagnostic list (`strict_stops`): no workspace can carry an error-severity workspace
   diagnostic beside a model any more.
 - No golden moves: no test workspace and no CDO file declares one object twice. On CDO,
-  `cdo-before-after 28c85b745..2366e52f8` moved nothing: 2,138 findings at `--scope primary`
-  and 31,244 at `--scope all` on both sides, every fingerprint kept, unknown 0. The pre-submit
-  CDO subset (`harness,l4,output`) passed.
+  `cdo-before-after` against master moved nothing (the first head and the reviewed head alike):
+  2,138 findings at `--scope primary` and 31,244 at `--scope all` on both sides, every
+  fingerprint kept, unknown 0.
 
 ## [3.1.0] - 2026-12-02
 
