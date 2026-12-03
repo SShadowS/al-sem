@@ -6095,12 +6095,14 @@ fn speed_a_rounds_row_judged_on_instructions_adds_no_round() {
 ///    the raw wall (and CPU) over the limit, wall x clock and CPU x clock x1.14:
 ///    PASS, both said.
 ///
-/// Proofs (planned, to be run): `round_cpu` always the raw CPU -> 1 FAILs on CPU
-/// x1.22 and 5 runs a third round (red); `round_cpu` ignoring the trust rule ->
-/// 3 and 4 read CPU x clock (red); the straddle test on the raw CPU -> 5 runs a
-/// third round (red); CPU divided by the clock in place of times -> 1 FAILs
-/// (red); the rounds' raw wall kept (`round_cpu(row, "wall")` the raw wall) ->
-/// 6 FAILs on wall x1.31 (red).
+/// Proofs (2026-12-03), each break alone by Edit, red, restored, green:
+/// `round_cpu` always the raw one (CPU and wall) -> 1 FAILs on CPU x1.22, 2 not
+/// on CPU x clock, 5 runs a third round, 6 FAILs (red); the rounds' raw wall
+/// kept (`round_cpu` normalising the CPU only) -> 6 alone, "FAIL: round-total:
+/// wall time x1.31 (limit 1.3)" (red); `round_cpu` ignoring the trust rule -> 4
+/// PASSes on CPU x clock x1.07 with a partial count, 3 reads "CPU x clock x1.30"
+/// (red); the straddle test on the raw CPU -> 5 runs a third round (red); CPU
+/// and wall divided by the clock in place of times -> 1, 2, 5 and 6 (red).
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_a_rounds_cpu_is_judged_times_its_clock() {
