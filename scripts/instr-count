@@ -49,10 +49,12 @@ shift
 perf=${INSTR_COUNT_PERF:-perf}
 # INSTR_COUNT_CORE_CPUS: a test hook, the file that lists the P-cores.
 cpus_file=${INSTR_COUNT_CORE_CPUS:-/sys/devices/cpu_core/cpus}
-# How far the cpu_core counter's running ns may fall short of its enabled ns: cdo-speed's
-# COUNT_SKEW_NS (TLS-143, measured with every thread present before the count).
-# shortcut: not yet measured on a command that starts its threads inside the count (alsem);
-# set it from the recorded real run once perf is cleared again (TLS-196).
+# How far the cpu_core counter's running ns may fall short of its enabled ns. ⟨TLS-196⟩
+# Measured through this script on server1 (perf 7.0.14, 2026-12-03,
+# /work/.al-sem/tools-notes/tls187/real-run/): the gap was 0 ns in all 6 counts, a fixed
+# loop 3 times and an `alsem analyze` 3 times (a command that starts inside the count).
+# Pinned to one core type, a whole count has running = enabled; the 100 us kept here is
+# cdo-speed's COUNT_SKEW_NS (TLS-143: 11x the 8948 ns the PMUs' clocks were seen apart).
 skew_ns=100000
 
 # ⟨TLS-187, perf on hold 2026-12-02⟩ The counting method is two lines in the script: the
@@ -138,7 +140,9 @@ while read -r e count running vcount enabled vrunning seen; do
     # a PMU the task never ran on is enabled for the run with running 0, so `<not counted>`
     # at 0.00 %: the healthy reading for a P-core-pinned command. Enabled 0 (`<not counted>`
     # at 100.00 %), or no -v line, is a pinned group that never got its counter: no count.
-    # TLS-196's real run confirms how perf 7.0 prints this event for a pinned command.
+    # ⟨TLS-196⟩ Confirmed with perf 7.0.14: in all 6 pinned counts cpu_atom printed a -v line
+    # `0 <enabled> 0` with enabled > 0 and the row `<not counted>` at 0.00 %; an inner
+    # `taskset -c 12` counted on cpu_atom and was refused as E-core work.
     [[ "$count" == "<not_counted>" ]] && count=0
     [[ "$count" =~ ^[0-9]+$ ]] || refuse "$e reads ${count//_/ }"
     ((count == 0)) || refuse "work ran on an E-core: $e counted $count (the command, or something it ran, left the pin)"
