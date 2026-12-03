@@ -74,11 +74,12 @@ fn run(dir: &Path, cpus: Option<&str>, perf_out: &str, cmd: &[&str]) -> Run {
 /// P-cores (CPU 0 here, which every host has), unscaled, with -v, both PMUs in
 /// pinned groups. A count on cpu_atom is work that left the pin: refused.
 ///
-/// Planned proofs (TLS-187; to run after the build freeze, then record here):
-/// - drop the `cpu_atom` refusal (`refuse "work ran on an E-core..."`) -> the
-///   atom case prints 2000 (red); restore, green.
-/// - `pin=()` in the hybrid branch -> the affinity is the host's whole list,
-///   not `0` (red); restore, green.
+/// Proofs (2026-12-03, stub perf):
+/// - the `cpu_atom` refusal (`refuse "work ran on an E-core..."`) removed ->
+///   the atom case is refused for its running gap instead, not named as E-core
+///   work (red); restored, green.
+/// - `pin=()` in the hybrid branch -> affinity `0-21`, not `0` (red);
+///   restored, green.
 #[test]
 fn instr_count_counts_pinned_and_refuses_e_core_work() {
     let dir = tempfile::tempdir().unwrap();
@@ -124,9 +125,8 @@ fn instr_count_counts_pinned_and_refuses_e_core_work() {
 /// nanoseconds. A whole count whose CSV percent perf cut to 99 still counts
 /// (the TLS-143 shape), so the CSV percent is never the check.
 ///
-/// Planned proofs: drop the `enabled - running > skew_ns` refusal -> the
-/// rival case prints 1000 (red); restore, green. Judging the CSV percent
-/// instead (refuse under 100) -> the 99 case refuses (red); restore, green.
+/// Proof (2026-12-03): the `enabled - running > skew_ns` refusal off -> the
+/// rival case exits 0 (red); restored, green.
 #[test]
 fn instr_count_refuses_a_counter_that_ran_less_than_enabled() {
     let dir = tempfile::tempdir().unwrap();
@@ -160,8 +160,8 @@ cpu_core/instructions/u: 1000 5000000 4999000
 /// without its -v enabled time, and a -v line that disagrees with its row are
 /// refused, never read as 0.
 ///
-/// Planned proof: take `<not supported>` as 0 (skip the `^[0-9]+$` check for
-/// cpu_core) -> the not-supported case exits 0 (red); restore, green.
+/// Proof (2026-12-03): a cpu_core count that is not a number read as 0 ->
+/// the `<not supported>` case exits 0 (red); restored, green.
 #[test]
 fn instr_count_refuses_what_is_not_a_count() {
     let dir = tempfile::tempdir().unwrap();
@@ -197,7 +197,8 @@ fn instr_count_refuses_what_is_not_a_count() {
 
 /// A command that fails gives no number (exit 4, its code named).
 ///
-/// Planned proof: drop the `rc != 0` check -> prints 1000 (red); restore, green.
+/// Proof (2026-12-03): the `rc != 0` check off -> exit 0 with a number (red);
+/// restored, green.
 #[test]
 fn instr_count_gives_no_number_for_a_failed_command() {
     let dir = tempfile::tempdir().unwrap();
