@@ -519,7 +519,10 @@ CLOCK_DECISION_QUESTION = "q-20261128T044232-d365aaec"
 # and x1.22 with instructions x1.0000, the clock x0.63-x1.38 round by round
 # while its median (x0.89) stayed inside CLOCK_BAND. A row with untrusted
 # counts keeps its raw CPU and says why; a CLOCK row judged on instructions
-# is unchanged. The rounds' wall stays raw.
+# is unchanged. The rounds' wall the same way, as wall x clock (owner decision
+# q-20261203T153653-d19d5502): their calls run on about one thread, so their
+# wall follows the clock as their CPU does (that run: round total wall x0.71-
+# x1.75 by round, median x1.256 against 1.3).
 ROUND_CLOCK_QUESTION = "q-20261203T144905-caa90f45"
 # How a metric is named in the verdict's texts (the trigger, HOST UNSTABLE).
 METRIC_TEXT = {"clock_wall": "wall x clock"}
@@ -578,16 +581,18 @@ def cpu_decided(row):
     return bool(cj and cj["judged"])
 
 
-def round_cpu(row):
-    """⟨TLS-219⟩ The CPU a rounds row's limit judges, and why it is the raw CPU:
-    (row["clock_cpu"], None) when its counts can be trusted (`counts_untrusted`):
-    CPU x clock per pair, the user-cycles ratio, so a clock that swings between
-    rounds moves nothing and a memory stall (more cycles) still shows; else
-    (row["cpu"], the reason)."""
+def round_cpu(row, m="cpu"):
+    """⟨TLS-219⟩ The CPU (or with `m` "wall", the wall) a rounds row's limit
+    judges, and why it is the raw one: (row["clock_" + m], None) when its counts
+    can be trusted (`counts_untrusted`): per pair times the clock ratio (CPU x
+    clock is the user-cycles ratio), so a clock that swings between rounds moves
+    nothing and a memory stall (more cycles) still shows; else (row[m], the
+    reason). The rounds' calls run on about one thread, so their wall follows
+    the clock as their CPU does."""
     why = counts_untrusted(row)
-    if why is None and "clock_cpu" in row:
-        return row["clock_cpu"], None
-    return row["cpu"], why
+    if why is None and "clock_" + m in row:
+        return row["clock_" + m], None
+    return row[m], why
 
 
 def judged_as(decided):
@@ -2058,9 +2063,12 @@ def judge(records):
         # ⟨TLS-219⟩ CPU x clock per pair (the user-cycles ratio): how a rounds row
         # with counts it can trust has its CPU judged (`round_cpu`). A warm-up
         # row drops it (`judge_warm`).
+        # (TLS-219, owner decision q-20261203T153653-d19d5502: the wall too; a
+        # warm-up row's `clock_wall` is `judge_warm`'s geometric mean.)
         if "clock" in row:
-            ratios = [c * k for c, k in zip(row["cpu"]["ratios"], row["clock"]["ratios"])]
-            row["clock_cpu"] = dict(ratio=statistics.median(ratios), ratios=ratios)
+            for m in ("cpu", "wall"):
+                ratios = [c * k for c, k in zip(row[m]["ratios"], row["clock"]["ratios"])]
+                row["clock_" + m] = dict(ratio=statistics.median(ratios), ratios=ratios)
         row["judged"] = row["cpu"]["base"] >= MIN_SECONDS
         rows.append(row)
         # Undecided: the rounds disagree about the verdict (some ratios over
@@ -2070,10 +2078,11 @@ def judge(records):
         # judged on its instructions: the verdict judges neither its CPU nor its
         # wall, so they add no round. (A rounds row is finished here; on a
         # warm-up row `warm` is not set yet, but `judge_warm` drops `noisy`.)
-        # ⟨TLS-219⟩ The CPU the verdict judges: CPU x clock where trusted.
+        # ⟨TLS-219⟩ The CPU and wall the verdict judges: x clock where trusted.
         if row["judged"] and not cpu_decided(row) and any(
                 min(d["ratios"]) <= lim < max(d["ratios"])
-                for d, lim in ((round_cpu(row)[0], CPU_LIMIT), (row["wall"], WALL_LIMIT))):
+                for d, lim in ((round_cpu(row)[0], CPU_LIMIT),
+                               (round_cpu(row, "wall")[0], WALL_LIMIT))):
             noisy.append(cid)
     return rows, noisy
 
@@ -2482,21 +2491,21 @@ def main():
             continue
         if decided:
             continue
-        # ⟨TLS-219⟩ CPU x clock where the counts can be trusted, both named; else
-        # the raw CPU, saying why.
-        rc, raw_why = round_cpu(row)
-        if rc is not c:
-            if c["ratio"] > CPU_LIMIT and rc["ratio"] <= CPU_LIMIT:
-                cpu_by_clock.append(f"{row['call']}: CPU x{c['ratio']:.2f} judged as CPU x clock "
-                                    f"x{rc['ratio']:.2f}")
-            if rc["ratio"] > CPU_LIMIT:
-                failed.append(f"{row['call']}: CPU x clock x{rc['ratio']:.2f} (CPU time "
-                              f"x{c['ratio']:.2f}; limit {CPU_LIMIT}){why_not}")
-        elif c["ratio"] > CPU_LIMIT:
-            failed.append(f"{row['call']}: CPU time x{c['ratio']:.2f} (limit {CPU_LIMIT}){why_not}"
-                          + (f" (not CPU x clock: {raw_why})" if raw_why and not why_not else ""))
-        if w["ratio"] > WALL_LIMIT:
-            failed.append(f"{row['call']}: wall time x{w['ratio']:.2f} (limit {WALL_LIMIT}){why_not}")
+        # ⟨TLS-219⟩ CPU (and wall) x clock where the counts can be trusted, both
+        # named; else the raw one, saying why.
+        for m, raw, lim, name in (("cpu", c, CPU_LIMIT, "CPU"), ("wall", w, WALL_LIMIT, "wall")):
+            rc, raw_why = round_cpu(row, m)
+            if rc is not raw:
+                if raw["ratio"] > lim and rc["ratio"] <= lim:
+                    cpu_by_clock.append(f"{row['call']}: {name} x{raw['ratio']:.2f} judged as "
+                                        f"{name} x clock x{rc['ratio']:.2f}")
+                if rc["ratio"] > lim:
+                    failed.append(f"{row['call']}: {name} x clock x{rc['ratio']:.2f} ({name} time "
+                                  f"x{raw['ratio']:.2f}; limit {lim}){why_not}")
+            elif raw["ratio"] > lim:
+                failed.append(f"{row['call']}: {name} time x{raw['ratio']:.2f} (limit {lim})"
+                              f"{why_not}" + (f" (not {name} x clock: {raw_why})"
+                                              if raw_why and not why_not else ""))
     mem_ratio = peaks["head"] / peaks["base"] if peaks["base"] else 9.9
     log(f"  {'peak memory':<14} {peaks['base']:.0f} -> {peaks['head']:.0f} MiB x{mem_ratio:.3f}"
         " (every server process's VmHWM, summed)")

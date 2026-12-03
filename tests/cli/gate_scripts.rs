@@ -6090,6 +6090,10 @@ fn speed_a_rounds_row_judged_on_instructions_adds_no_round() {
 ///    median x0.92: no CLOCK label), cycles per instruction x1.12 in both (CPU
 ///    x clock x1.12): the raw CPU is across 1.2 (median x1.22, a FAIL), the wall
 ///    under 1.3 either way: no extra round (two rounds, at most three), PASS.
+/// 6. The wall (owner decision q-20261203T153653-d19d5502): CPU and wall x1.31
+///    at clock x0.870 with cycles per instruction x1.14, both inside the bands:
+///    the raw wall (and CPU) over the limit, wall x clock and CPU x clock x1.14:
+///    PASS, both said.
 ///
 /// Proofs (planned, to be run): `round_cpu` always the raw CPU -> 1 FAILs on CPU
 /// x1.22 and 5 runs a third round (red); `round_cpu` ignoring the trust rule ->
@@ -6117,7 +6121,7 @@ fn speed_a_rounds_cpu_is_judged_times_its_clock() {
     const FIVE: &[&str] = &["--rounds", "5", "--max-rounds", "5"];
     const TWO: &[&str] = &["--rounds", "2", "--max-rounds", "3"];
     const SANITY: &str = "1.2099:1.0656,1.1233:1.0861,0.7244:0.9820,0.8960:0.9637,1.5898:1.0834";
-    let cases: [(&[&str], &[(&str, &str)]); 5] = [
+    let cases: [(&[&str], &[(&str, &str)]); 6] = [
         (FIVE, &[("STUB_ROUND_HEAD", SANITY)]),
         (
             TWO,
@@ -6132,6 +6136,10 @@ fn speed_a_rounds_cpu_is_judged_times_its_clock() {
             &[("STUB_ROUND_HEAD", SANITY), ("STUB_PARTIAL_CALL", "9")],
         ),
         (TWO, &[("STUB_ROUND_HEAD", "1.03:1.12,1.15:1.12,1.15:1.12")]),
+        (
+            TWO,
+            &[("STUB_ROUND_HEAD", "1.149:1.14,1.149:1.14,1.149:1.14")],
+        ),
     ];
     let results: Vec<_> = std::thread::scope(|s| {
         let runs: Vec<_> = cases
@@ -6202,6 +6210,18 @@ fn speed_a_rounds_cpu_is_judged_times_its_clock() {
     {
         wrong.push(format!(
             "5 CPU across the limit but CPU x clock steady: an extra round, or not a PASS: {text}"
+        ));
+    }
+
+    let (code, text) = &results[5];
+    let v = speed_verdict(text);
+    if !(*code == Some(0)
+        && v.contains("round-total: CPU x1.31 judged as CPU x clock x1.14")
+        && v.contains("round-total: wall x1.31 judged as wall x clock x1.14")
+        && !text.contains("FAIL: round-total"))
+    {
+        wrong.push(format!(
+            "6 wall x1.31 at clock x0.87: not judged as wall x clock: {text}"
         ));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
