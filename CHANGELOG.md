@@ -473,10 +473,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run; their sum counts the work about twice, and ENG-163's figures were quoted that way (see
   Fixed below). The helper pins the command to the P-cores (the list
   from `/sys/devices/cpu_core/cpus`), counts both PMUs unscaled (`--no-scale`) and reads
-  perf's exact nanoseconds (`-v`). It refuses work that ran on an E-core, a `cpu_core`
-  counter that ran more than 100 us less than it was enabled (another perf user took it), a
-  `<not counted>` `cpu_core` or `<not supported>` event, and a missing event; a failed
-  command gives no number (exit 4). It says on stderr how it counted ("pinned to 0-11,
+  perf's exact nanoseconds (`-v`). It refuses work that ran on an E-core (read first, so it is
+  named even when `cpu_core` also ran short), a `cpu_core` counter that ran more than 100 us
+  less than it was enabled (another perf user took it), a `<not counted>` `cpu_core` (for
+  `cpu_atom` it is the healthy reading: the pinned command never ran there) or
+  `<not supported>` event, a missing event, a `-v` line that disagrees with its row, and an event printed
+  twice; a P-core list that is not a CPU list is a usage error (exit 2), and a failed command
+  gives no number (exit 4; a signal death reads as perf's byte, SIGKILL as 119). It says on stderr how it counted ("pinned to 0-11,
   cpu_core+cpu_atom, unscaled"), so a quoted figure carries its method. A CPU that is not
   hybrid gets one unpinned event with the same checks. `scripts/perf-probe` now points to it
   on a hybrid CPU.
@@ -487,13 +490,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Not yet measured with the real perf (perf counting is on hold on server1): the helper's
   100 us allowance comes from cdo-speed (TLS-143, every thread present before the count); a
   command that starts its threads inside the count, as `alsem` does, is to be measured and the
-  allowance set from it.
-- Tests: `tests/cli/instr_count.rs`, five tests on a stub perf (`INSTR_COUNT_PERF`); none runs
-  the real perf. Discrimination proofs (2026-12-03), each broken, red, restored, green: the
-  E-core refusal removed (the atom case is then refused only for its running gap, not named);
-  the P-core pin removed (affinity `0-21`, not `0`); the running-versus-enabled refusal off
-  (a rival-held count exits 0); a non-number `cpu_core` count read as 0 (`<not supported>`
-  exits 0); the command's exit code ignored (a failed command prints a number).
+  allowance set from it. The recorded real run is its own card:
+  `/work/.al-sem/tools-notes/TLS-187-followup-real-run.md`.
+- The pinned groups (`:D`) and the `cpu_atom` event are under suspicion for server1's 12-02
+  crashes; switching to "P-cores only, no pinned groups, no cpu_atom" is two lines in the
+  script, and its comment lists what else must change with them (this entry, the help text,
+  the tests).
+- Tests: `tests/cli/instr_count.rs`, eight tests on a stub perf (`INSTR_COUNT_PERF`), pinned
+  to the first CPU the test may use; none runs the real perf. Discrimination proofs, one per
+  guard, are in each test's doc, with logs in `/work/.al-sem/tools-notes/tls187/proofs/`.
 
 ### Fixed (TLS-187: ENG-163's instruction figures in 3.1.0 were about twice the work)
 
@@ -3566,7 +3571,8 @@ landing (the first run on each workspace is a cold build of both).
   build x1.0061, warm-tests x1.0112, round total x0.9989 (the first version: x1.053 and
   x1.089). The declaring commands pay for the pass, which parses every source file again
   (one-shot, IR cache off, single runs):
-  Corrected in Unreleased (TLS-187).
+  Corrected in Unreleased (TLS-187): every instruction figure below (both tables and the
+  paragraph after them) is a scaled sum over two core types, about 2x the work.
 
   | | base 28bd647ee | first version e8766a2be | now 732eed3db | now / first |
   |---|---|---|---|---|

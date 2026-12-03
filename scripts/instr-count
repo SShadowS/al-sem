@@ -18,13 +18,17 @@
 #       hybrid "one PMU, unpinned, unscaled".
 #       Exit 0: counted. 2: usage, or no P-core list readable as one. 3: refused, the
 #       count is not exact (the reason is printed, no number): work ran on an E-core,
-#       the counter ran less than it was enabled (a rival perf user took it), an event
-#       <not counted> (cpu_core) or <not supported>, or missing from perf's output.
+#       the counter ran less than it was enabled (a rival perf user took it, or work left
+#       the pin), an event <not counted> (cpu_core; for cpu_atom it is the healthy
+#       reading) or <not supported>, or missing from perf's output.
 #       4: <cmd> exited non-zero (its code is printed, no number).
 #   scripts/instr-count --help
 #
 # Wall seconds under the pin are not comparable with unpinned runs (a multi-threaded engine
 # gets 12 cores); instruction counts do not depend on that.
+# A command killed by a signal: perf returns -(128 + signal) as a byte, so SIGKILL (an
+# out-of-memory kill) reads "exited 119", not 137. A perf older than that rule returned 0 for
+# a signal death, and this would print a count for a killed command (server1: perf 7.0.14).
 #
 # test-hooks: INSTR_COUNT_PERF INSTR_COUNT_CORE_CPUS
 set -euo pipefail
@@ -46,15 +50,22 @@ cpus_file=${INSTR_COUNT_CORE_CPUS:-/sys/devices/cpu_core/cpus}
 # How far the cpu_core counter's running ns may fall short of its enabled ns: cdo-speed's
 # COUNT_SKEW_NS (TLS-143, measured with every thread present before the count).
 # shortcut: not yet measured on a command that starts its threads inside the count (alsem);
-# set it from the design's recorded run once perf is cleared again.
+# set it from the recorded real run once perf is cleared again
+# (/work/.al-sem/tools-notes/TLS-187-followup-real-run.md).
 skew_ns=100000
 
-# ⟨TLS-187, perf on hold 2026-12-02⟩ The counting method is these two lines only: the
-# events, and the group modifier. `:D` pins each event's group (never time-sliced; it fails
-# outright when another pinned user holds the counter). Pinned hybrid groups on server1 are
-# under suspicion for the 12-02 host crashes. For "P-cores only, no pinned groups, no
-# cpu_atom": events=(cpu_core/instructions/u) and group_mod=""; the running-vs-enabled
-# refusal then catches a time-sliced count, but work escaping the pin is no longer seen.
+# ⟨TLS-187, perf on hold 2026-12-02⟩ The counting method is two lines in the script: the
+# hybrid `events=(...)` below and `group_mod=":D"`. `:D` pins each event's group (never
+# time-sliced; it fails outright when another pinned user holds the counter). Pinned hybrid
+# groups on server1 are under suspicion for the 12-02 host crashes. For "P-cores only, no
+# pinned groups, no cpu_atom": events=(cpu_core/instructions/u) and group_mod=""; the args,
+# the method line and the parse follow by themselves. The running-vs-enabled refusal then
+# catches a time-sliced count and work that left the pin (its message names both), but
+# E-core work is no longer named as such. The same switch must also edit, by hand: this
+# header and its help text (lines 4-23: "cpu_core+cpu_atom", "work ran on an E-core"), the
+# CHANGELOG's Unreleased TLS-187 entry, and tests/cli/instr_count.rs (the argv asserts for
+# both `{...}:D` groups and the fallback's `{instructions:u}:D`, the method line, and every
+# stub output carrying a cpu_atom row).
 if [[ -r "$cpus_file" ]]; then
     cpus=$(<"$cpus_file")
     if ! [[ "$cpus" =~ ^[0-9]+([,-][0-9]+)*$ ]]; then
@@ -118,17 +129,21 @@ if ((rc != 0)); then
     exit 4
 fi
 
+# cpu_atom first: E-core work also leaves cpu_core running less than enabled (an event is
+# enabled while its task runs on either core type), and that refusal would name a rival perf.
+while read -r e count running vcount enabled vrunning seen; do
+    [[ "$e" == cpu_atom/* ]] || continue
+    # `<not counted>` (or 0) is the expected reading, whatever its enabled time or -v line:
+    # the pinned command never ran there, so the event was never scheduled (design r2).
+    [[ "$count" == "<not_counted>" ]] && count=0
+    [[ "$count" =~ ^[0-9]+$ ]] || refuse "$e reads ${count//_/ }"
+    ((count == 0)) || refuse "work ran on an E-core: $e counted $count (the command, or something it ran, left the pin)"
+done <<<"$parsed"
+
 total=0
 while read -r e count running vcount enabled vrunning seen; do
+    [[ "$e" == cpu_atom/* ]] && continue
     [[ "$count" == "<not_counted>" ]] && count=nc
-    case "$e" in
-    cpu_atom/*)
-        # The expected reading: the pinned command never ran on an E-core.
-        [[ "$count" == nc || "$count" == 0 ]] && continue
-        [[ "$count" =~ ^[0-9]+$ ]] || refuse "$e reads ${count//_/ }"
-        refuse "work ran on an E-core: $e counted $count (the command, or something it ran, left the pin)"
-        ;;
-    esac
     [[ "$count" == nc ]] && refuse "$e was <not counted> (another pinned perf user holds the counter, or the command never ran)"
     [[ "$count" =~ ^[0-9]+$ ]] || refuse "$e reads ${count//_/ }"
     ((seen <= 2)) || refuse "perf printed $e more than once"
@@ -136,7 +151,7 @@ while read -r e count running vcount enabled vrunning seen; do
     [[ "$vcount" == "$count" && "$vrunning" == "$running" ]] ||
         refuse "perf's -v line for $e ($vcount, running $vrunning ns) disagrees with its row ($count, $running ns)"
     if ((enabled - running > skew_ns)); then
-        refuse "$e ran $((enabled - running)) ns less than it was enabled ($running of $enabled ns): another perf user took the counter part of the time"
+        refuse "$e ran $((enabled - running)) ns less than it was enabled ($running of $enabled ns): another perf user took the counter part of the time, or the command ran part of the time on an E-core"
     fi
     total=$((total + count))
 done <<<"$parsed"
