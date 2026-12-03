@@ -1,0 +1,10 @@
+Codeunit "RD Send"::Send @ src/Send.al:28
+  dropped           OnBeforeSend  (Codeunit "RD Events")
+  dropped           OnLegacySend  (Codeunit "RD Events") (publisher removed)
+
+Codeunit "RD Send"::Print @ src/Send.al:37
+  no change: raises the same 1 event
+
+Page "RD Doc Card".action(SendDoc)::OnAction @ src/Send.al:68
+  dropped           OnBeforeSend  (Codeunit "RD Events")
+  dropped           OnLegacySend  (Codeunit "RD Events") (publisher removed)

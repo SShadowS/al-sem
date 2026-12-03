@@ -30,6 +30,7 @@
 2 src/engine/gate/diff/cli.rs
 2 src/engine/gate/diff/passes.rs
 1 src/engine/gate/diff/preflight.rs
+2 src/engine/gate/diff/raises.rs
 1 src/engine/ids.rs
 2 src/engine/impact/base.rs
 2 src/engine/impact/delta.rs

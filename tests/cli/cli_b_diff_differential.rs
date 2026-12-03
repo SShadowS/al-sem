@@ -239,6 +239,7 @@ fn diff_strict_coverage_json_and_exit_byte_match() {
         strict: false,
         deterministic: true,
         driver_version: VERSION_OVERRIDE,
+        raise: None,
     });
     assert_eq!(strict_outcome.exit_code, 1, "strict CLI exit must be 1");
     check_or_regen_bytes(
@@ -273,6 +274,7 @@ fn diff_strict_coverage_json_and_exit_byte_match() {
         strict: false,
         deterministic: true,
         driver_version: VERSION_OVERRIDE,
+        raise: None,
     });
     assert_eq!(
         failon_outcome.exit_code, 1,
@@ -310,6 +312,7 @@ fn diff_strict_exit_via_cli_orchestrator() {
         strict: false,
         deterministic: true,
         driver_version: VERSION_OVERRIDE,
+        raise: None,
     });
     assert_eq!(outcome.exit_code, 1, "strict CLI exit must be 1");
     assert!(outcome.error_message.is_none());
@@ -326,6 +329,7 @@ fn diff_strict_exit_via_cli_orchestrator() {
         strict: false,
         deterministic: true,
         driver_version: VERSION_OVERRIDE,
+        raise: None,
     });
     assert_eq!(outcome.exit_code, 1, "fail-on medium CLI exit must be 1");
 }
@@ -349,6 +353,7 @@ fn diff_app_input_rejected() {
         strict: false,
         deterministic: true,
         driver_version: VERSION_OVERRIDE,
+        raise: None,
     });
     let _ = std::fs::remove_file(&tmp);
     assert_eq!(outcome.exit_code, 2, "app input → CONFIG_ERROR exit 2");
@@ -381,6 +386,7 @@ fn diff_ws_mode_stderr_note_byte_match() {
         strict: false,
         deterministic: true,
         driver_version: VERSION_OVERRIDE,
+        raise: None,
     });
 
     // stderr golden has a trailing newline; our stderr_lines join with newline + the

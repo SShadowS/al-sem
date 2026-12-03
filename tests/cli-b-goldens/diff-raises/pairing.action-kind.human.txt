@@ -1,0 +1,7 @@
+Page "RD Doc Card".action(SetHandled)::OnAction @ src/Send.al:82
+  entry-added       not on the old side; if it moved, pair it: --entry '<old selector>=Page "RD Doc Card".action(SetHandled)::OnAction'
+  raised-now        OnHandled  (Codeunit "RD Events")
+
+Page "RD Doc Card".action(SetToHandled)::OnAction @ src/Send.al:90
+  entry-removed     not on the new side; if it moved, pair it: --entry 'Page "RD Doc Card".action(SetToHandled)::OnAction=<new selector>'
+  raised-before     OnHandled  (Codeunit "RD Events")

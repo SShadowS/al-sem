@@ -1,0 +1,330 @@
+{
+  "alsemVersion": "raise-v1",
+  "deterministic": true,
+  "diagnostics": [],
+  "generatedAt": "1970-01-01T00:00:00Z",
+  "kind": "diff-raises",
+  "payload": {
+    "analysisUniverse": "single-app",
+    "dependencyEventsCountedByFailOn": true,
+    "diagnostics": [],
+    "entries": [
+      {
+        "coverage": {
+          "new": {
+            "holes": [
+              "NoSuchProc in SendB (unresolved-receiver-type)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "unresolved-call"
+            ],
+            "status": "partial"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:54",
+          "display": "Codeunit \"RD Send\"::SendB",
+          "selector": "SendB",
+          "stableId": "25300000-0000-4000-8000-000000000003:Codeunit:50202#cad7cbdd420d3806d4f484fd86b67c8af16a6fba6790c5ee0d9268e209e27d45"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000003/Codeunit/50200/event/onbeforesend",
+            "eventName": "OnBeforeSend",
+            "findingId": "bd30757abe4f0d40",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "severity": "info",
+            "state": "became-unknown"
+          },
+          {
+            "severity": "info",
+            "sides": "new",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [
+              "V.Foo in SendF (dynamic-target)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "dynamic-dispatch"
+            ],
+            "status": "partial"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:60",
+          "display": "Codeunit \"RD Send\"::SendF",
+          "selector": "SendF",
+          "stableId": "25300000-0000-4000-8000-000000000003:Codeunit:50202#748588535b701f8244f2020bbe1013e93bd4e7712f538678c4f5328cfc192294"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000003/Codeunit/50200/event/onbeforesend",
+            "eventName": "OnBeforeSend",
+            "findingId": "8c172ffe89e09f6e",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "severity": "info",
+            "state": "became-unknown"
+          },
+          {
+            "severity": "info",
+            "sides": "new",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [
+              "Codeunit.Run(<dynamic>) in SendD (dynamic-target)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "dynamic-dispatch",
+              "object-run-unresolved"
+            ],
+            "status": "partial"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:65",
+          "display": "Codeunit \"RD Send\"::SendD",
+          "selector": "SendD",
+          "stableId": "25300000-0000-4000-8000-000000000003:Codeunit:50202#09e430e6dc9886cdfb00f0f8d2f478e3f1a45c575c7cae58e8c4618954c720a0"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000003/Codeunit/50200/event/onbeforesend",
+            "eventName": "OnBeforeSend",
+            "findingId": "35757471a157310c",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "severity": "info",
+            "state": "became-unknown"
+          },
+          {
+            "severity": "info",
+            "sides": "new",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [
+              "I.Go in SendE (polymorphic)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "interface-open-world"
+            ],
+            "status": "partial"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:70",
+          "display": "Codeunit \"RD Send\"::SendE",
+          "selector": "SendE",
+          "stableId": "25300000-0000-4000-8000-000000000003:Codeunit:50202#bee9a68d6868d3be1f801eea4600de233701dcca1f9d39e3d621ed9f756fcec2"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000003/Codeunit/50200/event/onbeforesend",
+            "eventName": "OnBeforeSend",
+            "findingId": "0a65a8db5563a36b",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "severity": "info",
+            "state": "became-unknown"
+          },
+          {
+            "severity": "info",
+            "sides": "new",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [
+              "Missing.DoIt in SendC (external)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "external-target"
+            ],
+            "status": "partial"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:75",
+          "display": "Codeunit \"RD Send\"::SendC",
+          "selector": "SendC",
+          "stableId": "25300000-0000-4000-8000-000000000003:Codeunit:50202#3a7a69b63637d1069c639f458298873f79e7e5b03b38f8c642c69d0e5c5c5bdb"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000003/Codeunit/50200/event/onbeforesend",
+            "eventName": "OnBeforeSend",
+            "findingId": "8de55ead58d42610",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "severity": "info",
+            "state": "became-unknown"
+          },
+          {
+            "severity": "info",
+            "sides": "new",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [
+              "SendG: record operation on an unknown table"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "record-table-unresolved"
+            ],
+            "status": "partial"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:82",
+          "display": "Codeunit \"RD Send\"::SendG",
+          "selector": "SendG",
+          "stableId": "25300000-0000-4000-8000-000000000003:Codeunit:50202#863f2b3f637c7b5745c5c31fa6c01bec145061ddcebb02cc05cd1b292c9d4d2d"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000003/Codeunit/50200/event/onbeforesend",
+            "eventName": "OnBeforeSend",
+            "findingId": "1b22315252205a47",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "severity": "info",
+            "state": "became-unknown"
+          },
+          {
+            "severity": "info",
+            "sides": "new",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [
+              "NoSuchDeep in Deep (unresolved-receiver-type)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "unresolved-call"
+            ],
+            "status": "partial"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:90",
+          "display": "Codeunit \"RD Send\"::SendH",
+          "selector": "SendH",
+          "stableId": "25300000-0000-4000-8000-000000000003:Codeunit:50202#749cf823119373a12e9f97050d3d08f3a41e8ad6faa3dd13ec536cde482b02b6"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000003/Codeunit/50200/event/onbeforesend",
+            "eventName": "OnBeforeSend",
+            "findingId": "d0e6c78b60994da7",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "severity": "info",
+            "state": "became-unknown"
+          },
+          {
+            "severity": "info",
+            "sides": "new",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 0
+      }
+    ],
+    "fatal": false,
+    "limits": [
+      "may-raise: literal-argument pruning is not applied, so a raise behind a branch that never runs for this entry point still counts as raised",
+      "reaching a routine that raises an event counts as raising it; a condition inside that routine is not judged",
+      "single-app: a raise that happens only inside dependency code is not seen; the call leaves a hole, so the state is unknown, never 'does not raise'"
+    ]
+  },
+  "schemaVersion": "1.0.0"
+}

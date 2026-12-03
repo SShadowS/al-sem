@@ -87,12 +87,24 @@ fn normalize_anchor_path(p: &str) -> String {
 /// "builtin" (open-world rule), and not a closed interface site (#264: a
 /// known candidate set, not an unresolved call).
 pub(crate) fn is_listed(row: &crate::engine::l5::snapshot::SnapshotCallsiteResolution) -> bool {
-    if row.status == "resolved" || row.status == "builtin" {
+    is_listed_parts(
+        &row.status,
+        row.open_world,
+        row.unresolved_candidates.as_ref().is_none_or(Vec::is_empty),
+    )
+}
+
+/// [`is_listed`] over a row's three fields, for a reader that holds the row
+/// as a deserialized snapshot (`diff`'s raise view, ENG-253).
+pub(crate) fn is_listed_parts(
+    status: &str,
+    open_world: Option<bool>,
+    no_unresolved_candidates: bool,
+) -> bool {
+    if status == "resolved" || status == "builtin" {
         return false;
     }
-    !(row.status == "polymorphic"
-        && row.open_world == Some(false)
-        && row.unresolved_candidates.as_ref().is_none_or(Vec::is_empty))
+    !(status == "polymorphic" && open_world == Some(false) && no_unresolved_candidates)
 }
 
 #[cfg(test)]

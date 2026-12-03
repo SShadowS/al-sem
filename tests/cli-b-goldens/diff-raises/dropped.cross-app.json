@@ -1,0 +1,66 @@
+{
+  "alsemVersion": "raise-v1",
+  "deterministic": true,
+  "diagnostics": [],
+  "generatedAt": "1970-01-01T00:00:00Z",
+  "kind": "diff-raises",
+  "payload": {
+    "analysisUniverse": "cross-app",
+    "dependencyEventsCountedByFailOn": false,
+    "diagnostics": [],
+    "entries": [
+      {
+        "coverage": {
+          "new": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "dependencyEvents": {},
+        "entry": {
+          "anchor": "src/Send.al:28",
+          "display": "Codeunit \"RD Send\"::Send",
+          "selector": "Send",
+          "stableId": "25300000-0000-4000-8000-000000000001:Codeunit:50202#ec153f32bb5f9293a7b8bb94ab67307516c417438d4fad08c3ff504b6922184b"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000001/Codeunit/50200/event/onbeforesend",
+            "eventName": "OnBeforeSend",
+            "findingId": "e097f6b79998d128",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "severity": "medium",
+            "state": "dropped"
+          },
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000001/Codeunit/50200/event/onlegacysend",
+            "eventName": "OnLegacySend",
+            "findingId": "5101c8442370bac4",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "publisherRemoved": true,
+            "severity": "medium",
+            "state": "dropped"
+          }
+        ],
+        "status": "present",
+        "unchanged": 0
+      }
+    ],
+    "fatal": false,
+    "limits": [
+      "may-raise: literal-argument pruning is not applied, so a raise behind a branch that never runs for this entry point still counts as raised",
+      "reaching a routine that raises an event counts as raising it; a condition inside that routine is not judged"
+    ]
+  },
+  "schemaVersion": "1.0.0"
+}

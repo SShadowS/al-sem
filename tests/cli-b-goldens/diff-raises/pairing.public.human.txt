@@ -1,0 +1,19 @@
+Codeunit "RD Helper"::RaiseHandled @ src/Send.al:29
+  no change: raises the same 1 event
+
+Codeunit "RD Helper"::RaiseSend @ src/Send.al:22
+  no change: raises the same 1 event
+
+Codeunit "RD New Home"::Send @ src/Send.al:39
+  entry-added       not on the old side; if it moved, pair it: --entry '<old selector>=Codeunit "RD New Home"::Send'
+  raised-now        OnSend  (Codeunit "RD Events")
+
+Codeunit "RD Old Home"::Send @ src/Send.al:44
+  entry-removed     not on the new side; if it moved, pair it: --entry 'Codeunit "RD Old Home"::Send=<new selector>'
+  raised-before     OnSend  (Codeunit "RD Events")
+
+Codeunit "RD Sig"::GoesInternal @ src/Send.al:61
+  dropped           OnInternal  (Codeunit "RD Events")
+
+Codeunit "RD Sig"::SendSig @ src/Send.al:49
+  no change: raises the same 1 event

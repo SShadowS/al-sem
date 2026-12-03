@@ -1,0 +1,176 @@
+{
+  "alsemVersion": "raise-v1",
+  "deterministic": true,
+  "diagnostics": [],
+  "generatedAt": "1970-01-01T00:00:00Z",
+  "kind": "diff-raises",
+  "payload": {
+    "analysisUniverse": "single-app",
+    "dependencyEventsCountedByFailOn": true,
+    "diagnostics": [],
+    "entries": [
+      {
+        "coverage": {
+          "new": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          },
+          "old": {
+            "holes": [
+              "NoSuchProc in SendK (unresolved-receiver-type)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "unresolved-call"
+            ],
+            "status": "partial"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:26",
+          "display": "Codeunit \"RD Send\"::SendK",
+          "selector": "SendK",
+          "stableId": "25300000-0000-4000-8000-000000000004:Codeunit:50202#3540515affae993f030916a9c87cd746706714a0c00d436a68fec10661714293"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000004/Codeunit/50200/event/ony",
+            "eventName": "OnY",
+            "findingId": "133acfbafd775efe",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "severity": "info",
+            "state": "became-known"
+          },
+          {
+            "severity": "info",
+            "sides": "old",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [
+              "NoSuchProc in SendU (unresolved-receiver-type)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "unresolved-call"
+            ],
+            "status": "partial"
+          },
+          "old": {
+            "holes": [
+              "NoSuchProc in SendU (unresolved-receiver-type)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "unresolved-call"
+            ],
+            "status": "partial"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:33",
+          "display": "Codeunit \"RD Send\"::SendU",
+          "selector": "SendU",
+          "stableId": "25300000-0000-4000-8000-000000000004:Codeunit:50202#f528441ee0bdcc5310190be6addb01e1cd5388f3caafb02076fa019ba2dea383"
+        },
+        "rows": [
+          {
+            "severity": "info",
+            "sides": "both",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 1
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [
+              "Codeunit.Run(<dynamic>) in SendN (dynamic-target)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "dynamic-dispatch",
+              "object-run-unresolved"
+            ],
+            "status": "partial"
+          },
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:41",
+          "display": "Codeunit \"RD Send\"::SendN",
+          "selector": "SendN",
+          "stableId": "25300000-0000-4000-8000-000000000004:Codeunit:50202#4b104adc5c2156587e367afed5977cd21ba7ec98199f06721a00ed6cf738bc3b"
+        },
+        "rows": [
+          {
+            "severity": "info",
+            "sides": "new",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 1
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          },
+          "old": {
+            "holes": [
+              "Codeunit.Run(<dynamic>) in SendR (dynamic-target)"
+            ],
+            "holesTotal": 1,
+            "reasons": [
+              "dynamic-dispatch",
+              "object-run-unresolved"
+            ],
+            "status": "partial"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:49",
+          "display": "Codeunit \"RD Send\"::SendR",
+          "selector": "SendR",
+          "stableId": "25300000-0000-4000-8000-000000000004:Codeunit:50202#d9aea9311abd88afa98ab90627d4c96c1ec25f6c1a529b63797ae4978ca27f8c"
+        },
+        "rows": [
+          {
+            "severity": "info",
+            "sides": "old",
+            "state": "unchanged-unknown"
+          }
+        ],
+        "status": "present",
+        "unchanged": 1
+      }
+    ],
+    "fatal": false,
+    "limits": [
+      "may-raise: literal-argument pruning is not applied, so a raise behind a branch that never runs for this entry point still counts as raised",
+      "reaching a routine that raises an event counts as raising it; a condition inside that routine is not judged",
+      "single-app: a raise that happens only inside dependency code is not seen; the call leaves a hole, so the state is unknown, never 'does not raise'"
+    ]
+  },
+  "schemaVersion": "1.0.0"
+}

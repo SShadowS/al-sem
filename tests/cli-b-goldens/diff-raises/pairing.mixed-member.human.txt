@@ -1,0 +1,4 @@
+Page "RD Doc Card".action(SetHandled)::OnAction @ src/Send.al:82
+  entry-missing-old 'Page "RD Doc Card".action(SetHandled)::OnAction' matches no routine on the old side
+                    the member form could not be looked up on the snapshot side; pass the stable id, or use a workspace side
+  raised-now        OnHandled  (Codeunit "RD Events")

@@ -124,7 +124,7 @@ fn format_finding(f: &DiffFinding) -> String {
 }
 
 /// `JSON.stringify(d)` of a diagnostic — insertion-order, compact (no spaces).
-fn diagnostic_json_inline(d: &DiffDiagnostic) -> String {
+pub(super) fn diagnostic_json_inline(d: &DiffDiagnostic) -> String {
     let mut parts: Vec<String> = Vec::new();
     for (k, v) in &d.fields {
         parts.push(format!("{}:{}", json_str(k), compact_json(v)));

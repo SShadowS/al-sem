@@ -19,6 +19,7 @@ pub mod indexes;
 pub mod passes;
 pub mod policy;
 pub mod preflight;
+pub mod raises;
 pub mod renames;
 
 pub use fingerprint::{DiffCategory, DiffKind};
@@ -142,17 +143,31 @@ pub fn run_diff_engine(
     new_snap: &CborValue,
     opts: &DiffEngineOptions,
 ) -> DiffEngineResult {
+    diff_with(old_snap, new_snap, opts, |_, _| ()).0
+}
+
+/// The diff engine, with `view` run on its result and its indexes before the
+/// indexes (which borrow both snapshots) are dropped (ENG-253: the raise view
+/// reads rows no finding carries). `None` when a fatal preflight stopped the
+/// diff before any index was built.
+pub fn diff_with<T>(
+    old_snap: &CborValue,
+    new_snap: &CborValue,
+    opts: &DiffEngineOptions,
+    view: impl FnOnce(&DiffEngineResult, &indexes::DiffIndexes<'_>) -> T,
+) -> (DiffEngineResult, Option<T>) {
     let mut diagnostics: Vec<DiffDiagnostic> = Vec::new();
 
     let preflight = preflight::run_preflight(old_snap, new_snap, opts.coverage_policy);
     diagnostics.extend(preflight.diagnostics);
     if preflight.fatal {
-        return DiffEngineResult {
+        let result = DiffEngineResult {
             findings: Vec::new(),
             diagnostics,
             summary: empty_summary(),
             fatal: true,
         };
+        return (result, None);
     }
 
     let overlay = opts.rename_overlay.clone().unwrap_or_default();
@@ -182,12 +197,14 @@ pub fn run_diff_engine(
 
     let summary = compute_summary(&sorted, &policy_diags, renames_applied);
 
-    DiffEngineResult {
+    let result = DiffEngineResult {
         findings: sorted,
         diagnostics,
         summary,
         fatal: false,
-    }
+    };
+    let viewed = view(&result, &indexes);
+    (result, Some(viewed))
 }
 
 /// The deterministic finding sort: severity rank, then category (string <),

@@ -1,0 +1,19 @@
+Codeunit "RD Send"::SendK @ src/Send.al:26
+  became-known      OnY  (Codeunit "RD Events")
+                    was unknown through: NoSuchProc in SendK (unresolved-receiver-type)
+  unchanged-unknown coverage is incomplete on the old side; an event not listed may be raised there
+
+Codeunit "RD Send"::SendU @ src/Send.al:33
+  unchanged         1 event
+  unchanged-unknown coverage is incomplete on both sides; an event not listed may be raised there
+                    unknown through: NoSuchProc in SendU (unresolved-receiver-type)
+
+Codeunit "RD Send"::SendN @ src/Send.al:41
+  unchanged         1 event
+  unchanged-unknown coverage is incomplete on the new side; an event not listed may be raised there
+                    unknown through: Codeunit.Run(<dynamic>) in SendN (dynamic-target)
+
+Codeunit "RD Send"::SendR @ src/Send.al:49
+  unchanged         1 event
+  unchanged-unknown coverage is incomplete on the old side; an event not listed may be raised there
+                    unknown through: Codeunit.Run(<dynamic>) in SendR (dynamic-target)

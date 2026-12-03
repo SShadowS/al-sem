@@ -734,6 +734,7 @@ fn diff(old: &Path, new: &Path) -> DiffRunOutcome {
         strict: false,
         deterministic: true,
         driver_version: DRIVER,
+        raise: None,
     })
 }
 
@@ -844,6 +845,7 @@ fn fatal_preflight_exits_one() {
         strict: false,
         deterministic: true,
         driver_version: DRIVER,
+        raise: None,
     });
     assert_eq!(fail_on_low.exit_code, 1, "--fail-on low: still exit 1");
     assert_eq!(fail_on_low.output, outcome.output, "stdout unchanged");

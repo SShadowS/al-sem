@@ -1,0 +1,77 @@
+{
+  "alsemVersion": "raise-v1",
+  "deterministic": true,
+  "diagnostics": [],
+  "generatedAt": "1970-01-01T00:00:00Z",
+  "kind": "diff-raises",
+  "payload": {
+    "analysisUniverse": "single-app",
+    "dependencyEventsCountedByFailOn": true,
+    "diagnostics": [],
+    "entries": [
+      {
+        "coverage": {
+          "old": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:44",
+          "display": "Codeunit \"RD Old Home\"::Send",
+          "selector": "Send",
+          "stableId": "25300000-0000-4000-8000-000000000006:Codeunit:50202#ec153f32bb5f9293a7b8bb94ab67307516c417438d4fad08c3ff504b6922184b"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000006/Codeunit/50200/event/onsend",
+            "eventName": "OnSend",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "state": "raised-before"
+          }
+        ],
+        "severity": "medium",
+        "status": "removed",
+        "unchanged": 0
+      },
+      {
+        "coverage": {
+          "new": {
+            "holes": [],
+            "holesTotal": 0,
+            "reasons": [],
+            "status": "complete"
+          }
+        },
+        "entry": {
+          "anchor": "src/Send.al:39",
+          "display": "Codeunit \"RD New Home\"::Send",
+          "selector": "Send",
+          "stableId": "25300000-0000-4000-8000-000000000006:Codeunit:50203#ec153f32bb5f9293a7b8bb94ab67307516c417438d4fad08c3ff504b6922184b"
+        },
+        "rows": [
+          {
+            "declaredInWorkspace": true,
+            "eventId": "25300000-0000-4000-8000-000000000006/Codeunit/50200/event/onsend",
+            "eventName": "OnSend",
+            "publisherObject": "Codeunit \"RD Events\"",
+            "state": "raised-now"
+          }
+        ],
+        "severity": "low",
+        "status": "added",
+        "unchanged": 0
+      }
+    ],
+    "fatal": false,
+    "limits": [
+      "may-raise: literal-argument pruning is not applied, so a raise behind a branch that never runs for this entry point still counts as raised",
+      "reaching a routine that raises an event counts as raising it; a condition inside that routine is not judged",
+      "single-app: a raise that happens only inside dependency code is not seen; the call leaves a hole, so the state is unknown, never 'does not raise'"
+    ]
+  },
+  "schemaVersion": "1.0.0"
+}
