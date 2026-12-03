@@ -487,11 +487,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the P-cores) and cdo-speed's own attach (unpinned, pinned groups, `--no-scale`, the raw
   counts summed; it has counted that way since TLS-83, so ENG-159's x2.45 and x1.76 stand).
   A figure from any other `perf stat` says how it was counted.
-- Not yet measured with the real perf (perf counting is on hold on server1): the helper's
-  100 us allowance comes from cdo-speed (TLS-143, every thread present before the count); a
-  command that starts its threads inside the count, as `alsem` does, is to be measured and the
-  allowance set from it. The recorded real run is TLS-196; it also confirms how perf 7.0
-  prints `cpu_atom` for a P-core-pinned command.
+- **Measured with the real perf (TLS-196, server1, perf 7.0.14, 2026-12-03, one timed
+  CDO-slot hold, no host suspend; logs in `/work/.al-sem/tools-notes/tls187/real-run/`).**
+  A fixed loop of 6.0001e9 instructions, 3 times: `instr-count` read +51, +121 and +1003
+  instructions against a plain pinned `perf stat --no-scale -e cpu_core/instructions/u`
+  (under 0.2 ppm). The same loop moved to an E-core inside the count (`taskset -c 12`) was
+  refused as E-core work (exit 3). An `alsem analyze` of a small fixture, 3 times: counted,
+  `cpu_core` running equal to enabled (gap 0 ns) each time. In all 6 counts `cpu_atom`
+  printed `<not counted>` at 0.00 % with a `-v` line `0 <enabled> 0`, enabled > 0: the
+  healthy reading the rule below takes. The 100 us allowance is kept: the measured gap is
+  0 ns; 100 us is cdo-speed's TLS-143 margin for the PMUs' clocks.
 - `cpu_atom` is read as cdo-speed reads a PMU (`perf_parse`, measured on server1):
   `<not counted>` enabled for the run with 0 ns running (0.00 %) is a PMU the command never
   ran on, the healthy reading.
