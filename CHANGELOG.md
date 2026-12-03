@@ -475,9 +475,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from `/sys/devices/cpu_core/cpus`), counts both PMUs unscaled (`--no-scale`) and reads
   perf's exact nanoseconds (`-v`). It refuses work that ran on an E-core (read first, so it is
   named even when `cpu_core` also ran short), a `cpu_core` counter that ran more than 100 us
-  less than it was enabled (another perf user took it), a `<not counted>` `cpu_core` (for
-  `cpu_atom` it is the healthy reading: the pinned command never ran there) or
-  `<not supported>` event, a missing event, a `-v` line that disagrees with its row, and an event printed
+  less than it was enabled (another perf user took it), a `cpu_atom` group that never got its
+  counter (enabled 0, `<not counted>` at 100.00 %, or no `-v` line: E-core work cannot be
+  ruled out), a `<not counted>` `cpu_core` or `<not supported>` event, a missing event, a `-v` line that disagrees with its row, and an event printed
   twice; a P-core list that is not a CPU list is a usage error (exit 2), and a failed command
   gives no number (exit 4; a signal death reads as perf's byte, SIGKILL as 119). It says on stderr how it counted ("pinned to 0-11,
   cpu_core+cpu_atom, unscaled"), so a quoted figure carries its method. A CPU that is not
@@ -490,8 +490,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Not yet measured with the real perf (perf counting is on hold on server1): the helper's
   100 us allowance comes from cdo-speed (TLS-143, every thread present before the count); a
   command that starts its threads inside the count, as `alsem` does, is to be measured and the
-  allowance set from it. The recorded real run is its own card:
-  `/work/.al-sem/tools-notes/TLS-187-followup-real-run.md`.
+  allowance set from it. The recorded real run is TLS-196; it also confirms how perf 7.0
+  prints `cpu_atom` for a P-core-pinned command.
+- `cpu_atom` is read as cdo-speed reads a PMU (`perf_parse`, measured on server1):
+  `<not counted>` enabled for the run with 0 ns running (0.00 %) is a PMU the command never
+  ran on, the healthy reading.
 - The pinned groups (`:D`) and the `cpu_atom` event are under suspicion for server1's 12-02
   crashes; switching to "P-cores only, no pinned groups, no cpu_atom" is two lines in the
   script, and its comment lists what else must change with them (this entry, the help text,

@@ -19,8 +19,10 @@
 #       Exit 0: counted. 2: usage, or no P-core list readable as one. 3: refused, the
 #       count is not exact (the reason is printed, no number): work ran on an E-core,
 #       the counter ran less than it was enabled (a rival perf user took it, or work left
-#       the pin), an event <not counted> (cpu_core; for cpu_atom it is the healthy
-#       reading) or <not supported>, or missing from perf's output.
+#       the pin), the cpu_atom group never got its counter (enabled 0 or no -v line:
+#       E-core work cannot be ruled out), cpu_core <not counted>, an event
+#       <not supported>, or an event missing from perf's output. cpu_atom <not counted>
+#       with an enabled time is the healthy reading: the command never ran there.
 #       4: <cmd> exited non-zero (its code is printed, no number).
 #   scripts/instr-count --help
 #
@@ -50,8 +52,7 @@ cpus_file=${INSTR_COUNT_CORE_CPUS:-/sys/devices/cpu_core/cpus}
 # How far the cpu_core counter's running ns may fall short of its enabled ns: cdo-speed's
 # COUNT_SKEW_NS (TLS-143, measured with every thread present before the count).
 # shortcut: not yet measured on a command that starts its threads inside the count (alsem);
-# set it from the recorded real run once perf is cleared again
-# (/work/.al-sem/tools-notes/TLS-187-followup-real-run.md).
+# set it from the recorded real run once perf is cleared again (TLS-196).
 skew_ns=100000
 
 # ⟨TLS-187, perf on hold 2026-12-02⟩ The counting method is two lines in the script: the
@@ -133,11 +134,16 @@ fi
 # enabled while its task runs on either core type), and that refusal would name a rival perf.
 while read -r e count running vcount enabled vrunning seen; do
     [[ "$e" == cpu_atom/* ]] || continue
-    # `<not counted>` (or 0) is the expected reading, whatever its enabled time or -v line:
-    # the pinned command never ran there, so the event was never scheduled (design r2).
+    # Read as cdo-speed does (`perf_parse`, scripts/cdo-speed:1217-1220, measured on server1):
+    # a PMU the task never ran on is enabled for the run with running 0, so `<not counted>`
+    # at 0.00 %: the healthy reading for a P-core-pinned command. Enabled 0 (`<not counted>`
+    # at 100.00 %), or no -v line, is a pinned group that never got its counter: no count.
+    # TLS-196's real run confirms how perf 7.0 prints this event for a pinned command.
     [[ "$count" == "<not_counted>" ]] && count=0
     [[ "$count" =~ ^[0-9]+$ ]] || refuse "$e reads ${count//_/ }"
     ((count == 0)) || refuse "work ran on an E-core: $e counted $count (the command, or something it ran, left the pin)"
+    [[ "$enabled" =~ ^[0-9]+$ ]] && ((enabled > 0)) ||
+        refuse "the cpu_atom group never got its counter (no enabled time, perf -v); E-core work cannot be ruled out"
 done <<<"$parsed"
 
 total=0

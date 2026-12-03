@@ -34,9 +34,8 @@ fn event(name: &str, count: &str, ena: u64, run: u64) -> String {
 const CORE: &str = "cpu_core/instructions/u";
 const ATOM: &str = "cpu_atom/instructions/u";
 
-/// cpu_atom never ran: `<not counted>` with an enabled time and 0 ns running
-/// (one healthy reading; `instr_count_takes_an_unscheduled_atom_event_as_healthy`
-/// covers enabled 0 and no -v line).
+/// cpu_atom never ran: `<not counted>` enabled for the run, 0 ns running
+/// (0.00 %), the healthy reading (`instr_count_reads_the_atom_event_as_cdo_speed_does`).
 fn atom_idle() -> String {
     event(ATOM, "<not counted>", 5_000_000, 0)
 }
@@ -211,26 +210,39 @@ fn instr_count_refuses_a_counter_that_ran_less_than_enabled() {
     assert_eq!(got.stdout, "1000\n");
 }
 
-/// cpu_atom `<not counted>` is the healthy reading for a command pinned to the
-/// P-cores (the event is never scheduled; design r2), whatever its enabled time:
-/// 0 (`<not counted>` at 100.00 %), or no -v line at all. The count is taken.
-/// How perf 7.0 really prints an unscheduled cpu_atom event is for the real run
-/// to confirm (/work/.al-sem/tools-notes/TLS-187-followup-real-run.md).
+/// cpu_atom is read as cdo-speed reads a PMU (scripts/cdo-speed:1217-1220,
+/// measured on server1): `<not counted>` enabled for the run with running 0
+/// (0.00 %) is a PMU the command never ran on, healthy, and the count is taken;
+/// enabled 0 (`<not counted>` at 100.00 %) or no -v line is a pinned group that
+/// never got its counter, so E-core work cannot be ruled out: refused. TLS-196's
+/// real run confirms how perf 7.0 prints it for a pinned command.
 ///
-/// Proof (2026-12-03, p05): a refusal of a cpu_atom event with no enabled
-/// time added to the atom pass -> the first case exits 3 (red); removed, green.
+/// Proofs (2026-12-03): the atom pass's enabled-time refusal removed -> the
+/// first never-got-its-counter case exits 0 (red; p15); restored, green. That
+/// refusal made to refuse enabled > 0 too -> the healthy case exits 3 (red, and
+/// every test using the healthy reading with it; p16); restored, green.
 #[test]
-fn instr_count_takes_an_unscheduled_atom_event_as_healthy() {
+fn instr_count_reads_the_atom_event_as_cdo_speed_does() {
     let dir = tempfile::tempdir().unwrap();
     let cpus = format!("{}\n", first_cpu());
     let core = event(CORE, "1000", 5_000_000, 5_000_000);
+    let got = run(
+        dir.path(),
+        Some(&cpus),
+        &format!("{core}{}", atom_idle()),
+        &["true"],
+    );
+    assert!(atom_idle().contains(",0.00,"), "the healthy case is 0.00 %");
+    assert_eq!(got.code, Some(0), "{}", got.stderr);
+    assert_eq!(got.stdout, "1000\n");
+
     for atom in [
         event(ATOM, "<not counted>", 0, 0),
         format!("<not counted>,,{ATOM},0,100.00,,\n"),
     ] {
+        assert!(atom.contains(",100.00,"), "{atom}");
         let got = run(dir.path(), Some(&cpus), &format!("{core}{atom}"), &["true"]);
-        assert_eq!(got.code, Some(0), "{atom}: {}", got.stderr);
-        assert_eq!(got.stdout, "1000\n", "{atom}");
+        assert_refused(&got, "the cpu_atom group never got its counter");
     }
 }
 
