@@ -62,7 +62,9 @@ struct Args {
     /// Skip code-quality diagnostics entirely. For clients that discard
     /// them anyway — computing them means a full analysis of every root
     /// that is opened, so a client which filters them client-side pays a
-    /// large cost for output it throws away.
+    /// large cost for output it throws away. The `duplicate-object` error
+    /// rows (an object declared twice) are a label, not a quality finding,
+    /// and stay published.
     #[arg(long)]
     no_diagnostics: bool,
 

@@ -100,7 +100,7 @@ fn text(o: &Output) -> String {
     )
 }
 
-/// A refused run: non-zero exit, the refusal on stderr, nothing on stdout.
+/// A refused run: non-zero exit, the refusal on stderr, no answer on stdout.
 #[track_caller]
 fn assert_refused(what: &str, o: &Output, refusal: &str) {
     let t = text(o);
@@ -108,7 +108,10 @@ fn assert_refused(what: &str, o: &Output, refusal: &str) {
         o.status.code().is_some_and(|c| c != 0),
         "{what}: non-zero exit: {t}"
     );
-    assert!(t.contains(refusal), "{what}: the refusal: {t}");
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains(refusal),
+        "{what}: the refusal on stderr: {t}"
+    );
     // No answer: nothing from the merged program (a command may print its
     // error envelope on stdout, never a result).
     let out = String::from_utf8_lossy(&o.stdout);

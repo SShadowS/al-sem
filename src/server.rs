@@ -2689,6 +2689,38 @@ mod tests {
         stop(state);
     }
 
+    /// T10, detectors off, on a swap (G5 at the swap closure, not the first
+    /// build): a clean start publishes nothing; saving C as 50100 (rung 2)
+    /// publishes both rows; a line above C's header (rung 1) moves C's row;
+    /// renumbering C clears both rows.
+    /// Break: in `build_server_state`'s swap closure, replace the
+    /// `!cfg.any_enabled()` branch's `publish_duplicate_rows_diff` call with
+    /// `let _ = send;`: no rows after the save, red.
+    #[test]
+    fn eng268_t10_rows_follow_saves_with_every_detector_off() {
+        let (dir, state, client, uris) =
+            dup_root(&[("A.al", DUP_A), ("C.al", &dup_c(50101))], true);
+        let s = seen(&client, WINDOW);
+        assert!(s.shown.is_empty(), "a clean start: {:?}", s.shown);
+        assert!(s.diags.is_empty(), "a clean start: {:?}", s.diags);
+
+        save(&state, dir.path(), "C.al", &dup_c(50100));
+        let s = seen(&client, WINDOW);
+        assert_eq!(s.shown.len(), 1, "{:?}", s.shown);
+        assert_eq!(dup_rows(&s, &uris[0]), Some(vec![0]), "A labelled");
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![0]), "C labelled");
+
+        save(&state, dir.path(), "C.al", &format!("\n{}", dup_c(50100)));
+        let s = seen(&client, WINDOW);
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![1]), "C's row moved down");
+
+        save(&state, dir.path(), "C.al", &dup_c(50101));
+        let s = seen(&client, WINDOW);
+        assert_eq!(dup_rows(&s, &uris[0]), Some(vec![]), "A's row cleared");
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![]), "C's row cleared");
+        stop(state);
+    }
+
     /// T12 (G8, the fact is taken in `from_context`): a rung 3 (a package
     /// change) over a duplicate keeps the fact, so the rows stay.
     /// Break: fill the fact in `apply_rung2` only: empty after rung 3, red.

@@ -111,7 +111,8 @@ pub fn compute_all(
 }
 
 /// ENG-268: the duplicate-object rows alone, with an entry (possibly empty)
-/// for every workspace file, as [`compute_all`] seeds them. What the server
+/// for every workspace file, as [`compute_all`] seeds them, or an empty map
+/// when the snapshot holds no duplicate. What the server
 /// publishes when every quality detector is off: the rows are a label on a
 /// merged answer, never a quality finding, so no detector switch hides them.
 #[must_use]
@@ -120,6 +121,11 @@ pub fn compute_duplicate_rows(
     enc: PositionEncoding,
 ) -> HashMap<String, Vec<Diagnostic>> {
     let mut out: HashMap<String, Vec<Diagnostic>> = HashMap::new();
+    // No duplicate (the common case, on every save): `DiagnosticsState::diff`
+    // clears what was published from an empty map just as from empty entries.
+    if snap.duplicate_objects.is_empty() {
+        return out;
+    }
     for virtual_path in snap.parsed.keys() {
         out.entry(workspace_uri(snap, virtual_path)).or_default();
         push_duplicate_rows(snap, enc, virtual_path, &mut out);

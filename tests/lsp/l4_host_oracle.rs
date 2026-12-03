@@ -366,6 +366,27 @@ fn empty_workspace_is_build_error() {
     }
 }
 
+/// ENG-268 (P2-2): a workspace declaring `codeunit 50100` twice is a
+/// `Refused` refresh, not a `Build` one, so the worker clears its status.
+/// Break: drop the `TargetFailure::Refused` arm of `IncrementalHost::refresh`'s
+/// `map_err`: the refusal becomes `Build`, red.
+#[test]
+fn eng268_a_duplicate_object_is_refused() {
+    let body = "    procedure P()\n    begin\n    end;\n";
+    let (a, b) = (cu(50100, "A", body), cu(50100, "B", body));
+    for universe in UNIVERSES {
+        let tmp = tempfile::tempdir().unwrap();
+        write_ws(tmp.path(), &[("src/A.al", &a), ("src/B.al", &b)]);
+        let mut host = IncrementalHost::new(tmp.path(), universe);
+        let err = host.refresh(&never);
+        assert!(
+            matches!(err, Err(RefreshError::Refused(_))),
+            "{universe:?}: {err:?}"
+        );
+        assert!(host.projection().is_none(), "{universe:?}");
+    }
+}
+
 /// `codeunit <no> <name> { <body> }`.
 fn cu(no: u32, name: &str, body: &str) -> String {
     format!("codeunit {no} {name}\n{{\n{body}}}\n")

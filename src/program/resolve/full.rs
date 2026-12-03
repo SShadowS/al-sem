@@ -4624,14 +4624,17 @@ impl DuplicateObject {
     }
 
     /// ENG-268: the same facts as the language server's message words them.
-    /// The editor labels the duplicate and keeps answering, so it must not
-    /// say "answers nothing".
+    /// The editor labels the duplicate and keeps answering from the merged
+    /// program; its engine requests (`al-call-hierarchy/explain`, `prove`, ...)
+    /// refuse, and the analyzer host drops its status.
     #[must_use]
     pub fn editor_text(&self) -> String {
         let (facts, fix, namespace) = self.facts();
         format!(
-            "{facts}. Until one declaration is removed or given another {fix}, al-sem's answers \
-             about {} merge the declarations.{namespace}",
+            "{facts}. Until one declaration is removed or given another {fix}, the call \
+             hierarchy, code lens and diagnostics about {} merge the declarations, and \
+             explain, prove, digest, query and the analyzer status answer nothing for this \
+             workspace.{namespace}",
             self.what(),
         )
     }
@@ -5496,8 +5499,9 @@ mod tests {
             by_number.editor_text(),
             "Codeunit 50100 is declared twice in this app: src/A.Codeunit.al:1 (\"A\") and \
              src/C.Codeunit.al:1 (\"C\"). alc refuses this (AL0264). Until one declaration is \
-             removed or given another number, al-sem's answers about Codeunit 50100 merge the \
-             declarations."
+             removed or given another number, the call hierarchy, code lens and diagnostics \
+             about Codeunit 50100 merge the declarations, and explain, prove, digest, query and \
+             the analyzer status answer nothing for this workspace."
         );
         let by_name = DuplicateObject {
             kind: ObjectKind::Interface,
@@ -5564,6 +5568,51 @@ mod tests {
         ]);
         std::fs::write(root.join(".alpackages/P_Own_0.9.0.0.app"), app).unwrap();
         let ctx = build_context_res(root).expect("not refused");
+        assert!(ctx.duplicate_objects().is_empty());
+    }
+
+    /// ENG-268 G2: duplicates are a workspace-only fact. A source dependency
+    /// declaring the workspace's `codeunit 50100` again, with its body kept
+    /// (`FULL`), is not refused. The precondition shows the dependency unit
+    /// would be a duplicate if the check were fed it.
+    #[test]
+    fn a_dependency_redeclaring_a_workspace_object_is_no_duplicate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let dep = "26800000-0000-4000-8000-0000000000d1";
+        write(
+            "d1/app.json",
+            &format!(r#"{{"id":"{dep}","name":"D1","publisher":"P","version":"1.0.0.0"}}"#),
+        );
+        write(
+            "d1/src/X.Codeunit.al",
+            "codeunit 50100 \"X\"\n{\n    procedure P()\n    begin\n    end;\n}\n",
+        );
+        write(
+            "ws/app.json",
+            &format!(
+                r#"{{"id":"26800000-0000-4000-8000-0000000000a8","name":"Ws","publisher":"P","version":"1.0.0.0","dependencies":[{{"id":"{dep}","name":"D1","publisher":"P","version":"1.0.0.0"}}]}}"#
+            ),
+        );
+        write("ws/al-sem.dependencies.json", r#"{"sources":["../d1"]}"#);
+        write(
+            "ws/src/A.Codeunit.al",
+            "codeunit 50100 \"A\"\n{\n    procedure DoIt()\n    begin\n    end;\n}\n",
+        );
+        let ctx = build_context_res(&root.join("ws")).expect("not refused");
+        let deps = ctx
+            .dep_bodies()
+            .expect("precondition: FULL keeps the dependency bodies");
+        assert_eq!(
+            definite_duplicate_objects(ctx.parsed().iter().chain(deps)).len(),
+            1,
+            "precondition: the dependency declares the workspace's codeunit again"
+        );
         assert!(ctx.duplicate_objects().is_empty());
     }
 

@@ -58,6 +58,26 @@ fn an_entry_under_another_name_is_refused() {
     assert!(matches!(c.read("k2"), Lookup::Rebuilt(_)));
 }
 
+/// ENG-268: an entry written under version 2 (before duplicate objects were
+/// refused, so possibly summarized from a merged program) is not served.
+///
+/// Break: `ENTRY_VERSION` back to 2 → `Hit`.
+#[test]
+fn an_entry_of_version_2_is_not_served() {
+    let (_t, c) = cache(Limits::default());
+    c.write("k1", &json!({"a": 1})).unwrap();
+    let p = entry_path(&c.dir, "k1");
+    let bytes = std::fs::read(&p).unwrap();
+    let nl = bytes.iter().position(|b| *b == b'\n').unwrap();
+    let mut header: serde_json::Value = serde_json::from_slice(&bytes[..nl]).unwrap();
+    assert_eq!(header["version"], ENTRY_VERSION, "precondition");
+    header["version"] = json!(2);
+    let mut old = serde_json::to_vec(&header).unwrap();
+    old.extend_from_slice(&bytes[nl..]);
+    std::fs::write(&p, &old).unwrap();
+    assert!(matches!(c.read("k1"), Lookup::Rebuilt(_)));
+}
+
 /// B-6b: at most `max_entries` entries; the least recently READ goes first,
 /// and the entry just written stays.
 ///

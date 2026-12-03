@@ -490,8 +490,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Error diagnostic (code `duplicate-object`) naming the other declarations, and the client gets
   one Error message when an edit adds a duplicate. The rows take their positions from the
   current parse, so a line inserted above a header moves its row, and they are published even
-  when every quality detector is off. Renumbering one declaration clears them with no restart.
-  The `--l4-host` analyzer clears what it published while the workspace is refused.
+  when every quality detector is off, and under `--no-diagnostics` (its help says so).
+  Renumbering one declaration clears them with no restart. The message says what still
+  answers (call hierarchy, code lens, diagnostics, from the merged program) and what does not:
+  the server's engine requests (explain, prove, digest, query) are refused for the whole
+  workspace, and the `--l4-host` analyzer clears what it published while the workspace is
+  refused.
+- **The impact-base cache's entry version is 3** (was 2), so a base summary an earlier build
+  made from a merged program is not served; the folder stays `cache/impact-base/v2`.
 - **Wrapping an object in `#if`, or unwrapping it, now rebuilds the declaration surface**
   (rung 2), so the label follows it.
 - **Not covered here, filed separately:** a copy in an `#if` arm that the app's
@@ -504,8 +510,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never built beside a duplicate now). `--strict` is now tested over a hand-written
   diagnostic list (`strict_stops`): no workspace can carry an error-severity workspace
   diagnostic beside a model any more.
-- No golden is expected to move: no test workspace and no CDO file declares one object twice.
-  The CDO measurement (`cdo-before-after`, expected zero fingerprint moves) is still to run.
+- No golden moves: no test workspace and no CDO file declares one object twice. On CDO,
+  `cdo-before-after 28c85b745..2366e52f8` moved nothing: 2,138 findings at `--scope primary`
+  and 31,244 at `--scope all` on both sides, every fingerprint kept, unknown 0. The pre-submit
+  CDO subset (`harness,l4,output`) passed.
 
 ## [3.1.0] - 2026-12-02
 
