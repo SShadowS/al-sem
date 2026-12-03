@@ -417,6 +417,8 @@ mod gate_scripts;
 mod gate_suppress_baseline_differential;
 mod ids_file_list_independence;
 mod ids_parent_baseline;
+#[cfg(target_os = "linux")]
+mod instr_count;
 #[cfg(unix)]
 mod land_script;
 mod mcp_composite;

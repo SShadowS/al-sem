@@ -164,6 +164,11 @@ mlock_kb=$(cat /proc/sys/kernel/perf_event_mlock_kb 2>/dev/null || echo "?")
 echo "perf-probe: kernel.perf_event_paranoid = $paranoid"
 echo "perf-probe: kernel.perf_event_mlock_kb = $mlock_kb (per CPU), ulimit -l = $(ulimit -l) KiB"
 { grep -E '^(Seccomp|Seccomp_filters|NoNewPrivs|CapEff):' /proc/self/status || true; } | sed 's/^/perf-probe:   /'
+# ⟨TLS-187⟩ Where a lane author looks before counting: perf's default scaling doubles a sum
+# of hybrid rows.
+if [[ -r /sys/devices/cpu_core/cpus ]]; then
+    echo "perf-probe: hybrid CPU: count instructions with scripts/instr-count (pinned to the P-cores $(</sys/devices/cpu_core/cpus), unscaled); never add the scaled cpu_core and cpu_atom rows of a plain perf stat"
+fi
 
 # The software event decides: a hardware counter may be absent in a VM even
 # where perf itself is allowed. The errno names the gate that refused (only the
