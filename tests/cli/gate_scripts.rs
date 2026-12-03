@@ -2695,8 +2695,9 @@ fn cdo_gate_skips_speed_only_when_no_product_code_changed() {
 /// cycles beside instructions (3e9 per CPU second burned, at a steady clock);
 /// STUB_SLOW_HEAD, STUB_CPI_HEAD, STUB_SYS_HEAD, STUB_SECOND_FACTOR,
 /// STUB_BUILD_HEAD_BY_PASS, STUB_TESTS_HEAD_BY_PASS and
-/// STUB_TESTS_HEAD_SLEEP_BY_PASS shape head's cost, STUB_SLEEP_S and
-/// STUB_EXTRA_S both sides' (see the code).
+/// STUB_TESTS_HEAD_SLEEP_BY_PASS (and STUB_TESTS_HEAD_PASS, TLS-182) shape
+/// head's cost, STUB_SLEEP_S, STUB_EXTRA_S and STUB_BUILD_SLEEP_BY_PASS both
+/// sides' (see the code).
 #[cfg(target_os = "linux")]
 const SPEED_STUB: &str = r#"#!/usr/bin/env python3
 import fcntl, json, os, sys, time
@@ -2750,11 +2751,13 @@ def report_child(counters):
     os.close(r)
     report_line({"event": "start", "pid": pid})
     return w
-def extra_s(n):
+def extra_s(n, var="STUB_EXTRA_S"):
     # STUB_EXTRA_S=b:h[,b:h...] (TLS-126): the judged calls (build, warm-tests)
     # of base and head burn b and h seconds more in warm-up pass n (one entry:
     # every pass): the 10 ms ticks a CPU reading can be off by, made deterministic.
-    spec = os.environ.get("STUB_EXTRA_S")
+    # TLS-182: STUB_BUILD_SLEEP_BY_PASS, the same shape: the build's wall-only
+    # seconds per side and pass (a real build's wall is not its CPU).
+    spec = os.environ.get(var)
     if not spec:
         return 0.0
     passes = spec.split(",")
@@ -2886,11 +2889,12 @@ for line in sys.stdin:
         if calls == 1:
             # TLS-111: STUB_BUILD_HEAD_BY_PASS=f1,f2,...: head's build does f<pass>
             # times the work in that warm-up pass (3 builds a pass: two timed,
-            # one again, untimed).
+            # one again, untimed). It wraps (TLS-182): the IR rows' builds after
+            # the passes went past the list, and the stub died there.
             n = made_before("build")
             by_pass = os.environ.get("STUB_BUILD_HEAD_BY_PASS")
             if head and by_pass:
-                work = float(by_pass.split(",")[n // 3])
+                work = float(by_pass.split(",")[(n // 3) % len(by_pass.split(","))])
             # STUB_INSTR_ZERO_BUILD_PASS=p: head's build in warm-up pass p
             # (0-based) retires no instruction (that one call goes uncounted).
             zero_instr = head and str(n // 3) == os.environ.get("STUB_INSTR_ZERO_BUILD_PASS")
@@ -2907,6 +2911,7 @@ for line in sys.stdin:
             burned = (float(os.environ["STUB_BUILD_S"]) * (1.5 if another_alive() else 1.0)
                       * work * b_cpi) + extra_s(n // 3)
             burn(burned * b_slow)
+            slept += extra_s(n // 3, "STUB_BUILD_SLEEP_BY_PASS")
             # STUB_HEAD_SLEEP_S (TLS-103): head's build waits this long, wall time
             # with no CPU, as a loaded host stretches it.
             if head:
@@ -2938,8 +2943,14 @@ for line in sys.stdin:
             by_pass = os.environ.get("STUB_TESTS_HEAD_BY_PASS")
             if head and by_pass:
                 work = float(by_pass.split(",")[n // 2])
-            burned = float(os.environ["STUB_BUILD_S"]) * factor * work * cpi + extra_s(n // 2)
-            burn(burned * slow)
+            # TLS-182: STUB_TESTS_HEAD_PASS=slow:cpi,...: head's warm-tests
+            # factors per pass (as STUB_BUILD_HEAD_PASS's for the build).
+            t_slow, t_cpi = slow, cpi
+            spec = os.environ.get("STUB_TESTS_HEAD_PASS")
+            if head and spec:
+                t_slow, t_cpi = map(float, spec.split(",")[n // 2].split(":"))
+            burned = float(os.environ["STUB_BUILD_S"]) * factor * work * t_cpi + extra_s(n // 2)
+            burn(burned * t_slow)
             # STUB_TESTS_HEAD_SLEEP_BY_PASS=s1,s2,...: head's warm-tests then
             # waits s<pass> seconds more (wall time only).
             sleeps = os.environ.get("STUB_TESTS_HEAD_SLEEP_BY_PASS")
@@ -3379,7 +3390,7 @@ fn speed_reports_instructions_and_their_limit_is_advisory() {
     assert!(
         v.contains("cdo-speed: PASS")
             && v.contains(
-                "instructions: build x1.0500, round-total x1.0500; advisory limit x1.02, ADVISORY: "
+                "instructions: build x1.0500, round-total x1.0500; limit x1.02 judges CLOCK rows, advisory on other rows, ADVISORY: "
             ),
         "{text}"
     );
@@ -3406,7 +3417,7 @@ fn speed_reports_instructions_and_their_limit_is_advisory() {
     assert_eq!(code, Some(0), "{text}");
     assert!(
         verdict(&text)
-            .contains("(instructions: build x1.0000, round-total x1.0000; advisory limit x1.02)"),
+            .contains("(instructions: build x1.0000, round-total x1.0000; limit x1.02 judges CLOCK rows, advisory on other rows)"),
         "{text}"
     );
     assert!(!text.contains("ADVISORY"), "{text}");
@@ -3451,7 +3462,7 @@ fn speed_reports_instructions_and_their_limit_is_advisory() {
     );
     assert_eq!(code, Some(0), "counting broke the run: {text}");
     assert!(
-        verdict(&text).contains("(instructions: no call fully counted; advisory limit x1.02)"),
+        verdict(&text).contains("(instructions: no call fully counted; limit x1.02 judges CLOCK rows, advisory on other rows)"),
         "{text}"
     );
 
@@ -3470,7 +3481,7 @@ fn speed_reports_instructions_and_their_limit_is_advisory() {
     );
     assert_eq!(code, Some(0), "{text}");
     assert!(
-        verdict(&text).contains("(instructions: no call fully counted; advisory limit x1.02)"),
+        verdict(&text).contains("(instructions: no call fully counted; limit x1.02 judges CLOCK rows, advisory on other rows)"),
         "{text}"
     );
 
@@ -3491,8 +3502,9 @@ fn speed_reports_instructions_and_their_limit_is_advisory() {
     assert_eq!(code, Some(0), "{text}");
     let v = verdict(&text);
     assert!(
-        v.contains("(instructions: build x1.0000; advisory limit x1.02; ")
-            && v.contains(" calls counted)")
+        v.contains(
+            "(instructions: build x1.0000; limit x1.02 judges CLOCK rows, advisory on other rows; "
+        ) && v.contains(" calls counted)")
             && !v.contains(" 0 of "),
         "the round total took a 0, or the count of counted calls is missing: {text}"
     );
@@ -3515,7 +3527,7 @@ fn speed_reports_instructions_and_their_limit_is_advisory() {
     let v = verdict(&text);
     assert!(
         v.contains(
-            "(instructions: build and round-total not fully counted; advisory limit x1.02; "
+            "(instructions: build and round-total not fully counted; limit x1.02 judges CLOCK rows, advisory on other rows; "
         ) && v.contains(" calls counted)")
             && !v.contains("no call fully counted"),
         "{text}"
@@ -3574,7 +3586,7 @@ fn speed_reports_instructions_and_their_limit_is_advisory() {
         "the stub saw attaches after the give-up: {stub_saw:?}"
     );
     assert!(
-        verdict(&text).contains("(instructions: no call fully counted; advisory limit x1.02)"),
+        verdict(&text).contains("(instructions: no call fully counted; limit x1.02 judges CLOCK rows, advisory on other rows)"),
         "{text}"
     );
 
@@ -3626,7 +3638,7 @@ fn speed_reports_instructions_and_their_limit_is_advisory() {
     // once its perf has ended), and checked per call: no record holds a count,
     // not only no summary ratio (a count can make a CPU failure advisory).
     assert!(
-        verdict(&text).contains("(instructions: no call fully counted; advisory limit x1.02)"),
+        verdict(&text).contains("(instructions: no call fully counted; limit x1.02 judges CLOCK rows, advisory on other rows)"),
         "a perf that ended early was counted: {text}"
     );
     let json = speed_json(dir.path());
@@ -4373,7 +4385,7 @@ fn speed_counts_cycles_and_labels_clock_and_cpi() {
     assert_eq!(code, Some(0), "{text}");
     assert!(
         speed_verdict(&text)
-            .contains("(instructions: no call fully counted; advisory limit x1.02)"),
+            .contains("(instructions: no call fully counted; limit x1.02 judges CLOCK rows, advisory on other rows)"),
         "a multiplexed count was taken: {text}"
     );
 
@@ -5299,7 +5311,11 @@ fn speed_extra_pair_on_wall_and_never_with_one_pass() {
 ///   instructions): PASS, "JUDGED ON INSTRUCTIONS" naming the build, its
 ///   instructions x1.0000, the clock and the CPU x1.50 it did not judge;
 ///   `clock_judged` and the row's `clock_judgment` in speed.json; warm-tests'
-///   contradicted CPU passes still get the extra pair first;
+///   CPU passes contradict (x2.25/x1.0, the stub's positional factor) but it is
+///   a CLOCK row judged on instructions too (its cycles per instruction x1.5 and
+///   x0.67 by pass, x1.0 on the passes' mean), so they add NO extra pair (TLS-182,
+///   owner decision q-20261203T074937-466ac1d2; until then this case pinned
+///   the pair);
 /// - the same, head's build counted partial (STUB_PARTIAL_CALL 1: running %
 ///   summed to 89, counts whole): FAIL on CPU, saying the row is not judged on
 ///   instructions and why; `partial` on the record and the warm row;
@@ -5313,8 +5329,12 @@ fn speed_extra_pair_on_wall_and_never_with_one_pass() {
 ///   (STUB_SYS_HEAD; user time, cycles and instructions unchanged): CPU x1.5,
 ///   no label: FAIL on CPU. This also pins the clock's divisor: user + system
 ///   seconds would read its clock x0.67, a CLOCK label, and a PASS;
-/// - head's clock x0.56 (STUB_SLOW_HEAD 1.8): CPU and wall x1.8, instructions
-///   equal: the CPU is not judged, the wall (limit 1.6) is: FAIL on wall only.
+/// - head's clock x0.67 (STUB_SLOW_HEAD 1.5) and its build 0.42 s longer in
+///   wall only (STUB_BUILD_SLEEP_BY_PASS): wall x2.55, wall x clock x1.70,
+///   instructions equal: the CPU is not judged, the wall (limit 1.6) is, as wall
+///   x clock (TLS-217; until then this case was clock x0.56 with wall x1.8,
+///   which wall x clock now reads x1.0: see
+///   `speed_a_clock_rows_wall_is_judged_times_its_clock`): FAIL on wall only.
 ///
 /// The kernel time is read into a 4 MiB buffer every stub server holds: a
 /// buffer of head's own raised its peak memory x1.35 (a FAIL whatever the
@@ -5324,7 +5344,9 @@ fn speed_extra_pair_on_wall_and_never_with_one_pass() {
 /// wall skipped on a row judged on instructions (`if not decided and w[...]`)
 /// -> "a CLOCK row's wall was not judged" (red); every row taken as a CLOCK
 /// row (`clock_judgment`'s label check off) -> "a clean clock stays a failure"
-/// (red: the no-label kernel-time case passed on instructions).
+/// (red: the no-label kernel-time case passed on instructions). TLS-182
+/// (2026-12-03): `warm_failures` without its `cpu_decided` skip -> "a CLOCK
+/// row judged on instructions added the extra pair" (red); restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall() {
@@ -5358,15 +5380,16 @@ fn speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall() {
             && v.contains("build: instructions x1.0000 (within x1.02) on a CLOCK x0.6")
             // The CPU ratio it did not judge (x1.49-x1.50, the passes' mean).
             && v.contains("): CPU x1.")
-            && v.contains(" not judged; its wall still is (lost parallelism)"),
+            // TLS-217: its wall x1.50 is judged as wall x clock, x1.00.
+            && v.contains(" not judged; its wall x1.50 is, as wall x clock x1.00 (lost parallelism)"),
         "{text}"
     );
-    // Contradiction first: warm-tests' CPU passes disagree (the stub's
-    // positional factor, x2.25/x1.0), so the extra pair runs before the verdict.
+    // TLS-182 (owner decision q-20261203T074937-466ac1d2): warm-tests' CPU
+    // passes disagree (the stub's positional factor, x2.25/x1.0), but the row
+    // is judged on its instructions, so its CPU adds no extra pair.
     assert!(
-        v.contains("(one more flipped warm-up pair: a failure its passes contradicted beyond x1.25: warm-tests cpu x")
-            && text.contains("warm-up 4 of 4"),
-        "a contradicted CLOCK row skipped the extra pair: {text}"
+        !text.contains("one more flipped") && !text.contains("warm-up 3"),
+        "a CLOCK row judged on instructions added the extra pair: {text}"
     );
     let json = speed_json(dir.path());
     let build = json["warm_rows"]
@@ -5473,14 +5496,572 @@ fn speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall() {
         "{text}"
     );
 
-    // The warm-up's wall limit still judges a CLOCK row.
-    let (_dir, code, text) = run(&[("STUB_SLOW_HEAD", "1.8"), ("STUB_SECOND_FACTOR", "1.0")]);
+    // The warm-up's wall limit still judges a CLOCK row, as wall x clock
+    // (TLS-217): head's build waits 0.42 s more (declared), wall x2.55 at clock
+    // x0.67, so x1.70 lost to something other than the clock.
+    let (_dir, code, text) = run(&[
+        ("STUB_SLOW_HEAD", "1.5"),
+        ("STUB_SECOND_FACTOR", "1.0"),
+        ("STUB_BUILD_SLEEP_BY_PASS", "0:0.42"),
+    ]);
     assert!(
         code == Some(1)
-            && text.contains("FAIL: build: wall time x1.")
+            && text.contains(
+                "FAIL: build: wall time x2.55 (wall x clock x1.70, a CLOCK row) (limit 1.6"
+            )
             && !text.contains("FAIL: build: CPU time")
             && text.contains("build: instructions x1.0000 (within x1.02) on a CLOCK"),
         "a CLOCK row's wall was not judged: {text}"
+    );
+}
+
+/// ⟨TLS-182⟩ ENG-251's landing gate (2026-11-30 22:47), its build and warm-tests
+/// per pass as the stub's knobs, from
+/// `orchestrator-gate/target/cdo-gate-logs/20261130-224744-1910238/speed.log`
+/// (the r0.1-r0.4 build and warm-tests lines: CPU seconds, instructions and
+/// cycles per side): head's work (STUB_*_HEAD_BY_PASS) is the instruction
+/// ratio, its cycles per instruction the CPI ratio, its slowness the rest of
+/// the CPU ratio (the stub's clock is then 1/slow), and the build's declared
+/// wall-only seconds (STUB_BUILD_SLEEP_BY_PASS, base 0.2 s a pass) give the
+/// real wall ratio. Build CPU x1.395, x1.437, x0.998, x0.976 by pass, wall
+/// x1.001, x1.096, x0.998, x0.972, instructions x1.0016, x0.9999, x0.9986,
+/// x1.0025, CPI x0.995, x0.987, x0.993, x1.012; warm-tests CPU x0.979, x1.807,
+/// x0.985, x1.009, instructions x1.0012, x1.0010, x1.0010, x1.0013, CPI x0.995,
+/// x0.988, x0.986, x1.009 (its wall is its CPU here).
+#[cfg(target_os = "linux")]
+const ENG251_PASSES: [(&str, &str); 5] = [
+    ("STUB_BUILD_HEAD_BY_PASS", "1.0016,0.9999,0.9986,1.0025"),
+    (
+        "STUB_BUILD_HEAD_PASS",
+        "1.3994:0.995:0,1.4565:0.9865:0,1.0065:0.9929:0,0.9625:1.0119:0",
+    ),
+    (
+        "STUB_BUILD_SLEEP_BY_PASS",
+        "0.2:0.04289,0.2:0.08277,0.2:0.19989,0.2:0.19274",
+    ),
+    ("STUB_TESTS_HEAD_BY_PASS", "1.0012,1.001,1.001,1.0013"),
+    (
+        "STUB_TESTS_HEAD_PASS",
+        "0.9828:0.995,1.8276:0.9879,0.9979:0.986,0.9986:1.0088",
+    ),
+];
+
+/// ⟨TLS-182⟩ Owner decision q-20261203T074937-466ac1d2: a CLOCK row judged on
+/// its instructions (`cpu_decided`) skips the CPU stability checks (the extra
+/// flipped pair, HOST UNSTABLE) and keeps its wall there; a CLOCK row not judged
+/// on instructions keeps its CPU checks. Warm-up cases, run in parallel (the
+/// stub clock: CPU and wall are declared, so contention moves no ratio),
+/// positional factor off, both PMUs counted:
+/// 1. ENG-251's real numbers (`ENG251_PASSES`): the build (clock x0.70 on two
+///    passes) and warm-tests (x0.75) are CLOCK rows judged on instructions, so
+///    warm-tests' contradicted CPU (x0.979/x1.807) adds no pair: PASS, both rows
+///    in `clock_judged`, two passes. The real gate added the pair and ended
+///    HOST UNSTABLE on both rows' CPU.
+/// 2. The same, head's warm-tests counted partial (STUB_PARTIAL_CALL 6): it is
+///    not judged on instructions, so its CPU adds the pair and its passes 2 and
+///    4 (x1.807/x1.009) end the run HOST UNSTABLE, exit 2; the build's CPU
+///    (judged on instructions, x1.395/x0.998 and x1.437/x0.976 in its side
+///    orders) is not in the HOST UNSTABLE line, but named "set aside" (r1,
+///    Fable).
+/// 3. ENG-268's real build (gate of 2026-12-03 07:18,
+///    `orchestrator-gate/target/cdo-gate-logs/20261203-071813-4175182/speed.log`,
+///    derived the same way, base's wall-only 0.2 s a pass): CPU x2.084, x1.255,
+///    x1.269, x0.878, wall x1.850, x1.473, x1.711, x0.718, instructions x1.0004,
+///    x0.9957, x0.9994, x1.0004, CPI x0.859, x0.921, x1.098, x0.958 (warm-tests
+///    neutral here: it failed nothing in that run). Judged on instructions, and
+///    its wall (x1.65 on two passes, over 1.6, contradicted x1.256) is judged
+///    as wall x clock (TLS-217, owner decision q-20261203T082138-314489c4):
+///    x0.763 and x1.076 at clock x0.413 and x0.730, x0.91: no pair, PASS, the
+///    verdict naming both walls. Under TLS-182 alone this case ended HOST
+///    UNSTABLE on its raw wall passes 2 and 4 (x1.473/x0.718), as that landing
+///    did.
+/// 4. Instructions x1.1 on a CLOCK row with contradicted CPU (x1.2/x1.8): FAIL
+///    on the instructions, no pair (this pins the existing verdict; no proof of
+///    this change).
+/// 5. Judged on instructions after pass 2, not after pass 4: the build at clock
+///    x0.67 and CPU x1.5 in passes 1 and 2, then x1.5 cycles per instruction and
+///    CPU x2.5 (the four-pass CPI x1.22 is beyond the band); warm-tests'
+///    contradicted real work (x1.0/x2.4) adds the pair. The build's CPU failure
+///    after pass 4 is checked too: HOST UNSTABLE on its passes 1 and 3.
+/// 6. (`speed_a_rounds_row_judged_on_instructions_adds_no_round`.)
+/// 7. Not judged on instructions after pass 2, judged after pass 4: the build's
+///    clock x0.8, x1.2 (no CLOCK label on two passes) with kernel time making
+///    its CPU x1.75, x1.03 (a contradicted failure: the pair), then clock x0.7
+///    twice (CLOCK x0.83 on four passes), instructions x1.001: PASS judged on
+///    instructions, the same-order check leaving out its CPU and the verdict
+///    saying so: its passes 2 and 4 (x1.033/x1.429) "set aside: judged on
+///    instructions", also in speed.json's `host_unstable_set_aside`.
+/// 8. Cycles per instruction x1.2 and x0.83 by pass (x1.0 on the passes' mean),
+///    clock x0.67: judged on instructions under the warm-up's rule (the mean),
+///    so its contradicted CPU (x1.8/x1.25) adds no pair: PASS. Under the
+///    rounds' rule (per pair) x1.2 is beyond the band: what a judgment stored
+///    in `judge` (before `judge_warm` sets `warm`) would read.
+/// 9. Judged on instructions after pass 2, judged on CPU after pass 4, its CPU
+///    under the limit then (r1, Fable): the build at clock x0.67 and CPU x1.5 in
+///    passes 1 and 2 (a CPU failure the pair does not see), then clock x1.2 and
+///    CPU x0.83 (four-pass clock x0.894, no CLOCK label; CPU x1.118, passing);
+///    warm-tests' contradicted work (x1.0/x2.4) adds the pair. The build's raw
+///    CPU failure after pass 2 is still checked in side order: HOST UNSTABLE on
+///    its passes 1 and 3 (x1.500/x0.833).
+///
+/// Proofs (2026-12-03), each break alone by Edit, red, restored, green. On the
+/// first version (a same-order list of the skipped pass-2 failures plus the
+/// pass-4 ones): `warm_failures` without the `cpu_decided` skip -> 1 adds the
+/// pair and PASSes on 4 passes (the same-order check still leaves the CPU out),
+/// and 2 and 3 (the build's CPU, x2.084/x1.255 in 3, becomes a trigger beside
+/// its wall, and is named), 4 and 8 add it too (red); the skip on any CLOCK
+/// label instead of `cpu_decided` -> 2 adds no pair, and 5 (red); the skip on
+/// the wall too -> 3 adds no pair, "FAIL: build: wall time x1.65 (limit 1.6,
+/// warm-up, 2 pass(es)...", exit 1 (red); `cpu_decided` asked with `warm` unset -> 8 adds the pair and
+/// FAILs on CPU x1.50, and 3 (ENG-268's per-pass CPI x0.859) (red). The stub's
+/// STUB_BUILD_HEAD_BY_PASS not wrapping (before this task) -> 3's verdict
+/// carries "IR ROWS NOT RUN (SystemExit: cdo-speed: head-ir-fill: the MCP
+/// server closed its stdout)": the IR rows' builds after four passes ran past
+/// the list (red). On the final version (r1, Fable: the RAW pass-2 failures,
+/// less the CPU of the rows judged on instructions after pass 4; the pass-4
+/// list dropped: with a raw pass-2 list it was green under every case, and it
+/// alone would have turned a non-CLOCK row's first failure after pass 4 from
+/// FAIL into HOST UNSTABLE, which no decision asked for): the list from the
+/// skipped `fails2` -> 9 FAILs on warm-tests, exit 1, not HOST UNSTABLE, and 5
+/// (red); `set_aside` left empty -> 2, 3 and 7 lose their "set aside" text
+/// (red); the CPU of the rows judged on instructions after pass 4 not taken
+/// out -> 2, 3 and 7 HOST UNSTABLE on the build's CPU too ("build cpu passes 1
+/// and 3 x1.395/x0.998", ENG-251's real shape; "x2.084/x1.269", ENG-268's;
+/// "passes 2 and 4 x1.033/x1.429") (red). These ran on TLS-182's code, where 3
+/// still ended HOST UNSTABLE on its raw wall; TLS-217 judges that wall as wall x
+/// clock (its proofs: `speed_a_clock_rows_wall_is_judged_times_its_clock`).
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_a_clock_row_judged_on_instructions_adds_no_pair() {
+    let bin = tempfile::tempdir().unwrap();
+    let perf = stub_perf(bin.path());
+    let run = |extra: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = vec![
+            ("CDO_SPEED_INSTR", "1"),
+            ("CDO_SPEED_PERF", perf.as_str()),
+            ("STUB_SECOND_FACTOR", "1.0"),
+            // Both PMUs counted: a `<not counted>` PMU is partial (TLS-130 r2).
+            ("STUB_PERF_SPLIT", "0.3"),
+        ];
+        env.extend_from_slice(extra);
+        let (code, text) = speed_with_stub(dir.path(), "1.0", &[], &env);
+        (dir, code, text)
+    };
+    let mut eng251_partial = ENG251_PASSES.to_vec();
+    eng251_partial.push(("STUB_PARTIAL_CALL", "6"));
+    let cases: [&[(&str, &str)]; 8] = [
+        &ENG251_PASSES,
+        &eng251_partial,
+        &[
+            ("STUB_BUILD_HEAD_BY_PASS", "1.0004,0.9957,0.9994,1.0004"),
+            (
+                "STUB_BUILD_HEAD_PASS",
+                "2.4242:0.8593:0,1.3692:0.9205:0,1.1559:1.0982:0,0.9163:0.9576:0",
+            ),
+            (
+                "STUB_BUILD_SLEEP_BY_PASS",
+                "0.2:0.27618,0.2:0.38162,0.2:0.51918,0.2:0.07963",
+            ),
+        ],
+        &[
+            ("STUB_BUILD_HEAD_PASS", "1.2:1:0,1.8:1:0"),
+            ("STUB_INSTR_HEAD", "1.1"),
+            ("STUB_SLEEP_S", "2"),
+        ],
+        &[
+            (
+                "STUB_BUILD_HEAD_PASS",
+                "1.5:1:0,1.5:1:0,1.6667:1.5:0,1.6667:1.5:0",
+            ),
+            ("STUB_TESTS_HEAD_BY_PASS", "1.0,2.4,1.0,2.4"),
+            ("STUB_SLEEP_S", "2"),
+        ],
+        &[
+            (
+                "STUB_BUILD_HEAD_PASS",
+                "1.25:1:0.5,0.8333:1:0.2,1.4286:1:0,1.4286:1:0",
+            ),
+            ("STUB_INSTR_HEAD", "1.001"),
+        ],
+        &[
+            ("STUB_BUILD_HEAD_PASS", "1.5:1.2:0,1.5:0.8333:0"),
+            ("STUB_SLEEP_S", "2"),
+        ],
+        &[
+            (
+                "STUB_BUILD_HEAD_PASS",
+                "1.5:1:0,1.5:1:0,0.8333:1:0,0.8333:1:0",
+            ),
+            ("STUB_TESTS_HEAD_BY_PASS", "1.0,2.4,1.0,2.4"),
+            ("STUB_SLEEP_S", "2"),
+        ],
+    ];
+    let results: Vec<_> = std::thread::scope(|s| {
+        let runs: Vec<_> = cases
+            .iter()
+            .map(|&extra| s.spawn(move || run(extra)))
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let judged = |dir: &tempfile::TempDir, call: &str| {
+        speed_json(dir.path())["warm_rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["call"] == call && r["clock_judgment"]["judged"] == true)
+    };
+    let no_pair = |text: &str| !text.contains("one more flipped") && !text.contains("warm-up 3");
+    // Every case is checked before the test fails, so a break shows each one.
+    let mut wrong = Vec::new();
+
+    let (dir, code, text) = &results[0];
+    let v = speed_verdict(text);
+    if !(*code == Some(0)
+        && v.starts_with("cdo-speed: PASS")
+        && no_pair(text)
+        && v.contains("build: instructions x1.00")
+        // TLS-217: its wall x1.05 at clock x0.70, both named.
+        && v.contains(" not judged; its wall x1.05 is, as wall x clock x0.73 (lost parallelism)")
+        && v.contains("warm-tests: instructions x1.0011 (within x1.02) on a CLOCK x0.7")
+        && judged(dir, "build")
+        && judged(dir, "warm-tests")
+        && speed_json(dir.path())["warm_samples"] == 2)
+    {
+        wrong.push(format!(
+            "1 ENG-251: not a PASS on instructions without the pair: {text}"
+        ));
+    }
+
+    let (_dir, code, text) = &results[1];
+    let v = speed_verdict(text);
+    if !(*code == Some(2)
+        && v.starts_with("cdo-speed: HOST UNSTABLE")
+        && v.contains("contradicted beyond x1.25: warm-tests cpu x0.979/x1.807;")
+        && v.contains(
+            "still disagree: warm-tests cpu passes 2 and 4 x1.807/x1.009; build cpu passes 1 and \
+             3 x1.395/x0.998; build cpu passes 2 and 4 x1.437/x0.976 set aside: judged on \
+             instructions)"
+        )
+        // The build's CPU is said, but does not make the run unstable.
+        && text.contains(
+            "FAIL: HOST UNSTABLE: the same-order warm-up passes still disagree beyond x1.25: \
+             warm-tests cpu passes 2 and 4 x1.807/x1.009 (cannot run, exit 2)"
+        )
+        // Four passes, then the IR rows' builds: the stub's per-pass list wraps.
+        && !v.contains("IR ROWS NOT RUN"))
+    {
+        wrong.push(format!(
+            "2 partial warm-tests: its CPU did not keep the pair and the same-order check (or the \
+             IR rows did not run): {text}"
+        ));
+    }
+
+    let (dir, code, text) = &results[2];
+    let v = speed_verdict(text);
+    if !(*code == Some(0)
+        && v.starts_with("cdo-speed: PASS")
+        && no_pair(text)
+        && v.contains("CPU x1.6")
+        && v.contains(" not judged; its wall x1.65 is, as wall x clock x0.91 (lost parallelism)")
+        && judged(dir, "build"))
+    {
+        wrong.push(format!(
+            "3 ENG-268: the wall of a CLOCK row was not judged as wall x clock: {text}"
+        ));
+    }
+
+    let (_dir, code, text) = &results[3];
+    if !(*code == Some(1)
+        && text.contains("FAIL: build: instructions x1.1000 (over x1.02) on a CLOCK x0.6")
+        && !text.contains("FAIL: build: CPU time")
+        && no_pair(text))
+    {
+        wrong.push(format!(
+            "4 instructions x1.1 on a CLOCK row: not a FAIL on them: {text}"
+        ));
+    }
+
+    let (_dir, code, text) = &results[4];
+    let v = speed_verdict(text);
+    if !(*code == Some(2)
+        && v.contains("contradicted beyond x1.25: warm-tests cpu x1.000/x2.400;")
+        && v.contains("build cpu passes 1 and 3 x1.500/x2.500"))
+    {
+        wrong.push(format!(
+            "5 judged after pass 2 only: its CPU failure after pass 4 was not checked: {text}"
+        ));
+    }
+
+    let (dir, code, text) = &results[5];
+    let v = speed_verdict(text);
+    if !(*code == Some(0)
+        && v.starts_with("cdo-speed: PASS")
+        && v.contains("contradicted beyond x1.25: build cpu x1.750/x1.033;")
+        // Said, never hidden: the CPU disagreement it set aside.
+        && v.contains(
+            "the same-order passes agree on what is still judged, judged on 4 passes; \
+             build cpu passes 2 and 4 x1.033/x1.429 set aside: judged on instructions)"
+        )
+        && speed_json(dir.path())["host_unstable_set_aside"]
+            == serde_json::json!(["build cpu passes 2 and 4 x1.033/x1.429"])
+        && judged(dir, "build"))
+    {
+        wrong.push(format!(
+            "7 judged after pass 4 only: its CPU counted toward HOST UNSTABLE, or its set-aside \
+             CPU was not said: {text}"
+        ));
+    }
+
+    let (dir, code, text) = &results[6];
+    if !(*code == Some(0)
+        && speed_verdict(text).starts_with("cdo-speed: PASS")
+        && no_pair(text)
+        && judged(dir, "build"))
+    {
+        wrong.push(format!(
+            "8 CPI x1.2/x0.83 by pass: judged by the rounds' rule, not the passes' mean: {text}"
+        ));
+    }
+
+    let (_dir, code, text) = &results[7];
+    let v = speed_verdict(text);
+    if !(*code == Some(2)
+        && v.starts_with("cdo-speed: HOST UNSTABLE")
+        && v.contains("contradicted beyond x1.25: warm-tests cpu x1.000/x2.400;")
+        && text.contains(
+            "FAIL: HOST UNSTABLE: the same-order warm-up passes still disagree beyond x1.25: \
+             build cpu passes 1 and 3 x1.500/x0.833",
+        ))
+    {
+        wrong.push(format!(
+            "9 judged on instructions after pass 2 only, CPU passing after pass 4: its CPU \
+             skipped the same-order check: {text}"
+        ));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// ⟨TLS-217⟩ Owner decision q-20261203T082138-314489c4: the warm-up wall of a
+/// CLOCK row judged on instructions is judged (limit, extra pair, same-order
+/// check) as wall x the sides' clock ratio; the verdict names both. The clock is
+/// cycles per second per thread, so lost parallelism still shows. Cases, in
+/// parallel, positional factor off, both PMUs counted (the stub clock: wall is
+/// the declared CPU plus declared wall-only seconds):
+/// - clock only: head's clock x0.56 (STUB_SLOW_HEAD 1.8), CPU and wall x1.8,
+///   instructions equal: wall x clock x1.00: PASS, naming both walls (until
+///   TLS-217 a FAIL on wall);
+/// - lost parallelism at the same clock: head's build 0.28 s longer in wall only
+///   (STUB_BUILD_SLEEP_BY_PASS 0:0.28): wall x1.70, no CLOCK label: FAIL on
+///   wall, as before (the CLOCK-row shape, wall x2.55 at clock x0.67, wall x
+///   clock x1.70, FAILs in
+///   `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall`);
+/// - judged on instructions after pass 4, not after pass 2: the build's clock
+///   x0.8, x1.2 (no CLOCK label on two passes), then x0.7 twice; its raw wall
+///   x2.0, x1.3 (x1.61 on two passes, contradicted: the pair), then x2.4, x2.0;
+///   wall x clock x1.60, x1.56, x1.68, x1.40. The same-order check takes the
+///   failures after pass 2 on the measures the final judgment judges (`judged_as`:
+///   its wall x clock, x1.58 on two passes, did not fail), so its raw wall
+///   failure does not end the run: PASS on four passes (wall x clock x1.56), the
+///   raw wall's disagreement (passes 2 and 4, x1.300/x2.000) set aside and said;
+/// - wall x clock's extra pair and stability check (r1, Fable): the build at
+///   clock x0.67 in every pass, its raw wall x3.3, x1.95, x1.8, x1.95 (declared
+///   wall-only seconds), so wall x clock x2.2, x1.3, x1.2, x1.3: after pass 2
+///   x1.69, over 1.6 and contradicted, so the pair named "wall x clock"; four
+///   passes x1.45 would pass, but passes 1 and 3 disagree (x2.200/x1.200): HOST
+///   UNSTABLE naming "build wall x clock", its raw wall's disagreement set aside.
+///
+/// The real runs: ENG-268's build and ENG-251's (case 3 and 1 of
+/// `speed_a_clock_row_judged_on_instructions_adds_no_pair`).
+///
+/// Proofs (2026-12-03), each break alone by Edit, red, restored, green: the raw
+/// wall judged on a row judged on instructions (`judged_as` giving "wall", the
+/// verdict's `judged_wall` the raw wall) -> "clock only: its wall was not
+/// judged as wall x clock", the third case HOST UNSTABLE on "build wall passes
+/// 2 and 4 x1.300/x2.000", and ENG-268 (case 3 of
+/// `speed_a_clock_row_judged_on_instructions_adds_no_pair`) HOST UNSTABLE on
+/// "build wall passes 2 and 4 x1.473/x0.718", as its landing was (red); the
+/// wall not judged on such a row (`judged_as` empty, `judged_wall` 0) -> "a
+/// CLOCK row's wall was not judged" in
+/// `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall`, the
+/// wall x2.55 at clock x0.67 passing (red); the same-order check keeping the raw
+/// wall of a row judged on instructions after pass 4 -> the third case "HOST
+/// UNSTABLE: ... build wall passes 2 and 4 x1.300/x2.000" (red). (r1, Fable)
+/// The same-order check without `clock_wall` -> "wall x clock: no pair, or no
+/// stability check, on a contradicted failure": a plain PASS on the four-pass
+/// x1.45 (red). (The third case is now the fourth.)
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_a_clock_rows_wall_is_judged_times_its_clock() {
+    let bin = tempfile::tempdir().unwrap();
+    let perf = stub_perf(bin.path());
+    let run = |extra: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = vec![
+            ("CDO_SPEED_INSTR", "1"),
+            ("CDO_SPEED_PERF", perf.as_str()),
+            ("STUB_SECOND_FACTOR", "1.0"),
+            // Both PMUs counted: a `<not counted>` PMU is partial (TLS-130 r2).
+            ("STUB_PERF_SPLIT", "0.3"),
+        ];
+        env.extend_from_slice(extra);
+        let (code, text) = speed_with_stub(dir.path(), "1.0", &[], &env);
+        (dir, code, text)
+    };
+    let cases: [&[(&str, &str)]; 4] = [
+        &[("STUB_SLOW_HEAD", "1.8")],
+        &[("STUB_BUILD_SLEEP_BY_PASS", "0:0.28")],
+        &[
+            ("STUB_BUILD_HEAD_PASS", "1.5:1:0"),
+            ("STUB_BUILD_SLEEP_BY_PASS", "0:0.72,0:0.18,0:0.12,0:0.18"),
+        ],
+        &[
+            (
+                "STUB_BUILD_HEAD_PASS",
+                "1.25:1:0,0.8333:1:0,1.4286:1:0,1.4286:1:0",
+            ),
+            (
+                "STUB_BUILD_SLEEP_BY_PASS",
+                "0:0.3,0:0.18668,0:0.38856,0:0.22856",
+            ),
+        ],
+    ];
+    let results: Vec<_> = std::thread::scope(|s| {
+        let runs: Vec<_> = cases
+            .iter()
+            .map(|&extra| s.spawn(move || run(extra)))
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let mut wrong = Vec::new();
+
+    let (_dir, code, text) = &results[0];
+    let v = speed_verdict(text);
+    if !(*code == Some(0)
+        && v.starts_with("cdo-speed: PASS")
+        && v.contains(" not judged; its wall x1.80 is, as wall x clock x1.00 (lost parallelism)")
+        && !text.contains("FAIL: build: wall"))
+    {
+        wrong.push(format!(
+            "clock only: its wall was not judged as wall x clock: {text}"
+        ));
+    }
+
+    let (_dir, code, text) = &results[1];
+    if !(*code == Some(1)
+        && text.contains(
+            "FAIL: build: wall time x1.70 (limit 1.6, warm-up, 2 pass(es); lost parallelism?)",
+        )
+        && !speed_verdict(text).contains(" CLOCK:"))
+    {
+        wrong.push(format!("lost parallelism at the same clock passed: {text}"));
+    }
+
+    let (_dir, code, text) = &results[2];
+    let v = speed_verdict(text);
+    if !(*code == Some(2)
+        && v.starts_with("cdo-speed: HOST UNSTABLE")
+        && v.contains("contradicted beyond x1.25: build wall x clock x2.200/x1.300;")
+        && v.contains(
+            "still disagree: build wall x clock passes 1 and 3 x2.200/x1.200; build wall passes \
+             1 and 3 x3.300/x1.800 set aside: judged on instructions and wall x clock)",
+        )
+        && text.contains(
+            "FAIL: HOST UNSTABLE: the same-order warm-up passes still disagree beyond x1.25: \
+             build wall x clock passes 1 and 3 x2.200/x1.200 (cannot run, exit 2)",
+        ))
+    {
+        wrong.push(format!(
+            "wall x clock: no pair, or no stability check, on a contradicted failure: {text}"
+        ));
+    }
+
+    let (dir, code, text) = &results[3];
+    let v = speed_verdict(text);
+    let build_judged = speed_json(dir.path())["warm_rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["call"] == "build" && r["clock_judgment"]["judged"] == true);
+    if !(*code == Some(0)
+        && v.starts_with("cdo-speed: PASS")
+        && v.contains("contradicted beyond x1.25: build wall x2.000/x1.300;")
+        && v.contains(
+            "the same-order passes agree on what is still judged, judged on 4 passes; build wall \
+             passes 2 and 4 x1.300/x2.000 set aside: judged on instructions and wall x clock)",
+        )
+        && v.contains("its wall x1.88 is, as wall x clock x1.56")
+        && build_judged)
+    {
+        wrong.push(format!(
+            "judged after pass 4 only: its raw wall decided HOST UNSTABLE, or was not said: {text}"
+        ));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// ⟨TLS-182⟩ The rounds: a round total judged on its instructions adds no round
+/// for CPU and wall ratios that straddle their limits, and says no "(rounds
+/// disagree: the median decides)": the verdict judges neither. Every round call
+/// burns 0.4 s (the round total, 2.4 s a side, is judged); two rounds, at most
+/// three; head's clock x0.91 then x0.74 (STUB_ROUND_HEAD 1.1:1, 1.35:1; CPU and
+/// wall x1.1 and x1.35, across 1.2 and 1.3), cycles per instruction equal:
+/// - whole counts: a CLOCK row (x0.83 on the median) judged on instructions:
+///   PASS after two rounds;
+/// - head's 9th call (a round call) counted partial (STUB_PARTIAL_CALL 9): not
+///   judged on instructions, so the rounds disagree and a third round runs.
+///
+/// Proof (2026-12-03): `judge`'s straddle test without `not cpu_decided(row)`
+/// -> "a round total judged on instructions added a round" (round 3 ran)
+/// (red); restored, green.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_a_rounds_row_judged_on_instructions_adds_no_round() {
+    let bin = tempfile::tempdir().unwrap();
+    let perf = stub_perf(bin.path());
+    let run = |extra: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = vec![
+            ("CDO_SPEED_INSTR", "1"),
+            ("CDO_SPEED_PERF", perf.as_str()),
+            ("STUB_SECOND_FACTOR", "1.0"),
+            ("STUB_ROUND_BURN_S", "0.4"),
+            ("STUB_ROUND_HEAD", "1.1:1,1.35:1,1.35:1"),
+            ("STUB_PERF_SPLIT", "0.3"),
+        ];
+        env.extend_from_slice(extra);
+        speed_with_stub(
+            dir.path(),
+            "1.0",
+            &["--rounds", "2", "--max-rounds", "3"],
+            &env,
+        )
+    };
+    let cases: [&[(&str, &str)]; 2] = [&[], &[("STUB_PARTIAL_CALL", "9")]];
+    let results: Vec<_> = std::thread::scope(|s| {
+        let runs: Vec<_> = cases
+            .iter()
+            .map(|&extra| s.spawn(move || run(extra)))
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let (code, text) = &results[0];
+    assert!(
+        *code == Some(0)
+            && speed_verdict(text)
+                .contains("round-total: instructions x1.0000 (within x1.02) on a CLOCK x0.8")
+            && !text.contains("round 3:")
+            && !text.contains("one more round")
+            && !text.contains("(rounds disagree"),
+        "a round total judged on instructions added a round: {text}"
+    );
+    let (code, text) = &results[1];
+    assert!(
+        *code == Some(1)
+            && text.contains("the rounds disagree about round-total: one more round")
+            && text.contains("round 3:")
+            && text.contains("(rounds disagree: the median decides)"),
+        "a round total not judged on instructions lost its extra round: {text}"
     );
 }
 
@@ -5497,7 +6078,8 @@ fn speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall() {
 ///   label and no judgment on instructions: FAIL.
 ///
 /// The positional factor is off (STUB_SECOND_FACTOR 1) in the last, so no
-/// extra pair runs; in the first it runs (its warm-tests is contradicted). The
+/// extra pair runs; in the first none runs either (its warm-tests' CPU is
+/// contradicted, but warm-tests is a CLOCK row judged on instructions: TLS-182). The
 /// warm-up's wall limit on a CLOCK row (this test's old CPU-and-wall case) is
 /// pinned in `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall`.
 ///

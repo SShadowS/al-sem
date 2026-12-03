@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-217: cdo-speed: the warm-up wall of a row judged on instructions is judged as wall x clock)
+
+- **What happened.** After TLS-182 a CLOCK row judged on instructions still had its raw wall judged. On a host
+  whose clock differs between the sides, wall follows the clock: ENG-268's landing gate (2026-12-03 07:18)
+  had the build at clock x0.413 and x0.728 in passes 1 and 2, wall x1.850 and x1.473 (x1.65, over 1.6,
+  contradicted), so it added the extra pair and ended HOST UNSTABLE on wall passes 2 and 4 (x1.473/x0.718)
+  with instructions x0.999.
+- **Owner decision q-20261203T082138-314489c4:** such a row's warm-up wall is judged (limit, extra pair,
+  same-order check) as wall x the sides' clock ratio, per pass, then the geometric mean (`clock_wall` in
+  speed.json's warm rows), as TLS-188 does for perf-bounds. The clock is cycles per second per thread, not a
+  thread count, so lost parallelism still shows: the same work on fewer threads is more wall at any clock.
+  ENG-268's build reads x0.763 and x1.076, x0.91: no pair, PASS. A row not judged on instructions keeps its
+  raw wall.
+- **The verdict names both:** "CPU x1.62 not judged; its wall x1.65 is, as wall x clock x0.91 (lost
+  parallelism)", and a failure reads "wall time x2.55 (wall x clock x1.70, a CLOCK row) (limit 1.6 ...)". The
+  extra pair and HOST UNSTABLE texts name the measure "wall x clock".
+- **The same-order check** takes the failures after pass 2 on the measures the final judgment judges
+  (`judged_as`): wall x clock for a row judged on instructions after pass 4, CPU and wall for any other. The
+  raw wall's disagreement of a row judged on instructions is named "set aside: judged on instructions and
+  wall x clock", beside its CPU's. The text "agree on the rows still judged on CPU" reads "agree on what is
+  still judged".
+- **What it gives up:** a wall change that tracks the clock ratio exactly is not seen on such a row; any other
+  wall change is. No limit, band or spread moved. The rule works both ways, and the other way it is stricter:
+  a row whose head clock is HIGHER (x1.25) with raw wall x1.30 reads x1.63 and FAILs where its raw wall passed
+  (a faster clock and more wall is time lost to something else; ENG-268's warm-tests had that shape in pass 1,
+  wall x1.58 at clock x1.04).
+- **Tests.** `speed_a_clock_rows_wall_is_judged_times_its_clock`: clock only (clock x0.56, wall x1.8) PASSes;
+  lost parallelism at the same clock (wall x1.70) FAILs; wall x clock contradicted (x2.2/x1.3 at clock x0.67)
+  adds the pair, and its side orders disagreeing (passes 1 and 3, x2.2/x1.2) end the run HOST UNSTABLE
+  naming "wall x clock"; a row judged on instructions after pass 4 only has its
+  raw wall set aside and said. The last case of
+  `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall` (clock x0.56, wall x1.8: FAIL on
+  wall) now reads x1.0 and is replaced by a CLOCK row that lost parallelism (wall x2.55 at clock x0.67, wall
+  x clock x1.70: FAIL). ENG-268's case in `speed_a_clock_row_judged_on_instructions_adds_no_pair` now PASSes;
+  ENG-251's names its wall x1.05 as wall x clock x0.73.
+
+### Changed (TLS-182: cdo-speed: the CPU of a row judged on instructions no longer adds the extra pair or ends the run HOST UNSTABLE)
+
+- **What happened.** Since TLS-168 a CLOCK row (the sides' clocks differ) is judged on its instructions, not its
+  CPU. But two earlier steps still read its raw CPU ratio: a contradicted CPU failure added the extra flipped
+  warm-up pair, and the same-order check after it could end the run HOST UNSTABLE (exit 2). ENG-251's landing
+  gate (2026-11-30 22:47) ended so with build instructions x1.0006 and warm-tests x1.0011, on build CPU x1.395,
+  x1.437 then x0.998, x0.976 by pass and warm-tests x1.807 then x1.009, and needed a second run.
+- **Owner decision q-20261203T074937-466ac1d2:** a CLOCK row judged on its instructions skips the CPU
+  stability checks and keeps its wall there; a CLOCK row not judged on instructions (a partial or uncovered
+  count, cycles per instruction beyond the band) keeps its CPU checks. One helper, `cpu_decided(row)`, asked of
+  a finished row at each use (never stored: `judge_warm` sets `warm`, which picks the cycles-per-instruction
+  rule, after `judge`): `warm_failures` (so the pair), the same-order check and the verdict use it. The
+  same-order check still takes every failure after pass 2, the CPU of rows judged on instructions included (a
+  row judged so after pass 2 may be judged on CPU after pass 4: its CPU is then checked even when its
+  four-pass mean passes), and leaves out only the CPU of the rows judged on instructions after pass 4, the
+  final judgment. That CPU disagreement is said, not hidden: the verdict reads, e.g., "the same-order passes
+  agree on the rows still judged on CPU, judged on 4 passes; build cpu passes 2 and 4 x1.033/x1.429 set aside:
+  judged on instructions" (also beside a HOST UNSTABLE list), and speed.json has it in
+  `host_unstable_set_aside`.
+- **The rounds.** A round row judged on instructions no longer adds a round when its CPU or wall ratios
+  straddle their limits, and no longer says "(rounds disagree: the median decides)": the verdict judges
+  neither.
+- **What it gives up:** a host that swings such a row's CPU between passes is no longer called unstable while
+  its instructions and cycles per instruction hold. It cannot pass a row that fails on instructions, wall or
+  memory, and no limit, band or spread moved.
+- **Not fixed by this:** ENG-268's landing gate (2026-12-03 07:18, HOST UNSTABLE with build instructions
+  x0.999) also disagreed on the build's WALL (x1.473 then x0.718 in passes 2 and 4; its two-pass wall x1.65 was
+  over 1.6 and added the pair). The wall still counts, so that run would still end HOST UNSTABLE.
+- **Wording.** The start and verdict lines say "limit x1.02 judges CLOCK rows, advisory on other rows" (was
+  "advisory limit x1.02", also when that limit failed the run); comments that still spoke of TLS-111's removed
+  CPU advisory now name the judgment on instructions.
+- **Tests.** `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall` pinned the extra pair for a
+  contradicted CLOCK row judged on instructions; with the owner's yes its assertion is flipped (no pair).
+  New: `speed_a_clock_row_judged_on_instructions_adds_no_pair` (ENG-251's and ENG-268's real per-pass numbers
+  as stub knobs, a partial count, instructions over the limit, a row judged after pass 2 only (its four-pass
+  CPU failing, or passing) or after pass 4 only, per-pass cycles per instruction beyond the band with a mean
+  inside it) and
+  `speed_a_rounds_row_judged_on_instructions_adds_no_round`. Stub knobs `STUB_TESTS_HEAD_PASS` (head's
+  warm-tests slow:cpi per pass) and `STUB_BUILD_SLEEP_BY_PASS` (the build's wall-only seconds per side and pass).
+  `STUB_BUILD_HEAD_BY_PASS` now wraps: after four passes the IR rows' builds ran past its list, the stub died,
+  and the verdict carried "IR ROWS NOT RUN".
+
 ### Added (ENG-255: `alsem tests --events`, which tests reach an event's raise through product code)
 
 - **The question.** Many event tests call the publisher themselves, so they stay green when the product stops
