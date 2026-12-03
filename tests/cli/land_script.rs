@@ -1219,7 +1219,7 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
         ("CDO_AWAKE_TEST_CLOCK_FILE", "/tmp/x"),
         // TLS-178: cdo-slot's keeper hook. clean_env sets it and land_cmd
         // removes it before this list, so only this case passes it. Proof
-        // (planned): drop land_cmd's env_remove -> every `r.land` test exits 2.
+        // (2026-12-03): drop land_cmd's env_remove -> the `r.land` tests exit 2.
         ("CDO_SLOT_TEST_KEEPER_OWNER", "1.1"),
     ] {
         let (code, text) = r.land(&["tools/tls-58-x"], &[env]);
@@ -1681,8 +1681,9 @@ fn land_checks_the_pre_submit_cdo_record() {
 /// would only test the refusal. The refusal itself stays pinned by
 /// `land_no_speed_takes_a_reason_and_passes_the_flag`'s hook list.
 ///
-/// Mutation (planned): `land_cmd`'s `env_remove` dropped -> the hook is set
-/// here (red), and every `r.land` test exits 2; restored, green.
+/// Mutation (2026-12-03): `land_cmd`'s `env_remove` dropped -> the hook is set
+/// here (red), and `r.land` tests exit 2 ("test hooks are set ...:
+/// CDO_SLOT_TEST_KEEPER_OWNER"); restored, green.
 #[test]
 fn land_cmd_carries_no_keeper_hook() {
     let r = repo();

@@ -2253,7 +2253,8 @@ esac"#,
         let _ = std::fs::remove_file(&log);
         let _ = std::fs::remove_file(&count);
         let mut cmd = crate::clean_env::command("bash");
-        cmd.arg(repo.join("scripts/ci-steps"))
+        crate::cdo_slot::owned(&mut cmd)
+            .arg(repo.join("scripts/ci-steps"))
             .arg("all")
             .current_dir(&repo)
             .env("PATH", &path)

@@ -199,13 +199,16 @@ impl Ba {
 
     /// `cdo-before-after --ws <ws> <args>` in the throwaway: (exit, output).
     fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> (Option<i32>, String) {
-        let mut cmd = std::process::Command::new("python3");
-        cmd.arg(self.path("repo/scripts/cdo-before-after"))
+        // ⟨TLS-178⟩ Through clean_env (it cleared the environment itself
+        // before): the keeper hook then comes from the one place that sets
+        // it, and `owned` marks it for the sentinel.
+        let mut cmd = crate::clean_env::command("python3");
+        crate::cdo_slot::owned(&mut cmd)
+            .arg(self.path("repo/scripts/cdo-before-after"))
             .arg("--ws")
             .arg(self.path("ws"))
             .args(args)
             .current_dir(self.path("repo"))
-            .env_clear()
             .env("HOME", self.path("home"))
             .env("ALSEM_SPEED_CACHE", self.path("cache"))
             .env("CARGO_TARGET_DIR", self.path("target"))
@@ -231,14 +234,6 @@ impl Ba {
                     std::env::var("PATH").unwrap_or_default()
                 ),
             );
-        // ⟨TLS-178⟩ Marked for the sentinel, and its keepers end with this test
-        // process (cdo-slot's keeper hook, which clean_env would set).
-        crate::cdo_slot::owned(&mut cmd);
-        #[cfg(target_os = "linux")]
-        cmd.env(
-            "CDO_SLOT_TEST_KEEPER_OWNER",
-            crate::clean_env::test_process_mark(),
-        );
         for (k, v) in extra {
             cmd.env(k, v);
         }
@@ -602,14 +597,19 @@ fn before_after_refuses_what_it_cannot_compare() {
     // Another run holding the same --out (review r2, sol).
     std::fs::create_dir_all(t.path("out")).unwrap();
     // `-o`: only flock holds the lock (not its sleep), so killing it frees the lock.
-    let mut holder = crate::cdo_slot::owned(
-        std::process::Command::new("flock")
-            .arg("-o")
-            .arg(t.path("out/.before-after.lock"))
-            .args(["sleep", "60"]),
-    )
-    .spawn()
-    .unwrap();
+    // TLS-178: in a Reap, so its drop ends the whole group, flock's `sleep` too
+    // (a kill of flock alone left the sleep holding the test's output: nextest
+    // reported the test as leaky).
+    let holder = crate::cdo_slot::Reap(
+        crate::cdo_slot::owned(
+            std::process::Command::new("flock")
+                .arg("-o")
+                .arg(t.path("out/.before-after.lock"))
+                .args(["sleep", "60"]),
+        )
+        .spawn()
+        .unwrap(),
+    );
     let start = std::time::Instant::now();
     let mut code_text = (None, String::new());
     while start.elapsed() < std::time::Duration::from_secs(10) {
@@ -622,8 +622,7 @@ fn before_after_refuses_what_it_cannot_compare() {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let _ = holder.kill();
-    let _ = holder.wait();
+    drop(holder);
     let (code, text) = code_text;
     assert_eq!(code, Some(1), "{text}");
     assert!(
@@ -948,7 +947,7 @@ fn before_after_measures_nothing_beside_a_build() {
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("the timed hold was refused"), "{text}");
     assert!(!t.log().contains("fingerprint"), "{}", t.log());
-    let status = crate::clean_env::command("bash")
+    let status = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
         .arg(t.path("repo/scripts/cdo-slot"))
         .arg("status")
         .env("CDO_SLOT_DIR", t.path("slot"))
@@ -975,7 +974,7 @@ fn before_after_keeps_a_hold_it_shares() {
         &["--out", &out, &t.c1, &t.c2],
         &[("CDO_SLOT_TOKEN", "tok-ba")],
     );
-    let status = crate::clean_env::command("bash")
+    let status = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
         .arg(t.path("repo/scripts/cdo-slot"))
         .arg("status")
         .env("CDO_SLOT_DIR", t.path("slot"))

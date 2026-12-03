@@ -209,7 +209,7 @@ glob_quote() { sed 's/[][*?\\]/\\&/g' <<<"$1"; }
 # test-hooks: CDO_SLOT_TEST_PAUSE_TIMED_GATE_S CDO_SLOT_TEST_PAUSE_KEEPER_S
 # test-hooks: CDO_SLOT_TEST_KEEPER_STOP CDO_SLOT_TEST_SPAWN_STEPS CDO_SLOT_TEST_COMMIT_FAIL
 # test-hooks: CDO_SLOT_TEST_PROBE_QWAIT_S CDO_SLOT_TEST_HOLDERS_STALL_S
-# test-hooks: CDO_SLOT_TEST_SAY_NAP CDO_SLOT_TEST_MARK_STALL_S
+# test-hooks: CDO_SLOT_TEST_MARK_STALL_S
 # test-hooks: CDO_SLOT_TEST_PAUSE_COMMIT_S CDO_SLOT_TEST_PAUSE_COMMITTED_S CDO_SLOT_TEST_UNREADABLE_PID
 # test-hooks: CDO_SLOT_TEST_REFUSE_HOLDER CDO_SLOT_TEST_FDINFO_UNREADABLE
 # test-hooks: CDO_SLOT_TEST_KEEPER_OWNER
@@ -1540,7 +1540,7 @@ timing_releasing() {
 # (enter_check), until admitted or CDO_SLOT_ENTRY_WAIT_S of awake time since
 # this wait began (one deadline for every round; no sleep past it). See `enter`.
 enter_wait() {
-    local name=$1 line last=-60 left_us rc erc
+    local name=$1 line last=-60 left_us nap_us rc erc
     mkdir -p "$parked_dir" || { echo "$name: cannot make $parked_dir; refusing" >&2; exit 5; }
     trap 'rm -f "${parked_ticket:-}"' EXIT
     awake_start
@@ -1560,9 +1560,10 @@ enter_wait() {
                 echo "$name: refused: a CDO timing still runs after ${entry_wait} s ($line); started nothing" >&2
                 exit 6
             fi
-            # Test hook: say each nap (a test then knows a nap was reached).
-            [[ -z "${CDO_SLOT_TEST_SAY_NAP:-}" ]] || echo "$name: test: nap $((left_us < poll * 1000000 ? left_us : poll * 1000000)) us"
-            awake_nap $((left_us < poll * 1000000 ? left_us : poll * 1000000))
+            # Computed once (TLS-186): a test reads the nap awake_nap was given
+            # (the test clock's naps log), never a second copy of it.
+            nap_us=$((left_us < poll * 1000000 ? left_us : poll * 1000000))
+            awake_nap "$nap_us"
         done
         # Unparked before it records: from here it counts as a build again.
         rm -f "$parked_ticket"
@@ -1804,8 +1805,6 @@ timed_start_now() {
                 last=$SECONDS
             fi
             nap_us=$((left_us < poll * 1000000 ? left_us : poll * 1000000))
-            # Test hook: say each nap for a build (a test then knows one came).
-            [[ -z "${CDO_SLOT_TEST_SAY_NAP:-}" ]] || echo "cdo-slot: timed: test: nap $nap_us us"
         else
             # None seen: start (or go on) counting the grace (a command the
             # guard allowed just before the timing lock was taken may start now).
@@ -1910,7 +1909,7 @@ acquire() {
     [[ -n "$me_session" || -n "$me_token" || -n "$bind" ]] \
         || die "outside a Claude session, bind the hold (--bind PID) or use 'run'; nobody could release it otherwise"
     mkdir -p "$dir"
-    local token=${me_token:-$(new_id)} line vrc
+    local token=${me_token:-$(new_id)} line vrc left_us nap_us
     # ⟨TLS-135 review r11, r12⟩ A timed start's verdict (request_verdict)
     # before it queues, and again at every poll below: a request related to a
     # running timing never waits for a hold that may end only with it (40:
@@ -2015,8 +2014,15 @@ acquire() {
             awake_read
             [[ -z "$awake_msg" ]] || echo "cdo-slot: --timeout: $awake_msg"
             ((awake_us < timeout * 1000000)) || die "not taken after ${timeout} s: $why"
+            # ⟨TLS-186⟩ Never a whole poll past --timeout: the nap is capped to
+            # the awake time left (`--timeout 10` with the 15 s poll refused up
+            # to 15 s late). Computed once, as enter_wait's and the drain's.
+            left_us=$((timeout * 1000000 - awake_us))
+            nap_us=$((left_us < poll * 1000000 ? left_us : poll * 1000000))
+            awake_nap "$nap_us"
+        else
+            sleep "$poll"
         fi
-        sleep "$poll"
     done
 }
 

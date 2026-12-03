@@ -354,23 +354,116 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     only, no made-up value elsewhere), so every script a test starts carries it. `scripts/land`
     refuses every declared hook, so `land_script`'s `land_cmd` removes it (land's own keepers are
     bound to land and end with it).
-  - The slot tests' teardown sweeps three times, 200 ms apart (the sentinel's rule), for `Slot`
-    and for `land_script`'s `Repo` (which before killed only the status's holder), and names what
-    it killed on stderr. It is not an assertion.
+  - The slot tests' teardown sweeps up to three times, 200 ms apart (the sentinel's rule), for
+    `Slot` and for `land_script`'s `Repo` (which before killed only the status's holder), and names
+    what it killed on stderr. It sweeps again only after a sweep that killed something, so a test
+    that leaves nothing pays no wait. It is not an assertion.
   - The unowned spawns in `land_script`, `before_after` and `gate_scripts` now go through
     `cdo_slot::owned` (the sentinel's mark and a process group). `before_after`'s `Ba::run`, which
-    clears the environment itself, gets the hook too.
+    cleared the environment itself, now starts through `clean_env` (so it gets the hook from the
+    one place that sets it).
   - The two unbounded shell polls are bounded (`wait_for`, `timeout 300`).
+  - `before_after_refuses_what_it_cannot_compare` was reported leaky by nextest: it killed only
+    its `flock -o ... sleep 60` holder, and the `sleep` kept the test's output. The holder is now
+    a `Reap`, whose drop ends its whole process group; the test is no longer leaky.
 - **Tests.** `a_keeper_ends_when_its_test_owner_ends` (an endless keeper and a keeper in its go
   wait end once a stand-in owner is killed; a poller is counted too), `clean_env_sets_the_keeper_hook`
   (the keeper's environment holds this process's mark), `land_cmd_carries_no_keeper_hook`,
-  `teardown_kills_a_poller_the_first_sweep_missed` (a child test leaves an unmarked poller; nothing
-  names its slot after it returns), `slot_tests_own_their_spawns_and_bound_their_polls` (text
-  tripwires over the four slot test files), land's hook-refusal list, and the environment probe
-  (`scripts_see_none_of_the_callers_environment` now pins the hook's exact value).
-- **Proofs.** To be run after the build freeze; recorded here then.
+  `teardown_kills_a_poller_its_test_left` (a child test leaves an unmarked poller; nothing names
+  its slot after it returns; the second and third sweeps have no proof of their own),
+  `slot_tests_own_their_spawns_and_bound_their_polls` (text tripwires over the four slot test
+  files: (a) a spawn that sets `CDO_SLOT_DIR` names a sentinel-marking owner, `owned`,
+  `private_slot` or `scrubbed`, or says it is unowned on purpose; `clean_env` alone does not count;
+  (b) a shell `until`/`while` loop, its `do` on the same or the next line, has a bound), land's
+  hook-refusal list, and the environment probe (`scripts_see_none_of_the_callers_environment` now
+  pins the hook's exact value).
+- **Proofs (2026-12-03).** Each break was red, then restored and green:
+  - `knap` made a plain `nap` with the hook set: "never: both keepers ended with their owner"
+    (61 s). Only the go wait's `knap 0.2` back to `nap 0.2`: the same, re-run with the go pause at
+    600 s (review r1, Fable: at 60 s the pause ended by itself one second past the test's budget,
+    too thin a margin for a red).
+  - `clean_env`'s hook line deleted: the keeper's environment lacks the hook, and the environment
+    probe reads "unset".
+  - `land_cmd`'s `env_remove` dropped: `land_cmd_carries_no_keeper_hook` fails, and the `r.land`
+    tests exit 2 ("test hooks are set, which no real landing may pass to its gates:
+    CDO_SLOT_TEST_KEEPER_OWNER").
+  - `Slot::drop` without its teardown: "the child's poller outlived its test".
+  - The tripwires: `stand_in` made a plain `Command::new` -> (a) names `stand_in`; the probe test's
+    poll back to an unbounded `until` -> (b) names that line. After review r1: the agentflow
+    test's `ci-steps all` spawn back to `clean_env` alone -> (a) names it (as `t`, the first
+    `fn` text in that test's body: a fixture string).
 - **Not proven.** Which gap made the single 10-hour keeper. If one recurs, the teardown's stderr
   line names the PIDs it had to kill.
+
+### Fixed (TLS-186: every nap under the test clock is the one the script sleeps; `acquire --timeout` never sleeps past its deadline)
+
+- **The gap.** `enter_wait` wrote its capped nap twice: once in a test echo
+  (`CDO_SLOT_TEST_SAY_NAP`) and once as `awake_nap`'s argument. Under the test clock
+  (`CDO_AWAKE_TEST_CLOCK_FILE`) `awake_nap` ignored its argument, so a break of the `awake_nap` line
+  alone left the test green while a real gate would sleep a whole 120 s poll past its deadline.
+- **The fix.**
+  - `enter_wait` computes the nap once (`nap_us`), as the timed drain already did.
+  - Under the test clock, `awake_nap` appends `<script>:<function> <us>` (what it was given; `main`
+    for a script's top level) to `<clock file>.naps`. Tests read the first line of their caller
+    after a byte offset (the file mixes every process under the hook). The `SAY_NAP` echoes and
+    the hook are gone; the two TLS-164 tests read the log.
+  - `scripts/awake-clock`: a test clock file that cannot be read, or holds no microsecond count
+    (an empty one), stops the script with a message and exit 5 (before: exit 1 and no word under
+    `set -e`, or a silent fall to wall time). The hook's comment states its limit: it is one valid
+    clock only for waits that nap through `awake_nap`; a `--timeout` acquire that takes a free slot
+    stays on real time (cdo-slot's publish deadline compares with the real clock).
+  - `acquire --wait --timeout`: its loop slept a plain `sleep "$poll"`, so `--timeout 2` with the
+    15 s poll refused at about 15 s. The nap is now capped to the awake time left, computed once,
+    through `awake_nap`.
+- **The conversion, test by test.** The rule: convert when load can change the outcome, that is
+  when something must happen BEFORE a short deadline. A pure expiry (the deadline passes and the
+  test expects the refusal) stays on real time: a late deadline is still a passed one, and the
+  real `sleep` path stays covered. The design's 14 candidate sites (by grep), read one by one,
+  plus the one converted test found by the same reading:
+
+  | Test (site) | Must something happen before the deadline? | Converted | Why |
+  |---|---|---|---|
+  | `timed_waits_for_builds_and_refuses_beside_one` (build runs, `TIMED_WAIT_S` 2) | No | No | Pure expiry: the build never ends; refusal expected |
+  | same test (run under a build, its ancestor) | No | No | No wait at all: the ancestor is not counted, grace 0 |
+  | `timings_in_a_hand_hold` (refused acquire, 1 s) | No | No | Pure expiry: the build never ends |
+  | same test (taker, 1 s, REFUSE pause) | No | No | Pure expiry, held at the refusal by a pause hook |
+  | `gate_entry_and_a_timing_never_miss_each_other` (2 s) | No | No | Pure expiry: the gate's record stays (ENTER pause) |
+  | `a_finished_gates_orphan_holds_no_timing_up` (2 s, orphan) | No | No | No wait at all: the orphan is not counted |
+  | same test (2 s, reused-PID record) | No | No | No wait at all: the stale record is not counted |
+  | `a_queued_entry_does_not_hold_up_the_timing_it_waits_for` (3 s, queued gate) | No | No | No wait at all: the queued entry is quiet |
+  | same test (3 s, nested run's step) | No | No | No wait at all: the step is quiet |
+  | same test (2 s, a branchy entry) | No | No | Pure expiry: the entry stays a build |
+  | `timed_waits_for_build_scripts_and_late_builds` (2 s, build script) | No | No | Pure expiry: the script never ends |
+  | same test (2 s, python driver) | No | No | Pure expiry: the driver never ends |
+  | `gate_entry_passes_its_own_line_and_refuses_after_its_wait` (1 s) | No | No | Own line: no wait; the others pure expiry (the timing stays) |
+  | `a_timers_own_ancestor_admits_no_step_beside_it` (1 s) | No | No | Pure expiry: the timing stays until the gate refused |
+  | `gate_entry_deadline_holds_over_repeated_handovers` (3 s) | Yes: the gate must park before its 3 s | Yes | On real time a loaded host could spend the 3 s before the gate first parked ("the gate waits" then failed). The clock stays at 0 until round 2's decision, then reads 3 s |
+
+  The remaining short-deadline tests found by a wider grep (`gate_entry_refuses_what_it_cannot_check`,
+  `only_a_descriptor_with_the_lock_holds_a_timing`, `a_worker_with_only_the_id_lock_keeps_the_timing`,
+  `an_unread_descriptor_keeps_a_match_and_makes_a_no_unknown`, `an_unreadable_line_refuses_its_entry`,
+  `a_timing_is_live_while_its_lock_is_held`, `a_run_is_admitted_afresh_after_a_quiet_step`,
+  `build_step_leaves_the_quiet_state`: pure expiry; `the_timing_gate_is_not_held_across_a_drain`,
+  `two_sibling_timed_runs_never_wait_on_each_other`, `a_timed_runs_command_outlives_its_killed_wrapper`,
+  `an_orphan_worker_owns_its_timing`: refused or admitted before any wait) stay too.
+- **Tests.** `awake_nap_logs_its_caller_and_argument_under_the_test_clock`,
+  `awake_clock_refuses_a_missing_test_clock_file` (and an empty one),
+  `awake_nap_sleeps_its_argument_on_the_real_clock` (the real `sleep` line's text, through bash's
+  trace), `cdo_slot_acquire_timeout_never_sleeps_past_its_deadline` (on the test clock: the slot
+  is held, so the acquire sets no publish deadline; its nap must be the 2 s left, not the 15 s
+  poll; no real-time bound, review r1, Fable).
+- **Proofs (2026-12-03).** Each break was red, then restored and green:
+  - The card's proof: only `enter_wait`'s `awake_nap "$nap_us"` made `awake_nap $((poll *
+    1000000))`: the logged nap is 120000000, not 10000000. The same break of the drain's line: the
+    same.
+  - The log writes a constant: the three logged values all read 0.
+  - `awake_read`'s old assignment (no `|| { ...; exit 5; }`): exit 1, not 5.
+  - `printf '%06d'` made `'%d'`: no `sleep 0.050000` in the trace; the whole seconds dropped: no
+    `sleep 1.200000`.
+  - The acquire loop back to `sleep "$poll"`: no nap is logged ("never: the acquire naps").
+  - The empty-file check dropped: the empty clock's case runs on.
+  - The converted handovers test, with the check after a decision dropped: "the gate never
+    refused over 12 handovers".
 
 ## [3.1.0] - 2026-12-02
 
