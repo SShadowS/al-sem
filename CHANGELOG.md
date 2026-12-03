@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-182: cdo-speed: the CPU of a row judged on instructions no longer adds the extra pair or ends the run HOST UNSTABLE)
+
+- **What happened.** Since TLS-168 a CLOCK row (the sides' clocks differ) is judged on its instructions, not its
+  CPU. But two earlier steps still read its raw CPU ratio: a contradicted CPU failure added the extra flipped
+  warm-up pair, and the same-order check after it could end the run HOST UNSTABLE (exit 2). ENG-251's landing
+  gate (2026-11-30 22:47) ended so with build instructions x1.0006 and warm-tests x1.0011, on build CPU x1.395,
+  x1.437 then x0.998, x0.976 by pass and warm-tests x1.807 then x1.009, and needed a second run.
+- **Owner decision q-20261203T074937-466ac1d2:** a CLOCK row judged on its instructions skips the CPU
+  stability checks and keeps its wall there; a CLOCK row not judged on instructions (a partial or uncovered
+  count, cycles per instruction beyond the band) keeps its CPU checks. One helper, `cpu_decided(row)`, asked of
+  a finished row at each use (never stored: `judge_warm` sets `warm`, which picks the cycles-per-instruction
+  rule, after `judge`): `warm_failures` (so the pair), the same-order check and the verdict use it. The
+  same-order check now takes every failure after pass 2 AND after pass 4 (a row judged after pass 2 but not
+  after pass 4 has its CPU checked), less the CPU of the rows judged on instructions after pass 4 (a row that
+  was not after pass 2 added the pair, but its CPU does not end the run). That CPU disagreement is said, not
+  hidden: the verdict reads, e.g., "the same-order passes agree on the rows still judged on CPU, judged on 4
+  passes; build cpu passes 2 and 4 x1.033/x1.429 set aside: judged on instructions", and speed.json has it in
+  `host_unstable_set_aside`.
+- **The rounds.** A round row judged on instructions no longer adds a round when its CPU or wall ratios
+  straddle their limits, and no longer says "(rounds disagree: the median decides)": the verdict judges
+  neither.
+- **What it gives up:** a host that swings such a row's CPU between passes is no longer called unstable while
+  its instructions and cycles per instruction hold. It cannot pass a row that fails on instructions, wall or
+  memory, and no limit, band or spread moved.
+- **Not fixed by this:** ENG-268's landing gate (2026-12-03 07:18, HOST UNSTABLE with build instructions
+  x0.999) also disagreed on the build's WALL (x1.473 then x0.718 in passes 2 and 4; its two-pass wall x1.65 was
+  over 1.6 and added the pair). The wall still counts, so that run would still end HOST UNSTABLE.
+- **Wording.** The start and verdict lines say "limit x1.02 judges CLOCK rows, advisory on other rows" (was
+  "advisory limit x1.02", also when that limit failed the run); comments that still spoke of TLS-111's removed
+  CPU advisory now name the judgment on instructions.
+- **Tests.** `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall` pinned the extra pair for a
+  contradicted CLOCK row judged on instructions; with the owner's yes its assertion is flipped (no pair).
+  New: `speed_a_clock_row_judged_on_instructions_adds_no_pair` (ENG-251's and ENG-268's real per-pass numbers
+  as stub knobs, a partial count, instructions over the limit, a row judged after pass 2 only or after pass 4
+  only, per-pass cycles per instruction beyond the band with a mean inside it) and
+  `speed_a_rounds_row_judged_on_instructions_adds_no_round`. Stub knobs `STUB_TESTS_HEAD_PASS` (head's
+  warm-tests slow:cpi per pass) and `STUB_BUILD_SLEEP_BY_PASS` (the build's wall-only seconds per side and pass).
+  `STUB_BUILD_HEAD_BY_PASS` now wraps: after four passes the IR rows' builds ran past its list, the stub died,
+  and the verdict carried "IR ROWS NOT RUN".
+
 ### Added (ENG-255: `alsem tests --events`, which tests reach an event's raise through product code)
 
 - **The question.** Many event tests call the publisher themselves, so they stay green when the product stops

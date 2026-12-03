@@ -115,14 +115,15 @@ TLS-143)
 still gives an instruction ratio, but its row is not judged on it (TLS-130 reviews
 r2-r4). The verdict lists every row judged on instructions with the
 CPU (and wall) ratio it did not judge (`JUDGED ON INSTRUCTIONS`), and speed.json has
-them in `clock_judged`, each row's way in its `clock_judgment`. The judgment applies
-only in the final verdict, after any extra pair.
-A judged warm-up row that FAILS (advisory or not) while its two passes' ratios differ
+them in `clock_judged`, each row's way in its `clock_judgment`.
+A judged warm-up row that FAILS a limit while its two passes' ratios differ
 beyond CONTRADICTED_SPREAD gets ONE more flipped pair (passes 3 and 4 on fresh servers,
 each side order once more; each waits for a calm host as passes 1 and 2 do). Then every
-(row, measure) that failed after pass 2 must agree within each side order (passes 1
-and 3, 2 and 4, within the same band), and the geometric mean of all four passes
-judges; a row judged after pass 2 stays judged. If any of them disagrees, the verdict
+(row, measure) that failed after pass 2 or after pass 4 must agree within each side order
+(passes 1 and 3, 2 and 4, within the same band), and the geometric mean of all four passes
+judges; a row judged after pass 2 stays judged. The CPU of a row judged on its
+instructions (`cpu_decided`, TLS-182, owner decision q-20261203T074937-466ac1d2) neither
+adds the pair nor counts here; its wall does. If any of them disagrees, the verdict
 is HOST UNSTABLE: the run exits 2 (cannot run), never a PASS. The verdict says when a
 pair was added. speed.json: `verdict` (PASS, FAIL or HOST UNSTABLE, which is in `failed`
 too), `warm_samples` the passes run and `warm_samples_asked` the passes asked.
@@ -482,8 +483,13 @@ def clock_cpi_flags(rows):
 # The owner confirmed these boundaries, the warm-up's wall, kernel time, the
 # upper limit only and either clock direction, and that this replaces TLS-111's
 # waiver: q-20261128T122111-e14ba52e.
-# The rows of a warm-up failure its passes contradict still get the extra pair
-# first (`warm_failures` counts every CPU and wall failure).
+# ⟨TLS-182⟩ Owner decision q-20261203T074937-466ac1d2 (2026-12-03): a CLOCK row
+# judged on its instructions (`cpu_decided`) skips the CPU stability checks too
+# (the extra pair, HOST UNSTABLE) and keeps its wall there; a CLOCK row not
+# judged on instructions keeps its CPU checks. Before, its raw CPU ratio added the
+# pair and ended ENG-251's landing (2026-11-30) HOST UNSTABLE with instructions
+# x1.0006; ENG-268's (2026-12-03, instructions x0.999) also disagreed on the
+# build's wall, which still counts.
 CLOCK_DECISION_QUESTION = "q-20261128T044232-d365aaec"
 
 
@@ -519,14 +525,26 @@ def clock_judgment(row):
     return dict(judged=True, ok=i["ratio"] <= INSTR_LIMIT, instr=i["ratio"], clock=clock)
 
 
+def cpu_decided(row):
+    """⟨TLS-182⟩ True when `row`'s instructions decide it in place of its CPU
+    (`clock_judgment` judged it). Asked of a FINISHED row at each use, never
+    stored: `judge_warm` sets `warm` (the CPI rule on the passes' mean) after
+    `judge` has built the row."""
+    cj = clock_judgment(row)
+    return bool(cj and cj["judged"])
+
+
 def warm_failures(row):
-    """The limits a judged warm-up row fails: [(metric, ratios)]. A CPU failure
-    that the final judgment may judge on instructions (a CLOCK row, TLS-168)
-    counts here too: a contradicted failure gets the extra pair first."""
+    """The limits a judged warm-up row fails: [(metric, ratios)]. The CPU of a
+    row judged on its instructions (`cpu_decided`) is not a failure here, so it
+    adds no extra pair (TLS-182); its wall is."""
     out = []
     if not row["judged"]:
         return out
+    decided = cpu_decided(row)
     for m, lim in (("cpu", WARM_CPU_LIMIT), ("wall", WARM_WALL_LIMIT)):
+        if m == "cpu" and decided:
+            continue
         if row[m]["ratio"] > lim:
             out.append((m, row[m]["ratios"]))
     return out
@@ -570,8 +588,8 @@ def judge_warm(records, keep_judged=()):
 
 
 def failing(warm_rows):
-    """⟨TLS-111⟩ Every judged warm-up (call, metric) that fails, a CPU failure
-    the final judgment may judge on instructions included (TLS-168):
+    """⟨TLS-111⟩ Every judged warm-up (call, metric) that fails, the CPU of a
+    row judged on its instructions left out (TLS-182, `warm_failures`):
     [(call, metric, ratios)]."""
     return [(row["call"], m, rs) for row in warm_rows for m, rs in warm_failures(row)]
 
@@ -584,9 +602,10 @@ def contradicted(fails):
 
 
 def same_order_disagree(warm_rows, fails):
-    """⟨TLS-111⟩ After the extra pair: of EVERY (call, metric) that failed after
-    pass 2 (not only those that added the pair: review r1, sol and Fable, the
-    four-pass mean may clear a failure only where the passes agree), those whose
+    """⟨TLS-111⟩ After the extra pair: of EVERY (call, metric) in `fails` (those
+    that failed after pass 2 or 4, not only those that added the pair: review
+    r1, sol and Fable, the four-pass mean may clear a failure only where the
+    passes agree; `main` builds the list, TLS-182), those whose
     two passes of one side order (passes 1 and 3, or 2 and 4) differ beyond
     CONTRADICTED_SPREAD, as text; empty when every one agrees."""
     out = []
@@ -1206,8 +1225,8 @@ def perf_parse(text, events=None):
     241.0 ms. The running-% column (5th) is no check: it is running over a
     per-PMU enabled time, truncated to a whole percent, and the PMUs' shares of
     one kind summed to 110-125 % on real calls (and to 99 % on `true`), so a sum
-    rule refused 9 of 64 calls in an A/A run on CDO (it now only withholds the
-    CPU advisory, `partial_count`). Not caught here: a PMU whose events lose
+    rule refused 9 of 64 calls in an A/A run on CDO (it now only withholds a
+    judgment on instructions, `partial_count`). Not caught here: a PMU whose events lose
     the same time (since TLS-130 they are one pinned group, which never
     time-slices; a group that fails reads `<not counted>`, see `partial_count`;
     the call's coverage, `covers`, is the other check). A `<not counted>` row runs 0 ns beside its sibling's 0; one at a
@@ -1478,7 +1497,8 @@ class Server:
             # ⟨TLS-111⟩ The instructions events' running time over the PMUs:
             # the counters' coverage of the call (`covers`).
             self.last_running_s = parsed and kind_total(parsed[1], "instructions") / 1e9
-            # ⟨TLS-130 review r2⟩ Why the count may be partial (no CPU advisory).
+            # ⟨TLS-130 review r2⟩ Why the count may be partial (no judgment on
+            # instructions, `clock_judgment`).
             self.last_partial = parsed and partial_count(parsed)
             # ⟨TLS-130 review r4, Fable⟩ Each kind's running % summed over the
             # PMUs, kept in the record: how often the under-100 rule withholds.
@@ -1779,7 +1799,7 @@ def timed_call(server, side, cid, tool, args, rnd, warm_pass, tag, records):
         instr = None
         refusal = "not covered"
     # ⟨TLS-130 review r2⟩ `partial`: why this call's count may be partial
-    # (`partial_count`); such a call never makes a CPU failure advisory.
+    # (`partial_count`); such a call never lets its row be judged on instructions.
     partial = getattr(server, "last_partial", None) if instr else None
     records.append(dict(call=cid, side=side, round=rnd, warm_pass=warm_pass,
                         wall=wall, cpu=cpu, sha=sha, load=load, pressure=pressure,
@@ -1819,8 +1839,8 @@ def timed_call(server, side, cid, tool, args, rnd, warm_pass, tag, records):
 # A running time above CPU x COVER_CAP + COVER_ABS is no loss but is odd (perf
 # counting something /proc does not): no count either. The cap is x1.10, about
 # four times the largest excess seen on CDO. An uncovered count gives no
-# instruction count (TLS-130), so no clock, label or advisory; its counts stay
-# in the record.
+# instruction count (TLS-130), so no clock, label or judgment on instructions; its
+# counts stay in the record.
 # ⟨TLS-130⟩ A pinned group (`perf_event_args`) is never time-sliced; one that
 # never got its counters is refused by `perf_parse` (100.00 %, enabled 0), and
 # a PMU whose events read `<not counted>` makes the count partial
@@ -1862,8 +1882,8 @@ def clock_cpi(cycles, user, instr, covered=True):
     """⟨TLS-111⟩ The call's clock (user cycles / user seconds, GHz) and cycles
     per instruction, each None when a part is missing or zero, or when the
     counts do not cover the call (`covers`): such a count stays in the record
-    for diagnostics, but gives no CLOCK or CPI label, so it never makes a CPU
-    failure advisory."""
+    for diagnostics, but gives no CLOCK or CPI label, so it never lets a row be
+    judged on instructions."""
     if not covered:
         return dict(clock=None, cpi=None)
     return dict(clock=cycles / user / 1e9 if cycles and user else None,
@@ -1944,7 +1964,7 @@ def judge(records):
             if r.get("partial"):
                 return r["partial"]
             # No count at all: no reason here (the row has no instruction
-            # ratio, so no advisory anyway; review r4, Fable).
+            # ratio, so no judgment on instructions anyway; review r4, Fable).
             if r.get("instr") is None:
                 return None
             return None if r.get("covered") else "count not shown to cover the call"
@@ -1964,8 +1984,11 @@ def judge(records):
         # Undecided: the rounds disagree about the verdict (some ratios over
         # the limit, some not). The ratios differ by routine on a real change
         # too (round 4's slowdown cost each routine its own number of
-        # searches), so a wide spread alone is not noise.
-        if row["judged"] and any(
+        # searches), so a wide spread alone is not noise. ⟨TLS-182⟩ Not a row
+        # judged on its instructions: the verdict judges neither its CPU nor its
+        # wall, so they add no round. (A rounds row is finished here; on a
+        # warm-up row `warm` is not set yet, but `judge_warm` drops `noisy`.)
+        if row["judged"] and not cpu_decided(row) and any(
                 min(row[m]["ratios"]) <= lim < max(row[m]["ratios"])
                 for m, lim in (("cpu", CPU_LIMIT), ("wall", WALL_LIMIT))):
             noisy.append(cid)
@@ -2140,8 +2163,8 @@ def main():
     global INSTR_EVENTS, INSTR_WHY
     INSTR_EVENTS, INSTR_WHY = instr_probe()
     if INSTR_EVENTS:
-        log(f"instructions: counted per call ({', '.join(INSTR_EVENTS)}); advisory limit "
-            f"x{INSTR_LIMIT}")
+        log(f"instructions: counted per call ({', '.join(INSTR_EVENTS)}); limit "
+            f"x{INSTR_LIMIT} judges CLOCK rows, advisory on other rows")
     else:
         log(f"instructions: NOT counted, CPU and wall only: {INSTR_WHY}")
 
@@ -2162,7 +2185,9 @@ def main():
     peaks = {"base": 0.0, "head": 0.0}
     # ⟨TLS-111⟩ The contradicted warm-up failures that added a flipped pair
     # (`contradicted`), and what still disagreed after it (HOST UNSTABLE).
-    trigger, unstable, kept = [], [], set()
+    # ⟨TLS-182⟩ `set_aside`: the same-order CPU disagreements of rows judged on
+    # instructions, left out of HOST UNSTABLE.
+    trigger, unstable, kept, set_aside = [], [], set(), []
     passes = args.warm_samples
     rnd = 0
     try:
@@ -2228,8 +2253,20 @@ def main():
                         + f", beyond x{CONTRADICTED_SPREAD}): one more flipped pair")
         if trigger:
             # Every failure after pass 2 must agree within each side order, or
-            # the four-pass mean could clear one the host decided.
-            unstable = same_order_disagree(judge_warm(records, kept), fails2)
+            # the four-pass mean could clear one the host decided. ⟨TLS-182⟩ And
+            # every failure after pass 4 (a row judged on instructions after
+            # pass 2 may not be after pass 4: its CPU failure counts then), less
+            # the CPU of the rows judged on instructions after pass 4 (one that
+            # was not after pass 2 has its CPU failure in `fails2`).
+            after4 = judge_warm(records, kept)
+            decided4 = {r["call"] for r in after4 if cpu_decided(r)}
+            failed24 = dict.fromkeys((c, m) for c, m, _ in fails2 + failing(after4))
+            unstable = same_order_disagree(after4, [(c, m, None) for c, m in failed24
+                                                    if not (m == "cpu" and c in decided4)])
+            # Said in the verdict, never hidden (principle 6): the CPU
+            # disagreement of those rows, set aside.
+            set_aside = same_order_disagree(after4, [(c, m, None) for c, m in failed24
+                                                     if m == "cpu" and c in decided4])
         # HOST UNSTABLE: nothing the rounds measure changes that verdict.
         if not unstable:
             cur = ("rounds", Stalls())
@@ -2315,7 +2352,7 @@ def main():
         # judged on its instructions (see `clock_judgment`); one that may not be
         # keeps its failures, each saying why.
         cj = row["clock_judgment"] = clock_judgment(row)
-        decided = bool(cj and cj["judged"])
+        decided = cpu_decided(row)
         why_not = (f" (a CLOCK x{cj['clock']:.3f} row, not judged on instructions: {cj['why']})"
                    if cj and not cj["judged"] else "")
         if decided:
@@ -2368,7 +2405,7 @@ def main():
         none_shown = ("no call fully counted" if not n_counted
                       else "build and round-total not fully counted")
         instr_text = (f"instructions: {', '.join(shown) or none_shown}; "
-                      f"advisory limit x{INSTR_LIMIT}"
+                      f"limit x{INSTR_LIMIT} judges CLOCK rows, advisory on other rows"
                       f"{', ADVISORY: ' + str(len(advisories)) + ' over' if advisories else ''}"
                       + (f"; {n_counted} of {len(records)} calls counted"
                          if 0 < n_counted < len(records) else ""))
@@ -2393,8 +2430,12 @@ def main():
                         for c, m, rs in trigger)
         label += (f" (one more flipped warm-up pair: a failure its passes contradicted "
                   f"beyond x{CONTRADICTED_SPREAD}: {why}; "
-                  + (f"the same-order passes still disagree: {'; '.join(unstable)})" if unstable
-                     else "the same-order passes agree, judged on 4 passes)"))
+                  + (f"the same-order passes still disagree: {'; '.join(unstable)}" if unstable
+                     else "the same-order passes agree" + (" on the rows still judged on CPU"
+                                                           if set_aside else "")
+                     + ", judged on 4 passes")
+                  + (f"; {'; '.join(set_aside)} set aside: judged on instructions" if set_aside
+                     else "") + ")")
     under = [i + 1 for i, (_, loaded) in enumerate(calm) if loaded]
     unknown = any(loaded is None for _, loaded in calm) or any(s is None for _, s in blocks)
     # ⟨TLS-111 review r1⟩ HOST UNSTABLE is in `failed` too, so a reader that
@@ -2434,7 +2475,7 @@ def main():
                        clock_labels=flags["clock"], cpi_labels=flags["cpi"],
                        contradicted_spread=CONTRADICTED_SPREAD,
                        extra_pair=[dict(call=c, metric=m, ratios=rs) for c, m, rs in trigger],
-                       host_unstable=unstable,
+                       host_unstable=unstable, host_unstable_set_aside=set_aside,
                        instructions=dict(events=list(INSTR_EVENTS), why_not=INSTR_WHY,
                                          advisory_limit=INSTR_LIMIT, advisories=advisories)),
                   f, indent=1)
