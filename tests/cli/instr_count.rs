@@ -25,11 +25,8 @@ exec "$@"
 /// perf's `-v` line and `-x,` row for one event: `count` is a number or
 /// perf's `<not counted>`/`<not supported>`; `ena`/`run` in ns.
 fn event(name: &str, count: &str, ena: u64, run: u64) -> String {
-    let pct = if ena == 0 {
-        100.0
-    } else {
-        (100 * run / ena) as f64
-    };
+    // perf: a whole percent; 100.00 for an event never enabled.
+    let pct = (100 * run).checked_div(ena).unwrap_or(100) as f64;
     let v_count = if count.starts_with('<') { "0" } else { count };
     format!("{name}: {v_count} {ena} {run}\n{count},,{name},{run},{pct:.2},,\n")
 }
