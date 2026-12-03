@@ -32,6 +32,7 @@ use al_sem::lsp::encoding::PositionEncoding;
 use al_sem::lsp::handlers::{self, ItemData};
 use al_sem::lsp::snapshot::LspSnapshot;
 use al_sem::lsp::updater::{ChangeEvent, Rung, Rung1Context, Updater};
+use al_sem::program::resolve::full::OnDuplicate;
 use al_sem::protocol::path_to_uri;
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
@@ -74,7 +75,8 @@ fn bench_build_full(c: &mut Criterion) {
         let dir = corpus_dir(file_count);
         group.bench_function(format!("{file_count}_files"), |b| {
             b.iter(|| {
-                let snap = LspSnapshot::build_full(black_box(dir.path())).unwrap();
+                let snap =
+                    LspSnapshot::build_full(black_box(dir.path()), OnDuplicate::Label).unwrap();
                 black_box(snap.decls_by_file.len());
             });
         });
@@ -92,7 +94,7 @@ fn bench_build_full(c: &mut Criterion) {
 /// text rather than served from a precomputed span).
 fn bench_queries(c: &mut Criterion) {
     let dir = corpus_dir(1000);
-    let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+    let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
 
     let mut group = c.benchmark_group("query_handlers_1000_files");
 
@@ -168,7 +170,7 @@ fn bench_queries(c: &mut Criterion) {
 /// building the snapshot happens once, outside the timed closure.
 fn bench_compute_all(c: &mut Criterion) {
     let dir = corpus_dir(1000);
-    let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+    let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
     let cfg = DiagnosticConfig::default();
 
     c.bench_function("compute_all_1000_files", |b| {
@@ -186,8 +188,8 @@ fn bench_compute_all(c: &mut Criterion) {
 /// `tests/perf_bounds.rs`'s equivalent test for the full rationale.
 fn bench_rung1_body_edit(c: &mut Criterion) {
     let dir = corpus_dir(1000);
-    let (base, parsed) =
-        LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+    let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+        .expect("build_full_with_parsed");
     let mut updater = Updater::new(dir.path().to_path_buf(), parsed);
     let target = dir.path().join(perf_support::file_name(1));
     perf_support::body_only_comment_edit(dir.path(), 1000, 1);
@@ -222,8 +224,8 @@ fn bench_rung1_body_edit(c: &mut Criterion) {
 /// improvement-hunt F6 finding.
 fn bench_rung1_body_edit_scoped(c: &mut Criterion) {
     let dir = corpus_dir(1000);
-    let (base, parsed) =
-        LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+    let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+        .expect("build_full_with_parsed");
     let mut updater = Updater::new(dir.path().to_path_buf(), parsed);
     let target = dir.path().join(perf_support::file_name(1));
     perf_support::body_only_comment_edit(dir.path(), 1000, 1);
@@ -269,8 +271,9 @@ fn bench_rung2_signature_edit(c: &mut Criterion) {
         b.iter_batched(
             || {
                 let dir = corpus_dir(1000);
-                let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path())
-                    .expect("build_full_with_parsed");
+                let (base, parsed) =
+                    LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+                        .expect("build_full_with_parsed");
                 let updater = Updater::new(dir.path().to_path_buf(), parsed);
                 perf_support::rewrite_with_extra_procedure(dir.path(), 1000, 1);
                 let batch = vec![ChangeEvent::FileSaved(

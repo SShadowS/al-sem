@@ -171,6 +171,7 @@ mod release_checks {
     use al_sem::lsp::handlers::{self, ItemData};
     use al_sem::lsp::snapshot::LspSnapshot;
     use al_sem::lsp::updater::{ChangeEvent, Rung, Rung1Context, Updater};
+    use al_sem::program::resolve::full::OnDuplicate;
     use al_sem::protocol::path_to_uri;
     use al_sem::snapshot::ParsedUnit;
     use std::path::Path;
@@ -634,7 +635,7 @@ mod release_checks {
     /// corpus, for the query-handler bounds checks below.
     fn build_snapshot(file_count: usize) -> (TempDir, LspSnapshot) {
         let dir = corpus_dir(file_count);
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         (dir, snap)
     }
 
@@ -741,8 +742,8 @@ mod release_checks {
     /// derived (T3 Task 12's owned-DeclSurface lifecycle).
     fn build_snapshot_with_parsed(file_count: usize) -> (TempDir, LspSnapshot, ParsedUnit) {
         let dir = corpus_dir(file_count);
-        let (snap, workspace) =
-            LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+        let (snap, workspace) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+            .expect("build_full_with_parsed");
         (dir, snap, workspace)
     }
 
@@ -753,12 +754,12 @@ mod release_checks {
 
         // Warm-up: first pass pages the corpus into the OS file cache so the
         // timed runs measure the build, not cold disk I/O.
-        LspSnapshot::build_full(dir.path()).expect("build_full (warm-up)");
+        LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full (warm-up)");
 
         let mut samples = Vec::with_capacity(3);
         for _ in 0..3 {
             let start = Instant::now();
-            LspSnapshot::build_full(dir.path()).expect("build_full");
+            LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
             samples.push(start.elapsed());
         }
         let m = min_of(&samples);
@@ -776,12 +777,12 @@ mod release_checks {
         let _serial = serial();
         let dir = corpus_dir(1000);
 
-        LspSnapshot::build_full(dir.path()).expect("build_full (warm-up)");
+        LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full (warm-up)");
 
         let mut samples = Vec::with_capacity(3);
         for _ in 0..3 {
             let start = Instant::now();
-            LspSnapshot::build_full(dir.path()).expect("build_full");
+            LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
             samples.push(start.elapsed());
         }
         let m = min_of(&samples);
@@ -1000,7 +1001,8 @@ mod release_checks {
     fn compute_all_within_bound() {
         let _serial = serial();
         let sanity_dir = corpus_dir(1000);
-        let sanity_snap = LspSnapshot::build_full(sanity_dir.path()).expect("build_full");
+        let sanity_snap =
+            LspSnapshot::build_full(sanity_dir.path(), OnDuplicate::Label).expect("build_full");
         assert_eq!(
             sanity_snap.ws_event_edges.len(),
             1000 * perf_support::PUBLISHERS_PER_FILE,

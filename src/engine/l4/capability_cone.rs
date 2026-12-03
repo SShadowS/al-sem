@@ -5540,7 +5540,10 @@ pub(crate) fn build_cross_app_base_with(
 /// [`build_cross_app_base_with`] over a program built (or failed) already:
 /// the batch view builder lends it to `alsem graph` first (#277 D9).
 pub(crate) fn build_cross_app_base_from(
-    program: Result<crate::program::resolved::ResolvedProgram, String>,
+    program: Result<
+        crate::program::resolved::ResolvedProgram,
+        crate::program::resolve::full::ProgramBuildError,
+    >,
     inputs: &std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
     no_roots_config: bool,
     needs: crate::program::model::workspace::AssemblyNeeds,

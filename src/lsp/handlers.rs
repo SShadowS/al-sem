@@ -606,6 +606,7 @@ mod tests {
     use super::*;
     use crate::lsp::snapshot::DeclEntry;
     use crate::lsp::updater::{ChangeEvent, Rung, Updater};
+    use crate::program::resolve::full::OnDuplicate;
 
     /// The fixture workspace exercised by every test in this module: a
     /// resolved call (`Alpha.DoWork` → `Beta.Process`), a genuine same-object
@@ -710,7 +711,7 @@ mod tests {
     #[test]
     fn prepare_hits_name_then_falls_back_to_body_then_returns_none() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let uri = uri_string(dir.path(), "Alpha.al");
 
         let lobenr = snap.decls_by_file["Alpha.al"]
@@ -760,7 +761,7 @@ mod tests {
     #[test]
     fn prepare_selection_range_differs_between_utf8_and_utf16_for_non_ascii_name() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let uri = uri_string(dir.path(), "Alpha.al");
         let entry = snap.parsed.get("Alpha.al").expect("Alpha.al parsed entry");
         let table = entry.line_table();
@@ -815,7 +816,7 @@ mod tests {
     #[test]
     fn incoming_groups_by_caller_with_correct_from_ranges() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
 
         let process_decl = snap.decls_by_file["Beta.al"]
             .iter()
@@ -859,7 +860,7 @@ mod tests {
     #[test]
     fn incoming_on_subscriber_includes_the_publisher() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
 
         let sub_decl = snap.decls_by_file["Gamma.al"]
             .iter()
@@ -895,7 +896,7 @@ mod tests {
     #[test]
     fn outgoing_resolved_ambiguous_and_builtin() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
 
         let dowork = snap.decls_by_file["Alpha.al"]
             .iter()
@@ -935,7 +936,7 @@ mod tests {
     #[test]
     fn stale_item_data_returns_empty_for_both_handlers() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         let dowork = snap.decls_by_file["Alpha.al"]
             .iter()
             .find(|d| d.name == "DoWork")
@@ -953,8 +954,8 @@ mod tests {
     #[test]
     fn outgoing_target_span_is_re_derived_live_after_a_rung1_edit_to_the_target_file() {
         let dir = fixture_dir();
-        let (base, parsed) =
-            LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+        let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+            .expect("build_full_with_parsed");
         let mut updater = Updater::new(dir.path().to_path_buf(), parsed);
 
         // Body-only (comment-prefix) edit to Beta.al — the TARGET file, never
@@ -974,7 +975,8 @@ mod tests {
 
         // Ground truth: an INDEPENDENT fresh batch build of the EDITED
         // workspace on disk.
-        let fresh = LspSnapshot::build_full(dir.path()).expect("fresh build_full");
+        let fresh =
+            LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full");
         let fresh_process = fresh.decls_by_file["Beta.al"]
             .iter()
             .find(|d| d.name == "Process")
@@ -1027,8 +1029,8 @@ mod tests {
     #[test]
     fn incoming_on_subscriber_uses_fresh_publisher_position_after_rung1_edit_above_it() {
         let dir = fixture_dir();
-        let (base, parsed) =
-            LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+        let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+            .expect("build_full_with_parsed");
         let mut updater = Updater::new(dir.path().to_path_buf(), parsed);
 
         // Same padding trick, this time on the file containing the PUBLISHER
@@ -1046,7 +1048,8 @@ mod tests {
             "a comment-only prefix edit must stay rung 1"
         );
 
-        let fresh = LspSnapshot::build_full(dir.path()).expect("fresh build_full");
+        let fresh =
+            LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full");
         let fresh_pub = fresh.decls_by_file["Beta.al"]
             .iter()
             .find(|d| d.name == "OnAfterProcess")
@@ -1198,6 +1201,7 @@ mod tests {
             files: Default::default(),
             dep_trees: Default::default(),
             dep_files_parsed: 0,
+            duplicate_objects: vec![],
         };
         LspSnapshot::from_context(ctx, std::path::Path::new("/workspace")).0
     }
@@ -1361,7 +1365,7 @@ mod tests {
     #[test]
     fn prepare_resolves_virtual_path_case_insensitively_on_windows() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
 
         let mismatched_uri = path_to_uri(&dir.path().join("aLpHa.AL"));
         let dowork = snap.decls_by_file["Alpha.al"]
@@ -1388,7 +1392,7 @@ mod tests {
     #[test]
     fn incoming_repeated_query_against_same_snapshot_returns_identical_results() {
         let dir = fixture_dir();
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
 
         let process_decl = snap.decls_by_file["Beta.al"]
             .iter()
@@ -1429,8 +1433,8 @@ mod tests {
     #[test]
     fn old_snapshot_generation_is_unaffected_by_a_later_rung1_edit_and_swap() {
         let dir = fixture_dir();
-        let (base, parsed) =
-            LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+        let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+            .expect("build_full_with_parsed");
         let mut updater = Updater::new(dir.path().to_path_buf(), parsed);
 
         let dowork = base.decls_by_file["Alpha.al"]

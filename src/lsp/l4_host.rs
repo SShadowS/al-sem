@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 
-use log::debug;
+use log::{debug, warn};
 
 use crate::engine::batch::job::ViewUniverse;
 use crate::engine::incremental::{IncrementalHost, RefreshError, RefreshReport, Refresher};
@@ -113,6 +113,13 @@ pub(crate) fn run_worker(
                 }
             }
             Err(RefreshError::Build(e)) => debug!("l4-host: generation {g}: build error: {e}"),
+            // ENG-268: the workspace is refused (a definite duplicate object):
+            // no finding of an earlier revision stays published. The next
+            // refresh after the fix publishes again.
+            Err(RefreshError::Refused(r)) => {
+                lock(&shared).status = None;
+                warn!("l4-host: generation {g}: refused: {r}");
+            }
             Err(RefreshError::Cancelled) => {}
         }
     }
@@ -451,6 +458,48 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(join.is_finished(), "the worker thread ends");
+        join.join().unwrap();
+    }
+
+    /// Completes its first refresh, then refuses (a definite duplicate,
+    /// stated by assignment: the list's content is not read here).
+    struct OkThenRefused(usize);
+
+    impl Refresher for OkThenRefused {
+        fn refresh(&mut self, _: &dyn Fn() -> bool) -> Result<RefreshReport, RefreshError> {
+            self.0 += 1;
+            if self.0 == 1 {
+                Ok(report(RefreshKind::Incremental))
+            } else {
+                Err(RefreshError::Refused(
+                    crate::program::resolve::full::Refusal::DuplicateObjects(vec![]),
+                ))
+            }
+        }
+        fn commit(&mut self) {}
+    }
+
+    /// T14 (ENG-268, G10): generation 1 is published; generation 2's build is
+    /// refused, and the published status is cleared, so no finding of the
+    /// earlier revision outlives the refusal. Break: keep the last status in
+    /// the `Refused` arm -> the wait times out with generation 1 still shown.
+    #[test]
+    fn t14_a_refusal_clears_the_published_status() {
+        let (handle, shared, wake) = channel();
+        let join = start((shared, wake), OkThenRefused(0), || {});
+        handle.request();
+        assert!(reaches(&handle, 1), "status: {:?}", handle.status());
+        handle.request();
+        let deadline = Instant::now() + TIMEOUT;
+        while handle.status().is_some() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(
+            handle.status().is_none(),
+            "a refused generation clears the status: {:?}",
+            handle.status()
+        );
+        drop(handle);
         join.join().unwrap();
     }
 }

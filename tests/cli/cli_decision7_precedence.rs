@@ -98,15 +98,18 @@ fn decision7_precedence_shard_out_and_build() {
 #[test]
 fn decision7_precedence_policy_and_strict() {
     let tmp = tempfile::tempdir().unwrap();
-    let ws = crate::cli_diff_strict::error_ws(tmp.path(), "ws");
+    // ENG-268: the workspace is refused (a duplicate object) where it used to
+    // carry an error diagnostic; the precedence is the same: the policy load
+    // comes before the build.
+    let ws = crate::cli_diff_strict::refused_ws(tmp.path(), "ws");
     let ws = ws.to_str().unwrap();
     let policy = bad_policy(tmp.path());
 
-    // The error diagnostic alone, under --strict: its lines, exit 1.
+    // The refusal alone, under --strict: its line, exit 1.
     let (o, _) = spawn_traced(&["policy", "check", ws, "--strict"], &[]);
     assert_eq!(o.status.code(), Some(1));
     assert!(
-        stderr(&o).starts_with(crate::cli_diff_strict::STRICT_ERROR),
+        stderr(&o).contains(crate::cli_diff_strict::REFUSAL),
         "{}",
         stderr(&o)
     );
@@ -127,7 +130,7 @@ fn decision7_precedence_policy_and_strict() {
     assert_eq!(o.status.code(), Some(1));
     let err = stderr(&o);
     assert!(err.starts_with("policy load error: "), "{err}");
-    assert!(!err.contains(crate::cli_diff_strict::STRICT_ERROR), "{err}");
+    assert!(!err.contains(crate::cli_diff_strict::REFUSAL), "{err}");
     assert!(o.stdout.is_empty());
     assert_eq!(count(&m, "build.program"), 0, "{m:?}");
 }

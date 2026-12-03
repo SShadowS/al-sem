@@ -302,13 +302,12 @@ fn the_engine_child_gives_the_same_refusal() {
     assert!(t.contains("2 app folders below it: App, Test"), "{t}");
 }
 
-/// ENG-256: one (kind, id) declared in two files (a root file and a nested
-/// one, now both the root app's) is an error diagnostic naming both files.
-/// alc refuses it (AL0264); before, the program kept one and merged their
-/// routines with no word (master ead714384: `C.Other` exported as `A.Other`).
-///
-/// DISCRIMINATION P3 (2026-12-01): break: the duplicate rows are not pushed:
-/// fails (only the nested note is left); reverted, passes.
+/// ENG-256, ENG-268: one (kind, id) declared in two files (a root file and a
+/// nested one, now both the root app's). alc refuses it (AL0264); before
+/// ENG-256 the program kept one and merged their routines with no word
+/// (master ead714384: `C.Other` exported as `A.Other`); ENG-256 added an
+/// error row beside the merged model; ENG-268 refuses the workspace: analyze
+/// exits 2 with the refusal naming both declarations, and prints no document.
 #[test]
 fn a_duplicate_object_id_is_named_never_picked_quietly() {
     let d = nested_ws();
@@ -319,19 +318,19 @@ fn a_duplicate_object_id_is_named_never_picked_quietly() {
     );
     let ws = d.path().to_str().unwrap();
     let a = alsem(&["analyze", ws, "--format", "json"]);
-    let v: serde_json::Value = serde_json::from_slice(&a.stdout)
-        .unwrap_or_else(|e| panic!("analyze json: {e}: {}", text(&a)));
-    let diags = v["diagnostics"].as_array().expect("diagnostics");
+    let t = text(&a);
+    assert_eq!(a.status.code(), Some(2), "{t}");
     assert!(
-        diags.iter().any(|d| d["severity"] == "error"
-            && d["message"].as_str().is_some_and(|m| m.starts_with(
-                "Codeunit 50100 is declared in 2 files (Test/C.Codeunit.al, src/A.Codeunit.al)"
-            ))),
-        "{diags:?}"
+        t.contains(
+            "Codeunit 50100 is declared twice in this app: Test/C.Codeunit.al:1 (\"C\") and \
+             src/A.Codeunit.al:1 (\"A\"). alc refuses this (AL0264)"
+        ),
+        "{t}"
     );
-    // analyze's exit with a DIAG error row is its usual one (0 here: no
-    // finding); pinned, not assumed.
-    assert_eq!(a.status.code(), Some(0), "{}", text(&a));
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&a.stdout).is_err(),
+        "no document: {t}"
+    );
 }
 
 /// ENG-256 (Fable r1 F2): the R0 identity snapshot and the L2 projection hold
@@ -406,9 +405,9 @@ fn aldump_gives_the_shared_refusal() {
     );
 }
 
-/// ENG-256: an object with no number is keyed by its name, as the merge keys
-/// it: two `interface "IFoo"` (one spelled `ifoo`) are a duplicate, which alc
-/// refuses as AL0197.
+/// ENG-256, ENG-268: an object with no number is keyed by its name, as the
+/// merge keys it: two `interface "IFoo"` (one spelled `ifoo`) are a
+/// duplicate, which alc refuses as AL0197, and so does analyze (exit 2).
 #[test]
 fn a_duplicate_interface_name_is_named_too() {
     let d = tempfile::tempdir().unwrap();
@@ -429,16 +428,14 @@ fn a_duplicate_interface_name_is_named_too() {
     );
     let ws = d.path().to_str().unwrap();
     let a = alsem(&["analyze", ws, "--format", "json"]);
-    let v: serde_json::Value = serde_json::from_slice(&a.stdout)
-        .unwrap_or_else(|e| panic!("analyze json: {e}: {}", text(&a)));
-    let diags = v["diagnostics"].as_array().expect("diagnostics");
+    let t = text(&a);
+    assert_eq!(a.status.code(), Some(2), "{t}");
     assert!(
-        diags.iter().any(|d| d["severity"] == "error"
-            && d["message"].as_str().is_some_and(|m| m.starts_with(
-                "Interface \"IFoo\" is declared in 2 files (src/A.Interface.al, \
-                 src/B.Interface.al): alc refuses this (AL0197)"
-            ))),
-        "{diags:?}"
+        t.contains(
+            "Interface \"IFoo\" is declared twice in this app: src/A.Interface.al:1 (\"IFoo\") \
+             and src/B.Interface.al:1 (\"ifoo\"). alc refuses this (AL0197)"
+        ),
+        "{t}"
     );
 }
 

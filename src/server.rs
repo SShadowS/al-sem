@@ -101,7 +101,10 @@ use crate::lsp::custom::{
     dependency_document_symbol, event_publishers_in_file, event_reference_at_position,
     field_properties,
 };
-use crate::lsp::diagnostics::{DiagnosticsState, compute_all, compute_for_files, rung1_cover};
+use crate::lsp::diagnostics::{
+    DiagnosticsState, DuplicateIdentities, compute_all, compute_duplicate_rows, compute_for_files,
+    rung1_cover,
+};
 use crate::lsp::encoding::{PositionEncoding, negotiate};
 use crate::lsp::engine::LspEngines;
 use crate::lsp::handlers::{ItemData, incoming, outgoing, prepare};
@@ -668,8 +671,11 @@ fn build_server_state(
         build.dependency_source,
         &build.dep_cache,
     );
+    // ENG-268: the language server labels a definite duplicate object, never
+    // refuses it: a refused first build would be cached for the root's life.
     let (initial, workspace) = LspSnapshot::build_full_with_parsed_with_cache(
         workspace_root,
+        al_sem::program::resolve::full::OnDuplicate::Label,
         dependency_source,
         dep_cache,
     )?;
@@ -690,9 +696,14 @@ fn build_server_state(
     record_session_start_once(&initial);
 
     let diag_state = Arc::new(Mutex::new(DiagnosticsState::new()));
+    // ENG-268: one Error message when a build adds a duplicate identity; the
+    // first build compares against the empty set.
+    let duplicates = Arc::new(Mutex::new(DuplicateIdentities::default()));
+    announce_duplicates(|m| sink(m), &duplicates, &initial);
     // Diagnostics gate: with every detector disabled `compute_all` can only
     // return an empty set, so skip the whole-workspace analysis rather than
-    // computing findings nothing will consume.
+    // computing findings nothing will consume. The duplicate-object rows
+    // (ENG-268) are a label, not a finding: published either way.
     let initial_cfg = config.get();
     if initial_cfg.any_enabled() {
         let sink_initial = Arc::clone(sink);
@@ -708,9 +719,12 @@ fn build_server_state(
             "Diagnostics disabled for {} — skipping initial analysis",
             workspace_root.display()
         );
+        let sink_initial = Arc::clone(sink);
+        publish_duplicate_rows_diff(move |m| sink_initial(m), &diag_state, &initial, encoding);
     }
 
     let diag_state_bg = Arc::clone(&diag_state);
+    let duplicates_bg = Arc::clone(&duplicates);
     let sink_bg = Arc::clone(sink);
     let config_bg = Arc::clone(&config);
     let updater_handle = spawn_updater(
@@ -726,16 +740,15 @@ fn build_server_state(
                 handle.request();
             }
             let cfg = config_bg.get();
+            announce_duplicates(|m| sink_bg(m), &duplicates_bg, new);
             let sink = Arc::clone(&sink_bg);
             let send = move |m| sink(m);
             if !cfg.any_enabled() {
                 // Clear whatever was published, without `compute_all`;
-                // sends nothing when nothing was published.
-                let cleared = diag_state_bg
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .diff(Default::default());
-                publish_changed(send, cleared);
+                // sends nothing when nothing was published. The
+                // duplicate-object rows (ENG-268) alone stay published,
+                // recomputed from the current parse on every rung.
+                publish_duplicate_rows_diff(send, &diag_state_bg, new, encoding);
                 return;
             }
             match scope {
@@ -868,6 +881,46 @@ fn publish_full_diagnostics_diff(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .diff(all);
     publish_changed(send, changed);
+}
+
+/// ENG-268: with every quality detector off, publish the duplicate-object
+/// rows alone (`compute_duplicate_rows`) through the full diff, which clears
+/// whatever else was published. With no duplicate it sends only clears.
+fn publish_duplicate_rows_diff(
+    send: impl Fn(Message),
+    diag_state: &Mutex<DiagnosticsState>,
+    snap: &LspSnapshot,
+    enc: PositionEncoding,
+) {
+    let rows = compute_duplicate_rows(snap, enc);
+    let changed = diag_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .diff(rows);
+    publish_changed(send, changed);
+}
+
+/// ENG-268: one Error `window/showMessage` when `snap` holds a duplicate
+/// identity the previous snapshot lacked (see `DuplicateIdentities`).
+fn announce_duplicates(
+    send: impl Fn(Message),
+    seen: &Mutex<DuplicateIdentities>,
+    snap: &LspSnapshot,
+) {
+    let message = seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .swap_in(snap);
+    if let Some(message) = message {
+        let params = lsp_types::ShowMessageParams {
+            typ: lsp_types::MessageType::ERROR,
+            message,
+        };
+        send(Message::Notification(Notification::new(
+            "window/showMessage".to_string(),
+            params,
+        )));
+    }
 }
 
 /// The rung-1-scoped counterpart of [`publish_full_diagnostics_diff`]
@@ -2394,6 +2447,309 @@ mod tests {
             .updater_handle
             .join()
             .expect("updater thread must exit cleanly");
+    }
+
+    // ── ENG-268: the label on a definite duplicate object (T9, T10, T12) ──
+
+    use lsp_types::{DiagnosticSeverity, NumberOrString};
+    use std::collections::HashMap;
+
+    const DUP_APP: &str = r#"{"id":"26800000-0000-4000-8000-000000000001","name":"Dup","publisher":"P","version":"1.0.0.0"}"#;
+    const DUP_A: &str = "codeunit 50100 \"A\"\n{\n    procedure DoIt()\n    begin\n        Error('one');\n    end;\n}\n";
+    /// `C` under `number`.
+    fn dup_c(number: u32) -> String {
+        format!(
+            "codeunit {number} \"C\"\n{{\n    procedure Other()\n    begin\n        Message('two');\n    end;\n}}\n"
+        )
+    }
+
+    /// What reached the client in `within`: the Error `showMessage` texts,
+    /// and the LAST published diagnostics per uri.
+    struct Seen {
+        shown: Vec<String>,
+        diags: HashMap<String, Vec<Diagnostic>>,
+    }
+
+    fn seen(client: &Connection, within: Duration) -> Seen {
+        let mut out = Seen {
+            shown: Vec::new(),
+            diags: HashMap::new(),
+        };
+        let deadline = Instant::now() + within;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let Ok(Message::Notification(n)) = client.receiver.recv_timeout(remaining) else {
+                continue;
+            };
+            match n.method.as_str() {
+                "window/showMessage" => {
+                    let p: lsp_types::ShowMessageParams =
+                        serde_json::from_value(n.params).expect("showMessage params");
+                    if p.typ == lsp_types::MessageType::ERROR {
+                        out.shown.push(p.message);
+                    }
+                }
+                "textDocument/publishDiagnostics" => {
+                    let p: PublishDiagnosticsParams =
+                        serde_json::from_value(n.params).expect("publishDiagnostics params");
+                    out.diags.insert(p.uri.as_str().to_string(), p.diagnostics);
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The header-row lines (0-based) of `uri`'s last publish, or `None`
+    /// when nothing was published for it in the window.
+    fn dup_rows(s: &Seen, uri: &Uri) -> Option<Vec<u32>> {
+        s.diags.get(uri.as_str()).map(|d| {
+            d.iter()
+                .filter(|d| d.code == Some(NumberOrString::String("duplicate-object".to_string())))
+                .map(|d| {
+                    assert_eq!(d.severity, Some(DiagnosticSeverity::ERROR));
+                    assert_eq!(d.range.start.line, d.range.end.line, "the header line only");
+                    d.range.start.line
+                })
+                .collect()
+        })
+    }
+
+    /// A root over `files` (at the root folder), every detector off when
+    /// `detectors_off`. Returns the dir, the state, the client end and the
+    /// uri of each file.
+    fn dup_root(
+        files: &[(&str, &str)],
+        detectors_off: bool,
+    ) -> (tempfile::TempDir, ServerState, Connection, Vec<Uri>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("app.json"), DUP_APP).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        if detectors_off {
+            std::fs::write(
+                dir.path().join(".al-sem.json"),
+                r#"{"diagnostics":{"complexity":{"enabled":false},"parameters":{"enabled":false},"lineCount":{"enabled":false},"fanIn":{"enabled":false},"unusedProcedures":false}}"#,
+            )
+            .unwrap();
+        }
+        let cfg = DiagnosticConfig::load(&crate::protocol::normalize_path(dir.path()));
+        assert_eq!(
+            cfg.any_enabled(),
+            !detectors_off,
+            "precondition: the config"
+        );
+        let (server_conn, client_conn) = Connection::memory();
+        let sink = message_sink(&server_conn);
+        let config = Arc::new(ConfigHandle::new(dir.path().to_path_buf(), false));
+        config.install_initial(cfg);
+        let state = build_server_state(
+            dir.path(),
+            config,
+            mpsc::channel(),
+            &test_build(&sink, false),
+        )
+        .expect("a duplicate object is labelled, never refused");
+        let root = state.shared.get().workspace_root.clone();
+        let uris = files
+            .iter()
+            .map(|(n, _)| path_to_uri(&root.join(n)))
+            .collect();
+        (dir, state, client_conn, uris)
+    }
+
+    fn save(state: &ServerState, dir: &Path, name: &str, text: &str) {
+        std::fs::write(dir.join(name), text).unwrap();
+        state
+            .tx
+            .send(ChangeEvent::FileSaved(dir.join(name)))
+            .expect("the updater listens");
+    }
+
+    fn stop(state: ServerState) {
+        drop(state.tx);
+        state.updater_handle.join().expect("updater exits cleanly");
+    }
+
+    const WINDOW: Duration = Duration::from_millis(2500);
+
+    /// T9 (G3, the LSP passes `Label`): the first build over a duplicate
+    /// builds, labels both headers and says so once; renumbering C clears the
+    /// rows with no restart, says nothing, and C is in the hierarchy.
+    /// Break: pass `Refuse` in `build_server_state`: the build fails, red.
+    #[test]
+    fn eng268_t9_first_build_labels_then_a_renumber_clears() {
+        let c = dup_c(50100);
+        let (dir, state, client, uris) = dup_root(&[("A.al", DUP_A), ("C.al", &c)], false);
+        let s = seen(&client, WINDOW);
+        assert_eq!(s.shown.len(), 1, "one message: {:?}", s.shown);
+        assert!(
+            s.shown[0].contains("Codeunit 50100 is declared twice in this app"),
+            "{:?}",
+            s.shown
+        );
+        assert_eq!(dup_rows(&s, &uris[0]), Some(vec![0]), "A's header");
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![0]), "C's header");
+
+        save(&state, dir.path(), "C.al", &dup_c(50101));
+        let s = seen(&client, WINDOW);
+        assert!(
+            s.shown.is_empty(),
+            "a shrinking set says nothing: {:?}",
+            s.shown
+        );
+        assert_eq!(dup_rows(&s, &uris[0]), Some(vec![]), "A's row cleared");
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![]), "C's row cleared");
+        assert!(
+            state.shared.get().decls_by_file["C.al"]
+                .iter()
+                .any(|d| d.name == "Other"),
+            "C is in the hierarchy"
+        );
+        stop(state);
+    }
+
+    /// T10, rung 2 then rung 1 (G4, positions from the current parse; G6,
+    /// one message per added identity). A clean start says nothing; saving C
+    /// as 50100 labels and says so once; a line inserted above C's header
+    /// (body-only: rung 1) moves C's row down one line, leaves A's, and says
+    /// nothing; a declaration added below with the shift kept (rung 2) says
+    /// nothing either.
+    /// Break G4: take the row's line from `DuplicateDecl::line`: C's row
+    /// stays at 0 after the rung 1, red. Break G6: compare whole
+    /// `DuplicateObject` lists in `swap_in`: the shift sends a second message.
+    #[test]
+    fn eng268_t10_rows_follow_the_current_parse_and_announce_once() {
+        let (dir, state, client, uris) =
+            dup_root(&[("A.al", DUP_A), ("C.al", &dup_c(50101))], false);
+        let s = seen(&client, WINDOW);
+        assert!(
+            s.shown.is_empty(),
+            "a clean start says nothing: {:?}",
+            s.shown
+        );
+
+        save(&state, dir.path(), "C.al", &dup_c(50100));
+        let s = seen(&client, WINDOW);
+        assert_eq!(s.shown.len(), 1, "one message: {:?}", s.shown);
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![0]), "C labelled");
+        assert_eq!(dup_rows(&s, &uris[0]), Some(vec![0]), "A labelled");
+
+        let shifted = format!("\n{}", dup_c(50100));
+        save(&state, dir.path(), "C.al", &shifted);
+        let s = seen(&client, WINDOW);
+        assert!(
+            s.shown.is_empty(),
+            "a line shift says nothing: {:?}",
+            s.shown
+        );
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![1]), "C's row moved down");
+        assert!(
+            dup_rows(&s, &uris[0]).is_none_or(|r| r == vec![0]),
+            "A's row unchanged"
+        );
+
+        let grown = shifted.replace(
+            "    procedure Other()",
+            "    procedure More()\n    begin\n    end;\n\n    procedure Other()",
+        );
+        assert_ne!(grown, shifted, "precondition: a declaration added");
+        save(&state, dir.path(), "C.al", &grown);
+        let s = seen(&client, WINDOW);
+        assert!(
+            s.shown.is_empty(),
+            "the same identity says nothing: {:?}",
+            s.shown
+        );
+        stop(state);
+    }
+
+    /// T10, detectors off (G5, the rows are not gated): with every quality
+    /// detector off the rows and the message are still sent.
+    /// Break: publish the rows only when `any_enabled()`: no rows, red.
+    #[test]
+    fn eng268_t10_rows_are_published_with_every_detector_off() {
+        let c = dup_c(50100);
+        let (_dir, state, client, uris) = dup_root(&[("A.al", DUP_A), ("C.al", &c)], true);
+        let s = seen(&client, WINDOW);
+        assert_eq!(s.shown.len(), 1, "{:?}", s.shown);
+        assert_eq!(dup_rows(&s, &uris[0]), Some(vec![0]));
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![0]));
+        for (uri, d) in &s.diags {
+            assert!(
+                d.iter().all(|d| d.code
+                    == Some(NumberOrString::String("duplicate-object".to_string()))),
+                "{uri}: nothing but the label: {d:?}"
+            );
+        }
+        stop(state);
+    }
+
+    /// T10, detectors off, on a swap (G5 at the swap closure, not the first
+    /// build): a clean start publishes nothing; saving C as 50100 (rung 2)
+    /// publishes both rows; a line above C's header (rung 1) moves C's row;
+    /// renumbering C clears both rows.
+    /// Break: in `build_server_state`'s swap closure, replace the
+    /// `!cfg.any_enabled()` branch's `publish_duplicate_rows_diff` call with
+    /// `let _ = send;`: no rows after the save, red.
+    #[test]
+    fn eng268_t10_rows_follow_saves_with_every_detector_off() {
+        let (dir, state, client, uris) =
+            dup_root(&[("A.al", DUP_A), ("C.al", &dup_c(50101))], true);
+        let s = seen(&client, WINDOW);
+        assert!(s.shown.is_empty(), "a clean start: {:?}", s.shown);
+        assert!(s.diags.is_empty(), "a clean start: {:?}", s.diags);
+
+        save(&state, dir.path(), "C.al", &dup_c(50100));
+        let s = seen(&client, WINDOW);
+        assert_eq!(s.shown.len(), 1, "{:?}", s.shown);
+        assert_eq!(dup_rows(&s, &uris[0]), Some(vec![0]), "A labelled");
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![0]), "C labelled");
+
+        save(&state, dir.path(), "C.al", &format!("\n{}", dup_c(50100)));
+        let s = seen(&client, WINDOW);
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![1]), "C's row moved down");
+
+        save(&state, dir.path(), "C.al", &dup_c(50101));
+        let s = seen(&client, WINDOW);
+        assert_eq!(dup_rows(&s, &uris[0]), Some(vec![]), "A's row cleared");
+        assert_eq!(dup_rows(&s, &uris[1]), Some(vec![]), "C's row cleared");
+        stop(state);
+    }
+
+    /// T12 (G8, the fact is taken in `from_context`): a rung 3 (a package
+    /// change) over a duplicate keeps the fact, so the rows stay.
+    /// Break: fill the fact in `apply_rung2` only: empty after rung 3, red.
+    #[test]
+    fn eng268_t12_a_rung3_rebuild_keeps_the_label() {
+        let c = dup_c(50100);
+        let (_dir, state, client, _uris) = dup_root(&[("A.al", DUP_A), ("C.al", &c)], false);
+        let _ = seen(&client, WINDOW);
+        let before = state.shared.get().generation;
+        assert_eq!(
+            state.shared.get().duplicate_objects.len(),
+            1,
+            "precondition"
+        );
+        state
+            .tx
+            .send(ChangeEvent::DepsChanged)
+            .expect("the updater listens");
+        let deadline = Instant::now() + WINDOW;
+        while state.shared.get().generation == before && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let after = state.shared.get();
+        assert!(
+            after.generation > before,
+            "precondition: a rebuild swapped in"
+        );
+        assert_eq!(after.duplicate_objects.len(), 1, "the fact survives rung 3");
+        stop(state);
     }
 
     // ── #221 T12: server end to end through `RootState::state` ───────────

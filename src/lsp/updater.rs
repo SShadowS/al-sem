@@ -915,6 +915,11 @@ impl Updater {
             // The workspace root never changes across a rung 2 rebuild — the
             // running server watches ONE root for its whole session.
             workspace_root: Arc::clone(&cur.workspace_root),
+            // ENG-268: a rung 2 can add or remove a duplicate (a renumber, a
+            // new file), so the fact is taken again from the spliced unit.
+            duplicate_objects: Arc::new(crate::program::resolve::full::definite_duplicate_objects(
+                [&self.workspace],
+            )),
         }
     }
 
@@ -932,8 +937,10 @@ impl Updater {
     /// reflects whatever content generated any pending rung-1 edits, so
     /// there is nothing in `pending` a disk re-read wouldn't already pick up.
     fn apply_rung3(&mut self, cur: &LspSnapshot) -> Option<(LspSnapshot, Rung)> {
+        // ENG-268: the language server labels a duplicate, never refuses it.
         let built = LspSnapshot::build_full_with_parsed_with_cache(
             &self.workspace_root,
+            crate::program::resolve::full::OnDuplicate::Label,
             self.dependency_source,
             &self.dep_cache,
         );
@@ -1289,6 +1296,11 @@ fn apply_rung1_core(
         dep_lines: Arc::clone(&cur.dep_lines),
         dep_meta: Arc::clone(&cur.dep_meta),
         workspace_root: Arc::clone(&cur.workspace_root),
+        // ENG-268: a rung 1 cannot change an identity, a file or a name (a
+        // number, name, kind or `#if`-arm change alters the definition
+        // surface and takes rung 2), so the fact is forwarded. Its positions
+        // are never read: the rows are placed from each file's current parse.
+        duplicate_objects: Arc::clone(&cur.duplicate_objects),
     };
 
     (snapshot, delta)
@@ -1619,6 +1631,7 @@ pub fn spawn_updater(
 mod tests {
     use super::*;
     use crate::program::resolve::edge::{Evidence, RouteTarget, UnknownReason};
+    use crate::program::resolve::full::OnDuplicate;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
@@ -1684,7 +1697,8 @@ mod tests {
     }
 
     fn build(dir: &Path) -> (LspSnapshot, ParsedUnit) {
-        LspSnapshot::build_full_with_parsed(dir).expect("build_full_with_parsed")
+        LspSnapshot::build_full_with_parsed(dir, OnDuplicate::Label)
+            .expect("build_full_with_parsed")
     }
 
     // ── H-10 review finding (t3.14): classify_path case-insensitivity ─────
@@ -1785,8 +1799,8 @@ mod tests {
         )
         .expect("write Caller.al");
 
-        let (base, parsed) =
-            LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+        let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+            .expect("build_full_with_parsed");
         let target_vp = base
             .decls_by_file
             .keys()
@@ -2188,6 +2202,7 @@ mod tests {
         };
         let (base, parsed) = LspSnapshot::build_full_with_parsed_with_cache(
             dir.path(),
+            OnDuplicate::Label,
             DependencySource::Symbols,
             &cache,
         )
@@ -3930,8 +3945,8 @@ mod tests {
             xs[xs.len() / 2]
         }
 
-        let (base, parsed) =
-            LspSnapshot::build_full_with_parsed(&ws).expect("build_full_with_parsed on CDO");
+        let (base, parsed) = LspSnapshot::build_full_with_parsed(&ws, OnDuplicate::Label)
+            .expect("build_full_with_parsed on CDO");
         let mut updater = Updater::new(ws.clone(), parsed);
 
         // Any real workspace file — sorted for a deterministic pick.

@@ -606,6 +606,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | `alsem mcp` first `--field` ask after a table ask, first version / now | 4.95e9 / 176.7e9 | ~2.1e9 / ~88e9 |
   | cold `engine-ask` at `732eed3db`: whole process / first build / the rebuild by subtraction | 690.4e9 / 479.1e9 / about 211e9 | ~351e9 / ~246e9 / about 105e9 (99-111e9) |
 
+### Changed (ENG-268: an app that declares one object twice is refused by every command and labelled in the editor)
+
+- **Every command refuses a definite duplicate object, as alc does.** A definite duplicate is
+  two or more declarations of one object (same kind, and same number, or same name for a
+  kind without a number) in the workspace, all outside every `#if` arm. alc refuses it
+  (AL0264 by number, AL0197 by name). Until now the engine merged the declarations into one
+  object and answered from the merge: `alsem graph` showed `C.Other` as `A.Other`, and
+  `prove` read one of the two `OnRun` triggers. ENG-256 added an error row beside that merged
+  answer; this change refuses instead. `analyze` exits 2, and every other `alsem` command
+  (prove, explain, digest, query, graph, tests, impact, fingerprint, diff, events, policy,
+  batch, the MCP tools) exits with an error and prints no answer. The message names every
+  declaration by file, line and name, says why, and how to fix it:
+  `Codeunit 50100 is declared twice in this app: src/A.Codeunit.al:1 ("A") and
+  src/C.Codeunit.al:1 ("C"). alc refuses this (AL0264), so al-sem answers nothing about this
+  workspace until one declaration is removed or given another number.` A name-keyed kind adds
+  that a namespace does not make the name unique; a file whose parse recovered from a syntax
+  error says to fix that first. `aldump --program-call-graph-stats`,
+  `--dependency-bodies-stats` and `--l2` print the same refusal. `al-call-hierarchy
+  --project`, and `--analyze --format json`, refuse too (no document, exit non-zero); text and
+  CSV `--analyze` build no program and are unchanged.
+- **The language server labels it and keeps answering.** It never refuses (a refused first
+  build would leave the folder dead until a restart). Each declaration's header line gets an
+  Error diagnostic (code `duplicate-object`) naming the other declarations, and the client gets
+  one Error message when an edit adds a duplicate. The rows take their positions from the
+  current parse, so a line inserted above a header moves its row, and they are published even
+  when every quality detector is off, and under `--no-diagnostics` (its help says so).
+  Renumbering one declaration clears them with no restart. The message says what still
+  answers (call hierarchy, code lens, diagnostics, from the merged program) and what does not:
+  the server's engine requests (explain, prove, digest, query) are refused for the whole
+  workspace, and the `--l4-host` analyzer clears what it published while the workspace is
+  refused.
+- **The impact-base cache's entry version is 3** (was 2), so a base summary an earlier build
+  made from a merged program is not served; the folder stays `cache/impact-base/v2`.
+- **Wrapping an object in `#if`, or unwrapping it, now rebuilds the declaration surface**
+  (rung 2), so the label follows it.
+- **Not covered here, filed separately:** a copy in an `#if` arm that the app's
+  `preprocessorSymbols` make active (ENG-210), the workspace against a dependency (ENG-273),
+  two numbered objects with one name (ENG-272), and duplicates inside a source dependency
+  (ENG-274).
+- `ProgramBuildError` (`Failed` or `Refused`) replaces the `String` error of the program
+  builders, and every builder takes an `OnDuplicate` (`Refuse` or `Label`) with no default.
+  The ENG-256 error row and `FreshCoverage::duplicate_objects` are removed (the model is
+  never built beside a duplicate now). `--strict` is now tested over a hand-written
+  diagnostic list (`strict_stops`): no workspace can carry an error-severity workspace
+  diagnostic beside a model any more.
+- No golden moves: no test workspace and no CDO file declares one object twice. On CDO,
+  `cdo-before-after` against master moved nothing (the first head and the reviewed head alike):
+  2,138 findings at `--scope primary` and 31,244 at `--scope all` on both sides, every
+  fingerprint kept, unknown 0.
+
 ## [3.1.0] - 2026-12-02
 
 ### Highlights

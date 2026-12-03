@@ -488,7 +488,7 @@ fn events_head(cx: &mut ViewCx<'_>, strict: bool) -> Result<Vec<String>, EventsR
     // `l4` is filled when the run demands `CORE_SUMMARIES`; nothing after the
     // run reads it (as in policy check).
     cx.release(Cell::L4);
-    if strict && diag_lines.iter().any(|l| l.starts_with("error:")) {
+    if strict && crate::engine::gate::run::strict_stops(&diag_lines) {
         return Err(early(diag_lines));
     }
     Ok(diag_lines)

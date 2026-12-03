@@ -132,7 +132,11 @@ fn field<'a>(r: &'a Value, key: &str) -> &'a Value {
 }
 
 fn snapshot() -> LspSnapshot {
-    LspSnapshot::build_full(&repo_root().join(FIXTURE)).expect("fixture snapshot builds")
+    LspSnapshot::build_full(
+        &repo_root().join(FIXTURE),
+        al_sem::program::resolve::full::OnDuplicate::Refuse,
+    )
+    .expect("fixture snapshot builds")
 }
 
 /// The row for a snapshot declaration, by `(path, line)`.

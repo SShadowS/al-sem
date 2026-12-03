@@ -100,11 +100,173 @@ pub fn compute_all(
     for virtual_path in snap.decls_by_file.keys() {
         compute_file(snap, enc, cfg, virtual_path, &mut out);
     }
+    for virtual_path in snap.parsed.keys() {
+        push_duplicate_rows(snap, enc, virtual_path, &mut out);
+    }
 
     for diags in out.values_mut() {
         diags.sort_by_key(diagnostic_sort_key);
     }
     out
+}
+
+/// ENG-268: the duplicate-object rows alone, with an entry (possibly empty)
+/// for every workspace file, as [`compute_all`] seeds them, or an empty map
+/// when the snapshot holds no duplicate. What the server
+/// publishes when every quality detector is off: the rows are a label on a
+/// merged answer, never a quality finding, so no detector switch hides them.
+#[must_use]
+pub fn compute_duplicate_rows(
+    snap: &LspSnapshot,
+    enc: PositionEncoding,
+) -> HashMap<String, Vec<Diagnostic>> {
+    let mut out: HashMap<String, Vec<Diagnostic>> = HashMap::new();
+    // No duplicate (the common case, on every save): `DiagnosticsState::diff`
+    // clears what was published from an empty map just as from empty entries.
+    if snap.duplicate_objects.is_empty() {
+        return out;
+    }
+    for virtual_path in snap.parsed.keys() {
+        out.entry(workspace_uri(snap, virtual_path)).or_default();
+        push_duplicate_rows(snap, enc, virtual_path, &mut out);
+    }
+    for diags in out.values_mut() {
+        diags.sort_by_key(diagnostic_sort_key);
+    }
+    out
+}
+
+/// ENG-268: the duplicate identities `(kind, key)` the server last saw, so it
+/// says once (one Error `window/showMessage`) when a swap ADDS one. A swap
+/// that only moves lines, or shrinks or clears the set, says nothing: the
+/// rows show what is left. The first build compares against the empty set.
+#[derive(Debug, Default)]
+pub struct DuplicateIdentities(
+    std::collections::BTreeSet<(ObjectKind, crate::program::node::ObjKey)>,
+);
+
+impl DuplicateIdentities {
+    /// Take `snap`'s identities in; the message for the ones added since
+    /// the last call, or `None` when none was added.
+    pub fn swap_in(&mut self, snap: &LspSnapshot) -> Option<String> {
+        let added: Vec<crate::program::resolve::full::DuplicateObject> = snap
+            .duplicate_objects
+            .iter()
+            .filter(|d| !self.0.contains(&(d.kind, d.key.clone())))
+            .cloned()
+            .collect();
+        self.0 = snap
+            .duplicate_objects
+            .iter()
+            .map(|d| (d.kind, d.key.clone()))
+            .collect();
+        // The editor's wording, not the commands' refusal: the server labels the
+        // duplicate and keeps answering.
+        (!added.is_empty()).then(|| {
+            let paragraphs: Vec<String> = added
+                .iter()
+                .map(crate::program::resolve::full::DuplicateObject::editor_text)
+                .collect();
+            format!("al-call-hierarchy: {}", paragraphs.join("\n\n"))
+        })
+    }
+}
+
+/// ENG-268: one Error row on the header line of each declaration in
+/// `virtual_path` whose identity `(kind, key)` is a definite duplicate
+/// ([`LspSnapshot::duplicate_objects`]). The position comes from the file's
+/// CURRENT parse (`entry.file.objects`), never from the stored fact: rung 1
+/// moves positions without recomputing it. The other declarations are named
+/// by file and name, never by line (a rung 1 in the other file would leave a
+/// line here stale).
+fn push_duplicate_rows(
+    snap: &LspSnapshot,
+    enc: PositionEncoding,
+    virtual_path: &str,
+    out: &mut HashMap<String, Vec<Diagnostic>>,
+) {
+    if snap.duplicate_objects.is_empty() {
+        return;
+    }
+    let Some(entry) = snap.parsed.get(virtual_path) else {
+        return;
+    };
+    for o in entry.file.objects.iter().filter(|o| !o.conditional) {
+        let key = crate::program::node::ObjKey::from_source(o);
+        let Some(dup) = snap
+            .duplicate_objects
+            .iter()
+            .find(|d| d.kind == o.kind && d.key == key)
+        else {
+            continue;
+        };
+        let name = crate::program::body::ir_walk::ir_object_name(o);
+        let table = entry.line_table();
+        let row = o.origin.start.row;
+        let range = lsp_types::Range {
+            start: lsp_types::Position {
+                line: row,
+                character: table.col_out(row, o.origin.start.column, enc),
+            },
+            // The header line only: the whole object would paint the file red.
+            end: lsp_types::Position {
+                line: row,
+                character: table.col_out(row, u32::MAX, enc),
+            },
+        };
+        out.entry(workspace_uri(snap, virtual_path))
+            .or_default()
+            .push(duplicate_object_diagnostic(dup, virtual_path, &name, range));
+    }
+}
+
+/// The row [`push_duplicate_rows`] publishes for one declaration of `dup`,
+/// declared in `virtual_path` as `name`.
+fn duplicate_object_diagnostic(
+    dup: &crate::program::resolve::full::DuplicateObject,
+    virtual_path: &str,
+    name: &str,
+    range: lsp_types::Range,
+) -> Diagnostic {
+    let mut others: Vec<&crate::program::resolve::full::DuplicateDecl> = dup.decls.iter().collect();
+    // This declaration itself: by file and name, else the file's first.
+    let this = others
+        .iter()
+        .position(|d| d.file == virtual_path && d.name == name)
+        .or_else(|| others.iter().position(|d| d.file == virtual_path));
+    if let Some(i) = this {
+        others.remove(i);
+    }
+    let places: Vec<String> = others
+        .iter()
+        .map(|d| format!("{} (\"{}\")", d.file, d.name))
+        .collect();
+    let places = match places.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    };
+    let fix = match dup.key {
+        crate::program::node::ObjKey::Id(_) => "renumbered",
+        crate::program::node::ObjKey::Name(_) => "renamed",
+    };
+    Diagnostic {
+        range,
+        severity: Some(DiagnosticSeverity::ERROR),
+        code: Some(NumberOrString::String("duplicate-object".to_string())),
+        source: Some("al-call-hierarchy".to_string()),
+        message: format!(
+            "{} is also declared in {places}. alc refuses this ({}). al-sem's answers about it \
+             (call hierarchy, code lens, diagnostics) merge the declarations until one is \
+             removed or {fix}.",
+            dup.what(),
+            dup.alc_code(),
+        ),
+        related_information: None,
+        tags: None,
+        code_description: None,
+        data: None,
+    }
 }
 
 /// Rung-scoped recompute (Tier-2 latency wave, Task 2 / item D): identical
@@ -134,6 +296,7 @@ pub fn compute_for_files(
 
     for virtual_path in files {
         compute_file(snap, enc, cfg, virtual_path, &mut out);
+        push_duplicate_rows(snap, enc, virtual_path, &mut out);
     }
 
     for diags in out.values_mut() {
@@ -588,6 +751,7 @@ impl DiagnosticsState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::program::resolve::full::OnDuplicate;
     use lsp_types::Range;
 
     fn write_app(dir: &std::path::Path, id: &str, name: &str) {
@@ -599,7 +763,7 @@ mod tests {
     }
 
     fn build(dir: &std::path::Path) -> LspSnapshot {
-        LspSnapshot::build_full(dir).expect("build_full")
+        LspSnapshot::build_full(dir, OnDuplicate::Label).expect("build_full")
     }
 
     fn diagnostics_for(snap: &LspSnapshot, cfg: &DiagnosticConfig, file: &str) -> Vec<Diagnostic> {
@@ -1321,8 +1485,8 @@ mod tests {
         )
         .unwrap();
 
-        let (base, parsed) =
-            LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+        let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+            .expect("build_full_with_parsed");
         let cfg = DiagnosticConfig::default();
         let enc = PositionEncoding::Utf16;
 
@@ -1429,8 +1593,8 @@ mod tests {
         )
         .unwrap();
 
-        let (base, parsed) =
-            LspSnapshot::build_full_with_parsed(dir.path()).expect("build_full_with_parsed");
+        let (base, parsed) = LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label)
+            .expect("build_full_with_parsed");
         let cfg = DiagnosticConfig::default();
         let enc = PositionEncoding::Utf16;
         let before = compute_all(&base, enc, &cfg);
@@ -1522,8 +1686,8 @@ mod tests {
             xs[xs.len() / 2]
         }
 
-        let (base, parsed) =
-            LspSnapshot::build_full_with_parsed(&ws).expect("build_full_with_parsed on CDO");
+        let (base, parsed) = LspSnapshot::build_full_with_parsed(&ws, OnDuplicate::Label)
+            .expect("build_full_with_parsed on CDO");
         let cfg = DiagnosticConfig::default();
         let enc = PositionEncoding::Utf16;
 

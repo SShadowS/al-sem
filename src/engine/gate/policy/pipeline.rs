@@ -367,7 +367,7 @@ impl PolicyJob<'_> {
         drop(cx.take_run(&key));
 
         // --strict: any error-severity diagnostic → exit 1 (stderr the diagnostics).
-        if opts.strict && diag_lines.iter().any(|l| l.starts_with("error:")) {
+        if opts.strict && crate::engine::gate::run::strict_stops(&diag_lines) {
             return PolicyCheckOutcome {
                 text: None,
                 exit_code: 1,

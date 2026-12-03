@@ -181,6 +181,7 @@ use al_sem::program::resolve::edge::{
     SiteId, SourcePos, Witness,
 };
 use al_sem::program::resolve::full::ObligationId;
+use al_sem::program::resolve::full::OnDuplicate;
 use al_sem::snapshot::ParsedUnit;
 
 // ---------------------------------------------------------------------------
@@ -212,7 +213,8 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 }
 
 fn build_full_with_parsed(dir: &Path) -> (LspSnapshot, ParsedUnit) {
-    LspSnapshot::build_full_with_parsed(dir).expect("build_full_with_parsed on fixture")
+    LspSnapshot::build_full_with_parsed(dir, OnDuplicate::Label)
+        .expect("build_full_with_parsed on fixture")
 }
 
 // ---------------------------------------------------------------------------
@@ -558,7 +560,8 @@ codeunit 50100 "Alpha"
             "body-edit chain step {i}: a body-only edit must take rung 1"
         );
 
-        let fresh = LspSnapshot::build_full(dir.path()).expect("fresh build_full");
+        let fresh =
+            LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full");
         assert_snapshots_equivalent(&new_snap, &fresh, &format!("body-edit-chain step {i}"));
 
         cur = new_snap;
@@ -606,7 +609,7 @@ fn signature_change_stays_equivalent() {
         "a signature (arity) change must take rung 2"
     );
 
-    let fresh = LspSnapshot::build_full(dir.path()).expect("fresh build_full");
+    let fresh = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full");
     assert_snapshots_equivalent(&new_snap, &fresh, "signature-change");
 }
 
@@ -646,7 +649,7 @@ fn rename_routine_stays_equivalent() {
         .expect("apply_batch must succeed");
     assert_eq!(rung, Rung::Two, "a routine rename must take rung 2");
 
-    let fresh = LspSnapshot::build_full(dir.path()).expect("fresh build_full");
+    let fresh = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full");
     assert_snapshots_equivalent(&new_snap, &fresh, "rename-routine");
 }
 
@@ -689,7 +692,7 @@ fn add_file_stays_equivalent() {
         "the new file's edge bucket must be present"
     );
 
-    let fresh = LspSnapshot::build_full(dir.path()).expect("fresh build_full");
+    let fresh = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full");
     assert_snapshots_equivalent(&new_snap, &fresh, "add-file");
 }
 
@@ -730,7 +733,7 @@ fn delete_file_stays_equivalent() {
     );
     assert!(!new_snap.decls_by_file.contains_key("MyPage.al"));
 
-    let fresh = LspSnapshot::build_full(dir.path()).expect("fresh build_full");
+    let fresh = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full");
     assert_snapshots_equivalent(&new_snap, &fresh, "delete-file");
 }
 
@@ -878,7 +881,7 @@ codeunit 50100 "Alpha"
          Calc(Integer)'s specific RoutineNodeId"
     );
 
-    let fresh = LspSnapshot::build_full(dir.path()).expect("fresh build_full");
+    let fresh = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full");
     assert_snapshots_equivalent(&new_snap, &fresh, "overload-flip");
 }
 
@@ -938,7 +941,7 @@ fn event_subscriber_attribute_edit_stays_equivalent() {
          its subscribed event name no longer matches"
     );
 
-    let fresh = LspSnapshot::build_full(dir.path()).expect("fresh build_full");
+    let fresh = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full");
     assert_snapshots_equivalent(&new_snap, &fresh, "event-subscriber-attribute-edit");
 }
 
@@ -1110,7 +1113,7 @@ codeunit 50100 "Alpha"
     assert!(new_snap.edges_by_file.contains_key("Epsilon.al"));
     assert!(!new_snap.edges_by_file.contains_key("MyTableExt.al"));
 
-    let fresh = LspSnapshot::build_full(dir.path()).expect("fresh build_full");
+    let fresh = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full");
     assert_snapshots_equivalent(&new_snap, &fresh, "mixed-6-edit-batch");
 }
 
@@ -1390,7 +1393,8 @@ fn dep_bearing_rung1_then_rung2_stay_equivalent_with_nonvacuous_dep_indexes() {
         "an extra call to an already-existing target must stay rung-1-eligible"
     );
 
-    let fresh1 = LspSnapshot::build_full(dir.path()).expect("fresh build_full (rung 1)");
+    let fresh1 =
+        LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full (rung 1)");
     assert_snapshots_equivalent(&rung1_snap, &fresh1, "dep-bearing rung-1 step");
     assert_eq!(
         canon_dep_meta(&rung1_snap),
@@ -1431,7 +1435,8 @@ fn dep_bearing_rung1_then_rung2_stay_equivalent_with_nonvacuous_dep_indexes() {
         "a parameter-count change is a definition-surface change — must take rung 2"
     );
 
-    let fresh2 = LspSnapshot::build_full(dir.path()).expect("fresh build_full (rung 2)");
+    let fresh2 =
+        LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("fresh build_full (rung 2)");
     assert_snapshots_equivalent(&rung2_snap, &fresh2, "dep-bearing rung-2 step");
     assert!(
         !rung2_snap.dep_meta.is_empty(),
@@ -1711,7 +1716,7 @@ fn dep_overload_dispatch_resolves_through_frozen_tier_after_arena_drop() {
 #[test]
 fn every_dep_routine_route_target_resolves_via_dep_meta() {
     let dir = copy_fixture_lsp_diff_deps_to_tempdir();
-    let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+    let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
     let workspace_app = snap.graph.apps.find(&snap.snap.workspace_app);
     let mut dep_targets = 0usize;
     for edges in snap.edges_by_file.values().map(|a| a.as_slice()).chain([
@@ -2138,7 +2143,8 @@ fn rung1_cross_file_duplicate_routine_id_survives_edit() {
         "with only 1 declaring file left, decl_by_id must resolve to it unambiguously"
     );
 
-    let fresh2 = LspSnapshot::build_full(dir.path()).expect("fresh build_full after delete");
+    let fresh2 = LspSnapshot::build_full(dir.path(), OnDuplicate::Label)
+        .expect("fresh build_full after delete");
     assert_snapshots_equivalent(
         &snap2,
         &fresh2,
@@ -2216,7 +2222,7 @@ fn duplicate_routine_id_winner_is_the_smallest_path() {
     );
     // Fresh builds: the winner is Dup_a.al (line 2 + pad 3 = row 5) every time.
     for i in 0..8 {
-        let snap = LspSnapshot::build_full(dir.path()).expect("build_full");
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
         assert_eq!(
             line_of(&snap, &shared_id),
             ("Dup_a.al".to_string(), 5),

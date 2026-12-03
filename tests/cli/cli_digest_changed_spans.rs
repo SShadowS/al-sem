@@ -2740,12 +2740,35 @@ fn repo_ws(t: &Path) -> std::path::PathBuf {
     ws
 }
 
-/// The d8 `posting.al` with its codeunit renamed (the tables are kept).
+/// The d8 `posting.al` with its codeunit renamed and its three tables given
+/// their own numbers and names (ENG-268: one app declaring a table twice is
+/// refused, as alc refuses it). Each rename stays on its header line, so the
+/// file's line numbers are unchanged; the copied codeunit still binds to the
+/// original tables by name.
 fn posting_copy(id: u32, name: &str) -> String {
-    d8_posting().replace(
-        "codeunit 50108 D8PostingChain",
-        &format!("codeunit {id} {name}"),
-    )
+    let mut text = d8_posting();
+    for (from, to) in [
+        (
+            "codeunit 50108 D8PostingChain".to_string(),
+            format!("codeunit {id} {name}"),
+        ),
+        (
+            "table 36 \"Sales Header\"".to_string(),
+            format!("table {id}1 \"Sales Header {id}\""),
+        ),
+        (
+            "table 37 \"Sales Line\"".to_string(),
+            format!("table {id}2 \"Sales Line {id}\""),
+        ),
+        (
+            "table 50100 \"Audit Entry\"".to_string(),
+            format!("table {id}3 \"Audit Entry {id}\""),
+        ),
+    ] {
+        assert_eq!(text.matches(&from).count(), 1, "{from}");
+        text = text.replace(&from, &to);
+    }
+    text
 }
 
 /// [`repo_ws`] plus `Cloud/src/posting.al` (a renamed codeunit copy) inside
