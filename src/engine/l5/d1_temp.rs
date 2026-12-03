@@ -379,6 +379,7 @@ mod tests {
             checked_run: false,
             write_txn_query: false,
             try_call: false,
+            runs_own_procedure: false,
             platform: Default::default(),
         }
     }

@@ -496,6 +496,82 @@ codeunit 50703 "M Rows"
     procedure Target3()
     begin
     end;
+
+    // M17 (sol r3 P1-1): an undecided `Error` makes B look dead; `L`'s procedure may return.
+    procedure A17()
+    var
+        L: Record "M T";
+    begin
+        L.Insert(); // M17A
+        with L do Error('x');
+        Commit();
+        L.Modify(); // M17B
+    end;
+
+    // M18 (sol r3 P1-2): A inside an undecided checked run, B after it.
+    procedure R18()
+    var
+        L: Record "M T";
+    begin
+        with L do if Codeunit.Run(Codeunit::"M Run18") then;
+        L.Modify(); // M18B
+    end;
+
+    // M20 (sol r3 P3): the queried `Mid20` is marked; its caller inserts before the call.
+    procedure A20()
+    var
+        L: Record "M T";
+    begin
+        L.Insert();
+        Mid20();
+    end;
+
+    local procedure Mid20()
+    var
+        L: Record "M T";
+        N: Integer;
+    begin
+        with L do Clear(N);
+    end;
+}
+
+codeunit 50711 "M Run18"
+{
+    trigger OnRun()
+    var
+        L: Record "M T";
+    begin
+        L.Insert(); // M18A
+    end;
+}
+
+// M19 (sol r3 P1-4): the marked sibling subscriber `SubA19` writes; `SubB19` is asked.
+codeunit 50712 "M Ev19"
+{
+    procedure Raise19()
+    begin
+        OnEv19();
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnEv19()
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"M Ev19", 'OnEv19', '', false, false)]
+    local procedure SubA19()
+    var
+        L: Record "M T";
+        N: Integer;
+    begin
+        with L do Clear(N);
+        L.Insert();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"M Ev19", 'OnEv19', '', false, false)]
+    local procedure SubB19()
+    begin
+    end;
 }
 "#;
 
@@ -839,6 +915,84 @@ fn m13_other_callers_questions_block_on_a_marked_caller() {
         assert_eq!(m.answer(), "unknown", "{q}: {}", m.raw);
         assert!(m.blockers().contains(MARK), "{q}: {}", m.raw);
     }
+}
+
+/// `commit-between` of `routine` from the site tagged `a` to the one tagged `b` (both in `m.al`).
+fn between(ws: &Path, routine: &str, a: &str, b: &str) -> Proved {
+    let a = format!("m.al:{}", line_of(M_SRC, a));
+    let b = format!("m.al:{}", line_of(M_SRC, b));
+    prove_with(
+        ws,
+        routine,
+        "commit-between",
+        &["--after", a.as_str(), "--before", b.as_str()],
+    )
+}
+
+/// M17 (sol r3 P1-1): `A17` inserts (A), then `with L do Error('x')`, a commit and B. Control:
+/// the decided `Error` makes B dead, so "no". Marked: `Error` may be `L`'s procedure, which
+/// returns, so B may run after the commit: unknown, blocked binding-undecided.
+///
+/// Red: "no root-mark blocker in `between_result`" gives no.
+#[test]
+fn m17_a_tentative_error_gives_no_no_over_a_marked_cone() {
+    let (_a, marked, _b, control) = m_pair();
+    assert_decided(
+        &between(&control, "M Rows::A17", "M17A", "M17B"),
+        "no",
+        "control",
+    );
+    let m = between(&marked, "M Rows::A17", "M17A", "M17B");
+    assert_undecided(&m, "marked");
+    assert!(m.blockers().contains(MARK), "{}", m.raw);
+}
+
+/// M18 (sol r3 P1-2): A is in `M Run18`'s `OnRun`, run checked by `R18`; B follows the run.
+/// Control: the run commits A on success: yes. Marked (`Codeunit.Run` inside `with L do`, so
+/// `Codeunit` may be `L`'s member): the run-commit row is no witness: unknown.
+///
+/// Red: "push the A-tail trap row without the mark check" gives yes.
+#[test]
+fn m18_an_undecided_checked_run_is_no_commit_of_a() {
+    let (_a, marked, _b, control) = m_pair();
+    assert_decided(
+        &between(&control, "M Rows::R18", "M18A", "M18B"),
+        "yes",
+        "control",
+    );
+    let m = between(&marked, "M Rows::R18", "M18A", "M18B");
+    assert_undecided(&m, "marked");
+    assert!(m.blockers().contains(MARK), "{}", m.raw);
+}
+
+/// M19 (sol r3 P1-4): `SubA19` and `SubB19` subscribe to `OnEv19`; `SubA19` inserts and is
+/// marked. Asking `SubB19`: control yes (the sibling may write first); marked: the sibling's
+/// cone is no firm witness: unknown, blocked binding-undecided.
+///
+/// Red: "no mark check on a sibling subscriber" gives yes.
+#[test]
+fn m19_a_marked_sibling_subscriber_is_no_witness() {
+    let (_a, marked, _b, control) = m_pair();
+    let q = "callers-have-pending-writes";
+    assert_decided(&prove(&control, "M Ev19::SubB19", q), "yes", "control");
+    let m = prove(&marked, "M Ev19::SubB19", q);
+    assert_undecided(&m, "marked");
+    assert!(m.blockers().contains(MARK), "{}", m.raw);
+}
+
+/// M20 (sol r3 P3, M15's variant): the queried `Mid20` is marked and its caller `A20` inserts
+/// before the call. Control: yes. Marked: the root's blocker stands and no witness is firm:
+/// unknown.
+///
+/// Red: "a firm witness wins over a marked root" (`firm` ignores `root_marked`) gives yes.
+#[test]
+fn m20_a_marked_queried_routine_admits_no_witness() {
+    let (_a, marked, _b, control) = m_pair();
+    let q = "callers-have-pending-writes";
+    assert_decided(&prove(&control, "M Rows::Mid20", q), "yes", "control");
+    let m = prove(&marked, "M Rows::Mid20", q);
+    assert_undecided(&m, "marked");
+    assert!(m.blockers().contains(MARK), "{}", m.raw);
 }
 
 /// M15 (callers, the queried routine marked): `Mid15` is marked, and its one caller `A15`
@@ -3037,4 +3191,213 @@ fn p2_1_a_variable_named_file_opens_no_dialog() {
     assert_decided(&prove(&ws, "U Rows::Shadow", "reaches-ui"), "no", "shadow");
     let d = digest(&ws, "U Rows::Shadow");
     assert!(!d.contains("UI_FILE_DIALOG"), "{d}");
+}
+
+// ---------------------------------------------------------------------------
+// Round 3 (sol P1-3, Fable P1-1, Fable P1-2). alc 18.0.41 compiles `S_SRC` and both
+// `NW_SRC` workspaces clean (scratchpad r3/b, r3/nw; fr3/nw for the feature).
+// ---------------------------------------------------------------------------
+
+const S_SRC: &str = r#"table 50000 "S T" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+page 50001 "S P"
+{
+    procedure RunModal(a: Integer; b: Integer) begin end;
+}
+codeunit 50002 "S F" { procedure RunModal(a: Integer) begin end; }
+codeunit 50003 "S Use"
+{
+    procedure Own()
+    var
+        P: Page "S P";
+    begin
+        P.RunModal(1, 2);
+    end;
+
+    procedure Real()
+    var
+        P: Page "S P";
+    begin
+        P.RunModal();
+    end;
+
+    procedure Page(): Codeunit "S F"
+    begin
+    end;
+
+    procedure ShadowRun()
+    begin
+        Page.RunModal(1);
+    end;
+
+    procedure RealBetween()
+    var
+        L: Record "S T";
+        P: Page "S P";
+    begin
+        L.Insert(); // SRA
+        P.RunModal();
+        L.Modify(); // SRB
+    end;
+
+    procedure OwnBetween()
+    var
+        L: Record "S T";
+        P: Page "S P";
+    begin
+        L.Insert(); // SOA
+        P.RunModal(1, 2);
+        L.Modify(); // SOB
+    end;
+}
+"#;
+
+fn s_ws(t: &Path) -> PathBuf {
+    write_ws(
+        t,
+        "e2660000-0000-4000-8000-0000000003a1",
+        "S266",
+        &[("s.al", S_SRC)],
+        "",
+    )
+}
+
+/// sol r3 P1-3: `P.RunModal(1, 2)` on a `Page "S P"` variable binds the page's own
+/// two-argument procedure, which opens no window: `reaches-ui` no. `P.RunModal()` starts the
+/// page: yes.
+///
+/// Red: "no `runs_own_procedure` set" (`program_calls`) and "the cone ignores the flag" each
+/// give yes for `Own`.
+#[test]
+fn r3_a_page_variables_own_procedure_opens_no_window() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = s_ws(t.path());
+    assert_decided(&prove(&ws, "S Use::Real", "reaches-ui"), "yes", "real");
+    assert_decided(&prove(&ws, "S Use::Own", "reaches-ui"), "no", "own");
+}
+
+/// sol r3 P1-3, `commit-between`: between a write and B, `P.RunModal()` gets the window label
+/// (`runmodal-pending-write`); the own procedure's `P.RunModal(1, 2)` gets none.
+///
+/// Red: "`window_kind` ignores the flag" labels `OwnBetween`'s call too.
+#[test]
+fn r3_an_own_procedure_gets_no_window_label() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = s_ws(t.path());
+    for (routine, tag, want) in [("RealBetween", "SR", true), ("OwnBetween", "SO", false)] {
+        let a = format!("s.al:{}", line_of(S_SRC, &format!("{tag}A")));
+        let b = format!("s.al:{}", line_of(S_SRC, &format!("{tag}B")));
+        let p = prove_with(
+            &ws,
+            &format!("S Use::{routine}"),
+            "commit-between",
+            &["--after", a.as_str(), "--before", b.as_str()],
+        );
+        assert_ne!(p.answer(), "?", "precondition: answered: {}", p.raw);
+        assert_eq!(
+            p.raw.contains("runmodal-pending-write"),
+            want,
+            "{routine}: {}",
+            p.raw
+        );
+    }
+}
+
+/// Fable r3 P1-1: the codeunit's own `procedure Page()` takes the name `Page`, so
+/// `Page.RunModal(1)` calls `S F`'s `RunModal`: no page runs, `reaches-ui` no (decided).
+///
+/// Red: "no own-routine search in `declared_value_steps`" reads the keyword run: yes.
+#[test]
+fn r3_an_own_procedure_named_page_takes_the_receiver() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = s_ws(t.path());
+    assert_decided(
+        &prove(&ws, "S Use::ShadowRun", "reaches-ui"),
+        "no",
+        "shadow",
+    );
+}
+
+const NW_SRC: &str = r#"table 50000 "NW T"
+{
+    fields { field(1; K; Integer) { } field(2; Report; Integer) { } }
+    keys { key(PK; K) { } }
+    procedure Commit() begin end;
+}
+report 50001 "NW R" { ProcessingOnly = true; dataset { dataitem(D; "NW T") { } } }
+PRAGMA
+page 50002 "NW Page"
+{
+    SourceTable = "NW T";
+    procedure RunIt()
+    begin
+        Report.Run(Report::"NW R");
+    end;
+
+    procedure CommitIt()
+    begin
+        Commit();
+    end;
+}
+"#;
+
+/// Fable r3 P1-2: with implicit `with` off (the app's `NoImplicitWith` feature, or
+/// `#pragma implicitwith disable` before the page), the source table's members do not take
+/// a bare name: `Report.Run(…)` runs the report (`reaches-ui` yes) though the table has a
+/// field `Report`, and a bare `Commit()` commits (`may-commit` yes) though it has a
+/// `procedure Commit()` (alc 18.0.41 compiles both workspaces clean, r3/nw and r3/nwc).
+///
+/// Red: "Step 3a ignores `ImplicitWith::Off`" (`receiver.rs`) gives `reaches-ui` no; "Step 3
+/// ignores it" (`resolver.rs`) gives `may-commit` no; "the app flag is not filled"
+/// (`build.rs`) fails the feature workspace only.
+#[test]
+fn r3_no_implicit_with_leaves_the_platform_name_to_the_platform() {
+    let t = tempfile::tempdir().unwrap();
+    let feature = write_ws(
+        &t.path().join("f"),
+        "e2660000-0000-4000-8000-0000000003a2",
+        "NWF266",
+        &[("nw.al", NW_SRC.replace("PRAGMA\n", "").as_str())],
+        "",
+    );
+    let app = std::fs::read_to_string(feature.join("app.json")).unwrap();
+    let app = app.replace(r#""runtime""#, r#""features":["NoImplicitWith"],"runtime""#);
+    assert!(app.contains("NoImplicitWith"), "precondition: {app}");
+    std::fs::write(feature.join("app.json"), app).unwrap();
+    let pragma = write_ws(
+        &t.path().join("p"),
+        "e2660000-0000-4000-8000-0000000003a3",
+        "NWP266",
+        &[(
+            "nw.al",
+            NW_SRC
+                .replace("PRAGMA", "#pragma implicitwith disable")
+                .as_str(),
+        )],
+        "",
+    );
+    for (what, ws) in [("feature", &feature), ("pragma", &pragma)] {
+        assert_decided(&prove(ws, "NW Page::RunIt", "reaches-ui"), "yes", what);
+        assert_decided(&prove(ws, "NW Page::CommitIt", "may-commit"), "yes", what);
+    }
+    // A pragma inside the page: the lowerer does not place it against the call, so the state
+    // is not known and both calls are undecided (the routine is marked). alc 18.0.41 binds the
+    // field here (AL0132 on `Report.Run`): the safe side, never a decided platform answer.
+    let inside = write_ws(
+        &t.path().join("i"),
+        "e2660000-0000-4000-8000-0000000003a4",
+        "NWI266",
+        &[(
+            "nw.al",
+            NW_SRC
+                .replace("PRAGMA\n", "")
+                .replace(
+                    "    SourceTable = \"NW T\";",
+                    "#pragma implicitwith disable\n    SourceTable = \"NW T\";",
+                )
+                .as_str(),
+        )],
+        "",
+    );
+    assert_undecided(&prove(&inside, "NW Page::RunIt", "reaches-ui"), "inside");
+    assert_undecided(&prove(&inside, "NW Page::CommitIt", "may-commit"), "inside");
 }

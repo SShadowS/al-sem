@@ -710,7 +710,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     declared keyword run a member call, which a test pins), so the arm could not run and no test could fail;
   - `prove … commit-between` reads "unknown" when the routine that holds A and B is itself marked;
   - a filtered `prove` (`--site`, `--op`, `--match`) answers "yes" only when the root's cone holds no marked
-    routine, as a witness with cut paths is admitted; otherwise "unknown", blocked `binding-undecided`.
+    routine, as a witness with cut paths is admitted; otherwise "unknown", blocked `binding-undecided`;
+  - `prove … commit-between` never says "no" over a root whose cone holds a marked routine (a tentative
+    platform `Error` could make B look dead), and a checked run or isolated event on A's route reached through a
+    marked routine is no "commit of A" (it was "yes");
+  - the callers questions take no witness from a sibling subscriber whose cone is marked, and none at all when the
+    queried routine itself is marked: "unknown" where they said "yes";
+  - a `Run`/`RunModal` on a page or report variable that the resolver bound to the object's own procedure
+    (`P.RunModal(1, 2)` with the page's `procedure RunModal(a, b)`) opens no window: no `ui-window-open` fact and
+    no window label in `commit-between`;
+  - a procedure of the calling object named like a platform object (`procedure Page(): Codeunit X`, `Session`,
+    `TaskScheduler`, …) takes that name: `Page.RunModal(1)` is no page run (alc 18.0.41 binds it to the
+    procedure's result, with or without parameters). Edges are as before: the receiver is not yet typed by the
+    procedure's return type. An extension's base procedure of the name makes the call undecided (a base `local`
+    procedure does not take it);
+  - **`NoImplicitWith` (Fixed; a regression of this change before the fix).** In an app with the feature, or a
+    page after `#pragma implicitwith disable`, a page's bare names are not bound to its source table's fields and
+    procedures: `Report.Run(…)` there runs the report even when the table has a field `Report` (alc 18.0.41). A
+    page with an `implicitwith` pragma inside it (or in an `#if` arm before it) reads undecided.
 - **`alsem analyze` lists the marked routines** in one `coverage` diagnostic (by stable routine id), and a
   finding's evidence note names its marked routine by its stable id. `prove` and `digest`, which run the same
   analysis, carry the same diagnostic in their JSON `diagnostics`: it counts the workspace's marked routines, not
@@ -733,7 +750,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     fields (the call's binding and the routine's mark); with those two left out, every old hash is reproduced.
     The review r1 fixes move it again, on the 169 lines (168 ids) of routines with a condition reference: the debug
     text shows the reference's new internal `platform` field, always `NotAsked` there (the snapshot's walk has no
-    resolution).
+    resolution). The review r3 fixes move it once more, on 520 lines (hash only, same ids): the call site's new
+    internal `runs_own_procedure` field, always `false` there.
   - No fact that a policy can name disappeared without the call being a call to a declared procedure.
 - **Expected on CDO (to be measured; the CDO run has not been made yet):** 23 dependency sites become declared
   (20 `LogMessage`, 1 `FieldError`, 2 `Upload`), with their telemetry, file-dialog and `FieldError` facts gone where

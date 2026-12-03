@@ -1909,6 +1909,11 @@ fn resolve_call_site_obligation(
                     &args_info,
                     build,
                     report_rec_table.as_ref(),
+                    crate::program::resolve::receiver::ImplicitWith::of(
+                        graph,
+                        obj_node.id.app,
+                        obj,
+                    ),
                     &mut facts_out.bare_scope_complete,
                 )
             } else {
@@ -2656,6 +2661,11 @@ fn resolve_call_site_obligation(
                     &args_info,
                     build,
                     report_rec_table.as_ref(),
+                    crate::program::resolve::receiver::ImplicitWith::of(
+                        graph,
+                        obj_node.id.app,
+                        obj,
+                    ),
                     &mut facts_out.bare_scope_complete,
                 )
             } else {
@@ -3296,6 +3306,7 @@ fn member_site_verdict(
         graph,
         index,
         Some((surface, with_state)),
+        crate::program::resolve::receiver::ImplicitWith::of(graph, obj_node.id.app, obj),
     ))
 }
 

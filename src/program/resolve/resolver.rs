@@ -1884,6 +1884,7 @@ pub fn resolve_bare(
         &[],
         &[],
         None,
+        crate::program::resolve::receiver::ImplicitWith::On,
         &mut true,
     )
 }
@@ -1989,7 +1990,13 @@ fn resolve_in_extension_base(
 /// For the same reason a candidate excluded by `local`/`internal`/`protected`
 /// access ([`is_access_exclusion`]) counts as searched: the search goes on to the
 /// catalog, as alc's does.
-#[allow(clippy::too_many_arguments)] // 7 pre-existing params + `args` (Task 2, argtype-dispatch-and-page-catalog plan) + `report_rec_table` + `scope_complete`.
+///
+/// ENG-266 (Fable r3 P1-2): `implicit_with` is the calling page's
+/// ([`crate::program::resolve::receiver::ImplicitWith`]): off, Step 3 (the source table)
+/// is skipped, as alc skips it; not known, it runs as on: a source-table procedure named
+/// like a builtin already reads undecided (`BuiltinPrecedenceCollision`), and no other
+/// bare name is asked a verdict.
+#[allow(clippy::too_many_arguments)] // 7 pre-existing params + `args` (Task 2, argtype-dispatch-and-page-catalog plan) + `report_rec_table` + `implicit_with` + `scope_complete`.
 pub(crate) fn resolve_bare_with_args(
     from_object: &ObjectNode,
     name_lc: &str,
@@ -2001,8 +2008,10 @@ pub(crate) fn resolve_bare_with_args(
     args: &[ArgDispatchInfo],
     build: &[(String, bool)],
     report_rec_table: Option<&ObjectNodeId>,
+    implicit_with: crate::program::resolve::receiver::ImplicitWith,
     scope_complete: &mut bool,
 ) -> (DispatchShape, Vec<Route>) {
+    use crate::program::resolve::receiver::ImplicitWith;
     *scope_complete = with_state == WithState::NoWithProven;
     // ENG-81: only the names a reader asks the verdict of (`full::BARE_VERDICT_NAMES`) read
     // `scope_complete` (`full::PlatformVerdict`), so only they pay for its scope checks; every
@@ -2105,8 +2114,11 @@ pub(crate) fn resolve_bare_with_args(
         if with_state == WithState::NoWithProven {
             // (2) Compute the implicit-Rec table id by kind (a report's is its
             // dataitem's, passed in); no unique in-closure table → fall through.
+            // A page whose implicit `with` is off has no implicit Rec to search.
             let table_id = if is_report {
                 report_rec_table.cloned()
+            } else if implicit_with == ImplicitWith::Off {
+                None
             } else {
                 implicit_rec_table_id(from_object, graph, index)
             };
@@ -2159,7 +2171,9 @@ pub(crate) fn resolve_bare_with_args(
                         }
                     }
                 }
-            } else if !page_has_no_source_table(from_object, graph, index) {
+            } else if implicit_with != ImplicitWith::Off
+                && !page_has_no_source_table(from_object, graph, index)
+            {
                 // No unique in-closure implicit-Rec table (ambiguous
                 // cross-app name, out-of-closure, or unresolved). A page with
                 // no `SourceTable` at all has no implicit Rec to miss, so it
@@ -4697,6 +4711,7 @@ mod tests {
             closed_internal_interfaces: Default::default(),
             workspace_friendless: false,
             lookup_pages: Default::default(),
+            no_implicit_with_apps: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         }

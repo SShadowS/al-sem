@@ -1120,7 +1120,9 @@ pub(crate) fn direct_facts_for_routine(
             }
             PCallee::Member { receiver, method } => {
                 let method = method.fold_identifier();
-                if method != "runmodal" && method != "run" {
+                // ENG-266 (sol r3 P1-3): the resolver bound it to the object's own
+                // procedure, not to its start.
+                if (method != "runmodal" && method != "run") || cs.runs_own_procedure {
                     false
                 } else {
                     let r = receiver.fold_identifier();

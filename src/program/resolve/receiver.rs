@@ -896,7 +896,7 @@ pub fn infer_receiver_type(
         graph,
         index,
         bare_ctx,
-        false,
+        None,
     ) {
         return typed;
     }
@@ -948,6 +948,47 @@ pub(crate) enum DeclaredValue {
     Unsearchable,
 }
 
+/// ENG-266 (Fable r3 P1-2): whether a page's (or page extension's) bare names bind to the
+/// members of its implicit `Rec`, the source table. alc 18.0.41 (probes `fr3/nw`, `fr3/ctl`):
+/// with the app's `NoImplicitWith` feature a page's `if GuiAllowed then`,
+/// `IsolatedStorage.Contains('k')`, `Report.Run(…)` and `StartSession(…)` reach the platform
+/// although the source table declares a field or procedure of that name; without it they bind
+/// the table's. Every other object kind binds as before (a table's own members; a report
+/// dataitem trigger binds its dataitem's field either way).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImplicitWith {
+    /// The source table's members take a bare name (the default).
+    On,
+    /// They never do: the app's `NoImplicitWith`, or `#pragma implicitwith disable` before
+    /// the object.
+    Off,
+    /// Not known: an `implicitwith` pragma inside the object, or in an `#if` arm before it.
+    NotKnown,
+}
+
+impl ImplicitWith {
+    /// The state for `obj`, declared in `app`: [`Self::On`] for every kind but a page or page
+    /// extension; the app's feature wins over the object's pragma
+    /// (`ObjectDecl::implicit_with_off`).
+    pub(crate) fn of(
+        graph: &dyn GraphReads,
+        app: crate::program::node::AppRef,
+        obj: &al_syntax::ir::ObjectDecl,
+    ) -> Self {
+        if !matches!(obj.kind, ObjectKind::Page | ObjectKind::PageExtension) {
+            return Self::On;
+        }
+        if graph.no_implicit_with(app) {
+            return Self::Off;
+        }
+        match obj.implicit_with_off {
+            Some(true) => Self::Off,
+            Some(false) => Self::On,
+            None => Self::NotKnown,
+        }
+    }
+}
+
 /// ENG-266: the binding step's lookup of a receiver name (`CurrPage`, `Page`, `Codeunit`,
 /// `Session`, …) among the declared values, with the same steps in the same order as
 /// [`infer_receiver_type`] (which calls the same [`declared_value_steps`]).
@@ -960,6 +1001,7 @@ pub(crate) fn declared_value_lookup(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
     bare_ctx: Option<(&dyn SurfaceReads, WithState)>,
+    implicit_with: ImplicitWith,
 ) -> DeclaredValue {
     declared_value_steps(
         receiver_lc,
@@ -969,7 +1011,7 @@ pub(crate) fn declared_value_lookup(
         graph,
         index,
         bare_ctx,
-        true,
+        Some(implicit_with),
     )
     .1
 }
@@ -977,9 +1019,10 @@ pub(crate) fn declared_value_lookup(
 /// Steps 2, 2c, 2b and 3a of [`infer_receiver_type`]: the receiver's type when a step
 /// types it (`None` for an untyped declaration, which `infer_receiver_type` passes on to
 /// its later steps, as it always did), and what the steps say about the name. The
-/// `Unsearchable` checks cost index reads, so they run only when `want_verdict` is set
-/// (the binding step's listed sites, ENG-81's discipline); otherwise the verdict reads
-/// `NotDeclared` where it would be `Unsearchable`.
+/// `Unsearchable` checks cost index reads, so they run only when `verdict` is set (the
+/// binding step's listed sites, ENG-81's discipline, with the calling page's
+/// [`ImplicitWith`]); otherwise the verdict reads `NotDeclared` where it would be
+/// `Unsearchable`, and the implicit `Rec` binds as it always did.
 #[allow(clippy::too_many_arguments)]
 fn declared_value_steps(
     receiver_lc: &str,
@@ -989,8 +1032,10 @@ fn declared_value_steps(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
     bare_ctx: Option<(&dyn SurfaceReads, WithState)>,
-    want_verdict: bool,
+    verdict: Option<ImplicitWith>,
 ) -> (Option<ReceiverType>, DeclaredValue) {
+    let want_verdict = verdict.is_some();
+    let implicit_with = verdict.unwrap_or(ImplicitWith::On);
     let lookup_lc: String = step2_lookup_key(receiver_lc);
     // The name is declared (Step 2 found it untyped): later steps may still type it.
     let mut declared = false;
@@ -1048,6 +1093,33 @@ fn declared_value_steps(
         && matches!(extension_base_object(from_object, graph, index), Some(None))
     {
         unsearchable = true;
+    }
+
+    // ENG-266 (Fable r3 P1-1): a procedure of the name in the calling object takes it, in
+    // every object kind (alc 18.0.41, probes `fr3/pr`, `fr3/pr2` and r3 `a`: after
+    // `procedure Session(): Codeunit X`, `Session.Only1(1)` binds the procedure's result, and
+    // a procedure with parameters takes the name too: AL0135 for the missing argument). An
+    // extension's base procedure, or a sibling table extension's, takes it unless it is
+    // `local` to the base (r3 `a`: a base `local procedure Session()` leaves the platform's
+    // `Session.LogMessage`), which the scope check does not tell: not searched.
+    if want_verdict && !declared && is_atomic_receiver_token(receiver_lc) {
+        if index
+            .routines_in_object(graph, &from_object.id, &lookup_lc)
+            .next()
+            .is_some()
+        {
+            declared = true;
+        } else if let Some(Some(base)) = extension_base_object(from_object, graph, index) {
+            let taken = if from_object.id.kind == ObjectKind::TableExtension {
+                index.table_scope_has_routine(graph, from_object, &base.id, &lookup_lc)
+            } else {
+                index
+                    .routines_in_object(graph, &base.id, &lookup_lc)
+                    .next()
+                    .is_some()
+            };
+            unsearchable |= taken;
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1175,6 +1247,12 @@ fn declared_value_steps(
     // bare `rec`/`xrec` spelling Step 3b matches on.
     // -----------------------------------------------------------------------
 
+    // ENG-266 (Fable r3 P1-2): a page whose implicit `with` is off binds no source-table
+    // member to a bare name; one where it is not known is not searched (below).
+    let page_kind = matches!(
+        from_object.id.kind,
+        ObjectKind::Page | ObjectKind::PageExtension
+    );
     let implicit_rec_kind = is_atomic_receiver_token(receiver_lc)
         && (receiver_lc.starts_with('"') || (receiver_lc != "rec" && receiver_lc != "xrec"))
         && matches!(
@@ -1185,7 +1263,8 @@ fn declared_value_steps(
                 | ObjectKind::PageExtension
                 | ObjectKind::Report
                 | ObjectKind::ReportExtension
-        );
+        )
+        && !(page_kind && implicit_with == ImplicitWith::Off);
     // A report's implicit Rec is its dataitem's, so only inside a dataitem
     // trigger (S9.0e): `resolve_report_implicit_rec_table` is routine-contextual.
     let is_report = matches!(
@@ -1256,15 +1335,20 @@ fn declared_value_steps(
             if !routine_shadowed
                 && let Some(field) = index.field_in_table(graph, from_object, &table_id, &field_lc)
             {
-                return (
-                    Some(parsed_type_to_receiver(
-                        classify_type_text(&field.type_text),
-                        from_object,
-                        graph,
-                        index,
-                    )),
-                    DeclaredValue::Declared,
-                );
+                if page_kind && implicit_with == ImplicitWith::NotKnown {
+                    // The field takes the name only if implicit `with` is on here.
+                    unsearchable |= !declared;
+                } else {
+                    return (
+                        Some(parsed_type_to_receiver(
+                            classify_type_text(&field.type_text),
+                            from_object,
+                            graph,
+                            index,
+                        )),
+                        DeclaredValue::Declared,
+                    );
+                }
             }
             // A same-named routine (a field read and a parens-less call cannot be told
             // apart), or a field name the table scope may hold more than once.

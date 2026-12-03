@@ -1218,6 +1218,24 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 let Some(sub) = self.ix.row_for(g, o.to, None) else {
                     continue;
                 };
+                // ENG-266 (sol r3 P1-4): a sibling whose cone is marked binding-undecided
+                // may or may not write what its cone lists: no witness, the answer is unknown.
+                if cone_binding_undecided(self.cx.summaries, &sub.id) {
+                    let sd = self.ix.display(g, o.to);
+                    self.block(
+                        BINDING_UNDECIDED,
+                        format!("{display}~{sd}"),
+                        format!(
+                            "sibling subscriber {sd} of the same event calls a platform name \
+                             whose binding the engine could not decide"
+                        ),
+                        Some((
+                            sub.source_anchor.source_unit_id.to_string(),
+                            sub.source_anchor.start_line + 1,
+                        )),
+                    );
+                    continue;
+                }
                 let tables: BTreeSet<String> = self
                     .cx
                     .cone_derived
@@ -2160,8 +2178,10 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
         }
     }
     // ENG-266: the queried routine itself marked: the first step reads its facts.
+    let mut root_marked = false;
     for &n in roots {
         if ix.rows_of(g, n).iter().any(|r| r.binding_undecided()) {
+            root_marked = true;
             let d = ix.display(g, n);
             v.block(
                 BINDING_UNDECIDED,
@@ -2179,7 +2199,13 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
     // A witness only through an open site (a hub's stand-in for "any page
     // run", "any call of this name") makes no `yes`: the hub over-approximates.
     // It is listed, and the `only-open` blocker it came with keeps a `no` out.
-    let firm = witness_count - v.open_witness_count;
+    // ENG-266 (sol r3 P3): a marked queried routine admits no witness (design §3.1, as
+    // `prove`'s `witness_admitted`): its blocker stands, the answer is unknown.
+    let firm = if root_marked {
+        0
+    } else {
+        witness_count - v.open_witness_count
+    };
     let answer = if firm > 0 {
         ProveAnswer::Yes
     } else if v.blocked_counts.is_empty() && witness_count == 0 {

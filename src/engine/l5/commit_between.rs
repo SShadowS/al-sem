@@ -2656,6 +2656,20 @@ fn judge<'a>(
         }
         errors.sort_by(|x, y| w.out.errors[*x].near.cmp(&w.out.errors[*y].near));
         let reaches = parts[part].reaches_b;
+        // ENG-266 (sol r3 P1-2): the run (or raise) sits in, or is reached through, a
+        // routine marked binding-undecided: `Codeunit.Run` may be a declared value's
+        // member, which commits nothing. No witness.
+        let through_marked =
+            w.marked(w.root) || ra[..=j].iter().any(|s| w.marked(s.from) || w.marked(s.to));
+        if reaches && through_marked {
+            w.out.blockers.push((
+                BINDING_UNDECIDED,
+                "a checked run or isolated event on A's route is reached through a routine \
+                 that calls a platform name whose binding the engine could not decide"
+                    .to_string(),
+            ));
+            continue;
+        }
         let row = CommitRow {
             near: place
                 .as_ref()

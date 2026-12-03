@@ -151,6 +151,8 @@ pub trait GraphReads {
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool;
     /// [`ProgramGraph::workspace_friendless`].
     fn workspace_friendless(&self) -> bool;
+    /// Whether `app` is in [`ProgramGraph::no_implicit_with_apps`].
+    fn no_implicit_with(&self, app: AppRef) -> bool;
     /// Whether `id` is in [`ProgramGraph::closed_internal_interfaces`].
     fn is_closed_internal_interface(&self, id: &ObjectNodeId) -> bool;
     /// `id`'s entry in [`ProgramGraph::lookup_pages`].
@@ -319,6 +321,9 @@ impl GraphReads for ProgramGraph {
     }
     fn workspace_friendless(&self) -> bool {
         self.workspace_friendless
+    }
+    fn no_implicit_with(&self, app: AppRef) -> bool {
+        self.no_implicit_with_apps.contains(&app)
     }
     fn is_closed_internal_interface(&self, id: &ObjectNodeId) -> bool {
         self.closed_internal_interfaces.contains(id)
@@ -548,6 +553,7 @@ pub enum Query {
     Closure(AppRef),
     IsFriend(AppRef, AppRef),
     WorkspaceFriendless,
+    NoImplicitWith(AppRef),
     ClosedInternalInterface(ObjectNodeId),
     LookupPages(ObjectNodeId),
     ObjectByNumber(AppRef, ObjectKind, i64),
@@ -670,6 +676,10 @@ impl GraphReads for Recorder<'_> {
     fn workspace_friendless(&self) -> bool {
         let _g = self.note(Query::WorkspaceFriendless);
         GraphReads::workspace_friendless(self.graph)
+    }
+    fn no_implicit_with(&self, app: AppRef) -> bool {
+        let _g = self.note(Query::NoImplicitWith(app));
+        GraphReads::no_implicit_with(self.graph, app)
     }
     fn is_closed_internal_interface(&self, id: &ObjectNodeId) -> bool {
         let _g = self.note(Query::ClosedInternalInterface(id.clone()));

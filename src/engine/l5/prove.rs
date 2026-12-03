@@ -5052,6 +5052,23 @@ pub(crate) fn between_result(
             anchor: None,
         })
         .collect();
+    // ENG-266 (sol r3 P1-1): a routine in the root's cone is marked binding-undecided:
+    // a "dead" A or B, or an empty region, may rest on a platform reading (`with R do
+    // Error('x')` may call R's procedure, which returns), so no "no" holds.
+    if !blockers.iter().any(|b| b.kind == BINDING_UNDECIDED)
+        && entry
+            .coverage_reasons
+            .iter()
+            .any(|r| r == BINDING_UNDECIDED)
+    {
+        blockers.push(ProveBlocker {
+            kind: BINDING_UNDECIDED,
+            detail: "a routine in the root's cone calls a platform name whose binding the \
+                     engine could not decide; the path from A to B may differ"
+                .to_string(),
+            anchor: None,
+        });
+    }
     // Review B2: what the cone could not follow at all (a truncated cone,
     // analysis gaps) blocks a `no` as it blocks a filtered one.
     if oblg.cone_truncated {

@@ -35,6 +35,7 @@
 //!   - `PCallSite.checked_run`
 //!   - `PCallSite.write_txn_query`
 //!   - `PCallSite.try_call`
+//!   - `PCallSite.runs_own_procedure`
 //!   - `PCallSite.platform`
 //!   - `PRecordOperation.in_until_condition`
 //!   - `PRecordOperation.in_statement_position`
@@ -459,6 +460,16 @@ pub struct PCallSite {
     /// `in_statement_position`; deserialized rows default it to `false`.
     #[serde(skip)]
     pub try_call: bool,
+    /// ENG-266 (sol r3 P1-3): the resolver bound this call on a page- or report-typed
+    /// receiver to the object's own procedure of the method's name (`Page.RunModal(1, 2)`
+    /// with `Page: Page P` and P's `procedure RunModal(a, b)`), not to the object's start
+    /// (`SiteFacts::starts_object` is not `Yes` and every route is a routine): no window
+    /// opens. Set by `program_calls` after resolution, never by the body walk.
+    ///
+    /// INTERNAL-ONLY (`serde(skip)`, excluded from PartialEq), as
+    /// `in_statement_position`; deserialized rows default it to `false`.
+    #[serde(skip)]
+    pub runs_own_procedure: bool,
     /// ENG-266: the resolver's binding of a call whose spelling names a platform call some
     /// reader asks about (`FileBindings::bare` / `FileBindings::member`), copied by the body
     /// walk. `NotAsked` for every other call, and for every call of a walk with no resolution
@@ -1762,7 +1773,7 @@ mod tests {
                 pending = false;
             }
         }
-        assert_eq!(actual.len(), 29, "scanner found {actual:?}");
+        assert_eq!(actual.len(), 30, "scanner found {actual:?}");
         assert_eq!(documented, actual);
     }
 
