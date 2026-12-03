@@ -499,6 +499,19 @@ impl<'a> Index<'a> {
         rows
     }
 
+    /// ENG-266: whether a background start into `n` is made by a routine outside every one
+    /// marked binding-undecided (`n` is a background target, `reverse::entry_kinds`).
+    fn firm_background(&self, g: &SitedGraph, n: NodeIx) -> bool {
+        g.sites_into(n).iter().any(|&s| {
+            let st = &g.sites()[s as usize];
+            st.boundary == Boundary::Background
+                && !self
+                    .rows_of(g, st.from)
+                    .iter()
+                    .any(|r| r.binding_undecided())
+        })
+    }
+
     /// The row of `n` that holds `unit` (the site's file), else its first.
     fn row_for(&self, g: &SitedGraph, n: NodeIx, unit: Option<&str>) -> Option<&'a ModelRoutine> {
         let rows = self.rows_of(g, n);
@@ -1859,6 +1872,36 @@ impl ConeVisitor for Visitor<'_, '_> {
 
     fn entry(&mut self, _root: u32, n: NodeIx, kinds: &[EntryKind], s: WalkState, hops: u32) {
         use crate::engine::vocab;
+        // ENG-266 (sol r4-confirm P1-1): a background start is a firm entry only when a
+        // starter outside every marked routine makes it. A start from a marked routine may be
+        // a declared procedure's call (`TaskScheduler.CreateTask` beside an own
+        // `TaskScheduler()`), which starts nothing: no entry, and the answer is unknown.
+        let firm_kinds: Vec<EntryKind>;
+        let kinds = if kinds.contains(&EntryKind::BackgroundStart)
+            && !self.ix.firm_background(self.cx.g, n)
+        {
+            let d = self.ix.display(self.cx.g, n);
+            self.block(
+                BINDING_UNDECIDED,
+                format!("{d}#background-start"),
+                format!(
+                    "{d}: every background start of it is made in a routine that calls a \
+                     platform name whose binding the engine could not decide"
+                ),
+                None,
+            );
+            firm_kinds = kinds
+                .iter()
+                .copied()
+                .filter(|k| *k != EntryKind::BackgroundStart)
+                .collect();
+            &firm_kinds[..]
+        } else {
+            kinds
+        };
+        if kinds.is_empty() {
+            return;
+        }
         let pending = s.ext & PENDING != 0;
         let open = s.tier == Tier::OnlyOpen;
         // TLS-55: the entry's own kind word (`vocab::entry_word`), for a

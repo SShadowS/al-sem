@@ -716,6 +716,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     marked routine is no "commit of A" (it was "yes");
   - the callers questions take no witness from a sibling subscriber whose cone is marked, and none at all when the
     queried routine itself is marked: "unknown" where they said "yes";
+  - **an edge out of a marked routine is no firm route.** Such an edge may be the undecided call's own (a
+    tentative `Page.RunModal` or `TaskScheduler.CreateTask` that a declared procedure takes, which runs or
+    starts nothing). So `commit-between` does not judge a route to A or B through a marked routine (it was "yes"
+    when a tentative run supplied the only route to B), and a codeunit whose every background start is made in
+    a marked routine is no background-session entry for the callers questions (it was "yes" for
+    `callers-may-run-noninteractive`). Both read "unknown", blocked `binding-undecided`. `alsem graph` and
+    the impact walks keep the edge and the entry: they list what may run;
   - a `Run`/`RunModal` on a page or report variable that the resolver bound to the object's own procedure
     (`P.RunModal(1, 2)` with the page's `procedure RunModal(a, b)`) opens no window: no `ui-window-open` fact and
     no window label in `commit-between`;

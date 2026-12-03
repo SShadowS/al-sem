@@ -1798,6 +1798,20 @@ fn pair<'a>(
     ra: &[Step<'a>],
     rb: &[Step<'a>],
 ) -> PairEnd {
+    // ENG-266 (sol r4-confirm P1-2): a step out of a routine marked binding-undecided may be
+    // the undecided call's own edge (a tentative `Page.RunModal` supplying the only route to
+    // B), so a route through one is no firm route to A or B: the pair is not judged.
+    if let Some(s) = ra.iter().chain(rb).find(|s| w.marked(s.from)) {
+        let d = w.display(s.from);
+        w.out.blockers.push((
+            BINDING_UNDECIDED,
+            format!(
+                "the route to A or B passes {d}, which calls a platform name whose binding the \
+                 engine could not decide; the step out of it may not exist"
+            ),
+        ));
+        return PairEnd::Judged;
+    }
     let root = w.root;
     let k = ra.iter().zip(rb).take_while(|(x, y)| x == y).count();
     let m = routine_at(root, ra, k);

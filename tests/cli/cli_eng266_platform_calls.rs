@@ -933,7 +933,9 @@ fn between(ws: &Path, routine: &str, a: &str, b: &str) -> Proved {
 /// the decided `Error` makes B dead, so "no". Marked: `Error` may be `L`'s procedure, which
 /// returns, so B may run after the commit: unknown, blocked binding-undecided.
 ///
-/// Red: "no root-mark blocker in `between_result`" gives no.
+/// Not a red proof of `between_result`'s root-mark blocker: with that blocker off the answer
+/// stays unknown (X1 green), because the region code already blocks this shape (the marked
+/// `A17` as a region routine, and the commit row through it). It pins the shape's answer.
 #[test]
 fn m17_a_tentative_error_gives_no_no_over_a_marked_cone() {
     let (_a, marked, _b, control) = m_pair();
@@ -3262,8 +3264,44 @@ codeunit 50003 "S Use"
         P.RunModal(1, 2);
         L.Modify(); // SOB
     end;
+
+    // sol r4-confirm P1-2: A, a clean commit, then a marked helper whose tentative page run
+    // is the only route to B.
+    procedure Cr2()
+    var
+        L: Record "S T";
+    begin
+        L.Insert(); // S2A
+        Commit();
+        Helper2();
+    end;
+
+    local procedure Helper2()
+    begin
+        Page.RunModal(50005);
+    end;
+}
+page 50005 "S B Page"
+{
+    trigger OnOpenPage()
+    var
+        L: Record "S T";
+    begin
+        L.Modify(); // S2B
+    end;
 }
 "#;
+
+/// `S_SRC` without the codeunit's own `procedure Page()`: `Page.RunModal(…)` is the platform's.
+fn s_src_without_own_page() -> String {
+    let own = "    procedure Page(): Codeunit \"S F\"\n    begin\n        Commit();\n    end;\n";
+    assert_eq!(
+        S_SRC.matches(own).count(),
+        1,
+        "precondition: one own Page()"
+    );
+    S_SRC.replace(own, "")
+}
 
 fn s_ws(t: &Path) -> PathBuf {
     write_ws(
@@ -3422,4 +3460,92 @@ fn r3_no_implicit_with_leaves_the_platform_name_to_the_platform() {
     );
     assert_undecided(&prove(&inside, "NW Page::RunIt", "reaches-ui"), "inside");
     assert_undecided(&prove(&inside, "NW Page::CommitIt", "may-commit"), "inside");
+}
+
+// ---------------------------------------------------------------------------
+// Round 5 (sol r4-confirm): an edge out of a marked routine is no firm route. alc 18.0.41
+// compiles each fixture and its control clean (scratchpad r5/t, r5/tc, r5/s, r5/sc).
+// ---------------------------------------------------------------------------
+
+const T_SRC: &str = r#"codeunit 50010 "T F" { procedure CreateTask(C: Integer; F: Integer) begin end; }
+codeunit 50011 "T Job" { trigger OnRun() begin end; }
+codeunit 50012 "T Use"
+{
+    procedure TaskScheduler(): Codeunit "T F" begin end;
+
+    procedure Start()
+    begin
+        TaskScheduler.CreateTask(Codeunit::"T Job", 0);
+    end;
+}
+"#;
+
+/// sol r4-confirm P1-1: beside the codeunit's own `TaskScheduler()`, `TaskScheduler.CreateTask(
+/// Codeunit::"T Job", 0)` calls `T F`'s `CreateTask`, which starts nothing; the site is undecided
+/// and `Start` is marked, but the background edge is kept. `T Job`'s `OnRun` is no firm
+/// background entry: `callers-may-run-noninteractive` unknown. Control (no own procedure, the
+/// platform starts the task): yes.
+///
+/// Red: "`entry` admits every background target" (`callers_context`, `firm_background` not
+/// asked) gives yes.
+#[test]
+fn r5_an_undecided_start_is_no_firm_background_entry() {
+    let t = tempfile::tempdir().unwrap();
+    let marked = write_ws(
+        &t.path().join("m"),
+        "e2660000-0000-4000-8000-0000000005a1",
+        "T266",
+        &[("t.al", T_SRC)],
+        "",
+    );
+    let own = "    procedure TaskScheduler(): Codeunit \"T F\" begin end;\n";
+    assert_eq!(T_SRC.matches(own).count(), 1, "precondition");
+    let control = write_ws(
+        &t.path().join("c"),
+        "e2660000-0000-4000-8000-0000000005a1",
+        "T266",
+        &[("t.al", T_SRC.replace(own, "").as_str())],
+        "",
+    );
+    let q = "callers-may-run-noninteractive";
+    assert_decided(&prove(&control, "T Job::OnRun", q), "yes", "control");
+    let m = prove(&marked, "T Job::OnRun", q);
+    assert_undecided(&m, "marked");
+    assert!(m.blockers().contains(MARK), "{}", m.raw);
+}
+
+/// sol r4-confirm P1-2: `Cr2` does A, a clean `Commit()`, then calls `Helper2`, whose
+/// `Page.RunModal(50005)` is taken by the codeunit's own `Page()` (undecided; `Helper2` marked).
+/// The run is the only route to B (in `S B Page`'s `OnOpenPage`), so the commit between is no
+/// "yes": unknown. Control (no own `Page()`, the platform runs the page): yes.
+///
+/// Red: "`pair` judges a route through a marked routine" gives yes.
+#[test]
+fn r5_a_tentative_run_is_no_route_to_b() {
+    let t = tempfile::tempdir().unwrap();
+    let marked = s_ws(&t.path().join("m"));
+    let control_src = s_src_without_own_page();
+    let control = write_ws(
+        &t.path().join("c"),
+        "e2660000-0000-4000-8000-0000000003a1",
+        "S266",
+        &[("s.al", control_src.as_str())],
+        "",
+    );
+    let a = format!("s.al:{}", line_of(S_SRC, "S2A"));
+    let b = format!("s.al:{}", line_of(S_SRC, "S2B"));
+    let ca = format!("s.al:{}", line_of(&control_src, "S2A"));
+    let cb = format!("s.al:{}", line_of(&control_src, "S2B"));
+    let between = |ws: &Path, a: &str, b: &str| {
+        prove_with(
+            ws,
+            "S Use::Cr2",
+            "commit-between",
+            &["--after", a, "--before", b],
+        )
+    };
+    assert_decided(&between(&control, &ca, &cb), "yes", "control");
+    let m = between(&marked, &a, &b);
+    assert_undecided(&m, "marked");
+    assert!(m.blockers().contains(MARK), "{}", m.raw);
 }
