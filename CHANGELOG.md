@@ -697,6 +697,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   past a call (before the site) into a cone that holds a marked routine: that code may commit a write made before it,
   or be the writer itself. So no write above or inside it is read as pending, and no commit there as a stop; the
   answer reads "unknown". (A write the caller makes after such a call would still be sound evidence; it is not used.)
+- **Also read by the verdict:**
+  - an `if GuiAllowed then` guard written without parentheses: over a local or global variable, or a
+    source-table field, named `GuiAllowed` it is no GUI guard; inside `with` the routine is marked;
+  - `File.UploadIntoStream`, `File.DownloadFromStream`, `File.Upload` and `File.Download`: on a variable
+    named `File` that is not a `File`, no file-dialog fact;
+  - a member call inside `with` in a codeunit (`with L do IsolatedStorage.Get(…)`, where `L` may have a field
+    of that name): undecided and marked, as it already was in tables, pages and reports;
+  - a page or report variable that takes the keyword's name (`Page: Page X; Page.RunModal()`) still opens a
+    window, read by its declared type (`reaches-ui` yes, and `commit-between` labels its run);
+  - `prove … commit-between` reads "unknown" when the routine that holds A and B is itself marked;
+  - a filtered `prove` (`--site`, `--op`, `--match`) answers "yes" only when the root's cone holds no marked
+    routine, as a witness with cut paths is admitted; otherwise "unknown", blocked `binding-undecided`.
+- **`alsem analyze` lists the marked routines** in one `coverage` diagnostic (by stable routine id), and a
+  finding's evidence note names its marked routine by its stable id. `prove` and `digest`, which run the same
+  analysis, carry the same diagnostic in their JSON `diagnostics`: it lists the workspace's marked routines, not
+  only those the answer reached (the answer's own payload names its marks).
 - **Cost.** The checks run only for the listed bare names and member pairs, with the existing index reads. Every
   resolved file now keeps its bindings entry, so "no entry" still means "no resolution".
 - **What moved in the test fixtures, and why** (each line checked before the goldens were regenerated):
@@ -711,6 +727,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The `aldump --l2` goldens lose 54 facts of the removed families (see Removed), and nothing else.
   - The L2 feature snapshot changes every routine's hash only because the debug text now shows the two new internal
     fields (the call's binding and the routine's mark); with those two left out, every old hash is reproduced.
+    The review r1 fixes move it again, on the 169 lines (168 ids) of routines with a condition reference: the debug
+    text shows the reference's new internal `platform` field, always `NotAsked` there (the snapshot's walk has no
+    resolution).
   - No fact that a policy can name disappeared without the call being a call to a declared procedure.
 - **Expected on CDO (to be measured; the CDO run has not been made yet):** 23 dependency sites become declared
   (20 `LogMessage`, 1 `FieldError`, 2 `Upload`), with their telemetry, file-dialog and `FieldError` facts gone where

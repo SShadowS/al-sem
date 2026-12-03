@@ -1109,14 +1109,14 @@ pub(crate) fn direct_facts_for_routine(
     // static keyword receiver OR a Page/Report-typed variable receiver (`Run` on
     // a variable was missed, G15).
     for cs in &call_sites {
-        // ENG-266: a `StrMenu` / `Page.Run` a declaration takes opens nothing.
-        if cs.platform_declared() {
-            continue;
-        }
+        // ENG-266: a declaration that takes the name switches off only the keyword
+        // readings (`StrMenu`, the `Page` / `Report` keyword); a declared receiver still
+        // opens a window when its declared type is a page or report (`Page: Page X`).
+        let declared = cs.platform_declared();
         let matched = match &cs.callee {
-            PCallee::Bare { name } => name.fold_identifier() == "strmenu",
+            PCallee::Bare { name } => !declared && name.fold_identifier() == "strmenu",
             PCallee::ObjectRun { object_kind, .. } => {
-                object_kind == "Page" || object_kind == "Report"
+                !declared && (object_kind == "Page" || object_kind == "Report")
             }
             PCallee::Member { receiver, method } => {
                 let method = method.fold_identifier();
@@ -1124,7 +1124,7 @@ pub(crate) fn direct_facts_for_routine(
                     false
                 } else {
                     let r = receiver.fold_identifier();
-                    if r == "page" || r == "report" {
+                    if !declared && (r == "page" || r == "report") {
                         true
                     } else {
                         let declared = receiver_type_of(&r);

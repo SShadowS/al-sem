@@ -867,25 +867,42 @@ pub(crate) fn classify_gui(guards: &[crate::engine::resident::guards::Guard]) ->
     out
 }
 
-/// ENG-266: `guards` without the GuiAllowed conditions whose `GuiAllowed`
-/// call a declaration takes (an own `GuiAllowed(): Integer`, a base table's):
-/// the guard reads the call site's verdict, not the condition text. A guard
-/// is dropped when a Declared `GuiAllowed` site sits on its line and no
-/// other does; when every `GuiAllowed` site of the routine is Declared,
-/// every GuiAllowed guard is (a condition spread over several lines).
+/// ENG-266: `guards` without the GuiAllowed conditions whose `GuiAllowed` a
+/// declaration takes (an own `GuiAllowed(): Integer`, a base table's, a local
+/// variable or a source-table field read as `if GuiAllowed then`): the guard
+/// reads the resolver's verdict, not the condition text. The readings are the
+/// `GuiAllowed` call sites (at their line) and the parens-less reads in
+/// conditions (at their statement's line, `PConditionReference::platform`). A
+/// guard is dropped when a Declared reading sits on its line and no other
+/// does; when every reading of the routine is Declared, every GuiAllowed guard
+/// is (a condition spread over several lines).
 fn platform_gui_guards(
     r: &ModelRoutine,
     guards: Vec<crate::engine::resident::guards::Guard>,
 ) -> Vec<crate::engine::resident::guards::Guard> {
-    let gui_sites: Vec<&PCallSite> = r
+    use crate::program::body::features::PlatformBinding;
+    // (line, declared)
+    let readings: Vec<(u32, bool)> = r
         .call_sites
         .iter()
         .filter(|cs| matches!(&cs.callee, PCallee::Bare { name } if name.eq_fold_identifier("guiallowed")))
+        .map(|cs| (cs.source_anchor.start_line, cs.platform_declared()))
+        .chain(
+            r.condition_references
+                .iter()
+                .filter(|c| c.identifier == "guiallowed" && c.platform != PlatformBinding::NotAsked)
+                .map(|c| {
+                    (
+                        c.statement_anchor.start_line,
+                        c.platform == PlatformBinding::Declared,
+                    )
+                }),
+        )
         .collect();
-    if !gui_sites.iter().any(|cs| cs.platform_declared()) {
+    if !readings.iter().any(|(_, d)| *d) {
         return guards;
     }
-    let all_declared = gui_sites.iter().all(|cs| cs.platform_declared());
+    let all_declared = readings.iter().all(|(_, d)| *d);
     guards
         .into_iter()
         .filter(|gd| {
@@ -895,11 +912,8 @@ fn platform_gui_guards(
             if all_declared {
                 return false;
             }
-            let mut on_line = gui_sites
-                .iter()
-                .filter(|cs| cs.source_anchor.start_line == gd.line);
-            let declared_only = on_line.clone().any(|cs| cs.platform_declared())
-                && on_line.all(|cs| cs.platform_declared());
+            let mut on_line = readings.iter().filter(|(l, _)| *l == gd.line);
+            let declared_only = on_line.clone().any(|(_, d)| *d) && on_line.all(|(_, d)| *d);
             !declared_only
         })
         .collect()

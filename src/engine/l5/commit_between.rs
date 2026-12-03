@@ -843,6 +843,20 @@ impl<'a, 'w> Walk<'a, 'w> {
             .is_some_and(|r| r.binding_undecided())
     }
 
+    /// ENG-266: a routine marked binding-undecided may run between A and B (a region
+    /// statement's own routine, or one its cone reaches): whether it commits is not
+    /// known either way, so the answer cannot be "no".
+    fn block_marked(&mut self, stable: &str) {
+        let d = self.display(stable);
+        self.out.blockers.push((
+            BINDING_UNDECIDED,
+            format!(
+                "{d} may run between A and B and calls a platform name whose binding the \
+                 engine could not decide"
+            ),
+        ));
+    }
+
     fn display(&self, stable: &str) -> String {
         match self.reach.routine(stable) {
             Some(r) => match self.names.get(r.object_id.as_str()) {
@@ -954,17 +968,8 @@ impl<'a, 'w> Walk<'a, 'w> {
             for &r in &cone.visited {
                 if self.out.region_routines.insert(r.to_string()) {
                     let opaque = self.reach.routine(r).is_none_or(|row| !row.body_available);
-                    // ENG-266: a reached routine with a platform call the resolver could
-                    // not bind: whether it commits is not known either way.
                     if self.marked(r) {
-                        let d = self.display(r);
-                        self.out.blockers.push((
-                            BINDING_UNDECIDED,
-                            format!(
-                                "{d} may run between A and B and calls a platform name whose \
-                                 binding the engine could not decide"
-                            ),
-                        ));
+                        self.block_marked(r);
                     }
                     if opaque {
                         let d = self.display(r);
@@ -1293,11 +1298,11 @@ fn window_kind(w: &Walk<'_, '_>, rec: &TerminalRecord<'_>) -> Option<&'static st
         .call_sites
         .iter()
         .find(|c| c.id == id || c.operation_id == id)?;
-    // ENG-266: a `Page.RunModal` a declaration takes opens no window.
-    if cs.platform_declared() {
-        return None;
-    }
+    // ENG-266: a `Page.RunModal` a declaration takes opens a window only when the
+    // declared receiver is a page or report (`Page: Page X`, P1-1), never by its name.
+    let declared_site = cs.platform_declared();
     let (kind, method) = match &cs.callee {
+        PCallee::ObjectRun { .. } if declared_site => return None,
         PCallee::ObjectRun { object_kind, .. } => (object_kind.fold_identifier(), None),
         PCallee::Member { receiver, method } => {
             let r = receiver.fold_identifier();
@@ -1308,7 +1313,13 @@ fn window_kind(w: &Walk<'_, '_>, rec: &TerminalRecord<'_>) -> Option<&'static st
                 .iter()
                 .find(|v| v.name.fold_identifier() == r)
                 .map(|v| v.declared_type.fold_identifier());
-            let k = if r == "report"
+            let window_type = |t: &str| {
+                t == "page" || t == "report" || t.starts_with("page ") || t.starts_with("report ")
+            };
+            if declared_site && !declared.as_deref().is_some_and(window_type) {
+                return None;
+            }
+            let k = if (!declared_site && r == "report")
                 || declared.is_some_and(|t| t == "report" || t.starts_with("report "))
             {
                 "report".to_string()
@@ -2412,7 +2423,14 @@ fn judge<'a>(
                 for id in &ids {
                     w.out.region_sites.insert((*id).to_string());
                 }
-                w.out.region_routines.insert(p.routine.to_string());
+                // ENG-266: the region's own routine is read for the mark too (it is
+                // inserted here first, so a cone that comes back to it, recursion, does
+                // not read it again).
+                if w.out.region_routines.insert(p.routine.to_string())
+                    && (p.row.binding_undecided() || w.marked(p.routine))
+                {
+                    w.block_marked(p.routine);
+                }
             }
             let b0 = w.route_start(&p.prefix);
             let cone = w.cone(p.routine, &ids, !without, b0, without);

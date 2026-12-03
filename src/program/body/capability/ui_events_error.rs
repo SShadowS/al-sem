@@ -27,14 +27,14 @@ use al_syntax::IdentifierFoldExt;
 /// Both are interactive UI that needs a client, which is what `prove …
 /// reaches-ui` asks. Other `File` members (`Open`, `Read`, …) and anything
 /// else: `None`. ENG-266: nor a call a declaration takes (an own
-/// `UploadIntoStream` procedure).
+/// `UploadIntoStream` procedure, a variable or field named `File` that is no
+/// `File`): the resolver's verdict switches off the bare and keyword readings,
+/// and a declared receiver is read by its declared type.
 pub(crate) fn ui_dialog_call(
     cs: &PCallSite,
     receiver_type_of: &dyn Fn(&str) -> String,
 ) -> Option<&'static str> {
-    if cs.platform_declared() {
-        return None;
-    }
+    let platform = !cs.platform_declared();
     let callee = &cs.callee;
     let is_file_dialog = |name: &str| {
         matches!(
@@ -43,11 +43,11 @@ pub(crate) fn ui_dialog_call(
         )
     };
     match callee {
-        PCallee::Bare { name } if is_file_dialog(name) => Some("ui-file-dialog"),
+        PCallee::Bare { name } if platform && is_file_dialog(name) => Some("ui-file-dialog"),
         PCallee::Member { receiver, method } => {
             let r = receiver.fold_identifier();
             let declared = receiver_type_of(&r).fold_identifier();
-            if is_file_dialog(method) && (r == "file" || declared == "file") {
+            if is_file_dialog(method) && ((platform && r == "file") || declared == "file") {
                 Some("ui-file-dialog")
             } else if (method.eq_fold_identifier("open") || method.eq_fold_identifier("update"))
                 && declared == "dialog"

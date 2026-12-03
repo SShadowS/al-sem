@@ -1066,6 +1066,36 @@ impl<'a> SpineCtx<'a> {
         }
     }
 
+    /// One bare `identifier` condition reference. `read`: a value read, not a called
+    /// function's name. ENG-266: a parens-less `GuiAllowed` read carries the resolver's
+    /// binding (`PConditionReference::platform`), which the GuiAllowed guard reads; an
+    /// undecided one marks the routine.
+    fn cond_identifier(&mut self, eid: ExprId, kind: &str, stmt: &PAnchor, read: bool) {
+        let e = self.file.ir.expr(eid);
+        let ExprKind::Identifier(name) = &e.kind else {
+            return;
+        };
+        if e.origin.kind_text() != "identifier" {
+            return;
+        }
+        let identifier = name.fold_identifier();
+        let platform = if read && identifier == "guiallowed" {
+            self.platform_binding(eid, eid)
+        } else {
+            PlatformBinding::NotAsked
+        };
+        if platform == PlatformBinding::Undecided {
+            self.binding_undecided = true;
+        }
+        self.condition_references.push(PConditionReference {
+            identifier,
+            condition_kind: kind.to_string(),
+            statement_anchor: stmt.clone(),
+            reference_anchor: self.anchor(&e.origin),
+            platform,
+        });
+    }
+
     /// Collect condition references (the `collect_idents` closure in legacy): a bare
     /// `identifier`, or a `member_expression`'s member identifier, anchored at the
     /// reference; recursing other expression shapes but NOT a member's object.
@@ -1073,14 +1103,7 @@ impl<'a> SpineCtx<'a> {
         use ExprKind::*;
         let e = self.file.ir.expr(eid);
         match &e.kind {
-            Identifier(name) if e.origin.kind_text() == "identifier" => {
-                self.condition_references.push(PConditionReference {
-                    identifier: name.fold_identifier(),
-                    condition_kind: kind.to_string(),
-                    statement_anchor: stmt.clone(),
-                    reference_anchor: self.anchor(&e.origin),
-                });
-            }
+            Identifier(_) => self.cond_identifier(eid, kind, stmt, true),
             Member {
                 member,
                 member_origin,
@@ -1093,13 +1116,20 @@ impl<'a> SpineCtx<'a> {
                         condition_kind: kind.to_string(),
                         statement_anchor: stmt.clone(),
                         reference_anchor: self.anchor(member_origin),
+                        platform: PlatformBinding::NotAsked,
                     });
                 }
                 // does NOT recurse into the object.
             }
             Call { function, args } => {
                 let (function, args) = (*function, args.clone());
-                self.collect_cond_idents(function, kind, stmt);
+                // ENG-266: a called `GuiAllowed()` is a call site with its own verdict; its
+                // name here is no read and asks nothing.
+                if matches!(self.file.ir.expr(function).kind, Identifier(_)) {
+                    self.cond_identifier(function, kind, stmt, false);
+                } else {
+                    self.collect_cond_idents(function, kind, stmt);
+                }
                 for a in args {
                     self.collect_cond_idents(a, kind, stmt);
                 }

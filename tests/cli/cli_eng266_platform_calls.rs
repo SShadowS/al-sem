@@ -97,8 +97,10 @@ impl Proved {
             .collect()
     }
 
+    /// The answer's own payload names the mark; the run's `coverage` diagnostic lists every
+    /// marked routine of the workspace, so it is not read here.
     fn marked(&self) -> bool {
-        self.raw.contains(MARK)
+        self.v["payload"].to_string().contains(MARK)
     }
 
     /// The text of `payload.result.stopped` (callers questions).
@@ -130,14 +132,15 @@ fn assert_decided(p: &Proved, want: &str, what: &str) {
     assert!(!p.marked(), "{what}: no {MARK}: {}", p.raw);
 }
 
-/// `digest <ws> --routine <r>` (JSON), as text.
+/// `digest <ws> --routine <r>` (JSON), its payload as text (the run's `coverage` diagnostic
+/// lists every marked routine of the workspace, so it is left out).
 fn digest(ws: &Path, routine: &str) -> String {
-    json_of(&["digest", ws_str(ws), "--routine", routine]).1
+    json_of(&["digest", ws_str(ws), "--routine", routine]).0["payload"].to_string()
 }
 
-/// `digest <ws> --file <f>` (JSON), as text.
+/// `digest <ws> --file <f>` (JSON), its payload as text.
 fn digest_file(ws: &Path, file: &str) -> String {
-    json_of(&["digest", ws_str(ws), "--file", file]).1
+    json_of(&["digest", ws_str(ws), "--file", file]).0["payload"].to_string()
 }
 
 fn human(ws: &Path, cmd: &str, routine: &str) -> String {
@@ -444,6 +447,41 @@ codeunit 50703 "M Rows"
         with L do Clear(N);
     end;
 
+    // M15: the queried routine itself is marked (`local`; its caller's decided commit stops
+    // the walk, so no outside caller blocks).
+    procedure A15()
+    begin
+        Commit();
+        Mid15();
+    end;
+
+    local procedure Mid15()
+    var
+        L: Record "M T";
+        N: Integer;
+    begin
+        with L do Clear(N);
+    end;
+
+    // M16: between A and B a marked callee that commits nothing (no commit row and no
+    // route, so only the region cone's mark read can stop a "no").
+    procedure A16()
+    var
+        L: Record "M T";
+    begin
+        L.Insert(); // M16A
+        Mid16();
+        L.Modify(); // M16B
+    end;
+
+    procedure Mid16()
+    var
+        L: Record "M T";
+        N: Integer;
+    begin
+        with L do Clear(N);
+    end;
+
     // T3(b): a bare StartSession inside `with` (r3a).
     procedure StartInWith(CuId: Integer)
     var
@@ -663,16 +701,19 @@ fn findings_of(ws: &Path, detector: &str, routine: &str) -> (Vec<Value>, String)
 
 /// M8 (detector note, outside the ids): a `Commit` in a loop inside `with` (d34). The finding
 /// is reported, with the note `binding-undecided`, and its fingerprint and rootCauseKey equal
-/// the control's (the same code without `with`, no note). The run names the routine in its
-/// coverage note.
+/// the control's (the same code without `with`, no note). The run's coverage note (a
+/// `coverage` diagnostic) lists `LoopCommit` by its STABLE id (digest's `routine.stableId`),
+/// never by the internal id the finding's `primaryLocation.routineId` carries; the control has
+/// no such note.
 ///
 /// Red: "drop the note" (no note); "put the note into the fingerprint input" (the fingerprint
-/// differs from the control's).
+/// differs from the control's); "`note_binding_undecided` returns `None`" (no coverage note);
+/// "list the internal ids" (the note holds the internal id, not the stable one).
 #[test]
 fn m8_a_detector_finding_carries_the_note_outside_its_ids() {
     let (_a, marked, _b, control) = m_pair();
     let d = "d34-commit-in-loop";
-    let (c, _) = findings_of(&control, d, "LoopCommit");
+    let (c, craw) = findings_of(&control, d, "LoopCommit");
     let (m, raw) = findings_of(&marked, d, "LoopCommit");
     assert_eq!(c.len(), 1, "precondition: the control's finding: {c:?}");
     assert_eq!(m.len(), 1, "the finding is reported: {raw}");
@@ -685,9 +726,46 @@ fn m8_a_detector_finding_carries_the_note_outside_its_ids() {
     assert_eq!(m[0]["fingerprint"], c[0]["fingerprint"], "fingerprint");
     assert_eq!(m[0]["rootCauseKey"], c[0]["rootCauseKey"], "rootCauseKey");
     assert!(
-        raw.contains("LoopCommit"),
-        "the coverage note lists the routine"
+        coverage_notes(&craw).is_empty(),
+        "control: no coverage note: {craw}"
     );
+    let notes = coverage_notes(&raw);
+    assert_eq!(notes.len(), 1, "one coverage note: {raw}");
+    let (dv, draw) = json_of(&["digest", ws_str(&marked), "--routine", "M Rows::LoopCommit"]);
+    let stable = routine_stable_id(&dv).unwrap_or_else(|| panic!("a stableId: {draw}"));
+    let internal = m[0]["primaryLocation"]["routineId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("an internal routineId: {}", m[0]));
+    assert_ne!(stable, internal, "precondition: the two ids differ");
+    assert!(notes[0].contains(&stable), "lists LoopCommit: {}", notes[0]);
+    assert!(!notes[0].contains(internal), "no internal id: {}", notes[0]);
+}
+
+/// The messages of an `analyze` JSON's `coverage` diagnostics that name the mark.
+fn coverage_notes(raw: &str) -> Vec<String> {
+    let v: Value = serde_json::from_str(raw).unwrap();
+    v["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["code"] == "DIAG-coverage")
+        .filter_map(|d| d["message"].as_str())
+        .filter(|m| m.contains(MARK))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The first `routine.stableId` in a digest document.
+fn routine_stable_id(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(m) => m
+            .get("routine")
+            .and_then(|r| r["stableId"].as_str())
+            .map(str::to_string)
+            .or_else(|| m.values().find_map(routine_stable_id)),
+        Value::Array(a) => a.iter().find_map(routine_stable_id),
+        _ => None,
+    }
 }
 
 /// M10 (side cone, yes direction): `A10` calls `Mid10` (marked, holding the only write), then
@@ -721,6 +799,26 @@ fn m12_commit_between_reads_the_mark() {
     assert_ne!(m.answer(), "yes", "a marked route is no witness: {}", m.raw);
 }
 
+/// M16 (`commit_between`, a marked callee in a region cone): `A16` inserts (A), calls `Mid16`,
+/// then modifies (B). `Mid16` commits nothing and is marked by its `Clear` inside `with`: no
+/// commit row and no route through it (M12's route label cannot fire), so the "no" rests on
+/// `Mid16`'s absence of a commit. Control (`Mid16` unmarked): no. Marked: unknown, blocked
+/// binding-undecided.
+///
+/// Red: "no mark read for a callee the region cone visits" (`commit_between`'s `cone`) gives no.
+#[test]
+fn m16_commit_between_reads_a_marked_callee_in_the_cone() {
+    let (_a, marked, _b, control) = m_pair();
+    let a = format!("m.al:{}", line_of(M_SRC, "M16A"));
+    let b = format!("m.al:{}", line_of(M_SRC, "M16B"));
+    let args = ["--after", a.as_str(), "--before", b.as_str()];
+    let c = prove_with(&control, "M Rows::A16", "commit-between", &args);
+    assert_decided(&c, "no", "control");
+    let m = prove_with(&marked, "M Rows::A16", "commit-between", &args);
+    assert_undecided(&m, "marked");
+    assert!(m.blockers().contains(MARK), "{}", m.raw);
+}
+
 /// M13 (`eval`'s per-question branches): `Mid13` is marked and calls `Helper13` under
 /// `if GuiAllowed then` and under `asserterror`. `callers-intercept-errors` and
 /// `callers-may-run-noninteractive` are blocked binding-undecided; the control is not.
@@ -739,6 +837,22 @@ fn m13_other_callers_questions_block_on_a_marked_caller() {
         assert_eq!(m.answer(), "unknown", "{q}: {}", m.raw);
         assert!(m.blockers().contains(MARK), "{q}: {}", m.raw);
     }
+}
+
+/// M15 (callers, the queried routine marked): `Mid15` is marked, and its one caller `A15`
+/// commits (decided) before the call, so no caller step blocks. Its own undecided call is read
+/// first: `callers-have-pending-writes` reads unknown, blocked binding-undecided. Control
+/// (`Mid15` unmarked): no.
+///
+/// Red: "no block for a marked queried routine" (`callers_context`, the roots loop) gives no.
+#[test]
+fn m15_a_marked_queried_routine_blocks_the_callers_questions() {
+    let (_a, marked, _b, control) = m_pair();
+    let q = "callers-have-pending-writes";
+    assert_decided(&prove(&control, "M Rows::Mid15", q), "no", "control");
+    let p = prove(&marked, "M Rows::Mid15", q);
+    assert_undecided(&p, "marked");
+    assert!(p.blockers().contains(MARK), "{}", p.raw);
 }
 
 /// M14 (the truncated-path rule): `R14` reaches `Leaf14`'s `Message` over four paths, more
@@ -2443,4 +2557,482 @@ fn n4_a_page_over_a_platform_table_is_searched() {
         let p = prove_with(&ws, routine, "throws-error", &["--match", "x"]);
         assert_decided(&p, "yes", routine);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Fable code review r1 (`fable-code-r1.md`): P1-1 .. P1-5, P2-1. Each fixture is an alc
+// 18.0.41 probe in `/work/.al-sem/engine-notes/eng266/alc/` (c1w, c2b + c2bctl, c3g,
+// c4h + c4hctl, c5f + c5fctl, c6u), compiled clean (AL0606 warnings only).
+// ---------------------------------------------------------------------------
+
+/// The alc probe `c1w`: page and report variables named `Page` and `Report`.
+const C1W: &str = r#"table 50730 "W T" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+page 50731 "W Page" { SourceTable = "W T"; }
+report 50732 "W Rep"
+{
+    ProcessingOnly = true;
+    dataset { dataitem(D; "W T") { } }
+    trigger OnPreReport() begin end;
+}
+codeunit 50733 "W Rows"
+{
+    procedure OpenPage()
+    var
+        Page: Page "W Page";
+    begin
+        Page.RunModal();
+    end;
+
+    procedure OpenReport()
+    var
+        Report: Report "W Rep";
+    begin
+        Report.Run();
+    end;
+
+    procedure OpenPageP()
+    var
+        P: Page "W Page";
+    begin
+        P.RunModal();
+    end;
+
+    procedure ReportBetween()
+    var
+        L: Record "W T";
+        Report: Report "W Rep";
+    begin
+        L.Insert(); // W1A
+        Report.RunModal();
+        L.Modify(); // W1B
+    end;
+}
+"#;
+
+/// P1-1 (row 15): a `Page` variable named `Page` and a `Report` variable named `Report` take
+/// the keyword's name (the site is Declared), yet their run opens a window, as the same call
+/// on a variable named `P` does: `reaches-ui` yes and a `UI_WINDOW_OPEN` row. Between a write
+/// and B, `commit-between` labels the `Report` variable's run a report run (row 19).
+///
+/// Red: put back the `if cs.platform_declared() { continue; }` at the top of the
+/// `ui-window-open` loop (`capability_cone.rs`): `OpenPage` and `OpenReport` read no. Put
+/// back `if cs.platform_declared() { return None; }` at the top of
+/// `commit_between::window_kind`: the report-run label is gone.
+#[test]
+fn p1_1_a_page_variable_named_page_opens_a_window() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-0000000002a1",
+        "C1W266",
+        &[("a.al", C1W)],
+        "",
+    );
+    assert_decided(
+        &prove(&ws, "W Rows::OpenPageP", "reaches-ui"),
+        "yes",
+        "precondition: a variable named P",
+    );
+    for r in ["OpenPage", "OpenReport"] {
+        let routine = format!("W Rows::{r}");
+        assert_decided(&prove(&ws, &routine, "reaches-ui"), "yes", &routine);
+        let d = digest(&ws, &routine);
+        assert!(d.contains("UI_WINDOW_OPEN"), "{routine}: {d}");
+    }
+    let a = format!("a.al:{}", line_of(C1W, "W1A"));
+    let b = format!("a.al:{}", line_of(C1W, "W1B"));
+    let p = prove_with(
+        &ws,
+        "W Rows::ReportBetween",
+        "commit-between",
+        &["--after", a.as_str(), "--before", b.as_str()],
+    );
+    assert!(p.raw.contains("unmeasured: report run"), "{}", p.raw);
+}
+
+/// The alc probe `c2b` (the control `c2bctl` is the same text without `with L do `): the
+/// region's own routine is marked by `with L do Message('x')` (the table's `Message`, which
+/// commits; inside `with` the resolver cannot decide it, so no edge and no commit row).
+const C2B: &str = r#"table 50740 "BB T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    procedure Message(T: Text)
+    begin
+        Commit();
+    end;
+}
+
+table 50741 "BB T2" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+
+codeunit 50742 "BB Rows"
+{
+    procedure R()
+    var
+        L: Record "BB T";
+        L2: Record "BB T2";
+    begin
+        L.Insert(); // B1A
+        with L do Message('x');
+        L2.Modify(); // B1B
+    end;
+
+    procedure Rec2(N: Integer)
+    var
+        L: Record "BB T";
+        L2: Record "BB T2";
+    begin
+        L.Insert(); // B2A
+        with L do Message('x');
+        if N > 0 then
+            Rec2(N - 1);
+        L2.Modify(); // B2B
+    end;
+}
+"#;
+
+/// P1-2 (`commit_between`, the region's own routine): `R` and the recursive `Rec2` are marked
+/// and hold the region between A and B. `commit-between` reads unknown, blocked
+/// binding-undecided, not "no" (nothing in the region is known not to commit). Control (no
+/// `with`: the platform `Message`): no, unmarked.
+///
+/// Red: in `commit_between.rs`'s region loop, drop the part's own mark check (keep only
+/// `w.out.region_routines.insert(p.routine.to_string());`): both read no.
+#[test]
+fn p1_2_commit_between_reads_the_regions_own_mark() {
+    let a = tempfile::tempdir().unwrap();
+    let guid = "e2660000-0000-4000-8000-0000000002a2";
+    let marked = write_ws(a.path(), guid, "C2B266", &[("b.al", C2B)], "");
+    let b = tempfile::tempdir().unwrap();
+    let control = write_ws(
+        b.path(),
+        guid,
+        "C2B266",
+        &[("b.al", without_with(C2B).as_str())],
+        "",
+    );
+    for (routine, ta, tb) in [
+        ("BB Rows::R", "B1A", "B1B"),
+        ("BB Rows::Rec2", "B2A", "B2B"),
+    ] {
+        let a = format!("b.al:{}", line_of(C2B, ta));
+        let b = format!("b.al:{}", line_of(C2B, tb));
+        let args = ["--after", a.as_str(), "--before", b.as_str()];
+        assert_decided(
+            &prove_with(&control, routine, "commit-between", &args),
+            "no",
+            &format!("control {routine}"),
+        );
+        let m = prove_with(&marked, routine, "commit-between", &args);
+        assert_undecided(&m, routine);
+        assert!(m.blockers().contains(MARK), "{routine}: {}", m.raw);
+    }
+}
+
+/// The alc probe `c3g`: a `GuiAllowed` local variable and a source-table field `GuiAllowed`,
+/// each read as `if GuiAllowed then`; `G Real` reads the platform's, parens-less.
+const C3G: &str = r#"table 50750 "G T"
+{
+    fields { field(1; K; Integer) { } field(2; GuiAllowed; Boolean) { } }
+    keys { key(PK; K) { } }
+
+    procedure FieldGuard()
+    begin
+        if GuiAllowed then
+            Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 50751 "G Var"
+{
+    trigger OnRun()
+    var
+        GuiAllowed: Boolean;
+    begin
+        if GuiAllowed then
+            Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 50752 "G Field"
+{
+    trigger OnRun()
+    var
+        L: Record "G T";
+    begin
+        L.FieldGuard();
+    end;
+}
+
+codeunit 50753 "G Real"
+{
+    trigger OnRun()
+    begin
+        if GuiAllowed then
+            Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 50754 "G Job"
+{
+    trigger OnRun()
+    begin
+        Codeunit.Run(Codeunit::"G Var");
+        Codeunit.Run(Codeunit::"G Field");
+        Codeunit.Run(Codeunit::"G Real");
+    end;
+}
+"#;
+
+/// P1-3 (row 8, parens-less): `if GuiAllowed then` over a local variable or a source-table
+/// field is no GUI guard: no gui-allowed stop on `Target`. The platform's parens-less
+/// `GuiAllowed` (`G Real`) still stops the path, and no routine is marked.
+///
+/// Red: in `callers_context::platform_gui_guards`, drop the `condition_references` half of
+/// `readings` (call sites only): `G Var` and `G T` stop at the guard again.
+#[test]
+fn p1_3_a_declared_parensless_gui_allowed_is_no_guard() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-0000000002a3",
+        "C3G266",
+        &[("a.al", C3G)],
+        "",
+    );
+    let q = "callers-may-run-noninteractive";
+    let real = prove(&ws, "G Real::Target", q);
+    assert!(
+        real.stopped().contains("gui-allowed"),
+        "precondition: the real guard stops: {}",
+        real.raw
+    );
+    assert!(!real.marked(), "the real read is decided: {}", real.raw);
+    for routine in ["G Var::Target", "G T::Target"] {
+        let p = prove(&ws, routine, q);
+        assert!(!p.stopped().contains("gui-allowed"), "{routine}: {}", p.raw);
+        assert!(!p.marked(), "{routine}: decided: {}", p.raw);
+    }
+}
+
+/// The alc probe `c4h` (the control `c4hctl` is the same text without `with L do `): in
+/// codeunits, `L`'s `Text` field `IsolatedStorage` and `Boolean` field `GuiAllowed` read
+/// inside `with L do`.
+const C4H: &str = r#"table 50760 "H T"
+{
+    fields { field(1; K; Integer) { } field(2; IsolatedStorage; Text[30]) { } field(3; GuiAllowed; Boolean) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 50761 "H Store"
+{
+    procedure ReadStore()
+    var
+        L: Record "H T";
+    begin
+        with L do if IsolatedStorage.Contains('x') then;
+    end;
+}
+
+codeunit 50762 "H Gui"
+{
+    trigger OnRun()
+    var
+        L: Record "H T";
+    begin
+        with L do if GuiAllowed then
+            Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 50763 "H Job"
+{
+    trigger OnRun()
+    begin
+        Codeunit.Run(Codeunit::"H Gui");
+    end;
+}
+"#;
+
+fn c4h_pair() -> (tempfile::TempDir, PathBuf, tempfile::TempDir, PathBuf) {
+    let guid = "e2660000-0000-4000-8000-0000000002a4";
+    let a = tempfile::tempdir().unwrap();
+    let marked = write_ws(a.path(), guid, "C4H266", &[("h.al", C4H)], "");
+    let b = tempfile::tempdir().unwrap();
+    let control = write_ws(
+        b.path(),
+        guid,
+        "C4H266",
+        &[("h.al", without_with(C4H).as_str())],
+        "",
+    );
+    (a, marked, b, control)
+}
+
+/// P1-4 (§1 item 1, row 3a): in a codeunit, `with L do IsolatedStorage.Contains('x')` may read
+/// `L`'s field: the lookup is Unsearchable, the routine marked, and its `ISOLATED_STORAGE`
+/// row noted. Control (no `with`: the platform's): the row, no note.
+///
+/// Red: in `receiver.rs`'s `declared_value_steps`, the `Some(_)` (inside `with`) arm sets
+/// `unsearchable` only when `implicit_rec_kind` too (`&& atomic && implicit_rec_kind`): the
+/// codeunit's site reads Platform, no note.
+#[test]
+fn p1_4_a_member_call_inside_with_in_a_codeunit_is_undecided() {
+    let (_a, marked, _b, control) = c4h_pair();
+    let c = digest(&control, "H Store::ReadStore");
+    assert!(
+        c.contains("ISOLATED_STORAGE") && !c.contains(MARK),
+        "control: {c}"
+    );
+    let m = digest(&marked, "H Store::ReadStore");
+    assert!(m.contains("ISOLATED_STORAGE") && m.contains(MARK), "{m}");
+}
+
+/// P1-3, the `with` shape: in a codeunit, `with L do if GuiAllowed then Target()` may read
+/// `L`'s field: the read is undecided, `H Gui`'s trigger is marked, and
+/// `callers-may-run-noninteractive` on `Target` reads unknown, blocked binding-undecided, not
+/// stopped at a guard. Control: the platform's guard stops the path, no mark.
+///
+/// Red: in `ir_walk.rs`'s `cond_identifier`, never ask the binding (`platform` always
+/// `NotAsked`): the routine is not marked and the guard stops the path again.
+#[test]
+fn p1_3_a_gui_allowed_read_inside_with_is_undecided() {
+    let (_a, marked, _b, control) = c4h_pair();
+    let q = "callers-may-run-noninteractive";
+    let c = prove(&control, "H Gui::Target", q);
+    assert!(
+        c.stopped().contains("gui-allowed"),
+        "control: the guard stops: {}",
+        c.raw
+    );
+    assert!(!c.marked(), "control: {}", c.raw);
+    let m = prove(&marked, "H Gui::Target", q);
+    assert_undecided(&m, "marked");
+    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    assert!(!m.stopped().contains("gui-allowed"), "{}", m.raw);
+}
+
+/// The alc probe `c5f` (the control `c5fctl` is the same text without `with L do `).
+const C5F: &str = r#"table 50770 "F T" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+
+codeunit 50771 "F Rows"
+{
+    procedure R()
+    var
+        L: Record "F T";
+    begin
+        L.Insert();
+        with L do Commit(); // F5C
+    end;
+}
+"#;
+
+/// P1-5 (§3.1, the filtered prove): `may-commit --site` on the undecided `Commit` reads
+/// unknown, blocked binding-undecided, as the unfiltered question does; never "yes" from the
+/// marked routine. Control (no `with`): yes both ways.
+///
+/// Red: in `prove.rs`'s `filtered_result`, return yes on any match again (`if matched {`
+/// instead of `if matched && !root_marked {`): the marked `--site` reads yes.
+#[test]
+fn p1_5_a_filtered_prove_answers_no_yes_from_a_marked_routine() {
+    let guid = "e2660000-0000-4000-8000-0000000002a5";
+    let a = tempfile::tempdir().unwrap();
+    let marked = write_ws(a.path(), guid, "C5F266", &[("f.al", C5F)], "");
+    let b = tempfile::tempdir().unwrap();
+    let control = write_ws(
+        b.path(),
+        guid,
+        "C5F266",
+        &[("f.al", without_with(C5F).as_str())],
+        "",
+    );
+    let site = format!("f.al:{}", line_of(C5F, "F5C"));
+    let args = ["--site", site.as_str()];
+    assert_decided(
+        &prove(&control, "F Rows::R", "may-commit"),
+        "yes",
+        "control",
+    );
+    assert_decided(
+        &prove_with(&control, "F Rows::R", "may-commit", &args),
+        "yes",
+        "control --site",
+    );
+    assert_undecided(&prove(&marked, "F Rows::R", "may-commit"), "unfiltered");
+    let m = prove_with(&marked, "F Rows::R", "may-commit", &args);
+    assert_undecided(&m, "--site");
+    assert!(m.blockers().contains(MARK), "{}", m.raw);
+}
+
+/// The alc probe `c6u`: a codeunit variable named `File` with its own `Upload` and
+/// `UploadIntoStream`, and the platform's `File.UploadIntoStream`.
+const C6U: &str = r#"codeunit 50780 "U Fake"
+{
+    procedure Upload(a: Integer)
+    begin
+    end;
+
+    procedure UploadIntoStream(a: Integer)
+    begin
+    end;
+}
+
+codeunit 50781 "U Rows"
+{
+    procedure Shadow()
+    var
+        File: Codeunit "U Fake";
+    begin
+        File.Upload(1);
+        File.UploadIntoStream(1);
+    end;
+
+    procedure Real()
+    var
+        InS: InStream;
+        FileName: Text;
+    begin
+        File.UploadIntoStream('t', '', '', FileName, InS);
+    end;
+}
+"#;
+
+/// P2-1 (row 16, the `File` pairs): a codeunit variable named `File` opens no file dialog:
+/// `reaches-ui` no and no `UI_FILE_DIALOG` row. The platform's `File.UploadIntoStream` keeps
+/// its row, decided and unmarked.
+///
+/// Red: drop the `"file"` arm of `full::member_verdict_asked`: `Shadow`'s sites are not
+/// asked, the receiver's spelling opens a dialog again, `reaches-ui` reads yes.
+#[test]
+fn p2_1_a_variable_named_file_opens_no_dialog() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        t.path(),
+        "e2660000-0000-4000-8000-0000000002a6",
+        "C6U266",
+        &[("a.al", C6U)],
+        "",
+    );
+    assert_decided(&prove(&ws, "U Rows::Real", "reaches-ui"), "yes", "real");
+    assert!(digest(&ws, "U Rows::Real").contains("UI_FILE_DIALOG"));
+    assert_decided(&prove(&ws, "U Rows::Shadow", "reaches-ui"), "no", "shadow");
+    let d = digest(&ws, "U Rows::Shadow");
+    assert!(!d.contains("UI_FILE_DIALOG"), "{d}");
 }

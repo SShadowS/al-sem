@@ -883,12 +883,29 @@ fn digest_of(rev: &Revision, routine: &str) -> crate::engine::batch::output::Job
 
 /// One verdict flip in a resident session: `edit` then `undo` on `file`, each step's answers
 /// and fold equal to cold, and `root`'s digest moving with the verdict (the precondition: the
-/// edit changes what `root` does, through a file whose text does not change).
+/// edit changes what `root` does, through a file whose text does not change). Cold, the
+/// call is decided: the digest names no `binding-undecided` (a verdict the workspace copy
+/// lost reads undecided; the bare row's digest would move with the new route anyway).
 fn verdict_flip(files: &[(&str, &str)], root: &str, file: &str, from: &str, to: &str) {
     let (dir, s) = session(files);
     let ws = dir.path();
     let (rev, _, _) = step("cold", &s, ws, &[root]);
     let before = digest_of(&rev, root);
+    let text: Vec<u8> = before
+        .actions
+        .iter()
+        .filter_map(|a| match a {
+            crate::engine::batch::output::WriteAction::Stdout(b) => Some(b.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let text = String::from_utf8_lossy(&text);
+    assert!(!text.is_empty(), "precondition: a digest on stdout");
+    assert!(
+        !text.contains("binding-undecided"),
+        "cold: {root}'s call is decided: {text}"
+    );
     drop(rev);
     edit(ws, file, from, to);
     let (rev, _, _) = step("declaration added", &s, ws, &[root]);

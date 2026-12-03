@@ -4931,7 +4931,16 @@ pub(crate) fn filtered_result(
     slice: &crate::engine::l5::prove_slice::SliceOut,
 ) -> ProveResult {
     let mut oblg = unfiltered.obligations.clone();
-    if slice.matching().next().is_some() {
+    // ENG-266 (design §3.1): a slice reads one route per site, not every path to it, so
+    // its match is admitted as the unfiltered answer admits a witness whose paths were
+    // cut (`witness_admitted`): only when the root's cone holds no routine marked
+    // binding-undecided. Otherwise the match is no "yes", and the answer is unknown.
+    let root_marked = entry
+        .coverage_reasons
+        .iter()
+        .any(|r| r == BINDING_UNDECIDED);
+    let matched = slice.matching().next().is_some();
+    if matched && !root_marked {
         return ProveResult {
             answer: ProveAnswer::Yes,
             evidence: None,
@@ -4944,6 +4953,16 @@ pub(crate) fn filtered_result(
     oblg.trap_assumes_clean_entry |= slice.caught_assumes_clean_entry;
     oblg.trap_assumes_normal_commit |= slice.caught_assumes_normal_commit;
     let mut blockers: Vec<ProveBlocker> = Vec::new();
+    if matched {
+        blockers.push(ProveBlocker {
+            kind: BINDING_UNDECIDED,
+            detail: "a matching site was found, but the root's cone holds a routine that calls \
+                     a platform name whose binding the engine could not decide; the site's \
+                     route may run a declared procedure instead"
+                .to_string(),
+            anchor: None,
+        });
+    }
     if !slice.complete {
         blockers.push(ProveBlocker {
             kind: "slice-search-capped",

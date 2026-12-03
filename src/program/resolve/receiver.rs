@@ -1203,10 +1203,20 @@ fn declared_value_steps(
         }
     };
     match bare_ctx {
-        Some((_, with_state)) if implicit_rec_kind && with_state == WithState::NoWithProven => {}
-        // Inside a `with` (or no site context to tell): the implicit `Rec`'s fields were
-        // not searched.
-        _ => {
+        Some((_, WithState::NoWithProven)) => {}
+        // Inside a `with` (or a routine whose text holds one): the `with` record's fields
+        // come first and were not searched, in ANY object kind (a codeunit's `with L do
+        // IsolatedStorage.Get(…)` may read `L`'s field `IsolatedStorage`).
+        Some(_) => {
+            let atomic = is_atomic_receiver_token(receiver_lc)
+                && (receiver_lc.starts_with('"')
+                    || (receiver_lc != "rec" && receiver_lc != "xrec"));
+            if want_verdict && !declared && atomic {
+                unsearchable = true;
+            }
+        }
+        // No site context to tell: the implicit `Rec`'s fields were not searched.
+        None => {
             if want_verdict && !declared && implicit_rec_kind && has_implicit_rec() {
                 unsearchable = true;
             }

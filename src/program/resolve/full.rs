@@ -408,7 +408,8 @@ pub const BARE_VERDICT_NAMES: [&str; 30] = [
 /// (both folded): the starts (`CurrPage.EnqueueBackgroundTask`,
 /// `TaskScheduler.CreateTask`, `Session.StartSession`), telemetry (`Session.LogMessage`),
 /// isolated storage, the keyword runs (`dataset::keyword_run_kind`), `CurrReport.Quit`,
-/// `Database.Commit` and the `Dialog` calls the rules read.
+/// `Database.Commit`, the `Dialog` calls the rules read and the `File` dialogs
+/// (`ui_events_error::ui_dialog_call`).
 #[must_use]
 pub fn member_verdict_asked(receiver_lc: &str, method_lc: &str) -> bool {
     match receiver_lc {
@@ -422,6 +423,10 @@ pub fn member_verdict_asked(receiver_lc: &str, method_lc: &str) -> bool {
         "currreport" => method_lc == "quit",
         "database" => method_lc == "commit",
         "dialog" => matches!(method_lc, "confirm" | "message" | "strmenu"),
+        "file" => matches!(
+            method_lc,
+            "uploadintostream" | "downloadfromstream" | "upload" | "download"
+        ),
         "codeunit" | "page" | "report" | "xmlport" | "query" => {
             crate::program::resolve::dataset::keyword_run_kind(receiver_lc, method_lc).is_some()
         }
@@ -2827,6 +2832,12 @@ pub(crate) fn resolve_file_obligations(
                     && let CalleeShape::Bare { name } = &site.shape
                     && shadows(&name.fold_identifier())
                 {
+                    // ENG-266: a declared `GuiAllowed` variable read in a condition is no
+                    // GuiAllowed guard; the guard reads this verdict
+                    // (`PConditionReference::platform`), not the condition text.
+                    if name.eq_fold_identifier("guiallowed") {
+                        bare_verdicts.push((site.expr, PlatformVerdict::Declared));
+                    }
                     continue;
                 }
                 // ENG-25: so does it a bare name the extractor read as an
@@ -2993,6 +3004,40 @@ pub(crate) fn resolve_file_obligations(
                             )
                         }))
                 {
+                    // ENG-266: a parens-less `GuiAllowed` read is no call, but a GuiAllowed
+                    // guard reads its binding (`PConditionReference::platform`): a declared
+                    // value of the name (a source-table field, a `with` record's field) takes
+                    // it; else the platform's, when every scope before the catalog was
+                    // searched and no routine takes the read.
+                    if let CalleeShape::Bare { name } = &site.shape
+                        && name.eq_fold_identifier("guiallowed")
+                    {
+                        let verdict = match member_site_verdict(
+                            "guiallowed",
+                            routine,
+                            obj,
+                            obj_node_opt,
+                            graph,
+                            index,
+                            surface,
+                            site.with_state,
+                        ) {
+                            PlatformVerdict::Platform
+                                if facts.bare_scope_complete
+                                    && !routes.iter().any(|r| {
+                                        matches!(
+                                            r.target,
+                                            RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
+                                        )
+                                    }) =>
+                            {
+                                PlatformVerdict::Platform
+                            }
+                            PlatformVerdict::Platform => PlatformVerdict::Undecided,
+                            v => v,
+                        };
+                        bare_verdicts.push((site.expr, verdict));
+                    }
                     continue;
                 }
                 // The `with` case above: whatever the bare name resolves to on

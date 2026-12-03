@@ -51,6 +51,7 @@
 //!   - `PVarAssignment.lhs_text`
 //!   - `PVarAssignment.rhs_text`
 //!   - `PVarAssignment.ternary_leaf`
+//!   - `PConditionReference.platform`
 //!   - `PCFNNode.rare`
 //!   - `PCFNNode.source_range`
 //!   - `PCFNNode.flow`
@@ -986,6 +987,12 @@ pub struct PConditionReference {
     pub statement_anchor: PAnchor,
     #[serde(rename = "referenceAnchor")]
     pub reference_anchor: PAnchor,
+    /// ENG-266: for a parens-less `GuiAllowed` read, the resolver's binding of the read (a
+    /// declared variable or field takes the name); a GuiAllowed guard reads it, never the
+    /// condition text. `NotAsked` for every other reference, a called `GuiAllowed()` (its
+    /// call site carries the verdict) and a walk with no resolution.
+    #[serde(skip)]
+    pub platform: PlatformBinding,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1755,7 +1762,7 @@ mod tests {
                 pending = false;
             }
         }
-        assert_eq!(actual.len(), 28, "scanner found {actual:?}");
+        assert_eq!(actual.len(), 29, "scanner found {actual:?}");
         assert_eq!(documented, actual);
     }
 
