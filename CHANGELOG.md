@@ -29,9 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wall x clock", beside its CPU's. The text "agree on the rows still judged on CPU" reads "agree on what is
   still judged".
 - **What it gives up:** a wall change that tracks the clock ratio exactly is not seen on such a row; any other
-  wall change is. No limit, band or spread moved.
+  wall change is. No limit, band or spread moved. The rule works both ways, and the other way it is stricter:
+  a row whose head clock is HIGHER (x1.25) with raw wall x1.30 reads x1.63 and FAILs where its raw wall passed
+  (a faster clock and more wall is time lost to something else; ENG-268's warm-tests had that shape in pass 1,
+  wall x1.58 at clock x1.04).
 - **Tests.** `speed_a_clock_rows_wall_is_judged_times_its_clock`: clock only (clock x0.56, wall x1.8) PASSes;
-  lost parallelism at the same clock (wall x1.70) FAILs; a row judged on instructions after pass 4 only has its
+  lost parallelism at the same clock (wall x1.70) FAILs; wall x clock contradicted (x2.2/x1.3 at clock x0.67)
+  adds the pair, and its side orders disagreeing (passes 1 and 3, x2.2/x1.2) end the run HOST UNSTABLE
+  naming "wall x clock"; a row judged on instructions after pass 4 only has its
   raw wall set aside and said. The last case of
   `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall` (clock x0.56, wall x1.8: FAIL on
   wall) now reads x1.0 and is replaced by a CLOCK row that lost parallelism (wall x2.55 at clock x0.67, wall

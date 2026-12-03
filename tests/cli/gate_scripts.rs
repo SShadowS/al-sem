@@ -5863,7 +5863,13 @@ fn speed_a_clock_row_judged_on_instructions_adds_no_pair() {
 ///   failures after pass 2 on the measures the final judgment judges (`judged_as`:
 ///   its wall x clock, x1.58 on two passes, did not fail), so its raw wall
 ///   failure does not end the run: PASS on four passes (wall x clock x1.56), the
-///   raw wall's disagreement (passes 2 and 4, x1.300/x2.000) set aside and said.
+///   raw wall's disagreement (passes 2 and 4, x1.300/x2.000) set aside and said;
+/// - wall x clock's extra pair and stability check (r1, Fable): the build at
+///   clock x0.67 in every pass, its raw wall x3.3, x1.95, x1.8, x1.95 (declared
+///   wall-only seconds), so wall x clock x2.2, x1.3, x1.2, x1.3: after pass 2
+///   x1.69, over 1.6 and contradicted, so the pair named "wall x clock"; four
+///   passes x1.45 would pass, but passes 1 and 3 disagree (x2.200/x1.200): HOST
+///   UNSTABLE naming "build wall x clock", its raw wall's disagreement set aside.
 ///
 /// The real runs: ENG-268's build and ENG-251's (case 3 and 1 of
 /// `speed_a_clock_row_judged_on_instructions_adds_no_pair`).
@@ -5880,7 +5886,10 @@ fn speed_a_clock_row_judged_on_instructions_adds_no_pair() {
 /// `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall`, the
 /// wall x2.55 at clock x0.67 passing (red); the same-order check keeping the raw
 /// wall of a row judged on instructions after pass 4 -> the third case "HOST
-/// UNSTABLE: ... build wall passes 2 and 4 x1.300/x2.000" (red).
+/// UNSTABLE: ... build wall passes 2 and 4 x1.300/x2.000" (red). (r1, Fable)
+/// The same-order check without `clock_wall` -> "wall x clock: no pair, or no
+/// stability check, on a contradicted failure": a plain PASS on the four-pass
+/// x1.45 (red). (The third case is now the fourth.)
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_a_clock_rows_wall_is_judged_times_its_clock() {
@@ -5899,9 +5908,13 @@ fn speed_a_clock_rows_wall_is_judged_times_its_clock() {
         let (code, text) = speed_with_stub(dir.path(), "1.0", &[], &env);
         (dir, code, text)
     };
-    let cases: [&[(&str, &str)]; 3] = [
+    let cases: [&[(&str, &str)]; 4] = [
         &[("STUB_SLOW_HEAD", "1.8")],
         &[("STUB_BUILD_SLEEP_BY_PASS", "0:0.28")],
+        &[
+            ("STUB_BUILD_HEAD_PASS", "1.5:1:0"),
+            ("STUB_BUILD_SLEEP_BY_PASS", "0:0.72,0:0.18,0:0.12,0:0.18"),
+        ],
         &[
             (
                 "STUB_BUILD_HEAD_PASS",
@@ -5944,7 +5957,26 @@ fn speed_a_clock_rows_wall_is_judged_times_its_clock() {
         wrong.push(format!("lost parallelism at the same clock passed: {text}"));
     }
 
-    let (dir, code, text) = &results[2];
+    let (_dir, code, text) = &results[2];
+    let v = speed_verdict(text);
+    if !(*code == Some(2)
+        && v.starts_with("cdo-speed: HOST UNSTABLE")
+        && v.contains("contradicted beyond x1.25: build wall x clock x2.200/x1.300;")
+        && v.contains(
+            "still disagree: build wall x clock passes 1 and 3 x2.200/x1.200; build wall passes \
+             1 and 3 x3.300/x1.800 set aside: judged on instructions and wall x clock)",
+        )
+        && text.contains(
+            "FAIL: HOST UNSTABLE: the same-order warm-up passes still disagree beyond x1.25: \
+             build wall x clock passes 1 and 3 x2.200/x1.200 (cannot run, exit 2)",
+        ))
+    {
+        wrong.push(format!(
+            "wall x clock: no pair, or no stability check, on a contradicted failure: {text}"
+        ));
+    }
+
+    let (dir, code, text) = &results[3];
     let v = speed_verdict(text);
     let build_judged = speed_json(dir.path())["warm_rows"]
         .as_array()

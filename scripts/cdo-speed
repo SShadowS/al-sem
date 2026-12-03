@@ -127,7 +127,8 @@ each side order once more; each waits for a calm host as passes 1 and 2 do). The
 judges; a row judged after pass 2 stays judged. The CPU of a row judged on its
 instructions (`cpu_decided`, TLS-182, owner decision q-20261203T074937-466ac1d2) does not
 add the pair; it does not count here when the row is judged on instructions after pass 4
-(the verdict names it, set aside), and does when the row is not; its wall always counts.
+(the verdict names it, set aside), and does when the row is not. Its wall counts as wall x
+clock (TLS-217); its raw wall is then set aside and named the same way.
 If any of them disagrees, the verdict
 is HOST UNSTABLE: the run exits 2 (cannot run), never a PASS. The verdict says when a
 pair was added. speed.json: `verdict` (PASS, FAIL or HOST UNSTABLE, which is in `failed`
@@ -477,8 +478,9 @@ def clock_cpi_flags(rows):
 # - the warm-up's parallel rows (the model build and the test universe):
 #   instructions replace their CPU limit, and their WALL limit still judges
 #   them: it is where a change that loses parallelism shows (the same CPU, more
-#   wall), and instructions do not see lost parallelism. Their wall limit (1.6)
-#   leaves room for a clock difference (x0.7 reads wall x1.43). The rounds'
+#   wall), and instructions do not see lost parallelism. Since TLS-217 that wall
+#   is judged as wall x clock, so a clock difference no longer eats into the
+#   limit (1.6). The rounds'
 #   calls run on about one thread (CPU about their wall), so their wall says
 #   nothing about parallelism; both their limits give way;
 # - peak memory keeps its limit always;
@@ -611,7 +613,7 @@ def judge_warm(records, keep_judged=()):
             ratios = [w * c for w, c in zip(row["wall"]["ratios"], row["clock"]["ratios"])]
             row["clock_wall"] = dict(ratios=ratios, ratio=(
                 statistics.geometric_mean(ratios) if min(ratios) > 0 else 9.9))
-        loads =[r["load"] for r in warm_records if r["call"] == row["call"]]
+        loads = [r["load"] for r in warm_records if r["call"] == row["call"]]
         row["load"] = dict(min=min(loads), max=max(loads))
         row["warm"] = True
         row["judged"] = (row["cpu"]["base"] >= WARM_MIN_SECONDS
