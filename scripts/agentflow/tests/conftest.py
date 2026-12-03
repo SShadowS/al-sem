@@ -25,7 +25,7 @@ from agentflow.supervise import script_tuple  # noqa: E402
 
 # ALSEM_IR_CACHE (ENG-110): the IR cache switch, folder, report and VERIFY a gate sets.
 GATE_ENV_PREFIXES = ("AGENTFLOW_", "ALSEM_IR_CACHE", "ALSEM_SPEED_", "ALSEM_TEST_", "CDO_", "CHECK_GOLDENS_", "CI_STEPS_",
-                     "LAND_", "MERGE_EXPECT_", "PERF_PROBE_") + script_tuple("cdo-speed", "BUILD_ENV_PREFIXES")
+                     "INSTR_COUNT_", "LAND_", "MERGE_EXPECT_", "PERF_PROBE_") + script_tuple("cdo-speed", "BUILD_ENV_PREFIXES")
 # CS_PUB_DEADLINE(_WALL) (TLS-127): cdo-slot's acquire-to-keeper deadline; an inherited one would cut a take's wait.
 # CS_COMMIT, CS_TIMED_FDS (TLS-135): a keeper's commit mark and inherited timing descriptors; inherited ones would
 # make a hold keeper wait for a foreign commit, or a keeper keep descriptors it does not own.

@@ -465,6 +465,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The converted handovers test, with the check after a decision dropped: "the gate never
     refused over 12 handovers".
 
+### Added (TLS-187: one exact way for a lane script to count instructions)
+
+- **`scripts/instr-count -- <cmd>`** prints a command's user-mode instructions as one
+  integer, or refuses (exit 3, naming why). On server1, a hybrid CPU, a plain `perf stat -e
+  instructions:u` prints a `cpu_core` and a `cpu_atom` row, each scaled by perf to the whole
+  run; their sum counts the work about twice, and ENG-163's figures were quoted that way (see
+  Fixed below). The helper pins the command to the P-cores (the list
+  from `/sys/devices/cpu_core/cpus`), counts both PMUs unscaled (`--no-scale`) and reads
+  perf's exact nanoseconds (`-v`). It refuses work that ran on an E-core (read first, so it is
+  named even when `cpu_core` also ran short), a `cpu_core` counter that ran more than 100 us
+  less than it was enabled (another perf user took it), a `cpu_atom` group that never got its
+  counter (enabled 0, `<not counted>` at 100.00 %, or no `-v` line: E-core work cannot be
+  ruled out), a `<not counted>` `cpu_core` or `<not supported>` event, a missing event, a `-v` line that disagrees with its row, and an event printed
+  twice; a P-core list that is not a CPU list is a usage error (exit 2), and a failed command
+  gives no number (exit 4; a signal death reads as perf's byte, SIGKILL as 119). It says on stderr how it counted ("pinned to 0-11,
+  cpu_core+cpu_atom, unscaled"), so a quoted figure carries its method. A CPU that is not
+  hybrid gets one unpinned event with the same checks. `scripts/perf-probe` now points to it
+  on a hybrid CPU.
+- **Which method a figure came from.** Two counts are exact: `scripts/instr-count` (pinned
+  to the P-cores) and cdo-speed's own attach (unpinned, pinned groups, `--no-scale`, the raw
+  counts summed; it has counted that way since TLS-83, so ENG-159's x2.45 and x1.76 stand).
+  A figure from any other `perf stat` says how it was counted.
+- Not yet measured with the real perf (perf counting is on hold on server1): the helper's
+  100 us allowance comes from cdo-speed (TLS-143, every thread present before the count); a
+  command that starts its threads inside the count, as `alsem` does, is to be measured and the
+  allowance set from it. The recorded real run is TLS-196; it also confirms how perf 7.0
+  prints `cpu_atom` for a P-core-pinned command.
+- `cpu_atom` is read as cdo-speed reads a PMU (`perf_parse`, measured on server1):
+  `<not counted>` enabled for the run with 0 ns running (0.00 %) is a PMU the command never
+  ran on, the healthy reading.
+- The pinned groups (`:D`) and the `cpu_atom` event are under suspicion for server1's 12-02
+  crashes; switching to "P-cores only, no pinned groups, no cpu_atom" is two lines in the
+  script, and its comment lists what else must change with them (this entry, the help text,
+  the tests).
+- Tests: `tests/cli/instr_count.rs`, eight tests on a stub perf (`INSTR_COUNT_PERF`), pinned
+  to the first CPU the test may use; none runs the real perf. Discrimination proofs, one per
+  guard, are in each test's doc, with logs in `/work/.al-sem/tools-notes/tls187/proofs/`.
+
+### Fixed (TLS-187: ENG-163's instruction figures in 3.1.0 were about twice the work)
+
+- 3.1.0's ENG-163 entry ("Speed: built on demand, never by the lowerer") quotes instruction
+  figures that are the sum of perf's two rows, `cpu_core` and `cpu_atom`, each SCALED by perf
+  to the whole run (a plain, unpinned `perf stat -e instructions:u` on a hybrid CPU): about
+  twice the work. Below they are **restated from the saved .perf files, not re-measured**:
+  each row's count times its running share. perf prints that share cut to a whole percent, so
+  each figure is a range of about ±1 % (the middle is shown) and each ratio one of about ±2 %.
+  A pinned re-run (`scripts/instr-count`) replaces them once perf counting is cleared again on
+  server1. Seconds are not affected.
+
+  | 3.1.0 row | as released | restated |
+  |---|---|---|
+  | `query touches --field`, base / first version / now, now / first | 417.6e9 / 456.8e9 / 604.7e9, x1.32 | ~212e9 / ~230e9 / ~300e9, x1.28-1.33 |
+  | `explain --field`, same | 448.5e9 / 489.6e9 / 621.4e9, x1.27 | ~223e9 / ~245e9 / ~314e9, x1.26-1.31 |
+  | `alsem mcp` first ask, first version / now (2 runs each), now / first | 522.3e9, 515.2e9 / 471.7e9, 480.2e9, x0.92 | ~263e9, ~264e9 / ~245e9, ~245e9, x0.91-0.95 |
+  | `engine-ask` first `--field` ask, first version / now (ENG-258) | 451.3e9 / 615.6e9, x1.36 | ~239e9 / ~311e9, x1.27-1.32 |
+  | `alsem mcp` first `--field` ask after a table ask, first version / now | 4.95e9 / 176.7e9 | ~2.1e9 / ~88e9 |
+  | cold `engine-ask` at `732eed3db`: whole process / first build / the rebuild by subtraction | 690.4e9 / 479.1e9 / about 211e9 | ~351e9 / ~246e9 / about 105e9 (99-111e9) |
+
 ## [3.1.0] - 2026-12-02
 
 ### Highlights
@@ -3516,6 +3574,8 @@ landing (the first run on each workspace is a cold build of both).
   build x1.0061, warm-tests x1.0112, round total x0.9989 (the first version: x1.053 and
   x1.089). The declaring commands pay for the pass, which parses every source file again
   (one-shot, IR cache off, single runs):
+  Corrected in Unreleased (TLS-187): every instruction figure below (both tables and the
+  paragraph after them) is a scaled sum over two core types, about 2x the work.
 
   | | base 28bd647ee | first version e8766a2be | now 732eed3db | now / first |
   |---|---|---|---|---|
