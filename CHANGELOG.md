@@ -725,7 +725,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the impact walks keep the edge and the entry: they list what may run. A routine declared in two `#if` arms
     counts as marked when any arm is (it was read from the first arm only), and `prove writes-table` takes no
     caller marked binding-undecided as the frame that passes a persistent record (it was "yes"; now "unknown",
-    blocked `temp-state-depends-on-caller`);
+    blocked `temp-state-depends-on-caller`). **Some readers still read past a mark** and can answer "yes" where
+    the route, witness or caller frame passes a marked routine: a `commit-between` endpoint inside a marked
+    routine, an unmarked caller whose own cone holds the marked path, a dependency witness beyond the boundary,
+    the callers questions' pending-write evidence, and the routine rollup's `commits`. Each answers as before this
+    change. Where a reader does see the mark, the price is caution: some answers that were right become
+    "unknown", among them a caller's write or commit before it enters a queried routine whose body is marked
+    after that point. ENG-382 gives the mark one owner that every reader goes through, and removes both;
   - a `Run`/`RunModal` on a page or report variable that the resolver bound to the object's own procedure
     (`P.RunModal(1, 2)` with the page's `procedure RunModal(a, b)`) opens no window: no `ui-window-open` fact and
     no window label in `commit-between`;
