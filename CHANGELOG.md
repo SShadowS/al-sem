@@ -488,6 +488,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   100 us allowance comes from cdo-speed (TLS-143, every thread present before the count); a
   command that starts its threads inside the count, as `alsem` does, is to be measured and the
   allowance set from it.
+- Tests: `tests/cli/instr_count.rs`, five tests on a stub perf (`INSTR_COUNT_PERF`); none runs
+  the real perf. Discrimination proofs (2026-12-03), each broken, red, restored, green: the
+  E-core refusal removed (the atom case is then refused only for its running gap, not named);
+  the P-core pin removed (affinity `0-21`, not `0`); the running-versus-enabled refusal off
+  (a rival-held count exits 0); a non-number `cpu_core` count read as 0 (`<not supported>`
+  exits 0); the command's exit code ignored (a failed command prints a number).
 
 ### Fixed (TLS-187: ENG-163's instruction figures in 3.1.0 were about twice the work)
 
