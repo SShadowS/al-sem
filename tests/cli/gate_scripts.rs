@@ -452,14 +452,17 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     // reading (CDO_HOST_SUSPENDED_FILE) to n: the host "slept" during it.
     // STUB_SLEEP_LINE (TLS-190): a test phase appends a suspend line of the
     // current second to the host's suspend log (CDO_SLEEP_LOG): kraken's format.
+    // STUB_BUILD_FAIL (TLS-190 r1): the build (`--no-run`) fails, after that
+    // line when STUB_SLEEP_LINE is set too.
     std::fs::write(
         stub.path().join("cargo"),
         "#!/bin/sh\n\
-         case \" $* \" in *' --no-run '*) ;; *)\n\
+         sleep_line() { t=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n\
+           printf '{\"suspended\":\"%s\",\"resumed\":\"%s\",\"seconds\":0,\"kind\":\"suspend\"}\\n' \"$t\" \"$t\" >> \"$CDO_SLEEP_LOG\"; }\n\
+         case \" $* \" in *' --no-run '*)\n\
+           if [ -n \"$STUB_BUILD_FAIL\" ]; then [ -z \"$STUB_SLEEP_LINE\" ] || sleep_line; echo 'error: could not compile'; exit 101; fi ;; *)\n\
            if [ -n \"$STUB_SUSPEND\" ]; then echo \"$STUB_SUSPEND\" > \"$CDO_HOST_SUSPENDED_FILE\"; fi\n\
-           if [ -n \"$STUB_SLEEP_LINE\" ]; then t=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n\
-             printf '{\"suspended\":\"%s\",\"resumed\":\"%s\",\"seconds\":0,\"kind\":\"suspend\"}\\n' \"$t\" \"$t\" >> \"$CDO_SLEEP_LOG\"\n\
-           fi\n\
+           if [ -n \"$STUB_SLEEP_LINE\" ]; then sleep_line; fi\n\
            if [ -n \"$STUB_FAIL\" ]; then\n\
              echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101\n\
            fi\n\
@@ -706,6 +709,78 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
         "{text}"
     );
 
+    // ⟨TLS-190 r1, Fable⟩ The build phase: a failed build with a suspend line in
+    // its window stops the gate with VOID (66) and the anchored line; the same
+    // failed build with no suspend line is FAIL (1). Planned proof: the build's
+    // `.void` check removed from the build stop -> exit 1 (red).
+    let _ = std::fs::remove_file(&sleep_log);
+    let text = gate(
+        "harness,l4",
+        here,
+        &[
+            ("STUB_BUILD_FAIL", "1"),
+            ("STUB_SLEEP_LINE", "1"),
+            ("CDO_SLEEP_LOG", sleep_log_s.as_str()),
+        ],
+        66,
+    );
+    assert!(
+        text.contains("the build failed in a window a host suspend overlapped")
+            && text.lines().any(|l| l == "cdo-gate: VOID")
+            && !text.contains("cdo-gate: FAIL"),
+        "{text}"
+    );
+    let _ = std::fs::remove_file(&sleep_log);
+    let text = gate(
+        "harness,l4",
+        here,
+        &[
+            ("STUB_BUILD_FAIL", "1"),
+            ("CDO_SLEEP_LOG", sleep_log_s.as_str()),
+        ],
+        1,
+    );
+    assert!(text.contains("cdo-gate: FAIL (the build"), "{text}");
+    assert!(!text.contains("VOID"), "{text}");
+
+    // ⟨TLS-190 r1, Fable⟩ A gate whose ONLY non-passing phase is a VOID speed
+    // phase exits 66 with `cdo-gate: VOID` (the replay of a run folder written by
+    // hand, as the gate stores it). Planned proof: `voided` counted as a failure
+    // in `summarize` -> exit 1 (red).
+    let only_void = tempfile::tempdir().unwrap();
+    let lv = only_void.path();
+    std::fs::write(lv.join("split-impact"), "").unwrap();
+    std::fs::write(lv.join("speed.status"), "66 300\n").unwrap();
+    std::fs::write(
+        lv.join("speed.void"),
+        "VOID: host suspended 9 s (clock: +9 s): nothing is judged; re-run\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lv.join("speed.log"),
+        "  300 cdo-speed: VOID: host suspended 9 s (clock: +9 s): nothing is judged; re-run\n",
+    )
+    .unwrap();
+    for p in [
+        "program_resolve_harness",
+        "lsp",
+        "l4_summary_differential",
+        "lib_cdo",
+        "output_cdo",
+        "output_cdo_impact",
+    ] {
+        std::fs::write(lv.join(format!("{p}.status")), "0 10\n").unwrap();
+        std::fs::write(
+            lv.join(format!("{p}.log")),
+            "    1 test result: ok. 3 passed; 0 failed; 0 ignored\n",
+        )
+        .unwrap();
+    }
+    let (code, text) = replay(lv);
+    assert_eq!(code, Some(66), "{text}");
+    assert!(row(&text, "speed").contains("VOID (66)"), "{text}");
+    assert_eq!(text.lines().last(), Some("cdo-gate: VOID"), "{text}");
+
     // ⟨TLS-190⟩ The speed phase is VOID only on cdo-speed's own anchored line
     // with its exit 66 (a full gate, cdo-speed a stub; lib_cdo fails on the stub
     // cargo's listing, so the gate exits 1 either way: a real failure beats a
@@ -715,12 +790,12 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     // foreign line reads VOID (red).
     std::fs::write(
         scripts.join("cdo-speed"),
-        "#!/bin/sh\ncase \" $* \" in *' --build-only '*) exit 0 ;; esac\neval \"$STUB_SPEED\"\n",
+        "#!/bin/sh\ncase \" $* \" in *' --build-only '*) eval \"${STUB_SPEED_BUILD:-}\"; exit 0 ;; esac\neval \"$STUB_SPEED\"\n",
     )
     .unwrap();
     std::fs::create_dir_all(repo.path().join("src")).unwrap();
     std::fs::write(repo.path().join("src/x.rs"), "").unwrap();
-    let full = |speed: &str| {
+    let full_with = |speed: &str, build: &str| {
         let out = crate::clean_env::command("bash")
             .current_dir(here)
             .arg(scripts.join("cdo-gate"))
@@ -732,6 +807,7 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
             .env("CDO_SLOT_MEM_MIN_GB", "0")
             .env("CDO_SLEEP_LOG", target.path().join("no-sleep.jsonl"))
             .env("STUB_SPEED", speed)
+            .env("STUB_SPEED_BUILD", build)
             .output()
             .expect("spawn bash scripts/cdo-gate");
         (
@@ -743,6 +819,7 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
             ),
         )
     };
+    let full = |speed: &str| full_with(speed, "");
     let (code, text) = full(
         "echo 'cdo-speed: VOID: host suspended 5 s (clock: +5 s): nothing is judged; re-run'; exit 66",
     );
@@ -755,6 +832,23 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     let (code, text) = full("echo 'a test said: cdo-speed: VOID: host suspended 5 s'; exit 66");
     assert_eq!(code, Some(1), "{text}");
     assert!(row(&text, "speed").contains("FAILED (66)"), "{text}");
+
+    // ⟨TLS-190 r1, Fable⟩ The speed BUILD failing in a suspend window: the speed
+    // row is VOID (its build's decision goes along); the same failure with no
+    // suspend line: FAILED (1). (lib_cdo still fails, so only the row is pinned.)
+    // Planned proof: the `.void` copy removed -> the row reads FAILED (1) (red).
+    let no_sleep = target.path().join("no-sleep.jsonl");
+    let _ = std::fs::remove_file(&no_sleep);
+    let (_, text) = full_with(
+        "exit 0",
+        "t=$(date -u +%Y-%m-%dT%H:%M:%SZ); \
+         printf '{\"suspended\":\"%s\",\"resumed\":\"%s\",\"seconds\":0,\"kind\":\"suspend\"}\\n' \"$t\" \"$t\" >> \"$CDO_SLEEP_LOG\"; \
+         echo 'error: could not compile'; exit 1",
+    );
+    let _ = std::fs::remove_file(&no_sleep);
+    assert!(row(&text, "speed").contains("VOID (1)"), "{text}");
+    let (_, text) = full_with("exit 0", "echo 'error: could not compile'; exit 1");
+    assert!(row(&text, "speed").contains("FAILED (1)"), "{text}");
 }
 
 /// TLS-58 review r1: a real `--only harness,l4,lsp,output` run, with a stub
@@ -1541,11 +1635,14 @@ impl Throwaway {
             std::fs::write(t.path(repo).join("a.txt"), "one\n").unwrap();
         }
         std::fs::create_dir_all(t.path("repo/scripts")).unwrap();
-        std::fs::copy(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"),
-            t.path("repo/scripts/cdo-speed"),
-        )
-        .unwrap();
+        // TLS-190: cdo-speed imports the suspend reader from its own folder.
+        for f in ["cdo-speed", "suspend_log.py"] {
+            std::fs::copy(
+                format!("{}/scripts/{f}", env!("CARGO_MANIFEST_DIR")),
+                t.path(&format!("repo/scripts/{f}")),
+            )
+            .unwrap();
+        }
         for repo in ["repo", "grammar"] {
             t.commit(repo);
         }
@@ -2537,6 +2634,8 @@ fn cdo_gate_skips_speed_only_when_no_product_code_changed() {
         "build.rs",
         ".cargo/config.toml",
         "scripts/cdo-speed",
+        // TLS-190: the suspend reader decides cdo-speed's VOID.
+        "scripts/suspend_log.py",
         "README.md",
     ] {
         let mut mixed: Vec<&str> = never.to_vec();

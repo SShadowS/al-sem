@@ -327,7 +327,7 @@ product_paths() {
     while IFS= read -r f; do
         [[ -z "$f" ]] && continue
         case "$f" in
-            scripts/cdo-speed) echo "$f" ;;
+            scripts/cdo-speed | scripts/suspend_log.py) echo "$f" ;; # TLS-190: the speed judge's reader
             tests/* | docs/* | scripts/* | .config/nextest.toml | CHANGELOG.md) ;;
             *) echo "$f" ;;
         esac
@@ -1002,6 +1002,9 @@ if [[ "$speed" -eq 1 ]]; then
         run_phase speed "$(dirname "$0")/cdo-speed" "$ws" --no-build --out "$logs/speed"
     else
         # No timing without both binaries: the phase fails with the build.
+        # ⟨TLS-190⟩ A build that failed in a suspend window is the speed
+        # phase's VOID (its decision goes along, before the status).
+        [[ ! -s "$logs/speed_build.void" ]] || cp "$logs/speed_build.void" "$logs/speed.void"
         echo "1 0" > "$logs/speed.status"
         cp "$logs/speed_build.log" "$logs/speed.log"
     fi

@@ -17,6 +17,9 @@
 //!   empty case (red); the end-side condition dropped -> its "no sign after" case (red);
 //!   the gap check dropped -> its 331 s case (red);
 //! - a bad line skipped (`continue`) -> `an_unreadable_log_is_unknown_never_clear` (red);
+//!   (r1) the `suspended > resumed` check dropped, then `_utc`'s full-format match ->
+//!   its trust cases (red);
+//! - (r1) the gap exemption made `r >= b` alone -> `overlap_is_unknown_...`'s crash case (red);
 //! - a null `suspended` read as no suspend -> `kraken_line_shapes` null case (red); an
 //!   unknown `kind` read as no suspend -> its unknown-kind case (red);
 //! - `--clocks` made to open the log -> `plain_modes_never_open_the_log` hangs on the
@@ -149,6 +152,16 @@ fn overlap_is_unknown_where_the_log_does_not_cover() {
     // A jittered heartbeat (310 s) inside the limit: covered.
     let jitter = [alive("11:00:00"), alive("11:05:10"), alive("11:10:00")].concat();
     assert_eq!(overlap(&jitter, "11:06:00", "11:07:00").0, Some(0));
+    // TLS-190 r1 (Fable): a suspend only excuses the part of a gap it covers.
+    // The writer's last sign 11:00, then nothing until a suspend 11:30..12:00:
+    // 11:00..11:30 is a hole (a crash, not a sleep), so a window in it is
+    // unknown, never clear.
+    let crash = [
+        alive("11:00:00"),
+        suspend(Some("11:30:00"), "12:00:00", "suspend"),
+    ]
+    .concat();
+    unknown(&crash, "11:10:00", "11:12:00");
 }
 
 #[test]
@@ -169,6 +182,25 @@ fn an_unreadable_log_is_unknown_never_clear() {
     ]
     .concat();
     assert_eq!(overlap(&neither, "10:01:00", "10:02:00").0, Some(1));
+    // TLS-190 r1 (Fable): lines that cannot be trusted read as unparsable, not
+    // as no suspend: `suspended` after `resumed` (a writer bug: a negative
+    // interval, which would clear a window between the two), and a date with
+    // no time, or no seconds (it would read as midnight).
+    for bad in [
+        suspend(Some("10:20:00"), "10:10:00", "suspend"),
+        "{\"alive\":\"2026-12-01Z\"}\n".to_string(),
+        "{\"alive\":\"2026-12-01T10:03Z\"}\n".to_string(),
+    ] {
+        // Heartbeats every 5 min: without the rule the window reads clear.
+        let beats: String = ["10:00", "10:05", "10:10", "10:15", "10:20", "10:25"]
+            .iter()
+            .map(|t| alive(&format!("{t}:00")))
+            .collect();
+        let log = beats + &bad;
+        let (code, out) = overlap(&log, "10:12:00", "10:13:00");
+        assert_eq!(code, Some(1), "{bad}: {out}");
+        assert!(out.starts_with("unknown: unparsable: "), "{bad}: {out}");
+    }
     // A missing log and no clock: unknown.
     let dir = tempfile::tempdir().unwrap();
     let (code, out) = hs(

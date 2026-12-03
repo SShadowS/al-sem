@@ -320,6 +320,9 @@ class Stalls:
 # The per-call readings stay for the `where` text.
 SUSPEND_MIN_S = 1
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# No __pycache__ beside it: cdo-speed keys its binary cache on a clean tree, and a
+# checkout whose .gitignore does not cover the folder would then never be clean.
+sys.dont_write_bytecode = True
 import suspend_log  # noqa: E402  (scripts/, beside this file)
 
 

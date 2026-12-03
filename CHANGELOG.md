@@ -257,7 +257,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     The last case departs from revert-on-FAIL on purpose (orchestrator's decision, flagged for
     the owner).
   - Discrimination proofs (2026-12-02; each break made with Edit, the narrowest test run, red,
-    reverted, green; all 59 touched Rust tests and the agentflow suite green after):
+    reverted, green; all 59 touched Rust tests and the agentflow suite green after; NOT the
+    whole task gate, which missed the two red tests review r1 found, below):
     - reader (`suspend_log::`): no log hits -> `a_suspend_inside_the_window_is_void` red; the
       `resumed >= start - PAD` term dropped, then the `suspended <= end + PAD` term ->
       `suspends_outside_the_window_are_clear` red each time; `>` for `>=`, then PAD 0 ->
@@ -275,9 +276,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       failed, a bare 66 trusted, the window taken just before the binary -> red each time (the
       pass, foreign-66 and calm-wait cases).
     - `ci-steps all` (`ci_steps_all_runs_and_judges_the_agentflow_suite`): every failed step
-      FAILED (no VOID), the VOID exit taken beside a real failure -> red each time; the build's
-      window taken after its join -> red too, at the first VOID case (the stub's numbered
-      windows all shift, so the build case itself is not what fails).
+      FAILED (no VOID), the VOID exit taken beside a real failure -> red each time. The third
+      proof as first run ADDED a second window start after the join instead of moving the
+      first one there: every later token shifted and the first VOID case went red (`code ==
+      66` for `VOID_WINDOWS=8`). That was not the planned break (review r1, Fable); the
+      planned one, the build's only window start moved after its join, is PENDING a re-run.
     - cdo-gate (`cdo_gate_only_pass_records_the_tree_it_ran_on`): `phase_void` empty -> the
       VOID run exits 1, red; the summary ignoring `.void` -> red at the same live run (the
       summary decides the gate's exit too, so the replay is not reached); a presubmit record on
@@ -297,6 +300,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       VOID-then-FAIL test red; any 66 taken as VOID -> the four foreign-66 cases, the
       `gate_void` unit test and two `run` cases red; `cmd_run`'s VOID branch removed ->
       `test_run_reports_a_void_gate[...-void]` red.
+  - Review r1 (Fable, NOT READY): cdo-speed imports the reader at load, and the `Throwaway`
+    harness copied cdo-speed alone, so `speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar`
+    and `speed_warm_seeds_a_commit_from_its_trees_gate_binary` stopped on `ModuleNotFoundError`;
+    it copies `suspend_log.py` now (so does the ci-steps symlink folder in `cdo_slot.rs`). With
+    the copy alone both still failed: the import wrote `scripts/__pycache__/` into the
+    throwaway repo, which has no `.gitignore`, so its tree was never clean ("a clean tree
+    keeps"). cdo-speed now sets `sys.dont_write_bytecode` before the import (a real checkout
+    whose ignore rules miss the folder would hit the same); with it both pass, without it both
+    are red.
+    Also: a speed BUILD that fails in a suspend window makes the speed phase VOID (its
+    `.void` goes along); `scripts/suspend_log.py` is a product path for the speed check (a
+    change to the reader alone no longer skips it); a suspend line whose `suspended` is after
+    its `resumed`, and a time that is not the full `YYYY-MM-DDTHH:MM:SSZ` (a date alone read
+    as midnight), are unparsable (unknown). New cases: the gap exemption's
+    `suspended <= last sign + 330 s` term (a crash gap ended by a later suspend stays
+    unknown), cdo-gate's build-phase VOID (66) against its FAIL (1), and a gate whose only
+    non-passing phase is a VOID speed phase (66).
+    Proofs (2026-12-02, as above): the `suspended > resumed` check dropped -> red at the
+    negative-interval case; `_utc` back to "ends with Z" -> red at the date-only case; the gap
+    exemption reduced to `resumed >= b` -> red at the crash case (11:10-11:12); cdo-gate's
+    build `.void` check removed -> red (the build-VOID run exits 1, not 66); VOID counted as a
+    failure in `summarize` -> red, but at the earlier live phase-VOID run (1, not 66): the same
+    guard decides both, so the only-VOID-speed replay is not reached.
 
 ### Changed
 

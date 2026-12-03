@@ -32,6 +32,7 @@ seconds (fractions kept) instead of the clocks.
 """
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -41,6 +42,7 @@ PAD_S = 2
 GAP_MAX_S = 330  # the heartbeat's 300 s plus 30 s for its timer's jitter
 CLOCK_RISE_NS = 10**9
 VOID_EXIT = 66
+UTC_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z")
 
 
 def log_path():
@@ -62,9 +64,10 @@ def clock_ns():
 
 
 def _utc(s):
-    """An epoch second from `YYYY-MM-DDTHH:MM:SSZ`; ValueError on anything else."""
-    if not isinstance(s, str) or not s.endswith("Z"):
-        raise ValueError(f"not a UTC time with Z: {s!r}")
+    """An epoch second from `YYYY-MM-DDTHH:MM:SS[.f]Z`; ValueError on anything
+    else (a date alone would read as midnight)."""
+    if not isinstance(s, str) or not UTC_TIME.fullmatch(s):
+        raise ValueError(f"not a UTC time YYYY-MM-DDTHH:MM:SSZ: {s!r}")
     return datetime.fromisoformat(s[:-1]).replace(tzinfo=timezone.utc).timestamp()
 
 
@@ -93,6 +96,9 @@ def read_log(path=None):
             if "resumed" in d:
                 r = _utc(d["resumed"])
                 s = None if d.get("suspended") is None else _utc(d["suspended"])
+                if s is not None and s > r:
+                    # A writer bug (mixed time zones?): an interval that cannot be trusted.
+                    raise ValueError("`suspended` is after `resumed`")
                 kind = d.get("kind")
                 suspends.append([s, r, kind if isinstance(kind, str) else "no kind"])
                 signs.append(r)
