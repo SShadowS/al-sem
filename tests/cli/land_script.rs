@@ -17,7 +17,8 @@ struct Repo {
 }
 
 /// Whatever CDO slot holder a test leaves in its slot folder (a failing test,
-/// a mutation run) ends with it.
+/// a mutation run) ends with it, and every other process naming that slot
+/// folder (TLS-178: a keeper, a stub's poller; three sweeps, as `Slot`'s).
 impl Drop for Repo {
     fn drop(&mut self) {
         let holder = std::fs::read_to_string(self.root.join("slot/status"))
@@ -31,6 +32,7 @@ impl Drop for Repo {
             // SAFETY: SIGKILL to the holder this test's slot started.
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
+        crate::cdo_slot::teardown_slot(&self.root.join("slot"));
     }
 }
 
@@ -97,7 +99,13 @@ impl Repo {
     ) -> std::process::Command {
         let mut cmd = std::process::Command::new("bash");
         cmd.arg(script).arg("--worktree").arg(&self.gate).args(args);
-        clean_env(&mut cmd)
+        clean_env(&mut cmd);
+        // ⟨TLS-178⟩ land refuses every declared test hook, cdo-slot's keeper
+        // hook (set by clean_env) included; its own keepers are bound to it
+        // (`--bind "$$"`), so they end with it. Removed before the caller's
+        // `env`, so a test can still pass the hook to see land refuse it.
+        crate::cdo_slot::owned(&mut cmd)
+            .env_remove("CDO_SLOT_TEST_KEEPER_OWNER")
             // Stub scripts: a HOME of its own (TLS-115).
             .env("HOME", &self.root)
             .env("LAND_LOGS", self.root.join("logs"))
@@ -121,7 +129,8 @@ impl Repo {
         let mut cmd = std::process::Command::new("bash");
         cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-slot"))
             .args(args);
-        let out = clean_env(&mut cmd)
+        clean_env(&mut cmd);
+        let out = crate::cdo_slot::owned(&mut cmd)
             .env("CDO_SLOT_DIR", self.root.join("slot"))
             .env("CDO_SLOT_MEM_MIN_GB", "0")
             .env("CLAUDE_CODE_SESSION_ID", session)
@@ -832,8 +841,7 @@ fn land_pushes_only_the_tree_its_gates_saw() {
         }
     }
     let anchor = Owned(
-        std::process::Command::new("sleep")
-            .arg("600")
+        crate::cdo_slot::owned(std::process::Command::new("sleep").arg("600"))
             .spawn()
             .unwrap(),
     );
@@ -961,7 +969,7 @@ fn land_needs_the_slot_to_itself_and_waits_only_for_memory() {
     }
     use std::os::unix::process::CommandExt;
     let gate = Group(
-        crate::clean_env::command("bash")
+        crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
             .arg(fake.join("cdo-gate"))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -1209,6 +1217,10 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
         ("CDO_SPEED_INSTR_ATTACH_S", "1"),
         ("CDO_SPEED_INSTR_STOP_S", "1"),
         ("CDO_AWAKE_TEST_CLOCK_FILE", "/tmp/x"),
+        // TLS-178: cdo-slot's keeper hook. clean_env sets it and land_cmd
+        // removes it before this list, so only this case passes it. Proof
+        // (planned): drop land_cmd's env_remove -> every `r.land` test exits 2.
+        ("CDO_SLOT_TEST_KEEPER_OWNER", "1.1"),
     ] {
         let (code, text) = r.land(&["tools/tls-58-x"], &[env]);
         assert_eq!(code, Some(2), "{env:?}: {text}");
@@ -1366,7 +1378,8 @@ fn merge_and_push_lands_only_what_the_gates_saw() {
         ))
         .arg(branch)
         .current_dir(&r.main);
-        let out = clean_env(&mut cmd)
+        clean_env(&mut cmd);
+        let out = crate::cdo_slot::owned(&mut cmd)
             .env("STUB_LOG", r.root.join("calls"))
             .env("TMPDIR", &tmp)
             .env("MERGE_EXPECT_MASTER", master)
@@ -1659,5 +1672,27 @@ fn land_checks_the_pre_submit_cdo_record() {
         text.contains("WARNING: 'tools/tls-62-cargo'")
             && !text.contains("WARNING: 'tools/tls-61-src'"),
         "{text}"
+    );
+}
+
+/// ⟨TLS-178⟩ The command `land` runs carries no keeper hook
+/// (`CDO_SLOT_TEST_KEEPER_OWNER`, which `clean_env` sets for every other
+/// script): land refuses every declared test hook, so a land test given it
+/// would only test the refusal. The refusal itself stays pinned by
+/// `land_no_speed_takes_a_reason_and_passes_the_flag`'s hook list.
+///
+/// Mutation (planned): `land_cmd`'s `env_remove` dropped -> the hook is set
+/// here (red), and every `r.land` test exits 2; restored, green.
+#[test]
+fn land_cmd_carries_no_keeper_hook() {
+    let r = repo();
+    let cmd = r.land_cmd(Path::new(LAND), &[], &[]);
+    let set: Vec<_> = cmd
+        .get_envs()
+        .filter(|(k, v)| k.to_str() == Some("CDO_SLOT_TEST_KEEPER_OWNER") && v.is_some())
+        .collect();
+    assert!(
+        set.is_empty(),
+        "land's command carries the keeper hook: {set:?}"
     );
 }

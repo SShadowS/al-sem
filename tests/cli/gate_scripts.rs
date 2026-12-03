@@ -108,7 +108,7 @@ fn speed_gate_times_nothing_beside_a_build() {
             .spawn()
             .unwrap(),
     );
-    let held = crate::clean_env::command("bash")
+    let held = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
         .args([slot, "acquire", "gate", "test hold", "--bind"])
         .arg(holder.0.id().to_string())
         .env("CDO_SLOT_DIR", out.path().join("slot"))
@@ -116,7 +116,7 @@ fn speed_gate_times_nothing_beside_a_build() {
         .env("CDO_SLOT_TOKEN", "tok-speed")
         .output()
         .unwrap();
-    let run = crate::clean_env::command("python3")
+    let run = crate::cdo_slot::owned(&mut crate::clean_env::command("python3"))
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .arg(ws.path())
         .args(["--base-exe", exe, "--head-exe", exe, "--out"])
@@ -503,7 +503,7 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let out = cmd
+        let out = crate::cdo_slot::owned(&mut cmd)
             .current_dir(cwd)
             .arg(scripts.join("cdo-gate"))
             .args(["--only", only])
@@ -913,7 +913,7 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
         stub.path().display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let out = crate::clean_env::command("bash")
+    let out = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
         .args(["--only", "harness,l4,lsp,output"])
         .arg(ws.path())
@@ -1491,7 +1491,7 @@ fn cdo_gate_stops_at_once_on_term_during_its_build() {
         std::env::var("PATH").unwrap_or_default()
     );
     use std::os::unix::process::CommandExt;
-    let mut gate = crate::clean_env::command("bash")
+    let mut gate = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
         .arg("--no-speed")
         .arg(ws.path())
@@ -6497,7 +6497,7 @@ fn host_suspend_reading_and_slot_status() {
             .unwrap(),
     );
     let cmd = |args: &[&str]| {
-        crate::clean_env::command("bash")
+        crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
             .arg(slot)
             .args(args)
             .env("CDO_SLOT_DIR", dir.path().join("slot"))
@@ -8270,6 +8270,8 @@ fn scripts_see_none_of_the_callers_environment() {
         .env("CDO_SLOT_OWNER", "leaked")
         .env("CDO_GATE_LANE2_CPUS", "99")
         .env("BASH_ENV", &bash_env)
+        // TLS-178: the caller's value never reaches a script; the child's own does.
+        .env("CDO_SLOT_TEST_KEEPER_OWNER", "1.1")
         .output()
         .expect("spawn the test binary");
     let text = format!(
@@ -8398,6 +8400,28 @@ fn env_probe_child() {
         !marker.exists(),
         "a script's bash read the caller's BASH_ENV: {:?}",
         std::fs::read_to_string(&marker)
+    );
+
+    // ⟨TLS-178⟩ cdo-slot's keeper hook: exactly this probing process's
+    // `<pid>.<start>` (read here from /proc, not through clean_env's helper),
+    // never the caller's `1.1`.
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let start = stat
+        .rsplit_once(") ")
+        .unwrap()
+        .1
+        .split(' ')
+        .nth(19)
+        .unwrap();
+    let want = format!("{}.{start}", std::process::id());
+    let seen = crate::clean_env::command("bash")
+        .args(["-c", "printf %s \"${CDO_SLOT_TEST_KEEPER_OWNER-unset}\""])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&seen.stdout),
+        want,
+        "the keeper hook a script sees"
     );
     println!("env probe: ran");
 }
@@ -8571,7 +8595,7 @@ fn run_pre_commit(repo_name: &str, real_check_goldens: bool, stage: impl FnOnce(
         bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let out = crate::clean_env::command("bash")
+    let out = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
         .arg(manifest.join("scripts/git-hooks/pre-commit"))
         .current_dir(&repo)
         .env("HOME", dir.path())

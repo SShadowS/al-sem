@@ -231,6 +231,14 @@ impl Ba {
                     std::env::var("PATH").unwrap_or_default()
                 ),
             );
+        // ⟨TLS-178⟩ Marked for the sentinel, and its keepers end with this test
+        // process (cdo-slot's keeper hook, which clean_env would set).
+        crate::cdo_slot::owned(&mut cmd);
+        #[cfg(target_os = "linux")]
+        cmd.env(
+            "CDO_SLOT_TEST_KEEPER_OWNER",
+            crate::clean_env::test_process_mark(),
+        );
         for (k, v) in extra {
             cmd.env(k, v);
         }
@@ -594,12 +602,14 @@ fn before_after_refuses_what_it_cannot_compare() {
     // Another run holding the same --out (review r2, sol).
     std::fs::create_dir_all(t.path("out")).unwrap();
     // `-o`: only flock holds the lock (not its sleep), so killing it frees the lock.
-    let mut holder = std::process::Command::new("flock")
-        .arg("-o")
-        .arg(t.path("out/.before-after.lock"))
-        .args(["sleep", "60"])
-        .spawn()
-        .unwrap();
+    let mut holder = crate::cdo_slot::owned(
+        std::process::Command::new("flock")
+            .arg("-o")
+            .arg(t.path("out/.before-after.lock"))
+            .args(["sleep", "60"]),
+    )
+    .spawn()
+    .unwrap();
     let start = std::time::Instant::now();
     let mut code_text = (None, String::new());
     while start.elapsed() < std::time::Duration::from_secs(10) {
@@ -983,12 +993,12 @@ struct Hold(std::process::Child);
 
 impl Hold {
     fn new(t: &Ba, token: &str) -> Hold {
-        let sleeper = std::process::Command::new("sleep")
-            .arg("120")
+        let sleeper = crate::cdo_slot::owned(std::process::Command::new("sleep").arg("120"))
             .spawn()
             .unwrap();
         let mut cmd = crate::clean_env::command("bash");
-        cmd.arg(t.path("repo/scripts/cdo-slot"))
+        crate::cdo_slot::owned(&mut cmd)
+            .arg(t.path("repo/scripts/cdo-slot"))
             .args(["acquire", "other", "test hold", "--bind"])
             .arg(sleeper.id().to_string())
             .env("CDO_SLOT_DIR", t.path("slot"))

@@ -222,6 +222,24 @@ fn kill_users(dir: &std::path::Path) -> Vec<u32> {
     kill_with_env(&format!("CDO_SLOT_DIR={}", dir.display()))
 }
 
+/// ⟨TLS-178⟩ A test's teardown of slot folder `dir`: [`kill_users`] three
+/// times, 200 ms apart (the sentinel's rule: a keeper or its `$(...)` subshell
+/// forked between a sweep's listing and its kill survives that sweep). Names
+/// what it killed on stderr. Not an assertion: a hold never released is
+/// normal in many tests, so there is no list of illegal leftovers; it makes
+/// sure a poller (or a keeper inside its 2 s hook window) does not outlive
+/// the test.
+pub(crate) fn teardown_slot(dir: &std::path::Path) {
+    let mut killed = kill_users(dir);
+    for _ in 0..2 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        killed.extend(kill_users(dir));
+    }
+    if !killed.is_empty() {
+        eprintln!("cdo_slot teardown: killed {killed:?}");
+    }
+}
+
 /// ⟨TLS-135 review r18, sol⟩ [`kill_with_env`] kills a process carrying the
 /// exact `NAME=value`, and none that carries another value of it or none.
 /// The verify-before-signal ORDER (a PID reused between the read and the
@@ -458,7 +476,7 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        kill_users(&self.dir());
+        teardown_slot(&self.dir());
     }
 }
 
@@ -761,6 +779,289 @@ fn killed_test_leaves_no_process_behind() {
         marked(&mark).is_empty()
     });
     let _ = std::fs::remove_dir_all(slot_tmp);
+}
+
+/// The live PIDs (zombies excluded) whose environment names `dir` as
+/// CDO_SLOT_DIR: keepers, waiters, pollers, stand-ins.
+fn users(dir: &std::path::Path) -> Vec<u32> {
+    let want = format!("CDO_SLOT_DIR={}", dir.display());
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+        .filter(|p| {
+            live_start_of(*p).is_some()
+                && std::fs::read(format!("/proc/{p}/environ"))
+                    .unwrap_or_default()
+                    .split(|b| *b == 0)
+                    .any(|v| v == want.as_bytes())
+        })
+        .collect()
+}
+
+/// ⟨TLS-178⟩ A keeper ends when its test process ends (cdo-slot's keeper hook
+/// `CDO_SLOT_TEST_KEEPER_OWNER`, `knap`), in every wait it has. The owner is a
+/// stand-in, named by assignment (its own `<pid>.<start>`, not this test
+/// process's, so no sentinel and no Drop is what ends the keepers): a bounded
+/// poller naming slot `s`, so the count of `s`'s processes counts a poller too.
+/// Slot `s` gets an unbound hold (the keeper's endless branch: no bind, no
+/// Claude PID); slot `g` a keeper held in its go wait (the acquire paused
+/// before its go: CDO_SLOT_TEST_PAUSE_HOLDGO_S). Before: all alive. The
+/// stand-in killed: every keeper ends, and once the paused acquire is gone,
+/// nothing names either slot. The `until` budget is an observation limit, not
+/// a correctness window (a keeper notices within one 2 s nap). The start-time
+/// comparison (a reused PID keeps no keeper) cannot be forced by a test: no
+/// proof is claimed for it.
+///
+/// Mutations (planned, TLS-178; to run after the build freeze): `knap` made
+/// `nap "$1"` with the hook set -> the endless keeper stays ("never: both
+/// keepers ended", red); only the go wait's `knap 0.2` back to `nap 0.2` ->
+/// the go-waiting keeper stays (red). Each restored, green.
+#[test]
+fn a_keeper_ends_when_its_test_owner_ends() {
+    let s = Slot::new();
+    let g = Slot::new();
+    let never = s.0.path().join("never");
+    let mut owner = Reap(
+        scrubbed(std::process::Command::new("bash"))
+            .args(["-c", &wait_for(&never.display().to_string())])
+            .env("CDO_SLOT_DIR", s.dir())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let start = live_start_of(owner.id()).expect("the stand-in owner runs");
+    let mark = format!("{}.{start}", owner.id());
+    let hook = ("CDO_SLOT_TEST_KEEPER_OWNER", mark.as_str());
+    let (code, text) = s.run("A", &["acquire", "t178", "endless"], &[hook]);
+    assert_eq!(code, Some(0), "{text}");
+    let paused = g.bg(
+        "B",
+        &["acquire", "t178", "go wait"],
+        &[hook, ("CDO_SLOT_TEST_PAUSE_HOLDGO_S", "60")],
+    );
+    g.wait_paused();
+    let hold = b"_keep\0hold\0";
+    assert_eq!(
+        keepers(&s, hold).len(),
+        1,
+        "precondition: the endless keeper"
+    );
+    assert_eq!(
+        keepers(&g, hold).len(),
+        1,
+        "precondition: the go-waiting keeper"
+    );
+    assert!(
+        users(&s.dir()).contains(&owner.id()),
+        "precondition: the poller is counted: {:?}",
+        users(&s.dir())
+    );
+    owner.0.kill().unwrap();
+    owner.0.wait().unwrap();
+    until("both keepers ended with their owner", &|| {
+        keepers(&s, hold).is_empty() && keepers(&g, hold).is_empty()
+    });
+    // The paused acquire is the test's own, not a keeper: it ends here.
+    drop(paused);
+    assert_eq!(users(&s.dir()), Vec::<u32>::new(), "left on slot s");
+    assert_eq!(users(&g.dir()), Vec::<u32>::new(), "left on slot g");
+}
+
+/// ⟨TLS-178⟩ The use of the keeper hook, not only the hook: an acquire started
+/// the way every slot test starts one (`Slot::cmd`, through
+/// `crate::clean_env`) gives its keeper `CDO_SLOT_TEST_KEEPER_OWNER` = this
+/// test process's `<pid>.<start>` (read by [`owner_mark`], not by clean_env's
+/// own helper). land's command must not carry it: `land_script`'s
+/// `land_cmd_carries_no_keeper_hook`.
+///
+/// Mutation (planned, TLS-178): the hook's `.env` line in `clean_env()`
+/// deleted -> the keeper's environment lacks it (red); restored, green.
+#[cfg(target_os = "linux")]
+#[test]
+fn clean_env_sets_the_keeper_hook() {
+    let s = Slot::new();
+    let (code, text) = s.run("A", &["acquire", "t178", "unbound"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let k = keepers(&s, b"_keep\0hold\0");
+    assert_eq!(k.len(), 1, "precondition: one keeper");
+    let env = std::fs::read(format!("/proc/{}/environ", k[0])).unwrap();
+    let want = format!("CDO_SLOT_TEST_KEEPER_OWNER={}", owner_mark());
+    assert!(
+        env.split(|b| *b == 0).any(|v| v == want.as_bytes()),
+        "the keeper's environment lacks {want}"
+    );
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+}
+
+/// The child half of [`teardown_kills_a_poller_the_first_sweep_missed`] (run
+/// only by it): a slot with a bounded poller that carries no sentinel mark
+/// (only the slot's teardown reaches it), its slot folder written to
+/// `TLS178_TEARDOWN_OUT`; then it returns normally, so `Slot`'s Drop runs.
+#[test]
+#[ignore = "run by teardown_kills_a_poller_the_first_sweep_missed"]
+fn teardown_child() {
+    let Ok(out) = std::env::var("TLS178_TEARDOWN_OUT") else {
+        return;
+    };
+    let s = Slot::new();
+    let never = s.0.path().join("never");
+    // A plain Child: its drop kills nothing. Unmarked: clean_env, not owned().
+    let poller = crate::clean_env::command("bash")
+        .args(["-c", &wait_for(&never.display().to_string())])
+        .env("CDO_SLOT_DIR", s.dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the poller runs", &|| {
+        users(&s.dir()).contains(&poller.id())
+    });
+    std::fs::write(&out, format!("{}\n", s.dir().display())).unwrap();
+}
+
+/// ⟨TLS-178⟩ A poller a test leaves (alive up to 300 s, so a missing teardown
+/// is red whatever the load) does not outlive the test that returns normally:
+/// `Slot`'s Drop sweeps its folder three times, 200 ms apart (a `sleep` the
+/// poller forked between a sweep's listing and its kill is caught by the next
+/// one). One look after the child test ended, no polling: its Drop has run.
+/// A keeper is not the subject: the keeper hook ends one within 2 s anyway,
+/// which would make a keeper-based proof depend on timing.
+///
+/// Mutation (planned, TLS-178): `Slot::drop` without `teardown_slot` -> the
+/// poller outlives the child (red); restored, green.
+#[test]
+fn teardown_kills_a_poller_the_first_sweep_missed() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("child");
+    let status = scrubbed(std::process::Command::new(std::env::current_exe().unwrap()))
+        .args([
+            "cdo_slot::teardown_child",
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env("TLS178_TEARDOWN_OUT", &out)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "the child test: {status:?}");
+    let slot = std::path::PathBuf::from(std::fs::read_to_string(&out).unwrap().trim_end());
+    let left = users(&slot);
+    // A red run leaves nothing either.
+    kill_users(&slot);
+    assert!(
+        left.is_empty(),
+        "the child's poller outlived its test: {left:?}"
+    );
+}
+
+/// The sentinel-free owners a slot-test spawn may name (TLS-178): through one
+/// of these it is cleaned up when its test ends.
+const SPAWN_OWNERS: [&str; 5] = [
+    "owned(",
+    "private_slot(",
+    "scrubbed(",
+    "clean_env",
+    "Slot::",
+];
+
+/// `src` without its full-line `//` comments.
+fn code_only(src: &str) -> Vec<&str> {
+    src.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect()
+}
+
+/// ⟨TLS-178⟩ The `fn`s of `src` (each from its `fn` to the next) that set
+/// `CDO_SLOT_DIR` on a command and name none of [`SPAWN_OWNERS`].
+fn unowned_slot_spawns(src: &str) -> Vec<String> {
+    let code = code_only(src).join("\n");
+    let b = code.as_bytes();
+    let starts: Vec<usize> = code
+        .match_indices("fn ")
+        .map(|(i, _)| i)
+        .filter(|&i| i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+        .collect();
+    let mut bad = Vec::new();
+    for (n, &i) in starts.iter().enumerate() {
+        let body = &code[i..starts.get(n + 1).copied().unwrap_or(code.len())];
+        if body.contains(".env(\"CDO_SLOT_DIR\"") && !SPAWN_OWNERS.iter().any(|o| body.contains(o))
+        {
+            let name: String = body[3..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            bad.push(name);
+        }
+    }
+    bad
+}
+
+/// ⟨TLS-178⟩ The lines of `src` with a shell poll (`until ...; do`, `while :`,
+/// `while true`) that nothing bounds (no `timeout `, no counter: `-lt `,
+/// `n + 1`).
+fn unbounded_shell_polls(src: &str) -> Vec<String> {
+    code_only(src)
+        .into_iter()
+        .filter(|l| {
+            l.contains("; do")
+                && (l.contains("until ") || l.contains("while :") || l.contains("while true"))
+        })
+        .filter(|l| !["timeout ", "-lt ", "n + 1"].iter().any(|b| l.contains(b)))
+        .map(|l| l.trim().to_string())
+        .collect()
+}
+
+/// ⟨TLS-178⟩ Source tripwires over the four slot test files (other `cli` files
+/// hold AL fixtures with `until ...` loops): (a) every `fn` that sets
+/// `CDO_SLOT_DIR` on a spawn names an owner ([`SPAWN_OWNERS`]); (b) no shell
+/// poll is unbounded (the leaked `on/end` pollers of 2026-11-27/28 were). Text,
+/// not behaviour: [`a_keeper_ends_when_its_test_owner_ends`] and
+/// [`teardown_kills_a_poller_the_first_sweep_missed`] are the behavioural
+/// guards. Each check is first shown to tell a good snippet from a bad one.
+/// (The snippets are written so this file's own text matches neither check.)
+///
+/// Mutations (planned, TLS-178): `stand_in`'s `scrubbed(...)` made a plain
+/// `std::process::Command::new(program)` -> (a) names `stand_in` (red); the
+/// probe test's `wait_for(...)` back to `until [ -e '...' ]; do sleep 0.05;
+/// done` -> (b) names that line (red). Each restored, green.
+#[test]
+fn slot_tests_own_their_spawns_and_bound_their_polls() {
+    let bad = "fn bad(d: &Path) {\n    // owned( only in a comment\n    \
+               Command::new(\"bash\").env(\"CDO_SLOT_DIR\", d).spawn();\n}\n";
+    let good = "fn good(d: &Path) {\n    \
+                owned(&mut Command::new(\"bash\")).env(\"CDO_SLOT_DIR\", d).spawn();\n}\n";
+    assert_eq!(unowned_slot_spawns(bad), ["bad"]);
+    assert!(unowned_slot_spawns(good).is_empty());
+    let bad = concat!("bash -c 'un", "til [ -e f ]; do sleep 0.05; done'");
+    let good = concat!(
+        "timeout 300 bash -c 'un",
+        "til [ -e f ]; do sleep 0.05; done'"
+    );
+    assert_eq!(unbounded_shell_polls(bad).len(), 1);
+    assert!(unbounded_shell_polls(good).is_empty());
+    let bad = concat!("while", " :; do sleep 1; done");
+    assert_eq!(unbounded_shell_polls(bad).len(), 1);
+
+    for f in ["cdo_slot", "land_script", "before_after", "gate_scripts"] {
+        let path = format!("{}/tests/cli/{f}.rs", env!("CARGO_MANIFEST_DIR"));
+        let src = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            unowned_slot_spawns(&src),
+            Vec::<String>::new(),
+            "{f}.rs: a fn sets CDO_SLOT_DIR on a spawn that no owner covers"
+        );
+        assert_eq!(
+            unbounded_shell_polls(&src),
+            Vec::<String>::new(),
+            "{f}.rs: an unbounded shell poll"
+        );
+    }
 }
 
 /// One holder at a time. A takes the slot; A again is "already yours" (exit 4);
@@ -1543,7 +1844,8 @@ fn cdo_slot_a_probe_never_reads_another_probe_as_a_timing() {
     let queue = s.dir().join("probe.lock");
     let lock = s.dir().join("timed.lock");
     let release = s.0.path().join("release");
-    let wait = format!("until [ -e '{}' ]; do sleep 0.05; done", release.display());
+    // Bounded (TLS-178): a poller never outlives its test.
+    let wait = wait_for(&release.display().to_string());
     let slow = stand_in(
         &s,
         "flock",
@@ -2551,7 +2853,7 @@ fn cdo_slot_decides_from_locks_alone() {
     // taker's end and the check below take on a loaded host (it was 4 s).
     let inner = format!(
         "bash {SLOT} run lane sharer --timed -- sleep 20 >/dev/null 2>&1 & \
-         until bash {SLOT} probe | grep -q timed=1; do sleep 0.1; done"
+         timeout 300 bash -c 'until bash {SLOT} probe | grep -q timed=1; do sleep 0.1; done'"
     );
     let (code, text) = s.run(
         "A",
