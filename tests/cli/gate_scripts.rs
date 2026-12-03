@@ -6124,7 +6124,9 @@ fn speed_a_rounds_cpu_is_judged_times_its_clock() {
     const FIVE: &[&str] = &["--rounds", "5", "--max-rounds", "5"];
     const TWO: &[&str] = &["--rounds", "2", "--max-rounds", "3"];
     const SANITY: &str = "1.2099:1.0656,1.1233:1.0861,0.7244:0.9820,0.8960:0.9637,1.5898:1.0834";
-    let cases: [(&[&str], &[(&str, &str)]); 6] = [
+    // (the extra arguments, the stub's environment)
+    type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+    let cases: [Case; 6] = [
         (FIVE, &[("STUB_ROUND_HEAD", SANITY)]),
         (
             TWO,
@@ -6206,10 +6208,10 @@ fn speed_a_rounds_cpu_is_judged_times_its_clock() {
     }
 
     let (code, text) = &results[4];
-    if !(*code == Some(0)
-        && !text.contains("one more round")
-        && !text.contains("round 3:")
-        && speed_verdict(text).contains("round-total: CPU x1.22 judged as CPU x clock x1.12"))
+    let extra_round = text.contains("one more round") || text.contains("round 3:");
+    if extra_round
+        || *code != Some(0)
+        || !speed_verdict(text).contains("round-total: CPU x1.22 judged as CPU x clock x1.12")
     {
         wrong.push(format!(
             "5 CPU across the limit but CPU x clock steady: an extra round, or not a PASS: {text}"
