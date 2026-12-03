@@ -705,14 +705,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a member call inside `with` in a codeunit (`with L do IsolatedStorage.Get(…)`, where `L` may have a field
     of that name): undecided and marked, as it already was in tables, pages and reports;
   - a page or report variable that takes the keyword's name (`Page: Page X; Page.RunModal()`) still opens a
-    window, read by its declared type (`reaches-ui` yes, and `commit-between` labels its run);
+    window, read by its declared type (`reaches-ui` yes, and `commit-between` labels its run). The
+    window label's arm for a declared object run was deleted: the call-site walker never builds one (it makes a
+    declared keyword run a member call, which a test pins), so the arm could not run and no test could fail;
   - `prove … commit-between` reads "unknown" when the routine that holds A and B is itself marked;
   - a filtered `prove` (`--site`, `--op`, `--match`) answers "yes" only when the root's cone holds no marked
     routine, as a witness with cut paths is admitted; otherwise "unknown", blocked `binding-undecided`.
 - **`alsem analyze` lists the marked routines** in one `coverage` diagnostic (by stable routine id), and a
   finding's evidence note names its marked routine by its stable id. `prove` and `digest`, which run the same
-  analysis, carry the same diagnostic in their JSON `diagnostics`: it lists the workspace's marked routines, not
-  only those the answer reached (the answer's own payload names its marks).
+  analysis, carry the same diagnostic in their JSON `diagnostics`: it counts the workspace's marked routines, not
+  only those the answer reached (the answer's own payload names its marks). The diagnostic gives the whole count
+  (each stable id once) but names only the first 20 ids, sorted, then "and K more", so its size stays bounded in
+  every answer, an MCP answer included.
 - **Cost.** The checks run only for the listed bare names and member pairs, with the existing index reads. Every
   resolved file now keeps its bindings entry, so "no entry" still means "no resolution".
 - **What moved in the test fixtures, and why** (each line checked before the goldens were regenerated):

@@ -1300,9 +1300,11 @@ fn window_kind(w: &Walk<'_, '_>, rec: &TerminalRecord<'_>) -> Option<&'static st
         .find(|c| c.id == id || c.operation_id == id)?;
     // ENG-266: a `Page.RunModal` a declaration takes opens a window only when the
     // declared receiver is a page or report (`Page: Page X`, P1-1), never by its name.
+    // A Declared site is never an `ObjectRun`: the walker builds none for it
+    // (`ir_walk.rs` `classify_callee`, `platform != PlatformBinding::Declared`, pinned
+    // by T6), so only the member arm asks the verdict.
     let declared_site = cs.platform_declared();
     let (kind, method) = match &cs.callee {
-        PCallee::ObjectRun { .. } if declared_site => return None,
         PCallee::ObjectRun { object_kind, .. } => (object_kind.fold_identifier(), None),
         PCallee::Member { receiver, method } => {
             let r = receiver.fold_identifier();

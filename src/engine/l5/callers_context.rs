@@ -875,7 +875,10 @@ pub(crate) fn classify_gui(guards: &[crate::engine::resident::guards::Guard]) ->
 /// conditions (at their statement's line, `PConditionReference::platform`). A
 /// guard is dropped when a Declared reading sits on its line and no other
 /// does; when every reading of the routine is Declared, every GuiAllowed guard
-/// is (a condition spread over several lines).
+/// is (a condition spread over several lines). For parens-less reads the per-line
+/// rule is likely unreachable: a variable or a source-table field takes the name
+/// for the whole routine, so its reads are all Declared or none is, and the
+/// all-Declared rule decides (r2 P3-6). The per-line rule is for call sites.
 fn platform_gui_guards(
     r: &ModelRoutine,
     guards: Vec<crate::engine::resident::guards::Guard>,

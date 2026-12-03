@@ -1983,6 +1983,47 @@ fn member_verdict_of_an_unchanged_page_changes_under_s(mode: MemoryMode) {
     assert_eq!(rows(&r).workspace_projected, 2);
 }
 
+/// ENG-266 S-e (r2 P3-8): a parens-less `if GuiAllowed then` on a page reads the bare verdict
+/// of the read (`FileBindings::bare`). Adding a `Boolean` field `GuiAllowed` to the page's
+/// source table (S) makes the read the field's (`Declared`: no GUI guard); removing it
+/// restores the platform's. The page's text never changes; its kept rows are not reused,
+/// and each step equals a cold build.
+///
+/// Red: "`CachedFile::matches` (`row_cache.rs`) ignores `parenless`": the page's stale row
+/// is reused, and the model differs from cold (`platform: Platform` against `Declared`).
+fn parenless_gui_allowed_of_an_unchanged_page_changes_under_s(mode: MemoryMode) {
+    let table = "table 50137 \"GuiT\"\n{\n    fields { field(1; \"No.\"; Code[20]) { } }\n}\n";
+    let page = "page 50138 \"GuiP\"\n{\n    SourceTable = \"GuiT\";\n\n    procedure Can(): Boolean\n    begin\n        if GuiAllowed then\n            exit(true);\n    end;\n}\n";
+    let ws = Ws::new(&[("GuiT.Table.al", table), ("GuiP.Page.al", page)]);
+    use crate::program::resolve::full::PlatformVerdict;
+    let path = "src/GuiP.Page.al";
+    assert_eq!(
+        verdicts_of(&ws, path).0,
+        [PlatformVerdict::Platform],
+        "precondition: the platform's"
+    );
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let field = "field(1; \"No.\"; Code[20]) { }";
+    let with_gui = "field(1; \"No.\"; Code[20]) { } field(2; GuiAllowed; Boolean) { }";
+    ws.edit("GuiT.Table.al", field, with_gui);
+    assert_eq!(
+        verdicts_of(&ws, path).0,
+        [PlatformVerdict::Declared],
+        "precondition: the field"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "source-table field added");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert!(
+        !r.changed.contains(&path.to_string()),
+        "precondition: the page's text is unchanged"
+    );
+    assert_eq!(rows(&r).workspace_projected, 2, "table and page");
+    ws.edit("GuiT.Table.al", with_gui, field);
+    let r = refresh_and_compare(&mut s, &ws, "source-table field removed");
+    assert_eq!(rows(&r).workspace_projected, 2);
+}
+
 /// ENG-266 S-c (P2-3): a page extension's `Page.RunModal(true, true, true)` is a keyword run
 /// until its base page declares `protected var Page: Codeunit "RunFake"`; then it is a call
 /// of that codeunit's procedure (`Declared`). The extension's text never changes; its kept
@@ -2418,6 +2459,7 @@ in_both_modes!(
     bare_error_verdict_of_an_unchanged_file_changes_under_s,
     bare_log_message_verdict_of_an_unchanged_file_changes_under_s,
     member_verdict_of_an_unchanged_page_changes_under_s,
+    parenless_gui_allowed_of_an_unchanged_page_changes_under_s,
     protected_var_of_a_base_page_changes_an_extension_under_s,
     dependency_member_verdicts_survive_a_session,
     file_ix_shift_restamps_later_files,

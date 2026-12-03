@@ -595,8 +595,9 @@ fn from_summarize_diagnostic(
 /// fingerprint and rootCauseKey, so the finding keeps its identity; a finding with
 /// no marked routine is unchanged. The note names each routine by its STABLE id
 /// (`build_routine_stable_map`, the map every other routine id of a finding goes
-/// through). Returns the run's coverage note (design §3.1): one diagnostic listing
-/// every marked routine, `None` when there is none.
+/// through). Returns the run's coverage note (design §3.1): one diagnostic with the
+/// count of marked routines (by stable id) and the first [`COVERAGE_NOTE_MAX_IDS`]
+/// of them, sorted, `None` when there is none.
 pub(crate) fn note_binding_undecided(
     routines: &[crate::program::model::workspace::ModelRoutine],
     findings: &mut [Finding],
@@ -632,20 +633,34 @@ pub(crate) fn note_binding_undecided(
                 });
         }
     }
-    let mut ids: Vec<String> = marked.iter().map(|r| stable(r)).collect();
-    ids.sort_unstable();
+    // Dedup AFTER the map: two internal ids (`#if` arms) can share one stable id.
+    let ids: std::collections::BTreeSet<String> = marked.iter().map(|r| stable(r)).collect();
+    // The note rides in every command's JSON and every MCP answer (r2 P2-1): the
+    // full count, the first ids, and how many more. The same text for `analyze`.
+    let shown: Vec<&str> = ids
+        .iter()
+        .take(COVERAGE_NOTE_MAX_IDS)
+        .map(String::as_str)
+        .collect();
+    let more = match ids.len() - shown.len() {
+        0 => String::new(),
+        k => format!(", and {k} more"),
+    };
     Some(Diagnostic {
         severity: "warning".to_string(),
         stage: "coverage".to_string(),
         message: format!(
             "{} routine(s) call a platform name whose binding the engine could not decide \
              ({BINDING_UNDECIDED}); findings through them carry the note, and answers that \
-             depend on them are unknown: {}",
+             depend on them are unknown: {}{more}",
             ids.len(),
-            ids.join(", ")
+            shown.join(", ")
         ),
     })
 }
+
+/// ENG-266: how many marked routines the coverage note names (the count is always whole).
+const COVERAGE_NOTE_MAX_IDS: usize = 20;
 
 /// `primaryLocationKey(f) = ${sourceUnitId}:${startLine}:${startColumn}` over the
 /// INTERNAL anchor.
@@ -1883,6 +1898,62 @@ mod tests {
                 ][..]
             )
         );
+    }
+
+    /// ENG-266 (r2 P2-1): the coverage note keeps the whole count but names only the
+    /// first `COVERAGE_NOTE_MAX_IDS` stable ids, sorted, and says how many more.
+    /// Hand-stated: 26 marked rows, `r00`..`r24` and `zz`, where `zz` carries
+    /// `stable::r00` by assignment (an `#if` arm): 25 stable ids.
+    /// DISCRIMINATION: drop the `.take(COVERAGE_NOTE_MAX_IDS)` → `stable::r20` is
+    /// listed and no "and 5 more"; this fails. Collect the mapped ids into a `Vec`
+    /// (no dedup) → "26 routine(s)"; this fails.
+    #[test]
+    fn eng266_the_coverage_note_caps_its_list_and_keeps_the_count() {
+        let mut routines: Vec<_> = (0..25)
+            .map(|i| {
+                let mut r =
+                    crate::engine::l5::test_support::routine(&format!("r{i:02}"), "procedure");
+                r.binding_undecided = true;
+                r
+            })
+            .collect();
+        let mut twin = crate::engine::l5::test_support::routine("zz", "procedure");
+        twin.binding_undecided = true;
+        twin.stable_routine_id = "stable::r00".to_string();
+        routines.push(twin);
+        let note = note_binding_undecided(&routines, &mut []).expect("a coverage note");
+        let m = &note.message;
+        assert!(m.starts_with("25 routine(s)"), "{m}");
+        assert!(
+            m.contains("stable::r00, stable::r01"),
+            "sorted, from the first: {m}"
+        );
+        assert!(m.contains("stable::r19, and 5 more"), "{m}");
+        assert!(!m.contains("stable::r20"), "{m}");
+        assert_eq!(m.matches("stable::").count(), COVERAGE_NOTE_MAX_IDS, "{m}");
+    }
+
+    /// ENG-266 (r2 P2-1): two internal ids that share one stable id (`#if` arms) are
+    /// one marked routine. Hand-stated: rows `ra` and `rb` both carry `stable::same`
+    /// by assignment.
+    /// DISCRIMINATION: collect the mapped ids into a `Vec` (no dedup) → the note
+    /// reads "2 routine(s)"; this fails.
+    #[test]
+    fn eng266_the_coverage_note_counts_a_stable_id_once() {
+        let routines: Vec<_> = ["ra", "rb"]
+            .iter()
+            .map(|id| {
+                let mut r = crate::engine::l5::test_support::routine(id, "procedure");
+                r.binding_undecided = true;
+                r.stable_routine_id = "stable::same".to_string();
+                r
+            })
+            .collect();
+        let note = note_binding_undecided(&routines, &mut []).expect("a coverage note");
+        let m = &note.message;
+        assert!(m.starts_with("1 routine(s)"), "{m}");
+        assert_eq!(m.matches("stable::same").count(), 1, "{m}");
+        assert!(!m.contains("more"), "{m}");
     }
 
     /// ENG-266: no marked routine, no coverage note.

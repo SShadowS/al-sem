@@ -149,11 +149,12 @@ fn human(ws: &Path, cmd: &str, routine: &str) -> String {
     out
 }
 
-/// `fingerprint <ws> --routine <r> --format json`: the document and every fact of every block
-/// (the families' facts, and each `dispatch` entry as an `execute` fact: fingerprint lists the
-/// execute facts there, not under a family).
+/// `fingerprint <ws> --routine <r> --format json`: the document's `payload` and every fact of
+/// every block (the families' facts, and each `dispatch` entry as an `execute` fact: fingerprint
+/// lists the execute facts there, not under a family). The payload, not the whole document: the
+/// run's coverage diagnostic names every marked routine of the workspace (r2 P3-1).
 fn fingerprint(ws: &Path, routine: &str) -> (String, Vec<Value>) {
-    let (v, raw) = json_of(&[
+    let (v, _) = json_of(&[
         "fingerprint",
         ws_str(ws),
         "--routine",
@@ -176,7 +177,7 @@ fn fingerprint(ws: &Path, routine: &str) -> (String, Vec<Value>) {
             }
         }
     }
-    (raw, facts)
+    (v["payload"].to_string(), facts)
 }
 
 /// `alsem graph <ws>`: every edge as `(caller, callee, kind)`, each node named
@@ -644,6 +645,7 @@ fn m7_fingerprint_and_policy_read_the_coverage() {
     let (_a, marked, _b, control) = m_pair();
     let (raw, facts) = fingerprint(&marked, "M Rows::R4");
     let (craw, cfacts) = fingerprint(&control, "M Rows::R4");
+    // `raw` is the payload: R4's own coverage, not the run's coverage diagnostic.
     assert!(raw.contains(MARK), "{raw}");
     assert!(!craw.contains(MARK), "control: {craw}");
     assert!(!facts.is_empty(), "precondition: R4 has facts: {raw}");
