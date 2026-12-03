@@ -55,6 +55,12 @@
 # prints the failures of a failed phase. Any failed phase (or a failed build)
 # fails the gate.
 #
+# ⟨TLS-190⟩ Exit 66 is VOID, neither pass nor fail: a phase failed in a window a
+# host suspend overlapped (the shared reader, scripts/suspend_log.py), or the
+# speed phase's cdo-speed said VOID. Re-run it. A real failure beats a VOID
+# (exit 1); a VOID gate records no presubmit pass and ends with the one line
+# `cdo-gate: VOID` (land and agentflow match it, anchored).
+#
 # Measured 2026-11-09 on Linux (22 cores, 93 GB), `cdo` profile, warm build,
 # on a machine other agents were also using (their load alone 10-30, at times
 # over 100), so read the numbers as a range:
@@ -70,6 +76,8 @@
 # read CDO_WS); the rest read no CDO_WS and run in every task gate
 # (`scripts/ci-steps task`/`test`), with the same result.
 set -uo pipefail
+# ⟨TLS-190⟩ The VOID exit (see the header).
+SUSPEND_VOID_EXIT=66
 
 # ⟨2026-11-09, engine limits wave 1, L14⟩ The speed and memory phase
 # (`scripts/cdo-speed`, its doc says how it measures and judges). It is on by
@@ -319,7 +327,7 @@ product_paths() {
     while IFS= read -r f; do
         [[ -z "$f" ]] && continue
         case "$f" in
-            scripts/cdo-speed) echo "$f" ;;
+            scripts/cdo-speed | scripts/suspend_log.py) echo "$f" ;; # TLS-190: the speed judge's reader
             tests/* | docs/* | scripts/* | .config/nextest.toml | CHANGELOG.md) ;;
             *) echo "$f" ;;
         esac
@@ -416,7 +424,7 @@ summarize() {
             status=1
         fi
     fi
-    local name rc secs word counts passed bad=()
+    local name rc secs word counts passed bad=() voided=()
     echo "cdo-gate: summary (wall seconds; logs in $logs)"
     for name in "${phases[@]}"; do
         if [[ -f "$logs/$name.status" ]]; then
@@ -429,17 +437,22 @@ summarize() {
         passed="$(grep -hoE 'test result: [A-Za-z]+\. [0-9]+ passed' "$logs/$name.log" 2>/dev/null |
             grep -oE '[0-9]+ passed' | awk '{n += $1} END {print n + 0}')"
         if [[ "$name" == "speed" ]]; then
-            counts="$(grep -hE 'cdo-speed: (PASS|FAIL|HOST UNSTABLE)' "$logs/speed.log" 2>/dev/null |
+            counts="$(grep -hE 'cdo-speed: (PASS|FAIL|HOST UNSTABLE|VOID)' "$logs/speed.log" 2>/dev/null |
                 sed -E 's/^ *[0-9]+ cdo-speed: //' | paste -sd '|' -)"
         fi
-        if [[ "$rc" != "0" ]]; then
+        # ⟨TLS-190⟩ A failed phase with a stored VOID decision (`<name>.void`,
+        # written by run_phase; an older run has none and reads as before).
+        if [[ "$rc" != "0" && "$rc" != missing && -s "$logs/$name.void" ]]; then
+            word="VOID ($rc)"
+            voided+=("$name")
+        elif [[ "$rc" != "0" ]]; then
             word="FAILED ($rc)"
         elif [[ "$name" != "speed" && "$passed" -eq 0 ]]; then
             word="FAILED (no test ran)"
         else
             word="ok"
         fi
-        [[ "$word" == ok ]] || { status=1; bad+=("$name"); }
+        [[ "$word" == ok || "$word" == VOID* ]] || { status=1; bad+=("$name"); }
         printf 'cdo-gate:   %-26s %-20s %6s s  %s\n' "$name" "$word" "$secs" "${counts:-no test result}"
     done
     # ⟨TLS-104⟩ Every host suspend the run saw, during a phase (its seconds above
@@ -477,6 +490,9 @@ summarize() {
             "$logs/memory.events.start" "$logs/memory.events.end")"
     fi
     [[ "$speed" -eq 0 && -z "$subset" ]] && loud_no_speed
+    for name in "${voided[@]}"; do
+        echo "cdo-gate:   VOID phase $name (a host suspend overlapped it; re-run): $(head -n 1 "$logs/$name.void")"
+    done
 
     if [[ "$status" -ne 0 ]]; then
         for name in "${bad[@]}"; do
@@ -488,6 +504,10 @@ summarize() {
             fi
         done
         [[ -n "$subset" ]] && echo "cdo-gate: FAIL (SUBSET --only $subset)" || echo "cdo-gate: FAIL"
+    elif ((${#voided[@]})); then
+        # The one anchored line land and agentflow match; nothing else starts so.
+        echo "cdo-gate: VOID"
+        return "$SUSPEND_VOID_EXIT"
     elif [[ -n "$subset" ]]; then
         echo "cdo-gate: PASS (SUBSET --only $subset: not a landing gate; speed, the impact ratchets and the other phases did not run)"
     elif [[ -n "$speed_skipped" ]]; then
@@ -849,6 +869,8 @@ run_phase() {
     # its seconds and noted outside them, or the other way round. `$SECONDS`
     # only when the clocks cannot be read.
     read -r susp0 boot0 _m < <(host_clocks) || true
+    local window
+    window=$(suspend_window_start)
     start=$SECONDS
     note=$(suspend_note "$gate_susp_last" "$susp0" "before this phase" \
         "since the previous phase of this run ended, outside its seconds")
@@ -872,8 +894,13 @@ run_phase() {
     local rc
     rc=$(cat "$logs/$name.rc" 2>/dev/null)
     [[ "$rc" =~ ^[0-9]+$ ]] || rc=1
+    local void=""
+    [[ "$rc" -eq 0 ]] || void=$(phase_void "$name" "$rc" "$window")
     echo "$(date +%s) end $name" >> "$logs/phases.times"
     phase_memory "$logs" "$name" >> "$logs/$name.log"
+    # Stored with the phase, before its status: the summary (and `--summary` of
+    # this run later) reads only the stored files.
+    [[ -z "$void" ]] || echo "$void" > "$logs/$name.void"
     echo "$rc $secs" > "$logs/$name.status"
     note=$(suspend_note "$susp0" "$gate_susp_last" "during this phase")
     if [[ -n "$note" ]]; then
@@ -882,10 +909,34 @@ run_phase() {
     fi
     if [[ "$rc" -eq 0 ]]; then
         echo "cdo-gate: [$name] ok ($secs s)"
+    elif [[ -n "$void" ]]; then
+        echo "cdo-gate: [$name] VOID, exit $rc ($secs s): $void"
     else
         echo "cdo-gate: [$name] FAILED, exit $rc ($secs s)"
     fi
     return "$rc"
+}
+
+# ⟨TLS-190⟩ A phase that failed in a window a host suspend overlapped is VOID,
+# not FAILED (re-run it). The window comes from the shared reader
+# (scripts/suspend_log.py through `host-suspended --window-start/--window-check`,
+# each cut after 30 s). The speed phase decides for itself: VOID only when
+# cdo-speed exited 66 AND its log holds cdo-speed's own VOID verdict line,
+# matched anchored (a bare 66, or `VOID` in some test's output, stays FAILED).
+suspend_window_start() {
+    timeout -k 1 30 "$(dirname "$0")/host-suspended" --window-start 2>/dev/null || echo -
+}
+phase_void() { # <name> <rc> <window token>; prints why it is VOID, or nothing
+    if [[ "$1" == speed ]]; then
+        [[ "$2" == "$SUSPEND_VOID_EXIT" ]] || return 0
+        grep -m 1 -E '^[0-9 ]*cdo-speed: VOID' "$logs/speed.log" 2>/dev/null |
+            sed -E 's/^ *[0-9]+ cdo-speed: //'
+        return 0
+    fi
+    [[ "$3" != - ]] || return 0
+    local line rc=0
+    line=$(timeout -k 1 30 "$(dirname "$0")/host-suspended" --window-check "$3" 2>/dev/null) || rc=$?
+    [[ "$rc" != "$SUSPEND_VOID_EXIT" ]] || echo "$line"
 }
 
 # ---------------------------------------------------------------------------
@@ -932,8 +983,13 @@ build_targets=(--test program_resolve_harness --test lsp --test l4_summary_diffe
 [[ -n "$only" ]] && build_targets=("${only_build[@]}")
 if ! run_phase build cargo test "${profile[@]}" --no-run "${build_targets[@]}"; then
     tail -n 60 "$logs/build.log"
-    echo "cdo-gate: FAIL (the build; full log: $logs/build.log)"
     [[ "$speed" -eq 1 ]] && stop_speed_build
+    if [[ -f "$logs/build.void" ]]; then
+        echo "cdo-gate: the build failed in a window a host suspend overlapped: re-run (full log: $logs/build.log)"
+        echo "cdo-gate: VOID"
+        exit "$SUSPEND_VOID_EXIT"
+    fi
+    echo "cdo-gate: FAIL (the build; full log: $logs/build.log)"
     exit 1
 fi
 
@@ -946,6 +1002,9 @@ if [[ "$speed" -eq 1 ]]; then
         run_phase speed "$(dirname "$0")/cdo-speed" "$ws" --no-build --out "$logs/speed"
     else
         # No timing without both binaries: the phase fails with the build.
+        # ⟨TLS-190⟩ A build that failed in a suspend window is the speed
+        # phase's VOID (its decision goes along, before the status).
+        [[ ! -s "$logs/speed_build.void" ]] || cp "$logs/speed_build.void" "$logs/speed.void"
         echo "1 0" > "$logs/speed.status"
         cp "$logs/speed_build.log" "$logs/speed.log"
     fi

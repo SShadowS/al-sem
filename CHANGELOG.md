@@ -222,6 +222,116 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fail-closed` reports it, so a CI run that passed can now fail. It passed before because the
   status was wrong: the engine could not rule the effect in or out.
 
+### Added (TLS-190: a timed run that overlaps a host suspend is VOID, exit 66)
+
+- **A timed run that overlaps a host suspend is VOID, exit 66 (TLS-190).** server1 is a laptop
+  that sleeps 2-3 times a week; the host now logs every suspend in `/coord/host/sleep.jsonl`
+  (with a heartbeat every 5 min). One reader, `scripts/suspend_log.py`, answers "did a suspend
+  overlap this window?" from that log OR the clocks (TLS-104's CLOCK_BOOTTIME minus
+  CLOCK_MONOTONIC, now compared in nanoseconds): clear (0), VOID (66), or unknown (1) when
+  neither can say (the log does not cover the window: no heartbeat at or before its start and
+  at or after its end, or a gap over 330 s; a line it cannot parse; no clock). Bash tools reach
+  it through `scripts/host-suspended --window-start`, `--window-check "<token>"` and
+  `--overlap <start> <end>` (a past window, the log only: run it first on a failure found
+  later); the plain and `--clocks` modes never open the log. `CDO_SLEEP_LOG` is its test hook.
+  - `cdo-speed`: a suspend anywhere from before the slot wait to the verdict makes the run VOID,
+    pass or fail: exit 66, the line `cdo-speed: VOID: host suspended N s (...): nothing is
+    judged; re-run`, speed.json `verdict: "VOID"` with `void` (and the line in `failed`). A
+    "cannot run" is VOID only when the suspend fell inside the timed calls.
+  - `ci-steps perf-bounds`: VOID (66) on any overlap, pass or fail, from before its slot and
+    calm waits to the binary's end; a bare 66 from the binary is a FAIL (1). `ci-steps all`
+    gives each step a window: a failed step that a suspend overlapped is VOID; it exits 1 when
+    any step really failed, else 66 with the last line `ci-steps: VOID at '<step>'`.
+  - `cdo-gate`: a failed phase that a suspend overlapped, or cdo-speed's own VOID, is
+    `VOID (66)` in the summary (stored as `<phase>.void`, so `--summary=` replays it); the gate
+    exits 1 on any real failure, else 66 ending with `cdo-gate: VOID`, and records no
+    presubmit pass.
+  - `land`: a ci or cdo step's 66 with that script's own line (matched anchored) is
+    `[step] VOID`; land stops with `VOID at <step>: re-run scripts/land ...` and exits 66,
+    never pushing. A bare 66 stays FAILED.
+  - `cdo-before-after`: a step whose window a suspend overlapped has `seconds: null` and `void`
+    in meta.json, and report.md says `VOID timings`; its outputs are still compared.
+  - agentflow: a gate's 66 with its own anchored line is `failure: "void"` from `run`;
+    post-merge re-runs a VOID gate once (same tree, same check), continues on a pass, and HALTs
+    with the new code `gate-void` (never the revert) when the re-run is VOID again or fails.
+    The last case departs from revert-on-FAIL on purpose (orchestrator's decision, flagged for
+    the owner).
+  - Discrimination proofs (2026-12-02; each break made with Edit, the narrowest test run, red,
+    reverted, green; all 59 touched Rust tests and the agentflow suite green after; NOT the
+    whole task gate, which missed the two red tests review r1 found, below):
+    - reader (`suspend_log::`): no log hits -> `a_suspend_inside_the_window_is_void` red; the
+      `resumed >= start - PAD` term dropped, then the `suspended <= end + PAD` term ->
+      `suspends_outside_the_window_are_clear` red each time; `>` for `>=`, then PAD 0 ->
+      `the_pad_edges` red each time; the clock arm dropped, then the log arm ->
+      `window_check_reads_both_sources` red each time (the clock and the log case); an empty
+      log taken as covering, the end-side condition dropped (the window after the last
+      heartbeat), the gap check dropped (331 s) -> `overlap_is_unknown_where_the_log_does_not_cover`
+      red each time; a bad line skipped -> `an_unreadable_log_is_unknown_never_clear` red; a
+      null `suspended`, then an unknown `kind`, read as no suspend -> `kraken_line_shapes` red
+      each time; the plain modes made to open the log -> `plain_modes_never_open_the_log` red
+      (30 s watchdog); whole-second clock compare -> `a_sub_second_clock_offset_is_no_suspend`
+      red; `CDO_SLEEP_LOG` out of the `# test-hooks:` line -> `the_log_hook_is_a_declared_test_hook`
+      red.
+    - perf-bounds (`perf_bounds_is_void_on_a_suspend_in_its_window`): VOID only when the binary
+      failed, a bare 66 trusted, the window taken just before the binary -> red each time (the
+      pass, foreign-66 and calm-wait cases).
+    - `ci-steps all` (`ci_steps_all_runs_and_judges_the_agentflow_suite`): every failed step
+      FAILED (no VOID), the VOID exit taken beside a real failure -> red each time. The third
+      proof as first run ADDED a second window start after the join instead of moving the
+      first one there: every later token shifted and the first VOID case went red (`code ==
+      66` for `VOID_WINDOWS=8`). That was not the planned break (review r1, Fable). The
+      planned one, run 2026-12-03 (the build's only window start moved after its join): red
+      at the build case (`VOID_WINDOWS=6`, `BUILD_RC=1`: exit 1, not 66); the other cases
+      stayed green, as Fable read it.
+    - cdo-gate (`cdo_gate_only_pass_records_the_tree_it_ran_on`): `phase_void` empty -> the
+      VOID run exits 1, red; the summary ignoring `.void` -> red at the same live run (the
+      summary decides the gate's exit too, so the replay is not reached); a presubmit record on
+      66 -> red; the speed line's anchor dropped -> the foreign line reads VOID, red.
+    - cdo-speed: `Suspends.void` always None -> `speed_labels_a_host_suspend` red; a real FAIL
+      returned before the VOID, then the log arm cut (no log path) ->
+      `speed_is_void_before_fail_and_reads_the_suspend_log` red each time; "cannot run" checking
+      the whole window, its VOID check removed, the failed-call path's VOID check removed ->
+      `speed_void_when_a_run_stops_early` red each time (cases 1, 2, 4).
+    - land (`land_stops_on_a_void_step_and_never_pushes`): `step_void` always false, the VOID ci
+      allowed to run on, a loose `VOID` match -> red each time.
+    - cdo-before-after (`before_after_voids_a_timing_a_suspend_overlapped`): the window check
+      skipped -> red; any suspend line in the log taken as an overlap -> the negative run (a
+      line 10 minutes before) red.
+    - agentflow (`test_cli_flow.py`): HALT on the first VOID with no re-run, then two re-runs ->
+      the three VOID tests red each time; the re-run's FAIL routed to the revert -> the
+      VOID-then-FAIL test red; any 66 taken as VOID -> the four foreign-66 cases, the
+      `gate_void` unit test and two `run` cases red; `cmd_run`'s VOID branch removed ->
+      `test_run_reports_a_void_gate[...-void]` red.
+  - Review r1 (Fable, NOT READY): cdo-speed imports the reader at load, and the `Throwaway`
+    harness copied cdo-speed alone, so `speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar`
+    and `speed_warm_seeds_a_commit_from_its_trees_gate_binary` stopped on `ModuleNotFoundError`;
+    it copies `suspend_log.py` now (so does the ci-steps symlink folder in `cdo_slot.rs`). With
+    the copy alone both still failed: the import wrote `scripts/__pycache__/` into the
+    throwaway repo, which has no `.gitignore`, so its tree was never clean ("a clean tree
+    keeps"). cdo-speed now sets `sys.dont_write_bytecode` before the import (a real checkout
+    whose ignore rules miss the folder would hit the same); with it both pass, without it both
+    are red.
+    Also: a speed BUILD that fails in a suspend window makes the speed phase VOID (its
+    `.void` goes along); `scripts/suspend_log.py` is a product path for the speed check (a
+    change to the reader alone no longer skips it); a suspend line whose `suspended` is after
+    its `resumed`, and a time that is not the full `YYYY-MM-DDTHH:MM:SSZ` (a date alone read
+    as midnight), are unparsable (unknown). New cases: the gap exemption's
+    `suspended <= last sign + 330 s` term (a crash gap ended by a later suspend stays
+    unknown), cdo-gate's build-phase VOID (66) against its FAIL (1), and a gate whose only
+    non-passing phase is a VOID speed phase (66).
+    Proofs (2026-12-02, as above): the `suspended > resumed` check dropped -> red at the
+    negative-interval case; `_utc` back to "ends with Z" -> red at the date-only case; the gap
+    exemption reduced to `resumed >= b` -> red at the crash case (11:10-11:12); cdo-gate's
+    build `.void` check removed -> red (the build-VOID run exits 1, not 66); VOID counted as a
+    failure in `summarize` -> red, but at the earlier live phase-VOID run (1, not 66): the same
+    guard decides both, so the only-VOID-speed replay is not reached; the speed build's `.void`
+    copy removed (2026-12-03) -> the speed row reads `FAILED (1)`, red.
+
+### Changed (TLS-190: cdo-speed's suspend reading, `ci-steps all`'s exit 66)
+
+- `cdo-speed`'s `Suspends` reads the clocks through `scripts/suspend_log.py`; `ci-steps all`
+  can exit 66 (TLS-190).
+
 ## [3.1.0] - 2026-12-02
 
 ### Highlights

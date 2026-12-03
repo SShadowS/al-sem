@@ -4079,6 +4079,8 @@ fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
         "cdo-slot",
         "awake-clock",
         "host-suspended",
+        // TLS-190: host-suspended's window modes (ci-steps perf-bounds, all).
+        "suspend_log.py",
         "build-entry",
         "check-goldens",
         "require-rttime",
