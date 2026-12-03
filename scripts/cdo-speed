@@ -135,8 +135,12 @@ a ratio of failed calls (a wrong workspace answers in 0.01 s) measures nothing
 (TLS-10: a run on a wrong workspace once printed PASS).
 
 Exit: 0 pass, 1 fail (slower or larger, or a call failed), 2 cannot run (usage,
-build, an MCP request that failed or timed out, HOST UNSTABLE). A run under load exits as any other,
-labelled. Linux only (/proc).
+build, an MCP request that failed or timed out, HOST UNSTABLE), 66 VOID (TLS-190: a host
+suspend overlapped the timing, from before the slot wait to the verdict, by the host's
+suspend log or the clocks; nothing is judged, re-run it; the last line is
+`cdo-speed: VOID: host suspended N s (...)...`; speed.json `verdict: "VOID"`, `void` and the
+line in `failed`). A run stopped as "cannot run" is VOID only when the suspend fell inside
+the timed calls. A run under load exits as any other, labelled. Linux only (/proc).
 """
 import argparse
 import errno
@@ -219,7 +223,7 @@ TEST_HOOKS = ("CDO_SPEED_INSTR_ATTACH_S", "CDO_SPEED_INSTR_STOP_S",  # TLS-164
               "CDO_SPEED_WARM_MIN_SECONDS", "CDO_SPEED_LOADAVG_FILE", "CDO_SPEED_PRESSURE_FILE",
               "CDO_SPEED_HOST_PRESSURE_FILE", "CDO_SPEED_CALM_PRESSURE", "CDO_SPEED_CALM_WAIT_S",
               "CDO_SPEED_CALM_POLL_S", "CDO_SPEED_PERF", "CDO_SPEED_TEST_WALL_IS_CPU",
-              "CDO_HOST_SUSPENDED_FILE", "CDO_SPEED_CALL_TIMEOUT_S", "CDO_SPEED_PROBE_TIMEOUT_S",
+              "CDO_HOST_SUSPENDED_FILE", "CDO_SLEEP_LOG", "CDO_SPEED_CALL_TIMEOUT_S", "CDO_SPEED_PROBE_TIMEOUT_S",
               "CDO_SPEED_SERVER_EXIT_S", "CDO_SPEED_CLOSE_WAIT_S")
 # CDO_SPEED_TEST_WALL_IS_CPU: a test hook, a stub clock: each call's wall time is
 # taken to be its CPU time. A stub server burns exact CPU, but its wall time is
@@ -310,35 +314,60 @@ class Stalls:
 # (before the call) or over the call is logged with its size and labels the
 # verdict SUSPENDED. The same limits judge it (label, never hide); instruction
 # counts are unaffected (a suspended task executes nothing).
+# ⟨TLS-190⟩ And the run is VOID (exit 66, nothing judged) when a suspend
+# overlapped the whole timing, from before the slot wait to the verdict: the
+# host's suspend log or the clocks, read by the one reader, scripts/suspend_log.py.
+# The per-call readings stay for the `where` text.
 SUSPEND_MIN_S = 1
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# No __pycache__ beside it: cdo-speed keys its binary cache on a clean tree, and a
+# checkout whose .gitignore does not cover the folder would then never be clean.
+sys.dont_write_bytecode = True
+import suspend_log  # noqa: E402  (scripts/, beside this file)
 
 
 def host_suspended():
-    """The host's suspended seconds since boot (CLOCK_BOOTTIME minus
-    CLOCK_MONOTONIC), or None when unreadable. CDO_HOST_SUSPENDED_FILE: a test
-    hook, a file whose first number is read instead (as `scripts/host-suspended`)."""
-    hook = os.environ.get("CDO_HOST_SUSPENDED_FILE")
-    try:
-        if hook:
-            with open(hook) as f:
-                return float(f.read().split()[0])
-        # MONOTONIC first, never below 0 (as `host-suspended`; review r4, sol).
-        m = time.clock_gettime(time.CLOCK_MONOTONIC)
-        return max(0.0, time.clock_gettime(time.CLOCK_BOOTTIME) - m)
-    except (OSError, ValueError, IndexError, AttributeError):
-        return None
+    """The host's suspended seconds since boot (suspend_log.clock_ns, which
+    honours the CDO_HOST_SUSPENDED_FILE test hook), or None when unreadable."""
+    ns = suspend_log.clock_ns()
+    return None if ns is None else ns / 1e9
 
 
 class Suspends:
-    """The host suspends seen over the timing: (where, seconds) each."""
+    """The host suspends seen over the timing: (where, seconds) each, and the
+    timing's window on the shared reader (TLS-190)."""
 
     def __init__(self):
         self.seen = []
+        self.window = suspend_log.window_start()
+        # The window from the first timed call on (a "cannot run" is VOID only
+        # when a suspend fell inside the calls, not only in the slot wait).
+        self.calls = None
         self.last = host_suspended()
+
+    def void(self, calls_only=False):
+        """(VOID line or None, speed.json's `void` list). An unknown answer is
+        logged, never VOID (the clock labels still show what it saw)."""
+        window = self.calls if calls_only else self.window
+        if window is None:
+            return None, []
+        rc, line, info = suspend_log.window_check(*window)
+        if rc != suspend_log.VOID_EXIT:
+            if line:
+                log(f"host suspend check: {line}")
+            return None, []
+        where = ", ".join(f"{s:.0f} s {w}" for w, s in self.seen)
+        void = [dict(where=w, seconds=s, source="clock") for w, s in self.seen]
+        if "log" in info["sources"] or not void:
+            void.append(dict(where="the timing window", seconds=info["seconds"],
+                             source="+".join(info["sources"])))
+        return f"{line}{' ' + where if where else ''}: nothing is judged; re-run", void
 
     def note(self, where):
         """Read again; a rise of at least SUSPEND_MIN_S since the last reading is
         a suspend `where` (logged). Returns its seconds, or 0."""
+        if self.calls is None:
+            self.calls = suspend_log.window_start()
         now = host_suspended()
         rise = 0
         if now is not None and self.last is not None and now - self.last >= SUSPEND_MIN_S:
@@ -2222,9 +2251,15 @@ def main():
         what, err = e.args
         if cur is not None:
             blocks.append((cur[0], cur[1].share()))
-        log(f"FAIL: {what}; nothing is judged on a failed call")
+        # ⟨TLS-190⟩ A failed call in a window a suspend overlapped is VOID, not
+        # FAIL (the call after a resume runs cold; a re-run shows a real failure again).
+        void_line, _ = SUSPENDS.void()
+        log(f"{'call failed' if void_line else 'FAIL'}: {what}; nothing is judged on a failed call")
         for line in err or ["(no stderr)"]:
             log(f"  | {line}")
+        if void_line:
+            log(void_line)
+            return suspend_log.VOID_EXIT
         label = under_load_label(calm, blocks) + SUSPENDS.label()
         if label:
             log(f"FAIL{label}")
@@ -2367,7 +2402,13 @@ def main():
     if unstable:
         failed.append(f"HOST UNSTABLE: the same-order warm-up passes still disagree beyond "
                       f"x{CONTRADICTED_SPREAD}: {'; '.join(unstable)} (cannot run, exit 2)")
-    verdict = "HOST UNSTABLE" if unstable else "FAIL" if failed else "PASS"
+    # ⟨TLS-190⟩ VOID first: a suspend in the window makes every number suspect.
+    # In `failed` too (as HOST UNSTABLE), so `not failed` never reads as a pass.
+    void_line, void = SUSPENDS.void()
+    if void_line:
+        failed.append(void_line)
+    verdict = ("VOID" if void_line else "HOST UNSTABLE" if unstable else "FAIL" if failed
+               else "PASS")
     with open(os.path.join(outdir, "speed.json"), "w") as f:
         json.dump(dict(verdict=verdict, base=base_sha, head=head_label, workspace=ws, rounds=rnd,
                        limits=dict(cpu=CPU_LIMIT, wall=WALL_LIMIT, mem=MEM_LIMIT,
@@ -2381,6 +2422,7 @@ def main():
                        stall_shares=dict(blocks),
                        under_load=bool(load_label.startswith(" UNDER")),
                        suspended=[dict(where=w, seconds=s) for w, s in SUSPENDS.seen],
+                       void=void,
                        # The warm-up passes run (4 after an extra pair), and
                        # the passes asked (--warm-samples).
                        pressure_unknown=unknown, warm_samples=passes,
@@ -2403,7 +2445,11 @@ def main():
     # change, decided the timings. Cannot run (exit 2), never a PASS; no rounds ran.
     # Every failure is printed, a HOST UNSTABLE run's too (a memory failure stays one).
     for line in failed:
-        log(f"FAIL: {line}")
+        if line != void_line:
+            log(f"{'not judged' if void_line else 'FAIL'}: {line}")
+    if void_line:
+        log(void_line)
+        return suspend_log.VOID_EXIT
     if unstable:
         log(f"HOST UNSTABLE{label}; {instr_text}")
         return 2
@@ -2425,5 +2471,12 @@ if __name__ == "__main__":
             # host slept (review, sol): a call that timed out across a suspend.
             if SUSPENDS is not None and SUSPENDS.seen:
                 print(f"cdo-speed:{SUSPENDS.label()}", file=sys.stderr, flush=True)
+            # ⟨TLS-190⟩ VOID only when the suspend fell inside the timed calls: one
+            # only in the slot wait leaves a setup error (exit 2) seen at once.
+            if SUSPENDS is not None:
+                void_line, _ = SUSPENDS.void(calls_only=True)
+                if void_line:
+                    log(void_line)
+                    sys.exit(suspend_log.VOID_EXIT)
             sys.exit(2)
         raise

@@ -108,6 +108,27 @@ def cdo_gate() -> tuple[str, list[str], int]:
     return (CDO_GATE_KEY, [resolve_bash(), "scripts/cdo-gate"], 45)
 
 
+# ⟨TLS-190⟩ A gate's exit 66 is VOID: a host suspend overlapped a timed or failed
+# step, so the gate proved nothing either way. Only when the gate's log holds
+# that gate's own verdict line, matched anchored and exactly: a bare 66 (a stub,
+# a wrapper, sysexits' EX_NOINPUT), or "VOID" in some test's output, is a failure
+# like any other. check-goldens has no VOID.
+VOID_EXIT = 66
+VOID_LINES = {"ci-steps-all": re.compile(r"^ci-steps: VOID at '[a-z-]+'$", re.M),
+              CDO_GATE_KEY: re.compile(r"^cdo-gate: VOID$", re.M)}
+
+
+def gate_void(name: str, r) -> bool:
+    """True when gate `name`'s result `r` is the gate's own VOID."""
+    rx = VOID_LINES.get(name)
+    if rx is None or r.exit_code != VOID_EXIT or r.timed_out:
+        return False
+    try:
+        return rx.search(Path(r.log_path).read_text(encoding="utf-8", errors="replace")) is not None
+    except OSError:
+        return False
+
+
 def expected_gate_commands() -> dict[str, list[str]]:
     """⟨TLS-63⟩ The one command each attested gate name stands for. `run` refuses
     any other command under these names, and `attest` takes a gate as green only
@@ -796,6 +817,9 @@ def cmd_run(args, ctx, gh, git):
     if r.contended_build:
         # #60: another build held target/ -- environmental, not a gate verdict.
         out["failure"] = "contended-build"
+    elif gate_void(args.name, r):
+        # ⟨TLS-190⟩ Not a verdict either: re-run the gate, no diagnosis.
+        out["failure"] = "void"
     return _emit(out, 0 if r.exit_code == 0 else 1)
 
 
@@ -1425,6 +1449,8 @@ def cmd_post_merge(args, ctx, gh, git):
                       "verify_worktree_removed": True, "verified_by": "identity", "identity_refused": []})
     results: dict = {}
     timeouts: list[str] = []
+    # ⟨TLS-190⟩ Gates whose first run was VOID (each re-run once).
+    voided: list[str] = []
     verify_wt = worktrees.verify_path(ctx.paths.root)
     verify_token = None        # this attempt's reservation; teardown needs it (TLS-122 sol r14)
     ok, revert, halt, restore_failed, original_exc = True, None, None, None, None
@@ -1470,7 +1496,7 @@ def cmd_post_merge(args, ctx, gh, git):
                 good = False
             return good
 
-        failed = killed = None
+        failed = killed = void_halt = None
         try:
             # INSIDE the teardown `try`, not above it. `worktrees.create` can
             # raise after `git worktree add` has already checked a directory
@@ -1499,6 +1525,29 @@ def cmd_post_merge(args, ctx, gh, git):
                     timeouts.append(name)
                     killed = name
                     break
+                if gate_void(name, r):
+                    # ⟨TLS-190⟩ VOID: a host suspend overlapped the gate, which
+                    # so proved nothing. Re-run it ONCE, same tree, same check
+                    # (orchestrator's decision; the owner may overrule). A pass
+                    # continues (the VOID is logged, never scored). VOID again,
+                    # or a real FAIL on the re-run, HALTs and never reverts:
+                    # the first run proved nothing, and a revert after a
+                    # suspend touched this very gate keeps the owner in the loop
+                    # (a departure from revert-on-FAIL, flagged in the design).
+                    voided.append(name)
+                    try:
+                        r = _run_gate(ctx, name, cmd, minutes, verify_wt, halt_aborts=False,
+                                      cargo_target_dir=_verify_target_dir(ctx))
+                    except GateQueued:
+                        timeouts.append(name)
+                        killed = name
+                        break
+                    if r.exit_code != 0 and not r.timed_out:
+                        results[name] = r.exit_code
+                        void_halt = (f"{name}: VOID, then VOID again on its one re-run"
+                                     if gate_void(name, r) else
+                                     f"{name}: VOID, then exit {r.exit_code} on its one re-run")
+                        break
                 results[name] = r.exit_code
                 if r.timed_out:
                     # A gate the SUPERVISOR killed is not a gate that said no.
@@ -1602,6 +1651,11 @@ def cmd_post_merge(args, ctx, gh, git):
             out = recovery.post_merge_unverified(ctx, gh, args.issue, args.merge_sha, [],
                                                  code=recovery.GATE_TIMED_OUT, detail=killed)
             ok, halt = False, asdict(out)
+        elif void_halt is not None:
+            # ⟨TLS-190⟩ COULD NOT VERIFY, never PROVEN BAD: HALT, no revert.
+            out = recovery.post_merge_unverified(ctx, gh, args.issue, args.merge_sha, [],
+                                                 code=recovery.GATE_VOID, detail=void_halt)
+            ok, halt = False, asdict(out)
         elif failed is not None:
             out = recovery.post_merge_failure(ctx, git, gh, args.issue, args.merge_sha, rerun_all)
             ok, revert = False, asdict(out)
@@ -1626,6 +1680,8 @@ def cmd_post_merge(args, ctx, gh, git):
     # from "never finished" without knowing supervise.py's `code or 124`.
     payload = {"ok": ok, "gates": results, "timeouts": timeouts, "revert": revert, "halt": halt,
                "verify_worktree_removed": removed, "verified_by": "gates", "identity_refused": refused}
+    if voided:
+        payload["voided"] = voided  # ⟨TLS-190⟩ first runs that were VOID (logged, never scored)
     if tree_anomaly:
         payload["tree_anomaly"] = tree_anomaly
         payload["tree_anomaly_total"] = tree_anomaly_total

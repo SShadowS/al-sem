@@ -5463,3 +5463,154 @@ def test_green_reruns_stay_allowed_and_are_counted(capsys, root):
     assert code == 1 and out["error"] == "rerun-already-used"
     mine = [r for r in gate_runs(root) if r.get("head") == PR_HEAD]
     assert [(r["failed_only"], r["count"]) for r in mine] == [(False, 1), (False, 2), (True, 3)]
+
+
+# ---- TLS-190: a VOID gate (exit 66 with its own anchored line) ----------------
+
+CI_VOID_LINE = "ci-steps: VOID at 'perf-bounds'\n"
+
+
+def _post_merge_with_ci_runs(capsys, repo_pair, monkeypatch, runs):
+    """`post-merge` with the gate `ci-steps-all` answering `runs` in order, each
+    `(exit code, log text)` (hand-stated by assignment: the supervisor is
+    replaced, nothing is spawned); the cdo gate passes. The revert path raises,
+    so reaching it is a payload the caller can see as `revert_reached`."""
+    _, clone = repo_pair
+    monkeypatch.setattr(cli, "gates", lambda: [("ci-steps-all", [sys.executable, "-c", "pass"], 1)])
+    monkeypatch.setattr(cli, "cdo_gate", lambda: ("noop-cdo", [sys.executable, "-c", "pass", "cdo"], 1))
+    merge_sha = commit_file(clone, "src/thing.rs", "fn main() {}\n", "code change")
+    assert Git(clone).push("origin", "master")
+    lock.acquire(Ctx(Paths(clone), run_id="run-test"), 8, "s", 1)
+    record_merge(clone, merge_sha)
+    answers = list(runs)
+    calls = []
+
+    def scripted(ctx_, cmd, *, cwd, log_path, timeout_s, beat=None, beat_every=60.0, env=None):
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if cmd[-1] == "cdo":
+            log_path.write_text("")
+            return supervise.Result(exit_code=0, log_path=log_path, timed_out=False, seconds=0.0)
+        code, text = answers.pop(0)
+        calls.append(code)
+        log_path.write_text(text)
+        return supervise.Result(exit_code=code, log_path=log_path, timed_out=False, seconds=0.0)
+
+    monkeypatch.setattr(cli.supervise, "run", scripted)
+    reverted = []
+
+    def no_revert(*a, **kw):
+        reverted.append(True)
+        raise AssertionError("revert path reached on a VOID gate")
+
+    monkeypatch.setattr(recovery, "post_merge_failure", no_revert)
+    gh = FakeRunner({
+        f"api repos/{REPO}/labels?per_page=100 --paginate --slurp":
+            json.dumps([[{"name": n} for n in recovery.INCIDENT_LABELS]]),
+        "issue edit 8 --add-label *": "",
+        "issue edit 8 --remove-label agent-working": "",
+        "issue comment 8 *": "",
+    })
+    try:
+        code, out = run(capsys, clone, "post-merge", "--issue", "8", "--merge-sha", merge_sha, gh_run=gh)
+    except AssertionError:
+        return None, {"revert_reached": True}, calls, clone, merge_sha
+    return code, out, calls, clone, merge_sha
+
+
+def test_a_void_gate_is_rerun_once_and_a_pass_continues(capsys, repo_pair, monkeypatch):
+    """⟨TLS-190⟩ (a) VOID then PASS: verified, no HALT, no revert; the first run
+    is listed in `voided`, never scored. Proof (planned): HALT on the first VOID
+    without a re-run -> `ok` False (red)."""
+    code, out, calls, clone, _ = _post_merge_with_ci_runs(
+        capsys, repo_pair, monkeypatch, [(66, "test output\n" + CI_VOID_LINE), (0, "")])
+    assert code == 0 and out["ok"] is True, out
+    assert calls == [66, 0]
+    assert out["voided"] == ["ci-steps-all"] and out["gates"]["ci-steps-all"] == 0
+    assert out["halt"] is None and out["revert"] is None
+    assert lock.halted(Ctx(Paths(clone), run_id="run-test")) is None
+
+
+def test_a_void_gate_void_again_halts_and_never_reverts(capsys, repo_pair, monkeypatch):
+    """⟨TLS-190⟩ (b) VOID then VOID: HALT `gate-void`, no revert, one re-run only.
+    Proof (planned): re-run twice -> `calls` has three entries (red); route it to
+    the revert path -> `revert_reached` (red)."""
+    code, out, calls, clone, merge_sha = _post_merge_with_ci_runs(
+        capsys, repo_pair, monkeypatch, [(66, CI_VOID_LINE), (66, CI_VOID_LINE), (0, "")])
+    assert "revert_reached" not in out, out
+    assert code == 1 and out["ok"] is False and out["revert"] is None
+    assert calls == [66, 66]
+    assert out["halt"]["reason"] == recovery.GATE_VOID == "gate-void", out["halt"]
+    assert out["halt"]["reverted"] is False and out["halt"]["pushed"] is False
+    recs = json.loads((clone / ".agent" / "incidents.json").read_text())
+    assert recs[merge_sha]["gate_red"] is False and recs[merge_sha]["reason"] == "gate-void"
+
+
+def test_a_void_gate_that_then_fails_halts_and_never_reverts(capsys, repo_pair, monkeypatch):
+    """⟨TLS-190⟩ (c) VOID then a real FAIL: HALT `gate-void`, NOT the revert
+    (the orchestrator's decision: after a VOID the failing re-run is the only
+    evidence; flagged for the owner). Proof (planned): route the re-run's FAIL to
+    the revert path -> `revert_reached` (red)."""
+    code, out, calls, _, _ = _post_merge_with_ci_runs(
+        capsys, repo_pair, monkeypatch, [(66, CI_VOID_LINE), (1, "test t ... FAILED\n")])
+    assert "revert_reached" not in out, out
+    assert code == 1 and calls == [66, 1]
+    assert out["halt"]["reason"] == "gate-void" and out["revert"] is None
+    assert out["gates"]["ci-steps-all"] == 1
+
+
+@pytest.mark.parametrize("text", [
+    "",                                                   # a bare 66
+    "thread t panicked: VOID: host suspended 5 s\n",      # VOID in a test's output
+    "  ci-steps: VOID at 'perf-bounds'\n",                # not at line start
+    "ci-steps: VOID at 'perf-bounds' (and more)\n",       # not the exact line
+])
+def test_a_foreign_66_is_a_failure_like_any_other(capsys, repo_pair, monkeypatch, text):
+    """⟨TLS-190⟩ A 66 without the gate's own anchored line is no VOID: the
+    failure path (here: the revert stub is reached), no re-run. Proof
+    (planned): treat any 66 as VOID, or match `VOID` loosely -> a re-run, then
+    the HALT (red)."""
+    _, out, calls, _, _ = _post_merge_with_ci_runs(capsys, repo_pair, monkeypatch, [(66, text)])
+    assert out.get("revert_reached") is True, out
+    assert calls == [66]
+
+
+def test_gate_void_needs_the_exit_and_the_line(tmp_path):
+    """⟨TLS-190⟩ `gate_void` (what `run` reports as `failure: "void"`): exit 66
+    AND the gate's own line; check-goldens has none; a killed gate never."""
+    def result(code, text, timed_out=False):
+        p = tmp_path / f"{code}-{len(text)}-{timed_out}.log"
+        p.write_text(text)
+        return supervise.Result(exit_code=code, log_path=p, timed_out=timed_out, seconds=0.0)
+
+    assert cli.gate_void("ci-steps-all", result(66, "x\n" + CI_VOID_LINE))
+    assert cli.gate_void("cdo-gate", result(66, "cdo-gate: VOID\n"))
+    assert not cli.gate_void("cdo-gate", result(66, "cdo-gate: VOID (66)\n"))
+    assert not cli.gate_void("ci-steps-all", result(1, CI_VOID_LINE))
+    assert not cli.gate_void("check-goldens", result(66, CI_VOID_LINE))
+    assert not cli.gate_void("ci-steps-all", result(66, CI_VOID_LINE, timed_out=True))
+
+
+@pytest.mark.parametrize("text, failure", [
+    ("phase output\ncdo-gate: VOID\n", "void"),       # the gate's own anchored line
+    ("a test said cdo-gate: VOID\n", None),          # not at line start: a failure
+    ("", None),                                       # a bare 66: a failure
+])
+def test_run_reports_a_void_gate(capsys, root, monkeypatch, text, failure):
+    """⟨TLS-190⟩ End to end through `run` (before a merge): the real gate name
+    and command (`bash scripts/cdo-gate`), the supervisor replaced by one that
+    writes the gate's log and exits 66 (hand-stated). With the gate's own line
+    the result says `failure: "void"` (re-run, no diagnosis); without it, no
+    failure kind: a red gate like any other. Either way the exit is 1, never
+    green. Proof (planned): the `elif gate_void(...)` branch removed from
+    `cmd_run` -> the first case has no `failure` (red)."""
+    def exits_66(ctx, cmd, *, cwd, log_path, timeout_s, beat=None, beat_every=60.0, env=None):
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(text)
+        return supervise.Result(exit_code=66, log_path=log_path, timed_out=False, seconds=0.0)
+
+    monkeypatch.setattr(cli.supervise, "run", exits_66)
+    repo_head(root)   # an attested gate runs only from the top of a git checkout
+    code, out = run(capsys, root, "run", "--name", "cdo-gate", "--timeout", "1", "--",
+                     "bash", "scripts/cdo-gate", gh_run=FakeRunner(), run_id="solo-run")
+    assert code == 1 and out["exit_code"] == 66, out
+    assert out.get("failure") == failure, out

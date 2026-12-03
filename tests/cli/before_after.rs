@@ -8,8 +8,14 @@
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-// cdo-slot sources awake-clock (TLS-105).
-const SCRIPTS: [&str; 4] = ["cdo-before-after", "cdo-speed", "cdo-slot", "awake-clock"];
+// cdo-slot sources awake-clock (TLS-105); cdo-speed imports suspend_log (TLS-190).
+const SCRIPTS: [&str; 5] = [
+    "cdo-before-after",
+    "cdo-speed",
+    "cdo-slot",
+    "awake-clock",
+    "suspend_log.py",
+];
 
 /// A stub cargo. `build`: one stub per `--bin`, with the source's `side.txt`
 /// baked in (so two sides' binaries differ exactly when their `side.txt` does).
@@ -54,7 +60,11 @@ esac
 
 /// The stub behind every built binary: `<tool> <side> <args>`, answering from
 /// `$BA_FIX/<side>/`. `fail-<tool>-<first arg>` there makes that command exit 3;
-/// `dirty-ws` makes `aldump` leave a file in the workspace (the input moving).
+/// `dirty-ws` makes `aldump` leave a file in the workspace (the input moving);
+/// `sleep-line` makes it append a suspend line of that second to the fake host
+/// suspend log (`CDO_SLEEP_LOG`, TLS-190); `sleep-line-old` one that ended 10
+/// minutes before (900..600 s ago: far outside every window of the run, so load
+/// cannot bring it within PAD).
 const STUB: &str = r#"#!/bin/sh
 tool=$1 side=$2
 shift 2
@@ -65,7 +75,12 @@ case "$tool $1" in
 "alsem --version") echo "alsem stub $side" ;;
 "alsem fingerprint") echo "slot: $(bash "$BA_SLOT" status 2>&1)" >> "$BA_LOG"; while [ $# -gt 0 ]; do [ "$1" = --out ] && cp "$F/fingerprint.json" "$2"; shift; done ;;
 "alsem analyze") case " $* " in *" --scope all "*) cat "$F/analyze-all.json" ;; *) cat "$F/analyze-primary.json" ;; esac ;;
-"aldump --program-call-graph-stats") cat "$F/stats.json"; [ -f "$F/dirty-ws" ] && touch "$2/moved.txt"; [ -f "$F/edit-ws" ] && echo again >> "$2/a.txt" ;;
+"aldump --program-call-graph-stats") cat "$F/stats.json"; [ -f "$F/dirty-ws" ] && touch "$2/moved.txt"; [ -f "$F/edit-ws" ] && echo again >> "$2/a.txt"
+  if [ -f "$F/sleep-line" ]; then t=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    printf '{"suspended":"%s","resumed":"%s","seconds":0,"kind":"suspend"}\n' "$t" "$t" >> "$CDO_SLEEP_LOG"; fi
+  if [ -f "$F/sleep-line-old" ]; then now=$(date +%s)
+    a=$(date -u -d "@$((now - 900))" +%Y-%m-%dT%H:%M:%SZ); b=$(date -u -d "@$((now - 600))" +%Y-%m-%dT%H:%M:%SZ)
+    printf '{"suspended":"%s","resumed":"%s","seconds":300,"kind":"suspend"}\n' "$a" "$b" >> "$CDO_SLEEP_LOG"; fi ;;
 esac
 exit 0
 "#;
@@ -205,6 +220,9 @@ impl Ba {
             .env("BA_FIX", self.path("fix"))
             .env("BA_STUB", self.path("stub"))
             .env("BA_SLOT", self.path("repo/scripts/cdo-slot"))
+            // TLS-190: never the host's real suspend log; none here unless a
+            // test's stub writes one (`sleep-line`).
+            .env("CDO_SLEEP_LOG", self.path("sleep.jsonl"))
             .env(
                 "PATH",
                 format!(
@@ -701,6 +719,62 @@ fn before_after_reports_a_multiplicity_change() {
             && md.contains("**finding ids changed** under 1 shared fingerprint(s)")
             && md.contains("d55 fw: 2 findings")
             && md.contains("distinct 4 -> 5; shared by more than one finding: 2 -> 3"),
+        "{md}"
+    );
+}
+
+/// ⟨TLS-190⟩ A step whose window a host suspend overlapped (head's aldump
+/// writes a suspend line while it runs) has no time result: `seconds` null and
+/// `void` in meta.json, and report.md says `VOID timings`; the moves are still
+/// compared and the exit is 0. The negative side first: the same step writes a
+/// suspend line that ended 10 minutes before (far outside every window, so no
+/// load can bring it within PAD): every step keeps its seconds, no `void`.
+///
+/// Planned proofs: `record_seconds` skipping its window check (always the
+/// seconds) -> head's `callgraph-stats` has seconds and no `void` (red); the
+/// window check made to void on any suspend line in the log -> the negative
+/// run has a `void` (red).
+#[test]
+fn before_after_voids_a_timing_a_suspend_overlapped() {
+    let t = Ba::new();
+    std::fs::write(t.path("fix/B/sleep-line-old"), "").unwrap();
+    let (code, text) = t.run(&["--out", &t.out("out0"), &t.c1, &t.c2], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let rep = t.report("out0");
+    for side in ["base", "head"] {
+        assert!(rep[side].get("void").is_none(), "{side}: {}", rep[side]);
+        let secs = rep[side]["seconds"].as_object().unwrap();
+        assert!(
+            !secs.is_empty() && secs.values().all(Value::is_number),
+            "{side}: {secs:?}"
+        );
+    }
+    assert!(
+        std::fs::read_to_string(t.path("sleep.jsonl"))
+            .unwrap()
+            .contains("\"seconds\":300"),
+        "precondition: the old line was written"
+    );
+    std::fs::remove_file(t.path("fix/B/sleep-line-old")).unwrap();
+    std::fs::write(t.path("fix/B/sleep-line"), "").unwrap();
+    let (code, text) = t.run(&["--out", &t.out("out1"), &t.c1, &t.c2], &[]);
+    assert_eq!(code, Some(0), "the exit is unchanged: {text}");
+    let rep = t.report("out1");
+    let head = &rep["head"];
+    assert_eq!(head["seconds"]["callgraph-stats"], Value::Null, "{head}");
+    assert_eq!(head["void"]["callgraph-stats"]["source"], "log", "{head}");
+    assert!(
+        text.contains("callgraph-stats: its timing is VOID: VOID: host suspended"),
+        "{text}"
+    );
+    assert_eq!(
+        rep["findings"]["analyze-primary"]["moved"],
+        json!({"d1": [2, 1], "d2": [1, 0], "d3": [0, 1]}),
+        "the moves are still compared"
+    );
+    let md = std::fs::read_to_string(t.path("out1/report.md")).unwrap();
+    assert!(
+        md.contains("  - VOID timings: ") && md.contains("callgraph-stats"),
         "{md}"
     );
 }

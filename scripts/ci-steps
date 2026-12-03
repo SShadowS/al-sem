@@ -24,6 +24,10 @@
 #   task   — the per-task gate: fmt, clippy-dev, gen-syntax, locale, gate-env, test
 #   task-affected — `task` with only the tests the changed paths can reach (inner loop)
 #   all    — what CI runs, plus `agentflow` (CI cannot); with scripts/cdo-gate it is the branch gate
+#
+# Exit 66 (TLS-190) is VOID, not a pass and not a fail: a host suspend overlapped
+# `perf-bounds`' timing, or a failed step of `all`; the last line is then
+# `ci-steps: VOID at '<step>'`. Re-run it. A 66 without that line is a FAIL.
 set -uo pipefail
 
 # ⟨2026-11-05⟩ Drop a git hook's repository variables (`GIT_DIR`,
@@ -507,6 +511,10 @@ run_perf_bounds() {
     }
     # shellcheck source=awake-clock
     source "$(dirname "$0")/awake-clock"
+    # ⟨TLS-190⟩ The suspend window is the whole timing: from before the slot and
+    # calm waits (a suspend there leaves the binary's first tests cold) to its end.
+    local suspend_window
+    suspend_window="$(suspend_window_start)"
     local rc=0 no_slot label=""
     no_slot="$(cdo_slot_unavailable)"
     if [ -n "$no_slot" ]; then
@@ -601,8 +609,59 @@ run_perf_bounds() {
     elif [[ ! "$susp0" =~ ^[0-9]+$ || ! "$susp1" =~ ^[0-9]+$ ]]; then
         label+=" (suspend not readable)"
     fi
-    echo "ci-steps: perf-bounds timing: $((wall_us / 1000)) ms, exit ${prc};${label}"
-    return "$prc"
+    # ⟨TLS-190⟩ Any overlap, pass or fail, is VOID (66): the line keeps its form
+    # with the VOID text after `exit N;`, and the step's code is 66.
+    local verdict_rc
+    perf_bounds_suspend_verdict "$suspend_window" "$prc"
+    verdict_rc=$?
+    echo "ci-steps: perf-bounds timing: $((wall_us / 1000)) ms, exit ${prc};${suspend_verdict}${label}${suspend_note}"
+    return "$verdict_rc"
+}
+
+# ⟨TLS-190⟩ The shared suspend reader (scripts/suspend_log.py, through
+# scripts/host-suspended): a window's start token (`-` when it cannot be read),
+# and its check, which sets `suspend_line` (the VOID or unknown text, or empty)
+# and returns 0 clear, 66 VOID, 1 unknown. Exit 66 means VOID only when this
+# check said it: a step's own 66 is never taken for one.
+# Each read is cut after 30 s (a hung /coord is an unknown, never a hung step).
+SUSPEND_VOID_EXIT=66
+suspend_window_start() {
+    timeout -k 1 30 bash "$(dirname "$0")/host-suspended" --window-start 2>/dev/null || echo -
+}
+suspend_window_check() { # <token>
+    suspend_line=""
+    if [[ "$1" == - ]]; then
+        suspend_line="unknown: the window's start was not readable"
+        return 1
+    fi
+    local rc=0
+    suspend_line="$(timeout -k 1 30 bash "$(dirname "$0")/host-suspended" --window-check "$1" 2>/dev/null)" || rc=$?
+    case "$rc" in
+        0 | "$SUSPEND_VOID_EXIT") return "$rc" ;;
+        *)
+            [[ "$suspend_line" == unknown:* ]] || suspend_line="unknown: the suspend reader exited ${rc}"
+            return 1
+            ;;
+    esac
+}
+# perf-bounds' verdict: sets `suspend_verdict` (the VOID text, right after
+# `exit N;`) and `suspend_note` (anything else, at the line's end) and returns
+# its exit: 66 on any overlap; the test's own code otherwise, except a bare 66,
+# which is a FAIL (1), never a VOID this script did not decide.
+perf_bounds_suspend_verdict() { # <token> <the binary's exit>
+    suspend_verdict="" suspend_note=""
+    local src=0
+    suspend_window_check "$1" || src=$?
+    if ((src == SUSPEND_VOID_EXIT)); then
+        suspend_verdict=" ${suspend_line}: nothing is judged; re-run;"
+        return "$SUSPEND_VOID_EXIT"
+    fi
+    ((src == 0)) || suspend_note=" (suspend window: ${suspend_line})"
+    if (($2 == SUSPEND_VOID_EXIT)); then
+        suspend_note+=" (the binary's own exit 66 is no VOID: FAIL)"
+        return 1
+    fi
+    return "$2"
 }
 
 # ⟨2026-11-07⟩ A record that a WHOLE `task` or `all` run passed, so
@@ -645,7 +704,13 @@ case "$step" in
     locale)      run_locale ;;
     test)        run_test ;;
     build)       run_build ;;
-    perf-bounds) run_perf_bounds ;;
+    perf-bounds)
+        prc=0
+        run_perf_bounds || prc=$?
+        # ⟨TLS-190⟩ Its own VOID only (a bare 66 of the binary was made 1).
+        ((prc != SUSPEND_VOID_EXIT)) || echo "ci-steps: VOID at 'perf-bounds'"
+        exit "$prc"
+        ;;
     agentflow)   run_agentflow ;;
     gate-env)    run_gate_env ;;
     # The per-task gate (CLAUDE.md "Test tiers"): everything that can fail on a
@@ -688,18 +753,44 @@ case "$step" in
     # target dir (`<target>/gate-release`): two cargo builds in one target dir would
     # wait on each other's lock. Every step still runs and still decides `rc`; the
     # build's output is printed after the test output, under its own header.
+    #
+    # ⟨TLS-190⟩ Each step has its own suspend window (the background build's runs
+    # from its start to its join). A step that FAILED in a window a host suspend
+    # overlapped is VOID, not FAILED (a test's own `timeout` runs on through a
+    # suspend; a re-run shows a real failure again); perf-bounds decides its own
+    # VOID (exit 66, pass or fail). Exit 1 when any step really failed (it must not
+    # hide behind a VOID), else 66 when a step was VOID, ending with the one line
+    # `ci-steps: VOID at '<step>'` (land and agentflow match it, anchored).
     all)
-        rc=0
+        rc=0 void_steps=()
+        # all_step <step> <window token> <its exit>: FAILED, VOID or nothing.
+        all_step() {
+            (($3 == 0)) && return 0
+            local why="" src=0
+            if [[ "$1" == perf-bounds ]]; then
+                (($3 != SUSPEND_VOID_EXIT)) || why="its own suspend check"
+            else
+                suspend_window_check "$2" || src=$?
+                ((src != SUSPEND_VOID_EXIT)) || why="$suspend_line"
+            fi
+            if [[ -n "$why" ]]; then
+                echo "ci-steps: step '$1' exited $3 in a window a host suspend overlapped (${why}): VOID, re-run" >&2
+                void_steps+=("$1")
+            else
+                echo "ci-steps: FAILED at '$1'" >&2
+                rc=1
+            fi
+        }
         tree_before="$(clean_tree_id)" || tree_before=""
         for s in fmt clippy gen-syntax locale agentflow; do
             echo "=== ci-steps: $s ==="
-            if ! build_step "$0" "$s"; then
-                echo "ci-steps: FAILED at '$s'" >&2
-                rc=1
-            fi
+            win="$(suspend_window_start)" src=0
+            build_step "$0" "$s" || src=$?
+            all_step "$s" "$win" "$src"
         done
         gate_release="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/gate-release"
         build_log="$(mktemp)"
+        build_win="$(suspend_window_start)"
         CARGO_TARGET_DIR="$gate_release" "$0" build > "$build_log" 2>&1 &
         build_pid=$!
         # A refused fresh admission (build_step's exit 1) ends this run while
@@ -708,10 +799,9 @@ case "$step" in
         # its PID (review r5, sol).
         trap 'if [ "$(ps -o ppid= -p "$build_pid" 2>/dev/null | tr -d " ")" = "$$" ]; then pkill -P "$build_pid" 2>/dev/null; kill "$build_pid" 2>/dev/null; wait "$build_pid" 2>/dev/null; fi; rm -f "$build_log"' EXIT
         echo "=== ci-steps: test (release build running alongside) ==="
-        if ! build_step "$0" test; then
-            echo "ci-steps: FAILED at 'test'" >&2
-            rc=1
-        fi
+        win="$(suspend_window_start)" src=0
+        build_step "$0" test || src=$?
+        all_step test "$win" "$src"
         build_rc=0
         # Quiet while it waits for the build too (TLS-135 review r3, sol and
         # Fable): counted here, a timing the build waits for would wait for this
@@ -725,14 +815,14 @@ case "$step" in
         cat "$build_log"
         rm -f "$build_log"
         trap - EXIT
-        if [[ "$build_rc" -ne 0 ]]; then
-            echo "ci-steps: FAILED at 'build'" >&2
-            rc=1
-        fi
+        all_step build "$build_win" "$build_rc"
         echo "=== ci-steps: perf-bounds ==="
-        if ! build_step env CARGO_TARGET_DIR="$gate_release" "$0" perf-bounds; then
-            echo "ci-steps: FAILED at 'perf-bounds'" >&2
-            rc=1
+        src=0
+        build_step env CARGO_TARGET_DIR="$gate_release" "$0" perf-bounds || src=$?
+        all_step perf-bounds - "$src"
+        if [[ "$rc" -eq 0 && ${#void_steps[@]} -gt 0 ]]; then
+            echo "ci-steps: VOID at '${void_steps[0]}'"
+            exit "$SUSPEND_VOID_EXIT"
         fi
         if [[ "$rc" -eq 0 && -n "$tree_before" ]]; then record_gate_pass all "$tree_before"; fi
         exit "$rc"
