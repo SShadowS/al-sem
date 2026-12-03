@@ -119,11 +119,13 @@ them in `clock_judged`, each row's way in its `clock_judgment`.
 A judged warm-up row that FAILS a limit while its two passes' ratios differ
 beyond CONTRADICTED_SPREAD gets ONE more flipped pair (passes 3 and 4 on fresh servers,
 each side order once more; each waits for a calm host as passes 1 and 2 do). Then every
-(row, measure) that failed after pass 2 or after pass 4 must agree within each side order
+(row, measure) that failed after pass 2 must agree within each side order
 (passes 1 and 3, 2 and 4, within the same band), and the geometric mean of all four passes
 judges; a row judged after pass 2 stays judged. The CPU of a row judged on its
-instructions (`cpu_decided`, TLS-182, owner decision q-20261203T074937-466ac1d2) neither
-adds the pair nor counts here; its wall does. If any of them disagrees, the verdict
+instructions (`cpu_decided`, TLS-182, owner decision q-20261203T074937-466ac1d2) does not
+add the pair; it does not count here when the row is judged on instructions after pass 4
+(the verdict names it, set aside), and does when the row is not; its wall always counts.
+If any of them disagrees, the verdict
 is HOST UNSTABLE: the run exits 2 (cannot run), never a PASS. The verdict says when a
 pair was added. speed.json: `verdict` (PASS, FAIL or HOST UNSTABLE, which is in `failed`
 too), `warm_samples` the passes run and `warm_samples_asked` the passes asked.
@@ -534,14 +536,15 @@ def cpu_decided(row):
     return bool(cj and cj["judged"])
 
 
-def warm_failures(row):
+def warm_failures(row, raw=False):
     """The limits a judged warm-up row fails: [(metric, ratios)]. The CPU of a
     row judged on its instructions (`cpu_decided`) is not a failure here, so it
-    adds no extra pair (TLS-182); its wall is."""
+    adds no extra pair (TLS-182); its wall is. `raw`: every failure, that CPU
+    included (the same-order check takes out only the final judgment's)."""
     out = []
     if not row["judged"]:
         return out
-    decided = cpu_decided(row)
+    decided = not raw and cpu_decided(row)
     for m, lim in (("cpu", WARM_CPU_LIMIT), ("wall", WARM_WALL_LIMIT)):
         if m == "cpu" and decided:
             continue
@@ -587,11 +590,11 @@ def judge_warm(records, keep_judged=()):
     return warm_rows
 
 
-def failing(warm_rows):
+def failing(warm_rows, raw=False):
     """⟨TLS-111⟩ Every judged warm-up (call, metric) that fails, the CPU of a
-    row judged on its instructions left out (TLS-182, `warm_failures`):
-    [(call, metric, ratios)]."""
-    return [(row["call"], m, rs) for row in warm_rows for m, rs in warm_failures(row)]
+    row judged on its instructions left out unless `raw` (TLS-182,
+    `warm_failures`): [(call, metric, ratios)]."""
+    return [(row["call"], m, rs) for row in warm_rows for m, rs in warm_failures(row, raw)]
 
 
 def contradicted(fails):
@@ -603,9 +606,9 @@ def contradicted(fails):
 
 def same_order_disagree(warm_rows, fails):
     """⟨TLS-111⟩ After the extra pair: of EVERY (call, metric) in `fails` (those
-    that failed after pass 2 or 4, not only those that added the pair: review
-    r1, sol and Fable, the four-pass mean may clear a failure only where the
-    passes agree; `main` builds the list, TLS-182), those whose
+    that failed after pass 2, not only those that added the pair: review r1,
+    sol and Fable, the four-pass mean may clear a failure only where the passes
+    agree; `main` builds the list, TLS-182), those whose
     two passes of one side order (passes 1 and 3, or 2 and 4) differ beyond
     CONTRADICTED_SPREAD, as text; empty when every one agrees."""
     out = []
@@ -2187,7 +2190,7 @@ def main():
     # (`contradicted`), and what still disagreed after it (HOST UNSTABLE).
     # ⟨TLS-182⟩ `set_aside`: the same-order CPU disagreements of rows judged on
     # instructions, left out of HOST UNSTABLE.
-    trigger, unstable, kept, set_aside = [], [], set(), []
+    trigger, unstable, kept, set_aside, raw2 = [], [], set(), [], []
     passes = args.warm_samples
     rnd = 0
     try:
@@ -2243,6 +2246,9 @@ def main():
             if p == passes == 2:
                 after2 = judge_warm(records)
                 fails2 = failing(after2)
+                # ⟨TLS-182 r1, Fable⟩ Every failure, the CPU of a row judged on
+                # instructions included, for the same-order check below.
+                raw2 = failing(after2, raw=True)
                 trigger = contradicted(fails2)
                 if trigger:
                     passes = 4
@@ -2253,19 +2259,18 @@ def main():
                         + f", beyond x{CONTRADICTED_SPREAD}): one more flipped pair")
         if trigger:
             # Every failure after pass 2 must agree within each side order, or
-            # the four-pass mean could clear one the host decided. ⟨TLS-182⟩ And
-            # every failure after pass 4 (a row judged on instructions after
-            # pass 2 may not be after pass 4: its CPU failure counts then), less
-            # the CPU of the rows judged on instructions after pass 4 (one that
-            # was not after pass 2 has its CPU failure in `fails2`).
+            # the four-pass mean could clear one the host decided. ⟨TLS-182⟩ The
+            # list is RAW (the CPU of a row judged on instructions after pass 2
+            # included: it may not be after pass 4, and then its CPU is judged;
+            # r1, Fable); only the CPU of the rows judged on instructions after
+            # pass 4, the final judgment, is taken out.
             after4 = judge_warm(records, kept)
             decided4 = {r["call"] for r in after4 if cpu_decided(r)}
-            failed24 = dict.fromkeys((c, m) for c, m, _ in fails2 + failing(after4))
-            unstable = same_order_disagree(after4, [(c, m, None) for c, m in failed24
+            unstable = same_order_disagree(after4, [(c, m, None) for c, m, _ in raw2
                                                     if not (m == "cpu" and c in decided4)])
             # Said in the verdict, never hidden (principle 6): the CPU
             # disagreement of those rows, set aside.
-            set_aside = same_order_disagree(after4, [(c, m, None) for c, m in failed24
+            set_aside = same_order_disagree(after4, [(c, m, None) for c, m, _ in raw2
                                                      if m == "cpu" and c in decided4])
         # HOST UNSTABLE: nothing the rounds measure changes that verdict.
         if not unstable:

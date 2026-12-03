@@ -19,11 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count, cycles per instruction beyond the band) keeps its CPU checks. One helper, `cpu_decided(row)`, asked of
   a finished row at each use (never stored: `judge_warm` sets `warm`, which picks the cycles-per-instruction
   rule, after `judge`): `warm_failures` (so the pair), the same-order check and the verdict use it. The
-  same-order check now takes every failure after pass 2 AND after pass 4 (a row judged after pass 2 but not
-  after pass 4 has its CPU checked), less the CPU of the rows judged on instructions after pass 4 (a row that
-  was not after pass 2 added the pair, but its CPU does not end the run). That CPU disagreement is said, not
-  hidden: the verdict reads, e.g., "the same-order passes agree on the rows still judged on CPU, judged on 4
-  passes; build cpu passes 2 and 4 x1.033/x1.429 set aside: judged on instructions", and speed.json has it in
+  same-order check still takes every failure after pass 2, the CPU of rows judged on instructions included (a
+  row judged so after pass 2 may be judged on CPU after pass 4: its CPU is then checked even when its
+  four-pass mean passes), and leaves out only the CPU of the rows judged on instructions after pass 4, the
+  final judgment. That CPU disagreement is said, not hidden: the verdict reads, e.g., "the same-order passes
+  agree on the rows still judged on CPU, judged on 4 passes; build cpu passes 2 and 4 x1.033/x1.429 set aside:
+  judged on instructions" (also beside a HOST UNSTABLE list), and speed.json has it in
   `host_unstable_set_aside`.
 - **The rounds.** A round row judged on instructions no longer adds a round when its CPU or wall ratios
   straddle their limits, and no longer says "(rounds disagree: the median decides)": the verdict judges
@@ -40,8 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Tests.** `speed_a_warm_clock_row_is_judged_on_instructions_and_keeps_its_wall` pinned the extra pair for a
   contradicted CLOCK row judged on instructions; with the owner's yes its assertion is flipped (no pair).
   New: `speed_a_clock_row_judged_on_instructions_adds_no_pair` (ENG-251's and ENG-268's real per-pass numbers
-  as stub knobs, a partial count, instructions over the limit, a row judged after pass 2 only or after pass 4
-  only, per-pass cycles per instruction beyond the band with a mean inside it) and
+  as stub knobs, a partial count, instructions over the limit, a row judged after pass 2 only (its four-pass
+  CPU failing, or passing) or after pass 4 only, per-pass cycles per instruction beyond the band with a mean
+  inside it) and
   `speed_a_rounds_row_judged_on_instructions_adds_no_round`. Stub knobs `STUB_TESTS_HEAD_PASS` (head's
   warm-tests slow:cpi per pass) and `STUB_BUILD_SLEEP_BY_PASS` (the build's wall-only seconds per side and pass).
   `STUB_BUILD_HEAD_BY_PASS` now wraps: after four passes the IR rows' builds ran past its list, the stub died,

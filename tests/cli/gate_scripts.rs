@@ -5546,8 +5546,10 @@ const ENG251_PASSES: [(&str, &str); 5] = [
 ///    HOST UNSTABLE on both rows' CPU.
 /// 2. The same, head's warm-tests counted partial (STUB_PARTIAL_CALL 6): it is
 ///    not judged on instructions, so its CPU adds the pair and its passes 2 and
-///    4 (x1.807/x1.009) end the run HOST UNSTABLE, exit 2; the build (judged)
-///    is not named.
+///    4 (x1.807/x1.009) end the run HOST UNSTABLE, exit 2; the build's CPU
+///    (judged on instructions, x1.395/x0.998 and x1.437/x0.976 in its side
+///    orders) is not in the HOST UNSTABLE line, but named "set aside" (r1,
+///    Fable).
 /// 3. ENG-268's real build (gate of 2026-12-03 07:18,
 ///    `orchestrator-gate/target/cdo-gate-logs/20261203-071813-4175182/speed.log`,
 ///    derived the same way, base's wall-only 0.2 s a pass): CPU x2.084, x1.255,
@@ -5556,8 +5558,8 @@ const ENG251_PASSES: [(&str, &str); 5] = [
 ///    neutral here: it failed nothing in that run). Judged on instructions, but
 ///    its WALL (x1.65 on two passes, over 1.6, contradicted x1.256) still adds
 ///    the pair and its passes 2 and 4 (x1.473/x0.718) still end the run HOST
-///    UNSTABLE, naming the wall only. That landing would still have needed a
-///    second run.
+///    UNSTABLE on the wall only, its CPU's disagreement named "set aside". That
+///    landing would still have needed a second run.
 /// 4. Instructions x1.1 on a CLOCK row with contradicted CPU (x1.2/x1.8): FAIL
 ///    on the instructions, no pair (this pins the existing verdict; no proof of
 ///    this change).
@@ -5579,24 +5581,38 @@ const ENG251_PASSES: [(&str, &str); 5] = [
 ///    so its contradicted CPU (x1.8/x1.25) adds no pair: PASS. Under the
 ///    rounds' rule (per pair) x1.2 is beyond the band: what a judgment stored
 ///    in `judge` (before `judge_warm` sets `warm`) would read.
+/// 9. Judged on instructions after pass 2, judged on CPU after pass 4, its CPU
+///    under the limit then (r1, Fable): the build at clock x0.67 and CPU x1.5 in
+///    passes 1 and 2 (a CPU failure the pair does not see), then clock x1.2 and
+///    CPU x0.83 (four-pass clock x0.894, no CLOCK label; CPU x1.118, passing);
+///    warm-tests' contradicted work (x1.0/x2.4) adds the pair. The build's raw
+///    CPU failure after pass 2 is still checked in side order: HOST UNSTABLE on
+///    its passes 1 and 3 (x1.500/x0.833).
 ///
-/// Proofs (2026-12-03), each break alone by Edit, red, restored, green:
-/// `warm_failures` without the `cpu_decided` skip -> 1 adds the pair and PASSes
-/// on 4 passes (the same-order check still leaves the CPU out), and 2, 3 (their
-/// set-aside text names build cpu), 4 and 8 add it too (red); the skip on any
-/// CLOCK label instead of `cpu_decided` -> 2 adds no pair, and 5 (red); the
-/// skip on the wall too -> 3 adds no pair, "FAIL: build: wall time x1.65
-/// (limit 1.6, warm-up, 2 pass(es)...", exit 1 (red); the same-order check on
-/// `fails2` only -> 5 FAILs on CPU x1.94 over 4 passes, exit 1, not HOST
-/// UNSTABLE (red); the decided rows' CPU not taken out -> 7 "HOST UNSTABLE:
-/// ... build cpu passes 2 and 4 x1.033/x1.429", exit 2 (red); `set_aside` left
-/// empty -> 7's verdict reads a plain "the same-order passes agree, judged on 4
-/// passes)" (red); `cpu_decided` asked with `warm` unset -> 8 adds the pair and
+/// Proofs (2026-12-03), each break alone by Edit, red, restored, green. On the
+/// first version (a same-order list of the skipped pass-2 failures plus the
+/// pass-4 ones): `warm_failures` without the `cpu_decided` skip -> 1 adds the
+/// pair and PASSes on 4 passes (the same-order check still leaves the CPU out),
+/// and 2 and 3 (the build's CPU, x2.084/x1.255 in 3, becomes a trigger beside
+/// its wall, and is named), 4 and 8 add it too (red); the skip on any CLOCK
+/// label instead of `cpu_decided` -> 2 adds no pair, and 5 (red); the skip on
+/// the wall too -> 3 adds no pair, "FAIL: build: wall time x1.65 (limit 1.6,
+/// warm-up, 2 pass(es)...", exit 1 (red); `cpu_decided` asked with `warm` unset -> 8 adds the pair and
 /// FAILs on CPU x1.50, and 3 (ENG-268's per-pass CPI x0.859) (red). The stub's
 /// STUB_BUILD_HEAD_BY_PASS not wrapping (before this task) -> 3's verdict
 /// carries "IR ROWS NOT RUN (SystemExit: cdo-speed: head-ir-fill: the MCP
 /// server closed its stdout)": the IR rows' builds after four passes ran past
-/// the list (red).
+/// the list (red). On the final version (r1, Fable: the RAW pass-2 failures,
+/// less the CPU of the rows judged on instructions after pass 4; the pass-4
+/// list dropped: with a raw pass-2 list it was green under every case, and it
+/// alone would have turned a non-CLOCK row's first failure after pass 4 from
+/// FAIL into HOST UNSTABLE, which no decision asked for): the list from the
+/// skipped `fails2` -> 9 FAILs on warm-tests, exit 1, not HOST UNSTABLE, and 5
+/// (red); `set_aside` left empty -> 2, 3 and 7 lose their "set aside" text
+/// (red); the CPU of the rows judged on instructions after pass 4 not taken
+/// out -> 2, 3 and 7 HOST UNSTABLE on the build's CPU too ("build cpu passes 1
+/// and 3 x1.395/x0.998", ENG-251's real shape; "x2.084/x1.269", ENG-268's;
+/// "passes 2 and 4 x1.033/x1.429") (red).
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_a_clock_row_judged_on_instructions_adds_no_pair() {
@@ -5617,7 +5633,7 @@ fn speed_a_clock_row_judged_on_instructions_adds_no_pair() {
     };
     let mut eng251_partial = ENG251_PASSES.to_vec();
     eng251_partial.push(("STUB_PARTIAL_CALL", "6"));
-    let cases: [&[(&str, &str)]; 7] = [
+    let cases: [&[(&str, &str)]; 8] = [
         &ENG251_PASSES,
         &eng251_partial,
         &[
@@ -5653,6 +5669,14 @@ fn speed_a_clock_row_judged_on_instructions_adds_no_pair() {
         ],
         &[
             ("STUB_BUILD_HEAD_PASS", "1.5:1.2:0,1.5:0.8333:0"),
+            ("STUB_SLEEP_S", "2"),
+        ],
+        &[
+            (
+                "STUB_BUILD_HEAD_PASS",
+                "1.5:1:0,1.5:1:0,0.8333:1:0,0.8333:1:0",
+            ),
+            ("STUB_TESTS_HEAD_BY_PASS", "1.0,2.4,1.0,2.4"),
             ("STUB_SLEEP_S", "2"),
         ],
     ];
@@ -5695,8 +5719,16 @@ fn speed_a_clock_row_judged_on_instructions_adds_no_pair() {
     if !(*code == Some(2)
         && v.starts_with("cdo-speed: HOST UNSTABLE")
         && v.contains("contradicted beyond x1.25: warm-tests cpu x0.979/x1.807;")
-        && v.contains("still disagree: warm-tests cpu passes 2 and 4 x1.807/x1.009)")
-        && !v.contains("build cpu"))
+        && v.contains(
+            "still disagree: warm-tests cpu passes 2 and 4 x1.807/x1.009; build cpu passes 1 and \
+             3 x1.395/x0.998; build cpu passes 2 and 4 x1.437/x0.976 set aside: judged on \
+             instructions)"
+        )
+        // The build's CPU is said, but does not make the run unstable.
+        && text.contains(
+            "FAIL: HOST UNSTABLE: the same-order warm-up passes still disagree beyond x1.25: \
+             warm-tests cpu passes 2 and 4 x1.807/x1.009 (cannot run, exit 2)"
+        ))
     {
         wrong.push(format!(
             "2 partial warm-tests: its CPU did not keep the pair and the same-order check: {text}"
@@ -5708,8 +5740,15 @@ fn speed_a_clock_row_judged_on_instructions_adds_no_pair() {
     if !(*code == Some(2)
         && v.starts_with("cdo-speed: HOST UNSTABLE")
         && v.contains("contradicted beyond x1.25: build wall x1.850/x1.473;")
-        && v.contains("still disagree: build wall passes 2 and 4 x1.473/x0.718)")
-        && !v.contains("build cpu")
+        && v.contains(
+            "still disagree: build wall passes 2 and 4 x1.473/x0.718; build cpu passes 1 and 3 \
+             x2.084/x1.269; build cpu passes 2 and 4 x1.255/x0.878 set aside: judged on \
+             instructions)"
+        )
+        && text.contains(
+            "FAIL: HOST UNSTABLE: the same-order warm-up passes still disagree beyond x1.25: \
+             build wall passes 2 and 4 x1.473/x0.718 (cannot run, exit 2)"
+        )
         // Four passes, then the IR rows' builds: the stub's per-pass list wraps.
         && !v.contains("IR ROWS NOT RUN"))
     {
@@ -5769,6 +5808,22 @@ fn speed_a_clock_row_judged_on_instructions_adds_no_pair() {
     {
         wrong.push(format!(
             "8 CPI x1.2/x0.83 by pass: judged by the rounds' rule, not the passes' mean: {text}"
+        ));
+    }
+
+    let (_dir, code, text) = &results[7];
+    let v = speed_verdict(text);
+    if !(*code == Some(2)
+        && v.starts_with("cdo-speed: HOST UNSTABLE")
+        && v.contains("contradicted beyond x1.25: warm-tests cpu x1.000/x2.400;")
+        && text.contains(
+            "FAIL: HOST UNSTABLE: the same-order warm-up passes still disagree beyond x1.25: \
+             build cpu passes 1 and 3 x1.500/x0.833",
+        ))
+    {
+        wrong.push(format!(
+            "9 judged on instructions after pass 2 only, CPU passing after pass 4: its CPU \
+             skipped the same-order check: {text}"
         ));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
