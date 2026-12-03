@@ -6065,6 +6065,148 @@ fn speed_a_rounds_row_judged_on_instructions_adds_no_round() {
     );
 }
 
+/// ⟨TLS-219⟩ Owner decision q-20261203T144905-caa90f45: a rounds row whose counts
+/// can be trusted (`counts_untrusted`: whole, covered, cycles per instruction
+/// within the band on every pair) has its CPU judged as CPU x the pair's clock
+/// ratio (the user-cycles ratio), then the median; the verdict names both. Every
+/// round call burns 0.4 s (the round total, 2.4 s a side, is judged; the calls
+/// alone are not); head's factors per round in STUB_ROUND_HEAD (slow:cpi: CPU
+/// x slow x cpi, clock x1/slow, cycles per instruction x cpi). Cases, in
+/// parallel:
+/// 1. The real round total of TLS-217's sanity run (master 587812b2e against
+///    itself, 2026-12-03, /work/.al-sem/tools-notes/tls217/sanity-20261203/
+///    speed.json): CPU x1.289, x1.220, x0.711, x0.863, x1.722 at clock x0.827,
+///    x0.890, x1.381, x1.116, x0.629 (the median x0.890: no CLOCK label), five
+///    rounds. The real gate FAILed it on CPU x1.22; CPU x clock x1.066, x1.086,
+///    x0.982, x0.964, x1.083, median x1.07: PASS, said.
+/// 2. Lost work: instructions, cycles and CPU x1.3 more at clock x0.9: CPU x1.44,
+///    CPU x clock x1.30: FAIL on CPU x clock, both named.
+/// 3. A cycles-per-instruction regression at the same clock (CPU x1.3, CPI
+///    x1.3, beyond the band): its counts are not trusted, so the raw CPU: FAIL,
+///    saying why.
+/// 4. Case 1 with a partial count (head's 9th call): the raw CPU x1.22: FAIL,
+///    saying why.
+/// 5. The extra round: CPU x1.154 and x1.288 at clock x0.971 and x0.870 (the
+///    median x0.92: no CLOCK label), cycles per instruction x1.12 in both (CPU
+///    x clock x1.12): the raw CPU is across 1.2 (median x1.22, a FAIL), the wall
+///    under 1.3 either way: no extra round (two rounds, at most three), PASS.
+///
+/// Proofs (planned, to be run): `round_cpu` always the raw CPU -> 1 FAILs on CPU
+/// x1.22 and 5 runs a third round (red); `round_cpu` ignoring the trust rule ->
+/// 3 and 4 read CPU x clock (red); the straddle test on the raw CPU -> 5 runs a
+/// third round (red); CPU divided by the clock in place of times -> 1 FAILs
+/// (red).
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_a_rounds_cpu_is_judged_times_its_clock() {
+    let bin = tempfile::tempdir().unwrap();
+    let perf = stub_perf(bin.path());
+    let run = |rounds: &'static [&'static str], extra: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = vec![
+            ("CDO_SPEED_INSTR", "1"),
+            ("CDO_SPEED_PERF", perf.as_str()),
+            ("STUB_SECOND_FACTOR", "1.0"),
+            ("STUB_ROUND_BURN_S", "0.4"),
+            // Both PMUs counted: a `<not counted>` PMU is partial (TLS-130 r2).
+            ("STUB_PERF_SPLIT", "0.3"),
+        ];
+        env.extend_from_slice(extra);
+        speed_with_stub(dir.path(), "1.0", rounds, &env)
+    };
+    const FIVE: &[&str] = &["--rounds", "5", "--max-rounds", "5"];
+    const TWO: &[&str] = &["--rounds", "2", "--max-rounds", "3"];
+    const SANITY: &str = "1.2099:1.0656,1.1233:1.0861,0.7244:0.9820,0.8960:0.9637,1.5898:1.0834";
+    let cases: [(&[&str], &[(&str, &str)]); 5] = [
+        (FIVE, &[("STUB_ROUND_HEAD", SANITY)]),
+        (
+            TWO,
+            &[
+                ("STUB_ROUND_HEAD", "1.1111:1.3,1.1111:1.3,1.1111:1.3"),
+                ("STUB_INSTR_HEAD", "1.3"),
+            ],
+        ),
+        (TWO, &[("STUB_ROUND_HEAD", "1:1.3,1:1.3,1:1.3")]),
+        (
+            FIVE,
+            &[("STUB_ROUND_HEAD", SANITY), ("STUB_PARTIAL_CALL", "9")],
+        ),
+        (TWO, &[("STUB_ROUND_HEAD", "1.03:1.12,1.15:1.12,1.15:1.12")]),
+    ];
+    let results: Vec<_> = std::thread::scope(|s| {
+        let runs: Vec<_> = cases
+            .iter()
+            .map(|&(rounds, extra)| s.spawn(move || run(rounds, extra)))
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let mut wrong = Vec::new();
+
+    let (code, text) = &results[0];
+    let v = speed_verdict(text);
+    if !(*code == Some(0)
+        && v.starts_with("cdo-speed: PASS")
+        && v.contains(
+            " CPU X CLOCK (1 row(s), owner decision q-20261203T144905-caa90f45): round-total: \
+             CPU x1.22 judged as CPU x clock x1.07",
+        )
+        && !text.contains("FAIL: round-total"))
+    {
+        wrong.push(format!(
+            "1 the sanity run's rounds: not a PASS on CPU x clock: {text}"
+        ));
+    }
+
+    let (code, text) = &results[1];
+    if !(*code == Some(1)
+        && text.contains("FAIL: round-total: CPU x clock x1.30 (CPU time x1.44; limit 1.2)"))
+    {
+        wrong.push(format!(
+            "2 lost work x1.3: not a FAIL on CPU x clock: {text}"
+        ));
+    }
+
+    let (code, text) = &results[2];
+    if !(*code == Some(1)
+        && text.lines().any(|l| {
+            l.contains(
+                "FAIL: round-total: CPU time x1.30 (limit 1.2) (not CPU x clock: cycles \
+                        per instruction x1.300",
+            )
+        }))
+    {
+        wrong.push(format!(
+            "3 cycles per instruction x1.3: not a FAIL on the raw CPU, saying why: {text}"
+        ));
+    }
+
+    let (code, text) = &results[3];
+    if !(*code == Some(1)
+        && text.lines().any(|l| {
+            l.contains(
+                "FAIL: round-total: CPU time x1.22 (limit 1.2) (not CPU x clock: a count \
+                        may be partial: head round-total r",
+            )
+        }))
+    {
+        wrong.push(format!(
+            "4 a partial count: not the raw CPU, saying why: {text}"
+        ));
+    }
+
+    let (code, text) = &results[4];
+    if !(*code == Some(0)
+        && !text.contains("one more round")
+        && !text.contains("round 3:")
+        && speed_verdict(text).contains("round-total: CPU x1.22 judged as CPU x clock x1.12"))
+    {
+        wrong.push(format!(
+            "5 CPU across the limit but CPU x clock steady: an extra round, or not a PASS: {text}"
+        ));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// ⟨TLS-111 review r2, sol; TLS-168⟩ A CLOCK row is judged on instructions only
 /// with counts that cover the call on both sides in every pass. Each case has
 /// head's clock lower with equal instructions and cycles (STUB_SLOW_HEAD 1.5),

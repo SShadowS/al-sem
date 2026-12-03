@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-219: cdo-speed: a round's CPU is judged as CPU x clock)
+
+- **What happened.** TLS-217's sanity run (cdo-speed of master 587812b2e against itself, 2026-12-03, no
+  suspend) FAILed an identical binary: prove CPU x1.23 and the round total CPU x1.22 (limit 1.2), instructions
+  x1.0000. The CPU followed the clock round by round (round total: clock x0.83, x0.89, x1.38, x1.12, x0.63,
+  CPU x1.29, x1.22, x0.71, x0.86, x1.72), while the median clock (x0.89) stayed inside the 1.15 band, so no
+  CLOCK label and the CPU was judged.
+- **Owner decision q-20261203T144905-caa90f45:** a round's CPU is judged as CPU x the pair's clock ratio (the
+  user-cycles ratio), then the median (`clock_cpu` in speed.json's rows), as TLS-217 does for the warm-up wall.
+  Memory stalls still show: more cycles at the same clock. That run's round total reads x1.07: PASS. Only for a
+  row whose counts can be trusted (one rule with the CLOCK judgment, `counts_untrusted`: every pair counted
+  whole and covered, cycles per instruction within the band on every pair); any other row keeps its raw CPU and
+  its failure says why ("(not CPU x clock: ...)"). A CLOCK row judged on instructions is unchanged. The
+  rounds' wall stays raw.
+- **Extra rounds** are decided on the same CPU x clock, so a clock swing across the limit no longer adds rounds
+  (the wall's swing still can).
+- **The verdict names both:** a row that passes only as CPU x clock is listed (" CPU X CLOCK (n row(s), owner
+  decision ...): round-total: CPU x1.22 judged as CPU x clock x1.07", speed.json `cpu_by_clock`); a failure
+  reads "CPU x clock x1.30 (CPU time x1.44; limit 1.2)"; each row's line shows "cpu x clock x...".
+- **Tests.** `speed_a_rounds_cpu_is_judged_times_its_clock`: the sanity run's real round total PASSes; lost
+  work x1.3 FAILs on CPU x clock; cycles per instruction x1.3 at the same clock FAILs on the raw CPU, saying
+  why; a partial count keeps the raw CPU; a CPU swing across the limit at a steady CPU x clock adds no round.
+
 ### Changed (TLS-217: cdo-speed: the warm-up wall of a row judged on instructions is judged as wall x clock)
 
 - **What happened.** After TLS-182 a CLOCK row judged on instructions still had its raw wall judged. On a host

@@ -105,7 +105,11 @@ parallel rows (the model build, the test universe) keep their wall limit: lost
 parallelism shows there, and instructions do not see it. That wall is judged as wall x
 the sides' clock ratio (`clock_wall`, TLS-217, owner decision q-20261203T082138-314489c4):
 a lower clock stretches wall too, a lost thread does not change the clock. The verdict
-names both. Peak memory keeps its limit.
+names both. Any other rounds row whose counts can be trusted (the same rule, below) has
+its CPU judged as CPU x the pair's clock ratio, then the median (`clock_cpu`, the
+user-cycles ratio; TLS-219, owner decision q-20261203T144905-caa90f45): the clock can
+swing x0.6-x1.4 between rounds on server1. The verdict names both (` CPU X CLOCK`, and
+speed.json's `cpu_by_clock`). Peak memory keeps its limit.
 Only a row with a whole count that covers its call on both sides of every pair, and
 its cycles per instruction within CPI_BAND (in the rounds on every pair, on a warm-up
 row on its passes' mean, as its other ratios), is judged so; any other CLOCK row
@@ -506,6 +510,17 @@ def clock_cpi_flags(rows):
 # clock. ENG-268's build read wall x1.850/x1.473 at clock x0.413/x0.728: x0.76
 # and x1.07 normalised. The verdict names the raw and the normalised wall.
 CLOCK_DECISION_QUESTION = "q-20261128T044232-d365aaec"
+# ⟨TLS-219⟩ Owner decision q-20261203T144905-caa90f45 (2026-12-03): a ROUND's CPU
+# is judged as CPU x the pair's clock ratio (the user-cycles ratio), then the
+# median, where the counts can be trusted (`counts_untrusted`: every pair
+# counted whole and covered, cycles per instruction within CPI_BAND); memory
+# stalls still show (more cycles at the same clock). The case: master against
+# itself (TLS-217's sanity run) failed prove and the round total on CPU x1.23
+# and x1.22 with instructions x1.0000, the clock x0.63-x1.38 round by round
+# while its median (x0.89) stayed inside CLOCK_BAND. A row with untrusted
+# counts keeps its raw CPU and says why; a CLOCK row judged on instructions
+# is unchanged. The rounds' wall stays raw.
+ROUND_CLOCK_QUESTION = "q-20261203T144905-caa90f45"
 # How a metric is named in the verdict's texts (the trigger, HOST UNSTABLE).
 METRIC_TEXT = {"clock_wall": "wall x clock"}
 
@@ -519,14 +534,27 @@ def clock_judgment(row):
     clock = row_labels(row).get("clock")
     if clock is None:
         return None
-    i = row.get("instr")
-    if not i:
-        return dict(judged=False, clock=clock, why="no instruction count on every pair")
+    why = counts_untrusted(row)
+    if why:
+        return dict(judged=False, clock=clock, why=why)
+    i = row["instr"]
+    return dict(judged=True, ok=i["ratio"] <= INSTR_LIMIT, instr=i["ratio"], clock=clock)
+
+
+def counts_untrusted(row):
+    """Why `row`'s counts cannot judge it (a reason), or None when they can: an
+    instruction count, a clock and cycles per instruction on every pair, none
+    partial or uncovered, and cycles per instruction within CPI_BAND. One rule
+    for `clock_judgment` (TLS-168) and the rounds' CPU x clock (TLS-219)."""
+    if not row.get("instr"):
+        return "no instruction count on every pair"
     if row.get("partial"):
-        return dict(judged=False, clock=clock, why=f"a count may be partial: {row['partial']}")
+        return f"a count may be partial: {row['partial']}"
     cpi = row.get("cpi") or {}
     if not cpi.get("ratios"):
-        return dict(judged=False, clock=clock, why="no cycles per instruction on every pair")
+        return "no cycles per instruction on every pair"
+    if not (row.get("clock") or {}).get("ratios"):
+        return "no clock on every pair"
     # Per round in the rounds (a median must not hide one routine's stall); on a
     # warm-up row its mean over the passes, as its other ratios: the passes are
     # flipped so that a factor on the side going second (it ran slower: ENG-81)
@@ -536,10 +564,9 @@ def clock_judgment(row):
     off = [r for r in cpis if r <= 0 or max(r, 1 / r) > CPI_BAND]
     if off:
         where = "on the passes' mean" if warm else "on a pair"
-        return dict(judged=False, clock=clock,
-                    why=f"cycles per instruction x{'/x'.join(f'{r:.3f}' for r in off)} beyond "
-                        f"x{CPI_BAND} {where} (CPI never waives)")
-    return dict(judged=True, ok=i["ratio"] <= INSTR_LIMIT, instr=i["ratio"], clock=clock)
+        return (f"cycles per instruction x{'/x'.join(f'{r:.3f}' for r in off)} beyond "
+                f"x{CPI_BAND} {where} (CPI never waives)")
+    return None
 
 
 def cpu_decided(row):
@@ -549,6 +576,18 @@ def cpu_decided(row):
     `judge` has built the row."""
     cj = clock_judgment(row)
     return bool(cj and cj["judged"])
+
+
+def round_cpu(row):
+    """⟨TLS-219⟩ The CPU a rounds row's limit judges, and why it is the raw CPU:
+    (row["clock_cpu"], None) when its counts can be trusted (`counts_untrusted`):
+    CPU x clock per pair, the user-cycles ratio, so a clock that swings between
+    rounds moves nothing and a memory stall (more cycles) still shows; else
+    (row["cpu"], the reason)."""
+    why = counts_untrusted(row)
+    if why is None and "clock_cpu" in row:
+        return row["clock_cpu"], None
+    return row["cpu"], why
 
 
 def judged_as(decided):
@@ -613,6 +652,8 @@ def judge_warm(records, keep_judged=()):
             ratios = [w * c for w, c in zip(row["wall"]["ratios"], row["clock"]["ratios"])]
             row["clock_wall"] = dict(ratios=ratios, ratio=(
                 statistics.geometric_mean(ratios) if min(ratios) > 0 else 9.9))
+        # ⟨TLS-219⟩ The rounds' CPU x clock (`judge`) is not a warm-up measure.
+        row.pop("clock_cpu", None)
         loads = [r["load"] for r in warm_records if r["call"] == row["call"]]
         row["load"] = dict(min=min(loads), max=max(loads))
         row["warm"] = True
@@ -2014,6 +2055,12 @@ def judge(records):
         if paired and all(r.get("sys") is not None for k in paired for r in (a[k], b[k])):
             row["sys"] = dict(base=statistics.median(a[k]["sys"] for k in paired),
                               head=statistics.median(b[k]["sys"] for k in paired))
+        # ⟨TLS-219⟩ CPU x clock per pair (the user-cycles ratio): how a rounds row
+        # with counts it can trust has its CPU judged (`round_cpu`). A warm-up
+        # row drops it (`judge_warm`).
+        if "clock" in row:
+            ratios = [c * k for c, k in zip(row["cpu"]["ratios"], row["clock"]["ratios"])]
+            row["clock_cpu"] = dict(ratio=statistics.median(ratios), ratios=ratios)
         row["judged"] = row["cpu"]["base"] >= MIN_SECONDS
         rows.append(row)
         # Undecided: the rounds disagree about the verdict (some ratios over
@@ -2023,9 +2070,10 @@ def judge(records):
         # judged on its instructions: the verdict judges neither its CPU nor its
         # wall, so they add no round. (A rounds row is finished here; on a
         # warm-up row `warm` is not set yet, but `judge_warm` drops `noisy`.)
+        # ⟨TLS-219⟩ The CPU the verdict judges: CPU x clock where trusted.
         if row["judged"] and not cpu_decided(row) and any(
-                min(row[m]["ratios"]) <= lim < max(row[m]["ratios"])
-                for m, lim in (("cpu", CPU_LIMIT), ("wall", WALL_LIMIT))):
+                min(d["ratios"]) <= lim < max(d["ratios"])
+                for d, lim in ((round_cpu(row)[0], CPU_LIMIT), (row["wall"], WALL_LIMIT))):
             noisy.append(cid)
     return rows, noisy
 
@@ -2360,6 +2408,8 @@ def main():
     warm_rows = judge_warm(records, kept)
     # `clock_judged`: CLOCK rows that passed on their instructions (TLS-168).
     failed, advisories, clock_judged = [], [], []
+    # ⟨TLS-219⟩ Rounds rows whose CPU passes the limit only as CPU x clock.
+    cpu_by_clock = []
     log(f"verdict, head/base (limits: rounds cpu {CPU_LIMIT} and wall {WALL_LIMIT} on the "
         f"median ratio, warm-up cpu {WARM_CPU_LIMIT} and wall {WARM_WALL_LIMIT}, memory "
         f"{MEM_LIMIT}; a call is judged "
@@ -2384,6 +2434,8 @@ def main():
                           f" x{row['clock']['ratio']:.3f}")
         if "cpi" in row:
             instr_col += f"   cpi x{row['cpi']['ratio']:.3f}"
+        if "clock_cpu" in row:
+            instr_col += f"   cpu x clock x{row['clock_cpu']['ratio']:.3f}"
         log(f"  {row['call']:<14} cpu {c['base']:7.2f} -> {c['head']:7.2f} s x{c['ratio']:.3f}"
             f"   wall {w['base']:7.2f} -> {w['head']:7.2f} s x{w['ratio']:.3f}"
             f"{instr_col}   spread {c['spread']:.2f}/{w['spread']:.2f}{note}")
@@ -2430,8 +2482,19 @@ def main():
             continue
         if decided:
             continue
-        if c["ratio"] > CPU_LIMIT:
-            failed.append(f"{row['call']}: CPU time x{c['ratio']:.2f} (limit {CPU_LIMIT}){why_not}")
+        # ⟨TLS-219⟩ CPU x clock where the counts can be trusted, both named; else
+        # the raw CPU, saying why.
+        rc, raw_why = round_cpu(row)
+        if rc is not c:
+            if c["ratio"] > CPU_LIMIT and rc["ratio"] <= CPU_LIMIT:
+                cpu_by_clock.append(f"{row['call']}: CPU x{c['ratio']:.2f} judged as CPU x clock "
+                                    f"x{rc['ratio']:.2f}")
+            if rc["ratio"] > CPU_LIMIT:
+                failed.append(f"{row['call']}: CPU x clock x{rc['ratio']:.2f} (CPU time "
+                              f"x{c['ratio']:.2f}; limit {CPU_LIMIT}){why_not}")
+        elif c["ratio"] > CPU_LIMIT:
+            failed.append(f"{row['call']}: CPU time x{c['ratio']:.2f} (limit {CPU_LIMIT}){why_not}"
+                          + (f" (not CPU x clock: {raw_why})" if raw_why and not why_not else ""))
         if w["ratio"] > WALL_LIMIT:
             failed.append(f"{row['call']}: wall time x{w['ratio']:.2f} (limit {WALL_LIMIT}){why_not}")
     mem_ratio = peaks["head"] / peaks["base"] if peaks["base"] else 9.9
@@ -2461,6 +2524,8 @@ def main():
         log(f"ADVISORY (not failing): {line}")
     for line in clock_judged:
         log(f"JUDGED ON INSTRUCTIONS (a CLOCK row): {line}")
+    for line in cpu_by_clock:
+        log(f"CPU X CLOCK (a rounds row): {line}")
     elapsed = time.monotonic() - t_start
     load_label = under_load_label(calm, blocks)
     flags = clock_cpi_flags(warm_rows + rows)
@@ -2470,6 +2535,10 @@ def main():
     if clock_judged:
         label += (f" JUDGED ON INSTRUCTIONS ({len(clock_judged)} CLOCK row(s), owner decision "
                   f"{CLOCK_DECISION_QUESTION}): " + "; ".join(clock_judged))
+    # ⟨TLS-219⟩ Every rounds row that passed only as CPU x clock, its CPU with it.
+    if cpu_by_clock:
+        label += (f" CPU X CLOCK ({len(cpu_by_clock)} row(s), owner decision "
+                  f"{ROUND_CLOCK_QUESTION}): " + "; ".join(cpu_by_clock))
     # ⟨TLS-111⟩ The extra pair, said in the verdict (note §5.2).
     if trigger:
         why = "; ".join(f"{c} {METRIC_TEXT.get(m, m)} x{'/x'.join(f'{x:.3f}' for x in rs[:2])}"
@@ -2518,6 +2587,7 @@ def main():
                        # ⟨TLS-168⟩ The CLOCK rows that passed on instructions (each
                        # row's `clock_judgment` says how it was judged).
                        clock_judged=clock_judged, clock_decision=CLOCK_DECISION_QUESTION,
+                       cpu_by_clock=cpu_by_clock,
                        clock_band=CLOCK_BAND, cpi_band=CPI_BAND,
                        clock_labels=flags["clock"], cpi_labels=flags["cpi"],
                        contradicted_spread=CONTRADICTED_SPREAD,
