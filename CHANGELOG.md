@@ -222,7 +222,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fail-closed` reports it, so a CI run that passed can now fail. It passed before because the
   status was wrong: the engine could not rule the effect in or out.
 
-### Added
+### Added (TLS-190: a timed run that overlaps a host suspend is VOID, exit 66)
 
 - **A timed run that overlaps a host suspend is VOID, exit 66 (TLS-190).** server1 is a laptop
   that sleeps 2-3 times a week; the host now logs every suspend in `/coord/host/sleep.jsonl`
@@ -279,8 +279,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       FAILED (no VOID), the VOID exit taken beside a real failure -> red each time. The third
       proof as first run ADDED a second window start after the join instead of moving the
       first one there: every later token shifted and the first VOID case went red (`code ==
-      66` for `VOID_WINDOWS=8`). That was not the planned break (review r1, Fable); the
-      planned one, the build's only window start moved after its join, is PENDING a re-run.
+      66` for `VOID_WINDOWS=8`). That was not the planned break (review r1, Fable). The
+      planned one, run 2026-12-03 (the build's only window start moved after its join): red
+      at the build case (`VOID_WINDOWS=6`, `BUILD_RC=1`: exit 1, not 66); the other cases
+      stayed green, as Fable read it.
     - cdo-gate (`cdo_gate_only_pass_records_the_tree_it_ran_on`): `phase_void` empty -> the
       VOID run exits 1, red; the summary ignoring `.void` -> red at the same live run (the
       summary decides the gate's exit too, so the replay is not reached); a presubmit record on
@@ -322,9 +324,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     exemption reduced to `resumed >= b` -> red at the crash case (11:10-11:12); cdo-gate's
     build `.void` check removed -> red (the build-VOID run exits 1, not 66); VOID counted as a
     failure in `summarize` -> red, but at the earlier live phase-VOID run (1, not 66): the same
-    guard decides both, so the only-VOID-speed replay is not reached.
+    guard decides both, so the only-VOID-speed replay is not reached; the speed build's `.void`
+    copy removed (2026-12-03) -> the speed row reads `FAILED (1)`, red.
 
-### Changed
+### Changed (TLS-190: cdo-speed's suspend reading, `ci-steps all`'s exit 66)
 
 - `cdo-speed`'s `Suspends` reads the clocks through `scripts/suspend_log.py`; `ci-steps all`
   can exit 66 (TLS-190).
