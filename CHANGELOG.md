@@ -163,6 +163,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `STUB_BUILD_HEAD_BY_PASS` now wraps: after four passes the IR rows' builds ran past its list, the stub died,
   and the verdict carried "IR ROWS NOT RUN".
 
+### Fixed (TLS-200: cdo-gate keeps its speed phase when it cannot read the whole diff)
+
+- **The failure.** A full `scripts/cdo-gate` could drop its speed phase and end on "PASS
+  (behaviour only: speed skipped, diff touches no product code)" for a diff that did touch
+  product code. Two ways (bug hunt 2026-12-03, G4.5, confirmed by sol):
+  - a failed `git diff` followed by a working `git ls-files`: the untracked files alone (a docs
+    note) read as the whole diff;
+  - a product file moved into `docs/` (`git mv src/a.rs docs/a.rs`): rename detection listed only
+    the `docs/` side.
+- **The fix.** `changed_paths` checks each git call on its own (`rev-parse`, `merge-base`,
+  `status`, `diff`, `ls-files`; a failed `status` had also read as a clean tree). Any failure
+  keeps the phase. The diff is read with `-z --no-renames`, so both sides of a move count and no
+  path is quoted. `product_paths` reads the NUL-delimited list. A new information mode,
+  `cdo-gate --speed-skip`, prints the decision alone (the skip reason, or nothing when the phase
+  runs); the `cdo-slot-guard` hook allows it as it allows `--product-paths`.
+- **Test.** `gate_scripts::cdo_gate_keeps_speed_when_its_diff_is_incomplete` (a scratch
+  repository, a `git` shim that fails `git diff`): the failed diff and the rename each keep the
+  phase; a docs-only commit still skips it. Breaks, each red, then green on revert: the
+  `|| return 1` after the `git diff` removed, and `--no-renames` removed.
+  `cdo_slot::cdo_slot_guard_refuses_other_sessions_while_held` allows `--speed-skip` under a
+  timed hold (red with it dropped from the guard). The fixture's prose folder is named once,
+  in a `const`, with its `test_protect` exemption.
+
 ### Added (ENG-255: `alsem tests --events`, which tests reach an event's raise through product code)
 
 - **The question.** Many event tests call the publisher themselves, so they stay green when the product stops

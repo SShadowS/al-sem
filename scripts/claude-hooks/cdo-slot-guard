@@ -23,7 +23,7 @@ strings are read as command lines too). Guarded:
   scripts/ci-steps, cdo-gate, check-goldens, cdo-speed, land, merge-and-push,
     intent-cdo-check, cdo-before-after, run by path (scripts/..., ./...) or
     through bash/sh/python, except their information modes (--help, --dry-run,
-    --layout, --summary=..., --product-paths, `ci-steps fmt`);
+    --layout, --summary=..., --product-paths, --speed-skip, `ci-steps fmt`);
   aldump / alsem, when the command line names the CDO workspace
     (/work/src/cdo-baseline, $CDO_WS or its value), and cargo naming it.
 Builds and tests (the cargo subcommands, ci-steps, check-goldens, agentflow run)
@@ -62,7 +62,7 @@ SCRIPTS = {
 # r3, sol): cdo-gate and land parse every argument; ci-steps reads only its
 # first (`ci-steps build --dry-run` builds).
 INFO_ANYWHERE = {
-    "cdo-gate": {"-h", "--help", "--dry-run", "--layout", "--product-paths"},
+    "cdo-gate": {"-h", "--help", "--dry-run", "--layout", "--product-paths", "--speed-skip"},
     "land": {"-h", "--help", "--dry-run"},
     # argparse's own help: it exits before any build (review r4, sol).
     "cdo-speed": {"-h", "--help"},

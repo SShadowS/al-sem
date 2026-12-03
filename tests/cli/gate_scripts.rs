@@ -2687,6 +2687,92 @@ fn cdo_gate_skips_speed_only_when_no_product_code_changed() {
     );
 }
 
+/// TLS-200: the gate skips its speed phase only on a diff it read WHOLE.
+/// `cdo-gate --speed-skip` (the decision alone) runs from a copy of the script
+/// in a scratch repository (a `master` with `src/a.rs` and `docs/x.md`, a
+/// branch `work` off it), with a `git` shim first on `PATH` that fails every
+/// `git diff` when `FAIL_DIFF` is set:
+/// - a product commit, an untracked docs file and a failing `git diff`: the
+///   speed phase runs (the `ls-files` after the failed diff listed only the
+///   docs file, which read as "no product code");
+/// - a committed `git mv src/a.rs docs/a.rs` with rename detection on: it runs
+///   (the diff showed only `docs/a.rs`);
+/// - controls: the first branch with a working `git diff` runs it, and a
+///   docs-only commit skips it.
+///
+/// Mutations (2026-12-03, both red, then green on revert): the `|| return 1`
+/// after `changed_paths`' `git diff` dropped -> the failing diff prints the
+/// skip reason; its `--no-renames` dropped -> the rename does.
+#[cfg(unix)]
+#[test]
+fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(
+        bin.join("git"),
+        "#!/bin/sh\nfor a in \"$@\"; do\n  [ \"$a\" = diff ] && [ -n \"$FAIL_DIFF\" ] && { echo 'fatal: shim' >&2; exit 128; }\ndone\nPATH=\"$REAL_PATH\" exec git \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let real_path = std::env::var("PATH").unwrap_or_default();
+    // The fixture repo's prose folder (named once, for test_protect's scan).
+    const PROSE: &str = "docs";
+    let repo = |name: &str, change: &dyn Fn(&std::path::Path)| {
+        let r = dir.path().join(name);
+        std::fs::create_dir_all(r.join("scripts")).unwrap();
+        std::fs::create_dir_all(r.join("src")).unwrap();
+        std::fs::create_dir_all(r.join(PROSE)).unwrap();
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"),
+            r.join("scripts/cdo-gate"),
+        )
+        .unwrap();
+        std::fs::write(r.join("src/a.rs"), "a\n").unwrap();
+        std::fs::write(r.join(PROSE).join("x.md"), "x\n").unwrap();
+        crate::git::run(&r, &["init", "-q", "-b", "master"]);
+        crate::git::run(&r, &["config", "diff.renames", "true"]);
+        crate::git::run(&r, &["add", "src", PROSE]);
+        crate::git::run(&r, &["commit", "-q", "-m", "base"]);
+        crate::git::run(&r, &["checkout", "-q", "-b", "work"]);
+        change(&r);
+        r
+    };
+    let skip = |r: &std::path::Path, fail_diff: bool| {
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.arg(r.join("scripts/cdo-gate"))
+            .arg("--speed-skip")
+            .current_dir(r)
+            .env("PATH", format!("{}:{real_path}", bin.display()))
+            .env("REAL_PATH", &real_path)
+            .env("HOME", dir.path());
+        if fail_diff {
+            cmd.env("FAIL_DIFF", "1");
+        }
+        let out = cmd.output().expect("spawn bash scripts/cdo-gate");
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let product_and_untracked_docs = repo("failing-diff", &|r| {
+        std::fs::write(r.join("src/a.rs"), "a\nb\n").unwrap();
+        crate::git::run(r, &["commit", "-q", "-a", "-m", "product"]);
+        std::fs::write(r.join(PROSE).join("n.md"), "n\n").unwrap();
+    });
+    assert_eq!(skip(&product_and_untracked_docs, true), "", "a failed diff");
+    assert_eq!(skip(&product_and_untracked_docs, false), "", "control");
+    let moved = repo("rename", &|r| {
+        crate::git::run(r, &["mv", "src/a.rs", &format!("{PROSE}/a.rs")]);
+        crate::git::run(r, &["commit", "-q", "-m", "move"]);
+    });
+    assert_eq!(skip(&moved, false), "", "a product file moved to prose");
+    let docs_only = repo("prose-only", &|r| {
+        std::fs::write(r.join(PROSE).join("x.md"), "x\ny\n").unwrap();
+        crate::git::run(r, &["commit", "-q", "-a", "-m", "prose"]);
+    });
+    assert_eq!(skip(&docs_only, false), "diff touches no product code\n");
+}
+
 /// A stub `alsem` MCP server for cdo-speed: it answers every call at once,
 /// except its first (`build`, the model build), which burns `STUB_BUILD_S`
 /// seconds of CPU, 50 % more when it is the second server of its pair to

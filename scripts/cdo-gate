@@ -89,6 +89,7 @@ ws_arg=""
 summary_dir=""
 speed_skipped=""
 product_paths_only=0
+speed_skip_only=0
 layout_only=0
 # ⟨TLS-58⟩ `--only`: the comma list as given, the phases it names, and
 # `--dry-run`.
@@ -322,9 +323,12 @@ loud_no_speed() {
 # `Cargo.*`, `build.rs`, `.cargo/`, a new top-level file, counts: the safe
 # direction. (`include_str!`/`include_bytes!` in product code read only files
 # under `src/` and `crates/`, checked 2026-11-11.)
+# ⟨TLS-200⟩ `product_paths ''` reads NUL-delimited paths instead (git's `-z`,
+# what the gate itself reads: never quoted, a newline in a name stays in it).
 product_paths() {
-    local f
-    while IFS= read -r f; do
+    local f d=$'\n'
+    (($#)) && d=$1
+    while IFS= read -r -d "$d" f || [[ -n "$f" ]]; do
         [[ -z "$f" ]] && continue
         case "$f" in
             scripts/cdo-speed | scripts/suspend_log.py) echo "$f" ;; # TLS-190: the speed judge's reader
@@ -336,15 +340,36 @@ product_paths() {
 
 # The paths the working tree changes against the base the speed check times it
 # against (`cdo-speed`'s own choice: the merge base with master, or on a clean
-# master HEAD's first parent), with untracked files.
+# master HEAD's first parent), with untracked files, NUL-delimited.
+# ⟨TLS-200⟩ Fails when any git call fails: each is checked on its own (a
+# failed `diff` was hidden by the `ls-files` after it, and a failed `status`
+# read as clean). `--no-renames`: a product file moved into docs/ counts at
+# its old path too (rename detection showed only the docs side).
 changed_paths() {
-    local base head
+    local base head st
     head=$(git -C "$repo" rev-parse HEAD) || return 1
     base=$(git -C "$repo" merge-base HEAD master) || return 1
-    if [[ "$base" == "$head" && -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ]]; then
-        base=$(git -C "$repo" rev-parse --verify -q 'HEAD^1') || return 1
+    if [[ "$base" == "$head" ]]; then
+        st=$(git -C "$repo" status --porcelain --untracked-files=no) || return 1
+        if [[ -z "$st" ]]; then
+            base=$(git -C "$repo" rev-parse --verify -q 'HEAD^1') || return 1
+        fi
     fi
-    { git -C "$repo" diff --name-only "$base"; git -C "$repo" ls-files --others --exclude-standard; } | sort -u
+    git -C "$repo" diff -z --no-renames --name-only "$base" || return 1
+    git -C "$repo" ls-files -z --others --exclude-standard || return 1
+}
+
+# ⟨TLS-20⟩ Why the speed phase can be skipped, or nothing. A diff that touches
+# no product code builds the same `alsem` as its base: the phase would time a
+# binary against itself. An empty diff, or one that cannot be read whole,
+# keeps the phase.
+speed_skip_reason() {
+    local list
+    list=$(mktemp) || return 0
+    if changed_paths >"$list" && [[ -s "$list" ]] && [[ -z "$(product_paths '' <"$list")" ]]; then
+        echo "diff touches no product code"
+    fi
+    rm -f "$list"
 }
 
 # The summary: every phase's result from its status file (a missing one is a
@@ -531,6 +556,7 @@ while ((i < ${#args[@]})); do
         --no-speed) speed=0 ;;
         --summary=*) summary_dir="${arg#--summary=}" ;;
         --product-paths) product_paths_only=1 ;;
+        --speed-skip) speed_skip_only=1 ;;
         --layout) layout_only=1 ;;
         --dry-run) dry_run=1 ;;
         --only=* | --only)
@@ -627,6 +653,15 @@ if [[ "$product_paths_only" == 1 ]]; then
     exit 0
 fi
 
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+
+# ⟨TLS-200⟩ `--speed-skip`: why a full gate here would skip its speed phase,
+# or nothing (it runs), then exit. Reads this script's checkout, as the gate.
+if [[ "$speed_skip_only" == 1 ]]; then
+    speed_skip_reason
+    exit 0
+fi
+
 # ⟨TLS-32⟩ `--layout`: the test phases' layout a gate would take on this host
 # now (for an operator, and for its test), then exit.
 if [[ "$layout_only" == 1 ]]; then
@@ -699,8 +734,6 @@ case "$slot_rc" in
         exit 1
         ;;
 esac
-
-repo="$(cd "$(dirname "$0")/.." && pwd)"
 
 # ⟨TLS-87⟩ The pre-submit record: a passing `--only` run records its phases
 # under the tree it ran on, so `scripts/land` can see that a branch had its
@@ -943,14 +976,12 @@ phase_void() { # <name> <rc> <window token>; prints why it is VOID, or nothing
 # Build every phase's test target once. The phases' own `cargo test` calls
 # then only check freshness, so two of them can run at once.
 # ---------------------------------------------------------------------------
-# ⟨TLS-20⟩ A diff that touches no product code builds the same `alsem` as its
-# base: the speed phase would time a binary against itself. An empty diff, or a
-# diff that cannot be read, keeps the phase.
+# ⟨TLS-20⟩ No speed phase for a diff that touches no product code
+# (speed_skip_reason).
 if [[ "$speed" -eq 1 ]]; then
-    changed=$(changed_paths) || changed=""
-    if [[ -n "$changed" && -z "$(product_paths <<<"$changed")" ]]; then
+    speed_skipped=$(speed_skip_reason)
+    if [[ -n "$speed_skipped" ]]; then
         speed=0
-        speed_skipped="diff touches no product code"
         echo "$speed_skipped" > "$logs/speed-skipped"
     fi
 fi
