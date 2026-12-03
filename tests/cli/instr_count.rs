@@ -121,9 +121,8 @@ fn assert_refused(got: &Run, why: &str) {
 /// the command's own stdout goes to stderr; perf runs pinned to the listed
 /// P-cores, unscaled, with -v, both PMUs in pinned groups.
 ///
-/// Proof (PLANNED, to run after the rebase, stub perf): `pin=()` in the hybrid branch -> the
-/// affinity is the test's whole list (`0-21`), not its first CPU (red);
-/// restored, green.
+/// Proof (2026-12-03, p01): `pin=()` in the hybrid branch -> the affinity is
+/// the test's whole list (`0-21`), not its first CPU (red); restored, green.
 #[test]
 fn instr_count_counts_pinned_and_says_how() {
     let dir = tempfile::tempdir().unwrap();
@@ -158,11 +157,11 @@ fn instr_count_counts_pinned_and_says_how() {
 /// that ran half on an E-core: an event is enabled while its task runs on
 /// either core type), which would otherwise read as a rival perf user.
 ///
-/// Proofs (PLANNED, to run after the rebase): the E-core refusal (`((count == 0)) || refuse ...`)
-/// removed -> the first case exits 0 and prints 1000 (red on the count);
+/// Proofs (2026-12-03): the E-core refusal (`((count == 0)) || refuse ...`)
+/// removed -> the first case exits 0 with a number (red on the count; p02);
 /// restored, green. The cpu_atom pass moved after the cpu_core loop -> the
-/// second case is refused as "less than it was enabled", not as E-core work
-/// (red); restored, green.
+/// second case is refused as "2500000 ns less than it was enabled", not as
+/// E-core work (red; p03); restored, green.
 #[test]
 fn instr_count_refuses_e_core_work_and_names_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -189,8 +188,8 @@ fn instr_count_refuses_e_core_work_and_names_it() {
 /// nanoseconds. A whole count whose CSV percent perf cut to 99 still counts
 /// (the TLS-143 shape), so the CSV percent is never the check.
 ///
-/// Proof (PLANNED, to run after the rebase): the `enabled - running > skew_ns` refusal off -> the
-/// rival case exits 0 (red); restored, green.
+/// Proof (2026-12-03, p04): the `enabled - running > skew_ns` refusal off ->
+/// the rival case exits 0 (red); restored, green.
 #[test]
 fn instr_count_refuses_a_counter_that_ran_less_than_enabled() {
     let dir = tempfile::tempdir().unwrap();
@@ -221,9 +220,8 @@ fn instr_count_refuses_a_counter_that_ran_less_than_enabled() {
 /// How perf 7.0 really prints an unscheduled cpu_atom event is for the real run
 /// to confirm (/work/.al-sem/tools-notes/TLS-187-followup-real-run.md).
 ///
-/// Proof (PLANNED, to run after the rebase): a refusal of a cpu_atom event with
-/// no enabled time added to the atom pass -> both cases exit 3 (red); removed,
-/// green.
+/// Proof (2026-12-03, p05): a refusal of a cpu_atom event with no enabled
+/// time added to the atom pass -> the first case exits 3 (red); removed, green.
 #[test]
 fn instr_count_takes_an_unscheduled_atom_event_as_healthy() {
     let dir = tempfile::tempdir().unwrap();
@@ -241,21 +239,21 @@ fn instr_count_takes_an_unscheduled_atom_event_as_healthy() {
 
 /// Each refusal of what is not a count, one case per guard, never read as 0.
 ///
-/// Proofs (PLANNED, to run after the rebase), each guard broken alone, red, restored, green:
-/// - `<not supported>`: the cpu_core number check made `|| continue` -> exit 0,
-///   prints 0 (red).
+/// Proofs (2026-12-03), each guard broken alone, red, restored, green:
+/// - `<not supported>`: the cpu_core number check made `|| continue` -> exit 0
+///   (red; p06).
 /// - an event missing (perf printed nothing and exited 1, as when it cannot
 ///   open its events): the missing-event loop removed -> exit 4, "the command
-///   exited 1", taken for the command's failure (red on the exit code).
-/// - the -v line disagreeing with its row: that check removed -> exit 0,
-///   prints 1000 (red).
-/// - a row printed twice: `seen <= 2` removed -> exit 0 (red).
+///   exited 1", taken for the command's failure (red on the exit code; p07).
+/// - the -v line disagreeing with its row: that check removed -> exit 0
+///   (red; p08).
+/// - a row printed twice: `seen <= 2` removed -> exit 0 (red; p09).
 /// - no -v line for cpu_core: the enabled-time check removed -> still exit 3,
 ///   refused by the -v disagreement check ("-" against the row), so red on the
-///   message only. The two guards overlap: a missing -v line is the only way
-///   to have no enabled time.
+///   message only (p10). The two guards overlap: a missing -v line is the only
+///   way to have no enabled time.
 /// - cpu_core `<not counted>`: that refusal removed -> still exit 3, refused
-///   by the number check ("reads nc"), red on the message only.
+///   by the number check ("reads nc"), red on the message only (p11).
 #[test]
 fn instr_count_refuses_what_is_not_a_count() {
     let dir = tempfile::tempdir().unwrap();
@@ -301,8 +299,9 @@ fn instr_count_refuses_what_is_not_a_count() {
 /// A P-core list that is not a CPU list is a usage error (exit 2), never a
 /// pin taskset would reject: then perf never runs and the reason is lost.
 ///
-/// Proof (PLANNED, to run after the rebase): the CPU-list check removed -> exit 3, "missing from
-/// perf's output" (red on the exit code); restored, green.
+/// Proof (2026-12-03, p12): the CPU-list check removed -> taskset rejects the
+/// list, exit 3, "missing from perf's output (perf exit 1)" (red on the exit
+/// code); restored, green.
 #[test]
 fn instr_count_refuses_a_p_core_list_that_is_not_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -314,8 +313,8 @@ fn instr_count_refuses_a_p_core_list_that_is_not_one() {
 
 /// A command that fails gives no number (exit 4, its code named).
 ///
-/// Proof (PLANNED, to run after the rebase): the `rc != 0` check off -> exit 0 with a number (red);
-/// restored, green.
+/// Proof (2026-12-03, p13): the `rc != 0` check off -> exit 0 with a number
+/// (red); restored, green.
 #[test]
 fn instr_count_gives_no_number_for_a_failed_command() {
     let dir = tempfile::tempdir().unwrap();
