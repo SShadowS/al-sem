@@ -108,8 +108,10 @@ a lower clock stretches wall too, a lost thread does not change the clock. The v
 names both. Any other rounds row whose counts can be trusted (the same rule, below) has
 its CPU judged as CPU x the pair's clock ratio, then the median (`clock_cpu`, the
 user-cycles ratio; TLS-219, owner decision q-20261203T144905-caa90f45): the clock can
-swing x0.6-x1.4 between rounds on server1. The verdict names both (` CPU X CLOCK`, and
-speed.json's `cpu_by_clock`). Peak memory keeps its limit.
+swing x0.6-x1.4 between rounds on server1. Its wall too, as wall x clock (owner
+decision q-20261203T153653-d19d5502). The verdict names both, one entry per measure
+that passes only so (` JUDGED X CLOCK (n measure(s) ...)`, and speed.json's
+`by_clock`). Peak memory keeps its limit.
 Only a row with a whole count that covers its call on both sides of every pair, and
 its cycles per instruction within CPI_BAND (in the rounds on every pair, on a warm-up
 row on its passes' mean, as its other ratios), is judged so; any other CLOCK row
@@ -524,6 +526,7 @@ CLOCK_DECISION_QUESTION = "q-20261128T044232-d365aaec"
 # wall follows the clock as their CPU does (that run: round total wall x0.71-
 # x1.75 by round, median x1.256 against 1.3).
 ROUND_CLOCK_QUESTION = "q-20261203T144905-caa90f45"
+ROUND_WALL_QUESTION = "q-20261203T153653-d19d5502"
 # How a metric is named in the verdict's texts (the trigger, HOST UNSTABLE).
 METRIC_TEXT = {"clock_wall": "wall x clock"}
 
@@ -2417,8 +2420,9 @@ def main():
     warm_rows = judge_warm(records, kept)
     # `clock_judged`: CLOCK rows that passed on their instructions (TLS-168).
     failed, advisories, clock_judged = [], [], []
-    # ⟨TLS-219⟩ Rounds rows whose CPU passes the limit only as CPU x clock.
-    cpu_by_clock = []
+    # ⟨TLS-219⟩ One entry per rounds measure (a row's CPU or wall) that passes
+    # its limit only as that measure x clock.
+    by_clock = []
     log(f"verdict, head/base (limits: rounds cpu {CPU_LIMIT} and wall {WALL_LIMIT} on the "
         f"median ratio, warm-up cpu {WARM_CPU_LIMIT} and wall {WARM_WALL_LIMIT}, memory "
         f"{MEM_LIMIT}; a call is judged "
@@ -2497,7 +2501,7 @@ def main():
             rc, raw_why = round_cpu(row, m)
             if rc is not raw:
                 if raw["ratio"] > lim and rc["ratio"] <= lim:
-                    cpu_by_clock.append(f"{row['call']}: {name} x{raw['ratio']:.2f} judged as "
+                    by_clock.append(f"{row['call']}: {name} x{raw['ratio']:.2f} judged as "
                                         f"{name} x clock x{rc['ratio']:.2f}")
                 if rc["ratio"] > lim:
                     failed.append(f"{row['call']}: {name} x clock x{rc['ratio']:.2f} ({name} time "
@@ -2533,8 +2537,8 @@ def main():
         log(f"ADVISORY (not failing): {line}")
     for line in clock_judged:
         log(f"JUDGED ON INSTRUCTIONS (a CLOCK row): {line}")
-    for line in cpu_by_clock:
-        log(f"CPU X CLOCK (a rounds row): {line}")
+    for line in by_clock:
+        log(f"JUDGED X CLOCK (a rounds measure): {line}")
     elapsed = time.monotonic() - t_start
     load_label = under_load_label(calm, blocks)
     flags = clock_cpi_flags(warm_rows + rows)
@@ -2544,10 +2548,10 @@ def main():
     if clock_judged:
         label += (f" JUDGED ON INSTRUCTIONS ({len(clock_judged)} CLOCK row(s), owner decision "
                   f"{CLOCK_DECISION_QUESTION}): " + "; ".join(clock_judged))
-    # ⟨TLS-219⟩ Every rounds row that passed only as CPU x clock, its CPU with it.
-    if cpu_by_clock:
-        label += (f" CPU X CLOCK ({len(cpu_by_clock)} row(s), owner decision "
-                  f"{ROUND_CLOCK_QUESTION}): " + "; ".join(cpu_by_clock))
+    # ⟨TLS-219⟩ Every rounds measure that passed only x clock, its raw ratio with it.
+    if by_clock:
+        label += (f" JUDGED X CLOCK ({len(by_clock)} measure(s), owner decisions "
+                  f"{ROUND_CLOCK_QUESTION} and {ROUND_WALL_QUESTION}): " + "; ".join(by_clock))
     # ⟨TLS-111⟩ The extra pair, said in the verdict (note §5.2).
     if trigger:
         why = "; ".join(f"{c} {METRIC_TEXT.get(m, m)} x{'/x'.join(f'{x:.3f}' for x in rs[:2])}"
@@ -2596,7 +2600,7 @@ def main():
                        # ⟨TLS-168⟩ The CLOCK rows that passed on instructions (each
                        # row's `clock_judgment` says how it was judged).
                        clock_judged=clock_judged, clock_decision=CLOCK_DECISION_QUESTION,
-                       cpu_by_clock=cpu_by_clock,
+                       by_clock=by_clock,
                        clock_band=CLOCK_BAND, cpi_band=CPI_BAND,
                        clock_labels=flags["clock"], cpi_labels=flags["cpi"],
                        contradicted_spread=CONTRADICTED_SPREAD,

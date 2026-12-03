@@ -26,12 +26,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as wall x clock (`clock_wall`; x1.09 there), named the same way.
 - **Extra rounds** are decided on the same CPU x clock and wall x clock, so a clock swing across a limit no
   longer adds rounds.
-- **The verdict names both:** a row that passes only as CPU x clock is listed (" CPU X CLOCK (n row(s), owner
-  decision ...): round-total: CPU x1.22 judged as CPU x clock x1.07", speed.json `cpu_by_clock`); a failure
-  reads "CPU x clock x1.30 (CPU time x1.44; limit 1.2)"; each row's line shows "cpu x clock x...".
+- **What the rule gives up.** A change that itself lowers head's clock, inside the CPI band, is hidden: CPU
+  and wall x1.31 at clock x0.87 with cycles per instruction x1.14 now PASS (x1.14 each), where the old rule
+  FAILed them. It hides up to the clock band (x1.15 on the median clock; beyond it the row is a CLOCK row,
+  judged on its instructions as before). The other direction is stricter: a head whose clock ran higher has its CPU and
+  wall raised by it, so a slowdown a faster clock covered now shows.
+- **The verdict names both:** each measure (a row's CPU or wall) that passes only x clock is listed
+  (" JUDGED X CLOCK (n measure(s), owner decisions ...): round-total: CPU x1.22 judged as CPU x clock x1.07",
+  speed.json `by_clock`); a failure reads "CPU x clock x1.30 (CPU time x1.44; limit 1.2)" (or "wall x clock
+  ..."); each row's line shows "cpu x clock x...".
 - **Tests.** `speed_a_rounds_cpu_is_judged_times_its_clock`: the sanity run's real round total PASSes; lost
   work x1.3 FAILs on CPU x clock; cycles per instruction x1.3 at the same clock FAILs on the raw CPU, saying
-  why; a partial count keeps the raw CPU; a CPU swing across the limit at a steady CPU x clock adds no round.
+  why; a partial count keeps the raw CPU; a CPU swing across the limit at a steady CPU x clock adds no round;
+  a wall-only wait (x1.40) on a trusted row FAILs on wall x clock. `speed_a_rounds_row_judged_on_instructions_
+  adds_no_round` gains a CLOCK row whose wall x clock straddles 1.3 (TLS-182's rule, pinned again). The stub
+  gains STUB_ROUND_HEAD_SLEEP (head's round calls wait, wall time only).
 
 ### Changed (TLS-217: cdo-speed: the warm-up wall of a row judged on instructions is judged as wall x clock)
 
