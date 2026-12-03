@@ -40,6 +40,17 @@
 # only 0.05 s, and the caller reads the clock again. A test of a deadline then
 # never depends on how fast a loaded host runs (two gate tests failed landings
 # when a first check alone took the whole 10 s). A real gate never sets it.
+# ⟨TLS-186⟩ Each nap under it appends "<script>:<function> <us>" (what the nap
+# was given; `main` for a script's top level) to `<file>.naps`, so a test sees
+# the argument a real nap would sleep, at every call site. A file every process
+# and every wait under the hook shares: a reader takes the first line of its
+# caller after a byte offset. Valid only for waits that nap through awake_nap
+# (cdo-slot's enter_wait, its timed drain, an acquire --timeout's nap): any
+# other sleep runs on real time, and cdo-slot's publish deadline (set when an
+# acquire --timeout finds the slot free) compares with the real clock (mono_us),
+# so a --timeout test that takes a free slot stays on real time. A named file
+# that cannot be read, or holds no microsecond count (an empty one), stops the
+# script (exit 5): a test bug, never a fall to wall time.
 # test-hooks: CDO_AWAKE_TEST_CLOCK_FILE
 awake_tool="$(dirname "${BASH_SOURCE[0]}")/host-suspended"
 awake_read() {
@@ -53,7 +64,18 @@ awake_read() {
     # its caller exited held them past it (the refused-run test, once, under a
     # suite's load).
     if [[ -n "${CDO_AWAKE_TEST_CLOCK_FILE:-}" ]]; then
-        clocks="0 0 $(cat "$CDO_AWAKE_TEST_CLOCK_FILE" 2>/dev/null)"
+        # Under `set -e` a failed read ended the script with exit 1 and no word
+        # (TLS-186).
+        clocks="0 0 $(cat "$CDO_AWAKE_TEST_CLOCK_FILE" 2>/dev/null)" || {
+            echo "awake-clock: CDO_AWAKE_TEST_CLOCK_FILE names no readable file: $CDO_AWAKE_TEST_CLOCK_FILE" >&2
+            exit 5
+        }
+        # An empty or garbled file would read as a failed clock and fall to
+        # wall time (review r1, Fable).
+        [[ "${clocks#0 0 }" =~ ^[0-9]+$ ]] || {
+            echo "awake-clock: CDO_AWAKE_TEST_CLOCK_FILE holds no microsecond count: $CDO_AWAKE_TEST_CLOCK_FILE" >&2
+            exit 5
+        }
     else
         clocks=$(timeout -k 1 5 "$awake_tool" --clocks 2>/dev/null) || true
     fi
@@ -95,7 +117,12 @@ awake_start() {
     awake_s0=$awake_s awake_t0=$awake_now awake_us=0 awake_msg=""
 }
 awake_nap() {
-    [[ -z "${CDO_AWAKE_TEST_CLOCK_FILE:-}" ]] || { sleep 0.05; return; }
+    if [[ -n "${CDO_AWAKE_TEST_CLOCK_FILE:-}" ]]; then
+        # One short append (O_APPEND): lines of concurrent processes never mix.
+        echo "${BASH_SOURCE[1]##*/}:${FUNCNAME[1]} $1" >>"$CDO_AWAKE_TEST_CLOCK_FILE.naps"
+        sleep 0.05
+        return
+    fi
     sleep "$(($1 / 1000000)).$(printf '%06d' $(($1 % 1000000)))"
 }
 # One clock per wait (review r2, sol): the first call after awake_start chooses
