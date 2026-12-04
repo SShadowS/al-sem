@@ -2967,6 +2967,11 @@ for line in sys.stdin:
                 r_slow, r_cpi = map(float, spec.split(",")[(calls - 8) // 6].split(":"))
             burned = float(os.environ["STUB_ROUND_BURN_S"]) * r_cpi * cpi
             burn(burned * r_slow * slow)
+            # TLS-219 review r1: STUB_ROUND_HEAD_SLEEP=s1,s2,...: head's round
+            # calls in round k also wait s<k> seconds (wall time only).
+            sleeps = os.environ.get("STUB_ROUND_HEAD_SLEEP")
+            if head and sleeps:
+                slept += float(sleeps.split(",")[(calls - 8) // 6])
         # STUB_UNCOVER_CALL=N: the stub perf's counters ran for half of head's
         # N-th call (per server): that call's count does not cover it.
         uncover = head and str(calls) == os.environ.get("STUB_UNCOVER_CALL")
@@ -6009,11 +6014,18 @@ fn speed_a_clock_rows_wall_is_judged_times_its_clock() {
 /// - whole counts: a CLOCK row (x0.83 on the median) judged on instructions:
 ///   PASS after two rounds;
 /// - head's 9th call (a round call) counted partial (STUB_PARTIAL_CALL 9): not
-///   judged on instructions, so the rounds disagree and a third round runs.
+///   judged on instructions, so the rounds disagree and a third round runs;
+/// - (TLS-219 review r1, sol) since TLS-219 the straddle test reads CPU and
+///   wall x clock, which the first case keeps at about x1.0: head x1.35 slower
+///   in every round (clock x0.74) and its round calls waiting 0.3 s more in
+///   round 2 only (STUB_ROUND_HEAD_SLEEP 0,0.3): wall x clock x1.0 then x1.56,
+///   across 1.3, CPU x clock x1.0: a CLOCK row judged on instructions, PASS
+///   after two rounds.
 ///
 /// Proof (2026-12-03): `judge`'s straddle test without `not cpu_decided(row)`
 /// -> "a round total judged on instructions added a round" (round 3 ran)
-/// (red); restored, green.
+/// (red); restored, green. Redone on TLS-219 (review r1): the same break ->
+/// the third case alone red (round 3 ran); restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_a_rounds_row_judged_on_instructions_adds_no_round() {
@@ -6037,7 +6049,14 @@ fn speed_a_rounds_row_judged_on_instructions_adds_no_round() {
             &env,
         )
     };
-    let cases: [&[(&str, &str)]; 2] = [&[], &[("STUB_PARTIAL_CALL", "9")]];
+    let cases: [&[(&str, &str)]; 3] = [
+        &[],
+        &[("STUB_PARTIAL_CALL", "9")],
+        &[
+            ("STUB_ROUND_HEAD", "1.35:1,1.35:1,1.35:1"),
+            ("STUB_ROUND_HEAD_SLEEP", "0,0.3,0.3"),
+        ],
+    ];
     let results: Vec<_> = std::thread::scope(|s| {
         let runs: Vec<_> = cases
             .iter()
@@ -6063,6 +6082,205 @@ fn speed_a_rounds_row_judged_on_instructions_adds_no_round() {
             && text.contains("(rounds disagree: the median decides)"),
         "a round total not judged on instructions lost its extra round: {text}"
     );
+    let (code, text) = &results[2];
+    assert!(
+        *code == Some(0)
+            && speed_verdict(text)
+                .contains("round-total: instructions x1.0000 (within x1.02) on a CLOCK x0.7")
+            && !text.contains("round 3:")
+            && !text.contains("one more round")
+            && !text.contains("(rounds disagree"),
+        "a round total judged on instructions added a round for its wall x clock: {text}"
+    );
+}
+
+/// ⟨TLS-219⟩ Owner decision q-20261203T144905-caa90f45: a rounds row whose counts
+/// can be trusted (`counts_untrusted`: whole, covered, cycles per instruction
+/// within the band on every pair) has its CPU judged as CPU x the pair's clock
+/// ratio (the user-cycles ratio), then the median; the verdict names both. Every
+/// round call burns 0.4 s (the round total, 2.4 s a side, is judged; the calls
+/// alone are not); head's factors per round in STUB_ROUND_HEAD (slow:cpi: CPU
+/// x slow x cpi, clock x1/slow, cycles per instruction x cpi). Cases, in
+/// parallel:
+/// 1. The real round total of TLS-217's sanity run (master 587812b2e against
+///    itself, 2026-12-03, /work/.al-sem/tools-notes/tls217/sanity-20261203/
+///    speed.json): CPU x1.289, x1.220, x0.711, x0.863, x1.722 at clock x0.827,
+///    x0.890, x1.381, x1.116, x0.629 (the median x0.890: no CLOCK label), five
+///    rounds. The real gate FAILed it on CPU x1.22; CPU x clock x1.066, x1.086,
+///    x0.982, x0.964, x1.083, median x1.07: PASS, said.
+/// 2. Lost work: instructions, cycles and CPU x1.3 more at clock x0.9: CPU x1.44,
+///    CPU x clock x1.30: FAIL on CPU x clock, both named.
+/// 3. A cycles-per-instruction regression at the same clock (CPU x1.3, CPI
+///    x1.3, beyond the band): its counts are not trusted, so the raw CPU: FAIL,
+///    saying why.
+/// 4. Case 1 with a partial count (head's 9th call): the raw CPU x1.22: FAIL,
+///    saying why.
+/// 5. The extra round: CPU x1.154 and x1.288 at clock x0.971 and x0.870 (the
+///    median x0.92: no CLOCK label), cycles per instruction x1.12 in both (CPU
+///    x clock x1.12): the raw CPU is across 1.2 (median x1.22, a FAIL), the wall
+///    under 1.3 either way: no extra round (two rounds, at most three), PASS.
+/// 6. The wall (owner decision q-20261203T153653-d19d5502): CPU and wall x1.31
+///    at clock x0.870 with cycles per instruction x1.14, both inside the bands:
+///    the raw wall (and CPU) over the limit, wall x clock and CPU x clock x1.14:
+///    PASS, both said (two measures of one row).
+/// 7. (TLS-219 review r1, Fable) A wall-only wait (a lock wait) on a trusted
+///    row: head's round calls wait 0.16 s more (STUB_ROUND_HEAD_SLEEP), clock
+///    and CPU x1.00: wall x clock x1.40: FAIL on it, both named.
+///
+/// Proofs (2026-12-03), each break alone by Edit, red, restored, green:
+/// (review r1) the wall limit dropped for a trusted row (`rc["ratio"] > lim`
+/// only for the CPU) -> 7 PASSes (red);
+/// `round_cpu` always the raw one (CPU and wall) -> 1 FAILs on CPU x1.22, 2 not
+/// on CPU x clock, 5 runs a third round, 6 FAILs (red); the rounds' raw wall
+/// kept (`round_cpu` normalising the CPU only) -> 6 alone, "FAIL: round-total:
+/// wall time x1.31 (limit 1.3)" (red); `round_cpu` ignoring the trust rule -> 4
+/// PASSes on CPU x clock x1.07 with a partial count, 3 reads "CPU x clock x1.30"
+/// (red); the straddle test on the raw CPU -> 5 runs a third round (red); CPU
+/// and wall divided by the clock in place of times -> 1, 2, 5 and 6 (red).
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_a_rounds_cpu_is_judged_times_its_clock() {
+    let bin = tempfile::tempdir().unwrap();
+    let perf = stub_perf(bin.path());
+    let run = |rounds: &'static [&'static str], extra: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = vec![
+            ("CDO_SPEED_INSTR", "1"),
+            ("CDO_SPEED_PERF", perf.as_str()),
+            ("STUB_SECOND_FACTOR", "1.0"),
+            ("STUB_ROUND_BURN_S", "0.4"),
+            // Both PMUs counted: a `<not counted>` PMU is partial (TLS-130 r2).
+            ("STUB_PERF_SPLIT", "0.3"),
+        ];
+        env.extend_from_slice(extra);
+        speed_with_stub(dir.path(), "1.0", rounds, &env)
+    };
+    const FIVE: &[&str] = &["--rounds", "5", "--max-rounds", "5"];
+    const TWO: &[&str] = &["--rounds", "2", "--max-rounds", "3"];
+    const SANITY: &str = "1.2099:1.0656,1.1233:1.0861,0.7244:0.9820,0.8960:0.9637,1.5898:1.0834";
+    // (the extra arguments, the stub's environment)
+    type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+    let cases: [Case; 7] = [
+        (FIVE, &[("STUB_ROUND_HEAD", SANITY)]),
+        (
+            TWO,
+            &[
+                ("STUB_ROUND_HEAD", "1.1111:1.3,1.1111:1.3,1.1111:1.3"),
+                ("STUB_INSTR_HEAD", "1.3"),
+            ],
+        ),
+        (TWO, &[("STUB_ROUND_HEAD", "1:1.3,1:1.3,1:1.3")]),
+        (
+            FIVE,
+            &[("STUB_ROUND_HEAD", SANITY), ("STUB_PARTIAL_CALL", "9")],
+        ),
+        (TWO, &[("STUB_ROUND_HEAD", "1.03:1.12,1.15:1.12,1.15:1.12")]),
+        (
+            TWO,
+            &[("STUB_ROUND_HEAD", "1.149:1.14,1.149:1.14,1.149:1.14")],
+        ),
+        (
+            TWO,
+            &[
+                ("STUB_ROUND_HEAD", "1:1,1:1,1:1"),
+                ("STUB_ROUND_HEAD_SLEEP", "0.16,0.16,0.16"),
+            ],
+        ),
+    ];
+    let results: Vec<_> = std::thread::scope(|s| {
+        let runs: Vec<_> = cases
+            .iter()
+            .map(|&(rounds, extra)| s.spawn(move || run(rounds, extra)))
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let mut wrong = Vec::new();
+
+    let (code, text) = &results[0];
+    let v = speed_verdict(text);
+    if !(*code == Some(0)
+        && v.starts_with("cdo-speed: PASS")
+        && v.contains(
+            " JUDGED X CLOCK (1 measure(s), owner decisions q-20261203T144905-caa90f45 and \
+             q-20261203T153653-d19d5502): round-total: CPU x1.22 judged as CPU x clock x1.07",
+        )
+        && !text.contains("FAIL: round-total"))
+    {
+        wrong.push(format!(
+            "1 the sanity run's rounds: not a PASS on CPU x clock: {text}"
+        ));
+    }
+
+    let (code, text) = &results[1];
+    if !(*code == Some(1)
+        && text.contains("FAIL: round-total: CPU x clock x1.30 (CPU time x1.44; limit 1.2)"))
+    {
+        wrong.push(format!(
+            "2 lost work x1.3: not a FAIL on CPU x clock: {text}"
+        ));
+    }
+
+    let (code, text) = &results[2];
+    if !(*code == Some(1)
+        && text.lines().any(|l| {
+            l.contains(
+                "FAIL: round-total: CPU time x1.30 (limit 1.2) (not CPU x clock: cycles \
+                        per instruction x1.300",
+            )
+        }))
+    {
+        wrong.push(format!(
+            "3 cycles per instruction x1.3: not a FAIL on the raw CPU, saying why: {text}"
+        ));
+    }
+
+    let (code, text) = &results[3];
+    if !(*code == Some(1)
+        && text.lines().any(|l| {
+            l.contains(
+                "FAIL: round-total: CPU time x1.22 (limit 1.2) (not CPU x clock: a count \
+                        may be partial: head round-total r",
+            )
+        }))
+    {
+        wrong.push(format!(
+            "4 a partial count: not the raw CPU, saying why: {text}"
+        ));
+    }
+
+    let (code, text) = &results[4];
+    let extra_round = text.contains("one more round") || text.contains("round 3:");
+    if extra_round
+        || *code != Some(0)
+        || !speed_verdict(text).contains("round-total: CPU x1.22 judged as CPU x clock x1.12")
+    {
+        wrong.push(format!(
+            "5 CPU across the limit but CPU x clock steady: an extra round, or not a PASS: {text}"
+        ));
+    }
+
+    let (code, text) = &results[5];
+    let v = speed_verdict(text);
+    if !(*code == Some(0)
+        && v.contains(" JUDGED X CLOCK (2 measure(s), ")
+        && v.contains("round-total: CPU x1.31 judged as CPU x clock x1.14")
+        && v.contains("round-total: wall x1.31 judged as wall x clock x1.14")
+        && !text.contains("FAIL: round-total"))
+    {
+        wrong.push(format!(
+            "6 wall x1.31 at clock x0.87: not judged as wall x clock: {text}"
+        ));
+    }
+
+    let (code, text) = &results[6];
+    if !(*code == Some(1)
+        && text.contains("FAIL: round-total: wall x clock x1.40 (wall time x1.40; limit 1.3)"))
+    {
+        wrong.push(format!(
+            "7 a wall-only wait on a trusted row: not a FAIL on wall x clock: {text}"
+        ));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
 /// ⟨TLS-111 review r2, sol; TLS-168⟩ A CLOCK row is judged on instructions only
