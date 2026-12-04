@@ -13,10 +13,30 @@ on:
     paths-ignore:
       - 'docs/**'
       - '**.md'
+  # TLS-228: `scripts/land --gh-ci` dispatches this on its pushed landing/* branch
+  # (a dispatch has no paths filter, so a docs-only landing gets a run too) and
+  # pins the grammar to the commit its local gates build with.
+  workflow_dispatch:
+    inputs:
+      grammar_ref:
+        description: tree-sitter-al commit to build against
+        default: main
+      land_id:
+        description: scripts/land's run id; names the run, so land knows it as its own
+        default: ''
+
+# TLS-228: a land dispatch is named `land <land_id>`, which land matches exactly
+# (a run someone else dispatched for the same commit is not its own). Empty for
+# push and PR runs, and GitHub then names them as before.
+run-name: ${{ inputs.land_id && format('land {0}', inputs.land_id) || '' }}
 
 env:
   CARGO_TERM_COLOR: always
 
+# TLS-228: the job ids `test` and `release` are a contract with `scripts/land --gh-ci`,
+# which requires both, by name, to succeed. Do not rename them, and do not give
+# either a `name:` key (GitHub reports a job's `name`, which equals its id only
+# while there is none).
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -29,6 +49,8 @@ jobs:
         with:
           repository: SShadowS/tree-sitter-al
           path: tree-sitter-al
+          # TLS-228: a landing's dispatch pins the commit; push and PR runs use main.
+          ref: ${{ inputs.grammar_ref || 'main' }}
 
       - name: Install Rust
         # `@stable` installs a base stable + rustfmt/clippy; the actual version every
@@ -98,6 +120,8 @@ jobs:
         with:
           repository: SShadowS/tree-sitter-al
           path: tree-sitter-al
+          # TLS-228: a landing's dispatch pins the commit; push and PR runs use main.
+          ref: ${{ inputs.grammar_ref || 'main' }}
 
       - name: Install Rust
         # Version pinned by rust-toolchain.toml; see the `test` job.

@@ -73,7 +73,7 @@ scripts/check-goldens          # Run ALL byte-compared golden families at once (
 scripts/ci-steps task          # The per-task gate (see Test tiers below)
 scripts/ci-steps task-affected # `task` with only the tests the changed paths reach (agent inner loop)
 cargo bench -p al-sem-benches --bench lsp_pipeline  # Benches are their own package (benches/Cargo.toml)
-scripts/land [--push] [--dry-run] <branch>...  # The landing chain (TLS-59): merge the lane branches
+scripts/land [--push] [--dry-run] [--gh-ci] <branch>...  # The landing chain (TLS-59): merge the lane branches
                                # (in order) into landing/<ids> in the gate worktree, holding the CDO slot
                                # (scripts/cdo-slot) from the start (a CHANGELOG conflict of
                                # additions keeps both sides, any other conflict stops), `ci-steps all`, wait
@@ -86,7 +86,19 @@ scripts/land [--push] [--dry-run] <branch>...  # The landing chain (TLS-59): mer
                                # CARGO_ENCODED_RUSTFLAGS, CARGO_TARGET_DIR) or engine test seam
                                # (ALSEM_TEST_*, ALSEM_BATCH_CLAIMS) in its environment, and starts
                                # its steps without BASH_ENV/ENV. Logs and verdicts under
-                               # /work/.al-sem/land/; timings in flow-timings.jsonl
+                               # /work/.al-sem/land/; timings in flow-timings.jsonl. One land at a
+                               # time (a lock in the git common dir); it builds with its OWN grammar
+                               # checkout, /work/.al-sem/land-grammar (LAND_GRAMMAR), set each run to
+                               # the shared clone's HEAD. Nothing but land writes the gate worktree or
+                               # $LAND_GRAMMAR. `--gh-ci` (TLS-228, opt-in for now) runs CI's checks on
+                               # GitHub instead of `ci-steps all`: it pushes landing/<name> (approved for
+                               # landing/* only), dispatches ci.yml on it with the grammar commit and
+                               # its run id (ci.yml names the run `land <id>`: only that run is its own), runs
+                               # `ci-steps agentflow` here, then cdo-gate in the CDO slot (taken only
+                               # then) WHILE the run goes; master is pushed only when both are green on
+                               # that sha, and a red side stops the other. It deletes the landing/*
+                               # branch it pushed (with a lease) after a push or a failure. The
+                               # verdict's 4th column is each step's CPU seconds
 scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot (TLS-60): land and
                                # cdo-gate hold it for their whole run; a lane's CDO measurement or timed run
                                # (an output_cdo re-mint, a hand CDO probe; TLS-61's cdo-before-after) takes it
@@ -174,7 +186,7 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 | 1. Inner loop | while editing | `cargo test -p al-sem --lib <module>`, `cargo test --test <umbrella> <member>::`; per agent task `scripts/ci-steps task-affected` | only what you touched (`task-affected`: fmt, dev clippy, gen-syntax, the agentflow gate-env check, the lib tests and the test binaries the changed paths reach; an unmapped path runs the whole suite) |
 | 2. Task gate | before every commit / per task | `scripts/ci-steps task` | `fmt`, clippy in the dev profile (`-D warnings`), `gen-syntax`, `locale` (TLS-117: `scripts/check-parse-path-locale`, ~3 s), the agentflow gate-env check (`gate-env`, TLS-141: `scripts/agentflow/tests/test_gate_env.py`, seconds; a script that reads a new environment variable must list it in agentflow's conftest `GATE_ENV_NAMES` or `GATE_ENV_KEPT`), the WHOLE suite once — which already includes every `check-goldens` target |
 | 2b. Pre-submit CDO subset | once per task, before `coord submit` (in a CDO slot) | `scripts/cdo-gate --only harness,l4[,lsp,lib,output] <CDO_WS>` | the named CDO phases only (`harness` = `program_resolve_harness`, `l4` = `l4_summary_differential`, `lsp` = `lsp`'s `program_graph::` and `snapshot_robustness::`, `lib` = `lib_cdo`, `output` = `output_cdo`), with `ENFORCE_CDO_WS=1` and the memory sampler; no speed check, no impact ratchets; its verdict says SUBSET, never a landing gate. `--dry-run` shows what it would run. `harness,l4` took 77 s warm on 2026-11-14 (harness 55 s, l4 22 s; a cold build of the two targets adds ~140 s) (TLS-58). **Checked, not remembered (TLS-87):** a passing run on a COMMITTED, clean tree, run from that checkout itself, records its phases under that tree in `<git common dir>/cdo-presubmit/<tree>`, best-effort (a dirty tree, a tracked file modified during the run, a failing run or a run from another folder records nothing; a `cp -p` restore is not caught; a rebase makes a new tree, so run it after the last rebase; a full gate's pass records too), and `scripts/land` checks every branch's head tree: product code (anything but docs, scripts, top-level Markdown, `.claude`/`.kraken`/`.github`/`.agent` and tests, test data under `tests/fixtures`/`tests/r0-corpus` included as product) needs `harness,l4,output` (output's rendering goldens are the only pre-landing check of explain/query/digest text; it adds ~160 s); the subset's own tests and goldens need their phases; other tests none. A missing record is a loud warning, said again if a landing step fails (a new gate starts advisory); `LAND_REQUIRE_PRESUBMIT=1` makes it a refusal |
-| 3. Branch gate | once, before a merge | `scripts/ci-steps all` + `scripts/cdo-gate <CDO_WS>` | CI's exact bar (release clippy, the `release-fast` build, `perf_bounds` on it), the agentflow pytest suite (`ci-steps agentflow`, ~2 min; CI cannot run it), plus the CDO suite and the CDO speed and memory check |
+| 3. Branch gate | once, before a merge | `scripts/ci-steps all` + `scripts/cdo-gate <CDO_WS>` | CI's exact bar (release clippy, the `release-fast` build, `perf_bounds` on it), the agentflow pytest suite (`ci-steps agentflow`, ~2 min; CI cannot run it), plus the CDO suite and the CDO speed and memory check. `scripts/land --gh-ci` runs the `ci-steps all` part on GitHub (ci.yml's `test` and `release` jobs, dispatched on the landing commit) and only `agentflow` here |
 
 - **The debug suites never run the CDO tests.** `ci-steps test`, `check-goldens` and
   the pre-commit hook unset `CDO_WS`, so the CDO-gated tests skip there whatever your

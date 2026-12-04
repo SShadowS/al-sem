@@ -31,7 +31,8 @@ GATE_ENV_PREFIXES = ("AGENTFLOW_", "ALSEM_IR_CACHE", "ALSEM_SPEED_", "ALSEM_TEST
 # make a hold keeper wait for a foreign commit, or a keeper keep descriptors it does not own.
 GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR", "CS_COMMIT", "CS_PUB_DEADLINE",
                   "CS_PUB_DEADLINE_WALL", "CS_TIMED_FDS",
-                  "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "REGEN_TEMP_GOLDENS", "RUSTDOCFLAGS",
+                  "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR",
+                  "REGEN_TEMP_GOLDENS", "RUSTDOCFLAGS",
                   "SWITCH_BASELINES", "TREE_SITTER_AL_PATH") + script_tuple("cdo-speed", "BUILD_ENV_EXACT")
 # Read by the scripts, but they say who runs them, not how a gate decides: kept.
 GATE_ENV_KEPT = ("CARGO_HOME", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CLAUDE_PID",
