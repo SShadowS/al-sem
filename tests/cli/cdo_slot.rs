@@ -1360,6 +1360,8 @@ fn cdo_slot_a_hold_lives_exactly_as_long_as_its_processes() {
 /// information modes dropped -> `land --dry-run` is refused; the own-session
 /// check dropped -> A is refused; TLS-61: the `cdo-before-after` entry of
 /// `INFO_ANYWHERE` dropped -> its `--dry-run` and `--help` are refused.
+/// TLS-200 (2026-12-03): `--speed-skip` dropped from cdo-gate's entry -> it
+/// is refused under a timed hold (red).
 /// TLS-89 review r7 (2026-11-19): the `cdo-slot` branch of `script_guarded`
 /// dropped -> `scripts/cdo-slot run ... -- cargo build` passes the timing (red).
 /// Review r8: `run`'s own words parsed as "the first `--`" again -> the
@@ -1483,6 +1485,8 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "echo \"(scripts/cdo-gate --only x)\"",
         "scripts/land --dry-run tools/x",
         "scripts/cdo-gate --layout",
+        // TLS-200: the speed-skip decision alone (git only).
+        "scripts/cdo-gate --speed-skip",
         "bash scripts/ci-steps fmt",
         "# cargo test later",
         "cat > notes.md <<'EOF'\ncargo test --test cli\nEOF",

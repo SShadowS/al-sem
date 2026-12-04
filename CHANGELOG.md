@@ -163,6 +163,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `STUB_BUILD_HEAD_BY_PASS` now wraps: after four passes the IR rows' builds ran past its list, the stub died,
   and the verdict carried "IR ROWS NOT RUN".
 
+### Fixed (TLS-200: cdo-gate keeps its speed phase when it cannot read the whole diff)
+
+- **The failure.** A full `scripts/cdo-gate` could drop its speed phase and end on "PASS
+  (behaviour only: speed skipped, diff touches no product code)" for a diff that did touch
+  product code. Ways found (bug hunt 2026-12-03, G4.5, confirmed by sol; the last three in
+  review r1, sol):
+  - a failed `git diff` followed by a working `git ls-files`: the untracked files alone (a docs
+    note) read as the whole diff;
+  - a product file moved into `docs/` (`git mv src/a.rs docs/a.rs`): rename detection listed only
+    the `docs/` side;
+  - a moved submodule (a dependency under `crates/`) with `diff.ignoreSubmodules` or a
+    `.gitmodules` ignore set: the diff left it out;
+  - a top-level file named `-n` (`echo -n` printed nothing) or named by newlines alone (`$(...)`
+    strips them): the decision read the printed list, so either read as "no product code".
+- **The fix.**
+  - `changed_paths` checks each git call on its own (`rev-parse`, `merge-base`, `status`,
+    `diff`, `ls-files`; a failed `status` had also read as a clean tree). Any failure keeps the
+    phase.
+  - The diff is read with `-z --no-renames --ignore-submodules=none` (status too ignores no
+    submodule), so both sides of a move and a moved submodule count, and no path is quoted.
+  - `product_paths` reads the NUL-delimited list, prints with `printf '%s\n'`, and returns 0
+    when it found a product path; the decision uses that status, not the printed text.
+  - The git calls run with `GIT_OPTIONAL_LOCKS=0`: no index refresh is written, so the question
+    takes no `index.lock` (review r1, Fable).
+  - A comment at `product_paths` says why its rule differs from `scripts/land`'s presubmit
+    exemptions (the binary, against the tested behaviour) and that the two stay apart.
+  - A new information mode, `cdo-gate --speed-skip`, prints the decision alone (the skip reason,
+    or nothing when the phase runs); the `cdo-slot-guard` hook allows it as it allows
+    `--product-paths`.
+- **Test.** `gate_scripts::cdo_gate_keeps_speed_when_its_diff_is_incomplete` (scratch
+  repositories, a `git` shim that fails the subcommand named in `FAIL_GIT`): a failed diff, a
+  failed `ls-files` beside an untracked `src/b.rs`, the rename, the moved submodule under
+  `diff.ignoreSubmodules=all`, and the newline-named file each keep the phase; a docs-only
+  commit still skips it. It then runs the full gate (a copy with its sibling scripts, a stub
+  `cdo-speed` and a failing `cargo`): the docs-only branch skips speed and says so, the failed
+  diff does not, so the gate's own call of the decision is pinned.
+  `cdo_gate_skips_speed_only_when_no_product_code_changed` adds a file named `-n`.
+  Breaks, each red, then green on revert: the `|| return 1` after the `git diff` removed;
+  `--no-renames` removed; review r1: `ls-files ... || true` (the failed ls-files); the diff's
+  `--ignore-submodules=none` removed (the submodule); the decision back on
+  `[[ -z "$(product_paths ...)" ]]` (the newline name); `echo` in the catch-all arm (`-n`
+  prints nothing); the gate's `speed_skipped=$(speed_skip_reason)` made `""` (the docs-only
+  full gate times speed). `cdo_slot::cdo_slot_guard_refuses_other_sessions_while_held` allows
+  `--speed-skip` under a timed hold (red with it dropped from the guard). The fixture's prose
+  folder is named once, in a `const`, with its `test_protect` exemption.
+
 ### Added (ENG-255: `alsem tests --events`, which tests reach an event's raise through product code)
 
 - **The question.** Many event tests call the publisher themselves, so they stay green when the product stops
