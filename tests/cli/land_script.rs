@@ -2596,15 +2596,19 @@ fn wait_for_call(r: &Repo, what: &str) {
 
 /// ⟨TLS-228, Fable r2 P2-A, sol r3⟩ land's own death is a safe stop, from the
 /// push of landing/* on: TERM before cdo-gate started (here: land waits for
-/// memory it will not get; TLS-230: was while agentflow ran) cancels the run
-/// and deletes the pushed branch; TERM while cdo-gate runs stops cdo-gate (its
-/// TERM trap ran) before land exits, and the slot is free after.
+/// memory it will not get; TLS-230: was while agentflow ran) cancels the run,
+/// deletes the pushed branch and lets the slot go; TERM while the dispatch runs
+/// (TLS-230, Fable r2 P2-1) looks the run up afresh, cancels it and deletes the
+/// branch; TERM while cdo-gate runs stops cdo-gate (its TERM trap ran) before
+/// land exits, and the slot is free after.
 ///
 /// Proof (2026-12-03 on the agentflow form, traps installed at the slot step;
 /// 2026-12-04 on this one, with Edit, traps installed at cdo-gate's start, the
 /// first step after the mem-wait): the traps installed late -> red (the first
 /// case: land died of the TERM, nothing undone); the TERM trap dropped -> red
-/// (the same); each restored -> passed.
+/// (the same); each restored -> passed. The dispatch case (2026-12-04, with
+/// Edit): the four `trap` lines moved below the dispatch -> red (exit not 143:
+/// land died of the TERM); restored -> passed.
 #[test]
 fn land_gh_ci_term_to_land_cleans_up() {
     let r = repo();
@@ -2630,6 +2634,42 @@ fn land_gh_ci_term_to_land_cleans_up() {
         r.gh_calls().contains(&"gh run cancel 7".to_string()),
         "{out}"
     );
+    assert!(r.remote_branches().is_empty(), "{out}");
+    assert!(r.slot("x", &["status"]).1.contains("free"), "{out}");
+
+    // TERM while the dispatch runs (the stub sits 2 s in `gh workflow run`).
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(
+        &r,
+        &["tools/tls-58-x"],
+        &[("STUB_GH_DISPATCH_HOOK", "sleep 2")],
+    );
+    let t0 = std::time::Instant::now();
+    while !r
+        .gh_calls()
+        .iter()
+        .any(|c| c.starts_with("gh workflow run"))
+    {
+        assert!(t0.elapsed().as_secs() < 60, "land never dispatched");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // SAFETY: as above.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(143), "{out}");
+    let calls = r.gh_calls();
+    let dispatch = calls
+        .iter()
+        .position(|c| c.starts_with("gh workflow run"))
+        .unwrap();
+    assert!(
+        calls[dispatch..]
+            .iter()
+            .any(|c| c.starts_with("gh run list")),
+        "no cancel lookup: {calls:?}"
+    );
+    assert!(calls.contains(&"gh run cancel 7".to_string()), "{calls:?}");
     assert!(r.remote_branches().is_empty(), "{out}");
 
     r.reset_calls();

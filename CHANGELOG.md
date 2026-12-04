@@ -56,7 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tests that used that step as a pause point now pause elsewhere: the deadline test reads pending
   before a 3 s deadline, the cancel test fails cdo-gate, the slot test reads the slot at the
   dispatch (the stub gh's new `STUB_GH_DISPATCH_HOOK`), and the TERM test stops land in its
-  mem-wait.
+  mem-wait (the slot free after) and, in a new case, during the dispatch (the run looked up
+  afresh and cancelled, the branch deleted), so traps installed after the dispatch fail it.
 - **Kept for now.** The kraken image's `python3-pytest` package (`.kraken/Dockerfile`): nothing
   needs it any more, but changing that package line rebuilds every later image layer, so it goes
   with a later rebuild (its own card), as `cmake` does. `.gitignore` keeps `.pytest_cache/`:
