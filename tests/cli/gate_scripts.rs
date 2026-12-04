@@ -2610,7 +2610,9 @@ fn product_paths(paths: &[&str]) -> Vec<String> {
 /// summary, never as a plain PASS.
 ///
 /// Mutation: `src/*` added to the allow-list -> the `src/` path is not
-/// selected and the test fails.
+/// selected and the test fails. TLS-200 r1 (2026-12-04, red, then green on
+/// revert): the catch-all arm's `printf '%s\n'` back to `echo` ->
+/// a file named `-n` prints nothing.
 #[cfg(unix)]
 #[test]
 fn cdo_gate_skips_speed_only_when_no_product_code_changed() {
@@ -2638,6 +2640,8 @@ fn cdo_gate_skips_speed_only_when_no_product_code_changed() {
         // TLS-190: the suspend reader decides cdo-speed's VOID.
         "scripts/suspend_log.py",
         "README.md",
+        // TLS-200 review r1 (sol): `echo -n` printed nothing for it.
+        "-n",
     ] {
         let mut mixed: Vec<&str> = never.to_vec();
         mixed.push(p);
@@ -2684,6 +2688,213 @@ fn cdo_gate_skips_speed_only_when_no_product_code_changed() {
     assert!(
         !text.contains("cdo-gate: PASS\n"),
         "never a plain PASS: {text}"
+    );
+}
+
+/// TLS-200: the gate skips its speed phase only on a diff it read WHOLE.
+/// `cdo-gate --speed-skip` (the decision alone) runs from a copy of the script
+/// in a scratch repository (a `master` with `src/a.rs` and `docs/x.md`, a
+/// branch `work` off it), with a `git` shim first on `PATH` that fails the git
+/// subcommand named in `FAIL_GIT`:
+/// - a product commit, an untracked docs file and a failing `git diff`: the
+///   speed phase runs (the `ls-files` after the failed diff listed only the
+///   docs file, which read as "no product code");
+/// - review r1 (Fable): a docs-only commit, an untracked `src/b.rs` and a
+///   failing `git ls-files`: it runs;
+/// - a committed `git mv src/a.rs docs/a.rs` with rename detection on: it runs
+///   (the diff showed only `docs/a.rs`);
+/// - review r1 (sol): a moved submodule under `crates/` (a gitlink, the inner
+///   repository's new commit not committed outside) beside a docs commit, with
+///   `diff.ignoreSubmodules=all`: it runs; and an untracked top-level file whose
+///   name is one newline (command substitution strips it to nothing): it runs;
+/// - controls: the first branch with a working `git diff` runs it, and a
+///   docs-only commit skips it.
+///
+/// Then the FULL gate (the copy, with its sibling scripts, a stub `cdo-speed`
+/// and a `cargo` that fails the build) on the docs-only branch and on the
+/// failing diff: the gate's own call of the decision (sol r1), skipped and
+/// said in the first, not in the second.
+///
+/// Mutations (2026-12-03, each red, then green on revert): the `|| return 1`
+/// after `changed_paths`' `git diff` dropped -> the failing diff prints the
+/// skip reason; its `--no-renames` dropped -> the rename does. Review r1
+/// (2026-12-04, each red, then green on revert): `ls-files ... ||
+/// return 1` made `|| true` -> the failing ls-files prints it;
+/// `--ignore-submodules=none` dropped from the diff -> the submodule does; the
+/// decision back on `[[ -z "$(product_paths ...)" ]]` -> the newline name
+/// does; the full gate's `speed_skipped=$(speed_skip_reason)` made `""` ->
+/// the docs-only gate run times speed.
+#[cfg(unix)]
+#[test]
+fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = |p: std::path::PathBuf, body: &str| {
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    exe(
+        bin.join("git"),
+        "#!/bin/sh\nfor a in \"$@\"; do\n  [ -n \"$FAIL_GIT\" ] && [ \"$a\" = \"$FAIL_GIT\" ] && { echo 'fatal: shim' >&2; exit 128; }\ndone\nPATH=\"$REAL_PATH\" exec git \"$@\"\n",
+    );
+    // The full gate's build fails at once (the gate then stops).
+    exe(bin.join("cargo"), "#!/bin/sh\nexit 1\n");
+    let real_path = std::env::var("PATH").unwrap_or_default();
+    // The fixture repo's prose folder (named once, for test_protect's scan).
+    const PROSE: &str = "docs";
+    let repo = |name: &str, change: &dyn Fn(&std::path::Path)| {
+        let r = dir.path().join(name);
+        std::fs::create_dir_all(r.join("scripts")).unwrap();
+        std::fs::create_dir_all(r.join("src")).unwrap();
+        std::fs::create_dir_all(r.join(PROSE)).unwrap();
+        // The gate and what it runs before its build, committed in the base
+        // (an untracked stub `cdo-speed` would itself count as product code).
+        for s in [
+            "cdo-gate",
+            "cdo-slot",
+            "require-rttime",
+            "host-suspended",
+            "suspend_log.py",
+            "awake-clock",
+        ] {
+            std::fs::copy(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("scripts")
+                    .join(s),
+                r.join("scripts").join(s),
+            )
+            .unwrap();
+        }
+        exe(r.join("scripts/cdo-speed"), "#!/bin/sh\nexit 1\n");
+        std::fs::write(r.join("src/a.rs"), "a\n").unwrap();
+        std::fs::write(r.join(PROSE).join("x.md"), "x\n").unwrap();
+        crate::git::run(&r, &["init", "-q", "-b", "master"]);
+        crate::git::run(&r, &["config", "diff.renames", "true"]);
+        crate::git::run(&r, &["add", "src", "scripts", PROSE]);
+        crate::git::run(&r, &["commit", "-q", "-m", "base"]);
+        crate::git::run(&r, &["checkout", "-q", "-b", "work"]);
+        change(&r);
+        r
+    };
+    let skip = |r: &std::path::Path, fail_git: &str| {
+        let out = crate::clean_env::command("bash")
+            .arg(r.join("scripts/cdo-gate"))
+            .arg("--speed-skip")
+            .current_dir(r)
+            .env("PATH", format!("{}:{real_path}", bin.display()))
+            .env("REAL_PATH", &real_path)
+            .env("HOME", dir.path())
+            .env("FAIL_GIT", fail_git)
+            .output()
+            .expect("spawn bash scripts/cdo-gate");
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let product_and_untracked_docs = repo("failing-diff", &|r| {
+        std::fs::write(r.join("src/a.rs"), "a\nb\n").unwrap();
+        crate::git::run(r, &["commit", "-q", "-a", "-m", "product"]);
+        std::fs::write(r.join(PROSE).join("n.md"), "n\n").unwrap();
+    });
+    assert_eq!(
+        skip(&product_and_untracked_docs, "diff"),
+        "",
+        "a failed diff"
+    );
+    assert_eq!(skip(&product_and_untracked_docs, ""), "", "control");
+    let docs_and_untracked_product = repo("failing-ls-files", &|r| {
+        std::fs::write(r.join(PROSE).join("x.md"), "x\ny\n").unwrap();
+        crate::git::run(r, &["commit", "-q", "-a", "-m", "prose"]);
+        std::fs::write(r.join("src/b.rs"), "b\n").unwrap();
+    });
+    assert_eq!(
+        skip(&docs_and_untracked_product, "ls-files"),
+        "",
+        "a failed ls-files"
+    );
+    let moved = repo("rename", &|r| {
+        crate::git::run(r, &["mv", "src/a.rs", &format!("{PROSE}/a.rs")]);
+        crate::git::run(r, &["commit", "-q", "-m", "move"]);
+    });
+    assert_eq!(skip(&moved, ""), "", "a product file moved to prose");
+    let submodule = repo("submodule", &|r| {
+        let dep = r.join("crates/dep");
+        std::fs::create_dir_all(&dep).unwrap();
+        crate::git::run(&dep, &["init", "-q"]);
+        std::fs::write(dep.join("f"), "1\n").unwrap();
+        crate::git::run(&dep, &["add", "f"]);
+        crate::git::run(&dep, &["commit", "-q", "-m", "1"]);
+        crate::git::run(r, &["add", "crates/dep"]);
+        crate::git::run(r, &["commit", "-q", "-m", "submodule"]);
+        // The base: master holds the submodule at its first commit.
+        crate::git::run(r, &["branch", "-f", "master", "HEAD"]);
+        crate::git::run(r, &["config", "diff.ignoreSubmodules", "all"]);
+        std::fs::write(dep.join("f"), "2\n").unwrap();
+        crate::git::run(&dep, &["commit", "-q", "-a", "-m", "2"]);
+        std::fs::write(r.join(PROSE).join("x.md"), "x\ny\n").unwrap();
+        crate::git::run(r, &["commit", "-q", "-a", "-m", "prose"]);
+    });
+    assert_eq!(skip(&submodule, ""), "", "a moved submodule");
+    let newline_name = repo("newline-name", &|r| {
+        std::fs::write(r.join(PROSE).join("x.md"), "x\ny\n").unwrap();
+        crate::git::run(r, &["commit", "-q", "-a", "-m", "prose"]);
+        std::fs::write(r.join("\n"), "n\n").unwrap();
+    });
+    assert_eq!(skip(&newline_name, ""), "", "a file named by a newline");
+    let docs_only = repo("prose-only", &|r| {
+        std::fs::write(r.join(PROSE).join("x.md"), "x\ny\n").unwrap();
+        crate::git::run(r, &["commit", "-q", "-a", "-m", "prose"]);
+    });
+    assert_eq!(skip(&docs_only, ""), "diff touches no product code\n");
+
+    // The full gate: it reaches the decision, then fails its (stub) build.
+    let gate = |r: &std::path::Path, fail_git: &str| {
+        let target = dir.path().join(format!(
+            "{}-target-{fail_git}",
+            r.file_name().unwrap().to_string_lossy()
+        ));
+        let ws = tempfile::tempdir().unwrap();
+        let out = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
+            .arg(r.join("scripts/cdo-gate"))
+            .arg(ws.path())
+            .current_dir(r)
+            .env("PATH", format!("{}:{real_path}", bin.display()))
+            .env("REAL_PATH", &real_path)
+            .env("HOME", dir.path())
+            .env("FAIL_GIT", fail_git)
+            .env("CARGO_TARGET_DIR", &target)
+            // A slot of its own (TLS-60): never the tentacle's real one.
+            .env("CDO_SLOT_DIR", target.join("slot"))
+            .env("CDO_SLOT_MEM_MIN_GB", "0")
+            .env("CDO_PRESUBMIT_DIR", target.join("presubmit"))
+            .output()
+            .expect("spawn bash scripts/cdo-gate");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(1), "the stub build fails: {text}");
+        let runs: Vec<_> = std::fs::read_dir(target.join("cdo-gate-logs"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        (text, runs[0].join("speed-skipped").exists())
+    };
+    let (text, skipped) = gate(&docs_only, "");
+    assert!(skipped, "{text}");
+    assert!(
+        text.contains("speed: skipped, diff touches no product code"),
+        "{text}"
+    );
+    let (text, skipped) = gate(&product_and_untracked_docs, "diff");
+    assert!(!skipped, "{text}");
+    assert!(!text.contains("speed: skipped"), "{text}");
+    assert!(
+        !text.contains("SPEED AND MEMORY WERE NOT CHECKED"),
+        "{text}"
     );
 }
 

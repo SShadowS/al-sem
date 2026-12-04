@@ -21,6 +21,7 @@ _MENTIONS_ONLY = {
     ("scripts/cdo-gate", "| CHANGELOG.md) ;;"): "product_paths SKIPS prose paths; it reads none",
     ("tests/cli/gate_scripts.rs", '"docs/superpowers/notes/n.md",'): "a path string fed to product_paths",
     ("tests/cli/gate_scripts.rs", '"CHANGELOG.md",'): "a path string fed to product_paths",
+    ("tests/cli/gate_scripts.rs", 'const PROSE: &str = "docs";'): "a tempdir fixture repo's prose folder",
     ("tests/cli/land_script.rs", 'main.join("CHANGELOG.md")'): _FIXTURE,
     ("tests/cli/land_script.rs", 'gate.join("CHANGELOG.md")'): _FIXTURE,
     ("tests/cli/land_script.rs", '("CHANGELOG.md", '): "a file in a fixture commit",
