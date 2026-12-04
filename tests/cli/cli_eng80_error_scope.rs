@@ -1,10 +1,18 @@
 //! ENG-80 review F2 (Fable r1): a bare `Error` is the builtin only when every scope that could
 //! declare a `procedure Error` before the catalog was searched (`resolve_bare_with_args`'s
-//! `scope_complete`). Each place that clears it, with a fixture: a `with` body, an extension
-//! whose base is not loaded, an implicit `Rec` table loaded from symbols, a source table with a
-//! symbol-only extension, and a report dataitem on a symbol-only table. In each the call may
-//! raise: `Next` stays live and the may-raise node is kept. Controls: a codeunit, and a page on a
-//! workspace table, read the builtin (`Next` dead).
+//! `scope_complete`). The places that still clear it, with a fixture: a `with` body and an
+//! extension whose base is not loaded. In each the call may raise: `Next` stays live and the
+//! may-raise node is kept. Controls: a codeunit, and a page on a workspace table, read the
+//! builtin (`Next` dead).
+//!
+//! ENG-266 (design §1 item 2) changed the rule on purpose for five fixtures that ENG-80 read as
+//! unsearched: a source table with a symbol-only extension, an implicit `Rec` table loaded from
+//! symbols, a report dataitem on a symbol-only table, and an `internal procedure Error` of
+//! another app (no friend grant) seen from a page over its table and from its table extension.
+//! A symbol package omits only `local` procedures, which never take a bare call from another
+//! object, and an access-excluded candidate never takes the call either (alc 18.0.41 binds each
+//! of these calls to the builtin). So these scopes count as searched and the `Error` reads the
+//! builtin: `Next` is dead and no may-raise node is left.
 
 use al_sem::program::body::features::PCFNNode;
 use al_sem::program::model::workspace::ModelRoutine;
@@ -194,24 +202,21 @@ fn an_unsearched_scope_leaves_a_bare_error_may_raise() {
     )
     .expect("cross-app model");
     let rows = &cross.resolved.workspace.routines;
-    for (object, name) in [("50386", "Plain"), ("50381", "OnOpenPage")] {
-        let r = row(rows, object, name);
-        assert!(next_dead(r), "control {object}::{name}: the builtin");
-    }
     let mut failures = Vec::new();
+    // The builtin: the controls, and ENG-266's searched scopes (module doc).
     for (object, name, what) in [
-        ("50386", "WithRec", "a with body"),
+        ("50386", "Plain", "control: a codeunit"),
+        (
+            "50381",
+            "OnOpenPage",
+            "control: a page on a workspace table",
+        ),
         (
             "50382",
             "OnOpenPage",
             "a source table with a symbol-only extension",
         ),
         ("50383", "OnOpenPage", "a symbol-only implicit Rec table"),
-        (
-            "50384",
-            "OnOpenPage",
-            "an extension whose base is not loaded",
-        ),
         (
             "50385",
             "OnAfterGetRecord",
@@ -229,9 +234,27 @@ fn an_unsearched_scope_leaves_a_bare_error_may_raise() {
         ),
     ] {
         let r = row(rows, object, name);
+        if !next_dead(r) || has_may_raise(r) {
+            failures.push(format!(
+                "{object}::{name} ({what}) should read the builtin: dead={} may_raise={}",
+                next_dead(r),
+                has_may_raise(r)
+            ));
+        }
+    }
+    // Still unsearched: may raise.
+    for (object, name, what) in [
+        ("50386", "WithRec", "a with body"),
+        (
+            "50384",
+            "OnOpenPage",
+            "an extension whose base is not loaded",
+        ),
+    ] {
+        let r = row(rows, object, name);
         if next_dead(r) || !has_may_raise(r) {
             failures.push(format!(
-                "{object}::{name} ({what}): dead={} may_raise={}",
+                "{object}::{name} ({what}) should may-raise: dead={} may_raise={}",
                 next_dead(r),
                 has_may_raise(r)
             ));

@@ -633,6 +633,9 @@ fn attach_program_calls_with(
     for (ri, ci) in dataset_ops.try_call_sites {
         rows.workspace.routines[ri].call_sites[ci].try_call = true;
     }
+    for (ri, ci) in dataset_ops.own_procedure_sites {
+        rows.workspace.routines[ri].call_sites[ci].runs_own_procedure = true;
+    }
     // The pages that block a user's record operation, from the graph (the
     // sited graph's page lifecycle reads the same function).
     let page_ui_blocked = {
@@ -1851,6 +1854,32 @@ fn convert<'a>(
             {
                 dataset_ops.checked_run_sites.push((ri, ci));
             }
+            // ENG-266 (sol r3 P1-3): a call on a page or report the resolver bound
+            // to the object's own procedure (`Page.RunModal(1, 2)` taken by the
+            // page's `procedure RunModal(a, b)`) starts nothing: no window.
+            if program_edge.is_some_and(|ce| {
+                !ce.edge.routes.is_empty()
+                    && ce.edge.routes.iter().all(|r| {
+                        matches!(
+                            r.target,
+                            RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
+                        )
+                    })
+                    && conv.site_facts.get(&ce.obligation_id()).is_some_and(|f| {
+                        f.starts_object != crate::program::resolve::dataset::ObjectStart::Yes
+                            && f.receiver.as_ref().is_some_and(|r| {
+                                matches!(
+                                    r.ty,
+                                    crate::program::resolve::full::ReceiverFactType::Object {
+                                        kind: ObjectKind::Page | ObjectKind::Report,
+                                        ..
+                                    }
+                                )
+                            })
+                    })
+            }) {
+                dataset_ops.own_procedure_sites.push((ri, ci));
+            }
             // ENG-22: the platform's `IsInWriteTransaction()` (bare or
             // `Database.`), as the resolver decided it (a procedure of that
             // name is no such call).
@@ -2013,6 +2042,9 @@ struct DatasetOps {
     /// ENG-10: the sites that may start a `[TryFunction]` with the value used
     /// (`PCallSite::try_call`).
     try_call_sites: Vec<(usize, usize)>,
+    /// ENG-266: the sites on a page or report bound to its own procedure
+    /// (`PCallSite::runs_own_procedure`).
+    own_procedure_sites: Vec<(usize, usize)>,
 }
 
 /// Where a route's target lives relative to the model (engine-switch S7.3).

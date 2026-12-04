@@ -601,16 +601,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "923490f41ece4f9e/e584a7550dfa86656f7b9deb89c06fd38be48e7c8105d929a6c59b2cde9898bb/cs0"
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []
@@ -865,14 +856,6 @@
             },
             "opSubtype": "FindFirst"
           }
-        },
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "923490f41ece4f9e/4032d182944bd7fbb902ebb020c8009aea2c02d85675d0eacbd65393e028c55e/cs0"
         },
         {
           "op": "error-implicit",

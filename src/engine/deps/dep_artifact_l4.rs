@@ -507,6 +507,8 @@ fn apply_dep_operation_order(r: &mut ModelRoutine) -> Vec<DepScopeFrame> {
         condition_references: Vec::new(),
         statement_tree: r.statement_tree.as_deref().cloned(),
         scope_frames: Vec::new(),
+        // The order walker does not read it.
+        binding_undecided: false,
     };
 
     // attr_names_lc — the order walker's TryFunction gate (a TryFunction body

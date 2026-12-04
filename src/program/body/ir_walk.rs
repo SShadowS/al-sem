@@ -12,8 +12,8 @@
 use super::features::{
     FLOW_TEXT_MAX, FlowExpr, FlowFact, PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee,
     PConditionGuard, PConditionReference, PExpressionInfo, PFieldAccess, PLoop, POperationSite,
-    PRecordOperation, PTempState, PUnreachableStatement, PVarAssignment, PathHint, ValueFact,
-    ValueLabel, anchor_unit, shared_vocab,
+    PRecordOperation, PTempState, PUnreachableStatement, PVarAssignment, PathHint, PlatformBinding,
+    ValueFact, ValueLabel, anchor_unit, shared_vocab,
 };
 use super::node_util::Utf16Cols;
 use super::record_op::{FIELD_ARGS_OPS, record_op_type};
@@ -200,6 +200,10 @@ pub struct IrSpine {
     /// comparison (`=`, `<>`, `in`) that is a literal or a label. The CFN
     /// builder reads it for [`super::features::ValueFact`].
     pub value_labels: HashMap<ExprId, ValueLabel>,
+    /// ENG-266: a listed platform spelling in this routine reads
+    /// [`PlatformBinding::Undecided`](super::features::PlatformBinding) with resolved
+    /// bindings (`PFeatures::binding_undecided`).
+    pub binding_undecided: bool,
     /// Where the numbering of the next declaration of the same routine id
     /// starts ([`SiteIdBase`]).
     pub next_base: SiteIdBase,
@@ -751,8 +755,14 @@ struct SpineCtx<'a> {
     /// ENG-246: `CurrReport` here is the report's own (a report or report extension, and no parameter, local or
     /// global declares the name), so `CurrReport.Quit()` ends the path. alc compiles a local or parameter
     /// `CurrReport` of a codeunit type with its own `Quit`, which BC then runs as an ordinary call (ENG-232's
-    /// `tests/bc-probes/eng232-currreport`, R21).
+    /// `tests/bc-probes/eng232-currreport`, R21). ENG-266: read only by a walk with no
+    /// resolution; a resolved walk asks the `CurrReport.Quit` site's verdict.
     currreport_is_platform: bool,
+    /// ENG-266: the routine is a report's or report extension's (only there is `CurrReport`
+    /// the platform's, AL0155).
+    in_report: bool,
+    /// ENG-266: a listed platform spelling here reads `Undecided` ([`IrSpine::binding_undecided`]).
+    binding_undecided: bool,
     record_operations: Vec<PRecordOperation>,
     operation_sites: Vec<POperationSite>,
     /// asserterror nesting depth (only error-call operation_sites carry under_asserterror).
@@ -890,7 +900,14 @@ impl<'a> SpineCtx<'a> {
     /// (the raw function-expr source). Handles bare, member, and the object-run
     /// upgrade (`Codeunit.Run(Database::"X")`). The implicit-frame member upgrade is
     /// not modelled here (rare; bare calls inside a non-record `with`).
-    fn classify_callee(&self, function: ExprId, args: &[ExprId]) -> (PCallee, String) {
+    /// ENG-266: a keyword run whose receiver name a declaration takes (`platform` is
+    /// `Declared`) is the member call it is, never an `ObjectRun`.
+    fn classify_callee(
+        &self,
+        function: ExprId,
+        args: &[ExprId],
+        platform: PlatformBinding,
+    ) -> (PCallee, String) {
         use ExprKind::*;
         let fe = self.file.ir.expr(function);
         let callee_text = self.raw(&fe.origin).to_string();
@@ -901,6 +918,7 @@ impl<'a> SpineCtx<'a> {
             Member { object, member, .. } => {
                 let obj = self.file.ir.expr(*object);
                 if obj.origin.kind_text() == "keyword_identifier"
+                    && platform != PlatformBinding::Declared
                     && let Some(okind) = object_run_kind(self.raw(&obj.origin))
                     && member.eq_fold_identifier("run")
                 {
@@ -914,6 +932,40 @@ impl<'a> SpineCtx<'a> {
             _ => PCallee::Unknown,
         };
         (callee, callee_text)
+    }
+
+    /// ENG-266: the resolver's binding of the call `call` (function `function`) when its
+    /// spelling is one a reader asks about: a bare name of `full::BARE_VERDICT_NAMES` (a bare
+    /// `Commit` included), or a member pair of `full::member_verdict_asked` on a bare receiver
+    /// name. `NotAsked` otherwise, and for every call of a walk with no resolution
+    /// (`FileBindings::resolved == false`), which then reads as before ENG-266.
+    fn platform_binding(&self, call: ExprId, function: ExprId) -> PlatformBinding {
+        use ExprKind::*;
+        if !self.parenless_calls.resolved {
+            return PlatformBinding::NotAsked;
+        }
+        let verdict = match &self.file.ir.expr(function).kind {
+            Identifier(m) | QuotedIdentifier(m) => {
+                let m = m.fold_identifier();
+                if !crate::program::resolve::full::BARE_VERDICT_NAMES.contains(&m.as_str()) {
+                    return PlatformBinding::NotAsked;
+                }
+                self.parenless_calls.bare_verdict(call)
+            }
+            Member { object, member, .. } => {
+                let receiver = match &self.file.ir.expr(*object).kind {
+                    Identifier(r) | QuotedIdentifier(r) => r.fold_identifier(),
+                    _ => return PlatformBinding::NotAsked,
+                };
+                let method = strip_quote_chars(member).fold_identifier();
+                if !crate::program::resolve::full::member_verdict_asked(&receiver, &method) {
+                    return PlatformBinding::NotAsked;
+                }
+                self.parenless_calls.member_verdict(call)
+            }
+            _ => return PlatformBinding::NotAsked,
+        };
+        PlatformBinding::of(verdict)
     }
 
     /// ObjectRun callee from the first argument: a `database_reference`
@@ -1014,6 +1066,36 @@ impl<'a> SpineCtx<'a> {
         }
     }
 
+    /// One bare `identifier` condition reference. `read`: a value read, not a called
+    /// function's name. ENG-266: a parens-less `GuiAllowed` read carries the resolver's
+    /// binding (`PConditionReference::platform`), which the GuiAllowed guard reads; an
+    /// undecided one marks the routine.
+    fn cond_identifier(&mut self, eid: ExprId, kind: &str, stmt: &PAnchor, read: bool) {
+        let e = self.file.ir.expr(eid);
+        let ExprKind::Identifier(name) = &e.kind else {
+            return;
+        };
+        if e.origin.kind_text() != "identifier" {
+            return;
+        }
+        let identifier = name.fold_identifier();
+        let platform = if read && identifier == "guiallowed" {
+            self.platform_binding(eid, eid)
+        } else {
+            PlatformBinding::NotAsked
+        };
+        if platform == PlatformBinding::Undecided {
+            self.binding_undecided = true;
+        }
+        self.condition_references.push(PConditionReference {
+            identifier,
+            condition_kind: kind.to_string(),
+            statement_anchor: stmt.clone(),
+            reference_anchor: self.anchor(&e.origin),
+            platform,
+        });
+    }
+
     /// Collect condition references (the `collect_idents` closure in legacy): a bare
     /// `identifier`, or a `member_expression`'s member identifier, anchored at the
     /// reference; recursing other expression shapes but NOT a member's object.
@@ -1021,14 +1103,7 @@ impl<'a> SpineCtx<'a> {
         use ExprKind::*;
         let e = self.file.ir.expr(eid);
         match &e.kind {
-            Identifier(name) if e.origin.kind_text() == "identifier" => {
-                self.condition_references.push(PConditionReference {
-                    identifier: name.fold_identifier(),
-                    condition_kind: kind.to_string(),
-                    statement_anchor: stmt.clone(),
-                    reference_anchor: self.anchor(&e.origin),
-                });
-            }
+            Identifier(_) => self.cond_identifier(eid, kind, stmt, true),
             Member {
                 member,
                 member_origin,
@@ -1041,13 +1116,20 @@ impl<'a> SpineCtx<'a> {
                         condition_kind: kind.to_string(),
                         statement_anchor: stmt.clone(),
                         reference_anchor: self.anchor(member_origin),
+                        platform: PlatformBinding::NotAsked,
                     });
                 }
                 // does NOT recurse into the object.
             }
             Call { function, args } => {
                 let (function, args) = (*function, args.clone());
-                self.collect_cond_idents(function, kind, stmt);
+                // ENG-266: a called `GuiAllowed()` is a call site with its own verdict; its
+                // name here is no read and asks nothing.
+                if matches!(self.file.ir.expr(function).kind, Identifier(_)) {
+                    self.cond_identifier(function, kind, stmt, false);
+                } else {
+                    self.collect_cond_idents(function, kind, stmt);
+                }
                 for a in args {
                     self.collect_cond_idents(a, kind, stmt);
                 }
@@ -1264,7 +1346,16 @@ impl<'a> SpineCtx<'a> {
                 }
                 match &self.file.ir.expr(*function).kind {
                     Member { object, member, .. } => {
-                        let obj_is = self.currreport_is_platform
+                        // ENG-266: the resolver's verdict on the `CurrReport.Quit` site; a walk
+                        // with no resolution keeps the same-object declaration check.
+                        let platform = if self.parenless_calls.resolved {
+                            self.in_report
+                                && self.parenless_calls.member_verdict(*e)
+                                    != crate::program::resolve::full::PlatformVerdict::Declared
+                        } else {
+                            self.currreport_is_platform
+                        };
+                        let obj_is = platform
                             && matches!(&self.file.ir.expr(*object).kind,
                             Identifier(o) | QuotedIdentifier(o) if o.eq_fold_identifier("currreport"));
                         if obj_is && member.eq_fold_identifier("quit") {
@@ -1610,9 +1701,22 @@ impl<'a> SpineCtx<'a> {
                 Identifier(m) | QuotedIdentifier(m) => Some(m.fold_identifier()),
                 _ => None,
             };
+            // ENG-266: the resolver's binding of a listed platform spelling. A declared one is an
+            // ordinary call (no commit, no error operation, no run); an undecided one keeps the
+            // platform reading and marks the routine.
+            let platform = if is_record_op {
+                PlatformBinding::NotAsked
+            } else {
+                self.platform_binding(eid, function)
+            };
+            if platform == PlatformBinding::Undecided {
+                self.binding_undecided = true;
+            }
             let is_commit = !is_record_op
+                && platform != PlatformBinding::Declared
                 && is_commit_callee(self.file, function, self.scope.database_shadowed);
-            let is_error = fname.as_deref() == Some("error");
+            let is_error =
+                fname.as_deref() == Some("error") && platform != PlatformBinding::Declared;
             // #160 §4.2: the site's key in this file, the resolver's `site.expr`.
             let expr_ix = u32::try_from(eid.index()).expect("an expression index fits u32");
             if is_record_op || is_commit || is_error {
@@ -1700,7 +1804,7 @@ impl<'a> SpineCtx<'a> {
                 self.cs_index += 1;
                 self.cs_id_by_expr.insert(eid, cs_id.clone());
                 // Full PCallSite (argument_bindings filled by the post-pass).
-                let (callee, callee_text) = self.classify_callee(function, &args);
+                let (callee, callee_text) = self.classify_callee(function, &args, platform);
                 let is_object_run = matches!(callee, PCallee::ObjectRun { .. });
                 let argument_texts: Vec<String> = args
                     .iter()
@@ -1827,6 +1931,8 @@ impl<'a> SpineCtx<'a> {
                     checked_run: false,
                     write_txn_query: false,
                     try_call: false,
+                    runs_own_procedure: false,
+                    platform,
                 });
                 self.cs_arg_exprs.push(args.clone());
                 // `implicit` holds the base `Rec` seed frame (always one, pushed where the
@@ -2044,6 +2150,11 @@ pub fn walk_spine(
             true,
             "currreport",
         ),
+        in_report: matches!(
+            file.objects[object_idx].kind,
+            ObjectKind::Report | ObjectKind::ReportExtension
+        ),
+        binding_undecided: false,
         record_operations: Vec::new(),
         operation_sites: Vec::new(),
         assert_depth: 0,
@@ -2118,6 +2229,7 @@ pub fn walk_spine(
         cs_arg_exprs: ctx.cs_arg_exprs,
         cs_under_with: ctx.cs_under_with,
         value_labels: ctx.value_labels,
+        binding_undecided: ctx.binding_undecided,
         next_base,
     }
 }
@@ -3467,7 +3579,7 @@ pub(crate) fn error_readings(
     routine: &RoutineDecl,
     bindings: &crate::program::resolve::full::FileBindings,
 ) -> HashMap<ExprId, ErrorReading> {
-    use crate::program::resolve::full::BareVerdict;
+    use crate::program::resolve::full::PlatformVerdict;
     let mut out = HashMap::new();
     let Some(body) = routine.body else {
         return out;
@@ -3501,18 +3613,20 @@ pub(crate) fn error_readings(
             if !is_bare_name(ir, *function, "error") {
                 continue;
             }
+            // No verdict reads "may raise" whether or not the file was resolved (ENG-80, as
+            // before ENG-266: a walk with no resolution proves no binding).
             let reading = match bindings
                 .bare
                 .get(e)
                 .copied()
-                .unwrap_or(BareVerdict::Unknown)
+                .unwrap_or(PlatformVerdict::Undecided)
             {
-                BareVerdict::User => continue,
-                BareVerdict::Unknown => ErrorReading::MayRaise(Unproven::Binding),
-                BareVerdict::Builtin if ir.call_is_tainted(*e) => {
+                PlatformVerdict::Declared => continue,
+                PlatformVerdict::Undecided => ErrorReading::MayRaise(Unproven::Binding),
+                PlatformVerdict::Platform if ir.call_is_tainted(*e) => {
                     ErrorReading::MayRaise(Unproven::BuildVarying)
                 }
-                BareVerdict::Builtin => match args.as_slice() {
+                PlatformVerdict::Platform => match args.as_slice() {
                     [] => ErrorReading::MayRaise(Unproven::Text),
                     [a] if !proof.proves_text(*a) => ErrorReading::MayRaise(Unproven::Text),
                     _ => ErrorReading::Terminates,
@@ -3567,7 +3681,22 @@ struct TextProof<'a> {
 
 impl TextProof<'_> {
     fn proves_text(&self, a: ExprId) -> bool {
-        use crate::program::resolve::full::{BARE_VERDICT_NAMES, BareVerdict};
+        use crate::program::resolve::full::PlatformVerdict;
+        // The catalog functions rule 2 accepts as a Text argument (a subset of
+        // `full::BARE_VERDICT_NAMES`, which ENG-266 widened to every name a reader asks).
+        const TEXT_FUNCTIONS: [&str; 11] = [
+            "strsubstno",
+            "format",
+            "getlasterrortext",
+            "copystr",
+            "uppercase",
+            "lowercase",
+            "delchr",
+            "convertstr",
+            "selectstr",
+            "padstr",
+            "incstr",
+        ];
         let ir = &self.file.ir;
         match &ir.expr(a).kind {
             ExprKind::Parenthesized(x) => self.proves_text(*x),
@@ -3577,12 +3706,11 @@ impl TextProof<'_> {
                 !self.bindings.parenless.contains(&a) && self.name_is_text(n)
             }
             ExprKind::Call { function, .. } => {
-                BARE_VERDICT_NAMES
+                TEXT_FUNCTIONS
                     .iter()
-                    .filter(|n| **n != "error")
                     .any(|n| is_bare_name(ir, *function, n))
                     && !ir.call_is_tainted(a)
-                    && self.bindings.bare.get(&a) == Some(&BareVerdict::Builtin)
+                    && self.bindings.bare.get(&a) == Some(&PlatformVerdict::Platform)
             }
             ExprKind::Binary {
                 op: BinaryOp::Add,
@@ -3753,6 +3881,8 @@ pub struct IrPartialFeatures {
     pub call_sites: Vec<PCallSite>,
     /// #160 §4.2: each site's expression index (see [`IrSpine::site_exprs`]).
     pub site_exprs: crate::program::site_key::SiteExprs,
+    /// [`IrSpine::binding_undecided`].
+    pub binding_undecided: bool,
     /// [`IrSpine::next_base`].
     pub next_base: SiteIdBase,
 }
@@ -3985,6 +4115,7 @@ pub fn routine_features_partial(
         operation_sites: spine.operation_sites,
         call_sites,
         site_exprs: spine.site_exprs,
+        binding_undecided: spine.binding_undecided,
         next_base: spine.next_base,
     }
 }
@@ -4098,6 +4229,7 @@ pub fn project_routine_features_ir_with(
         condition_references: p.condition_references,
         statement_tree: p.statement_tree,
         scope_frames: Vec::new(),
+        binding_undecided: p.binding_undecided,
     };
     (
         features,
@@ -5370,6 +5502,181 @@ codeunit 50101 C
             kinds[at + 1..at + 5],
             ["block", "op(op)", "block", "call(cs)"],
             "{kinds:?}"
+        );
+    }
+
+    /// ENG-266: `routine`'s call sites' bindings and its mark, walked over `bindings`.
+    fn platform_walk(
+        src: &str,
+        routine: &str,
+        bindings: &crate::program::resolve::full::FileBindings,
+    ) -> (Vec<crate::program::body::features::PlatformBinding>, bool) {
+        let f = al_syntax::parse(src);
+        let (oi, r) = f
+            .objects
+            .iter()
+            .enumerate()
+            .find_map(|(oi, o)| {
+                o.routines
+                    .iter()
+                    .find(|r| r.name == routine)
+                    .map(|r| (oi, r))
+            })
+            .unwrap_or_else(|| panic!("precondition: {routine}"));
+        let feats = super::project_routine_features_ir_with(
+            &f,
+            oi,
+            r,
+            "id",
+            src,
+            "u",
+            None,
+            bindings,
+            super::SiteIdBase::default(),
+        )
+        .0;
+        (
+            feats.call_sites.iter().map(|c| c.platform()).collect(),
+            feats.binding_undecided,
+        )
+    }
+
+    /// ENG-266 W0 (r3 P3-3, the `resolved == false` path): a walk with no resolution
+    /// (`FileBindings::default()`, as the L2 walk and the tests use) reads every call as before
+    /// ENG-266: r2b's `UseAll` calls thirteen listed names, every one taken by the base table,
+    /// and no site is asked (`NotAsked`), nothing is undecided, the routine is not marked.
+    ///
+    /// Weaker than the design row: the body facts are not compared with a literal list of
+    /// HEAD's facts, only the platform half of each site and the mark.
+    ///
+    /// Red: "treat default bindings as resolved" (`platform_binding` without the `resolved`
+    /// check): every listed site reads `Undecided` and the routine is marked.
+    #[test]
+    fn an_unresolved_walk_asks_no_binding() {
+        const R2B: &str = r#"table 50000 "B T"
+{
+    fields { field(1; K; Integer) { } }
+    procedure Message(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure Confirm(a: Boolean; b: Boolean; c: Boolean): Boolean begin end;
+    procedure Error(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure StrMenu(a: Boolean; b: Boolean; c: Boolean): Integer begin end;
+    procedure Hyperlink(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure GuiAllowed(a: Boolean; b: Boolean; c: Boolean): Boolean begin end;
+    procedure LogMessage(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure StartSession(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure Clear(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure Evaluate(a: Boolean; b: Boolean; c: Boolean): Boolean begin end;
+    procedure CopyArray(a: Boolean; b: Boolean; c: Boolean) begin end;
+    procedure UploadIntoStream(a: Boolean; b: Boolean; c: Boolean): Boolean begin end;
+    procedure FieldError(a: Boolean; b: Boolean; c: Boolean) begin end;
+}
+table 50001 "B Log" { fields { field(1; K; Integer) { } } }
+tableextension 50002 "B TExt" extends "B T"
+{
+    procedure UseAll()
+    var L: Record "B Log";
+    begin
+        L.Insert();
+        Message(true, true, true);
+        if Confirm(true, true, true) then;
+        Error(true, true, true);
+        if StrMenu(true, true, true) = 0 then;
+        Hyperlink(true, true, true);
+        if GuiAllowed(true, true, true) then Target();
+        LogMessage(true, true, true);
+        StartSession(true, true, true);
+        Clear(true, true, true);
+        if Evaluate(true, true, true) then;
+        CopyArray(true, true, true);
+        if UploadIntoStream(true, true, true) then;
+        FieldError(true, true, true);
+    end;
+    procedure Target() begin end;
+}
+"#;
+        use crate::program::body::features::PlatformBinding;
+        let unresolved = crate::program::resolve::full::FileBindings::default();
+        assert!(!unresolved.resolved, "precondition: no resolution");
+        let (sites, marked) = platform_walk(R2B, "UseAll", &unresolved);
+        assert!(
+            sites.len() >= 10,
+            "precondition: the listed calls are call sites: {sites:?}"
+        );
+        assert!(
+            sites.iter().all(|p| *p == PlatformBinding::NotAsked),
+            "{sites:?}"
+        );
+        assert!(!marked, "no resolution marks nothing");
+    }
+
+    /// ENG-266 T16 (r3 P2-1): a resolved file keeps its `FileBindings` entry even with no
+    /// listed call (`is_empty` is false for a resolved entry), and a listed site of a resolved
+    /// file with no verdict reads `Undecided` and marks its routine; with the entry dropped
+    /// (default bindings, as HEAD's `is_empty` rule did) the same site would read as no
+    /// resolution. Hand-stated: the verdict is removed from the built program's entry.
+    ///
+    /// Red: "drop empty resolved entries again" (`is_empty` ignoring `resolved`): `d.al`'s
+    /// entry is gone.
+    #[test]
+    fn a_resolved_file_without_a_verdict_reads_undecided() {
+        const SRC: &str = "codeunit 50100 C\n{\n    procedure P()\n    begin\n        Message('x');\n    end;\n}\n";
+        const PLAIN: &str = "codeunit 50101 D\n{\n    procedure R()\n    begin\n    end;\n\n    procedure S()\n    begin\n        R();\n    end;\n}\n";
+        use crate::program::body::features::PlatformBinding;
+        use crate::program::resolve::full::{FileBindings, PlatformVerdict};
+        let dir = tempfile::tempdir().unwrap();
+        crate::engine::l5::test_support::write_single_app(
+            dir.path(),
+            &[("src/c.al", SRC), ("src/d.al", PLAIN)],
+        );
+        let inputs = crate::program::inputs::WorkspaceInputs::read(dir.path(), &Default::default());
+        let p = crate::program::resolved::ResolvedProgram::build(
+            &inputs,
+            crate::program::resolved::ProgramScope::CrossApp,
+        )
+        .expect("program");
+        let entry = |path: &str| -> Option<FileBindings> {
+            p.body()
+                .parenless_calls
+                .iter()
+                .find(|((_, f), _)| f == path)
+                .map(|(_, b)| b.clone())
+        };
+        let plain = entry("src/d.al").expect("a resolved file keeps its entry");
+        assert!(
+            plain.resolved && plain.bare.is_empty() && plain.member.is_empty(),
+            "{plain:?}"
+        );
+        assert!(!plain.is_empty(), "a resolved entry is never empty");
+
+        let mut b = entry("src/c.al").expect("precondition: c.al's entry");
+        let f = al_syntax::parse(SRC);
+        let call =
+            f.ir.iter_stmts()
+                .find_map(|s| match s.kind {
+                    al_syntax::ir::StmtKind::Call(x) => Some(x),
+                    _ => None,
+                })
+                .expect("precondition: the Message call");
+        assert_eq!(
+            b.bare.get(&call),
+            Some(&PlatformVerdict::Platform),
+            "precondition: the resolver's verdict, keyed by the walk's call: {b:?}"
+        );
+        assert_eq!(
+            platform_walk(SRC, "P", &b),
+            (vec![PlatformBinding::Platform], false),
+            "precondition: with the verdict"
+        );
+        b.bare.remove(&call);
+        assert!(b.resolved, "the entry stays resolved");
+        assert_eq!(
+            platform_walk(SRC, "P", &b),
+            (vec![PlatformBinding::Undecided], true)
+        );
+        assert_eq!(
+            platform_walk(SRC, "P", &FileBindings::default()),
+            (vec![PlatformBinding::NotAsked], false),
+            "an entry dropped reads as no resolution"
         );
     }
 

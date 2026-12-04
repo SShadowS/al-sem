@@ -371,24 +371,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "be3afd9188338b3b/a1434beab1a91dc7f0f1dc5d9d34cdcd31d6ee7d24088a24ba1129297db860b0/cs0"
-        },
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "be3afd9188338b3b/a1434beab1a91dc7f0f1dc5d9d34cdcd31d6ee7d24088a24ba1129297db860b0/cs1"
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []
@@ -799,16 +782,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "be3afd9188338b3b/b50a50ce5066434034b02dc21866e9bedfd748722ab2cda29ccfb8313ddd00f8/cs0"
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []
@@ -963,16 +937,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "be3afd9188338b3b/dd639d42cd452302f255524b77b248c1443a5fa88ac71ab3e65f0b9e43958c82/cs0"
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []
@@ -1274,16 +1239,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "be3afd9188338b3b/e2906cbc65eb09f758c6bd08bbc420a3e53ddaf81c7d642ff19e863236182287/cs0"
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []

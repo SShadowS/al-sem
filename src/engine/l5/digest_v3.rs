@@ -646,6 +646,10 @@ fn effect_v3(
             e.via_paths_truncated.into(),
         );
     }
+    // ENG-266: present only when the row passes a routine marked binding-undecided.
+    if !e.notes.is_empty() {
+        m.insert("notes".into(), e.notes.clone().into());
+    }
     let sg: Vec<Value> = e
         .scoped_guarantees
         .iter()

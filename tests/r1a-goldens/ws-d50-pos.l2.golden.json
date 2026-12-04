@@ -163,25 +163,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "execute",
-          "resourceKind": "codeunit",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "enum",
-            "enumName": "Codeunit",
-            "member": "D50 Worker"
-          },
-          "witnessCallsiteId": "97e0d35800f7f44b/d452718260b20c015b1bb91bd54fb2fd68fed56c37d804db528acefbff1b6c17/cs0",
-          "extra": {
-            "kind": "dispatch",
-            "objectType": "Codeunit"
-          }
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []

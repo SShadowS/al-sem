@@ -589,6 +589,79 @@ fn from_summarize_diagnostic(
     }
 }
 
+/// ENG-266: a finding whose anchor routine or an evidence step's routine is marked
+/// binding-undecided says so in its confidence (`cappedBy` "binding-undecided", one
+/// evidence note per marked routine). Confidence is outside the finding's id,
+/// fingerprint and rootCauseKey, so the finding keeps its identity; a finding with
+/// no marked routine is unchanged. The note names each routine by its STABLE id
+/// (`build_routine_stable_map`, the map every other routine id of a finding goes
+/// through). Returns the run's coverage note (design §3.1): one diagnostic with the
+/// count of marked routines (by stable id) and the first [`COVERAGE_NOTE_MAX_IDS`]
+/// of them, sorted, `None` when there is none.
+pub(crate) fn note_binding_undecided(
+    routines: &[crate::program::model::workspace::ModelRoutine],
+    findings: &mut [Finding],
+) -> Option<Diagnostic> {
+    use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
+    let marked = crate::program::model::workspace::marked_routine_ids(routines);
+    if marked.is_empty() {
+        return None;
+    }
+    let map = crate::engine::l4::summary::build_routine_stable_map(routines);
+    let stable = |r: &str| crate::engine::l4::summary::stable_routine_id(r, &map);
+    for f in findings.iter_mut() {
+        let mut hit: Vec<&str> = std::iter::once(f.primary_location.enclosing_routine_id.as_str())
+            .chain(f.evidence_path.iter().map(|s| s.routine_id.as_str()))
+            .filter(|r| marked.contains(r))
+            .collect();
+        if hit.is_empty() {
+            continue;
+        }
+        hit.sort_unstable();
+        hit.dedup();
+        let capped = f.confidence.capped_by.get_or_insert_with(Vec::new);
+        if !capped.iter().any(|c| c == BINDING_UNDECIDED) {
+            capped.push(BINDING_UNDECIDED.to_string());
+            // Sorted, as `confidence::to_confidence` builds the list.
+            capped.sort_unstable();
+        }
+        for r in hit {
+            f.confidence
+                .evidence
+                .push(crate::engine::l5::finding::ConfidenceEvidence {
+                    note: Some(format!("{BINDING_UNDECIDED} at {}", stable(r)).into()),
+                });
+        }
+    }
+    // Dedup AFTER the map: two internal ids (`#if` arms) can share one stable id.
+    let ids: std::collections::BTreeSet<String> = marked.iter().map(|r| stable(r)).collect();
+    // The note rides in every command's JSON and every MCP answer (r2 P2-1): the
+    // full count, the first ids, and how many more. The same text for `analyze`.
+    let shown: Vec<&str> = ids
+        .iter()
+        .take(COVERAGE_NOTE_MAX_IDS)
+        .map(String::as_str)
+        .collect();
+    let more = match ids.len() - shown.len() {
+        0 => String::new(),
+        k => format!(", and {k} more"),
+    };
+    Some(Diagnostic {
+        severity: "warning".to_string(),
+        stage: "coverage".to_string(),
+        message: format!(
+            "{} routine(s) call a platform name whose binding the engine could not decide \
+             ({BINDING_UNDECIDED}); findings through them carry the note, and answers that \
+             depend on them are unknown: {}{more}",
+            ids.len(),
+            shown.join(", ")
+        ),
+    })
+}
+
+/// ENG-266: how many marked routines the coverage note names (the count is always whole).
+const COVERAGE_NOTE_MAX_IDS: usize = 20;
+
 /// `primaryLocationKey(f) = ${sourceUnitId}:${startLine}:${startColumn}` over the
 /// INTERNAL anchor.
 fn primary_location_key(f: &Finding) -> String {
@@ -663,10 +736,12 @@ pub(crate) fn finish_run(
 ) -> RunOutput {
     let summarize_diagnostics: Vec<Diagnostic> =
         summarize.iter().map(from_summarize_diagnostic).collect();
-    let (findings, mut diagnostics, detector_stats, d1_cohort_index) =
+    let (mut findings, mut diagnostics, detector_stats, d1_cohort_index) =
         run_each(resolved, ctx, detectors);
+    let binding_note = note_binding_undecided(&resolved.workspace.routines, &mut findings);
     // ENG-28: the site ids this run's detectors fingerprinted as written (none on any fixture or on CDO).
     diagnostics.extend(ctx.fingerprint_index.unmapped().diagnostic());
+    diagnostics.extend(binding_note);
     let Scoped {
         findings,
         primary: finding_is_primary,
@@ -1751,6 +1826,142 @@ mod tests {
             cohort_contexts: None,
             loose_subject: None,
         }
+    }
+
+    /// ENG-266 (design §3.1): a finding anchored in a marked routine carries the
+    /// note in its confidence (`cappedBy` and one evidence note), outside its id,
+    /// rootCauseKey and fingerprint; a finding elsewhere is unchanged. Hand-stated
+    /// mark on routine `r0` (stable id `stable::r0`, `test_support::routine`).
+    /// DISCRIMINATION: make `note_binding_undecided` return before its loop → the
+    /// marked finding keeps `capped_by: None`; this fails. Write the internal `{r}`
+    /// into the note instead of `stable(r)` → the note reads `at r0`; this fails. Push
+    /// the note into the fingerprint → the identity tuple differs; this fails.
+    #[test]
+    fn eng266_a_finding_in_a_marked_routine_is_noted_outside_its_identity() {
+        use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
+        let mut marked = crate::engine::l5::test_support::routine("r0", "procedure");
+        marked.binding_undecided = true;
+        let other = crate::engine::l5::test_support::routine("r1", "procedure");
+        let mut elsewhere = test_finding("b");
+        elsewhere.primary_location.enclosing_routine_id = "r1".to_string();
+        let mut findings = vec![test_finding("a"), elsewhere.clone()];
+        assert_eq!(
+            findings[0].primary_location.enclosing_routine_id, "r0",
+            "precondition: the finding sits in r0"
+        );
+        // A fingerprint by assignment, so a note pushed into it shows.
+        findings[0].fingerprint = Some("fp-a".to_string());
+        let before = findings[0].clone();
+        let note = note_binding_undecided(&[marked, other], &mut findings);
+        let f = &findings[0];
+        assert_eq!(
+            f.confidence.capped_by.as_deref(),
+            Some(&[BINDING_UNDECIDED.to_string()][..])
+        );
+        assert_eq!(
+            f.confidence
+                .evidence
+                .iter()
+                .map(|e| e.note.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("binding-undecided at stable::r0")]
+        );
+        assert_eq!(
+            (&f.id, &f.root_cause_key, &f.fingerprint),
+            (&before.id, &before.root_cause_key, &before.fingerprint)
+        );
+        assert_eq!(findings[1], elsewhere, "no marked routine: unchanged");
+        // The run's coverage note lists the marked routine, by its stable id only.
+        let note = note.expect("a coverage note");
+        assert!(note.message.contains("stable::r0"), "{}", note.message);
+        assert!(!note.message.contains("stable::r1"), "{}", note.message);
+    }
+
+    /// ENG-266 (P3-2): `cappedBy` stays sorted, as `confidence::to_confidence` builds it,
+    /// when the note joins an existing cap. Hand-stated cap `unresolved-edge`.
+    /// DISCRIMINATION: drop the `capped.sort_unstable()` → the list reads
+    /// [unresolved-edge, binding-undecided]; this fails.
+    #[test]
+    fn eng266_the_note_keeps_capped_by_sorted() {
+        let mut marked = crate::engine::l5::test_support::routine("r0", "procedure");
+        marked.binding_undecided = true;
+        let mut f = test_finding("a");
+        f.confidence.capped_by = Some(vec!["unresolved-edge".to_string()]);
+        let mut findings = vec![f];
+        let _ = note_binding_undecided(&[marked], &mut findings);
+        assert_eq!(
+            findings[0].confidence.capped_by.as_deref(),
+            Some(
+                &[
+                    "binding-undecided".to_string(),
+                    "unresolved-edge".to_string()
+                ][..]
+            )
+        );
+    }
+
+    /// ENG-266 (r2 P2-1): the coverage note keeps the whole count but names only the
+    /// first `COVERAGE_NOTE_MAX_IDS` stable ids, sorted, and says how many more.
+    /// Hand-stated: 26 marked rows, `r00`..`r24` and `zz`, where `zz` carries
+    /// `stable::r00` by assignment (an `#if` arm): 25 stable ids.
+    /// DISCRIMINATION: drop the `.take(COVERAGE_NOTE_MAX_IDS)` → `stable::r20` is
+    /// listed and no "and 5 more"; this fails. Collect the mapped ids into a `Vec`
+    /// (no dedup) → "26 routine(s)"; this fails.
+    #[test]
+    fn eng266_the_coverage_note_caps_its_list_and_keeps_the_count() {
+        let mut routines: Vec<_> = (0..25)
+            .map(|i| {
+                let mut r =
+                    crate::engine::l5::test_support::routine(&format!("r{i:02}"), "procedure");
+                r.binding_undecided = true;
+                r
+            })
+            .collect();
+        let mut twin = crate::engine::l5::test_support::routine("zz", "procedure");
+        twin.binding_undecided = true;
+        twin.stable_routine_id = "stable::r00".to_string();
+        routines.push(twin);
+        let note = note_binding_undecided(&routines, &mut []).expect("a coverage note");
+        let m = &note.message;
+        assert!(m.starts_with("25 routine(s)"), "{m}");
+        assert!(
+            m.contains("stable::r00, stable::r01"),
+            "sorted, from the first: {m}"
+        );
+        assert!(m.contains("stable::r19, and 5 more"), "{m}");
+        assert!(!m.contains("stable::r20"), "{m}");
+        assert_eq!(m.matches("stable::").count(), COVERAGE_NOTE_MAX_IDS, "{m}");
+    }
+
+    /// ENG-266 (r2 P2-1): two internal ids that share one stable id (`#if` arms) are
+    /// one marked routine. Hand-stated: rows `ra` and `rb` both carry `stable::same`
+    /// by assignment.
+    /// DISCRIMINATION: collect the mapped ids into a `Vec` (no dedup) → the note
+    /// reads "2 routine(s)"; this fails.
+    #[test]
+    fn eng266_the_coverage_note_counts_a_stable_id_once() {
+        let routines: Vec<_> = ["ra", "rb"]
+            .iter()
+            .map(|id| {
+                let mut r = crate::engine::l5::test_support::routine(id, "procedure");
+                r.binding_undecided = true;
+                r.stable_routine_id = "stable::same".to_string();
+                r
+            })
+            .collect();
+        let note = note_binding_undecided(&routines, &mut []).expect("a coverage note");
+        let m = &note.message;
+        assert!(m.starts_with("1 routine(s)"), "{m}");
+        assert_eq!(m.matches("stable::same").count(), 1, "{m}");
+        assert!(!m.contains("more"), "{m}");
+    }
+
+    /// ENG-266: no marked routine, no coverage note.
+    #[test]
+    fn eng266_no_marked_routine_no_coverage_note() {
+        let r = crate::engine::l5::test_support::routine("r0", "procedure");
+        let mut findings = vec![test_finding("a")];
+        assert!(note_binding_undecided(&[r], &mut findings).is_none());
     }
 
     fn ok_detector(

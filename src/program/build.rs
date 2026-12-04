@@ -535,6 +535,12 @@ pub fn assemble_program_graph(
             .find(|u| u.id == snap.workspace_app)
             .is_some_and(|u| u.internals_visible_to.is_empty()),
         lookup_pages: HashMap::new(),
+        no_implicit_with_apps: snap
+            .apps
+            .iter()
+            .filter(|u| u.compilation.no_implicit_with)
+            .filter_map(|u| dep.apps.find(&u.id))
+            .collect(),
         abi_ingest_errors: dep.abi_ingest_errors.clone(),
         workspace_rows,
     };

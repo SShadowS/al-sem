@@ -3339,6 +3339,18 @@ fn header_lines(
             plural(capped, "resource", "resources")
         ));
     }
+    // ENG-266: rows through a routine with a platform call the resolver could not bind.
+    let undecided = entry
+        .effects
+        .iter()
+        .filter(|e| e.binding_undecided())
+        .count();
+    if undecided > 0 {
+        limits.push(format!(
+            "binding-undecided on {}",
+            plural(undecided, "effect row", "effect rows")
+        ));
+    }
     limits.extend(extra_limits.iter().cloned());
     out.push(if limits.is_empty() {
         "limits: none".to_string()

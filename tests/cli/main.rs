@@ -297,6 +297,7 @@ mod cli_eng23_commit_arms;
 mod cli_eng246_framework_names;
 mod cli_eng24_pending_writes;
 mod cli_eng25_parenless_record_ops;
+mod cli_eng266_platform_calls;
 mod cli_eng26_protected_var_record_ops;
 mod cli_eng27_d56_d14_arms;
 mod cli_eng28_stable_site_key;

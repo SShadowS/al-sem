@@ -462,14 +462,6 @@
       },
       "capabilityFactsDirect": [
         {
-          "op": "ui-error",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "16fea16d024d1e8b/820b8bd86ed1ff37e9de57cb7092b0495c96dda427183f816b4fce54ed01a399/cs0"
-        },
-        {
           "op": "error-throw",
           "resourceKind": "error",
           "confidence": "static",

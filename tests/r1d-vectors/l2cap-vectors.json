@@ -1,8 +1,8 @@
 {
-  "description": "R1d direct-capability vectors. Each vector's expectedFacts/status/reasons/diagnostics were produced by the REAL al-sem capability extractors run on a PRE-RESOLVE routine (`projectDirectCapabilities` → `extractCapabilities`, NOT analyzeWorkspace/the summary pass). Facts are STRIPPED of L3 `resourceId` + redundant `subject` + deep-stripped of nested `table-field.tableId`; `op:'publish'` facts are EXCLUDED (L4-injected). status/reasons are the extractor's OWN return value (NOT the L4-augmented coverage). Universal invariants (provenance=='direct', via=='self', no publish, no resourceId, no nested tableId) are asserted on EVERY vector plus per-family hand-authored invariants, all checked against the live facts before emit. Rust loads this committed file and asserts parity.",
+  "description": "R1d direct-capability vectors. Each vector's expectedFacts/status/reasons/diagnostics were produced by the REAL al-sem capability extractors run on a PRE-RESOLVE routine (`projectDirectCapabilities` → `extractCapabilities`, NOT analyzeWorkspace/the summary pass). Facts are STRIPPED of L3 `resourceId` + redundant `subject` + deep-stripped of nested `table-field.tableId`; `op:'publish'` facts are EXCLUDED (L4-injected). status/reasons are the extractor's OWN return value (NOT the L4-augmented coverage). Universal invariants (provenance=='direct', via=='self', no publish, no resourceId, no nested tableId) are asserted on EVERY vector plus per-family hand-authored invariants, all checked against the live facts before emit. Rust loads this committed file and asserts parity. ENG-266 deleted the families that read a platform name before resolution (background, dispatch, hyperlink, storage, telemetry, ui: 6 of 17 families, 6 of 18 vectors), dropped the ui-error facts from the error and unreachable-filter vectors, and moved argsource-kinds from telemetry to http. The al-sem reference is retired: these vectors are Rust-owned now.",
   "modelInstanceId": "r0",
-  "familyCount": 17,
-  "vectorCount": 18,
+  "familyCount": 11,
+  "vectorCount": 12,
   "vectors": [
     {
       "family": "table",
@@ -185,71 +185,6 @@
       ]
     },
     {
-      "family": "dispatch",
-      "name": "dispatch_execute_modal",
-      "description": "Codeunit.Run → execute (DispatchExtra objectType=Codeunit, no modal); Page.RunModal → execute (DispatchExtra objectType=Page, modal=true). resourceArgSource = the static target id (enum). resourceId STRIPPED.",
-      "source": "codeunit 50100 Disp\n{\n    procedure Dispatch()\n    begin\n        Codeunit.Run(Codeunit::\"Some CU\");\n        Page.RunModal(Page::\"Some Page\");\n    end;\n}",
-      "routineName": "Dispatch",
-      "expectedFacts": [
-        {
-          "op": "execute",
-          "resourceKind": "codeunit",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "enum",
-            "enumName": "Codeunit",
-            "member": "Some CU"
-          },
-          "witnessCallsiteId": "9af645a8fef33e6d/44975fb9e4f7d9d76defa8e23a1d3b5ccc08bfc60323f770b481d90e5c020caa/cs0",
-          "extra": {
-            "kind": "dispatch",
-            "objectType": "Codeunit"
-          }
-        },
-        {
-          "op": "execute",
-          "resourceKind": "page",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "enum",
-            "enumName": "Page",
-            "member": "Some Page"
-          },
-          "witnessCallsiteId": "9af645a8fef33e6d/44975fb9e4f7d9d76defa8e23a1d3b5ccc08bfc60323f770b481d90e5c020caa/cs1",
-          "extra": {
-            "kind": "dispatch",
-            "objectType": "Page",
-            "modal": true
-          }
-        },
-        {
-          "op": "ui-window-open",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "9af645a8fef33e6d/44975fb9e4f7d9d76defa8e23a1d3b5ccc08bfc60323f770b481d90e5c020caa/cs1"
-        }
-      ],
-      "expectedStatus": "complete",
-      "expectedReasons": [],
-      "expectedDiagnostics": [],
-      "invariants": [
-        "every direct fact has provenance=='direct'",
-        "every direct fact has via=='self'",
-        "NO op:'publish' fact (L4-injected, excluded at L2)",
-        "NO fact carries a resourceId (L3, stripped)",
-        "NO nested ValueSource carries a tableId (L3, deep-stripped)",
-        "Codeunit.Run → execute, dispatch extra objectType=Codeunit, NOT modal",
-        "Page.RunModal → execute, dispatch extra objectType=Page, modal=true",
-        "dispatch resourceArgSource is enum/database-reference (static)"
-      ]
-    },
-    {
       "family": "http",
       "name": "http_send_post_body",
       "description": "HttpClient.Post(url, request, response) → op=send, HttpExtra method=Post, resourceArgSource = the url literal (static), bodyArgSource = the request ValueSource.",
@@ -293,155 +228,6 @@
       ]
     },
     {
-      "family": "telemetry",
-      "name": "telemetry_log",
-      "description": "Session.LogMessage(eventId, ...) → op=log, resourceKind=telemetry, resourceArgSource = the eventId literal (static). No extra.",
-      "source": "codeunit 50100 Tel\n{\n    procedure Trace(var Dim: Dictionary of [Text, Text])\n    begin\n        Session.LogMessage('AL0001', 'hello', Verbosity::Normal, DataClassification::SystemMetadata, TelemetryScope::All, Dim);\n    end;\n}",
-      "routineName": "Trace",
-      "expectedFacts": [
-        {
-          "op": "log",
-          "resourceKind": "telemetry",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "literal",
-            "value": "AL0001"
-          },
-          "witnessCallsiteId": "9af645a8fef33e6d/c599b9ec27709f1d7149ae98e1ad161403b5929dbfbb4903feb2576bfd56c2b1/cs0"
-        }
-      ],
-      "expectedStatus": "complete",
-      "expectedReasons": [],
-      "expectedDiagnostics": [],
-      "invariants": [
-        "every direct fact has provenance=='direct'",
-        "every direct fact has via=='self'",
-        "NO op:'publish' fact (L4-injected, excluded at L2)",
-        "NO fact carries a resourceId (L3, stripped)",
-        "NO nested ValueSource carries a tableId (L3, deep-stripped)",
-        "LogMessage → op=log, resourceKind=telemetry, eventId literal static",
-        "telemetry fact has NO extra"
-      ]
-    },
-    {
-      "family": "storage",
-      "name": "storage_read_write_delete",
-      "description": "IsolatedStorage.Get → store-read; .Set(key, value, DataScope::Company) → store-write (StorageExtra keyArgSource + valueArgSource + scope=Company); .Delete → store-delete. resourceArgSource = key.",
-      "source": "codeunit 50100 Stg\n{\n    procedure Store(var V: Text)\n    begin\n        IsolatedStorage.Get('mykey', V);\n        IsolatedStorage.Set('mykey', 'val', DataScope::Company);\n        IsolatedStorage.Delete('mykey');\n    end;\n}",
-      "routineName": "Store",
-      "expectedFacts": [
-        {
-          "op": "store-read",
-          "resourceKind": "isolated-storage",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "literal",
-            "value": "mykey"
-          },
-          "witnessCallsiteId": "9af645a8fef33e6d/b979940edf76e35d3b4a6a5d9aa9442fb334c53fc33a663c9c45d73f6f2d676d/cs0",
-          "extra": {
-            "kind": "storage",
-            "keyArgSource": {
-              "kind": "literal",
-              "value": "mykey"
-            }
-          }
-        },
-        {
-          "op": "store-write",
-          "resourceKind": "isolated-storage",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "literal",
-            "value": "mykey"
-          },
-          "witnessCallsiteId": "9af645a8fef33e6d/b979940edf76e35d3b4a6a5d9aa9442fb334c53fc33a663c9c45d73f6f2d676d/cs1",
-          "extra": {
-            "kind": "storage",
-            "keyArgSource": {
-              "kind": "literal",
-              "value": "mykey"
-            },
-            "valueArgSource": {
-              "kind": "literal",
-              "value": "val"
-            },
-            "scope": "Company"
-          }
-        },
-        {
-          "op": "store-delete",
-          "resourceKind": "isolated-storage",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "literal",
-            "value": "mykey"
-          },
-          "witnessCallsiteId": "9af645a8fef33e6d/b979940edf76e35d3b4a6a5d9aa9442fb334c53fc33a663c9c45d73f6f2d676d/cs2",
-          "extra": {
-            "kind": "storage",
-            "keyArgSource": {
-              "kind": "literal",
-              "value": "mykey"
-            }
-          }
-        }
-      ],
-      "expectedStatus": "complete",
-      "expectedReasons": [],
-      "expectedDiagnostics": [],
-      "invariants": [
-        "every direct fact has provenance=='direct'",
-        "every direct fact has via=='self'",
-        "NO op:'publish' fact (L4-injected, excluded at L2)",
-        "NO fact carries a resourceId (L3, stripped)",
-        "NO nested ValueSource carries a tableId (L3, deep-stripped)",
-        "Get → store-read, key literal",
-        "Set → store-write, StorageExtra key+value+scope=Company",
-        "Delete → store-delete"
-      ]
-    },
-    {
-      "family": "hyperlink",
-      "name": "hyperlink_open",
-      "description": "a bare Hyperlink(url) → op=open, resourceKind=ui, resourceArgSource = url literal (static).",
-      "source": "codeunit 50100 Hl\n{\n    procedure OpenLink()\n    begin\n        Hyperlink('https://example.com');\n    end;\n}",
-      "routineName": "OpenLink",
-      "expectedFacts": [
-        {
-          "op": "open",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "literal",
-            "value": "https://example.com"
-          },
-          "witnessCallsiteId": "9af645a8fef33e6d/547dffff0dccd53964f69c45dfbc16dcb298bf512880beea5b5cd9e563fa1776/cs0"
-        }
-      ],
-      "expectedStatus": "complete",
-      "expectedReasons": [],
-      "expectedDiagnostics": [],
-      "invariants": [
-        "every direct fact has provenance=='direct'",
-        "every direct fact has via=='self'",
-        "NO op:'publish' fact (L4-injected, excluded at L2)",
-        "NO fact carries a resourceId (L3, stripped)",
-        "NO nested ValueSource carries a tableId (L3, deep-stripped)",
-        "Hyperlink → op=open, resourceKind=ui, literal url static"
-      ]
-    },
-    {
       "family": "file",
       "name": "file_write_blob",
       "description": "File.WriteAllText(path, content) on a File-typed variable → op=write-blob, resourceKind=file, resourceArgSource = the path literal (static).",
@@ -471,102 +257,6 @@
         "NO fact carries a resourceId (L3, stripped)",
         "NO nested ValueSource carries a tableId (L3, deep-stripped)",
         "WriteAllText → op=write-blob, resourceKind=file"
-      ]
-    },
-    {
-      "family": "background",
-      "name": "background_start",
-      "description": "TaskScheduler.CreateTask(CodeunitId, ...) → op=start, resourceKind=background, resourceArgSource = the codeunit-id (enum, static).",
-      "source": "codeunit 50100 Bg\n{\n    procedure Kickoff(var Rec: RecordId)\n    begin\n        TaskScheduler.CreateTask(Codeunit::\"Some CU\", Codeunit::\"Some CU\", true, CompanyName(), CurrentDateTime(), Rec);\n    end;\n}",
-      "routineName": "Kickoff",
-      "expectedFacts": [
-        {
-          "op": "start",
-          "resourceKind": "background",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "enum",
-            "enumName": "Codeunit",
-            "member": "Some CU"
-          },
-          "witnessCallsiteId": "9af645a8fef33e6d/d81dc0773bb3bf2f54b0900feb58ca8b6d28f39ed49cf16d0e1bd5b9fa3962e6/cs0"
-        }
-      ],
-      "expectedStatus": "complete",
-      "expectedReasons": [],
-      "expectedDiagnostics": [],
-      "invariants": [
-        "every direct fact has provenance=='direct'",
-        "every direct fact has via=='self'",
-        "NO op:'publish' fact (L4-injected, excluded at L2)",
-        "NO fact carries a resourceId (L3, stripped)",
-        "NO nested ValueSource carries a tableId (L3, deep-stripped)",
-        "CreateTask → op=start, resourceKind=background"
-      ]
-    },
-    {
-      "family": "ui",
-      "name": "ui_primitives_and_window_open",
-      "description": "Confirm→ui-confirm, Message→ui-message, Error→ui-error (presence facts, static, no resourceArgSource); StrMenu→ui-window-open.",
-      "source": "codeunit 50100 Ui\n{\n    procedure Interact()\n    var\n        c: Boolean;\n        n: Integer;\n    begin\n        c := Confirm('ok?');\n        Message('hi');\n        n := StrMenu('a,b,c');\n        Error('boom');\n    end;\n}",
-      "routineName": "Interact",
-      "expectedFacts": [
-        {
-          "op": "ui-confirm",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "9af645a8fef33e6d/5b5a8b3903cecf5ab1e34459da1d0d856b2b98c24da559c0707f0a2359b0fbc4/cs0"
-        },
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "9af645a8fef33e6d/5b5a8b3903cecf5ab1e34459da1d0d856b2b98c24da559c0707f0a2359b0fbc4/cs1"
-        },
-        {
-          "op": "ui-error",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "9af645a8fef33e6d/5b5a8b3903cecf5ab1e34459da1d0d856b2b98c24da559c0707f0a2359b0fbc4/cs3"
-        },
-        {
-          "op": "ui-window-open",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "9af645a8fef33e6d/5b5a8b3903cecf5ab1e34459da1d0d856b2b98c24da559c0707f0a2359b0fbc4/cs2"
-        },
-        {
-          "op": "error-throw",
-          "resourceKind": "error",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessOperationId": "9af645a8fef33e6d/5b5a8b3903cecf5ab1e34459da1d0d856b2b98c24da559c0707f0a2359b0fbc4/op0"
-        }
-      ],
-      "expectedStatus": "complete",
-      "expectedReasons": [],
-      "expectedDiagnostics": [],
-      "invariants": [
-        "every direct fact has provenance=='direct'",
-        "every direct fact has via=='self'",
-        "NO op:'publish' fact (L4-injected, excluded at L2)",
-        "NO fact carries a resourceId (L3, stripped)",
-        "NO nested ValueSource carries a tableId (L3, deep-stripped)",
-        "Confirm → ui-confirm (presence, static, no resourceArgSource)",
-        "Message → ui-message",
-        "Error → ui-error (UI family) AND error-throw (error family) BOTH present",
-        "StrMenu → ui-window-open"
       ]
     },
     {
@@ -623,18 +313,10 @@
     {
       "family": "error",
       "name": "error_throw",
-      "description": "a bare Error() → op=error-throw, resourceKind=error, witnessOperationId (the error-call OperationSite). (Error also yields a ui-error fact from the UI family.)",
+      "description": "a bare Error() → op=error-throw, resourceKind=error, witnessOperationId (the error-call OperationSite). (ENG-266: the L2 UI family that also gave a ui-error fact is deleted; the model's cone keeps it.)",
       "source": "codeunit 50100 Err\n{\n    procedure Throw()\n    begin\n        Error('boom');\n    end;\n}",
       "routineName": "Throw",
       "expectedFacts": [
-        {
-          "op": "ui-error",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "9af645a8fef33e6d/9213c703c681f791ae9612a91a3b21be9a18fd7e12484a2840438ec7c5a72819/cs0"
-        },
         {
           "op": "error-throw",
           "resourceKind": "error",
@@ -679,14 +361,6 @@
             },
             "opSubtype": "FindSet"
           }
-        },
-        {
-          "op": "ui-error",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "9af645a8fef33e6d/92bc50c5c60f108456e82eec90ef4c2f1cc12cdfffbdfd721dfcd404eae982b1/cs0"
         },
         {
           "op": "error-throw",
@@ -749,21 +423,32 @@
     {
       "family": "argsource-kinds",
       "name": "argsource_constant_chain",
-      "description": "a telemetry eventId sourced from a local const-initialized var (`Id := 'AL0002'`) classifies as a constant-var chain resolving to a literal (static). Demonstrates resourceArgSource constant-chain.",
-      "source": "codeunit 50100 Args\n{\n    procedure ConstChain()\n    var\n        Id: Text;\n    begin\n        Id := 'AL0002';\n        Session.LogMessage(Id, 'msg', Verbosity::Normal, DataClassification::SystemMetadata, TelemetryScope::All);\n    end;\n}",
+      "description": "an HttpClient url sourced from a local const-initialized var (`Url := 'https://api.example.com'`) classifies as a constant-var chain resolving to a literal (static). Demonstrates resourceArgSource constant-chain. The body (an unassigned local) is a constant-var with an unknown initializer. (ENG-266: was a telemetry eventId; the telemetry family is deleted. Hand-written from the Rust classifier, not al-sem.)",
+      "source": "codeunit 50100 Args\n{\n    procedure ConstChain()\n    var\n        Url: Text;\n        Client: HttpClient;\n        Response: HttpResponseMessage;\n    begin\n        Url := 'https://api.example.com';\n        Client.Get(Url, Response);\n    end;\n}",
       "routineName": "ConstChain",
       "expectedFacts": [
         {
-          "op": "log",
-          "resourceKind": "telemetry",
+          "op": "send",
+          "resourceKind": "http",
           "confidence": "static",
           "provenance": "direct",
           "via": "self",
           "resourceArgSource": {
             "kind": "literal",
-            "value": "AL0002"
+            "value": "https://api.example.com"
           },
-          "witnessCallsiteId": "9af645a8fef33e6d/bb3d957ae0f9d9abe030f3d8d36e09499559977d277306362a7ceb126d8266f6/cs0"
+          "witnessCallsiteId": "9af645a8fef33e6d/bb3d957ae0f9d9abe030f3d8d36e09499559977d277306362a7ceb126d8266f6/cs0",
+          "extra": {
+            "kind": "http",
+            "method": "Get",
+            "bodyArgSource": {
+              "kind": "constant-var",
+              "varName": "response",
+              "initializer": {
+                "kind": "unknown"
+              }
+            }
+          }
         }
       ],
       "expectedStatus": "complete",
@@ -775,7 +460,7 @@
         "NO op:'publish' fact (L4-injected, excluded at L2)",
         "NO fact carries a resourceId (L3, stripped)",
         "NO nested ValueSource carries a tableId (L3, deep-stripped)",
-        "telemetry eventId resourceArgSource resolves through a constant chain (static)"
+        "http url resourceArgSource resolves through a constant chain (static)"
       ]
     },
     {

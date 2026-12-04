@@ -2113,7 +2113,10 @@ fn writes_arguments(cs: &PCallSite) -> bool {
                     "record" | "read" | "readfrom" | "selecttoken" | "value" | "remove"
                 )
         }
-        PCallee::Bare { name } => matches!(lc(name).as_str(), "evaluate" | "copyarray"),
+        // ENG-266: an own `Evaluate` / `CopyArray` procedure is an ordinary call.
+        PCallee::Bare { name } => {
+            !cs.platform_declared() && matches!(lc(name).as_str(), "evaluate" | "copyarray")
+        }
         _ => true,
     }
 }
@@ -2203,11 +2206,15 @@ fn keeps_unresolved(r: &ModelRoutine, cs: &PCallSite) -> bool {
                         | "saveashtml"
                 )
         }
-        // Text formatting and dialogs read their values.
-        PCallee::Bare { name } => matches!(
-            lc(name).as_str(),
-            "format" | "strsubstno" | "error" | "message" | "confirm"
-        ),
+        // Text formatting and dialogs read their values (ENG-266: not an own
+        // procedure of the name).
+        PCallee::Bare { name } => {
+            !cs.platform_declared()
+                && matches!(
+                    lc(name).as_str(),
+                    "format" | "strsubstno" | "error" | "message" | "confirm"
+                )
+        }
         _ => false,
     }
 }
@@ -2698,7 +2705,10 @@ fn facts_of(
                 continue;
             }
         }
-        if let PCallee::Bare { name } = &cs.callee {
+        // ENG-266: an own `Clear` / `ClearAll` procedure resets nothing.
+        if let PCallee::Bare { name } = &cs.callee
+            && !cs.platform_declared()
+        {
             match lc(name).as_str() {
                 "clear" => {
                     if let Some(v) = cs.argument_texts.first().map(|a| text_key(&f, a))

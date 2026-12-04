@@ -1,14 +1,10 @@
-//! Port of al-sem `src/index/capability/http.ts`, `telemetry.ts`,
-//! `isolated-storage.ts`, `hyperlink.ts`, `file-blob.ts`.
+//! Port of al-sem `src/index/capability/http.ts`, `file-blob.ts`.
 //!
-//! All five are IO-family extractors that scan `callSites`:
+//! Both are IO-family extractors that scan `callSites` and key on a DECLARED
+//! receiver type (ENG-266 deleted the telemetry, isolated-storage and hyperlink
+//! families, which read a platform name before resolution):
 //!   - HTTP: `HttpClient` member methods (Send/Get/Post/Put/Delete/Patch) →
 //!     `send`; url = 1st arg (or none for `.Send`), body captured in `HttpExtra`.
-//!   - Telemetry: `Session.LogMessage` / bare `LogMessage` → `log`; eventId arg0.
-//!   - IsolatedStorage: `IsolatedStorage.{Get,GetEncrypted,Contains,Set,
-//!     SetEncrypted,Delete}` → store-read/write/delete; key arg0, value arg1,
-//!     scope arg2 (write only).
-//!   - Hyperlink: bare `Hyperlink(url)` → `open`, resourceKind=ui.
 //!   - File: `File.{Create,WriteAllText,Copy}` on a `File` receiver →
 //!     `write-blob`, resourceKind=file ([`is_file_write_call`]; an in-memory
 //!     `Temp Blob` stream is not file I/O).
@@ -17,8 +13,8 @@ use super::super::features::PCallee;
 use super::super::features::PRoutine;
 use super::value_source::classify_value_source;
 use super::{
-    CapabilityExtra, CapabilityFact, CoverageReason, ExtractionContext, HttpExtra, StorageExtra,
-    ValueSource, confidence_from_source,
+    CapabilityExtra, CapabilityFact, CoverageReason, ExtractionContext, HttpExtra, ValueSource,
+    confidence_from_source,
 };
 use al_syntax::IdentifierFoldExt;
 
@@ -75,157 +71,6 @@ pub fn extract_http(
                 method: method.clone(),
                 body_arg_source,
             })),
-        });
-    }
-
-    (facts, vec![])
-}
-
-// ─── Telemetry ───────────────────────────────────────────────────────────────
-
-pub fn extract_telemetry(
-    ctx: &ExtractionContext,
-    _routine: &PRoutine,
-) -> (Vec<CapabilityFact>, Vec<CoverageReason>) {
-    let mut facts = Vec::new();
-
-    for cs in &ctx.features.call_sites {
-        let matches = match &cs.callee {
-            PCallee::Member { receiver, method } => {
-                receiver.fold_identifier() == "session" && method.fold_identifier() == "logmessage"
-            }
-            PCallee::Bare { name } => name.fold_identifier() == "logmessage",
-            _ => false,
-        };
-        if !matches {
-            continue;
-        }
-
-        let event_id_source = classify_value_source(cs.argument_infos.first(), ctx);
-        let confidence = confidence_from_source(&event_id_source).to_string();
-
-        facts.push(CapabilityFact {
-            op: "log".to_string(),
-            resource_kind: "telemetry".to_string(),
-            confidence,
-            provenance: "direct".to_string(),
-            via: "self".to_string(),
-            resource_arg_source: Some(event_id_source),
-            witness_operation_id: None,
-            witness_callsite_id: Some(cs.id.clone()),
-            extra: None,
-        });
-    }
-
-    (facts, vec![])
-}
-
-// ─── Isolated storage ────────────────────────────────────────────────────────
-
-fn isolated_storage_op(method_lc: &str) -> Option<&'static str> {
-    match method_lc {
-        "get" | "getencrypted" | "contains" => Some("store-read"),
-        "set" | "setencrypted" => Some("store-write"),
-        "delete" => Some("store-delete"),
-        _ => None,
-    }
-}
-
-fn parse_data_scope(text: &str) -> &'static str {
-    let lower = text.fold_identifier();
-    if lower.contains("::company") {
-        "Company"
-    } else if lower.contains("::user") {
-        "User"
-    } else if lower.contains("::module") {
-        "Module"
-    } else {
-        "unknown"
-    }
-}
-
-pub fn extract_isolated_storage(
-    ctx: &ExtractionContext,
-    _routine: &PRoutine,
-) -> (Vec<CapabilityFact>, Vec<CoverageReason>) {
-    let mut facts = Vec::new();
-
-    for cs in &ctx.features.call_sites {
-        let PCallee::Member { receiver, method } = &cs.callee else {
-            continue;
-        };
-        if receiver.fold_identifier() != "isolatedstorage" {
-            continue;
-        }
-        let Some(op) = isolated_storage_op(&method.fold_identifier()) else {
-            continue;
-        };
-
-        let key_source = classify_value_source(cs.argument_infos.first(), ctx);
-
-        let mut value_arg_source = None;
-        let mut scope = None;
-        if op == "store-write" {
-            if let Some(value_info) = cs.argument_infos.get(1) {
-                value_arg_source = Some(classify_value_source(Some(value_info), ctx));
-            }
-            if let Some(scope_info) = cs.argument_infos.get(2) {
-                scope = Some(parse_data_scope(&scope_info.text).to_string());
-            }
-        }
-
-        let confidence = confidence_from_source(&key_source).to_string();
-
-        facts.push(CapabilityFact {
-            op: op.to_string(),
-            resource_kind: "isolated-storage".to_string(),
-            confidence,
-            provenance: "direct".to_string(),
-            via: "self".to_string(),
-            resource_arg_source: Some(key_source.clone()),
-            witness_operation_id: None,
-            witness_callsite_id: Some(cs.id.clone()),
-            extra: Some(CapabilityExtra::Storage(StorageExtra {
-                kind: "storage",
-                key_arg_source: Some(key_source),
-                value_arg_source,
-                scope,
-            })),
-        });
-    }
-
-    (facts, vec![])
-}
-
-// ─── Hyperlink ───────────────────────────────────────────────────────────────
-
-pub fn extract_hyperlink(
-    ctx: &ExtractionContext,
-    _routine: &PRoutine,
-) -> (Vec<CapabilityFact>, Vec<CoverageReason>) {
-    let mut facts = Vec::new();
-
-    for cs in &ctx.features.call_sites {
-        let PCallee::Bare { name } = &cs.callee else {
-            continue;
-        };
-        if name.fold_identifier() != "hyperlink" {
-            continue;
-        }
-
-        let url_source = classify_value_source(cs.argument_infos.first(), ctx);
-        let confidence = confidence_from_source(&url_source).to_string();
-
-        facts.push(CapabilityFact {
-            op: "open".to_string(),
-            resource_kind: "ui".to_string(),
-            confidence,
-            provenance: "direct".to_string(),
-            via: "self".to_string(),
-            resource_arg_source: Some(url_source),
-            witness_operation_id: None,
-            witness_callsite_id: Some(cs.id.clone()),
-            extra: None,
         });
     }
 

@@ -73,6 +73,12 @@ pub struct ProgramGraph {
     /// when none does. `Page.Run(0, Rec)` runs that page (`resolve::full`).
     /// Empty in dependency-only and in-memory test graphs.
     pub lookup_pages: HashMap<ObjectNodeId, Vec<String>>,
+    /// ENG-266 (Fable r3 P1-2): the apps that declare the `NoImplicitWith` feature
+    /// (`CompilationContext::no_implicit_with`, an `app.json`'s `features` or a
+    /// manifest's): in their pages a bare name never binds the source table's members
+    /// (alc 18.0.41). Empty in dependency-only and in-memory test graphs (implicit `with`
+    /// on, the default).
+    pub no_implicit_with_apps: HashSet<AppRef>,
     /// Per-app dependency-ABI ingest diagnostics (Tier-1 remediation, H-3):
     /// one entry per SymbolOnly dep whose `SymbolReference.json` could not
     /// be read or parsed. Previously this signal (`SymbolReferenceAbi::

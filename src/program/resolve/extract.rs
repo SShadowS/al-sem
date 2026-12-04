@@ -74,6 +74,11 @@ pub enum CalleeShape {
         /// `false` when it is a decimal integer id.
         /// Meaningful only when `target_ref` is `Some`.
         target_is_name: bool,
+        /// ENG-266: the keyword receiver's expression (`Codeunit`, `Page`, …). The
+        /// resolver looks its name up among the declared values first
+        /// (`receiver::declared_value_lookup`): a declared one makes the call a member
+        /// call. Not compared by `PartialEq`, as `Member`'s `receiver` is not.
+        receiver: ExprId,
     },
     /// A record operation on an explicit record-typed receiver: `Rec.SetRange(...)`.
     RecordOp {
@@ -113,11 +118,13 @@ impl PartialEq for CalleeShape {
                     object_kind: ok1,
                     target_ref: tr1,
                     target_is_name: tn1,
+                    receiver: _,
                 },
                 CalleeShape::ObjectRun {
                     object_kind: ok2,
                     target_ref: tr2,
                     target_is_name: tn2,
+                    receiver: _,
                 },
             ) => ok1 == ok2 && tr1 == tr2 && tn1 == tn2,
             (
@@ -502,6 +509,7 @@ fn classify_call(
                         object_kind: okind.to_string(),
                         target_ref,
                         target_is_name,
+                        receiver: *object,
                     };
                 }
             }

@@ -102,7 +102,7 @@
 1 src/program/model/record_types.rs
 2 src/program/model/role.rs
 1 src/program/model/symbol_table.rs
-5 src/program/model/workspace.rs
+6 src/program/model/workspace.rs
 1 src/program/model/rules_tests.rs
 1 src/program/node.rs
 11 src/program/node_extract.rs

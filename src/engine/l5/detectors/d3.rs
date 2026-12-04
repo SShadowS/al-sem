@@ -49,6 +49,8 @@ const WINDOW_CLOSING_OPS: &[&str] = &["Reset", "Copy", "TransferFields", "Init"]
 /// post-retrieval access window for that variable.
 fn is_clear_call_on(cs: &PCallSite, var_key: &str) -> bool {
     matches!(&cs.callee, PCallee::Bare { name } if name.eq_fold_identifier("Clear"))
+        // ENG-266: an own `Clear` procedure resets nothing.
+        && !cs.platform_declared()
         && cs.argument_texts.len() == 1
         && cs.argument_texts[0].trim().fold_identifier() == var_key
 }

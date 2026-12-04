@@ -691,6 +691,135 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2,138 findings at `--scope primary` and 31,244 at `--scope all` on both sides, every
   fingerprint kept, unknown 0.
 
+### Fixed (ENG-266: a platform call is what the resolver bound, never a spelling)
+
+- **The problem.** Many readers decided "this is platform call X" from the call's text: a keyword run
+  (`Page.RunModal(…)`, `Codeunit.Run(…)`), a bare `Commit`, `Message`, `Confirm`, `Error`, `StrMenu`, `Hyperlink`,
+  `GuiAllowed`, `StartSession`, `FieldError`, `Clear`, `Evaluate` and others, and member calls such as
+  `CurrPage.EnqueueBackgroundTask`, `TaskScheduler.CreateTask`, `Session.LogMessage`, `IsolatedStorage.Set` and
+  `Dialog.Confirm`. AL lets a declaration take each of these names: a local or parameter (`Page: Codeunit X`), a base
+  object's `protected var`, a source-table field (an `XmlPort` Blob field), or a procedure of the object or its base
+  (a table's `procedure Commit(a, b, c: Boolean)` compiles, and a bare `Commit(true, true, true)` in its extension
+  calls it). alc 18.0.41 binds every such call to the declaration. On those shapes the engine answered wrongly: no
+  edge to the procedure a declared `Page.RunModal` calls, `reaches-ui` yes where no UI runs, `may-commit` yes for a
+  call to a procedure named `Commit`, a "stop at a background start" that started nothing, and an explain rule
+  `[ConfirmError]` over a codeunit's own `Confirm`.
+- **Now** the resolver decides every such call after its declared-value lookups, and every reader asks its verdict:
+  - **Platform:** the platform runs, as before.
+  - **Declared:** a declaration takes the call. It is an ordinary call: an edge to the procedure, and no platform
+    fact, stop, commit, error operation, run or rule.
+  - **Undecided:** a scope that could declare the name could not be searched (inside a `with`, an extension whose
+    base does not resolve, a source table not found). The readers keep the platform reading, and the routine is
+    marked `binding-undecided`: any answer that takes a witness from it, passes through it or needs something to be
+    absent in it reads "unknown", with `binding-undecided` as the blocker or coverage reason. Listing outputs
+    (digest, explain, query effects, policy and detector findings) keep their rows and add the note
+    `binding-undecided`: an effect row gets JSON `"notes": ["binding-undecided"]` (left out when empty), and a
+    finding gets `binding-undecided` in `confidence.cappedBy` plus an evidence note per marked routine. A finding's
+    note is outside its fingerprint and root-cause key, so ids, baselines and suppressions do not move. `alsem graph` keeps an undecided run's edge.
+- **A rule of ENG-80 changes.** A symbol-only base or source table, and a candidate set aside by `local`, `internal`
+  or `protected` access, now count as searched. A symbol package lists every procedure a bare call from another
+  object can bind to (it omits only `local` ones, which alc never binds from an extension or a page over the table),
+  and alc binds a call past an access-excluded candidate to the builtin. So the bare `Error` calls in pages and
+  reports over platform tables (CDO: 3 in `CDOMoveLogs`, and the demanded share of the dependencies' pages and
+  reports) read as decided where they read "may raise: binding" before. Explain's rule reasons for those routines
+  move, and with d65 switched on its findings may move a little in either direction; d65 is opt-in, so default
+  findings do not.
+- **On code that uses `with`**, many prove answers move from "yes" to "unknown". A listed bare call inside `with` (the
+  list holds common names such as `Format`, `StrSubstNo`, `CopyStr`, `Error`, `Message` and `Clear`) cannot be bound
+  with certainty, because the `with` record's members are not searched, so its routine is marked. Detector findings
+  are all kept, with the note. CDO has no `with`.
+- **The callers questions stop at a marked routine.** The reverse walk does not go past a caller that is marked, nor
+  past a call (before the site) into a cone that holds a marked routine: that code may commit a write made before it,
+  or be the writer itself. So no write above or inside it is read as pending, and no commit there as a stop; the
+  answer reads "unknown". (A write the caller makes after such a call would still be sound evidence; it is not used.)
+- **Also read by the verdict:**
+  - an `if GuiAllowed then` guard written without parentheses: over a local or global variable, or a
+    source-table field, named `GuiAllowed` it is no GUI guard; inside `with` the routine is marked;
+  - `File.UploadIntoStream`, `File.DownloadFromStream`, `File.Upload` and `File.Download`: on a variable
+    named `File` that is not a `File`, no file-dialog fact;
+  - a member call inside `with` in a codeunit (`with L do IsolatedStorage.Get(…)`, where `L` may have a field
+    of that name): undecided and marked, as it already was in tables, pages and reports;
+  - a page or report variable that takes the keyword's name (`Page: Page X; Page.RunModal()`) still opens a
+    window, read by its declared type (`reaches-ui` yes, and `commit-between` labels its run). The
+    window label's arm for a declared object run was deleted: the call-site walker never builds one (it makes a
+    declared keyword run a member call, which a test pins), so the arm could not run and no test could fail;
+  - `prove … commit-between` reads "unknown" when the routine that holds A and B is itself marked;
+  - a filtered `prove` (`--site`, `--op`, `--match`) answers "yes" only when the root's cone holds no marked
+    routine, as a witness with cut paths is admitted; otherwise "unknown", blocked `binding-undecided`;
+  - `prove … commit-between` never says "no" over a root whose cone holds a marked routine (a tentative
+    platform `Error` could make B look dead), and a checked run or isolated event on A's route reached through a
+    marked routine is no "commit of A" (it was "yes");
+  - the callers questions take no witness from a sibling subscriber whose cone is marked, and none at all when the
+    queried routine itself is marked: "unknown" where they said "yes";
+  - **an edge out of a marked routine is no firm route.** Such an edge may be the undecided call's own (a
+    tentative `Page.RunModal` or `TaskScheduler.CreateTask` that a declared procedure takes, which runs or
+    starts nothing). So `commit-between` does not judge a route to A or B through a marked routine (it was "yes"
+    when a tentative run supplied the only route to B), and a codeunit whose every background start is made in
+    a marked routine is no background-session entry for the callers questions (it was "yes" for
+    `callers-may-run-noninteractive`). Both read "unknown", blocked `binding-undecided`. `alsem graph` and
+    the impact walks keep the edge and the entry: they list what may run. A routine declared in two `#if` arms
+    counts as marked when any arm is (it was read from the first arm only), and `prove writes-table` takes no
+    caller marked binding-undecided as the frame that passes a persistent record (it was "yes"; now "unknown",
+    blocked `temp-state-depends-on-caller`). **Some readers still read past a mark** and can answer "yes" where
+    the route, witness or caller frame passes a marked routine: a `commit-between` endpoint inside a marked
+    routine, an unmarked caller whose own cone holds the marked path, a dependency witness beyond the boundary,
+    the callers questions' pending-write evidence, and the routine rollup's `commits`. Each answers as before this
+    change. Where a reader does see the mark, the price is caution: some answers that were right become
+    "unknown", among them a caller's write or commit before it enters a queried routine whose body is marked
+    after that point. ENG-382 gives the mark one owner that every reader goes through, and removes both;
+  - a `Run`/`RunModal` on a page or report variable that the resolver bound to the object's own procedure
+    (`P.RunModal(1, 2)` with the page's `procedure RunModal(a, b)`) opens no window: no `ui-window-open` fact and
+    no window label in `commit-between`;
+  - a procedure of the calling object named like a platform object (`procedure Page(): Codeunit X`, `Session`,
+    `TaskScheduler`, …) takes that name: alc 18.0.41 binds `Page.RunModal(1)` to the procedure's result, with or
+    without parameters. The engine does not type a receiver by a procedure's return type yet (ENG-339), so it has no edge to
+    the procedure nor to the method of its result: the call reads undecided and the routine is marked, so answers
+    over it read "unknown" (no page run "yes", and no decided "no" that would miss the procedure's commit). An
+    extension's base procedure of the name makes the call undecided too (a base `local` procedure does not take
+    it);
+  - **`NoImplicitWith` (Fixed; a regression of this change before the fix).** In an app with the feature, or a
+    page after `#pragma implicitwith disable`, a page's bare names are not bound to its source table's fields and
+    procedures: `Report.Run(…)` there runs the report even when the table has a field `Report` (alc 18.0.41). A
+    page with an `implicitwith` pragma inside it (or in an `#if` arm before it) reads undecided.
+- **`alsem analyze` lists the marked routines** in one `coverage` diagnostic (by stable routine id), and a
+  finding's evidence note names its marked routine by its stable id. `prove` and `digest`, which run the same
+  analysis, carry the same diagnostic in their JSON `diagnostics`: it counts the workspace's marked routines, not
+  only those the answer reached (the answer's own payload names its marks). The diagnostic gives the whole count
+  (each stable id once) but names only the first 20 ids, sorted, then "and K more", so its size stays bounded in
+  every answer, an MCP answer included.
+- **Cost.** The checks run only for the listed bare names and member pairs, with the existing index reads. Every
+  resolved file now keeps its bindings entry, so "no entry" still means "no resolution".
+- **What moved in the test fixtures, and why** (each line checked before the goldens were regenerated):
+  - A bare `Error(...)` that calls the object's own `procedure Error` loses its `error-throw` and `ui-error` facts:
+    it is a call to that procedure and raises nothing (`ws-builtin-shadow`'s `CallB`, `ws-rules`' `CheckLimit`).
+    Policy sees two facts fewer in each of those fixtures. In `CheckLimit`, the `TestField` fact after the call keeps
+    its place; its operation index moves from 1 to 0, because the declared call makes no operation site.
+  - ENG-80's scope test: five bare `Error` calls that read "may raise: binding" now read the builtin: in a page over a
+    table that has a symbol-only extension, in a page and a report dataitem over a symbol-only table, and past
+    another app's `internal procedure Error` from a page over its table and from its table extension. A `with` body
+    and an extension whose base does not load still read "may raise".
+  - The `aldump --l2` goldens lose 54 facts of the removed families (see Removed), and nothing else.
+  - The L2 feature snapshot changes every routine's hash only because the debug text now shows the two new internal
+    fields (the call's binding and the routine's mark); with those two left out, every old hash is reproduced.
+    The review r1 fixes move it again, on the 169 lines (168 ids) of routines with a condition reference: the debug
+    text shows the reference's new internal `platform` field, always `NotAsked` there (the snapshot's walk has no
+    resolution). The review r3 fixes move it once more, on 520 lines (hash only, same ids): the call site's new
+    internal `runs_own_procedure` field, always `false` there.
+  - No fact that a policy can name disappeared without the call being a call to a declared procedure.
+- **Expected on CDO (to be measured; the CDO run has not been made yet):** 23 dependency sites become declared
+  (20 `LogMessage`, 1 `FieldError`, 2 `Upload`), with their telemetry, file-dialog and `FieldError` facts gone where
+  demanded; 0 undecided sites; no move in callers' answers, the edge histogram or default findings.
+
+### Removed (ENG-266)
+
+- `aldump --l2` no longer reports the capability facts of the families that read a platform name before
+  resolution: background starts, telemetry, isolated storage, hyperlink, UI (confirm/message/error, window open,
+  dialogs) and the dispatch member arm. Their spelling could not see a declaration that takes the call (a local, a
+  base object's `protected var`, a field, a base procedure); the model's facts, which ask the resolver, are the one
+  home. The kept families are table, commit, http, file, events and error. The `l2cap` vector families
+  `background`, `dispatch`, `hyperlink`, `storage`, `telemetry` and `ui` go with them (they were the retired
+  TypeScript port's oracle).
+
 ## [3.1.0] - 2026-12-02
 
 ### Highlights

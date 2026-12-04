@@ -337,14 +337,6 @@
           }
         },
         {
-          "op": "ui-error",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "f5bfec236cb8893b/ded0fcfa853aaf467119810e05ca4c4164bb31a23ab89365d1a741645fae17b9/cs1"
-        },
-        {
           "op": "error-throw",
           "resourceKind": "error",
           "confidence": "static",
