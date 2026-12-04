@@ -1708,6 +1708,7 @@ impl Throwaway {
             // `grammar` then names a real clone for git (not for the build).
             .current_dir(self.dir.path())
             .env_clear()
+            .env("CDO_SLEEP_LOG", crate::clean_env::NO_HOST_SLEEP_LOG)
             .env("HOME", self.path("home"))
             .env("ALSEM_SPEED_CACHE", cache)
             .env("CARGO_TARGET_DIR", self.path("target"))

@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-237: no test reads the host's real suspend log)
+
+- **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no
+  `CDO_SLEEP_LOG` of its own, so it read `/coord/host/sleep.jsonl`. On 2026-12-04 06:49Z, during a run of
+  real (failed) suspend tries, it read VOID (exit 66, expected 1) and failed TLS-200's task gate.
+- **Fix.** `tests/common/clean_env.rs`, the tests' one way to start a script, now gives every script
+  `CDO_SLEEP_LOG=/dev/null/no-host-sleep-log.jsonl` (`NO_HOST_SLEEP_LOG`), a path no file can have: the
+  scripts judge on the clock alone, as on a CI runner. A test that writes its own log still sets its own path.
+  The one test helper that clears the environment itself (`gate_scripts`' `Throwaway::speed`) sets it too.
+  `land_script`'s `land_cmd` removes it, as it removes the keeper hook: land refuses every declared test hook,
+  reads no log itself, and its tests run it over stub gates.
+- **Guards** (`tests/cli/sleep_log_isolation.rs`): a real reader (`scripts/host-suspended --overlap`) started
+  through `clean_env` reads that path; and a source tripwire over `tests/` and `benches/`, judged per spawn. A
+  raw `Command::new` that starts a script (its statement names a shell, `python3`, a wrapper such as `flock`
+  running one, or a script path, `concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/...")` included, or a
+  variable the `fn` bound to a script path; or its program is a variable that is not a test or engine binary
+  by its own binding, outside an engine-binary test) must be isolated by its own command: its statement, or
+  a later statement on the variable it binds, goes through `clean_env` or sets `CDO_SLEEP_LOG`. It also fails
+  on an `.env_clear()` with no log set after it, a removed log outside `land_cmd`, and a land test that links
+  a real log-reading gate script. `src/` is not scanned: its product code starts `sh` and configured programs
+  on purpose, and its lib tests start only the test binary.
+- **Proofs** (2026-12-04, each break reverted and green after; listed in the new file's doc): `clean_env`'s
+  log line dropped -> the reader test red; the constant pointed at a scratch log with a suspend spanning now
+  -> the incident test red (exit 66 against 1); the tripwire red on each of: `Throwaway::speed`'s log line
+  dropped, `Repo::slot`'s `clean_env` dropped, one raw spawn beside a function's other `clean_env` calls, a
+  real `ci-steps` linked in a land test, `MAY_REMOVE` changed, the statement cut to its first `)` (the
+  `concat!` snippet), the wrapper rule dropped, the binary exemption made function-wide.
+- The scripts are unchanged: a logged suspend still voids a real run (the card's step 2 was withdrawn).
+
 ### Added (TLS-235: strace in the kraken image)
 
 - `.kraken/Dockerfile` installs `strace` in its own late layer, as gdb and perf. kraken installed 6.19 live
