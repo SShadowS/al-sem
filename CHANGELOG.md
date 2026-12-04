@@ -175,8 +175,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other the same way). That breaks those cycles: a reclaim goes on once every other ask is blocked, or one of two
   concurrent reclaims finishes first. Any wait those counts cannot see ends at a cap, 10 s from the start of that
   wait (`budget::WAIT_CAP`, never extended by a release); the reclaim then evicts and tries once more. The cap
-  is per wait, not per ask (a build retries up to three times), and a cancelled ask does not cut a build's wait. Admission stays
-  closed while any reclaim holds it (one reclaim's end reopened it under another's). The engine child's
+  is per wait, not per ask (a build retries up to three times), and a cancelled ask does not cut a
+  build's wait. Admission stays closed while any reclaim holds it (one reclaim's end reopened it under
+  another's). The engine child's
   `session/refresh` (behind the LSP's `al-call-hierarchy/engineRefresh`) is admitted for its build, like an ask.
 - **The cost:** a reclaim that meets an ask running longer than the cap evicts without that ask's memory back,
   so it may evict more, or answer `budget`, where it used to wait. The engine child's status (`session/status`,
