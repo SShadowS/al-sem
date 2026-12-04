@@ -233,6 +233,38 @@ codeunit 50802 "J Rows"
         with L do Message('x');
         Message('y');
     end;
+
+    // sol 4: the pending write sits behind an undecided guard; its witness prints the guard.
+    procedure Sol4()
+    var
+        L: Record "J T";
+        L2: Record "J T2";
+    begin
+        with L do if GuiAllowed() then L2.Insert(); // Sol4W
+        TargetG4();
+    end;
+
+    local procedure TargetG4()
+    begin
+    end;
+}
+
+// Fable's GuiAllowed shape: a non-interactive entry reaches the target only behind an
+// undecided `GuiAllowed()` (`L`'s table may declare it).
+codeunit 50804 "J Install"
+{
+    Subtype = Install;
+
+    trigger OnInstallAppPerCompany()
+    var
+        L: Record "J T";
+    begin
+        with L do if GuiAllowed() then TargetGI();
+    end;
+
+    local procedure TargetGI()
+    begin
+    end;
 }
 "#;
 
@@ -254,7 +286,7 @@ codeunit 50803 "J Plat"
 "#;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Variant {
+pub(crate) enum Variant {
     Und,
     P,
     UQuiet,
@@ -268,7 +300,7 @@ use Variant::*;
 impl Variant {
     /// The variant returns from the site: every one but `uerror`, and `p` too when the site is
     /// an `Error` (the platform's raises; review O).
-    fn returns(self, error_site: bool) -> bool {
+    pub(crate) fn returns(self, error_site: bool) -> bool {
         self != UError && !(error_site && self == P)
     }
 
@@ -331,12 +363,12 @@ impl Variant {
 }
 
 /// One workspace per variant.
-struct Fixture {
+pub(crate) struct Fixture {
     _dirs: Vec<tempfile::TempDir>,
-    ws: Vec<(Variant, PathBuf, String)>,
+    pub(crate) ws: Vec<(Variant, PathBuf, String)>,
 }
 
-fn write_ws(root: &Path, src: &str) -> PathBuf {
+pub(crate) fn write_ws(root: &Path, src: &str) -> PathBuf {
     let ws = root.join("ws");
     std::fs::create_dir_all(ws.join("src")).unwrap();
     std::fs::write(
@@ -350,7 +382,7 @@ fn write_ws(root: &Path, src: &str) -> PathBuf {
     ws
 }
 
-fn fixture() -> Fixture {
+pub(crate) fn fixture() -> Fixture {
     let mut dirs = Vec::new();
     let mut ws = Vec::new();
     for v in [Und, P, UQuiet, UCommit, UError, UEffects] {
@@ -364,7 +396,7 @@ fn fixture() -> Fixture {
 
 /// `j.al:<line>:<column>` of the `L2.` write on the line tagged `tag` (a line may hold a guard
 /// call before it, so the column picks the write).
-fn site_of(src: &str, tag: &str) -> String {
+pub(crate) fn site_of(src: &str, tag: &str) -> String {
     let marker = format!("// {tag}");
     let (ix, line) = src
         .lines()
@@ -377,20 +409,20 @@ fn site_of(src: &str, tag: &str) -> String {
     format!("j.al:{}:{}", ix + 1, col + 1)
 }
 
-struct Proved {
-    v: Value,
-    raw: String,
+pub(crate) struct Proved {
+    pub(crate) v: Value,
+    pub(crate) raw: String,
 }
 
 impl Proved {
-    fn answer(&self) -> &str {
+    pub(crate) fn answer(&self) -> &str {
         self.v["payload"]["result"]["answer"]
             .as_str()
             .unwrap_or("?")
     }
 }
 
-fn prove(ws: &Path, routine: &str, question: &str, extra: &[String]) -> Proved {
+pub(crate) fn prove(ws: &Path, routine: &str, question: &str, extra: &[String]) -> Proved {
     let mut args = vec![
         "prove".to_string(),
         ws.to_str().unwrap().to_string(),
@@ -413,13 +445,34 @@ fn prove(ws: &Path, routine: &str, question: &str, extra: &[String]) -> Proved {
     Proved { v, raw }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
     /// "on some route": a `yes` names one witness.
     May,
     /// "on every route": a `yes` holds whatever the site does.
-    #[allow(dead_code)]
     Must,
+}
+
+/// The harness rule (module doc) for one answer `und` of the undecided form against the
+/// decided variants' answers: a `no` must equal every variant, a MUST `yes` every variant, a
+/// MAY `yes` every variant that returns from the site. Any other word binds nothing.
+pub(crate) fn rule(
+    und: &str,
+    kind: Kind,
+    others: &[(Variant, String)],
+    error_site: bool,
+) -> Result<(), String> {
+    let binds = |v: Variant| match und {
+        "no" => true,
+        "yes" => kind == Kind::Must || v.returns(error_site),
+        _ => false,
+    };
+    match others.iter().find(|(v, a)| binds(*v) && a != und) {
+        Some((v, a)) => Err(format!(
+            "a decided {und} must hold on {v:?}, which answers {a}"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// One row: `question` on `routine` in every variant; `between` names the `--after`/`--before`
@@ -483,20 +536,9 @@ fn row_while(
         .map(|(v, a, _)| format!("{v:?}={a}"))
         .collect();
     let what = format!("{routine} {question}: variants {}", table.join(" "));
-    match und.answer() {
-        "no" => {
-            for (v, a, raw) in &answers {
-                assert_eq!(a, "no", "{what}: a decided no must equal {v:?}: {raw}");
-            }
-        }
-        "yes" => {
-            for (v, a, raw) in &answers {
-                if kind == Kind::Must || v.returns(error_site) {
-                    assert_eq!(a, "yes", "{what}: a decided yes must hold on {v:?}: {raw}");
-                }
-            }
-        }
-        _ => {}
+    let words: Vec<(Variant, String)> = answers.iter().map(|(v, a, _)| (*v, a.clone())).collect();
+    if let Err(e) = rule(und.answer(), kind, &words, error_site) {
+        panic!("{what}: {e}: {}", und.raw);
     }
     assert_eq!(und.answer(), want, "{what}: undecided: {}", und.raw);
     // Review M: `unknown` is required only when the variants rule out both decided words: a

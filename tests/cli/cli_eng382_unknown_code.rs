@@ -439,6 +439,117 @@ codeunit 54801 "K Rows"
     begin
         if Gate() then R2.Modify(); // GbB
     end;
+
+    // commit-between a-dead-under-literals: the root reaches KdGate, but A in it runs only
+    // under `DoIt`, and the root passes `false`. A commit after B keeps may-commit open, so
+    // the relation is reached; the root then runs unknown code.
+    procedure KdRoot()
+    var
+        R2: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        KdGate(false);
+        R2.Modify(); // KdB
+        Commit();
+        Missing.DoIt();
+    end;
+
+    local procedure KdGate(DoIt: Boolean)
+    var
+        R2: Record "K T";
+    begin
+        if DoIt then R2.Insert(); // KdA
+    end;
+
+    // Its control with no unknown code.
+    procedure KeRoot()
+    var
+        R2: Record "K T";
+    begin
+        KeGate(false);
+        R2.Modify(); // KeB
+        Commit();
+    end;
+
+    local procedure KeGate(DoIt: Boolean)
+    var
+        R2: Record "K T";
+    begin
+        if DoIt then R2.Insert(); // KeA
+    end;
+
+    // commit-between b-dead-under-literals: B runs only under the `false` the root passes.
+    procedure KfRoot()
+    var
+        R2: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        R2.Insert(); // KfA
+        Commit();
+        KfGate(false);
+        Missing.DoIt();
+    end;
+
+    local procedure KfGate(DoIt: Boolean)
+    var
+        R2: Record "K T";
+    begin
+        if DoIt then R2.Modify(); // KfB
+    end;
+
+    // Its control with no unknown code.
+    procedure KgRoot()
+    var
+        R2: Record "K T";
+    begin
+        R2.Insert(); // KgA
+        Commit();
+        KgGate(false);
+    end;
+
+    local procedure KgGate(DoIt: Boolean)
+    var
+        R2: Record "K T";
+    begin
+        if DoIt then R2.Modify(); // KgB
+    end;
+
+    // K-Dyn: a write, then a run of a codeunit picked at run time (honest dynamic).
+    procedure DynC(N: Integer)
+    var
+        R: Record "K T";
+    begin
+        R.Insert();
+        Codeunit.Run(N);
+        TDyn();
+    end;
+
+    local procedure TDyn()
+    begin
+    end;
+
+    // K-Amb: a write, then a call the overloads leave ambiguous (one of them commits).
+    procedure AmbC()
+    var
+        R: Record "K T";
+    begin
+        R.Insert();
+        Amb(1);
+        TAmb();
+    end;
+
+    local procedure Amb(X: Integer)
+    begin
+        Commit();
+    end;
+
+    local procedure Amb(X: Decimal)
+    begin
+    end;
+
+    local procedure TAmb()
+    begin
+    end;
 }
 
 codeunit 54802 "K Subs"
@@ -718,6 +829,113 @@ fn k_dependency_unknown_code_behind_a_dependency_call_is_a_may_clear() {
     assert_uncertain(&p, "K-Dep");
 }
 
+const H3_DEP_GUID: &str = "38200000-0000-4000-8000-000000000007";
+
+/// Shape 3's dependency: `D1`'s `Message` (in `Show`) sits behind a guard, inside the
+/// dependency; `PRE` is `with L do ` for the undecided form and empty for its twin.
+const H3_DEP: &str = r#"table 50860 "H3 T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 50861 "H3 Dep"
+{
+    procedure D1()
+    var
+        L: Record "H3 T";
+    begin
+        PREif GuiAllowed() then Show();
+    end;
+
+    local procedure Show()
+    begin
+        Message('x');
+    end;
+}
+"#;
+
+const H3_WS: &str = r#"codeunit 54910 "H3 Use"
+{
+    procedure W()
+    var
+        D: Codeunit "H3 Dep";
+    begin
+        D.D1();
+    end;
+}
+"#;
+
+/// Design §6, sol shape 3: a `reaches-ui` witness beyond a dependency call prints the guard
+/// on its route INSIDE the dependency (from the terminal route, not the boundary prefix,
+/// which holds no guard): `GuiAllowed(): must be true, not evaluated (D1 line 13)`, for the
+/// undecided guard (`with L do if GuiAllowed()`) and for the platform's alike.
+/// DISCRIMINATION: in `digest_cli.rs`, read every boundary group as unwitnessed (`witnessed`
+/// false), so its guards come from the boundary prefix → no `D1` guard; this fails.
+#[test]
+fn shape3_a_dependency_witness_prints_its_guard_from_the_terminal_route() {
+    for pre in ["with L do ", ""] {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(
+            ws.join("app.json"),
+            format!(
+                r#"{{"id":"{GUID}","name":"H3","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{{"from":50000,"to":59999}}],"dependencies":[{{"id":"{H3_DEP_GUID}","name":"H3Dep","publisher":"t","version":"1.0.0.0"}}]}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(ws.join("src").join("h.al"), H3_WS).unwrap();
+        let symbols = format!(
+            r#"{{"RuntimeVersion":"15.0","Tables":[{{"Id":50860,"Name":"H3 T","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}],"Codeunits":[{{"Id":50861,"Name":"H3 Dep","Methods":[{{"Name":"D1","Parameters":[]}}]}}],"AppId":"{H3_DEP_GUID}","Name":"H3Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        );
+        assert_eq!(H3_DEP.matches("PRE").count(), 1);
+        let dep = H3_DEP.replace("PRE", pre);
+        crate::symbol_app::write_source_app(
+            &ws.join(".alpackages/t_H3Dep_1.0.0.0.app"),
+            H3_DEP_GUID,
+            "H3Dep",
+            "1.0.0.0",
+            &symbols,
+            &[("src/Dep.al", dep.as_str())],
+            "",
+        );
+        let p = prove(&ws, "H3 Use::W", "reaches-ui", &[]);
+        assert_eq!(p.answer(), "yes", "{pre:?}: {}", p.raw);
+        let g = &p.v["payload"]["result"]["evidence"][0]["routeGuards"];
+        assert!(
+            g.as_array()
+                .is_some_and(|a| a.iter().any(|g| g["condition"] == "GuiAllowed()"
+                    && g["routine"] == "D1"
+                    && g["line"] == 13
+                    && g["evaluated"] == false)),
+            "{pre:?}: the dependency's guard: {}",
+            p.raw
+        );
+        let (text, err) = run(&[
+            "prove".to_string(),
+            ws.to_str().unwrap().to_string(),
+            "H3 Use::W".to_string(),
+            "reaches-ui".to_string(),
+            "--format".to_string(),
+            "human".to_string(),
+        ]);
+        assert!(
+            text.contains("GuiAllowed(): must be true, not evaluated (D1 line 13)"),
+            "{pre:?}: {text}\n{err}"
+        );
+    }
+}
+
+/// Step-0 shapes: a run decided at run time (`Codeunit.Run(N)`) and a call the overloads leave
+/// ambiguous (one candidate commits) may commit the write before them: no firm witness.
+#[test]
+fn k_dynamic_and_ambiguous_calls_leave_no_firm_write() {
+    let f = fixture();
+    assert_uncertain(&pending(&f, "TDyn"), "K-Dyn");
+    assert_uncertain(&pending(&f, "TAmb"), "K-Amb");
+}
+
 #[test]
 fn k_outer_a_write_above_a_frame_with_unknown_code_is_no_firm_witness() {
     assert_uncertain(&pending(&fixture(), "TOuter"), "K-Outer");
@@ -806,6 +1024,37 @@ fn k_between_a_unreached_with_unknown_code_is_unknown() {
 #[test]
 fn k_between_a_dead_with_unknown_code_is_unknown() {
     assert_cone_unknown(&between(&fixture(), "KbRoot", "KbA", "KbB"), "K(b)");
+}
+
+/// The relation a `commit-between` answer names (`a-dead-under-literals`, …).
+fn relation(p: &Proved) -> &str {
+    p.v["payload"]["slice"]["relation"].as_str().unwrap_or("")
+}
+
+/// Design §4.2: an endpoint dead under the literals the root passes, with unknown code in
+/// the root's cone, is `unknown` (the unknown code may reach it), not the relation's `no`.
+/// Controls with no unknown code: `no`, by the relation.
+/// DISCRIMINATION: drop `"a-dead-under-literals" | "b-dead-under-literals"` from `no_region`
+/// in `prove.rs` → the unknown code outside the region is waived, `no`; this fails.
+#[test]
+fn k_between_dead_under_literals_with_unknown_code_is_unknown() {
+    let f = fixture();
+    for (root, a, b, rel) in [
+        ("KdRoot", "KdA", "KdB", "a-dead-under-literals"),
+        ("KfRoot", "KfA", "KfB", "b-dead-under-literals"),
+    ] {
+        let p = between(&f, root, a, b);
+        assert_cone_unknown(&p, root);
+        assert_eq!(relation(&p), rel, "{root}: {}", p.raw);
+    }
+    for (root, a, b, rel) in [
+        ("KeRoot", "KeA", "KeB", "a-dead-under-literals"),
+        ("KgRoot", "KgA", "KgB", "b-dead-under-literals"),
+    ] {
+        let p = between(&f, root, a, b);
+        assert_eq!(p.answer(), "no", "{root}: {}", p.raw);
+        assert_eq!(relation(&p), rel, "{root}: {}", p.raw);
+    }
 }
 
 #[test]
