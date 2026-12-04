@@ -325,17 +325,26 @@ loud_no_speed() {
 # under `src/` and `crates/`, checked 2026-11-11.)
 # ⟨TLS-200⟩ `product_paths ''` reads NUL-delimited paths instead (git's `-z`,
 # what the gate itself reads: never quoted, a newline in a name stays in it).
+# It prints each product path and RETURNS 0 when it found one, 1 when none:
+# decide on that status, never on the printed text (`$(...)` strips a name
+# made of newlines to nothing; review r1, sol).
+# Not the same rule as scripts/land's presubmit exemptions, on purpose: this
+# one asks "can the path reach the `alsem` binary" (so `.claude/`, `.github/`
+# and a top-level Markdown file count here), land asks "can it change what
+# the CDO subset tests" (so it counts tests/fixtures and tests/r0-corpus).
+# Do not merge the two (review r1, Fable and sol).
 product_paths() {
-    local f d=$'\n'
+    local f d=$'\n' found=1
     (($#)) && d=$1
     while IFS= read -r -d "$d" f || [[ -n "$f" ]]; do
         [[ -z "$f" ]] && continue
         case "$f" in
-            scripts/cdo-speed | scripts/suspend_log.py) echo "$f" ;; # TLS-190: the speed judge's reader
+            scripts/cdo-speed | scripts/suspend_log.py) printf '%s\n' "$f"; found=0 ;; # TLS-190: the speed judge's reader
             tests/* | docs/* | scripts/* | .config/nextest.toml | CHANGELOG.md) ;;
-            *) echo "$f" ;;
+            *) printf '%s\n' "$f"; found=0 ;;
         esac
     done
+    return "$found"
 }
 
 # The paths the working tree changes against the base the speed check times it
@@ -345,17 +354,22 @@ product_paths() {
 # failed `diff` was hidden by the `ls-files` after it, and a failed `status`
 # read as clean). `--no-renames`: a product file moved into docs/ counts at
 # its old path too (rename detection showed only the docs side).
+# `--ignore-submodules=none`: a moved submodule (a dependency under crates/)
+# counts whatever `diff.ignoreSubmodules` or `.gitmodules` says (review r1,
+# sol). GIT_OPTIONAL_LOCKS=0: no index refresh written back, so the question
+# (`--speed-skip`) takes no index.lock beside another git command (Fable).
 changed_paths() {
     local base head st
+    local -x GIT_OPTIONAL_LOCKS=0
     head=$(git -C "$repo" rev-parse HEAD) || return 1
     base=$(git -C "$repo" merge-base HEAD master) || return 1
     if [[ "$base" == "$head" ]]; then
-        st=$(git -C "$repo" status --porcelain --untracked-files=no) || return 1
+        st=$(git -C "$repo" status --porcelain --untracked-files=no --ignore-submodules=none) || return 1
         if [[ -z "$st" ]]; then
             base=$(git -C "$repo" rev-parse --verify -q 'HEAD^1') || return 1
         fi
     fi
-    git -C "$repo" diff -z --no-renames --name-only "$base" || return 1
+    git -C "$repo" diff -z --no-renames --ignore-submodules=none --name-only "$base" || return 1
     git -C "$repo" ls-files -z --others --exclude-standard || return 1
 }
 
@@ -366,7 +380,7 @@ changed_paths() {
 speed_skip_reason() {
     local list
     list=$(mktemp) || return 0
-    if changed_paths >"$list" && [[ -s "$list" ]] && [[ -z "$(product_paths '' <"$list")" ]]; then
+    if changed_paths >"$list" && [[ -s "$list" ]] && ! product_paths '' <"$list" >/dev/null; then
         echo "diff touches no product code"
     fi
     rm -f "$list"
