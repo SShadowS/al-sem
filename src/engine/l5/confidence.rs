@@ -113,6 +113,8 @@ fn alias_capped_by(kind: &str) -> Option<&'static str> {
         "unreadable-event-subscriber" => Some("dynamic-dispatch"),
         // ENG-06: a record op on a table not known may run any table's triggers.
         "record-table-unresolved" => Some("dynamic-dispatch"),
+        // ENG-382: a site that may bind to user code runs unknown code, as an unresolved call does.
+        "binding-undecided" => Some("unresolved-call"),
         _ => None,
     }
 }

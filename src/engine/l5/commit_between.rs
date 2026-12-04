@@ -54,9 +54,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
-use al_syntax::IdentifierFoldExt;
-
-use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
 use crate::engine::l5::group_path::GroupPaths;
 use crate::engine::l5::literal_reach::routes::ROUTE_CAP;
 use crate::engine::l5::literal_reach::{EdgeSite, LiteralReach, LiveTree, Step};
@@ -68,6 +65,7 @@ use crate::engine::l5::terminal_facts::TerminalRecord;
 use crate::engine::l5::traps::TrapKind;
 use crate::program::body::features::{PAnchor, PCFNNode, PathHint};
 use crate::program::model::workspace::{Model, ModelRoutine};
+use al_syntax::IdentifierFoldExt;
 
 /// The most routine states one region statement's cone walk visits; past it
 /// the answer is unknown (`cone-walk-capped`).
@@ -255,6 +253,10 @@ pub struct CommitRow {
 pub struct BetweenOut {
     /// A site could not be resolved: the usage error (exit 1).
     pub refused: Option<String>,
+    /// ENG-382 (design §4.2): A or B is in a routine the root's firm graph does not reach. A
+    /// usage error only when the root's cone holds no unknown code (it may reach it); prove
+    /// decides ([`crate::engine::l5::prove::between_result`]).
+    pub unreached: Option<String>,
     pub after: Option<SiteDesc>,
     pub before: Option<SiteDesc>,
     /// One route from the root to A and to B (the first pair's).
@@ -836,25 +838,6 @@ impl<'a> Cone<'a> {
 }
 
 impl<'a, 'w> Walk<'a, 'w> {
-    /// ENG-266: the routine is marked binding-undecided, in any of its `#if` arms.
-    fn marked(&self, stable: &str) -> bool {
-        self.reach.any_row_marked(stable)
-    }
-
-    /// ENG-266: a routine marked binding-undecided may run between A and B (a region
-    /// statement's own routine, or one its cone reaches): whether it commits is not
-    /// known either way, so the answer cannot be "no".
-    fn block_marked(&mut self, stable: &str) {
-        let d = self.display(stable);
-        self.out.blockers.push((
-            BINDING_UNDECIDED,
-            format!(
-                "{d} may run between A and B and calls a platform name whose binding the \
-                 engine could not decide"
-            ),
-        ));
-    }
-
     fn display(&self, stable: &str) -> String {
         match self.reach.routine(stable) {
             Some(r) => match self.names.get(r.object_id.as_str()) {
@@ -966,9 +949,6 @@ impl<'a, 'w> Walk<'a, 'w> {
             for &r in &cone.visited {
                 if self.out.region_routines.insert(r.to_string()) {
                     let opaque = self.reach.routine(r).is_none_or(|row| !row.body_available);
-                    if self.marked(r) {
-                        self.block_marked(r);
-                    }
                     if opaque {
                         let d = self.display(r);
                         self.out.blockers.push((
@@ -1288,7 +1268,7 @@ fn cone_record<'a>(
 /// The label of a window-opening call with a write that may be pending:
 /// `None` for a `StrMenu` (no page or report).
 fn window_kind(w: &Walk<'_, '_>, rec: &TerminalRecord<'_>) -> Option<&'static str> {
-    use crate::program::body::features::PCallee;
+    use crate::program::body::features::{PCallee, PlatformBinding};
     use al_syntax::IdentifierFoldExt;
     let id = rec.terminal.id();
     let row = w.reach.row_at(rec.owner, id)?;
@@ -1301,7 +1281,11 @@ fn window_kind(w: &Walk<'_, '_>, rec: &TerminalRecord<'_>) -> Option<&'static st
     // A Declared site is never an `ObjectRun`: the walker builds none for it
     // (`ir_walk.rs` `classify_callee`, `platform != PlatformBinding::Declared`, pinned
     // by T6), so only the member arm asks the verdict.
-    let declared_site = cs.platform_declared();
+    // ENG-382 (design §3.2): an undecided site is unknown code: no window label.
+    if cs.platform() == PlatformBinding::Undecided {
+        return None;
+    }
+    let declared_site = cs.platform() == PlatformBinding::Declared;
     let (kind, method) = match &cs.callee {
         PCallee::ObjectRun { object_kind, .. } => (object_kind.fold_identifier(), None),
         PCallee::Member { receiver, method } => {
@@ -1677,7 +1661,7 @@ pub(crate) fn compute<'a>(
     }
     for (s, flag) in [(&a, "--after"), (&b, "--before")] {
         if !w.live.as_ref().is_some_and(|t| reach.reaches(t, s.owner)) {
-            w.out.refused = Some(format!(
+            w.out.unreached = Some(format!(
                 "prove: {flag} names a site in {}, which the root does not reach",
                 w.display(s.owner)
             ));
@@ -1796,20 +1780,6 @@ fn pair<'a>(
     ra: &[Step<'a>],
     rb: &[Step<'a>],
 ) -> PairEnd {
-    // ENG-266 (sol r4-confirm P1-2): a step out of a routine marked binding-undecided may be
-    // the undecided call's own edge (a tentative `Page.RunModal` supplying the only route to
-    // B), so a route through one is no firm route to A or B: the pair is not judged.
-    if let Some(s) = ra.iter().chain(rb).find(|s| w.marked(s.from)) {
-        let d = w.display(s.from);
-        w.out.blockers.push((
-            BINDING_UNDECIDED,
-            format!(
-                "the route to A or B passes {d}, which calls a platform name whose binding the \
-                 engine could not decide; the step out of it may not exist"
-            ),
-        ));
-        return PairEnd::Judged;
-    }
     let root = w.root;
     let k = ra.iter().zip(rb).take_while(|(x, y)| x == y).count();
     let m = routine_at(root, ra, k);
@@ -2437,14 +2407,7 @@ fn judge<'a>(
                 for id in &ids {
                     w.out.region_sites.insert((*id).to_string());
                 }
-                // ENG-266: the region's own routine is read for the mark too (it is
-                // inserted here first, so a cone that comes back to it, recursion, does
-                // not read it again).
-                if w.out.region_routines.insert(p.routine.to_string())
-                    && (p.row.binding_undecided() || w.marked(p.routine))
-                {
-                    w.block_marked(p.routine);
-                }
+                w.out.region_routines.insert(p.routine.to_string());
             }
             let b0 = w.route_start(&p.prefix);
             let cone = w.cone(p.routine, &ids, !without, b0, without);
@@ -2582,12 +2545,6 @@ fn judge<'a>(
             if nc.loop_carried {
                 labels.push("loop-carried");
             }
-            // ENG-266: a route through a routine marked binding-undecided is no witness.
-            let through_marked =
-                w.marked(p.routine) || full.iter().any(|s| w.marked(s.from) || w.marked(s.to));
-            if through_marked {
-                labels.push(BINDING_UNDECIDED);
-            }
             let kind = if class == 2 && steps.is_empty() {
                 "run-commit"
             } else {
@@ -2616,16 +2573,7 @@ fn judge<'a>(
                     .clone();
                 row.errors_after = e;
                 row.errors_same_cone = s;
-                if through_marked {
-                    w.out.blockers.push((
-                        BINDING_UNDECIDED,
-                        "a commit between A and B is reached through a routine that calls a \
-                         platform name whose binding the engine could not decide"
-                            .to_string(),
-                    ));
-                } else {
-                    push_commit(&mut w.out, BETWEEN, row);
-                }
+                push_commit(&mut w.out, BETWEEN, row);
             }
         }
     }
@@ -2668,20 +2616,6 @@ fn judge<'a>(
         }
         errors.sort_by(|x, y| w.out.errors[*x].near.cmp(&w.out.errors[*y].near));
         let reaches = parts[part].reaches_b;
-        // ENG-266 (sol r3 P1-2): the run (or raise) sits in, or is reached through, a
-        // routine marked binding-undecided: `Codeunit.Run` may be a declared value's
-        // member, which commits nothing. No witness.
-        let through_marked =
-            w.marked(w.root) || ra[..=j].iter().any(|s| w.marked(s.from) || w.marked(s.to));
-        if reaches && through_marked {
-            w.out.blockers.push((
-                BINDING_UNDECIDED,
-                "a checked run or isolated event on A's route is reached through a routine \
-                 that calls a platform name whose binding the engine could not decide"
-                    .to_string(),
-            ));
-            continue;
-        }
         let row = CommitRow {
             near: place
                 .as_ref()
@@ -3169,6 +3103,17 @@ impl BetweenOut {
         };
         lines.push(format!("  A (after):  {}", site(&self.after)));
         lines.push(format!("  B (before): {}", site(&self.before)));
+        // ENG-382 (design §6): B's own guards, as the JSON route lists them.
+        if let Some(last) = self.route_b.as_ref().and_then(|r| r.sites.last())
+            && !last.shown.is_empty()
+        {
+            let conds: Vec<String> = last
+                .shown
+                .iter()
+                .map(|g| format!("{}, not evaluated", g.describe()))
+                .collect();
+            lines.push(format!("  B guards: {}", conds.join("; ")));
+        }
         lines.push(format!(
             "  route pairs examined: {}; {}",
             self.pairs_examined,

@@ -598,12 +598,25 @@ fn from_summarize_diagnostic(
 /// through). Returns the run's coverage note (design §3.1): one diagnostic with the
 /// count of marked routines (by stable id) and the first [`COVERAGE_NOTE_MAX_IDS`]
 /// of them, sorted, `None` when there is none.
+/// ENG-382: "marked" is read from the edges: a routine of `routines` that is the
+/// caller of a `Resolution::Unknown(BindingUndecided)` edge in `calls`.
 pub(crate) fn note_binding_undecided(
     routines: &[crate::program::model::workspace::ModelRoutine],
+    calls: &[crate::program::model::calls::CallEdge],
     findings: &mut [Finding],
 ) -> Option<Diagnostic> {
     use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
-    let marked = crate::program::model::workspace::marked_routine_ids(routines);
+    use crate::program::model::{calls::UnknownReason, taxonomy::Resolution};
+    let undecided: std::collections::HashSet<&str> = calls
+        .iter()
+        .filter(|e| e.resolution == Resolution::Unknown(UnknownReason::BindingUndecided))
+        .map(|e| e.from.as_str())
+        .collect();
+    let marked: std::collections::HashSet<&str> = routines
+        .iter()
+        .map(|r| r.id.as_str())
+        .filter(|id| undecided.contains(id))
+        .collect();
     if marked.is_empty() {
         return None;
     }
@@ -738,7 +751,11 @@ pub(crate) fn finish_run(
         summarize.iter().map(from_summarize_diagnostic).collect();
     let (mut findings, mut diagnostics, detector_stats, d1_cohort_index) =
         run_each(resolved, ctx, detectors);
-    let binding_note = note_binding_undecided(&resolved.workspace.routines, &mut findings);
+    let binding_note = note_binding_undecided(
+        &resolved.workspace.routines,
+        &resolved.calls.edges,
+        &mut findings,
+    );
     // ENG-28: the site ids this run's detectors fingerprinted as written (none on any fixture or on CDO).
     diagnostics.extend(ctx.fingerprint_index.unmapped().diagnostic());
     diagnostics.extend(binding_note);
@@ -1828,10 +1845,55 @@ mod tests {
         }
     }
 
+    /// ENG-382: the edges that mark `ids`: one `Unknown(BindingUndecided)` edge from each,
+    /// stated by assignment.
+    fn undecided_edges(ids: &[&str]) -> Vec<crate::program::model::calls::CallEdge> {
+        use crate::program::model::{calls::UnknownReason, ix::RoutineIx, taxonomy::Resolution};
+        ids.iter()
+            .map(|id| {
+                let mut e = crate::program::model::calls::CallEdge::base(
+                    RoutineIx(0),
+                    id,
+                    &format!("{id}/cs"),
+                    &format!("{id}/op"),
+                );
+                e.resolution = Resolution::Unknown(UnknownReason::BindingUndecided);
+                e
+            })
+            .collect()
+    }
+
+    /// ENG-382 (design §5): the note is read from the edges (no routine carries a mark).
+    /// Hand-stated: `r0` has no edge; `r1` has an `Unknown(BindingUndecided)` edge; `r2` has
+    /// an `Unknown(CalleeUnknown)` edge (other unknown code, no note); `r3` (not in
+    /// `routines`) has an undecided edge.
+    /// DISCRIMINATION: drop the resolution filter → `r2` is noted; this fails.
+    #[test]
+    fn eng382_the_note_reads_the_binding_undecided_edges() {
+        use crate::program::model::{calls::UnknownReason, ix::RoutineIx, taxonomy::Resolution};
+        let routines = [
+            crate::engine::l5::test_support::routine("r0", "procedure"),
+            crate::engine::l5::test_support::routine("r1", "procedure"),
+            crate::engine::l5::test_support::routine("r2", "procedure"),
+        ];
+        let mut calls = undecided_edges(&["r1", "r3"]);
+        let mut other = crate::program::model::calls::CallEdge::base(RoutineIx(0), "r2", "c", "o");
+        other.resolution = Resolution::Unknown(UnknownReason::CalleeUnknown);
+        calls.push(other);
+        let note = note_binding_undecided(&routines, &calls, &mut []).expect("a coverage note");
+        let m = &note.message;
+        assert!(m.starts_with("1 routine(s)"), "{m}");
+        assert!(m.contains("stable::r1"), "{m}");
+        for not in ["stable::r0", "stable::r2", "stable::r3"] {
+            assert!(!m.contains(not), "{not}: {m}");
+        }
+    }
+
     /// ENG-266 (design §3.1): a finding anchored in a marked routine carries the
     /// note in its confidence (`cappedBy` and one evidence note), outside its id,
     /// rootCauseKey and fingerprint; a finding elsewhere is unchanged. Hand-stated
-    /// mark on routine `r0` (stable id `stable::r0`, `test_support::routine`).
+    /// mark on routine `r0` (stable id `stable::r0`, `test_support::routine`): since
+    /// ENG-382 an undecided edge from it.
     /// DISCRIMINATION: make `note_binding_undecided` return before its loop → the
     /// marked finding keeps `capped_by: None`; this fails. Write the internal `{r}`
     /// into the note instead of `stable(r)` → the note reads `at r0`; this fails. Push
@@ -1839,8 +1901,7 @@ mod tests {
     #[test]
     fn eng266_a_finding_in_a_marked_routine_is_noted_outside_its_identity() {
         use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
-        let mut marked = crate::engine::l5::test_support::routine("r0", "procedure");
-        marked.binding_undecided = true;
+        let marked = crate::engine::l5::test_support::routine("r0", "procedure");
         let other = crate::engine::l5::test_support::routine("r1", "procedure");
         let mut elsewhere = test_finding("b");
         elsewhere.primary_location.enclosing_routine_id = "r1".to_string();
@@ -1852,7 +1913,8 @@ mod tests {
         // A fingerprint by assignment, so a note pushed into it shows.
         findings[0].fingerprint = Some("fp-a".to_string());
         let before = findings[0].clone();
-        let note = note_binding_undecided(&[marked, other], &mut findings);
+        let note =
+            note_binding_undecided(&[marked, other], &undecided_edges(&["r0"]), &mut findings);
         let f = &findings[0];
         assert_eq!(
             f.confidence.capped_by.as_deref(),
@@ -1883,12 +1945,11 @@ mod tests {
     /// [unresolved-edge, binding-undecided]; this fails.
     #[test]
     fn eng266_the_note_keeps_capped_by_sorted() {
-        let mut marked = crate::engine::l5::test_support::routine("r0", "procedure");
-        marked.binding_undecided = true;
+        let marked = crate::engine::l5::test_support::routine("r0", "procedure");
         let mut f = test_finding("a");
         f.confidence.capped_by = Some(vec!["unresolved-edge".to_string()]);
         let mut findings = vec![f];
-        let _ = note_binding_undecided(&[marked], &mut findings);
+        let _ = note_binding_undecided(&[marked], &undecided_edges(&["r0"]), &mut findings);
         assert_eq!(
             findings[0].confidence.capped_by.as_deref(),
             Some(
@@ -1910,18 +1971,14 @@ mod tests {
     #[test]
     fn eng266_the_coverage_note_caps_its_list_and_keeps_the_count() {
         let mut routines: Vec<_> = (0..25)
-            .map(|i| {
-                let mut r =
-                    crate::engine::l5::test_support::routine(&format!("r{i:02}"), "procedure");
-                r.binding_undecided = true;
-                r
-            })
+            .map(|i| crate::engine::l5::test_support::routine(&format!("r{i:02}"), "procedure"))
             .collect();
         let mut twin = crate::engine::l5::test_support::routine("zz", "procedure");
-        twin.binding_undecided = true;
         twin.stable_routine_id = "stable::r00".to_string();
         routines.push(twin);
-        let note = note_binding_undecided(&routines, &mut []).expect("a coverage note");
+        let ids: Vec<&str> = routines.iter().map(|r| r.id.as_str()).collect();
+        let note = note_binding_undecided(&routines, &undecided_edges(&ids), &mut [])
+            .expect("a coverage note");
         let m = &note.message;
         assert!(m.starts_with("25 routine(s)"), "{m}");
         assert!(
@@ -1944,12 +2001,12 @@ mod tests {
             .iter()
             .map(|id| {
                 let mut r = crate::engine::l5::test_support::routine(id, "procedure");
-                r.binding_undecided = true;
                 r.stable_routine_id = "stable::same".to_string();
                 r
             })
             .collect();
-        let note = note_binding_undecided(&routines, &mut []).expect("a coverage note");
+        let note = note_binding_undecided(&routines, &undecided_edges(&["ra", "rb"]), &mut [])
+            .expect("a coverage note");
         let m = &note.message;
         assert!(m.starts_with("1 routine(s)"), "{m}");
         assert_eq!(m.matches("stable::same").count(), 1, "{m}");
@@ -1961,7 +2018,7 @@ mod tests {
     fn eng266_no_marked_routine_no_coverage_note() {
         let r = crate::engine::l5::test_support::routine("r0", "procedure");
         let mut findings = vec![test_finding("a")];
-        assert!(note_binding_undecided(&[r], &mut findings).is_none());
+        assert!(note_binding_undecided(&[r], &[], &mut findings).is_none());
     }
 
     fn ok_detector(

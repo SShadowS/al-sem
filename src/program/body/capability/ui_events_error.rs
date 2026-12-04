@@ -34,7 +34,8 @@ pub(crate) fn ui_dialog_call(
     cs: &PCallSite,
     receiver_type_of: &dyn Fn(&str) -> String,
 ) -> Option<&'static str> {
-    let platform = !cs.platform_declared();
+    // ENG-382: an undecided call is unknown code, no direct fact.
+    let platform = cs.platform_firm();
     let callee = &cs.callee;
     let is_file_dialog = |name: &str| {
         matches!(
@@ -161,7 +162,8 @@ pub(crate) fn implicit_error_call(
     var_facts: &VarFacts,
 ) -> Option<&'static str> {
     // ENG-266: a bare `Evaluate` / `FieldError` a declaration takes is an ordinary call.
-    if cs.platform_declared() {
+    // ENG-382: so is an undecided one (unknown code, no direct fact).
+    if !cs.platform_firm() {
         return None;
     }
     let in_statement_position = cs.in_statement_position;
@@ -432,5 +434,27 @@ mod tests {
             ident("Seven"),
             info("integer", "9", Some("9"))
         ]));
+    }
+
+    /// ENG-382 (design §3.2): an undecided `UploadIntoStream` / statement `Evaluate` makes no
+    /// direct UI or implicit-error fact (it is unknown code; the platform reading is only a
+    /// candidate). Hand-stated: the same site at each binding.
+    #[test]
+    fn an_undecided_call_makes_no_direct_fact() {
+        use super::super::super::features::PlatformBinding;
+        let site = |name: &str, p: PlatformBinding| {
+            let mut cs = crate::engine::l5::test_support::call_site("r/cs0", name, Vec::new());
+            cs.in_statement_position = true;
+            cs.platform = p;
+            cs
+        };
+        let no_type = |_: &str| String::new();
+        let no_vars = |_: &str| None;
+        let dialog = |p| ui_dialog_call(&site("UploadIntoStream", p), &no_type);
+        let error = |p| implicit_error_call(&site("Evaluate", p), &no_type, &no_vars);
+        assert_eq!(dialog(PlatformBinding::Platform), Some("ui-file-dialog"));
+        assert_eq!(dialog(PlatformBinding::Undecided), None);
+        assert_eq!(error(PlatformBinding::Platform), Some("Evaluate"));
+        assert_eq!(error(PlatformBinding::Undecided), None);
     }
 }

@@ -299,6 +299,11 @@ pub enum UnknownReason {
     /// An internal index/body-map lookup that should structurally never miss
     /// did — a defensive fallback, not a normal AL-semantics decline.
     IndexIntegrationGap,
+    /// ENG-382: a call whose spelling names a platform call, in a scope the resolver could
+    /// not search for a declaration of that name (`PlatformVerdict::Undecided`): it is the
+    /// platform call or an unknown user procedure. Its edge is this one route; the platform
+    /// reading is only a candidate (`RareSiteFacts::candidates`).
+    BindingUndecided,
 }
 
 impl UnknownReason {
@@ -325,6 +330,7 @@ impl UnknownReason {
             UnknownReason::MemberNotFound => "memberNotFound",
             UnknownReason::ObjectNotInGraph => "objectNotInGraph",
             UnknownReason::IndexIntegrationGap => "indexIntegrationGap",
+            UnknownReason::BindingUndecided => "bindingUndecided",
         }
     }
 }

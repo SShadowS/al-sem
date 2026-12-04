@@ -548,9 +548,10 @@ fn auto_calc_calls(routine: &ModelRoutine) -> Vec<(String, String, bool)> {
             {
                 (receiver_key(receiver), through_this(receiver))
             }
-            // ENG-266: not an own `SetAutoCalcFields` procedure.
+            // ENG-266: not an own `SetAutoCalcFields` procedure. ENG-382: nor an undecided
+            // one (a load: it needs the firm reading).
             PCallee::Bare { name }
-                if name.eq_fold_identifier("setautocalcfields") && !cs.platform_declared() =>
+                if name.eq_fold_identifier("setautocalcfields") && cs.platform_firm() =>
             {
                 match cs.implicit_receiver() {
                     Some(r) => (receiver_key(r), false),

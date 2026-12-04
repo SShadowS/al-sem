@@ -1,0 +1,899 @@
+//! ENG-382 step 4 (design `/work/.al-sem/engine-notes/eng382/design.md` §4, §6): the holes a
+//! routine mark used to cover, fixed for EVERY call into unknown code. Fixture K has no
+//! undecided site: its unknown code is a call into a codeunit the analysis did not load
+//! (`Missing.DoIt()`, the ENG-24 pattern), so these rows hold with or without ENG-266's mark.
+//!
+//! - §4.1 callers' pending writes: unknown code may commit, so a write before it is no firm
+//!   witness (own call, a side call whose cone reaches it, a middle frame, a sibling subscriber);
+//!   unknown code with no write anywhere still blocks a `no`; a write after it stays firm; a
+//!   write reached on one firm and one uncertain path is firm (both arrival orders).
+//! - §4.2 commit-between: with unknown code in the root's cone, an endpoint the firm graph does
+//!   not reach, a dead endpoint, `b-never-after-a` and `not-in-one-build` are `unknown`, not a
+//!   refusal or `no`.
+//! - §6 guards: commit-between prints B's guards; a callers' witness carries its guards.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+const GUID: &str = "38200000-0000-4000-8000-000000000004";
+
+const K_SRC: &str = r#"table 54800 "K T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 54801 "K Rows"
+{
+    // K-Own: a write, the caller's own call into unknown code, then the target.
+    procedure OwnC()
+    var
+        R: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        R.Insert();
+        Missing.DoIt();
+        TOwn();
+    end;
+
+    local procedure TOwn()
+    begin
+    end;
+
+    // K-Side: a write, then a call whose cone reaches unknown code, then the target.
+    procedure SideC()
+    var
+        R: Record "K T";
+    begin
+        R.Insert();
+        CallsMissing();
+        TSide();
+    end;
+
+    local procedure CallsMissing()
+    var
+        Missing: Codeunit "K Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+
+    local procedure TSide()
+    begin
+    end;
+
+    // K-Side-NoWrite: no write anywhere, a call into unknown code before the target.
+    procedure SideNoWC()
+    begin
+        CallsMissing();
+        TSideNoW();
+    end;
+
+    local procedure TSideNoW()
+    begin
+    end;
+
+    // K-Side-Inner: the side call's own cone writes, then runs unknown code (it may commit
+    // that write), then the target.
+    procedure SideInC()
+    begin
+        WritesThenMissing();
+        TSideIn();
+    end;
+
+    local procedure WritesThenMissing()
+    var
+        R: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        R.Insert();
+        Missing.DoIt();
+    end;
+
+    local procedure TSideIn()
+    begin
+    end;
+
+    // K-With / K-Block (review A): the unknown call inside a container that always runs.
+    procedure WithC()
+    var
+        R: Record "K T";
+        R3: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        R.Insert();
+        with R3 do Missing.DoIt();
+        TWith();
+    end;
+
+    local procedure TWith()
+    begin
+    end;
+
+    procedure BlockC()
+    var
+        R: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        R.Insert();
+        begin
+            Missing.DoIt();
+        end;
+        TBlock();
+    end;
+
+    local procedure TBlock()
+    begin
+    end;
+
+    // K-With-Outer: the write in the outer frame, the unknown call inside `with` in the middle.
+    procedure WithOuterC()
+    var
+        R: Record "K T";
+    begin
+        R.Insert();
+        WithMid();
+    end;
+
+    local procedure WithMid()
+    var
+        R3: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        with R3 do Missing.DoIt();
+        TWithOuter();
+    end;
+
+    local procedure TWithOuter()
+    begin
+    end;
+
+    // K-Arms (review D): the unknown call in both arms of an exhaustive `if`.
+    procedure ArmsC()
+    var
+        R: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        R.Insert();
+        if Gate() then
+            Missing.DoIt()
+        else
+            Missing.DoIt();
+        TArms();
+    end;
+
+    local procedure TArms()
+    begin
+    end;
+
+    // K-NoWrite: no write anywhere, the caller's own unknown call before the target.
+    procedure NoWC()
+    var
+        Missing: Codeunit "K Not Loaded";
+    begin
+        Missing.DoIt();
+        TNoW();
+    end;
+
+    local procedure TNoW()
+    begin
+    end;
+
+    // K-Outer: the write is in Outer, the unknown code in the middle frame.
+    procedure OuterC()
+    var
+        R: Record "K T";
+    begin
+        R.Insert();
+        MidK();
+    end;
+
+    local procedure MidK()
+    var
+        Missing: Codeunit "K Not Loaded";
+    begin
+        Missing.DoIt();
+        TOuter();
+    end;
+
+    local procedure TOuter()
+    begin
+    end;
+
+    // K-After: a write after the last unknown call stays firm.
+    procedure AfterC()
+    var
+        R: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        Missing.DoIt();
+        R.Insert();
+        TAfter();
+    end;
+
+    local procedure TAfter()
+    begin
+    end;
+
+    // K-Reconverge, uncertain path first: Rec1C's write reaches TRec1 over Rec1Mid's direct
+    // call (after unknown code, 2 hops) and over Rec1Deeper (before it, 3 hops).
+    procedure Rec1C()
+    var
+        R: Record "K T";
+    begin
+        R.Insert();
+        Rec1Mid();
+    end;
+
+    local procedure Rec1Mid()
+    var
+        Missing: Codeunit "K Not Loaded";
+    begin
+        Rec1Deeper();
+        Missing.DoIt();
+        TRec1();
+    end;
+
+    local procedure Rec1Deeper()
+    begin
+        TRec1();
+    end;
+
+    local procedure TRec1()
+    begin
+    end;
+
+    // K-Reconverge, firm path first: the direct call is before the unknown code.
+    procedure Rec2C()
+    var
+        R: Record "K T";
+    begin
+        R.Insert();
+        Rec2Mid();
+    end;
+
+    local procedure Rec2Mid()
+    var
+        Missing: Codeunit "K Not Loaded";
+    begin
+        TRec2();
+        Missing.DoIt();
+        Rec2Deeper();
+    end;
+
+    local procedure Rec2Deeper()
+    begin
+        TRec2();
+    end;
+
+    local procedure TRec2()
+    begin
+    end;
+
+    // K-Sibling: the target subscribes to OnSib beside a subscriber that writes, then runs
+    // unknown code.
+    procedure SibC()
+    begin
+        OnSib();
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnSib()
+    begin
+    end;
+
+    // Callers' witness guards: the decisive write behind a guard, and the call to the target.
+    procedure GuardWC()
+    var
+        R: Record "K T";
+    begin
+        if Gate() then R.Insert();
+        TGuardW();
+    end;
+
+    local procedure TGuardW()
+    begin
+    end;
+
+    procedure GuardCC()
+    var
+        R: Record "K T";
+    begin
+        R.Insert();
+        if Gate() then TGuardC();
+    end;
+
+    local procedure TGuardC()
+    begin
+    end;
+
+    local procedure Gate(): Boolean
+    begin
+        exit(true);
+    end;
+
+    // commit-between (a): A in a routine the root never calls; the root runs unknown code.
+    procedure KaRoot()
+    var
+        R2: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        Missing.DoIt();
+        R2.Modify(); // KaB
+    end;
+
+    procedure KaOther()
+    var
+        R2: Record "K T";
+    begin
+        R2.Insert(); // KaA
+    end;
+
+    // commit-between (b): A's only call is dead under the literal the root passes (the live
+    // reach leaves it out: refused before ENG-382).
+    procedure KbRoot()
+    var
+        R2: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        KbGate(false);
+        R2.Modify(); // KbB
+        Missing.DoIt();
+    end;
+
+    local procedure KbGate(DoIt: Boolean)
+    begin
+        if DoIt then KbDoA();
+    end;
+
+    local procedure KbDoA()
+    var
+        R2: Record "K T";
+    begin
+        R2.Insert(); // KbA
+    end;
+
+    // commit-between (c): the control of (a) with no unknown code.
+    procedure KcRoot()
+    var
+        R2: Record "K T";
+    begin
+        R2.Modify(); // KcB
+    end;
+
+    procedure KcOther()
+    var
+        R2: Record "K T";
+    begin
+        R2.Insert(); // KcA
+    end;
+
+    // commit-between b-never-after-a: B runs before A; unknown code after A may run the root
+    // again.
+    procedure KnRoot()
+    var
+        R2: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        R2.Modify(); // KnB
+        R2.Insert(); // KnA
+        Missing.DoIt();
+    end;
+
+    // The control of b-never-after-a with no unknown code.
+    procedure KmRoot()
+    var
+        R2: Record "K T";
+    begin
+        R2.Modify(); // KmB
+        R2.Insert(); // KmA
+    end;
+
+    // commit-between not-in-one-build: each `#if` arm of the root reaches one endpoint.
+#if CLEAN
+    procedure KoRoot()
+    var
+        Missing: Codeunit "K Not Loaded";
+    begin
+        KoDoA();
+        Missing.DoIt();
+    end;
+#else
+    procedure KoRoot()
+    var
+        Missing: Codeunit "K Not Loaded";
+    begin
+        KoDoB();
+        Missing.DoIt();
+    end;
+#endif
+
+    procedure KoDoA()
+    var
+        R2: Record "K T";
+    begin
+        R2.Insert(); // KoA
+    end;
+
+    procedure KoDoB()
+    var
+        R2: Record "K T";
+    begin
+        R2.Modify(); // KoB
+    end;
+
+    // commit-between B's guard printed: B sits behind `Gate()` in GbFinish.
+    procedure GbRoot()
+    var
+        R2: Record "K T";
+    begin
+        R2.Insert(); // GbA
+        Commit();
+        GbFinish();
+    end;
+
+    local procedure GbFinish()
+    var
+        R2: Record "K T";
+    begin
+        if Gate() then R2.Modify(); // GbB
+    end;
+}
+
+codeunit 54802 "K Subs"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"K Rows", 'OnSib', '', false, false)]
+    local procedure TSib()
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"K Rows", 'OnSib', '', false, false)]
+    local procedure SibWriter()
+    var
+        R: Record "K T";
+        Missing: Codeunit "K Not Loaded";
+    begin
+        R.Insert();
+        Missing.DoIt();
+    end;
+}
+"#;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    ws: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"{GUID}","name":"K382","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{{"from":50000,"to":59999}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(ws.join("src").join("k.al"), K_SRC).unwrap();
+    Fixture { _dir: dir, ws }
+}
+
+/// `k.al:<line>:<column>` of the `R2.` operation on the line tagged `tag`.
+fn site_of(tag: &str) -> String {
+    let marker = format!("// {tag}");
+    let (ix, line) = K_SRC
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.trim_end().ends_with(&marker))
+        .unwrap_or_else(|| panic!("no line marked {tag}"));
+    let col = line
+        .rfind("R2.")
+        .unwrap_or_else(|| panic!("{tag}: no R2 operation"));
+    format!("k.al:{}:{}", ix + 1, col + 1)
+}
+
+struct Proved {
+    v: Value,
+    raw: String,
+}
+
+impl Proved {
+    /// The answer word; `refused` when prove printed no JSON (a usage error).
+    fn answer(&self) -> &str {
+        if self.v.is_null() {
+            return "refused";
+        }
+        self.v["payload"]["result"]["answer"]
+            .as_str()
+            .unwrap_or("?")
+    }
+
+    fn blockers(&self) -> Vec<&str> {
+        self.v["payload"]["result"]["blockedBy"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b["kind"].as_str())
+            .collect()
+    }
+}
+
+fn run(args: &[String]) -> (String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(args)
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).replace('\r', ""),
+        String::from_utf8_lossy(&out.stderr).replace('\r', ""),
+    )
+}
+
+/// `prove` on `routine` (`K Rows::<routine>`, or a selector with its own object).
+fn prove(ws: &Path, routine: &str, question: &str, extra: &[String]) -> Proved {
+    let sel = if routine.contains("::") {
+        routine.to_string()
+    } else {
+        format!("K Rows::{routine}")
+    };
+    let mut args = vec![
+        "prove".to_string(),
+        ws.to_str().unwrap().to_string(),
+        sel,
+        question.to_string(),
+    ];
+    args.extend_from_slice(extra);
+    let (raw, err) = run(&args);
+    let v = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    Proved {
+        v,
+        raw: format!("{args:?}\nstdout: {raw}\nstderr: {err}"),
+    }
+}
+
+/// Callers' pending writes of `target`, with no dependent app (so a public caller blocks no
+/// `no`, and `unknown` comes from the code alone).
+fn pending(f: &Fixture, target: &str) -> Proved {
+    prove(
+        &f.ws,
+        target,
+        "callers-have-pending-writes",
+        &["--no-dependents".to_string()],
+    )
+}
+
+fn between(f: &Fixture, root: &str, a: &str, b: &str) -> Proved {
+    prove(
+        &f.ws,
+        root,
+        "commit-between",
+        &["--after".into(), site_of(a), "--before".into(), site_of(b)],
+    )
+}
+
+/// The firm (established) witnesses and the candidate ones.
+fn witnesses(p: &Proved) -> (u64, u64) {
+    let r = &p.v["payload"]["result"];
+    (
+        r["establishedWitnesses"].as_u64().unwrap_or(0),
+        r["candidateWitnesses"]["count"].as_u64().unwrap_or(0),
+    )
+}
+
+/// An unknown answer that rests on an uncertain witness (a write unknown code may have ended).
+fn assert_uncertain(p: &Proved, what: &str) {
+    assert_eq!(p.answer(), "unknown", "{what}: {}", p.raw);
+    let (firm, cand) = witnesses(p);
+    assert_eq!(firm, 0, "{what}: no firm witness: {}", p.raw);
+    assert!(cand > 0, "{what}: the write is a candidate: {}", p.raw);
+    assert!(
+        p.v["payload"]["result"]["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|w| w["afterUnknownCode"] == true),
+        "{what}: the candidate says unknown code may have ended it: {}",
+        p.raw
+    );
+}
+
+#[test]
+fn k_own_a_write_before_own_unknown_code_is_no_firm_witness() {
+    assert_uncertain(&pending(&fixture(), "TOwn"), "K-Own");
+}
+
+#[test]
+fn k_side_a_write_before_a_call_reaching_unknown_code_is_no_firm_witness() {
+    assert_uncertain(&pending(&fixture(), "TSide"), "K-Side");
+}
+
+/// ENG-382 step 5 (the mark's M10 shape, for every unknown call): a side call whose own cone
+/// writes and then reaches unknown code leaves no firm write (the unknown code may commit it).
+/// DISCRIMINATION: drop the "the may-clear's own call is open too" extend in
+/// `pending_writes::May::add` → a firm `yes`; this fails.
+#[test]
+fn k_side_inner_a_write_inside_a_call_reaching_unknown_code_is_no_firm_witness() {
+    assert_uncertain(&pending(&fixture(), "TSideIn"), "K-Side-Inner");
+}
+
+/// Review A: unknown code inside `with` or `begin..end` always runs, so it may commit the
+/// write before it, same frame and across frames. Review D: so does unknown code in every arm.
+/// DISCRIMINATION: route `block`/`other` to the loop arm of `pending_writes::May::add` (may not
+/// run) → `w` stays firm, a `yes`; these fail.
+#[test]
+fn k_containers_a_may_clear_that_always_runs_leaves_no_firm_write() {
+    let f = fixture();
+    for (t, what) in [
+        ("TWith", "K-With"),
+        ("TBlock", "K-Block"),
+        ("TWithOuter", "K-With-Outer"),
+        ("TArms", "K-Arms"),
+    ] {
+        assert_uncertain(&pending(&f, t), what);
+    }
+}
+
+const H_DEP_GUID: &str = "38200000-0000-4000-8000-000000000006";
+
+const H_DEP: &str = r#"codeunit 50850 "H Dep"
+{
+    procedure D1()
+    begin
+        D2();
+    end;
+
+    local procedure D2()
+    var
+        Missing: Codeunit "H Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+}
+"#;
+
+const H_WS: &str = r#"table 54900 "H T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 54901 "H Use"
+{
+    procedure HC()
+    var
+        R: Record "H T";
+        D: Codeunit "H Dep";
+    begin
+        R.Insert();
+        D.D1();
+        TH();
+    end;
+
+    local procedure TH()
+    begin
+    end;
+}
+"#;
+
+/// Review H: unknown code deep in dependency code (W -> D1 -> D2, D2's call not loaded) makes
+/// W's call to D1 a may-clear, though the combined graph holds workspace callers only.
+/// LIMIT (proof 2026-12-04): this row does not pin the model-edge loop in
+/// `UnknownCode::of_model`. With the loop dropped it still passes, and so it does with D2's
+/// unknown call removed: the call to D1 is a may-clear already (D1 is seeded as code with no
+/// model row). Carded for the lane.
+#[test]
+fn k_dependency_unknown_code_behind_a_dependency_call_is_a_may_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"{GUID}","name":"H382","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{{"from":50000,"to":59999}}],"dependencies":[{{"id":"{H_DEP_GUID}","name":"HDep","publisher":"t","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(ws.join("src").join("h.al"), H_WS).unwrap();
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":50850,"Name":"H Dep","Methods":[{{"Name":"D1","Parameters":[]}}]}}],"AppId":"{H_DEP_GUID}","Name":"HDep","Publisher":"t","Version":"1.0.0.0"}}"#
+    );
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/t_HDep_1.0.0.0.app"),
+        H_DEP_GUID,
+        "HDep",
+        "1.0.0.0",
+        &symbols,
+        &[("src/Dep.al", H_DEP)],
+        "",
+    );
+    let p = prove(
+        &ws,
+        "H Use::TH",
+        "callers-have-pending-writes",
+        &["--no-dependents".to_string()],
+    );
+    assert_uncertain(&p, "K-Dep");
+}
+
+#[test]
+fn k_outer_a_write_above_a_frame_with_unknown_code_is_no_firm_witness() {
+    assert_uncertain(&pending(&fixture(), "TOuter"), "K-Outer");
+}
+
+#[test]
+fn k_sibling_a_sibling_reaching_unknown_code_has_no_firm_write() {
+    assert_uncertain(&pending(&fixture(), "K Subs::TSib"), "K-Sibling");
+}
+
+#[test]
+fn k_nowrite_own_unknown_code_blocks_a_no() {
+    let p = pending(&fixture(), "TNoW");
+    assert_eq!(p.answer(), "unknown", "K-NoWrite: {}", p.raw);
+}
+
+#[test]
+fn k_side_nowrite_a_call_reaching_unknown_code_blocks_a_no() {
+    let p = pending(&fixture(), "TSideNoW");
+    assert_eq!(p.answer(), "unknown", "K-Side-NoWrite: {}", p.raw);
+    assert!(
+        p.blockers().contains(&"effects-incomplete")
+            && p.raw
+                .contains("a call before the site may run unknown code"),
+        "K-Side-NoWrite: the blocker names the unknown code: {}",
+        p.raw
+    );
+}
+
+#[test]
+fn k_after_a_write_after_unknown_code_stays_firm() {
+    let p = pending(&fixture(), "TAfter");
+    assert_eq!(p.answer(), "yes", "K-After: {}", p.raw);
+}
+
+#[test]
+fn k_reconverge_uncertain_path_first_keeps_the_firm_path() {
+    let p = pending(&fixture(), "TRec1");
+    assert_eq!(
+        p.answer(),
+        "yes",
+        "K-Reconverge (uncertain first): {}",
+        p.raw
+    );
+}
+
+#[test]
+fn k_reconverge_firm_path_first_keeps_the_firm_path() {
+    let p = pending(&fixture(), "TRec2");
+    assert_eq!(p.answer(), "yes", "K-Reconverge (firm first): {}", p.raw);
+}
+
+/// An `unknown` commit-between answer that rests on the root's unknown code.
+fn assert_cone_unknown(p: &Proved, what: &str) {
+    assert_eq!(p.answer(), "unknown", "{what}: {}", p.raw);
+    assert!(
+        p.blockers().contains(&"cone-unresolved-call"),
+        "{what}: the blocker is the cone's unknown code: {}",
+        p.raw
+    );
+}
+
+#[test]
+fn k_between_a_unreached_with_unknown_code_is_unknown() {
+    let f = fixture();
+    assert_cone_unknown(&between(&f, "KaRoot", "KaA", "KaB"), "K(a)");
+    // Review J: the human answer says which endpoint is not reached, and claims no search.
+    let (text, err) = run(&[
+        "prove".to_string(),
+        f.ws.to_str().unwrap().to_string(),
+        "K Rows::KaRoot".to_string(),
+        "commit-between".to_string(),
+        "--after".into(),
+        site_of("KaA"),
+        "--before".into(),
+        site_of("KaB"),
+        "--format".to_string(),
+        "human".to_string(),
+    ]);
+    assert!(
+        text.contains("which the root does not reach") && !text.contains("none was found"),
+        "K(a) human: {text}\n{err}"
+    );
+}
+
+#[test]
+fn k_between_a_dead_with_unknown_code_is_unknown() {
+    assert_cone_unknown(&between(&fixture(), "KbRoot", "KbA", "KbB"), "K(b)");
+}
+
+#[test]
+fn k_between_unreached_with_no_unknown_code_is_refused() {
+    let p = between(&fixture(), "KcRoot", "KcA", "KcB");
+    assert_eq!(p.answer(), "refused", "K(c): {}", p.raw);
+    assert!(
+        p.raw.contains("which the root does not reach"),
+        "K(c): {}",
+        p.raw
+    );
+}
+
+#[test]
+fn k_between_b_never_after_a_with_unknown_code_is_unknown() {
+    let f = fixture();
+    assert_cone_unknown(&between(&f, "KnRoot", "KnA", "KnB"), "K-never");
+    let c = between(&f, "KmRoot", "KmA", "KmB");
+    assert_eq!(c.answer(), "no", "K-never control: {}", c.raw);
+}
+
+#[test]
+fn k_between_not_in_one_build_with_unknown_code_is_unknown() {
+    assert_cone_unknown(&between(&fixture(), "KoRoot", "KoA", "KoB"), "K-build");
+}
+
+#[test]
+fn k_between_prints_b_guards() {
+    let f = fixture();
+    let mut args = vec![
+        "prove".to_string(),
+        f.ws.to_str().unwrap().to_string(),
+        "K Rows::GbRoot".to_string(),
+        "commit-between".to_string(),
+        "--after".into(),
+        site_of("GbA"),
+        "--before".into(),
+        site_of("GbB"),
+    ];
+    let (json, _) = run(&args);
+    let v: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
+    assert_eq!(v["payload"]["result"]["answer"], "yes", "{json}");
+    args.extend(["--format".to_string(), "human".to_string()]);
+    let (text, err) = run(&args);
+    assert!(
+        text.lines()
+            .any(|l| l.contains("B guard") && l.contains("Gate()") && l.contains("not evaluated")),
+        "the human answer prints B's guard: {text}\n{err}"
+    );
+}
+
+/// The guards a callers' answer's first firm witness carries.
+fn witness_guards(p: &Proved) -> Vec<String> {
+    p.v["payload"]["result"]["evidence"][0]["guards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|g| {
+            assert_eq!(g["evaluated"], false, "{g}");
+            g["condition"].as_str().unwrap_or("").to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn k_witness_carries_its_write_guard() {
+    let p = pending(&fixture(), "TGuardW");
+    assert_eq!(p.answer(), "yes", "{}", p.raw);
+    assert_eq!(witness_guards(&p), ["Gate()"], "{}", p.raw);
+}
+
+#[test]
+fn k_witness_carries_its_call_guard() {
+    let f = fixture();
+    let p = pending(&f, "TGuardC");
+    assert_eq!(p.answer(), "yes", "{}", p.raw);
+    assert_eq!(witness_guards(&p), ["Gate()"], "{}", p.raw);
+    let (text, err) = run(&[
+        "prove".to_string(),
+        f.ws.to_str().unwrap().to_string(),
+        "K Rows::TGuardC".to_string(),
+        "callers-have-pending-writes".to_string(),
+        "--no-dependents".to_string(),
+        "--format".to_string(),
+        "human".to_string(),
+    ]);
+    assert!(
+        text.contains("Gate()") && text.contains("not evaluated"),
+        "the human answer prints the witness's guard: {text}\n{err}"
+    );
+}

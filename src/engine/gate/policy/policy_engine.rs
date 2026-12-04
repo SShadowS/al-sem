@@ -444,8 +444,8 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
     }
 
     findings.sort_by(|a, b| a.id.cmp(&b.id));
-    // ENG-266: a violation in a routine marked binding-undecided says so (confidence).
-    crate::engine::l5::registry::note_binding_undecided(model.routines, &mut findings);
+    // ENG-266's binding-undecided note is added by the caller (`pipeline.rs`), which holds
+    // the model's call edges the note reads (ENG-382).
 
     RunOutput {
         rule_summaries,

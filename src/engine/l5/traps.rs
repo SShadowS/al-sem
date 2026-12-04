@@ -174,6 +174,12 @@ pub(crate) fn is_checked_run(cs: &PCallSite, callee: Option<&ModelRoutine>) -> b
 /// [`is_checked_run`] over either callee shape.
 #[must_use]
 pub(crate) fn checked_run(cs: &PCallSite, callee: TrapCallee<'_>) -> bool {
+    // ENG-382 (design §3.2): an undecided `Run` may be a user procedure: no trap, no
+    // rollback boundary; unknown code (`pending_writes::unknown_code_sites`). A declared
+    // one keeps its reading by its callee (a declaration's run is read by what it enters).
+    if cs.platform == crate::program::body::features::PlatformBinding::Undecided {
+        return false;
+    }
     match &cs.callee {
         PCallee::ObjectRun { object_kind, .. } => {
             let codeunit = match callee {
@@ -276,4 +282,30 @@ pub(crate) fn collects_errors(r: &ModelRoutine) -> bool {
             .next()
             .is_some_and(|m| m.trim().eq_fold_identifier("collect"))
     })
+}
+
+#[cfg(test)]
+mod eng382_tests {
+    use super::*;
+    use crate::program::body::features::PlatformBinding;
+
+    /// ENG-382 (design §3.2): `if Codeunit.Run(X) then;` whose `Run` is undecided (the walk
+    /// leaves it a member call) is no checked run, so no trap and no rollback boundary
+    /// (the resolver's `checked_run` flag is set from this predicate, `program_calls.rs`).
+    /// Hand-stated: the same site at each binding.
+    #[test]
+    fn an_undecided_run_is_no_checked_run() {
+        let site = |p: PlatformBinding| {
+            let mut cs = crate::engine::l5::test_support::call_site("r/cs0", "Run", Vec::new());
+            cs.callee = PCallee::Member {
+                receiver: "Codeunit".to_string(),
+                method: "Run".to_string(),
+            };
+            cs.platform = p;
+            cs
+        };
+        let checked = |p| checked_run(&site(p), TrapCallee::Object { codeunit: true });
+        assert!(checked(PlatformBinding::Platform), "precondition");
+        assert!(!checked(PlatformBinding::Undecided));
+    }
 }

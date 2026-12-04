@@ -4587,19 +4587,6 @@ impl<'a> LiteralReach<'a> {
         self.by_stable.get(stable).copied()
     }
 
-    /// ENG-266: some row of routine `stable` is marked binding-undecided. A routine declared
-    /// in two `#if` arms has one row per arm, and [`Self::routine`] answers only the first,
-    /// so a reader asking "may this routine's edges not exist?" asks every arm.
-    pub(crate) fn any_row_marked(&self, stable: &str) -> bool {
-        match self.arm_rows.get(stable) {
-            Some(rows) => rows.iter().any(|r| r.binding_undecided()),
-            None => self
-                .by_stable
-                .get(stable)
-                .is_some_and(|r| r.binding_undecided()),
-        }
-    }
-
     /// The row of routine `stable` that holds the site `site` (a call site,
     /// its operation id, an operation or a record operation): for a routine
     /// declared in two `#if` arms, the arm whose site it is (engine limits B2,

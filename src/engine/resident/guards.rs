@@ -73,8 +73,22 @@ pub fn site_guards_cached(
     let a = s
         .anchor
         .ok_or_else(|| "the site has no source anchor (no call site makes it)".to_string())?;
+    anchor_guards_cached(inputs, g, s.from, &a, cache)
+}
+
+/// ENG-382: the guards at anchor `a` in node `from`'s routine (a site of the routine that
+/// is no site of the graph, such as a write before a call), read as [`site_guards_cached`]
+/// reads a site's.
+pub fn anchor_guards_cached(
+    inputs: &WorkspaceInputs,
+    g: &SitedGraph,
+    from: u32,
+    a: &crate::program::impact_graph::sited::Anchor,
+    cache: &mut GuardCache,
+) -> Result<Vec<Guard>, String> {
+    let a = *a;
     let object = g
-        .routine_object(s.from)
+        .routine_object(from)
         .ok_or_else(|| "the site's caller is not a routine".to_string())?;
     let unit = g.unit(a.unit);
     let key = (object.app == g.primary_app(), unit.to_string());

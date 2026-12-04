@@ -433,6 +433,12 @@ impl Job for ExplainJob<'_> {
             match sited {
                 Some(g) if !resolved.roots.is_empty() => {
                     let det = cx.view().det();
+                    // ENG-382: once for every card (the pending writes question reads it).
+                    let unknown = crate::engine::l5::pending_writes::UnknownCode::of_model(
+                        cx.view().rel().unknown_facts(),
+                        cx.view().model(),
+                        &det.reverse_call_graph,
+                    );
                     let ccx = crate::engine::l5::callers_context::CallersCx {
                         model: cx.view().model(),
                         g,
@@ -441,6 +447,7 @@ impl Job for ExplainJob<'_> {
                         inputs: Some(cx.inputs()),
                         assume_no_dependents: false,
                         cancel: None,
+                        unknown: Some(&unknown),
                     };
                     // §6.1: the section's follow-ups name each card's selector.
                     let apps = cx.view().target().dependencies().apps;

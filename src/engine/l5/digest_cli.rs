@@ -1471,19 +1471,9 @@ pub struct DigestEffectFull {
     /// The rollup groups rows by it; the 3.x digest serializes it once per
     /// entry (`entries[].crossings`).
     pub crossing: Option<Arc<crate::engine::l5::digest::Crossing>>,
-    /// ENG-266: `["binding-undecided"]` when the row's origin routine or a routine on
-    /// its listed paths is marked ([`DigestEffects::marked`]); serialized as `notes`,
-    /// omitted when empty. `prove` admits no row with a note as a witness.
-    pub notes: Vec<&'static str>,
 }
 
 impl DigestEffectFull {
-    /// ENG-266: whether the row passes a routine marked `binding-undecided`.
-    pub(crate) fn binding_undecided(&self) -> bool {
-        self.notes
-            .contains(&crate::engine::l4::capability_cone::BINDING_UNDECIDED)
-    }
-
     /// The row's site, `file:line` (1-based), or its file alone.
     pub(crate) fn site_text(&self) -> Option<String> {
         let f = self.evidence.file.as_ref()?;
@@ -1724,10 +1714,6 @@ pub struct DigestEffects {
     /// (`ResolvedCalls::background_starts`): a `BACKGROUND_TASK` row at a start
     /// names the codeunit it starts (detail `starts`).
     pub background_starts: Arc<HashMap<String, crate::program::model::calls::BackgroundStart>>,
-    /// ENG-266: the routines marked `binding-undecided`
-    /// (`ModelRoutine::binding_undecided`), by model id: an effect row whose origin or
-    /// listed path passes one carries the note, and `prove` admits no such witness.
-    pub marked: Arc<std::collections::HashSet<String>>,
 }
 
 /// A root's unresolved cone: its items and the traversal block (depth,
@@ -2395,19 +2381,8 @@ impl<'t> FinishCx<'t> {
             })
             .collect();
         drop(unresolved_span);
-        // The snapshot's fact subjects and hop routines are STABLE ids (as `natives` above).
-        let marked: Arc<std::collections::HashSet<String>> = Arc::new(
-            self.model
-                .workspace
-                .routines
-                .iter()
-                .filter(|r| r.binding_undecided())
-                .map(|r| r.stable_routine_id.clone())
-                .collect(),
-        );
         read.into_iter()
             .map(|(entries, unresolved)| DigestEffects {
-                marked: Arc::clone(&marked),
                 entries,
                 unresolved,
                 coverage: Arc::clone(&tree.coverage),
@@ -3170,7 +3145,6 @@ pub fn run_digest_query_full_from_entries(
     let (spans, touched) = (&changed.spans, &changed.touched);
     let mut query_diagnostics: Vec<DigestQueryDiagnostic> = Vec::new();
     let background_starts = Arc::clone(&effects.background_starts);
-    let marked = Arc::clone(&effects.marked);
 
     // Coverage map
     let mut coverage_by_id: HashMap<&str, (&str, Vec<&str>)> = HashMap::new();
@@ -3462,22 +3436,7 @@ pub fn run_digest_query_full_from_entries(
                     detail.push(("starts".to_string(), start.phrase()));
                 }
 
-                // ENG-266: the row's origin or a listed path passes a marked routine.
-                let passes_marked = marked.contains(&eff.fact_subject)
-                    || eff.via_paths.iter().flatten().any(|h| {
-                        marked.contains(&h.inner.from_routine_id)
-                            || h.inner
-                                .to_routine_id
-                                .as_ref()
-                                .is_some_and(|t| marked.contains(t))
-                    });
-                let notes = if passes_marked {
-                    vec![crate::engine::l4::capability_cone::BINDING_UNDECIDED]
-                } else {
-                    Vec::new()
-                };
                 full_effects.push(DigestEffectFull {
-                    notes,
                     effect_type: eff.effect_type.clone(),
                     detail,
                     provenance: eff.provenance,
@@ -3726,10 +3685,6 @@ pub fn effect_to_value(eff: &DigestEffectFull) -> serde_json::Value {
         .collect();
     m.insert("viaPaths".into(), serde_json::Value::Array(via));
     m.insert("viaPathsTruncated".into(), eff.via_paths_truncated.into());
-    // ENG-266: present only when the row passes a routine marked binding-undecided.
-    if !eff.notes.is_empty() {
-        m.insert("notes".into(), eff.notes.clone().into());
-    }
     // W2-1, raw versus refined (design §3.1): a row the root cannot reach
     // under literal arguments stays (raw), with its status beside it, so a
     // literal-dead write never reads like a live one. Present only then.
@@ -6689,7 +6644,6 @@ mod tests {
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
-            notes: Vec::new(),
         }
     }
 

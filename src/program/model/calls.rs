@@ -103,6 +103,10 @@ pub enum UnknownReason {
     /// `ImplicitTrigger` edge keyed by the operation; the combined graph makes
     /// it the `record-table-unresolved` uncertainty.
     RecordTableUnresolved,
+    /// ENG-382: the call's spelling names a platform call, but the resolver could not
+    /// search a scope that may declare the name: the platform call or an unknown user
+    /// procedure. A to-less edge, unknown code at the site.
+    BindingUndecided,
 }
 
 impl UnknownReason {
@@ -122,6 +126,7 @@ impl UnknownReason {
             UnknownReason::DynamicReceiver => "dynamic-receiver",
             UnknownReason::NoProgramSite => "no-program-site",
             UnknownReason::RecordTableUnresolved => "record-table-unresolved",
+            UnknownReason::BindingUndecided => "binding-undecided",
         }
     }
 }
