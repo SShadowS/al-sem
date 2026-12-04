@@ -12,6 +12,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `.kraken/Dockerfile` installs `strace` in its own late layer, as gdb and perf. kraken installed 6.19 live
   on 2026-12-04; this keeps it across an image rebuild.
 
+### Removed (TLS-230: agentflow, the old autonomous GitHub-issue flow)
+
+- **Why.** Owner decision 2026-12-03: kraken and its coord board replaced the flow around
+  2026-11-10, and nothing has run `/orchestrate` since. It still cost every landing its pytest
+  suite (`ci-steps agentflow` in `ci-steps all`, median 66 s; see `ci-steps` below) and lane upkeep (every new
+  variable a script read went into its `conftest.py`).
+- **Removed.** `scripts/agentflow/` (the executor and its pytest suite), the `ci-steps agentflow`
+  step, the `/orchestrate` and `/issue` commands under `.claude/commands/`, the "Autonomous-flow
+  exception to the merge rule" in CLAUDE.md (replaced by the owner's wording, 2026-12-04: the
+  orchestrator lands only through `scripts/land --push` after the gates; no other agent pushes to
+  master), kraken-setup's `.agent/config.json`, the cdo-slot
+  guard's `agentflow run` rule, and the pytest requirement (CLAUDE.md Prerequisites; the
+  `ALSEM_TEST_PYTHON` venv fallback of `gate_scripts::ci_steps_task_runs_the_gate_env_check`).
+  The per-issue ledgers `.agent/issue-*/{ledger.md,findings.json}` stay: source and tests cite
+  them as design records.
+- **Moved, not removed: two checks other gates still rely on.**
+  - **`scripts/gate-env`** (was `tests/test_gate_env.py` and conftest's `GATE_ENV_*` lists,
+    TLS-113/TLS-141): every environment variable a script under `scripts/` reads is either a gate
+    setting (`GATE_ENV_PREFIXES`/`GATE_ENV_NAMES`) or kept on purpose (`GATE_ENV_KEPT`), and every
+    computed read is listed in `COMPUTED_READS`. Same scan, same lists, now plain python3 (no
+    pytest), so `gate_scripts::ci_steps_task_runs_the_gate_env_check` also runs on GitHub CI. The
+    lists lost `AGENTFLOW_` (nothing reads it now) and gained `MERGE_WARM_GRAMMAR` (TLS-228).
+    `gate-env --test-hooks` prints the declared test hooks that `scripts/land` refuses (was
+    `agentflow.supervise.declared_test_hooks`). The two tests of conftest's own clearing fixture
+    went with the fixture: the Rust tests start every script from an empty environment
+    (`tests/common/clean_env.rs`).
+  - **`scripts/gate-inert`** (was `test_protect.py`'s gate-inert scan): no Rust source and no gate
+    script reads `CHANGELOG.md` or `docs/**/*.md`, which `ci-steps task-affected`, cdo-gate's
+    `product_paths` and land's pre-submit check treat as unable to change a test result. Its
+    exemption list and self-checks moved with it; the flow-only parts of `test_protect.py`
+    (protected paths, forbidden additions, the freeze check) went.
+- **`ci-steps`.** `task`, `task-affected` and `all` run `gate-env` and `gate-inert` (each under a
+  second); `all` no longer runs a pytest suite. ci.yml's `test` job runs both steps too, so
+  GitHub's run now equals `ci-steps all`. Landing time saved: the agentflow step ran alone
+  before `test` (the release build starts with `test`), so its whole time left each landing's
+  path: pytest's own time in the 155 landing logs that ran it (`/work/.al-sem/land/*/ci.log`,
+  11-14 to 12-04) was median 65.6 s (10th-90th percentile 52.5-121 s, longest 724 s), and
+  median 82.9 s in the 72 since 11-25. gate-env and gate-inert take 0.17 s and 0.67 s.
+- **`land --gh-ci` (TLS-228) runs nothing of `ci-steps all` locally any more.** Its local
+  `ci-steps agentflow` step is gone (GitHub's `test` job now runs gate-env and gate-inert), and
+  so is its line in the verdict; merge-and-push names a `gh-ci` record "GitHub CI". Four of its
+  tests that used that step as a pause point now pause elsewhere: the deadline test reads pending
+  before a 3 s deadline, the cancel test fails cdo-gate, the slot test reads the slot at the
+  dispatch (the stub gh's new `STUB_GH_DISPATCH_HOOK`), and the TERM test stops land in its
+  mem-wait.
+- **Kept for now.** The kraken image's `python3-pytest` package (`.kraken/Dockerfile`): nothing
+  needs it any more, but changing that package line rebuilds every later image layer, so it goes
+  with a later rebuild (its own card), as `cmake` does. `.gitignore` keeps `.pytest_cache/`:
+  older checkouts still hold the suite's caches, which would otherwise show as untracked files.
+
 ### Changed (TLS-219: cdo-speed: a round's CPU is judged as CPU x clock)
 
 - **What happened.** TLS-217's sanity run (cdo-speed of master 587812b2e against itself, 2026-12-03, no
@@ -207,7 +257,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prints nothing); the gate's `speed_skipped=$(speed_skip_reason)` made `""` (the docs-only
   full gate times speed). `cdo_slot::cdo_slot_guard_refuses_other_sessions_while_held` allows
   `--speed-skip` under a timed hold (red with it dropped from the guard). The fixture's prose
-  folder is named once, in a `const`, with its `test_protect` exemption.
+  folder is named once, in a `const`, with its gate-inert exemption (`scripts/gate-inert`
+  since TLS-230; `test_protect.py` before).
 
 ### Added (ENG-255: `alsem tests --events`, which tests reach an event's raise through product code)
 

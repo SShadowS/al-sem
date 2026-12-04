@@ -6,8 +6,7 @@ ssh_port: 2210 # server1's sshPorts range 2210-2299
 mem_limit: 48g # with the bc sidecar (sql 4g, its tmpfs inside that limit; bc 6g) 58g: server1's maxMemory must be >= 58g
 cap_add: [PERFMON] # TLS-70: Docker's default seccomp allows perf_event_open (samply) only with CAP_PERFMON
 agents:
-  # Lanes run on kraken coord. Do not run /orchestrate here: agentflow's issue leases live in one
-  # checkout's .agent/, so another worktree's /orchestrate would not see them.
+  # Lanes run on kraken coord (it replaced agentflow's /orchestrate, retired by TLS-230).
   - name: orchestrator
     branch: master
     model: opus
@@ -37,7 +36,7 @@ env:
   TREE_SITTER_AL_PATH: /work/src/tree-sitter-al
 secret_files:
   # bc-dev-mcp against the bc sidecar (http://bc, instance BC; the API is on 7052 in this image),
-  # and pi for /orchestrate's reviewer models
+  # and pi for the reviewer models (panel-review)
   - { from: mcp.json, to: .mcp.json }
   # the owner's gitignored Claude setup, Linux-adapted: settings (hooks, env) and a tar that
   # kraken-setup.sh unpacks (this checkout's agents, skills, hooks; the user CLAUDE.md and skills)
