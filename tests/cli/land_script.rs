@@ -192,6 +192,9 @@ impl Repo {
         // `env`, so a test can still pass the hook to see land refuse it.
         crate::cdo_slot::owned(&mut cmd)
             .env_remove("CDO_SLOT_TEST_KEEPER_OWNER")
+            // ⟨TLS-237⟩ So is clean_env's suspend log hook; land reads no log
+            // itself and its gates here are stubs, which read none either.
+            .env_remove("CDO_SLEEP_LOG")
             // Stub scripts: a HOME of its own (TLS-115).
             .env("HOME", &self.root)
             .env("LAND_LOGS", self.root.join("logs"))

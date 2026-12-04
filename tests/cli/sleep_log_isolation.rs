@@ -1,0 +1,434 @@
+//! ⟨TLS-237⟩ No test lets a gate script read the host's real suspend log.
+//!
+//! cdo-speed, cdo-gate, cdo-before-after and ci-steps' perf-bounds step read
+//! `/coord/host/sleep.jsonl` (through `scripts/suspend_log.py`) unless
+//! `CDO_SLEEP_LOG` names another file, and a suspend logged there turns their
+//! verdict VOID (exit 66). On 2026-12-04 a test that set no log of its own
+//! (`gate_scripts::speed_gate_refuses_more_rounds_than_routines`) read VOID
+//! during a run of real suspends and failed a task gate.
+//!
+//! The isolation lives in one place: `clean_env` gives every script it starts
+//! `CDO_SLEEP_LOG` = [`crate::clean_env::NO_HOST_SLEEP_LOG`], a path no file can
+//! have. A test that writes its own log sets its own path after that. Guards:
+//! the behaviour (a real reader started through `clean_env` reads that path),
+//! and a source tripwire, judged per spawn (see [`unisolated_spawns`]).
+//!
+//! land is the one script started without the hook: it refuses every declared
+//! test hook and reads no log itself, and its tests run it over stub gates
+//! (`land_script::Repo::land_cmd`). The tripwire checks that no land test links
+//! a real log-reading gate script (`link_scripts`).
+//!
+//! Scope: `tests/` and `benches/`. `src/` is left out: its product code starts
+//! `sh` and configured programs on purpose, and its lib tests start only the
+//! test binary itself (`current_exe`), never a repo script.
+//!
+//! TLS-238 moves this file, with the other script tests, to `tests/tooling/`.
+//!
+//! Proofs (2026-12-04; each break made and reverted by hand, green after):
+//! - `clean_env`'s `CDO_SLEEP_LOG` line dropped -> the reader test red (on
+//!   server1 it answered from the real log: "the log does not cover ...").
+//! - `NO_HOST_SLEEP_LOG` pointed at a scratch file with a suspend spanning now
+//!   (the real log never written) -> `gate_scripts::speed_gate_refuses_more_
+//!   rounds_than_routines` red, exit 66 against 1: the incident, reproduced.
+//! - In one run: `Throwaway::speed`'s log line dropped -> `fn speed` named
+//!   (its spawn and its `env_clear`); `Repo::slot`'s `clean_env` call dropped ->
+//!   `fn slot`; `speed_gate_times_nothing_beside_a_build`'s
+//!   `clean_env::command("python3")` made a raw spawn beside the fn's other
+//!   `clean_env` calls -> that fn named (per spawn, not per fn).
+//! - `"ci-steps"` added to a land test's `link_scripts` list -> red.
+//! - `MAY_REMOVE` changed -> `fn land_cmd` named; the statement cut back to its
+//!   first `)` -> the self-check red on the `concat!` snippet `b`.
+//! - `|| script_var` dropped -> the self-check red on the wrapper snippet `l`.
+//! - The binary rule made fn-wide (`body.contains`) -> red on snippet `n`. A
+//!   first try showed `j` alone could not tell (its script is also a bound
+//!   script variable), and `n` itself first passed for the wrong reason (no
+//!   `scripts/` in its file made it an engine-binary file); both fixed.
+
+use std::path::Path;
+
+// The needles, split so this file's own text matches none of them.
+const RAW_NEW: &str = concat!("Command", "::new(");
+const CLEAR: &str = concat!(".env", "_clear()");
+const SET_LOG: &str = concat!(".env(\"CDO_", "SLEEP_LOG\"");
+const REMOVE_LOG: &str = concat!("env_remove(\"CDO_", "SLEEP_LOG\")");
+const LINK_SCRIPTS: &str = concat!("link_", "scripts(");
+
+/// A spawn statement naming one of these starts a script: a shell or
+/// interpreter (directly or behind a wrapper such as `flock`), or a script path
+/// (`concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/...")` included).
+const SCRIPT_STARTS: [&str; 9] = [
+    "\"bash\"",
+    "\"python3\"",
+    "\"sh\"",
+    "scripts/",
+    "cdo-speed",
+    "cdo-gate",
+    "cdo-before-after",
+    "ci-steps",
+    "host-suspended",
+];
+
+/// A command is isolated when it goes through `clean_env` (`scrubbed(` calls
+/// it) or gets a log of its own.
+const ISOLATED: [&str; 3] = ["clean_env", "scrubbed(", SET_LOG];
+
+/// Naming one of these, a `fn` starts the test binary or an engine binary, not
+/// a script.
+const BINARIES: [&str; 2] = ["CARGO_BIN_EXE", "current_exe"];
+
+/// The one `fn` that may remove the log: land refuses every declared test hook.
+const MAY_REMOVE: &str = "land_cmd";
+
+/// The gate scripts that read the log; a land test may link none of them.
+const LOG_READERS: [&str; 4] = [
+    "\"cdo-gate\"",
+    "\"ci-steps\"",
+    "\"cdo-speed\"",
+    "\"cdo-before-after\"",
+];
+
+/// Whether `w` occurs in `s` as a whole identifier.
+fn has_word(s: &str, w: &str) -> bool {
+    let id = |c: char| c.is_alphanumeric() || c == '_';
+    s.match_indices(w).any(|(i, _)| {
+        !s[..i].chars().next_back().is_some_and(id)
+            && !s[i + w.len()..].chars().next().is_some_and(id)
+    })
+}
+
+/// The statement around byte `j` of `code`: from after the last `;`, `{` or
+/// `}` before it, to its `;`.
+fn statement(code: &str, j: usize) -> (usize, usize) {
+    let start = code[..j].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+    let end = code[j..].find(';').map_or(code.len(), |e| j + e);
+    (start, end)
+}
+
+/// The name a statement binds (`let [mut] x = ...`), if any.
+fn let_name(stmt: &str) -> Option<String> {
+    let r = stmt.trim_start().strip_prefix("let ")?.trim_start();
+    let r = r.strip_prefix("mut ").unwrap_or(r).trim_start();
+    let v: String = r
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    (!v.is_empty()).then_some(v)
+}
+
+/// `src` (one file) without its full-line `//` comments.
+fn code_only(src: &str) -> String {
+    src.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The spawns of `src` (one file) that may let a script read the host's log,
+/// as "fn <name>: <what>". Each raw `Command::new` is judged on its own:
+/// - it starts a script when its statement names a [`SCRIPT_STARTS`] entry, or
+///   passes a variable the `fn` bound to one (a wrapper such as `timeout` given
+///   `&script`), or its program is an identifier (a variable, constant or call)
+///   that is not a binary by the command itself (its argument names one of
+///   [`BINARIES`], or the `fn` bound that variable to such an expression), in a
+///   file that is not an engine-binary test (one naming `CARGO_BIN_EXE` and no
+///   `scripts/`; there a helper takes the binary as a parameter);
+/// - such a spawn is isolated only by its own command: its statement names an
+///   [`ISOLATED`] entry, or it binds `let [mut] x = ...` and a later statement
+///   of the `fn` names both `x` and an [`ISOLATED`] entry.
+///
+/// Also: `.env_clear()` with no `CDO_SLEEP_LOG` set after it in its `fn`, and a
+/// removed log outside [`MAY_REMOVE`].
+fn unisolated_spawns(src: &str) -> Vec<String> {
+    let code = code_only(src);
+    let engine_file = code.contains(BINARIES[0]) && !code.contains("scripts/");
+    let b = code.as_bytes();
+    let starts: Vec<usize> = code
+        .match_indices("fn ")
+        .map(|(i, _)| i)
+        .filter(|&i| i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+        .collect();
+    let mut bad = Vec::new();
+    for (n, &i) in starts.iter().enumerate() {
+        let body = &code[i..starts.get(n + 1).copied().unwrap_or(code.len())];
+        let name: String = body[3..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        for (j, m) in body.match_indices(RAW_NEW) {
+            let (s0, e) = statement(body, j);
+            let stmt = &body[s0..e];
+            let spawn = &body[j..e];
+            // The `let`s of this `fn` before the spawn: (name, statement).
+            let earlier: Vec<(String, &str)> = body[..j]
+                .split([';', '{', '}'])
+                .filter_map(|t| let_name(t).map(|v| (v, t)))
+                .collect();
+            let arg = body[j + m.len()..e].trim_start();
+            let arg = arg.strip_prefix('&').unwrap_or(arg);
+            let program: String = arg
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let ident = arg.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                && !arg.starts_with("concat!")
+                && !arg.starts_with("env!");
+            // A binary only by the command's own program: named in its
+            // argument, or a variable this `fn` bound to such an expression.
+            let binary = BINARIES
+                .iter()
+                .any(|x| arg.split(')').next().unwrap_or("").contains(x))
+                || earlier
+                    .iter()
+                    .any(|(v, t)| *v == program && BINARIES.iter().any(|x| t.contains(x)));
+            // A wrapper (`timeout`, `flock`, ...) passed a variable bound to a script.
+            let script_var = earlier
+                .iter()
+                .any(|(v, t)| has_word(spawn, v) && SCRIPT_STARTS.iter().any(|s| t.contains(s)));
+            let script = SCRIPT_STARTS.iter().any(|s| spawn.contains(s))
+                || script_var
+                || (ident && !engine_file && !binary);
+            if !script || ISOLATED.iter().any(|x| stmt.contains(x)) {
+                continue;
+            }
+            let later = let_name(stmt).is_some_and(|v| {
+                body[e..]
+                    .split(';')
+                    .any(|t| has_word(t, &v) && ISOLATED.iter().any(|x| t.contains(x)))
+            });
+            if !later {
+                let what: String = body[j..e].chars().take(60).collect();
+                bad.push(format!("fn {name}: {}", what.replace('\n', " ")));
+            }
+        }
+        for (j, _) in body.match_indices(CLEAR) {
+            if !body[j..].contains(SET_LOG) {
+                bad.push(format!("fn {name}: clears the environment, sets no log"));
+            }
+        }
+        if body.contains(REMOVE_LOG) && name != MAY_REMOVE {
+            bad.push(format!("fn {name}: removes the log"));
+        }
+    }
+    bad
+}
+
+/// The `link_scripts(...)` calls of `src` that link a gate script reading the
+/// log (the reader's quoted name, once per call).
+fn linked_log_readers(src: &str) -> Vec<String> {
+    let code = code_only(src);
+    code.match_indices(LINK_SCRIPTS)
+        .filter(|(j, _)| !code[..*j].ends_with("fn "))
+        .filter_map(|(j, _)| {
+            let call = &code[j..statement(&code, j).1];
+            LOG_READERS
+                .iter()
+                .find(|r| call.contains(*r))
+                .map(|r| r.to_string())
+        })
+        .collect()
+}
+
+/// Every `.rs` file under `dir`, recursively (no build output).
+fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            if p.file_name().is_some_and(|n| n != "target") {
+                rust_files(&p, out);
+            }
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// A real reader (`scripts/host-suspended --overlap`, suspend_log.py's log
+/// answer) started through `clean_env` reads [`crate::clean_env::NO_HOST_SLEEP_LOG`]
+/// and nothing else: it says that path is not readable.
+#[test]
+fn a_script_through_clean_env_reads_no_host_sleep_log() {
+    let out = crate::clean_env::command("bash")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scripts/host-suspended"
+        ))
+        .args(["--overlap", "0", "1"])
+        .output()
+        .expect("run scripts/host-suspended");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains(&format!(
+            "missing: {} not readable",
+            crate::clean_env::NO_HOST_SLEEP_LOG
+        )),
+        "the reader read another log: {text}"
+    );
+}
+
+/// The tripwire's rules, each shown to tell a good snippet from a bad one
+/// (written so this file's own text matches none of them).
+#[test]
+fn the_sleep_log_tripwire_tells_good_from_bad() {
+    // Must hit, once each.
+    for bad in [
+        concat!(
+            "fn a() {\n    std::process::Command",
+            "::new(\"python3\").arg(SPEED).output();\n}\n"
+        ),
+        concat!(
+            "fn b() {\n    Command",
+            "::new(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/scripts/cdo-gate\")).output();\n}\n"
+        ),
+        concat!(
+            "fn c() {\n    Command",
+            "::new(\"flock\").arg(lock).arg(\"bash\").arg(script).status();\n}\n"
+        ),
+        concat!(
+            "fn d(script: &Path) {\n    Command",
+            "::new(script).output();\n}\n"
+        ),
+        // A second command beside an isolated one: the first clears nothing.
+        concat!(
+            "fn e() {\n    let mut a = Command",
+            "::new(\"bash\");\n    clean_env(&mut a);\n    Command",
+            "::new(\"bash\").arg(GATE).output();\n}\n"
+        ),
+        concat!(
+            "fn f() {\n    let mut a = Command",
+            "::new(\"bash\");\n    let mut b = Command",
+            "::new(\"bash\");\n    clean_env(&mut b);\n}\n"
+        ),
+        concat!(
+            "fn g() {\n    clean_env::command(\"bash\").env",
+            "_clear().output();\n}\n"
+        ),
+        concat!(
+            "fn h() {\n    clean_env::command(\"bash\").env_remove(\"CDO_",
+            "SLEEP_LOG\").output();\n}\n"
+        ),
+        // A script test file passing a script as a parameter.
+        concat!(
+            "const S: &str = \"scripts/x\";\nconst A: &str = env!(\"CARGO_BIN_",
+            "EXE_alsem\");\nfn i(p: &str) {\n    Command",
+            "::new(p).output();\n}\n"
+        ),
+        // The binary exemption is the command's own (sol r2): `exe` passes,
+        // `script` beside it does not.
+        concat!(
+            "fn j() {\n    let exe = env!(\"CARGO_BIN_EXE_alsem\");\n    ",
+            "let script = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/scripts/cdo-speed\");\n    Command",
+            "::new(exe).output();\n    Command",
+            "::new(script).output();\n}\n"
+        ),
+        // The same with the script a parameter, which only the per-command
+        // binary rule catches (`j`'s script is also a bound script variable), in
+        // a script test file (one naming `scripts/`).
+        concat!(
+            "const S: &str = \"scripts/x\";\nfn n(script: &Path) {\n    let exe = env!(\"CARGO_BIN_EXE_alsem\");\n    Command",
+            "::new(exe).output();\n    Command",
+            "::new(script).output();\n}\n"
+        ),
+        // A wrapper given a variable bound to a script (Fable r2).
+        concat!(
+            "fn l() {\n    let script = root.join(\"scripts/cdo-speed\");\n    Command",
+            "::new(\"timeout\").arg(\"5\").arg(&script).output();\n}\n"
+        ),
+    ] {
+        assert_eq!(
+            unisolated_spawns(bad).len(),
+            1,
+            "must hit once: {bad}: {:?}",
+            unisolated_spawns(bad)
+        );
+    }
+    // Must pass.
+    for good in [
+        concat!(
+            "fn k() {\n    let exe = env!(\"CARGO_BIN_EXE_alsem\");\n    Command",
+            "::new(exe).output();\n}\n"
+        ),
+        concat!(
+            "fn m() {\n    let lock = dir.join(\"lock\");\n    Command",
+            "::new(\"timeout\").arg(\"5\").arg(&lock).output();\n}\n"
+        ),
+        concat!(
+            "fn a() {\n    let mut c = Command",
+            "::new(\"bash\");\n    c.arg(x);\n    clean_env(&mut c);\n}\n"
+        ),
+        concat!(
+            "fn b() {\n    let c = scrubbed(Command",
+            "::new(\"bash\"));\n}\n"
+        ),
+        concat!(
+            "fn c() {\n    Command",
+            "::new(\"flock\").args([\"-n\", lock, \"true\"]).status();\n}\n"
+        ),
+        concat!(
+            "fn d() {\n    Command",
+            "::new(std::env::current_exe().unwrap()).output();\n}\n"
+        ),
+        concat!(
+            "const A: &str = env!(\"CARGO_BIN_",
+            "EXE_alsem\");\nfn e(p: &str) {\n    Command",
+            "::new(p).output();\n}\n"
+        ),
+        concat!(
+            "fn f() {\n    cmd.env",
+            "_clear().env(\"CDO_SLEEP_LOG\", p);\n}\n"
+        ),
+        concat!(
+            "fn land_cmd() {\n    clean_env::command(\"bash\").env_remove(\"CDO_",
+            "SLEEP_LOG\").output();\n}\n"
+        ),
+    ] {
+        assert_eq!(
+            unisolated_spawns(good),
+            Vec::<String>::new(),
+            "must pass: {good}"
+        );
+    }
+    let bad = concat!(
+        "let bin = link_",
+        "scripts(&r, &[\"land\", \"ci-steps\"]);\n"
+    );
+    assert_eq!(linked_log_readers(bad), ["\"ci-steps\""]);
+    let good = concat!(
+        "let bin = link_",
+        "scripts(&r, &[\"land\", \"cdo-slot\"]);\n"
+    );
+    assert!(linked_log_readers(good).is_empty());
+}
+
+/// The tripwire over every test and bench source, and land's linked scripts.
+#[test]
+fn no_test_starts_a_script_past_the_sleep_log_isolation() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_files(&root.join("tests"), &mut files);
+    rust_files(&root.join("benches"), &mut files);
+    files.sort();
+    let mut bad = Vec::new();
+    for f in &files {
+        let src = std::fs::read_to_string(f).unwrap();
+        for hit in unisolated_spawns(&src) {
+            bad.push(format!("{}: {hit}", f.display()));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "a test starts a script that may read the host's real suspend log (start it \
+         through crate::clean_env, or set CDO_SLEEP_LOG on that command): {bad:#?}"
+    );
+    let land = std::fs::read_to_string(root.join("tests/cli/land_script.rs")).unwrap();
+    assert_eq!(
+        linked_log_readers(&land),
+        Vec::<String>::new(),
+        "a land test links a real gate script, which would read the host's log \
+         (land's command carries no CDO_SLEEP_LOG)"
+    );
+}
