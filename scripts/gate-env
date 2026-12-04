@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""scripts/gate-env: every environment variable a script reads is classified (TLS-141).
+
+    gate-env               check scripts/ (exit 0 clean, 1 with the unclassified names)
+    gate-env --test-hooks  print every test hook the gate scripts declare
+
+The gate environment's one home (TLS-230 moved it here from the retired
+agentflow suite's conftest.py and test_gate_env.py). GATE_ENV_PREFIXES and
+GATE_ENV_NAMES are the settings that decide how a gate runs: a test must never
+inherit one from its caller (ENG-159's landing exported CDO_GATE_NO_SPEED=1, and
+a test run under it saw a gate refuse). GATE_ENV_KEPT is read by the scripts but
+says who runs them, not how a gate decides. Who acts on the lists: the Rust
+tests start every script from an empty environment (tests/common/clean_env.rs),
+so they inherit none of either; scripts/land refuses to start with a declared
+test hook (`--test-hooks` below), a build override or an engine seam set. The
+lists themselves no longer drive any clearing (agentflow's pytest fixture did):
+the check makes a new variable a script reads a decision, never an accident.
+
+WHAT THE SCAN COVERS (and what it does not). Bash and sh scripts under scripts/
+(the Windows-only PowerShell aside), comment lines skipped:
+- `${NAME:-x}`, `${NAME-x}`, `${NAME:?}`, `${NAME:+x}`, `${NAME:=x}`,
+  `[[ -v NAME ]]` and `printenv NAME`: always a read of the environment;
+- plain `${NAME}` and bare `$NAME`: a read unless the same file assigns NAME
+  (`NAME=`, `export`/`local`/`declare`/`readonly NAME`, `for NAME in`,
+  `read ... NAME`) or NAME is a bash variable (BASH_*, SECONDS, ...). A bare
+  read of an unset name is legal outside `set -u` (`scripts/compiler-graph`
+  reads `$USERPROFILE` so), so bare reads count.
+Python scripts: `environ["N"]`, `environ.get("N")`, `environ.pop("N")`,
+`environ.setdefault("N")`, `getenv("N")` and `"N" in environ`, with either
+quote. Not covered: a name built at run time. Every file that reads by
+computed key (a loop over the environment, a non-literal key, bash `${!name}`,
+`compgen -e`) must be listed in COMPUTED_READS, which says what it reads and
+how that is classified; a new one fails the check. Lowercase names (a script's
+own variables by convention), this file and the Rust test helpers are outside
+the scan.
+
+Discrimination proofs (TLS-113/141, 2026-11-21, on the pytest form; each break
+made with Edit and reverted): "LAND_" dropped from GATE_ENV_PREFIXES -> the
+scan named scripts/land's LAND_* reads; "HOME" dropped from GATE_ENV_KEPT ->
+it named kraken-setup.sh's bare `$HOME`; "bench_ab.py" dropped from
+COMPUTED_READS -> the computed-read check failed. Each reverted: passed.
+On this script (TLS-230, 2026-12-04, with Edit): "LAND_" dropped from
+GATE_ENV_PREFIXES -> exit 1, naming LAND_LOGS, LAND_MEM_MIN_GB, ... of
+scripts/land; restored -> exit 0.
+"""
+import ast
+import re
+import sys
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+
+
+def script_tuple(script: str, name: str) -> tuple[str, ...]:
+    """The string tuple `name = (...)` assigned at the top level of the Python
+    script `scripts/<script>`, read with `ast` (the script is not run)."""
+    tree = ast.parse((SCRIPTS / script).read_text(), script)
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == name for t in node.targets):
+            return tuple(ast.literal_eval(node.value))
+    raise LookupError(f"scripts/{script} assigns no {name}")
+
+
+def declared_test_hooks() -> tuple[str, ...]:
+    """⟨TLS-113⟩ Every test hook the gate scripts declare: cdo-speed's
+    `TEST_HOOKS`, and each script's `# test-hooks: NAME...` lines. A real gate
+    sets none: scripts/land refuses to start with one set."""
+    names = set(script_tuple("cdo-speed", "TEST_HOOKS"))
+    for path in sorted(SCRIPTS.iterdir()):
+        if path.is_file():
+            try:
+                text = path.read_text()
+            except UnicodeDecodeError:
+                continue
+            for line in text.splitlines():
+                if line.startswith("# test-hooks:"):
+                    names.update(line.split(":", 1)[1].split())
+    return tuple(sorted(names))
+
+
+# The gate settings (above), and the build inputs cdo-speed reads by computed key
+# (its BUILD_ENV_* tuples, read from the script).
+# ALSEM_IR_CACHE (ENG-110): the IR cache switch, folder, report and VERIFY a gate sets.
+GATE_ENV_PREFIXES = ("ALSEM_IR_CACHE", "ALSEM_SPEED_", "ALSEM_TEST_", "CDO_", "CHECK_GOLDENS_", "CI_STEPS_",
+                     "INSTR_COUNT_", "LAND_", "MERGE_EXPECT_", "PERF_PROBE_") + script_tuple("cdo-speed", "BUILD_ENV_PREFIXES")
+# CS_PUB_DEADLINE(_WALL) (TLS-127): cdo-slot's acquire-to-keeper deadline; an inherited one would cut a take's wait.
+# CS_COMMIT, CS_TIMED_FDS (TLS-135): a keeper's commit mark and inherited timing descriptors; inherited ones would
+# make a hold keeper wait for a foreign commit, or a keeper keep descriptors it does not own.
+# MERGE_WARM_GRAMMAR (TLS-228): the grammar clone scripts/land names for merge-and-push's background warm build.
+GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR", "CS_COMMIT", "CS_PUB_DEADLINE",
+                  "CS_PUB_DEADLINE_WALL", "CS_TIMED_FDS",
+                  "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR",
+                  "REGEN_TEMP_GOLDENS", "RUSTDOCFLAGS",
+                  "SWITCH_BASELINES", "TREE_SITTER_AL_PATH") + script_tuple("cdo-speed", "BUILD_ENV_EXACT")
+# Read by the scripts, but they say who runs them, not how a gate decides: kept.
+GATE_ENV_KEPT = ("CARGO_HOME", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CLAUDE_PID",
+                 "CLAUDE_PROJECT_DIR", "HOME", "USERPROFILE")
+
+# Every file that reads the environment by computed key, and what it reads.
+COMPUTED_READS = {
+    "cdo-speed": "build_overrides: its BUILD_ENV_EXACT / BUILD_ENV_PREFIXES build inputs "
+                 "(gate settings: GATE_ENV_* read both tuples from the script); the TEST_HOOKS "
+                 "report (gate settings: CDO_ names); child_env only drops ALSEM_* and C1_CONE_CENSUS",
+    "bench_ab.py": "only drops ALSEM_* and C1_CONE_CENSUS from a child's environment",
+    "nextest-priority-check": "only drops CDO_WS and ENFORCE_CDO_WS from a child's environment",
+    "land": "the declared test hooks (`gate-env --test-hooks`; gate settings: CDO_ and CI_STEPS_ "
+            "names), and with `compgen -e` the build overrides CARGO_PROFILE_*, CARGO_BUILD_*, "
+            "RUSTFLAGS, RUSTDOCFLAGS, CARGO_ENCODED_RUSTFLAGS, CARGO_TARGET_DIR (gate settings: "
+            "cdo-speed's build inputs and GATE_ENV_NAMES) and the engine seams ALSEM_TEST_*, "
+            "ALSEM_BATCH_CLAIMS (gate settings), to refuse one set",
+}
+
+N = r"([A-Z][A-Z0-9_]*)"
+BASH_SURE = [re.compile(r"\$\{" + N + r":?[-=?+]"), re.compile(r"\[\[\s+-v\s+" + N),
+             re.compile(r"\bprintenv\s+" + N)]
+BASH_MAYBE = [re.compile(r"\$\{" + N), re.compile(r"\$" + N)]
+BASH_SETS = [
+    re.compile(r"(?:^|[\s;(&|{])(?:export\s+|local\s+(?:-\w+\s+)*|declare\s+(?:-\w+\s+)*|readonly\s+)?" + N + r"\+?="),
+    re.compile(r"\bfor\s+" + N + r"\s+in\b"),
+    re.compile(r"\b(?:local|declare|export|readonly)\s+(?:-\w+\s+)*((?:[A-Z][A-Z0-9_]*\s*)+)(?:$|;)", re.M),
+    re.compile(r"\bread\s+(?:-\w+\s+(?:\S+\s+)?)*((?:[A-Z][A-Z0-9_]*\s*)+)"),
+]
+BASH_BUILTINS = re.compile(
+    r"^(BASH\w*|SECONDS|EPOCHREALTIME|EPOCHSECONDS|SRANDOM|RANDOM|PIPESTATUS|LINENO|FUNCNAME|PWD|"
+    r"OLDPWD|IFS|PPID|UID|EUID|GROUPS|HOSTNAME|HOSTTYPE|OSTYPE|MACHTYPE|OPTIND|OPTARG|OPTERR|REPLY|"
+    r"SHLVL|SHELLOPTS|COLUMNS|LINES|COPROC)$")
+PY_READS = [re.compile(r"""environ(?:\.get|\.pop|\.setdefault)?\(?\[?\s*["']""" + N + "[\"']"),
+            re.compile(r"""getenv\(\s*["']""" + N + "[\"']"),
+            re.compile(r"""["']""" + N + r"""["']\s+(?:not\s+)?in\s+(?:os\.)?environ""")]
+PY_COMPUTED = re.compile(r"""for\s+\w+(?:,\s*\w+)?\s+in\s+os\.environ|environ\.(?:items|keys|values)\(|"""
+                         r"""environ\[(?!\s*["'])|environ\.(?:get|pop)\((?!\s*["'])|getenv\((?!\s*["'])""")
+BASH_COMPUTED = re.compile(r"\$\{![A-Za-z_]|\bcompgen\s+-e\b|\bprintenv\s*($|[|;)])", re.M)
+
+
+def is_gate_env(name):
+    return name.startswith(GATE_ENV_PREFIXES) or name in GATE_ENV_NAMES
+
+
+def _kind(path):
+    first = path.read_text().split("\n", 1)[0]
+    if path.suffix == ".py" or "python" in first:
+        return "py"
+    if path.suffix == ".sh" or (first.startswith("#!") and "sh" in first):
+        return "sh"
+    return None
+
+
+def _sources():
+    """(path relative to scripts/, kind, text without comment lines)."""
+    me = Path(__file__).resolve()
+    for path in sorted(SCRIPTS.rglob("*")):
+        # This file names the read shapes in its own text: not a reader.
+        if not path.is_file() or path.resolve() == me or "__pycache__" in path.parts:
+            continue
+        try:
+            kind = _kind(path)
+        except UnicodeDecodeError:
+            continue
+        if kind:
+            text = "\n".join(l for l in path.read_text().splitlines() if not l.lstrip().startswith("#"))
+            yield str(path.relative_to(SCRIPTS)), kind, text
+
+
+def _bash_reads(text):
+    sets = set()
+    for rx in BASH_SETS:
+        for m in rx.findall(text):
+            sets.update(m.split())
+    maybe = {m for rx in BASH_MAYBE for m in rx.findall(text)} - sets
+    sure = {m for rx in BASH_SURE for m in rx.findall(text)}
+    return {n for n in maybe | sure if not BASH_BUILTINS.match(n)}
+
+
+def check():
+    """The failures, as messages; empty when every read is classified."""
+    reads, computed = {}, []
+    for rel, kind, text in _sources():
+        names = _bash_reads(text) if kind == "sh" else {m for rx in PY_READS for m in rx.findall(text)}
+        for n in names:
+            reads.setdefault(n, []).append(rel)
+        if (PY_COMPUTED if kind == "py" else BASH_COMPUTED).search(text):
+            computed.append(rel)
+    if "CDO_GATE_NO_SPEED" not in reads or "LAND_WORKTREE" not in reads:
+        return ["the scan found nothing (no CDO_GATE_NO_SPEED or LAND_WORKTREE read)"]
+    out = []
+    loose = {n: f for n, f in sorted(reads.items()) if not is_gate_env(n) and n not in GATE_ENV_KEPT}
+    if loose:
+        out.append("a script reads a variable that is neither a gate setting nor kept on purpose; "
+                   f"add it to GATE_ENV_NAMES or GATE_ENV_KEPT in scripts/gate-env: {loose}")
+    if sorted(computed) != sorted(COMPUTED_READS):
+        out.append("a script reads the environment by computed key; say what it reads and how it is "
+                   f"classified in COMPUTED_READS: found {sorted(computed)}, classified {sorted(COMPUTED_READS)}")
+    return out
+
+
+def main(argv):
+    if argv == ["--test-hooks"]:
+        print(*declared_test_hooks())
+        return 0
+    if argv:
+        print("usage: scripts/gate-env [--test-hooks]", file=sys.stderr)
+        return 2
+    failures = check()
+    for f in failures:
+        print(f"gate-env: FAIL: {f}", file=sys.stderr)
+    if not failures:
+        print("gate-env: every environment variable a script reads is classified")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
