@@ -1050,7 +1050,7 @@ ppid_of() { local f; read -r -a f <<<"$(proc_fields "$1")"; echo "${f[1]:-}"; }
 # script_builds: "PID name" of each process running a build script
 # (CDO_SLOT_BUILD_SCRIPTS: ci-steps, check-goldens), read from its argv: the
 # script is argv[0], or the first non-option argument of a shell or python
-# argv[0]. Between their cargo steps (ci-steps' agentflow pytest, ~2 min) no
+# argv[0]. Between their cargo steps (ci-steps' gate-env, gate-inert) no
 # process has a build name, so the build names alone would let a timing start
 # there (review r1, Fable). Exact argv words, never a `-f` pattern.
 # script_operand: in `a` (an interpreter's argv), set i to the script operand's

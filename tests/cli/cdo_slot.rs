@@ -1090,7 +1090,7 @@ fn unbounded_shell_polls(src: &str) -> Vec<String> {
 /// `std::process::Command::new(program)` -> (a) names `stand_in` (red); the
 /// probe test's `wait_for(...)` back to `until [ -e '...' ]; do sleep 0.05;
 /// done` -> (b) names that line (red). Each restored, green. After review r1
-/// (Fable), with `clean_env` no longer an owner: gate_scripts' agentflow test's
+/// (Fable), with `clean_env` no longer an owner: gate_scripts' `all` step test's
 /// `ci-steps all` spawn back to a plain `clean_env::command` -> (a) names it
 /// (as `t`, a fixture string's `fn` text; red); restored, green.
 #[test]
@@ -1401,7 +1401,7 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "cd scripts && ./cdo-gate /ws",
         "cargo \\\n  test",
         // Review r2 (Fable): option clusters, substitutions, `#` in words,
-        // here-strings, process substitution, rustup/watch, agentflow run.
+        // here-strings, process substitution, rustup/watch.
         "bash -lc \"cargo test\"",
         "out=\"$(cargo test 2>&1)\"",
         "x=`cargo test 2>&1`",
@@ -1411,7 +1411,6 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "diff <(cargo test) expected",
         "rustup run nightly cargo test",
         "watch -n 5 cargo check",
-        "scripts/agentflow run --name ci -- true",
         // Review r1 (sol): a quoted `#` is no comment; an unquoted heredoc's
         // body runs its substitutions; `'<<EOF'` in quotes starts no heredoc.
         "rg '# TODO' src && cargo test",
@@ -1435,10 +1434,8 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "python3 scripts/cdo-before-after --census master~1 master",
         // TLS-89: cargo naming the CDO workspace is a CDO run, timed or not.
         "cargo run --release --bin aldump -- --stats /work/src/cdo-baseline/Cloud",
-        // Review r3 (sol): a python option's separate value is no script name;
-        // agentflow from PATH.
+        // Review r3 (sol): a python option's separate value is no script name.
         "python3 -X dev scripts/cdo-before-after master",
-        "agentflow run --name ci -- true",
         // Review r4 (sol): clustered options ending in X take the next word.
         "python3 -IX dev scripts/cdo-before-after master",
         // Review r5 (sol): an attached value may itself end in W or X.
@@ -1452,7 +1449,7 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
     ];
     // TLS-89: the guarded commands that are NOT only builds or tests (gates, CDO
     // runs): refused under an untimed hold too. Every other `guarded` entry is a
-    // cargo build/test, ci-steps, check-goldens or agentflow run.
+    // cargo build/test, ci-steps or check-goldens.
     let not_builds = [
         "scripts/cdo-gate --only harness",
         "target/cdo/aldump --program-call-graph-stats /work/src/cdo-baseline/Cloud",
@@ -4444,8 +4441,8 @@ fn cdo_slot_works_in_a_folder_an_older_version_left() {
 /// exists, `<tmp>/off` does not), else `after`; with TLS135_LEAK set it also
 /// leaves a `sleep 600` behind (an orphan once the gate ends); with TLS135_HOLD
 /// set, `cargo fmt` (or `cargo <TLS135_HOLD_CMD>`) touches `<tmp>/<cmd>-running`
-/// and waits until that file exists. Stub `tree-stamp`, `nextest-priority-check`, `python3` and
-/// `check-ir-image` let `ci-steps task` and `all` run. Returns (folder, script
+/// and waits until that file exists. Stub `tree-stamp`, `nextest-priority-check`, `python3`,
+/// `check-ir-image`, `gate-env` and `gate-inert` let `ci-steps task` and `all` run. Returns (folder, script
 /// name).
 fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
     use std::os::unix::fs::PermissionsExt;
@@ -4490,18 +4487,18 @@ fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
             format!("[ \"$1\" = --path ] && echo {t}/stamp || echo stamp"),
         ),
         ("nextest-priority-check", "exit 0".to_string()),
-        // `ci-steps all`'s agentflow step (pytest) and build check.
+        // host-suspended's reader (suspend_log.py) and the build check.
         ("python3", "exit 0".to_string()),
         ("check-ir-image", "exit 0".to_string()),
         // `ci-steps task`'s locale step (TLS-141).
         ("check-parse-path-locale", "exit 0".to_string()),
+        // `ci-steps task`'s and `all`'s gate-env and gate-inert steps (TLS-230).
+        ("gate-env", "exit 0".to_string()),
+        ("gate-inert", "exit 0".to_string()),
     ] {
         std::fs::write(bin.join(f), format!("#!/bin/bash\n{body}\n")).unwrap();
         std::fs::set_permissions(bin.join(f), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    // `ci-steps task`'s gate-env step runs in the repository's `scripts/`
-    // (its pytest is the python3 stub above), for a test that runs in `repo/`.
-    std::fs::create_dir_all(s.0.path().join("repo/scripts")).unwrap();
     (bin, name)
 }
 

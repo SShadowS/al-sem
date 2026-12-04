@@ -4,7 +4,7 @@
 While another live session holds the CDO slot (scripts/cdo-slot), it refuses
 this session's gates and CDO runs, naming the holder. While the hold is TIMED
 (`cdo-slot run/acquire --timed`, TLS-89: a timing runs in it) it also refuses
-builds and tests (cargo, `ci-steps`, `check-goldens`, `agentflow run`), from every
+builds and tests (cargo, `ci-steps`, `check-goldens`), from every
 session, the holder's own included, naming the timed run and when it started.
 An untimed hold allows builds and tests (the slot's own memory wait covers
 memory).
@@ -26,7 +26,7 @@ strings are read as command lines too). Guarded:
     --layout, --summary=..., --product-paths, --speed-skip, `ci-steps fmt`);
   aldump / alsem, when the command line names the CDO workspace
     (/work/src/cdo-baseline, $CDO_WS or its value), and cargo naming it.
-Builds and tests (the cargo subcommands, ci-steps, check-goldens, agentflow run)
+Builds and tests (the cargo subcommands, ci-steps, check-goldens)
 count only while a timing runs.
 Allowed: everything else; any command while the slot is free and no timing
 runs; under this session's own hold, all but builds and tests while a timing
@@ -438,9 +438,8 @@ def guarded_segment(words, line):
         return j < len(rest) and rest[j] in CARGO_SUBS and (BUILDS or names_cdo(line))
     if base in ("aldump", "alsem"):
         return names_cdo(line)
-    # agentflow and cdo-slot are also run from PATH (review r3, r8, sol); the
-    # repo scripts by path.
-    if "/" in w or base in ("agentflow", "cdo-slot"):
+    # cdo-slot is also run from PATH (review r8, sol); the repo scripts by path.
+    if "/" in w or base == "cdo-slot":
         return script_guarded(w, rest)
     return False
 
@@ -462,8 +461,6 @@ def script_guarded(path, args):
                 return guarded_segment(inner, " ".join(inner))
             i += 2 if args[i] in ("--timeout", "--bind") else 1
         return False
-    if base == "agentflow":  # its `run` runs a gate (`-- bash scripts/ci-steps all`)
-        return BUILDS and args[:1] == ["run"]
     if base not in SCRIPTS or (base in BUILD_SCRIPTS and not BUILDS):
         return False
     anywhere = INFO_ANYWHERE.get(base, set())

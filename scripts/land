@@ -71,7 +71,6 @@
 #             grammar commit> -f land_id=<this run's id>` (a dispatch has no
 #             paths filter). ci.yml names such a run `land <id>`: only a run of
 #             that exact name for <landed> is this landing's.
-#   agentflow `ci-steps agentflow`, the one step GitHub cannot run.
 #   then one loop: the CDO slot (in the background), the mem-wait and cdo-gate
 #             on this side; on the other, every LAND_GH_POLL_S this landing's run
 #             for exactly <landed> (two of them stop the landing; a run someone
@@ -83,7 +82,7 @@
 #             LAND_GH_ERR_S of awake time stops it, and so does a red or VOID
 #             cdo-gate.
 #   then the recheck, a gate-passed record `gh-ci ...` for the landed tree
-#             (GitHub's jobs and agentflow are `ci-steps all`), and push as on
+#             (GitHub's jobs are `ci-steps all`), and push as on
 #             the local path.
 # Every stop on that path (a signal too: INT, TERM, HUP) undoes only what was
 # started: cdo-gate's whole process tree is stopped (TERM, then KILL after
@@ -214,13 +213,13 @@ done
 ((push && dry_run)) && bad_usage "--push and --dry-run exclude each other"
 # ⟨TLS-113⟩ The skip goes on cdo-gate's command line only (see `cdo` above).
 [[ -z "${CDO_GATE_NO_SPEED+set}" ]] \
-    || bad_usage "CDO_GATE_NO_SPEED is set: it would reach every step (ci-steps agentflow fails under it); unset it and give --no-speed=<reason>"
+    || bad_usage "CDO_GATE_NO_SPEED is set: it would reach every step; unset it and give --no-speed=<reason>"
 # A test hook makes a gate read a stand-in (a perf-bounds binary, a meminfo, a
 # clock) and pass on it: none belongs in a real landing (review r1, sol). The
 # names are the ones the gate scripts declare (cdo-speed's TEST_HOOKS, the
-# `# test-hooks:` lines), read by the same code agentflow strips them with.
-hooks=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from agentflow.supervise import declared_test_hooks; print(*declared_test_hooks())' \
-    "$(dirname "$0")") && [[ -n "$hooks" ]] || die "cannot read the gate scripts' declared test hooks"
+# `# test-hooks:` lines), as scripts/gate-env reads them.
+hooks=$(python3 "$(dirname "$0")/gate-env" --test-hooks) && [[ -n "$hooks" ]] \
+    || die "cannot read the gate scripts' declared test hooks"
 set_hooks=()
 for v in $hooks; do
     [[ -z "${!v+set}" ]] || set_hooks+=("$v")
@@ -619,7 +618,7 @@ if ((dry_run)); then
     done
     if ((gh_ci)); then
         echo "land: then (--gh-ci): grammar ${grammar:0:8} into $land_grammar; push $landing to origin;" \
-            "dispatch ci.yml on it; ci-steps agentflow; the CDO slot, ${mem_min_gb} GB free and" \
+            "dispatch ci.yml on it; the CDO slot, ${mem_min_gb} GB free and" \
             "cdo-gate ${cdo_flags[*]}${cdo_flags[*]:+ }$cdo_ws beside the GitHub run; merge-and-push $landing" \
             "only with --push"
         if ((!refuse)) && ! G diff --quiet "$master" "$prev" -- .github/workflows/ci.yml; then
@@ -804,7 +803,7 @@ fi
 
 if ((gh_ci)); then
     # ---- the GitHub path (TLS-228) ---------------------------------------
-    # push-landing, dispatch, agentflow, then one loop: the CDO slot, the
+    # push-landing, dispatch, then one loop: the CDO slot, the
     # mem-wait and cdo-gate on this side, the GitHub run on the other, until
     # both pass on $landed. Every stop from here goes through gh_cleanup (the
     # EXIT trap, which INT, TERM and HUP reach too), which undoes only what was
@@ -815,7 +814,7 @@ if ((gh_ci)); then
     gh_log="$run/gh-ci.log"
     : >"$gh_log"
     # *_state: 0 not started, 1 started (its pid file may not be read yet), 2 done.
-    cdo_sid="" cdo_state=0 acq_pid="" acq_state=0 af_pid="" af_state=0
+    cdo_sid="" cdo_state=0 acq_pid="" acq_state=0
     slot_taken=0 dispatch_called=0 push_called=0 keep_remote=0
     gh_green=0 gh_ids="" gh_other="" gh_run="" gh_state="" gh_why="" gh_url="" gh_attempt="" stop_why=""
     # ⟨sol code r1⟩ ci.yml names a dispatched run `land <land_id>`: a run with
@@ -969,7 +968,6 @@ if ((gh_ci)); then
         # A child a signal caught after its start but before land read its pid
         # (both code r1): its starter writes the pid file regardless.
         ((cdo_state != 1)) || [[ -n "$cdo_sid" ]] || cdo_sid=$(pid_from "$run/cdo.pid")
-        ((af_state != 1)) || [[ -n "$af_pid" ]] || af_pid=$(pid_from "$run/af.pid")
         ((acq_state != 1)) || [[ -n "$acq_pid" ]] || acq_pid=$(pid_from "$run/slot.pid")
         # cdo-gate first: the slot must outlive every process of it.
         if [[ -n "$cdo_sid" ]]; then
@@ -982,8 +980,6 @@ if ((gh_ci)); then
                 stop_tree "$cdo_sid" "$cdo_stop_s" "cdo-gate's leftovers"
             fi
         fi
-        # The agentflow suite, if a signal came while it ran.
-        ((af_state != 1)) || [[ -z "$af_pid" ]] || stop_tree "$af_pid" 5 "the agentflow suite"
         # A slot acquire still waiting (it holds no slot yet; a dead waiter
         # drops its ticket).
         if ((acq_state == 1)) && [[ -n "$acq_pid" && ! -s "$run/slot.rc" ]]; then
@@ -1034,27 +1030,6 @@ if ((gh_ci)); then
     ((rc == 0)) || fail dispatch "gh workflow run failed: $(tail -n 1 "$run/dispatch.log")"
     gh_start=$SECONDS
     mark gh-ci start
-
-    # agentflow: the one `ci-steps all` step GitHub cannot run (no pytest there),
-    # done before the slot so it has ended before cdo-gate's timed phase.
-    start=$SECONDS
-    mark agentflow start
-    rc=0
-    # In the background and waited for: bash runs a trap only between commands,
-    # and `wait` is one a signal interrupts (a foreground child would hold a
-    # TERM back for the suite's ~2 min).
-    # Its own session, so a stop ends pytest too.
-    # Its pid (the session's id) goes to af.pid before it runs, for a cleanup
-    # that comes before `af_pid=$!`.
-    cpu_timer agentflow
-    af_state=1
-    (cd "$worktree" && echo "$BASHPID" >"$run/af.pid" && exec setsid "${T[@]}" bash scripts/ci-steps agentflow) \
-        >"$run/agentflow.log" 2>&1 7>&- 8>&- 9>&- &
-    af_pid=$!
-    wait "$af_pid" || rc=$?
-    af_state=2
-    verdict agentflow "$rc" "$start"
-    ((rc == 0)) || fail agentflow "the agentflow suite failed"
 
     # The slot, in the background: a red GitHub run while land waits for it
     # stops the landing at once.
@@ -1187,8 +1162,8 @@ if ((gh_ci)); then
         awake_nap 1000000
     done
     recheck "the gates"
-    # ⟨TLS-228⟩ GitHub's `test` and `release` jobs and the local agentflow suite
-    # passed on this tree: exactly `ci-steps all`'s steps. Recorded as ci-steps
+    # ⟨TLS-228, TLS-230⟩ GitHub's `test` and `release` jobs passed on this tree:
+    # exactly `ci-steps all`'s steps. Recorded as ci-steps
     # records (a clean tree only), so merge-and-push does not run its task gate.
     if [[ -z "$(G status --porcelain --untracked-files=normal)" ]]; then
         gp="$(G rev-parse --path-format=absolute --git-common-dir)/gate-passed"

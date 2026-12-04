@@ -5,10 +5,8 @@
 # TLS-08 (owner decision 2026-11-10, crate-split Phase 0 candidate C): a reflink
 # copy of a 20 GB warm target/ takes about 1 s, and the first build then reuses
 # every dependency and rebuilds only al-sem and al-syntax (their source paths
-# differ, so cargo and rustc's incremental cache treat them as new). The same
-# rule agentflow uses for its issue worktrees (`scripts/agentflow/worktrees.py`,
-# `seed_target`); this is the one for every other new worktree (kraken lanes,
-# a worktree made by hand).
+# differ, so cargo and rustc's incremental cache treat them as new). It is the
+# one for every new worktree (kraken lanes, a worktree made by hand).
 #
 # The whole folder is copied: with reflinks that costs the same 1 s as a
 # dependencies-only subset, and the copied workspace units take no disk until

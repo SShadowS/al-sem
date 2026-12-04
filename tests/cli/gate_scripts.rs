@@ -2150,16 +2150,18 @@ fn cdo_gate_is_serial_unless_parallel_is_asked() {
     assert!(got.starts_with("sequential:"), "{got}");
 }
 
-/// TLS-71: `ci-steps all` runs the agentflow suite (pytest, from `scripts/`)
-/// and fails when it fails. No gate ran it before, and two tests sat red on
-/// master. Run in a temp repo with `cargo`, `python3` and the helper scripts
-/// stubbed, so only the step wiring is under test.
+/// TLS-71, TLS-230: `ci-steps all` runs the gate-env check
+/// (`scripts/gate-env`; the retired agentflow suite held it until TLS-230) and
+/// gate-inert, and fails when either fails. Run in a temp repo with `cargo`
+/// and the helper scripts stubbed, so only the step wiring is under test.
 ///
-/// Mutation (2026-11-15): `agentflow` taken out of `all`'s step loop -> the red
-/// suite gives exit 0 and the test fails.
+/// Mutation (2026-11-15, on the agentflow step): the step taken out of `all`'s
+/// step loop -> the red step gives exit 0 and the test fails. Again 2026-12-04
+/// on the TLS-230 form, with Edit: `gate-env` taken out of `all`'s step loop ->
+/// FAILED; restored -> passed.
 #[cfg(unix)]
 #[test]
-fn ci_steps_all_runs_and_judges_the_agentflow_suite() {
+fn ci_steps_all_runs_and_judges_the_gate_env_check() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let (repo, bin, grammar) = (
@@ -2206,9 +2208,17 @@ fn ci_steps_all_runs_and_judges_the_agentflow_suite() {
     ] {
         exe(repo.join("scripts").join(s), "echo stub");
     }
+    // TLS-230: gate-inert scans the real crate's Rust sources, which this repo
+    // lacks; the stub exits GI_RC.
+    exe(repo.join("scripts/gate-inert"), r#"exit "${GI_RC:-0}""#);
+    // The gate-env step: logs its call and exits GE_RC.
+    exe(
+        repo.join("scripts/gate-env"),
+        r#"echo "gate-env $*" >> "$GE_LOG"; exit "${GE_RC:-0}""#,
+    );
     // TLS-190: the suspend windows. `--window-start` hands out tokens 1, 2, ...
-    // in call order (fmt 1, clippy 2, gen-syntax 3, locale 4, agentflow 5, the
-    // background build 6, test 7, perf-bounds' own 8); `--window-check` says
+    // in call order (fmt 1, clippy 2, gen-syntax 3, locale 4, gate-env 5,
+    // gate-inert 6, the background build 7, test 8, perf-bounds' own 9); `--window-check` says
     // VOID for the tokens VOID_WINDOWS lists, clear for the rest. Every other
     // mode prints `stub` as before.
     exe(
@@ -2241,13 +2251,9 @@ esac"#,
             perf.display()
         ),
     );
-    exe(
-        bin.join("python3"),
-        r#"[ "$3" = --version ] && exit 0; echo "$PWD $*" >> "$PY_LOG"; exit "${PY_RC:-0}""#,
-    );
     crate::git::run(&repo, &["init", "-q"]);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let log = dir.path().join("py.log");
+    let log = dir.path().join("gate-env.log");
     let count = dir.path().join("windows");
     let run_with = |rc: &str, extra: &[(&str, &str)]| {
         let _ = std::fs::remove_file(&log);
@@ -2261,8 +2267,8 @@ esac"#,
             .env("HOME", dir.path())
             .env("TREE_SITTER_AL_PATH", &grammar)
             .env("CARGO_TARGET_DIR", dir.path().join("target"))
-            .env("PY_LOG", &log)
-            .env("PY_RC", rc)
+            .env("GE_LOG", &log)
+            .env("GE_RC", rc)
             .env("WIN_COUNT", &count)
             // TLS-108: the temp repo has no cdo-slot; a slot folder that cannot
             // be made takes perf-bounds' no-slot path (said in its line).
@@ -2281,46 +2287,48 @@ esac"#,
     let run = |rc: &str| run_with(rc, &[]);
     let (code, text) = run("0");
     assert_eq!(code, Some(0), "{text}");
-    let called = std::fs::read_to_string(&log).unwrap_or_default();
-    assert!(
-        called
-            .trim_end()
-            .ends_with("/scripts -m pytest -q -p no:cacheprovider agentflow/tests"),
-        "{called}"
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap_or_default(),
+        "gate-env \n"
     );
+    assert!(text.contains("=== ci-steps: gate-inert ==="), "{text}");
     let (code, text) = run("1");
     assert_eq!(
         code,
         Some(1),
-        "a red agentflow suite must fail `all`: {text}"
+        "a red gate-env check must fail `all`: {text}"
     );
-    assert!(text.contains("FAILED at 'agentflow'"), "{text}");
+    assert!(text.contains("FAILED at 'gate-env'"), "{text}");
+    // A red gate-inert fails `all` too.
+    let (code, text) = run_with("0", &[("GI_RC", "1")]);
+    assert_eq!(code, Some(1), "a red gate-inert must fail `all`: {text}");
+    assert!(text.contains("FAILED at 'gate-inert'"), "{text}");
 
     // ⟨TLS-190⟩ Each step's own window (the stub's tokens, above). perf-bounds
     // VOID with every other step green: `all` exits 66, its last line the
     // anchored `ci-steps: VOID at 'perf-bounds'`. The same VOID beside a real
-    // failure (agentflow red, its window clear): exit 1, the failure not hidden.
-    // A failed step whose own window a suspend overlapped (agentflow, window 5;
-    // the background build, window 6) is VOID, not FAILED: exit 66. The same
+    // failure (gate-env red, its window clear): exit 1, the failure not hidden.
+    // A failed step whose own window a suspend overlapped (gate-env, window 5;
+    // the background build, window 7) is VOID, not FAILED: exit 66. The same
     // build failure with its window clear: FAILED, 1.
     // Planned proofs: `all_step` treating every non-zero as FAILED -> the
-    // agentflow and build VOID cases exit 1 (red); the VOID exit taken even
+    // gate-env and build VOID cases exit 1 (red); the VOID exit taken even
     // when `rc` is 1 -> the mixed case exits 66 (red); the build's window token
     // taken after its join -> (the stub hands out tokens in order) the build
-    // case's token is no longer 6 and it exits 1 (red).
+    // case's token is no longer 7 and it exits 1 (red).
     // (stdout and stderr are joined here, so the line is looked for, not placed.)
     let said = |text: &str, line: &str| text.lines().any(|l| l == line);
-    let (code, text) = run_with("0", &[("VOID_WINDOWS", "8")]);
+    let (code, text) = run_with("0", &[("VOID_WINDOWS", "9")]);
     assert_eq!(code, Some(66), "{text}");
     assert!(said(&text, "ci-steps: VOID at 'perf-bounds'"), "{text}");
-    let (code, text) = run_with("1", &[("VOID_WINDOWS", "8")]);
+    let (code, text) = run_with("1", &[("VOID_WINDOWS", "9")]);
     assert_eq!(code, Some(1), "{text}");
-    assert!(text.contains("FAILED at 'agentflow'"), "{text}");
+    assert!(text.contains("FAILED at 'gate-env'"), "{text}");
     let (code, text) = run_with("1", &[("VOID_WINDOWS", "5")]);
     assert_eq!(code, Some(66), "{text}");
     assert!(!text.contains("FAILED at"), "{text}");
-    assert!(said(&text, "ci-steps: VOID at 'agentflow'"), "{text}");
-    let (code, text) = run_with("0", &[("VOID_WINDOWS", "6"), ("BUILD_RC", "1")]);
+    assert!(said(&text, "ci-steps: VOID at 'gate-env'"), "{text}");
+    let (code, text) = run_with("0", &[("VOID_WINDOWS", "7"), ("BUILD_RC", "1")]);
     assert_eq!(code, Some(66), "{text}");
     assert!(said(&text, "ci-steps: VOID at 'build'"), "{text}");
     let (code, text) = run_with("0", &[("BUILD_RC", "1")]);
@@ -2328,76 +2336,18 @@ esac"#,
     assert!(text.contains("FAILED at 'build'"), "{text}");
 }
 
-/// TLS-141 review r3 (sol): the bin folder of the venv `ALSEM_TEST_PYTHON` names,
-/// as an absolute path. The gate runs in a scratch folder, so a relative one
-/// (`.venv/bin/python3`) would name the wrong folder there. Made absolute, never
-/// canonicalized: a venv's python3 is a symlink, and resolving it leaves the venv.
-/// Refused when that folder holds no `python3` (the name the gate runs).
-#[cfg(unix)]
-fn test_python_bin(raw: &std::ffi::OsStr) -> Result<std::path::PathBuf, String> {
-    let py = std::path::absolute(raw).map_err(|e| format!("ALSEM_TEST_PYTHON={raw:?}: {e}"))?;
-    let bin = py
-        .parent()
-        .ok_or_else(|| format!("ALSEM_TEST_PYTHON={raw:?}: no folder"))?;
-    if !bin.join("python3").is_file() {
-        return Err(format!(
-            "ALSEM_TEST_PYTHON={raw:?}: no python3 in {}",
-            bin.display()
-        ));
-    }
-    Ok(bin.to_path_buf())
-}
-
-/// `test_python_bin` on a relative path (from this process's folder) to a stub
-/// venv: the answer is absolute and is the stub's bin folder; a relative path to
-/// a folder with no python3 is refused.
-///
-/// Mutation (2026-11-27, with Edit): `std::path::absolute(raw)` replaced by the
-/// raw path -> FAILED (the answer was `../../../tmp/.../venv/bin`, not
-/// absolute); restored -> passed.
-#[cfg(unix)]
-#[test]
-fn test_python_bin_makes_a_relative_venv_absolute() {
-    let tmp = tempfile::tempdir().unwrap();
-    let bin = tmp.path().join("venv/bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("python3"), "#!/bin/sh\n").unwrap();
-    let cwd = std::env::current_dir().unwrap();
-    let up = "../".repeat(cwd.components().count() - 1);
-    let rel =
-        |p: &std::path::Path| std::path::PathBuf::from(&up).join(p.strip_prefix("/").unwrap());
-    let got = test_python_bin(rel(&bin.join("python3")).as_os_str()).unwrap();
-    assert!(got.is_absolute(), "{}", got.display());
-    assert_eq!(
-        got.canonicalize().unwrap(),
-        bin.canonicalize().unwrap(),
-        "{}",
-        got.display()
-    );
-    let empty = tmp.path().join("empty/bin");
-    std::fs::create_dir_all(&empty).unwrap();
-    let err = test_python_bin(rel(&empty.join("python3")).as_os_str()).unwrap_err();
-    assert!(err.contains("no python3"), "{err}");
-}
-
-/// TLS-141: `ci-steps task` and `task-affected` run agentflow's
-/// `test_gate_env.py` (real pytest, on a scratch copy of `scripts/`), so a
-/// script that reads a new variable conftest neither clears nor keeps fails the
-/// task gate, not only the landing's `ci-steps all` (TLS-127's two cdo-slot
-/// variables did). `cargo` and the helper scripts are stubbed; the copy as it
-/// is passes both steps, and with one added script reading `TLS141_UNLISTED_KNOB`
-/// both steps fail at `gate-env`, naming it. Skipped only on GitHub CI, whose
-/// runner has no pytest.
-///
-/// Python runs with a scratch HOME, no user site, no PYTHONPATH and no plugin
-/// autoload, so nothing from the developer's home changes the result (TLS-141
-/// reviews r1 and r2, sol). When `python3` has no pytest that way, the only
-/// other source is a venv named by `ALSEM_TEST_PYTHON` (its `python3`), whose
-/// bin folder, made absolute (`test_python_bin`), goes first on PATH; the user
-/// site is never added.
+/// TLS-141, TLS-230: `ci-steps task` and `task-affected` run the real
+/// `scripts/gate-env` (on a scratch copy of `scripts/`), so a script that reads
+/// a new variable neither listed as a gate setting nor kept fails the task gate,
+/// not only the landing's `ci-steps all` (TLS-127's two cdo-slot variables
+/// did). They run `gate-inert` too (stubbed here: it scans the crate's Rust
+/// sources, which the scratch repo lacks; a red stub fails both steps). `cargo` and the other helper scripts
+/// are stubbed; the copy as it is passes both steps, and with one added script
+/// reading `TLS141_UNLISTED_KNOB` both steps fail at `gate-env`, naming it.
+/// Plain python3 since TLS-230 (no pytest), so it runs on GitHub CI too.
 ///
 /// Mutations (2026-11-26, r1 form re-checked 2026-11-27, the second again on
-/// the r2 form; each made with Edit):
+/// the r2 form; both again 2026-12-04 on the TLS-230 form; each made with Edit):
 /// - `gate-env` taken out of `task`'s step loop -> FAILED (the clean `task` run
 ///   printed no `=== ci-steps: gate-env ===`); restored -> passed.
 /// - `gate-env` taken out of `task-affected`'s step loop -> FAILED (the same
@@ -2407,39 +2357,6 @@ fn test_python_bin_makes_a_relative_venv_absolute() {
 fn ci_steps_task_runs_the_gate_env_check() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    // clean_env already drops PYTHONPATH.
-    let isolated = |cmd: &mut std::process::Command| {
-        cmd.env("HOME", &home)
-            .env("PYTHONNOUSERSITE", "1")
-            .env("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1");
-    };
-    let has_pytest = |python: &std::ffi::OsStr| {
-        let mut probe = crate::clean_env::command(python);
-        probe.args(["-m", "pytest", "--version"]);
-        isolated(&mut probe);
-        probe.output().is_ok_and(|o| o.status.success())
-    };
-    // Some(folder) = a venv's bin folder to put first on PATH; None = python3 as found.
-    let venv_bin = if has_pytest("python3".as_ref()) {
-        None
-    } else {
-        let venv = std::env::var_os("ALSEM_TEST_PYTHON")
-            .map(|raw| test_python_bin(&raw).unwrap_or_else(|e| panic!("{e}")));
-        match venv {
-            // The probe runs the very python3 the gate finds first on PATH.
-            Some(bin) if has_pytest(bin.join("python3").as_os_str()) => Some(bin),
-            _ if std::env::var_os("GITHUB_ACTIONS").is_some() => {
-                eprintln!("skip: no pytest on this CI runner");
-                return;
-            }
-            _ => panic!(
-                "python3 with pytest is required (without the user site): install it \
-                 system-wide, or set ALSEM_TEST_PYTHON to a venv's python3"
-            ),
-        }
-    };
     let (repo, bin, grammar) = (
         dir.path().join("repo"),
         dir.path().join("bin"),
@@ -2456,20 +2373,19 @@ fn ci_steps_task_runs_the_gate_env_check() {
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(grammar.join("src")).unwrap();
     std::fs::write(grammar.join("src/node-types.json"), "[]").unwrap();
-    // Not nextest-priority-check: a stub would drop it from test_gate_env's
+    // Not nextest-priority-check: a stub would drop it from gate-env's
     // COMPUTED_READS scan; the real one finds no report, and `test` ignores that.
-    for s in ["tree-stamp", "require-rttime", "check-parse-path-locale"] {
+    for s in [
+        "tree-stamp",
+        "require-rttime",
+        "check-parse-path-locale",
+        "gate-inert",
+    ] {
         exe(repo.join("scripts").join(s), "echo stub");
     }
     exe(bin.join("cargo"), "exit 0");
     crate::git::run(&repo, &["init", "-q"]);
-    let venv = venv_bin.map(|b| format!("{}:", b.display()));
-    let path = format!(
-        "{}:{}{}",
-        bin.display(),
-        venv.unwrap_or_default(),
-        std::env::var("PATH").unwrap()
-    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let run = |step: &str| {
         let mut cmd = crate::clean_env::command("bash");
         cmd.arg(repo.join("scripts/ci-steps"))
@@ -2478,7 +2394,6 @@ fn ci_steps_task_runs_the_gate_env_check() {
             .env("PATH", &path)
             .env("TREE_SITTER_AL_PATH", &grammar)
             .env("CARGO_TARGET_DIR", dir.path().join("target"));
-        isolated(&mut cmd);
         let out = cmd.output().expect("spawn bash scripts/ci-steps");
         let text = format!(
             "{}{}",
@@ -2490,11 +2405,21 @@ fn ci_steps_task_runs_the_gate_env_check() {
     for step in ["task", "task-affected"] {
         let (code, text) = run(step);
         assert_eq!(code, Some(0), "{step}: the copy as it is passes: {text}");
-        assert!(
-            text.contains("=== ci-steps: gate-env ==="),
-            "{step}: {text}"
-        );
+        for s in ["gate-env", "gate-inert"] {
+            assert!(
+                text.contains(&format!("=== ci-steps: {s} ===")),
+                "{step}: {text}"
+            );
+        }
     }
+    // A red gate-inert fails both steps (TLS-230); then the stub is green again.
+    exe(repo.join("scripts/gate-inert"), "exit 1");
+    for step in ["task", "task-affected"] {
+        let (code, text) = run(step);
+        assert_eq!(code, Some(1), "{step}: {text}");
+        assert!(text.contains("FAILED at 'gate-inert'"), "{step}: {text}");
+    }
+    exe(repo.join("scripts/gate-inert"), "echo stub");
     exe(
         repo.join("scripts/tls141-probe"),
         r#"echo "${TLS141_UNLISTED_KNOB:-off}""#,
@@ -2742,7 +2667,7 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
     // The full gate's build fails at once (the gate then stops).
     exe(bin.join("cargo"), "#!/bin/sh\nexit 1\n");
     let real_path = std::env::var("PATH").unwrap_or_default();
-    // The fixture repo's prose folder (named once, for test_protect's scan).
+    // The fixture repo's prose folder (named once, for scripts/gate-inert's scan).
     const PROSE: &str = "docs";
     let repo = |name: &str, change: &dyn Fn(&std::path::Path)| {
         let r = dir.path().join(name);

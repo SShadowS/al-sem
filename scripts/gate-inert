@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""scripts/gate-inert: no gate reads CHANGELOG.md or prose under docs/.
+
+    gate-inert   scan (exit 0 clean, 1 with the lines that name such a path)
+
+Three tools treat a change to `CHANGELOG.md` or a `docs/**/*.md` file as one
+that cannot change a test result: `ci-steps task-affected` runs no test for it,
+cdo-gate's `product_paths` leaves it out (the speed phase), and scripts/land
+asks it for no pre-submit record. That is sound only while nothing a gate runs
+opens those files. Every Rust source the gates build (the crate, its tests,
+benches, workspace crates and tools, build scripts included) and three gate
+scripts (`GATE_SCRIPTS`: ci-steps, check-goldens, cdo-gate) are scanned for a
+non-comment line naming one. A hit means a
+gate may read prose: stop reading it, or, when the line only NAMES the path,
+add it to `_MENTIONS_ONLY` with its reason. `tests/**/*.md` is NOT inert: the
+prsummary goldens are Markdown the tests read byte for byte.
+
+TLS-230 moved this check here from the retired agentflow suite
+(test_protect.py), where it guarded agentflow's freeze check.
+"""
+import re
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+GATE_SCRIPTS = ("scripts/ci-steps", "scripts/check-goldens", "scripts/cdo-gate")
+GATE_INERT_EXACT = ("CHANGELOG.md",)
+GATE_INERT_DIR = "docs/"
+# `docs/…`, a `"docs"` path segment (`.join("docs")`), or `CHANGELOG`.
+_INERT_REF = re.compile("|".join([re.escape(GATE_INERT_DIR), r'"docs"', *(re.escape(s.split(".")[0])
+                                                                        for s in GATE_INERT_EXACT)]))
+# Lines that NAME an inert path without reading it, each with its reason. An entry
+# exempts every line of its file that contains its text, so each names the exact
+# expression (a fixture repo's join, an expected message), never the bare file name.
+_FIXTURE = "a tempdir fixture repo's CHANGELOG.md"
+_MESSAGE = "an expected message naming the file"
+_MENTIONS_ONLY = {
+    ("src/server.rs", "docs/OUTSTANDING.md"): "a warn! message points the reader at the doc",
+    ("scripts/ci-steps", "docs/*|*.md) ;;"): "task-affected's path map SKIPS prose paths; it reads none",
+    ("scripts/cdo-gate", "| CHANGELOG.md) ;;"): "product_paths SKIPS prose paths; it reads none",
+    ("tests/cli/gate_scripts.rs", '"docs/superpowers/notes/n.md",'): "a path string fed to product_paths",
+    ("tests/cli/gate_scripts.rs", '"CHANGELOG.md",'): "a path string fed to product_paths",
+    ("tests/cli/gate_scripts.rs", 'const PROSE: &str = "docs";'): "a tempdir fixture repo's prose folder",
+    ("tests/cli/land_script.rs", 'main.join("CHANGELOG.md")'): _FIXTURE,
+    ("tests/cli/land_script.rs", 'gate.join("CHANGELOG.md")'): _FIXTURE,
+    ("tests/cli/land_script.rs", '("CHANGELOG.md", '): "a file in a fixture commit",
+    ("tests/cli/land_script.rs", '"rm", "-q", "CHANGELOG.md"'): "git rm in a fixture repo",
+    ("tests/cli/land_script.rs", "CHANGELOG.md conflicts: would keep"): _MESSAGE,
+    ("tests/cli/land_script.rs", '"CHANGELOG.md is missing on one side"'): _MESSAGE,
+    ("tests/cli/land_script.rs", '"cannot merge CHANGELOG.md"'): _MESSAGE,
+    # TLS-87: prose files in a fixture branch (land must not ask them for a record).
+    ("tests/cli/land_script.rs", '("docs/n.md", b"x\\n")'): "a file in a fixture commit",
+    ("tests/cli/land_script.rs", '("docs/café.md", b"x\\n")'): "a file in a fixture commit",
+    ("tests/cli/land_script.rs", '("docs/tab\\there.md", b"x\\n")'): "a file in a fixture commit",
+    ("tests/cli/land_script.rs", '("docs/late-ok.md", b"x\\n")'): "a file in a fixture commit",
+    ("tests/cli/changelog_merge.rs", 'p.join("CHANGELOG.md")'): _FIXTURE,
+    ("tests/cli/changelog_merge.rs", 'dir.path().join("CHANGELOG.md")'): _FIXTURE,
+    ("tests/cli/changelog_merge.rs", '"CHANGELOG.md merge=changelog\\n"'): "a fixture repo's .gitattributes",
+    ("tests/cli/changelog_merge.rs", '"check-attr", "merge", "CHANGELOG.md"'): (
+        "git check-attr on the real repo reads .gitattributes, not the file"),
+    ("tests/cli/changelog_merge.rs", '"CHANGELOG.md: merge: changelog"'): "check-attr's expected output",
+}
+
+
+def _inert_hits(rel, text, script=False):
+    """The lines of `text` (file `rel`) that name a gate-inert path in code, less `_MENTIONS_ONLY`."""
+    hits = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if script:
+            code = "" if line.lstrip().startswith("#") else line
+        else:
+            code = line.split("//", 1)[0]
+        if _INERT_REF.search(code) and not any(f == rel and s in code for f, s in _MENTIONS_ONLY):
+            hits.append(f"{rel}:{n}: {line.strip()}")
+    return hits
+
+
+def _self_check():
+    """The exemptions are per file and per text: a real read of prose, in a scanned
+    file or in an exempted file under another spelling, is still a hit."""
+    read = 'let s = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();'
+    assert _inert_hits("tests/cli/other.rs", read) != []
+    assert _inert_hits("tests/cli/land_script.rs", read) != []
+    assert _inert_hits("tests/cli/land_script.rs", 'std::fs::write(r.main.join("CHANGELOG.md"), x)') == []
+    assert _inert_hits("tests/cli/land_script.rs", 'read_to_string(root.join("docs/x.md"))') != []
+    assert _inert_hits("tests/cli/gate_scripts.rs", read) != []
+    assert _inert_hits("scripts/cdo-gate", 'cat CHANGELOG.md', script=True) != []
+    assert _inert_hits("scripts/cdo-gate", '# cat CHANGELOG.md', script=True) == []
+    assert _inert_hits("src/a.rs", '// see docs/x.md') == []
+
+
+def _scanned():
+    """(rel, text, script) for every file the scan reads."""
+    sources = [p for d in ("src", "tests", "benches", "crates", "tools")
+               for p in (REPO / d).rglob("*.rs") if "target" not in p.parts]
+    if len(sources) <= 100:
+        raise SystemExit(f"gate-inert: FAIL: the scan found {len(sources)} Rust sources under {REPO}, not the crate's")
+    out = [(p.relative_to(REPO).as_posix(), p.read_text(encoding="utf-8", errors="replace"), False)
+           for p in sources]
+    return out + [(s, (REPO / s).read_text(encoding="utf-8"), True) for s in GATE_SCRIPTS]
+
+
+def main():
+    _self_check()
+    scanned = _scanned()
+    hits = [h for rel, text, script in scanned for h in _inert_hits(rel, text, script)]
+    texts = {rel: text for rel, text, _ in scanned}
+    # A stale exemption (its line gone) is removed, not kept to hide a later read.
+    stale = [f"{f}: {s}" for f, s in _MENTIONS_ONLY if s not in texts.get(f, "")]
+    for h in hits:
+        print(f"gate-inert: FAIL: a gate may read prose: {h}", file=sys.stderr)
+    for s in stale:
+        print(f"gate-inert: FAIL: a _MENTIONS_ONLY entry matches no line any more: {s}", file=sys.stderr)
+    if hits or stale:
+        return 1
+    print(f"gate-inert: no gate reads CHANGELOG.md or docs/ prose ({len(scanned)} files)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

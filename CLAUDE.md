@@ -94,7 +94,7 @@ scripts/land [--push] [--dry-run] [--gh-ci] <branch>...  # The landing chain (TL
                                # GitHub instead of `ci-steps all`: it pushes landing/<name> (approved for
                                # landing/* only), dispatches ci.yml on it with the grammar commit and
                                # its run id (ci.yml names the run `land <id>`: only that run is its own), runs
-                               # `ci-steps agentflow` here, then cdo-gate in the CDO slot (taken only
+                               # cdo-gate in the CDO slot (taken only
                                # then) WHILE the run goes; master is pushed only when both are green on
                                # that sha, and a red side stops the other. It deletes the landing/*
                                # branch it pushed (with a lease) after a push or a failure. The
@@ -140,7 +140,7 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # The PreToolUse hook scripts/claude-hooks/cdo-slot-guard then refuses: under
                                # any hold, ANOTHER session's gate scripts and aldump/alsem (or cargo) naming
                                # CDO; under a TIMED hold, also every session's cargo builds/tests, ci-steps,
-                               # check-goldens and agentflow run, the holder's own included. An untimed hold
+                               # and check-goldens, the holder's own included. An untimed hold
                                # allows builds. It refuses only where it is WIRED, and until TLS-89 it was
                                # wired in no session: per worktree, `.claude/settings.local.json`
                                # `hooks.PreToolUse` gets {"matcher": "Bash", "hooks": [{"type": "command",
@@ -183,10 +183,10 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 
 | Tier | When | Command | What it runs |
 |------|------|---------|--------------|
-| 1. Inner loop | while editing | `cargo test -p al-sem --lib <module>`, `cargo test --test <umbrella> <member>::`; per agent task `scripts/ci-steps task-affected` | only what you touched (`task-affected`: fmt, dev clippy, gen-syntax, the agentflow gate-env check, the lib tests and the test binaries the changed paths reach; an unmapped path runs the whole suite) |
-| 2. Task gate | before every commit / per task | `scripts/ci-steps task` | `fmt`, clippy in the dev profile (`-D warnings`), `gen-syntax`, `locale` (TLS-117: `scripts/check-parse-path-locale`, ~3 s), the agentflow gate-env check (`gate-env`, TLS-141: `scripts/agentflow/tests/test_gate_env.py`, seconds; a script that reads a new environment variable must list it in agentflow's conftest `GATE_ENV_NAMES` or `GATE_ENV_KEPT`), the WHOLE suite once — which already includes every `check-goldens` target |
+| 1. Inner loop | while editing | `cargo test -p al-sem --lib <module>`, `cargo test --test <umbrella> <member>::`; per agent task `scripts/ci-steps task-affected` | only what you touched (`task-affected`: fmt, dev clippy, gen-syntax, locale, the `gate-env` and `gate-inert` checks, the lib tests and the test binaries the changed paths reach; an unmapped path runs the whole suite) |
+| 2. Task gate | before every commit / per task | `scripts/ci-steps task` | `fmt`, clippy in the dev profile (`-D warnings`), `gen-syntax`, `locale` (TLS-117: `scripts/check-parse-path-locale`, ~3 s), `gate-env` (TLS-141, TLS-230: `scripts/gate-env`, under a second; a script that reads a new environment variable must list it there in `GATE_ENV_NAMES` (a gate setting) or `GATE_ENV_KEPT`), `gate-inert` (`scripts/gate-inert`, under a second: no gate reads `CHANGELOG.md` or `docs/` prose, which `task-affected`, cdo-gate's speed phase and land's pre-submit check skip), the WHOLE suite once — which already includes every `check-goldens` target |
 | 2b. Pre-submit CDO subset | once per task, before `coord submit` (in a CDO slot) | `scripts/cdo-gate --only harness,l4[,lsp,lib,output] <CDO_WS>` | the named CDO phases only (`harness` = `program_resolve_harness`, `l4` = `l4_summary_differential`, `lsp` = `lsp`'s `program_graph::` and `snapshot_robustness::`, `lib` = `lib_cdo`, `output` = `output_cdo`), with `ENFORCE_CDO_WS=1` and the memory sampler; no speed check, no impact ratchets; its verdict says SUBSET, never a landing gate. `--dry-run` shows what it would run. `harness,l4` took 77 s warm on 2026-11-14 (harness 55 s, l4 22 s; a cold build of the two targets adds ~140 s) (TLS-58). **Checked, not remembered (TLS-87):** a passing run on a COMMITTED, clean tree, run from that checkout itself, records its phases under that tree in `<git common dir>/cdo-presubmit/<tree>`, best-effort (a dirty tree, a tracked file modified during the run, a failing run or a run from another folder records nothing; a `cp -p` restore is not caught; a rebase makes a new tree, so run it after the last rebase; a full gate's pass records too), and `scripts/land` checks every branch's head tree: product code (anything but docs, scripts, top-level Markdown, `.claude`/`.kraken`/`.github`/`.agent` and tests, test data under `tests/fixtures`/`tests/r0-corpus` included as product) needs `harness,l4,output` (output's rendering goldens are the only pre-landing check of explain/query/digest text; it adds ~160 s); the subset's own tests and goldens need their phases; other tests none. A missing record is a loud warning, said again if a landing step fails (a new gate starts advisory); `LAND_REQUIRE_PRESUBMIT=1` makes it a refusal |
-| 3. Branch gate | once, before a merge | `scripts/ci-steps all` + `scripts/cdo-gate <CDO_WS>` | CI's exact bar (release clippy, the `release-fast` build, `perf_bounds` on it), the agentflow pytest suite (`ci-steps agentflow`, ~2 min; CI cannot run it), plus the CDO suite and the CDO speed and memory check. `scripts/land --gh-ci` runs the `ci-steps all` part on GitHub (ci.yml's `test` and `release` jobs, dispatched on the landing commit) and only `agentflow` here |
+| 3. Branch gate | once, before a merge | `scripts/ci-steps all` + `scripts/cdo-gate <CDO_WS>` | CI's exact bar (release clippy, the `release-fast` build, `perf_bounds` on it), `gate-env` and `gate-inert`, plus the CDO suite and the CDO speed and memory check. `scripts/land --gh-ci` runs the `ci-steps all` part on GitHub (ci.yml's `test` and `release` jobs, dispatched on the landing commit) and nothing of it here |
 
 - **The debug suites never run the CDO tests.** `ci-steps test`, `check-goldens` and
   the pre-commit hook unset `CDO_WS`, so the CDO-gated tests skip there whatever your
@@ -346,9 +346,6 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   `cdo-gate` nextest was slower (97–112 s against 72–84 s): it runs one process per
   test, and `program_resolve_harness` rebuilds its shared CDO context in each. Install
   it once with `cargo install cargo-nextest --locked`; the scripts refuse to run without it.
-- **`post-merge` usually builds nothing.** When the merge is provably the tree the gates
-  passed (spec `docs/superpowers/specs/2026-10-18-gate-speedups-design.md`), it closes
-  on the gate-run records instead of rebuilding; `post-merge --full` forces the gates.
 
 **Do not pipe a long-running gate/test through `| tail`** (e.g. `bash scripts/cdo-gate … | tail`): the pipeline's exit code is `tail`'s, not the command's, so a FAILURE reads as success. Redirect to a log file and `grep` it, or run it with `run_in_background` and read the output file.
 
@@ -403,9 +400,8 @@ later run of the same binary is warm (~x0.53). Spec:
 ## Prerequisites
 
 - Rust 1.96.0 (pinned in `rust-toolchain.toml`; rustup installs it on the first build)
-- `python3` with `pytest` (`python3 -m pip install pytest`): `ci-steps task`, `task-affected`
-  (the gate-env check, TLS-141) and `all` (the agentflow suite) refuse to run without it, and the
-  test suite on Unix needs it outside GitHub CI (`gate_scripts::ci_steps_task_runs_the_gate_env_check`)
+- `python3` (standard library only; no pytest since TLS-230): `ci-steps`' `gate-env` and
+  `gate-inert` steps, and several gate scripts
 - **Windows:** the MSVC toolchain (`x86_64-pc-windows-msvc`) with its C compiler (the grammar
   and a few C dependencies are compiled by the `cc` crate, which calls `cl.exe` directly). No cmake and no MSBuild are needed since TLS-121 (gzip moved
   from zlib-ng to the pure-Rust zlib-rs). Two snags the owner hit on older trees, both from
@@ -433,8 +429,7 @@ later run of the same binary is warm (~x0.53). Spec:
   - **A new worktree builds everything cold.** `scripts/seed-target <worktree>` first
     makes its `target/` a copy-on-write copy of the main checkout's (seconds on btrfs;
     cold, as before, where reflinks fail). The first test build then took 94 s against
-    146 s cold (2026-11-11, `docs/superpowers/notes/2026-11-11-warm-deps.md`). agentflow
-    seeds its issue worktrees itself.
+    146 s cold (2026-11-11, `docs/superpowers/notes/2026-11-11-warm-deps.md`).
   - Removing a worktree: worktrees created while the grammar was a submodule make
     `git worktree remove` FAIL ("working trees containing submodules cannot be moved or
     removed") — verify the tree is clean/merged, then
@@ -991,18 +986,4 @@ not by assertion.
   Edit. Bulk mechanical changes across many files are still one Edit per site (use
   `replace_all` within a file). Files a repo script generates (`gen-syntax`, golden
   regen, `rustfmt`) are the only exception.
-- **Autonomous-flow exception to the merge rule.** The issue orchestrator
-  (`/orchestrate` → `/issue`, executor `scripts/agentflow/`) may write to `master`
-  in exactly two cases without a per-change request: (1) the gated squash-merge of
-  an issue branch, only when `scripts/ci-steps all`, `scripts/check-goldens
-  --verify-coverage`, `scripts/check-goldens`, `scripts/cdo-gate` (non-docs diffs),
-  the findings register (both reviewers `accepted` every entry), and GitHub CI are
-  all green and the attested base, head, and issue-body hash still match at merge
-  time; (2) the validated revert of a commit the flow itself merged, after the
-  post-merge check fails. A third, non-`master` exception: after a re-rebase,
-  `--force-with-lease` on the flow's own issue branch is the only permitted force
-  form. The flow never touches
-  `.github/`, `scripts/`, `.claude/`, this file, `.gitignore`, `Cargo.toml` version
-  fields, or the `tree-sitter-al` path; a diff that does is blocked. `master`
-  carries no branch protection; adding it is a spec change for the flow. Kill
-  switch: `.agent/HALT`.
+- Exception: the alsem orchestrator lands lane branches on master only through `scripts/land --push`, after `ci-steps all` (or its GitHub CI equivalent), `cdo-gate` and the pre-submit record have passed. No other agent pushes to master.
