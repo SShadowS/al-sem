@@ -3,8 +3,8 @@ USER root
 ARG DEBIAN_FRONTEND=noninteractive
 # build-essential: the tree-sitter grammar's C build (crates/al-syntax/build.rs); cmake: kept, no
 # build step needs it since TLS-121 (libz-ng-sys is gone; drop it when the image is next rebuilt); python3: the bench and trace scripts; python-is-python3: the
-# commands and hooks call `python` (agentflow, run-timer); python3-psutil: scripts/bench_ab.py (no pip);
-# python3-pytest: scripts/agentflow/tests (no pip); libicu: .NET aborts without it;
+# hooks call `python` (run-timer); python3-psutil: scripts/bench_ab.py (no pip); python3-pytest: kept,
+# nothing needs it since TLS-230 retired agentflow (drop it with cmake); libicu: .NET aborts without it;
 # time: GNU `/usr/bin/time -v` for peak-memory measurements (CLAUDE.md's `aldump --snapshot-memory`
 # recipe; the image lacked it, TLS-26)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -30,7 +30,7 @@ RUN mkdir -p /tmp/build-home && export HOME=/tmp/build-home \
     && dotnet tool install microsoft.dynamics.businesscentral.development.tools \
       --version $AL_TOOL_VERSION --tool-path /opt/al-tool \
     && al --version && rm -rf /tmp/build-home
-# Node for the pi coding agent and pi-mcp (/orchestrate's reviewer models), as in LethAL's image.
+# Node for the pi coding agent and pi-mcp (the reviewer models, panel-review), as in LethAL's image.
 # pi's login and state go on the config volume (PI_CODING_AGENT_DIR) so a recreation keeps them.
 RUN curl -fsSL https://deb.nodesource.com/setup_lts.x | bash - && apt-get install -y nodejs \
     && rm -rf /var/lib/apt/lists/*
@@ -79,7 +79,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends linux-perf \
 # 2026-12-04 for TLS-231/232's design work). Its own late layer, as gdb's and perf's.
 RUN apt-get update && apt-get install -y --no-install-recommends strace \
     && rm -rf /var/lib/apt/lists/* && strace --version | head -n 1
-# ~/.al-sem (agentflow's retained runs, timings.jsonl) lives on the work volume: a rebuild keeps only /work,
+# ~/.al-sem (timings.jsonl, the analyzer's cache) lives on the work volume: a rebuild keeps only /work,
 # /coord and a few home folders, so a plain ~/.al-sem was wiped every time. scripts/kraken-setup.sh makes
 # the target; the link is made here, not there, because kraken re-runs setup only when its inputs change.
 RUN ln -s /work/.al-sem /home/dev/.al-sem && chown -h dev:dev /home/dev/.al-sem

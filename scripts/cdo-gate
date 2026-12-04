@@ -59,7 +59,7 @@
 # host suspend overlapped (the shared reader, scripts/suspend_log.py), or the
 # speed phase's cdo-speed said VOID. Re-run it. A real failure beats a VOID
 # (exit 1); a VOID gate records no presubmit pass and ends with the one line
-# `cdo-gate: VOID` (land and agentflow match it, anchored).
+# `cdo-gate: VOID` (land matches it, anchored).
 #
 # Measured 2026-11-09 on Linux (22 cores, 93 GB), `cdo` profile, warm build,
 # on a machine other agents were also using (their load alone 10-30, at times
@@ -544,7 +544,7 @@ summarize() {
         done
         [[ -n "$subset" ]] && echo "cdo-gate: FAIL (SUBSET --only $subset)" || echo "cdo-gate: FAIL"
     elif ((${#voided[@]})); then
-        # The one anchored line land and agentflow match; nothing else starts so.
+        # The one anchored line land matches; nothing else starts so.
         echo "cdo-gate: VOID"
         return "$SUSPEND_VOID_EXIT"
     elif [[ -n "$subset" ]]; then

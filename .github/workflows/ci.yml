@@ -94,6 +94,13 @@ jobs:
           TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
         run: scripts/ci-steps locale
 
+      # TLS-230: the two checks `ci-steps all` adds (plain python3), so this run equals it.
+      - name: Every environment variable a script reads is classified
+        run: scripts/ci-steps gate-env
+
+      - name: No gate reads CHANGELOG.md or docs/ prose
+        run: scripts/ci-steps gate-inert
+
       - name: Install cargo-nextest
         # v2.87.23, pinned by commit
         uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7

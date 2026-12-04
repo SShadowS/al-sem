@@ -54,17 +54,18 @@ Thumbs.db
 tests/goldens/semantic-edges/cdo-deanon-map.json
 .agent-review/
 
-# agentflow (the autonomous issue orchestrator) — local state is ignored; the two
-# per-issue evidence files are versioned. Pattern shape matters: `.agent/*` plus
-# re-includes, because git never descends into a fully-ignored directory.
+# The retired agentflow (TLS-230): its two per-issue evidence files stay versioned
+# (tests and source cite the ledgers); any leftover local state stays ignored.
+# Pattern shape matters: `.agent/*` plus re-includes, because git never descends
+# into a fully-ignored directory.
 .agent/*
 !.agent/issue-*/
 .agent/issue-*/*
 !.agent/issue-*/ledger.md
 !.agent/issue-*/findings.json
 
-# agentflow's test suite (scripts/agentflow/tests/) — nothing else in the repo
-# ignores these.
+# Python's byte-code cache (cdo-speed imports scripts/suspend_log.py), and the
+# retired agentflow suite's pytest cache, still present in older checkouts.
 __pycache__/
 .pytest_cache/
 

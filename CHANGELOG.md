@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-237: no test reads the host's real suspend log)
+
+- **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no
+  `CDO_SLEEP_LOG` of its own, so it read `/coord/host/sleep.jsonl`. On 2026-12-04 06:49Z, during a run of
+  real (failed) suspend tries, it read VOID (exit 66, expected 1) and failed TLS-200's task gate.
+- **Fix.** `tests/common/clean_env.rs`, the tests' one way to start a script, now gives every script
+  `CDO_SLEEP_LOG=/dev/null/no-host-sleep-log.jsonl` (`NO_HOST_SLEEP_LOG`), a path no file can have: the
+  scripts judge on the clock alone, as on a CI runner. A test that writes its own log still sets its own path.
+  The one test helper that clears the environment itself (`gate_scripts`' `Throwaway::speed`) sets it too.
+  `land_script`'s `land_cmd` removes it, as it removes the keeper hook: land refuses every declared test hook,
+  reads no log itself, and its tests run it over stub gates.
+- **Guards** (`tests/cli/sleep_log_isolation.rs`): a real reader (`scripts/host-suspended --overlap`) started
+  through `clean_env` reads that path; and a source tripwire over `tests/` and `benches/`, judged per spawn. A
+  raw `Command::new` that starts a script (its statement names a shell, `python3`, a wrapper such as `flock`
+  running one, or a script path, `concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/...")` included, or a
+  variable the `fn` bound to a script path; or its program is a variable that is not a test or engine binary
+  by its own binding, outside an engine-binary test) must be isolated by its own command: its statement, or
+  a later statement on the variable it binds, goes through `clean_env` or sets `CDO_SLEEP_LOG`. It also fails
+  on an `.env_clear()` with no log set after it, a removed log outside `land_cmd`, and a land test that links
+  a real log-reading gate script. `src/` is not scanned: its product code starts `sh` and configured programs
+  on purpose, and its lib tests start only the test binary.
+- **Proofs** (2026-12-04, each break reverted and green after; listed in the new file's doc): `clean_env`'s
+  log line dropped -> the reader test red; the constant pointed at a scratch log with a suspend spanning now
+  -> the incident test red (exit 66 against 1); the tripwire red on each of: `Throwaway::speed`'s log line
+  dropped, `Repo::slot`'s `clean_env` dropped, one raw spawn beside a function's other `clean_env` calls, a
+  real `ci-steps` linked in a land test, `MAY_REMOVE` changed, the statement cut to its first `)` (the
+  `concat!` snippet), the wrapper rule dropped, the binary exemption made function-wide.
+- The scripts are unchanged: a logged suspend still voids a real run (the card's step 2 was withdrawn).
+
 ### Added (TLS-235: strace in the kraken image)
 
 - `.kraken/Dockerfile` installs `strace` in its own late layer, as gdb and perf. kraken installed 6.19 live
@@ -19,6 +48,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cfg`, so a release build without that feature no longer warns that it is never used. The lint
   gate (`ci-steps clippy`) runs with `--all-features` and so never saw the warning; that gap is a
   tools task.
+
+### Removed (TLS-230: agentflow, the old autonomous GitHub-issue flow)
+
+- **Why.** Owner decision 2026-12-03: kraken and its coord board replaced the flow around
+  2026-11-10, and nothing has run `/orchestrate` since. It still cost every landing its pytest
+  suite (`ci-steps agentflow` in `ci-steps all`, median 66 s; see `ci-steps` below) and lane upkeep (every new
+  variable a script read went into its `conftest.py`).
+- **Removed.** `scripts/agentflow/` (the executor and its pytest suite), the `ci-steps agentflow`
+  step, the `/orchestrate` and `/issue` commands under `.claude/commands/`, the "Autonomous-flow
+  exception to the merge rule" in CLAUDE.md (replaced by the owner's wording, 2026-12-04: the
+  orchestrator lands only through `scripts/land --push` after the gates; no other agent pushes to
+  master), kraken-setup's `.agent/config.json`, the cdo-slot
+  guard's `agentflow run` rule, and the pytest requirement (CLAUDE.md Prerequisites; the
+  `ALSEM_TEST_PYTHON` venv fallback of `gate_scripts::ci_steps_task_runs_the_gate_env_check`).
+  The per-issue ledgers `.agent/issue-*/{ledger.md,findings.json}` stay: source and tests cite
+  them as design records.
+- **Moved, not removed: two checks other gates still rely on.**
+  - **`scripts/gate-env`** (was `tests/test_gate_env.py` and conftest's `GATE_ENV_*` lists,
+    TLS-113/TLS-141): every environment variable a script under `scripts/` reads is either a gate
+    setting (`GATE_ENV_PREFIXES`/`GATE_ENV_NAMES`) or kept on purpose (`GATE_ENV_KEPT`), and every
+    computed read is listed in `COMPUTED_READS`. Same scan, same lists, now plain python3 (no
+    pytest), so `gate_scripts::ci_steps_task_runs_the_gate_env_check` also runs on GitHub CI. The
+    lists lost `AGENTFLOW_` (nothing reads it now) and gained `MERGE_WARM_GRAMMAR` (TLS-228).
+    `gate-env --test-hooks` prints the declared test hooks that `scripts/land` refuses (was
+    `agentflow.supervise.declared_test_hooks`). The two tests of conftest's own clearing fixture
+    went with the fixture: the Rust tests start every script from an empty environment
+    (`tests/common/clean_env.rs`).
+  - **`scripts/gate-inert`** (was `test_protect.py`'s gate-inert scan): no Rust source and no gate
+    script reads `CHANGELOG.md` or `docs/**/*.md`, which `ci-steps task-affected`, cdo-gate's
+    `product_paths` and land's pre-submit check treat as unable to change a test result. Its
+    exemption list and self-checks moved with it; the flow-only parts of `test_protect.py`
+    (protected paths, forbidden additions, the freeze check) went.
+- **`ci-steps`.** `task`, `task-affected` and `all` run `gate-env` and `gate-inert` (each under a
+  second); `all` no longer runs a pytest suite. ci.yml's `test` job runs both steps too, so
+  GitHub's run now equals `ci-steps all`. Landing time saved: the agentflow step ran alone
+  before `test` (the release build starts with `test`), so its whole time left each landing's
+  path: pytest's own time in the 155 landing logs that ran it (`/work/.al-sem/land/*/ci.log`,
+  11-14 to 12-04) was median 65.6 s (10th-90th percentile 52.5-121 s, longest 724 s), and
+  median 82.9 s in the 72 since 11-25. gate-env and gate-inert take 0.17 s and 0.67 s.
+- **`land --gh-ci` (TLS-228) runs nothing of `ci-steps all` locally any more.** Its local
+  `ci-steps agentflow` step is gone (GitHub's `test` job now runs gate-env and gate-inert), and
+  so is its line in the verdict; merge-and-push names a `gh-ci` record "GitHub CI". Four of its
+  tests that used that step as a pause point now pause elsewhere: the deadline test reads pending
+  before a 3 s deadline, the cancel test fails cdo-gate, the slot test reads the slot at the
+  dispatch (the stub gh's new `STUB_GH_DISPATCH_HOOK`), and the TERM test stops land in its
+  mem-wait (the slot free after) and, in a new case, during the dispatch (the run looked up
+  afresh and cancelled, the branch deleted), so traps installed after the dispatch fail it.
+- **Kept for now.** The kraken image's `python3-pytest` package (`.kraken/Dockerfile`): nothing
+  needs it any more, but changing that package line rebuilds every later image layer, so it goes
+  with a later rebuild (its own card), as `cmake` does. `.gitignore` keeps `.pytest_cache/`:
+  older checkouts still hold the suite's caches, which would otherwise show as untracked files.
 
 ### Changed (TLS-219: cdo-speed: a round's CPU is judged as CPU x clock)
 
@@ -215,7 +295,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prints nothing); the gate's `speed_skipped=$(speed_skip_reason)` made `""` (the docs-only
   full gate times speed). `cdo_slot::cdo_slot_guard_refuses_other_sessions_while_held` allows
   `--speed-skip` under a timed hold (red with it dropped from the guard). The fixture's prose
-  folder is named once, in a `const`, with its `test_protect` exemption.
+  folder is named once, in a `const`, with its gate-inert exemption (`scripts/gate-inert`
+  since TLS-230; `test_protect.py` before).
 
 ### Fixed (ENG-375: two asks after an edit could hang the resident engine when the rebuild needed memory back)
 

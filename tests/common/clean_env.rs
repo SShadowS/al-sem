@@ -19,6 +19,13 @@
 
 use std::process::Command;
 
+/// ⟨TLS-237⟩ The suspend log every script started through [`clean_env`]
+/// reads: a path under `/dev/null`, so no file can ever exist there (a stub
+/// that appends a fake suspend to it gets an error, never a shared log). The
+/// scripts read it as "log not readable" and judge on the clock alone, as on a
+/// CI runner with no `/coord`.
+pub const NO_HOST_SLEEP_LOG: &str = "/dev/null/no-host-sleep-log.jsonl";
+
 /// Clear `cmd`'s environment down to the few variables every script needs.
 ///
 /// Host dependencies kept on purpose (TLS-115 review r1, sol), each because a
@@ -48,6 +55,10 @@ pub fn clean_env(cmd: &mut Command) -> &mut Command {
     // test's own CDO_SLOT_DIR or CDO_SLOT_MEM_MIN_GB, set after this, wins.
     cmd.env("CDO_SLOT_DIR", throwaway_slot())
         .env("CDO_SLOT_MEM_MIN_GB", "0")
+        // ⟨TLS-237⟩ Never the host's real suspend log (/coord/host/sleep.jsonl):
+        // a real suspend there made a gate script's verdict VOID and failed a
+        // task gate. A test that writes its own log sets its own path after this.
+        .env("CDO_SLEEP_LOG", NO_HOST_SLEEP_LOG)
         .env("LANG", "C.UTF-8")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")

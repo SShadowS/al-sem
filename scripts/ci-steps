@@ -20,10 +20,10 @@
 # missing `parser.c`.
 #
 # Usage: scripts/ci-steps <step>
-#   fmt | clippy | clippy-dev | gen-syntax | locale | test | build | perf-bounds | agentflow | gate-env
-#   task   — the per-task gate: fmt, clippy-dev, gen-syntax, locale, gate-env, test
+#   fmt | clippy | clippy-dev | gen-syntax | locale | test | build | perf-bounds | gate-env | gate-inert
+#   task   — the per-task gate: fmt, clippy-dev, gen-syntax, locale, gate-env, gate-inert, test
 #   task-affected — `task` with only the tests the changed paths can reach (inner loop)
-#   all    — what CI runs, plus `agentflow` (CI cannot); with scripts/cdo-gate it is the branch gate
+#   all    — the same steps as CI (ci.yml); with scripts/cdo-gate it is the branch gate
 #
 # Exit 66 (TLS-190) is VOID, not a pass and not a fail: a host suspend overlapped
 # `perf-bounds`' timing, or a failed step of `all`; the last line is then
@@ -84,30 +84,15 @@ LINT_PKGS=(-p al-sem -p al-sem-benches)
 
 run_fmt() { cargo fmt --check "${LINT_PKGS[@]}"; }
 
-# ⟨2026-11-15⟩ The orchestrator executor's own tests (scripts/agentflow/tests, pytest).
-# No gate ran them before, and two sat red on master unseen (TLS-71). The whole
-# suite runs in `all` only: ~1.5-2 min, too slow for every task (`task` and
-# `task-affected` run one file of it, `gate-env` below). CI does not run them (its
-# runner has no pytest), so `all` is the suite's one gate.
-require_pytest() {
-    python3 -m pytest --version >/dev/null 2>&1 && return 0
-    echo "ci-steps: python3 with pytest is required for the agentflow suite (python3 -m pip install pytest)" >&2
-    return 1
-}
+# ⟨TLS-141, TLS-230⟩ In `task`, `task-affected` and `all` (under a second each):
+# every variable a script reads is a gate setting or kept on purpose
+# (scripts/gate-env). Run only in `all`, TLS-127's two new cdo-slot variables
+# passed the task gate and failed the landing.
+run_gate_env() { "$(dirname "$0")/gate-env"; }
 
-run_agentflow() {
-    require_pytest || return 1
-    (cd "$(git rev-parse --show-toplevel)/scripts" && python3 -m pytest -q -p no:cacheprovider agentflow/tests)
-}
-
-# ⟨TLS-141⟩ One file of that suite, in `task` and `task-affected` (seconds): every
-# variable a gate script reads must be cleared or kept by agentflow's conftest. Run
-# only in `all`, TLS-127's two new cdo-slot variables passed the task gate and
-# failed the landing.
-run_gate_env() {
-    require_pytest || return 1
-    (cd "$(git rev-parse --show-toplevel)/scripts" && python3 -m pytest -q -p no:cacheprovider agentflow/tests/test_gate_env.py)
-}
+# ⟨TLS-230⟩ No gate reads CHANGELOG.md or docs/ prose (scripts/gate-inert):
+# task-affected, cdo-gate's product_paths and land's pre-submit check skip them.
+run_gate_inert() { "$(dirname "$0")/gate-inert"; }
 
 run_clippy() { require_grammar || return 1; cargo clippy "${LINT_PKGS[@]}" --release --all-targets --all-features -- -D warnings; }
 
@@ -711,18 +696,18 @@ case "$step" in
         ((prc != SUSPEND_VOID_EXIT)) || echo "ci-steps: VOID at 'perf-bounds'"
         exit "$prc"
         ;;
-    agentflow)   run_agentflow ;;
     gate-env)    run_gate_env ;;
+    gate-inert)  run_gate_inert ;;
     # The per-task gate (CLAUDE.md "Test tiers"): everything that can fail on a
     # normal change, fast. No release builds; dev-profile clippy; the whole test
     # suite once (it includes every golden target, so `check-goldens` is not a
     # separate step). Run before every commit/task.
     task-affected-tests) run_task_affected ;;
-    # The per-task inner loop (`/issue` step 8): `task` with only the tests the
+    # The per-task inner loop: `task` with only the tests the
     # change can reach. The whole suite still runs in `task` and `all`.
     task-affected)
         rc=0
-        for s in fmt clippy-dev gen-syntax locale gate-env task-affected-tests; do
+        for s in fmt clippy-dev gen-syntax locale gate-env gate-inert task-affected-tests; do
             echo "=== ci-steps: $s ==="
             if ! build_step "$0" "$s"; then
                 echo "ci-steps: FAILED at '$s'" >&2
@@ -734,7 +719,7 @@ case "$step" in
     task)
         rc=0
         tree_before="$(clean_tree_id)" || tree_before=""
-        for s in fmt clippy-dev gen-syntax locale gate-env test; do
+        for s in fmt clippy-dev gen-syntax locale gate-env gate-inert test; do
             echo "=== ci-steps: $s ==="
             if ! build_step "$0" "$s"; then
                 echo "ci-steps: FAILED at '$s'" >&2
@@ -744,7 +729,7 @@ case "$step" in
         if [[ "$rc" -eq 0 && -n "$tree_before" ]]; then record_gate_pass task "$tree_before"; fi
         exit "$rc"
         ;;
-    # What CI runs, plus `agentflow` (see `run_agentflow`). Part of the branch gate (with `scripts/cdo-gate`),
+    # The same steps as CI (ci.yml). Part of the branch gate (with `scripts/cdo-gate`),
     # run once before a merge, not on every task.
     #
     # ⟨2026-10-20⟩ `build` (optimized: `$GATE_PROFILE`, see `run_build`) runs in the
@@ -760,7 +745,7 @@ case "$step" in
     # suspend; a re-run shows a real failure again); perf-bounds decides its own
     # VOID (exit 66, pass or fail). Exit 1 when any step really failed (it must not
     # hide behind a VOID), else 66 when a step was VOID, ending with the one line
-    # `ci-steps: VOID at '<step>'` (land and agentflow match it, anchored).
+    # `ci-steps: VOID at '<step>'` (land matches it, anchored).
     all)
         rc=0 void_steps=()
         # all_step <step> <window token> <its exit>: FAILED, VOID or nothing.
@@ -782,7 +767,7 @@ case "$step" in
             fi
         }
         tree_before="$(clean_tree_id)" || tree_before=""
-        for s in fmt clippy gen-syntax locale agentflow; do
+        for s in fmt clippy gen-syntax locale gate-env gate-inert; do
             echo "=== ci-steps: $s ==="
             win="$(suspend_window_start)" src=0
             build_step "$0" "$s" || src=$?
@@ -828,7 +813,7 @@ case "$step" in
         exit "$rc"
         ;;
     *)
-        echo "usage: scripts/ci-steps <fmt|clippy|clippy-dev|gen-syntax|locale|test|build|perf-bounds|agentflow|gate-env|task|task-affected|all>" >&2
+        echo "usage: scripts/ci-steps <fmt|clippy|clippy-dev|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|all>" >&2
         exit 2
         ;;
 esac

@@ -387,6 +387,10 @@ fn plain_modes_never_open_the_log() {
 /// `CDO_SLEEP_LOG` is a declared test hook (TLS-113): a real landing refuses to
 /// start with it set (`land_refuses_...` covers the refusal for every name the
 /// declaration lists), so a fake log can never decide a real gate.
+///
+/// Proof (2026-12-04, with Edit): `gate-env --test-hooks` printing nothing ->
+/// red here, and `land_refuses_and_leaves_nothing_behind` red (land: "cannot
+/// read the gate scripts' declared test hooks"); restored -> both passed.
 #[test]
 fn the_log_hook_is_a_declared_test_hook() {
     let src = std::fs::read_to_string(HS).unwrap();
@@ -397,9 +401,8 @@ fn the_log_hook_is_a_declared_test_hook() {
     );
     let out = crate::clean_env::command("python3")
         .args([
-            "-c",
-            "import sys; sys.path.insert(0, sys.argv[1]); from agentflow.supervise import declared_test_hooks; print(*declared_test_hooks())",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts"),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/gate-env"),
+            "--test-hooks",
         ])
         .output()
         .unwrap();
