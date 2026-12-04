@@ -47,6 +47,92 @@ impl Repo {
             .map(|l| l.replace(root, ""))
             .collect()
     }
+    /// ⟨TLS-228⟩ The shared grammar clone (`TREE_SITTER_AL_PATH`).
+    fn grammar(&self) -> PathBuf {
+        self.root.join("grammar")
+    }
+    /// ⟨TLS-228⟩ land's own grammar checkout (`LAND_GRAMMAR`).
+    fn land_grammar(&self) -> PathBuf {
+        self.root.join("land-grammar")
+    }
+    /// ⟨TLS-228⟩ The stub gh's folder (its answers and `calls`).
+    fn gh_dir(&self) -> PathBuf {
+        self.root.join("gh")
+    }
+    /// The stub gh's calls, in order.
+    fn gh_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.gh_dir().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+    /// The branches origin has.
+    fn remote_branches(&self) -> Vec<String> {
+        self.git(
+            &self.root.join("origin.git"),
+            &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+        )
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+    /// The environment of a `--gh-ci` run: the stub gh first on PATH, short
+    /// waits, and `extra`.
+    fn gh_env(&self, extra: &[(&str, &str)]) -> Vec<(String, String)> {
+        let path = format!(
+            "{}:{}",
+            self.root.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut env: Vec<(String, String)> = [
+            ("PATH", path.as_str()),
+            ("STUB_GH_DIR", self.gh_dir().to_str().unwrap()),
+            ("STUB_GATE", self.gate.to_str().unwrap()),
+            ("LAND_GH_POLL_S", "1"),
+            ("LAND_GH_TIMEOUT_S", "60"),
+            ("LAND_GH_ERR_S", "10"),
+            ("LAND_CDO_STOP_S", "3"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        env
+    }
+    /// `land --gh-ci <args>` with the stub gh answering `list` (`run list`'s
+    /// JSON) and `views` (`run view`'s answers, in order).
+    fn gh_land(
+        &self,
+        args: &[&str],
+        list: &str,
+        views: &[&str],
+        extra: &[(&str, &str)],
+    ) -> (Option<i32>, String) {
+        self.gh_answers(list, views);
+        let env = self.gh_env(extra);
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let mut all = vec!["--gh-ci"];
+        all.extend_from_slice(args);
+        self.land(&all, &env)
+    }
+    fn gh_answers(&self, list: &str, views: &[&str]) {
+        let d = self.gh_dir();
+        for f in ["calls", "dispatched", "errors", "title"] {
+            let _ = std::fs::remove_file(d.join(f));
+        }
+        std::fs::write(d.join("list"), list).unwrap();
+        std::fs::write(d.join("views"), views.join("\n") + "\n").unwrap();
+    }
+    /// The one run folder's `verdict`.
+    fn verdict(&self) -> String {
+        let run = std::fs::read_dir(self.root.join("logs"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .max()
+            .unwrap();
+        std::fs::read_to_string(run.join("verdict")).unwrap()
+    }
     fn reset_calls(&self) {
         let _ = std::fs::remove_file(self.root.join("calls"));
     }
@@ -117,6 +203,9 @@ impl Repo {
             .env("CDO_SLOT_POLL_S", "1")
             .env("CLAUDE_CODE_SESSION_ID", "land-test")
             .env("CDO_WS", self.root.join("cdo-ws"))
+            // ⟨TLS-228⟩ A shared grammar clone of its own, and land's checkout.
+            .env("TREE_SITTER_AL_PATH", self.grammar())
+            .env("LAND_GRAMMAR", self.land_grammar())
             .env("STUB_LOG", self.root.join("calls"));
         for (k, v) in env {
             cmd.env(k, v);
@@ -175,6 +264,17 @@ fn repo() -> Repo {
     let gate = root.join("gate");
     std::fs::create_dir_all(main.join("scripts")).unwrap();
     std::fs::create_dir_all(root.join("cdo-ws")).unwrap();
+    // ⟨TLS-228⟩ A grammar clone with two commits (`v1`, then HEAD `v2`), each
+    // writing `src/parser.c`.
+    let grammar = root.join("grammar");
+    std::fs::create_dir_all(grammar.join("src")).unwrap();
+    git::run(&grammar, &["init", "-q", "-b", "main"]);
+    for v in ["v1", "v2"] {
+        std::fs::write(grammar.join("src/parser.c"), v).unwrap();
+        git::run(&grammar, &["add", "-A"]);
+        git::run(&grammar, &["commit", "-qm", v]);
+        git::run(&grammar, &["tag", v]);
+    }
     git::run(&main, &["init", "-q", "-b", "master"]);
     for (stub, var) in [
         ("ci-steps", "CI_STEPS"),
@@ -227,8 +327,61 @@ fn repo() -> Repo {
             "master",
         ],
     );
+    // ⟨TLS-228⟩ A bare origin, and the stub gh (`bin/gh`; only --gh-ci tests put
+    // `bin` on PATH).
+    let origin = r.root.join("origin.git");
+    git::run(&r.root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+    git::run(
+        &r.main,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    std::fs::create_dir_all(r.gh_dir()).unwrap();
+    let bin = r.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("gh"), GH_STUB).unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
     r
 }
+
+/// ⟨TLS-228⟩ The stub `gh`. It logs each call to `<STUB_GH_DIR>/calls` and
+/// answers from that folder: `auth status` exits STUB_GH_AUTH_RC; `workflow
+/// run` marks the dispatch and exits STUB_GH_DISPATCH_RC; `run list` prints
+/// `list` (`[]` before a dispatch or without one); `run view` prints the first
+/// line of `views` and drops it unless it is the last (which then repeats);
+/// `run cancel` exits 0 (or hangs, with STUB_GH_CANCEL_HANG). `@SHA@` in an answer is the gate worktree's HEAD (the
+/// landing commit), `@TITLE@` the run name ci.yml gives the dispatch (`land
+/// <land_id>`). While `errors` holds a number above 0, `run list` and `run
+/// view` count it down and fail.
+const GH_STUB: &str = r#"#!/bin/bash
+d=${STUB_GH_DIR:?}
+echo "gh $*" >> "$d/calls"
+sha() { git -C "$STUB_GATE" rev-parse HEAD; }
+fill() { sed -e "s/@SHA@/$(sha)/g" -e "s|@TITLE@|$(cat "$d/title" 2>/dev/null)|g"; }
+for a in "$@"; do
+    case "$a" in land_id=*) echo "land ${a#land_id=}" > "$d/title" ;; esac
+done
+err() {
+    [ -s "$d/errors" ] || return 1
+    n=$(<"$d/errors")
+    [ "$n" -gt 0 ] || return 1
+    echo $((n - 1)) > "$d/errors"
+    echo "stub: gh error $n" >&2
+}
+case "$1 $2" in
+    "auth status") exit "${STUB_GH_AUTH_RC:-0}" ;;
+    "workflow run") touch "$d/dispatched"; exit "${STUB_GH_DISPATCH_RC:-0}" ;;
+    "run list")
+        err && exit 1
+        if [ -e "$d/dispatched" ] && [ -f "$d/list" ]; then fill < "$d/list"; else echo '[]'; fi ;;
+    "run view")
+        err && exit 1
+        line=$(head -n 1 "$d/views")
+        [ "$(wc -l < "$d/views")" -le 1 ] || sed -i 1d "$d/views"
+        echo "$line" | fill ;;
+    "run cancel") [ -z "$STUB_GH_CANCEL_HANG" ] || exec sleep 60; exit 0 ;;
+    *) echo "stub gh: unknown call: $*" >&2; exit 9 ;;
+esac
+"#;
 
 /// ⟨TLS-149⟩ A red ci quotes perf-bounds' verdict line under land's, load and
 /// all: it holds no FAIL (`exit 101; UNDER LOAD: ...`), so the FAIL filter
@@ -426,7 +579,10 @@ fn land_gates_in_order_and_pushes_only_on_request() {
         .lines()
         .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" "))
         .collect();
-    assert_eq!(steps, ["merge 0", "ci 0", "mem-wait 0", "cdo 0"]);
+    assert_eq!(
+        steps,
+        ["merge 0", "ci-path local", "ci 0", "mem-wait 0", "cdo 0"]
+    );
 
     r.reset_calls();
     let (code, text) = r.land(
@@ -1352,21 +1508,9 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
 #[test]
 fn merge_and_push_lands_only_what_the_gates_saw() {
     let r = repo();
+    // origin (repo() makes it, empty) gets master.
     let origin = r.root.join("origin.git");
-    git::run(
-        &r.root,
-        &[
-            "clone",
-            "-q",
-            "--bare",
-            r.main.to_str().unwrap(),
-            origin.to_str().unwrap(),
-        ],
-    );
-    git::run(
-        &r.main,
-        &["remote", "add", "origin", origin.to_str().unwrap()],
-    );
+    git::run(&r.main, &["push", "-q", "origin", "master"]);
     git::run(&r.main, &["fetch", "-q", "origin"]);
     let tmp = r.root.join("tmp");
     std::fs::create_dir_all(&tmp).unwrap();
@@ -1695,5 +1839,988 @@ fn land_cmd_carries_no_keeper_hook() {
     assert!(
         set.is_empty(),
         "land's command carries the keeper hook: {set:?}"
+    );
+}
+
+/// ⟨TLS-228⟩ The stub gates log the grammar they would build: the path in
+/// `TREE_SITTER_AL_PATH` and that checkout's HEAD.
+const LOG_GRAMMAR: &str = "echo \"grammar $TREE_SITTER_AL_PATH $(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD)\" >> \"$STUB_LOG\"";
+
+/// The modification time of land's checkout of `src/parser.c`, in ns.
+fn parser_mtime(r: &Repo) -> u128 {
+    std::fs::metadata(r.land_grammar().join("src/parser.c"))
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}
+
+/// ⟨TLS-228, sol r2 #1⟩ The gates build land's OWN grammar checkout at the
+/// commit read from the shared clone at the check, so the shared clone moving
+/// during the gates (here: to `v1` while ci runs) never reaches them. A second
+/// landing on the same commit re-points the checkout without touching a file
+/// (a fixed path and no rewrite: al-syntax's build reruns on either).
+///
+/// Proof (2026-12-03): `export TREE_SITTER_AL_PATH="$land_grammar"` changed to
+/// the shared clone -> red (cdo logged `/grammar` at v1); the re-point branch
+/// made unreachable (always a remake) -> red (the second land made the
+/// checkout again); each restored -> passed.
+#[test]
+fn land_gates_build_its_own_grammar_checkout() {
+    let r = repo();
+    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
+    let move_shared = format!(
+        "{LOG_GRAMMAR}; git -C '{}' checkout -q v1",
+        r.grammar().display()
+    );
+    let (code, text) = r.land(
+        &["tools/tls-58-x"],
+        &[
+            ("STUB_CI_STEPS_HOOK", &move_shared),
+            ("STUB_CDO_GATE_HOOK", LOG_GRAMMAR),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("made land's grammar checkout"), "{text}");
+    let seen = format!("grammar /land-grammar {v2}");
+    assert_eq!(
+        r.calls(),
+        [
+            "ci-steps all",
+            seen.as_str(),
+            "cdo-gate /cdo-ws",
+            seen.as_str()
+        ]
+    );
+
+    // The shared clone back on v2: the next landing re-points, touching nothing.
+    git::run(&r.grammar(), &["checkout", "-q", "v2"]);
+    let before = parser_mtime(&r);
+    r.reset_calls();
+    let (code, text) = r.land(&["tools/tls-59-x"], &[("STUB_CDO_GATE_HOOK", LOG_GRAMMAR)]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("made land's grammar checkout"), "{text}");
+    assert_eq!(
+        r.calls(),
+        ["ci-steps all", "cdo-gate /cdo-ws", seen.as_str()]
+    );
+    assert_eq!(
+        parser_mtime(&r),
+        before,
+        "a re-point to the same commit rewrote a file"
+    );
+}
+
+/// ⟨TLS-228, Fable r3⟩ A replaced shared clone (TREE_SITTER_AL_PATH names a
+/// new clone; the old one is still a repository) leaves land's checkout a
+/// worktree of the OLD one: land remakes it from the new clone. A folder there that was never a git
+/// worktree is not land's to delete: refused, left as it is.
+///
+/// Proof (2026-12-03): the common-dir comparison dropped -> red (no remake).
+/// The first version moved the old clone aside, which broke the worktree link
+/// so the toplevel check remade it anyway: that break came back GREEN, and the
+/// test now keeps the old clone in place. Restored -> passed.
+#[test]
+fn land_remakes_its_grammar_checkout_for_a_replaced_clone() {
+    let r = repo();
+    let (code, text) = r.land(&["tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    // The old clone stays where it was (its worktree link still works), so
+    // only the common-dir comparison sees that the checkout is not the new
+    // clone's.
+    let new = r.root.join("grammar-new");
+    git::run(
+        &r.root,
+        &[
+            "clone",
+            "-q",
+            r.grammar().to_str().unwrap(),
+            new.to_str().unwrap(),
+        ],
+    );
+    let (code, text) = r.land(
+        &["tools/tls-59-x"],
+        &[("TREE_SITTER_AL_PATH", new.to_str().unwrap())],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("made land's grammar checkout"), "{text}");
+    let common = |d: &Path| {
+        r.git(
+            d,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+    };
+    assert_eq!(common(&r.land_grammar()), common(&new));
+
+    // Not a git worktree: refused before any merge, the folder untouched.
+    std::fs::remove_dir_all(r.land_grammar()).unwrap();
+    std::fs::create_dir_all(r.land_grammar()).unwrap();
+    std::fs::write(r.land_grammar().join("keep"), "mine").unwrap();
+    r.branch("tools/tls-61-x", &[("f61.txt", b"61")]);
+    let (code, text) = r.land(&["tools/tls-61-x"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("exists and is no git worktree"), "{text}");
+    assert!(r.land_grammar().join("keep").exists());
+    assert_eq!(
+        r.landing_branches(),
+        ["landing/tls58", "landing/tls59"],
+        "{text}"
+    );
+}
+
+/// ⟨TLS-228, Fable r3 P2⟩ A dry run takes no lock, so it reads the shared clone
+/// only: it never re-points land's checkout (that would switch the grammar
+/// under a real landing's build). A shared clone with uncommitted changes is
+/// refused before anything is merged.
+///
+/// Proof (2026-12-03): the dry run let into the re-point (its `!dry_run` guard
+/// replaced by `true`) -> red (the checkout moved); restored -> passed.
+#[test]
+fn land_dry_run_reads_the_shared_grammar_only() {
+    let r = repo();
+    let (code, text) = r.land(&["tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
+    let before = parser_mtime(&r);
+    git::run(&r.grammar(), &["checkout", "-q", "v1"]);
+    let v1 = r.git(&r.grammar(), &["rev-parse", "v1"]);
+    let (code, text) = r.land(&["--dry-run", "tools/tls-59-x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(&format!("grammar {}", &v1[..8])), "{text}");
+    assert_eq!(r.git(&r.land_grammar(), &["rev-parse", "HEAD"]), v2);
+    assert_eq!(parser_mtime(&r), before);
+
+    std::fs::write(r.grammar().join("src/parser.c"), "edited").unwrap();
+    let (code, text) = r.land(&["tools/tls-59-x"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("has uncommitted changes"), "{text}");
+    assert_eq!(r.landing_branches(), ["landing/tls58"]);
+}
+
+/// ⟨TLS-228, Fable P2-3⟩ One land at a time, by the land lock (the CDO slot is
+/// not held for a whole landing on every path): a land that finds it held waits,
+/// and gives up after LAND_SLOT_TIMEOUT_S having changed nothing; once it is
+/// free, the land runs. A dry run takes no lock.
+///
+/// Proof (2026-12-03): the `flock -n 9` check replaced by `false` (no lock
+/// taken) -> red (the first land ran); restored -> passed.
+#[test]
+fn land_waits_for_the_land_lock() {
+    struct Owned(std::process::Child);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let r = repo();
+    let lock = r.main.join(".git/land.lock");
+    let mut cmd = std::process::Command::new("flock");
+    // -o: sleep does not inherit the lock, so killing flock frees it.
+    cmd.arg("-o").arg(&lock).args(["sleep", "600"]);
+    let holder = Owned(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    // Until the holder has the lock: a `flock -n` of our own fails.
+    let held = || {
+        !std::process::Command::new("flock")
+            .args(["-n"])
+            .arg(&lock)
+            .arg("true")
+            .status()
+            .unwrap()
+            .success()
+    };
+    let t0 = std::time::Instant::now();
+    while !held() {
+        assert!(
+            t0.elapsed().as_secs() < 30,
+            "the holder never took the lock"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (code, text) = r.land(&["--dry-run", "tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(0), "a dry run takes no lock: {text}");
+    let (code, text) = r.land(&["tools/tls-58-x"], &[("LAND_SLOT_TIMEOUT_S", "1")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("another land holds"), "{text}");
+    assert!(text.contains("the land lock"), "{text}");
+    assert!(
+        r.calls().is_empty() && r.landing_branches().is_empty(),
+        "{text}"
+    );
+    // The GitHub path waits on the same lock (Fable P2-3: both orders).
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        GH_LIST,
+        &[GH_GREEN],
+        &[("LAND_SLOT_TIMEOUT_S", "1")],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("the land lock"), "{text}");
+    assert!(r.gh_calls().iter().all(|c| !c.contains("workflow run")));
+    drop(holder);
+    let (code, text) = r.land(&["tools/tls-58-x"], &[("LAND_SLOT_TIMEOUT_S", "5")]);
+    assert_eq!(code, Some(0), "{text}");
+}
+
+// ---- TLS-228: the GitHub path --------------------------------------------
+
+/// One dispatched run, id 7, this landing's, for the landing commit.
+const GH_LIST: &str = r#"[{"databaseId":7,"headSha":"@SHA@","displayTitle":"@TITLE@"}]"#;
+const GH_PENDING: &str = r#"{"headSha":"@SHA@","displayTitle":"@TITLE@","status":"in_progress","conclusion":"","url":"https://gh/7","attempt":1,"jobs":[]}"#;
+const GH_GREEN: &str = r#"{"headSha":"@SHA@","displayTitle":"@TITLE@","status":"completed","conclusion":"success","url":"https://gh/7","attempt":1,"jobs":[{"name":"test","conclusion":"success"},{"name":"release","conclusion":"success"}]}"#;
+const GH_RED: &str = r#"{"headSha":"@SHA@","displayTitle":"@TITLE@","status":"completed","conclusion":"failure","url":"https://gh/7","attempt":2,"jobs":[{"name":"test","conclusion":"failure"},{"name":"release","conclusion":"success"}]}"#;
+const GH_CANCELLED: &str = r#"{"headSha":"@SHA@","displayTitle":"@TITLE@","status":"completed","conclusion":"cancelled","url":"https://gh/7","attempt":1,"jobs":[{"name":"test","conclusion":"cancelled"},{"name":"release","conclusion":"cancelled"}]}"#;
+const GH_NO_RELEASE: &str = r#"{"headSha":"@SHA@","displayTitle":"@TITLE@","status":"completed","conclusion":"success","url":"https://gh/7","attempt":1,"jobs":[{"name":"test","conclusion":"success"}]}"#;
+
+/// The flow-timings lines of phase `phase`, event `end`.
+fn flow_ends(r: &Repo, phase: &str) -> Vec<String> {
+    std::fs::read_to_string(r.root.join("flow.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| {
+            l.contains(&format!("\"phase\":\"{phase}\"")) && l.contains("\"event\":\"end\"")
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// ⟨TLS-228⟩ The GitHub path, green: land pushes landing/<name>, dispatches
+/// ci.yml on it with the grammar commit, runs agentflow and cdo-gate here, and
+/// lands only once the run for exactly the landing commit passed. The verdict
+/// names the path and the run; a gate-passed record `gh-ci` is written for the
+/// landing tree (merge-and-push then skips its task gate); the pushed branch is
+/// deleted after the push to master. cdo-gate starts while the run is still
+/// going (owner, 2026-12-03: side by side).
+///
+/// Proof (2026-12-03): the record's `printf` skipped -> red (no record);
+/// cdo-gate started only once GitHub is green -> red (`left 1`: the run's queue
+/// was down to its last answer); each restored -> passed.
+#[test]
+fn land_gh_ci_green_pushes_dispatches_and_lands() {
+    let r = repo();
+    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
+    let mut views = vec![GH_PENDING; 6];
+    views.push(GH_GREEN);
+    // cdo-gate logs how many run answers are left when it starts.
+    let hook = format!(
+        "echo \"left $(wc -l < '{}')\" >> \"$STUB_LOG\"",
+        r.gh_dir().join("views").display()
+    );
+    // merge-and-push logs the grammar its detached warm-up is to build with.
+    let warm = "echo \"warm $MERGE_WARM_GRAMMAR\" >> \"$STUB_LOG\"";
+    let (code, text) = r.gh_land(
+        &["--push", "tools/tls-58-x"],
+        GH_LIST,
+        &views,
+        &[
+            ("STUB_CDO_GATE_HOOK", &hook),
+            ("STUB_MERGE_AND_PUSH_HOOK", warm),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let calls = r.calls();
+    assert_eq!(calls[0], "ci-steps agentflow", "{calls:?}");
+    assert_eq!(calls[1], "cdo-gate /cdo-ws", "{calls:?}");
+    let left: usize = calls[2].strip_prefix("left ").unwrap().parse().unwrap();
+    assert!(
+        left > 1,
+        "cdo-gate started only after GitHub finished: {calls:?}"
+    );
+    // sol code r1: the warm-up outlives the land lock, so it gets the shared
+    // clone, never land's own checkout.
+    assert_eq!(
+        calls[3..],
+        // calls() shows paths relative to the test's root.
+        ["merge-and-push landing/tls58", "warm /grammar"]
+    );
+    let dispatch =
+        format!("gh workflow run ci.yml --ref landing/tls58 -f grammar_ref={v2} -f land_id=");
+    assert!(
+        r.gh_calls().iter().any(|c| c.starts_with(&dispatch)),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert!(
+        r.verdict()
+            .contains("\nci-path github run=7 attempt=1 url=https://gh/7\n"),
+        "{}",
+        r.verdict()
+    );
+    assert!(
+        text.contains("land: PASS: landing/tls58 landed on master; ci: GitHub run 7 attempt 1"),
+        "{text}"
+    );
+    let tree = r.git(&r.gate, &["rev-parse", "HEAD^{tree}"]);
+    let record = std::fs::read_to_string(r.main.join(".git/gate-passed").join(&tree)).unwrap();
+    assert!(
+        record.starts_with("gh-ci ") && record.contains(" run=7 attempt=1 "),
+        "{record}"
+    );
+    assert!(text.contains("deleted the remote landing/tls58"), "{text}");
+    assert!(r.remote_branches().is_empty(), "{:?}", r.remote_branches());
+    // The CPU seconds of the timed steps (4th column; `-` only without GNU time).
+    if Path::new("/usr/bin/time").exists() {
+        for step in ["agentflow", "cdo"] {
+            let row = r
+                .verdict()
+                .lines()
+                .find(|l| l.starts_with(&format!("{step} 0 ")))
+                .map(str::to_string);
+            let cpu = row
+                .as_deref()
+                .and_then(|l| l.split(' ').nth(3))
+                .unwrap_or("");
+            assert!(cpu.parse::<f64>().is_ok(), "{step}: {row:?}");
+        }
+    }
+}
+
+/// ⟨TLS-228⟩ A red or cancelled run stops the landing, and every stop after
+/// cdo-gate started stops it (TERM, its own trap ran), cancels the run, and
+/// deletes the pushed branch; nothing reaches merge-and-push. cdo-gate's
+/// flow-timings line has its own rc (143) and why (`stopped`), so an average of
+/// cdo times skips it.
+///
+/// Proof (2026-12-03): gh_judge accepting any completed conclusion -> red;
+/// the stopped cdo's mark written with rc 0 -> red; each restored -> passed.
+#[test]
+fn land_gh_ci_red_or_cancelled_stops_everything() {
+    let term_hook = "trap 'echo cdo-got-TERM >> \"$STUB_LOG\"; exit 143' TERM; sleep 60 & wait";
+    for (last, why, attempt) in [(GH_RED, "failure", 2), (GH_CANCELLED, "cancelled", 1)] {
+        let r = repo();
+        let (code, text) = r.gh_land(
+            &["--push", "tools/tls-58-x"],
+            GH_LIST,
+            &[GH_PENDING, GH_PENDING, GH_PENDING, GH_PENDING, last],
+            &[("STUB_CDO_GATE_HOOK", term_hook)],
+        );
+        assert_eq!(code, Some(1), "{text}");
+        assert!(
+            text.contains(&format!(
+                "FAIL at gh-ci: run 7 attempt {attempt}: {why} (https://gh/7)"
+            )),
+            "{text}"
+        );
+        assert_eq!(
+            r.calls(),
+            ["ci-steps agentflow", "cdo-gate /cdo-ws", "cdo-got-TERM"]
+        );
+        assert!(
+            r.gh_calls().contains(&"gh run cancel 7".to_string()),
+            "{:?}",
+            r.gh_calls()
+        );
+        assert!(r.remote_branches().is_empty(), "{:?}", r.remote_branches());
+        let ends = flow_ends(&r, "cdo");
+        assert!(
+            ends.len() == 1
+                && ends[0].contains("\"rc\":143")
+                && ends[0].contains("\"stopped\":\"gh-ci\""),
+            "{ends:?}"
+        );
+    }
+}
+
+/// ⟨TLS-228⟩ A red cdo-gate while GitHub still runs: the run is cancelled.
+///
+/// Proof (2026-12-03): gh_cancel's call dropped from the cleanup -> red;
+/// restored -> passed.
+#[test]
+fn land_gh_ci_red_cdo_cancels_the_run() {
+    let r = repo();
+    let (code, text) = r.gh_land(
+        &["--push", "tools/tls-58-x"],
+        GH_LIST,
+        &[GH_PENDING],
+        &[("STUB_CDO_GATE_RC", "1")],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAIL at cdo: cdo-gate failed"), "{text}");
+    assert!(
+        r.gh_calls().contains(&"gh run cancel 7".to_string()),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert!(text.contains("cancelled GitHub run 7"), "{text}");
+    assert!(r.remote_branches().is_empty());
+}
+
+/// ⟨TLS-228, Fable code r2⟩ A gh call that hangs during the cleanup is stopped:
+/// the cleanup ignores TERM and its children inherit that, so timeout's TERM
+/// cannot end it; its KILL 5 s later does. The cleanup then goes on (the
+/// branch is deleted) and land exits long before the hung call would.
+///
+/// Proof (2026-12-04): `-k 5` dropped from GH -> red (land waited out the
+/// stub's 60 s: 64 s); restored -> passed.
+#[test]
+fn land_gh_ci_cleanup_kills_a_hung_gh_call() {
+    let r = repo();
+    let t0 = std::time::Instant::now();
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        GH_LIST,
+        &[GH_PENDING],
+        &[
+            ("STUB_CDO_GATE_RC", "1"),
+            ("STUB_GH_CANCEL_HANG", "1"),
+            // Long enough for the push of landing/* on a busy host.
+            ("LAND_GH_CALL_S", "5"),
+        ],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        t0.elapsed().as_secs() < 40,
+        "land waited for the hung gh: {text}"
+    );
+    assert!(text.contains("could not cancel GitHub run 7"), "{text}");
+    assert!(r.remote_branches().is_empty(), "{text}");
+}
+
+/// ⟨TLS-228, Fable P2-1⟩ Green is the jobs land relies on, by name: a
+/// successful run without `release` (a renamed or dropped job) stops it.
+///
+/// Proof (2026-12-03): the two by-name checks dropped from gh_judge -> red;
+/// restored -> passed.
+#[test]
+fn land_gh_ci_needs_jobs_test_and_release() {
+    let r = repo();
+    let (code, text) = r.gh_land(&["tools/tls-58-x"], GH_LIST, &[GH_NO_RELEASE], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("it has no job release"), "{text}");
+}
+
+/// ⟨TLS-228, Fable P2-1⟩ A dispatch runs the branch's own ci.yml, so a landing
+/// that changes it is refused on the GitHub path (the dry run predicts it),
+/// before anything is pushed or dispatched.
+///
+/// Proof (2026-12-03): the after-merge `git diff --quiet ... ci.yml` check
+/// replaced by `true` -> red; restored -> passed.
+#[test]
+fn land_gh_ci_refuses_a_landing_that_changes_ci_yml() {
+    let r = repo();
+    r.branch(
+        "tools/tls-62-ci",
+        &[(".github/workflows/ci.yml", b"name: x\n")],
+    );
+    let (code, text) = r.gh_land(&["--dry-run", "tools/tls-62-ci"], GH_LIST, &[GH_GREEN], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("REFUSE (--gh-ci): the landing changes .github/workflows/ci.yml"),
+        "{text}"
+    );
+    let (code, text) = r.gh_land(&["tools/tls-62-ci"], GH_LIST, &[GH_GREEN], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAIL at ci-yml"), "{text}");
+    assert!(
+        r.gh_calls().iter().all(|c| !c.contains("workflow run")),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert!(r.remote_branches().is_empty());
+}
+
+/// ⟨TLS-228⟩ Only a run for exactly the landing commit counts: a run for
+/// another commit is never judged, and with no run for ours the landing stops
+/// at the deadline, naming what it saw.
+///
+/// Proof (2026-12-03): the headSha filter in gh_find dropped (every run kept)
+/// -> red (run 8 was judged and passed); restored -> passed. Re-run
+/// 2026-12-04 after code r1 (the run name joined the filter; only the sha part
+/// dropped): red; restored -> passed.
+#[test]
+fn land_gh_ci_judges_only_the_landing_commit() {
+    let r = repo();
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        r#"[{"databaseId":8,"headSha":"0123456789abcdef","displayTitle":"@TITLE@"}]"#,
+        &[GH_GREEN],
+        &[("LAND_GH_TIMEOUT_S", "3")],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("no run \"land "), "{text}");
+    assert!(text.contains("(seen: 8 for 01234567 \"land "), "{text}");
+}
+
+/// ⟨TLS-228, sol code r1⟩ Only this landing's run counts: a run someone else
+/// dispatched for the same commit (another grammar, say; ci.yml names it after
+/// ITS land_id, or not at all) is neither judged nor cancelled, even when it
+/// is listed first.
+///
+/// Proof (2026-12-04): the run-name filter dropped from gh_find -> red (two
+/// runs for the commit stopped the landing); restored -> passed.
+#[test]
+fn land_gh_ci_ignores_a_run_it_did_not_dispatch() {
+    let r = repo();
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        r#"[{"databaseId":9,"headSha":"@SHA@","displayTitle":"land someone-else"},{"databaseId":7,"headSha":"@SHA@","displayTitle":"@TITLE@"}]"#,
+        &[GH_GREEN],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let gh = r.gh_calls();
+    assert!(gh.iter().any(|c| c.starts_with("gh run view 7 ")), "{gh:?}");
+    assert!(gh.iter().all(|c| !c.contains(" 9")), "{gh:?}");
+}
+
+/// ⟨TLS-228⟩ Two runs of this landing for its commit (a duplicate dispatch):
+/// neither is judged, the landing stops, and both are cancelled.
+///
+/// Proof (2026-12-03): the `n <= 1` check dropped (the first id taken) -> red;
+/// restored -> passed.
+#[test]
+fn land_gh_ci_two_runs_for_one_commit_stop_it() {
+    let r = repo();
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        r#"[{"databaseId":7,"headSha":"@SHA@","displayTitle":"@TITLE@"},{"databaseId":9,"headSha":"@SHA@","displayTitle":"@TITLE@"}]"#,
+        &[GH_GREEN],
+        &[],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("2 runs \"land "), "{text}");
+    for id in ["7", "9"] {
+        assert!(
+            r.gh_calls().contains(&format!("gh run cancel {id}")),
+            "{:?}",
+            r.gh_calls()
+        );
+    }
+}
+
+/// ⟨TLS-228, Fable P3-2⟩ The deadline gets one more read: a run that went
+/// green while land could not look (here: agentflow outlasts the whole
+/// deadline, as a host suspend would) still lands.
+///
+/// Proof (2026-12-03): the stop at the deadline taken before that read ->
+/// red; restored -> passed.
+#[test]
+fn land_gh_ci_reads_once_more_past_the_deadline() {
+    let r = repo();
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        GH_LIST,
+        &[GH_GREEN],
+        &[
+            ("LAND_GH_TIMEOUT_S", "1"),
+            ("STUB_CI_STEPS_HOOK", "sleep 3"),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}");
+}
+
+/// ⟨TLS-228, Fable P3⟩ gh failing stops the landing only after it failed on
+/// every call for LAND_GH_ERR_S of awake time; one answer resets it.
+///
+/// Proof (2026-12-03): a stop on the first error -> red (the short spell
+/// stopped it); restored -> passed.
+#[test]
+fn land_gh_ci_survives_a_short_spell_of_gh_errors() {
+    let r = repo();
+    r.gh_answers(GH_LIST, &[GH_GREEN]);
+    std::fs::write(r.gh_dir().join("errors"), "3").unwrap();
+    let env = r.gh_env(&[]);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut args = vec!["--gh-ci", "tools/tls-58-x"];
+    let (code, text) = r.land(&args, &env);
+    assert_eq!(code, Some(0), "3 errors in 10 s allowed: {text}");
+
+    r.gh_answers(GH_LIST, &[GH_GREEN]);
+    std::fs::write(r.gh_dir().join("errors"), "99").unwrap();
+    let env = r.gh_env(&[("LAND_GH_ERR_S", "2")]);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    args[1] = "tools/tls-59-x";
+    let (code, text) = r.land(&args, &env);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAIL at gh-ci: gh failed for"), "{text}");
+}
+
+/// ⟨TLS-228, sol r2 #3⟩ A failed dispatch can still have made a run (GitHub
+/// made it, gh reported an error): the stop looks it up by the landing commit
+/// and cancels it. An agentflow failure stops before the slot and cancels the
+/// run too, or says none was found yet.
+///
+/// Proof (2026-12-03): dispatch_called set only after a successful dispatch
+/// -> red (no cancel); gh_cancel's lookup dropped -> red; each restored ->
+/// passed.
+#[test]
+fn land_gh_ci_failed_dispatch_or_agentflow_cancels_the_run() {
+    let r = repo();
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        GH_LIST,
+        &[GH_GREEN],
+        &[("STUB_GH_DISPATCH_RC", "1")],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAIL at dispatch"), "{text}");
+    assert!(
+        r.gh_calls().contains(&"gh run cancel 7".to_string()),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert!(r.calls().is_empty(), "{:?}", r.calls());
+
+    let (code, text) = r.gh_land(
+        &["tools/tls-59-x"],
+        GH_LIST,
+        &[GH_GREEN],
+        &[("STUB_CI_STEPS_RC", "1")],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAIL at agentflow"), "{text}");
+    assert!(text.contains("cancelled GitHub run 7"), "{text}");
+    let r = repo();
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        "[]",
+        &[GH_GREEN],
+        &[("STUB_CI_STEPS_RC", "1")],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("no GitHub run found to cancel"), "{text}");
+    assert!(r.remote_branches().is_empty(), "{:?}", r.remote_branches());
+}
+
+/// ⟨TLS-228⟩ What the GitHub path needs is checked before anything is merged:
+/// gh logged in (the refusal names the local path). A landing name origin
+/// already has (a failed landing's kept branch) is taken like a local one.
+///
+/// Proof (2026-12-03): the `gh auth status` check dropped -> red; `taken`
+/// asking local refs only -> red (land took the name origin has); each
+/// restored -> passed.
+#[test]
+fn land_gh_ci_checks_gh_and_origin_first() {
+    let r = repo();
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        GH_LIST,
+        &[GH_GREEN],
+        &[("STUB_GH_AUTH_RC", "1")],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("gh is not logged in") && text.contains("without --gh-ci"),
+        "{text}"
+    );
+    assert!(r.landing_branches().is_empty());
+
+    git::run(
+        &r.main,
+        &["push", "-q", "origin", "master:refs/heads/landing/tls58"],
+    );
+    let (code, text) = r.gh_land(&["tools/tls-58-x"], GH_LIST, &[GH_GREEN], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("landing branch: landing/tls58-2"), "{text}");
+    // A pass without --push keeps the branch it pushed.
+    assert_eq!(r.remote_branches(), ["landing/tls58", "landing/tls58-2"]);
+}
+
+/// ⟨TLS-228⟩ The slot: free while land pushes, dispatches and runs agentflow
+/// (a lane's CDO run is not held up by GitHub), held when cdo-gate runs.
+///
+/// Proof (2026-12-03): the GitHub path taking the slot at the check -> red;
+/// restored -> passed.
+#[test]
+fn land_gh_ci_takes_the_slot_only_for_cdo() {
+    let r = repo();
+    let status = format!(
+        "CDO_SLOT_DIR='{}' bash '{}/scripts/cdo-slot' status >> \"$STUB_LOG\" 2>&1",
+        r.root.join("slot").display(),
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        GH_LIST,
+        &[GH_PENDING, GH_GREEN],
+        &[
+            ("STUB_CI_STEPS_HOOK", &status),
+            ("STUB_CDO_GATE_HOOK", &status),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let calls = r.calls();
+    assert_eq!(calls[0], "ci-steps agentflow");
+    assert_eq!(calls[1], "free", "{calls:?}");
+    assert_eq!(calls[2], "cdo-gate /cdo-ws");
+    assert!(calls[3].starts_with("held by land"), "{calls:?}");
+}
+
+/// ⟨TLS-228⟩ The remote branch: kept when someone moved it (the lease refuses
+/// the delete; the landing still passes, master is pushed).
+///
+/// Proof (2026-12-03): the lease dropped from the delete -> red (it was
+/// deleted); restored -> passed.
+#[test]
+fn land_gh_ci_deletes_only_the_branch_it_pushed() {
+    let r = repo();
+    let mv = format!(
+        "git -C '{}' push -q --force origin master:refs/heads/landing/tls58",
+        r.main.display()
+    );
+    let (code, text) = r.gh_land(
+        &["--push", "tools/tls-58-x"],
+        GH_LIST,
+        &[GH_GREEN],
+        &[("STUB_CDO_GATE_HOOK", &mv)],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("remote landing/tls58 kept"), "{text}");
+    assert_eq!(r.remote_branches(), ["landing/tls58"]);
+}
+
+/// A `--gh-ci` land started in the background (output to `<root>/out`).
+fn spawn_gh_land(r: &Repo, args: &[&str], extra: &[(&str, &str)]) -> std::process::Child {
+    let env = r.gh_env(extra);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut all = vec!["--gh-ci"];
+    all.extend_from_slice(args);
+    let out = std::fs::File::create(r.root.join("out")).unwrap();
+    r.land_cmd(Path::new(LAND), &all, &env)
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap()
+}
+
+/// Waits (at most 60 s) until `r.calls()` holds `what`.
+fn wait_for_call(r: &Repo, what: &str) {
+    let t0 = std::time::Instant::now();
+    while !r.calls().iter().any(|c| c == what) {
+        assert!(
+            t0.elapsed().as_secs() < 60,
+            "no call {what}: {:?}",
+            r.calls()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// ⟨TLS-228, Fable r2 P2-A, sol r3⟩ land's own death is a safe stop, from the
+/// push of landing/* on: TERM while agentflow runs cancels the run and deletes
+/// the pushed branch; TERM while cdo-gate runs stops cdo-gate (its TERM trap
+/// ran) before land exits, and the slot is free after.
+///
+/// Proof (2026-12-03): the traps installed at the slot step instead -> red
+/// (the agentflow case: land died of the TERM, nothing undone); the TERM trap
+/// dropped -> red (the same); each restored -> passed.
+#[test]
+fn land_gh_ci_term_to_land_cleans_up() {
+    let r = repo();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(
+        &r,
+        &["tools/tls-58-x"],
+        &[("STUB_CI_STEPS_HOOK", "sleep 30")],
+    );
+    wait_for_call(&r, "ci-steps agentflow");
+    // SAFETY: TERM to the land process this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(143), "{out}");
+    assert!(
+        r.gh_calls().contains(&"gh run cancel 7".to_string()),
+        "{out}"
+    );
+    assert!(r.remote_branches().is_empty(), "{out}");
+
+    r.reset_calls();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let hook = "trap 'echo cdo-got-TERM >> \"$STUB_LOG\"; exit 143' TERM; sleep 60 & wait";
+    let mut child = spawn_gh_land(&r, &["tools/tls-59-x"], &[("STUB_CDO_GATE_HOOK", hook)]);
+    wait_for_call(&r, "cdo-gate /cdo-ws");
+    // SAFETY: as above.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(143), "{out}");
+    assert!(r.calls().contains(&"cdo-got-TERM".to_string()), "{out}");
+    assert!(r.slot("x", &["status"]).1.contains("free"), "{out}");
+    let ends = flow_ends(&r, "cdo");
+    assert!(
+        ends.iter()
+            .any(|e| e.contains("\"stopped\":\"land got TERM\"")),
+        "{ends:?}"
+    );
+}
+
+/// ⟨TLS-228, Fable r2 P2-B⟩ Stopping cdo-gate waits for its whole process tree:
+/// a child that ignores TERM is KILLed after LAND_CDO_STOP_S, and land does not
+/// let the slot go (it does not exit) before that child is gone.
+///
+/// Proof (2026-12-03): stop_tree waiting for the leader's PID only -> red (no
+/// KILL: the TERM-proof child was left); restored -> passed.
+#[test]
+fn land_gh_ci_waits_for_cdo_gates_whole_tree() {
+    let r = repo();
+    let pidfile = r.root.join("child.pid");
+    let hook = format!(
+        "(trap '' TERM; exec sleep 77) & echo $! > '{}'; trap 'exit 143' TERM; wait",
+        pidfile.display()
+    );
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        GH_LIST,
+        &[GH_PENDING, GH_PENDING, GH_PENDING, GH_RED],
+        &[("STUB_CDO_GATE_HOOK", &hook), ("LAND_CDO_STOP_S", "2")],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("cdo-gate still runs 2 s after TERM: KILL"),
+        "{text}"
+    );
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Gone, or a zombie nobody reaped yet.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    assert!(
+        stat.is_empty() || stat.split(") ").nth(1).is_some_and(|s| s.starts_with('Z')),
+        "the TERM-proof child outlived land: {stat}"
+    );
+}
+
+/// ⟨TLS-228, sol r3⟩ A TERM that arrives while the push of landing/* runs:
+/// the push may have made the branch, so the cleanup tries the delete.
+///
+/// Proof (2026-12-03): push_called set after the push returns -> red (the
+/// branch stayed on origin); restored -> passed. (Also red with the traps
+/// installed at the slot step.)
+#[test]
+fn land_gh_ci_term_during_the_push_deletes_the_branch() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repo();
+    let hook = r.root.join("origin.git/hooks/pre-receive");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\ntouch \"$STUB_GH_DIR/pushing\"\nsleep 3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(&r, &["tools/tls-58-x"], &[]);
+    let t0 = std::time::Instant::now();
+    while !r.gh_dir().join("pushing").exists() {
+        assert!(t0.elapsed().as_secs() < 60, "the push never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // SAFETY: TERM to the land process this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(143), "{out}");
+    std::fs::remove_file(&hook).unwrap();
+    assert!(r.remote_branches().is_empty(), "{out}");
+}
+
+/// ⟨TLS-228, code r1 (Fable P2-1, sol)⟩ A second signal while land undoes is
+/// ignored: land still waits out cdo-gate's whole tree (a TERM-proof child is
+/// KILLed), cancels the run and deletes the branch, then exits 143.
+///
+/// Proof (2026-12-04): gh_cleanup's `trap '' HUP INT TERM` back to `trap -
+/// ...` (default) -> red (the second TERM killed land mid-cleanup); restored
+/// -> passed.
+#[test]
+fn land_gh_ci_ignores_a_second_signal_while_it_undoes() {
+    let r = repo();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let pidfile = r.root.join("child.pid");
+    let hook = format!(
+        "(trap '' TERM; exec sleep 77) & echo $! > '{}'; trap 'exit 143' TERM; wait",
+        pidfile.display()
+    );
+    let mut child = spawn_gh_land(
+        &r,
+        &["tools/tls-58-x"],
+        &[("STUB_CDO_GATE_HOOK", &hook), ("LAND_CDO_STOP_S", "3")],
+    );
+    wait_for_call(&r, "cdo-gate /cdo-ws");
+    // SAFETY: TERM to the land process this test started, twice.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(143), "{out}");
+    assert!(
+        out.contains("cdo-gate still runs 3 s after TERM: KILL"),
+        "{out}"
+    );
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    assert!(
+        stat.is_empty() || stat.split(") ").nth(1).is_some_and(|s| s.starts_with('Z')),
+        "the TERM-proof child outlived land: {stat}"
+    );
+    assert!(
+        r.gh_calls().contains(&"gh run cancel 7".to_string()),
+        "{out}"
+    );
+    assert!(r.remote_branches().is_empty(), "{out}");
+}
+
+/// ⟨TLS-228, sol code r1⟩ A push of landing/* that origin took but whose
+/// answer never came (here: origin's post-receive outlasts LAND_GH_CALL_S, so
+/// the push is stopped after the ref moved) fails the landing AND deletes the
+/// branch.
+///
+/// Proof (2026-12-04): `push_called=0` after a failed push restored -> red
+/// (the branch stayed on origin); restored -> passed.
+#[test]
+fn land_gh_ci_deletes_a_branch_a_failed_push_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repo();
+    // Only the first push waits (the cleanup's delete must not).
+    let hook = r.root.join("origin.git/hooks/post-receive");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nm=\"$STUB_GH_DIR/slow-once\"\n[ -e \"$m\" ] || { touch \"$m\"; sleep 6; }\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        GH_LIST,
+        &[GH_GREEN],
+        &[("LAND_GH_CALL_S", "2")],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAIL at push-landing"), "{text}");
+    assert!(r.remote_branches().is_empty(), "{text}");
+}
+
+/// ⟨TLS-228, code r1 (Fable P2-2, sol)⟩ The cleanup finds cdo-gate from the pid
+/// file its starter writes, not only from the variable land sets after the
+/// start: a signal between the two still stops it. The window is too short
+/// to hit from a test, so the proof takes the variable away.
+///
+/// Proof (2026-12-04): `cdo_sid=$(pid_from ...)` in the loop replaced by
+/// `cdo_sid=""` -> this test still passed (the cleanup read cdo.pid); then
+/// also the cleanup's read of cdo.pid dropped -> red (cdo-gate never got
+/// TERM); both restored -> passed.
+#[test]
+fn land_gh_ci_cleanup_finds_cdo_gate_by_its_pid_file() {
+    let r = repo();
+    let hook = "trap 'echo cdo-got-TERM >> \"$STUB_LOG\"; exit 143' TERM; sleep 60 & wait";
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        GH_LIST,
+        &[GH_PENDING, GH_PENDING, GH_PENDING, GH_RED],
+        &[("STUB_CDO_GATE_HOOK", hook)],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(
+        r.calls(),
+        ["ci-steps agentflow", "cdo-gate /cdo-ws", "cdo-got-TERM"],
+        "{text}"
     );
 }
