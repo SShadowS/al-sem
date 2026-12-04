@@ -5,7 +5,13 @@
 # ⟨TLS-59⟩ One command for the chain the orchestrator typed by hand 31 times
 # (once it ran on into cdo-gate after ci-steps had failed). Steps, each with a
 # one-line verdict; the first failure stops the run:
-#   check     takes the CDO slot (scripts/cdo-slot, waiting for it; held to
+#   check     ⟨TLS-228⟩ takes the land lock (a flock on `<git common dir>/land.lock`,
+#             waiting; held to the end: one land at a time, whatever its path);
+#             reads the grammar commit from the shared clone (TREE_SITTER_AL_PATH,
+#             clean) and puts it into land's own checkout (LAND_GRAMMAR, a detached
+#             worktree of the shared clone, remade when it no longer is one), which
+#             every gate then builds (TREE_SITTER_AL_PATH points there). Then it
+#             takes the CDO slot (scripts/cdo-slot, waiting for it; held to
 #             the end, so one landing at a time and no lane builds or tests
 #             under it); the worktree is clean (untracked `.agent/` aside) with no
 #             merge in progress; local master is not behind origin/master (as of
@@ -45,12 +51,52 @@
 #             BASH_ENV or ENV.
 #   recheck   (after ci and after cdo) the worktree is still on the landing
 #             commit the gates ran on, clean, `landing/<name>` still points
-#             there, and master has not moved: otherwise the gated tree is not
-#             the one merge-and-push would land, and it stops.
+#             there, master has not moved, and land's grammar checkout is still
+#             clean on the grammar commit: otherwise the gated tree is not the one
+#             merge-and-push would land, and it stops. Nothing but scripts/land
+#             writes the gate worktree or LAND_GRAMMAR (CLAUDE.md).
 #   push      only with --push: `scripts/merge-and-push landing/<name>` from the
 #             main checkout (it finds ci's gate-passed record, so it does not run
 #             the task gate again). Without --push it prints that command.
-# It never force-pushes, and never resets or deletes a branch itself
+#
+# ⟨TLS-228⟩ --gh-ci: CI's checks on GitHub instead of a local `ci-steps all`
+# (server1 is short of cores; GitHub's ci.yml runs the same ci-steps steps).
+# check also needs gh logged in and origin, and takes a name origin does not
+# have either; the CDO slot is taken later. After the merge, in place of ci:
+#   ci-yml    a landing that changes .github/workflows/ci.yml is refused (a
+#             dispatch runs the branch's own workflow: it would judge itself).
+#   push-landing  `git push origin <landed>:refs/heads/landing/<name>` (never
+#             --force; owner-approved for landing/* only).
+#   dispatch  `gh workflow run ci.yml --ref landing/<name> -f grammar_ref=<the
+#             grammar commit> -f land_id=<this run's id>` (a dispatch has no
+#             paths filter). ci.yml names such a run `land <id>`: only a run of
+#             that exact name for <landed> is this landing's.
+#   agentflow `ci-steps agentflow`, the one step GitHub cannot run.
+#   then one loop: the CDO slot (in the background), the mem-wait and cdo-gate
+#             on this side; on the other, every LAND_GH_POLL_S this landing's run
+#             for exactly <landed> (two of them stop the landing; a run someone
+#             else dispatched for the same commit is ignored) until it is
+#             completed. Green only when the run's conclusion and every job's is
+#             success and the jobs `test` and `release` are both there. A red
+#             or cancelled run, a missing job, no run by LAND_GH_TIMEOUT_S
+#             (wall time; read once more past it), or gh failing for
+#             LAND_GH_ERR_S of awake time stops it, and so does a red or VOID
+#             cdo-gate.
+#   then the recheck, a gate-passed record `gh-ci ...` for the landed tree
+#             (GitHub's jobs and agentflow are `ci-steps all`), and push as on
+#             the local path.
+# Every stop on that path (a signal too: INT, TERM, HUP) undoes only what was
+# started: cdo-gate's whole process tree is stopped (TERM, then KILL after
+# LAND_CDO_STOP_S; the slot and the lock are held until every process of it has
+# ended, however long that takes), every run of this landing is cancelled (best
+# effort), and the remote landing/<name> it pushed is deleted with a lease on
+# <landed>. Further signals are ignored while it undoes. So is the remote branch of a landing that passed with
+# --push; a pass without --push keeps it. A SIGKILL cannot be trapped.
+# The verdict names the path: `ci-path github run=<id> attempt=<n> url=<url>`
+# or `ci-path local`, and so does the PASS line.
+#
+# It never force-pushes, and never resets or deletes a local branch itself (the
+# one remote branch it deletes is the landing/<name> it pushed, above)
 # (merge-and-push resets master back to where it was when its own task gate
 # fails).
 #
@@ -73,7 +119,12 @@
 # (default /work/src/cdo-baseline/Cloud), LAND_LOGS, FLOW_LOG, LAND_MEM_MIN_GB
 # (default 35; 0 skips the whole wait, for tests), LAND_MEM_TIMEOUT_S (1800 s
 # of awake time: a host suspend does not count, scripts/awake-clock, TLS-105),
-# LAND_SLOT_TIMEOUT_S (how long to wait for the CDO slot; default: no limit),
+# LAND_SLOT_TIMEOUT_S (how long to wait for the land lock, and then for the CDO
+# slot; default: no limit), TREE_SITTER_AL_PATH (the shared grammar clone;
+# default <worktree>/tree-sitter-al), LAND_GRAMMAR (land's own grammar checkout;
+# default /work/.al-sem/land-grammar), for --gh-ci LAND_GH_TIMEOUT_S (3600),
+# LAND_GH_POLL_S (30), LAND_GH_ERR_S (300), LAND_CDO_STOP_S (60) and
+# LAND_GH_CALL_S (120: one gh call or push of landing/*),
 # CDO_SLOT_OWNER (the slot's owner label; default "land") and scripts/cdo-slot's
 # own CDO_SLOT_DIR / CDO_SLOT_MEM_MIN_GB.
 # Exit: 0 PASS (or a clean dry run); 1 refused or failed; 2 usage; 66 VOID
@@ -86,9 +137,12 @@ set -euo pipefail
 SUSPEND_VOID_EXIT=66
 
 usage() {
-    echo "usage: scripts/land [--push] [--dry-run] [--name <x>] [--worktree <dir>] [--no-speed=<reason>] <branch>..."
+    echo "usage: scripts/land [--push] [--dry-run] [--gh-ci] [--name <x>] [--worktree <dir>] [--no-speed=<reason>] <branch>..."
     echo "  Merges the branches (in that order) into landing/<name> in the gate worktree,"
     echo "  runs ci-steps all, then cdo-gate; lands it via merge-and-push only with --push."
+    echo "  --gh-ci    CI's checks on GitHub instead of a local ci-steps all: push landing/<name>,"
+    echo "             dispatch ci.yml on it, run cdo-gate beside the GitHub run, land only when"
+    echo "             both pass on that commit"
     echo "  --name     landing name (default: the task ids in the branch names, e.g. tls58+eng30)"
     echo "  --worktree gate worktree (default \$LAND_WORKTREE or /work/alsem-wt/orchestrator-gate)"
     echo "  --dry-run  check and predict the merges; change nothing"
@@ -115,13 +169,14 @@ unset $(git rev-parse --local-env-vars)
 # every check here; review r1, sol). land's own bash has run it already.
 unset BASH_ENV ENV
 
-push=0 dry_run=0 name="" no_speed="" no_speed_given=0
+push=0 dry_run=0 name="" no_speed="" no_speed_given=0 gh_ci=0
 worktree="${LAND_WORKTREE:-/work/alsem-wt/orchestrator-gate}"
 branches=()
 while (($#)); do
     case "$1" in
         --push) push=1 ;;
         --dry-run) dry_run=1 ;;
+        --gh-ci) gh_ci=1 ;;
         # ⟨TLS-113⟩ One spelling only: with `--no-speed <reason>` a forgotten
         # reason took the first branch for one and landed the rest (review r1, sol).
         --no-speed) bad_usage "--no-speed needs a reason: --no-speed=<reason>" ;;
@@ -186,6 +241,11 @@ if ((no_speed_given)); then
 fi
 
 cdo_ws="${CDO_WS:-/work/src/cdo-baseline/Cloud}"
+# ⟨TLS-228⟩ The shared grammar clone (the one lanes and pre-submit runs build
+# with) gives the commit; the gates build land's own checkout of it.
+grammar_shared="${TREE_SITTER_AL_PATH:-$worktree/tree-sitter-al}"
+# Beside the logs, not in them: a sweep of old run folders never removes it.
+land_grammar="${LAND_GRAMMAR:-/work/.al-sem/land-grammar}"
 logs_root="${LAND_LOGS:-/work/.al-sem/land}"
 flow_log="${FLOW_LOG:-/work/.al-sem/flow-timings.jsonl}"
 mem_min_gb="${LAND_MEM_MIN_GB:-35}"
@@ -194,14 +254,41 @@ mem_timeout="${LAND_MEM_TIMEOUT_S:-1800}"
 # A leading zero would read as octal (`08` is no number, `035` is 29).
 [[ "$mem_min_gb" =~ ^(0|[1-9][0-9]{0,5})$ ]] || bad_usage "LAND_MEM_MIN_GB '$mem_min_gb': whole GB, no leading zero"
 [[ "$mem_timeout" =~ ^(0|[1-9][0-9]{0,6})$ ]] || bad_usage "LAND_MEM_TIMEOUT_S '$mem_timeout': whole seconds, no leading zero"
+# ⟨TLS-228⟩ The GitHub path's waits: the run's deadline (wall time: GitHub runs
+# on while server1 sleeps), the poll, how long gh may fail in a row (awake
+# time: a network slow to come back after a resume is no reason to stop), and
+# how long a stopped cdo-gate's processes get before KILL; and the limit on one
+# gh call or push of landing/* (bash runs a trap only when a command returns:
+# a call hung on a dead connection would hold the loop and a TERM). Each also
+# gets a KILL 5 s later: the cleanup ignores TERM, children inherit that, and
+# timeout's TERM alone would not stop them (Fable code r2).
+gh_timeout="${LAND_GH_TIMEOUT_S:-3600}"
+gh_poll="${LAND_GH_POLL_S:-30}"
+gh_err_s="${LAND_GH_ERR_S:-300}"
+cdo_stop_s="${LAND_CDO_STOP_S:-60}"
+call_s="${LAND_GH_CALL_S:-120}"
+for v in LAND_GH_TIMEOUT_S:"$gh_timeout" LAND_GH_POLL_S:"$gh_poll" LAND_GH_ERR_S:"$gh_err_s" \
+    LAND_CDO_STOP_S:"$cdo_stop_s" LAND_GH_CALL_S:"$call_s"; do
+    [[ "${v#*:}" =~ ^[1-9][0-9]{0,5}$ ]] || bad_usage "${v%%:*} '${v#*:}': whole seconds, at least 1, no leading zero"
+done
 # cdo-gate parses its workspace as an argument: `--help` or `--layout` there
 # would exit 0 with nothing gated.
 if ((!dry_run)); then
     [[ "$cdo_ws" == /* && -d "$cdo_ws" ]] || bad_usage "CDO_WS '$cdo_ws': an absolute path to an existing folder"
+    # Absolute (cdo-speed keys its binaries on it only then) and land's own: not
+    # the root, the shared clone or the gate worktree, nor inside them.
+    [[ "$land_grammar" == /?*[!/] && "$land_grammar" != *//* && "$land_grammar" != */./* \
+        && "$land_grammar" != */../* && "$land_grammar" != */. && "$land_grammar" != */.. ]] \
+        || bad_usage "LAND_GRAMMAR '$land_grammar': an absolute path, no trailing '/', '.' or '..'"
+    for p in "$grammar_shared" "$worktree"; do
+        p=$(realpath -m "$p")
+        [[ "$land_grammar" != "$p" && "$land_grammar" != "$p"/* && "$p" != "$land_grammar"/* ]] \
+            || bad_usage "LAND_GRAMMAR '$land_grammar' overlaps '$p'"
+    done
     # ⟨TLS-105⟩ The mem-wait's deadline counts awake time (scripts/awake-clock).
     # Loaded only for a run that waits (`--help` and `--dry-run` work without
     # it; review r1, sol), and before any lock: a run that lacks it stops here.
-    if ((mem_min_gb > 0)); then
+    if ((mem_min_gb > 0 || gh_ci)); then
         [[ -r "$(dirname "$0")/awake-clock" ]] \
             || die "$(dirname "$0")/awake-clock is missing: the mem-wait needs it; nothing was done"
         # shellcheck source=awake-clock
@@ -233,6 +320,18 @@ if ((no_speed_given)) && G show-ref --verify -q "refs/heads/$no_speed"; then
 fi
 if ((!dry_run)); then
     exec 7>&1 8>&2
+    # ⟨TLS-228⟩ The land lock, first: one land at a time in the gate worktree and
+    # on land's grammar checkout, whatever each one's path (the CDO slot is not
+    # held for a whole landing on every path). fd 9, which no child gets, so it
+    # ends with this process.
+    lock="$(G rev-parse --path-format=absolute --git-common-dir)/land.lock" \
+        || die "cannot find the git directory of $worktree"
+    exec 9>>"$lock" || die "cannot open the land lock $lock"
+    if ! flock -n 9; then
+        echo "land: another land holds $lock; waiting${LAND_SLOT_TIMEOUT_S:+ (at most $LAND_SLOT_TIMEOUT_S s)}"
+        flock ${LAND_SLOT_TIMEOUT_S:+-w "$LAND_SLOT_TIMEOUT_S"} 9 \
+            || die "the land lock $lock was not taken: another land still runs"
+    fi
     # ⟨TLS-60⟩ The CDO slot (scripts/cdo-slot), from here to the end: no second
     # land and no lane's gate or CDO run (the cdo-slot-guard hook) can run under
     # this landing's gates; lanes' builds and tests stop only while cdo-speed's
@@ -242,18 +341,32 @@ if ((!dry_run)); then
     slot="$(dirname "$0")/cdo-slot"
     slot_args=(acquire "${CDO_SLOT_OWNER:-land}" "landing ${branches[*]}" --wait --bind "$$")
     [[ -z "${LAND_SLOT_TIMEOUT_S:-}" ]] || slot_args+=(--timeout "$LAND_SLOT_TIMEOUT_S")
-    rc=0
-    # No memory wait here (ci-steps all needs none; the mem-wait step before
-    # cdo-gate does it, under the slot, so nothing can take the memory meanwhile).
-    CDO_SLOT_MEM_MIN_GB=0 bash "$slot" "${slot_args[@]}" 7>&- 8>&- || rc=$?
-    case "$rc" in
-        0) trap 'bash "$slot" release >/dev/null 2>&1 || true' EXIT ;;
-        # A shared hold (the caller's token, or its session holding by hand)
-        # would let two lands run on one worktree at once: land needs the slot
-        # to itself (review r1, sol).
-        4) die "the CDO slot is already held by this caller; land needs it to itself: release it first (scripts/cdo-slot release)" ;;
-        *) die "the CDO slot was not taken (scripts/cdo-slot status)" ;;
-    esac
+    # ⟨TLS-228⟩ The GitHub path takes the slot later, while GitHub runs (step
+    # `slot`): nothing local is heavy before it.
+    if ((!gh_ci)); then
+        rc=0
+        # No memory wait here (ci-steps all needs none; the mem-wait step before
+        # cdo-gate does it, under the slot, so nothing can take the memory meanwhile).
+        CDO_SLOT_MEM_MIN_GB=0 bash "$slot" "${slot_args[@]}" 7>&- 8>&- 9>&- || rc=$?
+        case "$rc" in
+            0) trap 'bash "$slot" release >/dev/null 2>&1 || true' EXIT ;;
+            # A shared hold (the caller's token, or its session holding by hand)
+            # would let two lands run on one worktree at once: land needs the slot
+            # to itself (review r1, sol).
+            4) die "the CDO slot is already held by this caller; land needs it to itself: release it first (scripts/cdo-slot release)" ;;
+            *) die "the CDO slot was not taken (scripts/cdo-slot status)" ;;
+        esac
+    fi
+fi
+# ⟨TLS-228⟩ What the GitHub path needs, checked before anything is merged.
+if ((gh_ci)); then
+    command -v gh >/dev/null || die "--gh-ci needs gh (the GitHub CLI) on PATH; or land without --gh-ci (the local path)"
+    timeout -k 5 "$call_s" gh auth status >/dev/null 2>&1 7>&- 8>&- 9>&- \
+        || die "--gh-ci: gh is not logged in (gh auth status); or land without --gh-ci (the local path)"
+    G remote get-url origin >/dev/null 2>&1 || die "--gh-ci: the gate worktree has no remote 'origin'"
+    # The landing branches origin already has (a failed landing's may be kept).
+    remote_landings=$(timeout -k 5 "$call_s" git -C "$worktree" ls-remote origin 'refs/heads/landing/*' 7>&- 8>&- 9>&-) \
+        || die "--gh-ci: cannot list origin's landing branches (git ls-remote); or land without --gh-ci (the local path)"
 fi
 G rev-parse -q --verify MERGE_HEAD >/dev/null && die "a merge is in progress in $worktree"
 status=$(G status --porcelain) || die "git status failed in $worktree"
@@ -272,6 +385,51 @@ main=$(G worktree list --porcelain | sed -n '1s/^worktree //p')
 if ((push)); then
     main_dirty=$(git -C "$main" status --porcelain --untracked-files=no) || die "git status failed in $main"
     [[ -z "$main_dirty" ]] || die "the main checkout $main has uncommitted changes; merge-and-push would refuse after the gates"
+fi
+
+# ⟨TLS-228⟩ The grammar: its commit from the shared clone, read once; the gates
+# then build LAND'S OWN checkout of it (LAND_GRAMMAR, a detached worktree of the
+# shared clone), so a pull or bump of the shared clone during the gates cannot
+# reach them. A fixed path, on purpose: al-syntax's build.rs reruns when
+# TREE_SITTER_AL_PATH changes, so a new path per landing would rebuild every
+# profile; re-pointed to the commit it is on, git touches no file. A dry run
+# reads the shared clone only (it holds no lock).
+GS() { git -C "$grammar_shared" "$@" 7>&- 8>&- 9>&-; }
+grammar=$(GS rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) \
+    || die "no grammar clone at $grammar_shared (TREE_SITTER_AL_PATH)"
+gstatus=$(GS status --porcelain --untracked-files=no) || die "git status failed in $grammar_shared"
+[[ -z "$gstatus" ]] || die "the grammar clone $grammar_shared has uncommitted changes:
+$gstatus"
+echo "land: grammar ${grammar:0:8} (from $grammar_shared)"
+if ((!dry_run)); then
+    LG() { git -C "$land_grammar" "$@" 7>&- 8>&- 9>&-; }
+    gcommon=$(GS rev-parse --path-format=absolute --git-common-dir) || die "cannot read $grammar_shared's git directory"
+    lg_ok=0
+    if [[ "$(LG rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" == "$(realpath -m "$land_grammar")" \
+        && "$(LG rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" == "$gcommon" ]]; then
+        lg_ok=1
+    fi
+    if ((lg_ok)); then
+        { LG checkout --quiet --force --detach "$grammar" && LG clean -ffdxq; } \
+            || die "cannot put land's grammar checkout $land_grammar on ${grammar:0:8}"
+    else
+        # Missing, or the shared clone was replaced (a re-clone leaves a worktree
+        # pointing nowhere): remade, once per profile a rebuild. Only a folder
+        # that was a git worktree (its `.git` a `gitdir:` file) is removed;
+        # anything else there is not land's to delete.
+        if [[ -e "$land_grammar" ]]; then
+            if ! { [[ -f "$land_grammar/.git" ]] && grep -q '^gitdir: ' "$land_grammar/.git"; }; then
+                die "$land_grammar (LAND_GRAMMAR) exists and is no git worktree: remove it by hand"
+            fi
+            rm -rf "$land_grammar" || die "cannot remove the stale grammar checkout $land_grammar"
+        fi
+        mkdir -p "$(dirname "$land_grammar")" || die "cannot create $(dirname "$land_grammar")"
+        { GS worktree prune && GS worktree add --quiet --detach "$land_grammar" "$grammar"; } >/dev/null \
+            || die "cannot make land's grammar checkout $land_grammar from $grammar_shared"
+        echo "land: made land's grammar checkout $land_grammar (the gates build every profile's al-syntax again once)"
+    fi
+    # Every gate builds that checkout (cdo-speed keys its binaries on its commit).
+    export TREE_SITTER_AL_PATH="$land_grammar"
 fi
 
 ids=() parts=() tips=()
@@ -306,7 +464,9 @@ n=2
 # refs/heads/<name>).
 taken() { # a ref by that name, or under it (`landing/x/y` blocks `landing/x`)
     G rev-parse -q --verify "$1^{commit}" >/dev/null \
-        || [[ -n "$(G for-each-ref --count=1 "refs/heads/$1/" "refs/tags/$1/")" ]]
+        || [[ -n "$(G for-each-ref --count=1 "refs/heads/$1/" "refs/tags/$1/")" ]] \
+        || { ((gh_ci)) && awk -v r="refs/heads/$1" '$2 == r || index($2, r "/") == 1 { f = 1 } END { exit !f }' \
+            <<<"$remote_landings"; }
 }
 while taken "$landing"; do
     landing="landing/$name-$n"
@@ -457,7 +617,18 @@ if ((dry_run)); then
         fi
         prev=$(G commit-tree "$tree" -p "$prev" -p "${tips[i]}" -m "land dry run")
     done
-    echo "land: then: ci-steps all; wait for ${mem_min_gb} GB free; cdo-gate ${cdo_flags[*]}${cdo_flags[*]:+ }$cdo_ws; merge-and-push $landing only with --push"
+    if ((gh_ci)); then
+        echo "land: then (--gh-ci): grammar ${grammar:0:8} into $land_grammar; push $landing to origin;" \
+            "dispatch ci.yml on it; ci-steps agentflow; the CDO slot, ${mem_min_gb} GB free and" \
+            "cdo-gate ${cdo_flags[*]}${cdo_flags[*]:+ }$cdo_ws beside the GitHub run; merge-and-push $landing" \
+            "only with --push"
+        if ((!refuse)) && ! G diff --quiet "$master" "$prev" -- .github/workflows/ci.yml; then
+            echo "land:   REFUSE (--gh-ci): the landing changes .github/workflows/ci.yml; land it without --gh-ci"
+            refuse=1
+        fi
+    else
+        echo "land: then: grammar ${grammar:0:8} into $land_grammar; ci-steps all; wait for ${mem_min_gb} GB free; cdo-gate ${cdo_flags[*]}${cdo_flags[*]:+ }$cdo_ws; merge-and-push $landing only with --push"
+    fi
     if ((refuse)); then
         echo "land: DRY RUN: a real run would refuse"
         exit 1
@@ -475,11 +646,12 @@ echo "land: logs in $run"
 # ⟨TLS-87⟩ The pre-submit check's findings, kept with the run (to measure what
 # the advisory gate would have caught before making it a refusal).
 ((${#presubmit_notes[@]} == 0)) || printf '%s\n' "${presubmit_notes[@]}" >"$run/presubmit"
-mark() { # mark <step> start|end [exit]
+mark() { # mark <step> start|end [exit] [stopped: why land stopped the step]
     jq -nc --arg ts "$(date -u +%FT%TZ)" --arg issue "$issue" --arg run "$run_id" \
-        --arg phase "$1" --arg event "$2" --arg rc "${3:-}" \
+        --arg phase "$1" --arg event "$2" --arg rc "${3:-}" --arg stopped "${4:-}" \
         '{ts: $ts, issue: $issue, step: "land", run_id: $run, phase: $phase, event: $event}
-         + (if $rc == "" then {} else {rc: ($rc | tonumber)} end)' >>"$flow_log"
+         + (if $rc == "" then {} else {rc: ($rc | tonumber)} end)
+         + (if $stopped == "" then {} else {stopped: $stopped} end)' >>"$flow_log"
 }
 # ⟨TLS-190⟩ step_void <step> <exit>: true when a 66 is the step script's own
 # VOID, its one line matched anchored and exactly (a loose "VOID:" would match
@@ -497,10 +669,24 @@ void_stop() {
     echo "land: VOID at $1: re-run scripts/land; $2 ($landing kept)" >&2
     exit "$SUSPEND_VOID_EXIT"
 }
+# ⟨TLS-228⟩ cpu_timer <step>: T is the prefix that writes the step's CPU seconds
+# (user, sys of it and every descendant it reaped) to $run/<step>.cpu; empty
+# without GNU time. To measure what moving `ci` to GitHub saves server1.
+cpu_timer() {
+    T=()
+    [[ ! -x /usr/bin/time ]] || T=(/usr/bin/time -o "$run/$1.cpu" -f '%U %S')
+}
 verdict() { # verdict <step> <exit> <start>
-    local secs=$((SECONDS - $3))
+    local secs=$((SECONDS - $3)) cpu=-
     mark "$1" end "$2"
-    echo "$1 $2 $secs" >>"$run/verdict"
+    # The CPU seconds as a 4th column (`-`: not timed, or stopped by a signal
+    # before it wrote them); the last line, after GNU time's "Command exited...".
+    [[ ! -s "$run/$1.cpu" ]] || cpu=$(tail -n 1 "$run/$1.cpu" | awk 'NF == 2 { printf "%.2f", $1 + $2 }')
+    echo "$1 $2 $secs ${cpu:--}" >>"$run/verdict"
+    # The host's CPU pressure at the step's end (some avg60, %), in its log.
+    [[ ! -r /proc/pressure/cpu ]] \
+        || sed -n 's/^some .*avg60=\([0-9.]*\).*/land: host CPU pressure at the end: some avg60=\1 %/p' \
+            /proc/pressure/cpu >>"$run/$1.log" 2>/dev/null || true
     if (($2 == 0)); then
         echo "land: [$1] ok ($secs s)"
     elif step_void "$1" "$2"; then
@@ -594,6 +780,10 @@ recheck() {
         why="the gate worktree is no longer clean"
     elif [[ "$(G rev-parse refs/heads/master)" != "$master" ]]; then
         why="master moved during the gates (${master:0:8} -> $(G rev-parse --short refs/heads/master)): land again on the new master"
+    elif [[ "$(LG rev-parse -q --verify HEAD 2>/dev/null || true)" != "$grammar" ]]; then
+        why="land's grammar checkout $land_grammar moved off ${grammar:0:8}"
+    elif ! now=$(LG status --porcelain) || [[ -n "$now" ]]; then
+        why="land's grammar checkout $land_grammar is no longer clean"
     fi
     if [[ -n "$why" ]]; then
         echo "recheck after $1: $why" >>"$run/verdict"
@@ -606,74 +796,479 @@ recheck() {
     fi
 }
 
-# ci
-start=$SECONDS
-mark ci start
-rc=0
-(cd "$worktree" && bash scripts/ci-steps all) >"$run/ci.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
-verdict ci "$rc" "$start"
-((rc == 0)) || ! step_void ci "$rc" || void_stop ci "cdo-gate not run, nothing pushed"
-((rc == 0)) || die "FAIL at ci: cdo-gate not run, nothing pushed ($landing kept)"
-recheck ci
-
-# mem-wait
-start=$SECONDS
-mark mem-wait start
-rc=0
-if ((mem_min_gb > 0)); then
-    # ⟨TLS-105⟩ LAND_MEM_TIMEOUT_S of AWAKE time (scripts/awake-clock): a laptop
-    # that slept through the wait gave up at once on resume. Each sleep is said
-    # (on the terminal and in mem-wait.log); no nap passes the deadline as of
-    # the clock reading just before it. ⟨TLS-129⟩ So land gives up late by the
-    # loop's own work after that reading: awk, a slow clock read, and
-    # awake-clock's failed-read reuse and wall fall back.
-    awake_start
-    said=0
-    while :; do
-        avail_kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
-        # No other gate can run: land holds the CDO slot, and cdo-gate takes it
-        # (a gate queued behind this landing is no reason to wait: it waits for
-        # us, review r1, sol).
-        if ((avail_kb >= mem_min_gb * 1048576)); then
-            echo "MemAvailable $((avail_kb >> 20)) GB" >>"$run/mem-wait.log"
-            break
-        fi
-        awake_read
-        [[ -z "$awake_msg" ]] || echo "land: mem-wait: $awake_msg" | tee -a "$run/mem-wait.log"
-        left_us=$((mem_timeout * 1000000 - awake_us))
-        if ((left_us <= 0)); then
-            echo "gave up after $awake_us us of awake time: MemAvailable $((avail_kb >> 20)) GB (need $mem_min_gb)" >>"$run/mem-wait.log"
-            rc=1
-            break
-        fi
-        if ((!said)); then
-            echo "land: mem-wait: MemAvailable $((avail_kb >> 20)) GB, waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
-            said=1
-        fi
-        awake_nap $((left_us < 15000000 ? left_us : 15000000))
-    done
-fi
-verdict mem-wait "$rc" "$start"
-((rc == 0)) || die "FAIL at mem-wait: cdo-gate not run, nothing pushed ($landing kept)"
-
-# cdo
-start=$SECONDS
-mark cdo start
-rc=0
 no_speed_note=""
 if ((no_speed_given)); then
     no_speed_note=" (cdo-gate --no-speed: $no_speed)"
     echo "land: cdo-gate --no-speed: $no_speed" >"$run/cdo.log"
 fi
-(cd "$worktree" && bash scripts/cdo-gate "${cdo_flags[@]}" "$cdo_ws") >>"$run/cdo.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
-verdict cdo "$rc" "$start"
-((no_speed_given == 0)) || echo "cdo no-speed: $no_speed" >>"$run/verdict"
-((rc == 0)) || ! step_void cdo "$rc" || void_stop cdo "nothing pushed"
-((rc == 0)) || die "FAIL at cdo: nothing pushed ($landing kept)"
-recheck cdo
+
+if ((gh_ci)); then
+    # ---- the GitHub path (TLS-228) ---------------------------------------
+    # push-landing, dispatch, agentflow, then one loop: the CDO slot, the
+    # mem-wait and cdo-gate on this side, the GitHub run on the other, until
+    # both pass on $landed. Every stop from here goes through gh_cleanup (the
+    # EXIT trap, which INT, TERM and HUP reach too), which undoes only what was
+    # started: it stops cdo-gate's whole process tree, ends a waiting slot
+    # acquire, cancels the run, deletes the pushed branch, then lets the slot
+    # and the land lock go. A SIGKILL cannot be trapped: cdo-gate would then run
+    # on with no slot; nothing in land sends one to itself.
+    gh_log="$run/gh-ci.log"
+    : >"$gh_log"
+    # *_state: 0 not started, 1 started (its pid file may not be read yet), 2 done.
+    cdo_sid="" cdo_state=0 acq_pid="" acq_state=0 af_pid="" af_state=0
+    slot_taken=0 dispatch_called=0 push_called=0 keep_remote=0
+    gh_green=0 gh_ids="" gh_other="" gh_run="" gh_state="" gh_why="" gh_url="" gh_attempt="" stop_why=""
+    # ⟨sol code r1⟩ ci.yml names a dispatched run `land <land_id>`: a run with
+    # this name and $landed is this landing's, not one someone else dispatched
+    # for the same commit (another grammar, say).
+    gh_title="land $run_id"
+    GH() { timeout -k 5 "$call_s" gh "$@" 2>>"$gh_log" 7>&- 8>&- 9>&-; }
+    # pid_from <file>: the pid a starter writes there, waiting up to 10 s for it.
+    pid_from() {
+        local t
+        for ((t = 0; t < 200; t++)); do
+            [[ -s "$1" ]] && break
+            sleep 0.05
+        done
+        [[ -s "$1" ]] && cat "$1"
+    }
+    # gh_find: the dispatched runs of $landing; gh_ids this landing's for $landed.
+    gh_find() {
+        local out
+        out=$(GH run list --workflow ci.yml --branch "$landing" --event workflow_dispatch \
+            --json databaseId,headSha,displayTitle --limit 50) || return 1
+        gh_ids=$(jq -r --arg s "$landed" --arg t "$gh_title" \
+            '.[] | select(.headSha == $s and .displayTitle == $t) | .databaseId' <<<"$out") || return 1
+        gh_other=$(jq -r --arg s "$landed" --arg t "$gh_title" \
+            '[.[] | select(.headSha != $s or .displayTitle != $t)
+              | "\(.databaseId) for \(.headSha[0:8]) \"\(.displayTitle)\""] | join(", ")' <<<"$out") || return 1
+    }
+    # gh_judge: one look at run $gh_run: gh_state pending, green or red, and why.
+    # Green only for this landing's run on $landed, completed, success, and both
+    # jobs land relies on (`test`, `release`: ci.yml's contract) present, every
+    # job a success.
+    gh_judge() {
+        local out
+        out=$(GH run view "$gh_run" --json headSha,displayTitle,status,conclusion,jobs,url,attempt) || return 1
+        IFS=$'\t' read -r gh_state gh_why gh_url gh_attempt < <(jq -r --arg s "$landed" --arg t "$gh_title" '
+            (if .headSha != $s then ["red", "the run is for \(.headSha), not \($s)"]
+             elif .displayTitle != $t then ["red", "the run is \"\(.displayTitle)\", not \"\($t)\""]
+             elif .status != "completed" then ["pending", .status]
+             elif .conclusion != "success" then ["red", .conclusion]
+             elif (any(.jobs[]; .name == "test") | not) then ["red", "it has no job test"]
+             elif (any(.jobs[]; .name == "release") | not) then ["red", "it has no job release"]
+             elif any(.jobs[]; .conclusion != "success") then
+                 ["red", "job " + ([.jobs[] | select(.conclusion != "success") | "\(.name) \(.conclusion)"] | join(", "))]
+             else ["green", "success"] end) + [.url, (.attempt | tostring)] | @tsv' <<<"$out") || return 1
+        [[ -n "$gh_state" ]]
+    }
+    # gh_cancel: every run of this landing for $landed, looked up afresh (a
+    # dispatch can have made one while gh said it failed, or after the last
+    # look), cancelled, best effort; the ids already seen when the look fails. A
+    # run that goes on is harmless: it uses nothing here, only this land read
+    # it, it cannot push, and a re-land has another name it can never match.
+    gh_cancel() {
+        local id
+        gh_find || [[ -n "$gh_ids" ]] || {
+            echo "land: could not look the GitHub run up to cancel it (it costs runner minutes only)"
+            return 0
+        }
+        if [[ -z "$gh_ids" ]]; then
+            echo "land: no GitHub run found to cancel (it costs runner minutes only)"
+            return 0
+        fi
+        for id in $gh_ids; do
+            if GH run cancel "$id" >/dev/null; then
+                echo "land: cancelled GitHub run $id"
+            else
+                echo "land: could not cancel GitHub run $id (completed, or gh failed; it costs runner minutes only)"
+            fi
+        done
+    }
+    # remote_delete: the branch this run pushed, and only while it still points
+    # at $landed (the lease). A failed delete is one line, never a verdict. Tried
+    # after any push of it, failed ones too (origin may have taken the branch
+    # and lost the answer): a branch origin does not have is said so.
+    remote_delete() {
+        local there
+        if timeout -k 5 "$call_s" git -C "$worktree" push --quiet --delete --force-with-lease="refs/heads/$landing:$landed" \
+            origin "refs/heads/$landing" >>"$run/cleanup.log" 2>&1 7>&- 8>&- 9>&-; then
+            echo "land: deleted the remote $landing"
+            echo "cleanup 0" >>"$run/verdict"
+        elif there=$(timeout -k 5 "$call_s" git -C "$worktree" ls-remote origin "refs/heads/$landing" 7>&- 8>&- 9>&-) \
+            && [[ -z "$there" ]]; then
+            echo "land: origin has no $landing (the push made none)"
+            echo "cleanup -" >>"$run/verdict"
+        else
+            echo "land: remote $landing kept (see $run/cleanup.log); the owner may delete it: git push origin --delete $landing"
+            echo "cleanup 1" >>"$run/verdict"
+        fi
+    }
+    # tree_pids <sid>: the live (not zombie) processes of session <sid> and every
+    # descendant of its leader, one a line.
+    tree_pids() {
+        ps -e -o pid=,ppid=,sid=,stat= 2>/dev/null | awk -v s="$1" '
+            { pid[NR] = $1; pp[NR] = $2; sd[NR] = $3; st[NR] = $4 }
+            END {
+                t[s] = 1
+                for (i = 1; i <= NR; i++) if (sd[i] == s) t[pid[i]] = 1
+                do {
+                    more = 0
+                    for (i = 1; i <= NR; i++) if (!(pid[i] in t) && (pp[i] in t)) { t[pid[i]] = 1; more = 1 }
+                } while (more)
+                for (i = 1; i <= NR; i++) if ((pid[i] in t) && st[i] !~ /^Z/) print pid[i]
+            }'
+    }
+    still_running() { # <sid> <pids seen before>: those of them, and of the tree, alive now
+        local p st
+        {
+            tree_pids "$1"
+            for p in $2; do
+                if st=$(ps -o stat= -p "$p" 2>/dev/null) && [[ -n "$st" && "$st" != Z* ]]; then
+                    echo "$p"
+                fi
+            done
+        } | sort -u
+    }
+    # stop_tree <sid> <grace s> <name>: TERM the session leader (cdo-gate then
+    # TERMs its descendants and exits AT ONCE, not waiting for them) and its
+    # process group (setsid made both), wait until none of its tree is left, KILL
+    # what is after <grace> s, and wait again, for as long as it takes (sol code
+    # r1: a process in uninterruptible I/O outlives a KILL for a while; the
+    # slot and the lock are not let go before it ends). Never a KILL of the
+    # leader alone, which would orphan the rest (Fable r2 P2-B).
+    stop_tree() {
+        local sid=$1 seen left t
+        seen=$(tree_pids "$sid")
+        kill -TERM "$sid" 2>/dev/null || true
+        kill -TERM -- "-$sid" 2>/dev/null || true
+        for ((t = 0; t < $2 * 10; t++)); do
+            left=$(still_running "$sid" "$seen")
+            [[ -n "$left" ]] || return 0
+            sleep 0.1
+        done
+        echo "land: $3 still runs $2 s after TERM: KILL" $left
+        # shellcheck disable=SC2086
+        kill -KILL $left 2>/dev/null || true
+        for ((t = 1; ; t++)); do
+            left=$(still_running "$sid" "$seen")
+            [[ -n "$left" ]] || return 0
+            # Loud, every 30 s: the slot and the land lock stay held meanwhile.
+            ((t % 300)) || echo "land: $3: still alive $((t / 10)) s after KILL, waiting for them (the CDO slot and the land lock stay held):" $left
+            sleep 0.1
+        done
+    }
+    gh_cleanup() {
+        local rc=$?
+        trap - EXIT
+        # A second signal must not end land half-way through (both code r1).
+        trap '' HUP INT TERM
+        # Every part runs, whatever one before it returned.
+        set +e
+        exec 1>&7 2>&8
+        # A child a signal caught after its start but before land read its pid
+        # (both code r1): its starter writes the pid file regardless.
+        ((cdo_state != 1)) || [[ -n "$cdo_sid" ]] || cdo_sid=$(pid_from "$run/cdo.pid")
+        ((af_state != 1)) || [[ -n "$af_pid" ]] || af_pid=$(pid_from "$run/af.pid")
+        ((acq_state != 1)) || [[ -n "$acq_pid" ]] || acq_pid=$(pid_from "$run/slot.pid")
+        # cdo-gate first: the slot must outlive every process of it.
+        if [[ -n "$cdo_sid" ]]; then
+            if ((cdo_state == 1)); then
+                echo "land: stopping cdo-gate (${stop_why:-land stopped})"
+                stop_tree "$cdo_sid" "$cdo_stop_s" cdo-gate
+                mark cdo end 143 "${stop_why:-land stopped}"
+                echo "cdo 143 $((SECONDS - start_cdo)) - stopped:${stop_why:-land stopped}" >>"$run/verdict"
+            elif [[ -n "$(tree_pids "$cdo_sid")" ]]; then
+                stop_tree "$cdo_sid" "$cdo_stop_s" "cdo-gate's leftovers"
+            fi
+        fi
+        # The agentflow suite, if a signal came while it ran.
+        ((af_state != 1)) || [[ -z "$af_pid" ]] || stop_tree "$af_pid" 5 "the agentflow suite"
+        # A slot acquire still waiting (it holds no slot yet; a dead waiter
+        # drops its ticket).
+        if ((acq_state == 1)) && [[ -n "$acq_pid" && ! -s "$run/slot.rc" ]]; then
+            kill -TERM "$acq_pid" 2>/dev/null || true
+        fi
+        ((!dispatch_called || gh_green)) || gh_cancel
+        ((!push_called || keep_remote)) || remote_delete
+        ((!slot_taken)) || bash "$slot" release >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+        exit "$rc"
+    }
+    # fail <step> <why>: the stop line (in the verdict too); gh_cleanup undoes.
+    fail() {
+        stop_why="$1"
+        echo "fail $1: $2" >>"$run/verdict"
+        die "FAIL at $1: $2; nothing pushed to master (the local $landing kept)"
+    }
+    trap gh_cleanup EXIT
+    trap 'stop_why="land got HUP"; exit 129' HUP
+    trap 'stop_why="land got INT"; exit 130' INT
+    trap 'stop_why="land got TERM"; exit 143' TERM
+
+    # A dispatch runs the BRANCH's ci.yml: a landing that edits it would judge
+    # itself by its own workflow (Fable P2-1).
+    G diff --quiet "$master" "$landed" -- .github/workflows/ci.yml \
+        || fail ci-yml "the landing changes .github/workflows/ci.yml, and a dispatch runs the branch's own workflow: land it without --gh-ci"
+
+    # push-landing (never --force: a branch already there refuses)
+    start=$SECONDS
+    mark push-landing start
+    rc=0
+    # Set before the push and kept after a failed one: origin can have taken the
+    # branch and the answer been lost (sol code r1); the cleanup's lease-guarded
+    # delete decides.
+    push_called=1
+    timeout -k 5 "$call_s" git -C "$worktree" push --quiet origin "$landed:refs/heads/$landing" \
+        >"$run/push-landing.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
+    verdict push-landing "$rc" "$start"
+    ((rc == 0)) || fail push-landing "git push of $landing to origin failed: $(tail -n 1 "$run/push-landing.log")"
+
+    # dispatch: GitHub builds land's grammar commit too.
+    start=$SECONDS
+    mark dispatch start
+    rc=0
+    dispatch_called=1
+    timeout -k 5 "$call_s" gh workflow run ci.yml --ref "$landing" -f grammar_ref="$grammar" -f land_id="$run_id" \
+        >"$run/dispatch.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
+    verdict dispatch "$rc" "$start"
+    ((rc == 0)) || fail dispatch "gh workflow run failed: $(tail -n 1 "$run/dispatch.log")"
+    gh_start=$SECONDS
+    mark gh-ci start
+
+    # agentflow: the one `ci-steps all` step GitHub cannot run (no pytest there),
+    # done before the slot so it has ended before cdo-gate's timed phase.
+    start=$SECONDS
+    mark agentflow start
+    rc=0
+    # In the background and waited for: bash runs a trap only between commands,
+    # and `wait` is one a signal interrupts (a foreground child would hold a
+    # TERM back for the suite's ~2 min).
+    # Its own session, so a stop ends pytest too.
+    # Its pid (the session's id) goes to af.pid before it runs, for a cleanup
+    # that comes before `af_pid=$!`.
+    cpu_timer agentflow
+    af_state=1
+    (cd "$worktree" && echo "$BASHPID" >"$run/af.pid" && exec setsid "${T[@]}" bash scripts/ci-steps agentflow) \
+        >"$run/agentflow.log" 2>&1 7>&- 8>&- 9>&- &
+    af_pid=$!
+    wait "$af_pid" || rc=$?
+    af_state=2
+    verdict agentflow "$rc" "$start"
+    ((rc == 0)) || fail agentflow "the agentflow suite failed"
+
+    # The slot, in the background: a red GitHub run while land waits for it
+    # stops the landing at once.
+    start_slot=$SECONDS
+    mark slot start
+    acq_state=1
+    (
+        CDO_SLOT_MEM_MIN_GB=0 bash "$slot" "${slot_args[@]}" &
+        echo $! >"$run/slot.pid"
+        src=0
+        wait $! || src=$?
+        echo "$src" >"$run/slot.rc"
+    ) 7>&- 8>&- 9>&- &
+    acq_pid=$(pid_from "$run/slot.pid") || fail slot "the slot acquire did not start"
+
+    local_state=slot mem_said=0 gh_next=0 gh_err_since="" gh_deadline=$((gh_start + gh_timeout))
+    awake_start
+    while :; do
+        awake_read
+        [[ -z "$awake_msg" ]] || echo "land: $awake_msg" | tee -a "$gh_log"
+        case "$local_state" in
+            slot)
+                if [[ -s "$run/slot.rc" ]]; then
+                    rc=$(<"$run/slot.rc")
+                    case "$rc" in
+                        0) slot_taken=1 ;;
+                        4) fail slot "the CDO slot is already held by this caller; land needs it to itself: release it first (scripts/cdo-slot release)" ;;
+                        *) fail slot "the CDO slot was not taken (scripts/cdo-slot status)" ;;
+                    esac
+                    verdict slot 0 "$start_slot"
+                    local_state=mem mem_from=$awake_us start_mem=$SECONDS
+                    mark mem-wait start
+                fi
+                ;;
+            mem)
+                # As the local path's mem-wait: LAND_MEM_TIMEOUT_S of awake time.
+                avail_kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
+                if ((mem_min_gb == 0 || avail_kb >= mem_min_gb * 1048576)); then
+                    echo "MemAvailable $((avail_kb >> 20)) GB" >>"$run/mem-wait.log"
+                    verdict mem-wait 0 "$start_mem"
+                    recheck "the mem-wait"
+                    start_cdo=$SECONDS
+                    mark cdo start
+                    # Its own session, so stop_tree finds every process of it
+                    # (GNU time leads it: stop_tree TERMs the group too).
+                    cpu_timer cdo
+                    cdo_state=1
+                    (
+                        cd "$worktree" || exit 1
+                        setsid "${T[@]}" bash scripts/cdo-gate "${cdo_flags[@]}" "$cdo_ws" >>"$run/cdo.log" 2>&1 &
+                        echo $! >"$run/cdo.pid"
+                        src=0
+                        wait $! || src=$?
+                        echo "$src" >"$run/cdo.rc"
+                    ) 7>&- 8>&- 9>&- &
+                    cdo_sid=$(pid_from "$run/cdo.pid") || fail cdo "cdo-gate did not start"
+                    local_state=cdo
+                elif ((awake_us - mem_from >= mem_timeout * 1000000)); then
+                    echo "gave up after $((awake_us - mem_from)) us of awake time: MemAvailable $((avail_kb >> 20)) GB (need $mem_min_gb)" >>"$run/mem-wait.log"
+                    verdict mem-wait 1 "$start_mem"
+                    fail mem-wait "MemAvailable $((avail_kb >> 20)) GB, $mem_min_gb GB needed; cdo-gate not run"
+                elif ((!mem_said)); then
+                    echo "land: mem-wait: MemAvailable $((avail_kb >> 20)) GB, waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
+                    mem_said=1
+                fi
+                ;;
+            cdo)
+                if [[ -s "$run/cdo.rc" ]]; then
+                    rc=$(<"$run/cdo.rc")
+                    cdo_state=2
+                    verdict cdo "$rc" "$start_cdo"
+                    ((no_speed_given == 0)) || echo "cdo no-speed: $no_speed" >>"$run/verdict"
+                    if ((rc != 0)) && step_void cdo "$rc"; then
+                        stop_why=cdo
+                        void_stop cdo "nothing pushed"
+                    fi
+                    ((rc == 0)) || fail cdo "cdo-gate failed"
+                    local_state=done
+                fi
+                ;;
+        esac
+        if ((!gh_green)) && ((SECONDS >= gh_next || SECONDS >= gh_deadline)); then
+            past=$((SECONDS >= gh_deadline))
+            gh_next=$((SECONDS + gh_poll))
+            ok=1
+            if [[ -z "$gh_run" ]]; then
+                if gh_find; then
+                    n=$(wc -w <<<"$gh_ids")
+                    ((n <= 1)) || fail gh-ci "$n runs \"$gh_title\" for ${landed:0:8} ($(echo $gh_ids)): none is judged"
+                    gh_run=$gh_ids
+                else
+                    ok=0
+                fi
+            fi
+            if ((ok)) && [[ -n "$gh_run" ]]; then
+                gh_judge || ok=0
+            fi
+            if ((ok)); then
+                gh_err_since=""
+            else
+                [[ -n "$gh_err_since" ]] || gh_err_since=$awake_us
+                ((awake_us - gh_err_since < gh_err_s * 1000000)) \
+                    || fail gh-ci "gh failed for $(((awake_us - gh_err_since) / 1000000)) s of awake time: $(tail -n 1 "$gh_log")"
+            fi
+            if ((ok)) && [[ -n "$gh_run" ]]; then
+                case "$gh_state" in
+                    green)
+                        gh_green=1
+                        echo "ci-path github run=$gh_run attempt=$gh_attempt url=$gh_url" >>"$run/verdict"
+                        verdict gh-ci 0 "$gh_start"
+                        echo "land: GitHub run $gh_run (attempt $gh_attempt) passed: $gh_url"
+                        ;;
+                    red)
+                        verdict gh-ci 1 "$gh_start"
+                        fail gh-ci "run $gh_run attempt $gh_attempt: $gh_why ($gh_url)"
+                        ;;
+                esac
+            fi
+            # The read just made was the one after the deadline (a resume can
+            # pass it while the run went green).
+            if ((!gh_green && past)); then
+                verdict gh-ci 1 "$gh_start"
+                if [[ -z "$gh_run" ]]; then
+                    fail gh-ci "no run \"$gh_title\" for ${landed:0:8} after $gh_timeout s${gh_other:+ (seen: $gh_other)}"
+                fi
+                fail gh-ci "run $gh_run still ${gh_why:-not read} after $gh_timeout s (${gh_url:-no url})"
+            fi
+        fi
+        ((gh_green && cdo_state == 2)) && break
+        awake_nap 1000000
+    done
+    recheck "the gates"
+    # ⟨TLS-228⟩ GitHub's `test` and `release` jobs and the local agentflow suite
+    # passed on this tree: exactly `ci-steps all`'s steps. Recorded as ci-steps
+    # records (a clean tree only), so merge-and-push does not run its task gate.
+    if [[ -z "$(G status --porcelain --untracked-files=normal)" ]]; then
+        gp="$(G rev-parse --path-format=absolute --git-common-dir)/gate-passed"
+        mkdir -p "$gp" && printf 'gh-ci %s run=%s attempt=%s sha=%s grammar=%s\n' "$(date -Iseconds)" \
+            "$gh_run" "$gh_attempt" "$landed" "$grammar" >"$gp/$(G rev-parse "$landed^{tree}")"
+    else
+        echo "land: the gate worktree has untracked files: no gate-passed record (merge-and-push runs its task gate)"
+        echo "gate-passed none: untracked files in the gate worktree (merge-and-push runs its task gate)" >>"$run/verdict"
+    fi
+    ci_note="; ci: GitHub run $gh_run attempt $gh_attempt"
+else
+    echo "ci-path local" >>"$run/verdict"
+    ci_note="; ci: local ci-steps all"
+    # ci
+    start=$SECONDS
+    mark ci start
+    rc=0
+    cpu_timer ci
+    (cd "$worktree" && "${T[@]}" bash scripts/ci-steps all) >"$run/ci.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
+    verdict ci "$rc" "$start"
+    ((rc == 0)) || ! step_void ci "$rc" || void_stop ci "cdo-gate not run, nothing pushed"
+    ((rc == 0)) || die "FAIL at ci: cdo-gate not run, nothing pushed ($landing kept)"
+    recheck ci
+
+    # mem-wait
+    start=$SECONDS
+    mark mem-wait start
+    rc=0
+    if ((mem_min_gb > 0)); then
+        # ⟨TLS-105⟩ LAND_MEM_TIMEOUT_S of AWAKE time (scripts/awake-clock): a laptop
+        # that slept through the wait gave up at once on resume. Each sleep is said
+        # (on the terminal and in mem-wait.log); no nap passes the deadline as of
+        # the clock reading just before it. ⟨TLS-129⟩ So land gives up late by the
+        # loop's own work after that reading: awk, a slow clock read, and
+        # awake-clock's failed-read reuse and wall fall back.
+        awake_start
+        said=0
+        while :; do
+            avail_kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
+            # No other gate can run: land holds the CDO slot, and cdo-gate takes it
+            # (a gate queued behind this landing is no reason to wait: it waits for
+            # us, review r1, sol).
+            if ((avail_kb >= mem_min_gb * 1048576)); then
+                echo "MemAvailable $((avail_kb >> 20)) GB" >>"$run/mem-wait.log"
+                break
+            fi
+            awake_read
+            [[ -z "$awake_msg" ]] || echo "land: mem-wait: $awake_msg" | tee -a "$run/mem-wait.log"
+            left_us=$((mem_timeout * 1000000 - awake_us))
+            if ((left_us <= 0)); then
+                echo "gave up after $awake_us us of awake time: MemAvailable $((avail_kb >> 20)) GB (need $mem_min_gb)" >>"$run/mem-wait.log"
+                rc=1
+                break
+            fi
+            if ((!said)); then
+                echo "land: mem-wait: MemAvailable $((avail_kb >> 20)) GB, waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
+                said=1
+            fi
+            awake_nap $((left_us < 15000000 ? left_us : 15000000))
+        done
+    fi
+    verdict mem-wait "$rc" "$start"
+    ((rc == 0)) || die "FAIL at mem-wait: cdo-gate not run, nothing pushed ($landing kept)"
+
+    # cdo
+    start=$SECONDS
+    mark cdo start
+    rc=0
+    cpu_timer cdo
+    (cd "$worktree" && "${T[@]}" bash scripts/cdo-gate "${cdo_flags[@]}" "$cdo_ws") >>"$run/cdo.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
+    verdict cdo "$rc" "$start"
+    ((no_speed_given == 0)) || echo "cdo no-speed: $no_speed" >>"$run/verdict"
+    ((rc == 0)) || ! step_void cdo "$rc" || void_stop cdo "nothing pushed"
+    ((rc == 0)) || die "FAIL at cdo: nothing pushed ($landing kept)"
+    recheck cdo
+fi
 
 if ((!push)); then
-    echo "land: PASS$no_speed_note: $landing is gated; to land it: cd $main && scripts/merge-and-push $landing"
+    keep_remote=1
+    echo "land: PASS$no_speed_note: $landing is gated; to land it: cd $main && scripts/merge-and-push $landing$ci_note"
     exit 0
 fi
 
@@ -682,9 +1277,13 @@ start=$SECONDS
 mark push start
 rc=0
 # MERGE_EXPECT_MASTER: merge-and-push refuses if master moved after the last
-# recheck (it would merge into a tree no gate saw).
-(cd "$main" && MERGE_EXPECT_MASTER="$master" MERGE_EXPECT_SOURCE="$landed" scripts/merge-and-push "$landing") \
+# recheck (it would merge into a tree no gate saw). ⟨TLS-228, sol code r1⟩
+# MERGE_WARM_GRAMMAR: the detached speed-check warm-up outlives the land lock,
+# so it builds from the shared clone (at the same commit, as far as anyone
+# knows), never from LAND_GRAMMAR, which the next land may re-point under it.
+(cd "$main" && MERGE_EXPECT_MASTER="$master" MERGE_EXPECT_SOURCE="$landed" MERGE_WARM_GRAMMAR="$grammar_shared" \
+    scripts/merge-and-push "$landing") \
     >"$run/push.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
 verdict push "$rc" "$start"
 ((rc == 0)) || die "FAIL at push: see $run/push.log"
-echo "land: PASS$no_speed_note: $landing landed on master"
+echo "land: PASS$no_speed_note: $landing landed on master$ci_note"

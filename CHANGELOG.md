@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-235: strace in the kraken image)
+
+- `.kraken/Dockerfile` installs `strace` in its own late layer, as gdb and perf. kraken installed 6.19 live
+  on 2026-12-04; this keeps it across an image rebuild.
+
 ### Changed (TLS-219: cdo-speed: a round's CPU is judged as CPU x clock)
 
 - **What happened.** TLS-217's sanity run (cdo-speed of master 587812b2e against itself, 2026-12-03, no
@@ -41,6 +46,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a wall-only wait (x1.40) on a trusted row FAILs on wall x clock. `speed_a_rounds_row_judged_on_instructions_
   adds_no_round` gains a CLOCK row whose wall x clock straddles 1.3 (TLS-182's rule, pinned again). The stub
   gains STUB_ROUND_HEAD_SLEEP (head's round calls wait, wall time only).
+
+### Changed (TLS-228: scripts/land can run CI's checks on GitHub, beside cdo-gate)
+
+- **Why.** server1 is short of cores, and a landing's local `ci-steps all` repeats what GitHub's ci.yml runs
+  anyway (owner decision 2026-12-03). In 200 GitHub runs perf-bounds never failed; 29 of 31 failures were
+  grammar drift, which a pinned grammar commit removes.
+- **`scripts/land --gh-ci`** (opt-in until the comparison of local and GitHub test lists is done; the default
+  flips in a later change). After the merge it refuses a landing that changes `.github/workflows/ci.yml` (a
+  dispatch runs the branch's own workflow), pushes `landing/<name>` to origin (never `--force`), runs `gh
+  workflow run ci.yml --ref landing/<name> -f grammar_ref=<commit> -f land_id=<run id>`, runs `ci-steps
+  agentflow` here (GitHub cannot), and then takes the CDO slot and runs cdo-gate WHILE it polls its run. Its
+  run is the one ci.yml names `land <run id>` for exactly the landing commit; a run someone else dispatched
+  for the same commit is neither judged nor cancelled. Green needs the run's conclusion and every job's to be
+  success and the jobs `test` and `release` both there. A red, cancelled or missing job, two runs of its own,
+  no run by `LAND_GH_TIMEOUT_S` (3600 s, read once more past it), or gh failing for `LAND_GH_ERR_S` (300 s of
+  awake time) stops the landing; so does a red cdo-gate, which cancels the run. Every gh call and push of
+  `landing/*` has a limit (`LAND_GH_CALL_S`, 120 s). Master is pushed only when both sides passed on the same
+  sha, with a gate-passed record `gh-ci ...` so merge-and-push skips its task gate (untracked files in the gate
+  worktree mean no record, said in the verdict too).
+- **Every stop undoes only what was started**, signals included, and ignores further signals while it does:
+  cdo-gate's whole process tree is stopped (TERM, then KILL after `LAND_CDO_STOP_S`, then waiting as long as
+  it takes, loudly) before the slot and the lock go, even when the signal came before land read its pid; every
+  run of its own is cancelled; and the remote `landing/<name>` is deleted with a lease on its sha (so a branch
+  someone moved is kept), also after a failed push (origin may have taken it). After a push to master it is
+  deleted too; a pass without `--push` keeps it.
+- **On every path:** one land at a time (a lock in the git common dir, taken before the slot), and land
+  builds with its own grammar checkout (`LAND_GRAMMAR`, default `/work/.al-sem/land-grammar`, beside the logs
+  so no sweep of them removes it), a detached worktree of the shared clone set to its HEAD each run (a fixed
+  path, so build.rs's `rerun-if-env-changed` does not rebuild); a shared clone moving during the gates no
+  longer changes what they build, and the recheck also checks that checkout. A dry run reads the shared clone
+  only. merge-and-push's detached speed-check warm-up, which outlives the land lock, builds from the shared
+  clone (`MERGE_WARM_GRAMMAR`), never from land's checkout.
+- **The local path changed too:** GNU time now wraps `ci-steps all` and `cdo-gate` (it passes their exit code
+  on), and the verdict has a 4th column: each timed step's CPU seconds (user + sys). Each step's log ends
+  with the host's `/proc/pressure/cpu` some avg60. Both measure what the GitHub path saves server1.
+- **ci.yml** gets a `workflow_dispatch` trigger with `grammar_ref` and `land_id` inputs and a `run-name`
+  (`land <land_id>` for a land dispatch; push and PR runs keep GitHub's names and still build against
+  `main`).
 
 ### Changed (TLS-217: cdo-speed: the warm-up wall of a row judged on instructions is judged as wall x clock)
 

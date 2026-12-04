@@ -75,6 +75,10 @@ RUN curl -fsSL https://github.com/tree-sitter/tree-sitter/releases/download/v$TR
 # perf. Its own late layer, as gdb's. On the hybrid CPU pin to one core type (`taskset -c 0-11`).
 RUN apt-get update && apt-get install -y --no-install-recommends linux-perf \
     && rm -rf /var/lib/apt/lists/* && perf --version
+# strace: file-access traces of a running engine or test phase (TLS-235; kraken installed 6.19 live on
+# 2026-12-04 for TLS-231/232's design work). Its own late layer, as gdb's and perf's.
+RUN apt-get update && apt-get install -y --no-install-recommends strace \
+    && rm -rf /var/lib/apt/lists/* && strace --version | head -n 1
 # ~/.al-sem (agentflow's retained runs, timings.jsonl) lives on the work volume: a rebuild keeps only /work,
 # /coord and a few home folders, so a plain ~/.al-sem was wiped every time. scripts/kraken-setup.sh makes
 # the target; the link is made here, not there, because kraken re-runs setup only when its inputs change.

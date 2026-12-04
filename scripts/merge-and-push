@@ -92,8 +92,12 @@ fi
 tree=$(git rev-parse "$merged^{tree}") || die "cannot read the merged tree"
 pass="$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed/$tree"
 if [ -f "$pass" ]; then
-    read -r pass_step pass_when <"$pass"
-    echo "merge-and-push: the merged tree ${tree:0:8} already passed 'ci-steps ${pass_step}' (${pass_when}) on a clean work tree; not running the task gate again"
+    read -r pass_step pass_when _ <"$pass"
+    # ⟨TLS-228⟩ `scripts/land --gh-ci` records `gh-ci`: GitHub CI's jobs on
+    # this exact tree plus the local agentflow suite, which is `ci-steps all`.
+    what="'ci-steps ${pass_step}'"
+    [ "$pass_step" != gh-ci ] || what="GitHub CI and the local agentflow suite (land --gh-ci)"
+    echo "merge-and-push: the merged tree ${tree:0:8} already passed ${what} (${pass_when}) on a clean work tree; not running the task gate again"
 else
     log=$(mktemp -t merge-and-push-gate.XXXXXX.log)
     echo "merge-and-push: running the task gate on $(git rev-parse --short HEAD) (log: $log)"
@@ -117,6 +121,11 @@ echo "merge-and-push: pushed master at ${merged:0:8}"
 if [ "$(uname -s)" = Linux ] && command -v python3 >/dev/null; then
     head=$merged
     warm_log=$(mktemp -t cdo-speed-warm.XXXXXX.log)
-    setsid nohup nice -n 10 python3 scripts/cdo-speed --warm "$head" >"$warm_log" 2>&1 </dev/null &
+    # ⟨TLS-228⟩ scripts/land names the shared grammar clone (MERGE_WARM_GRAMMAR):
+    # its own checkout, TREE_SITTER_AL_PATH here, is re-pointed by the next
+    # land, and this build outlives the land that started it.
+    warm_env=()
+    [ -z "${MERGE_WARM_GRAMMAR:-}" ] || warm_env=("TREE_SITTER_AL_PATH=$MERGE_WARM_GRAMMAR")
+    setsid nohup env "${warm_env[@]}" nice -n 10 python3 scripts/cdo-speed --warm "$head" >"$warm_log" 2>&1 </dev/null &
     echo "merge-and-push: building the speed check's base for ${head:0:8} in the background (log: $warm_log)"
 fi
