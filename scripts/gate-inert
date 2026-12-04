@@ -17,8 +17,20 @@ prsummary goldens are Markdown the tests read byte for byte.
 
 TLS-230 moved this check here from the retired agentflow suite
 (test_protect.py), where it guarded agentflow's freeze check.
+
+TLS-232 adds a second rule set with its own scope. `cdo-gate --skip-proven`
+keys only the NAMES of more paths (`.claude/`, `.kraken/`, `.github/`,
+`.agent/`, `.config/nextest.toml`, `tests/tooling/`, the top-level `*.md`
+files and every script a CDO phase does not run), so a CDO test must not read
+their content. The new rules scan only what can run inside a CDO phase (`src/`,
+`crates/`, the four CDO test crates, `tests/common/`, every file those pull in
+with `#[path = "..."]`, and the scripts cdo-gate's table keys), never
+`tests/tooling/` (the script tests name scripts on purpose and run in no
+phase). It cannot see a path built from pieces, read from a data file or the
+environment: that is the owner's accepted repo risk (TLS-232 design, section 8).
 """
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -61,20 +73,128 @@ _MENTIONS_ONLY = {
     ("tests/tooling/changelog_merge.rs", '"check-attr", "merge", "CHANGELOG.md"'): (
         "git check-attr on the real repo reads .gitattributes, not the file"),
     ("tests/tooling/changelog_merge.rs", '"CHANGELOG.md: merge: changelog"'): "check-attr's expected output",
+    # TLS-232: the new roots (section 2.1's day-one list).
+    ("src/bin/mint-goldens.rs", "(`scripts/compiler-graph <workspace> <out-dir>`"): "help text naming a script",
+    ("src/watcher.rs", '"/deps/Base Application/README.md"'): "a fake path fed to the watcher's map",
+    ("src/watcher.rs", '"/p/ws/README.md"'): "a fake path fed to the watcher's map",
+    ("tests/cli/output_fixture.rs", "— run scripts/check-goldens --regen"): "a failure message naming a script",
+    ("scripts/cdo-gate", "(path ~ /^scripts\\// && index(keep,"): "pass_in's inert rule names the folder; reads none",
+    # TLS-232's own tests: inert files of a tempdir fixture repo, edited to show a skip.
+    ("tests/tooling/skip_proven.rs", '    "docs/x.md",'): "a file in the fixture repo's INERT list",
+    ("tests/tooling/skip_proven.rs", '    "CHANGELOG.md",'): "a file in the fixture repo's INERT list",
+    ("tests/tooling/skip_proven.rs", 'fx.repo().join("docs/new.md")'): "a file added to the fixture repo",
+    ("tests/tooling/skip_proven.rs", 'fx.repo().join("docs/link")'): "a symlink in the fixture repo",
+    ("tests/tooling/skip_proven.rs", '"rm", "-q", "docs/link"'): "git rm in the fixture repo",
+    ("tests/tooling/skip_proven.rs", '"mv", "docs/new.md", "docs/renamed.md"'): "git mv in the fixture repo",
+    ("tests/tooling/skip_proven.rs", "inert folder: docs/link\")"): _MESSAGE,
 }
 
 
-def _inert_hits(rel, text, script=False):
-    """The lines of `text` (file `rel`) that name a gate-inert path in code, less `_MENTIONS_ONLY`."""
+def _code(line, script):
+    """The line's code: comments (and doc comments) dropped."""
+    if script:
+        return "" if line.lstrip().startswith("#") else line
+    return line.split("//", 1)[0]
+
+
+def _inert_hits(rel, text, script=False, match=None):
+    """The lines of `text` (file `rel`) that name a gate-inert path in code, less `_MENTIONS_ONLY`.
+    `match(code)` decides; the default is the old roots' rule."""
+    match = match or _INERT_REF.search
     hits = []
     for n, line in enumerate(text.splitlines(), 1):
-        if script:
-            code = "" if line.lstrip().startswith("#") else line
-        else:
-            code = line.split("//", 1)[0]
-        if _INERT_REF.search(code) and not any(f == rel and s in code for f, s in _MENTIONS_ONLY):
+        code = _code(line, script)
+        if match(code) and not any(f == rel and s in code for f, s in _MENTIONS_ONLY):
             hits.append(f"{rel}:{n}: {line.strip()}")
     return hits
+
+
+# ---- TLS-232: the new roots, over what can run inside a CDO phase ----------
+# The six files the scope must hold (a scope that lost one scans too little).
+MUST_SCAN = ("tests/program_resolve_harness.rs", "tests/l4_summary_differential.rs", "tests/lsp/main.rs",
+             "tests/cli/output_cdo.rs", "tests/common/cdo.rs", "src/lib.rs")
+NEW_SCOPE_FILES = ("tests/program_resolve_harness.rs", "tests/l4_summary_differential.rs")
+NEW_SCOPE_DIRS = ("src", "crates", "tests/lsp", "tests/cli", "tests/common")
+_PATH_ATTR = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+# A segment: bounded by the line's start, `/` or `"` on both sides.
+_SEG_START, _SEG_END = r'(?:^|(?<=[/"]))', r'(?=[/"]|$)'
+_NEW_SEG = re.compile(_SEG_START + r'(?:\.claude|\.kraken|\.github|\.agent|tests/tooling)' + _SEG_END
+                      + r'|join\("tests"\)\s*\.join\("tooling"\)'
+                      # `.config/` holds only nextest.toml; a bare `.config` is `~/.config`.
+                      + r'|\.config/nextest\.toml|"nextest\.toml"')
+# `scripts` as a word, then what follows it: nothing, a variable, or a name.
+_SCRIPTS = re.compile(r'(?<![\w.$-])scripts(?![\w.-])(?:/([\w.{}$*-]*))?')
+
+
+def _table(cdo_gate_text):
+    """cdo-gate's section-2 table: (the scripts a phase runs, every row's script)."""
+    rows = {}
+    for name in ("pass_scripts_all", "pass_scripts_output", "pass_scripts_none"):
+        m = re.search(rf"^{name}=\(([^)]*)\)", cdo_gate_text, re.M)
+        if not m:
+            raise SystemExit(f"gate-inert: FAIL: scripts/cdo-gate has no `{name}=(...)` line")
+        rows[name] = m.group(1).split()
+    keyed = rows["pass_scripts_all"] + rows["pass_scripts_output"]
+    return keyed, set(keyed + rows["pass_scripts_none"])
+
+
+def _top_md():
+    """The top-level Markdown files other than CHANGELOG.md, from git at run time."""
+    out = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z", ":(top,glob)*.md"],
+                         capture_output=True, check=True).stdout.decode()
+    names = sorted(n for n in out.split("\0") if n and n != "CHANGELOG.md")
+    if not names:
+        raise SystemExit("gate-inert: FAIL: git lists no top-level Markdown file")
+    return names
+
+
+def _new_matcher(table, md_names):
+    """match(code) for the new roots."""
+    md = re.compile(r'"(?:[^"]*/)?(?:' + "|".join(map(re.escape, md_names)) + r')"')
+
+    def script_hit(m):
+        rest = m.group(1)
+        if not rest or rest[0] in "{$*":
+            return True  # the folder, or a name the scan cannot see
+        return f"scripts/{rest}" not in table
+
+    def match(code):
+        return bool(_NEW_SEG.search(code) or md.search(code) or any(map(script_hit, _SCRIPTS.finditer(code))))
+    return match
+
+
+def _new_scope(keyed):
+    """Every file the new roots scan: rel path -> (text, script)."""
+    files = {p.resolve() for d in NEW_SCOPE_DIRS for p in (REPO / d).rglob("*.rs") if "target" not in p.parts}
+    files |= {(REPO / f).resolve() for f in NEW_SCOPE_FILES}
+    todo = list(files)
+    while todo:  # `#[path]` includes, to a fixed point
+        p = todo.pop()
+        for m in _PATH_ATTR.finditer(p.read_text(encoding="utf-8", errors="replace")):
+            q = (p.parent / m.group(1)).resolve()
+            if q.is_file() and q not in files and REPO in q.parents:
+                files.add(q)
+                todo.append(q)
+    root = REPO.resolve()
+    out = {p.relative_to(root).as_posix(): (p.read_text(encoding="utf-8", errors="replace"), False) for p in files}
+    out.update({s: ((REPO / s).read_text(encoding="utf-8"), True) for s in keyed})
+    return out
+
+
+def _new_self_check(match):
+    """Each new root is a hit when read, never in a comment; the scripts and
+    `.config` rules hit what they must and only that."""
+    for read in ('fs::read(root.join(".claude").join("x"))', 'fs::read(root.join(".kraken/x"))',
+                 'fs::read(root.join(".github/x"))', 'fs::read(root.join(".agent/x"))',
+                 'fs::read(root.join("tests/tooling/x.rs"))', 'fs::read(root.join("tests").join("tooling"))',
+                 'fs::read(root.join(".config/nextest.toml"))', 'fs::read(root.join("README.md"))',
+                 'fs::read(root.join("scripts/ci-steps"))', 'fs::read(root.join("scripts"))',
+                 'fs::read(format!("{r}/scripts/{s}"))'):
+        assert _inert_hits("src/a.rs", read, match=match) != [], read
+        assert _inert_hits("src/a.rs", "// " + read, match=match) == [], read
+    for fine in ('fs::read(root.join("scripts/cdo-gate"))', 'home.join(".config/x")',
+                 'let host = "raw.githubusercontent.com";', 'fs::read(root.join("docsx/README.mdx"))'):
+        assert _inert_hits("src/a.rs", fine, match=match) == [], fine
 
 
 def _self_check():
@@ -107,6 +227,19 @@ def main():
     scanned = _scanned()
     hits = [h for rel, text, script in scanned for h in _inert_hits(rel, text, script)]
     texts = {rel: text for rel, text, _ in scanned}
+    # TLS-232: the new roots, over their own scope.
+    keyed, table = _table(texts["scripts/cdo-gate"])
+    match = _new_matcher(table, _top_md())
+    _new_self_check(match)
+    scope = _new_scope(keyed)
+    missing = [f for f in MUST_SCAN if f not in scope]
+    leaked = sorted(r for r in scope if r.startswith("tests/tooling/"))
+    if missing or leaked:
+        print(f"gate-inert: FAIL: the CDO-phase scope lost {missing} or holds the script tests {leaked[:3]}",
+              file=sys.stderr)
+        return 1
+    hits += [h for rel, (text, script) in sorted(scope.items()) for h in _inert_hits(rel, text, script, match)]
+    texts.update({rel: text for rel, (text, _) in scope.items()})
     # A stale exemption (its line gone) is removed, not kept to hide a later read.
     stale = [f"{f}: {s}" for f, s in _MENTIONS_ONLY if s not in texts.get(f, "")]
     for h in hits:
@@ -115,7 +248,8 @@ def main():
         print(f"gate-inert: FAIL: a _MENTIONS_ONLY entry matches no line any more: {s}", file=sys.stderr)
     if hits or stale:
         return 1
-    print(f"gate-inert: no gate reads CHANGELOG.md or docs/ prose ({len(scanned)} files)")
+    print(f"gate-inert: no gate reads CHANGELOG.md or docs/ prose ({len(scanned)} files), and no CDO phase "
+          f"reads a path cdo-gate --skip-proven keys by name only ({len(scope)} files)")
     return 0
 
 

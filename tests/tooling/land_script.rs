@@ -38,7 +38,7 @@ impl Drop for Repo {
 
 impl Repo {
     /// The stubs' calls, the temporary root cut out of each (`CDO_WS` is
-    /// `<root>/cdo-ws`, so cdo-gate's call reads `cdo-gate /cdo-ws`).
+    /// `<root>/cdo-ws`, so cdo-gate's call reads `cdo-gate --skip-proven /cdo-ws`).
     fn calls(&self) -> Vec<String> {
         let root = self.root.to_str().unwrap();
         std::fs::read_to_string(self.root.join("calls"))
@@ -504,7 +504,7 @@ fn land_stops_on_a_void_step_and_never_pushes() {
     );
     assert_eq!(
         r.calls(),
-        ["ci-steps all", "cdo-gate /cdo-ws"],
+        ["ci-steps all", "cdo-gate --skip-proven /cdo-ws"],
         "never pushed"
     );
 
@@ -575,7 +575,10 @@ fn land_gates_in_order_and_pushes_only_on_request() {
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
-    assert_eq!(r.calls(), ["ci-steps all", "cdo-gate /cdo-ws"]);
+    assert_eq!(
+        r.calls(),
+        ["ci-steps all", "cdo-gate --skip-proven /cdo-ws"]
+    );
     assert_eq!(r.landing_branches(), ["landing/tls58+tls59"]);
     assert_eq!(
         r.git(&r.gate, &["log", "--format=%s", "-2"]),
@@ -645,7 +648,7 @@ fn land_gates_in_order_and_pushes_only_on_request() {
     assert_eq!(code, Some(1), "{text}");
     assert_eq!(
         r.calls(),
-        ["ci-steps all", "cdo-gate /cdo-ws"],
+        ["ci-steps all", "cdo-gate --skip-proven /cdo-ws"],
         "a red cdo-gate never pushes"
     );
     assert!(text.contains("land: [cdo] FAILED, exit 1 ("), "{text}");
@@ -697,7 +700,7 @@ fn land_gates_in_order_and_pushes_only_on_request() {
         r.calls(),
         [
             "ci-steps all".to_string(),
-            "cdo-gate /cdo-ws".to_string(),
+            "cdo-gate --skip-proven /cdo-ws".to_string(),
             "merge-and-push landing/tls59-2".to_string(),
             format!(
                 "expect {master} {}",
@@ -1183,7 +1186,7 @@ fn land_holds_the_cdo_slot_from_start_to_end() {
         "bound to the land run: {calls:?}"
     );
     assert_eq!(calls[2], "guard 2", "the hook refuses the other session");
-    assert_eq!(calls[3], "cdo-gate /cdo-ws");
+    assert_eq!(calls[3], "cdo-gate --skip-proven /cdo-ws");
     assert_eq!(
         calls[4], "nested 4",
         "the nested acquire shares land's hold"
@@ -1252,7 +1255,10 @@ fn land_needs_the_slot_to_itself_and_waits_only_for_memory() {
         &[("LAND_MEM_MIN_GB", "1"), ("LAND_MEM_TIMEOUT_S", "0")],
     );
     assert_eq!(code, Some(0), "{text}");
-    assert_eq!(r.calls(), ["ci-steps all", "cdo-gate /cdo-ws"]);
+    assert_eq!(
+        r.calls(),
+        ["ci-steps all", "cdo-gate --skip-proven /cdo-ws"]
+    );
 }
 
 /// Every refusal leaves nothing behind. A conflict outside CHANGELOG.md: the
@@ -1538,7 +1544,10 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
 
     let (code, text) = r.land(&["--dry-run", reason, "tools/tls-58-x"], &[]);
     assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains("; cdo-gate --no-speed /"), "{text}");
+    assert!(
+        text.contains("; cdo-gate --no-speed --skip-proven /"),
+        "{text}"
+    );
 
     // Each stub logs whether it sees the variable: no step may. A startup
     // file logs every bash but land's own (its bash ran it before line 1).
@@ -1565,7 +1574,7 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
         [
             "ci-steps all",
             "env unset",
-            "cdo-gate --no-speed /cdo-ws",
+            "cdo-gate --no-speed --skip-proven /cdo-ws",
             "env unset"
         ]
     );
@@ -1597,6 +1606,49 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
         cdo_log.starts_with(&format!("land: cdo-gate --no-speed: {why}\n")),
         "{cdo_log}"
     );
+}
+
+/// ⟨TLS-232⟩ land passes `--skip-proven` to cdo-gate (the exact call `cdo-gate
+/// --skip-proven /cdo-ws`), `--full-cdo` leaves it out (the dry run says
+/// which), and the phases cdo-gate skipped as proven (its `skipped` summary
+/// lines, from a stub gate here) are copied to land's output, its verdict and
+/// its PASS line; a run with none adds nothing.
+///
+/// Planned proofs (each one Edit in scripts/land, then `cargo test --test
+/// tooling land_script::land_skips_proven`, reverted): `--full-cdo` ignored
+/// (the flag always added) -> the `--full-cdo` call reads `--skip-proven`
+/// (red); `cdo_proven` not called on the local path -> no `land: cdo-gate:`
+/// skipped line and no verdict line (red).
+#[test]
+fn land_skips_proven_unless_full_cdo() {
+    let r = repo();
+    let (code, text) = r.land(&["--dry-run", "--full-cdo", "tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("; cdo-gate /"), "{text}");
+    let skipped = "cdo-gate:   lib_cdo                    skipped   identical binaries and inputs: \
+                   passed on tree 9f8e7d6c5b4a at 2026-12-03T08:40Z, 5 h ago";
+    let hook = format!("echo '{skipped}'; echo 'cdo-gate: PASS (skipped as proven: lib_cdo)'");
+    let (code, text) = r.land(&["tools/tls-58-x"], &[("STUB_CDO_GATE_HOOK", &hook)]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        r.calls(),
+        ["ci-steps all", "cdo-gate --skip-proven /cdo-ws"]
+    );
+    assert!(text.contains(&format!("land: {skipped}\n")), "{text}");
+    assert!(
+        text.contains("land: PASS (cdo-gate skipped as proven: lib_cdo): landing/tls58 is gated"),
+        "{text}"
+    );
+    let verdict = r.verdict();
+    assert!(
+        verdict.contains("\ncdo skipped-as-proven: lib_cdo\n"),
+        "{verdict}"
+    );
+    r.reset_calls();
+    let (code, text) = r.land(&["--full-cdo", "tools/tls-59-x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(r.calls(), ["ci-steps all", "cdo-gate /cdo-ws"]);
+    assert!(!text.contains("skipped as proven"), "{text}");
 }
 
 /// The real `scripts/merge-and-push`, with a bare origin and the landing
@@ -1996,7 +2048,7 @@ fn land_gates_build_its_own_grammar_checkout() {
         [
             "ci-steps all",
             seen.as_str(),
-            "cdo-gate /cdo-ws",
+            "cdo-gate --skip-proven /cdo-ws",
             seen.as_str()
         ]
     );
@@ -2010,7 +2062,11 @@ fn land_gates_build_its_own_grammar_checkout() {
     assert!(!text.contains("made land's grammar checkout"), "{text}");
     assert_eq!(
         r.calls(),
-        ["ci-steps all", "cdo-gate /cdo-ws", seen.as_str()]
+        [
+            "ci-steps all",
+            "cdo-gate --skip-proven /cdo-ws",
+            seen.as_str()
+        ]
     );
     assert_eq!(
         parser_mtime(&r),
@@ -2227,7 +2283,7 @@ fn land_gh_ci_green_pushes_dispatches_and_lands() {
     );
     assert_eq!(code, Some(0), "{text}");
     let calls = r.calls();
-    assert_eq!(calls[0], "cdo-gate /cdo-ws", "{calls:?}");
+    assert_eq!(calls[0], "cdo-gate --skip-proven /cdo-ws", "{calls:?}");
     let left: usize = calls[1].strip_prefix("left ").unwrap().parse().unwrap();
     assert!(
         left > 1,
@@ -2280,6 +2336,37 @@ fn land_gh_ci_green_pushes_dispatches_and_lands() {
     }
 }
 
+/// ⟨TLS-232, Fable code review r1 P3-2⟩ The GitHub path copies cdo-gate's
+/// skipped-as-proven lines to land's output, its verdict and its PASS line,
+/// as the local path does (`land_skips_proven_unless_full_cdo`).
+///
+/// Planned proof: the `cdo_proven` call on the GitHub path dropped -> red.
+#[test]
+fn land_gh_ci_reports_phases_skipped_as_proven() {
+    let r = repo();
+    let skipped = "cdo-gate:   lsp                        skipped   identical binaries and inputs: \
+                   passed on tree 9f8e7d6c5b4a at 2026-12-03T08:40Z, 5 h ago";
+    let hook = format!("echo '{skipped}'");
+    let (code, text) = r.gh_land(
+        &["tools/tls-58-x"],
+        GH_LIST,
+        &[GH_GREEN],
+        &[("STUB_CDO_GATE_HOOK", &hook)],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(r.calls()[0], "cdo-gate --skip-proven /cdo-ws");
+    assert!(text.contains(&format!("land: {skipped}\n")), "{text}");
+    assert!(
+        text.contains("land: PASS (cdo-gate skipped as proven: lsp): landing/tls58 is gated"),
+        "{text}"
+    );
+    assert!(
+        r.verdict().contains("\ncdo skipped-as-proven: lsp\n"),
+        "{}",
+        r.verdict()
+    );
+}
+
 /// ⟨TLS-228⟩ A red or cancelled run stops the landing, and every stop after
 /// cdo-gate started stops it (TERM, its own trap ran), cancels the run, and
 /// deletes the pushed branch; nothing reaches merge-and-push. cdo-gate's
@@ -2306,7 +2393,10 @@ fn land_gh_ci_red_or_cancelled_stops_everything() {
             )),
             "{text}"
         );
-        assert_eq!(r.calls(), ["cdo-gate /cdo-ws", "cdo-got-TERM"]);
+        assert_eq!(
+            r.calls(),
+            ["cdo-gate --skip-proven /cdo-ws", "cdo-got-TERM"]
+        );
         assert!(
             r.gh_calls().contains(&"gh run cancel 7".to_string()),
             "{:?}",
@@ -2645,7 +2735,7 @@ fn land_gh_ci_takes_the_slot_only_for_cdo() {
     assert_eq!(code, Some(0), "{text}");
     let calls = r.calls();
     assert_eq!(calls[0], "free", "{calls:?}");
-    assert_eq!(calls[1], "cdo-gate /cdo-ws");
+    assert_eq!(calls[1], "cdo-gate --skip-proven /cdo-ws");
     assert!(calls[2].starts_with("held by land"), "{calls:?}");
 }
 
@@ -2781,7 +2871,7 @@ fn land_gh_ci_term_to_land_cleans_up() {
     r.gh_answers(GH_LIST, &[GH_PENDING]);
     let hook = "trap 'echo cdo-got-TERM >> \"$STUB_LOG\"; exit 143' TERM; sleep 60 & wait";
     let mut child = spawn_gh_land(&r, &["tools/tls-59-x"], &[("STUB_CDO_GATE_HOOK", hook)]);
-    wait_for_call(&r, "cdo-gate /cdo-ws");
+    wait_for_call(&r, "cdo-gate --skip-proven /cdo-ws");
     // SAFETY: as above.
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let status = child.wait().unwrap();
@@ -2889,7 +2979,7 @@ fn land_gh_ci_ignores_a_second_signal_while_it_undoes() {
         &["tools/tls-58-x"],
         &[("STUB_CDO_GATE_HOOK", &hook), ("LAND_CDO_STOP_S", "3")],
     );
-    wait_for_call(&r, "cdo-gate /cdo-ws");
+    wait_for_call(&r, "cdo-gate --skip-proven /cdo-ws");
     // SAFETY: TERM to the land process this test started, twice.
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     std::thread::sleep(std::time::Duration::from_secs(1));
@@ -2968,5 +3058,9 @@ fn land_gh_ci_cleanup_finds_cdo_gate_by_its_pid_file() {
         &[("STUB_CDO_GATE_HOOK", hook)],
     );
     assert_eq!(code, Some(1), "{text}");
-    assert_eq!(r.calls(), ["cdo-gate /cdo-ws", "cdo-got-TERM"], "{text}");
+    assert_eq!(
+        r.calls(),
+        ["cdo-gate --skip-proven /cdo-ws", "cdo-got-TERM"],
+        "{text}"
+    );
 }

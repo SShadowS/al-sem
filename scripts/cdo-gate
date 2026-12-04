@@ -61,6 +61,27 @@
 # (exit 1); a VOID gate records no presubmit pass and ends with the one line
 # `cdo-gate: VOID` (land matches it, anchored).
 #
+# ⟨TLS-232⟩ `--skip-proven` (scripts/land passes it; refused with --only): a
+# test phase is skipped when a pass record proves it: a passing run on the
+# same hashed executables (cargo's artifact list, paths included), the same
+# repo inputs (every path's name; content except for the inert paths: docs/,
+# top-level *.md, .claude/, .kraken/, .github/, .agent/, .config/,
+# tests/tooling/, and scripts the phase does not run) and the same context
+# (grammar commit, rustc, cc, cargo configs, ~/.al-sem/config.json, the CDO
+# workspace's HEAD and .app files, clean with ignored files, some environment
+# values, the phase's effective command). Every passing run (a subset too)
+# writes the records (`<common dir>/cdo-pass/bins/<phase>/<key>`) when the
+# checkout is clean with ignored files, nothing moved during the run (the
+# listing and context again, and a ctime walk of the CDO workspace and the
+# grammar clone), and no refused environment name is set. A run that skipped
+# a phase checks the same at its end and FAILS when anything moved
+# (`inputs-moved`). Each run's output phases use their own empty IR cache
+# folder (`<logs>/ir`, deleted at the end). Accepted risks (owner,
+# 2026-12-04): the host is not keyed (image, tools, caches, the content of
+# git's config files), and a CDO test reading an inert file through a path no
+# literal names (scripts/gate-inert guards the literals) could leave its
+# phase skipped wrongly.
+#
 # Measured 2026-11-09 on Linux (22 cores, 93 GB), `cdo` profile, warm build,
 # on a machine other agents were also using (their load alone 10-30, at times
 # over 100), so read the numbers as a range:
@@ -277,7 +298,8 @@ plan_layout() {
     layout_line="sequential: lane 2 after the impact phase (host MemAvailable ${avail:-unknown}, container free $free; 1 thread beside it needs $need MiB)"
 }
 usage() {
-    echo "usage: scripts/cdo-gate [--no-speed] <path-to-cdo-workspace>   (or: CDO_WS=<path> scripts/cdo-gate)" >&2
+    echo "usage: scripts/cdo-gate [--no-speed] [--skip-proven] <path-to-cdo-workspace>   (or: CDO_WS=<path> scripts/cdo-gate)" >&2
+    echo "       --skip-proven: skip a test phase a recorded passing run proves (identical binaries and inputs; only land passes it)" >&2
     echo "       scripts/cdo-gate --summary=<run folder>   (a past run's summary, from its logs)" >&2
     echo "       scripts/cdo-gate --layout   (the test phases' layout this host would take now)" >&2
     echo "       scripts/cdo-gate --only harness,l4[,lsp,lib,output] [--dry-run] [<workspace>]   (a pre-submit SUBSET: those phases only; no speed, no impact)" >&2
@@ -386,6 +408,444 @@ speed_skip_reason() {
     rm -f "$list"
 }
 
+# ---------------------------------------------------------------------------
+# ⟨TLS-232⟩ Phases skipped as proven (`--skip-proven`, passed only by
+# scripts/land). Design: /work/.al-sem/tools-notes/tls232/design.md (r7).
+# A passing run writes a pass record per test phase, named after the phase's
+# key: sha256 of in_P (the tree's full path list, and the content of every
+# path not inert for P), bins_P (path and sha256 of every `[[bin]]` and of P's
+# own test executable, from cargo's artifact list) and ctx_P (the grammar
+# commit, rustc, cc, cargo configs, the al-sem user config, the CDO workspace,
+# some environment values, and P's effective command). With --skip-proven, a
+# phase whose key has a record (in date, parsed whole) is skipped. Not keyed,
+# an accepted risk (owner, 2026-12-04): the host (image, tools, caches, git's
+# config files' content, /proc, cgroup), and a CDO test that reads an inert
+# file through a path no literal names (gate-inert guards the literals).
+# ---------------------------------------------------------------------------
+skip_proven=0
+# Why this run can neither skip nor record (empty: it can).
+pass_off=""
+# The reason a pass_* helper failed (they set it and return 1).
+pass_fail=""
+# Section 2's table: the scripts a test phase runs, keyed by content for it.
+# Every other file under scripts/ is inert for content (its name is still
+# keyed). `skip_proven::script_map_is_complete` checks that every script these
+# run or source is listed; scripts/gate-inert reads the three lists.
+pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/require-rttime scripts/host-suspended scripts/suspend_log.py)
+pass_scripts_output=(scripts/ir-cache-report-check)
+# Ends before the first test phase starts: keyed for no phase.
+pass_scripts_none=(scripts/cdo-speed)
+pass_phases=(program_resolve_harness lsp l4_summary_differential lib_cdo output_cdo output_cdo_impact)
+# An inherited name matching this: no record and no skip (section 4): the
+# engine's own switches and test seams, and the build overrides (land's list
+# joined with cdo-speed's BUILD_ENV_*). CARGO_BUILD_JOBS is harmless.
+pass_refused_re='^(ALSEM_|AL_SEM_|ALCH_|AL_CH_|REGEN_|REMINT_|L4_|R[0-9][A-Z]*_|PREPROC_|TRANSPILED_|TLS[0-9]+_|XDG_CACHE_HOME$|XDG_CONFIG_HOME$|CDO_APP$|DO_WS$|GITHUB_ACTIONS$)|^(CARGO_PROFILE_|CARGO_BUILD_|CARGO_TARGET_|CFLAGS_|CXXFLAGS_|CC_|CXX_|AR_|CARGO_ENCODED_RUSTFLAGS)|^(RUSTFLAGS|RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|AR|HOST_CC|HOST_CXX|HOST_CFLAGS|HOST_CXXFLAGS|HOST_AR|TARGET_CC|TARGET_CXX|TARGET_CFLAGS|TARGET_CXXFLAGS|TARGET_AR|CRATE_CC_NO_DEFAULTS|RUSTUP_TOOLCHAIN|CARGO_INCREMENTAL)$'
+pass_harmless=CARGO_BUILD_JOBS
+# Keyed by value (unset is a value), with every LC_* and CLICOLOR* name. The
+# three GIT_CONFIG_* survive git's --local-env-vars unset and change what
+# `git status` calls clean or ignored (Fable r6 P3-1).
+pass_keyed_env=(RAYON_NUM_THREADS RUST_TEST_THREADS RUST_MIN_STACK TZ LANG TERM NO_COLOR FORCE_COLOR COLUMNS TMPDIR GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM)
+# `<name>`: refused, keyed or other (the env guard test asks).
+pass_env_class() {
+    if [[ "$1" != "$pass_harmless" && "$1" =~ $pass_refused_re ]]; then
+        echo refused
+    elif [[ " ${pass_keyed_env[*]} " == *" $1 "* || "$1" == LC_* || "$1" == CLICOLOR* ]]; then
+        echo keyed
+    else
+        echo other
+    fi
+}
+pass_env_values() {
+    local v
+    for v in "${pass_keyed_env[@]}" $(compgen -e | grep -E '^(LC_|CLICOLOR)' | sort); do
+        if [[ -n "${!v+set}" ]]; then
+            printf 'env %s=%q\n' "$v" "${!v}"
+        else
+            printf 'env %s unset\n' "$v"
+        fi
+    done
+}
+pass_keyed_scripts() { # <phase>: the table rows keyed by content for it
+    printf '%s\n' "${pass_scripts_all[@]}"
+    [[ "$1" != output_cdo && "$1" != output_cdo_impact ]] || printf '%s\n' "${pass_scripts_output[@]}"
+}
+pass_is_phase() { [[ " ${pass_phases[*]} " == *" $1 "* ]]; }
+pass_test_role() { # <phase>: its own test executable in the listing
+    case "$1" in
+        lib_cdo) echo test:lib ;;
+        output_cdo | output_cdo_impact) echo test:cli ;;
+        *) echo "test:$1" ;;
+    esac
+}
+pass_sha() { sha256sum | cut -c1-64; }
+# The grammar folder as crates/al-syntax/build.rs resolves it, `realpath`ed.
+pass_grammar_dir() {
+    local g=${TREE_SITTER_AL_PATH:-../../tree-sitter-al}
+    if [[ "$g" == /* ]]; then
+        realpath -e -- "$g" 2>/dev/null
+    else
+        (cd "$repo/crates/al-syntax" 2>/dev/null && realpath -e -- "$g" 2>/dev/null)
+    fi
+}
+# Why the checkout is not clean, ignored files included (build output, the
+# grammar clone and .claude/ aside), or nothing. Also aside: Python's
+# `__pycache__/` (ci's script tests import cdo-speed, so every gate worktree
+# holds one under scripts/; no phase reads it: the keyed Python scripts run as
+# `__main__`, which never uses a cached .pyc), and the de-anonymization map
+# the harness's compiler audit writes every run (an output: its entries are
+# merged in, never read for a verdict).
+# `<dir>`: the first tracked file whose bytes `git status` does not compare
+# (assume-unchanged `h`, skip-worktree `S`, any tag but `H`), or nothing
+# (sol code review r1: such a file can differ from HEAD and still read clean).
+# A submodule (gitlink, mode 160000) is refused too: neither this check nor
+# the clean checks look inside it (sol code review r2). None has one today.
+pass_flagged() {
+    local out f
+    out=$(git -C "$1" ls-files -s) || { echo "git ls-files failed"; return; }
+    f=$(grep -m 1 '^160000 ' <<<"$out" || true)
+    [[ -z "$f" ]] || { echo "a submodule, whose files no check here reads: ${f#*$'\t'}"; return; }
+    out=$(git -C "$1" ls-files -v) || { echo "git ls-files failed"; return; }
+    f=$(grep -m 1 -v '^H ' <<<"$out" || true)
+    [[ -z "$f" ]] || echo "a tracked file git does not compare (assume-unchanged or skip-worktree): $f"
+}
+pass_repo_clean() {
+    local st g f ex=(':(exclude)target' ':(exclude).claude' ':(exclude,glob)**/__pycache__/**'
+        ':(exclude)tests/goldens/semantic-edges/cdo-deanon-map.json')
+    g=$(pass_grammar_dir) && [[ "$g" == "$repo"/* ]] && ex+=(":(exclude)${g#"$repo"/}")
+    st=$(git -C "$repo" status --porcelain --ignored --untracked-files=all -- ':/' "${ex[@]}") ||
+        { echo "git status failed in the checkout"; return; }
+    [[ -z "$st" ]] || { echo "the checkout is not clean (ignored files included): $(head -n 3 <<<"$st" | paste -sd ' ' -)"; return; }
+    f=$(pass_flagged "$repo")
+    [[ -z "$f" ]] || echo "the checkout: $f"
+}
+pass_file_line() { # <label> <file>: its sha256, or none
+    if [[ -e "$2" ]]; then
+        echo "$1 $2 $(pass_sha 2>/dev/null <"$2" || echo unreadable)"
+    else
+        echo "$1 $2 none"
+    fi
+}
+# `<out>`: every executable the cdo build gives, `<role> <path> <sha256>`,
+# sorted (section 1). Every artifact must be fresh.
+pass_listing() {
+    local json roles role path h lines=""
+    json=$(cargo test "${profile[@]}" --no-run --message-format=json "${build_targets[@]}" 2>/dev/null) ||
+        { pass_fail="the cargo listing failed"; return 1; }
+    roles=$(jq -r 'select(.reason == "compiler-artifact")
+        | if .fresh != true then "stale \(.target.name)"
+          elif .executable == null then empty
+          elif (.target.kind | index(["bin"])) != null then "bin:\(.target.name) \(.executable)"
+          elif (.target.kind | index(["lib"])) != null then "test:lib \(.executable)"
+          else "test:\(.target.name) \(.executable)" end' <<<"$json" 2>/dev/null) ||
+        { pass_fail="the cargo listing is not cargo's JSON"; return 1; }
+    if grep -q '^stale ' <<<"$roles"; then
+        pass_fail="cargo did not find $(grep -m 1 '^stale ' <<<"$roles" | cut -d ' ' -f 2) fresh"
+        return 1
+    fi
+    [[ -n "$roles" ]] || { pass_fail="the cargo listing named no executable"; return 1; }
+    while read -r role path; do
+        h=$(pass_sha 2>/dev/null <"$path") && [[ "$h" =~ ^[0-9a-f]{64}$ ]] ||
+            { pass_fail="cannot read the executable $path"; return 1; }
+        lines+="$role $path $h"$'\n'
+    done <<<"$roles"
+    printf '%s' "$lines" | LC_ALL=C sort >"$1"
+}
+# `<out>`: the context every phase shares (section 4). Sets pass_grammar and
+# pass_ws_top, the ctime walk's roots.
+pass_ctx() {
+    local g top w st f n head rustc_id cc_id d apps
+    g=$(pass_grammar_dir) || { pass_fail="the grammar clone is not found"; return 1; }
+    [[ "$(git -C "$g" rev-parse --show-toplevel 2>/dev/null)" == "$g" ]] ||
+        { pass_fail="the grammar clone $g is not a git checkout of its own"; return 1; }
+    head=$(git -C "$g" rev-parse HEAD 2>/dev/null) || { pass_fail="no commit in the grammar clone"; return 1; }
+    st=$(git -C "$g" status --porcelain --ignored --untracked-files=all) ||
+        { pass_fail="git status failed in the grammar clone"; return 1; }
+    # Python bytecode is no grammar input (the shared clone's tools/ leave it).
+    st=$(grep -vE '^.. "?(.*/)?__pycache__/' <<<"$st" || true)
+    [[ -z "$st" ]] || { pass_fail="the grammar clone is not clean (ignored files included): $(head -n 1 <<<"$st")"; return 1; }
+    f=$(pass_flagged "$g")
+    [[ -z "$f" ]] || { pass_fail="the grammar clone: $f"; return 1; }
+    while IFS= read -r -d '' f; do
+        n=$(realpath -m -- "$f")
+        [[ "$n" == "$g" || "$n" == "$g"/* ]] ||
+            { pass_fail="a symlink in the grammar clone points outside it: ${f#"$g"/}"; return 1; }
+    done < <(find -P "$g" -path "$g/.git" -prune -o -type l -print0)
+    w=$(realpath -e -- "$CDO_WS" 2>/dev/null) || { pass_fail="the CDO workspace is not found"; return 1; }
+    # The phases get CDO_WS as given, the key describes its real path: a path
+    # through a symlink could make the loader read another ancestor
+    # `.alpackages` than the hashed ones (sol code review r1).
+    [[ "$w" == "$CDO_WS" ]] || { pass_fail="CDO_WS is not its canonical path ($CDO_WS -> $w); give the real path"; return 1; }
+    top=$(git -C "$w" rev-parse --show-toplevel 2>/dev/null) ||
+        { pass_fail="the CDO workspace is not in a git checkout"; return 1; }
+    st=$(git -C "$top" status --porcelain --ignored --untracked-files=all) ||
+        { pass_fail="git status failed in the CDO workspace"; return 1; }
+    # Only ignored `.app` files under a `.alpackages` folder are let through:
+    # the hashes below cover them (every `.app` under the top, so every
+    # ancestor `.alpackages` the loader reads up to the git boundary). A
+    # tracked change or any other file there is not clean (sol code review r1).
+    st=$(grep -vE '^!! "?(.*/)?\.alpackages/([^/"]*/)*[^/"]*\.app"?$' <<<"$st" || true)
+    [[ -z "$st" ]] || {
+        pass_fail="the CDO workspace is not clean (ignored files other than .alpackages/ .app files included): $(head -n 1 <<<"$st")"
+        return 1
+    }
+    f=$(pass_flagged "$top")
+    [[ -z "$f" ]] || { pass_fail="the CDO workspace: $f"; return 1; }
+    f=$(find -P "$top" -path "$top/.git" -prune -o -type l -print -quit 2>/dev/null)
+    [[ -z "$f" ]] || { pass_fail="a symlink in the CDO workspace: ${f#"$top"/}"; return 1; }
+    # The ctime walk compares ctimes across the stamp's and the roots' file
+    # systems: they must be of one type (Fable r6 P3-2).
+    for d in "$top" "$g"; do
+        [[ "$(stat -f -c %T "$logs/pass" 2>/dev/null)" == "$(stat -f -c %T "$d" 2>/dev/null)" ]] ||
+            { pass_fail="$d is on another file system type than $logs"; return 1; }
+    done
+    rustc_id=$(cd "$repo" && rustc -vV 2>/dev/null | sed -n 's/^commit-hash: //p')
+    [[ -n "$rustc_id" ]] || { pass_fail="rustc -vV gave no commit-hash"; return 1; }
+    cc_id=$(cc --version 2>/dev/null | head -n 1)
+    [[ -n "$cc_id" ]] || { pass_fail="cc --version gave nothing"; return 1; }
+    apps=$(cd "$top" && find -P . -path ./.git -prune -o -type f -name '*.app' -print0 |
+        LC_ALL=C sort -z | xargs -0 -r sha256sum) || { pass_fail="cannot hash the CDO workspace's .app files"; return 1; }
+    {
+        echo "grammar $g $head"
+        echo "rustc $rustc_id"
+        echo "cc $cc_id"
+        d=$repo
+        while :; do
+            pass_file_line cargo-config "$d/.cargo/config"
+            pass_file_line cargo-config "$d/.cargo/config.toml"
+            [[ "$d" != / ]] || break
+            d=$(dirname "$d")
+        done
+        d=${CARGO_HOME:-${HOME:-}/.cargo}
+        pass_file_line cargo-home "$d/config"
+        pass_file_line cargo-home "$d/config.toml"
+        pass_file_line al-sem-config "${HOME:-}/.al-sem/config.json"
+        pass_file_line al-sem-config "${HOME:-}/.al-call-hierarchy/config.json"
+        echo "workspace $w $top $(git -C "$top" rev-parse HEAD 2>/dev/null)"
+        [[ -z "$apps" ]] || sed 's/^/app /' <<<"$apps"
+        pass_env_values
+    } >"$1"
+    pass_grammar=$g
+    pass_ws_top=$top
+}
+# `<phase>`: in_P (section 2), or why there is none (status 1).
+pass_in() {
+    local keep out rc=0
+    keep=" $(pass_keyed_scripts "$1" | paste -sd ' ' -) "
+    out=$(git -C "$repo" ls-tree -r --full-tree HEAD | awk -v keep="$keep" '
+        {
+            tab = index($0, "\t"); path = substr($0, tab + 1)
+            split(substr($0, 1, tab - 1), m, " ")
+            inert = path ~ /^(docs|\.claude|\.kraken|\.github|\.agent|\.config|tests\/tooling)\// ||
+                path ~ /^[^\/]*\.md$/ || (path ~ /^scripts\// && index(keep, " " path " ") == 0)
+            # A symlink content is a path, and what it points at is not keyed.
+            if (inert && m[1] == "120000") { print "SYMLINK " path; exit 3 }
+            print inert ? m[1] " " m[2] " - " path : $0
+        }') || rc=$?
+    if ((rc)); then
+        [[ "$out" == *SYMLINK* ]] && echo "a tracked symlink under an inert folder: ${out##*SYMLINK }" ||
+            echo "git ls-tree failed"
+        return 1
+    fi
+    pass_sha <<<"$out"
+}
+# The parts of phase P's key, one a line: in_P, ctx_P (the shared context and
+# the effective command), bins_P. `<phase> <effective command>`.
+pass_parts() {
+    local role
+    role=$(pass_test_role "$1")
+    grep -q "^$role " "$logs/pass/bins" || { pass_fail="no $role executable in the cargo listing"; return 1; }
+    echo "in=$(cat "$logs/pass/in.$1")"
+    echo "ctx=$({ cat "$logs/pass/ctx"; echo "cmd $2"; } | pass_sha)"
+    grep -E "^(bin:[^ ]+|$role) " "$logs/pass/bins"
+}
+# The effective command (section 6): the phase's argv without the lane-2
+# `nice`/`taskset`, the logs folder and checkout written as <logs> and <repo>;
+# lib_cdo's thread count is decided after plan_layout, so it is added.
+pass_cmd_of() { # <phase> <argv>...
+    local name=$1 c
+    shift
+    [[ "${1:-}" != nice ]] || shift 3
+    [[ "${1:-}" != taskset ]] || shift 3
+    c="$*"
+    [[ "$name" != lib_cdo ]] || c+=" threads=$lib_threads"
+    c=${c//"$logs"/<logs>}
+    printf '%s\n' "${c//"$repo"/<repo>}"
+}
+# `<record>`: `<time> <tree> <run> <checkout> <via> <chain>` when it parses
+# whole (a cut file never counts) and its real run is at most 30 days old.
+pass_read() {
+    local first t fields
+    [[ -f "$1" && "$(tail -n 1 "$1")" == end ]] || return 1
+    first=$(head -n 1 "$1")
+    [[ "$first" =~ ^time=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\ tree=([0-9a-f]{40,64})\ run=([^ ]+)\ checkout=([^ ]+)\ via=(ran|skip)\ chain=([0-9]+)$ ]] ||
+        return 1
+    fields="${BASH_REMATCH[*]:1}"
+    t=$(date -u -d "${fields%% *}" +%s 2>/dev/null) || return 1
+    (($(date -u +%s) - t <= 30 * 86400)) || return 1
+    echo "$fields"
+}
+# `<phase>`: why no record proves it, against its newest record in date.
+pass_why() {
+    local f best="" cur="$logs/pass/$1.parts" roles
+    while IFS= read -r f; do
+        pass_read "$f" >/dev/null && best=$f && break
+    done < <(ls -1t "$pass_dir/bins/$1"/* 2>/dev/null)
+    if [[ -z "$best" ]]; then
+        echo "no record"
+    elif ! cmp -s <(grep -E '^(bin|test):' "$cur") <(grep -E '^(bin|test):' "$best"); then
+        roles=$(comm -3 <(grep -E '^(bin|test):' "$cur" | LC_ALL=C sort) <(grep -E '^(bin|test):' "$best" | LC_ALL=C sort) |
+            awk '{ sub(/^(bin|test):/, "", $1); print $1 }' | LC_ALL=C sort -u | paste -sd, -)
+        echo "binaries differ: ${roles//,/, }"
+    elif [[ "$(grep '^in=' "$cur")" != "$(grep '^in=' "$best")" ]]; then
+        echo "inputs differ"
+    else
+        echo "context or command differs"
+    fi
+}
+# Run before the first phase: the stamp, then a probe whose ctime is later
+# than the stamp's, so any change during the run is strictly later (section 5).
+pass_start() {
+    local i
+    if ! mkdir -p "$logs/pass" || ! : >"$logs/pass/stamp"; then
+        pass_off=${pass_off:-"cannot write $logs/pass"}
+        return
+    fi
+    for ((i = 0; i < 2000; i++)); do
+        touch "$logs/pass/probe"
+        [[ -z "$(find "$logs/pass/probe" -cnewer "$logs/pass/stamp" 2>/dev/null)" ]] || return 0
+    done
+    pass_off=${pass_off:-"the clock did not move past the run's stamp"}
+}
+# After the build: the listing, the context and every phase's in_P.
+pass_prepare() {
+    local why p
+    [[ -z "$pass_off" ]] || return 0
+    pass_tree=$(git -C "$repo" rev-parse 'HEAD^{tree}' 2>/dev/null) || { pass_off="no git checkout"; return 0; }
+    why=$(pass_repo_clean)
+    [[ -z "$why" ]] || { pass_off=$why; return 0; }
+    pass_listing "$logs/pass/bins" || { pass_off=$pass_fail; return 0; }
+    pass_ctx "$logs/pass/ctx" || { pass_off=$pass_fail; return 0; }
+    for p in "${pass_phases[@]}"; do
+        pass_in "$p" >"$logs/pass/in.$p" || { pass_off=$(cat "$logs/pass/in.$p"); return 0; }
+    done
+    pass_alsem=$(awk '$1 == "bin:alsem" { print $2 }' "$logs/pass/bins")
+}
+# At a test phase's start: its key, and with --skip-proven the skip when a
+# record proves the phase (true), or why it runs (false).
+pass_phase() { # <phase> <argv>...
+    local name=$1 key rec why r_time r_tree r_chain age ago via=""
+    pass_cmd_of "$@" >"$logs/pass/$name.cmd" 2>/dev/null
+    if [[ -n "$pass_off" ]]; then
+        why="no ctx: $pass_off"
+    elif ! pass_parts "$name" "$(cat "$logs/pass/$name.cmd")" >"$logs/pass/$name.parts"; then
+        why="no ctx: $pass_fail"
+    else
+        key=$(pass_sha <"$logs/pass/$name.parts")
+        echo "$key" >"$logs/pass/$name.key"
+        if ((skip_proven)) && rec=$(pass_read "$pass_dir/bins/$name/$key"); then
+            echo "$rec" >"$logs/pass/$name.rested"
+            read -r r_time r_tree _ _ _ r_chain <<<"$rec"
+            age=$(($(date -u +%s) - $(date -u -d "$r_time" +%s)))
+            ((age >= 3600)) && ago="$((age / 3600)) h ago" || ago="$((age / 60)) min ago"
+            ((r_chain == 0)) || via=" (via $r_chain skip$( ((r_chain == 1)) || echo s))"
+            echo "identical binaries and inputs: passed on tree ${r_tree:0:12} at ${r_time:0:16}Z, $ago$via" \
+                >"$logs/$name.skipped"
+            echo "0 0" >"$logs/$name.status"
+            echo "cdo-gate: [$name] skipped: $(cat "$logs/$name.skipped")"
+            return 0
+        fi
+        ((skip_proven)) && why=$(pass_why "$name")
+    fi
+    ((skip_proven)) || return 1
+    echo "$why" >"$logs/$name.runwhy"
+    echo "cdo-gate: [$name] runs (--skip-proven): $why"
+    return 1
+}
+# The ctime walk (section 5): the first change under the CDO workspace or the
+# grammar clone since the stamp, or nothing. Only the top `.git` is pruned, on
+# purpose (a nested one can only lose a record; Fable r6 P3-3).
+pass_walk() {
+    local root out rc
+    for root in "$pass_ws_top" "$pass_grammar"; do
+        rc=0
+        out=$(find -P "$root" -path "$root/.git" -prune -o -cnewer "$logs/pass/stamp" -print 2>&1) || rc=$?
+        if ((rc)); then
+            echo "ctime walk: find failed under $root: ${out##*$'\n'}"
+            return
+        fi
+        [[ -z "$out" ]] || { echo "ctime walk: ${out%%$'\n'*} changed during the run"; return; }
+    done
+}
+# After the last phase (record time, and the end revalidation of a run that
+# skipped): why the inputs moved during the run, or nothing.
+pass_recheck() {
+    local why touched
+    why=$(pass_repo_clean)
+    [[ -z "$why" ]] || { echo "$why"; return; }
+    [[ "$(git -C "$repo" rev-parse 'HEAD^{tree}' 2>/dev/null)" == "$pass_tree" ]] || { echo "HEAD moved"; return; }
+    if ! touched=$(presubmit_touched) || [[ -n "$touched" ]]; then
+        echo "tracked files were modified: $(head -n 3 <<<"$touched" | paste -sd ' ' -)"
+        return
+    fi
+    pass_listing "$logs/pass/bins.end" || { echo "$pass_fail"; return; }
+    cmp -s "$logs/pass/bins" "$logs/pass/bins.end" || {
+        echo "the cargo listing changed: $(comm -13 "$logs/pass/bins" "$logs/pass/bins.end" | head -n 1)"
+        return
+    }
+    pass_ctx "$logs/pass/ctx.end" || { echo "$pass_fail"; return; }
+    cmp -s "$logs/pass/ctx" "$logs/pass/ctx.end" || {
+        local added removed
+        added=$(grep -vxF -f "$logs/pass/ctx" "$logs/pass/ctx.end" | head -n 1)
+        removed=$(grep -vxF -f "$logs/pass/ctx.end" "$logs/pass/ctx" | head -n 1)
+        echo "the context changed: ${added:-removed: $removed}"
+        return
+    }
+    pass_walk
+}
+# After a passing summary: one record per phase (section 5), or why none.
+pass_record() { # <phase>...
+    local why="" after="" name key line dest tmp n=0 r_time r_tree r_run r_chain f t cut
+    if [[ -n "$pass_off" ]]; then
+        why=$pass_off
+    elif [[ -s "$logs/pass/recheck" ]]; then
+        why=$(head -n 1 "$logs/pass/recheck")
+    elif [[ -z "$presubmit_tree" ]] || ! after=$(presubmit_clean_tree) || [[ "$after" != "$presubmit_tree" ]]; then
+        why="the run's tree is not exactly HEAD's, or the run was started from another checkout"
+    fi
+    if [[ -n "$why" ]]; then
+        echo "cdo-gate: no pass record: $why"
+        return 0
+    fi
+    for name in "$@"; do
+        key=$(cat "$logs/pass/$name.key" 2>/dev/null)
+        [[ "$key" =~ ^[0-9a-f]{64}$ ]] || { echo "cdo-gate: no pass record for $name (no key)"; continue; }
+        if [[ -f "$logs/$name.skipped" ]]; then
+            # The chain: a skip keeps the time, tree and run of the real run it
+            # rests on (the summary's "passed on tree" names a tree that ran).
+            read -r r_time r_tree r_run _ _ r_chain <"$logs/pass/$name.rested"
+            line="time=$r_time tree=$r_tree run=$r_run checkout=$repo via=skip chain=$((r_chain + 1))"
+        else
+            line="time=$(date -u +%Y-%m-%dT%H:%M:%SZ) tree=$after run=$logs checkout=$repo via=ran chain=0"
+        fi
+        dest="$pass_dir/bins/$name/$key"
+        tmp="$dest.tmp.$$"
+        if mkdir -p "${dest%/*}" && { echo "$line" && cat "$logs/pass/$name.parts" && echo end; } >"$tmp" &&
+            mv -f "$tmp" "$dest"; then
+            n=$((n + 1))
+        else
+            rm -f "$tmp"
+            echo "cdo-gate: warning: could not write the pass record $dest" >&2
+        fi
+    done
+    # Records whose real run is older than 30 days go.
+    cut=$(($(date -u +%s) - 30 * 86400))
+    for f in "$pass_dir"/bins/*/*; do
+        [[ -f "$f" && "$(head -n 1 "$f")" =~ ^time=([^ ]+) ]] || continue
+        t=$(date -u -d "${BASH_REMATCH[1]}" +%s 2>/dev/null) && ((t < cut)) && rm -f "$f"
+    done
+    echo "cdo-gate: pass records for tree ${after:0:12}: $n phase(s)"
+}
+
 # The summary: every phase's result from its status file (a missing one is a
 # failure), its `test result:` lines, and a failed phase's failures. Reads
 # `$logs` and `$speed`; returns the gate's status.
@@ -463,13 +923,19 @@ summarize() {
             status=1
         fi
     fi
-    local name rc secs word counts passed bad=() voided=()
+    local name rc secs word counts passed bad=() voided=() proven=()
     echo "cdo-gate: summary (wall seconds; logs in $logs)"
     for name in "${phases[@]}"; do
         if [[ -f "$logs/$name.status" ]]; then
             read -r rc secs < "$logs/$name.status"
         else
             rc=missing secs=-
+        fi
+        # ⟨TLS-232⟩ Skipped as proven: no test ran, by design; no memory row.
+        if [[ "$rc" == 0 && -s "$logs/$name.skipped" ]]; then
+            printf 'cdo-gate:   %-26s %-9s %s\n' "$name" skipped "$(head -n 1 "$logs/$name.skipped")"
+            proven+=("$name")
+            continue
         fi
         counts="$(grep -hE '^ *[0-9]+ test result:' "$logs/$name.log" 2>/dev/null |
             sed -E 's/^ *[0-9]+ test result: //' | paste -sd '|' -)"
@@ -532,6 +998,21 @@ summarize() {
     for name in "${voided[@]}"; do
         echo "cdo-gate:   VOID phase $name (a host suspend overlapped it; re-run): $(head -n 1 "$logs/$name.void")"
     done
+    # ⟨TLS-232⟩ Why each phase ran under --skip-proven, and the end
+    # revalidation of a run that skipped (stored, so `--summary=` replays it).
+    for name in "${phases[@]}"; do
+        [[ ! -s "$logs/$name.runwhy" ]] ||
+            echo "cdo-gate:   $name ran under --skip-proven: $(head -n 1 "$logs/$name.runwhy")"
+    done
+    if [[ -s "$logs/inputs-moved" ]]; then
+        echo "cdo-gate:   inputs moved during the run after phases were skipped as proven: $(head -n 1 "$logs/inputs-moved"); re-run"
+        status=1
+    fi
+    local proven_note=""
+    if ((${#proven[@]})); then
+        proven_note="skipped as proven: ${proven[0]}"
+        for name in "${proven[@]:1}"; do proven_note+=", $name"; done
+    fi
 
     if [[ "$status" -ne 0 ]]; then
         for name in "${bad[@]}"; do
@@ -550,14 +1031,28 @@ summarize() {
     elif [[ -n "$subset" ]]; then
         echo "cdo-gate: PASS (SUBSET --only $subset: not a landing gate; speed, the impact ratchets and the other phases did not run)"
     elif [[ -n "$speed_skipped" ]]; then
-        echo "cdo-gate: PASS (behaviour only: speed skipped, $speed_skipped)"
+        echo "cdo-gate: PASS (behaviour only: speed skipped, $speed_skipped${proven_note:+; $proven_note})"
     elif [[ "$speed" -eq 0 ]]; then
-        echo "cdo-gate: PASS (behaviour only: SPEED AND MEMORY NOT CHECKED)"
+        echo "cdo-gate: PASS (behaviour only: SPEED AND MEMORY NOT CHECKED${proven_note:+; $proven_note})"
     else
-        echo "cdo-gate: PASS"
+        echo "cdo-gate: PASS${proven_note:+ ($proven_note)}"
     fi
     return "$status"
 }
+
+# ⟨TLS-232⟩ For the guard tests: `--env-class NAME...` (each name's class) and
+# `--pass-table` (section 2's table, `<script> <phases|none>`).
+if [[ "${1:-}" == --env-class ]]; then
+    shift
+    for n in "$@"; do echo "$n $(pass_env_class "$n")"; done
+    exit 0
+fi
+if [[ "${1:-}" == --pass-table ]]; then
+    for s in "${pass_scripts_all[@]}"; do echo "$s all"; done
+    for s in "${pass_scripts_output[@]}"; do echo "$s output_cdo,output_cdo_impact"; done
+    for s in "${pass_scripts_none[@]}"; do echo "$s none"; done
+    exit 0
+fi
 
 # `--no-speed` in any position; anything else unknown stops the gate (a flag it
 # silently ignored would run a different gate than the caller asked for).
@@ -568,6 +1063,7 @@ while ((i < ${#args[@]})); do
     i=$((i + 1))
     case "$arg" in
         --no-speed) speed=0 ;;
+        --skip-proven) skip_proven=1 ;;
         --summary=*) summary_dir="${arg#--summary=}" ;;
         --product-paths) product_paths_only=1 ;;
         --speed-skip) speed_skip_only=1 ;;
@@ -641,6 +1137,11 @@ if [[ "$only_given" == 1 ]]; then
         only_phases+=("$phase")
     done
     speed=0
+    # ⟨TLS-232⟩ A pre-submit subset never skips: it is the lane's own check.
+    if ((skip_proven)); then
+        echo "cdo-gate: error: --skip-proven does not go with --only" >&2
+        exit 2
+    fi
 elif [[ "$dry_run" == 1 ]]; then
     echo "cdo-gate: error: --dry-run goes with --only" >&2
     usage
@@ -706,6 +1207,11 @@ if [[ ! -e "$ws" ]]; then
     exit 2
 fi
 
+# ⟨TLS-232⟩ The inherited environment, before this script exports anything:
+# a refused name means no pass record and no skip (section 4).
+pass_env_refused=$(compgen -e | grep -E "$pass_refused_re" | grep -vxF "$pass_harmless" | paste -sd ' ' -)
+[[ -z "$pass_env_refused" ]] || pass_off="the environment sets $pass_env_refused"
+
 export CDO_WS="$ws"
 export ENFORCE_CDO_WS=1
 # ⟨2026-11-05⟩ The tests must never see a git hook's repository variables
@@ -745,9 +1251,16 @@ profile=(--profile cdo)
 export CDO_SLOT_TOKEN=${CDO_SLOT_TOKEN:-$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')}
 slot="$(dirname "$0")/cdo-slot"
 slot_rc=0
+slot_taken=0
+# ⟨TLS-232⟩ The run's own IR cache folder goes at its end, a TERM included.
+gate_exit() {
+    [[ -z "${logs:-}" ]] || rm -rf "$logs/ir"
+    ((slot_taken == 0)) || bash "$slot" release >/dev/null 2>&1 || true
+}
+trap gate_exit EXIT
 bash "$slot" acquire "${CDO_SLOT_OWNER:-cdo-gate}" "cdo-gate${only:+ --only $only}" --wait --bind "$$" || slot_rc=$?
 case "$slot_rc" in
-    0) trap 'bash "$slot" release >/dev/null 2>&1 || true' EXIT ;;
+    0) slot_taken=1 ;;
     4) ;;
     *)
         echo "cdo-gate: the CDO slot was not taken (scripts/cdo-slot status)" >&2
@@ -876,6 +1389,15 @@ fi
 presubmit_tree=$(presubmit_clean_tree) || presubmit_tree=""
 presubmit_stamp="$logs/presubmit-start"
 : >"$presubmit_stamp"
+# ⟨TLS-232⟩ The pass records' folder (shared by every worktree), the ctime
+# stamp (before the build: a grammar edit during it is caught), and the run's
+# own empty IR cache folder (owner Q3: never one a past run filled).
+# test-hooks: CDO_PASS_DIR
+pass_dir="${CDO_PASS_DIR:-$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/cdo-pass}"
+[[ "$pass_dir" != /cdo-pass ]] || pass_off=${pass_off:-"no git checkout"}
+pass_start
+mkdir -p "$logs/ir" || exit 1
+pass_alsem=""
 
 # Each output line prefixed with the gate's clock (seconds since it started),
 # so a log shows when each test ended.
@@ -915,6 +1437,11 @@ gate_susp_last=""
 run_phase() {
     local name="$1"
     shift
+    # ⟨TLS-232⟩ A test phase's key, at its own start (after plan_layout); with
+    # --skip-proven a recorded pass on equal inputs skips it.
+    if pass_is_phase "$name" && pass_phase "$name" "$@"; then
+        return 0
+    fi
     local start susp0="" boot0="" susp1="" boot1="" note _m
     # The phase's seconds and its suspend come from the same two samples
     # (`host-suspended --clocks`: the reading and CLOCK_BOOTTIME, wall time since
@@ -1043,6 +1570,15 @@ if ! run_phase build cargo test "${profile[@]}" --no-run "${build_targets[@]}"; 
     echo "cdo-gate: FAIL (the build; full log: $logs/build.log)"
     exit 1
 fi
+# ⟨TLS-232⟩ The listing, the context and every phase's inputs, once.
+pass_prepare
+if [[ -n "$pass_off" ]]; then
+    if ((skip_proven)); then
+        echo "cdo-gate: --skip-proven: no phase can be skipped: $pass_off"
+    else
+        echo "cdo-gate: no pass record can be written: $pass_off"
+    fi
+fi
 
 # ---------------------------------------------------------------------------
 # The speed phase runs ALONE, before the test lanes: their load (tens of GB,
@@ -1090,10 +1626,26 @@ phase_output_cdo() {
 # the start, by the orchestrator's decision (a missing or empty report means the cache
 # path never ran). The verdict goes to the log and to `<phase>.ir` for the summary.
 ir_cache_phase() {
-    local rule="$1" rep="$2" rc=0 verdict
+    local rule="$1" rep="$2" rc=0 verdict alsem
     shift 2
     rm -f "$rep"
-    ALSEM_IR_CACHE=on ALSEM_IR_CACHE_REPORT="$rep" "$@" || rc=$?
+    # ⟨TLS-232, owner Q3⟩ The run's own folder, empty at its start. When
+    # output_cdo was skipped as proven nothing filled it: one `alsem` model
+    # build does first, so the impact rule's verified hits have entries to hit.
+    # Judged by its exit status only, on purpose: the `warm-build` rule wants a
+    # disk hit, which a first build into an empty folder cannot have; the
+    # impact rule's verified hits then prove the fill (Fable code review r1).
+    if [[ "$rule" == impact && -f "$logs/output_cdo.skipped" ]]; then
+        alsem=${pass_alsem:-${CARGO_TARGET_DIR:-$repo/target}/cdo/alsem}
+        echo "cdo-gate: IR cache: output_cdo was skipped: one $alsem build fills $logs/ir first"
+        ALSEM_IR_CACHE=on ALSEM_IR_CACHE_DIR="$logs/ir" ALSEM_IR_CACHE_REPORT="$logs/ir-warm.ir-cache.jsonl" \
+            "$alsem" analyze "$CDO_WS" --format json >/dev/null || rc=$?
+        if ((rc)); then
+            echo "cdo-gate: IR cache: the warm-up build failed (exit $rc)"
+            return "$rc"
+        fi
+    fi
+    ALSEM_IR_CACHE=on ALSEM_IR_CACHE_DIR="$logs/ir" ALSEM_IR_CACHE_REPORT="$rep" "$@" || rc=$?
     verdict=$("$repo/scripts/ir-cache-report-check" --rule "$rule" "$rep") || {
         [[ "$rc" -eq 0 ]] && rc=1
     }
@@ -1184,6 +1736,10 @@ lib_long_tests=(
 lib_tests() {
     local skips=() t first rest
     for t in "${lib_long_tests[@]}"; do skips+=(--skip "$t"); done
+    # ⟨TLS-232⟩ Not the two `cdo_gate_coverage_tests` (in this filter by their
+    # module's name): they read no CDO_WS but every `.rs` file and this script,
+    # inert content to a skip; every task gate and the landing's ci run them.
+    skips+=(--skip cdo_gate_coverage_tests)
     # A test the second run's substring `--skip` drops but that is no long test
     # (a sibling `..._v2` added beside one) would run in neither run: refuse it
     # (review r2, sol). From libtest's own listing of the phase's tests.
@@ -1339,14 +1895,26 @@ echo "cdo-gate: layout: $(cat "$logs/layout")"
 kill "$sampler" 2>/dev/null
 cp /sys/fs/cgroup/memory.events "$logs/memory.events.end" 2>/dev/null
 
+# ⟨TLS-232⟩ Did any input move during the run? Asked once, after the last
+# phase: no record when one did, and a FAIL when a phase was skipped
+# (`inputs-moved`, which the summary reads).
+if [[ -z "$pass_off" ]]; then
+    pass_recheck >"$logs/pass/recheck"
+    if [[ -s "$logs/pass/recheck" ]] && compgen -G "$logs/*.skipped" >/dev/null; then
+        cp "$logs/pass/recheck" "$logs/inputs-moved"
+    fi
+fi
+
 rc=0
 summarize || rc=$?
 if [[ "$rc" == 0 ]]; then
     if [[ -n "$only" ]]; then
         record_presubmit "${only_phases[@]}"
+        pass_record "${only_phases[@]}"
     else
         # A full gate's pass covers every subset phase (review r1, Fable).
         record_presubmit program_resolve_harness lsp l4_summary_differential lib_cdo output_cdo
+        pass_record "${pass_phases[@]}"
     fi
 fi
 exit "$rc"
