@@ -478,6 +478,12 @@ pub struct BudgetStatus {
     pub impossible: u64,
     pub overruns: u64,
     pub reclaims: u64,
+    /// ENG-375: reclaim waits that ended at [`Budget::wait_cap`] with some
+    /// other holder or fill worker still counted as a releaser (running, or
+    /// blocked where no count sees it).
+    pub wait_cap_expiries: u64,
+    /// ENG-375: admitted holders inside a reclaim's wait now.
+    pub reclaim_waiters: u64,
     pub evicted: u64,
     /// The last reclaim that evicted anything.
     pub last_reclaim: Option<ReclaimRecord>,
@@ -488,12 +494,22 @@ struct State {
     reserved: u64,
     fill_workers: u64,
     holders: u64,
-    admission_closed: bool,
+    /// ENG-375: holders blocked on the session's builder lock
+    /// ([`Budget::waiting_for_builder`]); none can release before the build
+    /// that holds the lock ends.
+    builder_waiters: u64,
+    /// ENG-375: admitted holders inside [`Budget::wait_for_releasers`]; a
+    /// holder waiting there releases nothing until its own wait ends.
+    reclaim_waiters: u64,
+    /// ENG-375: the close guards held ([`Budget::close`]); admission is
+    /// closed while any is (a bool reopened it under another reclaim).
+    closers: u64,
     reservations: u64,
     refusals: u64,
     impossible: u64,
     overruns: u64,
     reclaims: u64,
+    wait_cap_expiries: u64,
     evicted: u64,
     last_reclaim: Option<ReclaimRecord>,
     /// The bytes no eviction can free (see the module doc).
@@ -507,7 +523,15 @@ pub struct Budget {
     state: Mutex<State>,
     changed: std::sync::Condvar,
     estimates: Mutex<Estimates>,
+    /// ENG-375: the longest a reclaim waits for releasers, in ms
+    /// ([`Budget::wait_cap`]).
+    wait_cap_ms: AtomicU64,
 }
+
+/// ENG-375: the default [`Budget::wait_cap`]. A latency policy: how long a
+/// refused reservation waits for in-flight work to give memory back before
+/// it evicts and tries once more (CDO's `l4`/`det` fills take seconds).
+pub const WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A held reservation; released on drop. A fill's counts as a fill worker
 /// while held.
@@ -582,6 +606,37 @@ impl Drop for Admitted<'_> {
     }
 }
 
+/// A caller blocked on the builder lock ([`Budget::waiting_for_builder`]);
+/// counted until dropped.
+pub struct BuilderWait<'a> {
+    budget: &'a Budget,
+}
+
+impl Drop for BuilderWait<'_> {
+    fn drop(&mut self) {
+        let mut s = self.budget.state();
+        s.builder_waiters = s.builder_waiters.saturating_sub(1);
+        drop(s);
+        self.budget.changed.notify_all();
+    }
+}
+
+/// An admitted holder inside [`Budget::wait_for_releasers`] (`counted` 1),
+/// or a detached build's wait (0); unregistered on drop.
+struct ReclaimWait<'a> {
+    budget: &'a Budget,
+    counted: u64,
+}
+
+impl Drop for ReclaimWait<'_> {
+    fn drop(&mut self) {
+        let mut s = self.budget.state();
+        s.reclaim_waiters = s.reclaim_waiters.saturating_sub(self.counted);
+        drop(s);
+        self.budget.changed.notify_all();
+    }
+}
+
 /// Admission is closed while a reclaim runs; the closer reopens it on drop.
 pub struct Closed<'a> {
     budget: &'a Budget,
@@ -589,7 +644,9 @@ pub struct Closed<'a> {
 
 impl Drop for Closed<'_> {
     fn drop(&mut self) {
-        self.budget.state().admission_closed = false;
+        let mut s = self.budget.state();
+        s.closers = s.closers.saturating_sub(1);
+        drop(s);
         self.budget.changed.notify_all();
     }
 }
@@ -604,7 +661,21 @@ impl Budget {
             state: Mutex::new(State::default()),
             changed: std::sync::Condvar::new(),
             estimates: Mutex::new(estimates),
+            wait_cap_ms: AtomicU64::new(WAIT_CAP.as_millis() as u64),
         }
+    }
+
+    /// ENG-375: the longest a reclaim waits for releasers
+    /// ([`Self::wait_for_releasers`]); [`WAIT_CAP`] unless set.
+    #[must_use]
+    pub fn wait_cap(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.wait_cap_ms.load(Ordering::Relaxed))
+    }
+
+    /// Set [`Self::wait_cap`].
+    pub fn set_wait_cap(&self, cap: std::time::Duration) {
+        self.wait_cap_ms
+            .store(cap.as_millis() as u64, Ordering::Relaxed);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -674,7 +745,7 @@ impl Budget {
     /// attempt, so the wait is bounded.
     pub fn admit(&self, stop: &dyn Fn() -> bool) -> Option<Admitted<'_>> {
         let mut s = self.state();
-        while s.admission_closed {
+        while s.closers > 0 {
             if stop() {
                 return None;
             }
@@ -753,30 +824,66 @@ impl Budget {
         })
     }
 
+    /// ENG-375: the caller is about to block on the session's builder lock;
+    /// it counts as no releaser ([`Self::wait_for_releasers`]) until the
+    /// guard drops, which the caller does once it holds the lock.
+    pub fn waiting_for_builder(&self) -> BuilderWait<'_> {
+        self.state().builder_waiters += 1;
+        self.changed.notify_all();
+        BuilderWait { budget: self }
+    }
+
     /// Close admission for a reclaim (§4.5): no new holder is admitted until
     /// the guard drops.
     pub fn close(&self) -> Closed<'_> {
         let mut s = self.state();
-        s.admission_closed = true;
+        s.closers += 1;
         s.reclaims += 1;
         Closed { budget: self }
     }
 
     /// Wait, with admission closed, until no holder but `mine` and no fill
-    /// worker remains (the in-flight releasers), or `stop`. Never waits when
-    /// there is no releaser in flight.
+    /// worker remains (the in-flight releasers), or `stop`, or
+    /// [`Self::wait_cap`] since the wait began. Never waits when there is no
+    /// releaser in flight. ENG-375: a blocked holder is no releaser: one
+    /// parked on the builder lock (the reclaim may run under it), or another
+    /// admitted holder inside this wait (it releases nothing until its own
+    /// wait ends); each would make the two wait for each other. The cap ends
+    /// any wait the counts cannot see (a joiner waiting on the waiter's fill
+    /// claim); a detached build (`mine == 0`, not admitted) is not counted.
     pub fn wait_for_releasers(&self, mine: u64, stop: &dyn Fn() -> bool) {
+        let start = std::time::Instant::now();
+        let cap = self.wait_cap();
+        let counted = u64::from(mine > 0);
+        self.state().reclaim_waiters += counted;
+        self.changed.notify_all();
+        // Unregistered on every exit, an unwinding `stop` included (sol code r4
+        // P2: a leaked count would hide a real releaser from later waits).
+        // Declared before `s`, so it drops after the state lock is released.
+        let _registered = ReclaimWait {
+            budget: self,
+            counted,
+        };
         let mut s = self.state();
-        while s.holders > mine || s.fill_workers > 0 {
-            if stop() {
-                return;
+        loop {
+            let blocked = s.builder_waiters + (s.reclaim_waiters - counted);
+            if s.holders.saturating_sub(blocked) <= mine && s.fill_workers == 0 {
+                break;
             }
+            if stop() {
+                break;
+            }
+            let Some(left) = cap.checked_sub(start.elapsed()) else {
+                s.wait_cap_expiries += 1;
+                break;
+            };
             s = self
                 .changed
-                .wait_timeout(s, std::time::Duration::from_millis(20))
+                .wait_timeout(s, left.min(std::time::Duration::from_millis(20)))
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
+        drop(s);
     }
 
     /// The counters.
@@ -791,12 +898,14 @@ impl Budget {
             retained_bytes: s.retained_floor,
             fill_workers: s.fill_workers,
             holders: s.holders,
-            admission_closed: s.admission_closed,
+            admission_closed: s.closers > 0,
             reservations: s.reservations,
             refusals: s.refusals,
             impossible: s.impossible,
             overruns: s.overruns,
             reclaims: s.reclaims,
+            wait_cap_expiries: s.wait_cap_expiries,
+            reclaim_waiters: s.reclaim_waiters,
             evicted: s.evicted,
             last_reclaim: s.last_reclaim.clone(),
         }
