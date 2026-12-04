@@ -154,6 +154,8 @@ impl<W: Write> Shared<'_, W> {
         self.write_marked(id, &frame)
     }
 
+    // Only the fault hooks write an unmarked frame (`inject_ask_fault`, `flood`).
+    #[cfg(any(feature = "engine-test-hooks", debug_assertions))]
     fn write(&self, frame: &[u8]) -> std::io::Result<()> {
         self.write_marked(None, frame)
     }

@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `.kraken/Dockerfile` installs `strace` in its own late layer, as gdb and perf. kraken installed 6.19 live
   on 2026-12-04; this keeps it across an image rebuild.
 
+### Fixed (ENG-425: a plain release build no longer warns about an unused method)
+
+- `engine-host`'s unmarked frame writer (`src/engine/host/child.rs`) is used only by the fault
+  hooks, which exist only with `engine-test-hooks` or debug assertions. It now carries the same
+  `cfg`, so a release build without that feature no longer warns that it is never used. The lint
+  gate (`ci-steps clippy`) runs with `--all-features` and so never saw the warning; that gap is a
+  tools task.
+
 ### Changed (TLS-219: cdo-speed: a round's CPU is judged as CPU x clock)
 
 - **What happened.** TLS-217's sanity run (cdo-speed of master 587812b2e against itself, 2026-12-03, no
