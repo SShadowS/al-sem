@@ -780,6 +780,101 @@ mod budget {
         assert!(pinned.built.revision_id().is_some());
         assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
+
+    /// ENG-375: two admitted pins of one workspace, the build refused under
+    /// the builder lock but possible (a held reservation leaves no room; it
+    /// could fit once that goes). The first pin to the builder closes
+    /// admission and waits for the in-flight releasers; the second is parked
+    /// on the builder lock and can release nothing before that build ends.
+    /// The reclaim must not wait for it: both pins return (each refused), by
+    /// the counts at once, not by the cap (set above the deadline).
+    ///
+    /// DISCRIMINATION: `wait_for_releasers` counting a holder parked on the
+    /// builder as a releaser (no `builder_waiters` in `blocked`) waits for the
+    /// cap: the 20 s deadline fails (red on the r1 code: 60 s timeout). Run
+    /// once per pin path that takes the builder (`build`, `pin_sited`,
+    /// `pin_needs`), each registering itself (Fable code r4 P2-2).
+    #[test]
+    fn a_reclaim_under_the_builder_does_not_wait_for_a_pin_parked_on_it() {
+        parked_pins_return(PinPath::Build);
+    }
+
+    #[test]
+    fn a_sited_reclaim_under_the_builder_does_not_wait_for_a_parked_pin() {
+        parked_pins_return(PinPath::Sited);
+    }
+
+    #[test]
+    fn a_needs_rebuild_under_the_builder_does_not_wait_for_a_parked_pin() {
+        parked_pins_return(PinPath::Needs);
+    }
+
+    #[derive(Clone, Copy)]
+    enum PinPath {
+        /// `pin` with nothing published: `build`.
+        Build,
+        /// `pin_sited` over a published revision without the graph.
+        Sited,
+        /// `pin_needs` over a published revision without table events.
+        Needs,
+    }
+
+    fn parked_pins_return(path: PinPath) {
+        let dir = copy_fixture("tests/r0-corpus/ws-d37");
+        let meter = Arc::new(FakeMeter::default());
+        let budget = Arc::new(Budget::new(u64::MAX / 4, meter, small_estimates(true, 10)));
+        budget.set_wait_cap(std::time::Duration::from_secs(30));
+        let s = Arc::new(
+            ResidentSession::new(dir.path().to_path_buf(), true, "test".into())
+                .with_needs(crate::engine::batch::job::ViewNeeds::MODEL)
+                .with_budget(Arc::clone(&budget)),
+        );
+        if !matches!(path, PinPath::Build) {
+            // A published revision first, while there is room.
+            s.pin(Freshness::Fresh, &never).expect("first revision");
+        }
+        // Precondition by assignment: refused (no room), not impossible (the
+        // retained floor is 0).
+        let held = budget.reserve(Case::Trees, u64::MAX / 4 - 1).unwrap();
+        let both_admitted = Arc::new(std::sync::Barrier::new(2));
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..2 {
+            let (s, budget, both, tx) = (
+                Arc::clone(&s),
+                Arc::clone(&budget),
+                Arc::clone(&both_admitted),
+                tx.clone(),
+            );
+            std::thread::spawn(move || {
+                let admitted = budget.admit(&|| false).expect("admitted");
+                both.wait();
+                let r = match path {
+                    PinPath::Build => s.pin(Freshness::Fresh, &never),
+                    PinPath::Sited => s.pin_sited(Freshness::Fresh, &never),
+                    PinPath::Needs => s.pin_needs(
+                        Freshness::Fresh,
+                        crate::engine::batch::job::ViewNeeds::TABLE_EVENTS.assembly(),
+                        &never,
+                    ),
+                };
+                drop(admitted);
+                let _ = tx.send(r.err());
+            });
+        }
+        for _ in 0..2 {
+            let err = rx
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("both pins return: no deadlock between the reclaim and a parked pin");
+            assert!(
+                matches!(err, Some(PinError::Budget(ref r)) if !r.impossible),
+                "a possible refusal, got {err:?}"
+            );
+        }
+        drop(held);
+        let st = budget.status();
+        assert_eq!(st.holders, 0);
+        assert_eq!(st.wait_cap_expiries, 0, "ended by the counts");
+    }
 }
 
 /// The sited graph of a cold cross-app build over the disk now.

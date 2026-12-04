@@ -214,6 +214,214 @@ fn closed_admission_holds_new_holders_and_never_waits_without_a_releaser() {
     assert_eq!(b.status().holders, 0, "its guard dropped");
 }
 
+/// ENG-375: `n` admitted threads, met at a barrier after admission, each
+/// running `body`; the results, or a panic when any is not back by
+/// `deadline` (a hang fails the test instead of hanging it).
+fn admitted_threads<T: Send + 'static>(
+    b: &Arc<Budget>,
+    n: usize,
+    deadline: std::time::Duration,
+    body: impl Fn(&Budget) -> T + Send + Sync + 'static,
+) -> Vec<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let all = Arc::new(std::sync::Barrier::new(n));
+    let body = Arc::new(body);
+    for _ in 0..n {
+        let (b, all, body, tx) = (
+            Arc::clone(b),
+            Arc::clone(&all),
+            Arc::clone(&body),
+            tx.clone(),
+        );
+        std::thread::spawn(move || {
+            let admitted = b.admit(&|| false).expect("admitted");
+            all.wait();
+            let r = body(&b);
+            drop(admitted);
+            let _ = tx.send(r);
+        });
+    }
+    (0..n)
+        .map(|_| {
+            rx.recv_timeout(deadline)
+                .expect("every thread returns by the deadline")
+        })
+        .collect()
+}
+
+/// ENG-375: two admitted reclaims at once (a fill's off the builder, a
+/// build's under it) each wait for in-flight releasers; each is the other's
+/// only one. A holder inside the wait releases nothing, so both go on at
+/// once, by the counts, not the cap.
+///
+/// DISCRIMINATION: counting no reclaim waiter (`blocked` without
+/// `reclaim_waiters`) waits for the cap (30 s): the 5 s deadline fails.
+#[test]
+fn two_reclaims_at_once_do_not_wait_for_each_other() {
+    let b = Arc::new(budget(1_000, 0).0);
+    b.set_wait_cap(std::time::Duration::from_secs(30));
+    admitted_threads(&b, 2, std::time::Duration::from_secs(5), |b| {
+        let closed = b.close();
+        b.wait_for_releasers(1, &|| false);
+        drop(closed);
+    });
+    let st = b.status();
+    assert_eq!(st.wait_cap_expiries, 0, "ended by the counts");
+    assert!(!st.admission_closed);
+}
+
+/// Until `cond` holds of the status, or panics after 5 s.
+fn until_status(b: &Budget, what: &str, cond: impl Fn(&BudgetStatus) -> bool) {
+    let start = std::time::Instant::now();
+    while !cond(&b.status()) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A thread that admits itself, closes admission and waits for releasers as
+/// `mine`; it sends once the wait ended.
+fn reclaimer(b: &Arc<Budget>, mine: u64) -> std::sync::mpsc::Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let a = Arc::clone(b);
+    std::thread::spawn(move || {
+        let admitted = (mine > 0).then(|| a.admit(&|| false).expect("admitted"));
+        let closed = a.close();
+        a.wait_for_releasers(mine, &|| false);
+        drop(closed);
+        drop(admitted);
+        let _ = tx.send(());
+    });
+    rx
+}
+
+/// ENG-375: the wait still waits for a releaser that runs: A reclaims while
+/// B is admitted and not blocked. Once A is seen inside its wait, it stays
+/// there while B runs, and goes on as soon as B leaves, without the cap.
+///
+/// DISCRIMINATION: a wait that ends at once (`if true || …`) makes A finish
+/// before B leaves: "A waits for the running B" fails (or A is never seen
+/// waiting).
+#[test]
+fn a_reclaim_still_waits_for_a_releaser_that_runs() {
+    let b = Arc::new(budget(1_000, 0).0);
+    b.set_wait_cap(std::time::Duration::from_secs(30));
+    let other = b.admit(&|| false).expect("B admitted");
+    let done = reclaimer(&b, 1);
+    until_status(&b, "A is seen inside its wait", |s| s.reclaim_waiters == 1);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(done.try_recv().is_err(), "A waits for the running B");
+    drop(other);
+    done.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("A goes on once B leaves");
+    let st = b.status();
+    assert_eq!((st.wait_cap_expiries, st.reclaim_waiters), (0, 0));
+}
+
+/// ENG-375: a detached build's wait (`mine == 0`, not admitted) is no blocked
+/// holder: an admitted reclaim beside it still waits for the running B.
+///
+/// DISCRIMINATION: counting every waiter (`counted = 1` for `mine == 0`)
+/// subtracts B: the admitted reclaim goes on while B runs, and "still waits
+/// for B" fails.
+#[test]
+fn a_detached_wait_is_no_blocked_holder() {
+    let b = Arc::new(budget(1_000, 0).0);
+    b.set_wait_cap(std::time::Duration::from_secs(30));
+    let other = b.admit(&|| false).expect("B admitted");
+    // The admitted reclaim first: once a closer holds the gate, it could not
+    // be admitted. The detached wait joins it inside the wait.
+    let admitted = reclaimer(&b, 1);
+    until_status(&b, "the admitted reclaim is inside its wait", |s| {
+        s.reclaim_waiters == 1
+    });
+    let detached = reclaimer(&b, 0);
+    until_status(&b, "the detached wait has closed the gate too", |s| {
+        s.reclaims == 2
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(admitted.try_recv().is_err(), "still waits for B");
+    drop(other);
+    for (rx, who) in [(admitted, "admitted"), (detached, "detached")] {
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|e| panic!("the {who} wait ends once B leaves: {e}"));
+    }
+    assert_eq!(b.status().reclaim_waiters, 0);
+}
+
+/// ENG-375 (sol code r4 P2): a wait that unwinds (its `stop` panics)
+/// unregisters itself: no phantom waiter hides a releaser from a later wait.
+///
+/// DISCRIMINATION: decrementing at the end of the function instead of in
+/// the guard's drop leaves `reclaim_waiters` at 1.
+#[test]
+fn an_unwinding_wait_leaves_no_waiter_behind() {
+    let (b, _) = budget(1_000, 0);
+    // The caller's own admission (`mine`) and one releaser in flight beyond it.
+    let _mine = b.admit(&|| false).expect("the caller");
+    let _other = b.admit(&|| false).expect("a releaser in flight");
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        b.wait_for_releasers(1, &|| panic!("stop panics"));
+    }));
+    assert!(unwound.is_err(), "precondition: the wait unwound");
+    assert_eq!(b.status().reclaim_waiters, 0);
+}
+
+/// ENG-375: a releaser that never leaves and is seen as no blocked holder
+/// (a joiner waiting on the waiter's fill claim, which no count names) ends
+/// the wait at the cap, which wake-ups do not extend: a stream of
+/// reservations notifying the wait all along.
+///
+/// DISCRIMINATION: no cap (`checked_sub` never `None`) leaves A waiting: the
+/// 5 s deadline fails.
+#[test]
+fn a_reclaim_waits_no_longer_than_the_cap() {
+    let b = Arc::new(budget(1_000, 0).0);
+    b.set_wait_cap(std::time::Duration::from_millis(200));
+    let _stuck = b.admit(&|| false).expect("a holder that never leaves");
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stream_b, stream_done) = (Arc::clone(&b), Arc::clone(&done));
+    std::thread::spawn(move || {
+        while !stream_done.load(Ordering::SeqCst) {
+            drop(stream_b.reserve(Case::Trees, 1));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let a = Arc::clone(&b);
+    std::thread::spawn(move || {
+        let _admitted = a.admit(&|| false).expect("A admitted");
+        let closed = a.close();
+        a.wait_for_releasers(1, &|| false);
+        drop(closed);
+        let _ = tx.send(());
+    });
+    let r = rx.recv_timeout(std::time::Duration::from_secs(5));
+    done.store(true, Ordering::SeqCst);
+    r.expect("A goes on at the cap");
+    assert_eq!(b.status().wait_cap_expiries, 1);
+}
+
+/// ENG-375: admission stays closed while any close guard is held: a short
+/// reclaim's guard dropping does not reopen it under another's.
+///
+/// DISCRIMINATION: one flag for all closers (the first drop reopens) admits
+/// the probe: "still closed" fails.
+#[test]
+fn admission_stays_closed_while_any_closer_holds_it() {
+    let (b, _) = budget(1_000, 0);
+    let first = b.close();
+    let second = b.close();
+    drop(first);
+    assert!(b.admit(&|| true).is_none(), "still closed");
+    assert!(b.status().admission_closed);
+    drop(second);
+    assert!(b.admit(&|| true).is_some(), "reopened by the last closer");
+}
+
 #[test]
 fn sizes_parse_with_binary_units() {
     assert_eq!(parse_bytes("4G").unwrap(), 4 * GIB);

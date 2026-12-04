@@ -334,7 +334,7 @@ impl ResidentSession {
             return Err(PinError::Stopped(s));
         }
         let start = Instant::now();
-        let mut b = lock(&self.builder);
+        let mut b = self.lock_builder_for_pin();
         {
             let mut n = lock(&self.needs);
             n.rules |= needs.rules;
@@ -496,6 +496,15 @@ impl ResidentSession {
     #[must_use]
     pub fn budget(&self) -> Option<&Arc<Budget>> {
         self.budget.as_ref()
+    }
+
+    /// ENG-375: the builder lock for a pin, whose caller is an admitted
+    /// holder: while it waits, the budget counts it as no releaser, so a
+    /// reclaim under the lock ([`Self::reserve_or_reclaim`]) does not wait
+    /// for it (it was a deadlock: each waited for the other).
+    fn lock_builder_for_pin(&self) -> std::sync::MutexGuard<'_, Builder> {
+        let _waiting = self.budget.as_deref().map(Budget::waiting_for_builder);
+        lock(&self.builder)
     }
 
     /// The budget's counters, with the retained floor brought up to date.
@@ -820,7 +829,7 @@ impl ResidentSession {
             return Err(PinError::Stopped(s));
         }
         let start = Instant::now();
-        let mut b = lock(&self.builder);
+        let mut b = self.lock_builder_for_pin();
         // Another request may have published while this one waited.
         let before = match (&before, lock(&self.current).as_ref()) {
             (Some(obs), Some(p)) if *obs == p.manifest => {
@@ -878,7 +887,7 @@ impl ResidentSession {
             return Err(PinError::Stopped(s));
         }
         let start = Instant::now();
-        let mut b = lock(&self.builder);
+        let mut b = self.lock_builder_for_pin();
         // Another request may have published a revision with it meanwhile.
         if let Some(Built::Revision(r)) = self.published()
             && r.sited().is_some()

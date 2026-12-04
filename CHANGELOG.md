@@ -209,6 +209,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--speed-skip` under a timed hold (red with it dropped from the guard). The fixture's prose
   folder is named once, in a `const`, with its `test_protect` exemption.
 
+### Fixed (ENG-375: two asks after an edit could hang the resident engine when the rebuild needed memory back)
+
+- **The hang.** A rebuild that does not fit the memory budget closes admission and waits for the asks in flight
+  to finish before it evicts. It waited under the builder lock, and a second ask admitted before the close was
+  blocked on that same lock: each waited for the other, past every deadline, and every later ask waited at the
+  closed gate. Two `query` asks sent together after an edit, under a budget the rebuild fits only after an
+  eviction, reached it.
+- **Now** a blocked ask no longer counts as one in flight for a reclaim's wait: parked on the builder lock
+  (`Budget::waiting_for_builder`), or itself inside another reclaim's wait (two reclaims at once waited for each
+  other the same way). That breaks those cycles: a reclaim goes on once every other ask is blocked, or one of two
+  concurrent reclaims finishes first. Any wait those counts cannot see ends at a cap, 10 s from the start of that
+  wait (`budget::WAIT_CAP`, never extended by a release); the reclaim then evicts and tries once more. The cap
+  is per wait, not per ask (a build retries up to three times), and a cancelled ask does not cut a
+  build's wait. Admission stays closed while any reclaim holds it (one reclaim's end reopened it under
+  another's). The engine child's
+  `session/refresh` (behind the LSP's `al-call-hierarchy/engineRefresh`) is admitted for its build, like an ask.
+- **The cost:** a reclaim that meets an ask running longer than the cap evicts without that ask's memory back,
+  so it may evict more, or answer `budget`, where it used to wait. The engine child's status (`session/status`,
+  its `memory` block) counts waits that ended at the cap (`waitCapExpiries`: some ask still counted as in
+  flight, running or blocked where no count sees it) and shows the asks inside a reclaim's wait now
+  (`reclaimWaiters`).
+- Not fixed here: `session/status` reads under the builder lock on the child's dispatcher (ENG-383), and
+  admission is not fair to a waiting refresh (ENG-384).
+
 ### Added (ENG-255: `alsem tests --events`, which tests reach an event's raise through product code)
 
 - **The question.** Many event tests call the publisher themselves, so they stay green when the product stops
