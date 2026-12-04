@@ -102,6 +102,22 @@ pub fn starter_of_callee(receiver: Option<&str>, method: &str) -> Option<&'stati
         .find(|s| s.method == m && s.receiver == r.as_deref())
 }
 
+/// ENG-266: the starter a body call site is, by its spelling ([`starter_of_callee`]),
+/// unless the resolver bound the call to a declaration (`PCallSite::platform_declared`:
+/// a local `CurrPage` of a codeunit type, a base table's `StartSession`, …).
+#[must_use]
+pub fn starter_of_site(cs: &crate::program::body::features::PCallSite) -> Option<&'static Starter> {
+    use crate::program::body::features::PCallee;
+    if cs.platform_declared() {
+        return None;
+    }
+    match &cs.callee {
+        PCallee::Member { receiver, method } => starter_of_callee(Some(receiver), method),
+        PCallee::Bare { name } => starter_of_callee(None, name),
+        _ => None,
+    }
+}
+
 /// What one codeunit argument of a start names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartTarget {

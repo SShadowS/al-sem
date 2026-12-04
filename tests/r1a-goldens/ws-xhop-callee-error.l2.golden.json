@@ -161,14 +161,6 @@
           "witnessOperationId": "c62379b046273b8d/fc01031d62725de13b7e2556207b5c88943de8e5de2e98af05aa90d92f703027/op0"
         },
         {
-          "op": "ui-error",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "c62379b046273b8d/fc01031d62725de13b7e2556207b5c88943de8e5de2e98af05aa90d92f703027/cs0"
-        },
-        {
           "op": "error-throw",
           "resourceKind": "error",
           "confidence": "static",

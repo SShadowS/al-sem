@@ -161,27 +161,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "execute",
-          "resourceKind": "codeunit",
-          "confidence": "unresolved",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "constant-var",
-            "varName": "cuid",
-            "initializer": {
-              "kind": "unknown"
-            }
-          },
-          "witnessCallsiteId": "02c15bde2d0fbc7a/d5580d9ab288c511adece53766ed2a218900f1a6588903c1787351124a361c41/cs0",
-          "extra": {
-            "kind": "dispatch",
-            "objectType": "Codeunit"
-          }
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []
@@ -373,25 +353,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "execute",
-          "resourceKind": "codeunit",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "enum",
-            "enumName": "Codeunit",
-            "member": "Worker CU"
-          },
-          "witnessCallsiteId": "02c15bde2d0fbc7a/3a7b8a26356a5f342704003742ba9d03b4df70a367b2461ddab31e18e8bb6aa2/cs0",
-          "extra": {
-            "kind": "dispatch",
-            "objectType": "Codeunit"
-          }
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []

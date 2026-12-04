@@ -362,6 +362,9 @@ pub struct RuleInputs<'a> {
     /// (`ir_walk::error_readings`); a bare `Error` with none binds to a
     /// procedure named `Error`.
     pub error_readings: &'a std::collections::HashMap<ExprId, ErrorReading>,
+    /// ENG-266: the file's resolver bindings; a `Confirm` a declaration takes
+    /// (`PlatformVerdict::Declared`) is no confirm.
+    pub bindings: &'a crate::program::resolve::full::FileBindings,
     /// The routine's record variables (after global promotion): name as
     /// written, table name.
     pub record_variables: &'a [(String, Option<String>)],
@@ -647,20 +650,25 @@ impl Walker<'_, '_> {
         }
     }
 
-    /// `Confirm(...)` / `Dialog.Confirm(...)`.
+    /// `Confirm(...)` / `Dialog.Confirm(...)`, unless a declaration takes it
+    /// (ENG-266: the resolver's verdict, never the spelling alone).
     fn is_confirm_call(&self, e: ExprId) -> bool {
+        use crate::program::resolve::full::PlatformVerdict;
         let ExprKind::Call { function, .. } = &self.ir().expr(e).kind else {
             return false;
         };
+        let b = self.cx.bindings;
         match &self.ir().expr(*function).kind {
             ExprKind::Identifier(n) | ExprKind::QuotedIdentifier(n) => {
                 unquote(n).eq_fold_identifier("Confirm")
+                    && b.bare_verdict(e) != PlatformVerdict::Declared
             }
             ExprKind::Member { object, member, .. } => {
                 unquote(member).eq_fold_identifier("Confirm")
                     && self
                         .name_of(*object)
                         .is_some_and(|o| o.eq_fold_identifier("Dialog"))
+                    && b.member_verdict(e) != PlatformVerdict::Declared
             }
             _ => false,
         }

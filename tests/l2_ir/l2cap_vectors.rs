@@ -10,8 +10,10 @@
 //!   - the extractor's OWN `status` (CoverageStatus) + `reasons` (CoverageReason[]),
 //!   - the index-stage unreachable-exclusion diagnostics.
 //!
-//! The vectors are the oracle: a failure means the Rust port diverged from
-//! al-sem — fix the Rust code, never the vector.
+//! The vectors began as al-sem's oracle; that reference is retired and they
+//! are Rust-owned now (ENG-266 deleted six families and hand-edited three
+//! vectors). A failure still means the code moved: find out why before
+//! changing a vector.
 //!
 //! Reproduction context (mirrors gen-l2cap-vectors / the other l2 vector tests):
 //!   - app.json id     = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"  (appGuid)
@@ -99,9 +101,10 @@ fn diff_lines(label: &str, items: &[serde_json::Value]) -> String {
 #[test]
 fn all_l2cap_vector_families_match() {
     let doc = load_vectors();
-    assert_eq!(doc.family_count, 17, "expected 17 vector families");
-    assert_eq!(doc.vector_count, 18, "expected 18 vectors");
-    assert_eq!(doc.vectors.len(), 18, "expected 18 vectors");
+    // ENG-266: 6 platform-name families deleted (17 → 11 families, 18 → 12 vectors).
+    assert_eq!(doc.family_count, 11, "expected 11 vector families");
+    assert_eq!(doc.vector_count, 12, "expected 12 vectors");
+    assert_eq!(doc.vectors.len(), 12, "expected 12 vectors");
 
     let mut failures: Vec<String> = Vec::new();
 

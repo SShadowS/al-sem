@@ -237,6 +237,22 @@ pub(crate) const PENDING_LOCK: &str = "a LockTable";
 /// ENG-24: a write whose table does not resolve (a RecordRef's, typically).
 pub(crate) const PENDING_UNRESOLVED_WRITE: &str = "a write to a table that does not resolve";
 
+/// ENG-266: whether routine `id`'s cone holds a routine marked binding-undecided
+/// (its coverage carries the reason, folded up from the marked routine).
+pub(crate) fn cone_binding_undecided(
+    summaries: &HashMap<String, FullRoutineSummary>,
+    id: &str,
+) -> bool {
+    summaries
+        .get(id)
+        .and_then(|s| s.coverage.as_ref())
+        .is_some_and(|c| {
+            c.reasons
+                .iter()
+                .any(|r| &**r == crate::engine::l4::capability_cone::BINDING_UNDECIDED)
+        })
+}
+
 /// The sites of `r` that lead to a span member (`in_span`), and whether one of
 /// those edges has no site (then the whole body counts).
 pub(crate) fn toward_sites<'a>(

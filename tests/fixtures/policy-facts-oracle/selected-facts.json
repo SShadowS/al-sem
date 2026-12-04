@@ -183,18 +183,18 @@
       "sha256": "b14369af8a4390688cfb353a1f00775053854ba3ba5be382d8ca8cd390b57669"
     },
     "r0/ws-builtin-shadow cross": {
-      "any": 3,
-      "direct": 3,
+      "any": 1,
+      "direct": 1,
       "inherited": 0,
       "routines": 8,
-      "sha256": "1111797858dc3906724a6741e144791d4366ac5e7696872a3301191d9c275741"
+      "sha256": "e786b45e1173ba10eb17e7646289eff60d8de8901eb16394185960796fa25256"
     },
     "r0/ws-builtin-shadow single": {
-      "any": 3,
-      "direct": 3,
+      "any": 1,
+      "direct": 1,
       "inherited": 0,
       "routines": 8,
-      "sha256": "1111797858dc3906724a6741e144791d4366ac5e7696872a3301191d9c275741"
+      "sha256": "e786b45e1173ba10eb17e7646289eff60d8de8901eb16394185960796fa25256"
     },
     "r0/ws-builtin-shadow-arity cross": {
       "any": 0,
@@ -2661,18 +2661,18 @@
       "sha256": "c917c74ce613e624c2046040c18c89986f179c5bad123c09eee324cf4988ab31"
     },
     "r0/ws-rules cross": {
-      "any": 44,
-      "direct": 43,
+      "any": 42,
+      "direct": 41,
       "inherited": 1,
       "routines": 11,
-      "sha256": "304855d990f1d7dfe7a4550128089feaa1bca56a07f74a52a9f92e3c48b418d3"
+      "sha256": "51c4081bddde804a65cb0c16db49620e6627fe2ac042f83814b40f8f59e918e8"
     },
     "r0/ws-rules single": {
-      "any": 44,
-      "direct": 43,
+      "any": 42,
+      "direct": 41,
       "inherited": 1,
       "routines": 11,
-      "sha256": "304855d990f1d7dfe7a4550128089feaa1bca56a07f74a52a9f92e3c48b418d3"
+      "sha256": "51c4081bddde804a65cb0c16db49620e6627fe2ac042f83814b40f8f59e918e8"
     },
     "r0/ws-sibling-member-triggers cross": {
       "any": 0,

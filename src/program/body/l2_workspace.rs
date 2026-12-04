@@ -257,8 +257,13 @@ fn workspace_bare_verdicts(
                 FileBindings {
                     parenless: Default::default(),
                     bare: b.bare.clone(),
+                    // ENG-266: the member verdicts and the resolved mark, as in the Model. This
+                    // workspace-scope build cannot see a base in a dependency, so such an
+                    // extension's listed site reads `Undecided` here and keeps its platform shape.
+                    member: b.member.clone(),
                     // ENG-173: a table procedure's call is a call site, as in the Model.
                     table_procedure: b.table_procedure.clone(),
+                    resolved: b.resolved,
                 },
             )
         })
@@ -693,7 +698,7 @@ codeunit 50330 "L2A Work"
             .unwrap_or_else(|| panic!("no verdicts under {rel}: keys {:?}", verdicts.keys()));
         assert_eq!(
             b.bare.values().copied().collect::<Vec<_>>(),
-            [crate::program::resolve::full::BareVerdict::Builtin]
+            [crate::program::resolve::full::PlatformVerdict::Platform]
         );
     }
 }

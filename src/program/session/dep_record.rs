@@ -161,6 +161,7 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
         }
         Query::IsFriend(a, b) => g.is_friend(*a, *b).classify(&mut h),
         Query::WorkspaceFriendless => g.workspace_friendless().classify(&mut h),
+        Query::NoImplicitWith(app) => g.no_implicit_with(*app).classify(&mut h),
         Query::ClosedInternalInterface(id) => g.is_closed_internal_interface(id).classify(&mut h),
         Query::LookupPages(id) => g.lookup_pages(id).map(<[String]>::to_vec).classify(&mut h),
         Query::ObjectByNumber(app, kind, n) => {
@@ -413,7 +414,9 @@ impl Assembly {
         let bindings = crate::program::resolve::full::FileBindings {
             parenless: r.parenless.into_iter().collect(),
             bare: r.bare_verdicts.into_iter().collect(),
+            member: r.member_verdicts.into_iter().collect(),
             table_procedure: r.table_procedure.into_iter().collect(),
+            resolved: true,
         };
         if !bindings.is_empty() {
             self.parenless.insert((app, path.to_string()), bindings);

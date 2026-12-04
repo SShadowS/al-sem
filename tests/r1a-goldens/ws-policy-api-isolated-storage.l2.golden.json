@@ -154,32 +154,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "store-write",
-          "resourceKind": "isolated-storage",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "literal",
-            "value": "secret-key"
-          },
-          "witnessCallsiteId": "ab9fde18e9afaf6f/156f9b05f0a159334d95a6b03ede875c7b0e28c0ef547c37b9c5d046105d48dd/cs0",
-          "extra": {
-            "kind": "storage",
-            "keyArgSource": {
-              "kind": "literal",
-              "value": "secret-key"
-            },
-            "valueArgSource": {
-              "kind": "literal",
-              "value": "secret-value"
-            },
-            "scope": "Module"
-          }
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []

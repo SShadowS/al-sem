@@ -162,24 +162,7 @@
           }
         ]
       },
-      "capabilityFactsDirect": [
-        {
-          "op": "execute",
-          "resourceKind": "codeunit",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "resourceArgSource": {
-            "kind": "literal",
-            "value": "50100"
-          },
-          "witnessCallsiteId": "666ff6ccaa5b3c07/851f0b3261fe7185a5de5def2be730a733a621feb8a6030a505782d66249e5b1/cs0",
-          "extra": {
-            "kind": "dispatch",
-            "objectType": "Codeunit"
-          }
-        }
-      ],
+      "capabilityFactsDirect": [],
       "capabilityStatus": "complete",
       "capabilityReasons": [],
       "capabilityDiagnostics": []

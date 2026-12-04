@@ -56,6 +56,7 @@ use std::rc::Rc;
 
 use al_syntax::IdentifierFoldExt;
 
+use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
 use crate::engine::l5::group_path::GroupPaths;
 use crate::engine::l5::literal_reach::routes::ROUTE_CAP;
 use crate::engine::l5::literal_reach::{EdgeSite, LiteralReach, LiveTree, Step};
@@ -835,6 +836,25 @@ impl<'a> Cone<'a> {
 }
 
 impl<'a, 'w> Walk<'a, 'w> {
+    /// ENG-266: the routine is marked binding-undecided, in any of its `#if` arms.
+    fn marked(&self, stable: &str) -> bool {
+        self.reach.any_row_marked(stable)
+    }
+
+    /// ENG-266: a routine marked binding-undecided may run between A and B (a region
+    /// statement's own routine, or one its cone reaches): whether it commits is not
+    /// known either way, so the answer cannot be "no".
+    fn block_marked(&mut self, stable: &str) {
+        let d = self.display(stable);
+        self.out.blockers.push((
+            BINDING_UNDECIDED,
+            format!(
+                "{d} may run between A and B and calls a platform name whose binding the \
+                 engine could not decide"
+            ),
+        ));
+    }
+
     fn display(&self, stable: &str) -> String {
         match self.reach.routine(stable) {
             Some(r) => match self.names.get(r.object_id.as_str()) {
@@ -946,6 +966,9 @@ impl<'a, 'w> Walk<'a, 'w> {
             for &r in &cone.visited {
                 if self.out.region_routines.insert(r.to_string()) {
                     let opaque = self.reach.routine(r).is_none_or(|row| !row.body_available);
+                    if self.marked(r) {
+                        self.block_marked(r);
+                    }
                     if opaque {
                         let d = self.display(r);
                         self.out.blockers.push((
@@ -1268,17 +1291,37 @@ fn window_kind(w: &Walk<'_, '_>, rec: &TerminalRecord<'_>) -> Option<&'static st
     use crate::program::body::features::PCallee;
     use al_syntax::IdentifierFoldExt;
     let id = rec.terminal.id();
-    let cs = w
-        .reach
-        .row_at(rec.owner, id)?
+    let row = w.reach.row_at(rec.owner, id)?;
+    let cs = row
         .call_sites
         .iter()
         .find(|c| c.id == id || c.operation_id == id)?;
+    // ENG-266: a `Page.RunModal` a declaration takes opens a window only when the
+    // declared receiver is a page or report (`Page: Page X`, P1-1), never by its name.
+    // A Declared site is never an `ObjectRun`: the walker builds none for it
+    // (`ir_walk.rs` `classify_callee`, `platform != PlatformBinding::Declared`, pinned
+    // by T6), so only the member arm asks the verdict.
+    let declared_site = cs.platform_declared();
     let (kind, method) = match &cs.callee {
         PCallee::ObjectRun { object_kind, .. } => (object_kind.fold_identifier(), None),
         PCallee::Member { receiver, method } => {
             let r = receiver.fold_identifier();
-            let k = if r == "report" {
+            // The keyword, or a variable read by its declared type (a
+            // `Report` variable's run is a report's, not a page's).
+            let declared = row
+                .variables
+                .iter()
+                .find(|v| v.name.fold_identifier() == r)
+                .map(|v| v.declared_type.fold_identifier());
+            let window_type = |t: &str| {
+                t == "page" || t == "report" || t.starts_with("page ") || t.starts_with("report ")
+            };
+            if declared_site && !declared.as_deref().is_some_and(window_type) {
+                return None;
+            }
+            let k = if (!declared_site && r == "report")
+                || declared.is_some_and(|t| t == "report" || t.starts_with("report "))
+            {
                 "report".to_string()
             } else {
                 "page".to_string()
@@ -1753,6 +1796,20 @@ fn pair<'a>(
     ra: &[Step<'a>],
     rb: &[Step<'a>],
 ) -> PairEnd {
+    // ENG-266 (sol r4-confirm P1-2): a step out of a routine marked binding-undecided may be
+    // the undecided call's own edge (a tentative `Page.RunModal` supplying the only route to
+    // B), so a route through one is no firm route to A or B: the pair is not judged.
+    if let Some(s) = ra.iter().chain(rb).find(|s| w.marked(s.from)) {
+        let d = w.display(s.from);
+        w.out.blockers.push((
+            BINDING_UNDECIDED,
+            format!(
+                "the route to A or B passes {d}, which calls a platform name whose binding the \
+                 engine could not decide; the step out of it may not exist"
+            ),
+        ));
+        return PairEnd::Judged;
+    }
     let root = w.root;
     let k = ra.iter().zip(rb).take_while(|(x, y)| x == y).count();
     let m = routine_at(root, ra, k);
@@ -2380,7 +2437,14 @@ fn judge<'a>(
                 for id in &ids {
                     w.out.region_sites.insert((*id).to_string());
                 }
-                w.out.region_routines.insert(p.routine.to_string());
+                // ENG-266: the region's own routine is read for the mark too (it is
+                // inserted here first, so a cone that comes back to it, recursion, does
+                // not read it again).
+                if w.out.region_routines.insert(p.routine.to_string())
+                    && (p.row.binding_undecided() || w.marked(p.routine))
+                {
+                    w.block_marked(p.routine);
+                }
             }
             let b0 = w.route_start(&p.prefix);
             let cone = w.cone(p.routine, &ids, !without, b0, without);
@@ -2518,6 +2582,12 @@ fn judge<'a>(
             if nc.loop_carried {
                 labels.push("loop-carried");
             }
+            // ENG-266: a route through a routine marked binding-undecided is no witness.
+            let through_marked =
+                w.marked(p.routine) || full.iter().any(|s| w.marked(s.from) || w.marked(s.to));
+            if through_marked {
+                labels.push(BINDING_UNDECIDED);
+            }
             let kind = if class == 2 && steps.is_empty() {
                 "run-commit"
             } else {
@@ -2546,7 +2616,16 @@ fn judge<'a>(
                     .clone();
                 row.errors_after = e;
                 row.errors_same_cone = s;
-                push_commit(&mut w.out, BETWEEN, row);
+                if through_marked {
+                    w.out.blockers.push((
+                        BINDING_UNDECIDED,
+                        "a commit between A and B is reached through a routine that calls a \
+                         platform name whose binding the engine could not decide"
+                            .to_string(),
+                    ));
+                } else {
+                    push_commit(&mut w.out, BETWEEN, row);
+                }
             }
         }
     }
@@ -2589,6 +2668,20 @@ fn judge<'a>(
         }
         errors.sort_by(|x, y| w.out.errors[*x].near.cmp(&w.out.errors[*y].near));
         let reaches = parts[part].reaches_b;
+        // ENG-266 (sol r3 P1-2): the run (or raise) sits in, or is reached through, a
+        // routine marked binding-undecided: `Codeunit.Run` may be a declared value's
+        // member, which commits nothing. No witness.
+        let through_marked =
+            w.marked(w.root) || ra[..=j].iter().any(|s| w.marked(s.from) || w.marked(s.to));
+        if reaches && through_marked {
+            w.out.blockers.push((
+                BINDING_UNDECIDED,
+                "a checked run or isolated event on A's route is reached through a routine \
+                 that calls a platform name whose binding the engine could not decide"
+                    .to_string(),
+            ));
+            continue;
+        }
         let row = CommitRow {
             near: place
                 .as_ref()

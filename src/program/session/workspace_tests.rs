@@ -1842,10 +1842,10 @@ fn bare_error_verdict_of_an_unchanged_file_changes_under_s(mode: MemoryMode) {
             .flat_map(|(_, b)| b.bare.values().copied())
             .collect::<Vec<_>>()
     };
-    use crate::program::resolve::full::BareVerdict;
+    use crate::program::resolve::full::PlatformVerdict;
     assert_eq!(
         verdicts(&ws),
-        [BareVerdict::Builtin],
+        [PlatformVerdict::Platform],
         "precondition: the builtin"
     );
     let mut s = WorkspaceSession::with_mode(mode);
@@ -1857,7 +1857,7 @@ fn bare_error_verdict_of_an_unchanged_file_changes_under_s(mode: MemoryMode) {
     );
     assert_eq!(
         verdicts(&ws),
-        [BareVerdict::User],
+        [PlatformVerdict::Declared],
         "precondition: the table's Error"
     );
     let r = refresh_and_compare(&mut s, &ws, "table Error added");
@@ -1874,6 +1874,236 @@ fn bare_error_verdict_of_an_unchanged_file_changes_under_s(mode: MemoryMode) {
     );
     let r = refresh_and_compare(&mut s, &ws, "table Error removed");
     assert_eq!(rows(&r).workspace_projected, 2);
+}
+
+/// ENG-266: the verdicts of `path`'s listed calls in a cold build of `ws`: the bare ones,
+/// then the member ones.
+fn verdicts_of(
+    ws: &Ws,
+    path: &str,
+) -> (
+    Vec<crate::program::resolve::full::PlatformVerdict>,
+    Vec<crate::program::resolve::full::PlatformVerdict>,
+) {
+    let p = ResolvedProgram::build(&ws.inputs(), ProgramScope::CrossApp).unwrap();
+    let mut bare = Vec::new();
+    let mut member = Vec::new();
+    for (_, b) in p
+        .body()
+        .parenless_calls
+        .iter()
+        .filter(|((_, f), _)| f == path)
+    {
+        bare.extend(b.bare.values().copied());
+        member.extend(b.member.values().copied());
+    }
+    (bare, member)
+}
+
+/// ENG-266 S-a (P2-3): a bare `LogMessage` in a table extension reads the resolver's verdict
+/// (`FileBindings::bare`), which the base table decides. Adding a `procedure LogMessage` of
+/// the called arity to the base table (S) leaves the extension's text unchanged but makes the
+/// call the table's (`Declared`: no telemetry); removing it restores the platform's. The
+/// extension's kept rows are not reused either way, and each step equals a cold build.
+///
+/// Red: "workspace copy: leave the verdicts out of `CachedFile::matches`" (the extension's
+/// stale row is reused: the model differs from cold).
+fn bare_log_message_verdict_of_an_unchanged_file_changes_under_s(mode: MemoryMode) {
+    let table = "table 50130 \"LogT\"\n{\n    fields { field(1; \"No.\"; Code[20]) { } }\n}\n";
+    let ext = "tableextension 50131 \"LogX\" extends \"LogT\"\n{\n    procedure Go()\n    begin\n        LogMessage('k', 'm', Verbosity::Normal, DataClassification::SystemMetadata, TelemetryScope::All, 'a', 'b');\n    end;\n}\n";
+    let decl = "\n    procedure LogMessage(EventId: Text; Msg: Text; V: Verbosity; D: DataClassification; S: TelemetryScope; N: Text; W: Text) begin end;\n";
+    let ws = Ws::new(&[("LogT.Table.al", table), ("LogX.TableExt.al", ext)]);
+    use crate::program::resolve::full::PlatformVerdict;
+    let path = "src/LogX.TableExt.al";
+    assert_eq!(
+        verdicts_of(&ws, path).0,
+        [PlatformVerdict::Platform],
+        "precondition: the platform's"
+    );
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let fields = "    fields { field(1; \"No.\"; Code[20]) { } }\n";
+    ws.edit("LogT.Table.al", fields, &format!("{fields}{decl}"));
+    assert_eq!(
+        verdicts_of(&ws, path).0,
+        [PlatformVerdict::Declared],
+        "precondition: the table's LogMessage"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "table LogMessage added");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert!(
+        !r.changed.contains(&path.to_string()),
+        "precondition: the extension's text is unchanged"
+    );
+    assert_eq!(rows(&r).workspace_projected, 2, "table and extension");
+    ws.edit("LogT.Table.al", decl, "");
+    assert_eq!(verdicts_of(&ws, path).0, [PlatformVerdict::Platform]);
+    let r = refresh_and_compare(&mut s, &ws, "table LogMessage removed");
+    assert_eq!(rows(&r).workspace_projected, 2);
+}
+
+/// ENG-266 S-b (P2-3): `IsolatedStorage.Contains('k')` on a page reads the member verdict
+/// (`FileBindings::member`). Adding a `Text` field `IsolatedStorage` to the page's source
+/// table (S) makes the receiver the field (`Declared`: no isolated-storage fact); removing
+/// it restores the platform's. The page's text never changes; its kept rows are not reused,
+/// and each step equals a cold build.
+///
+/// Red: "workspace copy `full.rs:3425`: leave `member` out" (and the same in
+/// `CachedFile::matches`): the program or model differs from cold.
+fn member_verdict_of_an_unchanged_page_changes_under_s(mode: MemoryMode) {
+    let table = "table 50132 \"IsoT\"\n{\n    fields { field(1; \"No.\"; Code[20]) { } }\n}\n";
+    let page = "page 50133 \"IsoP\"\n{\n    SourceTable = \"IsoT\";\n\n    procedure Has(): Boolean\n    begin\n        exit(IsolatedStorage.Contains('k'));\n    end;\n}\n";
+    let ws = Ws::new(&[("IsoT.Table.al", table), ("IsoP.Page.al", page)]);
+    use crate::program::resolve::full::PlatformVerdict;
+    let path = "src/IsoP.Page.al";
+    assert_eq!(
+        verdicts_of(&ws, path).1,
+        [PlatformVerdict::Platform],
+        "precondition: the platform's"
+    );
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let field = "field(1; \"No.\"; Code[20]) { }";
+    let with_iso = "field(1; \"No.\"; Code[20]) { } field(2; IsolatedStorage; Text[30]) { }";
+    ws.edit("IsoT.Table.al", field, with_iso);
+    assert_eq!(
+        verdicts_of(&ws, path).1,
+        [PlatformVerdict::Declared],
+        "precondition: the field"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "source-table field added");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert!(
+        !r.changed.contains(&path.to_string()),
+        "precondition: the page's text is unchanged"
+    );
+    assert_eq!(rows(&r).workspace_projected, 2, "table and page");
+    ws.edit("IsoT.Table.al", with_iso, field);
+    let r = refresh_and_compare(&mut s, &ws, "source-table field removed");
+    assert_eq!(rows(&r).workspace_projected, 2);
+}
+
+/// ENG-266 S-e (r2 P3-8): a parens-less `if GuiAllowed then` on a page reads the bare verdict
+/// of the read (`FileBindings::bare`). Adding a `Boolean` field `GuiAllowed` to the page's
+/// source table (S) makes the read the field's (`Declared`: no GUI guard); removing it
+/// restores the platform's. The page's text never changes; its kept rows are not reused,
+/// and each step equals a cold build.
+///
+/// Red: "`CachedFile::matches` (`row_cache.rs`) ignores `parenless`": the page's stale row
+/// is reused, and the model differs from cold (`platform: Platform` against `Declared`).
+fn parenless_gui_allowed_of_an_unchanged_page_changes_under_s(mode: MemoryMode) {
+    let table = "table 50137 \"GuiT\"\n{\n    fields { field(1; \"No.\"; Code[20]) { } }\n}\n";
+    let page = "page 50138 \"GuiP\"\n{\n    SourceTable = \"GuiT\";\n\n    procedure Can(): Boolean\n    begin\n        if GuiAllowed then\n            exit(true);\n    end;\n}\n";
+    let ws = Ws::new(&[("GuiT.Table.al", table), ("GuiP.Page.al", page)]);
+    use crate::program::resolve::full::PlatformVerdict;
+    let path = "src/GuiP.Page.al";
+    assert_eq!(
+        verdicts_of(&ws, path).0,
+        [PlatformVerdict::Platform],
+        "precondition: the platform's"
+    );
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let field = "field(1; \"No.\"; Code[20]) { }";
+    let with_gui = "field(1; \"No.\"; Code[20]) { } field(2; GuiAllowed; Boolean) { }";
+    ws.edit("GuiT.Table.al", field, with_gui);
+    assert_eq!(
+        verdicts_of(&ws, path).0,
+        [PlatformVerdict::Declared],
+        "precondition: the field"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "source-table field added");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert!(
+        !r.changed.contains(&path.to_string()),
+        "precondition: the page's text is unchanged"
+    );
+    assert_eq!(rows(&r).workspace_projected, 2, "table and page");
+    ws.edit("GuiT.Table.al", with_gui, field);
+    let r = refresh_and_compare(&mut s, &ws, "source-table field removed");
+    assert_eq!(rows(&r).workspace_projected, 2);
+}
+
+/// ENG-266 S-c (P2-3): a page extension's `Page.RunModal(true, true, true)` is a keyword run
+/// until its base page declares `protected var Page: Codeunit "RunFake"`; then it is a call
+/// of that codeunit's procedure (`Declared`). The extension's text never changes; its kept
+/// rows are not reused, and each step equals a cold build.
+///
+/// Red: "workspace copy `full.rs:3425`: leave `member` out".
+fn protected_var_of_a_base_page_changes_an_extension_under_s(mode: MemoryMode) {
+    let fake = "codeunit 50134 \"RunFake\"\n{\n    procedure RunModal(a: Boolean; b: Boolean; c: Boolean)\n    begin\n    end;\n}\n";
+    let base = "page 50135 \"RunBase\"\n{\n    procedure Own()\n    begin\n    end;\n}\n";
+    let ext = "pageextension 50136 \"RunExt\" extends \"RunBase\"\n{\n    procedure Go()\n    begin\n        Page.RunModal(true, true, true);\n    end;\n}\n";
+    let ws = Ws::new(&[
+        ("RunFake.Codeunit.al", fake),
+        ("RunBase.Page.al", base),
+        ("RunExt.PageExt.al", ext),
+    ]);
+    use crate::program::resolve::full::PlatformVerdict;
+    let path = "src/RunExt.PageExt.al";
+    assert_eq!(
+        verdicts_of(&ws, path).1,
+        [PlatformVerdict::Platform],
+        "precondition: the keyword run"
+    );
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let var = "{\n    protected var\n        Page: Codeunit \"RunFake\";\n\n    procedure Own()";
+    ws.edit("RunBase.Page.al", "{\n    procedure Own()", var);
+    assert_eq!(
+        verdicts_of(&ws, path).1,
+        [PlatformVerdict::Declared],
+        "precondition: the base's protected var"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "protected var added");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert!(
+        !r.changed.contains(&path.to_string()),
+        "precondition: the extension's text is unchanged"
+    );
+    assert_eq!(rows(&r).workspace_projected, 2, "base and extension");
+    ws.edit("RunBase.Page.al", var, "{\n    procedure Own()");
+    let r = refresh_and_compare(&mut s, &ws, "protected var removed");
+    assert_eq!(rows(&r).workspace_projected, 2);
+}
+
+/// ENG-266 S-d: a dependency file's bindings (its member verdicts too) are recorded by the
+/// session (`dep_record.rs`, `fresh`) and restored for a kept file (`kept`). The dependency's
+/// `A` calls `Session.LogMessage` (a member verdict); the session's program equals a cold
+/// build after the first refresh (the fresh copy) and after a second interface implementer
+/// is added (S, the finer rule: one dependency file re-resolved, `DepLib` kept and restored),
+/// as in `dependency_site_facts_hit_after_a_partial_refresh`.
+///
+/// Red: "session dependency copy `dep_record.rs:415`: leave `member` out" (the program text
+/// lists the member verdicts: it differs from cold).
+fn dependency_member_verdicts_survive_a_session(mode: MemoryMode) {
+    let lib = "codeunit 70000 \"Dep Lib\"\n{\n    procedure A()\n    begin\n        Session.LogMessage('k', 'm', Verbosity::Normal, DataClassification::SystemMetadata, TelemetryScope::All, 'a', 'b');\n    end;\n\n    procedure B()\n    begin\n        C();\n    end;\n\n    local procedure C()\n    begin\n    end;\n\n    procedure Raise()\n    begin\n        OnDepEvent();\n    end;\n\n    [IntegrationEvent(false, false)]\n    procedure OnDepEvent()\n    begin\n    end;\n}\n";
+    let ws = base_ws();
+    ws.write_dep(&[("src/DepLib.Codeunit.al", lib)]);
+    let p = ResolvedProgram::build(&ws.inputs(), ProgramScope::CrossApp).unwrap();
+    let dep_members: usize = p
+        .body()
+        .parenless_calls
+        .iter()
+        .filter(|((_, f), _)| f.ends_with("DepLib.Codeunit.al"))
+        .map(|(_, b)| b.member.len())
+        .sum();
+    assert!(
+        dep_members > 0,
+        "precondition: the dependency file records a member verdict"
+    );
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.write(
+        "Impl2.Codeunit.al",
+        "codeunit 50106 \"Impl2\" implements \"Dep I\"\n{\n    procedure M()\n    begin\n    end;\n}\n",
+    );
+    let r = refresh_and_compare(&mut s, &ws, "second implementer");
+    assert_eq!(
+        (r.dependency_files, r.dependency_files_resolved),
+        (DEP_FILES, 1),
+        "precondition: one dependency file fresh, the others kept"
+    );
 }
 
 /// T-rows: a file added before the others in the file table shifts every
@@ -2227,6 +2457,11 @@ in_both_modes!(
     parenless_calls_of_an_unchanged_file_change_under_s,
     table_procedure_of_an_unchanged_file_changes_under_s,
     bare_error_verdict_of_an_unchanged_file_changes_under_s,
+    bare_log_message_verdict_of_an_unchanged_file_changes_under_s,
+    member_verdict_of_an_unchanged_page_changes_under_s,
+    parenless_gui_allowed_of_an_unchanged_page_changes_under_s,
+    protected_var_of_a_base_page_changes_an_extension_under_s,
+    dependency_member_verdicts_survive_a_session,
     file_ix_shift_restamps_later_files,
     low_mem_retains_no_dependency_tree,
     dependency_rows_keep_their_control_flow_trees,

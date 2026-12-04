@@ -445,14 +445,6 @@
             },
             "opSubtype": "Next"
           }
-        },
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "678b099f036b6ca7/a59a5f9814cdb3045f174055892ff95a2d1dcf64af14e19da0000c0ffa039f9f/cs0"
         }
       ],
       "capabilityStatus": "complete",
@@ -2458,14 +2450,6 @@
             },
             "opSubtype": "Count"
           }
-        },
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "678b099f036b6ca7/d5ed750183a3931b8dfd3ae04a24ede246517bd5c0db81f4520f46675b473ff7/cs0"
         }
       ],
       "capabilityStatus": "complete",
@@ -3223,14 +3207,6 @@
             },
             "opSubtype": "Find"
           }
-        },
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "678b099f036b6ca7/7bd916c7e73f906ba2e1aa8dba6606855cef968f425882313cc32438fd7425be/cs0"
         }
       ],
       "capabilityStatus": "complete",
@@ -4132,14 +4108,6 @@
         ]
       },
       "capabilityFactsDirect": [
-        {
-          "op": "ui-error",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "678b099f036b6ca7/4bc47157868798e601c8c6d8ee8ca55b306f47710db2d07f503cf7ae74b8930e/cs0"
-        },
         {
           "op": "error-throw",
           "resourceKind": "error",
@@ -5475,14 +5443,6 @@
             },
             "opSubtype": "Next"
           }
-        },
-        {
-          "op": "ui-message",
-          "resourceKind": "ui",
-          "confidence": "static",
-          "provenance": "direct",
-          "via": "self",
-          "witnessCallsiteId": "678b099f036b6ca7/a9c05de7b13240233e8d74ea707310f78536cb724ef708dada0facb5e5c78b82/cs0"
         }
       ],
       "capabilityStatus": "complete",

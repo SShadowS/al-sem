@@ -35,6 +35,8 @@
 //!   - `PCallSite.checked_run`
 //!   - `PCallSite.write_txn_query`
 //!   - `PCallSite.try_call`
+//!   - `PCallSite.runs_own_procedure`
+//!   - `PCallSite.platform`
 //!   - `PRecordOperation.in_until_condition`
 //!   - `PRecordOperation.in_statement_position`
 //!   - `PRecordOperation.run_trigger`
@@ -50,9 +52,11 @@
 //!   - `PVarAssignment.lhs_text`
 //!   - `PVarAssignment.rhs_text`
 //!   - `PVarAssignment.ternary_leaf`
+//!   - `PConditionReference.platform`
 //!   - `PCFNNode.rare`
 //!   - `PCFNNode.source_range`
 //!   - `PCFNNode.flow`
+//!   - `PFeatures.binding_undecided`
 
 use super::operation_order::{OperationOrder, ScopeFrame};
 use al_syntax::IdentifierFoldExt;
@@ -456,6 +460,54 @@ pub struct PCallSite {
     /// `in_statement_position`; deserialized rows default it to `false`.
     #[serde(skip)]
     pub try_call: bool,
+    /// ENG-266 (sol r3 P1-3): the resolver bound this call on a page- or report-typed
+    /// receiver to the object's own procedure of the method's name (`Page.RunModal(1, 2)`
+    /// with `Page: Page P` and P's `procedure RunModal(a, b)`), not to the object's start
+    /// (`SiteFacts::starts_object` is not `Yes` and every route is a routine): no window
+    /// opens. Set by `program_calls` after resolution, never by the body walk.
+    ///
+    /// INTERNAL-ONLY (`serde(skip)`, excluded from PartialEq), as
+    /// `in_statement_position`; deserialized rows default it to `false`.
+    #[serde(skip)]
+    pub runs_own_procedure: bool,
+    /// ENG-266: the resolver's binding of a call whose spelling names a platform call some
+    /// reader asks about (`FileBindings::bare` / `FileBindings::member`), copied by the body
+    /// walk. `NotAsked` for every other call, and for every call of a walk with no resolution
+    /// (`FileBindings::resolved == false`), which reads as before ENG-266. Read it through
+    /// [`Self::platform`]: a reader that matches a platform spelling skips a `Declared` site.
+    ///
+    /// INTERNAL-ONLY (`serde(skip)`), but part of `PartialEq` (a refreshed row must equal a
+    /// cold one); deserialized rows default it to `NotAsked`, which the default walk also gives.
+    #[serde(skip)]
+    pub platform: PlatformBinding,
+}
+
+/// ENG-266: [`PCallSite::platform`], the resolver's verdict on a listed platform spelling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum PlatformBinding {
+    /// Not a listed spelling, or no resolution.
+    #[default]
+    NotAsked,
+    /// The platform runs.
+    Platform,
+    /// A declaration takes the call: an ordinary call, no platform fact.
+    Declared,
+    /// The resolver could not search a scope that could declare the name. Readers keep the
+    /// platform reading; the routine is marked `binding_undecided`.
+    Undecided,
+}
+
+impl PlatformBinding {
+    /// From the resolver's verdict.
+    #[must_use]
+    pub fn of(v: crate::program::resolve::full::PlatformVerdict) -> Self {
+        use crate::program::resolve::full::PlatformVerdict;
+        match v {
+            PlatformVerdict::Platform => Self::Platform,
+            PlatformVerdict::Declared => Self::Declared,
+            PlatformVerdict::Undecided => Self::Undecided,
+        }
+    }
 }
 
 /// [`PCallSite::rare`]: the facts almost no call site has (CDO: `implicit_receiver` on 4 of
@@ -551,6 +603,20 @@ impl PCallSite {
             .as_deref()
             .map_or(&[], |r| r.ternary_holders.as_slice())
     }
+
+    /// ENG-266: the resolver's binding of this call's platform spelling ([`Self::platform`]).
+    #[must_use]
+    pub fn platform(&self) -> PlatformBinding {
+        self.platform
+    }
+
+    /// ENG-266: a declaration takes this call, whatever platform call its spelling names:
+    /// every reader that matches a platform spelling skips it (no fact, no stop, no rule).
+    /// `Platform`, `Undecided` and `NotAsked` keep the platform reading.
+    #[must_use]
+    pub fn platform_declared(&self) -> bool {
+        self.platform == PlatformBinding::Declared
+    }
 }
 
 impl PartialEq for PCallSite {
@@ -569,6 +635,7 @@ impl PartialEq for PCallSite {
             && self.under_asserterror == other.under_asserterror
             && self.control_context == other.control_context
             && self.order == other.order
+            && self.platform == other.platform
     }
 }
 impl Eq for PCallSite {}
@@ -931,6 +998,12 @@ pub struct PConditionReference {
     pub statement_anchor: PAnchor,
     #[serde(rename = "referenceAnchor")]
     pub reference_anchor: PAnchor,
+    /// ENG-266: for a parens-less `GuiAllowed` read, the resolver's binding of the read (a
+    /// declared variable or field takes the name); a GuiAllowed guard reads it, never the
+    /// condition text. `NotAsked` for every other reference, a called `GuiAllowed()` (its
+    /// call site carries the verdict) and a walk with no resolution.
+    #[serde(skip)]
+    pub platform: PlatformBinding,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1414,6 +1487,16 @@ pub struct PFeatures {
     /// (`...(scopeFrames.length > 0 ? { scopeFrames } : {})`).
     #[serde(rename = "scopeFrames", default, skip_serializing_if = "Vec::is_empty")]
     pub scope_frames: Vec<ScopeFrame>,
+    /// ENG-266: the routine holds a call whose platform spelling the resolver could not
+    /// bind (`PlatformBinding::Undecided`: inside a `with`, an extension whose base is not
+    /// resolved, a source table not found). Its shapes and facts stay the platform's, and
+    /// every answer that takes a witness from it, passes through it or needs something to
+    /// be absent in it reads "unknown" (`binding-undecided`). Set only by a walk with
+    /// resolved bindings (`FileBindings::resolved`).
+    ///
+    /// INTERNAL-ONLY (`serde(skip)`), so the L2 goldens do not move; part of `PartialEq`.
+    #[serde(skip)]
+    pub binding_undecided: bool,
 }
 
 /// A projected routine envelope (for the golden files; metadata prerequisite).
@@ -1690,7 +1773,7 @@ mod tests {
                 pending = false;
             }
         }
-        assert_eq!(actual.len(), 26, "scanner found {actual:?}");
+        assert_eq!(actual.len(), 30, "scanner found {actual:?}");
         assert_eq!(documented, actual);
     }
 

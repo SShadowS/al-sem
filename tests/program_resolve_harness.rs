@@ -8349,9 +8349,11 @@ fn resolve_module_pick_first_base_function_callers_are_a_known_allowlist() {
 
     // (file_name, expected trimmed production call-site line).
     let expected: Vec<(&str, &str)> = vec![
+        // `resolve_bare_with_args`'s scope check (ENG-80; ENG-266 moved it into the
+        // `if` condition, so the line lost its `;`): only an unresolved base is unsearched.
         (
             "resolver.rs",
-            ".and_then(|t| graph.resolve_object(from_object.id.app, base_kind, t));",
+            ".and_then(|t| graph.resolve_object(from_object.id.app, base_kind, t))",
         ),
         (
             "resolver.rs",

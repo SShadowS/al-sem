@@ -1,10 +1,17 @@
-//! R1d — L2 direct capability extractors (Rust port of al-sem's 13 capability
+//! R1d — L2 direct capability extractors (first ported from al-sem's capability
 //! family extractors + the `extractCapabilities` orchestrator).
 //!
-//! Source of truth (al-sem `master`):
+//! ENG-266 deleted the families that read a platform NAME before resolution
+//! (background starts, dispatch, telemetry, isolated storage, hyperlink, UI):
+//! their spelling could not see a declaration that takes the call. The model's
+//! cone (`engine::l4::capability_cone`), which asks the resolver, is their one
+//! home. The families kept here read declared types or operation sites: table,
+//! commit, http, file, events, error.
+//!
+//! Origin (al-sem `master`, retired):
 //!   - `src/index/capability/extractor.ts` — orchestrator + unreachable filter +
 //!     status/reasons roll-up + the L2 opaque override.
-//!   - the 13 `src/index/capability/*.ts` family extractors.
+//!   - the `src/index/capability/*.ts` family extractors.
 //!   - `src/index/capability/value-source.ts` — `ValueSource` builder.
 //!   - `src/model/capability.ts` / `src/model/coverage.ts` — the types.
 //!
@@ -21,7 +28,6 @@
 //! Because the forbidden L3 fields are not declared on these serde types, they
 //! can never serialize — the strip is structural, not a post-pass.
 
-pub mod dispatch_background;
 pub mod io;
 pub mod table_commit;
 pub mod ui_events_error;
@@ -81,26 +87,18 @@ pub enum ValueSource {
 #[serde(untagged)]
 pub enum CapabilityExtra {
     Table(TableExtra),
-    Dispatch(DispatchExtra),
     Http(HttpExtra),
     Event(EventExtra),
-    Storage(StorageExtra),
 }
 
 fn kind_table() -> &'static str {
     "table"
-}
-fn kind_dispatch() -> &'static str {
-    "dispatch"
 }
 fn kind_http() -> &'static str {
     "http"
 }
 fn kind_event() -> &'static str {
     "event"
-}
-fn kind_storage() -> &'static str {
-    "storage"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -114,17 +112,6 @@ pub struct TableExtra {
     pub temp_state: Option<super::features::PTempState>,
     #[serde(rename = "opSubtype", skip_serializing_if = "Option::is_none")]
     pub op_subtype: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-pub struct DispatchExtra {
-    /// Always "dispatch".
-    #[serde(skip_deserializing, default = "kind_dispatch")]
-    pub kind: &'static str,
-    #[serde(rename = "objectType")]
-    pub object_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modal: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -146,19 +133,6 @@ pub struct EventExtra {
     pub event_class: String,
     #[serde(rename = "includeSender", skip_serializing_if = "Option::is_none")]
     pub include_sender: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-pub struct StorageExtra {
-    /// Always "storage".
-    #[serde(skip_deserializing, default = "kind_storage")]
-    pub kind: &'static str,
-    #[serde(rename = "keyArgSource", skip_serializing_if = "Option::is_none")]
-    pub key_arg_source: Option<ValueSource>,
-    #[serde(rename = "valueArgSource", skip_serializing_if = "Option::is_none")]
-    pub value_arg_source: Option<ValueSource>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
 }
 
 /// A normalized direct capability fact — STRIPPED projection (no `subject`, no
@@ -374,16 +348,8 @@ pub fn extract_capabilities(routine: &PRoutine) -> CapabilityExtractionResult {
 
     run(table_commit::extract_table(&ctx, routine));
     run(table_commit::extract_commit(&ctx, routine));
-    run(dispatch_background::extract_dispatch(&ctx, routine));
     run(io::extract_http(&ctx, routine));
-    run(io::extract_telemetry(&ctx, routine));
-    run(io::extract_isolated_storage(&ctx, routine));
-    run(io::extract_hyperlink(&ctx, routine));
     run(io::extract_file_blob(&ctx, routine));
-    run(dispatch_background::extract_background(&ctx, routine));
-    run(ui_events_error::extract_ui(&ctx, routine));
-    run(ui_events_error::extract_ui_window_open(&ctx, routine));
-    run(ui_events_error::extract_ui_dialog(&ctx, routine));
     run(ui_events_error::extract_events(&ctx, routine));
     run(ui_events_error::extract_error(&ctx, routine));
 
@@ -408,8 +374,8 @@ pub fn extract_capabilities(routine: &PRoutine) -> CapabilityExtractionResult {
     }
 }
 
-/// Confidence derivation from a `ValueSource` (shared by the IO / dispatch /
-/// background families). Mirrors the `confidenceFromSource` switch repeated in
+/// Confidence derivation from a `ValueSource` (shared by the http and file
+/// families). Mirrors the `confidenceFromSource` switch repeated in
 /// each TS family extractor.
 pub(crate) fn confidence_from_source(vs: &ValueSource) -> &'static str {
     match vs {

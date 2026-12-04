@@ -74,11 +74,19 @@ fn all_l2_vector_families_match() {
             continue;
         };
 
-        if actual != vec.expected_features {
-            // Build a focused diff: serialize both and show the first differing
-            // top-level field for locality.
-            let expected_json = to_json(&vec.expected_features);
-            let actual_json = to_json(&actual);
+        // ENG-266: a vector holds the serialized surface only, and this walk resolves its
+        // file, so its listed sites carry the resolver's verdict (`PCallSite::platform`, in
+        // `PartialEq`, never serialized). Compare the surface, and require no
+        // `binding_undecided` mark: no vector has a `with` or a shadowed platform name.
+        let expected_json = to_json(&vec.expected_features);
+        let actual_json = to_json(&actual);
+        if actual.binding_undecided {
+            failures.push(format!(
+                "[{}] {} (routine `{}`): marked binding_undecided",
+                vec.family, vec.name, vec.routine_name
+            ));
+        }
+        if actual_json != expected_json {
             failures.push(format!(
                 "[{}] {} (routine `{}`) MISMATCH\n--- EXPECTED ---\n{}\n--- ACTUAL ---\n{}",
                 vec.family, vec.name, vec.routine_name, expected_json, actual_json

@@ -228,7 +228,8 @@ fn http_method(method: &str) -> Option<&'static str> {
 /// `isolated-storage.ts` ISOLATED_STORAGE_OPS), or `None`.
 fn isolated_storage_op(method_lc: &str) -> Option<&'static str> {
     match method_lc {
-        "get" | "getencrypted" | "contains" => Some("store-read"),
+        // No `getencrypted`: AL has none (AL0132); `Get` reads encrypted values too.
+        "get" | "contains" => Some("store-read"),
         "set" | "setencrypted" => Some("store-write"),
         "delete" => Some("store-delete"),
         _ => None,
@@ -638,7 +639,7 @@ pub(crate) fn direct_facts_for_routine(
         .collect();
 
     let mut facts: Vec<CapabilityFact> = Vec::new();
-    let reasons: Vec<String> = Vec::new();
+    let mut reasons: Vec<String> = Vec::new();
 
     // `receiverTypeOf` — declared type of a named receiver, else "unknown"
     // (extractor.ts:147). Used by http / file-blob / ui-window-open families.
@@ -804,6 +805,8 @@ pub(crate) fn direct_facts_for_routine(
                     }),
                 });
             }
+            // ENG-266: a `Page.RunModal` a declaration takes is no run.
+            PCallee::Member { .. } if cs.platform_declared() => {}
             PCallee::Member { receiver, method } => {
                 let key = format!(
                     "{}|{}",
@@ -889,6 +892,10 @@ pub(crate) fn direct_facts_for_routine(
     // ── telemetry family (al-sem telemetry.ts) ─────────────────────────────
     // Session.LogMessage(...) member OR bare LogMessage(...).
     for cs in &call_sites {
+        // ENG-266: a `LogMessage` a declaration takes logs nothing.
+        if cs.platform_declared() {
+            continue;
+        }
         let matches = match &cs.callee {
             PCallee::Member { receiver, method } => {
                 receiver.fold_identifier() == "session" && method.fold_identifier() == "logmessage"
@@ -926,7 +933,7 @@ pub(crate) fn direct_facts_for_routine(
         let PCallee::Member { receiver, method } = &cs.callee else {
             continue;
         };
-        if receiver.fold_identifier() != "isolatedstorage" {
+        if receiver.fold_identifier() != "isolatedstorage" || cs.platform_declared() {
             continue;
         }
         let Some(op) = isolated_storage_op(&method.fold_identifier()) else {
@@ -975,7 +982,7 @@ pub(crate) fn direct_facts_for_routine(
         let PCallee::Bare { name } = &cs.callee else {
             continue;
         };
-        if name.fold_identifier() != "hyperlink" {
+        if name.fold_identifier() != "hyperlink" || cs.platform_declared() {
             continue;
         }
         let url_source = match cs.argument_infos.first() {
@@ -1038,15 +1045,8 @@ pub(crate) fn direct_facts_for_routine(
     // CurrPage.EnqueueBackgroundTask); the resource argument is the started
     // codeunit. op=start, resourceKind=background.
     for cs in &call_sites {
-        let starter = match &cs.callee {
-            PCallee::Member { receiver, method } => {
-                crate::program::resolve::background::starter_of_callee(Some(receiver), method)
-            }
-            PCallee::Bare { name } => {
-                crate::program::resolve::background::starter_of_callee(None, name)
-            }
-            _ => None,
-        };
+        // ENG-266: never a start a declaration takes.
+        let starter = crate::program::resolve::background::starter_of_site(cs);
         let Some(idx) = starter.map(|s| s.codeunit_arg) else {
             continue;
         };
@@ -1078,6 +1078,9 @@ pub(crate) fn direct_facts_for_routine(
         let PCallee::Bare { name } = &cs.callee else {
             continue;
         };
+        if cs.platform_declared() {
+            continue;
+        }
         let op = match name.fold_identifier().as_str() {
             "confirm" => "ui-confirm",
             "message" => "ui-message",
@@ -1106,18 +1109,24 @@ pub(crate) fn direct_facts_for_routine(
     // static keyword receiver OR a Page/Report-typed variable receiver (`Run` on
     // a variable was missed, G15).
     for cs in &call_sites {
+        // ENG-266: a declaration that takes the name switches off only the keyword
+        // readings (`StrMenu`, the `Page` / `Report` keyword); a declared receiver still
+        // opens a window when its declared type is a page or report (`Page: Page X`).
+        let declared = cs.platform_declared();
         let matched = match &cs.callee {
-            PCallee::Bare { name } => name.fold_identifier() == "strmenu",
+            PCallee::Bare { name } => !declared && name.fold_identifier() == "strmenu",
             PCallee::ObjectRun { object_kind, .. } => {
-                object_kind == "Page" || object_kind == "Report"
+                !declared && (object_kind == "Page" || object_kind == "Report")
             }
             PCallee::Member { receiver, method } => {
                 let method = method.fold_identifier();
-                if method != "runmodal" && method != "run" {
+                // ENG-266 (sol r3 P1-3): the resolver bound it to the object's own
+                // procedure, not to its start.
+                if (method != "runmodal" && method != "run") || cs.runs_own_procedure {
                     false
                 } else {
                     let r = receiver.fold_identifier();
-                    if r == "page" || r == "report" {
+                    if !declared && (r == "page" || r == "report") {
                         true
                     } else {
                         let declared = receiver_type_of(&r);
@@ -1152,7 +1161,7 @@ pub(crate) fn direct_facts_for_routine(
     // extractor's own classifier, so the two cannot drift.
     for cs in &call_sites {
         let Some(op) = crate::program::body::capability::ui_events_error::ui_dialog_call(
-            &cs.callee,
+            cs,
             &receiver_type_of,
         ) else {
             continue;
@@ -1325,6 +1334,11 @@ pub(crate) fn direct_facts_for_routine(
         });
     }
 
+    // ENG-266: a routine with a platform call the resolver could not bind keeps its facts,
+    // but its coverage is partial, so every "no" over a cone holding it reads unknown.
+    if routine.binding_undecided() {
+        reasons.push(BINDING_UNDECIDED.to_string());
+    }
     let status = if reasons.is_empty() {
         "complete"
     } else {
@@ -1332,6 +1346,10 @@ pub(crate) fn direct_facts_for_routine(
     };
     (facts, status.to_string(), reasons)
 }
+
+/// ENG-266: the coverage reason, blocker and note of a routine marked `binding-undecided`
+/// (`ModelRoutine::binding_undecided`): one spelling everywhere.
+pub const BINDING_UNDECIDED: &str = "binding-undecided";
 
 // ===========================================================================
 // The CONE — ports capability-cone.ts. Internal ids throughout.
@@ -10665,5 +10683,27 @@ mod flow_field_fact_tests {
         };
         assert_eq!(reads("app/table/1"), 1, "{facts:?}");
         assert_eq!(reads("app/table/2"), 1, "{facts:?}");
+    }
+}
+
+#[cfg(test)]
+mod eng266_coverage_tests {
+    use super::*;
+
+    /// ENG-266 (design §3.1): a routine marked binding-undecided keeps its facts,
+    /// and its direct coverage is partial with the reason; an unmarked one is
+    /// complete. Hand-stated mark.
+    /// DISCRIMINATION: drop the `binding_undecided()` push in
+    /// `direct_facts_for_routine` → status `complete`, no reason; this fails.
+    #[test]
+    fn a_marked_routine_is_partial_with_the_reason() {
+        let mut r = crate::engine::l5::test_support::routine("R", "procedure");
+        let (facts0, status0, reasons0) = direct_facts_for_routine(&r, &[]);
+        assert_eq!((status0.as_str(), reasons0.len()), ("complete", 0));
+        r.binding_undecided = true;
+        let (facts, status, reasons) = direct_facts_for_routine(&r, &[]);
+        assert_eq!(status, "partial");
+        assert_eq!(reasons, vec![BINDING_UNDECIDED.to_string()]);
+        assert_eq!(facts, facts0, "the mark keeps the facts");
     }
 }

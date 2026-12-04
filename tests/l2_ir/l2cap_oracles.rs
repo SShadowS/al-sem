@@ -1,9 +1,11 @@
 //! R1d EXIT GATE (= R1 COMPLETE) — native L2-DIRECT capability-fact invariant oracle.
 //!
 //! These are ground-truth-free, structural invariant oracles run NATIVELY against
-//! the Rust L2 capability extraction (`src/engine/l2/capability/**`, the port of
-//! al-sem's 13 `extractCapabilities` family extractors run intraprocedurally on a
-//! PRE-RESOLVE routine). They assert the L2-DIRECT capability CONTRACT DIRECTLY on
+//! the Rust L2 capability extraction (`src/program/body/capability/**`, first
+//! ported from al-sem's `extractCapabilities` family extractors, run
+//! intraprocedurally on a PRE-RESOLVE routine; ENG-266 deleted the families that
+//! read a platform name before resolution, leaving table, commit, http, file,
+//! events and error). They assert the L2-DIRECT capability CONTRACT DIRECTLY on
 //! each emitted `CapabilityFact` — NOT a golden diff against expected JSON (that is
 //! `l2cap_vectors.rs`, byte-parity with al-sem), and NOT the downstream L4 effect
 //! summaries / digest / prove that the TS soundness oracles add (see "Covered vs
@@ -163,7 +165,7 @@ fn witness_receiver_type(routine: &PRoutine, fact: &CapabilityFact) -> Option<St
 /// The L2 surface is intraprocedural: every fact the extractors emit is a DIRECT
 /// self fact. Inherited/cone facts (`provenance != "direct"`) are an L4 surface and
 /// must never appear here. Driven over a routine exercising MANY families at once
-/// (table read/modify, commit, dispatch, http, error) so the invariant is checked
+/// (table read/modify, commit, http, error) so the invariant is checked
 /// across resourceKinds in one shot.
 #[test]
 fn every_fact_is_direct_and_self() {
@@ -195,17 +197,17 @@ fn every_fact_is_direct_and_self() {
 /// `resourceArgSource`/extra arg-source `ValueSource`, or deep in a `constant-var`
 /// initializer chain. These are L3-resolved (R2). The scan is recursive over the
 /// serialized JSON; a single hit is a hard failure. Exercised over facts that DO
-/// carry nested `ValueSource`s (an http body arg + a storage key/value arg) so the
+/// carry nested `ValueSource`s (an http body arg) so the
 /// recursive arm is actually traversed, plus the table family (whose witness op
 /// would carry a `tableId` if the strip regressed).
 #[test]
 fn no_fact_carries_forbidden_resource_or_table_id() {
     const FORBIDDEN: &[&str] = &["resourceId", "tableId"];
 
-    // A routine spanning table + http(body) + isolated-storage(key/value) +
-    // a constant-var initializer feeding the http body — the cases whose
-    // ValueSources nest the deepest.
-    let src = "codeunit 50100 A\n{\n    procedure P(var Cust: Record Customer; Client: HttpClient; Content: HttpContent; Resp: HttpResponseMessage)\n    var\n        Payload: Text;\n        StoreVal: Text;\n    begin\n        Payload := 'hello';\n        Cust.FindSet();\n        Cust.Modify();\n        Content.WriteFrom(Payload);\n        Client.Post('https://x', Content, Resp);\n        IsolatedStorage.Set('mykey', StoreVal, DataScope::Company);\n    end;\n}";
+    // A routine spanning table + http(body) + a constant-var initializer
+    // feeding the http body — the cases whose ValueSources nest the deepest.
+    // (ENG-266 deleted the L2 isolated-storage family; its key/value arm went.)
+    let src = "codeunit 50100 A\n{\n    procedure P(var Cust: Record Customer; Client: HttpClient; Content: HttpContent; Resp: HttpResponseMessage)\n    var\n        Payload: Text;\n    begin\n        Payload := 'hello';\n        Cust.FindSet();\n        Cust.Modify();\n        Content.WriteFrom(Payload);\n        Client.Post('https://x', Content, Resp);\n    end;\n}";
     let fs = facts(src, "P");
     assert!(
         fs.len() >= 2,
@@ -276,7 +278,7 @@ fn no_publish_op_subscriber_yields_subscribe() {
 /// after a bare unconditional `Error()` is `controlContext == "unreachable"` (R1b)
 /// → the unreachable filter drops it → NO table fact, and an index-stage diagnostic
 /// is emitted for the excluded site. (The bare `Error()` itself is reachable at
-/// top-level, so its `ui-error`/`error-throw` facts DO appear — we assert only that
+/// top-level, so its `error-throw` fact DOES appear — we assert only that
 /// the post-Error record op contributes nothing.)
 #[test]
 fn unreachable_record_op_yields_no_table_fact_and_a_diagnostic() {
@@ -428,38 +430,4 @@ fn table_facts_are_unresolved_not_static_at_l2() {
             "no resource-id-bearing L2 fact may be `static` (resourceId is stripped at L2)"
         );
     }
-}
-
-/// Every background start (`program::resolve::background::STARTERS`) is one
-/// `start` fact whose resource argument is the started codeunit:
-/// `CurrPage.EnqueueBackgroundTask(T, Codeunit::X)` too (it had none), with the
-/// codeunit at argument 1. A procedure call that is no start is none.
-///
-/// DISCRIMINATION (2026-11-05): leaving `CurrPage.EnqueueBackgroundTask` out
-/// of `dispatch_background::extract_background`'s starters (the old receiver
-/// test) fails the page's count (0 facts).
-#[test]
-fn every_background_start_is_one_start_fact() {
-    let src = "page 50100 P\n{\n    trigger OnOpenPage()\n    var\n        T: Integer;\n    begin\n        CurrPage.EnqueueBackgroundTask(T, Codeunit::\"Bg Job\");\n    end;\n}\n\
-               codeunit 50101 C\n{\n    procedure Go()\n    var\n        S: Integer;\n    begin\n        StartSession(S, 50102);\n        Session.StartSession(S, Codeunit::\"Bg Job\");\n        TaskScheduler.CreateTask(Codeunit::\"Bg Job\", 0);\n        Message('no start');\n    end;\n}";
-    let starts = |routine: &str| -> Vec<String> {
-        facts(src, routine)
-            .iter()
-            .filter(|f| f.op == "start")
-            .map(|f| {
-                assert_eq!(f.resource_kind, "background");
-                serde_json::to_string(&f.resource_arg_source).expect("serializes")
-            })
-            .collect()
-    };
-    let page = starts("OnOpenPage");
-    assert_eq!(page.len(), 1, "{page:?}");
-    assert!(page[0].contains("Bg Job"), "{page:?}");
-    let go = starts("Go");
-    assert_eq!(go.len(), 3, "{go:?}");
-    assert!(go[0].contains("50102"), "{go:?}");
-    assert!(
-        go[1].contains("Bg Job") && go[2].contains("Bg Job"),
-        "{go:?}"
-    );
 }

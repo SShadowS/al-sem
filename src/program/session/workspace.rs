@@ -805,6 +805,13 @@ pub fn write_program(p: &ResolvedProgram, w: &mut dyn std::fmt::Write) -> std::f
                 .map(|(e, b)| (e.index(), format!("{b:?}")))
                 .collect();
             bare.sort_unstable();
+            // ENG-266: so do the member verdicts and whether the file was resolved.
+            let mut member: Vec<(usize, String)> = v
+                .member
+                .iter()
+                .map(|(e, b)| (e.index(), format!("{b:?}")))
+                .collect();
+            member.sort_unstable();
             // ENG-178: so do the table-procedure decisions (ENG-173: the body walk makes such a
             // call a call site), which a change to the table's procedures moves.
             let mut table_procedure: Vec<(usize, bool)> = v
@@ -813,7 +820,7 @@ pub fn write_program(p: &ResolvedProgram, w: &mut dyn std::fmt::Write) -> std::f
                 .map(|(e, only)| (e.index(), *only))
                 .collect();
             table_procedure.sort_unstable();
-            (k.clone(), ids, bare, table_procedure)
+            (k.clone(), ids, bare, member, table_procedure, v.resolved)
         })
         .collect();
     parenless.sort();
@@ -1107,8 +1114,12 @@ fn tally_parenless(t: &mut crate::engine::census::Tally, d: &DependencyBodyResol
         t.buf::<al_syntax::ir::ExprId>(ids.parenless.len());
         t.buf::<(
             al_syntax::ir::ExprId,
-            crate::program::resolve::full::BareVerdict,
+            crate::program::resolve::full::PlatformVerdict,
         )>(ids.bare.len());
+        t.buf::<(
+            al_syntax::ir::ExprId,
+            crate::program::resolve::full::PlatformVerdict,
+        )>(ids.member.len());
         t.buf::<(al_syntax::ir::ExprId, bool)>(ids.table_procedure.len());
     }
 }

@@ -92,10 +92,11 @@
 use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
 use crate::engine::l4::cone_derived::ConeDerivedStore;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::pending_writes::{
-    ForwardSites, PendingCtx, PendingReport, pending_before_report,
+    ForwardSites, PendingCtx, PendingReport, cone_binding_undecided, pending_before_report,
 };
 use crate::engine::l5::prove::{BlockerAnchor, ProveAnswer, ProveBlocker};
 use crate::engine::l5::traps::{TrapCallee, TrapKind, call_trap, checked_run, is_try_function};
@@ -107,7 +108,7 @@ use crate::program::impact_graph::reverse::{
 };
 use crate::program::impact_graph::sited::{Anchor, Boundary, RECORD_OPS, flag};
 use crate::program::model::workspace::{Model, ModelObject, ModelRoutine};
-use crate::program::resolve::background::{Starter, starter_of_callee};
+use crate::program::resolve::background::{Starter, starter_of_site};
 
 /// The three questions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -498,6 +499,19 @@ impl<'a> Index<'a> {
         rows
     }
 
+    /// ENG-266: whether a background start into `n` is made by a routine outside every one
+    /// marked binding-undecided (`n` is a background target, `reverse::entry_kinds`).
+    fn firm_background(&self, g: &SitedGraph, n: NodeIx) -> bool {
+        g.sites_into(n).iter().any(|&s| {
+            let st = &g.sites()[s as usize];
+            st.boundary == Boundary::Background
+                && !self
+                    .rows_of(g, st.from)
+                    .iter()
+                    .any(|r| r.binding_undecided())
+        })
+    }
+
     /// The row of `n` that holds `unit` (the site's file), else its first.
     fn row_for(&self, g: &SitedGraph, n: NodeIx, unit: Option<&str>) -> Option<&'a ModelRoutine> {
         let rows = self.rows_of(g, n);
@@ -689,13 +703,10 @@ fn attr_member(r: &ModelRoutine, name: &str) -> Option<String> {
 /// A call that starts a new session or task
 /// ([`crate::program::resolve::background::STARTERS`]): `StartSession`,
 /// `Session.StartSession`, `TaskScheduler.CreateTask`,
-/// `CurrPage.EnqueueBackgroundTask`.
+/// `CurrPage.EnqueueBackgroundTask`. ENG-266: never one a declaration takes
+/// ([`starter_of_site`]).
 fn background_start(cs: &PCallSite) -> Option<&'static Starter> {
-    match &cs.callee {
-        PCallee::Member { receiver, method } => starter_of_callee(Some(receiver), method),
-        PCallee::Bare { name } => starter_of_callee(None, name),
-        _ => None,
-    }
+    starter_of_site(cs)
 }
 
 fn boundary_str(b: Boundary) -> &'static str {
@@ -867,6 +878,61 @@ pub(crate) fn classify_gui(guards: &[crate::engine::resident::guards::Guard]) ->
         }
     }
     out
+}
+
+/// ENG-266: `guards` without the GuiAllowed conditions whose `GuiAllowed` a
+/// declaration takes (an own `GuiAllowed(): Integer`, a base table's, a local
+/// variable or a source-table field read as `if GuiAllowed then`): the guard
+/// reads the resolver's verdict, not the condition text. The readings are the
+/// `GuiAllowed` call sites (at their line) and the parens-less reads in
+/// conditions (at their statement's line, `PConditionReference::platform`). A
+/// guard is dropped when a Declared reading sits on its line and no other
+/// does; when every reading of the routine is Declared, every GuiAllowed guard
+/// is (a condition spread over several lines). For parens-less reads the per-line
+/// rule is likely unreachable: a variable or a source-table field takes the name
+/// for the whole routine, so its reads are all Declared or none is, and the
+/// all-Declared rule decides (r2 P3-6). The per-line rule is for call sites.
+fn platform_gui_guards(
+    r: &ModelRoutine,
+    guards: Vec<crate::engine::resident::guards::Guard>,
+) -> Vec<crate::engine::resident::guards::Guard> {
+    use crate::program::body::features::PlatformBinding;
+    // (line, declared)
+    let readings: Vec<(u32, bool)> = r
+        .call_sites
+        .iter()
+        .filter(|cs| matches!(&cs.callee, PCallee::Bare { name } if name.eq_fold_identifier("guiallowed")))
+        .map(|cs| (cs.source_anchor.start_line, cs.platform_declared()))
+        .chain(
+            r.condition_references
+                .iter()
+                .filter(|c| c.identifier == "guiallowed" && c.platform != PlatformBinding::NotAsked)
+                .map(|c| {
+                    (
+                        c.statement_anchor.start_line,
+                        c.platform == PlatformBinding::Declared,
+                    )
+                }),
+        )
+        .collect();
+    if !readings.iter().any(|(_, d)| *d) {
+        return guards;
+    }
+    let all_declared = readings.iter().all(|(_, d)| *d);
+    guards
+        .into_iter()
+        .filter(|gd| {
+            if !gd.text.fold_identifier().contains("guiallowed") {
+                return true;
+            }
+            if all_declared {
+                return false;
+            }
+            let mut on_line = readings.iter().filter(|(l, _)| *l == gd.line);
+            let declared_only = on_line.clone().any(|(_, d)| *d) && on_line.all(|(_, d)| *d);
+            !declared_only
+        })
+        .collect()
 }
 
 /// The 0-based line of the first guard [`classify_gui`] finds unrecognized:
@@ -1105,6 +1171,22 @@ impl<'a, 'c> Visitor<'a, 'c> {
             return SiteEval::default();
         };
         let at = st.anchor.map(|a| anchor_place(g, c, &a));
+        // ENG-266: a caller with a platform call the resolver could not bind (a
+        // declared procedure may shadow it) has facts that cannot be read either way.
+        if r.binding_undecided() {
+            let d = self.ix.display(g, c);
+            self.block(
+                BINDING_UNDECIDED,
+                d.clone(),
+                format!("{d}: a platform call whose binding the engine could not decide"),
+                at,
+            );
+            // Not followed above it either: what reaches its callers depends on that call.
+            return SiteEval {
+                stop: Some(BINDING_UNDECIDED),
+                bits: 0,
+            };
+        }
         let body = match (&st.anchor, &unit) {
             (Some(a), Some(u)) => body_site(r, u, a),
             _ => None,
@@ -1149,6 +1231,24 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 let Some(sub) = self.ix.row_for(g, o.to, None) else {
                     continue;
                 };
+                // ENG-266 (sol r3 P1-4): a sibling whose cone is marked binding-undecided
+                // may or may not write what its cone lists: no witness, the answer is unknown.
+                if cone_binding_undecided(self.cx.summaries, &sub.id) {
+                    let sd = self.ix.display(g, o.to);
+                    self.block(
+                        BINDING_UNDECIDED,
+                        format!("{display}~{sd}"),
+                        format!(
+                            "sibling subscriber {sd} of the same event calls a platform name \
+                             whose binding the engine could not decide"
+                        ),
+                        Some((
+                            sub.source_anchor.source_unit_id.to_string(),
+                            sub.source_anchor.start_line + 1,
+                        )),
+                    );
+                    continue;
+                }
                 let tables: BTreeSet<String> = self
                     .cx
                     .cone_derived
@@ -1283,6 +1383,35 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     Some(place.clone()),
                 );
             }
+        }
+        // ENG-266: a call before the site into a cone holding a routine marked
+        // binding-undecided: what that cone writes (or commits) is not known either way.
+        let mut side_marked = false;
+        for (s2, callee) in fwd_own {
+            if s2.as_ref().is_some_and(|s| rep.sites.contains(s))
+                && cone_binding_undecided(self.cx.summaries, callee)
+            {
+                side_marked = true;
+                self.block(
+                    BINDING_UNDECIDED,
+                    format!("{display}#{}", s2.as_deref().unwrap_or("")),
+                    format!(
+                        "{display}: a call before the site reaches a platform call whose binding \
+                         the engine could not decide"
+                    ),
+                    at.clone(),
+                );
+            }
+        }
+        // No witness and no stop is read past such a cone: it may commit a write made
+        // before it, or be the writer itself. The walk stops (the answer reads unknown).
+        // shortcut: an own write AFTER the marked call would still be a sound witness;
+        // order the sites if that precision is ever needed.
+        if side_marked {
+            return SiteEval {
+                stop: Some(BINDING_UNDECIDED),
+                bits: 0,
+            };
         }
         if let Some(t) = rep.pending.tables.iter().next() {
             // The decisive write: the caller's own first write there, else
@@ -1562,7 +1691,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     site,
                     &mut self.guards,
                 ) {
-                    Ok(gs) => (classify_gui(&gs), unrecognized_gui_line(&gs)),
+                    Ok(gs) => {
+                        let gs = platform_gui_guards(r, gs);
+                        (classify_gui(&gs), unrecognized_gui_line(&gs))
+                    }
                     Err(_) => (GuiGuard::None, None),
                 }
             }
@@ -1740,6 +1872,36 @@ impl ConeVisitor for Visitor<'_, '_> {
 
     fn entry(&mut self, _root: u32, n: NodeIx, kinds: &[EntryKind], s: WalkState, hops: u32) {
         use crate::engine::vocab;
+        // ENG-266 (sol r4-confirm P1-1): a background start is a firm entry only when a
+        // starter outside every marked routine makes it. A start from a marked routine may be
+        // a declared procedure's call (`TaskScheduler.CreateTask` beside an own
+        // `TaskScheduler()`), which starts nothing: no entry, and the answer is unknown.
+        let firm_kinds: Vec<EntryKind>;
+        let kinds = if kinds.contains(&EntryKind::BackgroundStart)
+            && !self.ix.firm_background(self.cx.g, n)
+        {
+            let d = self.ix.display(self.cx.g, n);
+            self.block(
+                BINDING_UNDECIDED,
+                format!("{d}#background-start"),
+                format!(
+                    "{d}: every background start of it is made in a routine that calls a \
+                     platform name whose binding the engine could not decide"
+                ),
+                None,
+            );
+            firm_kinds = kinds
+                .iter()
+                .copied()
+                .filter(|k| *k != EntryKind::BackgroundStart)
+                .collect();
+            &firm_kinds[..]
+        } else {
+            kinds
+        };
+        if kinds.is_empty() {
+            return;
+        }
         let pending = s.ext & PENDING != 0;
         let open = s.tier == Tier::OnlyOpen;
         // TLS-55: the entry's own kind word (`vocab::entry_word`), for a
@@ -1914,12 +2076,19 @@ impl Visitor<'_, '_> {
         }
         let g = self.cx.g;
         // A background-start entry is the started codeunit's object node: its
-        // place is the first start site into it (the call, in the starter).
+        // place is the first start site into it (the call, in the starter) that
+        // `Index::firm_background` admits, a start from an unmarked routine
+        // (ENG-266, sol r5-confirm P3: never the rejected, marked start).
         let start = (kind == "background-start")
             .then(|| {
                 g.sites_into(s.node).iter().find_map(|&x| {
                     let st = g.sites()[x as usize];
-                    (st.boundary == Boundary::Background)
+                    let firm = !self
+                        .ix
+                        .rows_of(g, st.from)
+                        .iter()
+                        .any(|r| r.binding_undecided());
+                    (st.boundary == Boundary::Background && firm)
                         .then(|| st.anchor.map(|a| anchor_place(g, st.from, &a)))
                         .flatten()
                 })
@@ -2058,6 +2227,20 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
             );
         }
     }
+    // ENG-266: the queried routine itself marked: the first step reads its facts.
+    let mut root_marked = false;
+    for &n in roots {
+        if ix.rows_of(g, n).iter().any(|r| r.binding_undecided()) {
+            root_marked = true;
+            let d = ix.display(g, n);
+            v.block(
+                BINDING_UNDECIDED,
+                d.clone(),
+                format!("{d}: a platform call whose binding the engine could not decide"),
+                None,
+            );
+        }
+    }
     let mut scratch = WalkScratch::default();
     let stats = walk_multi(g, roots, &opts, &mut scratch, &mut v);
     let witness_count = v.witness_count;
@@ -2066,7 +2249,13 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
     // A witness only through an open site (a hub's stand-in for "any page
     // run", "any call of this name") makes no `yes`: the hub over-approximates.
     // It is listed, and the `only-open` blocker it came with keeps a `no` out.
-    let firm = witness_count - v.open_witness_count;
+    // ENG-266 (sol r3 P3): a marked queried routine admits no witness (design §3.1, as
+    // `prove`'s `witness_admitted`): its blocker stands, the answer is unknown.
+    let firm = if root_marked {
+        0
+    } else {
+        witness_count - v.open_witness_count
+    };
     let answer = if firm > 0 {
         ProveAnswer::Yes
     } else if v.blocked_counts.is_empty() && witness_count == 0 {
