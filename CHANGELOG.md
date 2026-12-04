@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-235: strace in the kraken image)
+
+- `.kraken/Dockerfile` installs `strace` in its own late layer, as gdb and perf. kraken installed 6.19 live
+  on 2026-12-04; this keeps it across an image rebuild.
+
 ### Changed (TLS-219: cdo-speed: a round's CPU is judged as CPU x clock)
 
 - **What happened.** TLS-217's sanity run (cdo-speed of master 587812b2e against itself, 2026-12-03, no
