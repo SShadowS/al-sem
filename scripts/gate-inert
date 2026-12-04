@@ -38,27 +38,27 @@ _MENTIONS_ONLY = {
     ("src/server.rs", "docs/OUTSTANDING.md"): "a warn! message points the reader at the doc",
     ("scripts/ci-steps", "docs/*|*.md) ;;"): "task-affected's path map SKIPS prose paths; it reads none",
     ("scripts/cdo-gate", "| CHANGELOG.md) ;;"): "product_paths SKIPS prose paths; it reads none",
-    ("tests/cli/gate_scripts.rs", '"docs/superpowers/notes/n.md",'): "a path string fed to product_paths",
-    ("tests/cli/gate_scripts.rs", '"CHANGELOG.md",'): "a path string fed to product_paths",
-    ("tests/cli/gate_scripts.rs", 'const PROSE: &str = "docs";'): "a tempdir fixture repo's prose folder",
-    ("tests/cli/land_script.rs", 'main.join("CHANGELOG.md")'): _FIXTURE,
-    ("tests/cli/land_script.rs", 'gate.join("CHANGELOG.md")'): _FIXTURE,
-    ("tests/cli/land_script.rs", '("CHANGELOG.md", '): "a file in a fixture commit",
-    ("tests/cli/land_script.rs", '"rm", "-q", "CHANGELOG.md"'): "git rm in a fixture repo",
-    ("tests/cli/land_script.rs", "CHANGELOG.md conflicts: would keep"): _MESSAGE,
-    ("tests/cli/land_script.rs", '"CHANGELOG.md is missing on one side"'): _MESSAGE,
-    ("tests/cli/land_script.rs", '"cannot merge CHANGELOG.md"'): _MESSAGE,
+    ("tests/tooling/gate_scripts.rs", '"docs/superpowers/notes/n.md",'): "a path string fed to product_paths",
+    ("tests/tooling/gate_scripts.rs", '"CHANGELOG.md",'): "a path string fed to product_paths",
+    ("tests/tooling/gate_scripts.rs", 'const PROSE: &str = "docs";'): "a tempdir fixture repo's prose folder",
+    ("tests/tooling/land_script.rs", 'main.join("CHANGELOG.md")'): _FIXTURE,
+    ("tests/tooling/land_script.rs", 'gate.join("CHANGELOG.md")'): _FIXTURE,
+    ("tests/tooling/land_script.rs", '("CHANGELOG.md", '): "a file in a fixture commit",
+    ("tests/tooling/land_script.rs", '"rm", "-q", "CHANGELOG.md"'): "git rm in a fixture repo",
+    ("tests/tooling/land_script.rs", "CHANGELOG.md conflicts: would keep"): _MESSAGE,
+    ("tests/tooling/land_script.rs", '"CHANGELOG.md is missing on one side"'): _MESSAGE,
+    ("tests/tooling/land_script.rs", '"cannot merge CHANGELOG.md"'): _MESSAGE,
     # TLS-87: prose files in a fixture branch (land must not ask them for a record).
-    ("tests/cli/land_script.rs", '("docs/n.md", b"x\\n")'): "a file in a fixture commit",
-    ("tests/cli/land_script.rs", '("docs/café.md", b"x\\n")'): "a file in a fixture commit",
-    ("tests/cli/land_script.rs", '("docs/tab\\there.md", b"x\\n")'): "a file in a fixture commit",
-    ("tests/cli/land_script.rs", '("docs/late-ok.md", b"x\\n")'): "a file in a fixture commit",
-    ("tests/cli/changelog_merge.rs", 'p.join("CHANGELOG.md")'): _FIXTURE,
-    ("tests/cli/changelog_merge.rs", 'dir.path().join("CHANGELOG.md")'): _FIXTURE,
-    ("tests/cli/changelog_merge.rs", '"CHANGELOG.md merge=changelog\\n"'): "a fixture repo's .gitattributes",
-    ("tests/cli/changelog_merge.rs", '"check-attr", "merge", "CHANGELOG.md"'): (
+    ("tests/tooling/land_script.rs", '("docs/n.md", b"x\\n")'): "a file in a fixture commit",
+    ("tests/tooling/land_script.rs", '("docs/café.md", b"x\\n")'): "a file in a fixture commit",
+    ("tests/tooling/land_script.rs", '("docs/tab\\there.md", b"x\\n")'): "a file in a fixture commit",
+    ("tests/tooling/land_script.rs", '("docs/late-ok.md", b"x\\n")'): "a file in a fixture commit",
+    ("tests/tooling/changelog_merge.rs", 'p.join("CHANGELOG.md")'): _FIXTURE,
+    ("tests/tooling/changelog_merge.rs", 'dir.path().join("CHANGELOG.md")'): _FIXTURE,
+    ("tests/tooling/changelog_merge.rs", '"CHANGELOG.md merge=changelog\\n"'): "a fixture repo's .gitattributes",
+    ("tests/tooling/changelog_merge.rs", '"check-attr", "merge", "CHANGELOG.md"'): (
         "git check-attr on the real repo reads .gitattributes, not the file"),
-    ("tests/cli/changelog_merge.rs", '"CHANGELOG.md: merge: changelog"'): "check-attr's expected output",
+    ("tests/tooling/changelog_merge.rs", '"CHANGELOG.md: merge: changelog"'): "check-attr's expected output",
 }
 
 
@@ -80,10 +80,10 @@ def _self_check():
     file or in an exempted file under another spelling, is still a hit."""
     read = 'let s = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();'
     assert _inert_hits("tests/cli/other.rs", read) != []
-    assert _inert_hits("tests/cli/land_script.rs", read) != []
-    assert _inert_hits("tests/cli/land_script.rs", 'std::fs::write(r.main.join("CHANGELOG.md"), x)') == []
-    assert _inert_hits("tests/cli/land_script.rs", 'read_to_string(root.join("docs/x.md"))') != []
-    assert _inert_hits("tests/cli/gate_scripts.rs", read) != []
+    assert _inert_hits("tests/tooling/land_script.rs", read) != []
+    assert _inert_hits("tests/tooling/land_script.rs", 'std::fs::write(r.main.join("CHANGELOG.md"), x)') == []
+    assert _inert_hits("tests/tooling/land_script.rs", 'read_to_string(root.join("docs/x.md"))') != []
+    assert _inert_hits("tests/tooling/gate_scripts.rs", read) != []
     assert _inert_hits("scripts/cdo-gate", 'cat CHANGELOG.md', script=True) != []
     assert _inert_hits("scripts/cdo-gate", '# cat CHANGELOG.md', script=True) == []
     assert _inert_hits("src/a.rs", '// see docs/x.md') == []

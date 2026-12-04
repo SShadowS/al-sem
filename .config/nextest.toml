@@ -40,7 +40,7 @@ priority = 70
 
 # ⟨TLS-150⟩ Its derived bounds need a 60 s wait and a 20 s spent share: ~60 s.
 [[profile.default.overrides]]
-filter = 'binary(cli) & test(=cdo_slot::cdo_slot_gate_entry_waits_one_deadline_in_all)'
+filter = 'binary(tooling) & test(=cdo_slot::cdo_slot_gate_entry_waits_one_deadline_in_all)'
 priority = 70
 
 [[profile.default.overrides]]
@@ -65,9 +65,10 @@ priority = 60
 # re-resolves every fixture) and the cli cross-app contract tests (15-19 s) used to
 # be scheduled last, so the suite ended with a ~10 s tail of a few busy slots
 # (measured 2026-10-19: 56-63 s wall for ~43 s of CPU per slot). Priority only
-# reorders; every test still runs.
+# reorders; every test still runs. `tooling` (TLS-238) holds the long gate-script
+# tests that started here as `cli` members.
 [[profile.default.overrides]]
-filter = 'binary(r3) | binary(cli) | binary(r4)'
+filter = 'binary(r3) | binary(cli) | binary(r4) | binary(tooling)'
 priority = 50
 
 # perf_bounds' timing tests must not overlap (#190): under `cargo test` its
@@ -92,11 +93,11 @@ filter = 'binary(perf_bounds)'
 test-group = 'perf-bounds'
 
 [[profile.default.overrides]]
-filter = 'binary(cli) & test(/^cdo_slot::/)'
+filter = 'binary(tooling) & test(/^cdo_slot::/)'
 test-group = 'cdo-slot'
 
 [[profile.default.overrides]]
-filter = 'binary(cli) & test(/^gate_scripts::/) & !test(/^gate_scripts::speed_/)'
+filter = 'binary(tooling) & test(/^gate_scripts::/) & !test(/^gate_scripts::speed_/)'
 test-group = 'gate-scripts'
 
 # A golden gate reports every stale family in one pass (scripts/check-goldens).

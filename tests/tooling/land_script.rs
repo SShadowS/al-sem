@@ -1302,7 +1302,7 @@ fn land_refuses_and_leaves_nothing_behind() {
 /// same way, and no step runs a BASH_ENV or ENV startup file (review r1, sol).
 ///
 /// Discrimination proofs (2026-11-21, each break made with Edit in
-/// scripts/land, `cargo test --test cli land_script::land_no_speed`, reverted):
+/// scripts/land, `cargo test --test tooling land_script::land_no_speed`, reverted):
 /// - the CDO_GATE_NO_SPEED refusal removed -> FAILED (the run with it set
 ///   exited 0 and gated); reverted -> passed.
 /// - the reason check removed -> FAILED (an empty reason exited 0); reverted

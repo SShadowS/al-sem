@@ -22,8 +22,6 @@
 //! `sh` and configured programs on purpose, and its lib tests start only the
 //! test binary itself (`current_exe`), never a repo script.
 //!
-//! TLS-238 moves this file, with the other script tests, to `tests/tooling/`.
-//!
 //! Proofs (2026-12-04; each break made and reverted by hand, green after):
 //! - `clean_env`'s `CDO_SLEEP_LOG` line dropped -> the reader test red (on
 //!   server1 it answered from the real log: "the log does not cover ...").
@@ -424,7 +422,7 @@ fn no_test_starts_a_script_past_the_sleep_log_isolation() {
         "a test starts a script that may read the host's real suspend log (start it \
          through crate::clean_env, or set CDO_SLEEP_LOG on that command): {bad:#?}"
     );
-    let land = std::fs::read_to_string(root.join("tests/cli/land_script.rs")).unwrap();
+    let land = std::fs::read_to_string(root.join("tests/tooling/land_script.rs")).unwrap();
     assert_eq!(
         linked_log_readers(&land),
         Vec::<String>::new(),
