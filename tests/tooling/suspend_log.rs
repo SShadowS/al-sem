@@ -6,7 +6,7 @@
 //! the `CDO_HOST_SUSPENDED_FILE` hook (seconds, fractions kept).
 //!
 //! Planned discrimination proofs (one per guard; run with
-//! `cargo test --test cli suspend_log::`):
+//! `cargo test --test tooling suspend_log::`):
 //! - `log_answer`'s `hits` always empty -> `a_suspend_inside_the_window_is_void` (red);
 //! - the `resumed >= start - PAD_S` term dropped -> `suspends_outside_the_window_are_clear`
 //!   "before" case (red); the `suspended <= end + PAD_S` term dropped -> its "after" case (red);

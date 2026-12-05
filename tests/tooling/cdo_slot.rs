@@ -1121,7 +1121,7 @@ fn slot_tests_own_their_spawns_and_bound_their_polls() {
     assert_eq!(unowned_slot_spawns(bad), ["cl"]);
 
     for f in ["cdo_slot", "land_script", "before_after", "gate_scripts"] {
-        let path = format!("{}/tests/cli/{f}.rs", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/tests/tooling/{f}.rs", env!("CARGO_MANIFEST_DIR"));
         let src = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             unowned_slot_spawns(&src),

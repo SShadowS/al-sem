@@ -205,9 +205,11 @@ affected_filter() {
                 add 'binary(program_resolve_harness)'; add 'binary(differential)'; add 'binary(lsp)'; add 'binary(r3)'; add 'binary(r4)' ;;
             src/engine/l4/*|src/engine/l5/*)
                 add 'binary(r4)'; add 'binary(r3)'; add 'binary(cli)'; add 'binary(l4_summary_differential)' ;;
-            src/bin/*|src/engine/gate/*) add 'binary(cli)' ;;
+            # tooling: gate_scripts' speed_* tests start the real alsem binary.
+            src/bin/*) add 'binary(cli)'; add 'binary(tooling)' ;;
+            src/engine/gate/*) add 'binary(cli)' ;;
             src/lsp/*|src/server.rs|src/watcher.rs) add 'binary(lsp)' ;;
-            tests/cli/*|tests/gap/*|tests/l2_ir/*|tests/lsp/*|tests/r25_abi/*|tests/r3/*|tests/r4/*|tests/temp_state/*)
+            tests/cli/*|tests/tooling/*|tests/gap/*|tests/l2_ir/*|tests/lsp/*|tests/r25_abi/*|tests/r3/*|tests/r4/*|tests/temp_state/*)
                 f="${f#tests/}"; add "binary(${f%%/*})" ;;
             tests/differential.rs|tests/l4_summary_differential.rs|tests/program_resolve_harness.rs|tests/perf_bounds.rs)
                 f="${f#tests/}"; add "binary(${f%.rs})" ;;

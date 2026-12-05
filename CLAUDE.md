@@ -646,8 +646,10 @@ the CST→IR lowerer (`lower/mod.rs`), and the owned AL syntax IR (`ir/`) every 
 above builds on. See the Grammar section below.
 
 **Testing:** Integration tests are consolidated into **umbrella crates** — one
-`tests/<dir>/main.rs` per domain (`tests/{gap,cli,l2_ir,temp_state,r25_abi,r3,r4,lsp}/`),
+`tests/<dir>/main.rs` per domain (`tests/{gap,cli,l2_ir,temp_state,r25_abi,r3,r4,lsp,tooling}/`),
 each a single link target whose `main.rs` lists its members as `mod` items;
+a test whose subject is a script under `scripts/` goes in `tooling`, never in `cli`
+(any `cli` edit relinks the binary cdo-gate's output phases run; TLS-238);
 `program_resolve_harness`, `perf_bounds`, and `differential` remain standalone
 top-level `tests/*.rs` crates. Run one member module with
 `cargo test --test <umbrella> <member_stem>::` (libtest module filter).

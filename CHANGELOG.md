@@ -55,6 +55,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   source (`cargo install --locked` samply, cargo-sweep); if either needs cmake, that layer fails
   loudly at the image build, so build it outside a landing window.
 
+### Changed (TLS-238: the gate-script tests have their own `tooling` test umbrella)
+
+- **Why.** Any edit under `tests/cli/` relinks the `cli` test binary, and cdo-gate's
+  output phases (`output_cdo`, `output_cdo_impact`) run that binary. So a landing that
+  changed only a gate-script test still changed the binary the CDO output phases run.
+- **What moved** (`git mv`, module names unchanged, so every test keeps its path):
+  `gate_scripts`, `land_script`, `before_after`, `cdo_slot`, `changelog_merge`,
+  `instr_count`, `perf_probe`, `suspend_log` and `sleep_log_isolation`, from
+  `tests/cli/` to the new `tests/tooling/` umbrella, each with the `cfg` it had; and
+  `cli_ir_cache::the_report_checker_self_test_passes` (it runs only
+  `scripts/ir-cache-report-check --self-test`; review r1, sol) to
+  `tooling::ir_cache_report_check`. `cli_ir_cache`'s tests that run the checker on real
+  engine output stay in `cli`.
+- **Counts** (`cargo nextest list`, 2026-12-04, base `55acca633`). `cli` listed 2,226
+  tests before and 1,976 after; `tooling` lists 251: the 250 that left `cli` and the
+  new guard below. By name, `cli` after plus `tooling` (less the guard, the moved
+  self-test under its old path) equals `cli` before exactly, and no name is in both.
+  Per module: `cdo_slot` 90, `gate_scripts` 81, `land_script` 39, `suspend_log` 12,
+  `before_after` 10, `instr_count` 8, `changelog_merge` 4, `sleep_log_isolation` 3,
+  `perf_probe` 2, `ir_cache_report_check` 1. The 3 ignored `cdo_slot` helpers
+  (`killed_test_child`, `slot_test_sentinel`, `teardown_child`; `--run-ignored only`)
+  moved with them.
+- **The nextest filters still select** (`cargo nextest list --test tooling -E`;
+  review r1 P2-1, Fable): the `cdo-slot` group 90 tests and the `gate-scripts` group
+  44 (`gate_scripts` less its 37 `speed_*`), the same as their `binary(cli)` filters
+  on the base; the priority-70 `cdo_slot` test 1.
+- **New guard** (`tooling::nextest_groups`, review r1 P3-3, Fable):
+  `.config/nextest.toml` must hold the two groups' and the priority's filters spelled
+  with this binary's own name, and the modules and test they name must exist, so a
+  later move cannot empty them silently. Proof (2026-12-04): the `cdo-slot` filter
+  back to `binary(cli)` -> FAILED ("nextest.toml lost"); reverted -> passed.
+- **Shared helpers.** `tests/common/clean_env.rs` and `tests/common/git.rs` are
+  included by both umbrellas; `copy_dir` moved from `tests/cli/main.rs` to
+  `tests/common/copy_dir.rs`, included by both (no copy). The moved tests use no engine
+  helper and no `ENV_LOCK`.
+- **Limit: helpers shared with cli still relink it.** An edit to
+  `tests/common/{clean_env,git,copy_dir}.rs` still changes the `cli` binary; only an
+  edit inside `tests/tooling/` leaves it alone.
+- **Proof** (2026-12-04, the `cdo` profile cdo-gate builds `cli` with; sha256 of the
+  test executables, first 16 hex digits; cargo's `fresh` flag from
+  `--message-format=json`):
+  - Branch: `cli` `3a48adfd86e0290e`, `tooling` `6aa4334a3023e181`; a rebuild with no
+    edit: both `fresh`, same hashes.
+  - An assert message changed in `tests/tooling/perf_probe.rs`: `cli` `fresh`, still
+    `3a48adfd86e0290e`; `tooling` rebuilt, `dec44a1071dac1ac`. Reverted: `cli` still
+    `fresh`, `tooling` back to `6aa4334a3023e181`.
+  - Control, the same edit in `tests/cli/perf_probe.rs` on the base `55acca633`:
+    `cli` rebuilt, `6b55b033a064dd27` -> `5a5285a9f1edefbf`.
+- **Followed:** `scripts/ci-steps` task-affected maps `tests/tooling/*` to
+  `binary(tooling)`, and `src/bin/*` to it too (gate_scripts' `speed_*` tests start
+  the real `alsem`); `.config/nextest.toml`'s `cdo-slot` and `gate-scripts` groups and
+  the cdo_slot priority now select `binary(tooling)`, and `tooling` joins the slow
+  binaries at priority 50; `scripts/gate-inert`'s exemptions name the new paths;
+  `cdo_slot`'s source scan and `sleep_log_isolation`'s land check read
+  `tests/tooling/`; CLAUDE.md's umbrella list.
+- **Side effect.** `scripts/check-goldens` (and so the pre-commit hook's golden run)
+  runs `--test cli` and no longer runs these 250 tests (nor the new guard), which
+  own no golden. The task
+  gate (`ci-steps test`, `nextest run --workspace`) still runs all of them. Adding a
+  script test no longer edits `tests/cli/main.rs`, which `scripts/land` asks an
+  `output` pre-submit record for.
+
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 
 - **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no
