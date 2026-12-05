@@ -1,67 +1,94 @@
 #!/usr/bin/env python3
 """scripts/prune-worktrees: remove finished worktrees, or reclaim a landed one's target/ (TLS-229).
 
-    prune-worktrees [--apply] [--repo DIR] [--coord DIR] [--protect DIR]...
+    prune-worktrees [--apply] [--allow-ignored] [--repo DIR] [--coord DIR] [--protect DIR]...
     prune-worktrees --reclaim-targets [--apply] [--repo DIR] [--protect DIR]... <branch>...
 
 Both modes are a DRY RUN unless given --apply: they print what they would do and
-the space it would free, and change nothing.
+the space it would free, and change nothing. Every check FAILS CLOSED: what it
+cannot read or understand, it skips (or, for /proc, refuses to act on at all).
 
 Prune (the default) looks at every worktree of the repository and removes one
-(`git worktree remove`; a submodule-era tree, which git refuses to remove, is
-`rm -rf` + `git worktree prune`, CLAUDE.md) only when ALL of these hold, checked
-in this order (the first that fails skips it, with the reason):
+with `git worktree remove` (no --force; a refusal by git stands, and a
+submodule-era tree that git will not remove is left to the CLAUDE.md steps by
+hand) only when ALL of these hold, checked in this order (the first that fails
+skips it, with the reason):
   1. it is not protected: the main checkout, the land gate worktree
      (LAND_WORKTREE, default /work/alsem-wt/orchestrator-gate, as scripts/land
      reads it), anything under /work/bench, or a --protect folder;
-  2. it is a plain worktree: not bare, locked or prunable, its folder exists;
-  3. it is on a branch (not detached), and not on master or landing/*;
-  4. the branch names its coord task(s): `<lane>/tls-229-...` -> TLS-229,
-     `alsem/eng-154-...` -> ENG-154, `tools/tls-178-186-...` -> TLS-178 and
-     TLS-186 (prefixes tls, eng, grm, doc); each task has a folder under --coord
-     (default /coord/tasks). Any other name is unclear: skipped;
-  5. every such task is accepted or dropped (its accepted.json or dropped.json);
-  6. the worktree's HEAD is merged into origin/master (master when the repo has
+  2. its listed path has no symlink in it (its real path is the listed one);
+  3. it is a plain worktree: not bare, locked or prunable, its folder exists;
+  4. it is on a branch (not detached), and not on master or landing/*;
+  5. the branch names its coord task(s) and nothing else task-like:
+     `<lane>/tls-229-...` -> TLS-229, `alsem/eng-154-...` -> ENG-154,
+     `tools/tls-178-186-...` -> TLS-178 and TLS-186 (prefixes tls, eng, grm,
+     doc). A name with another task-like token anywhere (`tools/tls-1-eng-2-x`,
+     `eng-3/tls-1-x`), or none, is unclear: skipped. Each task needs a folder
+     under --coord (default /coord/tasks);
+  6. every such task is accepted or dropped (its accepted.json or dropped.json);
+  7. the worktree's HEAD is merged into origin/master (master when the repo has
      no origin/master; the header says which);
-  7. it has no uncommitted change (`git status --porcelain`, untracked included);
-  8. no live process is inside it: no process has its cwd, root, executable,
+  8. it has no uncommitted change (`git status`, untracked files included);
+  9. it holds no ignored path but known build output (KNOWN_OUTPUT below):
+     a nested grammar clone, `.agent/` notes and the like are named and the
+     worktree is skipped, unless --allow-ignored;
+ 10. no live process is inside it: no process has its cwd, root, executable,
      an open file or a mapped file under it (/proc; this process aside).
-With --apply, 7 and 8 are checked again right before each removal. Branches are
+With --apply, every candidate is checked AGAIN, all ten checks, right before its
+removal, and its HEAD and branch must still be the listed ones. Branches are
 never deleted.
 
-Reclaim (--reclaim-targets, scripts/land runs it with --apply after a successful
---push) deletes only `<worktree>/target` (build output, never source) of each
-worktree on one of the branches given, when checks 1, 2, 6 and 8 hold.
+Reclaim (--reclaim-targets; scripts/land runs it with --apply after a successful
+--push) deletes only `<worktree>/target` (build output, never source; target2/
+is kept) of each worktree on one of the branches given, when checks 1-3 and 7
+hold, target/ is a real folder (a symlinked target/ is skipped, never
+unlinked), no file under it is tracked or changed in git, and check 10 holds.
+The deletion walks to the worktree without following any symlink and removes
+target/ relative to that folder's descriptor. It is re-checked as above.
 
-Exit: 0 done (or a clean dry run); 1 a removal or deletion failed; 2 usage.
+Live processes: a process this user cannot read is invisible. So with --apply
+(either mode) an unreadable /proc/<pid> (its cwd, root, exe, fd list, an fd or
+its maps; pid 1, the container's init, aside) makes the run REFUSE: it acts on
+nothing (exit 1). A dry run names those pids. Processes outside this container
+(the host, another container mounting /work) are never visible to /proc here:
+"live" means a process of this container.
+
+Exit: 0 done (or a dry run); 1 a removal or deletion failed, or the run refused; 2 usage.
 """
+# test-hooks: PRUNE_WORKTREES_TEST_PROC PRUNE_WORKTREES_TEST_AFTER_LIST
 import argparse
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
-from pathlib import Path
 
 DEFAULT_GATE = "/work/alsem-wt/orchestrator-gate"
 ALWAYS_PROTECTED = ("/work/bench",)
-TASK_BRANCH = re.compile(r"^[^/]+/(tls|eng|grm|doc)((?:-\d+)+)(?:-|$)")
+# Ignored paths that are build output, as `git status --ignored` names them.
+KNOWN_OUTPUT = ("target/", "target2/", "target-verify/", "tests/goldens/semantic-edges/cdo-deanon-map.json")
+KNOWN_OUTPUT_DIRS = ("__pycache__/", ".pytest_cache/")  # at any depth
+TASK_BRANCH = re.compile(r"^[^/]+/(tls|eng|grm|doc)((?:-\d+)+)(?=-|$)")
+TASK_TOKEN = re.compile(r"(?i)(?<![a-z])(tls|eng|grm|doc)[-_]?\d")
+# Read-only git calls never take an optional lock (a lane's `git add` must not race them).
+GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
 
 
 def git(repo, *args, check=True):
-    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=GIT_ENV)
     if check and p.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} in {repo}: {p.stderr.strip()}")
     return p
 
 
 def worktrees(repo):
-    """`git worktree list --porcelain` as dicts; the first is the main checkout."""
+    """`git worktree list --porcelain` as dicts; the first is the main checkout.
+    The path is as git lists it (normalized, NOT resolved: check 2 compares it)."""
     out, cur = [], None
     for line in git(repo, "worktree", "list", "--porcelain").stdout.splitlines():
         if line.startswith("worktree "):
-            # Resolved, as /proc and --protect paths are.
-            cur = {"path": os.path.realpath(line[len("worktree "):])}
+            cur = {"path": os.path.normpath(line[len("worktree "):])}
             out.append(cur)
         elif cur is not None and line:
             key, _, val = line.partition(" ")
@@ -70,18 +97,21 @@ def worktrees(repo):
 
 
 def task_ids(branch):
+    """The task ids the branch names, or None when the name is unclear."""
     m = TASK_BRANCH.match(branch)
     if not m:
+        return None
+    if TASK_TOKEN.search(branch[:m.start(1)] + "/" + branch[m.end(2):]):
         return None
     return [f"{m.group(1).upper()}-{n}" for n in m.group(2).split("-")[1:]]
 
 
 def task_state(coord, tid):
-    d = Path(coord) / tid
-    if not d.is_dir():
+    d = os.path.join(coord, tid)
+    if not os.path.isdir(d):
         return None
     for state in ("accepted", "dropped"):
-        if (d / f"{state}.json").exists():
+        if os.path.exists(os.path.join(d, f"{state}.json")):
             return state
     return "open"
 
@@ -92,48 +122,43 @@ def inside(path, root):
 
 def live_paths():
     """Every path a live process holds (cwd, root, exe, open and mapped files),
-    and the pids whose /proc could not be read."""
+    and the pids whose /proc could not be read (any part of it)."""
+    proc = os.environ.get("PRUNE_WORKTREES_TEST_PROC") or "/proc"
     paths, unreadable = set(), []
-    me = os.getpid()
-    for pid in os.listdir("/proc"):
-        if not pid.isdigit() or int(pid) == me:
+    me = str(os.getpid())
+    for pid in os.listdir(proc):
+        if not pid.isdigit() or pid == me:
             continue
-        base = f"/proc/{pid}"
+        base = f"{proc}/{pid}"
+        got = []
         try:
-            got = [os.readlink(f"{base}/{k}") for k in ("cwd", "root")]
-        except FileNotFoundError:
-            continue  # ended meanwhile
-        except PermissionError:
-            unreadable.append(pid)
-            continue
-        for k in ("exe",):
+            got += [os.readlink(f"{base}/cwd"), os.readlink(f"{base}/root")]
             try:
-                got.append(os.readlink(f"{base}/{k}"))
-            except OSError:
-                pass
-        try:
+                got.append(os.readlink(f"{base}/exe"))
+            except FileNotFoundError:
+                pass  # a kernel thread has none
             for fd in os.listdir(f"{base}/fd"):
                 try:
                     got.append(os.readlink(f"{base}/fd/{fd}"))
-                except OSError:
-                    pass
-        except OSError:
-            pass
-        try:
+                except FileNotFoundError:
+                    pass  # closed meanwhile
             with open(f"{base}/maps") as f:
                 for line in f:
                     parts = line.split(None, 5)
                     if len(parts) == 6 and parts[5].startswith("/"):
                         got.append(parts[5].rstrip("\n"))
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # the process ended
         except OSError:
-            pass
+            unreadable.append(pid)
+            continue
         # A deleted file reads "<path> (deleted)": it was still under that folder.
         paths.update(p.removesuffix(" (deleted)") for p in got)
     return paths, unreadable
 
 
-def live_in(root, paths):
-    return any(inside(p, root) for p in paths)
+def blocking(unreadable):
+    return [p for p in unreadable if p != "1"]
 
 
 def size_kb(path):
@@ -152,33 +177,116 @@ def merged(repo, head, ref):
     return git(repo, "merge-base", "--is-ancestor", head, ref, check=False).returncode == 0
 
 
-def dirty(path):
-    p = git(path, "status", "--porcelain", "--untracked-files=normal", check=False)
-    return p.returncode != 0 or p.stdout.strip() != ""
+def status(path, *pathspec):
+    """(dirty, unknown ignored paths) of a worktree; (True, []) when git fails."""
+    # `matching` names each ignored entry by the pattern it matched (`scripts/__pycache__/`,
+    # not the `scripts/` that only holds it, as `traditional` does).
+    p = git(path, "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal",
+            "--", *pathspec, check=False)
+    if p.returncode != 0:
+        return True, []
+    entries = [e for e in p.stdout.split("\0") if e]
+    dirty = any(not e.startswith("!! ") for e in entries)
+    ignored = [e[3:] for e in entries if e.startswith("!! ")]
+    unknown = [i for i in ignored
+               if i not in KNOWN_OUTPUT and not any(i == d or i.endswith("/" + d) for d in KNOWN_OUTPUT_DIRS)]
+    return dirty, unknown
 
 
-def protected_reason(wt, main, protect):
-    path = wt["path"]
-    if path == main:
-        return "the main checkout"
-    for root in protect:
-        if inside(path, root):
-            return f"protected ({root})"
-    return None
+class Ctx:
+    def __init__(self, a, repo, main_wt, protect, ref, paths):
+        self.a, self.repo, self.main_wt, self.protect, self.ref, self.paths = a, repo, main_wt, protect, ref, paths
 
 
-def plain_reason(wt):
+def evaluate(wt, c):
+    """(why skipped or None, the folder to delete)."""
+    a, path = c.a, wt["path"]
+    branch = wt.get("branch", "").removeprefix("refs/heads/")
+    target = os.path.join(path, "target") if a.reclaim_targets else path
+    if path == c.main_wt:
+        return "the main checkout", target
+    for root in c.protect:
+        if inside(path, root) or inside(os.path.realpath(path), root):
+            return f"protected ({root})", target
+    if os.path.realpath(path) != path:
+        return f"its path has a symlink (real path {os.path.realpath(path)})", target
     for key in ("bare", "locked", "prunable"):
         if key in wt:
-            return f"{key} worktree"
-    if not os.path.isdir(wt["path"]):
-        return "its folder is gone"
-    return None
+            return f"{key} worktree", target
+    if not os.path.isdir(path):
+        return "its folder is gone", target
+    if a.reclaim_targets:
+        if branch not in a.branches:
+            return "not a branch given", target
+        if not merged(c.repo, wt["HEAD"], c.ref):
+            return f"not merged into {c.ref}", target
+        if not os.path.lexists(target):
+            return "no target/", target
+        if os.path.islink(target) or not os.path.isdir(target):
+            return "target/ is a symlink or no folder: kept", target
+        tracked = git(path, "ls-files", "--", "target", check=False)
+        if tracked.returncode != 0 or tracked.stdout.strip():
+            return "files under target/ are tracked in git", target
+        if status(path, "target")[0]:
+            return "changes under target/ in git", target
+    else:
+        if not branch:
+            return "detached HEAD: no branch to map to a task", target
+        if branch == "master" or branch.startswith("landing/"):
+            return f"on {branch}", target
+        ids = task_ids(branch)
+        if not ids:
+            return f"no clear coord task id in branch {branch}", target
+        states = {t: task_state(a.coord, t) for t in ids}
+        missing = [t for t, s in states.items() if s is None]
+        if missing:
+            return f"no coord task {', '.join(missing)} (branch {branch})", target
+        open_ = [f"{t} {s}" for t, s in states.items() if s not in ("accepted", "dropped")]
+        if open_:
+            return f"task not accepted or dropped: {', '.join(open_)}", target
+        if not merged(c.repo, wt["HEAD"], c.ref):
+            return f"{branch} not merged into {c.ref}", target
+        dirty, unknown = status(path)
+        if dirty:
+            return "uncommitted changes", target
+        if unknown and not a.allow_ignored:
+            more = f" (+{len(unknown) - 5} more)" if len(unknown) > 5 else ""
+            return f"ignored files that are not build output: {', '.join(unknown[:5])}{more}", target
+    if any(inside(p, path) for p in c.paths):
+        return "a live process is inside", target
+    return None, target
+
+
+def open_dir_nofollow(path):
+    """A descriptor of `path`, reached from / without following any symlink."""
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.strip("/").split("/"):
+            nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def reclaim(path):
+    fd = open_dir_nofollow(path)
+    try:
+        st = os.lstat("target", dir_fd=fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise RuntimeError("target/ is no longer a real folder")
+        shutil.rmtree("target", dir_fd=fd)
+    finally:
+        os.close(fd)
 
 
 def main(argv):
     ap = argparse.ArgumentParser(prog="scripts/prune-worktrees", add_help=True)
     ap.add_argument("--apply", action="store_true", help="act; without it, a dry run")
+    ap.add_argument("--allow-ignored", action="store_true",
+                    help="prune: remove a worktree even with ignored files that are not build output")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--coord", default="/coord/tasks")
     ap.add_argument("--protect", action="append", default=[])
@@ -201,57 +309,26 @@ def main(argv):
     print(f"prune-worktrees: {mode}{'' if a.apply else ' (DRY RUN: nothing is changed; --apply acts)'}")
     print(f"prune-worktrees: merged into: {ref}; never touches: {main_wt} (main), {', '.join(protect)}")
     if unreadable:
-        print(f"prune-worktrees: warning: cannot read /proc of pids {' '.join(unreadable)}: "
-              "a process there is not seen")
+        print(f"prune-worktrees: cannot read /proc of pids {' '.join(unreadable)}"
+              + (f"; with --apply this run refuses (pid 1 aside)" if blocking(unreadable) else " (init: allowed)"))
+    if a.apply and blocking(unreadable):
+        print("prune-worktrees: REFUSED: a process it cannot read may be inside a worktree; nothing changed",
+              file=sys.stderr)
+        return 1
 
+    c = Ctx(a, repo, main_wt, protect, ref, paths)
     todo, skipped = [], 0
     for wt in wts:
-        path = wt["path"]
-        branch = wt.get("branch", "").removeprefix("refs/heads/")
-        if a.reclaim_targets:
-            if branch not in a.branches:
-                continue
-            target = os.path.join(path, "target")
-            why = protected_reason(wt, main_wt, protect) or plain_reason(wt)
-            if not why and not merged(repo, wt["HEAD"], ref):
-                why = f"not merged into {ref}"
-            if not why and live_in(path, paths):
-                why = "a live process is inside"
-            if not why and not os.path.lexists(target):
-                why = "no target/"
-        else:
-            why = protected_reason(wt, main_wt, protect) or plain_reason(wt)
-            if not why:
-                if not branch:
-                    why = "detached HEAD: no branch to map to a task"
-                elif branch == "master" or branch.startswith("landing/"):
-                    why = f"on {branch}"
-            ids = None
-            if not why:
-                ids = task_ids(branch)
-                if not ids:
-                    why = f"no coord task id in branch {branch}"
-            if not why:
-                states = {t: task_state(a.coord, t) for t in ids}
-                missing = [t for t, s in states.items() if s is None]
-                open_ = [f"{t} {s}" for t, s in states.items() if s not in (None, "accepted", "dropped")]
-                if missing:
-                    why = f"no coord task {', '.join(missing)} (branch {branch})"
-                elif open_:
-                    why = f"task not accepted or dropped: {', '.join(open_)}"
-            if not why and not merged(repo, wt["HEAD"], ref):
-                why = f"{branch} not merged into {ref}"
-            if not why and dirty(path):
-                why = "uncommitted changes"
-            if not why and live_in(path, paths):
-                why = "a live process is inside"
-            target = path
+        if a.reclaim_targets and wt.get("branch", "").removeprefix("refs/heads/") not in a.branches:
+            continue
+        why, target = evaluate(wt, c)
         if why:
             skipped += 1
-            print(f"skip    {path}: {why}")
+            print(f"skip    {wt['path']}: {why}")
             continue
         kb = size_kb(target)
         todo.append((wt, target, kb))
+        branch = wt.get("branch", "").removeprefix("refs/heads/")
         print(f"{'reclaim' if a.reclaim_targets else 'remove '} {target} ({branch}): {human(kb)}")
 
     total = sum(kb for _, _, kb in todo)
@@ -259,32 +336,34 @@ def main(argv):
           f"{human(total)}; {skipped} skipped")
     if not a.apply:
         return 0
+    hook = os.environ.get("PRUNE_WORKTREES_TEST_AFTER_LIST")
+    if hook:
+        subprocess.run(["bash", "-c", hook], check=False)
 
     failed = 0
     for wt, target, kb in todo:
         path = wt["path"]
-        # Re-checked now: a process or an edit may have arrived since the listing.
-        paths, _ = live_paths()
-        if live_in(path, paths):
-            print(f"skip    {path}: a live process is inside (re-check)")
+        # Everything again, now: a worktree may have moved on since the listing.
+        now = next((w for w in worktrees(repo) if w["path"] == path), None)
+        if now is None or now.get("HEAD") != wt.get("HEAD") or now.get("branch") != wt.get("branch"):
+            print(f"skip    {path}: its HEAD or branch changed since the listing (re-check)")
             continue
-        if not a.reclaim_targets and dirty(path):
-            print(f"skip    {path}: uncommitted changes (re-check)")
+        c.paths, unreadable = live_paths()
+        if blocking(unreadable):
+            print(f"prune-worktrees: REFUSED (re-check): cannot read /proc of pids {' '.join(blocking(unreadable))}; "
+                  "stopping", file=sys.stderr)
+            return 1
+        why, _ = evaluate(now, c)
+        if why:
+            print(f"skip    {path}: {why} (re-check)")
             continue
         try:
             if a.reclaim_targets:
-                if os.path.islink(target):
-                    os.unlink(target)
-                else:
-                    shutil.rmtree(target)
+                reclaim(path)
             else:
                 p = git(repo, "worktree", "remove", path, check=False)
                 if p.returncode != 0:
-                    if "submodule" not in p.stderr:
-                        raise RuntimeError(p.stderr.strip())
-                    # Submodule-era tree (CLAUDE.md): checked clean and merged above.
-                    shutil.rmtree(path)
-                    git(repo, "worktree", "prune")
+                    raise RuntimeError(p.stderr.strip())
             print(f"done    {target}: {human(kb)} freed")
         except (OSError, RuntimeError) as e:
             failed += 1

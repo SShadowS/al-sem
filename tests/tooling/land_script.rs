@@ -1048,6 +1048,9 @@ fn land_pushes_only_the_tree_its_gates_saw() {
 fn land_push_reclaims_the_landed_worktrees_target() {
     use std::os::unix::fs::PermissionsExt;
     let r = repo();
+    // target/ is ignored build output, as in the real repo (reclaim skips a
+    // target/ git sees as changed); every worktree shares this exclude file.
+    std::fs::write(r.main.join(".git/info/exclude"), "/target/\n").unwrap();
     let add_wt = |name: &str, branch: &str| {
         let wt = r.root.join(name);
         git::run(

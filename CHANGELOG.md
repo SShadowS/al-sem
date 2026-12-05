@@ -122,18 +122,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Why.** On 2026-12-03 the 89 worktrees under /work/alsem-wt held 441 GB of `target/`, and server1 was
   short of disk. `scripts/sweep-builds` only deletes artifacts unused for 7 days.
 - **`scripts/prune-worktrees`** (new, python3). A dry run unless given `--apply`; it prints each worktree's
-  verdict, the space each removal frees, and the total.
-  - Default mode removes a worktree (`git worktree remove`; a submodule-era tree that git refuses: `rm -rf`
-    plus `git worktree prune`) only when every check passes, in this order: not protected (the main checkout,
-    the land gate worktree `LAND_WORKTREE`, `/work/bench`, any `--protect`); a plain worktree (not locked,
-    prunable or gone); on a branch other than master or `landing/*`; the branch names its coord task(s)
-    (`tools/tls-229-...` -> TLS-229, `alsem/eng-154-...` -> ENG-154, `tools/tls-178-186-...` -> both), each
-    with a folder under `--coord` (default `/coord/tasks`); each task accepted or dropped; HEAD merged into
-    `origin/master` (`master` with no remote ref; the header says which); no uncommitted change; no live
-    process inside (cwd, root, executable, open or mapped file, read from `/proc`). With `--apply` the last
-    two are checked again right before each removal. Branches are never deleted.
+  verdict, the space each removal frees, and the total. Every check fails closed: what it cannot read or
+  understand, it skips.
+  - Default mode removes a worktree with `git worktree remove` (no `--force`; git's own refusal stands, so a
+    submodule-era tree is left to the CLAUDE.md steps by hand) only when every check passes, in this order:
+    not protected (the main checkout, the land gate worktree `LAND_WORKTREE`, `/work/bench`, any
+    `--protect`); its listed path has no symlink in it; a plain worktree (not locked, prunable or gone); on a
+    branch other than master or `landing/*`; the branch names its coord task(s) and nothing else task-like
+    (`tools/tls-229-...` -> TLS-229, `alsem/eng-154-...` -> ENG-154, `tools/tls-178-186-...` -> both; a
+    name such as `tools/tls-1-eng-2-fix` is unclear and skipped), each with a folder under `--coord`
+    (default `/coord/tasks`); each task accepted or dropped; HEAD merged into `origin/master` (`master` with
+    no remote ref; the header says which); no uncommitted change; no ignored path but known build output
+    (`target/`, `target2/`, `target-verify/`, `tests/goldens/semantic-edges/cdo-deanon-map.json`, any
+    `__pycache__/` or `.pytest_cache/`), so a nested `tree-sitter-al/` clone or `.agent/` notes skip it and
+    are named, unless `--allow-ignored`; no live process inside (cwd, root, executable, open or mapped file,
+    read from `/proc`). With `--apply` every check runs again right before each removal, and the HEAD and
+    branch must still be the listed ones. Branches are never deleted. Read-only git calls run with
+    `GIT_OPTIONAL_LOCKS=0`.
   - `--reclaim-targets <branch>...` deletes only `<worktree>/target` of the worktrees on those branches, when
-    the worktree is not protected, is merged, and has no live process inside.
+    the worktree is not protected, has no symlink in its path, is a plain worktree, is merged, its target/
+    is a real folder (a symlinked target/ is skipped, never unlinked) with no tracked or changed file in
+    git, and no live process is inside. It walks to the worktree without following a symlink and deletes
+    relative to that folder. `target2/` (WIP builds) is kept.
+  - **Limits.** "Live" means a process this container can see: one on the host or in another container
+    that mounts `/work` is invisible. With `--apply` a `/proc/<pid>` it cannot read (cwd, root, exe, fd
+    list, an fd, maps; pid 1, the container's init, aside) makes the run refuse and change nothing. Sizes
+    come from `du`, so a copy-on-write seeded `target/` may count blocks it shares.
 - **`scripts/land`**: after a successful `--push` it runs `prune-worktrees --apply --reclaim-targets` on the
   landed branches (log `reclaim.log`, a summary line on the terminal). A failure there is a warning; the
   landing still passes.
