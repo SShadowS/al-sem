@@ -2544,6 +2544,7 @@ fn product_paths(paths: &[&str]) -> Vec<String> {
 fn cdo_gate_skips_speed_only_when_no_product_code_changed() {
     let never = [
         "tests/cli/x.rs",
+        "tests/tooling/x.rs",
         "tests/r4-goldens/a.json",
         "docs/superpowers/notes/n.md",
         "scripts/ci-steps",

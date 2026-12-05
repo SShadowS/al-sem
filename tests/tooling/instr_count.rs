@@ -5,7 +5,7 @@
 //! that is not hybrid). No test here runs the real perf.
 //!
 //! Discrimination proofs: each break made with Edit, the narrowest run
-//! (`cargo nextest run -p al-sem --test cli instr_count`), reverted, green again;
+//! (`cargo nextest run -p al-sem --test tooling instr_count`), reverted, green again;
 //! logs in /work/.al-sem/tools-notes/tls187/proofs/.
 
 use std::path::Path;

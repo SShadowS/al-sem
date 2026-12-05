@@ -1,6 +1,10 @@
 //! Umbrella test crate: CLI/gate differential suites (test-crate
 //! consolidation, 2026-07-15 spec).
 //!
+//! A test whose subject is a script under `scripts/` belongs in `tests/tooling/`,
+//! never here: any edit to a member relinks this binary, which cdo-gate's
+//! output phases run (TLS-238).
+//!
 //! `ENV_LOCK` serializes the process-global `std::env` mutation in the
 //! `cli_a_*` differentials (`ALCH_DRIVER_VERSION_OVERRIDE`). Under nextest
 //! (process-per-test) the lock is uncontended; under plain `cargo test`
@@ -70,19 +74,9 @@ pub fn env_guard() -> MutexGuard<'static, ()> {
     ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Copy a directory tree (creating `dst`), for tests that edit a tempdir copy of a fixture.
-pub(crate) fn copy_dir(src: &std::path::Path, dst: &std::path::Path) {
-    std::fs::create_dir_all(dst).expect("mkdir");
-    for entry in std::fs::read_dir(src).expect("read_dir") {
-        let entry = entry.expect("dir entry");
-        let to = dst.join(entry.file_name());
-        if entry.file_type().expect("file type").is_dir() {
-            copy_dir(&entry.path(), &to);
-        } else {
-            std::fs::copy(entry.path(), &to).expect("copy");
-        }
-    }
-}
+#[path = "../common/copy_dir.rs"]
+mod copy_dir_file;
+pub(crate) use copy_dir_file::copy_dir;
 
 /// A scratch folder that lives for the whole test process, for data a `static` keeps
 /// (a `OnceLock` cache). Never use a `tempfile::TempDir` there: a `static` is never
@@ -199,12 +193,6 @@ pub(crate) fn fingerprint_needs() -> al_sem::program::inputs::WorkspaceNeeds {
 mod al2dump_smoke;
 mod aldump_smoke;
 mod batch_records;
-#[cfg(unix)]
-mod before_after;
-#[cfg(unix)]
-mod cdo_slot;
-#[cfg(unix)]
-mod changelog_merge;
 mod cli_11b_policy_collision;
 mod cli_a_html_differential;
 mod cli_a_json_differential;
@@ -415,14 +403,9 @@ mod d1_downgraded_to_info_oracle;
 mod engine_host;
 mod gate_prsummary_differential;
 mod gate_sarif_differential;
-mod gate_scripts;
 mod gate_suppress_baseline_differential;
 mod ids_file_list_independence;
 mod ids_parent_baseline;
-#[cfg(target_os = "linux")]
-mod instr_count;
-#[cfg(unix)]
-mod land_script;
 mod mcp_composite;
 mod mcp_envelope;
 mod mcp_impact;
@@ -435,9 +418,5 @@ mod output_invariants;
 mod output_invariants_w3;
 mod output_shared_evidence;
 mod output_vocabulary;
-mod perf_probe;
 mod regen_atomic_writes;
-#[cfg(unix)]
-mod sleep_log_isolation;
-mod suspend_log;
 mod temp_storage_failure;

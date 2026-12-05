@@ -66,7 +66,7 @@ skew_ns=100000
 # catches a time-sliced count and work that left the pin (its message names both), but
 # E-core work is no longer named as such. The same switch must also edit, by hand: this
 # header and its help text (lines 4-23: "cpu_core+cpu_atom", "work ran on an E-core"), the
-# CHANGELOG's Unreleased TLS-187 entry, and tests/cli/instr_count.rs (the argv asserts for
+# CHANGELOG's Unreleased TLS-187 entry, and tests/tooling/instr_count.rs (the argv asserts for
 # both `{...}:D` groups and the fallback's `{instructions:u}:D`, the method line, and every
 # stub output carrying a cpu_atom row).
 if [[ -r "$cpus_file" ]]; then
