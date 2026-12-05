@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-234: the lint checks the shipped build too)
+
+- `scripts/ci-steps clippy` (CI's lint bar; ci.yml runs it) adds a second pass,
+  `cargo clippy -p al-sem --release --lib --bins -- -D warnings`, with the default features. The
+  first pass's `--all-features` turns on `engine-test-hooks`, so code that only a test hook
+  calls counted as used, and dead code in the shipped build passed the lint. Only a plain
+  build warned about it (ENG-425's unused method). The task gate's dev lint is unchanged.
+- **Time** (server1, 2 build jobs, 2026-12-05, fresh worktree with no release output). The old
+  pass alone took 131 s. The new pass after it took 34 s more: it shares the old pass's checked
+  dependencies and rechecks only al-sem with the default features. With both passes cached,
+  `ci-steps clippy` took 0.4 s. So the pass stays in `clippy` and does not move to `all` only.
+- **Red proof.** A private `fn tls234_probe() {}` in `src/engine/host/child.rs` had only one
+  caller, under `#[cfg(any(feature = "engine-test-hooks", debug_assertions))]`. The old pass
+  passed. The new pass failed: "error: function `tls234_probe` is never used" at
+  `child.rs:985`. After the probe was removed, the new pass passed again.
+
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 
 - **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no

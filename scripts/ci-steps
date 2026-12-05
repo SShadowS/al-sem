@@ -94,7 +94,14 @@ run_gate_env() { "$(dirname "$0")/gate-env"; }
 # task-affected, cdo-gate's product_paths and land's pre-submit check skip them.
 run_gate_inert() { "$(dirname "$0")/gate-inert"; }
 
-run_clippy() { require_grammar || return 1; cargo clippy "${LINT_PKGS[@]}" --release --all-targets --all-features -- -D warnings; }
+# ⟨TLS-234⟩ Two passes. `--all-features` turns on `engine-test-hooks`, so code only
+# a test hook calls looks used and dead code in the SHIPPED build (default features)
+# slips through; the second pass lints the library and binaries as shipped.
+run_clippy() {
+    require_grammar || return 1
+    cargo clippy "${LINT_PKGS[@]}" --release --all-targets --all-features -- -D warnings || return 1
+    cargo clippy -p al-sem --release --lib --bins -- -D warnings
+}
 
 # The task-gate lint: the SAME lints and `-D warnings` as `run_clippy`, but in
 # the dev profile. The release profile disables incremental compilation, so every
