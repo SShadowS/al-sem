@@ -4756,10 +4756,15 @@ mod engine {
                 Some(Hook::SlowDrop(ms)) => Some(SleepOnDrop(std::time::Duration::from_millis(ms))),
                 _ => None,
             };
-            HostEngine {
+            let engine = HostEngine {
                 _slow_drop: slow_drop,
                 ..engine
+            };
+            // TLS-183: the test reads this line to know the engine really holds the slow value.
+            if engine._slow_drop.is_some() {
+                let _ = writeln!(std::io::stderr(), "al-sem: engine-host: slow-drop armed");
             }
+            engine
         };
         let mut config = al_sem::engine::host::child::ServeConfig {
             idle_timeout,

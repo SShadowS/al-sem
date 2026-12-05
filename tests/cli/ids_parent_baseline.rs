@@ -562,7 +562,9 @@ fn fingerprints_and_stable_ids_are_unchanged() {
 ///
 /// Every [`SCHEMA1_SAMPLE`] name must be a recorded fixture, and each sample
 /// baseline must be exactly the bytes the minter's schema-1 writer gives for its
-/// fingerprints (Fable r1).
+/// fingerprints (Fable r1). The probe fixture's stored baseline must be exactly
+/// today's `--update-baseline` bytes (TLS-183): a format move inside `entries[]`
+/// keeps the schema and the top-level keys.
 ///
 /// Mutations (2026-11-29), each red, restored, green: the record before TLS-169
 /// (every baseline schema 1) put back -> "the record stores 132 baseline(s) in
@@ -608,8 +610,20 @@ fn record_is_in_the_minters_format() {
     let ws = repo_root()
         .join("tests")
         .join(probe.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let today = keys(&update_baseline_bytes(&ws));
+    let today_bytes = update_baseline_bytes(&ws);
+    let today = keys(&today_bytes);
     let mut wrong = Vec::new();
+    // ⟨TLS-183⟩ The probe's stored baseline, byte for byte (Fable after-review): a field
+    // added inside `entries[]`, or a value spelled another way, keeps the schema and the
+    // top-level keys the loop below compares; only the bytes show it.
+    if record.fixtures[probe].baseline.as_deref() != Some(today_bytes.as_str()) {
+        wrong.push(format!(
+            "{probe} (the probe): its stored baseline is not the bytes `--update-baseline` \
+             writes today. If `fingerprints_and_stable_ids_are_unchanged` fails too, its \
+             findings moved; otherwise the format moved without a schema bump. Today's \
+             bytes:\n{today_bytes}"
+        ));
+    }
     let mut stale = 0;
     for (name, f) in &record.fixtures {
         let in_sample = SCHEMA1_SAMPLE.contains(&name.as_str());

@@ -1416,6 +1416,14 @@ fn a_slow_to_free_engine_child_shuts_down_with_its_end_line() {
         "{:?}",
         answer.outcome
     );
+    // TLS-183: the hook took effect. The child writes this line before serving, so it is in
+    // the first ask's stderr window (its stream order, not a timing); the wait is a ceiling.
+    let armed = front.last_ask_stderr(usize::MAX, std::time::Duration::from_secs(30));
+    assert!(
+        matches!(&armed, al_sem::engine::host::front::AskStderr::Counted { text, .. }
+            if text.contains("al-sem: engine-host: slow-drop armed")),
+        "the child does not hold the slow-drop value, so this test proves nothing: {armed:?}"
+    );
     let shut = front.shutdown();
     assert!(shut.graceful, "{shut:?}");
     assert!(shut.status.is_some_and(|s| s.success()), "{shut:?}");

@@ -270,6 +270,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stamp; a failed build in a stamped folder leaves no stamp. Existing tests read the new
   key.
 
+### Fixed (TLS-183: three tests from the 11-30 tool landings now fail when their guard is gone)
+
+- **TLS-167's slow-drop test checks that its hook was armed.** It set `slow-drop:120000` and then
+  checked only a clean shutdown, which a child without the slow value also gives: a renamed hook
+  left the test green and `forget(engine)` unguarded. The engine child now writes
+  `al-sem: engine-host: slow-drop armed` to stderr when its engine holds the value (debug and
+  `engine-test-hooks` builds only, the hook's existing seam), and the test reads it in the first
+  ask's stderr window (`EngineFront::last_ask_stderr`, ordered by the child's own stream). A lib
+  unit test pins that dropping a `SleepOnDrop` takes at least its duration (a lower bound only).
+- **TLS-169's format guard compares bytes on its probe.** It compared only `schemaVersion` and the
+  top-level keys, so a new field inside `entries[]`, or a value spelled another way, passed it and
+  the next re-mint would rewrite every baseline. The probe fixture's stored baseline must now be
+  exactly the `--update-baseline` bytes the guard already computes; the other baselines keep the
+  schema-and-keys check.
+- **TLS-143's real-perf test checks that perf -v's enabled times are read.** It asserted nothing
+  about `partial` or `running_pct`, so a perf that wrote its `-v` lines elsewhere made every real
+  count partial, and no CLOCK row was judged on instructions, with every test green. Each counted
+  call must now carry both kinds' running shares, and at least one (a single-thread stub call) must
+  read 100 % (within 0.1 point: the PMUs' enabled clocks stop microseconds apart), with `partial`
+  null or only "<pmu> not counted" for one PMU (a call that stayed on one core type).
+
 ### Fixed (TLS-243: no environment variable narrows which goldens a differential test compares)
 
 - **What was wrong.** The four differential tests in `tests/differential.rs` read a fixture selector:

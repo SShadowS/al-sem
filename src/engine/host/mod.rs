@@ -677,4 +677,23 @@ pub mod test_hooks {
             _ => return None,
         })
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::SleepOnDrop;
+
+        /// TLS-183 (review r1): dropping a [`SleepOnDrop`] takes at least its duration,
+        /// so the slow-drop test's "armed" line means a slow drop. A lower bound only:
+        /// no flake.
+        #[test]
+        fn sleep_on_drop_sleeps_in_drop() {
+            let started = std::time::Instant::now();
+            drop(SleepOnDrop(std::time::Duration::from_millis(50)));
+            let took = started.elapsed();
+            assert!(
+                took >= std::time::Duration::from_millis(50),
+                "SleepOnDrop's drop took {took:?}, under its 50 ms"
+            );
+        }
+    }
 }
