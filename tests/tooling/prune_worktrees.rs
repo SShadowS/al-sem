@@ -358,9 +358,29 @@ fn reclaim_targets_deletes_only_target() {
     write(&f.wt("ignsym").join(".agent/n.md"), b"x");
     std::fs::remove_dir_all(f.wt("ignsym").join("target")).unwrap();
     std::os::unix::fs::symlink(&shared, f.wt("ignsym").join("target")).unwrap();
-    let (code, text) = f.run(&[]);
+    // A repository inside an ignored cache folder the removal would delete.
+    f.add("cache", Some("tools/tls-18-cache"), true);
+    f.task("TLS-18", Some("accepted"));
+    write(
+        &f.wt("cache").join("scripts/__pycache__/dep/.git/HEAD"),
+        b"ref: x\n",
+    );
+    // A bare repository (HEAD, objects/, refs/; no `.git`) inside target/.
+    f.add("bare", Some("tools/tls-19-bare"), true);
+    f.task("TLS-19", Some("accepted"));
+    let bare = f.wt("bare").join("target/dep.git");
+    write(&bare.join("HEAD"), b"ref: refs/heads/main\n");
+    std::fs::create_dir_all(bare.join("objects")).unwrap();
+    std::fs::create_dir_all(bare.join("refs")).unwrap();
+    // A protected folder inside a worktree: it holds what a removal would delete.
+    let keep = f.wt("acc").join("keep");
+    std::fs::create_dir_all(&keep).unwrap();
+    let (code, text) = f.run(&["--protect", keep.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{text}");
     for line in [
+        "skip    /acc: holds a protected folder (/acc/keep)",
+        "skip    /cache: build output holds a git repository: scripts/__pycache__/dep/.git",
+        "skip    /bare: build output holds a git repository: target/dep.git (a bare repository)",
         "skip    /nested: build output holds a git repository: target/dep/.git",
         // A symlinked target is listed as the ignored file `target`, not the folder `target/`.
         "skip    /ignsym: ignored files that are not build output (.agent/, target), and its target/ is not \
@@ -415,6 +435,19 @@ fn reclaim_targets_deletes_only_target() {
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("1 would be reclaimed"), "{text}");
     assert!(exists(&f.wt("open").join("target")), "dry run: {text}");
+    // A protected folder inside target/ keeps the whole target/.
+    let keep = f.wt("open").join("target/keep");
+    std::fs::create_dir_all(&keep).unwrap();
+    let mut protected = args.clone();
+    protected.extend(["--apply", "--protect", keep.to_str().unwrap()]);
+    let (code, text) = f.run(&protected);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("skip    /open: holds a protected folder (/open/target/keep)"),
+        "{text}"
+    );
+    assert!(exists(&keep), "{text}");
+    std::fs::remove_dir(&keep).unwrap();
 
     args.push("--apply");
     let (code, text) = f.run(&args);
@@ -554,6 +587,9 @@ fn a_test_hook_refuses_apply_on_the_real_repo() {
         .args([
             "--repo",
             "/work/alsem",
+            // Three independent guards: the refusal, a branch that matches nothing, and all of /work protected.
+            "--protect",
+            "/work",
             "--apply",
             "--reclaim-targets",
             "tls-229-test/no-such-branch",

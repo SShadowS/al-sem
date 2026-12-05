@@ -127,15 +127,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Default mode removes a worktree with `git worktree remove` (no `--force`; git's own refusal stands, so a
     submodule-era tree is left to the CLAUDE.md steps by hand) only when every check passes, in this order:
     not protected (the main checkout, the land gate worktree `LAND_WORKTREE`, `/work/bench`, any
-    `--protect`); its listed path has no symlink in it; a plain worktree (not locked, prunable or gone); on a
+    `--protect`; checked both ways: a worktree inside a protected folder, or holding one, is kept); its listed path has no symlink in it; a plain worktree (not locked, prunable or gone); on a
     branch other than master or `landing/*`; the branch names its coord task(s) and nothing else task-like
     (`tools/tls-229-...` -> TLS-229, `alsem/eng-154-...` -> ENG-154, `tools/tls-178-186-...` -> both; a
     name such as `tools/tls-1-eng-2-fix` is unclear and skipped), each with a folder under `--coord`
     (default `/coord/tasks`); each task accepted or dropped; HEAD merged into `origin/master` (`master` with
     no remote ref; the header says which); no uncommitted change; no ignored path but known build output
     (`target/`, `target2/`, `target-verify/`, `tests/goldens/semantic-edges/cdo-deanon-map.json`, any
-    `__pycache__/` or `.pytest_cache/`), and no git repository (a `.git` at any depth) in a build-output
-    folder; no live process inside. With `--apply` every check runs again right before each action, and the
+    `__pycache__/` or `.pytest_cache/`), and no git repository (a `.git` file or folder, or a bare
+    repository: a folder holding `HEAD`, `objects/` and `refs/`, at any depth) in any ignored folder the
+    removal would delete (the build folders and every accepted cache folder; with `--allow-ignored`, every
+    ignored folder); no live process inside. With `--apply` every check runs again right before each action, and the
     HEAD, branch and verdict must still be the listed ones. Branches are never deleted. Read-only git calls
     run with `GIT_OPTIONAL_LOCKS=0`.
   - A finished worktree that fails only on ignored files that are not build output (a nested
@@ -143,16 +145,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with reclaim's guards; the listing says `reclaim <wt>/target (...): <size> (notes kept: <paths>)`.
     `--allow-ignored` removes it whole instead; better, save or delete the named files by hand.
   - `--reclaim-targets <branch>...` deletes only `<worktree>/target` of the worktrees on those branches, when
-    the worktree is not protected, has no symlink in its path, is a plain worktree, is merged, its target/
+    the worktree is not protected and its target/ holds no protected folder, has no symlink in its path, is a plain worktree, is merged, its target/
     is a real folder (a symlinked target/ is skipped, never unlinked) with no tracked or changed file in
-    git and no git repository at any depth, and no live process is inside. It walks to the worktree without
+    git and no git repository (`.git` or bare) at any depth, and no live process is inside. It walks to the worktree without
     following a symlink and deletes relative to that folder. `target2/` (WIP builds) is kept.
   - **Live processes.** Every thread of every process is read (`/proc/<pid>/task/<tid>`: cwd, root, exe,
     open files, maps); a zombie thread holds nothing. A pid is gone only when `/proc/<pid>` is gone;
     anything else unreadable while it exists (a missing cwd included) makes `--apply` refuse and change
     nothing. PID 1 is the one exemption, because it is the container's init: it never runs inside a
     worktree and is owned by root, so it is always unreadable to us and refusing on it would block every
-    apply. When readable it is checked like any other.
+    apply. When readable it is checked like any other. A thread caught mid-exit reads as unreadable and
+    refuses the apply too (it fails closed; a rerun passes; in scripts/land it is only a warning).
   - **Test hooks** `PRUNE_WORKTREES_TEST_PROC` (a stand-in /proc) and `PRUNE_WORKTREES_TEST_AFTER_LIST`:
     a run with one set prints a `TEST HOOK:` header, `--apply` with one set refuses on the real repository
     (`/work/alsem`, or any repository whose common git folder is `/work/alsem/.git`), and scripts/land

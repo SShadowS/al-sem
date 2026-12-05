@@ -84,7 +84,11 @@ ALWAYS_PROTECTED = ("/work/bench",)
 REAL_MAIN, REAL_COMMON = "/work/alsem", "/work/alsem/.git"
 # Ignored paths that are build output, as `git status --ignored=matching` names them.
 BUILD_DIRS = ("target", "target2", "target-verify")
-KNOWN_OUTPUT = tuple(d + "/" for d in BUILD_DIRS) + ("tests/goldens/semantic-edges/cdo-deanon-map.json",)
+KNOWN_OUTPUT = tuple(d + "/" for d in BUILD_DIRS) + (
+    # merged harness output (merge_deanon_map), rebuildable from the pinned CDO workspace;
+    # holds private plaintext names, so stray copies are better gone
+    "tests/goldens/semantic-edges/cdo-deanon-map.json",
+)
 KNOWN_OUTPUT_DIRS = ("__pycache__/", ".pytest_cache/")  # at any depth
 TASK_BRANCH = re.compile(r"^[^/]+/(tls|eng|grm|doc)((?:-\d+)+)(?=-|$)")
 TASK_TOKEN = re.compile(r"(?i)(?<![a-z])(tls|eng|grm|doc)[-_]?\d")
@@ -211,19 +215,19 @@ def merged(repo, head, ref):
 
 
 def status(path, *pathspec):
-    """(dirty, unknown ignored paths) of a worktree; (True, []) when git fails."""
+    """(dirty, unknown ignored paths, known ignored paths) of a worktree; (True, [], []) when git fails."""
     # `matching` names each ignored entry by the pattern it matched (`scripts/__pycache__/`,
     # not the `scripts/` that only holds it, as `traditional` does).
     p = git(path, "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal",
             "--", *pathspec, check=False)
     if p.returncode != 0:
-        return True, []
+        return True, [], []
     entries = [e for e in p.stdout.split("\0") if e]
     dirty = any(not e.startswith("!! ") for e in entries)
     ignored = [e[3:] for e in entries if e.startswith("!! ")]
     unknown = [i for i in ignored
                if i not in KNOWN_OUTPUT and not any(i == d or i.endswith("/" + d) for d in KNOWN_OUTPUT_DIRS)]
-    return dirty, unknown
+    return dirty, unknown, [i for i in ignored if i not in unknown]
 
 
 def _raise(e):
@@ -231,7 +235,8 @@ def _raise(e):
 
 
 def nested_git(path, dirs):
-    """The first `.git` (file or folder) under any of `dirs` of `path`, or None.
+    """The first git repository under any of `dirs` of `path` (a `.git` file or
+    folder, or a bare repository: a folder holding HEAD, objects/ and refs/), or None.
     Raises OSError when a folder cannot be read (the caller skips: fail closed)."""
     for d in dirs:
         top = os.path.join(path, d)
@@ -240,6 +245,8 @@ def nested_git(path, dirs):
         for root, subdirs, files in os.walk(top, onerror=_raise):
             if ".git" in subdirs or ".git" in files:
                 return os.path.relpath(os.path.join(root, ".git"), path)
+            if "HEAD" in files and "objects" in subdirs and "refs" in subdirs:
+                return os.path.relpath(root, path) + " (a bare repository)"
     return None
 
 
@@ -282,9 +289,13 @@ def evaluate(wt, c):
 
     if path == c.main_wt:
         return out("the main checkout")
+    # Both ways: inside a protected folder, or holding one in what it would delete.
+    deletes = target if a.reclaim_targets else path
     for root in c.protect:
         if inside(path, root) or inside(os.path.realpath(path), root):
             return out(f"protected ({root})")
+        if inside(root, deletes) or inside(root, os.path.realpath(deletes)):
+            return out(f"holds a protected folder ({root})")
     if os.path.realpath(path) != path:
         return out(f"its path has a symlink (real path {os.path.realpath(path)})")
     for key in ("bare", "locked", "prunable"):
@@ -317,11 +328,15 @@ def evaluate(wt, c):
             return out(f"task not accepted or dropped: {', '.join(open_)}")
         if not merged(c.repo, wt["HEAD"], c.ref):
             return out(f"{branch} not merged into {c.ref}")
-        dirty, unknown = status(path)
+        dirty, unknown, known = status(path)
         if dirty:
             return out("uncommitted changes")
+        # Every ignored folder the removal would delete: build output, caches, and with
+        # --allow-ignored the rest too.
+        scanned = set(BUILD_DIRS) | {k.rstrip("/") for k in known + (unknown if a.allow_ignored else [])
+                                     if k.endswith("/")}
         try:
-            repo = nested_git(path, BUILD_DIRS)
+            repo = nested_git(path, sorted(scanned))
         except OSError as e:
             return out(f"cannot walk its build output: {e}")
         if repo:
