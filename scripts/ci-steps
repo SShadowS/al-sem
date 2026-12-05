@@ -21,6 +21,7 @@
 #
 # Usage: scripts/ci-steps <step>
 #   fmt | clippy | clippy-dev | clippy-dev-all | gen-syntax | locale | test | build | perf-bounds | gate-env | gate-inert
+#   affected-filter — task-affected's path map alone: paths on stdin, the filter out (tests)
 #   task   — the per-task gate: fmt, clippy-dev, gen-syntax, locale, gate-env, gate-inert, test
 #   task-affected — `task` with only the tests the changed paths can reach (inner loop),
 #                   and only clippy-dev's all-features pass (clippy-dev-all)
@@ -189,7 +190,9 @@ run_test() {
 # reach, from a coarse, explicit map. The al-sem lib tests always run. Any path the
 # map does not know (tests/common, a fixture or golden dir, Cargo.*, scripts, src/
 # outside the mapped modules, ...) selects the WHOLE suite, the safe direction.
-# Prose (docs/, *.md) selects nothing. Changed = against the merge base with
+# Prose selects nothing: docs/ and the top-level *.md files (CHANGELOG.md, CLAUDE.md,
+# ...), which no test reads. ⟨TLS-236⟩ Any other *.md (a tests/**/*.md golden a test
+# reads byte for byte) maps like any other path. Changed = against the merge base with
 # origin/master, plus staged, unstaged and untracked files.
 # This is NOT a gate: the whole suite still runs in `task` (before the final panel)
 # and `all` (before the merge), and only those write the gate stamp.
@@ -199,7 +202,7 @@ affected_filter() {
     while IFS= read -r f; do
         [ -z "$f" ] && continue
         case "$f" in
-            docs/*|*.md) ;;
+            docs/*) ;;
             crates/al-syntax/*) add 'binary(l2_ir)'; add 'binary(gap)'; add 'package(al-syntax)'; add 'binary(differential)' ;;
             src/program/resolve/*|src/program/build*|src/snapshot/*)
                 add 'binary(program_resolve_harness)'; add 'binary(differential)'; add 'binary(lsp)'; add 'binary(r3)'; add 'binary(r4)' ;;
@@ -213,7 +216,10 @@ affected_filter() {
                 f="${f#tests/}"; add "binary(${f%%/*})" ;;
             tests/differential.rs|tests/l4_summary_differential.rs|tests/program_resolve_harness.rs|tests/perf_bounds.rs)
                 f="${f#tests/}"; add "binary(${f%.rs})" ;;
-            benches/*) ;;
+            # sleep_log_isolation scans every bench source (sol, TLS-236 r1).
+            benches/*) add 'binary(cli)' ;;
+            */*) all=1 ;;
+            *.md) ;;
             *) all=1 ;;
         esac
     done
@@ -707,6 +713,10 @@ record_gate_pass() { # <step> <tree id taken before the run>
 # pauses before its next step; every step, the cheap ones too, waits.
 # shellcheck source=build-entry
 source "$(dirname "$0")/build-entry" || exit 1
+# ⟨TLS-236⟩ The path map alone: paths on stdin, the nextest filter (or ALL) out.
+# For tests (gate_scripts.rs). It builds nothing, so it takes no build entry.
+if [ "$step" = affected-filter ]; then affected_filter; exit; fi
+
 build_entry "ci-steps${step:+ $step}" || exit 1
 
 case "$step" in
@@ -842,7 +852,7 @@ case "$step" in
         exit "$rc"
         ;;
     *)
-        echo "usage: scripts/ci-steps <fmt|clippy|clippy-dev|clippy-dev-all|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|all>" >&2
+        echo "usage: scripts/ci-steps <fmt|clippy|clippy-dev|clippy-dev-all|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|affected-filter|all>" >&2
         exit 2
         ;;
 esac
