@@ -1,14 +1,15 @@
 FROM kraken/tentacle-base
 USER root
 ARG DEBIAN_FRONTEND=noninteractive
-# build-essential: the tree-sitter grammar's C build (crates/al-syntax/build.rs); cmake: kept, no
-# build step needs it since TLS-121 (libz-ng-sys is gone; drop it when the image is next rebuilt); python3: the bench and trace scripts; python-is-python3: the
-# hooks call `python` (run-timer); python3-psutil: scripts/bench_ab.py (no pip); python3-pytest: kept,
-# nothing needs it since TLS-230 retired agentflow (drop it with cmake); libicu: .NET aborts without it;
+# build-essential: the tree-sitter grammar's C build (crates/al-syntax/build.rs); python3: the
+# bench and trace scripts, gate-env, gate-inert; python-is-python3: the hooks call `python`
+# (run-timer); python3-psutil: scripts/bench_ab.py (no pip); libicu: .NET aborts without it.
+# TLS-239 dropped cmake (no build step needs it since TLS-121: libz-ng-sys is gone) and
+# python3-pytest (agentflow's suite was its only user; TLS-230 retired it);
 # time: GNU `/usr/bin/time -v` for peak-memory measurements (CLAUDE.md's `aldump --snapshot-memory`
 # recipe; the image lacked it, TLS-26)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential cmake pkg-config python3 python-is-python3 python3-psutil python3-pytest jq libicu-dev time \
+      build-essential pkg-config python3 python-is-python3 python3-psutil jq libicu-dev time \
       ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 # Rust as rust-toolchain.toml pins it, outside the cache volume (the base points CARGO_HOME at ~/.cache

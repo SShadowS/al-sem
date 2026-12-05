@@ -20,9 +20,10 @@
 # missing `parser.c`.
 #
 # Usage: scripts/ci-steps <step>
-#   fmt | clippy | clippy-dev | gen-syntax | locale | test | build | perf-bounds | gate-env | gate-inert
+#   fmt | clippy | clippy-dev | clippy-dev-all | gen-syntax | locale | test | build | perf-bounds | gate-env | gate-inert
 #   task   — the per-task gate: fmt, clippy-dev, gen-syntax, locale, gate-env, gate-inert, test
-#   task-affected — `task` with only the tests the changed paths can reach (inner loop)
+#   task-affected — `task` with only the tests the changed paths can reach (inner loop),
+#                   and only clippy-dev's all-features pass (clippy-dev-all)
 #   all    — the same steps as CI (ci.yml); with scripts/cdo-gate it is the branch gate
 #
 # Exit 66 (TLS-190) is VOID, not a pass and not a fail: a host suspend overlapped
@@ -94,7 +95,23 @@ run_gate_env() { "$(dirname "$0")/gate-env"; }
 # task-affected, cdo-gate's product_paths and land's pre-submit check skip them.
 run_gate_inert() { "$(dirname "$0")/gate-inert"; }
 
-run_clippy() { require_grammar || return 1; cargo clippy "${LINT_PKGS[@]}" --release --all-targets --all-features -- -D warnings; }
+# ⟨TLS-234⟩ The shipped feature sets, after the `--all-features` pass. That pass turns
+# on `engine-test-hooks` (and `telemetry`), so code only a test hook (or only telemetry
+# code) calls looks used, and dead code in a SHIPPED build slips through. Shipped are:
+# the default features (`al-call-hierarchy`, `aldump`; `al-syntax` linted as its own
+# package too), and `alsem` with `--no-default-features` (build-and-deploy.yml,
+# release.yml: no telemetry). Linux only: Windows/macOS-gated code is TLS-240.
+# "$@" is the profile: `--release` here, nothing for the dev lint.
+clippy_shipped() {
+    cargo clippy -p al-sem -p al-syntax "$@" --lib --bins -- -D warnings || return 1
+    cargo clippy -p al-sem "$@" --no-default-features --lib --bin alsem -- -D warnings
+}
+
+run_clippy() {
+    require_grammar || return 1
+    cargo clippy "${LINT_PKGS[@]}" --release --all-targets --all-features -- -D warnings || return 1
+    clippy_shipped --release
+}
 
 # The task-gate lint: the SAME lints and `-D warnings` as `run_clippy`, but in
 # the dev profile. The release profile disables incremental compilation, so every
@@ -105,8 +122,17 @@ run_clippy() { require_grammar || return 1; cargo clippy "${LINT_PKGS[@]}" --rel
 # sees. With them on, code that only a `#[cfg(debug_assertions)]` test uses looks
 # used here and "never used" in CI: that exact lint broke CI on 2026-10-04 right
 # after a green task gate. `all` — the branch gate and what CI runs — still keeps
-# the exact release bar.
+# the exact release bar. The same passes as `run_clippy`: all features, then the
+# shipped feature sets (`clippy_shipped`, TLS-234).
 run_clippy_dev() {
+    run_clippy_dev_all || return 1
+    CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false clippy_shipped
+}
+
+# The all-features pass alone: `task-affected`'s lint (the inner loop). The shipped
+# feature sets cost ~36 s more after a src edit at -j2 (TLS-234), so only `task` and
+# `all` pay them.
+run_clippy_dev_all() {
     require_grammar || return 1
     CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false cargo clippy "${LINT_PKGS[@]}" --all-targets --all-features -- -D warnings
 }
@@ -685,6 +711,7 @@ case "$step" in
     fmt)         run_fmt ;;
     clippy)      run_clippy ;;
     clippy-dev)  run_clippy_dev ;;
+    clippy-dev-all) run_clippy_dev_all ;;
     gen-syntax)  run_gen_syntax ;;
     locale)      run_locale ;;
     test)        run_test ;;
@@ -707,7 +734,7 @@ case "$step" in
     # change can reach. The whole suite still runs in `task` and `all`.
     task-affected)
         rc=0
-        for s in fmt clippy-dev gen-syntax locale gate-env gate-inert task-affected-tests; do
+        for s in fmt clippy-dev-all gen-syntax locale gate-env gate-inert task-affected-tests; do
             echo "=== ci-steps: $s ==="
             if ! build_step "$0" "$s"; then
                 echo "ci-steps: FAILED at '$s'" >&2
@@ -813,7 +840,7 @@ case "$step" in
         exit "$rc"
         ;;
     *)
-        echo "usage: scripts/ci-steps <fmt|clippy|clippy-dev|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|all>" >&2
+        echo "usage: scripts/ci-steps <fmt|clippy|clippy-dev|clippy-dev-all|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|all>" >&2
         exit 2
         ;;
 esac
