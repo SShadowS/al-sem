@@ -434,7 +434,8 @@ pub(crate) fn unknown_code_sites<'a, 'e>(
         .filter(|c| {
             // `is_checked_run` reads the resolver's `checked_run` too, which also covers a
             // codeunit variable's `Ok := C.Run()` with no `OnRun` row (sol). ENG-382: an
-            // undecided `Run` is no checked run (`traps::checked_run`), so it is unknown code.
+            // undecided `Run` is no checked run, so it is unknown code: the walk makes it a
+            // member call (no `ObjectRun`), its one edge has no target, and it starts nothing.
             (unknown.get(c.id.as_str()).copied().unwrap_or(true)
                 || (dependency_builtin.contains(c.id.as_str()) && c.unmodelled_write_txn))
                 && !is_checked_run(c, None)

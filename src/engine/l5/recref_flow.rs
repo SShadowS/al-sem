@@ -2118,8 +2118,8 @@ fn writes_arguments(cs: &PCallSite) -> bool {
                     "record" | "read" | "readfrom" | "selecttoken" | "value" | "remove"
                 )
         }
-        // ENG-266: an own `Evaluate` / `CopyArray` procedure is an ordinary call. ENG-382: an
-        // undecided one keeps the reading (a may-write: the may side).
+        // ENG-266: an own `Evaluate` / `CopyArray` procedure is an ordinary call. (An
+        // undecided site never gets here: it is an open site, which every caller reads first.)
         PCallee::Bare { name } => {
             cs.platform() != PlatformBinding::Declared
                 && matches!(lc(name).as_str(), "evaluate" | "copyarray")
@@ -2166,10 +2166,8 @@ fn is_platform_run_site(cs: &PCallSite) -> bool {
 /// a method of a platform value (a record, a RecordRef, a FieldRef…) or an
 /// object's static run/save (`Report.SaveAs(…, RecRef)`), or `Format`.
 fn keeps_unresolved(r: &ModelRoutine, cs: &PCallSite) -> bool {
-    // ENG-382 (design §3.2): an undecided site may be a user procedure: it stays open.
-    if !cs.platform_firm() {
-        return false;
-    }
+    // An undecided site never gets here: its edge is unresolved, so it is an open site
+    // (ENG-382, design §3.2), which every caller reads first.
     match &cs.callee {
         PCallee::Member { receiver, method } => {
             let x = lc(receiver);
@@ -2222,11 +2220,14 @@ fn keeps_unresolved(r: &ModelRoutine, cs: &PCallSite) -> bool {
                 )
         }
         // Text formatting and dialogs read their values (ENG-266: not an own
-        // procedure of the name, nor an undecided one: the guard above).
-        PCallee::Bare { name } => matches!(
-            lc(name).as_str(),
-            "format" | "strsubstno" | "error" | "message" | "confirm"
-        ),
+        // procedure of the name).
+        PCallee::Bare { name } => {
+            cs.platform() != PlatformBinding::Declared
+                && matches!(
+                    lc(name).as_str(),
+                    "format" | "strsubstno" | "error" | "message" | "confirm"
+                )
+        }
         _ => false,
     }
 }
@@ -2877,11 +2878,12 @@ mod eng382_tests {
         cs
     }
 
-    /// ENG-382 (design §3.2): an undecided `Format(V)` or `Report.SaveAs(…)` may be a user
-    /// procedure: it stays open (no value passes, not re-read as a builtin), while an
-    /// undecided `Evaluate` keeps its may-write reading (the may side).
+    /// ENG-382 (design §3.2): an undecided `Report.SaveAs(…)` may be a user procedure: it
+    /// stays open (not re-read as a builtin). An undecided site never reaches
+    /// `keeps_unresolved` or `writes_arguments` (it is open); their platform and declared
+    /// readings are pinned here.
     #[test]
-    fn an_undecided_site_passes_no_value_and_keeps_its_may_write() {
+    fn an_undecided_save_stays_open() {
         let r = routine("r", "procedure");
         let format = |p| {
             site(
@@ -2909,13 +2911,10 @@ mod eng382_tests {
             )
         };
         assert!(keeps_unresolved(&r, &format(PlatformBinding::Platform)));
-        assert!(!keeps_unresolved(&r, &format(PlatformBinding::Undecided)));
         assert!(keeps_unresolved(&r, &save(PlatformBinding::Platform)));
-        assert!(!keeps_unresolved(&r, &save(PlatformBinding::Undecided)));
         assert!(is_platform_run_site(&save(PlatformBinding::Platform)));
         assert!(!is_platform_run_site(&save(PlatformBinding::Undecided)));
         assert!(writes_arguments(&evaluate(PlatformBinding::Platform)));
-        assert!(writes_arguments(&evaluate(PlatformBinding::Undecided)));
         assert!(!writes_arguments(&evaluate(PlatformBinding::Declared)));
     }
 }

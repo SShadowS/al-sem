@@ -721,9 +721,10 @@ fn use_ui_an_undecided_file_dialog_is_unknown_code() {
 /// (`is_platform_run_site`) or a `Clear` that unsets it. Undecided, each may be a user
 /// procedure that rebinds R: the write is a candidate (`yes`, the exit printed not
 /// evaluated).
-/// DISCRIMINATION: `keeps_unresolved`'s and `is_platform_run_site`'s `!cs.platform_firm()`
-/// early return dropped, and the `Clear` arm's `cs.platform_firm()` → `true`: RFmt, RSave,
-/// RClr answer `no`; this fails.
+/// DISCRIMINATION: none of recref_flow's binding guards: the undecided form's `with L do`
+/// makes the routine's names opaque (`features::names_opaque`), so it answers `yes` whatever
+/// recref_flow reads (ENG-382 step 6, B2 and B3: every recref break stayed green). The
+/// guards are pinned by `use_recref_an_undecided_save_or_clear_in_an_extension_may_rebind`.
 #[test]
 fn use_recref_an_undecided_call_may_rebind() {
     let v = v_pair();
@@ -742,11 +743,125 @@ fn use_recref_an_undecided_call_may_rebind() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// commit-between reads `window_kind`: between A and B the platform `Page.RunModal` is a
-/// window (an error kind `window`, `runmodal-pending-write`) and the answer `no`; an undecided
-/// one is unknown code in the region: `unknown`, no window.
-/// DISCRIMINATION: `window_kind`'s undecided early return dropped → a window row; this
-/// fails if the cone holds a window record for the undecided site.
+/// Fixture VU: the recref calls with no `with`, undecided because they sit in an extension
+/// whose base page is not loaded (`Unsearchable`: the base may declare `Clear` or a `Report`
+/// variable). `VU_BASE` is the control: the same workspace with the base page.
+const VU_SRC: &str = r#"table 50930 "V T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+table 50931 "V L"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+table 50932 "V W"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+report 50933 "V Rep"
+{
+    dataset { dataitem(D; "V T") { } }
+}
+
+pageextension 50934 "VU PExt" extends "VU Base"
+{
+    // `is_platform_run_site`: a report's static save cannot rebind R.
+    procedure RSave()
+    var
+        R: RecordRef;
+        T: Record "V T";
+        OutS: OutStream;
+    begin
+        R.GetTable(T);
+        Report.SaveAs(Report::"V Rep", '', ReportFormat::Pdf, OutS, R);
+        Guarded(R);
+    end;
+
+    // `facts_of`'s `Clear` arm: a firm `Clear` unsets R.
+    procedure RClr()
+    var
+        R: RecordRef;
+        T: Record "V T";
+    begin
+        R.GetTable(T);
+        Clear(R);
+        Guarded(R);
+    end;
+
+    local procedure Guarded(var R: RecordRef)
+    var
+        W: Record "V W";
+    begin
+        if R.Number <> Database::"V L" then
+            exit;
+        W.Insert();
+    end;
+}
+"#;
+
+const VU_BASE: &str = r#"
+page 50935 "VU Base"
+{
+}
+"#;
+
+/// recref_flow with no `with` (so no opaque names): R holds "V T", so `Guarded` exits before
+/// writing "V W" when the call between keeps R: the platform's static `Report.SaveAs`
+/// (`is_platform_run_site`) or `Clear(R)` (`facts_of`'s `Clear` arm). In the extension of an
+/// unloaded page each is undecided, a user procedure of the base may rebind R: `yes`; with
+/// the base page loaded: `no`.
+/// DISCRIMINATION: `is_platform_run_site`'s `!cs.platform_firm()` early return dropped →
+/// RSave answers `unknown`; the `Clear` arm's `cs.platform_firm()` → `true` → RClr answers
+/// `unknown`; each fails this.
+#[test]
+fn use_recref_an_undecided_save_or_clear_in_an_extension_may_rebind() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let und = write_ws(a.path(), VU_SRC);
+    let control = write_ws(b.path(), &format!("{VU_SRC}{VU_BASE}"));
+    let q = "writes-table:V W";
+    let mut bad = Vec::new();
+    for (r, call) in [
+        ("VU PExt::RSave", "Report.SaveAs"),
+        ("VU PExt::RClr", "Clear"),
+    ] {
+        let (c, u) = (prove(&control, r, q, &[]), prove(&und, r, q, &[]));
+        // Precondition: the call is an unresolved (undecided) site only without the base page.
+        // (`alsem graph` lists no edge for an unresolved ordinary call, only for a run.)
+        let unresolved = |p: &crate::cli_eng382_undecided_sites::Proved| {
+            p.v["payload"]["result"]["obligations"]["topUnresolvedCallees"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x["callee"] == call))
+        };
+        assert!(
+            unresolved(&u) && !unresolved(&c),
+            "{r}: undecided {}\ncontrol {}",
+            u.raw,
+            c.raw
+        );
+        if (c.answer(), u.answer()) != ("no", "yes") {
+            bad.push(format!(
+                "{r}: control {}, undecided {}\n{}",
+                c.answer(),
+                u.answer(),
+                u.raw
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// commit-between reads the cone's window records (`window_kind`): between A and B the
+/// platform `Page.RunModal` is a window (an error kind `window`, `runmodal-pending-write`) and
+/// the answer `no`; an undecided one is unknown code in the region: `unknown`, no window.
+/// DISCRIMINATION: `capability_cone`'s window opening (`let declared = !cs.platform_firm()`)
+/// → `cs.platform() == PlatformBinding::Declared` → the undecided site records a window;
+/// this fails.
 #[test]
 fn use_window_an_undecided_run_modal_is_no_window() {
     let v = v_pair();

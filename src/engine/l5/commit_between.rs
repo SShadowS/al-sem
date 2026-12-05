@@ -1279,12 +1279,9 @@ fn window_kind(w: &Walk<'_, '_>, rec: &TerminalRecord<'_>) -> Option<&'static st
     // ENG-266: a `Page.RunModal` a declaration takes opens a window only when the
     // declared receiver is a page or report (`Page: Page X`, P1-1), never by its name.
     // A Declared site is never an `ObjectRun`: the walker builds none for it
-    // (`ir_walk.rs` `classify_callee`, `platform != PlatformBinding::Declared`, pinned
-    // by T6), so only the member arm asks the verdict.
-    // ENG-382 (design §3.2): an undecided site is unknown code: no window label.
-    if cs.platform() == PlatformBinding::Undecided {
-        return None;
-    }
+    // (`ir_walk.rs` `classify_callee`, pinned by T6), so only the member arm asks the
+    // verdict. An undecided site never gets here: `capability_cone` records no window
+    // opening for it (ENG-382, design §3.2).
     let declared_site = cs.platform() == PlatformBinding::Declared;
     let (kind, method) = match &cs.callee {
         PCallee::ObjectRun { object_kind, .. } => (object_kind.fold_identifier(), None),

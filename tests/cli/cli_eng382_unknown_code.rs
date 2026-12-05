@@ -870,8 +870,8 @@ const H3_WS: &str = r#"codeunit 54910 "H3 Use"
 /// on its route INSIDE the dependency (from the terminal route, not the boundary prefix,
 /// which holds no guard): `GuiAllowed(): must be true, not evaluated (D1 line 13)`, for the
 /// undecided guard (`with L do if GuiAllowed()`) and for the platform's alike.
-/// DISCRIMINATION: in `digest_cli.rs`, read every boundary group as unwitnessed (`witnessed`
-/// false), so its guards come from the boundary prefix → no `D1` guard; this fails.
+/// DISCRIMINATION: in `digest_cli.rs`, drop the terminal witness's guards (r3 §7 R5,
+/// `notes.guards = Some(set.guards)` → `let _ = set.guards`) → no `D1` guard; this fails.
 #[test]
 fn shape3_a_dependency_witness_prints_its_guard_from_the_terminal_route() {
     for pre in ["with L do ", ""] {
