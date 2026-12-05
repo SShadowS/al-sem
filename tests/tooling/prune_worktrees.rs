@@ -193,9 +193,8 @@ fn fixture() -> Fixture {
     f
 }
 
-const KEPT: [&str; 11] = [
-    "open", "unmerged", "noid", "detached", "dirty", "live", "prot", "multi", "locked", "ign",
-    "mixed",
+const KEPT: [&str; 10] = [
+    "open", "unmerged", "noid", "detached", "dirty", "live", "prot", "multi", "locked", "mixed",
 ];
 
 /// The dry run lists exactly the finished worktrees, with their size, says why
@@ -225,9 +224,9 @@ fn prune_lists_only_finished_merged_clean_idle_worktrees() {
         "skip    /prot: protected (/prot)",
         "skip    /multi: no coord task TLS-9 (branch tools/tls-8-9-pair)",
         "skip    /locked: locked worktree",
-        "skip    /ign: ignored files that are not build output: .agent/, tree-sitter-al/",
+        "reclaim /ign/target (tools/tls-11-ign): 2 MiB (notes kept: .agent/, tree-sitter-al/)",
         "skip    /mixed: no clear coord task id in branch tools/tls-12-eng-13-fix",
-        "prune-worktrees: 2 would be removed, ",
+        "prune-worktrees: 2 would be removed, 1 target/ would be reclaimed, ",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
@@ -241,8 +240,9 @@ fn prune_lists_only_finished_merged_clean_idle_worktrees() {
 }
 
 /// `--apply` removes the two finished worktrees (source, target/ and all) and
-/// no other; branches stay. `--allow-ignored` lets the one with only ignored
-/// notes through.
+/// no other; branches stay. The finished one holding notes (`ign`) keeps its
+/// worktree and notes and loses only its target/. `--allow-ignored` would
+/// remove it whole.
 #[test]
 fn prune_apply_removes_only_the_candidates() {
     let f = fixture();
@@ -250,10 +250,12 @@ fn prune_apply_removes_only_the_candidates() {
     let (code, text) = f.run(&["--apply", "--protect", prot.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{text}");
     assert!(
-        text.contains("prune-worktrees: 2 will be removed"),
+        text.contains("prune-worktrees: 2 will be removed, 1 target/ will be reclaimed"),
         "{text}"
     );
     assert!(!exists(&f.wt("acc")) && !exists(&f.wt("drop")), "{text}");
+    assert!(!exists(&f.wt("ign").join("target")), "{text}");
+    assert!(exists(&f.wt("ign").join(".agent/notes.md")) && exists(&f.wt("ign").join("ign.txt")));
     for wt in KEPT {
         assert!(
             exists(&f.wt(wt).join("target/debug/big")),
@@ -275,15 +277,18 @@ fn prune_apply_removes_only_the_candidates() {
 
 /// With `--apply` every candidate is checked again right before its removal:
 /// a task reopened (accepted.json gone) or a worktree locked after the listing
-/// keeps it.
+/// keeps it, and so does one whose verdict changed (`ign`'s notes deleted: it
+/// would now be removed whole, not reclaimed).
 #[test]
 fn prune_apply_rechecks_everything() {
     let f = fixture();
     let hook = format!(
-        "rm '{}' && git -C '{}' worktree lock '{}'",
+        "rm '{}' && git -C '{}' worktree lock '{}' && rm -r '{}' '{}'",
         f.coord.join("TLS-1/accepted.json").display(),
         f.main.display(),
-        f.wt("drop").display()
+        f.wt("drop").display(),
+        f.wt("ign").join(".agent").display(),
+        f.wt("ign").join("tree-sitter-al").display()
     );
     let prot = f.wt("prot");
     let (code, text) = f.run_env(
@@ -298,10 +303,13 @@ fn prune_apply_rechecks_everything() {
     for line in [
         "skip    /acc: task not accepted or dropped: TLS-1 open (re-check)",
         "skip    /drop: locked worktree (re-check)",
+        "skip    /ign: its verdict changed (reclaim -> remove) (re-check)",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
-    assert!(exists(&f.wt("acc").join("target")) && exists(&f.wt("drop").join("target")));
+    for wt in ["acc", "drop", "ign"] {
+        assert!(exists(&f.wt(wt).join("target")), "{wt}: {text}");
+    }
 }
 
 /// A worktree whose folder was swapped for a symlink (to the moved real tree)
@@ -338,6 +346,28 @@ fn reclaim_targets_deletes_only_target() {
     write(&shared.join("keep"), b"x");
     std::fs::remove_dir_all(f.wt("drop").join("target")).unwrap();
     std::os::unix::fs::symlink(&shared, f.wt("drop").join("target")).unwrap();
+    // A git repository inside target/ (a dependency checkout, say): never build
+    // output. Made first: the merges below change master's .gitignore.
+    f.add("nested", Some("tools/tls-16-nested"), true);
+    f.task("TLS-16", Some("accepted"));
+    write(&f.wt("nested").join("target/dep/.git/HEAD"), b"ref: x\n");
+    // A finished worktree with notes whose target/ is a symlink: its target/
+    // goes through reclaim's guards, so nothing is reclaimed.
+    f.add("ignsym", Some("tools/tls-17-ignsym"), true);
+    f.task("TLS-17", Some("accepted"));
+    write(&f.wt("ignsym").join(".agent/n.md"), b"x");
+    std::fs::remove_dir_all(f.wt("ignsym").join("target")).unwrap();
+    std::os::unix::fs::symlink(&shared, f.wt("ignsym").join("target")).unwrap();
+    let (code, text) = f.run(&[]);
+    assert_eq!(code, Some(0), "{text}");
+    for line in [
+        "skip    /nested: build output holds a git repository: target/dep/.git",
+        // A symlinked target is listed as the ignored file `target`, not the folder `target/`.
+        "skip    /ignsym: ignored files that are not build output (.agent/, target), and its target/ is not \
+         reclaimed: target/ is a symlink or no folder: kept",
+    ] {
+        assert!(text.contains(line), "prune: {line}: {text}");
+    }
     // A branch whose .gitignore no longer ignores target/: git sees it as new
     // work. Made before `tracked`, whose merge puts target/keep.txt into master.
     f.branch("untr", "tools/tls-15-untr", true, &[".gitignore"]);
@@ -373,6 +403,7 @@ fn reclaim_targets_deletes_only_target() {
 
     let mut args = vec![
         "--reclaim-targets",
+        "tools/tls-16-nested",
         "tools/tls-15-untr",
         "tools/tls-3-doing",
         "tools/tls-4-wip",
@@ -395,6 +426,7 @@ fn reclaim_targets_deletes_only_target() {
         "skip    /drop: target/ is a symlink or no folder: kept",
         "skip    /tracked: files under target/ are tracked in git",
         "skip    /untr: changes under target/ in git",
+        "skip    /nested: target/ holds a git repository: target/dep/.git",
         "done    /open/target: 2 MiB freed",
     ] {
         assert!(text.contains(line), "{line}: {text}");
@@ -406,31 +438,51 @@ fn reclaim_targets_deletes_only_target() {
     assert!(exists(&shared.join("keep")) && f.wt("drop").join("target").is_symlink());
     assert!(exists(&tracked.join("target/keep.txt")));
     assert!(exists(&untr.join("target/notes.md")));
+    assert!(exists(&f.wt("nested").join("target/dep/.git/HEAD")));
     assert!(
         exists(&f.wt("acc").join("target/debug/big")),
         "a branch not given"
     );
 }
 
-/// With `--apply`, a process whose /proc it cannot read (pid 1, init, aside)
-/// makes the run refuse and change nothing; a dry run names it. A stand-in
-/// /proc (`PRUNE_WORKTREES_TEST_PROC`) holds unreadable pid folders.
+/// One thread `<proc>/<pid>/task/<tid>` of a stand-in /proc: its state (`S`,
+/// or `Z` for a zombie), and its cwd (None: missing). root and exe point at
+/// `/`, the fd list and maps are empty.
+fn fake_thread(proc: &Path, pid: &str, tid: &str, state: &str, cwd: Option<&Path>) {
+    let t = proc.join(pid).join("task").join(tid);
+    std::fs::create_dir_all(t.join("fd")).unwrap();
+    std::fs::write(t.join("status"), format!("Name:\tx\nState:\t{state} (x)\n")).unwrap();
+    std::fs::write(t.join("maps"), "").unwrap();
+    std::os::unix::fs::symlink("/", t.join("root")).unwrap();
+    std::os::unix::fs::symlink("/", t.join("exe")).unwrap();
+    if let Some(c) = cwd {
+        std::os::unix::fs::symlink(c, t.join("cwd")).unwrap();
+    }
+}
+
+/// With `--apply`, a process whose /proc it cannot read makes the run refuse
+/// and change nothing; a dry run names it, under a `TEST HOOK:` header. pid 1
+/// (the container's init) is the one exemption. The stand-in /proc
+/// (`PRUNE_WORKTREES_TEST_PROC`) holds: pid 1 unreadable; pid 77 with its fd
+/// list unreadable; then pid 99 whose thread has no cwd while the pid exists.
 #[test]
 fn an_unreadable_process_refuses_apply() {
     let f = fixture();
     let proc = f.root.join("proc");
-    // pid 1: nothing readable. pid 77: cwd and root readable, its fd list not.
     std::fs::create_dir_all(proc.join("1")).unwrap();
     std::fs::set_permissions(proc.join("1"), std::fs::Permissions::from_mode(0o000)).unwrap();
-    std::fs::create_dir_all(proc.join("77/fd")).unwrap();
-    std::os::unix::fs::symlink("/", proc.join("77/cwd")).unwrap();
-    std::os::unix::fs::symlink("/", proc.join("77/root")).unwrap();
-    std::fs::set_permissions(proc.join("77/fd"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    fake_thread(&proc, "77", "77", "S", Some(Path::new("/")));
+    let fd77 = proc.join("77/task/77/fd");
+    std::fs::set_permissions(&fd77, std::fs::Permissions::from_mode(0o000)).unwrap();
     let proc_s = proc.to_str().unwrap().to_string();
     let env = [("PRUNE_WORKTREES_TEST_PROC", proc_s.as_str())];
     let args = ["--reclaim-targets", "tools/tls-3-doing"];
     let (code, text) = f.run_env(&args, &env);
     assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("TEST HOOK: PRUNE_WORKTREES_TEST_PROC="),
+        "{text}"
+    );
     assert!(text.contains("cannot read /proc of pids "), "{text}");
     assert!(text.contains("with --apply this run refuses"), "{text}");
 
@@ -439,10 +491,83 @@ fn an_unreadable_process_refuses_apply() {
     assert!(text.contains("REFUSED"), "{text}");
     assert!(exists(&f.wt("open").join("target/debug/big")), "{text}");
 
-    // pid 1 alone is allowed.
-    std::fs::set_permissions(proc.join("77/fd"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A thread with no cwd while its pid exists: unreadable, not "gone".
+    std::fs::set_permissions(&fd77, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::remove_dir_all(proc.join("77")).unwrap();
+    fake_thread(&proc, "99", "99", "S", None);
+    let (code, text) = f.run_env(&["--apply", args[0], args[1]], &env);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("REFUSED"), "{text}");
+    assert!(exists(&f.wt("open").join("target/debug/big")), "{text}");
+
+    // pid 1 alone is allowed.
+    std::fs::remove_dir_all(proc.join("99")).unwrap();
     let (code, text) = f.run_env(&["--apply", args[0], args[1]], &env);
     assert_eq!(code, Some(0), "{text}");
     assert!(!exists(&f.wt("open").join("target")), "{text}");
+}
+
+/// Every thread counts: a process whose main thread is a zombie while a worker
+/// thread sits inside the worktree keeps it (stand-in /proc).
+#[test]
+fn a_worker_thread_inside_keeps_the_worktree() {
+    let f = fixture();
+    let proc = f.root.join("proc");
+    fake_thread(&proc, "88", "88", "Z", None);
+    fake_thread(&proc, "88", "89", "S", Some(&f.wt("open")));
+    let proc_s = proc.to_str().unwrap().to_string();
+    let env = [("PRUNE_WORKTREES_TEST_PROC", proc_s.as_str())];
+    let (code, text) = f.run_env(&["--apply", "--reclaim-targets", "tools/tls-3-doing"], &env);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("skip    /open: a live process is inside"),
+        "{text}"
+    );
+    assert!(exists(&f.wt("open").join("target/debug/big")), "{text}");
+
+    // pid 1, when readable, is checked like any other.
+    std::fs::remove_dir_all(proc.join("88")).unwrap();
+    fake_thread(&proc, "1", "1", "S", Some(&f.wt("open")));
+    let (code, text) = f.run_env(&["--apply", "--reclaim-targets", "tools/tls-3-doing"], &env);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("skip    /open: a live process is inside"),
+        "pid 1: {text}"
+    );
+    assert!(exists(&f.wt("open").join("target/debug/big")), "{text}");
+}
+
+/// `--apply` with a test hook set refuses on the real repository (/work/alsem).
+/// Safe by construction: a branch no worktree is on, so even a broken guard
+/// deletes nothing, and no shell hook is set. Skipped where /work/alsem is not.
+#[test]
+fn a_test_hook_refuses_apply_on_the_real_repo() {
+    if !Path::new("/work/alsem/.git").is_dir() {
+        return;
+    }
+    let empty = tempfile::tempdir().unwrap();
+    let mut cmd = std::process::Command::new("python3");
+    cmd.arg(PRUNE);
+    clean_env(&mut cmd);
+    let out = cmd
+        .env("PRUNE_WORKTREES_TEST_PROC", empty.path())
+        .args([
+            "--repo",
+            "/work/alsem",
+            "--apply",
+            "--reclaim-targets",
+            "tls-229-test/no-such-branch",
+        ])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("REFUSED: a test hook is set and this is the real repository"),
+        "{text}"
+    );
 }

@@ -134,20 +134,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (default `/coord/tasks`); each task accepted or dropped; HEAD merged into `origin/master` (`master` with
     no remote ref; the header says which); no uncommitted change; no ignored path but known build output
     (`target/`, `target2/`, `target-verify/`, `tests/goldens/semantic-edges/cdo-deanon-map.json`, any
-    `__pycache__/` or `.pytest_cache/`), so a nested `tree-sitter-al/` clone or `.agent/` notes skip it and
-    are named, unless `--allow-ignored`; no live process inside (cwd, root, executable, open or mapped file,
-    read from `/proc`). With `--apply` every check runs again right before each removal, and the HEAD and
-    branch must still be the listed ones. Branches are never deleted. Read-only git calls run with
-    `GIT_OPTIONAL_LOCKS=0`.
+    `__pycache__/` or `.pytest_cache/`), and no git repository (a `.git` at any depth) in a build-output
+    folder; no live process inside. With `--apply` every check runs again right before each action, and the
+    HEAD, branch and verdict must still be the listed ones. Branches are never deleted. Read-only git calls
+    run with `GIT_OPTIONAL_LOCKS=0`.
+  - A finished worktree that fails only on ignored files that are not build output (a nested
+    `tree-sitter-al/` clone, `.agent/` notes) keeps its worktree and notes and has its `target/` reclaimed,
+    with reclaim's guards; the listing says `reclaim <wt>/target (...): <size> (notes kept: <paths>)`.
+    `--allow-ignored` removes it whole instead; better, save or delete the named files by hand.
   - `--reclaim-targets <branch>...` deletes only `<worktree>/target` of the worktrees on those branches, when
     the worktree is not protected, has no symlink in its path, is a plain worktree, is merged, its target/
     is a real folder (a symlinked target/ is skipped, never unlinked) with no tracked or changed file in
-    git, and no live process is inside. It walks to the worktree without following a symlink and deletes
-    relative to that folder. `target2/` (WIP builds) is kept.
+    git and no git repository at any depth, and no live process is inside. It walks to the worktree without
+    following a symlink and deletes relative to that folder. `target2/` (WIP builds) is kept.
+  - **Live processes.** Every thread of every process is read (`/proc/<pid>/task/<tid>`: cwd, root, exe,
+    open files, maps); a zombie thread holds nothing. A pid is gone only when `/proc/<pid>` is gone;
+    anything else unreadable while it exists (a missing cwd included) makes `--apply` refuse and change
+    nothing. PID 1 is the one exemption, because it is the container's init: it never runs inside a
+    worktree and is owned by root, so it is always unreadable to us and refusing on it would block every
+    apply. When readable it is checked like any other.
+  - **Test hooks** `PRUNE_WORKTREES_TEST_PROC` (a stand-in /proc) and `PRUNE_WORKTREES_TEST_AFTER_LIST`:
+    a run with one set prints a `TEST HOOK:` header, `--apply` with one set refuses on the real repository
+    (`/work/alsem`, or any repository whose common git folder is `/work/alsem/.git`), and scripts/land
+    refuses to start with one set (gate-env classifies the `PRUNE_WORKTREES_` prefix).
   - **Limits.** "Live" means a process this container can see: one on the host or in another container
-    that mounts `/work` is invisible. With `--apply` a `/proc/<pid>` it cannot read (cwd, root, exe, fd
-    list, an fd, maps; pid 1, the container's init, aside) makes the run refuse and change nothing. Sizes
-    come from `du`, so a copy-on-write seeded `target/` may count blocks it shares.
+    that mounts `/work` is invisible. Sizes come from `du`, so a copy-on-write seeded `target/` may count
+    blocks it shares.
 - **`scripts/land`**: after a successful `--push` it runs `prune-worktrees --apply --reclaim-targets` on the
   landed branches (log `reclaim.log`, a summary line on the terminal). A failure there is a warning; the
   landing still passes.
