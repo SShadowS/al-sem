@@ -45,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "error: function `tls234_probe` is never used" at `dependencies.rs:979`. After the probe was
   removed, it passed again.
 
+### Removed (TLS-239: cmake and pytest from the kraken image)
+
+- `.kraken/Dockerfile` no longer installs `cmake` (no build step needs it since TLS-121 removed
+  libz-ng-sys; `Cargo.lock` has no cmake crate) or `python3-pytest` (agentflow's suite was its
+  only user, retired by TLS-230; gate-env and gate-inert run as plain python3). Takes effect at
+  the next image rebuild. The edit is on the first `apt-get` layer, so every later layer rebuilds
+  and the unpinned tools (nextest, .NET, Node, pi) may move version. Two later layers build from
+  source (`cargo install --locked` samply, cargo-sweep); if either needs cmake, that layer fails
+  loudly at the image build, so build it outside a landing window.
+
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 
 - **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no
