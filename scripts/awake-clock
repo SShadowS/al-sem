@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # scripts/awake-clock — sourced by the bash gate scripts (cdo-slot, land), not
 # run: a wait whose deadline counts AWAKE time (TLS-104, TLS-105).
 #

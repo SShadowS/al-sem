@@ -270,6 +270,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stamp; a failed build in a stamped folder leaves no stamp. Existing tests read the new
   key.
 
+### Fixed (TLS-199: no verification gate runs a test that can rewrite its own expected result)
+
+- **What was wrong.** A rewrite switch is an environment variable that makes a test write its expected
+  result instead of comparing with it. `ci-steps` and `check-goldens`' verify run cleared only
+  `REGEN_TEMP_GOLDENS`; `cdo-gate` cleared none. So with `REMINT_SPLIT_RECORDS`
+  (`tests/cli/cli_full_snapshot_split.rs`) or `REMINT_POLICY_FACTS_ORACLE`
+  (`src/engine/gate/policy/policy_facts_oracle_tests.rs`) exported, the task gate passed after rewriting the
+  file it should have checked, and `cdo-gate` did the same with `REGEN_TEMP_GOLDENS` and its CDO goldens.
+  `scripts/land` and the pre-submit record catch the changed file later; a gate run on its own did not.
+- **Fix.** A rewrite switch is now any variable whose name starts with `REGEN_` or `REMINT_`.
+  `scripts/build-entry` gains `clear_rewrite_switches`: it unsets each one and prints
+  `<script>: ignoring <NAME> (a verification run never rewrites expected results)`. `ci-steps` calls it at
+  entry (every step), `check-goldens` before both its runs (so `--regen`'s run gets `REGEN_TEMP_GOLDENS=1` on
+  its one command and no leftover `REMINT_*`), `cdo-gate` before its first phase (`--only` subsets included),
+  and `scripts/disc-proof.py` before its proofs (its `cargo test` gets an environment without them). Cleared,
+  not refused: a leftover export still gets a correct gate, and the line keeps it visible. Only an explicit
+  regeneration sets a switch: `check-goldens --regen`'s regen command, or a hand-run `cargo test`.
+- **A switch a file sets is refused.** Cargo's `[env]` sets a variable after the shell's clear, and nextest's
+  setup scripts can too. So the same function refuses the run (exit 1, one line per file and reason) for a
+  Cargo config cargo would read from the current folder (`.cargo/config` and `config.toml` there and in each
+  folder above, along both `$PWD` and the physical path `pwd -P` gives, and `$CARGO_HOME`'s) or a
+  `.config/nextest.toml` in those folders, when it names a `REGEN_`/`REMINT_` name anywhere (a plain text
+  match: it fails closed; a comment naming one is reworded), has a TOML escape that can spell a letter
+  (backslash-u, backslash-U or backslash-x) inside a basic string (`"..."` or `"""..."""`), or points
+  elsewhere: a Cargo `include` key or `[include]`/`[[include]]` table, a Cargo `runner` key (it runs a
+  program around every test; also inside an inline table), a nextest `scripts`/`script` table or `setup` key.
+  Today none does. The escape check walks the file character by character (`toml_letter_escape`, awk):
+  literal strings (`'...'`, `'''...'''`) are read as literal, with no escapes, so a Windows path such as
+  `'C:\Users\me'` passes; so do an escaped backslash (`"C:\\Users"`) and a comment. A multi-line string's
+  close takes up to two more quotes (`"""a""""`), as TOML allows. A scan that cannot run (no `awk`, an
+  error) refuses the file: only "none found" passes.
+- **A switch that escaped the rule, renamed.** `IDS_PARENT_BASELINE_MINT` (`tests/cli/ids_parent_baseline.rs`)
+  re-minted the fingerprint baseline record and made its two compare tests return early: a gate run with it
+  set passed on whatever the code gave. It is now `REMINT_IDS_PARENT_BASELINE`, cleared like the others.
+- `scripts/gate-env` classifies the `REGEN_` and `REMINT_` prefixes as gate settings, lists build-entry's
+  `compgen -e` read and disc-proof.py's environment filter in `COMPUTED_READS`, and now scans a sourced bash
+  file that starts with a `# shellcheck shell=` line: build-entry and `scripts/awake-clock` (which gains that
+  line) were not scanned at all.
+- **Guards.** Stub-cargo tests in `tests/tooling/gate_scripts.rs`, each with `REGEN_TEMP_GOLDENS` and a made-up
+  `REMINT_` switch exported, each on a scratch copy of the scripts: `ci_steps_runs_no_test_under_a_rewrite_switch`
+  (`ci-steps test` and `task-affected-tests`), `check_goldens_verifies_under_no_rewrite_switch` (the verify run
+  sees none; with `--regen` the regen run sees exactly `REGEN_TEMP_GOLDENS=1`),
+  `cdo_gate_runs_no_phase_under_a_rewrite_switch` (`--only harness`) and
+  `disc_proof_runs_no_test_under_a_rewrite_switch`: no cargo call sees a switch, and the script names each one
+  it ignored. `ci_steps_refuses_a_config_that_sets_a_rewrite_switch`: sixteen files, one at a time (a
+  Cargo `[env]` entry, a nextest config naming one, a `REGEN_X` key, a config in the folder above the repo, one
+  in `$CARGO_HOME`, one reached only through a symlinked folder's physical path, an `include` key, an
+  `[[include]]` table, a `runner` (plain and in an inline table), a nextest setup script, an escaped name in a
+  basic string, a multi-line basic string, after an apostrophe, and after a multi-line basic or literal string
+  closed by four quotes), each makes `ci-steps test` exit 1 with its file and reason, with no cargo call; two
+  literal-string Windows paths, an escaped backslash, a comment holding a quote and an escape, and an escape
+  in a comment after a four-quote close pass; a failing `awk` refuses.
+  A tripwire, `regen_atomic_writes::every_env_read_is_a_switch_or_classified`, classifies every environment read
+  in Rust code (`src/`, `tests/`, `crates/`, `benches/` and the root `build.rs`), as `gate-env` does for the
+  scripts: a `REGEN_*`/`REMINT_*` name read at run time (a compile-time switch fails: no gate can clear it),
+  or a name in a reviewed list (`NOT_SWITCHES`, in groups, one reason each, exact names; the one prefix is
+  cargo's own `CARGO_BIN_EXE_*`). It reads tokens, so comments and spacing hide nothing, and every mention
+  counts: `env::var`, `var_os`, `vars`, `vars_os` (a parenthesised path too) and `env!`/`option_env!` with any
+  bracket. The name is the literal in the call or a `const` the file defines exactly once and names in no `use`; any other read fails
+  unless `NON_LITERAL_READS` lists its file, the read as written and how many there are (eleven sites, one of
+  them `src/telemetry/consent.rs`'s `env::vars()`). In a file with a glob `use ...::*` no const resolves (the
+  glob may bring in another of that name), so its five const-named reads are listed too; a listed read of the
+  file's own const is still judged by that const's value. A `use` may name `env` only whole and unrenamed (`use std::env;`,
+  `use std::{env, fs};`); importing from it (`std::env::var`, `std::env::{self as e}`) or renaming it (`as`)
+  fails: a read through it would not be seen. Hand-stated first on a literal snippet, one line
+  per form.
+- Fixtures: the two `gate_scripts` tests that copy `cdo-gate` into a scratch repo and run a gate copy
+  `build-entry` too.
+- **Left for TLS-243:** the `R1A_L2_SET` / `R2A_L3_SET` / `R2C_L3EG_SET` / `R2D_L3COV_SET` selectors narrow which
+  goldens a test compares, and no gate clears them.
+
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 
 - **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no

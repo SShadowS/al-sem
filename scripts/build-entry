@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 # scripts/build-entry — sourced by the gate entry points (ci-steps,
 # check-goldens), not run: a build never STARTS beside a CDO timing (TLS-135).
+# It also holds clear_rewrite_switches (TLS-199, at the end; cdo-gate sources
+# this file for it).
 #
 # The guard (scripts/claude-hooks/cdo-slot-guard) sees a Bash command only as it
 # enters. A gate queued before a timing (`flock <lock> bash scripts/ci-steps
@@ -125,4 +127,133 @@ build_quiet_stop() {
         bash "$build_entry_slot" quiet off || echo "build_step: could not leave the quiet state after: $1" >&2
     fi
     exit 1
+}
+
+# ⟨TLS-199⟩ clear_rewrite_switches <name>: unset every rewrite switch in this
+# shell, one line each. A rewrite switch is any exported REGEN_* or REMINT_*
+# name: a test that sees one writes its expected result instead of comparing
+# (REGEN_TEMP_GOLDENS, REMINT_SPLIT_RECORDS, REMINT_POLICY_FACTS_ORACLE), so a
+# gate run under one passes on whatever the code now gives. Every verification
+# entry point (ci-steps, check-goldens, cdo-gate; scripts/disc-proof.py does the
+# same in Python) calls this before it runs a test; only an explicit
+# regeneration (`check-goldens --regen`'s one regen command, a hand-run cargo
+# test) sets one. Cleared, not refused: a leftover export still gets a correct
+# gate, and the line keeps it visible.
+#
+# A switch a file hands the tests cannot be cleared here: cargo's `[env]` sets
+# it after this shell (review r1, sol), and nextest's setup scripts can too. So
+# this REFUSES (returns 1, one line per file and reason) a Cargo config cargo
+# would read from here (`.cargo/config` and `.cargo/config.toml` in this folder
+# and each one above it, along both this path and the physical one `pwd -P`
+# gives, as cargo uses it; and CARGO_HOME's) or a `.config/nextest.toml` in
+# those folders, when it:
+#   - names a REGEN_/REMINT_ name anywhere (a plain text match: it fails
+#     closed, and a comment that names one is reworded);
+#   - has a TOML escape that can spell a letter (`\u0047`, `\U...`, `\x47`)
+#     inside a basic string ("..." or """..."""); an escaped backslash
+#     (`"C:\\Users"`), a literal string ('C:\Users', '''...''', which has no
+#     escapes) and a comment pass (toml_letter_escape below);
+#   - is a Cargo config with an `include` key or `[include]`/`[[include]]`
+#     table (it reads another file) or a `runner` key (it runs a program of
+#     its choosing around every test binary), or a nextest config with a
+#     `scripts`/`script` table or a `setup` key (a setup script can set any
+#     variable for the tests).
+# None of these is in use (reviews r2, r3).
+#
+# toml_letter_escape <file>: exit 0 when a basic string ("..." or """...""")
+# in the TOML file holds `\u`, `\U` or `\x`, the escapes that can spell a
+# letter. A character-by-character scan: outside, a `#` comment to the end of
+# the line, a basic string, a multi-line basic string, a literal '...' and a
+# multi-line literal '''...''' (no escapes in either). In a basic string a
+# backslash takes the next character with it, so `\\` and `\"` neither end
+# the string nor start an escape. A multi-line string's close takes up to two
+# more of its quote (TOML allows `"""a""""`). Exit 1 means none found; any
+# other exit (no awk, an error) makes the caller refuse.
+toml_letter_escape() {
+    awk '
+        { s = s $0 "\n" }
+        END {
+            n = length(s); st = "out"
+            for (i = 1; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (st == "out") {
+                    if (c == "#") st = "comment"
+                    else if (substr(s, i, 3) == "\"\"\"") { st = "mlbasic"; i += 2 }
+                    else if (c == "\"") st = "basic"
+                    else if (substr(s, i, 3) == "'"'''"'") { st = "mllit"; i += 2 }
+                    else if (c == "'"'"'") st = "lit"
+                } else if (st == "comment") {
+                    if (c == "\n") st = "out"
+                } else if (st == "basic" || st == "mlbasic") {
+                    if (c == "\\") {
+                        if (substr(s, i + 1, 1) ~ /[uUx]/) exit 0
+                        i++
+                    } else if (st == "basic" && (c == "\"" || c == "\n")) st = "out"
+                    else if (st == "mlbasic" && substr(s, i, 3) == "\"\"\"") {
+                        st = "out"; i += 2
+                        for (k = 0; k < 2 && substr(s, i + 1, 1) == c; k++) i++
+                    }
+                } else if (st == "lit") {
+                    if (c == "'"'"'" || c == "\n") st = "out"
+                } else if (substr(s, i, 3) == "'"'''"'") {
+                    st = "out"; i += 2
+                    for (k = 0; k < 2 && substr(s, i + 1, 1) == c; k++) i++
+                }
+            }
+            exit 1
+        }
+    ' "$1"
+}
+
+clear_rewrite_switches() {
+    local v d f r e why bad=0 home=${CARGO_HOME:-${HOME:-}/.cargo}
+    local q="[\"']?"
+    local include="^[[:space:]]*${q}include${q}[[:space:]]*="
+    local include_table="^[[:space:]]*\\[\\[?[[:space:]]*${q}include${q}[[:space:]]*\\]"
+    # A key line, a dotted key, or a key inside an inline table (`{ runner = .. }`).
+    local runner="(^([^=#]*[][:space:].[\"'])?|[{,][[:space:]]*${q})runner${q}[[:space:]]*="
+    local setup="^([^=#]*[][:space:].[\"'])?(scripts?|setup)([][:space:].=\"']|\$)"
+    local -A seen=()
+    local files=("$home/config" "$home/config.toml")
+    for d in "$PWD" "$(pwd -P)"; do
+        while :; do
+            files+=("$d/.cargo/config" "$d/.cargo/config.toml" "$d/.config/nextest.toml")
+            [ "$d" = / ] && break
+            d=$(dirname "$d")
+        done
+    done
+    for f in "${files[@]}"; do
+        [ -f "$f" ] && [ -z "${seen[$f]:-}" ] || continue
+        seen[$f]=1
+        why=()
+        grep -qE '\b(REGEN|REMINT)_' "$f" && why+=("names a rewrite switch (REGEN_*/REMINT_*), which cargo or nextest would hand the tests")
+        e=0
+        toml_letter_escape "$f" || e=$?
+        case $e in
+            0) why+=("has a TOML escape (\\u, \\U, \\x) that can spell a rewrite switch") ;;
+            1) ;;
+            *) why+=("could not scan for TOML escapes (exit $e)") ;;
+        esac
+        case "$f" in
+            */.config/nextest.toml) grep -qE "$setup" "$f" && why+=("has a setup script (scripts/setup), which can set any variable for the tests") ;;
+            *)
+                grep -qE "$include" "$f" && why+=("has an include key (it reads another file)")
+                grep -qE "$include_table" "$f" && why+=("has an include table (it reads another file)")
+                grep -qE "$runner" "$f" && why+=("has a runner key (it runs a program around every test)")
+                ;;
+        esac
+        for r in "${why[@]}"; do
+            echo "$1: refusing: $f $r" >&2
+            bad=1
+        done
+    done
+    [ "$bad" = 0 ] || return 1
+    for v in $(compgen -e); do
+        case "$v" in
+            REGEN_* | REMINT_*)
+                unset "$v"
+                echo "$1: ignoring $v (a verification run never rewrites expected results)" >&2
+                ;;
+        esac
+    done
 }

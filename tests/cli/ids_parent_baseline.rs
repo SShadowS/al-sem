@@ -32,7 +32,7 @@
 //! The record is NOT a golden: `REGEN_TEMP_GOLDENS` / `check-goldens --regen`
 //! never rewrite it, on purpose — a regen that moved a fingerprint would
 //! otherwise re-bless the very regression this test exists to catch. It is
-//! re-minted only by hand, with `IDS_PARENT_BASELINE_MINT=<commit>`, and only at
+//! re-minted only by hand, with `REMINT_IDS_PARENT_BASELINE=<commit>`, and only at
 //! a commit whose fingerprints are known good.
 //!
 //! Re-minted 2026-11-12 (ENG-22) for one licensed move: d50 changed meaning
@@ -122,7 +122,9 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 const VERSION: &str = "ids-parent-baseline-v1";
-const MINT_ENV: &str = "IDS_PARENT_BASELINE_MINT";
+// ⟨TLS-199⟩ A rewrite switch, so named `REMINT_*`: every gate clears it (it was
+// `IDS_PARENT_BASELINE_MINT`, which a gate passed through: the record re-minted, green).
+const MINT_ENV: &str = "REMINT_IDS_PARENT_BASELINE";
 
 /// ⟨TLS-169, ENG-154⟩ The fixtures whose recorded baseline stays in schema 1 (the file
 /// an alsem before TLS-106 wrote: fingerprints only). Until ENG-154 they proved that a
@@ -458,7 +460,7 @@ fn read_record() -> Record {
     .unwrap_or_else(|e| panic!("{} is not a record: {e}", path.display()))
 }
 
-/// Mint (only with `IDS_PARENT_BASELINE_MINT=<commit>`) or compare.
+/// Mint (only with `REMINT_IDS_PARENT_BASELINE=<commit>`) or compare.
 /// Both tests analyze every fixture in parallel. Their `par_iter` runs on the
 /// big-stack pool, as every engine call site that lowers AL source does
 /// (`al_sem::big_stack`): on rayon's default worker stack the lowerer
