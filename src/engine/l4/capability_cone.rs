@@ -8320,24 +8320,34 @@ codeunit 50111 "Cell Calls"
         assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     }
 
+    /// The marker of [`snapshot_base_prints_no_capped_line_child`]; only that
+    /// `#[ignore]`d child reads it (TLS-243: an exported marker skips nothing).
+    const CHILD: &str = "AL_SEM_SNAPSHOT_BASE_PRINT_CHILD";
+
+    /// The child half of [`snapshot_base_prints_no_capped_line`].
+    #[test]
+    #[ignore = "run by snapshot_base_prints_no_capped_line as a child"]
+    fn snapshot_base_prints_no_capped_line_child() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let m = model(CAP_SRC);
+        let base = with_roles_iteration_cap(1, || build_r3a3_source_only_base(&m));
+        assert!(
+            !base.ws_routines.is_empty(),
+            "precondition: a base was built"
+        );
+    }
+
     /// A3.3 (ii): the snapshot base prints no non-convergence line. A child
-    /// copy of this test binary builds the base on [`CAP_SRC`] under a forced
+    /// copy of this test binary ([`snapshot_base_prints_no_capped_line_child`])
+    /// builds the base on [`CAP_SRC`] under a forced
     /// cap with `--nocapture` (the pattern of `summary_runner`'s
     /// `build_l4_prints_the_capped_line_once`); its stderr must hold zero
     /// `warning: summarize:` lines.
     #[test]
     fn snapshot_base_prints_no_capped_line() {
-        const CHILD: &str = "AL_SEM_SNAPSHOT_BASE_PRINT_CHILD";
-        const NAME: &str = "engine::l4::capability_cone::callsite_local_scan_tests::snapshot_base_prints_no_capped_line";
-        if std::env::var_os(CHILD).is_some() {
-            let m = model(CAP_SRC);
-            let base = with_roles_iteration_cap(1, || build_r3a3_source_only_base(&m));
-            assert!(
-                !base.ws_routines.is_empty(),
-                "precondition: a base was built"
-            );
-            return;
-        }
+        const NAME: &str = "engine::l4::capability_cone::callsite_local_scan_tests::snapshot_base_prints_no_capped_line_child";
         // Precondition: under the same cap, the L4 solve on CAP_SRC does cap
         // (non-empty diagnostics, a `fixpoint-capped` member), so a base that
         // ran the solve and printed its warnings would print a line here.
@@ -8368,7 +8378,13 @@ codeunit 50111 "Cell Calls"
             "precondition: the cap renders a `warning: summarize:` line"
         );
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .args([
+                "--ignored",
+                "--exact",
+                NAME,
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env(CHILD, "1")
             .output()
             .unwrap();

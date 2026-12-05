@@ -270,6 +270,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stamp; a failed build in a stamped folder leaves no stamp. Existing tests read the new
   key.
 
+### Fixed (TLS-243: no environment variable narrows which goldens a differential test compares)
+
+- **What was wrong.** The four differential tests in `tests/differential.rs` read a fixture selector:
+  `R1A_L2_SET`, `R2A_L3_SET`, `R2C_L3EG_SET` and `R2D_L3COV_SET` (default `full`). Set to `small`, a test
+  compared two or three fixtures instead of the whole corpus, and the event-graph and coverage tests also
+  skipped their inclusion rule and their fail-on-zero matrix checks. No gate cleared them, so with one
+  exported, `ci-steps`, `check-goldens` and the pre-commit hook passed on a sample.
+- **Fix.** The selectors are deleted: each test always compares every golden of its family. Nothing used
+  them (no script, CI workflow or current doc; they were a development aid from the June 2026 R1a-R2d
+  arc). TLS-199's tripwire (`regen_atomic_writes::every_env_read_is_a_switch_or_classified`) loses its
+  "select which fixtures are compared" group, so a read of any of the four names, or of a new selector,
+  fails the task gate as an unclassified environment read.
+- **Three child markers narrowed their own test, split.** `build_l4_prints_the_capped_line_once`
+  (`AL_SEM_BUILD_L4_PRINT_CHILD`) and `snapshot_base_prints_no_capped_line`
+  (`AL_SEM_SNAPSHOT_BASE_PRINT_CHILD`) ran their child half at the top of the same test function and
+  returned: with the marker exported, a gate ran only the child half and skipped the real assertion
+  (the child's stderr holds the capped line once / no `warning: summarize:` line).
+  `scratch_git_ignores_a_hooks_repository_variables` (`AL_SEM_GIT_ENV_ISOLATION_CHILD`) returned early
+  the same way. Each child half is now its own `#[ignore]`d test (`..._child`, and the existing
+  `child_builds_its_own_repository`) that returns unless the marker is set; the parent starts it with
+  `--ignored --exact` and never reads the marker, as `seam.rs`'s `batch_child_mode` already did.
+- **`CDO_ANON_KEY` skipped two anonymization tests.** In `src/program/resolve/anon.rs`,
+  `anon_key_falls_back_to_fixed_salt_when_env_var_unset` asserted only when the variable was unset, and
+  `fixed_salt_pins_known_id_for_known_input` returned early when it was set. `anon_key()` now reads the
+  variable once and passes it to a pure `key_for(Option<&str>)`, and `anon()` hashes through
+  `anon_with_key`; the two tests call `key_for(None)` and always assert. The key and the anonymized output
+  are unchanged, set or unset: `ANON_SALT` when the variable is unset or empty, its bytes otherwise.
+- **Checked:** every other environment variable the Rust code reads (the tripwire's `NOT_SWITCHES`) and
+  the gate scripts' own settings. Apart from the ones above, none narrows what a test compares while
+  still passing: the rest are
+  build facts, host paths, product settings, test seams (which `scripts/land` refuses), child markers
+  read only by a child test that returns unless the marker is set, diagnostic output, or inputs of
+  hand-run tests that skip when unset.
+
 ### Fixed (TLS-199: no verification gate runs a test that can rewrite its own expected result)
 
 - **What was wrong.** A rewrite switch is an environment variable that makes a test write its expected

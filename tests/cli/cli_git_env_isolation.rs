@@ -15,7 +15,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Set only in the child process the parent starts.
+/// Set only in the child process the parent starts; only the `#[ignore]`d
+/// child test reads it (TLS-243: an exported flag skips nothing).
 const CHILD_FLAG: &str = "AL_SEM_GIT_ENV_ISOLATION_CHILD";
 const CHILD_TEST: &str = "cli_git_env_isolation::child_builds_its_own_repository";
 
@@ -56,6 +57,7 @@ fn sentinel_state(dir: &Path) -> SentinelState {
 /// (`workspace_git_info`), in a folder of the child's own. A no-op unless the
 /// parent started it.
 #[test]
+#[ignore = "run by scratch_git_ignores_a_hooks_repository_variables as a child"]
 fn child_builds_its_own_repository() {
     if std::env::var_os(CHILD_FLAG).is_none() {
         return;
@@ -92,9 +94,6 @@ fn child_builds_its_own_repository() {
 
 #[test]
 fn scratch_git_ignores_a_hooks_repository_variables() {
-    if std::env::var_os(CHILD_FLAG).is_some() {
-        return;
-    }
     let s = tempfile::tempdir().unwrap();
     let sentinel: PathBuf = s.path().to_path_buf();
     write(&sentinel, "keep.txt", "the committer's work\n");
@@ -105,7 +104,13 @@ fn scratch_git_ignores_a_hooks_repository_variables() {
 
     let git_dir = sentinel.join(".git");
     let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
+        .args([
+            "--ignored",
+            "--exact",
+            CHILD_TEST,
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(CHILD_FLAG, "1")
         .env("GIT_DIR", &git_dir)
         .env("GIT_INDEX_FILE", git_dir.join("index"))

@@ -184,6 +184,9 @@ fn regen_paths_write_only_through_write_golden() {
 /// with `env!` at build time, never a switch. A rewrite switch (a variable that makes a test write its expected
 /// result) must be named `REGEN_*` or `REMINT_*`, the prefixes every gate clears
 /// (`scripts/build-entry` `clear_rewrite_switches`), and be read at run time.
+/// ⟨TLS-243⟩ A selector that narrows which expected results a test compares
+/// (the removed `R2A_L3_SET=small`) belongs in no group: a gate run under it
+/// passes on a sample. Delete it; the test compares everything.
 const NOT_SWITCHES: &[(&[&str], &str)] = &[
     (
         &[
@@ -217,10 +220,6 @@ const NOT_SWITCHES: &[(&[&str], &str)] = &[
             "CDO_ANON_KEY",
         ],
         "the real workspace a test reads, whether its absence fails, and its anonymization key",
-    ),
-    (
-        &["R1A_L2_SET", "R2A_L3_SET", "R2C_L3EG_SET", "R2D_L3COV_SET"],
-        "select which fixtures are compared and write nothing (narrowing a gate: TLS-243)",
     ),
     (
         &[
@@ -273,7 +272,9 @@ const NOT_SWITCHES: &[(&[&str], &str)] = &[
             "TLS135_LEAK_OUT",
             "TLS178_TEARDOWN_OUT",
         ],
-        "a test's own child-process marker, or the temp file its child reports into",
+        "a test's own child-process marker, or the temp file its child reports into; read only \
+         by the child test (usually #[ignore]d), which returns unless it is set, never by the \
+         parent, so an exported marker skips no assertion (TLS-243)",
     ),
     (
         &[
@@ -371,8 +372,9 @@ const NON_LITERAL_READS: &[NonLiteral] = &[
     (
         "src/program/resolve/anon.rs",
         "env::var(ANON_KEY_ENV)",
-        3,
-        "CDO_ANON_KEY: the anonymization key",
+        1,
+        "CDO_ANON_KEY: the anonymization key, read once by anon_key(); its tests call the pure \
+         key_for(None) and read no environment (TLS-243)",
     ),
     (
         "tests/cli/ids_parent_baseline.rs",
