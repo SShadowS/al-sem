@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""scripts/prune-worktrees: remove finished worktrees, or reclaim a landed one's target/ (TLS-229).
+
+    prune-worktrees [--apply] [--repo DIR] [--coord DIR] [--protect DIR]...
+    prune-worktrees --reclaim-targets [--apply] [--repo DIR] [--protect DIR]... <branch>...
+
+Both modes are a DRY RUN unless given --apply: they print what they would do and
+the space it would free, and change nothing.
+
+Prune (the default) looks at every worktree of the repository and removes one
+(`git worktree remove`; a submodule-era tree, which git refuses to remove, is
+`rm -rf` + `git worktree prune`, CLAUDE.md) only when ALL of these hold, checked
+in this order (the first that fails skips it, with the reason):
+  1. it is not protected: the main checkout, the land gate worktree
+     (LAND_WORKTREE, default /work/alsem-wt/orchestrator-gate, as scripts/land
+     reads it), anything under /work/bench, or a --protect folder;
+  2. it is a plain worktree: not bare, locked or prunable, its folder exists;
+  3. it is on a branch (not detached), and not on master or landing/*;
+  4. the branch names its coord task(s): `<lane>/tls-229-...` -> TLS-229,
+     `alsem/eng-154-...` -> ENG-154, `tools/tls-178-186-...` -> TLS-178 and
+     TLS-186 (prefixes tls, eng, grm, doc); each task has a folder under --coord
+     (default /coord/tasks). Any other name is unclear: skipped;
+  5. every such task is accepted or dropped (its accepted.json or dropped.json);
+  6. the worktree's HEAD is merged into origin/master (master when the repo has
+     no origin/master; the header says which);
+  7. it has no uncommitted change (`git status --porcelain`, untracked included);
+  8. no live process is inside it: no process has its cwd, root, executable,
+     an open file or a mapped file under it (/proc; this process aside).
+With --apply, 7 and 8 are checked again right before each removal. Branches are
+never deleted.
+
+Reclaim (--reclaim-targets, scripts/land runs it with --apply after a successful
+--push) deletes only `<worktree>/target` (build output, never source) of each
+worktree on one of the branches given, when checks 1, 2, 6 and 8 hold.
+
+Exit: 0 done (or a clean dry run); 1 a removal or deletion failed; 2 usage.
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+DEFAULT_GATE = "/work/alsem-wt/orchestrator-gate"
+ALWAYS_PROTECTED = ("/work/bench",)
+TASK_BRANCH = re.compile(r"^[^/]+/(tls|eng|grm|doc)((?:-\d+)+)(?:-|$)")
+
+
+def git(repo, *args, check=True):
+    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} in {repo}: {p.stderr.strip()}")
+    return p
+
+
+def worktrees(repo):
+    """`git worktree list --porcelain` as dicts; the first is the main checkout."""
+    out, cur = [], None
+    for line in git(repo, "worktree", "list", "--porcelain").stdout.splitlines():
+        if line.startswith("worktree "):
+            # Resolved, as /proc and --protect paths are.
+            cur = {"path": os.path.realpath(line[len("worktree "):])}
+            out.append(cur)
+        elif cur is not None and line:
+            key, _, val = line.partition(" ")
+            cur[key] = val
+    return out
+
+
+def task_ids(branch):
+    m = TASK_BRANCH.match(branch)
+    if not m:
+        return None
+    return [f"{m.group(1).upper()}-{n}" for n in m.group(2).split("-")[1:]]
+
+
+def task_state(coord, tid):
+    d = Path(coord) / tid
+    if not d.is_dir():
+        return None
+    for state in ("accepted", "dropped"):
+        if (d / f"{state}.json").exists():
+            return state
+    return "open"
+
+
+def inside(path, root):
+    return path == root or path.startswith(root + "/")
+
+
+def live_paths():
+    """Every path a live process holds (cwd, root, exe, open and mapped files),
+    and the pids whose /proc could not be read."""
+    paths, unreadable = set(), []
+    me = os.getpid()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == me:
+            continue
+        base = f"/proc/{pid}"
+        try:
+            got = [os.readlink(f"{base}/{k}") for k in ("cwd", "root")]
+        except FileNotFoundError:
+            continue  # ended meanwhile
+        except PermissionError:
+            unreadable.append(pid)
+            continue
+        for k in ("exe",):
+            try:
+                got.append(os.readlink(f"{base}/{k}"))
+            except OSError:
+                pass
+        try:
+            for fd in os.listdir(f"{base}/fd"):
+                try:
+                    got.append(os.readlink(f"{base}/fd/{fd}"))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        try:
+            with open(f"{base}/maps") as f:
+                for line in f:
+                    parts = line.split(None, 5)
+                    if len(parts) == 6 and parts[5].startswith("/"):
+                        got.append(parts[5].rstrip("\n"))
+        except OSError:
+            pass
+        # A deleted file reads "<path> (deleted)": it was still under that folder.
+        paths.update(p.removesuffix(" (deleted)") for p in got)
+    return paths, unreadable
+
+
+def live_in(root, paths):
+    return any(inside(p, root) for p in paths)
+
+
+def size_kb(path):
+    p = subprocess.run(["du", "-sk", path], capture_output=True, text=True)
+    try:
+        return int(p.stdout.split()[0])
+    except (IndexError, ValueError):
+        return 0
+
+
+def human(kb):
+    return f"{kb / 1048576:.1f} GiB" if kb >= 1048576 else f"{kb / 1024:.0f} MiB"
+
+
+def merged(repo, head, ref):
+    return git(repo, "merge-base", "--is-ancestor", head, ref, check=False).returncode == 0
+
+
+def dirty(path):
+    p = git(path, "status", "--porcelain", "--untracked-files=normal", check=False)
+    return p.returncode != 0 or p.stdout.strip() != ""
+
+
+def protected_reason(wt, main, protect):
+    path = wt["path"]
+    if path == main:
+        return "the main checkout"
+    for root in protect:
+        if inside(path, root):
+            return f"protected ({root})"
+    return None
+
+
+def plain_reason(wt):
+    for key in ("bare", "locked", "prunable"):
+        if key in wt:
+            return f"{key} worktree"
+    if not os.path.isdir(wt["path"]):
+        return "its folder is gone"
+    return None
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="scripts/prune-worktrees", add_help=True)
+    ap.add_argument("--apply", action="store_true", help="act; without it, a dry run")
+    ap.add_argument("--repo", default=".")
+    ap.add_argument("--coord", default="/coord/tasks")
+    ap.add_argument("--protect", action="append", default=[])
+    ap.add_argument("--reclaim-targets", action="store_true")
+    ap.add_argument("branches", nargs="*")
+    a = ap.parse_args(argv)
+    if a.reclaim_targets != bool(a.branches):
+        ap.error("--reclaim-targets takes one or more branches; prune takes none")
+
+    repo = git(a.repo, "rev-parse", "--show-toplevel").stdout.strip()
+    wts = worktrees(repo)
+    main_wt = wts[0]["path"]
+    gate = os.environ.get("LAND_WORKTREE") or DEFAULT_GATE
+    protect = [os.path.realpath(p).rstrip("/") for p in (*ALWAYS_PROTECTED, gate, *a.protect)]
+    ref = "origin/master" if git(repo, "rev-parse", "-q", "--verify", "refs/remotes/origin/master",
+                                 check=False).returncode == 0 else "master"
+    paths, unreadable = live_paths()
+    verb = "would" if not a.apply else "will"
+    mode = "reclaim target/" if a.reclaim_targets else "prune worktrees"
+    print(f"prune-worktrees: {mode}{'' if a.apply else ' (DRY RUN: nothing is changed; --apply acts)'}")
+    print(f"prune-worktrees: merged into: {ref}; never touches: {main_wt} (main), {', '.join(protect)}")
+    if unreadable:
+        print(f"prune-worktrees: warning: cannot read /proc of pids {' '.join(unreadable)}: "
+              "a process there is not seen")
+
+    todo, skipped = [], 0
+    for wt in wts:
+        path = wt["path"]
+        branch = wt.get("branch", "").removeprefix("refs/heads/")
+        if a.reclaim_targets:
+            if branch not in a.branches:
+                continue
+            target = os.path.join(path, "target")
+            why = protected_reason(wt, main_wt, protect) or plain_reason(wt)
+            if not why and not merged(repo, wt["HEAD"], ref):
+                why = f"not merged into {ref}"
+            if not why and live_in(path, paths):
+                why = "a live process is inside"
+            if not why and not os.path.lexists(target):
+                why = "no target/"
+        else:
+            why = protected_reason(wt, main_wt, protect) or plain_reason(wt)
+            if not why:
+                if not branch:
+                    why = "detached HEAD: no branch to map to a task"
+                elif branch == "master" or branch.startswith("landing/"):
+                    why = f"on {branch}"
+            ids = None
+            if not why:
+                ids = task_ids(branch)
+                if not ids:
+                    why = f"no coord task id in branch {branch}"
+            if not why:
+                states = {t: task_state(a.coord, t) for t in ids}
+                missing = [t for t, s in states.items() if s is None]
+                open_ = [f"{t} {s}" for t, s in states.items() if s not in (None, "accepted", "dropped")]
+                if missing:
+                    why = f"no coord task {', '.join(missing)} (branch {branch})"
+                elif open_:
+                    why = f"task not accepted or dropped: {', '.join(open_)}"
+            if not why and not merged(repo, wt["HEAD"], ref):
+                why = f"{branch} not merged into {ref}"
+            if not why and dirty(path):
+                why = "uncommitted changes"
+            if not why and live_in(path, paths):
+                why = "a live process is inside"
+            target = path
+        if why:
+            skipped += 1
+            print(f"skip    {path}: {why}")
+            continue
+        kb = size_kb(target)
+        todo.append((wt, target, kb))
+        print(f"{'reclaim' if a.reclaim_targets else 'remove '} {target} ({branch}): {human(kb)}")
+
+    total = sum(kb for _, _, kb in todo)
+    print(f"prune-worktrees: {len(todo)} {verb} be {'reclaimed' if a.reclaim_targets else 'removed'}, "
+          f"{human(total)}; {skipped} skipped")
+    if not a.apply:
+        return 0
+
+    failed = 0
+    for wt, target, kb in todo:
+        path = wt["path"]
+        # Re-checked now: a process or an edit may have arrived since the listing.
+        paths, _ = live_paths()
+        if live_in(path, paths):
+            print(f"skip    {path}: a live process is inside (re-check)")
+            continue
+        if not a.reclaim_targets and dirty(path):
+            print(f"skip    {path}: uncommitted changes (re-check)")
+            continue
+        try:
+            if a.reclaim_targets:
+                if os.path.islink(target):
+                    os.unlink(target)
+                else:
+                    shutil.rmtree(target)
+            else:
+                p = git(repo, "worktree", "remove", path, check=False)
+                if p.returncode != 0:
+                    if "submodule" not in p.stderr:
+                        raise RuntimeError(p.stderr.strip())
+                    # Submodule-era tree (CLAUDE.md): checked clean and merged above.
+                    shutil.rmtree(path)
+                    git(repo, "worktree", "prune")
+            print(f"done    {target}: {human(kb)} freed")
+        except (OSError, RuntimeError) as e:
+            failed += 1
+            print(f"FAILED  {target}: {e}", file=sys.stderr)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1037,6 +1037,77 @@ fn land_pushes_only_the_tree_its_gates_saw() {
     assert!(text.contains("landing branch: landing/foo-2"), "{text}");
 }
 
+/// ⟨TLS-229⟩ Only after a successful `--push`, land deletes the target/ of the
+/// landed branch's worktree (scripts/prune-worktrees --reclaim-targets), never
+/// its sources. A gated run without --push keeps it, and so does a push whose
+/// merge-and-push failed after it merged; a reclaim that fails (a target/ it
+/// cannot delete) is a warning, and the landing still passes.
+///
+/// Proofs: /work/.al-sem/tools-notes/tls229/proofs.md.
+#[test]
+fn land_push_reclaims_the_landed_worktrees_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repo();
+    let add_wt = |name: &str, branch: &str| {
+        let wt = r.root.join(name);
+        git::run(
+            &r.main,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), branch],
+        );
+        std::fs::create_dir_all(wt.join("target/debug")).unwrap();
+        std::fs::write(wt.join("target/debug/big"), "x").unwrap();
+        wt
+    };
+    let wt58 = add_wt("wt58", "tools/tls-58-x");
+    // merge-and-push's stub lands the branch on master, as the real one does.
+    let ff = [("STUB_MERGE_AND_PUSH_HOOK", "git merge -q --ff-only \"$1\"")];
+
+    let (code, text) = r.land(&["tools/tls-58-x"], &ff);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        wt58.join("target/debug/big").exists(),
+        "no --push, no reclaim: {text}"
+    );
+    // merge-and-push merged, then failed (its task gate, its push): no reclaim.
+    let (code, text) = r.land(
+        &["--push", "tools/tls-58-x"],
+        &[ff[0], ("STUB_MERGE_AND_PUSH_RC", "1")],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAIL at push"), "{text}");
+    assert!(
+        wt58.join("target/debug/big").exists(),
+        "a failed push, no reclaim: {text}"
+    );
+
+    let wt59 = add_wt("wt59", "tools/tls-59-x");
+    let (code, text) = r.land(&["--push", "tools/tls-59-x"], &ff);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("land: reclaim: prune-worktrees: 1 will be reclaimed"),
+        "{text}"
+    );
+    assert!(!wt59.join("target").exists(), "{text}");
+    assert!(wt59.join("f59.txt").exists(), "sources kept");
+
+    r.branch("tools/tls-61-y", &[("f61.txt", b"61")]);
+    let wt61 = add_wt("wt61", "tools/tls-61-y");
+    let locked = wt61.join("target/debug");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (code, text) = r.land(&["--push", "tools/tls-61-y"], &ff);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        code,
+        Some(0),
+        "a failed reclaim never fails the landing: {text}"
+    );
+    assert!(
+        text.contains("land: warning: reclaiming the landed worktrees' target/ failed"),
+        "{text}"
+    );
+    assert!(text.contains("landed on master"), "{text}");
+}
+
 /// TLS-60: land holds the CDO slot from its start to its end. While its ci
 /// runs, another session sees the slot held by land and the cdo-slot-guard hook
 /// refuses that session's `scripts/cdo-gate` (TLS-89: land's hold is untimed,

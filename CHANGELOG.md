@@ -117,6 +117,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   script test no longer edits `tests/cli/main.rs`, which `scripts/land` asks an
   `output` pre-submit record for.
 
+### Added (TLS-229: land reclaims a landed worktree's target/; scripts/prune-worktrees)
+
+- **Why.** On 2026-12-03 the 89 worktrees under /work/alsem-wt held 441 GB of `target/`, and server1 was
+  short of disk. `scripts/sweep-builds` only deletes artifacts unused for 7 days.
+- **`scripts/prune-worktrees`** (new, python3). A dry run unless given `--apply`; it prints each worktree's
+  verdict, the space each removal frees, and the total.
+  - Default mode removes a worktree (`git worktree remove`; a submodule-era tree that git refuses: `rm -rf`
+    plus `git worktree prune`) only when every check passes, in this order: not protected (the main checkout,
+    the land gate worktree `LAND_WORKTREE`, `/work/bench`, any `--protect`); a plain worktree (not locked,
+    prunable or gone); on a branch other than master or `landing/*`; the branch names its coord task(s)
+    (`tools/tls-229-...` -> TLS-229, `alsem/eng-154-...` -> ENG-154, `tools/tls-178-186-...` -> both), each
+    with a folder under `--coord` (default `/coord/tasks`); each task accepted or dropped; HEAD merged into
+    `origin/master` (`master` with no remote ref; the header says which); no uncommitted change; no live
+    process inside (cwd, root, executable, open or mapped file, read from `/proc`). With `--apply` the last
+    two are checked again right before each removal. Branches are never deleted.
+  - `--reclaim-targets <branch>...` deletes only `<worktree>/target` of the worktrees on those branches, when
+    the worktree is not protected, is merged, and has no live process inside.
+- **`scripts/land`**: after a successful `--push` it runs `prune-worktrees --apply --reclaim-targets` on the
+  landed branches (log `reclaim.log`, a summary line on the terminal). A failure there is a warning; the
+  landing still passes.
+- **Tests**: `tests/tooling/prune_worktrees.rs` (new) on throwaway repos
+  and a fake coord folder, never the real /work/alsem-wt; `land_script::land_push_reclaims_the_landed_worktrees_target`.
+  One discrimination proof per guard, listed in `/work/.al-sem/tools-notes/tls229/proofs.md`.
+
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 
 - **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no
