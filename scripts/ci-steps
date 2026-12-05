@@ -20,9 +20,10 @@
 # missing `parser.c`.
 #
 # Usage: scripts/ci-steps <step>
-#   fmt | clippy | clippy-dev | gen-syntax | locale | test | build | perf-bounds | gate-env | gate-inert
+#   fmt | clippy | clippy-dev | clippy-dev-all | gen-syntax | locale | test | build | perf-bounds | gate-env | gate-inert
 #   task   — the per-task gate: fmt, clippy-dev, gen-syntax, locale, gate-env, gate-inert, test
-#   task-affected — `task` with only the tests the changed paths can reach (inner loop)
+#   task-affected — `task` with only the tests the changed paths can reach (inner loop),
+#                   and only clippy-dev's all-features pass (clippy-dev-all)
 #   all    — the same steps as CI (ci.yml); with scripts/cdo-gate it is the branch gate
 #
 # Exit 66 (TLS-190) is VOID, not a pass and not a fail: a host suspend overlapped
@@ -124,9 +125,16 @@ run_clippy() {
 # the exact release bar. The same passes as `run_clippy`: all features, then the
 # shipped feature sets (`clippy_shipped`, TLS-234).
 run_clippy_dev() {
-    require_grammar || return 1
-    CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false cargo clippy "${LINT_PKGS[@]}" --all-targets --all-features -- -D warnings || return 1
+    run_clippy_dev_all || return 1
     CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false clippy_shipped
+}
+
+# The all-features pass alone: `task-affected`'s lint (the inner loop). The shipped
+# feature sets cost ~36 s more after a src edit at -j2 (TLS-234), so only `task` and
+# `all` pay them.
+run_clippy_dev_all() {
+    require_grammar || return 1
+    CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false cargo clippy "${LINT_PKGS[@]}" --all-targets --all-features -- -D warnings
 }
 
 # NOTE: cannot run from a git worktree with no grammar checkout — the grammar
@@ -703,6 +711,7 @@ case "$step" in
     fmt)         run_fmt ;;
     clippy)      run_clippy ;;
     clippy-dev)  run_clippy_dev ;;
+    clippy-dev-all) run_clippy_dev_all ;;
     gen-syntax)  run_gen_syntax ;;
     locale)      run_locale ;;
     test)        run_test ;;
@@ -725,7 +734,7 @@ case "$step" in
     # change can reach. The whole suite still runs in `task` and `all`.
     task-affected)
         rc=0
-        for s in fmt clippy-dev gen-syntax locale gate-env gate-inert task-affected-tests; do
+        for s in fmt clippy-dev-all gen-syntax locale gate-env gate-inert task-affected-tests; do
             echo "=== ci-steps: $s ==="
             if ! build_step "$0" "$s"; then
                 echo "ci-steps: FAILED at '$s'" >&2
@@ -831,7 +840,7 @@ case "$step" in
         exit "$rc"
         ;;
     *)
-        echo "usage: scripts/ci-steps <fmt|clippy|clippy-dev|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|all>" >&2
+        echo "usage: scripts/ci-steps <fmt|clippy|clippy-dev|clippy-dev-all|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|all>" >&2
         exit 2
         ;;
 esac

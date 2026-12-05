@@ -16,11 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The fix.** After the all-features pass, `scripts/ci-steps clippy` (CI's lint bar; ci.yml
   runs it) lints each shipped feature set with `-D warnings`:
   - `-p al-sem -p al-syntax --lib --bins` with the default features (`al-call-hierarchy`,
-    `aldump`). `al-syntax` is shipped code that was never linted as its own package.
+    `aldump`). `-p al-syntax` names the grammar crate, which this already linted as a
+    workspace member (see Time).
   - `-p al-sem --no-default-features --lib --bin alsem`: the shipped `alsem` is built with no
     telemetry (build-and-deploy.yml, release.yml).
 - The task gate's dev lint (`ci-steps clippy-dev`) runs the same passes in the dev profile,
-  debug assertions off as before, so a lane finds such dead code before landing.
+  debug assertions off as before, so a lane finds such dead code before landing. After a
+  one-line source edit (warm, 2 jobs) the dev lint took 64-70 s: the all-features pass 34 s, the
+  two shipped passes 36 s more. The first run in a new worktree costs more (136 s cold, below),
+  since the no-telemetry set builds its own dependencies once (accepted: a dead-code
+  lint found only by the landing's CI costs a whole landing cycle). The inner loop
+  (`ci-steps task-affected`) keeps only the all-features pass, the new step `clippy-dev-all`.
 - **Limit.** Linux only: code gated to Windows or macOS is not linted (TLS-240).
 - **Time** (server1, 2 build jobs, 2026-12-05, fresh worktree with no release output). The
   all-features pass alone took 131 s. The default-features pass after it took 34 s more: it
