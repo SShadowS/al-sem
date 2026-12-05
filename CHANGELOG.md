@@ -9,19 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (TLS-234: the lint checks the shipped build too)
 
-- `scripts/ci-steps clippy` (CI's lint bar; ci.yml runs it) adds a second pass,
-  `cargo clippy -p al-sem --release --lib --bins -- -D warnings`, with the default features. The
-  first pass's `--all-features` turns on `engine-test-hooks`, so code that only a test hook
-  calls counted as used, and dead code in the shipped build passed the lint. Only a plain
-  build warned about it (ENG-425's unused method). The task gate's dev lint is unchanged.
-- **Time** (server1, 2 build jobs, 2026-12-05, fresh worktree with no release output). The old
-  pass alone took 131 s. The new pass after it took 34 s more: it shares the old pass's checked
-  dependencies and rechecks only al-sem with the default features. With both passes cached,
-  `ci-steps clippy` took 0.4 s. So the pass stays in `clippy` and does not move to `all` only.
+- **What was wrong.** The lint ran only with `--all-features`. That turns on `engine-test-hooks`
+  and `telemetry`, so code that only a test hook (or only telemetry code) calls counted as used,
+  and dead code in a shipped build passed the lint. Only a plain build warned about it
+  (ENG-425's unused method).
+- **The fix.** After the all-features pass, `scripts/ci-steps clippy` (CI's lint bar; ci.yml
+  runs it) lints each shipped feature set with `-D warnings`:
+  - `-p al-sem -p al-syntax --lib --bins` with the default features (`al-call-hierarchy`,
+    `aldump`). `al-syntax` is shipped code that was never linted as its own package.
+  - `-p al-sem --no-default-features --lib --bin alsem`: the shipped `alsem` is built with no
+    telemetry (build-and-deploy.yml, release.yml).
+- The task gate's dev lint (`ci-steps clippy-dev`) runs the same passes in the dev profile,
+  debug assertions off as before, so a lane finds such dead code before landing.
+- **Limit.** Linux only: code gated to Windows or macOS is not linted (TLS-240).
+- **Time** (server1, 2 build jobs, 2026-12-05, fresh worktree with no release output). The
+  all-features pass alone took 131 s. The default-features pass after it took 34 s more: it
+  shares the checked dependencies and rechecks only al-sem. With both cached, `ci-steps clippy`
+  took 0.4 s. Adding `-p al-syntax` then rechecked nothing (0.2 s): cargo clippy already lints
+  every workspace member it checks, so the `-p` only states it. The no-default-features pass
+  took 50 s cold. The dev lint with its new passes took 136 s cold (the shipped passes 48 s and
+  87 s; the all-features pass was warm) and 0.6 s warm. The first `ci-steps clippy` after the
+  edit took 73 s (al-sem rechecked once), and 0.6 s warm.
 - **Red proof.** A private `fn tls234_probe() {}` in `src/engine/host/child.rs` had only one
-  caller, under `#[cfg(any(feature = "engine-test-hooks", debug_assertions))]`. The old pass
-  passed. The new pass failed: "error: function `tls234_probe` is never used" at
-  `child.rs:985`. After the probe was removed, the new pass passed again.
+  caller, under `#[cfg(any(feature = "engine-test-hooks", debug_assertions))]`. The
+  all-features pass passed. The default-features pass failed: "error: function `tls234_probe`
+  is never used" at `child.rs:985`. After the probe was removed, it passed again.
+  A second probe in `src/dependencies.rs` had its one caller inside a `#[cfg(feature =
+  "telemetry")]` block. The default-features pass passed. The no-default-features pass failed:
+  "error: function `tls234_probe` is never used" at `dependencies.rs:979`. After the probe was
+  removed, it passed again.
 
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 

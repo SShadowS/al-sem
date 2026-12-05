@@ -94,13 +94,22 @@ run_gate_env() { "$(dirname "$0")/gate-env"; }
 # task-affected, cdo-gate's product_paths and land's pre-submit check skip them.
 run_gate_inert() { "$(dirname "$0")/gate-inert"; }
 
-# ⟨TLS-234⟩ Two passes. `--all-features` turns on `engine-test-hooks`, so code only
-# a test hook calls looks used and dead code in the SHIPPED build (default features)
-# slips through; the second pass lints the library and binaries as shipped.
+# ⟨TLS-234⟩ The shipped feature sets, after the `--all-features` pass. That pass turns
+# on `engine-test-hooks` (and `telemetry`), so code only a test hook (or only telemetry
+# code) calls looks used, and dead code in a SHIPPED build slips through. Shipped are:
+# the default features (`al-call-hierarchy`, `aldump`; `al-syntax` linted as its own
+# package too), and `alsem` with `--no-default-features` (build-and-deploy.yml,
+# release.yml: no telemetry). Linux only: Windows/macOS-gated code is TLS-240.
+# "$@" is the profile: `--release` here, nothing for the dev lint.
+clippy_shipped() {
+    cargo clippy -p al-sem -p al-syntax "$@" --lib --bins -- -D warnings || return 1
+    cargo clippy -p al-sem "$@" --no-default-features --lib --bin alsem -- -D warnings
+}
+
 run_clippy() {
     require_grammar || return 1
     cargo clippy "${LINT_PKGS[@]}" --release --all-targets --all-features -- -D warnings || return 1
-    cargo clippy -p al-sem --release --lib --bins -- -D warnings
+    clippy_shipped --release
 }
 
 # The task-gate lint: the SAME lints and `-D warnings` as `run_clippy`, but in
@@ -112,10 +121,12 @@ run_clippy() {
 # sees. With them on, code that only a `#[cfg(debug_assertions)]` test uses looks
 # used here and "never used" in CI: that exact lint broke CI on 2026-10-04 right
 # after a green task gate. `all` — the branch gate and what CI runs — still keeps
-# the exact release bar.
+# the exact release bar. The same passes as `run_clippy`: all features, then the
+# shipped feature sets (`clippy_shipped`, TLS-234).
 run_clippy_dev() {
     require_grammar || return 1
-    CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false cargo clippy "${LINT_PKGS[@]}" --all-targets --all-features -- -D warnings
+    CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false cargo clippy "${LINT_PKGS[@]}" --all-targets --all-features -- -D warnings || return 1
+    CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false clippy_shipped
 }
 
 # NOTE: cannot run from a git worktree with no grammar checkout — the grammar
