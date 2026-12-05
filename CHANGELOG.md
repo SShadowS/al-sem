@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-234: the lint checks the shipped build too)
+
+- **What was wrong.** The lint ran only with `--all-features`. That turns on `engine-test-hooks`
+  and `telemetry`, so code that only a test hook (or only telemetry code) calls counted as used,
+  and dead code in a shipped build passed the lint. Only a plain build warned about it
+  (ENG-425's unused method).
+- **The fix.** After the all-features pass, `scripts/ci-steps clippy` (CI's lint bar; ci.yml
+  runs it) lints each shipped feature set with `-D warnings`:
+  - `-p al-sem -p al-syntax --lib --bins` with the default features (`al-call-hierarchy`,
+    `aldump`). `-p al-syntax` names the grammar crate, which this already linted as a
+    workspace member (see Time).
+  - `-p al-sem --no-default-features --lib --bin alsem`: the shipped `alsem` is built with no
+    telemetry (build-and-deploy.yml, release.yml).
+- The task gate's dev lint (`ci-steps clippy-dev`) runs the same passes in the dev profile,
+  debug assertions off as before, so a lane finds such dead code before landing. After a
+  one-line source edit (warm, 2 jobs) the dev lint took 64-70 s: the all-features pass 34 s, the
+  two shipped passes 36 s more. The first run in a new worktree costs more (136 s cold, below),
+  since the no-telemetry set builds its own dependencies once (accepted: a dead-code
+  lint found only by the landing's CI costs a whole landing cycle). The inner loop
+  (`ci-steps task-affected`) keeps only the all-features pass, the new step `clippy-dev-all`.
+- **Limit.** Linux only: code gated to Windows or macOS is not linted (TLS-240).
+- **Time** (server1, 2 build jobs, 2026-12-05, fresh worktree with no release output). The
+  all-features pass alone took 131 s. The default-features pass after it took 34 s more: it
+  shares the checked dependencies and rechecks only al-sem. With both cached, `ci-steps clippy`
+  took 0.4 s. Adding `-p al-syntax` then rechecked nothing (0.2 s): cargo clippy already lints
+  every workspace member it checks, so the `-p` only states it. The no-default-features pass
+  took 50 s cold. The dev lint with its new passes took 136 s cold (the shipped passes 48 s and
+  87 s; the all-features pass was warm) and 0.6 s warm. The first `ci-steps clippy` after the
+  edit took 73 s (al-sem rechecked once), and 0.6 s warm.
+- **Red proof.** A private `fn tls234_probe() {}` in `src/engine/host/child.rs` had only one
+  caller, under `#[cfg(any(feature = "engine-test-hooks", debug_assertions))]`. The
+  all-features pass passed. The default-features pass failed: "error: function `tls234_probe`
+  is never used" at `child.rs:985`. After the probe was removed, it passed again.
+  A second probe in `src/dependencies.rs` had its one caller inside a `#[cfg(feature =
+  "telemetry")]` block. The default-features pass passed. The no-default-features pass failed:
+  "error: function `tls234_probe` is never used" at `dependencies.rs:979`. After the probe was
+  removed, it passed again.
+
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 
 - **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no
