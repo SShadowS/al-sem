@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-240: CI lints the Windows- and macOS-only code it ships)
+
+- **What was missing.** CI ran clippy on Linux only, while build-and-deploy.yml ships Windows
+  and macOS builds. Code under `#[cfg(windows)]` (65 items, most in `src/protocol.rs` and
+  `src/snapshot/cache.rs`), under `not(target_os = "linux")` (6), and under
+  `all(unix, not(target_os = "linux"))` (2, macOS only) never met `-D warnings` before it
+  shipped.
+- **Windows: `scripts/ci-steps clippy-windows`.** The shipped passes (`clippy_shipped`, TLS-234)
+  at the release bar, cross-checked for `x86_64-pc-windows-gnu` on Linux. That target stands for
+  the shipped msvc one, because no code is gated on `target_env`. It also covers the
+  `not(target_os = "linux")` code.
+  - The grammar's C is compiled for the target, so MinGW's gcc is required. The step refuses by
+    name when the target or the gcc is missing; it never skips.
+  - The step is in `ci-steps all`, so the local branch gate still equals CI, and in CI's `test`
+    job, which installs both.
+  - On a Windows host it does nothing and says why: `clippy` there already lints that code
+    natively.
+  - The kraken image already has both. Locally it took 230 s warm at -j6 (no CI timing yet).
+- **macOS: CI job `lint-macos`** on `macos-latest` runs the new `ci-steps clippy-shipped`: the
+  shipped passes alone, at the release bar. Not `clippy`, whose `--all-targets` pass lints the
+  tests, and they gate many helpers to Linux, which macOS would call dead code. Apple targets
+  have no cross toolchain on Linux. The repo is public, so the runner is not billed.
+  - The runner's own architecture only, while x86_64 and aarch64 both ship: no code in `src/`,
+    `crates/` or `build.rs` is gated on `target_arch`, `target_pointer_width` or
+    `target_endian` (checked 2026-12-06), so one Apple lint covers both.
+  - macOS ships bash 3.2; ci-steps needs bash 4+ (`BASHPID`, `local -A`), so the job installs
+    Homebrew's bash first on `PATH`.
+  - `scripts/land --gh-ci` already requires every job to succeed, so the job gates later
+    landings too. It has not yet run on GitHub. This landing edits `ci.yml`, so `land` refuses
+    `--gh-ci` for it, and the job's first run is the push to `master`.
+- **Still unlinted:** Windows-gated code inside the tests (7 sites), since neither new pass
+  builds the tests for another OS. Filed as TLS-247, with pinning the missing-gcc refusal.
+- **Proofs.**
+  - An unused `#[cfg(windows)]` helper in `src/protocol.rs` passes the Linux lint (exit 0) and
+    fails the Windows cross-lint ("function `tls240_unused_helper` is never used", exit 101).
+  - `tests/tooling/gate_scripts.rs` `ci_steps_all_runs_and_judges_the_gate_env_check` now pins
+    the step in `all`, and the refusal when the target is missing. It stubs `rustup` and MinGW's
+    gcc, so it needs neither on the host. The step taken out of `all` -> red; the refusal's
+    `return 1` dropped -> red. Its cargo stub logs its arguments, and the test checks that both
+    shipped passes reach cargo with `--target x86_64-pc-windows-gnu`; the `--target` dropped
+    -> red.
+  - New `ci_yml_runs_every_step_of_ci_steps_all`. TLS-230 made the CI run equal the local gate,
+    but nothing checked it. The test parses ci.yml and reads only the command lines of `run:`
+    blocks, never comments. It checks:
+    - the `test` job runs every step of `all`'s loop, plus `test`;
+    - the `release` job runs `build` and `perf-bounds`;
+    - the Windows lint installs MinGW and its target first;
+    - `lint-macos` is on `macos-latest` and puts Homebrew's bash on `PATH` before
+      `clippy-shipped`.
+
+    Setup lines are matched whole, so text in an inline comment never counts. Proofs: ci.yml's
+    `clippy-windows` line removed -> red; perf-bounds turned into a comment -> red;
+    `rustup target add ...` turned into `true # rustup target add ...` -> red.
+
 ### Fixed (TLS-246: GitHub CI red since TLS-229: the land reclaim test read the runner's processes)
 
 - **What was wrong.** `tooling land_script::land_push_reclaims_the_landed_worktrees_target`

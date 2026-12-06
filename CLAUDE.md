@@ -68,7 +68,10 @@ cargo test                     # Run tests
 cargo test -p al-sem --lib <filter>   # Package is al-sem (HYPHEN); al_sem fails. Renamed from
                                       # al-call-hierarchy 2026-08-07 — the BINARY keeps that name
 rustfmt path/to/file.rs        # Format a file (NEVER `cargo fmt` — whole-crate churn)
-scripts/ci-steps clippy        # Lint — CI's EXACT bar (release + -D warnings)
+scripts/ci-steps clippy        # Lint — CI's EXACT bar (release + -D warnings). `ci-steps all` also runs
+                               # `clippy-windows` (TLS-240: the shipped code cross-linted for
+                               # x86_64-pc-windows-gnu; needs that rustup target and MinGW's gcc);
+                               # CI's `lint-macos` job runs `clippy-shipped` on macOS
 scripts/check-goldens          # Run ALL byte-compared golden families at once (see Testing Philosophy & Goldens)
 scripts/ci-steps task          # The per-task gate (see Test tiers below)
 scripts/ci-steps task-affected # `task` with only the tests the changed paths reach (agent inner loop)
