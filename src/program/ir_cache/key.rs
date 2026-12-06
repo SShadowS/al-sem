@@ -26,8 +26,8 @@ pub(crate) enum NoKey {
     /// A system the cache does not support (made only off Linux and Windows).
     #[cfg_attr(any(target_os = "linux", windows), allow(dead_code))]
     Unsupported,
-    /// Anything else, with the reason.
-    Failed(String),
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))] // TLS-250: see below
+    Failed(String), // Anything else, with the reason. Made only on Linux and Windows; a cfg on the variant would leave report.rs's catch-all arm unreachable on macOS.
 }
 
 impl std::fmt::Display for NoKey {

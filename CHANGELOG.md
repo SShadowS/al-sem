@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)
+
+- **lint-macos, its first run:** `NoKey::Failed` (src/program/ir_cache/key.rs) is never built on
+  macOS, where the IR cache has no key path, so `-D warnings` failed. It now carries the same
+  platform-scoped `cfg_attr(..., allow(dead_code))` as its two sibling variants. A `cfg` on the
+  variant instead would leave report.rs's catch-all arm unreachable on macOS. The attribute takes
+  the old doc line's place, so no later line moves (panic locations carry line numbers).
+  - Proof, x86_64-apple-darwin, check only (a stub C compiler; nothing links): before, red with
+    the CI error; after, both shipped passes green.
+  - The Linux binaries are byte-identical. Release-fast, built in one folder from master's source
+    and then from the fix, sha256 before = after:
+    - `alsem` 631c634ce27a5cd3…
+    - `al-call-hierarchy` 34c6beeb5d63ce41…
+    - `aldump` 76ebf37420ebc8b1…
+
+    So it lands `--no-speed`.
+- **test, `cdo_slot_ci_steps_all_waits_for_its_build_quietly`:** the fixture's PATH fell through
+  to the host's `rustup` and MinGW gcc, which `ci-steps all`'s new clippy-windows step checks.
+  kraken has both; the runner has neither. The fixture (`gate_folder`) now stubs both, so the
+  test checks the step wiring and needs no host toolchain. That is the TLS-246 lesson again: a
+  local `ci-steps all` does not reproduce the runner. ci.yml's test job deliberately does not
+  install them for this test. The only other test that runs `all` (gate_scripts) already stubbed
+  them. Proof: with a runner-like `rustup` first on PATH (no Windows target), red before, green
+  after.
+
 ### Added (TLS-240: CI lints the Windows- and macOS-only code it ships)
 
 - **What was missing.** CI ran clippy on Linux only, while build-and-deploy.yml ships Windows
