@@ -17,14 +17,69 @@ lists themselves no longer drive any clearing (agentflow's pytest fixture did):
 the check makes a new variable a script reads a decision, never an accident.
 
 WHAT THE SCAN COVERS (and what it does not). Bash and sh scripts under scripts/
-(the Windows-only PowerShell aside), comment lines skipped:
+(the Windows-only PowerShell aside), comment lines skipped. A bash script is a
+`.sh` file, a `#!...sh` first line, a `# shellcheck shell=` first line, or
+(TLS-144) any file a scanned bash script sources, followed to the end of the
+chain. A source is every `source` word and every lone `.` word outside quotes
+and comments, wherever it stands and however many a line holds (after `if !`,
+`&&`, `FOO=1`, `builtin`, `command`, `time`, a backtick, a `$(` or backtick
+substitution inside a string, ...). Quotes are read twice, each line alone and
+with the quotes earlier lines left open (a line that closes a multi-line
+string; heredoc bodies are left out of this reading, `<<\\EOF` ends at `EOF`,
+and a `<<` inside `$((`, `((` or `$[` is a shift), and a hit in either
+reading counts; `$'...'` takes backslash escapes, and inside backticks a `#`
+comment ends at the next backtick. A file that second reading cannot read
+clearly (a `<<` not read as a heredoc, a heredoc never closed, a quote open at
+the end) gets a third, raw reading: every `source` or `.` word on a line that
+is not a comment counts, quotes and the skip list below aside; a false hit
+fails the check, never passes it. Only after a lone `.` is a word that cannot be a file
+skipped (`find . -name`, `find . \\(`, `ls . |`): `-`, a bracket, `|`, `&`,
+`;`, `>`, a `<` not starting `<(`, a backslash with more after it. `-- X` is
+X. Anything else after `source` or `.`, `<(gen)` and a backslash that
+continues the line included, is an argument to resolve. The
+sourced path must be `"$(dirname "$0")/NAME"` or carry `# shellcheck
+source=NAME` on the line above; any other (`source "$lib"` alone) FAILS the
+check, so a sourced file is never silently unscanned.
 - `${NAME:-x}`, `${NAME-x}`, `${NAME:?}`, `${NAME:+x}`, `${NAME:=x}`,
   `[[ -v NAME ]]` and `printenv NAME`: always a read of the environment;
-- plain `${NAME}` and bare `$NAME`: a read unless the same file assigns NAME
-  (`NAME=`, `export`/`local`/`declare`/`readonly NAME`, `for NAME in`,
-  `read ... NAME`) or NAME is a bash variable (BASH_*, SECONDS, ...). A bare
-  read of an unset name is legal outside `set -u` (`scripts/compiler-graph`
-  reads `$USERPROFILE` so), so bare reads count.
+- plain `${NAME}` and bare `$NAME`: a read unless NAME is a bash variable
+  (BASH_*, SECONDS, PWD, ...) or an assignment PROVABLY runs first (TLS-144;
+  until then any assignment anywhere in the file hid the read, so
+  `X="$X"`, a bare `export X` and the `CS_X=... exec` keeper handoff in
+  cdo-slot went unseen). Provably first is one of two shapes, and nothing else:
+  (a) a top-of-file assignment (`NAME=v`, `export NAME=v` or `readonly
+  NAME=v` with no flag at all (bash refuses `export -g`, and the read still
+  runs), or `declare`/`typeset NAME=v` with flags only from -a -A -i -l -u -r
+  -x -g -t: `-p` assigns nothing, and `-n`, `-I`, `-f`, `-F`, a `+` flag or
+  any other refuses it), one shell word, then nothing or `;`, `&&`, `||`, `#`) on an earlier line
+  than the read, with every line before it a plain top-level command (column
+  0, quotes closed, no heredoc, not continued: a line ending, comment aside,
+  in `&&`, `||`, `|` or `\\` ends this part, since the next line may not run
+  or runs in a subshell) or a function or `if`/`case`/loop/`{`/`(` block that
+  opens and closes at column 0 (skipped whole: an assignment inside proves
+  nothing; a quote still open at the column-0 line that ends it, a heredoc
+  in it, or a closer line that is continued ends this part; an opener line
+  ending in `then`, `do`, `{` or `(` is never a one-line block). The first
+  other line ends that part of the file. Sound because those lines run in
+  order, unconditionally, before any later line, and a function defined
+  later can only be called after it; a read on the assignment's own line
+  (`X="$X"`) is not after it.
+  (b) a `local NAME`, or `declare`/`typeset NAME` with no flag set holding
+  `g` (the global), `p` (only prints), `n` (a name reference) or `I`
+  (inherits the outer value), at a
+  function body's own indent, on an earlier line of the innermost function
+  the read is in (closing `}` alone at the opener's indent), the line before
+  it not continued (`false &&`), the line code: not in a heredoc body and
+  nothing open at its start but function bodies' `{` (a `local` inside a
+  multi-line string is text), read from the top of the file; a file whose
+  reading is unclear (a `<<` not read as a heredoc, a heredoc never closed,
+  a quote open at the end) counts no `local`. A `local` in a nested branch is
+  indented deeper and proves nothing. `NAME=v cmd` (sets NAME for cmd only), `NAME=v
+  &` or `|` (a subshell), `for NAME in`, `read NAME` and an assignment in a
+  branch, loop or other function prove nothing: those reads count, so a
+  script's own variable of that kind takes a lowercase name. A bare read of
+  an unset name is legal outside `set -u` (`scripts/compiler-graph` reads
+  `$USERPROFILE` so), so bare reads count.
 Python scripts: `environ["N"]`, `environ.get("N")`, `environ.pop("N")`,
 `environ.setdefault("N")`, `getenv("N")` and `"N" in environ`, with either
 quote. Not covered: a name built at run time. Every file that reads by
@@ -41,7 +96,11 @@ it named kraken-setup.sh's bare `$HOME`; "bench_ab.py" dropped from
 COMPUTED_READS -> the computed-read check failed. Each reverted: passed.
 On this script (TLS-230, 2026-12-04, with Edit): "LAND_" dropped from
 GATE_ENV_PREFIXES -> exit 1, naming LAND_LOGS, LAND_MEM_MIN_GB, ... of
-scripts/land; restored -> exit 0.
+scripts/land; restored -> exit 0. TLS-144's guards (sourced files, a source anywhere on a
+line, the unresolved-source failure, read order, `local` and its flags,
+`NAME=v cmd`, blocks, continued lines, open quotes, one-line blocks): their
+proofs are on tests/tooling/gate_scripts.rs's
+gate_env_scans_sourced_files_and_reads_before_an_assignment.
 """
 import ast
 import re
@@ -84,15 +143,16 @@ def declared_test_hooks() -> tuple[str, ...]:
 # PRUNE_WORKTREES_ (TLS-229): prune-worktrees' declared test hooks (a stand-in /proc, a step between
 # its listing and its removals); land refuses to start with one set.
 # REGEN_, REMINT_ (TLS-199): the rewrite switches; every verification entry point clears them.
-GATE_ENV_PREFIXES = ("ALSEM_IR_CACHE", "ALSEM_SPEED_", "ALSEM_TEST_", "CDO_", "CHECK_GOLDENS_", "CI_STEPS_",
+# CS_ (TLS-144): what cdo-slot's spawn_keeper hands its keeper (`_keep`): the hold's owner, reason, token, the
+# PIDs it is bound to, its ready file, its timing id and descriptors, its commit mark, its acquire-to-keeper
+# deadline (CS_PUB_DEADLINE(_WALL), TLS-127; CS_COMMIT, CS_TIMED_FDS, TLS-135). An inherited one would make a
+# keeper keep a foreign hold, wait for a foreign commit or keep descriptors it does not own. Until TLS-144 the scan
+# saw only the four read with `${...:-}`: the `CS_X="..." exec ...` prefix in spawn_keeper hid the rest.
+GATE_ENV_PREFIXES = ("ALSEM_IR_CACHE", "ALSEM_SPEED_", "ALSEM_TEST_", "CDO_", "CHECK_GOLDENS_", "CI_STEPS_", "CS_",
                      "INSTR_COUNT_", "LAND_", "MERGE_EXPECT_", "PERF_PROBE_", "PRUNE_WORKTREES_", "REGEN_",
                      "REMINT_") + script_tuple("cdo-speed", "BUILD_ENV_PREFIXES")
-# CS_PUB_DEADLINE(_WALL) (TLS-127): cdo-slot's acquire-to-keeper deadline; an inherited one would cut a take's wait.
-# CS_COMMIT, CS_TIMED_FDS (TLS-135): a keeper's commit mark and inherited timing descriptors; inherited ones would
-# make a hold keeper wait for a foreign commit, or a keeper keep descriptors it does not own.
 # MERGE_WARM_GRAMMAR (TLS-228): the grammar clone scripts/land names for merge-and-push's background warm build.
-GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR", "CS_COMMIT", "CS_PUB_DEADLINE",
-                  "CS_PUB_DEADLINE_WALL", "CS_TIMED_FDS",
+GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR",
                   "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR", "RUSTDOCFLAGS",
                   "SWITCH_BASELINES", "TREE_SITTER_AL_PATH") + script_tuple("cdo-speed", "BUILD_ENV_EXACT")
 # Read by the scripts, but they say who runs them, not how a gate decides: kept.
@@ -120,12 +180,6 @@ N = r"([A-Z][A-Z0-9_]*)"
 BASH_SURE = [re.compile(r"\$\{" + N + r":?[-=?+]"), re.compile(r"\[\[\s+-v\s+" + N),
              re.compile(r"\bprintenv\s+" + N)]
 BASH_MAYBE = [re.compile(r"\$\{" + N), re.compile(r"\$" + N)]
-BASH_SETS = [
-    re.compile(r"(?:^|[\s;(&|{])(?:export\s+|local\s+(?:-\w+\s+)*|declare\s+(?:-\w+\s+)*|readonly\s+)?" + N + r"\+?="),
-    re.compile(r"\bfor\s+" + N + r"\s+in\b"),
-    re.compile(r"\b(?:local|declare|export|readonly)\s+(?:-\w+\s+)*((?:[A-Z][A-Z0-9_]*\s*)+)(?:$|;)", re.M),
-    re.compile(r"\bread\s+(?:-\w+\s+(?:\S+\s+)?)*((?:[A-Z][A-Z0-9_]*\s*)+)"),
-]
 BASH_BUILTINS = re.compile(
     r"^(BASH\w*|SECONDS|EPOCHREALTIME|EPOCHSECONDS|SRANDOM|RANDOM|PIPESTATUS|LINENO|FUNCNAME|PWD|"
     r"OLDPWD|IFS|PPID|UID|EUID|GROUPS|HOSTNAME|HOSTTYPE|OSTYPE|MACHTYPE|OPTIND|OPTARG|OPTERR|REPLY|"
@@ -152,9 +206,78 @@ def _kind(path):
     return None
 
 
-def _sources():
-    """(path relative to scripts/, kind, text without comment lines)."""
+def _strip_comments(raw):
+    """Comment lines blanked, so line numbers still match the file."""
+    return "\n".join("" if l.lstrip().startswith("#") else l for l in raw.splitlines())
+
+
+# ⟨TLS-144⟩ Every `source` or lone `.` word outside quotes and comments, wherever it stands on the line
+# (after `if !`, `&&`, `FOO=1`, `builtin`, `command`, `time`, a second one on the line, ...).
+SOURCE = re.compile(r"(?<![^\s;&|(){}!`])(source|\.)\s+")
+
+
+def _source_arg(word, rest):
+    """The argument of the `source` / `.` word, or None when a lone `.` is no
+    source at all (`find . -name`, `find . \\(`, `ls . |`). Only `.` gets that
+    skip: after `source`, anything (`<(gen)`, a `\\` that continues the line,
+    nothing) is an argument, and one gate-env cannot resolve fails the check.
+    `-- X` is X."""
+    rest = rest.strip()
+    if rest.startswith("--") and (len(rest) == 2 or rest[2].isspace()):
+        rest = rest[2:].strip()
+    if word == "." and (not rest or rest[0] in "-()|&;>" or rest[0] == "<" and not rest.startswith("<(")
+                        or rest[0] == "\\" and len(rest) > 1):
+        return None
+    return (rest[:_word(rest)[0]] or rest.split()[0]) if rest else "(nothing)"
+SOURCE_HERE = re.compile(r"""^["']?\$\(dirname\s+"?\$(?:0|\{BASH_SOURCE\[0\]\})"?\)/([\w.-]+)["']?$""")
+SHELLCHECK_SOURCE = re.compile(r"#\s*shellcheck\s+source=([\w./-]+)")
+
+
+def _sourced(path, raw, text):
+    """(the files `path` sources, failures). A path gate-env cannot resolve
+    is a failure, never a skip: a sourced file it does not find, it does not scan."""
+    found, bad, raw_lines = [], [], raw.splitlines()
+    # Two readings, every hit of either kept: each line alone, and each line with the quotes the lines
+    # before left open (`x="a` / `b"; source "$lib"`), heredoc bodies left out of it (`_carried`). The
+    # carried reading alone could fail open where it misreads a heredoc.
+    lines = text.split("\n")
+    states, body, clear = _carried(lines)
+    hits = {}
+    for line, l in enumerate(lines):
+        for state in ([],) if line in body else ([], states[line]):
+            _, _, code_end, quoted, _ = _scan(l, state)
+            for m in SOURCE.finditer(l[:code_end]):
+                arg = _source_arg(m.group(1), l[m.end():code_end])
+                if m.start() not in quoted and arg is not None:
+                    hits[(line, m.start())] = (line, arg)
+        # ⟨TLS-144 r4⟩ A file the carried reading cannot read clearly gets a third, raw reading: every
+        # `source` / lone `.` word on a line that is not a comment counts, quotes, heredocs and the `.`
+        # skip list aside. A false hit fails the check; it never lets a source through.
+        if not clear:
+            for m in SOURCE.finditer(l):
+                rest = l[m.end():].strip()
+                hits.setdefault((line, m.start()), (line, (rest[:_word(rest)[0]] or rest.split()[0]) if rest
+                                                    else "(nothing)"))
+    for line, arg in hits.values():
+        here = SOURCE_HERE.match(arg)
+        directive = SHELLCHECK_SOURCE.search(raw_lines[line - 1]) if line else None
+        name = here.group(1) if here else directive.group(1) if directive else None
+        target = (path.parent / name).resolve() if name else None
+        if target is None or not target.is_file() or SCRIPTS not in target.parents:
+            bad.append(f"scripts/{path.relative_to(SCRIPTS)}:{line + 1} sources {arg}, which gate-env "
+                       "cannot resolve to a file under scripts/: write it as \"$(dirname \"$0\")/NAME\", or put "
+                       "`# shellcheck source=NAME` on the line above")
+        else:
+            found.append(target)
+    return found, bad
+
+
+def _sources(failures=None):
+    """(path relative to scripts/, kind, text with comment lines blanked). A
+    bash file another scanned bash file sources is scanned as bash whatever
+    its first line (TLS-144)."""
     me = Path(__file__).resolve()
+    kinds = {}
     for path in sorted(SCRIPTS.rglob("*")):
         # This file names the read shapes in its own text: not a reader.
         if not path.is_file() or path.resolve() == me or "__pycache__" in path.parts:
@@ -164,24 +287,298 @@ def _sources():
         except UnicodeDecodeError:
             continue
         if kind:
-            text = "\n".join(l for l in path.read_text().splitlines() if not l.lstrip().startswith("#"))
-            yield str(path.relative_to(SCRIPTS)), kind, text
+            kinds[path.resolve()] = kind
+    todo = [p for p, k in kinds.items() if k == "sh"]
+    while todo:
+        path = todo.pop()
+        raw = path.read_text()
+        found, bad = _sourced(path, raw, _strip_comments(raw))
+        if failures is not None:
+            failures.extend(bad)
+        for t in found:
+            if kinds.get(t) != "sh" and t != me:
+                kinds[t] = "sh"
+                todo.append(t)
+    for path in sorted(kinds):
+        yield str(path.relative_to(SCRIPTS)), kinds[path], _strip_comments(path.read_text())
+
+
+BLOCK_END = {"if": "fi", "case": "esac", "while": "done", "until": "done", "for": "done", "select": "done",
+             "{": "}", "(": ")"}
+FUNC_OPEN = re.compile(r"^(\s*)(?:function\s+[\w:-]+(?:\s*\(\))?|[A-Za-z_][\w:-]*\s*\(\))\s*\{\s*(?:#.*)?$")
+ASSIGN_LINE = re.compile(r"^(?:(export|readonly|declare|typeset)\s+((?:[-+]\w+\s+)*))?" + N + r"=(.*)$")
+# ⟨TLS-144 r3, r4⟩ The flags with which `declare NAME=v` / `typeset NAME=v` still assigns NAME. Any other
+# (`-p` only prints and assigns nothing, `-n`, `-I`, `-f`, `-F`, a `+` flag, an unknown one) proves nothing.
+# `export` and `readonly` prove an assignment only with no flag at all (bash refuses `export -g`).
+ASSIGN_FLAGS = {"declare": set("aAilurxgt"), "typeset": set("aAilurxgt"), "export": set(), "readonly": set(),
+                None: set()}
+LOCAL_LINE = re.compile(r"^(?:local|declare|typeset)\s+((?:-\w+\s+)*)((?:[A-Za-z_]\w*\s+)*[A-Za-z_]\w*)(?:=|\s*;|\s*$)")
+
+
+def _scan(s, stack=()):
+    """(the end of the first shell word in `s`, whether every quote and
+    bracket the line opens it also closes, where a trailing `# comment`
+    starts (else len(s)), the set of positions inside quoted text, the
+    quotes and brackets still open at the end). `stack`: those still open
+    from the lines before (a multi-line `$(...)` or string)."""
+    stack, i, end, quoted, code_end = list(stack), 0, None, set(), len(s)
+    while i < len(s):
+        c, top = s[i], stack[-1] if stack else None
+        if top == "'":
+            if c == "'":
+                stack.pop()
+            quoted.add(i)
+        elif top == "$'":  # `$'...'`: a backslash escapes, so `\'` does not close it
+            quoted.update((i, i + 1))
+            if c == "\\":
+                i += 1
+            elif c == "'":
+                stack.pop()
+        elif c == "\\":
+            i += 1
+        elif top == '"':
+            if c == '"':
+                stack.pop()
+            elif s.startswith("$(", i) or s.startswith("${", i):
+                stack.append("(" if s[i + 1] == "(" else "$")
+                i += 1
+            elif c == "`":  # a backtick substitution in a string is code (`x="`source x`"`)
+                stack.append(c)
+            else:
+                quoted.add(i)
+        elif top == "$":  # inside `${...}`: a pattern's brackets (`${p#binary(}`) are text
+            if c == "}":
+                stack.pop()
+            elif s.startswith("$(", i) or s.startswith("${", i):
+                stack.append("(" if s[i + 1] == "(" else "$")
+                i += 1
+            elif c in "\"'":
+                stack.append(c)
+        elif s.startswith("$'", i):
+            stack.append("$'")
+            quoted.update((i, i + 1))
+            i += 1
+        elif c == "'":
+            stack.append(c)
+            quoted.add(i)
+        elif c == "#" and (i == 0 or s[i - 1].isspace()):  # code context here: a comment
+            # Inside backticks a comment ends at the next backtick (``x="`echo #`"; source x``; r4, Fable).
+            j = s.find("`", i) if "`" in stack else -1
+            if j < 0:
+                code_end = i
+                break
+            quoted.update(range(i, j))
+            i = j
+            continue
+        elif s.startswith("${", i):
+            stack.append("$")
+            i += 1
+        elif c == "`":
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append(c)
+        elif c == '"' or c in "({":
+            stack.append(c)
+        elif c == ")" and top == "(" or c == "}" and top == "{":
+            stack.pop()
+        elif (c.isspace() or c in ";&|<>)") and not stack and end is None:
+            end = i
+        i += 1
+    return end if end is not None else code_end, not stack, code_end, quoted, stack
+
+
+HEREDOC = re.compile(r"""(?<!<)<<(?!<)(-?)\s*(['"]?)([^\s;&|<>()'"]+)\2""")
+HEREDOC_ANY = re.compile(r"(?<!<)<<(?!<)")
+
+
+def _arith(s, quoted):
+    """⟨TLS-144 r4⟩ The positions of `s` inside `$((...))`, `((...))` or
+    `$[...]`, where `<<` is a shift, not a heredoc."""
+    out, stack, i = set(), [], 0
+    while i < len(s):
+        if i not in quoted:
+            top = stack[-1] if stack else None
+            if s.startswith("$((", i) or s.startswith("((", i):
+                stack.append("A")
+                i += 3 if s[i] == "$" else 2
+                continue
+            if s.startswith("$[", i):
+                stack.append("[")
+                i += 2
+                continue
+            if s[i] == "(":
+                stack.append("(")
+            elif s[i] == ")" and top == "(":
+                stack.pop()
+            elif s.startswith("))", i) and top == "A":
+                stack.pop()
+                i += 2
+                continue
+            elif s[i] == "]" and top == "[":
+                stack.pop()
+        if "A" in stack or "[" in stack:
+            out.add(i)
+        i += 1
+    return out
+
+
+def _carried(lines):
+    """⟨TLS-144 r3⟩ (the quotes and brackets open at the start of each line,
+    read from the top of the file; the heredoc body lines, left out of that
+    reading; whether it is clear: every `<<` read as a heredoc whose end line
+    was found, nothing open at the end of the file)."""
+    states, body, clear, stack, pending = [], set(), True, [], []
+    for i, l in enumerate(lines):
+        states.append(list(stack))
+        if pending:
+            body.add(i)
+            dash, word = pending[0]
+            if (l.lstrip("\t") if dash else l) == word:
+                pending.pop(0)
+            continue
+        _, _, code_end, quoted, stack = _scan(l, stack)
+        text = quoted | _arith(l[:code_end], quoted)  # neither a string nor a shift (`$((1 << 2))`)
+        found = [m for m in HEREDOC.finditer(l[:code_end]) if m.start() not in text]
+        if len(found) != sum(m.start() not in text for m in HEREDOC_ANY.finditer(l[:code_end])):
+            clear = False
+        # `<<\EOF` ends at `EOF` (r4, Fable).
+        pending += [(m.group(1), m.group(3).replace("\\", "")) for m in found]
+    return states, body, clear and not stack and not pending
+
+
+def _word(s):
+    """(the end of the first shell word in `s`, whether the line closes every quote and bracket it opens)."""
+    return _scan(s)[:2]
+
+
+def _joined(line):
+    """⟨TLS-144 r1⟩ True when the next line continues this command (it ends,
+    comment aside, in `&&`, `||`, `|` or `\\`): what follows runs only if, or
+    in a subshell."""
+    code = line[:_scan(line)[2]].rstrip()
+    return code.endswith(("&&", "|", "\\"))
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def _preamble_sets(lines):
+    """{NAME: line} for each name a statement at the top of the file assigns
+    before anything that could branch or loop: every earlier line is a plain
+    top-level command (its quotes closed, no heredoc, not continued by the next line), or a
+    function definition or block that starts and ends at column 0 with only
+    indented lines between (skipped whole; an assignment in it proves
+    nothing). The first line that is none of these ends the preamble."""
+    sets, i = {}, 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.strip():
+            i += 1
+            continue
+        # A line the next continues (`&&`, `||`, `|`, `\`): what follows may not run, or runs in a subshell.
+        if _indent(line) or "<<" in line.replace("<<<", "") or _joined(line):
+            break
+        words = line.split()
+        func = FUNC_OPEN.match(line)
+        kind = "func" if func else words[0] if words[0] in BLOCK_END else None
+        if kind:
+            closer = "}" if kind == "func" else BLOCK_END[kind]
+            code = line[:_scan(line)[2]].rstrip()
+            # One line only when it does not end opening a body (`if echo " fi "; then` does).
+            if (kind != "func" and not re.search(r"(?:^|[\s;])(?:then|do|\{|\()$", code)
+                    and re.search(rf"(?:^|[;\s]){re.escape(closer)}(?:$|[;\s|&)<>])", line[len(words[0]):])):
+                i += 1  # opens and closes on one line
+                continue
+            # What the opener leaves open, its own `{` / `(` aside (`if echo "` opens a string).
+            opened = code[len(words[0]):] if kind in ("{", "(") else code
+            j, open_ = i + 1, _scan(opened[:-1] if opened.endswith(("{", "(")) else opened)[4]
+            while j < len(lines) and (not lines[j].strip() or _indent(lines[j])
+                                      or lines[j].split()[0] in ("then", "else", "elif", "do", ";;")):
+                if "<<" in lines[j].replace("<<<", ""):
+                    return sets
+                open_ = _scan(lines[j], open_)[4]
+                j += 1
+            # The column-0 line that ended the body is text, not a closer, if a quote is still open.
+            if open_:
+                return sets
+            if j == len(lines) or lines[j].split()[0] != closer or _joined(lines[j]):
+                break
+            i = j + 1
+            continue
+        _, closed = _word(line)
+        if not closed:
+            break
+        m = ASSIGN_LINE.match(line)
+        flags = (m.group(2) or "") if m else ""
+        if m and "+" not in flags and set(flags.replace("-", "").replace(" ", "")) <= ASSIGN_FLAGS[m.group(1)]:
+            end, _ = _word(m.group(4))
+            rest = m.group(4)[end:].strip()
+            # `NAME=x cmd` sets NAME for cmd only; `NAME=x &` or `| ...` in a subshell.
+            if not rest or rest.startswith(("#", "&&", "||")) or rest.startswith(";") and not rest.startswith(";;"):
+                sets.setdefault(m.group(3), i)
+        i += 1
+    return sets
+
+
+def _function_locals(lines):
+    """[(first body line, last body line, {NAME: line})], one per function
+    whose closing `}` stands alone at its opener's indent: the names a
+    `local` or `declare` at the body's own indent makes local (a `local` in a
+    nested branch is indented deeper and proves nothing)."""
+    out = []
+    # ⟨TLS-144 r3⟩ A `local` line counts only as code: not in a heredoc body, and nothing open at its start but
+    # the `{` of function bodies (a `local` inside a multi-line string is text). An unclear file counts none.
+    states, body, clear = _carried(lines)
+    for i, line in enumerate(lines):
+        f = FUNC_OPEN.match(line)
+        if not f or not clear:
+            continue
+        k, j, base = len(f.group(1)), i + 1, None
+        while j < len(lines) and (not lines[j].strip() or _indent(lines[j]) > k):
+            if lines[j].strip() and base is None:
+                base = _indent(lines[j])
+            j += 1
+        if j == len(lines) or lines[j].strip() != "}" or _indent(lines[j]) != k or base is None:
+            continue
+        names, prev = {}, i
+        for b in range(i + 1, j):
+            code = b not in body and set(states[b]) <= {"{"}
+            m = LOCAL_LINE.match(lines[b].strip()) if _indent(lines[b]) == base and code else None
+            # -g names the global, -p only prints, -n reads through to another name, -I inherits the outer
+            # value: none is a fresh local. A line the one before continues (`false &&`) may not run.
+            if m and not set(m.group(1).replace("-", "")) & set("gpnI") and not _joined(lines[prev]):
+                for n in m.group(2).split():
+                    names.setdefault(n, b)
+            if lines[b].strip():
+                prev = b
+        out.append((i + 1, j - 1, names))
+    return out
 
 
 def _bash_reads(text):
-    sets = set()
-    for rx in BASH_SETS:
-        for m in rx.findall(text):
-            sets.update(m.split())
-    maybe = {m for rx in BASH_MAYBE for m in rx.findall(text)} - sets
-    sure = {m for rx in BASH_SURE for m in rx.findall(text)}
-    return {n for n in maybe | sure if not BASH_BUILTINS.match(n)}
+    """⟨TLS-144⟩ A plain `$NAME` / `${NAME}` read counts unless an assignment
+    provably runs first: a top-of-file assignment (`_preamble_sets`) on an
+    earlier line, or a `local NAME` earlier in the innermost function the read
+    is in (`_function_locals`). Any other assignment (in a branch, a loop, a
+    later line, `NAME=x cmd`, a bare `export NAME`, `read NAME`) proves nothing."""
+    lines = text.split("\n")
+    first, funcs = _preamble_sets(lines), _function_locals(lines)
+    out = {m for rx in BASH_SURE for m in rx.findall(text)}
+    for r, line in enumerate(lines):
+        for n in {m for rx in BASH_MAYBE for m in rx.findall(line)} - out:
+            inner = min((f for f in funcs if f[0] <= r <= f[1]), key=lambda f: f[1] - f[0], default=None)
+            local = inner and inner[2].get(n, r) < r
+            if not (first.get(n, r) < r or local):
+                out.add(n)
+    return {n for n in out if not BASH_BUILTINS.match(n)}
 
 
 def check():
     """The failures, as messages; empty when every read is classified."""
-    reads, computed = {}, []
-    for rel, kind, text in _sources():
+    reads, computed, unresolved = {}, [], []
+    for rel, kind, text in _sources(unresolved):
         names = _bash_reads(text) if kind == "sh" else {m for rx in PY_READS for m in rx.findall(text)}
         for n in names:
             reads.setdefault(n, []).append(rel)
@@ -189,7 +586,7 @@ def check():
             computed.append(rel)
     if "CDO_GATE_NO_SPEED" not in reads or "LAND_WORKTREE" not in reads:
         return ["the scan found nothing (no CDO_GATE_NO_SPEED or LAND_WORKTREE read)"]
-    out = []
+    out = list(unresolved)
     loose = {n: f for n, f in sorted(reads.items()) if not is_gate_env(n) and n not in GATE_ENV_KEPT}
     if loose:
         out.append("a script reads a variable that is neither a gate setting nor kept on purpose; "
