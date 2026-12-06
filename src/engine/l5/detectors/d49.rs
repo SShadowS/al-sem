@@ -164,3 +164,203 @@ pub fn detect_d49(
         d1_cohort_index: None,
     })
 }
+
+/// ENG-446: a `repeat` loop's body runs before its `until` condition, so the
+/// ordering readers must see body sites ordered before the condition's sites.
+#[cfg(test)]
+mod repeat_until_order_tests {
+    use crate::program::body::features::PCFNNode;
+    use crate::program::model::workspace::{Model, ModelRoutine};
+    use al_syntax::IdentifierFoldExt;
+
+    const TABLE: &str = r#"
+table 50100 "D49 Rec"
+{
+    fields
+    {
+        field(1; "No."; Integer) { }
+        field(2; "Name"; Text[50]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { Clustered = true; }
+    }
+}
+"#;
+
+    const SENDER: &str = r#"
+codeunit 50000 "D49 Repeat Sender"
+{
+    procedure CommitInBody()
+    var
+        Rec: Record "D49 Rec";
+    begin
+        Rec.Get(1);
+        Rec.Modify();
+        repeat
+            Commit();
+        until not Confirm('Again?');
+    end;
+
+    procedure NoCommit()
+    var
+        Rec: Record "D49 Rec";
+    begin
+        Rec.Get(1);
+        Rec.Modify();
+        repeat
+            Sleep(10);
+        until not Confirm('Again?');
+    end;
+
+    procedure PostUntilCommit()
+    var
+        Client: HttpClient;
+        Content: HttpContent;
+        Resp: HttpResponseMessage;
+    begin
+        repeat
+            Client.Post('https://example.test/events', Content, Resp);
+        until DoCommit();
+    end;
+
+    local procedure DoCommit(): Boolean
+    begin
+        Commit();
+        exit(true);
+    end;
+}
+"#;
+
+    fn model() -> Model {
+        let files = vec![
+            ("src/Rec.Table.al".to_string(), TABLE.to_string()),
+            ("src/Sender.Codeunit.al".to_string(), SENDER.to_string()),
+        ];
+        crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &files,
+            "11111111-0000-0000-0000-00000000e446",
+        )
+    }
+
+    fn routine<'m>(m: &'m Model, name: &str) -> &'m ModelRoutine {
+        m.workspace
+            .routines
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("routine {name} in the model"))
+    }
+
+    fn find_repeat(n: &PCFNNode) -> Option<&PCFNNode> {
+        if n.kind == "repeat" {
+            return Some(n);
+        }
+        let kids = n.children.iter().flatten();
+        let elses = n.else_children.iter().flatten();
+        let conds = n.condition_leaves.iter().flatten();
+        kids.chain(elses).chain(conds).find_map(find_repeat)
+    }
+
+    /// Every operation and call-site id in `nodes` and below.
+    fn ids_under(nodes: &[PCFNNode], out: &mut Vec<String>) {
+        for n in nodes {
+            out.extend(n.operation_id.iter().cloned());
+            out.extend(n.callsite_id.iter().cloned());
+            for sub in [&n.children, &n.else_children, &n.condition_leaves]
+                .into_iter()
+                .flatten()
+            {
+                ids_under(sub, out);
+            }
+        }
+    }
+
+    /// Precondition, by site id: the call to `cond_callee` is a condition leaf of
+    /// the routine's `repeat`, and the call to `body_callee` is in its body.
+    fn assert_repeat_shape(r: &ModelRoutine, body_callee: &str, cond_callee: &str) {
+        let tree = r.statement_tree.as_ref().expect("statement tree");
+        let rep = find_repeat(tree).expect("a repeat node");
+        let (mut cond_ids, mut body_ids) = (Vec::new(), Vec::new());
+        ids_under(
+            rep.condition_leaves.as_deref().unwrap_or_default(),
+            &mut cond_ids,
+        );
+        ids_under(rep.children.as_deref().unwrap_or_default(), &mut body_ids);
+        // `callee` is the method name (`Post` matches `Client.Post`), or the kind of
+        // an operation site (`Commit()` is an operation site of kind `commit`).
+        let holds = |ids: &[String], callee: &str| {
+            r.call_sites.iter().any(|cs| {
+                let method = cs.callee_text.rsplit('.').next().unwrap_or_default();
+                method.eq_fold_identifier(callee)
+                    && (ids.contains(&cs.id) || ids.contains(&cs.operation_id))
+            }) || r
+                .operation_sites
+                .iter()
+                .any(|op| op.kind.eq_fold_identifier(callee) && ids.contains(&op.id))
+        };
+        assert!(
+            holds(&cond_ids, cond_callee),
+            "{}: {cond_callee} must be an until leaf",
+            r.name
+        );
+        assert!(
+            holds(&body_ids, body_callee),
+            "{}: {body_callee} must be in the repeat body",
+            r.name
+        );
+    }
+
+    fn d49_findings_for(m: &Model, name: &str) -> usize {
+        let d49: Vec<_> = crate::engine::l5::detectors::registered_detectors()
+            .into_iter()
+            .filter(|d| d.name == super::DETECTOR)
+            .collect();
+        assert_eq!(d49.len(), 1, "d49 registered once");
+        let out = crate::engine::l5::registry::run_detectors(m, &d49);
+        out.findings
+            .iter()
+            .filter(|f| f.detector == super::DETECTOR)
+            .filter(|f| f.root_cause.starts_with(&format!("{name} ")))
+            .count()
+    }
+
+    /// Modify, then `repeat Commit(); until not Confirm(..)`: the commit runs before
+    /// the Confirm on every pass, so the write is never pending at the UI.
+    #[test]
+    fn d49_repeat_commit_in_body_clears_write_before_until_confirm() {
+        let m = model();
+        assert_repeat_shape(routine(&m, "CommitInBody"), "Commit", "Confirm");
+        assert_repeat_shape(routine(&m, "NoCommit"), "Sleep", "Confirm");
+        assert_eq!(
+            d49_findings_for(&m, "CommitInBody"),
+            0,
+            "the body's Commit runs before the until's Confirm"
+        );
+        // Control: the same shape without the commit is reported, so d49 does see
+        // a Confirm that sits in an `until`.
+        assert_eq!(
+            d49_findings_for(&m, "NoCommit"),
+            1,
+            "write pending at Confirm"
+        );
+    }
+
+    /// `repeat Post(..); until DoCommit()`: the HTTP call runs before the commit
+    /// reached through the `until`, so EXTERNAL_IO_BEFORE_COMMIT holds.
+    #[test]
+    fn d49_repeat_io_in_body_is_before_commit_in_until() {
+        let m = model();
+        let r = routine(&m, "PostUntilCommit");
+        assert_repeat_shape(r, "Post", "DoCommit");
+        let facts = crate::engine::l5::ordering_facts::compute_ordering_facts(&m);
+        let sid = crate::engine::l5::ordering_facts::stable_routine_id_for_routine(r);
+        let labels: Vec<&str> = facts
+            .get(&sid)
+            .map(|of| of.facts.iter().map(|f| f.guarantee.label).collect())
+            .unwrap_or_default();
+        assert!(
+            labels.contains(&"EXTERNAL_IO_BEFORE_COMMIT"),
+            "expected EXTERNAL_IO_BEFORE_COMMIT, got {labels:?}"
+        );
+    }
+}
