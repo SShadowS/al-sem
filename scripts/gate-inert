@@ -36,10 +36,12 @@ _FIXTURE = "a tempdir fixture repo's CHANGELOG.md"
 _MESSAGE = "an expected message naming the file"
 _MENTIONS_ONLY = {
     ("src/server.rs", "docs/OUTSTANDING.md"): "a warn! message points the reader at the doc",
-    ("scripts/ci-steps", "docs/*|*.md) ;;"): "task-affected's path map SKIPS prose paths; it reads none",
+    ("scripts/ci-steps", "docs/*) ;;"): "task-affected's path map SKIPS prose paths; it reads none",
     ("scripts/cdo-gate", "| CHANGELOG.md) ;;"): "product_paths SKIPS prose paths; it reads none",
     ("tests/tooling/gate_scripts.rs", '"docs/superpowers/notes/n.md",'): "a path string fed to product_paths",
     ("tests/tooling/gate_scripts.rs", '"CHANGELOG.md",'): "a path string fed to product_paths",
+    ("tests/tooling/gate_scripts.rs", r'filter("docs/superpowers/notes/n.md\nCHANGELOG.md\nCLAUDE.md\n"),'):
+        "path strings fed to task-affected's path map (TLS-236)",
     ("tests/tooling/gate_scripts.rs", 'const PROSE: &str = "docs";'): "a tempdir fixture repo's prose folder",
     ("tests/tooling/land_script.rs", 'main.join("CHANGELOG.md")'): _FIXTURE,
     ("tests/tooling/land_script.rs", 'gate.join("CHANGELOG.md")'): _FIXTURE,

@@ -173,6 +173,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a fake coord folder, never the real /work/alsem-wt; `land_script::land_push_reclaims_the_landed_worktrees_target`.
   One discrimination proof per guard, listed in `/work/.al-sem/tools-notes/tls229/proofs.md`.
 
+### Fixed (TLS-236: the inner loop no longer skips Markdown goldens)
+
+- `scripts/ci-steps task-affected` skipped every `*.md` path, so a change to a Markdown file a
+  test reads byte for byte (75 under `tests/`, 42 of them in `tests/gate-goldens/`) ran no tests.
+  It now skips only prose no test reads: `docs/` and the top-level `*.md` files (`CHANGELOG.md`,
+  `CLAUDE.md`, `README.md`, `LSP.md`). Any other `*.md` maps like any other path: to its
+  umbrella's tests, or to the whole suite when its folder is not mapped. Other tracked prose
+  outside `docs/` (`.claude/commands/*.md`, `tools/**/README.md`) therefore now runs the whole
+  suite: slower, the safe direction.
+- A `benches/` change selected no tests either, though `sleep_log_isolation` scans every bench
+  source; it now selects the `cli` binary (found by sol's review).
+- A new `ci-steps affected-filter` step prints the path map's filter for paths on stdin, without
+  a build entry, so a test (`task_affected_maps_a_markdown_golden_to_tests`) can pin it.
+
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 
 - **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no

@@ -9568,3 +9568,49 @@ fn run_pre_commit(repo_name: &str, real_check_goldens: bool, stage: impl FnOnce(
         );
     }
 }
+
+/// TLS-236: `task-affected`'s path map skips only prose no test reads (`docs/`,
+/// the top-level `*.md` files). A `*.md` a test reads byte for byte (the
+/// `tests/gate-goldens/` goldens) selects tests like any other path.
+/// Proof (2026-12-05): the old arm `docs/*|*.md) ;;` restored -> the golden row
+/// printed "" (red); reverted -> green. The bench arm back to `benches/*) ;;` -> the
+/// bench row printed "" (red); reverted -> green.
+#[test]
+fn task_affected_maps_a_markdown_golden_to_tests() {
+    let filter = |paths: &str| {
+        let mut child = crate::clean_env::command("bash")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/ci-steps"))
+            .arg("affected-filter")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn bash scripts/ci-steps affected-filter");
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(paths.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // Prose no test reads: nothing runs.
+    assert_eq!(
+        filter("docs/superpowers/notes/n.md\nCHANGELOG.md\nCLAUDE.md\n"),
+        ""
+    );
+    // A golden a test reads, in an unmapped folder: the whole suite.
+    assert_eq!(filter("tests/gate-goldens/x.md\n"), "ALL");
+    // In a mapped umbrella: that umbrella, like its .rs files.
+    assert_eq!(filter("tests/cli/x.md\n"), "binary(cli)");
+    assert_eq!(filter("tests/cli/x.rs\n"), "binary(cli)");
+    // A bench source: sleep_log_isolation (in cli) scans every one.
+    assert_eq!(filter("benches/lsp_pipeline.rs\n"), "binary(cli)");
+}
