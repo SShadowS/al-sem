@@ -618,6 +618,114 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tests (`tests/tooling/land_script.rs`): the reclaim case asserts that reclaim.log carries the hook
   header (the main checkout's copy ran), and prints reclaim.log when it fails.
 
+### Fixed (ENG-464: calls into dependency code counted as unknown code)
+
+- **What was wrong.** A cross-app model keeps only the workspace callers' calls in `Model::calls`:
+  `build_cross_app_base` splits the dependency code's own calls off before the execution relation
+  is built. Two readers judged dependency code from that workspace half:
+  - The transaction spans' rule for "unknown code" (ENG-24: a call with no resolved edge, which
+    may write). Every call inside a dependency body counted as unknown code: a `Dictionary.Add`,
+    a `Session.LogMessage`, a DotNet call, a call to the next dependency routine. Every workspace
+    call into dependency code then left an "unknown code behind ..." write pending at a later
+    checked `Codeunit.Run` (d50). The reach also could not follow dependency code's own calls;
+    the over-counting hid that.
+  - The snapshot trap search and value reach (`LiteralReach`, behind `prove`, `digest` and the
+    commit-between answers) and its RecordRef flow (`RecRefFlow`) took the platform-method call
+    sites from `Model::calls`. A platform call in dependency code read as unknown code (a write
+    may be pending behind it) and as a call that may change its arguments.
+  - The other direction (ENG-466, folded in): the rule seeded as unknown code only a callee with
+    NO row. A symbol-only routine has a row with no body, so a call into one counted as known
+    code, from the workspace (always) and, once the over-count above is gone, from dependency
+    code too. The snapshot already treated those rows as code nobody read.
+  - A site counted as known when ANY of its edges had a target or was a platform method, so a
+    known alternative hid an unknown one (an interface call with a loaded implementation and one
+    outside the model). A body the parser did not read whole counted as known too.
+  - The trap search (`LiteralReach`) decided unknown code with its own test, over its typed
+    edges only, and its own seeds (rows with no body read as known).
+  - d50's reach looked for unknown sites only in the LAST row of a routine id, so unknown code
+    in another conditional-build (`#if`) alternative was missed (ENG-473, folded in). Once the
+    dependency over-count was gone, that turned a warning master gave into a clean ruling.
+- **The fix.**
+  - The execution relation reads the unknown-code facts once, from one edge set: both halves of
+    the split (`ExecRelation::unknown_facts`, `UnknownFacts`). They hold the unknown-code sites
+    and the dependency half's calls (caller and callee rows, checked runs left out). The
+    transaction spans' reach follows exactly those calls, so a site that counts as resolved is
+    always followed: a dependency call is unknown code only when its cone reaches some (an
+    unchecked dynamic run, a callee with no row, a call no edge resolves).
+  - `LiteralReach` and `RecRefFlow` add the snapshot's platform-method sites
+    (`CapabilitySnapshot::builtin_callsites`): every call site with a builtin edge, read per
+    edge from the snapshot's call ledger (both halves), the same test the rule uses. The
+    call-site resolution rows alone were not enough: a row's status is its first edge's.
+  - ONE classification decides unknown code (`pending_writes::unknown_code_sites`): a call site
+    is unknown code when some alternative of it is unknown (no edge; an edge with no target that
+    is not a platform method; dispatch metadata naming an implementation that did not resolve),
+    whatever known target or platform edge sits beside it. A checked run is its only exception.
+    d50's facts derive it over both halves, and the snapshot derives the same set over its
+    ledger's both halves (`CapabilitySnapshot::unknown_code`). The any-alternative rule is a
+    behaviour change for workspace sites too, not only dependency code.
+  - The trap search reads the UNION of that set and its own typed-edge test (a site with no
+    typed edge that is neither a platform method nor a checked run), so it never calls a site
+    known that it called unknown before. Its reach follows only typed edges, and a `Maybe`
+    method edge (a table's own `Get(RecordRef)` beside the platform's) has none: such a site
+    stays unknown code there, as before (ENG-468 stays open for that).
+  - Every reader seeds a routine from an unknown site in ANY of its rows (each `#if`
+    alternative owns its sites), and tells a checked run from the site's own row (ENG-473,
+    folded in).
+  - One test decides "code nobody read" (`pending_writes::unread_row`): a body parsed
+    incompletely, or a dependency routine whose code is not loaded
+    (`platform_natives::unfetched_dependency`: no body, not a cataloged platform native such as
+    `Base64 Convert.ToBase64`; the snapshot's unfetched callees use it too). d50's facts
+    (`UnknownFacts::unread`) and the trap search's seeds both call it, for workspace and
+    dependency callers alike.
+  - The dependency pass and the reach's workspace pass index each caller's call sites once
+    (both scanned them per edge to tell a checked run).
+  - Left for cards: the trap search reads a `Maybe` method site as unknown code (ENG-468, open);
+    the try-refusal readers still judge knownness from typed edges (ENG-471); a routine that is
+    itself unread is not judged in its own frame, only as a callee (ENG-472); `RecRefFlow`'s new
+    input has no test (ENG-470).
+- **What moves.** Cross-app `alsem analyze`, both ways: d50 findings (opt-in) that rested only on
+  a false label go, and a call into a symbol-only routine before a checked run now gives a d50
+  finding ("unknown code behind ..."), from workspace and dependency code. Cross-app
+  `prove throws-error` (and the other `LiteralReach` answers): a checked run after a call into
+  dependency code that runs only platform methods no longer reads as meeting a pending write,
+  and one after a call into a routine with no body now does. Both modes: a call site with a known
+  and an unknown alternative, a call into a body parsed incompletely, or unknown code in any
+  `#if` alternative of a callee is now unknown code (d50 and the trap search). d8 and d9 gate on
+  physical tables and do not move.
+- **Tests** (each with a discrimination proof):
+  - `cli_eng24_pending_writes` (a source dependency):
+    `dependency_calls_are_unknown_code_only_when_their_cone_reaches_some` (platform calls only:
+    no d50 finding; unknown code two dependency calls down: still a finding),
+    `a_dependency_checked_run_ends_the_unknown_code_behind_it`,
+    `a_call_into_a_routine_with_no_body_is_unknown_code` (workspace and dependency callers), and
+    `the_snapshot_trap_search_reads_dependency_platform_calls`,
+    `the_snapshot_trap_search_reads_a_routine_with_no_body_as_unknown_code` and
+    `the_trap_search_keeps_a_site_with_no_typed_edge_unknown` (`prove throws-error`).
+  - `pending_writes::tests` (stated by hand):
+    `the_reach_follows_every_dependency_edge_that_makes_a_site_sited` (a maybe-method edge,
+    which has no cone edge, is followed), `of_collects_a_dependency_target_with_no_row`,
+    `a_row_with_no_body_is_unknown_code_unless_a_platform_native` (and a body parsed
+    incompletely), `one_unknown_alternative_makes_the_site_unknown_code`,
+    `a_checked_run_of_unknown_code_is_not_unknown_code`,
+    `the_dependency_pass_is_linear_in_a_routines_calls` and
+    `the_fwd_pass_is_linear_in_a_routines_calls` (work counters, N = 200), and
+    `an_unknown_site_in_any_if_alternative_seeds_the_routine`.
+  - `snapshot::builtin_site_tests::a_site_with_any_builtin_edge_is_builtin` and
+    `literal_reach_reads_the_tree_unknown_code_sites`.
+- **Measured.** CDO (`analyze --scope all`, d50/d8/d9), master (29ac2461d) against this change's
+  head: d50 2 -> 0, d8 10 and d9 39 identical (the findings byte-identical). The two d50 findings
+  that go (`LogAutoSendFailure`, `RunDocHandleIsolated`) rested only on "unknown code behind
+  LicenseManagement.GetHasAccessToDOInCompany". d50 split three ways: dependency code falsely
+  read as unknown, removed: 2; calls into code nobody read (no body, incomplete parse), added:
+  0; sites with an unknown alternative beside a known one, added: 0. So the license check's cone
+  reaches no unknown code. The two d50 fingerprints removed: `bccc8819d5fd9bcd`,
+  `85115f8aa7644239`; none added. d50's checked runs ruled "no write pending": 4 -> 6.
+  `alsem fingerprint` and `prove throws-error` on both routines: byte-identical (neither
+  answer turns on unknown code). Measured on the round 4 head, before the final round: the
+  trap search's union with its typed-edge test and the workspace pass's index do not touch
+  d50's findings, but reading every `#if` alternative (ENG-473) can add d50 findings where a
+  non-last alternative runs unknown code; not re-measured on CDO.
+
 ### Fixed (TLS-234: the lint checks the shipped build too)
 
 - **What was wrong.** The lint ran only with `--all-features`. That turns on `engine-test-hooks`

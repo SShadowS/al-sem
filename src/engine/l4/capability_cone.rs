@@ -5628,6 +5628,7 @@ pub(crate) fn cross_app_base_of(
     let ws: &ModelEntities = &x.resolved.workspace;
     let rel = crate::engine::l4::exec_relation::ExecRelation::new(
         ws,
+        x.resolved.primary_app.as_ref().map(|p| p.app_guid.as_str()),
         &primary_calls,
         &dependency_calls,
         &x.resolved.events.graph,

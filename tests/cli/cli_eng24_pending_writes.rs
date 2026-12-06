@@ -841,3 +841,310 @@ fn checked_runs_end_unknown_code() {
         assert!(!escapes, "{routine}: {p}");
     }
 }
+
+/// ENG-464's dependency: SOURCE, so its routines are model rows with their own call sites.
+/// Each procedure states its precondition:
+/// - `Builtins` calls platform methods only (`Dictionary`, `Format`): no AL callee, no
+///   unknown code.
+/// - `D1` runs unknown code only through the dependency's own call to `D2`, whose codeunit
+///   variable names an object no app declares.
+/// - `RunsChecked` runs `E464 DepWorker` through a checked `Codeunit.Run`; the worker runs
+///   unknown code, which ends with the run.
+/// - `CallsSymbolOnly` calls `Listed` of the symbol-only app `E464 Sym`: a row with no body.
+const E464_DEP: &str = r#"codeunit 70982 "E464 DepWorker"
+{
+    trigger OnRun()
+    var
+        Missing: Codeunit "E464 Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+}
+
+codeunit 70980 "E464 Dep"
+{
+    var
+        Dims: Dictionary of [Text, Text];
+
+    procedure Builtins()
+    begin
+        if not Dims.ContainsKey('k') then
+            Dims.Add('k', Format(1));
+    end;
+
+    procedure D1()
+    begin
+        D2();
+    end;
+
+    local procedure D2()
+    var
+        Missing: Codeunit "E464 Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+
+    procedure RunsChecked()
+    begin
+        if Codeunit.Run(Codeunit::"E464 DepWorker") then;
+    end;
+
+    procedure CallsSymbolOnly()
+    var
+        S: Codeunit "E464 Sym Cu";
+    begin
+        S.Listed();
+    end;
+}
+"#;
+
+const E464_WS: &str = r#"codeunit 50980 "E464 Worker"
+{
+    trigger OnRun()
+    begin
+    end;
+}
+
+codeunit 50981 "E464 Ops"
+{
+    procedure ViaBuiltins()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.Builtins();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepUnknown()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.D1();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepCheckedRun()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.RunsChecked();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepSymbolOnly()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.CallsSymbolOnly();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure DirectSym()
+    var
+        S: Codeunit "E464 Sym Cu";
+    begin
+        S.Listed();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaMaybeGet()
+    var
+        T: Record "E464 T";
+        RR: RecordRef;
+    begin
+        RR.GetTable(T);
+        if T.Get(RR) then;
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+
+table 50982 "E464 T"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { }
+    }
+
+    // `T.Get(RR)` may run this or the platform's `Get` (a `Maybe` method edge, as
+    // `cli_table_procedure_overload`'s `BothGet`); this runs unknown code.
+    procedure Get(X: RecordRef): Boolean
+    var
+        Id: Integer;
+    begin
+        Codeunit.Run(Id);
+    end;
+}
+"#;
+
+/// ENG-464: a workspace with `E464_WS`, `E464_DEP` as a source dependency, and the
+/// symbol-only app `E464 Sym` both depend on (its routine `Listed` is a row with no body).
+fn e464_workspace() -> tempfile::TempDir {
+    let guid = "46400000-0000-4000-8000-000000000001";
+    let sym = "46400000-0000-4000-8000-000000000002";
+    let t = tempfile::tempdir().unwrap();
+    crate::symbol_app::write_symbol_app(
+        &t.path().join(".alpackages/t_E464 Sym_1.0.0.0.app"),
+        sym,
+        "E464 Sym",
+        "1.0.0.0",
+        &format!(
+            r#"{{"RuntimeVersion":"15.0","AppId":"{sym}","Name":"E464 Sym","Publisher":"t","Version":"1.0.0.0","Codeunits":[{{"Id":70990,"Name":"E464 Sym Cu","Methods":[{{"Name":"Listed","Parameters":[]}}]}}]}}"#
+        ),
+    );
+    std::fs::create_dir_all(t.path().join("src")).unwrap();
+    std::fs::write(
+        t.path().join("app.json"),
+        format!(
+            r#"{{"id":"e24e24e0-0000-4000-8000-0000000000ac","name":"E464","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{{"from":50000,"to":59999}}],"dependencies":[{{"id":"{guid}","name":"E464 Dep","publisher":"t","version":"1.0.0.0"}},{{"id":"{sym}","name":"E464 Sym","publisher":"t","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+    );
+    crate::symbol_app::write_source_app(
+        &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
+        guid,
+        "E464 Dep",
+        "1.0.0.0",
+        &symbols,
+        &[("src/Dep.al", E464_DEP)],
+        &format!(
+            r#"<Dependencies><Dependency Id="{sym}" Name="E464 Sym" Publisher="t" MinVersion="1.0.0.0" /></Dependencies>"#
+        ),
+    );
+    t
+}
+
+/// The d50 findings of the ENG-464 workspace: (routine, root cause).
+fn e464_d50(t: &tempfile::TempDir) -> Vec<(String, String)> {
+    let v = run_json(
+        t.path(),
+        &[
+            "analyze",
+            "--detector",
+            D50,
+            "--deterministic",
+            "--scope",
+            "all",
+        ],
+    );
+    v["payload"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{v}"))
+        .iter()
+        .map(|f| {
+            (
+                f["primaryLocation"]["routineName"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                f["rootCause"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Whether `prove throws-error` on `E464 Ops::<routine>` says a checked run there may meet a
+/// pending write (the snapshot trap search, `LiteralReach`).
+fn e464_run_may_meet_a_write(t: &tempfile::TempDir, routine: &str) -> bool {
+    let p = run_json(
+        t.path(),
+        &["prove", &format!("E464 Ops::{routine}"), "throws-error"],
+    );
+    let r = &p["payload"]["result"];
+    assert!(r["answer"].is_string(), "{routine}: {p}");
+    // An answer with no evidence carries no `evidence` key.
+    r["evidence"].as_array().into_iter().flatten().any(|e| {
+        e["trap"]["kind"] == "checked-run-pending-write"
+            && e["trap"]["verdict"] == "escapes-if-write-pending"
+    })
+}
+
+/// `routine`'s d50 finding names unknown code behind its call `D.<callee>`.
+fn assert_unknown_behind(fs: &[(String, String)], routine: &str, callee: &str) {
+    let d = cause(fs, routine).unwrap_or_else(|| panic!("{routine}: no finding in {fs:?}"));
+    assert!(
+        d.contains(&format!("unknown code behind D.{callee}")),
+        "{routine}: {d}"
+    );
+}
+
+/// ENG-464 (the transaction spans, d50): cross-app, a call into dependency code is unknown
+/// code only when the dependency's cone reaches some, read from one edge set. Breaks and
+/// their outcomes: /work/.al-sem/engine-notes/eng464/red-proofs.md.
+/// - `ViaBuiltins`: the cone is platform methods; nothing pending, no finding. Master gave
+///   one (every call site in dependency code counted as unknown code).
+/// - `ViaDepUnknown`: unknown code two dependency calls down still counts.
+#[test]
+fn dependency_calls_are_unknown_code_only_when_their_cone_reaches_some() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    assert!(cause(&fs, "ViaBuiltins").is_none(), "{fs:?}");
+    assert_unknown_behind(&fs, "ViaDepUnknown", "D1");
+}
+
+/// ENG-464 (ENG-466 folded in): a call into a symbol-only routine (a row with no body) is
+/// unknown code, from the workspace (`DirectSym`: "unknown code behind S.Listed", which master
+/// missed too) and from dependency code (`ViaDepSymbolOnly`: "unknown code behind
+/// D.CallsSymbolOnly"). Break: seed only callees with no row -> both lose their finding.
+#[test]
+fn a_call_into_a_routine_with_no_body_is_unknown_code() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    let d = cause(&fs, "DirectSym").unwrap_or_else(|| panic!("DirectSym: no finding in {fs:?}"));
+    assert!(d.contains("unknown code behind S.Listed"), "{d}");
+    assert_unknown_behind(&fs, "ViaDepSymbolOnly", "CallsSymbolOnly");
+}
+
+/// ENG-464 review (F3): in dependency code, unknown code reached only through a checked
+/// `Codeunit.Run` ends with the run: `ViaDepCheckedRun` has no finding. Its control,
+/// `ViaDepUnknown`, reaches the same kind of unknown code without the run.
+#[test]
+fn a_dependency_checked_run_ends_the_unknown_code_behind_it() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    assert!(cause(&fs, "ViaDepCheckedRun").is_none(), "{fs:?}");
+    assert_unknown_behind(&fs, "ViaDepUnknown", "D1");
+}
+
+/// ENG-464 review (F2): the snapshot trap search (`prove throws-error`, `LiteralReach`) reads
+/// platform calls in dependency code as platform calls: `ViaBuiltins`'s checked run meets no
+/// pending write; `ViaDepUnknown`'s still may.
+#[test]
+fn the_snapshot_trap_search_reads_dependency_platform_calls() {
+    let t = e464_workspace();
+    assert!(!e464_run_may_meet_a_write(&t, "ViaBuiltins"));
+    assert!(e464_run_may_meet_a_write(&t, "ViaDepUnknown"));
+}
+
+/// ENG-464 (Fable r3, N2): the trap search reads a call into a routine with no body as unknown
+/// code too, as d50 does: from the workspace (`DirectSym`) and from dependency code
+/// (`ViaDepSymbolOnly`). Break: seed only callees with no row in `build_pending_writes`.
+#[test]
+fn the_snapshot_trap_search_reads_a_routine_with_no_body_as_unknown_code() {
+    let t = e464_workspace();
+    assert!(e464_run_may_meet_a_write(&t, "DirectSym"));
+    assert!(e464_run_may_meet_a_write(&t, "ViaDepSymbolOnly"));
+}
+
+/// ENG-464 (final round, the union): `T.Get(RR)` may run the table's own `Get`, which runs
+/// unknown code (a `Maybe` method edge, which the typed graph has no edge for). d50 follows it
+/// (its precondition here). The trap search cannot follow it, so it keeps master's own test: a
+/// site with no typed edge is unknown code, and the later checked run may meet a pending write,
+/// never ruled caught (ENG-468 keeps the coarse label). Break: drop the typed-edge arm of
+/// `LiteralReach::unknown_site` (only the shared classification, which calls the site known).
+#[test]
+fn the_trap_search_keeps_a_site_with_no_typed_edge_unknown() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    let d =
+        cause(&fs, "ViaMaybeGet").unwrap_or_else(|| panic!("ViaMaybeGet: no finding in {fs:?}"));
+    assert!(d.contains("unknown code behind T.Get"), "precondition: {d}");
+    assert!(e464_run_may_meet_a_write(&t, "ViaMaybeGet"));
+}

@@ -47,6 +47,12 @@ pub struct ExecRelation {
     /// the relation, so a resident server's field answers do not rebuild it
     /// per query. Four bytes an edge.
     by_from: std::sync::OnceLock<Vec<u32>>,
+    /// ENG-464: the unknown-code facts over BOTH halves of the split
+    /// ([`crate::engine::l5::pending_writes::UnknownFacts`]): the sites, and the dependency
+    /// half's calls the reach follows, from one edge set. A cross-app model keeps only the
+    /// primary half in `Model::calls`, so the rule read there saw every dependency call site
+    /// with no edge and counted it as unknown code.
+    unknown_facts: crate::engine::l5::pending_writes::UnknownFacts,
 }
 
 impl ExecRelation {
@@ -57,6 +63,7 @@ impl ExecRelation {
     pub fn single_app(model: &Model) -> ExecRelation {
         let rel = ExecRelation::new(
             &model.workspace,
+            model.primary_app.as_ref().map(|p| p.app_guid.as_str()),
             &model.calls.edges,
             &[],
             &model.events.graph,
@@ -72,15 +79,23 @@ impl ExecRelation {
     /// assembled over an empty event graph (its dispatch is already in the
     /// primary half), and only its typed edges (appended to the Cone payload)
     /// and its uncertainty edges (kept apart) survive. Counts one
-    /// `build.combined_graph`, however many halves it assembles.
+    /// `build.combined_graph`, however many halves it assembles. `primary_app`: the model's
+    /// primary app guid, for the role rule of the unknown-code facts (`Model::primary_app`).
     pub fn new(
         ws: &ModelEntities,
+        primary_app: Option<&str>,
         primary: &[CallEdge],
         dependency: &[CallEdge],
         events: &EventGraph,
     ) -> ExecRelation {
         pt::counter_delta("build.combined_graph", 1);
         let _s = pt::span("rel", "rel.build");
+        let unknown_facts = crate::engine::l5::pending_writes::UnknownFacts::of(
+            &ws.routines,
+            primary_app,
+            primary,
+            dependency,
+        );
         let graph = assemble(ws, primary, events);
         let (primary, mut typed) = (graph.primary, graph.typed_edges);
         let mut dependency_uncertainty = Vec::new();
@@ -97,7 +112,14 @@ impl ExecRelation {
             scc: Arc::new(scc),
             dependency_uncertainty,
             by_from: std::sync::OnceLock::new(),
+            unknown_facts,
         }
+    }
+
+    /// ENG-464: the model's unknown-code facts, every caller's (see the field). Their row
+    /// indices are rows of the relation's model: read them only with that model's rows.
+    pub(crate) fn unknown_facts(&self) -> &crate::engine::l5::pending_writes::UnknownFacts {
+        &self.unknown_facts
     }
 
     /// ENG-213: the targets of the Cone payload's edges out of routine `from`
@@ -304,7 +326,7 @@ mod tests {
         if !lunc.is_empty() {
             stats.dep_uncertainty += 1;
         }
-        let rel = ExecRelation::new(ws, &primary, &dependency, events);
+        let rel = ExecRelation::new(ws, None, &primary, &dependency, events);
         let g = &*rel.primary;
         let mut diffs: Vec<String> = Vec::new();
         diffs.extend(diff_vec("nodes", &g.nodes, &lg.nodes));

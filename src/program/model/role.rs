@@ -30,13 +30,13 @@ impl Role {
 }
 
 impl Model {
-    /// THE role rule. No primary app => every row is primary.
+    /// THE role rule ([`role_of_app_guid`]). No primary app => every row is primary.
     #[must_use]
     pub fn role_of_app(&self, app_guid: &str) -> Role {
-        match &self.primary_app {
-            Some(p) if !p.app_guid.eq_ignore_ascii_case(app_guid) => Role::Dependency,
-            _ => Role::Primary,
-        }
+        role_of_app_guid(
+            self.primary_app.as_ref().map(|p| p.app_guid.as_str()),
+            app_guid,
+        )
     }
 
     /// `role_of_app(&r.app_guid)`.
@@ -49,6 +49,16 @@ impl Model {
     #[must_use]
     pub fn object_role(&self, o: &ModelObject) -> Role {
         self.role_of_app(&o.app_guid)
+    }
+}
+
+/// THE role rule over the primary app's guid (`None`: no primary app, every row is primary),
+/// for readers that hold the rows but not the [`Model`] (ENG-464: the execution relation).
+#[must_use]
+pub fn role_of_app_guid(primary: Option<&str>, app_guid: &str) -> Role {
+    match primary {
+        Some(p) if !p.eq_ignore_ascii_case(app_guid) => Role::Dependency,
+        _ => Role::Primary,
     }
 }
 

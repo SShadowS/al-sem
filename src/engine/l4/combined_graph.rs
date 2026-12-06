@@ -361,6 +361,12 @@ pub(crate) fn assemble(
         // skips it here regardless (event hops come from the event graph), so no
         // check is needed.
         if let Some(to) = &ce.to {
+            // ENG-464: the unknown-code rule counts a site with a targeted edge as resolved, and
+            // the reach follows these combined edges: a targeted edge must become one.
+            debug_assert!(
+                is_edge_kind_enum(ce.dispatch_kind),
+                "a targeted edge has an edge kind: {ce:?}"
+            );
             if is_edge_kind_enum(ce.dispatch_kind) {
                 // F1: a table-event edge names its platform event and whether
                 // the subscription may be skipped; never isolated.
