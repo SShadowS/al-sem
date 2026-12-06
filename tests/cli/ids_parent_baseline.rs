@@ -32,7 +32,7 @@
 //! The record is NOT a golden: `REGEN_TEMP_GOLDENS` / `check-goldens --regen`
 //! never rewrite it, on purpose — a regen that moved a fingerprint would
 //! otherwise re-bless the very regression this test exists to catch. It is
-//! re-minted only by hand, with `IDS_PARENT_BASELINE_MINT=<commit>`, and only at
+//! re-minted only by hand, with `REMINT_IDS_PARENT_BASELINE=<commit>`, and only at
 //! a commit whose fingerprints are known good.
 //!
 //! Re-minted 2026-11-12 (ENG-22) for one licensed move: d50 changed meaning
@@ -122,7 +122,9 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 const VERSION: &str = "ids-parent-baseline-v1";
-const MINT_ENV: &str = "IDS_PARENT_BASELINE_MINT";
+// ⟨TLS-199⟩ A rewrite switch, so named `REMINT_*`: every gate clears it (it was
+// `IDS_PARENT_BASELINE_MINT`, which a gate passed through: the record re-minted, green).
+const MINT_ENV: &str = "REMINT_IDS_PARENT_BASELINE";
 
 /// ⟨TLS-169, ENG-154⟩ The fixtures whose recorded baseline stays in schema 1 (the file
 /// an alsem before TLS-106 wrote: fingerprints only). Until ENG-154 they proved that a
@@ -458,7 +460,7 @@ fn read_record() -> Record {
     .unwrap_or_else(|e| panic!("{} is not a record: {e}", path.display()))
 }
 
-/// Mint (only with `IDS_PARENT_BASELINE_MINT=<commit>`) or compare.
+/// Mint (only with `REMINT_IDS_PARENT_BASELINE=<commit>`) or compare.
 /// Both tests analyze every fixture in parallel. Their `par_iter` runs on the
 /// big-stack pool, as every engine call site that lowers AL source does
 /// (`al_sem::big_stack`): on rayon's default worker stack the lowerer
@@ -560,7 +562,9 @@ fn fingerprints_and_stable_ids_are_unchanged() {
 ///
 /// Every [`SCHEMA1_SAMPLE`] name must be a recorded fixture, and each sample
 /// baseline must be exactly the bytes the minter's schema-1 writer gives for its
-/// fingerprints (Fable r1).
+/// fingerprints (Fable r1). The probe fixture's stored baseline must be exactly
+/// today's `--update-baseline` bytes (TLS-183): a format move inside `entries[]`
+/// keeps the schema and the top-level keys.
 ///
 /// Mutations (2026-11-29), each red, restored, green: the record before TLS-169
 /// (every baseline schema 1) put back -> "the record stores 132 baseline(s) in
@@ -606,8 +610,20 @@ fn record_is_in_the_minters_format() {
     let ws = repo_root()
         .join("tests")
         .join(probe.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let today = keys(&update_baseline_bytes(&ws));
+    let today_bytes = update_baseline_bytes(&ws);
+    let today = keys(&today_bytes);
     let mut wrong = Vec::new();
+    // ⟨TLS-183⟩ The probe's stored baseline, byte for byte (Fable after-review): a field
+    // added inside `entries[]`, or a value spelled another way, keeps the schema and the
+    // top-level keys the loop below compares; only the bytes show it.
+    if record.fixtures[probe].baseline.as_deref() != Some(today_bytes.as_str()) {
+        wrong.push(format!(
+            "{probe} (the probe): its stored baseline is not the bytes `--update-baseline` \
+             writes today. If `fingerprints_and_stable_ids_are_unchanged` fails too, its \
+             findings moved; otherwise the format moved without a schema bump. Today's \
+             bytes:\n{today_bytes}"
+        ));
+    }
     let mut stale = 0;
     for (name, f) in &record.fixtures {
         let in_sample = SCHEMA1_SAMPLE.contains(&name.as_str());

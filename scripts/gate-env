@@ -83,17 +83,17 @@ def declared_test_hooks() -> tuple[str, ...]:
 # ALSEM_IR_CACHE (ENG-110): the IR cache switch, folder, report and VERIFY a gate sets.
 # PRUNE_WORKTREES_ (TLS-229): prune-worktrees' declared test hooks (a stand-in /proc, a step between
 # its listing and its removals); land refuses to start with one set.
+# REGEN_, REMINT_ (TLS-199): the rewrite switches; every verification entry point clears them.
 GATE_ENV_PREFIXES = ("ALSEM_IR_CACHE", "ALSEM_SPEED_", "ALSEM_TEST_", "CDO_", "CHECK_GOLDENS_", "CI_STEPS_",
-                     "INSTR_COUNT_", "LAND_", "MERGE_EXPECT_", "PERF_PROBE_",
-                     "PRUNE_WORKTREES_") + script_tuple("cdo-speed", "BUILD_ENV_PREFIXES")
+                     "INSTR_COUNT_", "LAND_", "MERGE_EXPECT_", "PERF_PROBE_", "PRUNE_WORKTREES_", "REGEN_",
+                     "REMINT_") + script_tuple("cdo-speed", "BUILD_ENV_PREFIXES")
 # CS_PUB_DEADLINE(_WALL) (TLS-127): cdo-slot's acquire-to-keeper deadline; an inherited one would cut a take's wait.
 # CS_COMMIT, CS_TIMED_FDS (TLS-135): a keeper's commit mark and inherited timing descriptors; inherited ones would
 # make a hold keeper wait for a foreign commit, or a keeper keep descriptors it does not own.
 # MERGE_WARM_GRAMMAR (TLS-228): the grammar clone scripts/land names for merge-and-push's background warm build.
 GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR", "CS_COMMIT", "CS_PUB_DEADLINE",
                   "CS_PUB_DEADLINE_WALL", "CS_TIMED_FDS",
-                  "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR",
-                  "REGEN_TEMP_GOLDENS", "RUSTDOCFLAGS",
+                  "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR", "RUSTDOCFLAGS",
                   "SWITCH_BASELINES", "TREE_SITTER_AL_PATH") + script_tuple("cdo-speed", "BUILD_ENV_EXACT")
 # Read by the scripts, but they say who runs them, not how a gate decides: kept.
 GATE_ENV_KEPT = ("CARGO_HOME", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CLAUDE_PID",
@@ -111,6 +111,9 @@ COMPUTED_READS = {
             "RUSTFLAGS, RUSTDOCFLAGS, CARGO_ENCODED_RUSTFLAGS, CARGO_TARGET_DIR (gate settings: "
             "cdo-speed's build inputs and GATE_ENV_NAMES) and the engine seams ALSEM_TEST_*, "
             "ALSEM_BATCH_CLAIMS (gate settings), to refuse one set",
+    "build-entry": "clear_rewrite_switches: with `compgen -e` every REGEN_* and REMINT_* name "
+                   "(gate settings: GATE_ENV_PREFIXES), only to unset it",
+    "disc-proof.py": "only drops REGEN_* and REMINT_* from its cargo test's environment (TLS-199)",
 }
 
 N = r"([A-Z][A-Z0-9_]*)"
@@ -143,7 +146,8 @@ def _kind(path):
     first = path.read_text().split("\n", 1)[0]
     if path.suffix == ".py" or "python" in first:
         return "py"
-    if path.suffix == ".sh" or (first.startswith("#!") and "sh" in first):
+    # A sourced bash file has no shebang; its shellcheck directive says what it is (TLS-199: build-entry, awake-clock).
+    if path.suffix == ".sh" or (first.startswith("#!") and "sh" in first) or first.startswith("# shellcheck shell="):
         return "sh"
     return None
 

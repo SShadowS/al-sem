@@ -432,6 +432,8 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
         // TLS-190: host-suspended's window modes run it.
         "suspend_log.py",
         "ir-cache-report-check",
+        // TLS-199: cdo-gate sources it for clear_rewrite_switches.
+        "build-entry",
     ] {
         let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("scripts")
@@ -3410,6 +3412,8 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
             "host-suspended",
             "suspend_log.py",
             "awake-clock",
+            // TLS-199: the full gate sources it for clear_rewrite_switches.
+            "build-entry",
         ] {
             std::fs::copy(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4736,6 +4740,61 @@ fn speed_counts_instructions_with_the_real_perf() {
         uncounted
             .iter()
             .map(|r| &r["uncounted"])
+            .collect::<Vec<_>>()
+    );
+    // TLS-183 (Fable TLS-143 after-review): the real perf's `-v` enabled times reach
+    // `partial_count`. A stub call is one Python thread, so a whole count's running time
+    // summed over the PMUs equals its enabled time: a share of 100 % (Fable read exactly
+    // that on real single-thread calls). Every counted call must carry both shares (perf
+    // -v read, not "no enabled time"), and one must read 100 %. Not bitwise 100: the PMUs'
+    // enabled clocks can stop up to ~9 us apart (TLS-143 probe), so a 0.1-point band; a
+    // missing `-v` reads `null`, far outside it. Only one call must read 100 %, as a pinned
+    // rival under the suite's load can take the counters part-way through a call (TLS-172).
+    // That call's `partial` is null, or exactly `partial_count`'s "<pmu> not counted" for
+    // one PMU (review r1, Fable and sol): a call that stayed on one core type leaves the
+    // other PMU at 0 ns, which `partial_count` takes as partial while its shares read 100;
+    // whether a call does is the scheduler's choice. Any other `partial` is rejected.
+    let counted_calls: Vec<_> = calls.iter().filter(|r| !r["instr"].is_null()).collect();
+    let unread: Vec<String> = counted_calls
+        .iter()
+        .filter(|r| {
+            r["partial"]
+                .as_str()
+                .is_some_and(|p| p.contains("no enabled time"))
+                || ["instructions", "cycles"]
+                    .iter()
+                    .any(|k| !r["running_pct"][k].is_number())
+        })
+        .map(|r| {
+            format!(
+                "{} {} r{}: partial {} running_pct {}",
+                r["call"], r["side"], r["round"], r["partial"], r["running_pct"]
+            )
+        })
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "the real perf's enabled times (perf -v, in the -o file) were not read: {unread:?}\n{text}"
+    );
+    let whole_at_100 = |r: &&&serde_json::Value| {
+        let partial_ok = match r["partial"].as_str() {
+            None => r["partial"].is_null(),
+            Some(p) => p == "cpu_core not counted" || p == "cpu_atom not counted",
+        };
+        partial_ok
+            && ["instructions", "cycles"].iter().all(|k| {
+                r["running_pct"][k]
+                    .as_f64()
+                    .is_some_and(|p| (p - 100.0).abs() < 0.1)
+            })
+    };
+    assert!(
+        counted_calls.iter().any(whole_at_100),
+        "no counted single-thread call read a running share of 100 % (partial null or one PMU \
+         not counted): {:?}\n{text}",
+        counted_calls
+            .iter()
+            .map(|r| (&r["call"], &r["partial"], &r["running_pct"]))
             .collect::<Vec<_>>()
     );
     if uncounted.is_empty() {
@@ -10338,4 +10397,559 @@ fn task_affected_maps_a_markdown_golden_to_tests() {
     assert_eq!(filter("tests/cli/x.rs\n"), "binary(cli)");
     // A bench source: sleep_log_isolation (in cli) scans every one.
     assert_eq!(filter("benches/lsp_pipeline.rs\n"), "binary(cli)");
+}
+
+/// ⟨TLS-199⟩ The rewrite switches the tests below set: the one the goldens read,
+/// and a made-up `REMINT_` one (the prefix is the rule, not a list). Split so
+/// `regen_atomic_writes`' scanners do not take these tests for regen paths.
+#[cfg(unix)]
+const T199_SWITCHES: [&str; 2] = [
+    concat!("REGEN_", "TEMP_GOLDENS"),
+    concat!("REM", "INT_T199"),
+];
+
+/// A stub `cargo` in `bin`: it appends `<args> |<each REGEN_/REMINT_ variable it
+/// sees, sorted>` to `log` and prints a passing libtest line.
+#[cfg(unix)]
+fn t199_switch_logging_cargo(bin: &std::path::Path, log: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(bin).unwrap();
+    std::fs::write(
+        bin.join("cargo"),
+        format!(
+            r#"#!/bin/sh
+echo "$* |$(env | grep -E '^(REGEN|REMINT)_' | sort | tr '\n' ' ')" >> '{}'
+echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'
+"#,
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("cargo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The run's exit code and its stdout and stderr, joined.
+#[cfg(unix)]
+fn t199_output(cmd: &mut std::process::Command) -> (Option<i32>, String) {
+    let out = cmd.output().expect("spawn the gate script");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code(), text)
+}
+
+/// The script said it ignored each switch, and every cargo call in `log` saw
+/// none; the calls, for the caller's own checks.
+#[cfg(unix)]
+fn t199_cleared(script: &str, text: &str, log: &std::path::Path) -> Vec<String> {
+    for s in T199_SWITCHES {
+        let line =
+            format!("{script}: ignoring {s} (a verification run never rewrites expected results)");
+        assert!(text.contains(&line), "{text}");
+    }
+    let calls: Vec<String> = std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert!(!calls.is_empty(), "the stub cargo ran: {text}");
+    for c in &calls {
+        assert!(
+            c.ends_with(" |"),
+            "a cargo call saw a rewrite switch: {c}\n{text}"
+        );
+    }
+    calls
+}
+
+/// TLS-199 (T1): `ci-steps` runs no test under a rewrite switch. With
+/// `REGEN_TEMP_GOLDENS` and a `REMINT_` switch exported, its `test` step (the
+/// task gate's whole suite and doc tests) and `task-affected-tests` (the inner
+/// loop) hand cargo neither, and say so. A scratch copy of `scripts/`, `cargo`
+/// and the helper scripts stubbed.
+///
+/// Break proof (B1): `clear_rewrite_switches`' pattern without `REMINT_*` ->
+/// red (the `REMINT_` switch reaches cargo, no line for it).
+#[cfg(unix)]
+#[test]
+fn ci_steps_runs_no_test_under_a_rewrite_switch() {
+    let s = T199CiSteps::new();
+    for step in ["test", "task-affected-tests"] {
+        let (code, text) = s.run(step);
+        assert_eq!(code, Some(0), "{step}: {text}");
+        let calls = t199_cleared("ci-steps", &text, &s.log);
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("nextest run --workspace")),
+            "{step}: {calls:?}"
+        );
+    }
+}
+
+/// A scratch copy of `scripts/` in a git repo, with a stub `cargo` that logs
+/// the switches it sees, stub `tree-stamp`, `require-rttime` and
+/// `nextest-priority-check`, a fake grammar and no CDO slot.
+#[cfg(unix)]
+struct T199CiSteps {
+    dir: tempfile::TempDir,
+    repo: std::path::PathBuf,
+    log: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl T199CiSteps {
+    fn new() -> T199CiSteps {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        crate::copy_dir(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts")),
+            &repo.join("scripts"),
+        );
+        for s in ["tree-stamp", "require-rttime", "nextest-priority-check"] {
+            std::fs::write(repo.join("scripts").join(s), "#!/bin/sh\necho stub\n").unwrap();
+        }
+        let grammar = dir.path().join("grammar/src");
+        std::fs::create_dir_all(&grammar).unwrap();
+        std::fs::write(grammar.join("node-types.json"), "[]").unwrap();
+        let log = dir.path().join("cargo.log");
+        t199_switch_logging_cargo(&dir.path().join("bin"), &log);
+        crate::git::run(&repo, &["init", "-q"]);
+        T199CiSteps { dir, repo, log }
+    }
+
+    /// `ci-steps <step>` with both switches exported; the log starts empty.
+    fn run(&self, step: &str) -> (Option<i32>, String) {
+        self.run_from(step, &self.repo)
+    }
+
+    /// The same, run from `cwd` (bash's `$PWD` spelled as given, so a symlink
+    /// stays a symlink), with `CARGO_HOME` the scratch folder's `cargo-home`.
+    fn run_from(&self, step: &str, cwd: &std::path::Path) -> (Option<i32>, String) {
+        let _ = std::fs::remove_file(&self.log);
+        let d = self.dir.path();
+        let path = format!(
+            "{}:{}",
+            d.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let mut cmd = crate::clean_env::command("bash");
+        crate::cdo_slot::owned(&mut cmd)
+            .arg(self.repo.join("scripts/ci-steps"))
+            .arg(step)
+            .current_dir(cwd)
+            .env("PWD", cwd)
+            .env("CARGO_HOME", d.join("cargo-home"))
+            .env("PATH", path)
+            .env("TREE_SITTER_AL_PATH", d.join("grammar"))
+            .env("CARGO_TARGET_DIR", d.join("target"))
+            // No slot here: build_entry checks nothing.
+            .env("CDO_SLOT_DIR", "/proc/no-slot-here");
+        for s in T199_SWITCHES {
+            cmd.env(s, "1");
+        }
+        t199_output(&mut cmd)
+    }
+}
+
+/// TLS-199 (T5): a gate REFUSES when a file would hand the tests a switch after
+/// its own clear. `ci-steps test` exits 1 with a line naming the file and the
+/// reason, and no cargo call runs, for each case: a `.cargo/config.toml` `[env]`
+/// entry (cargo sets it for every test) and a `.config/nextest.toml` naming one
+/// (review r1, sol); any `REGEN_` key (`REGEN_X`); a config in the folder above
+/// the repo; one in `$CARGO_HOME`; one reached only by the physical path (run
+/// through a symlink); an `include` key; a nextest setup script; a TOML escape
+/// that spells a switch (review r2); an `[[include]]` table; a `runner` key
+/// (review r3). A Windows path with escaped backslashes passes.
+///
+/// Break proofs: B7, the `[ "$bad" = 0 ] || return 1` line of
+/// `clear_rewrite_switches` removed -> red (exit 0, cargo ran); R1-R7, R4b
+/// (one check of the walk or the file removed each) -> red at its case.
+#[cfg(unix)]
+#[test]
+fn ci_steps_refuses_a_config_that_sets_a_rewrite_switch() {
+    let s = T199CiSteps::new();
+    let d = s.dir.path();
+    // The repo again through a symlink in another folder: its logical ancestors
+    // do not hold `d`, its physical ones do.
+    let link_dir = tempfile::tempdir().unwrap();
+    let link = link_dir.path().join("repo");
+    std::os::unix::fs::symlink(&s.repo, &link).unwrap();
+    let above = format!(
+        "{}/.cargo/config.toml",
+        d.file_name().unwrap().to_string_lossy()
+    );
+    let set = |k: &str| format!("[env]\n{k} = \"1\"\n");
+    let switch = T199_SWITCHES[0];
+    // (case, file, its text, the run's folder, what the refusal line holds)
+    let cases = [
+        (
+            "cargo [env]",
+            s.repo.join(".cargo/config.toml"),
+            set(switch),
+            &s.repo,
+            "/repo/.cargo/config.toml names a rewrite switch".to_string(),
+        ),
+        (
+            "nextest",
+            s.repo.join(".config/nextest.toml"),
+            set(switch),
+            &s.repo,
+            "/repo/.config/nextest.toml names a rewrite switch".to_string(),
+        ),
+        (
+            "any REGEN_ key",
+            s.repo.join(".cargo/config.toml"),
+            set("REGEN_X"),
+            &s.repo,
+            "/repo/.cargo/config.toml names a rewrite switch".to_string(),
+        ),
+        (
+            "the folder above the repo",
+            d.join(".cargo/config.toml"),
+            set(switch),
+            &s.repo,
+            format!("/{above} names a rewrite switch"),
+        ),
+        (
+            "CARGO_HOME",
+            d.join("cargo-home/config.toml"),
+            set(switch),
+            &s.repo,
+            "/cargo-home/config.toml names a rewrite switch".to_string(),
+        ),
+        (
+            "a physical ancestor only",
+            d.join(".cargo/config.toml"),
+            set(switch),
+            &link,
+            format!("/{above} names a rewrite switch"),
+        ),
+        (
+            "an include",
+            s.repo.join(".cargo/config.toml"),
+            "include = \"more.toml\"\n".to_string(),
+            &s.repo,
+            "/repo/.cargo/config.toml has an include key".to_string(),
+        ),
+        (
+            "an include table",
+            s.repo.join(".cargo/config.toml"),
+            "[[include]]\npath = \"more.toml\"\n".to_string(),
+            &s.repo,
+            "/repo/.cargo/config.toml has an include table".to_string(),
+        ),
+        (
+            "a runner",
+            s.repo.join(".cargo/config.toml"),
+            "[target.x86_64-unknown-linux-gnu]\nrunner = \"./run.sh\"\n".to_string(),
+            &s.repo,
+            "/repo/.cargo/config.toml has a runner key".to_string(),
+        ),
+        (
+            "a runner in an inline table",
+            s.repo.join(".cargo/config.toml"),
+            "[target]\nx86_64-unknown-linux-gnu = { runner = \"./r.sh\" }\n".to_string(),
+            &s.repo,
+            "/repo/.cargo/config.toml has a runner key".to_string(),
+        ),
+        (
+            "a nextest setup script",
+            s.repo.join(".config/nextest.toml"),
+            "[scripts.setup.x]\ncommand = \"true\"\n".to_string(),
+            &s.repo,
+            "/repo/.config/nextest.toml has a setup script".to_string(),
+        ),
+        (
+            "an escape",
+            s.repo.join(".cargo/config.toml"),
+            "[env]\n\"RE\\u0047EN_X\" = \"1\"\n".to_string(),
+            &s.repo,
+            "/repo/.cargo/config.toml has a TOML escape".to_string(),
+        ),
+        (
+            "an escape in a multi-line basic string",
+            s.repo.join(".cargo/config.toml"),
+            "[env]\nP = \"\"\"\\u0047\"\"\"\n".to_string(),
+            &s.repo,
+            "/repo/.cargo/config.toml has a TOML escape".to_string(),
+        ),
+        (
+            "an escape after an apostrophe in a basic string",
+            s.repo.join(".cargo/config.toml"),
+            "[env]\nP = \"it's \\u0047\"\n".to_string(),
+            &s.repo,
+            "/repo/.cargo/config.toml has a TOML escape".to_string(),
+        ),
+        (
+            "an escape after a multi-line basic string closed by four quotes",
+            s.repo.join(".cargo/config.toml"),
+            "a = [\"\"\"a\"\"\"\", \"\\u0047\"]\n".to_string(),
+            &s.repo,
+            "/repo/.cargo/config.toml has a TOML escape".to_string(),
+        ),
+        (
+            "an escape after a multi-line literal string closed by four quotes",
+            s.repo.join(".cargo/config.toml"),
+            "a = ['''a'''', \"\\u0047\"]\n".to_string(),
+            &s.repo,
+            "/repo/.cargo/config.toml has a TOML escape".to_string(),
+        ),
+    ];
+    for (case, file, text, cwd, shown) in &cases {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+        let (code, out) = s.run_from("test", cwd);
+        assert_eq!(code, Some(1), "{case}: {out}");
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("ci-steps: refusing: ") && l.contains(shown.as_str())),
+            "{case}: no line holds {shown:?}: {out}"
+        );
+        assert!(!s.log.exists(), "{case}: cargo ran: {out}");
+        std::fs::remove_file(file).unwrap();
+    }
+    // With none of the files the same repo passes (the precondition of every red).
+    assert_eq!(s.run("test").0, Some(0));
+    // No escape that spells a letter: literal strings have no escapes (a
+    // Windows path), an escaped backslash is not one, nor is a comment (one
+    // with a quote, so the comment state matters), nor one after a string
+    // closed by four quotes.
+    let file = s.repo.join(".cargo/config.toml");
+    for text in [
+        "[env]\nP = 'C:\\Users\\me'\n",
+        "[env]\nP = '''C:\\x\\u'''\n",
+        "[env]\nP = \"C:\\\\Users\\\\x\"\n",
+        "# a \"quoted \\u0047 comment\n",
+        "a = \"\"\"a\"\"\"\" # \\u0047\n",
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let (code, out) = s.run("test");
+        assert_eq!(code, Some(0), "{text:?}: {out}");
+    }
+    // A scan that cannot run (here an `awk` that fails) refuses: fail closed.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let awk = s.dir.path().join("bin/awk");
+        std::fs::write(&awk, "#!/bin/sh\nexit 2\n").unwrap();
+        std::fs::set_permissions(&awk, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&file, "[env]\nP = \"1\"\n").unwrap();
+        let (code, out) = s.run("test");
+        std::fs::remove_file(&awk).unwrap();
+        assert_eq!(code, Some(1), "a failing awk: {out}");
+        assert!(
+            out.lines().any(|l| l.starts_with("ci-steps: refusing: ")
+                && l.contains("/repo/.cargo/config.toml could not scan for TOML escapes")),
+            "a failing awk: {out}"
+        );
+        assert!(!s.log.exists(), "a failing awk: cargo ran: {out}");
+    }
+}
+
+/// TLS-199 (T6): `scripts/disc-proof.py` runs its `cargo test` with no rewrite
+/// switch (review r1, sol: a proof could re-mint a file and still say GOOD),
+/// and says so. A scratch copy of the script and build-entry, a stub `cargo`
+/// that fails while the spec's file is broken.
+///
+/// Break proof (B8): `env=TEST_ENV` dropped from `run_test`'s `subprocess.run`
+/// -> red (both cargo calls see both switches).
+#[cfg(unix)]
+#[test]
+fn disc_proof_runs_no_test_under_a_rewrite_switch() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::create_dir_all(d.join("scripts")).unwrap();
+    for f in ["disc-proof.py", "build-entry"] {
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("scripts")
+                .join(f),
+            d.join("scripts").join(f),
+        )
+        .unwrap();
+    }
+    let code_file = d.join("code.txt");
+    std::fs::write(&code_file, "good\n").unwrap();
+    let log = d.join("cargo.log");
+    t199_switch_logging_cargo(&d.join("bin"), &log);
+    // The stub fails while the file is broken, so the proof is GOOD.
+    let cargo = d.join("bin/cargo");
+    let stub = std::fs::read_to_string(&cargo).unwrap();
+    std::fs::write(
+        &cargo,
+        stub.replacen(
+            "echo 'test result",
+            &format!(
+                "grep -q broken '{}' && exit 1\necho 'test result",
+                code_file.display()
+            ),
+            1,
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = d.join("spec.json");
+    std::fs::write(
+        &spec,
+        serde_json::json!([{
+            "label": "t199", "file": code_file, "test": "t", "old": "good", "new": "broken"
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        d.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(d.join("scripts/disc-proof.py"))
+        .arg(&spec)
+        .current_dir(d)
+        .env("PATH", path);
+    for s in T199_SWITCHES {
+        cmd.env(s, "1");
+    }
+    let (code, text) = t199_output(&mut cmd);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("ALL PROOFS GOOD"), "{text}");
+    let calls = t199_cleared("disc-proof", &text, &log);
+    assert_eq!(calls.len(), 2, "the broken and the restored run: {calls:?}");
+}
+
+/// TLS-199 (T2): `check-goldens`' verify run sees no rewrite switch, and says
+/// so; with `--regen`, its regen run sees exactly `REGEN_TEMP_GOLDENS=1` (no
+/// leftover `REMINT_*`: review r1, Fable), and the verify run after it none. A
+/// scratch copy of `scripts/`, `cargo` and `require-rttime` stubbed.
+///
+/// Every cargo call is checked, the `cargo nextest --version` probe too (a real
+/// run caught it ahead of the clear). Break proof (B2): the
+/// `clear_rewrite_switches check-goldens || exit 1` call removed -> red (every
+/// cargo call sees both switches; with `--regen` the regen run sees
+/// `REMINT_T199` too).
+#[cfg(unix)]
+#[test]
+fn check_goldens_verifies_under_no_rewrite_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, bin) = (dir.path().join("repo"), dir.path().join("bin"));
+    crate::copy_dir(
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts")),
+        &repo.join("scripts"),
+    );
+    std::fs::write(repo.join("scripts/require-rttime"), "#!/bin/sh\nexit 0\n").unwrap();
+    let log = dir.path().join("cargo.log");
+    t199_switch_logging_cargo(&bin, &log);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| {
+        let _ = std::fs::remove_file(&log);
+        let mut cmd = crate::clean_env::command("bash");
+        crate::cdo_slot::owned(&mut cmd)
+            .arg(repo.join("scripts/check-goldens"))
+            .args(args)
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .env("CHECK_GOLDENS_FORCE", "1")
+            .env("CDO_SLOT_DIR", "/proc/no-slot-here");
+        for s in T199_SWITCHES {
+            cmd.env(s, "1");
+        }
+        let (code, text) = t199_output(&mut cmd);
+        assert_eq!(code, Some(0), "{args:?}: {text}");
+        text
+    };
+    let text = run(&[]);
+    let calls = t199_cleared("check-goldens", &text, &log);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("nextest run --profile goldens"))
+            .count(),
+        1,
+        "{calls:?}"
+    );
+
+    // --regen: the regen run with the switches, then the verify run without.
+    let text = run(&["--regen"]);
+    let all: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter(|c| c.starts_with("nextest run --profile goldens"))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(all.len(), 2, "{all:?}\n{text}");
+    assert!(
+        all[0].ends_with(&format!(" |{}=1 ", T199_SWITCHES[0])),
+        // Not spelled out: a fn whose text names the switch counts as a regen
+        // path for `regen_paths_write_only_through_write_golden`.
+        "the regen run must see {}=1 and nothing else: {all:?}",
+        T199_SWITCHES[0]
+    );
+    assert!(
+        all[1].ends_with(" |"),
+        "the verify run saw a switch: {all:?}"
+    );
+    for s in T199_SWITCHES {
+        assert!(
+            text.contains(&format!("check-goldens: ignoring {s} ")),
+            "{text}"
+        );
+    }
+}
+
+/// TLS-199 (T3): `cdo-gate --only harness` (a pre-submit subset; the full gate
+/// clears at the same place) runs its build and its phase under no rewrite
+/// switch, and says so. A committed scratch copy of `scripts/` (so the gate's
+/// git and file checks never touch the real checkout; review r1, Fable), a stub
+/// `cargo`, a slot of its own.
+///
+/// Break proof (B3): the `clear_rewrite_switches cdo-gate || exit 1` call
+/// removed -> red (the phase's cargo sees both switches).
+#[cfg(unix)]
+#[test]
+fn cdo_gate_runs_no_phase_under_a_rewrite_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, bin, target, ws) = (
+        dir.path().join("repo"),
+        dir.path().join("bin"),
+        dir.path().join("target"),
+        dir.path().join("ws"),
+    );
+    crate::copy_dir(
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts")),
+        &repo.join("scripts"),
+    );
+    crate::git::run(&repo, &["init", "-q", "-b", "master"]);
+    crate::git::run(&repo, &["add", "scripts"]);
+    crate::git::run(&repo, &["commit", "-q", "-m", "scripts"]);
+    std::fs::create_dir_all(&ws).unwrap();
+    let log = dir.path().join("cargo.log");
+    t199_switch_logging_cargo(&bin, &log);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let mut cmd = crate::clean_env::command("bash");
+    crate::cdo_slot::owned(&mut cmd)
+        .arg(repo.join("scripts/cdo-gate"))
+        .args(["--only", "harness"])
+        .arg(&ws)
+        .current_dir(&repo)
+        .env("PATH", path)
+        .env("HOME", dir.path())
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CDO_SLOT_DIR", target.join("slot"))
+        .env("CDO_SLOT_MEM_MIN_GB", "0")
+        .env("CDO_PRESUBMIT_DIR", target.join("presubmit"));
+    for s in T199_SWITCHES {
+        cmd.env(s, "1");
+    }
+    let (code, text) = t199_output(&mut cmd);
+    assert_eq!(code, Some(0), "{text}");
+    let calls = t199_cleared("cdo-gate", &text, &log);
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("test --profile cdo --test program_resolve_harness ")),
+        "the phase ran: {calls:?}"
+    );
 }

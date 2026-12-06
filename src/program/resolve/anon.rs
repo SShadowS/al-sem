@@ -147,8 +147,15 @@ impl std::fmt::Display for AnonId {
 /// intentional, non-reproducible OVERRIDE — see the module docs), else the
 /// committed [`ANON_SALT`] (the default every committed golden uses).
 fn anon_key() -> Vec<u8> {
-    match std::env::var(ANON_KEY_ENV) {
-        Ok(k) if !k.is_empty() => k.into_bytes(),
+    key_for(std::env::var(ANON_KEY_ENV).ok().as_deref())
+}
+
+/// The HMAC key for an override value (`None` = unset): the override's bytes
+/// when non-empty, else [`ANON_SALT`]. Pure, so the tests pin the committed
+/// salt whatever the environment holds (TLS-243).
+fn key_for(override_key: Option<&str>) -> Vec<u8> {
+    match override_key {
+        Some(k) if !k.is_empty() => k.as_bytes().to_vec(),
         _ => ANON_SALT.to_vec(),
     }
 }
@@ -169,11 +176,15 @@ fn anon_key() -> Vec<u8> {
 /// function.
 #[must_use]
 pub fn anon(domain: &str, s: &str) -> AnonId {
-    let key = anon_key();
+    anon_with_key(&anon_key(), domain, s)
+}
+
+/// [`anon`] under an explicit `key` (the tests pass [`key_for`]`(None)`).
+fn anon_with_key(key: &[u8], domain: &str, s: &str) -> AnonId {
     // `Hmac::new_from_slice` only fails for algorithms with a fixed/maximum key
     // size; HMAC-SHA256 accepts any key length, so this cannot fail.
     let mut mac =
-        <HmacSha256 as KeyInit>::new_from_slice(&key).expect("HMAC-SHA256 accepts any key length");
+        <HmacSha256 as KeyInit>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
     mac.update(domain.as_bytes());
     mac.update(&[0u8]); // domain/input separator — `:v1` domain tags never contain NUL.
     mac.update(s.as_bytes());
@@ -326,20 +337,14 @@ mod tests {
         assert_eq!(back, id);
     }
 
-    /// The committed fixed [`ANON_SALT`] path is exercised whenever
-    /// [`ANON_KEY_ENV`] is unset — confirm `anon_key()` does not panic and
-    /// produces the documented default when the env var is absent. Run
-    /// serially with the env-var-set test would race; this test only reads
-    /// state when the var happens to be unset, which is the default for
-    /// `cargo test --workspace` (no CDO override configured).
+    /// With [`ANON_KEY_ENV`] unset (or empty) the key is the committed fixed
+    /// [`ANON_SALT`]; a non-empty override is used as given. Pure
+    /// ([`key_for`]), so it asserts whatever the environment holds (TLS-243).
     #[test]
     fn anon_key_falls_back_to_fixed_salt_when_env_var_unset() {
-        // Best-effort: only assert the default path when the var is not
-        // already set in this process's environment (avoids flaking under
-        // `cargo test -- --test-threads=1` with an override exported).
-        if std::env::var(ANON_KEY_ENV).is_err() {
-            assert_eq!(anon_key(), ANON_SALT.to_vec());
-        }
+        assert_eq!(key_for(None), ANON_SALT.to_vec());
+        assert_eq!(key_for(Some("")), ANON_SALT.to_vec());
+        assert_eq!(key_for(Some("k")), b"k".to_vec());
     }
 
     /// 1B.3b Task 1 fix (Fix 5): pins the FIXED SALT's effect on a known
@@ -353,19 +358,17 @@ mod tests {
     /// committed. (Pinned under `site:v1` until S9.0d retired that domain.)
     #[test]
     fn fixed_salt_pins_known_id_for_known_input() {
-        // Best-effort: only meaningful under the default (no override) key —
-        // an exported CDO_ANON_KEY legitimately changes the result without
-        // the committed salt itself having changed.
-        if std::env::var(ANON_KEY_ENV).is_ok() {
-            return;
-        }
+        // The committed salt, not the environment's key: an exported
+        // CDO_ANON_KEY changes `anon()`'s result legitimately, and must not
+        // skip this pin (TLS-243).
+        let salt = key_for(None);
         // Unchanged scheme: the retired "site:v1" domain still gives the id
         // every L3-minted golden was keyed with.
         assert_eq!(
-            anon("site:v1", "Codeunit 50100 PostInvoice").0,
+            anon_with_key(&salt, "site:v1", "Codeunit 50100 PostInvoice").0,
             "dbeef6ec4e976b1c0abb5c59db894de8"
         );
-        let id = anon(PAIR_DOMAIN_V1, "Codeunit 50100 PostInvoice");
+        let id = anon_with_key(&salt, PAIR_DOMAIN_V1, "Codeunit 50100 PostInvoice");
         assert_eq!(
             id.0, "4e254f2fd04c75a97872ed11ff79775d",
             "anon()'s output for a known (domain, input) pair under the committed \

@@ -141,8 +141,9 @@ fn regen_paths_write_only_through_write_golden() {
             continue;
         }
         let code = strip_comments_and_strings(&std::fs::read_to_string(file).unwrap());
-        // The switch tokens are compared on the stripped code, so a doc comment
-        // or a message that names them does not count.
+        // The switch tokens are compared on a fn's raw text (`body.raw`): a doc
+        // comment above the fn does not count, but a string inside it that
+        // names a switch (a message, an env name) does. That is the safe side.
         let raw = std::fs::read_to_string(file).unwrap();
         let fns = functions(&code, &raw);
         let writers = writer_fns(&fns);
@@ -174,6 +175,593 @@ fn regen_paths_write_only_through_write_golden() {
         "a regen path writes a file in place; use regen::write_golden (atomic, \
          skips equal bytes) instead:\n{}",
         violations.join("\n")
+    );
+}
+
+/// ⟨TLS-199⟩ Every name Rust code may read from the environment that is not a
+/// rewrite switch, grouped, one reason per group. Exact names only, except
+/// `CARGO_BIN_EXE_*` (review r2): cargo makes those for each binary, read
+/// with `env!` at build time, never a switch. A rewrite switch (a variable that makes a test write its expected
+/// result) must be named `REGEN_*` or `REMINT_*`, the prefixes every gate clears
+/// (`scripts/build-entry` `clear_rewrite_switches`), and be read at run time.
+/// ⟨TLS-243⟩ A selector that narrows which expected results a test compares
+/// (the removed `R2A_L3_SET=small`) belongs in no group: a gate run under it
+/// passes on a sample. Delete it; the test compares everything.
+const NOT_SWITCHES: &[(&[&str], &str)] = &[
+    (
+        &[
+            "CARGO_MANIFEST_DIR",
+            "CARGO_PKG_VERSION",
+            "CARGO_TARGET_TMPDIR",
+            "CARGO_BIN_EXE_*",
+            "AL_SYNTAX_GRAMMAR_COMMIT",
+            "AL_CH_TELEMETRY_CONNECTION_STRING",
+        ],
+        "build-time facts from cargo or a build script (env!, option_env!)",
+    ),
+    (
+        &[
+            "PATH",
+            "HOME",
+            "XDG_CACHE_HOME",
+            "XDG_CONFIG_HOME",
+            "BASH_ENV",
+            "GIT_DIR",
+            "TREE_SITTER_AL_PATH",
+        ],
+        "the host: where tools, homes, caches, git and the grammar are",
+    ),
+    (
+        &[
+            "CDO_WS",
+            "ENFORCE_CDO_WS",
+            "DO_WS",
+            "CDO_APP",
+            "CDO_ANON_KEY",
+        ],
+        "the real workspace a test reads, whether its absence fails, and its anonymization key",
+    ),
+    (
+        &[
+            "ALCH_DEV_FINGERPRINT",
+            "ALCH_DRIVER_VERSION_OVERRIDE",
+            "ALCH_RELEASE",
+            "ALSEM_BATCH_CLAIMS",
+            "ALSEM_IR_CACHE",
+            "ALSEM_IR_CACHE_DIR",
+            "ALSEM_RECLAIM_COLLECT",
+            "ALSEM_RELEASE_MIN",
+            "AL_SEM_BASE_ADMIT_WAIT_MS",
+            "AL_SEM_IMPACT_BASE_CACHE",
+            "AL_SEM_IMPACT_ROOT_BATCH",
+            "AL_SEM_REACH_WORKERS",
+            "AL_SEM_UP_WALK_WINDOW",
+        ],
+        "product settings of the shipped binaries: version stamps, caches, workers, tuning",
+    ),
+    (
+        &[
+            "ALSEM_TEST_AFTER_PREFLIGHT",
+            "ALSEM_TEST_DURING_SNAPSHOT",
+            "ALSEM_TEST_GRAPH_COVERAGE_WARNING",
+            "ALSEM_TEST_MOUNTINFO",
+            "ALSEM_TEST_RECORD_FAILS",
+            "ALSEM_TEST_STDOUT_IS_TERMINAL",
+            "ALSEM_TEST_SUMMARIZE_DIAGNOSTIC",
+            "ALSEM_TEST_WORKERS",
+            "ALSEM_TEST_WORKER_DIES",
+            "ALSEM_ENGINE_TEST_HOOK",
+            "AL_SEM_L4_HOST_TEST_PANIC",
+            "ALSEM_SLOT_TEST_SENTINEL_FOR",
+        ],
+        "test seams: make product code fail, wait or report on cue; they write no expected result",
+    ),
+    (
+        &[
+            "AL_SEM_BUILD_L4_PRINT_CHILD",
+            "AL_SEM_SNAPSHOT_BASE_PRINT_CHILD",
+            "AL_SEM_GIT_ENV_ISOLATION_CHILD",
+            "ALSEM_IR_BATCH_CHILD",
+            "ALSEM_IR_EAGER_CHILD",
+            "ALSEM_IR_KEY_CHILD",
+            "ALSEM_IR_KEY_HOLD",
+            "ALSEM_IR_UNWIND_CHILD",
+            "ISSUE30_CHILD_PROBE",
+            "PERF_BOUNDS_WRITE_CHECK_JOBS",
+            "TLS115_ENV_PROBE",
+            "TLS135_LEAK_OUT",
+            "TLS178_TEARDOWN_OUT",
+        ],
+        "a test's own child-process marker, or the temp file its child reports into; read only \
+         by the child test (usually #[ignore]d), which returns unless it is set, never by the \
+         parent, so an exported marker skips no assertion (TLS-243)",
+    ),
+    (
+        &[
+            "ALSEM_CONES_CENSUS",
+            "ALSEM_D1_SCORING_CENSUS",
+            "ALSEM_RETAINED_CENSUS",
+            "ALSEM_SUMMARIES_CENSUS",
+            "ALSEM_TXSPAN_CENSUS",
+            "ALSEM_UNCERTAINTY_CENSUS",
+            "ALSEM_CONES_SCHEDULE_FILE",
+            "ALSEM_TRACE_FILE",
+            "ALSEM_SELECT_TIMING",
+            "L4_CANONICAL_DUMP",
+            "TRANSPILED_OUT",
+        ],
+        "diagnostic output (stderr lines, a trace or a dump in a folder the caller names); nothing compares it",
+    ),
+    (
+        &[
+            "TRANSPILED_SYMBOLS",
+            "TRANSPILED_CS_DIR",
+            "PREPROC_ORACLE_DIR",
+            "PACK_BENCH_WS",
+        ],
+        "inputs of a hand-run test or bench; unset, it skips",
+    ),
+    (
+        &["ALSEM_TLS117_MINT"],
+        "an #[ignore]d hand-run mint into a folder the caller names; no gate runs ignored tests",
+    ),
+];
+
+/// Reads whose name is neither a literal nor a uniquely defined same-file
+/// `const`, each reviewed: (file, the read as written with no spaces, how many
+/// such reads the file has, what they read). A new read in that file with
+/// another expression, or one more of the same, fails (review r2).
+type NonLiteral = (&'static str, &'static str, usize, &'static str);
+const NON_LITERAL_READS: &[NonLiteral] = &[
+    (
+        "src/bin/alsem.rs",
+        "env::var_os(claim::ENV)",
+        1,
+        "ALSEM_BATCH_CLAIMS (src/engine/batch/claim.rs)",
+    ),
+    (
+        "src/bin/mint-goldens.rs",
+        "env::var(ANON_KEY_ENV)",
+        1,
+        "CDO_ANON_KEY (src/program/resolve/anon.rs)",
+    ),
+    (
+        "tests/common/clean_env.rs",
+        "env::var_os(k)",
+        1,
+        "PATH, HOME, TMPDIR, RUSTUP_HOME, CARGO_HOME",
+    ),
+    (
+        "src/program/ir_cache/mod.rs",
+        "env::var_os(k)",
+        1,
+        "ALSEM_IR_CACHE, _DIR, _REPORT, _VERIFY: product settings",
+    ),
+    (
+        "src/engine/perf_trace.rs",
+        "env::var(k)",
+        1,
+        "ALSEM_TRACE and ALSEM_TRACE_*: the trace settings",
+    ),
+    (
+        "src/telemetry/consent.rs",
+        "env::vars()",
+        1,
+        "every variable, for the telemetry consent check's own lookups; it decides no test's result",
+    ),
+    // Review r4 (sol): a const-named read in a file with a glob `use` (its
+    // const is checked by hand: the name is the one defined in the file).
+    (
+        "src/engine/gate/version.rs",
+        "env::var(OVERRIDE_ENV_VAR)",
+        1,
+        "ALCH_DRIVER_VERSION_OVERRIDE: a product setting",
+    ),
+    (
+        "src/engine/l4/capability_cone.rs",
+        "env::var_os(CHILD)",
+        1,
+        "AL_SEM_SNAPSHOT_BASE_PRINT_CHILD: a test's child marker",
+    ),
+    (
+        "src/engine/l4/summary_runner.rs",
+        "env::var_os(CHILD)",
+        1,
+        "AL_SEM_BUILD_L4_PRINT_CHILD: a test's child marker",
+    ),
+    (
+        "src/program/resolve/anon.rs",
+        "env::var(ANON_KEY_ENV)",
+        1,
+        "CDO_ANON_KEY: the anonymization key, read once by anon_key(); its tests call the pure \
+         key_for(None) and read no environment (TLS-243)",
+    ),
+    (
+        "tests/cli/ids_parent_baseline.rs",
+        "env::var(MINT_ENV)",
+        3,
+        "REMINT_IDS_PARENT_BASELINE: a rewrite switch, read at run time (every gate clears it)",
+    ),
+];
+
+fn not_a_switch(name: &str) -> bool {
+    NOT_SWITCHES.iter().any(|(names, _)| {
+        names.iter().any(|n| match n.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => *n == name,
+        })
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TokKind {
+    Ident,
+    Str,
+    Punct,
+}
+
+/// One token of Rust source: an identifier, a whole string literal (quotes
+/// included) or one punctuation character, with its byte offset.
+struct Tok<'a> {
+    kind: TokKind,
+    text: &'a str,
+    at: usize,
+}
+
+/// The tokens of `src`, read from `code` (= `strip_comments_and_strings(src)`,
+/// same offsets), so comments and whitespace between tokens are gone and a
+/// string's contents cannot be mistaken for code.
+fn tokens<'a>(code: &str, src: &'a str) -> Vec<Tok<'a>> {
+    let b = code.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let at = i;
+        let kind = if b[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        } else if is_ident(b[i]) {
+            while i < b.len() && is_ident(b[i]) {
+                i += 1;
+            }
+            TokKind::Ident
+        } else if b[i] == b'"' {
+            i += 1;
+            while i < b.len() && b[i] != b'"' {
+                i += 1;
+            }
+            i = (i + 1).min(b.len());
+            TokKind::Str
+        } else {
+            i += code[i..].chars().next().map_or(1, char::len_utf8);
+            TokKind::Punct
+        };
+        out.push(Tok {
+            kind,
+            text: &src[at..i],
+            at,
+        });
+    }
+    out
+}
+
+/// Tokens written back with no spaces, except between two identifiers.
+fn show(ts: &[Tok]) -> String {
+    let mut s = String::new();
+    for (j, t) in ts.iter().enumerate() {
+        if j > 0 && t.kind == TokKind::Ident && ts[j - 1].kind == TokKind::Ident {
+            s.push(' ');
+        }
+        s.push_str(t.text);
+    }
+    s
+}
+
+/// The index of the bracket that closes the one at `open`.
+fn close_of(t: &[Tok], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (j, x) in t.iter().enumerate().skip(open) {
+        match (x.kind, x.text) {
+            (TokKind::Punct, "(" | "[" | "{") => depth += 1,
+            (TokKind::Punct, ")" | "]" | "}") => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn unquote(lit: &str) -> &str {
+    lit.strip_prefix('"')
+        .and_then(|l| l.strip_suffix('"'))
+        .unwrap_or(lit)
+}
+
+/// The readers of `std::env`.
+const ENV_READERS: [&str; 4] = ["var", "var_os", "vars", "vars_os"];
+
+/// Every environment read in `src` (one file, `rel` its path) that is not
+/// classified, in source order. On tokens (comments and spacing do not count),
+/// EVERY mention is a read: `env::var`, `env::var_os`, `env::vars`,
+/// `env::vars_os` (run time), and `env!`, `option_env!` with any bracket
+/// (compile time). The name is the literal in the brackets, or a `const` the
+/// file defines exactly once as a `&str` literal; anything else (another
+/// argument, no brackets, a const defined twice or also named in a `use`)
+/// cannot be classified, unless
+/// `listed` names the file, the read as written and how many such reads it has.
+/// A `use` may name `env` only whole and unrenamed (`use std::env;`,
+/// `use std::{env, fs};`); importing from it (`std::env::var`,
+/// `std::env::{self as e}`) or renaming it (`as`) is refused: a read through
+/// it is not seen. A `REGEN_*`/`REMINT_*` name passes only at run time (a compile-time
+/// switch is baked in; no gate can clear it); any other name must be in
+/// [`NOT_SWITCHES`].
+fn unclassified_env_reads(rel: &str, src: &str, listed: &[NonLiteral]) -> Vec<String> {
+    let code = strip_comments_and_strings(src);
+    let t = tokens(&code, src);
+    let is =
+        |k: usize, kind: TokKind, s: &str| t.get(k).is_some_and(|x| x.kind == kind && x.text == s);
+    let id = |k: usize, s: &str| is(k, TokKind::Ident, s);
+    let p = |k: usize, s: &str| is(k, TokKind::Punct, s);
+
+    // Every `const NAME` of the file, with its value when it is a `&str` literal;
+    // every name a `use` brings in counts as one more, valueless definition (it
+    // may be another module's const of that name: review r3, Fable). A glob
+    // `use ...::*` may bring in any name, so in its file no const resolves
+    // (review r4, sol).
+    let mut consts: BTreeMap<&str, Vec<Option<&str>>> = BTreeMap::new();
+    let mut glob = false;
+    for k in 0..t.len() {
+        if id(k, "use") {
+            let end = (k..t.len()).find(|&e| p(e, ";")).unwrap_or(t.len());
+            glob |= t[k + 1..end].iter().any(|x| x.text == "*");
+            for x in t[k + 1..end].iter().filter(|x| x.kind == TokKind::Ident) {
+                consts.entry(x.text).or_default().push(None);
+            }
+            continue;
+        }
+        if !id(k, "const") || t.get(k + 1).is_none_or(|x| x.kind != TokKind::Ident) {
+            continue;
+        }
+        let mut j = k + 2;
+        let mut value = None;
+        if p(j, ":") && p(j + 1, "&") {
+            j += 2;
+            if p(j, "'") && id(j + 1, "static") {
+                j += 2;
+            }
+            if id(j, "str") && p(j + 1, "=") && t.get(j + 2).is_some_and(|x| x.kind == TokKind::Str)
+            {
+                value = Some(unquote(t[j + 2].text));
+            }
+        }
+        consts.entry(t[k + 1].text).or_default().push(value);
+    }
+
+    let mut out = Vec::new();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut k = 0;
+    while k < t.len() {
+        if id(k, "use") {
+            let end = (k..t.len()).find(|&e| p(e, ";")).unwrap_or(t.len());
+            let stmt = &t[k..end];
+            // `env` followed by anything (`::`, `as`) imports from it or renames it.
+            let imports_from_env = stmt.iter().enumerate().any(|(j, x)| {
+                x.kind == TokKind::Ident
+                    && x.text == "env"
+                    && !matches!(
+                        stmt.get(j + 1).map(|y| y.text),
+                        None | Some(",") | Some("}")
+                    )
+            });
+            if imports_from_env {
+                out.push((
+                    t[k].at,
+                    format!(
+                        "{rel}: {}: an import from std::env or a rename of it (forbidden)",
+                        show(stmt)
+                    ),
+                ));
+            }
+            k = end + 1;
+            continue;
+        }
+        let (open, compile_time, brackets) = if id(k, "env")
+            && p(k + 1, ":")
+            && p(k + 2, ":")
+            && t.get(k + 3)
+                .is_some_and(|x| x.kind == TokKind::Ident && ENV_READERS.contains(&x.text))
+        {
+            (k + 4, false, &["("][..])
+        } else if (id(k, "env") || id(k, "option_env")) && p(k + 1, "!") {
+            (k + 2, true, &["(", "[", "{"][..])
+        } else if id(k, "option_env") {
+            (k + 1, true, &[][..])
+        } else {
+            k += 1;
+            continue;
+        };
+        let close = t
+            .get(open)
+            .filter(|x| x.kind == TokKind::Punct && brackets.contains(&x.text))
+            .and_then(|_| close_of(&t, open));
+        let Some(close) = close else {
+            out.push((
+                t[k].at,
+                format!(
+                    "{rel}: {}: cannot classify the name",
+                    show(&t[k..open.min(t.len())])
+                ),
+            ));
+            k = open;
+            continue;
+        };
+        let expr = show(&t[k..=close]);
+        // The value of the const the file defines once, if the argument is one.
+        let local = match &t[open + 1..close] {
+            [a] if a.kind == TokKind::Ident => match consts.get(a.text).map(Vec::as_slice) {
+                Some([Some(v)]) => Some(*v),
+                _ => None,
+            },
+            _ => None,
+        };
+        let name = match &t[open + 1..close] {
+            [a] if a.kind == TokKind::Str => Some(unquote(a.text)),
+            [a, comma, ..] if compile_time && a.kind == TokKind::Str && comma.text == "," => {
+                Some(unquote(a.text))
+            }
+            [_] if !glob => local,
+            _ => None,
+        };
+        let name = match name {
+            Some(name) => name,
+            None => {
+                *seen.entry(expr.clone()).or_default() += 1;
+                if !listed.iter().any(|(f, e, _, _)| *f == rel && *e == expr) {
+                    out.push((t[k].at, format!("{rel}: {expr}: cannot classify the name")));
+                    k = close + 1;
+                    continue;
+                }
+                // A listed read of the file's own const is still judged by its value.
+                match local {
+                    Some(v) => v,
+                    None => {
+                        k = close + 1;
+                        continue;
+                    }
+                }
+            }
+        };
+        let switch = name.starts_with("REGEN_") || name.starts_with("REMINT_");
+        if switch && compile_time {
+            out.push((
+                t[k].at,
+                format!("{rel}: {name}: a rewrite switch read at compile time"),
+            ));
+        } else if !switch && !not_a_switch(name) {
+            out.push((t[k].at, format!("{rel}: {name}: not classified")));
+        }
+        k = close + 1;
+    }
+    for (f, e, n, _) in listed {
+        let got = seen.get(*e).copied().unwrap_or(0);
+        if *f == rel && got != *n {
+            out.push((
+                usize::MAX,
+                format!("{rel}: {e}: {got} reads, NON_LITERAL_READS lists {n}"),
+            ));
+        }
+    }
+    out.sort();
+    out.into_iter().map(|(_, m)| m).collect()
+}
+
+/// ⟨TLS-199⟩ Every environment read in Rust code (`src/`, `tests/`, `crates/`,
+/// `benches/`, the root `build.rs`) is classified, as `scripts/gate-env`
+/// classifies the scripts'. A rewrite switch must be named `REGEN_*`/`REMINT_*`
+/// (every gate clears those) and be read at run time; anything else must be in
+/// [`NOT_SWITCHES`]. So a new switch cannot escape the gates by its name,
+/// wherever it is read (a helper, a macro, a raw write). Hand-stated first on a
+/// literal snippet, one line per form: the forbidden imports, an unclassified
+/// literal, a const alias, a compile-time switch (also in braces), a
+/// non-literal name, a comment inside the call, a parenthesised path, `vars()`,
+/// a const defined twice, and a listed read made once more than its count; a
+/// run-time switch and classified names are not reported. (The first run of
+/// the rule found `IDS_PARENT_BASELINE_MINT`, now `REMINT_IDS_PARENT_BASELINE`.)
+#[test]
+fn every_env_read_is_a_switch_or_classified() {
+    let snippet = r#"
+const K: &str = "BLESS_IT";
+const J: &str = "PATH";
+use std::env;
+use std::{env, fs};
+use std::env::var;
+use std::env as e;
+use std::env::{self as e};
+use std::{env as e2};
+fn a() { let _ = std::env::var("UPDATE_EXPECTED"); }
+fn b() { let _ = std::env::var_os(K); }
+fn c() { let _ = option_env!("REGEN_X"); }
+fn d() { let _ = std::env::var(name()); }
+fn e() { let _ = (std::env::var_os("REMINT_X"), std::env::var("PATH"), env!("CARGO_MANIFEST_DIR")); }
+fn f() { let _ = env! { "REGEN_Y" }; }
+fn g() { let _ = std::env::var /* a comment */ ("UPDATE_GOLDEN"); }
+fn h() { let _ = (std::env::var)("PATH"); }
+fn i() { let _ = std::env::vars(); }
+fn j(k: &str) { let _ = (std::env::var(k), std::env::var(k)); }
+mod m { const J: &str = "UPDATE_EXPECTED"; fn n() { let _ = std::env::var(J); } }
+const F: &str = "PATH";
+mod o { use crate::x::F; fn p() { let _ = std::env::var(F); } }
+"#;
+    let listed: &[NonLiteral] = &[("snippet", "env::var(k)", 1, "a listed read")];
+    assert_eq!(
+        unclassified_env_reads("snippet", snippet, listed),
+        [
+            "snippet: use std::env::var: an import from std::env or a rename of it (forbidden)",
+            "snippet: use std::env as e: an import from std::env or a rename of it (forbidden)",
+            "snippet: use std::env::{self as e}: an import from std::env or a rename of it (forbidden)",
+            "snippet: use std::{env as e2}: an import from std::env or a rename of it (forbidden)",
+            "snippet: UPDATE_EXPECTED: not classified",
+            "snippet: BLESS_IT: not classified",
+            "snippet: REGEN_X: a rewrite switch read at compile time",
+            "snippet: env::var(name()): cannot classify the name",
+            "snippet: REGEN_Y: a rewrite switch read at compile time",
+            "snippet: UPDATE_GOLDEN: not classified",
+            "snippet: env::var: cannot classify the name",
+            "snippet: env::vars(): cannot classify the name",
+            "snippet: env::var(J): cannot classify the name",
+            "snippet: env::var(F): cannot classify the name",
+            "snippet: env::var(k): 2 reads, NON_LITERAL_READS lists 1",
+        ]
+    );
+    // A glob `use` may bring in another `K` (review r4, sol): in its file a
+    // const-named read cannot be classified unless listed; listed, it is still
+    // judged by the file's own value.
+    let glob = r#"
+const K: &str = "PATH";
+mod m { use crate::s::*; fn f() { let _ = std::env::var(K); } }
+"#;
+    assert_eq!(
+        unclassified_env_reads("glob", glob, &[]),
+        ["glob: env::var(K): cannot classify the name"]
+    );
+    let listed: &[NonLiteral] = &[("glob", "env::var(K)", 1, "a listed read")];
+    assert_eq!(
+        unclassified_env_reads("glob", &glob.replace("PATH", "BLESS_IT"), listed),
+        ["glob: BLESS_IT: not classified"]
+    );
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![root.join("build.rs")];
+    for dir in ["src", "tests", "crates", "benches"] {
+        collect_rs(&root.join(dir), &mut files);
+    }
+    assert!(
+        files.len() > 300,
+        "precondition: the sources were found ({})",
+        files.len()
+    );
+    let mut found = Vec::new();
+    for file in &files {
+        let rel = file
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        found.extend(unclassified_env_reads(
+            &rel,
+            &std::fs::read_to_string(file).unwrap(),
+            NON_LITERAL_READS,
+        ));
+    }
+    assert!(
+        found.is_empty(),
+        "an environment read is not classified: name a rewrite switch REGEN_* or REMINT_* \
+         (read at run time), or add the name to NOT_SWITCHES with why:\n{}",
+        found.join("\n")
     );
 }
 
