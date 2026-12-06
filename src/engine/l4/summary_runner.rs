@@ -3081,8 +3081,32 @@ codeunit 50102 Cyc
          [11111111-0000-0000-0000-000000107108:Codeunit:50102#2e36a9e68f534bbc0875318b65eccb1c08e5e1b650dfc5a41b0bda18e6d609d4, \
          11111111-0000-0000-0000-000000107108:Codeunit:50102#d6aaac084552537da4ab830ae0a027d3c33b3a4e9773a712e0ceb0922f73890c]";
 
+    /// The marker of [`build_l4_prints_the_capped_line_once_child`]; only that
+    /// `#[ignore]`d child reads it (TLS-243: an exported marker skips nothing).
+    const CHILD: &str = "AL_SEM_BUILD_L4_PRINT_CHILD";
+
+    /// The child half of [`build_l4_prints_the_capped_line_once`].
+    #[test]
+    #[ignore = "run by build_l4_prints_the_capped_line_once as a child"]
+    fn build_l4_prints_the_capped_line_once_child() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let m = model(CYC_SRC);
+        let rel = crate::engine::l4::exec_relation::ExecRelation::single_app(&m);
+        let req = crate::engine::l4::analysis::L4Request {
+            extra_diagnostics: vec![],
+            control: None,
+        };
+        let (l4, _) = with_roles_iteration_cap(1, || {
+            crate::engine::l4::analysis::build_l4(&m, &rel, req, None)
+        });
+        assert_eq!(l4.warnings, [CYC_CAPPED_LINE], "precondition: capped");
+    }
+
     /// #160 §4.4.7: `build_l4` is the ONE print site. A child copy of this
-    /// test binary (the env var below) runs `build_l4` on [`CYC_SRC`] under a
+    /// test binary ([`build_l4_prints_the_capped_line_once_child`]) runs
+    /// `build_l4` on [`CYC_SRC`] under a
     /// forced cap with `--nocapture`; its stderr must hold the capped line
     /// exactly once (the solver itself no longer prints). The child is the
     /// only way to read the print: libtest's capture is not readable from a
@@ -3091,24 +3115,15 @@ codeunit 50102 Cyc
     /// passes.
     #[test]
     fn build_l4_prints_the_capped_line_once() {
-        const CHILD: &str = "AL_SEM_BUILD_L4_PRINT_CHILD";
-        const NAME: &str =
-            "engine::l4::summary_runner::issue107_tests::build_l4_prints_the_capped_line_once";
-        if std::env::var_os(CHILD).is_some() {
-            let m = model(CYC_SRC);
-            let rel = crate::engine::l4::exec_relation::ExecRelation::single_app(&m);
-            let req = crate::engine::l4::analysis::L4Request {
-                extra_diagnostics: vec![],
-                control: None,
-            };
-            let (l4, _) = with_roles_iteration_cap(1, || {
-                crate::engine::l4::analysis::build_l4(&m, &rel, req, None)
-            });
-            assert_eq!(l4.warnings, [CYC_CAPPED_LINE], "precondition: capped");
-            return;
-        }
+        const NAME: &str = "engine::l4::summary_runner::issue107_tests::build_l4_prints_the_capped_line_once_child";
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .args([
+                "--ignored",
+                "--exact",
+                NAME,
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env(CHILD, "1")
             .output()
             .unwrap();

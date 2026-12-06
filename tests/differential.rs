@@ -477,15 +477,12 @@ fn differential_identity_subset_matches_goldens() {
 //
 // No tolerance layer: any divergence fails the test. Target: zero divergences.
 //
-// ## Scope gate (Task 4 vs Task 5)
+// ## Scope
 //
-// `R1A_L2_SET` selects which fixtures this test ASSERTS on:
-//   - unset / "full" (the committed default, since R1a Task 5 / exit gate):
-//     every `tests/r1a-goldens/*.l2.golden.json` — the full 152-fixture corpus.
-//   - "small": ws-d2 + ws-r0-canon-stress only (the proven-green Task-4 subset),
-//     kept for fast localized iteration during development.
-// Either way the harness, forbidden-field scan, and gating are identical — only
-// the fixture set differs. The committed default asserts FULL-corpus L2 parity.
+// The test asserts on every `tests/r1a-goldens/*.l2.golden.json` (the full
+// corpus). No environment variable narrows it (TLS-243: the `R1A_L2_SET=small`
+// dev subset was removed, because a gate run under it compared two fixtures and
+// passed).
 
 /// Keys that must NEVER appear on either side of the L2 comparison (later-gate /
 /// L3-resolved). Mirrors `al2dump_smoke::FORBIDDEN_KEYS` + the projection's
@@ -669,33 +666,14 @@ fn compact(v: &serde_json::Value) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| format!("{v:?}"))
 }
 
-/// The L2-features differential pass. Gated by `R1A_L2_SET` (see module doc) —
-/// committed default is the small proven-green set (ws-d2 + ws-r0-canon-stress).
+/// The L2-features differential pass over every L2 golden (see module doc).
 #[test]
 fn differential_l2_features_match_goldens() {
-    let all_goldens = discover_l2_goldens();
-    assert!(
-        !all_goldens.is_empty(),
-        "no L2 goldens discovered under {} — corpus missing?",
-        r1a_goldens_dir().display()
-    );
-    let all_goldens_len = all_goldens.len();
-
-    // Scope gate: which fixtures this test ASSERTS on. Committed default is the
-    // FULL 152-fixture corpus (R1a exit gate); `small` is the dev subset.
-    let set = std::env::var("R1A_L2_SET").unwrap_or_else(|_| "full".to_string());
-    let small_set = ["ws-d2", "ws-r0-canon-stress"];
-    let goldens: Vec<(String, PathBuf)> = match set.as_str() {
-        "full" | "" => all_goldens,
-        "small" => all_goldens
-            .into_iter()
-            .filter(|(f, _)| small_set.contains(&f.as_str()))
-            .collect(),
-        other => panic!("R1A_L2_SET={other:?} not recognized (expected `small` or `full`)"),
-    };
+    let goldens = discover_l2_goldens();
     assert!(
         !goldens.is_empty(),
-        "R1A_L2_SET={set:?} selected zero fixtures (small set = {small_set:?})"
+        "no L2 goldens discovered under {} — corpus missing?",
+        r1a_goldens_dir().display()
     );
 
     let mut all_divergences: Vec<Divergence> = Vec::new();
@@ -793,16 +771,16 @@ fn differential_l2_features_match_goldens() {
 
     assert!(
         failure.is_empty(),
-        "R1a L2-features differential FAILED (set={set:?}):{failure}"
+        "R1a L2-features differential FAILED:{failure}"
     );
 
     eprintln!(
-        "R1a L2 differential: set={set:?}, {} fixture(s), 0 divergences.",
+        "R1a L2 differential: {} fixture(s), 0 divergences.",
         goldens.len()
     );
 
-    // Full-corpus floor check regardless of the dev-subset gate above (Task T0.6).
-    assert_meets_manifest_fixture_count_floor(&r1a_goldens_dir(), all_goldens_len);
+    // Full-corpus floor check (Task T0.6).
+    assert_meets_manifest_fixture_count_floor(&r1a_goldens_dir(), goldens.len());
 }
 
 // =============================================================================
@@ -848,16 +826,12 @@ fn differential_l2_features_match_goldens() {
 // The matrix counts are printed; an oracle cross-check asserts they equal the
 // counts computed from the GOLDENS (al-sem ground truth).
 //
-// ## Strict comparison + scope gate
+// ## Strict comparison + scope
 //
-// No tolerance layer: any divergence fails the test (target empty).
-// `R2A_L3_SET` selects the asserted fixtures:
-//   - "full" (committed default since R2a Task 4 / the EXIT GATE): every
-//     `tests/r2a-goldens/*.l3rt.golden.json` (the 153-fixture corpus). The
-//     committed `cargo test --test differential` asserts FULL-corpus L3
-//     record-type parity + the coverage matrix by default.
-//   - "small": ws-d2 + ws-r2a-record-types — the proven-green dev subset, kept
-//     for fast localized iteration.
+// No tolerance layer: any divergence fails the test (target empty). It asserts
+// on every `tests/r2a-goldens/*.l3rt.golden.json` (the full corpus): L3
+// record-type parity + the coverage matrix. No environment variable narrows it
+// (TLS-243 removed the `R2A_L3_SET=small` dev subset).
 
 /// Keys that must NEVER appear on either side of the L3 record-type comparison —
 /// later-gate / L4 surfaces. Mirrors the manifest `forbiddenKeys` + the
@@ -961,33 +935,14 @@ fn discover_l3_goldens() -> Vec<(String, PathBuf)> {
     out
 }
 
-/// The L3 record-types differential pass + coverage matrix. Gated by
-/// `R2A_L3_SET` (committed default `full`: the whole 153-fixture corpus — the
-/// R2a exit gate; `small` = ws-d2 + ws-r2a-record-types for dev iteration).
+/// The L3 record-types differential pass + coverage matrix, over every L3
+/// golden (the R2a exit gate).
 #[test]
 fn differential_l3_record_types_match_goldens() {
-    let all_goldens = discover_l3_goldens();
-    assert!(
-        !all_goldens.is_empty(),
-        "no L3 goldens discovered under tests/r2a-goldens — corpus missing?"
-    );
-    let all_goldens_len = all_goldens.len();
-
-    // Scope gate. Committed default since R2a Task 4 (the EXIT GATE) is the FULL
-    // 153-fixture corpus; `small` is the proven-green dev subset.
-    let set = std::env::var("R2A_L3_SET").unwrap_or_else(|_| "full".to_string());
-    let small_set = ["ws-d2", "ws-r2a-record-types"];
-    let goldens: Vec<(String, PathBuf)> = match set.as_str() {
-        "full" | "" => all_goldens,
-        "small" => all_goldens
-            .into_iter()
-            .filter(|(f, _)| small_set.contains(&f.as_str()))
-            .collect(),
-        other => panic!("R2A_L3_SET={other:?} not recognized (expected `small` or `full`)"),
-    };
+    let goldens = discover_l3_goldens();
     assert!(
         !goldens.is_empty(),
-        "R2A_L3_SET={set:?} selected zero fixtures (small set = {small_set:?})"
+        "no L3 goldens discovered under tests/r2a-goldens — corpus missing?"
     );
 
     let mut all_divergences: Vec<Divergence> = Vec::new();
@@ -1082,7 +1037,7 @@ fn differential_l3_record_types_match_goldens() {
 
     // --- COVERAGE MATRIX gate (anti-degenerate, [REV2]) ---------------------
     eprintln!(
-        "R2a L3 coverage matrix (set={set:?}, {} fixture(s)): \
+        "R2a L3 coverage matrix ({} fixture(s)): \
          resolvedRecordVarTableIds={} resolvedRecordOpTableIds={} \
          implicitRecResolutions={} mergedExtensionFields={}",
         goldens.len(),
@@ -1106,7 +1061,7 @@ fn differential_l3_record_types_match_goldens() {
     }
     assert!(
         zero_axes.is_empty(),
-        "DEGENERATE coverage matrix (set={set:?}): axis/axes {zero_axes:?} are ZERO — \
+        "DEGENERATE coverage matrix: axis/axes {zero_axes:?} are ZERO — \
          the L3 port is not actually RESOLVING (unresolved==unresolved would pass a \
          pure equality diff). The matrix must prove resolution fires.",
     );
@@ -1115,7 +1070,7 @@ fn differential_l3_record_types_match_goldens() {
     // diff somehow missed it.
     assert_eq!(
         rust_cov, golden_cov,
-        "L3 coverage matrix MISMATCH vs golden oracle (set={set:?})\n  rust   = {rust_cov:?}\n  golden = {golden_cov:?}",
+        "L3 coverage matrix MISMATCH vs golden oracle\n  rust   = {rust_cov:?}\n  golden = {golden_cov:?}",
     );
 
     // --- Strict comparison ---------------------------------------------------
@@ -1135,18 +1090,18 @@ fn differential_l3_record_types_match_goldens() {
 
     assert!(
         failure.is_empty(),
-        "R2a L3 record-types differential FAILED (set={set:?}):{failure}"
+        "R2a L3 record-types differential FAILED:{failure}"
     );
 
     eprintln!(
-        "R2a L3 differential: set={set:?}, {} fixture(s), 0 divergences.",
+        "R2a L3 differential: {} fixture(s), 0 divergences.",
         goldens.len()
     );
 
-    // Full-corpus floor check regardless of the dev-subset gate above (Task T0.6).
+    // Full-corpus floor check (Task T0.6).
     assert_meets_manifest_fixture_count_floor(
         &repo_root().join("tests").join("r2a-goldens"),
-        all_goldens_len,
+        goldens.len(),
     );
 }
 
@@ -1446,32 +1401,16 @@ fn scan_l3eg_forbidden(value: &serde_json::Value, path: &str, hits: &mut Vec<Str
     }
 }
 
-/// The R2c L3 event-graph differential pass + the 8-axis coverage matrix. Gated by
-/// `R2C_L3EG_SET` (committed default `full`: all 31 event-bearing goldens — the R2c
-/// EXIT GATE; `small` = ws-d2 + ws-r2c-mixed for dev iteration). On the FULL set it
-/// ALSO enforces the inclusion rule: every corpus fixture WITHOUT a golden must
-/// project to an empty event graph.
+/// The R2c L3 event-graph differential pass + the 8-axis coverage matrix, over
+/// every event-bearing golden (the R2c EXIT GATE). It ALSO enforces the
+/// inclusion rule: every corpus fixture WITHOUT a golden must project to an
+/// empty event graph.
 #[test]
 fn differential_l3_event_graph_match_goldens() {
-    let all_goldens = discover_l3eg_goldens();
-    assert!(
-        !all_goldens.is_empty(),
-        "no L3eg goldens discovered under tests/r2c-goldens — corpus missing?"
-    );
-
-    let set = std::env::var("R2C_L3EG_SET").unwrap_or_else(|_| "full".to_string());
-    let small_set = ["ws-d2", "ws-r2c-mixed"];
-    let goldens: Vec<(String, PathBuf)> = match set.as_str() {
-        "full" | "" => all_goldens,
-        "small" => all_goldens
-            .into_iter()
-            .filter(|(f, _)| small_set.contains(&f.as_str()))
-            .collect(),
-        other => panic!("R2C_L3EG_SET={other:?} not recognized (expected `small` or `full`)"),
-    };
+    let goldens = discover_l3eg_goldens();
     assert!(
         !goldens.is_empty(),
-        "R2C_L3EG_SET={set:?} selected zero fixtures (small set = {small_set:?})"
+        "no L3eg goldens discovered under tests/r2c-goldens — corpus missing?"
     );
 
     let mut all_divergences: Vec<Divergence> = Vec::new();
@@ -1555,49 +1494,6 @@ fn differential_l3_event_graph_match_goldens() {
     // outside regen mode).
     if regen::regen_mode() {
         let mut minted = 0usize;
-        if set == "full" || set.is_empty() {
-            let golden_set: std::collections::HashSet<&str> =
-                goldens.iter().map(|(f, _)| f.as_str()).collect();
-            let entries = std::fs::read_dir(corpus_dir()).expect("read corpus dir");
-            let mut corpus: Vec<String> = entries
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .collect();
-            corpus.sort();
-            for fixture in &corpus {
-                if golden_set.contains(fixture.as_str()) {
-                    continue;
-                }
-                let proj = rust_event_graph_projection(&corpus_dir().join(fixture));
-                if proj.events.is_empty() && proj.edges.is_empty() {
-                    continue; // correctly excluded (empty event graph) — no golden needed
-                }
-                let new_golden_path = repo_root()
-                    .join("tests")
-                    .join("r2c-goldens")
-                    .join(format!("{fixture}.l3eg.golden.json"));
-                let mut pretty = serde_json::to_string_pretty(&proj)
-                    .unwrap_or_else(|e| panic!("regen serialize NEW l3eg golden {fixture}: {e}"));
-                pretty.push('\n');
-                regen::write_golden(&new_golden_path, pretty).unwrap_or_else(|e| {
-                    panic!("regen write NEW {}: {e}", new_golden_path.display())
-                });
-                eprintln!("REGEN NEW l3eg golden: {}", new_golden_path.display());
-                minted += 1;
-            }
-        }
-        eprintln!(
-            "REGEN l3eg: wrote {} golden(s), minted {minted} NEW golden(s)",
-            goldens.len()
-        );
-        return;
-    }
-
-    // --- Inclusion-rule guard (FULL set only): every corpus fixture WITHOUT a
-    //     golden must project to an EMPTY event graph (al-sem excluded the 132
-    //     event-less fixtures; a non-empty graph here would be an invented event). -
-    if set == "full" || set.is_empty() {
         let golden_set: std::collections::HashSet<&str> =
             goldens.iter().map(|(f, _)| f.as_str()).collect();
         let entries = std::fs::read_dir(corpus_dir()).expect("read corpus dir");
@@ -1612,14 +1508,52 @@ fn differential_l3_event_graph_match_goldens() {
                 continue;
             }
             let proj = rust_event_graph_projection(&corpus_dir().join(fixture));
-            if !proj.events.is_empty() || !proj.edges.is_empty() {
-                all_divergences.push(Divergence {
-                    fixture: fixture.clone(),
-                    path: "NON_GOLDEN_FIXTURE_PRODUCED_EVENTS".to_string(),
-                    golden_value: "<empty event graph (excluded by al-sem)>".to_string(),
-                    rust_value: format!("events={} edges={}", proj.events.len(), proj.edges.len()),
-                });
+            if proj.events.is_empty() && proj.edges.is_empty() {
+                continue; // correctly excluded (empty event graph) — no golden needed
             }
+            let new_golden_path = repo_root()
+                .join("tests")
+                .join("r2c-goldens")
+                .join(format!("{fixture}.l3eg.golden.json"));
+            let mut pretty = serde_json::to_string_pretty(&proj)
+                .unwrap_or_else(|e| panic!("regen serialize NEW l3eg golden {fixture}: {e}"));
+            pretty.push('\n');
+            regen::write_golden(&new_golden_path, pretty)
+                .unwrap_or_else(|e| panic!("regen write NEW {}: {e}", new_golden_path.display()));
+            eprintln!("REGEN NEW l3eg golden: {}", new_golden_path.display());
+            minted += 1;
+        }
+        eprintln!(
+            "REGEN l3eg: wrote {} golden(s), minted {minted} NEW golden(s)",
+            goldens.len()
+        );
+        return;
+    }
+
+    // --- Inclusion-rule guard: every corpus fixture WITHOUT a golden must
+    //     project to an EMPTY event graph (al-sem excluded the 132 event-less
+    //     fixtures; a non-empty graph here would be an invented event). -------
+    let golden_set: std::collections::HashSet<&str> =
+        goldens.iter().map(|(f, _)| f.as_str()).collect();
+    let entries = std::fs::read_dir(corpus_dir()).expect("read corpus dir");
+    let mut corpus: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    corpus.sort();
+    for fixture in &corpus {
+        if golden_set.contains(fixture.as_str()) {
+            continue;
+        }
+        let proj = rust_event_graph_projection(&corpus_dir().join(fixture));
+        if !proj.events.is_empty() || !proj.edges.is_empty() {
+            all_divergences.push(Divergence {
+                fixture: fixture.clone(),
+                path: "NON_GOLDEN_FIXTURE_PRODUCED_EVENTS".to_string(),
+                golden_value: "<empty event graph (excluded by al-sem)>".to_string(),
+                rust_value: format!("events={} edges={}", proj.events.len(), proj.edges.len()),
+            });
         }
     }
 
@@ -1636,7 +1570,7 @@ fn differential_l3_event_graph_match_goldens() {
 
     // --- COVERAGE MATRIX gate (anti-degenerate, fail-on-zero) ---------------
     eprintln!(
-        "R2c L3eg coverage matrix (set={set:?}, {} fixture(s)):\n  \
+        "R2c L3eg coverage matrix ({} fixture(s)):\n  \
          integrationPublishers={} businessPublishers={} internalPublishers={} \
          unknownKindSymbols={} isolatedPublishers={} symbolsWithElementName={} \
          resolvedEdges={} maybeEdges={} unknownEdges={}",
@@ -1651,38 +1585,35 @@ fn differential_l3_event_graph_match_goldens() {
         rust_cov.maybe_edges,
         rust_cov.unknown_edges,
     );
-    // Fail-on-zero per axis ONLY for the full corpus (the small dev set cannot
-    // populate every axis — e.g. business publishers / element names are rare).
-    if set == "full" || set.is_empty() {
-        let axes: [(&str, usize); 9] = [
-            ("integrationPublishers", rust_cov.integration_publishers),
-            ("businessPublishers", rust_cov.business_publishers),
-            ("internalPublishers", rust_cov.internal_publishers),
-            ("unknownKindSymbols", rust_cov.unknown_kind_symbols),
-            ("isolatedPublishers", rust_cov.isolated_publishers),
-            ("symbolsWithElementName", rust_cov.symbols_with_element_name),
-            ("resolvedEdges", rust_cov.resolved_edges),
-            ("maybeEdges", rust_cov.maybe_edges),
-            ("unknownEdges", rust_cov.unknown_edges),
-        ];
-        let zero_axes: Vec<&str> = axes
-            .iter()
-            .filter(|(_, n)| *n == 0)
-            .map(|(name, _)| *name)
-            .collect();
-        assert!(
-            zero_axes.is_empty(),
-            "DEGENERATE L3eg coverage matrix (set={set:?}): axis/axes {zero_axes:?} are ZERO — \
-             the R2c port is not actually CLASSIFYING that case (empty==empty would pass a pure \
-             equality diff). The matrix must prove the event-graph build fires.",
-        );
-    }
+    // Fail-on-zero per axis.
+    let axes: [(&str, usize); 9] = [
+        ("integrationPublishers", rust_cov.integration_publishers),
+        ("businessPublishers", rust_cov.business_publishers),
+        ("internalPublishers", rust_cov.internal_publishers),
+        ("unknownKindSymbols", rust_cov.unknown_kind_symbols),
+        ("isolatedPublishers", rust_cov.isolated_publishers),
+        ("symbolsWithElementName", rust_cov.symbols_with_element_name),
+        ("resolvedEdges", rust_cov.resolved_edges),
+        ("maybeEdges", rust_cov.maybe_edges),
+        ("unknownEdges", rust_cov.unknown_edges),
+    ];
+    let zero_axes: Vec<&str> = axes
+        .iter()
+        .filter(|(_, n)| *n == 0)
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(
+        zero_axes.is_empty(),
+        "DEGENERATE L3eg coverage matrix: axis/axes {zero_axes:?} are ZERO — \
+         the R2c port is not actually CLASSIFYING that case (empty==empty would pass a pure \
+         equality diff). The matrix must prove the event-graph build fires.",
+    );
 
     // Oracle cross-check: Rust coverage MUST equal the golden coverage (al-sem
     // ground truth) for the SAME fixture set.
     assert_eq!(
         rust_cov, golden_cov,
-        "L3eg coverage matrix MISMATCH vs golden oracle (set={set:?})\n  rust   = {rust_cov:?}\n  golden = {golden_cov:?}",
+        "L3eg coverage matrix MISMATCH vs golden oracle\n  rust   = {rust_cov:?}\n  golden = {golden_cov:?}",
     );
 
     // --- Strict comparison ---------------------------------------------------
@@ -1702,11 +1633,11 @@ fn differential_l3_event_graph_match_goldens() {
 
     assert!(
         failure.is_empty(),
-        "R2c L3 event-graph differential FAILED (set={set:?}):{failure}"
+        "R2c L3 event-graph differential FAILED:{failure}"
     );
 
     eprintln!(
-        "R2c L3eg differential: set={set:?}, {} fixture(s), 0 divergences.",
+        "R2c L3eg differential: {} fixture(s), 0 divergences.",
         goldens.len()
     );
 }
@@ -1954,31 +1885,14 @@ fn scan_l3cov_forbidden(value: &serde_json::Value, path: &str, hits: &mut Vec<St
     }
 }
 
-/// The R2d L3 coverage differential pass + the anti-degenerate coverage matrix.
-/// Gated by `R2D_L3COV_SET` (committed default `full`: all 158 goldens — the R2d /
-/// R2 source-only L3 EXIT GATE; `small` = ws-d2 + ws-unresolved +
-/// ws-policy-api-dynamic-dispatch for dev iteration).
+/// The R2d L3 coverage differential pass + the anti-degenerate coverage matrix,
+/// over every L3cov golden (the R2d / R2 source-only L3 EXIT GATE).
 #[test]
 fn differential_l3_coverage_match_goldens() {
-    let all_goldens = discover_l3cov_goldens();
-    assert!(
-        !all_goldens.is_empty(),
-        "no L3cov goldens discovered under tests/r2d-goldens — corpus missing?"
-    );
-
-    let set = std::env::var("R2D_L3COV_SET").unwrap_or_else(|_| "full".to_string());
-    let small_set = ["ws-d2", "ws-unresolved", "ws-policy-api-dynamic-dispatch"];
-    let goldens: Vec<(String, PathBuf)> = match set.as_str() {
-        "full" | "" => all_goldens,
-        "small" => all_goldens
-            .into_iter()
-            .filter(|(f, _)| small_set.contains(&f.as_str()))
-            .collect(),
-        other => panic!("R2D_L3COV_SET={other:?} not recognized (expected `small` or `full`)"),
-    };
+    let goldens = discover_l3cov_goldens();
     assert!(
         !goldens.is_empty(),
-        "R2D_L3COV_SET={set:?} selected zero fixtures (small set = {small_set:?})"
+        "no L3cov goldens discovered under tests/r2d-goldens — corpus missing?"
     );
 
     let mut all_divergences: Vec<Divergence> = Vec::new();
@@ -2073,7 +1987,7 @@ fn differential_l3_coverage_match_goldens() {
 
     // --- COVERAGE MATRIX gate (anti-degenerate) -----------------------------
     eprintln!(
-        "R2d L3cov coverage matrix (set={set:?}, {} fixture(s)):\n  \
+        "R2d L3cov coverage matrix ({} fixture(s)):\n  \
          sourceUnitsTotal={} sourceUnitsParsed={} routinesTotal={} routinesBodyAvailable={} \
          routinesParseIncomplete={} opaqueApps={} unresolvedCallsites={} dynamicDispatchSites={}",
         goldens.len(),
@@ -2086,47 +2000,45 @@ fn differential_l3_coverage_match_goldens() {
         rust_cov.unresolved_callsites,
         rust_cov.dynamic_dispatch_sites,
     );
-    // Fail-on-zero per axis ONLY for the full corpus. opaqueApps is structurally
-    // EMPTY source-only (asserted ==0, NOT fail-on-zero); sourceUnitsParsed must
-    // equal sourceUnitsTotal (the decrement is corpus-inert — covered by a vector).
-    if set == "full" || set.is_empty() {
-        let nonzero_axes: [(&str, usize); 6] = [
-            ("sourceUnitsTotal", rust_cov.source_units_total),
-            ("routinesTotal", rust_cov.routines_total),
-            ("routinesBodyAvailable", rust_cov.routines_body_available),
-            (
-                "routinesParseIncomplete",
-                rust_cov.routines_parse_incomplete,
-            ),
-            ("unresolvedCallsites", rust_cov.unresolved_callsites),
-            ("dynamicDispatchSites", rust_cov.dynamic_dispatch_sites),
-        ];
-        let zero_axes: Vec<&str> = nonzero_axes
-            .iter()
-            .filter(|(_, n)| *n == 0)
-            .map(|(name, _)| *name)
-            .collect();
-        assert!(
-            zero_axes.is_empty(),
-            "DEGENERATE L3cov coverage matrix (set={set:?}): axis/axes {zero_axes:?} are ZERO — \
-             the R2d port is not actually CLASSIFYING that case (empty==empty would pass a pure \
-             equality diff). The matrix must prove coverage accounting fires.",
-        );
-        assert_eq!(
-            rust_cov.opaque_apps, 0,
-            "opaqueApps MUST be ZERO source-only (becomes non-empty only in R2.5)",
-        );
-        assert_eq!(
-            rust_cov.source_units_parsed, rust_cov.source_units_total,
-            "sourceUnitsParsed MUST equal sourceUnitsTotal source-only (decrement is corpus-inert)",
-        );
-    }
+    // Fail-on-zero per axis. opaqueApps is structurally EMPTY source-only
+    // (asserted ==0, NOT fail-on-zero); sourceUnitsParsed must equal
+    // sourceUnitsTotal (the decrement is corpus-inert — covered by a vector).
+    let nonzero_axes: [(&str, usize); 6] = [
+        ("sourceUnitsTotal", rust_cov.source_units_total),
+        ("routinesTotal", rust_cov.routines_total),
+        ("routinesBodyAvailable", rust_cov.routines_body_available),
+        (
+            "routinesParseIncomplete",
+            rust_cov.routines_parse_incomplete,
+        ),
+        ("unresolvedCallsites", rust_cov.unresolved_callsites),
+        ("dynamicDispatchSites", rust_cov.dynamic_dispatch_sites),
+    ];
+    let zero_axes: Vec<&str> = nonzero_axes
+        .iter()
+        .filter(|(_, n)| *n == 0)
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(
+        zero_axes.is_empty(),
+        "DEGENERATE L3cov coverage matrix: axis/axes {zero_axes:?} are ZERO — \
+         the R2d port is not actually CLASSIFYING that case (empty==empty would pass a pure \
+         equality diff). The matrix must prove coverage accounting fires.",
+    );
+    assert_eq!(
+        rust_cov.opaque_apps, 0,
+        "opaqueApps MUST be ZERO source-only (becomes non-empty only in R2.5)",
+    );
+    assert_eq!(
+        rust_cov.source_units_parsed, rust_cov.source_units_total,
+        "sourceUnitsParsed MUST equal sourceUnitsTotal source-only (decrement is corpus-inert)",
+    );
 
     // Oracle cross-check: Rust coverage MUST equal the golden coverage (al-sem
     // ground truth) for the SAME fixture set.
     assert_eq!(
         rust_cov, golden_cov,
-        "L3cov coverage matrix MISMATCH vs golden oracle (set={set:?})\n  rust   = {rust_cov:?}\n  golden = {golden_cov:?}",
+        "L3cov coverage matrix MISMATCH vs golden oracle\n  rust   = {rust_cov:?}\n  golden = {golden_cov:?}",
     );
 
     // --- Strict comparison ---------------------------------------------------
@@ -2146,11 +2058,11 @@ fn differential_l3_coverage_match_goldens() {
 
     assert!(
         failure.is_empty(),
-        "R2d L3 coverage differential FAILED (set={set:?}):{failure}"
+        "R2d L3 coverage differential FAILED:{failure}"
     );
 
     eprintln!(
-        "R2d L3cov differential: set={set:?}, {} fixture(s), 0 divergences.",
+        "R2d L3cov differential: {} fixture(s), 0 divergences.",
         goldens.len()
     );
 }
