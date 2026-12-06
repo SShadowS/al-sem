@@ -368,6 +368,29 @@
   "limits": [],
   "lineBase": 1,
   "result": {
+    "computation": {
+      "delta": {
+        "error": "not asked",
+        "ok": false
+      },
+      "exit": 0,
+      "outcome": "answered",
+      "render": {
+        "budget": 38912,
+        "detail": false,
+        "maxRoots": 20,
+        "singleApp": false,
+        "surface": "cli"
+      },
+      "tests": {
+        "ok": true
+      },
+      "up": {
+        "localSourceDependencies": false,
+        "ok": true
+      },
+      "version": 1
+    },
     "scope": {
       "analysis": "complete",
       "assumptions": [

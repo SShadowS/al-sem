@@ -1,5 +1,5 @@
 //! TLS-249: every branch of impact's renderer, from hand-stated parts. Each case
-//! renders the human and the JSON answer. With `IMPACT_RENDER_MATRIX_OUT=<file>`
+//! renders the human and the JSON answer. With `ALSEM_IMPACT_RENDER_MATRIX_OUT=<file>`
 //! the test writes every text to that file, so two revisions' renders can be
 //! compared byte for byte (the refactor's proof: the dumps of the commit before
 //! the render split and of the split itself are equal).
@@ -122,8 +122,17 @@ fn delta_cases() -> Vec<(&'static str, Delta)> {
     ]
 }
 
-/// Every case: its name and both renders.
-fn cases() -> Vec<(String, Rendered, Rendered)> {
+/// A case's parts, as `render` took them.
+struct Input {
+    cmp: Comparison,
+    up: Up,
+    tests: Tests,
+    delta: Delta,
+    opts: RenderOpts,
+}
+
+/// Every case: its name, both renders and its parts.
+fn cases() -> Vec<(String, Rendered, Rendered, Input)> {
     let mut out = Vec::new();
     let mut push = |name: String,
                     cmp: &Comparison,
@@ -141,7 +150,14 @@ fn cases() -> Vec<(String, Rendered, Rendered)> {
             &delta(),
             RenderOpts { json: true, ..opts },
         );
-        out.push((name, human, json));
+        let input = Input {
+            cmp: cmp.clone(),
+            up: up.clone(),
+            tests,
+            delta,
+            opts,
+        };
+        out.push((name, human, json, input));
     };
     for (cn, cmp) in comparisons() {
         let main = if cn == "diff" {
@@ -197,7 +213,7 @@ fn every_render_branch_renders() {
     let cases = cases();
     assert_eq!(cases.len(), 3 * 2 * 3 * 3 + 4);
     let mut dump = String::new();
-    for (name, human, json) in &cases {
+    for (name, human, json, _) in &cases {
         let (human, json) = (&human.text, &json.text);
         assert!(!human.is_empty(), "{name}");
         let _: Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -205,7 +221,67 @@ fn every_render_branch_renders() {
             "===== {name} (human)\n{human}===== {name} (json)\n{json}"
         ));
     }
-    if let Ok(path) = std::env::var("IMPACT_RENDER_MATRIX_OUT") {
+    if let Ok(path) = std::env::var("ALSEM_IMPACT_RENDER_MATRIX_OUT") {
         std::fs::write(&path, dump).unwrap();
+    }
+}
+
+/// The human answer is the JSON answer rendered (TLS-249): for every case, the human
+/// render of the JSON text equals the direct human render, exit, outcome and summary too.
+#[test]
+fn every_json_answer_renders_its_human() {
+    for (name, human, json, _) in cases() {
+        let doc: Value = serde_json::from_str(&json.text).unwrap();
+        let again = crate::engine::impact::render::render_human(&doc)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(again.text, human.text, "{name}");
+        assert_eq!(again.exit, human.exit, "{name}");
+        assert_eq!(again.outcome, human.outcome, "{name}");
+        assert_eq!(again.summary, human.summary, "{name}");
+        assert_eq!(json.exit, human.exit, "{name}");
+    }
+}
+
+/// `View::of` rebuilds, from the JSON text alone, every part the human render reads
+/// as `render` was given it (TLS-249): the comparison, the up part (its union and
+/// local-source flag), the tests block, the base block and delta totals, the error
+/// texts of parts not computed, the render options and the exit. Both renders go
+/// through `View::of`, so the two tests above cannot see a part it drops.
+#[test]
+fn the_json_answer_carries_every_part_render_was_given() {
+    use crate::engine::impact::render::View;
+    for (name, _, json, i) in cases() {
+        let doc: Value = serde_json::from_str(&json.text).unwrap();
+        let v = View::of(&doc).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(v.cmp, i.cmp, "{name}");
+        match (&v.up, &i.up) {
+            (Ok(got), Ok(want)) => {
+                assert_eq!(got["union"], want["union"], "{name}");
+                // The render reads it as "is it true" (absent = false).
+                let local = |u: &Value| u["localSourceDependencies"] == json!(true);
+                assert_eq!(local(got), local(want), "{name}");
+            }
+            (got, want) => assert_eq!(got, want, "{name}"),
+        }
+        assert_eq!(v.tests, (i.tests)().map(|t| t.doc), "{name}");
+        match (&v.delta, &(i.delta)()) {
+            (Ok(got), Ok(want)) => {
+                assert_eq!(got.block, want.block, "{name}");
+                for k in ["paired", "behaviorChanged", "deleted", "schemaChanges"] {
+                    assert_eq!(got.delta[k], want.delta[k], "{name}: {k}");
+                }
+            }
+            (Err(got), Err(want)) => assert_eq!(got, want, "{name}"),
+            _ => panic!("{name}: the delta's state moved"),
+        }
+        assert_eq!(
+            v.opts,
+            RenderOpts {
+                json: false,
+                ..i.opts
+            },
+            "{name}"
+        );
+        assert_eq!(v.exit, json.exit, "{name}");
     }
 }

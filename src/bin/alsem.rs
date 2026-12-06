@@ -512,7 +512,14 @@ struct TestsCli {
 #[derive(Parser, Clone)]
 struct ImpactCli {
     /// Path to the AL workspace root.
-    workspace: String,
+    #[arg(required = true)]
+    workspace: Option<String>,
+
+    /// Print the human answer of a saved `--format json` answer (a file, or
+    /// `-` for stdin): the text the same request printed, from the JSON alone
+    /// (TLS-249). Takes no other argument; the exit code is the answer's.
+    #[arg(long = "from-json", exclusive = true)]
+    from_json: Option<String>,
 
     /// A changed routine (the selector grammar of `explain --routine`).
     /// Repeatable.
@@ -627,9 +634,14 @@ struct ImpactCli {
 }
 
 impl ImpactCli {
+    /// The workspace (clap requires it unless `--from-json`, which takes no other argument).
+    fn ws(&self) -> &str {
+        self.workspace.as_deref().unwrap_or_default()
+    }
+
     fn request(&self) -> al_sem::engine::impact::run::ImpactRequest {
         al_sem::engine::impact::run::ImpactRequest {
-            workspace: self.workspace.clone(),
+            workspace: self.ws().to_string(),
             routines: self.routine.clone(),
             files: self.file.clone(),
             diff: self.diff.is_some(),
@@ -2168,6 +2180,12 @@ fn job_paths(command: &Commands, streams: &JobStreams) -> JobPaths {
             }
             (Some(&t.workspace), t.out.as_ref())
         }
+        // `--from-json` reads its answer and nothing else (no workspace).
+        Commands::Impact(t) if t.from_json.is_some() => {
+            p.reads
+                .extend(t.from_json.iter().filter(|s| *s != "-").map(PathBuf::from));
+            (None, None)
+        }
         Commands::Impact(t) => {
             if let Some(d) = t.diff.as_deref().filter(|d| *d != "-") {
                 p.reads.push(PathBuf::from(d));
@@ -2177,12 +2195,12 @@ fn job_paths(command: &Commands, streams: &JobStreams) -> JobPaths {
             // them) and the test scope.
             p.package_roots
                 .extend(t.package_root.iter().map(PathBuf::from));
-            let ws = Path::new(&t.workspace);
+            let ws = Path::new(t.ws());
             p.workspaces.extend(t.source_dep.iter().map(|s| ws.join(s)));
             if t.part.as_deref() == Some("main") {
-                test_scope_reads(&t.workspace, &t.test_app, &mut p);
+                test_scope_reads(t.ws(), &t.test_app, &mut p);
             }
-            (Some(&t.workspace), t.out.as_ref())
+            (t.workspace.as_ref(), t.out.as_ref())
         }
         Commands::Policy(_)
         | Commands::Cache(_)
@@ -2960,7 +2978,7 @@ fn plan_impact(t: ImpactCli, cx: &PlanCx) -> Planned {
                 sources: t.source_dep.iter().map(PathBuf::from).collect(),
                 package_roots: t.package_root.iter().map(PathBuf::from).collect(),
             };
-            let path = PathBuf::from(&t.workspace);
+            let path = PathBuf::from(t.ws());
             let needs = WorkspaceNeeds::default();
             Planned::Ready {
                 reads: vec![(path.clone(), needs)],
@@ -3004,14 +3022,10 @@ fn plan_impact(t: ImpactCli, cx: &PlanCx) -> Planned {
                 single_app: t.single_app,
                 config_entries,
             };
-            ready(
-                &t.workspace.clone(),
-                WorkspaceNeeds::default(),
-                move |slot, inputs| {
-                    let inputs = hold(slot, inputs);
-                    Box::new(UpJob::new(inputs, ask))
-                },
-            )
+            ready(t.ws(), WorkspaceNeeds::default(), move |slot, inputs| {
+                let inputs = hold(slot, inputs);
+                Box::new(UpJob::new(inputs, ask))
+            })
         }
         Some(other) => failed(
             format!("al-sem: impact: unknown --part '{other}'"),
@@ -3033,6 +3047,9 @@ fn plan_impact(t: ImpactCli, cx: &PlanCx) -> Planned {
 fn run_impact_cmd(t: ImpactCli) -> ExitCode {
     use al_sem::engine::impact::compare;
     use al_sem::engine::impact::render::RenderOpts;
+    if let Some(src) = &t.from_json {
+        return impact_from_json(src);
+    }
     if !["human", "json"].contains(&t.format.as_str()) {
         eprintln!(
             "al-sem impact: invalid --format '{}'. Expected: human | json",
@@ -3044,7 +3061,7 @@ fn run_impact_cmd(t: ImpactCli) -> ExitCode {
         eprintln!("{e}");
         return ExitCode::from(exit::CONFIG_ERROR);
     }
-    let ws = Path::new(&t.workspace);
+    let ws = Path::new(t.ws());
     let read_diff = |d: &str| -> Result<String, String> {
         if d == "-" {
             let mut s = String::new();
@@ -3150,6 +3167,38 @@ fn run_impact_cmd(t: ImpactCli) -> ExitCode {
         Err(e) => {
             eprintln!("{e}");
             ExitCode::from(1)
+        }
+    }
+}
+
+/// `alsem impact --from-json <file|->` (TLS-249): the human answer of a saved
+/// JSON answer, rendered by the one human renderer from the document alone. A
+/// document it cannot trust is refused (exit 1), never rendered with defaults.
+fn impact_from_json(src: &str) -> ExitCode {
+    let text = if src == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map(|_| s)
+    } else {
+        std::fs::read_to_string(src)
+    };
+    let doc: serde_json::Value = match text
+        .map_err(|e| format!("could not read '{src}': {e}"))
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| format!("'{src}' is not JSON: {e}")))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("al-sem impact: --from-json: {e}");
+            return ExitCode::from(exit::CONFIG_ERROR);
+        }
+    };
+    match al_sem::engine::impact::render::render_human(&doc) {
+        Ok(r) => {
+            print!("{}", r.text);
+            ExitCode::from(r.exit)
+        }
+        Err(e) => {
+            eprintln!("al-sem impact: --from-json: {e}");
+            ExitCode::from(exit::CONFIG_ERROR)
         }
     }
 }
@@ -3555,7 +3604,7 @@ fn diff_root_of(command: &Commands, cx: &PlanCx) -> Option<Result<PathRoot, Stri
         }
         Commands::Impact(t) if t.part.as_deref() != Some("up") => Some(decide_diff_root(
             "impact",
-            &t.workspace,
+            t.ws(),
             t.diff_root.as_deref(),
             t.diff.is_some(),
             cx,

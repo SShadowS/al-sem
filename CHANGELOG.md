@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-249: impact's human answer is rendered from its JSON answer; the CDO ratchets ask once per computation)
+
+- **One home for every rendered fact.** `alsem impact` now builds its JSON answer first and
+  renders the human text from that document alone (`src/engine/impact/render.rs`, `View::of`).
+  The JSON answer gains `result.computation` (version 1): the exit and outcome, whether each
+  part was computed (`up`, `tests`, `delta`: `{"ok": true}` or `{"ok": false, "error": ...}`),
+  the up part's `localSourceDependencies`, and the render options of the request (`maxRoots`,
+  `detail`, `budget`, `surface`, `singleApp`). An additive field: no existing key changes.
+  Every human answer is unchanged: a 58-case render matrix (every comparison, up, tests and
+  delta state, and four render options) gives byte-identical human text before and after;
+  the JSON gains only the new block (`render_matrix_tests.rs`).
+- **`alsem impact --from-json <file|->`** prints the human answer of a saved JSON answer,
+  with its exit code. It takes no other argument (the render options are in the answer), and
+  it refuses, exit 3, a document that is not an `al-sem.impact/1` answer, has no
+  `result.computation` version 1, or lacks a part's state or a render option, rather than
+  print a plausible answer built on defaults.
+- **The CDO impact ratchets ask 3 times, not 5** (owner, q-20261206T134122-97358fc8): the
+  diff, the routine and the base are each computed once, as JSON. The human checks (exit 0,
+  the 40 KiB cap, the `+681 routines` fold, the base fold and the base line) now run on
+  `--from-json` of those same answers. Same coverage. `ALSEM_IMPACT_CDO_KEEP=<folder>` keeps the
+  answers, and the `#[ignore]`d `cli_impact::cdo_impact_human_from_kept_answers` checks the
+  human assertions on them without a CDO run (`ALSEM_IMPACT_CDO_SAVED=<folder>`). The three names start with `ALSEM_`, so
+  `cdo-gate --skip-proven` refuses to record or skip a run that sets one.
+- **Fixed: the base ratchet's base-line check never pinned the base line.** Its
+  `contains("analyzed under the current dependency environment")` also matched the
+  before/after assumptions line, so it stayed green with the base line broken (true on
+  master too; found by this task's discrimination proof). It now requires a line starting
+  with `base ` that names the packages.
+- Golden moved: `tests/cli-output-goldens/impact/diff.json` (+23 lines, the new block only).
+
 ### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)
 
 - **lint-macos, its first run:** `NoKey::Failed` (src/program/ir_cache/key.rs) is never built on

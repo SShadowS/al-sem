@@ -189,6 +189,52 @@ fn b3_added_and_removed_keys() {
     assert_eq!(v["behavior"]["behaviorChanged"], 1);
 }
 
+/// TLS-249's contract on a before/after answer (B-3's change, a deleted
+/// routine, the base cached on the second call): the JSON answer rendered by
+/// `--from-json` is the human answer byte for byte, with its exit code.
+#[test]
+fn from_json_prints_the_same_base_answer() {
+    let r = repo(BASE_POST);
+    r.write(
+        "src/Core.al",
+        &BASE_POST
+            .replace(
+                "        One.Modify();\n        Commit();\n",
+                "        One.Modify();\n        One.Insert();\n",
+            )
+            .replace(
+                "    procedure Calm()\n    begin\n        Message('unchanged');\n    end;\n",
+                "",
+            ),
+    );
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .arg("impact")
+            .arg(r.ws())
+            .args(["--base", "HEAD"])
+            .args(extra)
+            .env("AL_SEM_IMPACT_BASE_CACHE", r.cache())
+            .output()
+            .expect("spawn alsem")
+    };
+    // The base line names the cache's status: both calls below read the base
+    // this one caches.
+    assert!(run(&["--no-tests", "--format", "json"]).status.success());
+    for extra in [&[][..], &["--no-tests"][..], &["--detail"][..]] {
+        let mut ja = extra.to_vec();
+        ja.extend(["--format", "json"]);
+        let j = run(&ja);
+        let h = run(extra);
+        assert_eq!(j.status.code(), h.status.code(), "{extra:?}");
+        let p = r.dir.path().join("answer.json");
+        std::fs::write(&p, &j.stdout).unwrap();
+        let (text, err, code) = crate::cli_impact::from_json(&p);
+        assert_eq!(Some(code), h.status.code(), "{extra:?}: {err}");
+        assert_eq!(text, String::from_utf8(h.stdout).unwrap(), "{extra:?}");
+        assert!(text.contains("deleted: 1 routine"), "{extra:?}: {text}");
+    }
+}
+
 /// B-3c: a comment inserted above an unchanged `Commit()` moves it a line
 /// down and gives no delta (the routine is a root: its body lines changed).
 ///
@@ -1172,6 +1218,9 @@ fn untracked_names_with_lf_and_tab_resolve_to_their_routines() {
 ///   Codeunit CDO Log Management::CreateSkipLogEntries`: two overloads);
 /// - the default human answer (tests on) is at most 40 KiB, its routine
 ///   list folded with the hidden count (before: 46.5 KB with `--no-tests`).
+///
+/// TLS-249: one call (the default answer, tests on, as JSON); the human answer
+/// is rendered from it by `--from-json`.
 pub(crate) fn cdo_impact_base_ratchets() {
     let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
         return;
@@ -1186,19 +1235,19 @@ pub(crate) fn cdo_impact_base_ratchets() {
             .output()
             .unwrap()
     };
-    // The two one-shot calls run at once (2026-11-09, cdo-gate's longest
-    // test; measured alone, cdo profile: the JSON 428 s, then the human
-    // answer 275 s reading the base the first wrote to the cache, 703 s in
-    // a row). Both now build the base and write the same cache entry (the
-    // cache's "two writers of one key" case); `b6_the_cache_hits_misses_and_
-    // rebuilds` pins the cache's hits. Nothing here asserted a hit.
-    let (out, human_out) = std::thread::scope(|s| {
-        let json = s.spawn(|| run(&["--base", "bc3ccb18~5", "--no-tests", "--format", "json"]));
-        let human = s.spawn(|| run(&["--base", "bc3ccb18~5"]));
-        (crate::joined(json), crate::joined(human))
-    });
-    let v: Value = serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    // TLS-249 (owner, 2026-12-06): one call, the default answer (tests on) as
+    // JSON; its human answer is rendered from it (`--from-json`). Until then
+    // two calls computed it twice (a `--no-tests` JSON and the human answer).
+    let out = run(&["--base", "bc3ccb18~5", "--format", "json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).expect("utf8");
+    let v: Value = serde_json::from_str(&text).expect("al-sem.impact JSON");
+    let dir = tempfile::tempdir().unwrap();
+    let saved = crate::cli_impact::keep_answer(dir.path(), "base.json", &text);
     assert!(v["base"]["notComputed"].is_null(), "{:#}", v["base"]);
     assert_eq!(
         v["base"]["environment"]["packages"]
@@ -1281,12 +1330,15 @@ pub(crate) fn cdo_impact_base_ratchets() {
     }
     assert!(alike.is_empty(), "added and removed print alike: {alike:?}");
 
-    // The default human answer (tests on, as MCP's) fits the MCP tool's
-    // 40 KiB inline cap, folded: the routines it hides counted.
-    let roots = v["roots"].as_array().unwrap().len();
-    let out = human_out;
-    let human = String::from_utf8(out.stdout).unwrap();
-    assert!(out.status.success(), "{human}");
+    let (human, err, code) = crate::cli_impact::from_json(&saved);
+    assert_cdo_base_human(&human, &err, code, v["roots"].as_array().unwrap().len());
+}
+
+/// The base's default human answer (tests on, as MCP's): exit 0, under the
+/// MCP tool's 40 KiB inline cap, folded with the routines it hides counted,
+/// and the base line stated.
+pub(crate) fn assert_cdo_base_human(human: &str, err: &str, code: i32, roots: usize) {
+    assert_eq!(code, 0, "{err}");
     assert!(human.len() <= 40 * 1024, "{} bytes", human.len());
     let shown = human
         .lines()
@@ -1299,8 +1351,11 @@ pub(crate) fn cdo_impact_base_ratchets() {
         human.contains(&format!("  … +{} routines (", roots - shown)),
         "{human}"
     );
+    // The base line itself: the assumptions line says the same words (TLS-249's
+    // proof found the old `contains` passing on it with the base line gone).
     assert!(
-        human.contains("analyzed under the current dependency environment"),
+        human.lines().any(|l| l.starts_with("base ")
+            && l.contains(" analyzed under the current dependency environment (packages: ")),
         "the base line: {human}"
     );
 }
