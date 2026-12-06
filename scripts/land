@@ -62,7 +62,8 @@
 #             --apply --reclaim-targets <branches>` deletes the target/ of each
 #             landed branch's worktree (never one with a live process inside,
 #             the main checkout or the gate worktree; log reclaim.log). A
-#             failure is a warning: the landing still passes.
+#             failure is a warning: the landing still passes. ⟨TLS-246⟩ Like
+#             push, it runs the main checkout's copy (master's, just landed).
 #
 # ⟨TLS-228⟩ --gh-ci: CI's checks on GitHub instead of a local `ci-steps all`
 # (server1 is short of cores; GitHub's ci.yml runs the same ci-steps steps).
@@ -1269,8 +1270,10 @@ verdict push "$rc" "$start"
 ((rc == 0)) || die "FAIL at push: see $run/push.log"
 # ⟨TLS-229⟩ Landed: delete each landed branch's worktree target/ (build output
 # only; a worktree with a live process inside keeps it). Best effort: a failure
-# warns and never fails the landing, which is already on master.
-if python3 "$(dirname "$0")/prune-worktrees" --repo "$main" --protect "$worktree" --apply \
+# warns and never fails the landing, which is already on master. ⟨TLS-246⟩ The
+# main checkout's copy, as for merge-and-push: a test's fixture repository
+# gives its own (a hermetic process scan), the way it gives merge-and-push.
+if python3 "$main/scripts/prune-worktrees" --repo "$main" --protect "$worktree" --apply \
     --reclaim-targets "${branches[@]}" >"$run/reclaim.log" 2>&1 7>&- 8>&- 9>&-; then
     grep -E '^prune-worktrees: [0-9]' "$run/reclaim.log" | sed 's/^/land: reclaim: /' || true
 else
