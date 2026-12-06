@@ -4442,8 +4442,9 @@ fn cdo_slot_works_in_a_folder_an_older_version_left() {
 /// leaves a `sleep 600` behind (an orphan once the gate ends); with TLS135_HOLD
 /// set, `cargo fmt` (or `cargo <TLS135_HOLD_CMD>`) touches `<tmp>/<cmd>-running`
 /// and waits until that file exists. Stub `tree-stamp`, `nextest-priority-check`, `python3`,
-/// `check-ir-image`, `gate-env` and `gate-inert` let `ci-steps task` and `all` run. Returns (folder, script
-/// name).
+/// `check-ir-image`, `gate-env` and `gate-inert` let `ci-steps task` and `all` run, and stub
+/// `rustup` and `x86_64-w64-mingw32-gcc` let `all`'s clippy-windows step run on any host
+/// (TLS-250). Returns (folder, script name).
 fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
     use std::os::unix::fs::PermissionsExt;
     let bin = s.0.path().join("gate");
@@ -4495,6 +4496,15 @@ fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
         // `ci-steps task`'s and `all`'s gate-env and gate-inert steps (TLS-230).
         ("gate-env", "exit 0".to_string()),
         ("gate-inert", "exit 0".to_string()),
+        // `all`'s clippy-windows step (TLS-240) checks the host's Windows target
+        // and MinGW gcc; the GitHub runner has neither (TLS-250): stubs, so the
+        // fixture never reads the host's toolchain.
+        (
+            "rustup",
+            "[ \"$*\" = \"target list --installed\" ] && echo x86_64-pc-windows-gnu; exit 0"
+                .to_string(),
+        ),
+        ("x86_64-w64-mingw32-gcc", "exit 0".to_string()),
     ] {
         std::fs::write(bin.join(f), format!("#!/bin/bash\n{body}\n")).unwrap();
         std::fs::set_permissions(bin.join(f), std::fs::Permissions::from_mode(0o755)).unwrap();
