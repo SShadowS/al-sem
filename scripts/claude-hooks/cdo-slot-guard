@@ -28,6 +28,17 @@ strings are read as command lines too). Guarded:
     (/work/src/cdo-baseline, $CDO_WS or its value), and cargo naming it.
 Builds and tests (the cargo subcommands, ci-steps, check-goldens)
 count only while a timing runs.
+An expansion (TLS-248): each command is read several ways and is guarded if
+any reading is: as written; with its expansion words dropped (one may expand
+to nothing: `timeout $(true) 9 cargo test`); and once per value the line gives
+a variable anywhere (`E="timeout 60"; $E cargo test`). An assignment may not
+run, so a value only ever adds a refusal. A program, script or cargo
+subcommand whose name is an expansion (`"$CARGO" build`, `$(which cargo) test`,
+`bash $S`, `cargo $SUB`) is read past (`$E cargo test` is `cargo test`); if
+nothing guarded is found, a timing refuses it anyway, saying why (fail
+closed), as does an untimed hold when the line names the CDO workspace. So
+under a timing `E=git; $E status` or `"$PY" x.py` is refused too: write the
+program's name.
 Allowed: everything else; any command while the slot is free and no timing
 runs; under this session's own hold, all but builds and tests while a timing
 runs. It decides from `cdo-slot probe`'s first line alone, kernel lock probes
@@ -77,20 +88,26 @@ BUILDS = True
 SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&", "(", ")", "\n"}
 KEYWORDS = {
     "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}",
-    "exec", "command", "builtin", "nohup", "setsid", "sudo", "eval",
+    "exec", "command", "builtin", "eval", "coproc", "noglob", "nocorrect",
 }
 # wrapper -> (flags that take a value, positional arguments before the command)
 WRAPPERS = {
-    "env": ({"-u", "-C", "-S", "--unset", "--chdir"}, 0),
+    "env": ({"-u", "-C", "-S", "-a", "--unset", "--chdir", "--argv0"}, 0),
     "nice": ({"-n", "--adjustment"}, 0),
     "ionice": ({"-c", "-n", "-p", "--class", "--classdata"}, 0),
     "timeout": ({"-k", "-s", "--kill-after", "--signal"}, 1),
     "taskset": ({"-c", "--cpu-list"}, 1),
-    "stdbuf": ({"-i", "-o", "-e"}, 0),
+    "stdbuf": ({"-i", "-o", "-e", "--input", "--output", "--error"}, 0),
     "xargs": ({"-I", "-n", "-P", "-d", "-a", "-E", "-L", "-s"}, 0),
     "time": ({"-o", "-f", "--output", "--format"}, 0),
-    "chrt": (set(), 1),
-    "watch": ({"-n", "--interval"}, 0),
+    "chrt": ({"-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"}, 1),
+    "watch": ({"-n", "-q", "--interval", "--equexit"}, 0),
+    # ⟨TLS-248, Fable r4⟩ were keywords, so an option hid the command (`setsid -f cargo test`).
+    "setsid": (set(), 0),
+    "nohup": (set(), 0),  # `nohup -- cargo test` (sol r7)
+    "sudo": ({"-u", "-g", "-C", "-D", "-p", "-r", "-t", "-U", "-T", "-R",
+              "--user", "--group", "--close-from", "--chdir", "--prompt", "--role",
+              "--type", "--other-user", "--command-timeout", "--chroot"}, 0),
 }
 SHELLS = {"bash", "sh", "dash", "zsh"}
 PYTHONS = {"python", "python3"}
@@ -122,7 +139,7 @@ def skip_quoted(line, i):
             if c == "\\":
                 j += 2
                 continue
-            if line.startswith("$(", j) and not line.startswith("$((", j):
+            if line.startswith("$(", j) and not is_arith(line, j):
                 j = close_paren(line, j + 1) + 1
                 continue
             if c == "`":
@@ -197,6 +214,13 @@ def close_paren(line, k):
     return n
 
 
+def is_arith(text, j):
+    """`$((` at j opens arithmetic only when its two parentheses close together
+    (`$((n+1))`); `$((cargo test) | wc -l)` is a command substitution whose
+    command starts with a subshell (Fable r4)."""
+    return text.startswith("$((", j) and close_paren(text, j + 2) == close_paren(text, j + 1) - 1
+
+
 def substitutions(text, quoting=True):
     """The `$(...)` and `` `...` `` texts in `text` (double-quoted or heredoc
     text: single quotes are literal there; with `quoting`, backslash escapes)."""
@@ -205,7 +229,7 @@ def substitutions(text, quoting=True):
         if quoting and text[j] == "\\":
             j += 2
             continue
-        if text.startswith("$(", j) and not text.startswith("$((", j):
+        if text.startswith("$(", j) and not is_arith(text, j):
             k = close_paren(text, j + 1)
             found.append(text[j + 2 : k])
             j = k + 1
@@ -260,7 +284,16 @@ def lex(line):
             in_word = True
             i = j
             continue
-        if line.startswith("$(", i) and not line.startswith("$((", i):
+        if is_arith(line, i):
+            # ⟨TLS-248, Fable r3⟩ Arithmetic is part of the word (its parentheses
+            # are no operators); a `$(...)` inside it still runs.
+            j = close_paren(line, i + 1)
+            subs.extend(substitutions(line[i + 3 : j]))
+            word.append(line[i : j + 1])
+            in_word = True
+            i = j + 1
+            continue
+        if line.startswith("$(", i):
             j = close_paren(line, i + 1)
             subs.append(line[i + 2 : j])
             word.append(line[i : j + 1])
@@ -333,6 +366,83 @@ def segments(toks):
         yield seg
 
 
+UNREADABLE = "a command name in it is a variable or command substitution the guard cannot read"
+EXPANSION = re.compile(r"^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$")
+
+
+def unreadable(word):
+    """⟨TLS-248⟩ Whether a word holds an expansion (a variable, `$(...)`, `` `...` ``)."""
+    return "$" in word or "`" in word
+
+
+def expansion_end(word, j):
+    """⟨TLS-248⟩ If an expansion starts at word[j] (`$(...)`, `${...}` with nested
+    braces, `` `...` ``, `$NAME`, `$@`/`$1`...), the index of its last character;
+    else None."""
+    n = len(word)
+    if word.startswith("$(", j):
+        return close_paren(word, j + 1)
+    if word.startswith("${", j):
+        depth, k = 0, j + 1
+        while k < n:
+            depth += {"{": 1, "}": -1}.get(word[k], 0)
+            if depth == 0:
+                return k
+            k += 1
+        return n - 1
+    if word[j] == "`":
+        k = word.find("`", j + 1)
+        return n - 1 if k < 0 else k
+    m = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[@*#?$!0-9-])", word[j:])
+    return j + m.end() - 1 if m else None
+
+
+def expansion_spans(word):
+    spans, j = [], 0
+    while j < len(word):
+        k = expansion_end(word, j)
+        if k is None:
+            j += 1
+            continue
+        spans.append((j, k))
+        j = k + 1
+    return spans
+
+
+def only_expansions(word):
+    """⟨TLS-248⟩ Whether a word is made of expansions alone, so it may expand to no
+    word at all (`$X`, `${A:+x}`, `"${A[@]}"`, `$(true)`); `$S/probe.py` may not
+    (Fable r2)."""
+    return bool(word) and sum(b - a + 1 for a, b in expansion_spans(word)) == len(word)
+
+
+def name_unreadable(word):
+    """⟨TLS-248⟩ Whether a program or script word's NAME (after its last `/`) is
+    unknown: it holds an expansion, or that `/` is itself inside one
+    (`$(echo /usr/bin/cargo)`, `${C:-${H}/cargo}`; Fable r1, r2). `$HOME/x/cargo`
+    keeps its readable name."""
+    slash = word.rfind("/")
+    return any(a <= slash <= b for a, b in expansion_spans(word)) or unreadable(word[slash + 1:])
+
+
+def readings(seg, known):
+    """⟨TLS-248⟩ The ways `seg` may run; it is guarded if any of them is. As written;
+    with every word holding an expansion dropped (it may expand to no word:
+    `timeout $(true) 9 cargo test`; only a word of expansions alone); and, for each value a variable was given
+    anywhere in the line (`known`: name -> values), with its whole-word `$NAME` or
+    `${NAME}` replaced by that value's words. An assignment may not run (`false &&
+    A=x`, `(A=x)`), so a value only ever adds a refusal, never an allowance (sol r1)."""
+    out = [seg, [w for w in seg if not only_expansions(w)]]
+    for name, values in known.items():
+        for value in values:
+            words = []
+            for w in seg:
+                m = EXPANSION.match(w)
+                words.extend(value.split() if m and name in m.groups() else [w])
+            out.append(words)
+    return out
+
+
 def names_cdo(line):
     if "/work/src/cdo-baseline" in line or "$CDO_WS" in line or "${CDO_WS" in line:
         return True
@@ -346,38 +456,92 @@ def guarded_segment(words, line):
     while i < len(words):
         w = words[i]
         base = os.path.basename(w)
-        if base == "rustup" and words[i + 1 : i + 2] == ["run"]:
-            i += 3  # rustup run <toolchain> <command>
+        if base == "rustup":
+            # rustup [-v|-q|+tc] run [--install] <toolchain> [--] <command> (sol r9, r10)
+            j = i + 1
+            while j < len(words) and words[j][:1] in "-+":
+                j += 1
+            if words[j : j + 1] == ["run"]:
+                i = j + 1
+                while i < len(words) and words[i].startswith("-"):
+                    i += 1
+                i += 1
+                i += words[i : i + 1] == ["--"]
+                continue
+        if w in ("source", "."):
+            args = words[i + 1 :]
+            args = args[args[:1] == ["--"] :]  # `source -- x` (sol r11)
+            return bool(args) and script_guarded(args[0], args[1:])  # sol r10
+        if w in ("command", "exec"):
+            # ⟨TLS-248, sol r3⟩ Their options, then the command they run
+            # (`command -p "$C" test`, `exec -a name "$C" test`); `command -v`
+            # and `-V` only print what a name is. Options may cluster (`exec -la x`);
+            # an invalid one makes bash refuse, so nothing runs (sol r4).
+            i += 1
+            valid = "pvV" if w == "command" else "cla"
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                opt, take = words[i], 1
+                if opt == "-":  # bash runs a command named `-`: read on, fail closed
+                    i += 1
+                    break
+                for k, ch in enumerate(opt[1:]):
+                    if ch not in valid or ch in "vV":
+                        return False
+                    if ch == "a":  # the name is the rest of the word, or the next word
+                        take = 1 if opt[k + 2 :] else 2
+                        break
+                i += take
+            i += i < len(words) and words[i] == "--"
             continue
         if ASSIGNMENT.match(w) or w in KEYWORDS or w == "cd":
             if w == "cd":
                 return False  # `cd x` runs nothing (its && neighbour is its own segment)
             if w == "eval":
-                return any(guarded_line(x) for x in [" ".join(words[i + 1:])])
+                rest = words[i + 1 :]
+                return guarded_line(" ".join(rest[rest[:1] == ["--"] :]), line)
             i += 1
+            i += w == "builtin" and words[i : i + 1] == ["--"]  # sol r10
             continue
         if base in WRAPPERS:
             value_flags, positional = WRAPPERS[base]
             i += 1
             seen_list = False
-            while i < len(words) and words[i].startswith("-") and words[i] != "-":
+            # `env -` is an option (an empty environment), sol r10
+            while i < len(words) and words[i].startswith("-") and (words[i] != "-" or base == "env"):
                 flag = words[i].split("=", 1)[0]
                 if flag in ("-c", "--cpu-list") and base == "taskset":
                     seen_list = True
                 # `env -S 'cmd args'`: the value is a command line.
-                if base == "env" and flag in ("-S", "--split-string"):
-                    value = words[i].split("=", 1)[1] if "=" in words[i] else (
-                        words[i + 1] if i + 1 < len(words) else ""
-                    )
-                    return bool(guarded_line(value))
-                if flag in value_flags and "=" not in words[i] and not re.fullmatch(r"-[a-zA-Z]\S+", words[i]):
-                    i += 1
+                if base == "env" and flag == "--split-string":
+                    # The split value, then the words after it (sol r7).
+                    if "=" in words[i]:
+                        value, rest = words[i].split("=", 1)[1], words[i + 1 :]
+                    else:
+                        value, rest = " ".join(words[i + 1 : i + 2]), words[i + 2 :]
+                    return guarded_line(" ".join([value, *rest]), line)
+                if flag.startswith("--"):
+                    i += flag in value_flags and "=" not in words[i]
+                else:
+                    # A cluster, read like getopts (`sudo -nu root`, sol r6): the first
+                    # letter that takes a value takes the rest of the word or the next word.
+                    for k, ch in enumerate(words[i][1:]):
+                        seen_list |= base == "taskset" and ch == "c"  # `-ac 0-3`, `-c0-3` (Fable r6)
+                        if base == "env" and ch == "S":
+                            # `env -S cargo test`, `-S'cargo test'`, `-iS ...` (sol r7, r8):
+                            # the split value, then the words after it.
+                            value = words[i][k + 2 :]
+                            rest = words[i + 1 :] if value else words[i + 2 :]
+                            value = value or " ".join(words[i + 1 : i + 2])
+                            return guarded_line(" ".join([value, *rest]), line)
+                        if "-" + ch in value_flags:
+                            i += not words[i][k + 2 :]
+                            break
                 i += 1
             if base == "taskset" and seen_list:
                 positional = 0
             i += positional
             if base == "watch":  # watch runs its arguments as a command line
-                return bool(guarded_line(" ".join(words[i:])))
+                return guarded_line(" ".join(words[i:]), line)
             continue
         if base in SHELLS:
             # Options first: a cluster may hold `c` (the command string is the
@@ -389,6 +553,9 @@ def guarded_segment(words, line):
                 w = words[i]
                 i += 1
                 if w in ("--rcfile", "--init-file"):
+                    # The file runs when the shell starts (sol r10).
+                    if i < len(words) and script_guarded(words[i], []):
+                        return script_guarded(words[i], [])
                     i += 1
                     continue
                 if w.startswith("--"):
@@ -400,7 +567,7 @@ def guarded_segment(words, line):
             if i < len(words) and words[i] == "--":
                 i += 1
             if want_c:
-                return i < len(words) and bool(guarded_line(words[i]))
+                return i < len(words) and guarded_line(words[i], line)
             if i < len(words):
                 return script_guarded(words[i], words[i + 1:])
             return False
@@ -409,7 +576,7 @@ def guarded_segment(words, line):
             while i < len(words) and words[i].startswith("-"):
                 w = words[i]
                 if w.startswith("--"):
-                    i += 1
+                    i += 2 if w == "--check-hash-based-pycs" else 1  # takes a value (sol r10)
                     continue
                 # An option cluster, letter by letter (review r3-r5, sol): `c`
                 # or `m` runs a command or module (no script); `X` or `W` takes
@@ -429,12 +596,21 @@ def guarded_segment(words, line):
         return False
     w, rest = words[i], words[i + 1:]
     base = os.path.basename(w)
+    if name_unreadable(w):
+        # ⟨TLS-248⟩ The program's name is unknown (`$E cargo test`, `"$CARGO"
+        # build`, `$(which cargo) test`): the rest may be the command a wrapper in
+        # it runs; if not, a timing refuses it (fail closed), and so does an
+        # untimed hold when the line names the CDO workspace (an aldump or alsem
+        # run on CDO takes no slot itself; Fable r1). Other gates take the slot.
+        return guarded_segment(rest, line) or ((BUILDS or names_cdo(line)) and UNREADABLE)
     if base == "cargo":
         j = 0
         while j < len(rest) and (rest[j].startswith("-") or rest[j].startswith("+")):
             if rest[j] in CARGO_VALUE_FLAGS:
                 j += 1
             j += 1
+        if j < len(rest) and unreadable(rest[j]):
+            return (BUILDS or names_cdo(line)) and UNREADABLE  # `cargo $SUB`
         return j < len(rest) and rest[j] in CARGO_SUBS and (BUILDS or names_cdo(line))
     if base in ("aldump", "alsem"):
         return names_cdo(line)
@@ -461,6 +637,8 @@ def script_guarded(path, args):
                 return guarded_segment(inner, " ".join(inner))
             i += 2 if args[i] in ("--timeout", "--bind") else 1
         return False
+    if name_unreadable(path):  # ⟨TLS-248⟩ `bash $S`: an unknown script
+        return (BUILDS or names_cdo(" ".join([path, *args]))) and UNREADABLE
     if base not in SCRIPTS or (base in BUILD_SCRIPTS and not BUILDS):
         return False
     anywhere = INFO_ANYWHERE.get(base, set())
@@ -473,16 +651,32 @@ def script_guarded(path, args):
     return True
 
 
-def guarded_line(line):
-    """The first guarded command of a command line, or None."""
-    toks, subs = lex(line)
-    for seg in segments(toks):
-        if guarded_segment(seg, line):
-            return " ".join(seg)
+def guarded_line(text, outer=""):
+    """The first guarded command of a command line, or None. `outer` is the line a
+    `bash -c` / `eval` / `watch` / `env -S` string came from: whether the line
+    names the CDO workspace is read from both (TLS-248, Fable r2:
+    `CMD="alsem ... <CDO>"; bash -c "$CMD"`)."""
+    toks, subs = lex(text)
+    line = f"{outer}\n{text}" if outer else text
+    # ⟨TLS-248⟩ Every value each variable is given anywhere in the line, `export`,
+    # `declare` and `local` included (`E="timeout 60"; $E cargo test`).
+    known = {}
+    segs = list(segments(toks))
+    for seg in segs:
+        names = seg[1:] if seg[:1] in (["export"], ["declare"], ["local"]) else seg
+        for w in names:
+            if ASSIGNMENT.match(w):
+                name, value = w.split("=", 1)
+                known.setdefault(name, []).append(value)
+    for seg in segs:
+        for words in readings(seg, known):
+            hit = guarded_segment(words, line)
+            if hit:
+                return " ".join(seg) + (f" ({hit})" if isinstance(hit, str) else "")
     # A command substitution runs too (`"$(cargo test)"`, `` x=`cargo t` ``,
     # one in an unquoted heredoc body), but not one in single quotes.
     for inner in subs:
-        hit = guarded_line(inner)
+        hit = guarded_line(inner, line)
         if hit:
             return hit
     return None
