@@ -187,6 +187,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new `ci-steps affected-filter` step prints the path map's filter for paths on stdin, without
   a build entry, so a test (`task_affected_maps_a_markdown_golden_to_tests`) can pin it.
 
+### Fixed (TLS-198: the speed gate's base binary is keyed by its build inputs, not the commit alone)
+
+- **The failure.** `scripts/cdo-speed` cached a base binary under `bin/<commit>/` and
+  returned it before checking anything else. A build with overrides (`RUSTFLAGS`,
+  `CARGO_PROFILE_*`, a lower `release-fast` opt-level) skipped the `trees/` seeding but was
+  still published there, so every later normal gate timed against that slower base and a
+  regression could pass. A grammar clone at another commit, or a changed
+  `$CARGO_HOME/config.toml`, was reused the same way. `scripts/cdo-before-after` and
+  `scripts/ir-cache-acceptance` use the same builder. Found by the tools lane's 12-03 bug hunt
+  (G2.2 + G2.3, cross-checked by sol).
+- **The fix.** `bin/` is keyed `<commit>-g<grammar commit>-r<compilers>`, the same suffix
+  `trees/` now uses. `-r` is a digest of `rustc -vV`, `cargo -V` and `cc --version` as the
+  build will resolve them (read in a folder holding only the commit's `rust-toolchain.toml`),
+  so another toolchain, another `rustc` or `cargo` on `PATH`, or a new C compiler after an
+  image rebuild misses the cache. The key names the grammar's commit, never its path, so two
+  clones of one commit share an entry. A build with more inputs gets no key: a build
+  override set even to "" (an empty `RUSTFLAGS` or `RUSTC_WRAPPER` replaces a configured one),
+  any Cargo config file in `$CARGO_HOME` (it can name files outside itself, so its bytes do not
+  identify it) or above the build folder (now the archive's, where cargo runs, not the
+  repo's), a rustup directory override there, a grammar folder that is not a clean clone's
+  root. Such a build is built for its run alone under `private/` (pruned after a day), in its
+  own target folder; it neither reads nor writes `bin/`, and `--warm` builds nothing. The
+  key's inputs are read once, under the cache lock, and name the `bin/` folder and the
+  `trees/` seed alike. A keyed build reads the grammar from an immutable `git archive`
+  snapshot of its commit (`grammar/<rev12>/`, made read-only), so the live clone changing
+  during the build cannot reach the binary. Every other input (build overrides, Cargo config
+  files, rustup overrides, the compilers) is read again after the build, and a change keeps
+  the binary out of the cache (or stops the run, if part of that folder came from the
+  cache). Reviews r1 and r2: sol, Fable.
+- **Old C code under a new compiler key (review r2, sol).** Cargo and cc-rs do not rebuild C
+  code when `cc` changes, so a shared target folder could put the old compiler's grammar
+  library into a binary published under the new key. Archive builds now use one target
+  folder per compilers identity (`build/target-r<compilers>/`). A keyed build whose inputs
+  changed during it (kept out, failed, or stopped by never-mix) removes that folder, so a
+  later run of the key starts clean (review r3, sol); an ordinary failure, such as a grammar
+  mismatch, keeps it warm. A marker (`.cdo-speed-building`) sits in the folder while cargo
+  runs; a run that finds one drops the folder a killed build left (review r3, Fable). The
+  working tree's build shares ci-steps' `gate-release`
+  folder (TLS-33), so cdo-speed keeps a stamp there (`.cdo-speed-toolchain`, the `-r`
+  digest). The compilers are read once before that build, and the one value is checked
+  against the stamp and goes into the `trees/` key (review r3, sol). When the stamp is
+  missing or differs, cdo-speed removes `release-fast` there before building (a full
+  rebuild, once per compiler change) and keeps no `trees/` entry from that run. The stamp
+  is deleted before every build, so a failed or killed build leaves none (review r4, sol).
+  After the build cdo-speed reads the compilers again: unchanged, it writes the stamp;
+  changed, it keeps nothing and leaves no stamp. Either way the next run cleans the folder.
+- **Costs.** The first speed phase in each worktree after this lands rebuilds `gate-release`'s
+  `release-fast` once, because no stamp exists yet. A killed build, keyed or working-tree,
+  costs a clean rebuild of its folder on the next run.
+- **The working tree's key** (the `trees/` entries that seed `bin/`) also refuses a grammar
+  clone with ignored files under `src/` (`git status` leaves them out, but al-syntax's
+  build.rs compiles an added `src/scanner.cc`; review r2, sol) and reads every input again
+  after the build. A clone changed and changed back during that build is not seen (the build
+  reads the live clone): TLS-241.
+- **Old entries and space.** `bin/<commit>/` folders are never read again; the first gate
+  after this builds its base once unless a gate kept that tree's binary. Nothing prunes
+  them, `private-target/`, the per-compilers target folders or the `grammar/` snapshots
+  (~91 MB each) yet: TLS-216. Until then, delete them by hand when no gate is running (a
+  snapshot needs `chmod -R u+w` first).
+- **Probing the compilers can install a toolchain.** For a base commit that pins a toolchain
+  not yet installed, the key's `rustc -vV` makes rustup install it (the build would too), also
+  from `--warm` and `cdo-before-after --dry-run`.
+- **Tests** (`tests/tooling/gate_scripts.rs`, stub cargo, rustc, cc and rustup):
+  `speed_bin_cache_is_keyed_by_build_inputs`, one row per guard: an override is private and
+  a normal run then builds; an empty override is private; a normal build is cached under the
+  exact key and reused; an override run does not read it; a second clone of the commit hits
+  it; a user Cargo config is private; another rustc, another cc and a new grammar commit
+  miss it; a rustup override above the build folder is private and an unrelated one is not;
+  a grammar subfolder is private; a Cargo config above the build folder is private; compilers
+  changed during the build keep it out; a grammar edited during the build is not seen (the
+  snapshot); never mix; the private prune keeps a new folder; `--warm` under an override
+  builds nothing; a new cc builds in a new target folder; a Cargo config that appears during
+  the build keeps it out; the inputs are read once (a rustc that answers differently on its
+  second call still seeds from the first key's entry); cc changed, or a rustup override
+  appearing, during a build keeps the binary out and removes the target folder; a failed
+  build keeps its folder unless its cc changed; a killed build's marker drops the folder
+  before the next build; the never-mix stop removes it. In
+  `speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar`: an ignored grammar
+  `src/scanner.cc` keeps nothing; a missing or other compilers stamp cleans `release-fast`,
+  keeps nothing and is then written; cc changed during the build keeps nothing and leaves no
+  stamp; a failed build in a stamped folder leaves no stamp. Existing tests read the new
+  key.
+
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 
 - **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no
