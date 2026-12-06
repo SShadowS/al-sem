@@ -1446,6 +1446,75 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         // Review r8 (sol): from PATH, and a reason that is itself `--`.
         "cdo-slot run lane x -- cargo build",
         "scripts/cdo-slot run lane '--' -- cargo build",
+        // TLS-248: expansions. The line that passed a timing on 12-06, then a
+        // variable the line assigns, one it does not, a substitution, an unknown
+        // subcommand or script, and the shapes that already passed as builds.
+        "bash $G/gate.sh && cd /w && E=\"env -u CDO_WS CARGO_BUILD_JOBS=6 timeout 1200\"; \
+         ($E cargo test -p al-sem --lib x; $E cargo test --test cli y) > log 2>&1",
+        "$E cargo test",
+        "C=cargo; $C test",
+        "\"$CARGO\" build",
+        "${CARGO} build",
+        "$(which cargo) test",
+        "cargo $SUB",
+        "for s in build test; do cargo $s; done",
+        "bash $S",
+        "(cargo test)",
+        "env X=1 cargo test",
+        "nice cargo build",
+        // TLS-248: gates behind expansions it can read (refused untimed too).
+        "S=scripts/cdo-gate; $S --only harness",
+        "$E scripts/cdo-gate --only harness",
+        // TLS-248 review r1 (sol, Fable): an assignment that may not run or is
+        // overwritten, an expansion that may be no word, a quoted value, a `/`
+        // inside the expansion, CDO behind a variable (refused untimed too).
+        "A=cargo; false && A=echo; $A test",
+        "S=scripts/ci-steps; (S=echo); $S all",
+        "S=scripts/cdo-gate; (S=echo); $S --only harness",
+        "E=echo; if true; then E=cargo; fi; $E build",
+        "timeout $(true) 9 cargo test",
+        "CMD=\"cargo test -p al-sem\"; bash -c \"$CMD\"",
+        "$(echo /usr/bin/cargo) build",
+        "bash ${S:-scripts/ci-steps} test",
+        "\"$BIN\" --program-call-graph-stats /work/src/cdo-baseline/Cloud",
+        // Fail closed by design: a program word it cannot read, under a timing.
+        "E=git; $E status",
+        // Review r2 (Fable): nested braces; CDO through `bash -c` (untimed too).
+        "${CARGO:-${HOME}/.cargo/bin/cargo} build",
+        "CMD=\"alsem analyze /work/src/cdo-baseline/Cloud\"; bash -c \"$CMD\"",
+        // Review r3 (sol): `command` / `exec` options before the command.
+        "C=cargo; command -p \"$C\" test",
+        "C=cargo; exec -a cargo \"$C\" test",
+        // Review r4 (sol): clustered options.
+        "C=cargo; exec -la fake \"$C\" test",
+        // Review r5 (sol): an attached name ending in `a`.
+        "C=cargo; exec -adata \"$C\" test",
+        // Review r4 (Fable): `$((` that is a subshell, not arithmetic; setsid / sudo options.
+        "echo $((cargo test) | wc -l)",
+        "echo \"$((cargo test) | wc -l)\"",
+        "setsid -f cargo test",
+        "C=cargo; sudo -n \"$C\" build",
+        // Review r6 (sol): a cluster whose last letter takes a value.
+        "sudo -nu root cargo test",
+        // Review r7 (sol) and r6 (Fable).
+        "env -S cargo test",
+        "env -iS'cargo test'",
+        "nohup -- cargo test",
+        "taskset -ac 0-3 cargo test",
+        // Review r9 / r10 (sol): option and syntax forms of the wrappers.
+        "rustup run --install stable cargo test",
+        "rustup -v run stable -- cargo test",
+        "env -a fake cargo test",
+        "stdbuf --output L cargo test",
+        "eval -- 'cargo test'",
+        "builtin -- exec cargo test",
+        "coproc cargo test",
+        "watch -q 2 cargo test",
+        "source scripts/cdo-gate",
+        "source -- scripts/cdo-gate",
+        "env - scripts/cdo-gate",
+        "bash --noprofile --rcfile scripts/cdo-gate -i",
+        "python3 --check-hash-based-pycs always scripts/cdo-before-after master .",
     ];
     // TLS-89: the guarded commands that are NOT only builds or tests (gates, CDO
     // runs): refused under an untimed hold too. Every other `guarded` entry is a
@@ -1465,6 +1534,16 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "python3 -X dev scripts/cdo-before-after master",
         "python3 -IX dev scripts/cdo-before-after master",
         "python3 -Wignore:W scripts/cdo-before-after master",
+        "S=scripts/cdo-gate; $S --only harness",
+        "$E scripts/cdo-gate --only harness",
+        "S=scripts/cdo-gate; (S=echo); $S --only harness",
+        "\"$BIN\" --program-call-graph-stats /work/src/cdo-baseline/Cloud",
+        "CMD=\"alsem analyze /work/src/cdo-baseline/Cloud\"; bash -c \"$CMD\"",
+        "source scripts/cdo-gate",
+        "source -- scripts/cdo-gate",
+        "env - scripts/cdo-gate",
+        "bash --noprofile --rcfile scripts/cdo-gate -i",
+        "python3 --check-hash-based-pycs always scripts/cdo-before-after master .",
     ];
     assert!(not_builds.iter().all(|c| guarded.contains(c)));
     let free = [
@@ -1507,6 +1586,30 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "scripts/cdo-slot status",
         "bash scripts/cdo-slot run lane x -- git status",
         "scripts/cdo-slot run lane '--' --timeout 5 -- git status",
+        // TLS-248 (orchestrator): read-only commands with a plain program word
+        // pass a timing, and so do a timed run's own drivers.
+        "jq -c '.state' /coord/tasks/TLS-248/runs/002/claim.json",
+        "git log --oneline -3",
+        "grep -rn cargo scripts/",
+        "kraken coord status",
+        "scripts/cdo-slot run tools tls233 --timed -- python3 /work/x/mcp_drive.py --block C",
+        "bash scripts/cdo-slot run tools t --timed -- timeout 4800 python3 driver.py",
+        // TLS-248: expansions that are not a command name.
+        "X=$(git rev-parse HEAD); echo $X",
+        "cat $LOG",
+        "python3 \"$SCRATCH/probe.py\"",
+        // Review r2 (Fable): a scratch script given a gate script's path.
+        "bash \"$S/probe.sh\" scripts/cdo-gate",
+        "python3 -B \"$W\"/scripts/gate-env scripts/land",
+        // Review r3 (Fable): arithmetic is part of a word; sol: `command -v` prints.
+        "tail -n +$((n+1)) \"$LOG\"",
+        "echo $(( $(wc -l < f) + 1 ))",
+        "command -v cargo",
+        // Review r4 (sol): bash refuses an invalid option and runs nothing.
+        "command -x cargo test",
+        "\"$CLAUDE_PROJECT_DIR\"/scripts/cdo-slot status",
+        "$HOME/bin/tool --list",
+        "echo \"$E cargo test\"",
     ];
     // The hook's calls run 8 at a time (`guard_many`): one after another, the
     // ~400 calls passed the 300 s watchdog under a landing's load (TLS-102).
@@ -1544,6 +1647,13 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
     for (c, (code, text)) in free.iter().zip(guard_many(&s, "B", &free)) {
         assert_eq!(code, Some(0), "timed: {c}: {text}");
     }
+    // TLS-248: a refusal of a name it cannot read says so.
+    let (code, text) = s.guard("B", "\"$CARGO\" build");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("variable or command substitution the guard cannot read"),
+        "{text}"
+    );
     timing.kill().unwrap();
     timing.wait().unwrap();
     assert!(s.wait_free());
