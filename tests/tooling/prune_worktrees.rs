@@ -33,6 +33,9 @@ impl Fixture {
     }
     /// `scripts/prune-worktrees --repo <main> --coord <coord> <args>` with extra
     /// environment `env`; (exit, output with the temporary root cut out).
+    /// Hermetic: without a stand-in /proc it reads only the fixture's own
+    /// process (`PRUNE_WORKTREES_TEST_PIDS`), never the host's others, which
+    /// may be exiting (one caught mid-exit made an apply refuse).
     fn run_env(&self, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String) {
         let mut cmd = std::process::Command::new("python3");
         cmd.arg(PRUNE)
@@ -41,6 +44,9 @@ impl Fixture {
             .arg("--coord")
             .arg(&self.coord);
         clean_env(&mut cmd);
+        if !env.iter().any(|(k, _)| *k == "PRUNE_WORKTREES_TEST_PROC") {
+            cmd.env("PRUNE_WORKTREES_TEST_PIDS", self.live.id().to_string());
+        }
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -479,7 +485,7 @@ fn reclaim_targets_deletes_only_target() {
 }
 
 /// One thread `<proc>/<pid>/task/<tid>` of a stand-in /proc: its state (`S`,
-/// or `Z` for a zombie), and its cwd (None: missing). root and exe point at
+/// `Z` for a zombie, `X` for dead), and its cwd (None: missing). root and exe point at
 /// `/`, the fd list and maps are empty.
 fn fake_thread(proc: &Path, pid: &str, tid: &str, state: &str, cwd: Option<&Path>) {
     let t = proc.join(pid).join("task").join(tid);
@@ -568,6 +574,94 @@ fn a_worker_thread_inside_keeps_the_worktree() {
         "pid 1: {text}"
     );
     assert!(exists(&f.wt("open").join("target/debug/big")), "{text}");
+}
+
+/// `PRUNE_WORKTREES_TEST_PIDS` reads only the pids listed (from the real
+/// /proc): a process inside `acc` that is not listed is not seen, the listed one
+/// inside `live` is. This is what keeps the fixture runs hermetic.
+#[test]
+fn the_pid_filter_reads_only_the_listed_pids() {
+    let f = fixture();
+    let mut stranger = std::process::Command::new("sleep")
+        .arg("600")
+        .current_dir(f.wt("acc"))
+        .spawn()
+        .unwrap();
+    let (code, text) = f.run(&[]);
+    let _ = stranger.kill();
+    let _ = stranger.wait();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("TEST HOOK: PRUNE_WORKTREES_TEST_PIDS="),
+        "{text}"
+    );
+    assert!(text.contains("remove  /acc (tools/tls-1-done): "), "{text}");
+    assert!(
+        text.contains("skip    /live: a live process is inside"),
+        "{text}"
+    );
+}
+
+/// A pid it cannot read is read again, up to `UNREADABLE_RETRIES` times: a
+/// process caught mid-exit (its cwd already dropped, its state not yet Z) is
+/// readable or gone a moment later. Driven in-process on a stand-in /proc, with
+/// `time.sleep` replaced by a step that changes the stand-in (no real wait, no
+/// race). Also: a dead (X) or zombie (Z) thread holds nothing, and pid 1 is not
+/// retried. A pid that stays unreadable is still reported (and an apply then
+/// refuses: `an_unreadable_process_refuses_apply`).
+#[test]
+fn an_unreadable_pid_is_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let proc = dir.path().join("proc");
+    // Stand-in pids above the kernel's pid_max (4194304): never this test's own pid.
+    for pid in ["9000042", "9000043", "9000044", "1"] {
+        fake_thread(&proc, pid, pid, "S", None);
+    }
+    fake_thread(&proc, "9000045", "9000045", "X", None);
+    fake_thread(&proc, "9000046", "9000046", "Z", None);
+    let py = r#"
+import importlib.machinery, importlib.util, os, shutil, sys, types
+loader = importlib.machinery.SourceFileLoader("prune_worktrees", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("prune_worktrees", loader))
+loader.exec_module(m)
+proc = sys.argv[2]
+m.TEST_PROC = proc
+def run(pid, step):
+    sleeps = []
+    def sleep(s):
+        sleeps.append(s)
+        step(len(sleeps))
+    m.time = types.SimpleNamespace(sleep=sleep)
+    m.TEST_PIDS = pid
+    paths, unreadable = m.live_paths()
+    return paths, unreadable, len(sleeps)
+def cwd_after(n):
+    return lambda k: k == n and os.symlink("/srv-x", f"{proc}/9000042/task/9000042/cwd")
+def gone_after(n):
+    return lambda k: k == n and shutil.rmtree(f"{proc}/9000043")
+nothing = lambda k: None
+r = run("9000042", cwd_after(2))
+assert "/srv-x" in r[0] and r[1] == [] and r[2] == 2, ("readable on the 3rd read", r)
+r = run("9000043", gone_after(3))
+assert r[1] == [] and r[2] == 3, ("gone on the 4th read", r)
+r = run("9000044", nothing)
+assert r[1] == ["9000044"] and r[2] == m.UNREADABLE_RETRIES, ("stays unreadable", r)
+r = run("1", nothing)
+assert r[1] == ["1"] and r[2] == 0, ("pid 1 not retried", r)
+for pid in ("9000045", "9000046"):
+    r = run(pid, nothing)
+    assert r[1] == [] and r[2] == 0, ("a dead or zombie thread holds nothing", pid, r)
+print("ok")
+"#;
+    let mut cmd = std::process::Command::new("python3");
+    clean_env(&mut cmd);
+    let out = cmd.args(["-c", py, PRUNE]).arg(&proc).output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success() && text.trim() == "ok", "{text}");
 }
 
 /// `--apply` with a test hook set refuses on the real repository (/work/alsem).

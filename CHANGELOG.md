@@ -154,9 +154,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     anything else unreadable while it exists (a missing cwd included) makes `--apply` refuse and change
     nothing. PID 1 is the one exemption, because it is the container's init: it never runs inside a
     worktree and is owned by root, so it is always unreadable to us and refusing on it would block every
-    apply. When readable it is checked like any other. A thread caught mid-exit reads as unreadable and
-    refuses the apply too (it fails closed; a rerun passes; in scripts/land it is only a warning).
-  - **Test hooks** `PRUNE_WORKTREES_TEST_PROC` (a stand-in /proc) and `PRUNE_WORKTREES_TEST_AFTER_LIST`:
+    apply. When readable it is checked like any other. A process caught mid-exit (its cwd dropped before its
+    state turns Z) is read again up to 5 times 20 ms apart, a dead (X) thread holds nothing like a zombie, and
+    a pid still unreadable after that refuses the apply (in scripts/land only a warning).
+  - **Test hooks** `PRUNE_WORKTREES_TEST_PROC` (a stand-in /proc), `PRUNE_WORKTREES_TEST_PIDS` (read only
+    these pids; the fixture runs pass their own, so no host process can make them flake) and
+    `PRUNE_WORKTREES_TEST_AFTER_LIST`:
     a run with one set prints a `TEST HOOK:` header, `--apply` with one set refuses on the real repository
     (`/work/alsem`, or any repository whose common git folder is `/work/alsem/.git`), and scripts/land
     refuses to start with one set (gate-env classifies the `PRUNE_WORKTREES_` prefix).

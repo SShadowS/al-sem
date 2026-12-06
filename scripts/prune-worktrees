@@ -51,18 +51,23 @@ without following any symlink and removes target/ relative to that folder's
 descriptor. It is re-checked as above.
 
 Live processes: every thread of every process (/proc/<pid>/task/<tid>: cwd,
-root, exe, open files, mapped files); a zombie thread holds nothing. A pid is
-gone only when /proc/<pid> itself is gone; anything else it cannot read while
-the pid exists (a missing cwd included) makes the pid unreadable, and with
+root, exe, open files, mapped files); a zombie (Z) or dead (X) thread holds
+nothing. A pid is gone only when /proc/<pid> itself is gone. A pid it cannot
+read while it exists (a missing cwd included) is read again, up to
+UNREADABLE_RETRIES times UNREADABLE_WAIT_S apart (about 0.1 s): a process that
+is exiting drops its cwd before its state turns Z, so for a moment it reads as
+unreadable. A pid still unreadable after the last read is unreadable, and with
 --apply (either mode) an unreadable pid makes the run REFUSE: it acts on
-nothing (exit 1). PID 1 is the one exemption: it is the container's init (tini),
-which never runs inside a worktree and is owned by root, so it is always
+nothing (exit 1). PID 1 is the one exemption (and is not read again): it is
+the container's init (tini), which never runs inside a worktree and is owned by root, so it is always
 unreadable to us and refusing on it would block every apply; when it is
 readable it is checked like any other. Processes outside this container (the
 host, another container mounting /work) are never visible to /proc here:
 "live" means a process of this container.
 
-Test hooks: PRUNE_WORKTREES_TEST_PROC (a stand-in /proc) and
+Test hooks: PRUNE_WORKTREES_TEST_PROC (a stand-in /proc),
+PRUNE_WORKTREES_TEST_PIDS (a comma list: only these pids are read, so a test
+never depends on the host's other processes) and
 PRUNE_WORKTREES_TEST_AFTER_LIST (a shell step between the listing and the
 apply). A run with one set prints a `TEST HOOK:` header, and --apply with one
 set REFUSES on the real repository (/work/alsem, or any repository whose common
@@ -70,7 +75,7 @@ git folder is /work/alsem/.git). scripts/land refuses to start with one set.
 
 Exit: 0 done (or a dry run); 1 a removal or deletion failed, or the run refused; 2 usage.
 """
-# test-hooks: PRUNE_WORKTREES_TEST_PROC PRUNE_WORKTREES_TEST_AFTER_LIST
+# test-hooks: PRUNE_WORKTREES_TEST_PROC PRUNE_WORKTREES_TEST_PIDS PRUNE_WORKTREES_TEST_AFTER_LIST
 import argparse
 import os
 import re
@@ -78,6 +83,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 DEFAULT_GATE = "/work/alsem-wt/orchestrator-gate"
 ALWAYS_PROTECTED = ("/work/bench",)
@@ -95,6 +101,7 @@ TASK_TOKEN = re.compile(r"(?i)(?<![a-z])(tls|eng|grm|doc)[-_]?\d")
 # Read-only git calls never take an optional lock (a lane's `git add` must not race them).
 GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
 TEST_PROC = os.environ.get("PRUNE_WORKTREES_TEST_PROC")
+TEST_PIDS = os.environ.get("PRUNE_WORKTREES_TEST_PIDS")
 TEST_AFTER_LIST = os.environ.get("PRUNE_WORKTREES_TEST_AFTER_LIST")
 
 
@@ -144,10 +151,10 @@ def inside(path, root):
 
 
 def thread_paths(base):
-    """The paths one thread holds; None for a zombie thread (it holds nothing).
+    """The paths one thread holds; None for a zombie (Z) or dead (X) thread (it holds nothing).
     Raises OSError when a part cannot be read."""
     with open(f"{base}/status") as f:
-        if any(line.startswith("State:") and "Z" in line.split()[1:2] for line in f):
+        if any(line.startswith("State:") and line.split()[1:2] in (["Z"], ["X"]) for line in f):
             return None
     got = [os.readlink(f"{base}/cwd"), os.readlink(f"{base}/root"), os.readlink(f"{base}/exe")]
     for fd in os.listdir(f"{base}/fd"):
@@ -163,31 +170,55 @@ def thread_paths(base):
     return got
 
 
+def pid_paths(base):
+    """The paths every thread of one process holds; [] once it ended.
+    Raises OSError when a part cannot be read while /proc/<pid> exists."""
+    got = []
+    try:
+        for tid in os.listdir(f"{base}/task"):
+            tbase = f"{base}/task/{tid}"
+            try:
+                t = thread_paths(tbase)
+            except OSError:
+                if not os.path.exists(tbase):
+                    continue  # that thread ended
+                raise
+            got += t or []
+    except OSError:
+        if os.path.exists(base):
+            raise
+        return []  # the process ended
+    return got
+
+
+# A process that is exiting has already dropped its cwd (exit_fs) while its state
+# is not yet Z, so one read can find it unreadable for a moment: read it again.
+UNREADABLE_RETRIES = 5
+UNREADABLE_WAIT_S = 0.02
+
+
 def live_paths():
     """Every path a live thread holds (cwd, root, exe, open and mapped files),
     and the pids that could not be read (any part, while /proc/<pid> exists)."""
     proc = TEST_PROC or "/proc"
     paths, unreadable = set(), []
     me = str(os.getpid())
-    for pid in os.listdir(proc):
+    for pid in TEST_PIDS.split(",") if TEST_PIDS is not None else os.listdir(proc):
         if not pid.isdigit() or pid == me:
             continue
         base = f"{proc}/{pid}"
-        got = []
-        try:
-            for tid in os.listdir(f"{base}/task"):
-                tbase = f"{base}/task/{tid}"
-                try:
-                    t = thread_paths(tbase)
-                except OSError:
-                    if not os.path.exists(tbase):
-                        continue  # that thread ended
-                    raise
-                got += t or []
-        except OSError:
-            if os.path.exists(base):
-                unreadable.append(pid)
-            continue  # else the process ended
+        for attempt in range(UNREADABLE_RETRIES + 1):
+            try:
+                got = pid_paths(base)
+                break
+            except OSError:
+                if pid == "1" or attempt == UNREADABLE_RETRIES:
+                    got = None
+                    break
+                time.sleep(UNREADABLE_WAIT_S)
+        if got is None:
+            unreadable.append(pid)
+            continue
         # A deleted file reads "<path> (deleted)": it was still under that folder.
         paths.update(p.removesuffix(" (deleted)") for p in got)
     return paths, unreadable
@@ -406,7 +437,8 @@ def main(argv):
     mode = "reclaim target/" if a.reclaim_targets else "prune worktrees"
     print(f"prune-worktrees: {mode}{'' if a.apply else ' (DRY RUN: nothing is changed; --apply acts)'}")
     hooks = [(n, v) for n, v in (("PRUNE_WORKTREES_TEST_PROC", TEST_PROC),
-                                 ("PRUNE_WORKTREES_TEST_AFTER_LIST", TEST_AFTER_LIST)) if v]
+                                 ("PRUNE_WORKTREES_TEST_PIDS", TEST_PIDS),
+                                 ("PRUNE_WORKTREES_TEST_AFTER_LIST", TEST_AFTER_LIST)) if v is not None]
     for n, v in hooks:
         print(f"prune-worktrees: TEST HOOK: {n}={v}")
     if hooks and a.apply and (common == REAL_COMMON or os.path.realpath(main_wt) == REAL_MAIN):
