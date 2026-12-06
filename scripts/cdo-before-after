@@ -12,8 +12,9 @@ Usage:
    unless --allow-same (a noise run): comparing a tree with itself checks nothing.
 2. Build each side's release-fast `alsem` and `aldump` in its own place, never a
    shared target folder: a revision through scripts/cdo-speed's cache (one build
-   per commit per machine, `bin/<sha>/` beside cdo-speed's own alsem; what is
-   cached is not built again); `.` in `<target>/before-after-head`. Then the two
+   per commit and build inputs per machine, `bin/<sha>-g<grammar>-r<compilers>/` beside
+   cdo-speed's own alsem; what is cached is not built again; a build with overrides
+   is built for the run alone, TLS-198); `.` in `<target>/before-after-head`. Then the two
    alsem binaries must differ (sha256), unless --allow-same: equal binaries mean
    a build that did nothing, and a report of no change would be a lie.
 3. With --census: build each side's lib tests (`cdo` profile; a revision from a
@@ -132,10 +133,6 @@ def resolve(repo, rev):
         fail(f"'{rev}' is not a commit")
     return {"rev": rev, "sha": sha, "label": sha[:10],
             "tree": git(repo, "rev-parse", f"{sha}^{{tree}}")}
-
-
-def bin_dir_of(sha):
-    return os.path.join(speed.cache_root(), "bin", sha)
 
 
 def head_target(repo):
@@ -573,10 +570,14 @@ def main():
                 log(f"{name} = the working tree ({side['label']}): cargo build --profile "
                     f"release-fast --bin alsem --bin aldump in {head_target(repo)}")
             else:
-                d = bin_dir_of(side["sha"])
-                have = [b for b in ("alsem", "aldump") if os.path.exists(os.path.join(d, b))]
+                # ⟨TLS-198⟩ The cache's own key (commit, grammar, compilers).
+                d = speed.bin_dir(repo, side["sha"])
+                have = [b for b in ("alsem", "aldump")
+                        if d and os.path.exists(os.path.join(d, b))]
                 log(f"{name} = {side['rev']} ({side['label']}): "
-                    + ("cached in " + d if len(have) == 2 else
+                    + ("builds alsem, aldump for this run only (build overrides, a Cargo "
+                       "config or a modified grammar clone: never cached)" if d is None else
+                       "cached in " + d if len(have) == 2 else
                        f"builds {', '.join(b for b in ('alsem', 'aldump') if b not in have)} "
                        f"into {d}"))
         slot = subprocess.run(["bash", os.path.join(HERE, "cdo-slot"), "status"],

@@ -20,8 +20,10 @@ const SCRIPTS: [&str; 5] = [
 /// A stub cargo. `build`: one stub per `--bin`, with the source's `side.txt`
 /// baked in (so two sides' binaries differ exactly when their `side.txt` does).
 /// `test --no-run` succeeds; `test` prints `census.txt` as ENG14 census lines and
-/// fails like a moved ratchet would. Every call is logged.
+/// fails like a moved ratchet would. Every call is logged, but `-V` (TLS-198: the
+/// speed cache's key asks for the compilers' versions, a dry run too).
 const CARGO: &str = r#"#!/bin/sh
+[ "$1" = -V ] && { echo "cargo 1.96.0 (stub)"; exit 0; }
 echo "cargo $* | $CARGO_TARGET_DIR | $PWD" >> "$BA_LOG"
 for f in "$CARGO_TARGET_DIR"/.before-after*.lock; do
   [ -e "$f" ] || continue
@@ -99,6 +101,17 @@ struct Ba {
     c2: String,
 }
 
+/// ⟨TLS-198⟩ The speed cache's grammar snapshots are read-only: give write access
+/// back, or the temporary folder could not be removed.
+impl Drop for Ba {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("chmod")
+            .args(["-R", "u+w"])
+            .arg(self.dir.path())
+            .status();
+    }
+}
+
 impl Ba {
     /// Commit c1 has side A (census "app X: 9"), c2 side B ("app X: 8").
     fn new() -> Ba {
@@ -114,7 +127,20 @@ impl Ba {
         }
         std::fs::write(p("bin/cargo"), CARGO).unwrap();
         std::fs::write(p("stub"), STUB).unwrap();
-        for f in ["bin/cargo", "stub"] {
+        // ⟨TLS-198⟩ The key's other compilers and rustup: fixed stubs, never the
+        // host's.
+        for (tool, out) in [
+            ("rustc", "rustc 1.96.0 (stub)"),
+            ("cc", "cc (stub) 14"),
+            ("rustup", "no overrides"),
+        ] {
+            std::fs::write(
+                p(&format!("bin/{tool}")),
+                format!("#!/bin/sh\necho '{out}'\n"),
+            )
+            .unwrap();
+        }
+        for f in ["bin/cargo", "stub", "bin/rustc", "bin/cc", "bin/rustup"] {
             std::fs::set_permissions(p(f), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let side = |s: &str, primary: &[(&str, &str)], fp: &[&str], unknown: u32| {
@@ -150,7 +176,7 @@ impl Ba {
                 3,
             );
         }
-        let ba = Ba {
+        let mut ba = Ba {
             dir,
             c1: String::new(),
             c2: String::new(),
@@ -159,9 +185,9 @@ impl Ba {
             std::fs::write(ba.path(r).join("a.txt"), "one\n").unwrap();
             ba.commit(r);
         }
-        let c1 = ba.commit_side("A", "untrusted in app X: 9");
-        let c2 = ba.commit_side("B", "untrusted in app X: 8");
-        Ba { c1, c2, ..ba }
+        ba.c1 = ba.commit_side("A", "untrusted in app X: 9");
+        ba.c2 = ba.commit_side("B", "untrusted in app X: 8");
+        ba
     }
 
     fn path(&self, rel: &str) -> PathBuf {
@@ -189,6 +215,21 @@ impl Ba {
         self.commit("repo")
     }
 
+    /// ⟨TLS-198⟩ A commit's folder in the speed cache, relative to the throwaway:
+    /// the one `cache/bin/<commit>-g<grammar commit>-r<compilers>` (`run` gives an
+    /// empty `CARGO_HOME` and stub compilers; `gate_scripts` pins the digest).
+    fn bin(&self, commit: &str) -> String {
+        let g = self.git("grammar", &["rev-parse", "HEAD"]);
+        let prefix = format!("{commit}-g{}-r", &g[..12]);
+        let found: Vec<String> = std::fs::read_dir(self.path("cache/bin"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(&prefix))
+            .collect();
+        assert_eq!(found.len(), 1, "one {prefix}* folder, found {found:?}");
+        format!("cache/bin/{}", found[0])
+    }
+
     fn log(&self) -> String {
         std::fs::read_to_string(self.path("calls.log")).unwrap_or_default()
     }
@@ -210,6 +251,8 @@ impl Ba {
             .args(args)
             .current_dir(self.path("repo"))
             .env("HOME", self.path("home"))
+            // ⟨TLS-198⟩ No user Cargo config: the cache key has no `-c` part.
+            .env("CARGO_HOME", self.path("home/.cargo"))
             .env("ALSEM_SPEED_CACHE", self.path("cache"))
             .env("CARGO_TARGET_DIR", self.path("target"))
             .env("TREE_SITTER_AL_PATH", self.path("grammar"))
@@ -378,13 +421,13 @@ fn before_after_reports_what_moved_and_caches_both_binaries() {
     // One cache: both binaries kept per commit, beside cdo-speed's alsem.
     for c in [&t.c1, &t.c2] {
         for b in ["alsem", "aldump"] {
-            assert!(exists(&t.path(&format!("cache/bin/{c}/{b}"))), "{b} of {c}");
+            assert!(exists(&t.path(&format!("{}/{b}", t.bin(c)))), "{b} of {c}");
         }
     }
 
     // A second run builds no binary; with only cdo-speed's alsem cached for a
     // commit, only its aldump is built.
-    std::fs::remove_file(t.path(&format!("cache/bin/{}/aldump", t.c1))).unwrap();
+    std::fs::remove_file(t.path(&format!("{}/aldump", t.bin(&t.c1)))).unwrap();
     t.clear_log();
     let (code, text) = t.run(&["--out", &out, &t.c1, &t.c2], &[]);
     assert_eq!(code, Some(0), "{text}");

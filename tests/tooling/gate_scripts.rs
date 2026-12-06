@@ -997,9 +997,11 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
 /// TLS-18: `cdo-speed --warm REV` (what `merge-and-push` runs after a landing)
 /// fills exactly the cache entry a gate reads for its base: with that entry
 /// present (a speed cache in a temporary folder, `ALSEM_SPEED_CACHE`, holding
-/// a placeholder binary at `bin/<HEAD's sha>/alsem`), it finds it and builds
-/// nothing. A `cargo` that always fails is first on `PATH`, so a warm that
-/// looked anywhere else would try to build and fail.
+/// a placeholder binary at `bin/<HEAD's sha>-g<grammar commit>-r<compilers>/alsem`,
+/// TLS-198's key, with a throwaway grammar clone, an empty `CARGO_HOME` and stub
+/// compilers), it finds it and builds nothing. A `cargo` that always fails (but
+/// answers `-V`) is first on `PATH`, so a warm that looked anywhere else would try
+/// to build and fail.
 ///
 /// Mutation: `--warm` keyed by anything but the commit's sha (as
 /// `cached_binary` keys it) -> it builds, the stub `cargo` fails, exit 2.
@@ -1019,13 +1021,34 @@ fn speed_warm_reads_the_gates_own_cache_entry() {
     .trim()
     .to_string();
     let cache = tempfile::tempdir().unwrap();
-    let bin = cache.path().join("bin").join(&head);
+    // TLS-198: the key names the grammar clone's commit; a throwaway clone.
+    let grammar = tempfile::tempdir().unwrap();
+    std::fs::write(grammar.path().join("a.txt"), "one\n").unwrap();
+    crate::git::run(grammar.path(), &["init", "-q"]);
+    crate::git::run(grammar.path(), &["add", "-A"]);
+    crate::git::run(grammar.path(), &["commit", "-q", "-m", "c"]);
+    let g =
+        String::from_utf8(crate::git::run(grammar.path(), &["rev-parse", "HEAD"]).stdout).unwrap();
+    // Stub compilers (the key's `-r` part): fixed outputs, never the host's.
+    let (rustc_v, cc_v) = ("rustc 1.96.0 (stub)\n", "cc (stub) 14\n");
+    let r = toolchain_digest(&[rustc_v.as_bytes(), CARGO_V_OUT.as_bytes(), cc_v.as_bytes()]);
+    let bin = cache
+        .path()
+        .join("bin")
+        .join(format!("{head}-g{}{r}", &g.trim()[..12]));
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("alsem"), b"placeholder").unwrap();
     let stub = tempfile::tempdir().unwrap();
-    let cargo = stub.path().join("cargo");
-    std::fs::write(&cargo, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (tool, script) in [
+        ("cargo", format!("#!/bin/sh\n{CARGO_V}exit 1\n")),
+        ("rustc", format!("#!/bin/sh\nprintf '{rustc_v}'\n")),
+        ("cc", format!("#!/bin/sh\nprintf '{cc_v}'\n")),
+        ("rustup", "#!/bin/sh\necho 'no overrides'\n".to_string()),
+    ] {
+        let p = stub.path().join(tool);
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let path = format!(
         "{}:{}",
         stub.path().display(),
@@ -1035,6 +1058,9 @@ fn speed_warm_reads_the_gates_own_cache_entry() {
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .args(["--warm", &head])
         .env("ALSEM_SPEED_CACHE", cache.path())
+        .env("TREE_SITTER_AL_PATH", grammar.path())
+        // No Cargo config there (one would make the build private).
+        .env("CARGO_HOME", stub.path())
         .env("PATH", path)
         .env("HOME", stub.path())
         .output()
@@ -1073,7 +1099,8 @@ fn speed_build_uses_the_gate_release_folder() {
     std::fs::write(
         &cargo,
         format!(
-            "#!/bin/sh\nprintf '%s' \"$CARGO_TARGET_DIR\" > '{}'\n\
+            // TLS-198: `-V` (the keep key's compilers) records nothing.
+            "#!/bin/sh\n{CARGO_V}printf '%s' \"$CARGO_TARGET_DIR\" > '{}'\n\
              mkdir -p \"$CARGO_TARGET_DIR/release-fast\" && : > \"$CARGO_TARGET_DIR/release-fast/alsem\"\n",
             record.display()
         ),
@@ -1612,6 +1639,32 @@ fn speed_tests_never_use_the_real_cache() {
     );
 }
 
+/// ⟨TLS-198⟩ What a stub `cargo -V` prints, and the shell line that prints it
+/// (first in every stub cargo of these tests: the key's compiler identity asks).
+#[cfg(target_os = "linux")]
+const CARGO_V_OUT: &str = "cargo 1.96.0 (stub)\n";
+#[cfg(target_os = "linux")]
+const CARGO_V: &str = "[ \"$1\" = -V ] && { echo 'cargo 1.96.0 (stub)'; exit 0; }\n";
+/// ⟨TLS-198⟩ The throwaway repo's `rust-toolchain.toml`.
+#[cfg(target_os = "linux")]
+const TOOLCHAIN_FILE: &str = "[toolchain]\nchannel = \"1.96.0\"\n";
+
+/// ⟨TLS-198⟩ cdo-speed's `toolchain_id` over given outputs of `rustc -vV`,
+/// `cargo -V`, `cc --version`: `-r` + the first 12 hex digits of SHA-256 over
+/// each output as `<length>\0<bytes>`. Restated here so a test pins the key's
+/// shape, not whatever the script computes.
+#[cfg(target_os = "linux")]
+fn toolchain_digest(outputs: &[&[u8]]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for out in outputs {
+        h.update(format!("{}\0", out.len()).as_bytes());
+        h.update(out);
+    }
+    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    format!("-r{}", &hex[..12])
+}
+
 /// A throwaway checkout for TLS-34's tests: a git repo holding a copy of
 /// `scripts/cdo-speed` (which finds its repo from its own path) and one file,
 /// committed; a grammar clone (another git repo, `TREE_SITTER_AL_PATH`); a stub
@@ -1620,6 +1673,18 @@ fn speed_tests_never_use_the_real_cache() {
 #[cfg(target_os = "linux")]
 struct Throwaway {
     dir: tempfile::TempDir,
+}
+
+/// ⟨TLS-198⟩ The speed cache's grammar snapshots are read-only: give write access
+/// back, or the temporary folder could not be removed.
+#[cfg(target_os = "linux")]
+impl Drop for Throwaway {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("chmod")
+            .args(["-R", "u+w"])
+            .arg(self.dir.path())
+            .status();
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1643,25 +1708,81 @@ impl Throwaway {
             )
             .unwrap();
         }
+        // ⟨TLS-198⟩ The stub rustc prints the toolchain file of the folder it runs
+        // in, as rustup resolves one: the key's probe folder must hold the commit's.
+        std::fs::write(t.path("repo/rust-toolchain.toml"), TOOLCHAIN_FILE).unwrap();
         for repo in ["repo", "grammar"] {
             t.commit(repo);
         }
         std::fs::create_dir_all(t.path("ws")).unwrap();
         std::fs::create_dir_all(t.path("bin-ok")).unwrap();
         std::fs::create_dir_all(t.path("bin-fail")).unwrap();
+        std::fs::create_dir_all(t.path("tools")).unwrap();
+        // ⟨TLS-198⟩ Both cargos answer `-V` (the key's compiler identity) and
+        // nothing else then.
         std::fs::write(
             t.path("bin-ok/cargo"),
             // `EDIT_DURING_BUILD`: a file the "build" changes (the sources
-            // moving under a build).
-            "#!/bin/sh\n[ -n \"$EDIT_DURING_BUILD\" ] && echo edit >> \"$EDIT_DURING_BUILD\"\nmkdir -p \"$CARGO_TARGET_DIR/release-fast\" && printf built > \"$CARGO_TARGET_DIR/release-fast/alsem\"\n",
+            // moving under a build). `SEEN`: where the build records the
+            // grammar folder it was given.
+            format!("#!/bin/sh\n{CARGO_V}[ -n \"$EDIT_DURING_BUILD\" ] && echo edit >> \"$EDIT_DURING_BUILD\"\n[ -n \"$SEEN\" ] && echo \"$TREE_SITTER_AL_PATH\" >> \"$SEEN\"\nmkdir -p \"$CARGO_TARGET_DIR/release-fast\" && printf built > \"$CARGO_TARGET_DIR/release-fast/alsem\"\n"),
         )
         .unwrap();
-        std::fs::write(t.path("bin-fail/cargo"), "#!/bin/sh\nexit 1\n").unwrap();
-        for c in ["bin-ok/cargo", "bin-fail/cargo"] {
+        std::fs::write(
+            t.path("bin-fail/cargo"),
+            // ⟨TLS-198⟩ It leaves a target folder, as a real failed build does.
+            format!(
+                "#!/bin/sh\n{CARGO_V}[ -n \"$EDIT_DURING_BUILD\" ] && echo edit >> \"$EDIT_DURING_BUILD\"\n[ -n \"$CARGO_TARGET_DIR\" ] && mkdir -p \"$CARGO_TARGET_DIR/release-fast\"\nexit 1\n"
+            ),
+        )
+        .unwrap();
+        // ⟨TLS-198⟩ The other compilers and rustup print their `.txt` file, so
+        // a test changes what they report by writing it.
+        for (tool, text) in [
+            ("rustc", "rustc 1.96.0 (stub)\n"),
+            ("cc", "cc (stub) 14\n"),
+            ("rustup", "no overrides\n"),
+        ] {
+            // rustup also prints `rustup-late.txt` once `rustup-armed` is not
+            // empty (a stub cargo arms it with `EDIT_DURING_BUILD`).
+            let here = match tool {
+                "rustc" => "cat rust-toolchain.toml 2>/dev/null || true\n",
+                "rustup" => {
+                    "[ -s \"$(dirname \"$0\")/rustup-armed\" ] && cat \"$(dirname \"$0\")/rustup-late.txt\" || true\n"
+                }
+                _ => "",
+            };
+            std::fs::write(
+                t.path(&format!("tools/{tool}")),
+                format!("#!/bin/sh\ncat \"$(dirname \"$0\")/{tool}.txt\"\n{here}"),
+            )
+            .unwrap();
+            std::fs::write(t.path(&format!("tools/{tool}.txt")), text).unwrap();
+        }
+        for c in [
+            "bin-ok/cargo",
+            "bin-fail/cargo",
+            "tools/rustc",
+            "tools/cc",
+            "tools/rustup",
+        ] {
             std::fs::set_permissions(t.path(c), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         std::fs::write(t.path("base-alsem"), b"placeholder").unwrap();
+        // ⟨TLS-198⟩ ci-steps' build folder as built with these compilers (else
+        // the first working-tree build cleans it and keeps nothing).
+        t.stamp();
         t
+    }
+
+    /// ⟨TLS-198⟩ Stamp `target/gate-release` with the current stub compilers.
+    fn stamp(&self) {
+        std::fs::create_dir_all(self.path("target/gate-release")).unwrap();
+        std::fs::write(self.stamp_file(), format!("{}\n", self.rid())).unwrap();
+    }
+
+    fn stamp_file(&self) -> std::path::PathBuf {
+        self.path("target/gate-release/.cdo-speed-toolchain")
     }
 
     fn path(&self, rel: &str) -> std::path::PathBuf {
@@ -1681,11 +1802,29 @@ impl Throwaway {
         self.git(repo, &["commit", "-q", "-m", "c"]);
     }
 
-    /// The cache key a kept binary of the repo's HEAD gets: tree + grammar.
+    /// The cache key a kept binary of the repo's HEAD gets: tree + grammar +
+    /// compilers.
     fn key(&self) -> String {
-        let tree = self.git("repo", &["rev-parse", "HEAD^{tree}"]);
+        self.key_of("HEAD^{tree}")
+    }
+
+    /// ⟨TLS-198⟩ The folder of HEAD's binaries under `bin/`: commit + grammar +
+    /// compilers.
+    fn bin(&self, cache: &std::path::Path) -> std::path::PathBuf {
+        cache.join("bin").join(self.key_of("HEAD"))
+    }
+
+    fn key_of(&self, rev: &str) -> String {
+        let name = self.git("repo", &["rev-parse", rev]);
         let grammar = self.git("grammar", &["rev-parse", "HEAD"]);
-        format!("{tree}-g{}", &grammar[..12])
+        format!("{name}-g{}{}", &grammar[..12], self.rid())
+    }
+
+    /// ⟨TLS-198⟩ The key's `-r` part for the stub compilers' current text.
+    fn rid(&self) -> String {
+        let read = |f: &str| std::fs::read(self.path(&format!("tools/{f}.txt"))).unwrap();
+        let rustc = [read("rustc"), TOOLCHAIN_FILE.as_bytes().to_vec()].concat();
+        toolchain_digest(&[&rustc, CARGO_V_OUT.as_bytes(), &read("cc")])
     }
 
     /// `cdo-speed <args>` in the throwaway repo with `cache`, the stub cargo
@@ -1697,13 +1836,57 @@ impl Throwaway {
         ok: bool,
         extra: &[(&str, &str)],
     ) -> (Option<i32>, String) {
-        let stub = self.path(if ok { "bin-ok" } else { "bin-fail" });
+        let mut cmd = Self::python3();
+        cmd.arg(self.path("repo/scripts/cdo-speed")).args(args);
+        self.run(cmd, cache, ok, extra)
+    }
+
+    /// `python3` with the host's suspend log kept out (sleep_log_isolation's
+    /// tripwire reads each function alone); `run` clears and sets the rest.
+    fn python3() -> std::process::Command {
         let mut cmd = std::process::Command::new("python3");
+        cmd.env("CDO_SLEEP_LOG", crate::clean_env::NO_HOST_SLEEP_LOG);
+        cmd
+    }
+
+    /// ⟨TLS-198⟩ `cached_binary(<repo>, "HEAD", extra=("aldump",))` called from
+    /// Python, in `speed`'s environment: the `extra` binaries `cdo-before-after`
+    /// asks for, which no cdo-speed command line does.
+    fn cached_with_aldump(
+        &self,
+        cache: &std::path::Path,
+        ok: bool,
+        extra: &[(&str, &str)],
+    ) -> (Option<i32>, String) {
+        let scripts = self.path("repo/scripts");
+        let code = format!(
+            "import importlib.machinery as m, importlib.util as u, sys\n\
+             sys.path.insert(0, {s:?})\n\
+             l = m.SourceFileLoader('s', {s:?} + '/cdo-speed')\n\
+             s = u.module_from_spec(u.spec_from_loader('s', l))\n\
+             l.exec_module(s)\n\
+             with open({log:?}, 'a') as f:\n    s.cached_binary({repo:?}, 'HEAD', f, extra=('aldump',))\n",
+            s = scripts.to_str().unwrap(),
+            log = self.path("py-build.log").to_str().unwrap(),
+            repo = self.path("repo").to_str().unwrap(),
+        );
+        let mut cmd = Self::python3();
+        cmd.arg("-c").arg(code);
+        self.run(cmd, cache, ok, extra)
+    }
+
+    fn run(
+        &self,
+        mut cmd: std::process::Command,
+        cache: &std::path::Path,
+        ok: bool,
+        extra: &[(&str, &str)],
+    ) -> (Option<i32>, String) {
+        let stub = self.path(if ok { "bin-ok" } else { "bin-fail" });
         // A clean environment: an inherited build override (RUSTFLAGS, a
         // profile override, CFLAGS) would make every key `None` (review r2, sol).
         // Stricter than `crate::clean_env` (its own HOME, no toolchain homes).
-        cmd.arg(self.path("repo/scripts/cdo-speed"))
-            .args(args)
+        cmd
             // From the throwaway folder: a relative `TREE_SITTER_AL_PATH` of
             // `grammar` then names a real clone for git (not for the build).
             .current_dir(self.dir.path())
@@ -1716,8 +1899,9 @@ impl Throwaway {
             .env(
                 "PATH",
                 format!(
-                    "{}:{}",
+                    "{}:{}:{}",
                     stub.display(),
+                    self.path("tools").display(),
                     std::env::var("PATH").unwrap_or_default()
                 ),
             );
@@ -1765,13 +1949,21 @@ impl Throwaway {
 ///
 /// Mutations (2026-11-13): `working_tree_key` without its status check -> the
 /// tracked change keeps a binary; the grammar's status with
-/// `--untracked-files=no` -> the untracked `scanner.c` keeps one; `build_key`
-/// without its absolute-path check -> the relative grammar path keeps one
+/// `--untracked-files=no` -> the untracked `scanner.c` keeps one; `grammar_rev`
+/// (`build_key` before TLS-198) without its absolute-path check -> the relative grammar path keeps one
 /// (the run's folder is the throwaway's, so git finds that clone);
 /// `CFLAGS` out of `BUILD_ENV_EXACT` -> the C-flags case keeps one; the key
 /// after the build not compared (`key = key_before`) -> the edited-during-build
 /// case keeps one; `record_tree_binary` not catching `OSError` -> the unwritable
 /// cache exits 1 (a speed failure) and `build_keeps`' exit assert fails.
+/// Planned (TLS-198 r2, next build turn): `working_tree_key` without
+/// `grammar_src_ignored` -> the ignored `src/scanner.cc` keeps one;
+/// `key_before` taken whatever the stamp -> the stamp rows keep one; the
+/// `rmtree` of `release-fast` dropped -> `old.o` stays; `stamp_gate_release`
+/// not called -> the stamp assert fails. Review r3: the compilers' check after
+/// the build dropped (`if False:`) -> the cc-during rows leave a stamp. Review
+/// r4: the stamp's delete before the build dropped -> the failed-build row
+/// finds the stamp.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
@@ -1852,7 +2044,93 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
     // still exits 0 (`build_keeps` asserts it; review r1, Opus).
     std::fs::write(t.path("not-a-folder"), "x").unwrap();
     assert!(!t.build_keeps(&t.path("not-a-folder"), &[]));
-    // Clean again: keeps.
+    // ⟨TLS-198⟩ An ignored file under the grammar's `src/` (build.rs compiles an
+    // added `src/scanner.cc`; git status leaves it out; review r2, sol).
+    std::fs::write(t.path("grammar/.gitignore"), "src/scanner.cc\n").unwrap();
+    t.commit("grammar");
+    std::fs::create_dir_all(t.path("grammar/src")).unwrap();
+    std::fs::write(t.path("grammar/src/scanner.cc"), "int x;\n").unwrap();
+    assert_eq!(
+        t.git("grammar", &["status", "--porcelain"]),
+        "",
+        "precondition: the file is ignored"
+    );
+    assert!(
+        !t.build_keeps(&cache("grammar-ignored"), &[]),
+        "an ignored grammar src file kept a binary"
+    );
+    std::fs::remove_file(t.path("grammar/src/scanner.cc")).unwrap();
+    // ⟨TLS-198⟩ cc changed during the working tree's build, with the folder
+    // stamped and unstamped: nothing kept, and no stamp left (the next run
+    // cleans the folder; review r3, sol).
+    let cc = t.path("tools/cc.txt");
+    for stamped in [true, false] {
+        if !stamped {
+            std::fs::remove_file(t.stamp_file()).unwrap();
+        }
+        assert!(
+            !t.build_keeps(
+                &cache("cc-during"),
+                &[("EDIT_DURING_BUILD", cc.to_str().unwrap())]
+            ),
+            "a build whose compilers changed kept a binary (stamped {stamped})"
+        );
+        std::fs::write(&cc, "cc (stub) 14\n").unwrap();
+        assert!(
+            !t.stamp_file().exists(),
+            "a stamp was left after the compilers changed (stamped {stamped})"
+        );
+        t.stamp();
+    }
+    // ⟨TLS-198⟩ A failed working-tree build in a stamped folder leaves no stamp
+    // (it may have built part of the folder with other compilers; review r4, sol).
+    assert!(
+        t.stamp_file().exists(),
+        "precondition: the folder is stamped"
+    );
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let (code, text) = t.speed(
+        &[
+            ws.to_str().unwrap(),
+            "--build-only",
+            "--base-exe",
+            base.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &cache("failed"),
+        false,
+        &[],
+    );
+    assert_ne!(code, Some(0), "{text}");
+    assert!(
+        !t.stamp_file().exists(),
+        "a failed build left the stamp: {text}"
+    );
+    t.stamp();
+    // ⟨TLS-198⟩ ci-steps' build folder stamped with other compilers (or not at
+    // all): its release-fast folder is removed (cargo and cc-rs would keep the
+    // old C library), nothing is kept, and the stamp is written after the build.
+    for old in [Some("-rold\n"), None] {
+        let stale = t.path("target/gate-release/release-fast/old.o");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, "x").unwrap();
+        match old {
+            Some(s) => std::fs::write(t.stamp_file(), s).unwrap(),
+            None => std::fs::remove_file(t.stamp_file()).unwrap(),
+        }
+        assert!(
+            !t.build_keeps(&cache("stamp"), &[]),
+            "a build in a folder of other compilers kept a binary ({old:?})"
+        );
+        assert!(!stale.exists(), "release-fast was not cleaned ({old:?})");
+        assert_eq!(
+            std::fs::read_to_string(t.stamp_file()).unwrap(),
+            format!("{}\n", t.rid()),
+            "the stamp was not written ({old:?})"
+        );
+    }
+    // Clean again (stamped by the row above): keeps.
     assert!(
         t.build_keeps(&cache("again"), &[]),
         "a clean tree keeps again"
@@ -1882,7 +2160,7 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("seeded from a gate's build"), "{text}");
     assert_eq!(
-        std::fs::read(cache.join("bin").join(&head).join("alsem")).unwrap(),
+        std::fs::read(t.bin(&cache).join("alsem")).unwrap(),
         b"built"
     );
     // The grammar moved: the kept binary is not this build's.
@@ -1895,6 +2173,453 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
     let (code, text) = t2.speed(&["--warm", &head2], &cache2, false, &[]);
     assert_ne!(code, Some(0), "{text}");
     assert!(text.contains("building alsem (once per commit)"), "{text}");
+}
+
+/// TLS-198: the base binary cache (`bin/`) is keyed by the commit AND every other
+/// build input: the grammar clone's commit and the compilers (`rustc -vV`,
+/// `cargo -V`, `cc --version`; here stubs, the first and last printing
+/// `tools/<tool>.txt`). A build with more inputs (a build override, set even to
+/// "", a Cargo config in `$CARGO_HOME` or above the build folder, a rustup
+/// directory override, a grammar folder that is not a clone's root, compilers
+/// that changed during the build) is built for its run alone under `private/`,
+/// and neither reads nor writes `bin/`. Keyed by the commit alone before, one
+/// override build (a lower opt-level) left a slower base that every later gate
+/// reused. The base goes through `cached_binary` (`--build-only --base HEAD`, the
+/// head a given binary); the stub cargo builds `built`, or fails (so a run that
+/// builds exits non-zero). One row per guard.
+///
+/// Planned mutations (one Edit each, this test alone; run on the next build
+/// turn): `build_suffix` without `build_overrides` -> row 1 (rows 1 and 4 share
+/// the one `d`); the truthiness test back in `build_overrides` -> row 2;
+/// `$CARGO_HOME`'s files out of `build_overrides` -> row 6; rustc's probe a
+/// fixed `echo` of the stub's text -> row 7; cc's likewise -> row 8;
+/// `build_suffix` without `rustup_overrides` -> row 9; `grammar_rev` without its
+/// `--show-toplevel` check -> row 10; a constant `-g` part -> row 3 (exact key);
+/// `commit_inputs` reading the repo's folders, not the build folder's -> row 12;
+/// no compiler re-check after the build -> row 13; the keyed build given the
+/// live clone -> row 14; the never-mix stop removed -> row 15; the prune taking
+/// every folder -> row 16; `--warm` without its no-key check -> row 17; the
+/// probe folder without the commit's toolchain file -> row 3; the digest
+/// without its length prefix -> row 3. Row 5 (no path in the key) rests on row
+/// 3's exact key. Review r2: the archive build's target folder without its
+/// `-r` part -> row 18 (one folder for both); the post-build recheck without
+/// `build_overrides(src)` -> row 19 (cached); the seed key read again
+/// (`commit_inputs(repo, sha)[2]` at the seed site) -> row 23 ("seed-B").
+/// Review r3: the `drop_target()` after the copy dropped -> row 20 (target
+/// folder stays); the one in the failed build's `if rejected:` dropped -> row
+/// 21's cc case; `rustup_overrides(src) != []` out of the post-build check ->
+/// row 22. Fable r3: the killed-build marker check skipped -> row 21b (`old.o`
+/// stays); the never-mix stop's `drop_target()` dropped -> row 15.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_bin_cache_is_keyed_by_build_inputs() {
+    let t = Throwaway::new();
+    let head = t.git("repo", &["rev-parse", "HEAD"]);
+    let (ws, given, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let base_build = |cache: &std::path::Path, ok: bool, extra: &[(&str, &str)]| {
+        t.speed(
+            &[
+                ws.to_str().unwrap(),
+                "--build-only",
+                "--base",
+                &head,
+                "--head-exe",
+                given.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ],
+            cache,
+            ok,
+            extra,
+        )
+    };
+    let entries = |cache: &std::path::Path, sub: &str| {
+        std::fs::read_dir(cache.join(sub)).map_or(0, |d| d.count())
+    };
+    let builds = "building alsem (once per commit)";
+
+    // 1. An override build (a lower opt-level) is not cached; a normal run builds.
+    let c = t.path("cache-override");
+    let (code, text) = base_build(&c, true, &[("CARGO_PROFILE_RELEASE_FAST_OPT_LEVEL", "1")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("building for this run only"), "{text}");
+    assert_eq!(
+        entries(&c, "bin"),
+        0,
+        "an override build was cached: {text}"
+    );
+    assert_eq!(entries(&c, "private"), 1, "{text}");
+    let (code, text) = base_build(&c, false, &[]);
+    assert_ne!(
+        code,
+        Some(0),
+        "a normal run reused the override build: {text}"
+    );
+    assert!(text.contains(builds), "{text}");
+
+    let private = "building alsem (for this run only)";
+    let write = |rel: &str, text: &str| std::fs::write(t.path(rel), text).unwrap();
+
+    // 2. An override set to "" is an override (`RUSTFLAGS=` drops configured flags).
+    let c = t.path("cache-empty");
+    let (code, text) = base_build(&c, true, &[("RUSTFLAGS", "")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(private) && text.contains("RUSTFLAGS"),
+        "{text}"
+    );
+    assert_eq!(
+        entries(&c, "bin"),
+        0,
+        "an empty override was cached: {text}"
+    );
+
+    // 3. A normal build is cached under commit + grammar + compilers, and reused.
+    let c = t.path("cache-normal");
+    let (code, text) = base_build(&c, true, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(std::fs::read(t.bin(&c).join("alsem")).unwrap(), b"built");
+    let (code, text) = base_build(&c, false, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("cached binary"), "{text}");
+
+    // 4. An override run does not READ that normal entry either: it builds.
+    let (code, text) = base_build(&c, false, &[("CARGO_PROFILE_RELEASE_FAST_OPT_LEVEL", "1")]);
+    assert_ne!(code, Some(0), "an override run read bin/: {text}");
+    assert!(text.contains(private), "{text}");
+
+    // 5. Another clone of the same grammar commit (merge-and-push's warm and a
+    // landing's LAND_GRAMMAR): the same entry; the key names the commit, never
+    // the path.
+    let g2 = t.path("grammar2");
+    t.git(
+        ".",
+        &[
+            "clone",
+            "-q",
+            t.path("grammar").to_str().unwrap(),
+            g2.to_str().unwrap(),
+        ],
+    );
+    let (code, text) = base_build(&c, false, &[("TREE_SITTER_AL_PATH", g2.to_str().unwrap())]);
+    assert_eq!(code, Some(0), "a second clone of one commit missed: {text}");
+    assert!(text.contains("cached binary"), "{text}");
+
+    // 6. A user Cargo config: never keyed by its bytes, private (it can name
+    // files outside itself).
+    std::fs::create_dir_all(t.path("home/.cargo")).unwrap();
+    write(
+        "home/.cargo/config.toml",
+        "[profile.release-fast]\nopt-level = 1\n",
+    );
+    let (code, text) = base_build(&c, false, &[]);
+    assert_ne!(code, Some(0), "a Cargo config read bin/: {text}");
+    assert!(
+        text.contains(private) && text.contains("home/.cargo/config.toml"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(t.path("home/.cargo")).unwrap();
+
+    // 7. Another rustc: not that build's binary.
+    write("tools/rustc.txt", "rustc 1.97.0 (stub)\n");
+    let (code, text) = base_build(&c, false, &[]);
+    assert_ne!(code, Some(0), "another rustc reused the entry: {text}");
+    assert!(text.contains(builds), "{text}");
+    write("tools/rustc.txt", "rustc 1.96.0 (stub)\n");
+
+    // 8. Another C compiler (the grammar's parser): not that build's binary.
+    write("tools/cc.txt", "cc (stub) 15\n");
+    let (code, text) = base_build(&c, false, &[]);
+    assert_ne!(code, Some(0), "another cc reused the entry: {text}");
+    assert!(text.contains(builds), "{text}");
+    write("tools/cc.txt", "cc (stub) 14\n");
+
+    // 9. A rustup directory override on a folder above the build folder:
+    // private; one on another folder changes nothing.
+    write(
+        "tools/rustup.txt",
+        &format!("{}\tnightly-x86_64-unknown-linux-gnu\n", c.display()),
+    );
+    let (code, text) = base_build(&c, false, &[]);
+    assert_ne!(code, Some(0), "a rustup override read bin/: {text}");
+    assert!(text.contains(private), "{text}");
+    write(
+        "tools/rustup.txt",
+        "/elsewhere\tnightly-x86_64-unknown-linux-gnu\n",
+    );
+    let (code, text) = base_build(&c, false, &[]);
+    assert_eq!(code, Some(0), "an unrelated rustup override: {text}");
+    write("tools/rustup.txt", "no overrides\n");
+
+    // 10. A grammar folder inside the clone, not its root: private.
+    std::fs::create_dir_all(t.path("grammar/sub")).unwrap();
+    write("grammar/sub/b.txt", "x\n");
+    t.commit("grammar");
+    let c10 = t.path("cache-sub");
+    let sub = t.path("grammar/sub");
+    let (code, text) = base_build(
+        &c10,
+        true,
+        &[("TREE_SITTER_AL_PATH", sub.to_str().unwrap())],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(private),
+        "a grammar subfolder was keyed: {text}"
+    );
+    assert_eq!(entries(&c10, "bin"), 0, "{text}");
+
+    // 11. A new grammar commit (row 10 made one): not that build's binary.
+    let (code, text) = base_build(&c, false, &[]);
+    assert_ne!(code, Some(0), "a moved grammar reused the entry: {text}");
+    assert!(text.contains(builds), "{text}");
+
+    // 12. A Cargo config above the cache's build folder (cargo reads it there),
+    // not above the repo.
+    let c = t.path("nest/cache");
+    std::fs::create_dir_all(t.path("nest/.cargo")).unwrap();
+    write(
+        "nest/.cargo/config.toml",
+        "[profile.release-fast]\nopt-level = 1\n",
+    );
+    let (code, text) = base_build(&c, true, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("nest/.cargo/config.toml"), "{text}");
+    assert_eq!(entries(&c, "bin"), 0, "{text}");
+
+    // 13. The compilers changed during the build: not cached.
+    let c = t.path("cache-during");
+    let rustc = t.path("tools/rustc.txt");
+    let (code, text) = base_build(&c, true, &[("EDIT_DURING_BUILD", rustc.to_str().unwrap())]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("the build's inputs changed during the build"),
+        "{text}"
+    );
+    assert_eq!(entries(&c, "bin"), 0, "{text}");
+    write("tools/rustc.txt", "rustc 1.96.0 (stub)\n");
+
+    // 14. The grammar clone edited during the build: the build read the commit's
+    // snapshot, `<cache>/grammar/<rev12>`, so the binary is that commit's and
+    // is cached.
+    let c = t.path("cache-snapshot");
+    let g12 = t.git("grammar", &["rev-parse", "HEAD"])[..12].to_string();
+    let (a, seen) = (t.path("grammar/a.txt"), t.path("seen"));
+    let (code, text) = base_build(
+        &c,
+        true,
+        &[
+            ("EDIT_DURING_BUILD", a.to_str().unwrap()),
+            ("SEEN", seen.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let snap = c.join("grammar").join(&g12);
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap().trim(),
+        snap.to_str().unwrap(),
+        "the build was not given the snapshot"
+    );
+    // The commit's text, not the clone's edited one.
+    assert_eq!(
+        std::fs::read_to_string(snap.join("a.txt")).unwrap(),
+        "one\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "one\nedit\n",
+        "precondition: the clone was edited during the build"
+    );
+    t.git("grammar", &["checkout", "-q", "--", "a.txt"]);
+    assert_eq!(std::fs::read(t.bin(&c).join("alsem")).unwrap(), b"built");
+
+    // 15. Never mix: alsem cached, aldump built while the compilers changed ->
+    // the run stops, nothing is added to the folder.
+    let c = t.path("cache-mix");
+    assert_eq!(base_build(&c, true, &[]).0, Some(0));
+    let (code, text) =
+        t.cached_with_aldump(&c, true, &[("EDIT_DURING_BUILD", rustc.to_str().unwrap())]);
+    assert_ne!(code, Some(0), "{text}");
+    assert!(text.contains("the build's inputs changed while"), "{text}");
+    write("tools/rustc.txt", "rustc 1.96.0 (stub)\n");
+    assert!(t.bin(&c).join("alsem").exists(), "{text}");
+    assert!(!t.bin(&c).join("aldump").exists(), "{text}");
+    assert!(
+        !c.join("build").join(format!("target{}", t.rid())).exists(),
+        "the never-mix stop kept its target folder: {text}"
+    );
+
+    // 16. `private/`'s prune takes folders older than a day, never a newer one.
+    let c = t.path("cache-prune");
+    for f in ["private/old-x", "private/new-x"] {
+        std::fs::create_dir_all(c.join(f)).unwrap();
+    }
+    let touched = std::process::Command::new("touch")
+        .args(["-d", "2 days ago"])
+        .arg(c.join("private/old-x"))
+        .status()
+        .unwrap();
+    assert!(touched.success());
+    let (code, text) = base_build(&c, true, &[("RUSTFLAGS", "-Copt-level=1")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!c.join("private/old-x").exists(), "a day-old folder stayed");
+    assert!(c.join("private/new-x").exists(), "a new folder was pruned");
+
+    // 17. `--warm` under an override: nothing warmed, nothing built.
+    let c = t.path("cache-warm");
+    let (code, text) = t.speed(
+        &["--warm", &head],
+        &c,
+        false,
+        &[("RUSTFLAGS", "-Copt-level=1")],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("nothing warmed"), "{text}");
+    assert_eq!(entries(&c, "bin"), 0, "{text}");
+
+    // 18. Each compilers identity builds in its own target folder (cargo and
+    // cc-rs do not rebuild the grammar's C library when `cc` changes).
+    let c = t.path("cache-target");
+    let r14 = t.rid();
+    assert_eq!(base_build(&c, true, &[]).0, Some(0));
+    write("tools/cc.txt", "cc (stub) 15\n");
+    let r15 = t.rid();
+    let (code, text) = base_build(&c, true, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    write("tools/cc.txt", "cc (stub) 14\n");
+    assert_ne!(r14, r15, "precondition: cc moved the key");
+    for r in [&r14, &r15] {
+        assert!(
+            c.join("build")
+                .join(format!("target{r}"))
+                .join("release-fast/alsem")
+                .exists(),
+            "no target folder for {r}: {text}"
+        );
+    }
+
+    // 19. A Cargo config that appears in `$CARGO_HOME` during the build: the
+    // inputs are read again after it, so the binary is private.
+    let c = t.path("cache-config-during");
+    std::fs::create_dir_all(t.path("home/.cargo")).unwrap();
+    let cfg = t.path("home/.cargo/config.toml");
+    let (code, text) = base_build(&c, true, &[("EDIT_DURING_BUILD", cfg.to_str().unwrap())]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(cfg.exists(), "precondition: the build wrote the config");
+    assert!(
+        text.contains("the build's inputs changed during the build"),
+        "{text}"
+    );
+    assert!(!t.bin(&c).join("alsem").exists(), "{text}");
+    assert_eq!(entries(&c, "private"), 1, "{text}");
+    std::fs::remove_dir_all(t.path("home/.cargo")).unwrap();
+
+    // 20. cc changed during a keyed build: private, and the key's target folder
+    // (now holding the other compiler's C code) is removed (review r3, sol).
+    let c = t.path("cache-cc-during");
+    let r = t.rid();
+    let cc = t.path("tools/cc.txt");
+    let (code, text) = base_build(&c, true, &[("EDIT_DURING_BUILD", cc.to_str().unwrap())]);
+    assert_eq!(code, Some(0), "{text}");
+    write("tools/cc.txt", "cc (stub) 14\n");
+    assert!(
+        text.contains("the build's inputs changed during the build"),
+        "{text}"
+    );
+    assert_eq!(entries(&c, "bin"), 0, "{text}");
+    assert!(
+        !c.join("build").join(format!("target{r}")).exists(),
+        "a rejected build kept its target folder: {text}"
+    );
+
+    // 21. A failed keyed build (the failing stub cargo leaves a target folder, as
+    // a real failed build does): an ordinary failure keeps the warm folder, with
+    // no building marker left; one whose cc changed during it drops the folder.
+    let c = t.path("cache-failed");
+    let target = c.join("build").join(format!("target{}", t.rid()));
+    let (code, text) = base_build(&c, false, &[]);
+    assert_ne!(code, Some(0), "{text}");
+    assert!(text.contains(builds), "{text}");
+    assert!(
+        target.join("release-fast").exists(),
+        "an ordinary failure dropped the warm folder: {text}"
+    );
+    assert!(
+        !target.join(".cdo-speed-building").exists(),
+        "a handled failure left the marker: {text}"
+    );
+    let (code, text) = base_build(&c, false, &[("EDIT_DURING_BUILD", cc.to_str().unwrap())]);
+    write("tools/cc.txt", "cc (stub) 14\n");
+    assert_ne!(code, Some(0), "{text}");
+    assert!(
+        !target.exists(),
+        "a failed build whose cc changed kept its target folder: {text}"
+    );
+
+    // 21b. A building marker left by a killed run: the folder is dropped before
+    // the next build (review r3, Fable).
+    let c = t.path("cache-killed");
+    let target = c.join("build").join(format!("target{}", t.rid()));
+    std::fs::create_dir_all(target.join("release-fast")).unwrap();
+    std::fs::write(target.join("release-fast/old.o"), "x").unwrap();
+    std::fs::write(target.join(".cdo-speed-building"), "").unwrap();
+    let (code, text) = base_build(&c, true, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        !target.join("release-fast/old.o").exists(),
+        "a killed build's folder was reused: {text}"
+    );
+    assert!(!target.join(".cdo-speed-building").exists(), "{text}");
+    assert_eq!(std::fs::read(t.bin(&c).join("alsem")).unwrap(), b"built");
+
+    // 22. A rustup directory override on the build folder that appears during
+    // the build: private, target folder removed.
+    let c = t.path("cache-rustup-during");
+    write(
+        "tools/rustup-late.txt",
+        &format!("{}\tnightly-x86_64-unknown-linux-gnu\n", c.display()),
+    );
+    let armed = t.path("tools/rustup-armed");
+    let (code, text) = base_build(&c, true, &[("EDIT_DURING_BUILD", armed.to_str().unwrap())]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(armed.exists(), "precondition: the build armed the override");
+    std::fs::remove_file(&armed).unwrap();
+    assert!(
+        text.contains("the build's inputs changed during the build"),
+        "{text}"
+    );
+    assert_eq!(entries(&c, "bin"), 0, "{text}");
+    assert!(
+        !c.join("build").join(format!("target{}", t.rid())).exists(),
+        "{text}"
+    );
+
+    // 23. The inputs are read once (review r2, Fable): a rustc that answers A on
+    // its first call and B after. Seeds for both keys, no build (failing cargo):
+    // the `-r<A>` folder gets the `-r<A>` seed.
+    let c = t.path("cache-once");
+    let mut seeds = Vec::new();
+    for v in ["A", "B"] {
+        write("tools/rustc.txt", &format!("rustc {v}\n"));
+        let key = t.key();
+        let seed = c.join("trees").join(&key);
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::write(seed.join("alsem"), format!("seed-{v}")).unwrap();
+        seeds.push(t.bin(&c));
+    }
+    write(
+        "tools/rustc",
+        "#!/bin/sh\nd=\"$(dirname \"$0\")\"\nif [ -e \"$d/flip\" ]; then echo 'rustc B'; \
+         else : > \"$d/flip\"; echo 'rustc A'; fi\ncat rust-toolchain.toml 2>/dev/null || true\n",
+    );
+    let (code, text) = base_build(&c, false, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("seeded from a gate's build"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(seeds[0].join("alsem")).unwrap(),
+        "seed-A",
+        "the seed was looked up under a second read of the inputs: {text}"
+    );
 }
 
 /// TLS-36: beside the impact phase, lane 2 is pinned by core type, read from a
