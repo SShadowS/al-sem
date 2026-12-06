@@ -296,6 +296,20 @@ fn repo() -> Repo {
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // ⟨TLS-246⟩ land reclaims with the main checkout's prune-worktrees: here the
+    // real one, run with an empty PRUNE_WORKTREES_TEST_PIDS, so the scan reads
+    // no process of the host (a GitHub runner's root daemons are unreadable,
+    // and the real scan rightly refuses on them).
+    std::fs::write(
+        main.join("scripts/prune-worktrees"),
+        format!(
+            "import os, sys\n\
+             os.environ['PRUNE_WORKTREES_TEST_PIDS'] = ''\n\
+             os.execvp('python3', ['python3', {:?}, *sys.argv[1:]])\n",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/prune-worktrees")
+        ),
+    )
+    .unwrap();
     std::fs::write(main.join("CHANGELOG.md"), changelog("", "- old")).unwrap();
     std::fs::write(main.join("a.txt"), "base\n").unwrap();
     git::run(&main, &["add", "-A"]);
@@ -1086,9 +1100,20 @@ fn land_push_reclaims_the_landed_worktrees_target() {
     let wt59 = add_wt("wt59", "tools/tls-59-x");
     let (code, text) = r.land(&["--push", "tools/tls-59-x"], &ff);
     assert_eq!(code, Some(0), "{text}");
+    // ⟨TLS-246⟩ The reclaim ran the main checkout's copy (the fixture's
+    // hermetic one), so the host's processes never reach it.
+    let logs = text
+        .lines()
+        .find_map(|l| l.strip_prefix("land: logs in "))
+        .unwrap_or_else(|| panic!("{text}"));
+    let reclaim = std::fs::read_to_string(Path::new(logs).join("reclaim.log")).unwrap();
+    assert!(
+        reclaim.contains("TEST HOOK: PRUNE_WORKTREES_TEST_PIDS="),
+        "not the main checkout's prune-worktrees: {reclaim}"
+    );
     assert!(
         text.contains("land: reclaim: prune-worktrees: 1 will be reclaimed"),
-        "{text}"
+        "{text}\nreclaim.log:\n{reclaim}"
     );
     assert!(!wt59.join("target").exists(), "{text}");
     assert!(wt59.join("f59.txt").exists(), "sources kept");
@@ -1455,6 +1480,9 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
         // removes it before this list, so only this case passes it. Proof
         // (2026-12-03): drop land_cmd's env_remove -> the `r.land` tests exit 2.
         ("CDO_SLOT_TEST_KEEPER_OWNER", "1.1"),
+        // TLS-246: the reclaim's pid hook comes only from a fixture's own
+        // prune-worktrees, never from land's environment (empty is still set).
+        ("PRUNE_WORKTREES_TEST_PIDS", ""),
     ] {
         let (code, text) = r.land(&["tools/tls-58-x"], &[env]);
         assert_eq!(code, Some(2), "{env:?}: {text}");

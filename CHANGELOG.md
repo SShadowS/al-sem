@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-246: GitHub CI red since TLS-229: the land reclaim test read the runner's processes)
+
+- **What was wrong.** `tooling land_script::land_push_reclaims_the_landed_worktrees_target`
+  failed on every GitHub CI run since TLS-229 (example run 47625593279), and nextest then
+  cancelled the rest of the suite. land ran the real `scripts/prune-worktrees` beside
+  itself, which reads every process in `/proc` and, with `--apply`, refuses when any
+  process but pid 1 cannot be read. A GitHub runner has root daemons whose
+  `/proc/<pid>/cwd` cannot be read, so the reclaim refused. In the kraken container the only
+  such process is init, so it passed locally. The test could not use prune-worktrees'
+  own pid hook, because land refuses to start with any declared test hook set.
+- **Reproduced locally**: a same-uid process that sets `PR_SET_DUMPABLE` to 0 has an
+  unreadable `/proc/<pid>/cwd`. prune-worktrees lists it ("cannot read /proc of pids 1
+  <pid>; with --apply this run refuses"), and the land test fails while it runs.
+- **The fix.** land runs the main checkout's `scripts/prune-worktrees`, as it already runs
+  `merge-and-push`. In production land is run from the main checkout (`/work/alsem/scripts/land`), and
+  `$main` is that checkout (the first entry of `git worktree list`), so `$main/scripts/prune-worktrees`
+  and `$(dirname "$0")/prune-worktrees` are the same file. The behaviour on real hosts is
+  unchanged: an unreadable process still makes the reclaim refuse. The test fixture's main
+  checkout has its own `prune-worktrees`, which runs the real script with an empty
+  `PRUNE_WORKTREES_TEST_PIDS`, so the scan reads none of the host's processes.
+- The hook still comes only from the fixture's copy: land refuses to start with
+  `PRUNE_WORKTREES_TEST_PIDS` exported, even when empty (now a case in
+  `land_no_speed_takes_a_reason_and_passes_the_flag`'s hook list).
+- Tests (`tests/tooling/land_script.rs`): the reclaim case asserts that reclaim.log carries the hook
+  header (the main checkout's copy ran), and prints reclaim.log when it fails.
+
 ### Fixed (TLS-234: the lint checks the shipped build too)
 
 - **What was wrong.** The lint ran only with `--all-features`. That turns on `engine-test-hooks`
