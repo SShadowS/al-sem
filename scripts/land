@@ -36,7 +36,11 @@
 #             never runs after a red ci).
 #   mem-wait  MemAvailable >= 35 GB (polls 15 s, gives up after 30 min); no
 #             other gate can run meanwhile, since land holds the CDO slot.
-#   cdo       `bash scripts/cdo-gate <CDO_WS>`; with `--no-speed=<reason>`,
+#   cdo       `bash scripts/cdo-gate --skip-proven <CDO_WS>` (⟨TLS-232⟩ a phase
+#             a recorded passing run proves, identical binaries and inputs, is
+#             skipped; its `skipped` lines are copied to land's output, the
+#             verdict and the PASS line; `--full-cdo` leaves the flag out and
+#             runs every phase); with `--no-speed=<reason>`,
 #             `bash scripts/cdo-gate --no-speed <CDO_WS>` (⟨TLS-113⟩ an
 #             owner-approved skip of the speed phase only: the reason is
 #             required, printed, written at the top of cdo.log and to the
@@ -142,7 +146,7 @@ set -euo pipefail
 SUSPEND_VOID_EXIT=66
 
 usage() {
-    echo "usage: scripts/land [--push] [--dry-run] [--gh-ci] [--name <x>] [--worktree <dir>] [--no-speed=<reason>] <branch>..."
+    echo "usage: scripts/land [--push] [--dry-run] [--gh-ci] [--full-cdo] [--name <x>] [--worktree <dir>] [--no-speed=<reason>] <branch>..."
     echo "  Merges the branches (in that order) into landing/<name> in the gate worktree,"
     echo "  runs ci-steps all, then cdo-gate; lands it via merge-and-push only with --push."
     echo "  --gh-ci    CI's checks on GitHub instead of a local ci-steps all: push landing/<name>,"
@@ -152,6 +156,8 @@ usage() {
     echo "  --worktree gate worktree (default \$LAND_WORKTREE or /work/alsem-wt/orchestrator-gate)"
     echo "  --dry-run  check and predict the merges; change nothing"
     echo "  --push     land it on master with scripts/merge-and-push after a PASS"
+    echo "  --full-cdo run every cdo-gate phase (without it, cdo-gate --skip-proven skips a"
+    echo "             phase a recorded passing run proves: identical binaries and inputs)"
     echo "  --no-speed=<reason>"
     echo "             run cdo-gate --no-speed (an approved skip of its speed phase); the"
     echo "             reason is required (this spelling only) and kept in the logs and verdict"
@@ -174,7 +180,7 @@ unset $(git rev-parse --local-env-vars)
 # every check here; review r1, sol). land's own bash has run it already.
 unset BASH_ENV ENV
 
-push=0 dry_run=0 name="" no_speed="" no_speed_given=0 gh_ci=0
+push=0 dry_run=0 name="" no_speed="" no_speed_given=0 gh_ci=0 full_cdo=0
 worktree="${LAND_WORKTREE:-/work/alsem-wt/orchestrator-gate}"
 branches=()
 while (($#)); do
@@ -182,6 +188,7 @@ while (($#)); do
         --push) push=1 ;;
         --dry-run) dry_run=1 ;;
         --gh-ci) gh_ci=1 ;;
+        --full-cdo) full_cdo=1 ;;
         # ⟨TLS-113⟩ One spelling only: with `--no-speed <reason>` a forgotten
         # reason took the first branch for one and landed the rest (review r1, sol).
         --no-speed) bad_usage "--no-speed needs a reason: --no-speed=<reason>" ;;
@@ -244,6 +251,9 @@ cdo_flags=()
 if ((no_speed_given)); then
     cdo_flags=(--no-speed)
 fi
+# ⟨TLS-232⟩ cdo-gate skips a phase a recorded passing run proves (identical
+# binaries and inputs); --full-cdo runs every phase.
+((full_cdo)) || cdo_flags+=(--skip-proven)
 
 cdo_ws="${CDO_WS:-/work/src/cdo-baseline/Cloud}"
 # ⟨TLS-228⟩ The shared grammar clone (the one lanes and pre-submit runs build
@@ -807,6 +817,17 @@ if ((no_speed_given)); then
     no_speed_note=" (cdo-gate --no-speed: $no_speed)"
     echo "land: cdo-gate --no-speed: $no_speed" >"$run/cdo.log"
 fi
+# ⟨TLS-232⟩ The phases cdo-gate skipped as proven (its `skipped` summary
+# lines): on land's output, in the verdict and in the PASS line.
+proven_note=""
+cdo_proven() {
+    local lines names
+    lines=$(grep -E '^cdo-gate:   [a-z0-9_]+ +skipped ' "$run/cdo.log" 2>/dev/null) || return 0
+    sed 's/^/land: /' <<<"$lines"
+    names=$(awk '{ print $2 }' <<<"$lines" | paste -sd, -)
+    echo "cdo skipped-as-proven: $names" >>"$run/verdict"
+    proven_note=" (cdo-gate skipped as proven: ${names//,/, })"
+}
 
 if ((gh_ci)); then
     # ---- the GitHub path (TLS-228) ---------------------------------------
@@ -1114,6 +1135,7 @@ if ((gh_ci)); then
                         void_stop cdo "nothing pushed"
                     fi
                     ((rc == 0)) || fail cdo "cdo-gate failed"
+                    cdo_proven
                     local_state=done
                 fi
                 ;;
@@ -1245,12 +1267,13 @@ else
     ((no_speed_given == 0)) || echo "cdo no-speed: $no_speed" >>"$run/verdict"
     ((rc == 0)) || ! step_void cdo "$rc" || void_stop cdo "nothing pushed"
     ((rc == 0)) || die "FAIL at cdo: nothing pushed ($landing kept)"
+    cdo_proven
     recheck cdo
 fi
 
 if ((!push)); then
     keep_remote=1
-    echo "land: PASS$no_speed_note: $landing is gated; to land it: cd $main && scripts/merge-and-push $landing$ci_note"
+    echo "land: PASS$no_speed_note$proven_note: $landing is gated; to land it: cd $main && scripts/merge-and-push $landing$ci_note"
     exit 0
 fi
 
@@ -1279,4 +1302,4 @@ if python3 "$main/scripts/prune-worktrees" --repo "$main" --protect "$worktree" 
 else
     echo "land: warning: reclaiming the landed worktrees' target/ failed (the landing stands): see $run/reclaim.log"
 fi
-echo "land: PASS$no_speed_note: $landing landed on master$ci_note"
+echo "land: PASS$no_speed_note$proven_note: $landing landed on master$ci_note"

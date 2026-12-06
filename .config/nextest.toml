@@ -87,6 +87,12 @@ perf-bounds = { max-threads = 1 }
 # as long alone as in the suite) stay outside: serial they alone took 27 min.
 cdo-slot = { max-threads = 2 }
 gate-scripts = { max-threads = 1 }
+# ⟨TLS-232⟩ The skip_proven tests run real cdo-gate copies (stub cargo, a
+# private cdo-slot each), 4-14 full gates per test. Measured 2026-12-04 at -j 2:
+# 12 tests, 0.01-59.5 s each, ~225 s in all, 124 s wall, no failure. Two at a
+# time keeps them off a loaded host's setup timeouts (TLS-150's lesson) without
+# making them serial behind gate-scripts.
+skip-proven = { max-threads = 2 }
 
 [[profile.default.overrides]]
 filter = 'binary(perf_bounds)'
@@ -99,6 +105,10 @@ test-group = 'cdo-slot'
 [[profile.default.overrides]]
 filter = 'binary(tooling) & test(/^gate_scripts::/) & !test(/^gate_scripts::speed_/)'
 test-group = 'gate-scripts'
+
+[[profile.default.overrides]]
+filter = 'binary(tooling) & test(/^skip_proven::/)'
+test-group = 'skip-proven'
 
 # A golden gate reports every stale family in one pass (scripts/check-goldens).
 [profile.goldens]

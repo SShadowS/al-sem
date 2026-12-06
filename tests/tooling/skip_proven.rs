@@ -1,0 +1,1435 @@
+//! ⟨TLS-232⟩ `scripts/cdo-gate --skip-proven`: a test phase is skipped when a
+//! pass record proves it (identical hashed executables, repo inputs and
+//! context; design /work/.al-sem/tools-notes/tls232/design.md, section 10 lists
+//! each row and its red proof, the plan beside it maps them to the tests here).
+//!
+//! Each test runs a COPY of cdo-gate (and the scripts it runs) in a throwaway
+//! repository with stub `cargo`, `rustc`, `cc` and `stat` first on PATH, a
+//! grammar repository (`TREE_SITTER_AL_PATH`), a CDO workspace repository and
+//! a pass-record folder of its own ([`Fx`]). The stub `cargo` answers the
+//! build, the `--message-format=json` listing (stub executables copied into
+//! `<checkout>/target/cdo/deps/`) and every test phase, and logs each call.
+//! Every run is `--no-speed` (the speed phase has its own skip rule).
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+const PHASES: [&str; 6] = [
+    "program_resolve_harness",
+    "lsp",
+    "l4_summary_differential",
+    "lib_cdo",
+    "output_cdo",
+    "output_cdo_impact",
+];
+const OUTPUT: [&str; 2] = ["output_cdo", "output_cdo_impact"];
+const NOT_OUTPUT: [&str; 4] = [
+    "program_resolve_harness",
+    "lsp",
+    "l4_summary_differential",
+    "lib_cdo",
+];
+/// cdo-gate and what it runs (copied into each throwaway repository).
+const SCRIPTS: [&str; 9] = [
+    "cdo-gate",
+    "cdo-slot",
+    "awake-clock",
+    "build-entry",
+    "require-rttime",
+    "cdo-speed",
+    "host-suspended",
+    "suspend_log.py",
+    "ir-cache-report-check",
+];
+/// One file per inert entry of section 2.
+const INERT: [&str; 9] = [
+    "docs/x.md",
+    "CHANGELOG.md",
+    ".claude/x",
+    ".kraken/x",
+    ".github/x",
+    ".agent/x",
+    ".config/nextest.toml",
+    "tests/tooling/x.rs",
+    "scripts/x",
+];
+/// The stub executables: (file under `stub/exe`, cargo target name, kind).
+const EXES: [(&str, &str, &str); 8] = [
+    ("alsem", "alsem", "bin"),
+    ("aldump", "aldump", "bin"),
+    ("al-call-hierarchy", "al-call-hierarchy", "bin"),
+    ("cli", "cli", "test"),
+    ("lsp", "lsp", "test"),
+    ("program_resolve_harness", "program_resolve_harness", "test"),
+    ("l4_summary_differential", "l4_summary_differential", "test"),
+    ("lib", "al_sem", "lib"),
+];
+
+/// The stub `cargo`. `STUB_DO` (shell) runs in every call whose arguments hold
+/// `STUB_ON`; `STUB_FAIL` (an argument text) fails the calls holding it, after
+/// a suspend line in `CDO_SLEEP_LOG` when `STUB_SLEEP_LINE` is set;
+/// `STUB_NOT_FRESH` lists the artifacts as not fresh; `STUB_CLI_NAME` names the
+/// listed `cli` executable (default `cli-old`). The IR folder a call is given
+/// is logged with its entry count, and the call adds an entry.
+const CARGO: &str = r#"#!/bin/sh
+fx="$STUB_FX"
+echo "$*" >> "$fx/calls"
+case " $* " in
+*' --message-format=json '*)
+  d="$PWD/target/cdo/deps"; mkdir -p "$d"
+  fresh=true; [ -z "$STUB_NOT_FRESH" ] || fresh=false
+  for spec in __EXES__; do
+    f=${spec%%:*}; rest=${spec#*:}; name=${rest%%:*}; kind=${rest#*:}
+    out="$d/$f-stub"; [ "$f" != cli ] || out="$d/${STUB_CLI_NAME:-cli-old}"
+    cp "$fx/stub/exe/$f" "$out"
+    printf '{"reason":"compiler-artifact","target":{"kind":["%s"],"name":"%s"},"fresh":%s,"executable":"%s"}\n' "$kind" "$name" "$fresh" "$out"
+  done
+  printf '{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"dep"},"fresh":%s,"executable":null}\n' "$fresh"
+  printf '{"reason":"build-finished","success":true}\n'
+  exit 0 ;;
+*' --no-run '*) exit 0 ;;
+*' --list '*) exit 0 ;;
+esac
+if [ -n "$STUB_DO" ]; then case " $* " in *"$STUB_ON"*) eval "$STUB_DO" ;; esac; fi
+if [ -n "$ALSEM_IR_CACHE_DIR" ]; then
+  echo "IR $ALSEM_IR_CACHE_DIR $(ls -A "$ALSEM_IR_CACHE_DIR" | wc -l)" >> "$fx/calls"
+  : > "$ALSEM_IR_CACHE_DIR/entry-$$"
+fi
+if [ -n "$ALSEM_IR_CACHE_REPORT" ]; then
+  echo '{"event":"start","pid":7}' >> "$ALSEM_IR_CACHE_REPORT"
+  echo '{"event":"end","pid":7,"counters":{"eligible_files":3,"published_packages":1,"disk_hits":2,"verified_hits":2}}' >> "$ALSEM_IR_CACHE_REPORT"
+fi
+if [ -n "$STUB_FAIL" ]; then case " $* " in *"$STUB_FAIL"*)
+  if [ -n "$STUB_SLEEP_LINE" ]; then t=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    printf '{"suspended":"%s","resumed":"%s","seconds":0,"kind":"suspend"}\n' "$t" "$t" >> "$CDO_SLEEP_LOG"; fi
+  echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101 ;;
+esac; fi
+case " $* " in *' --exact '*) n=5 ;; *) n=2 ;; esac
+echo "test result: ok. $n passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+"#;
+
+/// The stub `alsem` (the listing's `bin:alsem`, which the IR warm-up runs).
+const ALSEM: &str = "#!/bin/sh\necho \"alsem $* IR=$ALSEM_IR_CACHE_DIR\" >> \"$STUB_FX/calls\"\n\
+                     [ -z \"$ALSEM_IR_CACHE_DIR\" ] || : > \"$ALSEM_IR_CACHE_DIR/warm\"\n";
+
+/// A throwaway checkout, grammar, CDO workspace and stub tools (module doc).
+struct Fx {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Drop for Fx {
+    fn drop(&mut self) {
+        crate::cdo_slot::teardown_slot(&self.root.join("slot"));
+    }
+}
+
+/// One gate run: its exit and its stdout + stderr.
+struct Run {
+    code: Option<i32>,
+    text: String,
+}
+
+impl Run {
+    /// The phases the summary names `skipped`, in summary order.
+    fn skipped(&self) -> Vec<String> {
+        self.text
+            .lines()
+            .filter_map(|l| {
+                let w: Vec<&str> = l.split_whitespace().collect();
+                (w.len() > 2 && w[0] == "cdo-gate:" && w[2] == "skipped").then(|| w[1].to_string())
+            })
+            .collect()
+    }
+    /// Why `phase` ran under --skip-proven (its summary line), if it did.
+    fn why(&self, phase: &str) -> Option<String> {
+        let head = format!("cdo-gate:   {phase} ran under --skip-proven: ");
+        self.text
+            .lines()
+            .find_map(|l| l.strip_prefix(&head).map(str::to_string))
+    }
+    /// The run's logs folder.
+    fn logs(&self) -> PathBuf {
+        PathBuf::from(
+            self.text
+                .lines()
+                .find_map(|l| l.strip_prefix("cdo-gate: logs in "))
+                .unwrap_or_else(|| panic!("no logs line: {}", self.text)),
+        )
+    }
+    fn ok(self) -> Run {
+        assert_eq!(self.code, Some(0), "{}", self.text);
+        self
+    }
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn exe(path: &Path, text: &str) {
+    write(path, text);
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn append(path: &Path, text: &str) {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+
+/// `name` on PATH outside `skip` (the real tool a stub hands over to).
+fn real(name: &str, skip: &Path) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|d| d != skip)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("no {name} on PATH"))
+}
+
+fn commit(dir: &Path, msg: &str) {
+    crate::git::run(dir, &["add", "-A"]);
+    crate::git::run(dir, &["commit", "-qm", msg]);
+}
+
+impl Fx {
+    fn new() -> Fx {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        for s in SCRIPTS {
+            let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("scripts")
+                .join(s);
+            std::fs::create_dir_all(repo.join("scripts")).unwrap();
+            std::fs::copy(from, repo.join("scripts").join(s)).unwrap();
+        }
+        write(&repo.join(".gitignore"), "/target/\n*.log\n");
+        write(&repo.join("src/x.rs"), "fn x() {}\n");
+        write(&repo.join("tests/fixtures/x"), "a\n");
+        for f in INERT {
+            write(&repo.join(f), "one\n");
+        }
+        crate::git::run(&repo, &["init", "-q", "-b", "master"]);
+        commit(&repo, "base");
+
+        let grammar = root.join("grammar");
+        write(&grammar.join("grammar.js"), "v1\n");
+        crate::git::run(&grammar, &["init", "-q", "-b", "main"]);
+        commit(&grammar, "v1");
+
+        let cdo = root.join("cdo");
+        write(&cdo.join(".gitignore"), ".alpackages/\nignored.al\n");
+        write(&cdo.join("Cloud/x.al"), "codeunit 50100 X {}\n");
+        write(&cdo.join("Cloud/.alpackages/a.app"), "app v1\n");
+        crate::git::run(&cdo, &["init", "-q", "-b", "main"]);
+        commit(&cdo, "ws");
+
+        let bin = root.join("stub/bin");
+        let specs: Vec<String> = EXES
+            .iter()
+            .map(|(f, n, k)| format!("{f}:{n}:{k}"))
+            .collect();
+        exe(
+            &bin.join("cargo"),
+            &CARGO.replace("__EXES__", &specs.join(" ")),
+        );
+        exe(
+            &bin.join("rustc"),
+            "#!/bin/sh\n[ \"$*\" = -vV ] || exit 1\n\
+             printf 'rustc 1.0.0\\nbinary: rustc\\ncommit-hash: %s\\n' \"${STUB_RUSTC:-aaaa}\"\n",
+        );
+        exe(
+            &bin.join("cc"),
+            "#!/bin/sh\necho \"${STUB_CC:-stub cc 1.0}\"\n",
+        );
+        exe(
+            &bin.join("stat"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = -f ] && [ -n \"$STUB_FS\" ]; then\n\
+                 case \"$*\" in *cdo-gate-logs*) echo \"$STUB_FS\"; exit 0 ;; esac; fi\n\
+                 exec '{}' \"$@\"\n",
+                real("stat", &bin).display()
+            ),
+        );
+        for (f, _, _) in EXES {
+            if f == "alsem" {
+                exe(&root.join("stub/exe/alsem"), ALSEM);
+            } else {
+                exe(&root.join("stub/exe").join(f), &format!("stub {f} v1\n"));
+            }
+        }
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::create_dir_all(root.join("cargo-home")).unwrap();
+        Fx { _dir: dir, root }
+    }
+    fn repo(&self) -> PathBuf {
+        self.root.join("repo")
+    }
+    fn grammar(&self) -> PathBuf {
+        self.root.join("grammar")
+    }
+    fn cdo(&self) -> PathBuf {
+        self.root.join("cdo")
+    }
+    fn pass(&self) -> PathBuf {
+        self.root.join("pass")
+    }
+    /// The gate in checkout `cwd` (its own copy of cdo-gate), `--no-speed`,
+    /// `args`, the workspace last, with `env` on top of the fixture's.
+    fn run_in(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+        self.run_ws(cwd, &self.cdo().join("Cloud"), args, env)
+    }
+    /// [`Fx::run_in`] with the workspace path `ws`.
+    fn run_ws(&self, cwd: &Path, ws: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.current_dir(cwd)
+            .arg(cwd.join("scripts/cdo-gate"))
+            .arg("--no-speed")
+            .args(args)
+            .arg(ws)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.root.join("stub/bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("HOME", self.root.join("home"))
+            .env("CARGO_HOME", self.root.join("cargo-home"))
+            .env("TREE_SITTER_AL_PATH", self.grammar())
+            .env("CDO_PASS_DIR", self.pass())
+            .env("CDO_PRESUBMIT_DIR", self.root.join("presubmit"))
+            .env("CDO_SLOT_DIR", self.root.join("slot"))
+            .env("CDO_SLOT_MEM_MIN_GB", "0")
+            .env("STUB_FX", &self.root);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("spawn bash scripts/cdo-gate");
+        Run {
+            code: out.status.code(),
+            text: format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        }
+    }
+    fn gate(&self, args: &[&str], env: &[(&str, &str)]) -> Run {
+        self.run_in(&self.repo(), args, env)
+    }
+    /// A full run that must record every phase.
+    fn record(&self) {
+        let r = self.gate(&[], &[]).ok();
+        assert!(
+            r.text.contains(": 6 phase(s)"),
+            "a clean run records: {}",
+            r.text
+        );
+    }
+    /// `--skip-proven`, which must exit 0.
+    fn skip(&self, env: &[(&str, &str)]) -> Run {
+        self.gate(&["--skip-proven"], env).ok()
+    }
+    /// Appends to a checkout file and commits.
+    fn edit(&self, rel: &str, text: &str) {
+        append(&self.repo().join(rel), text);
+        commit(&self.repo(), rel);
+    }
+    /// A stub executable's bytes.
+    fn set_exe(&self, name: &str, text: &str) {
+        exe(&self.root.join("stub/exe").join(name), text);
+    }
+    /// Every pass record, path and content (a run that must record nothing
+    /// leaves this unchanged).
+    fn records(&self) -> Vec<(PathBuf, String)> {
+        let mut out = vec![];
+        for phase in PHASES {
+            if let Ok(dir) = std::fs::read_dir(self.pass().join("bins").join(phase)) {
+                for e in dir {
+                    let p = e.unwrap().path();
+                    out.push((p.clone(), std::fs::read_to_string(&p).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+    /// The one record of `phase` (its file).
+    fn record_of(&self, phase: &str) -> PathBuf {
+        let files: Vec<PathBuf> = std::fs::read_dir(self.pass().join("bins").join(phase))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        files[0].clone()
+    }
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.root.join("calls")).unwrap_or_default()
+    }
+    fn reset_calls(&self) {
+        let _ = std::fs::remove_file(self.root.join("calls"));
+    }
+}
+
+fn all() -> Vec<String> {
+    PHASES.iter().map(|p| p.to_string()).collect()
+}
+
+fn of(phases: &[&str]) -> Vec<String> {
+    phases.iter().map(|p| p.to_string()).collect()
+}
+
+/// Section 10: re-run skips; an edit inside an existing inert file skips, one
+/// sub-case per inert entry; an added inert file runs; no flag, no skip; the
+/// chain keeps the real run's time.
+///
+/// Planned proofs (one Edit each in scripts/cdo-gate, `cargo test --test
+/// tooling skip_proven::rerun_skips`, reverted): `pass_read` returning 1 at
+/// once -> the re-run skips nothing (red); one entry taken out of `pass_in`'s
+/// inert regex (e.g. `\.kraken`) -> that sub-case runs every phase (red);
+/// `pass_in` printing only content lines (names dropped) -> the added file
+/// skips (red); `skip_proven=1` by default -> the no-flag run skips (red);
+/// `pass_record` writing today's time for a skip -> the chain's time moves
+/// (red).
+#[test]
+fn rerun_skips_and_inert_edits_skip() {
+    let fx = Fx::new();
+    // No flag and no record yet: everything runs, and is recorded.
+    fx.record();
+    let r = fx.skip(&[]);
+    assert_eq!(r.skipped(), all(), "{}", r.text);
+    assert!(
+        r.text.contains(
+            "cdo-gate: PASS (behaviour only: SPEED AND MEMORY NOT CHECKED; skipped as proven: \
+             program_resolve_harness, lsp, l4_summary_differential, lib_cdo, output_cdo, output_cdo_impact)"
+        ),
+        "{}",
+        r.text
+    );
+    // No flag: nothing skipped, records or not. It is a real run, so the chain
+    // below rests on its time.
+    let r = fx.gate(&[], &[]).ok();
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    // `time=<t> tree=<tree> run=<logs> ` of the real run: a skip copies all
+    // three (Fable code review r1 P3-1: the tree too).
+    let real_of = |f: &Path| {
+        std::fs::read_to_string(f)
+            .unwrap()
+            .split_whitespace()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" ")
+            + " "
+    };
+    let real_run = real_of(&fx.record_of("lib_cdo"));
+    for (n, f) in INERT.iter().enumerate() {
+        fx.edit(f, "two\n");
+        let r = fx.skip(&[]);
+        assert_eq!(r.skipped(), all(), "an edit inside {f}: {}", r.text);
+        // The chain: skipped again and again, the record keeps the real run.
+        let rec = std::fs::read_to_string(fx.record_of("lib_cdo")).unwrap();
+        assert!(
+            rec.starts_with(&real_run)
+                && rec
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .ends_with(&format!(" via=skip chain={}", n + 1)),
+            "{rec}"
+        );
+    }
+    assert!(
+        fx.skip(&[])
+            .text
+            .contains(&format!(" (via {} skips)", INERT.len())),
+        "the summary names the chain"
+    );
+    // An added inert file changes the path list: every phase runs.
+    write(&fx.repo().join("docs/new.md"), "new\n");
+    commit(&fx.repo(), "new doc");
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    for p in PHASES {
+        assert_eq!(
+            r.why(p).as_deref(),
+            Some("inputs differ"),
+            "{p}: {}",
+            r.text
+        );
+    }
+    // A renamed inert file (same count, same content) changes the path list
+    // too. Proof (2026-12-04): the names dropped from pass_in's inert lines ->
+    // this run skips (red). That break leaves the added file above red only
+    // through the line count, so this case is the names' own guard.
+    crate::git::run(&fx.repo(), &["mv", "docs/new.md", "docs/renamed.md"]);
+    commit(&fx.repo(), "rename doc");
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "a rename: {}", r.text);
+}
+
+/// Section 10: a product change never skips; keyed test data runs; a tracked
+/// symlink under an inert root gives no ctx; the script map (a script an
+/// output phase runs reruns those two, cdo-gate, cdo-slot and awake-clock
+/// rerun all); an ignored file in the checkout writes no record.
+///
+/// Planned proofs: `src` added to `pass_in`'s inert regex -> the product
+/// change skips (red); `tests` added -> the fixture change skips (red); the
+/// `120000` check dropped -> the symlink run skips (red); a `pass_scripts_*`
+/// entry dropped -> its sub-case skips (red); `--ignored` dropped from
+/// `pass_repo_clean` -> the ignored-file run records (red).
+#[test]
+fn what_can_change_runs() {
+    let fx = Fx::new();
+    fx.record();
+    fx.edit("src/x.rs", "fn y() {}\n");
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "a product change: {}", r.text);
+    assert_eq!(r.why("lib_cdo").as_deref(), Some("inputs differ"));
+    fx.edit("tests/fixtures/x", "b\n");
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "keyed test data: {}", r.text);
+    // The script map.
+    fx.edit("scripts/ir-cache-report-check", "# x\n");
+    let r = fx.skip(&[]);
+    assert_eq!(r.skipped(), of(&NOT_OUTPUT), "{}", r.text);
+    for s in [
+        "scripts/cdo-gate",
+        "scripts/cdo-slot",
+        "scripts/awake-clock",
+        "scripts/build-entry",
+    ] {
+        fx.edit(s, "# x\n");
+        let r = fx.skip(&[]);
+        assert!(r.skipped().is_empty(), "{s}: {}", r.text);
+    }
+    // A tracked symlink under an inert root: no ctx (its content is a path).
+    std::os::unix::fs::symlink("../src/x.rs", fx.repo().join("docs/link")).unwrap();
+    commit(&fx.repo(), "link");
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    assert_eq!(
+        r.why("lsp").as_deref(),
+        Some("no ctx: a tracked symlink under an inert folder: docs/link"),
+        "{}",
+        r.text
+    );
+    crate::git::run(&fx.repo(), &["rm", "-q", "docs/link"]);
+    commit(&fx.repo(), "no link");
+    fx.record();
+    // An ignored file in the checkout: no record (and no skip).
+    write(&fx.repo().join("scratch.log"), "x\n");
+    let before = fx.records();
+    let r = fx.gate(&[], &[]).ok();
+    assert!(
+        r.text
+            .contains("no pass record can be written: the checkout is not clean"),
+        "{}",
+        r.text
+    );
+    assert_eq!(fx.records(), before, "{}", r.text);
+    std::fs::remove_file(fx.repo().join("scratch.log")).unwrap();
+    // A skip-worktree file edited: `git status` reads clean, the bytes are not
+    // HEAD's. No skip and no record (sol code review r1).
+    // Proof: pass_flagged's call dropped from pass_repo_clean -> skips (red).
+    crate::git::run(&fx.repo(), &["update-index", "--skip-worktree", "src/x.rs"]);
+    append(&fx.repo().join("src/x.rs"), "fn z() {}\n");
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    assert!(
+        r.text.contains(
+            "no phase can be skipped: the checkout: a tracked file git does not compare \
+             (assume-unchanged or skip-worktree): S src/x.rs"
+        ),
+        "{}",
+        r.text
+    );
+    assert_eq!(fx.records(), before, "{}", r.text);
+}
+
+/// Section 10: binaries differ (the output phases run, four skip); a stale
+/// executable (the listing names `cli-new`, `cli-old` is still there) runs;
+/// across checkouts (a record in worktree A, worktree B on the same tree) runs.
+///
+/// Planned proofs: every phase keyed with every test line (one digest for
+/// all) -> the four run too (red); bins lines hashed without their path -> the
+/// renamed executable skips (red). Worktree B is kept apart twice (its
+/// executable paths, and the ctx's cargo-config lines name its folder), so
+/// no single break turns it red; the assertion pins which reason is named
+/// first.
+#[test]
+fn binaries_are_keyed() {
+    let fx = Fx::new();
+    fx.record();
+    fx.set_exe("cli", "stub cli v2\n");
+    let r = fx.skip(&[]);
+    assert_eq!(r.skipped(), of(&NOT_OUTPUT), "{}", r.text);
+    for p in OUTPUT {
+        assert_eq!(
+            r.why(p).as_deref(),
+            Some("binaries differ: cli"),
+            "{}",
+            r.text
+        );
+    }
+    // The same bytes under a new name; the old file is still in target/.
+    let r = fx.skip(&[("STUB_CLI_NAME", "cli-new")]);
+    assert_eq!(r.skipped(), of(&NOT_OUTPUT), "{}", r.text);
+    assert!(
+        fx.repo().join("target/cdo/deps/cli-old").exists(),
+        "precondition: the stale executable is there"
+    );
+    // Another checkout of the same tree.
+    let b = fx.root.join("wt-b");
+    crate::git::run(
+        &fx.repo(),
+        &["worktree", "add", "-q", "--detach", b.to_str().unwrap()],
+    );
+    let r = fx.run_in(&b, &["--skip-proven"], &[]).ok();
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    assert!(
+        r.why("lsp")
+            .unwrap_or_default()
+            .starts_with("binaries differ: "),
+        "{}",
+        r.text
+    );
+}
+
+/// Section 10: each context field runs every phase when it changes (grammar
+/// commit, rustc, cc, an ancestor cargo config (also one above the physical
+/// folder of a checkout reached through a symlink), `~/.al-sem/config.json`, an
+/// `.app` byte, the workspace HEAD, `COLUMNS`, `GIT_CONFIG_GLOBAL`); an
+/// ignored `.al` file or a tracked symlink in the workspace, and a symlink in
+/// the grammar clone that leaves it, give no ctx. Python bytecode in the
+/// grammar clone does not. sol code review r1: CDO_WS given through a symlink,
+/// an assume-unchanged workspace file, a changed tracked file or an ignored
+/// non-`.app` file in `.alpackages` give no ctx (each case names its proof).
+///
+/// Planned proofs: each field dropped from `pass_ctx` (or the three
+/// `GIT_CONFIG_*` names from `pass_keyed_env`) -> its sub-case skips (red);
+/// `--ignored` dropped from the workspace status -> the ignored `.al` run
+/// skips (red); the workspace symlink find dropped -> the symlink run skips
+/// (red); the grammar's leaving-symlink loop dropped -> that run skips (red).
+#[test]
+fn context_is_keyed() {
+    let fx = Fx::new();
+    fx.record();
+    let none_skipped = |what: &str, r: Run| {
+        assert!(r.skipped().is_empty(), "{what}: {}", r.text);
+        r
+    };
+    write(&fx.grammar().join("grammar.js"), "v2\n");
+    commit(&fx.grammar(), "v2");
+    none_skipped("grammar commit", fx.skip(&[]));
+    none_skipped("rustc", fx.skip(&[("STUB_RUSTC", "bbbb")]));
+    none_skipped("cc", fx.skip(&[("STUB_CC", "stub cc 2.0")]));
+    let ancestor = fx.root.join(".cargo/config.toml");
+    write(&ancestor, "[build]\n");
+    none_skipped("ancestor cargo config", fx.skip(&[]));
+    std::fs::remove_file(&ancestor).unwrap();
+    // A checkout reached through a symlink in another folder: cargo reads the
+    // configs above its PHYSICAL folder (the fixture root), which the logical
+    // walk never visits. Proof: the `cargo-config-phys` walk dropped from
+    // pass_ctx -> this run skips every phase (red).
+    let other = tempfile::tempdir().unwrap();
+    let via = other.path().canonicalize().unwrap().join("link");
+    std::os::unix::fs::symlink(fx.repo(), &via).unwrap();
+    let r = fx.run_in(&via, &[], &[]).ok();
+    assert!(
+        r.text.contains(": 6 phase(s)"),
+        "via a symlink records: {}",
+        r.text
+    );
+    let r = fx.run_in(&via, &["--skip-proven"], &[]).ok();
+    assert_eq!(r.skipped(), all(), "the control via a symlink: {}", r.text);
+    write(&ancestor, "[build]\n");
+    none_skipped(
+        "physical-parent cargo config",
+        fx.run_in(&via, &["--skip-proven"], &[]).ok(),
+    );
+    std::fs::remove_file(&ancestor).unwrap();
+    let user = fx.root.join("home/.al-sem/config.json");
+    write(&user, "{}\n");
+    none_skipped("al-sem config", fx.skip(&[]));
+    std::fs::remove_file(&user).unwrap();
+    append(&fx.cdo().join("Cloud/.alpackages/a.app"), "x");
+    none_skipped(".app byte", fx.skip(&[]));
+    write(&fx.cdo().join("Cloud/y.al"), "codeunit 50101 Y {}\n");
+    commit(&fx.cdo(), "y");
+    none_skipped("workspace HEAD", fx.skip(&[]));
+    none_skipped("COLUMNS", fx.skip(&[("COLUMNS", "99")]));
+    let git_config = fx.root.join("gitconfig");
+    write(&git_config, "");
+    let gc = git_config.to_str().unwrap();
+    none_skipped("GIT_CONFIG_GLOBAL", fx.skip(&[("GIT_CONFIG_GLOBAL", gc)]));
+    // The control: back to the last recorded state, everything skips.
+    let r = fx.skip(&[]);
+    assert_eq!(r.skipped(), all(), "{}", r.text);
+    // Python bytecode in the grammar clone is no input: still everything skips.
+    // Proof: drop the `__pycache__` filter in pass_ctx -> "no ctx" (red).
+    let pyc = fx.grammar().join("tools/__pycache__/a.pyc");
+    write(&pyc, "x");
+    let r = fx.skip(&[]);
+    assert_eq!(r.skipped(), all(), "{}", r.text);
+    std::fs::remove_dir_all(fx.grammar().join("tools")).unwrap();
+    // No ctx: an ignored file in the workspace (outside .alpackages/).
+    let ignored = fx.cdo().join("Cloud/ignored.al");
+    write(&ignored, "x\n");
+    let r = none_skipped("ignored .al", fx.skip(&[]));
+    assert!(
+        r.why("lsp")
+            .unwrap_or_default()
+            .starts_with("no ctx: the CDO workspace is not clean"),
+        "{}",
+        r.text
+    );
+    std::fs::remove_file(&ignored).unwrap();
+    // No ctx: a (tracked) symlink in the workspace.
+    std::os::unix::fs::symlink("x.al", fx.cdo().join("Cloud/link.al")).unwrap();
+    commit(&fx.cdo(), "link");
+    let r = none_skipped("workspace symlink", fx.skip(&[]));
+    assert!(
+        r.why("lsp")
+            .unwrap_or_default()
+            .starts_with("no ctx: a symlink in the CDO workspace"),
+        "{}",
+        r.text
+    );
+    crate::git::run(&fx.cdo(), &["rm", "-q", "Cloud/link.al"]);
+    commit(&fx.cdo(), "no link");
+    let no_ctx = |what: &str, r: Run, why: &str| {
+        let r = none_skipped(what, r);
+        assert!(
+            r.why("lsp")
+                .unwrap_or_default()
+                .starts_with(&format!("no ctx: {why}")),
+            "{what}: {}",
+            r.text
+        );
+    };
+    // (sol code review r1) Each case below once let a phase skip on inputs
+    // the key did not describe.
+    // CDO_WS through a symlink: the phases would see another path than the
+    // key's. Proof: the canonical-path check dropped -> it skips on the
+    // record just made with the real path (red).
+    fx.record();
+    let link = fx.root.join("ws-link");
+    std::os::unix::fs::symlink(fx.cdo().join("Cloud"), &link).unwrap();
+    no_ctx(
+        "CDO_WS via a symlink",
+        fx.run_ws(&fx.repo(), &link, &["--skip-proven"], &[]).ok(),
+        "CDO_WS is not its canonical path",
+    );
+    // An assume-unchanged workspace file edited: `git status` reads clean.
+    // Proof: pass_flagged's workspace call dropped -> it skips (red).
+    crate::git::run(
+        &fx.cdo(),
+        &["update-index", "--assume-unchanged", "Cloud/x.al"],
+    );
+    append(&fx.cdo().join("Cloud/x.al"), "// edited\n");
+    no_ctx(
+        "assume-unchanged",
+        fx.skip(&[]),
+        "the CDO workspace: a tracked file git does not compare",
+    );
+    crate::git::run(
+        &fx.cdo(),
+        &["update-index", "--no-assume-unchanged", "Cloud/x.al"],
+    );
+    crate::git::run(&fx.cdo(), &["checkout", "-q", "--", "Cloud/x.al"]);
+    // In `.alpackages`, only ignored `.app` files pass: a tracked file changed,
+    // or any other ignored file, is not clean. Proof: the old filter (every
+    // `.alpackages` line dropped) -> both skip (red).
+    write(&fx.cdo().join("Cloud/.alpackages/meta.json"), "m\n");
+    crate::git::run(&fx.cdo(), &["add", "-f", "Cloud/.alpackages/meta.json"]);
+    crate::git::run(&fx.cdo(), &["commit", "-qm", "meta"]);
+    fx.record();
+    append(&fx.cdo().join("Cloud/.alpackages/meta.json"), "n\n");
+    no_ctx(
+        "tracked .alpackages file",
+        fx.skip(&[]),
+        "the CDO workspace is not clean",
+    );
+    crate::git::run(
+        &fx.cdo(),
+        &["checkout", "-q", "--", "Cloud/.alpackages/meta.json"],
+    );
+    write(&fx.cdo().join("Cloud/.alpackages/c.json"), "c\n");
+    no_ctx(
+        "ignored non-.app file in .alpackages",
+        fx.skip(&[]),
+        "the CDO workspace is not clean",
+    );
+    std::fs::remove_file(fx.cdo().join("Cloud/.alpackages/c.json")).unwrap();
+    let r = fx.skip(&[]);
+    assert_eq!(r.skipped(), all(), "the control: {}", r.text);
+    // (sol code review r2) A submodule: no check looks inside it, so its files
+    // could change unseen. Proof: the gitlink check dropped from pass_flagged
+    // -> the reason is no longer the submodule (red).
+    let sub = fx.cdo().join("Cloud/sub");
+    write(&sub.join("f.al"), "codeunit 50102 S {}\n");
+    crate::git::run(&sub, &["init", "-q"]);
+    commit(&sub, "sub");
+    commit(&fx.cdo(), "gitlink");
+    no_ctx(
+        "submodule",
+        fx.skip(&[]),
+        "the CDO workspace: a submodule, whose files no check here reads: Cloud/sub",
+    );
+    crate::git::run(&fx.cdo(), &["rm", "-q", "--cached", "Cloud/sub"]);
+    std::fs::remove_dir_all(&sub).unwrap();
+    commit(&fx.cdo(), "no gitlink");
+    // No ctx: a symlink in the grammar clone that points outside it.
+    std::os::unix::fs::symlink("/etc/hostname", fx.grammar().join("out")).unwrap();
+    commit(&fx.grammar(), "out");
+    let r = none_skipped("grammar symlink", fx.skip(&[]));
+    assert!(
+        r.why("lsp")
+            .unwrap_or_default()
+            .starts_with("no ctx: a symlink in the grammar clone points outside it"),
+        "{}",
+        r.text
+    );
+}
+
+/// Section 10: a refused environment name (an engine switch, an engine test
+/// seam, a build override) means nothing skipped and nothing recorded.
+///
+/// Planned proof: the `ALSEM_` alternative dropped from `pass_refused_re` ->
+/// the `ALSEM_IR_CACHE` run skips (red).
+#[test]
+fn env_refusal_skips_and_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    let before = fx.records();
+    for (k, v) in [
+        ("ALSEM_IR_CACHE", "on"),
+        ("L4_CANONICAL_DUMP", "x"),
+        ("RUSTFLAGS", "x"),
+    ] {
+        let r = fx.skip(&[(k, v)]);
+        assert!(r.skipped().is_empty(), "{k}: {}", r.text);
+        assert!(
+            r.text.contains(&format!(
+                "no phase can be skipped: the environment sets {k}"
+            )),
+            "{k}: {}",
+            r.text
+        );
+        assert_eq!(fx.records(), before, "{k}: a record was written");
+    }
+}
+
+/// Section 10, the record's conditions: the record-time recheck (a phase
+/// changes the grammar commit, or the listing); the ctime walk's both halves
+/// (an edit restored with `cp -p`: no record; untouched: recorded); the probe
+/// tick; a find error; the file system types; a failing, a VOID and a cut
+/// record; the record age; a pre-submit record alone never skips.
+///
+/// Planned proofs: `pass_recheck` returning at once -> the grammar and
+/// listing runs record (red); the walk dropped, or its `-print` -> the `cp -p`
+/// run records (red); the probe loop dropped -> no probe newer than the stamp
+/// (red); find's status ignored -> the unreadable-folder run records (red);
+/// the `stat -f` check dropped -> the xfs run records (red); `pass_record`
+/// before the rc check -> the failing run records (red); `pass_read`
+/// accepting a file without `end` -> the cut record skips (red); the 30-day
+/// check dropped -> the old record skips (red).
+#[test]
+fn record_conditions() {
+    fn no_record(fx: &Fx, what: &str, env: &[(&str, &str)], code: i32) -> Run {
+        let before = fx.records();
+        let r = fx.gate(&[], env);
+        assert_eq!(r.code, Some(code), "{what}: {}", r.text);
+        assert_eq!(
+            fx.records(),
+            before,
+            "{what}: a record was written: {}",
+            r.text
+        );
+        r
+    }
+    // A phase commits to the grammar clone (a fixture of its own: the new
+    // commit stays and would change every later key here).
+    let fg = Fx::new();
+    fg.record();
+    let grammar_commit = format!(
+        "echo v9 > '{0}/grammar.js'; git -C '{0}' -c user.name=t -c user.email=t@t commit -qam v9",
+        fg.grammar().display()
+    );
+    let r = no_record(
+        &fg,
+        "grammar commit",
+        &[("STUB_ON", "--test lsp"), ("STUB_DO", &grammar_commit)],
+        0,
+    );
+    assert!(r.text.contains("cdo-gate: no pass record: "), "{}", r.text);
+    drop(fg);
+    let fx = Fx::new();
+    fx.record();
+    let unchanged = |what: &str, env: &[(&str, &str)], code: i32| no_record(&fx, what, env, code);
+    // A phase changes an executable (restored after).
+    let lsp = fx.root.join("stub/exe/lsp");
+    let new_exe = format!("echo 'stub lsp v9' > '{}'", lsp.display());
+    unchanged(
+        "listing",
+        &[("STUB_ON", "--test lsp"), ("STUB_DO", &new_exe)],
+        0,
+    );
+    fx.set_exe("lsp", "stub lsp v1\n");
+    // (Fable code review r1 P2-1) A phase changes a context field outside
+    // both walked roots: only the record-time re-compare of the ctx sees it.
+    // Proof: the ctx compare dropped from pass_recheck -> a record (red).
+    let user = fx.root.join("home/.al-sem/config.json");
+    let write_user = format!(
+        "mkdir -p '{0}' && echo '{{}}' > '{1}'",
+        user.parent().unwrap().display(),
+        user.display()
+    );
+    let r = unchanged(
+        "user config",
+        &[("STUB_ON", "--test lsp"), ("STUB_DO", &write_user)],
+        0,
+    );
+    assert!(
+        r.text
+            .contains("cdo-gate: no pass record: the context changed: al-sem-config "),
+        "{}",
+        r.text
+    );
+    std::fs::remove_file(&user).unwrap();
+    // (Fable code review r1 P2-2) A phase leaves an ignored file in the
+    // checkout: only pass_recheck's clean check sees it (TLS-87's looks at
+    // tracked files). Proof: that check dropped from pass_recheck -> a
+    // record (red).
+    let scratch = fx.repo().join("left.log");
+    let leave = format!("echo x > '{}'", scratch.display());
+    let r = unchanged(
+        "file left in the checkout",
+        &[("STUB_ON", "--test lsp"), ("STUB_DO", &leave)],
+        0,
+    );
+    assert!(
+        r.text
+            .contains("cdo-gate: no pass record: the checkout is not clean"),
+        "{}",
+        r.text
+    );
+    std::fs::remove_file(&scratch).unwrap();
+    // The ctime walk: a workspace file edited and restored with its mtime.
+    let x = fx.cdo().join("Cloud/x.al");
+    let restore = format!(
+        "cp -p '{0}' '{0}.bak'; echo y >> '{0}'; cp -p '{0}.bak' '{0}'; rm '{0}.bak'",
+        x.display()
+    );
+    let r = unchanged(
+        "cp -p",
+        &[("STUB_ON", "--test lsp"), ("STUB_DO", &restore)],
+        0,
+    );
+    assert!(r.text.contains("ctime walk: "), "{}", r.text);
+    // Untouched: recorded (the other half).
+    let before = fx.records();
+    let r = fx.gate(&[], &[]).ok();
+    assert_ne!(fx.records(), before, "an untouched run records: {}", r.text);
+    // The tick: the probe's ctime is later than the stamp's before any phase.
+    let probe = r.logs().join("pass/probe");
+    let stamp = r.logs().join("pass/stamp");
+    let newer = std::process::Command::new("find")
+        .arg(&probe)
+        .arg("-cnewer")
+        .arg(&stamp)
+        .output()
+        .unwrap();
+    assert!(
+        !newer.stdout.is_empty(),
+        "the probe is not newer than the stamp"
+    );
+    // The file system types differ (a stub `stat -f`): no record.
+    unchanged("file systems", &[("STUB_FS", "xfs")], 0);
+    // A folder the walk cannot read (made before the run): no record. Root
+    // reads every folder, so the case needs another user.
+    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+    if String::from_utf8_lossy(&uid.stdout).trim() != "0" {
+        let sealed = fx.grammar().join("sealed");
+        std::fs::create_dir_all(&sealed).unwrap();
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = unchanged("find error", &[], 0);
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r.text.contains("ctime walk: find failed"), "{}", r.text);
+        std::fs::remove_dir(&sealed).unwrap();
+    }
+    // A failing run and a VOID run: no record.
+    unchanged("failing", &[("STUB_FAIL", "--test lsp")], 1);
+    let sleep_log = fx.root.join("sleep.jsonl");
+    let sl = sleep_log.to_str().unwrap();
+    unchanged(
+        "VOID",
+        &[
+            ("STUB_FAIL", "--test lsp"),
+            ("STUB_SLEEP_LINE", "1"),
+            ("CDO_SLEEP_LOG", sl),
+        ],
+        66,
+    );
+    // A cut record never counts: lib_cdo runs, the rest skip.
+    let rec = fx.record_of("lib_cdo");
+    let text = std::fs::read_to_string(&rec).unwrap();
+    std::fs::write(&rec, text.trim_end().strip_suffix("end").unwrap()).unwrap();
+    let r = fx.skip(&[]);
+    assert_eq!(
+        r.skipped(),
+        of(&[
+            "program_resolve_harness",
+            "lsp",
+            "l4_summary_differential",
+            "output_cdo",
+            "output_cdo_impact"
+        ]),
+        "{}",
+        r.text
+    );
+    // A record whose real run is 31 days old: runs.
+    let rec = fx.record_of("lsp");
+    let text = std::fs::read_to_string(&rec).unwrap();
+    let old = std::process::Command::new("date")
+        .args(["-u", "-d", "31 days ago", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .unwrap();
+    let old = String::from_utf8_lossy(&old.stdout).trim().to_string();
+    let first = text.lines().next().unwrap();
+    let rest = first.split_once(' ').unwrap().1;
+    std::fs::write(&rec, text.replacen(first, &format!("time={old} {rest}"), 1)).unwrap();
+    let r = fx.skip(&[]);
+    assert!(!r.skipped().contains(&"lsp".to_string()), "{}", r.text);
+    // The TLS-87 pre-submit record alone never skips.
+    assert!(
+        std::fs::read_dir(fx.root.join("presubmit"))
+            .unwrap()
+            .count()
+            > 0,
+        "precondition: a pre-submit record"
+    );
+    std::fs::remove_dir_all(fx.pass()).unwrap();
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    assert_eq!(r.why("lsp").as_deref(), Some("no record"), "{}", r.text);
+}
+
+/// Section 10: after phases were skipped, a later phase (only lib_cdo runs:
+/// its executable changed) edits a tracked file, commits to the grammar, or
+/// changes the listing: the run FAILS with `inputs moved`, and `--summary=`
+/// replays the FAIL.
+///
+/// Planned proofs: the recheck dropped (no `inputs-moved`) -> the runs pass
+/// (red); `summarize` not reading `inputs-moved` -> the runs and the replay
+/// pass (red).
+#[test]
+fn end_revalidation_fails_a_moved_run() {
+    // A fixture per case: each change stays.
+    for what in [
+        "a tracked file",
+        "the grammar commit",
+        "the listing",
+        "the context",
+        "a file left in the checkout",
+    ] {
+        let fx = Fx::new();
+        fx.record();
+        fx.set_exe("lib", "stub lib v2\n");
+        let act = match what {
+            "a tracked file" => format!("echo z >> '{}'", fx.repo().join("src/x.rs").display()),
+            "the grammar commit" => format!(
+                "echo v8 > '{0}/grammar.js'; git -C '{0}' -c user.name=t -c user.email=t@t commit -qam v8",
+                fx.grammar().display()
+            ),
+            "the listing" => format!(
+                "echo '# v3' >> '{}'",
+                fx.root.join("stub/exe/alsem").display()
+            ),
+            // Fable code review r1 P2-1: outside both walked roots.
+            "the context" => format!(
+                "mkdir -p '{0}' && echo '{{}}' > '{0}/config.json'",
+                fx.root.join("home/.al-sem").display()
+            ),
+            // P2-2: an ignored file, which TLS-87's tracked-file check misses.
+            _ => format!("echo x > '{}'", fx.repo().join("left.log").display()),
+        };
+        let r = fx.gate(
+            &["--skip-proven"],
+            &[("STUB_ON", "--exact"), ("STUB_DO", &act)],
+        );
+        assert_eq!(r.code, Some(1), "{what}: {}", r.text);
+        assert_eq!(
+            r.skipped().len(),
+            5,
+            "{what}: precondition, five skipped: {}",
+            r.text
+        );
+        let line = "cdo-gate:   inputs moved during the run after phases were skipped as proven: ";
+        assert!(r.text.contains(line), "{what}: {}", r.text);
+        let replay = crate::clean_env::command("bash")
+            .arg(fx.repo().join("scripts/cdo-gate"))
+            .arg(format!("--summary={}", r.logs().display()))
+            .output()
+            .unwrap();
+        let replayed = String::from_utf8_lossy(&replay.stdout);
+        assert_eq!(replay.status.code(), Some(1), "{what}: {replayed}");
+        assert!(replayed.contains(line), "{what}: {replayed}");
+    }
+}
+
+/// Section 10: the command is keyed at the phase's start, after
+/// `plan_layout`: in the parallel layout with memory for 2 lib threads,
+/// lib_cdo does not use a 4-thread record (the lane-2 phases' `nice` is not
+/// in their command, so they still skip); and `output_cdo`'s command is the
+/// same under `--only output` and the full gate (a subset's record serves a
+/// full run), whose impact phase then gets the IR warm-up.
+///
+/// Planned proofs: ` threads=` not added to lib_cdo's command -> lib_cdo
+/// skips (red); the layout line added to every command -> the lane-2 phases
+/// run, and the subset's record does not serve output_cdo (red); no warm-up
+/// -> no `alsem analyze` call (red).
+#[test]
+fn command_is_keyed_at_its_phase() {
+    let fx = Fx::new();
+    fx.record();
+    let mem = fx.root.join("mem");
+    write(&mem.join("meminfo"), "MemAvailable: 30720000 kB\n");
+    write(&mem.join("memory.max"), "max\n");
+    let r = fx.skip(&[
+        ("CDO_GATE_LAYOUT", "parallel"),
+        ("CDO_GATE_MEMINFO", mem.join("meminfo").to_str().unwrap()),
+        ("CDO_GATE_CGROUP", mem.to_str().unwrap()),
+        ("CDO_GATE_LANE2_CPUS", "0"),
+    ]);
+    assert!(
+        r.text.contains("lib_cdo at 2 thread(s)"),
+        "precondition, the layout: {}",
+        r.text
+    );
+    assert_eq!(
+        r.skipped(),
+        of(&[
+            "program_resolve_harness",
+            "lsp",
+            "l4_summary_differential",
+            "output_cdo",
+            "output_cdo_impact"
+        ]),
+        "{}",
+        r.text
+    );
+    assert_eq!(
+        r.why("lib_cdo").as_deref(),
+        Some("context or command differs"),
+        "{}",
+        r.text
+    );
+    // A subset's record (a pass folder of its own) serves the full gate.
+    let fresh = fx.root.join("pass-subset");
+    let fp = fresh.to_str().unwrap();
+    let r = fx.gate(&["--only", "output"], &[("CDO_PASS_DIR", fp)]).ok();
+    assert!(r.text.contains(": 1 phase(s)"), "{}", r.text);
+    fx.reset_calls();
+    let r = fx.skip(&[("CDO_PASS_DIR", fp)]);
+    assert_eq!(r.skipped(), of(&["output_cdo"]), "{}", r.text);
+    let calls = fx.calls();
+    let warm = calls
+        .lines()
+        .position(|l| l.starts_with("alsem analyze "))
+        .unwrap_or_else(|| panic!("no warm-up: {calls}"));
+    let impact = calls
+        .lines()
+        .position(|l| l.contains("--test cli output_cdo::cdo_impact"))
+        .unwrap_or_else(|| panic!("no impact call: {calls}"));
+    assert!(warm < impact, "{calls}");
+    assert!(
+        calls
+            .lines()
+            .nth(warm)
+            .unwrap()
+            .ends_with(&format!(" IR={}", r.logs().join("ir").display())),
+        "{calls}"
+    );
+}
+
+/// Section 10: `--only --skip-proven` exits 2; the output phases get the run's
+/// own IR folder, empty at the start (`output_cdo` sees 0 entries, impact
+/// sees what it left), deleted at the end and after a TERM; lib_cdo's second
+/// run skips `cdo_gate_coverage_tests`.
+///
+/// Planned proofs: the `--only` refusal dropped -> exit 0 (red); the shared
+/// folder (no `ALSEM_IR_CACHE_DIR`) -> no `IR <logs>/ir 0` call (red); the
+/// `rm` dropped from `gate_exit` -> the folder is left (red); the `--skip
+/// cdo_gate_coverage_tests` dropped -> red.
+#[test]
+fn flags_ir_folder_and_lib_filter() {
+    let fx = Fx::new();
+    let r = fx.gate(&["--only", "harness", "--skip-proven"], &[]);
+    assert_eq!(r.code, Some(2), "{}", r.text);
+    assert!(
+        r.text.contains("--skip-proven does not go with --only"),
+        "{}",
+        r.text
+    );
+    let r = fx.gate(&[], &[]).ok();
+    let ir = r.logs().join("ir");
+    let calls = fx.calls();
+    let irs: Vec<&str> = calls.lines().filter(|l| l.starts_with("IR ")).collect();
+    assert_eq!(
+        irs,
+        [
+            format!("IR {} 0", ir.display()),
+            format!("IR {} 1", ir.display())
+        ],
+        "{calls}"
+    );
+    assert!(!ir.exists(), "the IR folder outlived the run");
+    assert!(
+        calls.lines().any(|l| l.contains("-p al-sem --lib cdo -- ")
+            && l.contains(" --skip cdo_gate_coverage_tests ")),
+        "{calls}"
+    );
+    // A TERM during output_cdo: the folder goes too.
+    let mut cmd = crate::clean_env::command("bash");
+    let started = fx.root.join("started");
+    let wait = format!("touch '{}'; sleep 60", started.display());
+    cmd.current_dir(fx.repo())
+        .arg(fx.repo().join("scripts/cdo-gate"))
+        .arg("--no-speed")
+        .arg(fx.cdo().join("Cloud"))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                fx.root.join("stub/bin").display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("HOME", fx.root.join("home"))
+        .env("CARGO_HOME", fx.root.join("cargo-home"))
+        .env("TREE_SITTER_AL_PATH", fx.grammar())
+        .env("CDO_PASS_DIR", fx.pass())
+        .env("CDO_PRESUBMIT_DIR", fx.root.join("presubmit"))
+        .env("CDO_SLOT_DIR", fx.root.join("slot"))
+        .env("CDO_SLOT_MEM_MIN_GB", "0")
+        .env("STUB_FX", &fx.root)
+        .env("STUB_ON", "output_cdo:: --")
+        .env("STUB_DO", &wait)
+        .stdout(std::process::Stdio::piped());
+    let child = cmd.spawn().unwrap();
+    let t0 = std::time::Instant::now();
+    while !started.exists() {
+        assert!(t0.elapsed().as_secs() < 120, "output_cdo never started");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // SAFETY: TERM to the gate this test started, by its PID.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let logs = text
+        .lines()
+        .find_map(|l| l.strip_prefix("cdo-gate: logs in "))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        !Path::new(logs).join("ir").exists(),
+        "the IR folder outlived a TERM: {text}"
+    );
+}
+
+/// Section 10 "map complete": every script a keyed script of section 2's
+/// table runs or sources is a row of the table (`cdo-gate --pass-table`), and
+/// cdo-gate runs no `nextest` (else `.config/` stops being inert). The two
+/// checks are first shown to catch a planted case.
+///
+/// Planned proofs: a row removed from `pass_scripts_all` (awake-clock, which
+/// cdo-slot sources) -> red; `nextest_in` always false -> the planted case
+/// passes (red).
+#[test]
+fn script_map_is_complete() {
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let out = crate::clean_env::command("bash")
+        .arg(scripts.join("cdo-gate"))
+        .arg("--pass-table")
+        .output()
+        .unwrap();
+    let table = String::from_utf8_lossy(&out.stdout).into_owned();
+    let rows: Vec<(String, String)> = table
+        .lines()
+        .map(|l| {
+            let (s, p) = l.split_once(' ').unwrap();
+            (s.trim_start_matches("scripts/").to_string(), p.to_string())
+        })
+        .collect();
+    assert!(!rows.is_empty(), "no table: {table}");
+    let names: Vec<String> = std::fs::read_dir(&scripts)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    // The scripts `text` runs or sources: `<...)>/<name>` or `scripts/<name>`
+    // in a line that is not a comment.
+    let runs = |text: &str| -> Vec<String> {
+        let mut out = vec![];
+        for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            for n in &names {
+                for pre in [")/", "scripts/"] {
+                    let pat = format!("{pre}{n}");
+                    if let Some(i) = line.find(&pat) {
+                        let next = line[i + pat.len()..].chars().next();
+                        if !next.is_some_and(|c| c.is_alphanumeric() || "._-".contains(c)) {
+                            out.push(n.clone());
+                        }
+                    }
+                }
+            }
+        }
+        out
+    };
+    // A run of nextest (which reads .config/nextest.toml), not a path naming
+    // the file (product_paths' case list does).
+    let nextest_in = |text: &str| {
+        text.lines().any(|l| {
+            !l.trim_start().starts_with('#')
+                && (l.contains("cargo nextest") || l.contains("cargo-nextest"))
+        })
+    };
+    assert_eq!(
+        runs("x=\"$(dirname \"$0\")/ci-steps\" # run"),
+        ["ci-steps"],
+        "the planted call"
+    );
+    assert!(nextest_in("cargo nextest run"), "the planted nextest");
+    let listed = |n: &str| rows.iter().any(|(s, _)| s == n);
+    for (s, phases) in &rows {
+        if phases == "none" {
+            continue;
+        }
+        let text = std::fs::read_to_string(scripts.join(s)).unwrap();
+        for n in runs(&text) {
+            assert!(
+                listed(&n),
+                "scripts/{s} runs scripts/{n}, which section 2's table (cdo-gate's pass_scripts_*) does not list"
+            );
+        }
+    }
+    let gate = std::fs::read_to_string(scripts.join("cdo-gate")).unwrap();
+    assert!(
+        !nextest_in(&gate),
+        "cdo-gate runs nextest: .config/ is no longer inert (pass_in)"
+    );
+    // A floor on the table's size, after the per-script check (review r3,
+    // Fable P3-1): a missing row must fail there, by name, not here.
+    assert!(rows.len() >= 8, "{table}");
+}
+
+/// Section 4's guard: every environment name the Rust sources read by a
+/// literal (`var(` or `var_os(` with a quoted all-caps name) is refused, keyed or on the
+/// allow list below, each with its reason. It cannot see a name built at run
+/// time or read through an `env::vars()` loop (host risk, section 8).
+///
+/// Planned proof: the `L4_` prefix dropped from `pass_refused_re` ->
+/// `L4_CANONICAL_DUMP` is unclassified (red).
+#[test]
+fn env_names_are_classified() {
+    const ALLOWED: &[(&str, &str)] = &[
+        ("PATH", "the host's tools (host risk)"),
+        ("HOME", "the per-user config is keyed by content"),
+        ("BASH_ENV", "a test that clears it for its children"),
+        ("CDO_WS", "cdo-gate sets it (the workspace is keyed)"),
+        ("ENFORCE_CDO_WS", "cdo-gate sets it"),
+        ("GIT_DIR", "cdo-gate unsets git's repository variables"),
+        ("TREE_SITTER_AL_PATH", "the grammar clone is keyed"),
+        ("PACK_BENCH_WS", "a bench, in no phase"),
+        (
+            "UPDATE_EXPECTED",
+            "a snippet in a string literal (tests/cli/regen_atomic_writes.rs), never read",
+        ),
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut names = std::collections::BTreeSet::new();
+    let mut stack: Vec<PathBuf> = ["src", "crates", "tests", "benches"]
+        .iter()
+        .map(|d| root.join(d))
+        .collect();
+    while let Some(p) = stack.pop() {
+        if p.is_dir() {
+            if p.file_name().is_some_and(|n| n == "target") {
+                continue;
+            }
+            for e in std::fs::read_dir(&p).unwrap() {
+                stack.push(e.unwrap().path());
+            }
+        } else if p.extension().is_some_and(|e| e == "rs") {
+            let text = std::fs::read_to_string(&p).unwrap_or_default();
+            for pre in ["var(\"", "var_os(\""] {
+                for (i, _) in text.match_indices(pre) {
+                    let rest = &text[i + pre.len()..];
+                    let Some(end) = rest.find('"') else { continue };
+                    let name = &rest[..end];
+                    if rest[end..].starts_with("\")")
+                        && name.len() >= 3
+                        && name
+                            .chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                    {
+                        names.insert(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    assert!(names.contains("ALSEM_IR_CACHE"), "the scan found {names:?}");
+    let out = crate::clean_env::command("bash")
+        .arg(root.join("scripts/cdo-gate"))
+        .arg("--env-class")
+        .args(&names)
+        .arg("L4_PLANTED")
+        .output()
+        .unwrap();
+    let classes = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(classes.contains("L4_PLANTED refused\n"), "{classes}");
+    let other: Vec<&str> = classes
+        .lines()
+        .filter_map(|l| l.strip_suffix(" other"))
+        .collect();
+    let unclassified: Vec<&&str> = other
+        .iter()
+        .filter(|n| !ALLOWED.iter().any(|(a, _)| a == *n))
+        .collect();
+    assert!(
+        unclassified.is_empty(),
+        "read by the Rust sources, neither refused nor keyed by cdo-gate --skip-proven, nor \
+         allowed here: {unclassified:?}"
+    );
+    for (a, _) in ALLOWED {
+        assert!(names.contains(*a), "a stale allow-list entry: {a}");
+    }
+}
+
+/// Section 9: only scripts/land passes `--skip-proven` (cdo-gate defines it).
+///
+/// Planned proof: `--skip-proven` added to a ci-steps line -> red.
+#[test]
+fn only_land_passes_skip_proven() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = crate::git::run(root, &["ls-files", "scripts", ".github"]);
+    let files = String::from_utf8(out.stdout).unwrap();
+    let with: Vec<&str> = files
+        .lines()
+        .filter(|f| {
+            std::fs::read_to_string(root.join(f)).is_ok_and(|t| t.contains("--skip-proven"))
+        })
+        .collect();
+    // gate-inert only names the flag in its verdict line.
+    assert_eq!(
+        with,
+        ["scripts/cdo-gate", "scripts/gate-inert", "scripts/land"]
+    );
+}
