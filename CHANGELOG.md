@@ -739,20 +739,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `a_cone_gap_seeds_its_row_for_its_callers`.
   - `snapshot::builtin_site_tests::a_site_with_any_builtin_edge_is_builtin` and
     `literal_reach_reads_the_tree_unknown_code_sites`.
-- **Measured.** CDO (`analyze --scope all`, d50/d8/d9), master (29ac2461d) against this change's
-  head: d50 2 -> 0, d8 10 and d9 39 identical (the findings byte-identical). The two d50 findings
-  that go (`LogAutoSendFailure`, `RunDocHandleIsolated`) rested only on "unknown code behind
-  LicenseManagement.GetHasAccessToDOInCompany". d50 split three ways: dependency code falsely
-  read as unknown, removed: 2; calls into code nobody read (no body, incomplete parse), added:
-  0; sites with an unknown alternative beside a known one, added: 0. So the license check's cone
-  reaches no unknown code. The two d50 fingerprints removed: `bccc8819d5fd9bcd`,
-  `85115f8aa7644239`; none added. d50's checked runs ruled "no write pending": 4 -> 6.
-  `alsem fingerprint` and `prove throws-error` on both routines: byte-identical (neither
-  answer turns on unknown code). Measured on the round 4 head, before the final round: the
-  trap search's union with its typed-edge test and the workspace pass's index do not touch
-  d50's findings, but reading every `#if` alternative (ENG-473) and the guard can add d50
-  findings or unknown-code labels (a non-last alternative running unknown code; a `Maybe` method
-  call, in either half, before a checked run); to be re-measured on the final head.
+- **Measured.** CDO (`bc3ccb18`), release-fast, master `36f9dfe7e` against this change's head
+  `61e0a4faa`, `alsem analyze` at `--scope all` and `--scope primary`:
+  - d50 (opt-in): 2 -> 0 findings at both scopes. Its 6 checked runs: master 2 findings and 4
+    "no write pending", the head 6 "no write pending". The two that move to safe are
+    `LogAutoSendFailure` (fingerprint `bccc8819d5fd9bcd`) and `RunDocHandleIsolated`
+    (`85115f8aa7644239`), both resting only on "unknown code behind
+    LicenseManagement.GetHasAccessToDOInCompany": master's label came from every dependency
+    call site counting as unknown code; the license check's cone (into Continia Core, Continia
+    System Application and Microsoft's System Application) reaches no unknown code by the whole
+    rule.
+  - d50 split by cause: dependency code falsely read as unknown, removed: 2 (the two above);
+    calls into code nobody read (no body, incomplete parse), added: 0; dependency `Maybe`
+    method calls (the guard), added: 0; workspace cone gaps, added: 0. Of the false alarms this
+    change removes, none comes back.
+  - Fingerprints: the two above removed, none added.
+  - d8 (opt-in): 10 = 10, and the default detector set (d9 39 included): every finding and
+    every detector's stats byte-identical to master, at both scopes.
 
 ### Fixed (TLS-234: the lint checks the shipped build too)
 
