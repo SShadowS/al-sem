@@ -171,6 +171,11 @@ scripts/sweep-builds           # Delete build output unused for 7 days (main + a
                                # needs cargo-sweep: in the kraken image since TLS-85, elsewhere
                                # `cargo install cargo-sweep`). Run after an issue, before a release,
                                # or when `df -h /u` is low: U: has filled up three times
+scripts/prune-worktrees [--apply]  # Remove worktrees whose coord task is accepted or dropped, whose branch
+                               # is merged into origin/master, clean, with no live process inside (TLS-229;
+                               # never the main checkout, the land gate worktree or /work/bench). A dry run
+                               # with sizes unless --apply. `scripts/land --push` runs its --reclaim-targets
+                               # mode after the push: it deletes the landed branches' worktree target/
 ```
 
 `[profile.dev]` keeps only line-table debug info (dependencies none), which cut the dev/test

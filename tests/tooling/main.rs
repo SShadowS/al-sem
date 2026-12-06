@@ -35,6 +35,8 @@ mod ir_cache_report_check;
 mod land_script;
 mod nextest_groups;
 mod perf_probe;
+#[cfg(target_os = "linux")]
+mod prune_worktrees;
 #[cfg(unix)]
 mod sleep_log_isolation;
 mod suspend_log;
