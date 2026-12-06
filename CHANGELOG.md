@@ -32,6 +32,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them. Proof: with a runner-like `rustup` first on PATH (no Windows target), red before, green
   after.
 
+### Fixed (TLS-248: the slot guard let a build through a timing when its program was a variable)
+
+- **What happened.** At 13:47Z on 12-06 a lane ran `cargo test` for ~3 min inside TLS-233's
+  timed hold. Its line was `E="env ... timeout 1200"; ($E cargo test ...)`. `cdo-slot-guard`
+  took each command's first word as its program, so `$E` read as an unknown program and the
+  build passed. The timing was unscored, so no result was harmed.
+- **Repro (before the fix), the parser in timed mode:** 7 of 12 shapes passed.
+  - Passed: that line, `$E cargo test`, `"$CARGO" build`, `${CARGO} build`,
+    `$(which cargo) test`, `cargo $SUB`, `C=cargo; $C test`.
+  - Already refused: `(cargo test)`, `env X=1 cargo test`, `timeout 9 cargo test`,
+    `nice cargo build`, a `$HOME/.../cargo` path.
+- **Fix.** Each command is read several ways, and it is guarded if any reading is:
+  - as written;
+  - with every word made only of expansions dropped, since one may expand to nothing
+    (`timeout $(true) 9 cargo test`). `$S/probe.py` is kept: its literal text never vanishes;
+  - once per value the line gives a variable anywhere (`E="..."; $E cargo test`), `declare`,
+    `local` and `export` included.
+
+  An assignment may not run (`false && A=echo`, `(A=echo)`) or may be overwritten, so a value
+  only ever adds a refusal, never an allowance. Review r1 (sol, Fable) broke the first version,
+  which took the last value as the truth.
+- **A command name the guard cannot read** (a program, script or cargo subcommand: `"$CARGO"
+  build`, `$(echo /usr/bin/cargo) build`, `bash $S`, `cargo $SUB`) is read past: `$E cargo
+  test` is `cargo test`.
+  - If nothing guarded is found, a timing refuses it anyway (fail closed), with the reason "a
+    command name in it is a variable or command substitution the guard cannot read". The reason
+    now also passes through `bash -c`, `eval`, `watch` and `env -S`.
+  - An untimed hold refuses it when the line names the CDO workspace, since an aldump or alsem
+    run takes no slot itself. A `bash -c` / `eval` string is read with its outer line for this,
+    so `CMD="alsem ... <CDO>"; bash -c "$CMD"` counts. Builds still pass beside an untimed hold.
+  - A `/` inside the expansion counts as unreadable, nested braces included
+    (`${C:-${H}/cargo}`). `$HOME/x/cargo` keeps its readable name.
+  - `command` and `exec` are read past their options (`command -p "$C" test`, `exec -a x "$C"
+    test`), clustered ones included (`exec -la x "$C" test`, `exec -adata "$C" test`). `command -v`
+    / `-V` only print, and an invalid option makes bash refuse: neither runs anything. `setsid` and
+    `sudo` are read as wrappers (`setsid -f cargo test`); they used to be skipped as one word.
+    Every wrapper's option clusters are read like getopts (`sudo -nu root cargo test`). A wrapper
+    mode that runs nothing (`sudo -l cargo test`) is refused during a timing: fail closed. `nohup`
+    is a wrapper too (`nohup -- cargo test`), `env -S` reads the words after its value and its
+    attached or clustered forms (`env -S cargo test`, `env -iS'cargo test'`), and `taskset -ac
+    0-3` / `-c0-3` count as a CPU list.
+  - Wrapper and option forms that hid the command, older than this change, found by sol's sweep
+    of every wrapper (r9, r10): `rustup [-v|+tc] run [--install] <tc> [--]`, `env -a`/`--argv0`
+    and a lone `env -`, `stdbuf --output`, `chrt -T/-P/-D`, `watch -q`, `eval --`, `builtin --`,
+    `coproc`, zsh `noglob`/`nocorrect`, `source`/`.` of a gate script, `bash --rcfile <gate>`,
+    and `python3 --check-hash-based-pycs <value> <gate>`.
+  - The lexer reads `$((...))` as part of a word. Its parentheses used to end the command, so
+    `tail -n +$((n+1)) "$LOG"` would now have been refused during a timing. A `$(...)` inside it
+    still counts. `$((` is arithmetic only when its two parentheses close together: `$((cargo
+    test) | wc -l)` is a command substitution, quoted or not.
+- **Not in scope, filed as TLS-251:** shell steps the guard does not model, none of them about a
+  variable command name. They are a shell reading stdin (`... | bash`, a heredoc into `bash`),
+  brace expansion, cargo aliases, `xargs cargo`, a CDO path built from parts, `trap`, zsh
+  `repeat`, `BASH_ENV`, and a build started from `python3 -c` code.
+- **What a timing now refuses on purpose:** `E=git; $E status`, `"$PY" x.py`, `$EDITOR f`. To run
+  one, write the program's name.
+- **What still passes a timing:** plain program words (`jq`, `git log`, `grep`, `kraken coord`,
+  `cat $LOG`, `python3 "$SCRATCH/probe.py"`, `cdo-slot status`) and a timed run's own driver
+  (`cdo-slot run ... --timed -- python3 ...`). `cdo-speed` is a guarded gate, as before.
+- **Tests.** Rows in `cdo_slot_guard_refuses_other_sessions_while_held`:
+  - guarded: the 12-06 line, the expansion shapes and the reviewers' bypasses, four of them gates
+    or CDO runs that are refused untimed too;
+  - free: the read-only commands and drivers;
+  - plus an assertion on the reason text.
+
+  The parser was checked on 127 shapes in both modes, all as intended. Discrimination proofs, one
+  per guard, each failing the test when broken: every assignment value, the dropped-expansion
+  reading, literal text keeping a word, the unreadable-name refusal timed and its CDO case
+  untimed, arithmetic as one word and its adjacency test, the `command`/`exec` options, the wrapper
+  cluster walk, `env -S` attached, setsid/sudo/nohup as wrappers, rustup's global options,
+  `source` and its `--`, `eval --`, `builtin --`, `bash --rcfile`, python's
+  `--check-hash-based-pycs`, `env -`, and taskset's list in a cluster. The arithmetic proof first
+  came back green: its only row read free either way, so the row `echo $(( $(wc -l < f) + 1 ))`
+  was added.
+
 ### Added (TLS-240: CI lints the Windows- and macOS-only code it ships)
 
 - **What was missing.** CI ran clippy on Linux only, while build-and-deploy.yml ships Windows
