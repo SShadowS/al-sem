@@ -174,6 +174,10 @@ COMPUTED_READS = {
     "build-entry": "clear_rewrite_switches: with `compgen -e` every REGEN_* and REMINT_* name "
                    "(gate settings: GATE_ENV_PREFIXES), only to unset it",
     "disc-proof.py": "only drops REGEN_* and REMINT_* from its cargo test's environment (TLS-199)",
+    "cdo-gate": "TLS-232's pass records: with `compgen -e` the names matching pass_refused_re "
+                "(engine switches and seams, build overrides), only to write no record and skip "
+                "nothing; with `${!v}` the values of pass_keyed_env, LC_* and CLICOLOR*, only "
+                "into the record's key. Neither changes what a phase runs",
 }
 
 N = r"([A-Z][A-Z0-9_]*)"

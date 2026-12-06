@@ -17,12 +17,19 @@ fn nextest_config_selects_the_tooling_groups() {
         format!(
             "filter = 'binary({bin}) & test(/^gate_scripts::/) & !test(/^gate_scripts::speed_/)'\ntest-group = 'gate-scripts'\n"
         ),
+        // TLS-232: two skip_proven tests at a time.
+        format!("filter = 'binary({bin}) & test(/^skip_proven::/)'\ntest-group = 'skip-proven'\n"),
+        "skip-proven = { max-threads = 2 }\n".to_string(),
     ] {
         assert!(toml.contains(&want), ".config/nextest.toml lost:\n{want}");
     }
     // The names the filters select exist in this binary.
     let main = std::fs::read_to_string(format!("{root}/tests/{bin}/main.rs")).unwrap();
-    assert!(main.contains("\nmod cdo_slot;\n") && main.contains("\nmod gate_scripts;\n"));
+    assert!(
+        main.contains("\nmod cdo_slot;\n")
+            && main.contains("\nmod gate_scripts;\n")
+            && main.contains("\nmod skip_proven;\n")
+    );
     let slot = std::fs::read_to_string(format!("{root}/tests/{bin}/cdo_slot.rs")).unwrap();
     assert!(slot.contains("fn cdo_slot_gate_entry_waits_one_deadline_in_all()"));
 }

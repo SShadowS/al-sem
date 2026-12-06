@@ -38,5 +38,7 @@ mod perf_probe;
 #[cfg(target_os = "linux")]
 mod prune_worktrees;
 #[cfg(unix)]
+mod skip_proven;
+#[cfg(unix)]
 mod sleep_log_isolation;
 mod suspend_log;

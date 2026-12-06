@@ -928,6 +928,9 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
         // TLS-87: a stubbed pass must never record a pre-submit pass for the
         // real tree (it would on a clean checkout).
         .env("CDO_PRESUBMIT_DIR", target.path().join("presubmit"))
+        // TLS-232: nor a pass record (its ALSEM_IR_CACHE below already makes
+        // the run write none; this keeps the real folder out of reach anyway).
+        .env("CDO_PASS_DIR", target.path().join("pass"))
         // The `.cargo/config.toml` `[env]` default a real cargo gives each test;
         // the stub cargo does not apply it (TLS-115: no longer inherited).
         .env("ALSEM_IR_CACHE", "off")

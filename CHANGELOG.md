@@ -81,6 +81,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   source (`cargo install --locked` samply, cargo-sweep); if either needs cmake, that layer fails
   loudly at the image build, so build it outside a landing window.
 
+### Added (TLS-232: cdo-gate skips a CDO phase already proven on identical inputs)
+
+- **What.** `scripts/cdo-gate --skip-proven` skips a test phase when a pass record shows
+  that the same phase passed before with the same hashed executables, the same repo
+  inputs and the same context. Only `scripts/land` passes the flag; `land --full-cdo`
+  leaves it out. Design: `/work/.al-sem/tools-notes/tls232/design.md` (r7).
+- **Records.** A passing gate on a clean, committed checkout writes one record per
+  phase under `<git common dir>/cdo-pass/bins/<phase>/<sha256>` (`CDO_PASS_DIR`
+  overrides it). The key covers: every executable the phase runs (`cargo test --profile
+  cdo --no-run --message-format=json`, path and sha256, every artifact fresh); the
+  tracked tree, with inert paths kept by name only (docs, top-level Markdown, `.claude`,
+  `.kraken`, `.github`, `.agent`, `.config`, `tests/tooling`, and the scripts the phase
+  does not run); the grammar clone, rustc, cc, cargo configs, the per-user config, the
+  CDO workspace (HEAD, clean, every `.app` hashed), a set of environment values, and the
+  phase's command. A record lasts 30 days. A record written from a skip keeps the time
+  of the real run it rests on (`chain=N`).
+- **No record and no skip** when the environment sets an engine switch, an engine test
+  seam or a build override (`ALSEM_*`, `L4_*`, `RUSTFLAGS`, ...), when the grammar clone
+  or the workspace is not clean or holds a symlink that leaves it, when the file
+  system types differ, when `CDO_WS` is not its canonical path (the phases get the path
+  as given), or when the checkout, the grammar clone or the workspace has a tracked file
+  `git status` does not compare (assume-unchanged or skip-worktree, `git ls-files -v`)
+  or a submodule (no check looks inside one; none of the three has one today).
+  In the workspace's `.alpackages` folders only ignored `.app` files count as clean
+  (their hashes are keyed); a changed tracked file or any other file there does not.
+  Python bytecode (`__pycache__/`) counts as clean in the checkout
+  and in the grammar clone: it is no input, and both always hold some. The checkout
+  also ignores the harness's own `tests/goldens/semantic-edges/cdo-deanon-map.json`.
+  A run records nothing when its inputs moved during the run (a
+  recheck of the tree, the listing and the context, and a ctime walk of the workspace
+  and the grammar). A run that skipped and whose inputs then moved FAILS (`inputs
+  moved`).
+- **Also.** The output phases get the run's own IR cache folder (`<logs>/ir`, deleted at
+  the end); when `output_cdo` was skipped, the impact phase first fills it with one
+  `alsem analyze`. `lib_cdo` skips `cdo_gate_coverage_tests` (a task-gate test that
+  reads no CDO data). The summary lists the skipped phases, why each other phase ran,
+  and `skipped as proven: ...` in the PASS line; land copies them to its output, its
+  verdict and its PASS line. `scripts/gate-inert` checks that no keyed code reads an
+  inert path.
+- **build-entry and cargo configs.** `scripts/build-entry` (sourced for TLS-199's
+  `clear_rewrite_switches`) is keyed for every phase. The cargo configs are keyed above
+  the checkout's physical folder too (`cargo-config-phys`), since cargo reads those when
+  the checkout is reached through a symlink. `.config/nextest.toml` stays inert:
+  every CDO phase runs plain `cargo test`, and build-entry's refusal of a bad config
+  exits before any skip or record. gate-inert exempts those build-entry lines and says why.
+- **Accepted risks (owner, 2026-12-04; design section 8).** Host: the container image
+  (packages, libraries, git, python, bash), tools on `PATH` other than rustc's commit
+  and cc's version, git's global and system config content, `/proc`, `/sys`, cgroup
+  limits, environment names no list holds or built at run time, and a flaky phase are
+  not keyed. Repo: a CDO test that reaches an inert file through a path not written as
+  a literal (gate-inert sees only literals). If one of these changes, a skipped phase
+  can PASS where a fresh run would fail; `land --full-cdo` runs everything. A record
+  serves only the checkout folder it was written in (executable paths are keyed).
+- Tests: `tests/tooling/skip_proven.rs` (new, 12 tests, in their own nextest group
+  `skip-proven` at two threads: ~225 s in all, 124 s wall at `-j 2`),
+  `land_script::land_skips_proven_unless_full_cdo` and
+  `land_script::land_gh_ci_reports_phases_skipped_as_proven`. One discrimination proof
+  per guard (32), each red and then green after its revert.
+
 ### Changed (TLS-238: the gate-script tests have their own `tooling` test umbrella)
 
 - **Why.** Any edit under `tests/cli/` relinks the `cli` test binary, and cdo-gate's
