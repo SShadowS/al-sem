@@ -895,6 +895,54 @@ codeunit 70980 "E464 Dep"
     begin
         S.Listed();
     end;
+
+    procedure F()
+    var
+        T: Record "E464 DepT";
+        RR: RecordRef;
+    begin
+        RR.GetTable(T);
+        if T.Get(RR) then;
+    end;
+}
+
+table 70983 "E464 DepT"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { }
+    }
+
+    // sol review5: `T.Get(RR)` may run this or the platform's `Get` (a `Maybe` method edge,
+    // which the typed cone drops). It writes `E464 DepLog`, no Commit.
+    procedure Get(X: RecordRef): Boolean
+    var
+        Log: Record "E464 DepLog";
+    begin
+        Log.Insert();
+    end;
+
+    // A plain call to `Get`: the workspace's call to this makes `Get` a loaded row.
+    procedure LoadGet(X: RecordRef)
+    begin
+        Get(X);
+    end;
+}
+
+table 70984 "E464 DepLog"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
 }
 "#;
 
@@ -956,6 +1004,66 @@ codeunit 50981 "E464 Ops"
         if T.Get(RR) then;
         if Codeunit.Run(Codeunit::"E464 Worker") then;
     end;
+
+    // sol review5's Root: dependency `D.F` runs `T.Get(RR)`, whose table procedure writes.
+    procedure ViaDepMaybeWrite()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.F();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // Unrelated: a plain call that makes `E464 DepT.Get` a loaded row.
+    procedure LoadsGet()
+    var
+        T: Record "E464 DepT";
+        RR: RecordRef;
+    begin
+        T.LoadGet(RR);
+    end;
+
+    // The workspace twin: the same `Maybe` method call in workspace code.
+    procedure ViaMaybeWriteWs()
+    var
+        T: Record "E464 T2";
+        RR: RecordRef;
+    begin
+        RR.GetTable(T);
+        if T.Get(RR) then;
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+
+table 50983 "E464 T2"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { }
+    }
+
+    procedure Get(X: RecordRef): Boolean
+    var
+        Log: Record "E464 Log2";
+    begin
+        Log.Insert();
+    end;
+}
+
+table 50984 "E464 Log2"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
 }
 
 table 50982 "E464 T"
@@ -1005,7 +1113,7 @@ fn e464_workspace() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
     let symbols = format!(
-        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}}]}}],"Tables":[{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
@@ -1147,4 +1255,31 @@ fn the_trap_search_keeps_a_site_with_no_typed_edge_unknown() {
         cause(&fs, "ViaMaybeGet").unwrap_or_else(|| panic!("ViaMaybeGet: no finding in {fs:?}"));
     assert!(d.contains("unknown code behind T.Get"), "precondition: {d}");
     assert!(e464_run_may_meet_a_write(&t, "ViaMaybeGet"));
+}
+
+/// ENG-464 (sol review5, the owner's guard): in DEPENDENCY code, a call whose targeted edges
+/// include one the typed cone drops (`D.F`'s `T.Get(RR)`: a `Maybe` method edge into a table
+/// procedure that writes `E464 DepLog`) is unknown code, as master read it: no cone carries
+/// that write, so without the guard d50 ruled the run "no write pending". The trap search
+/// agrees. Break: drop the guard's arm in `unknown_code_sites` -> `ViaDepMaybeWrite` loses its
+/// finding.
+///
+/// The workspace twin (`ViaMaybeWriteWs`, the same call in workspace code) is outside the guard,
+/// the owner's scope (2026-12-06), and pinned as it reads without it: the workspace's combined
+/// graph follows the `Maybe` edge, so d50 names the table procedure's write itself
+/// (`E464 Log2`), with no unknown-code label; the trap search keeps the run pending (its
+/// typed-edge test). Only the dependency half loses that write (ENG-468 carries it).
+#[test]
+fn a_dependency_call_the_typed_cone_drops_is_unknown_code() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    assert_unknown_behind(&fs, "ViaDepMaybeWrite", "F");
+    assert!(e464_run_may_meet_a_write(&t, "ViaDepMaybeWrite"));
+    let ws = cause(&fs, "ViaMaybeWriteWs")
+        .unwrap_or_else(|| panic!("ViaMaybeWriteWs: no finding in {fs:?}"));
+    assert!(
+        ws.contains("may be pending (E464 Log2)") && !ws.contains("unknown code"),
+        "{ws}"
+    );
+    assert!(e464_run_may_meet_a_write(&t, "ViaMaybeWriteWs"));
 }

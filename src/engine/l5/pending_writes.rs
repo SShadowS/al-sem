@@ -241,7 +241,7 @@ impl UnknownFacts {
         primary: &[crate::program::model::calls::CallEdge],
         dependency: &[crate::program::model::calls::CallEdge],
     ) -> (Self, u64) {
-        let sites = unknown_code_sites(routines, primary.iter().chain(dependency))
+        let sites = unknown_code_sites(routines, primary, dependency)
             .into_iter()
             .map(str::to_string)
             .collect();
@@ -317,15 +317,30 @@ impl UnknownFacts {
 /// target or a platform-method edge beside it does not make it known. The one exception is a
 /// checked run: a `Codeunit.Run` (or a codeunit variable's `Run`) whose Boolean result is used
 /// ([`is_checked_run`]) runs its code in its own transaction, so its writes end with the run.
-/// `edges` must be every caller's, dependency routines' included.
+/// `primary` are the workspace callers' edges and `dependency` the dependency routines' own
+/// (the two halves of a cross-app split; a single-app model has no dependency half).
+///
+/// In DEPENDENCY code only (the owner's scope, 2026-12-06), a targeted edge the typed cone does
+/// not carry ([`crate::engine::l4::combined_graph::typed_cone_carries`] false: a `Maybe` method
+/// edge into a procedure that shadows a platform method, `T.Get(RecordRef)`) is an unknown
+/// alternative too: the dependency half's cone does not carry its callee's writes, so the
+/// pending effects cannot see them, and master read every dependency call site as unknown code.
+/// Workspace sites are outside it: the workspace's combined graph follows such an edge, and the
+/// pending effects name the callee's writes there. The root fix, carrying those writes in the
+/// dependency half too, is ENG-468.
 pub(crate) fn unknown_code_sites<'a, 'e>(
     routines: &'a [ModelRoutine],
-    edges: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
+    primary: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
+    dependency: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
 ) -> HashSet<&'a str> {
     // Per site: whether some alternative is unknown (a site with no edge has no entry).
     let mut unknown: HashMap<&str, bool> = HashMap::new();
-    for e in edges {
+    for e in primary {
         *unknown.entry(e.callsite_id.as_str()).or_default() |= is_unknown_alternative(e);
+    }
+    for e in dependency {
+        *unknown.entry(e.callsite_id.as_str()).or_default() |= is_unknown_alternative(e)
+            || (e.to.is_some() && !crate::engine::l4::combined_graph::typed_cone_carries(e));
     }
     routines
         .iter()
@@ -1459,11 +1474,11 @@ mod tests {
     }
 
     /// ENG-464 (review1 F1): "sited" and "followed" read one edge set. `dep`'s call to `inner`
-    /// is a maybe-method edge (ENG-173): it has a target, so `dep/cs0` is no unknown code, and
-    /// the combined graph's typed edges carry no such edge. `inner` runs a call no edge
-    /// resolves, so `dep`, and `ws` through it, may reach unknown code. Stated by hand: the
-    /// cross-app fixtures cannot load such a target into dependency code (`R.Find('-')` there
-    /// resolves as an external target with no row).
+    /// is a `Maybe` edge the typed cone carries (a direct call): it has a target, so `dep/cs0`
+    /// is no unknown code, and only the dependency reach can follow it (a filter to `Resolved`
+    /// edges would drop it). `inner` runs a call no edge resolves, so `dep`, and `ws` through
+    /// it, may reach unknown code. (A `Maybe` METHOD edge in dependency code is now unknown
+    /// code at its own site: the owner's guard, pinned apart.) Stated by hand.
     #[test]
     fn the_reach_follows_every_dependency_edge_that_makes_a_site_sited() {
         use crate::engine::l5::test_support::{call_site, routine};
@@ -1487,7 +1502,8 @@ mod tests {
             e
         };
         let primary = [edge(0, "ws", "ws/cs0", "dep", Resolution::Resolved)];
-        let dependency = [edge(1, "dep", "dep/cs0", "inner", Resolution::Maybe)];
+        let mut dependency = [edge(1, "dep", "dep/cs0", "inner", Resolution::Maybe)];
+        dependency[0].dispatch_kind = DispatchKind::Direct;
         let facts = UnknownFacts::of(&rows, None, &primary, &dependency);
         let sites: BTreeSet<&str> = facts.sites.iter().map(String::as_str).collect();
         assert_eq!(sites, BTreeSet::from(["inner/cs0"]), "precondition");
@@ -1567,7 +1583,7 @@ mod tests {
             edges.extend(es.iter().cloned());
         }
         let rows = vec![r];
-        unknown_code_sites(&rows, &edges)
+        unknown_code_sites(&rows, &edges, &[])
             .into_iter()
             .map(str::to_string)
             .collect()
@@ -1644,6 +1660,35 @@ mod tests {
         );
     }
 
+    /// ENG-464 (the owner's guard, sol review5): a targeted `Maybe` method edge (no typed edge,
+    /// so no cone) makes its site unknown code in the DEPENDENCY half only; the same edge in the
+    /// workspace half keeps master's reading (known). A `Resolved` method edge is known in both.
+    /// Stated by hand.
+    #[test]
+    fn a_dependency_edge_the_typed_cone_drops_makes_its_site_unknown_code() {
+        use crate::engine::l5::test_support::{call_site, routine};
+        use crate::program::model::taxonomy::{DispatchKind, Resolution as R};
+        let mut r = routine("r", "procedure");
+        for id in ["ws/maybe", "dep/maybe", "dep/resolved"] {
+            r.call_sites.push(call_site(id, "T.Get", vec![]));
+        }
+        let rows = vec![r];
+        let method = |cs: &str, res: R| {
+            let mut e = alt(cs, Some("t"), res);
+            e.dispatch_kind = DispatchKind::Method;
+            e
+        };
+        let primary = [method("ws/maybe", R::Maybe)];
+        let dependency = [
+            method("dep/maybe", R::Maybe),
+            method("dep/resolved", R::Resolved),
+        ];
+        let got: BTreeSet<&str> = unknown_code_sites(&rows, &primary, &dependency)
+            .into_iter()
+            .collect();
+        assert_eq!(got, BTreeSet::from(["dep/maybe"]));
+    }
+
     /// ENG-464 (orchestrator a): a checked run is the classification's only exception. A
     /// checked run of unknown code is no unknown-code site (its writes end with the run); the
     /// same unknown alternatives unchecked are.
@@ -1693,6 +1738,7 @@ mod tests {
         let mut primary = alt("ws/cs0", Some("dep"), R::Resolved);
         primary.from = "ws".into();
         let mut dependency = alt("dep/cs0", Some("ghost"), R::Resolved);
+        dependency.dispatch_kind = crate::program::model::taxonomy::DispatchKind::Direct;
         dependency.from = "dep".into();
         dependency.from_ix = crate::program::model::ix::RoutineIx(1);
         let facts = UnknownFacts::of(&rows, None, &[primary], &[dependency]);

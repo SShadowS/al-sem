@@ -671,6 +671,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Every reader seeds a routine from an unknown site in ANY of its rows (each `#if`
     alternative owns its sites), and tells a checked run from the site's own row (ENG-473,
     folded in).
+  - A guard, in DEPENDENCY code only (the owner's scope): a call site whose targeted edges
+    include one the typed cone does not carry (`combined_graph::typed_cone_carries`, now the
+    one gate of `build_typed_edges`' targeted branch) is unknown code. That is a `Maybe` method
+    edge into a table procedure that shadows a platform method (`T.Get(RecordRef)`): the
+    dependency half's cone does not carry the procedure's writes, so d50 would have read the
+    run after it as clean, where master read every dependency call site as unknown code.
+    Workspace sites are outside the guard: the workspace's combined graph follows the `Maybe`
+    edge, so d50 names the procedure's writes there itself. The root fix, carrying those writes
+    in the dependency half too, is ENG-468.
   - One test decides "code nobody read" (`pending_writes::unread_row`): a body parsed
     incompletely, or a dependency routine whose code is not loaded
     (`platform_natives::unfetched_dependency`: no body, not a cataloged platform native such as
@@ -679,7 +688,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     dependency callers alike.
   - The dependency pass and the reach's workspace pass index each caller's call sites once
     (both scanned them per edge to tell a checked run).
-  - Left for cards: the trap search reads a `Maybe` method site as unknown code (ENG-468, open);
+  - Left for cards: a `Maybe` method edge has no typed edge, so the trap search reads such a
+    site as unknown code, and in dependency code d50 reads it as unknown code (the guard)
+    rather than naming the callee's writes (ENG-468, open);
     the try-refusal readers still judge knownness from typed edges (ENG-471); a routine that is
     itself unread is not judged in its own frame, only as a callee (ENG-472); `RecRefFlow`'s new
     input has no test (ENG-470).
@@ -700,7 +711,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `a_call_into_a_routine_with_no_body_is_unknown_code` (workspace and dependency callers), and
     `the_snapshot_trap_search_reads_dependency_platform_calls`,
     `the_snapshot_trap_search_reads_a_routine_with_no_body_as_unknown_code` and
-    `the_trap_search_keeps_a_site_with_no_typed_edge_unknown` (`prove throws-error`).
+    `the_trap_search_keeps_a_site_with_no_typed_edge_unknown` (`prove throws-error`), and
+    `a_dependency_call_the_typed_cone_drops_is_unknown_code` (the guard; its workspace twin
+    pinned unchanged from master).
   - `pending_writes::tests` (stated by hand):
     `the_reach_follows_every_dependency_edge_that_makes_a_site_sited` (a maybe-method edge,
     which has no cone edge, is followed), `of_collects_a_dependency_target_with_no_row`,
@@ -708,8 +721,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     incompletely), `one_unknown_alternative_makes_the_site_unknown_code`,
     `a_checked_run_of_unknown_code_is_not_unknown_code`,
     `the_dependency_pass_is_linear_in_a_routines_calls` and
-    `the_fwd_pass_is_linear_in_a_routines_calls` (work counters, N = 200), and
-    `an_unknown_site_in_any_if_alternative_seeds_the_routine`.
+    `the_fwd_pass_is_linear_in_a_routines_calls` (work counters, N = 200),
+    `an_unknown_site_in_any_if_alternative_seeds_the_routine` and
+    `a_dependency_edge_the_typed_cone_drops_makes_its_site_unknown_code`.
   - `snapshot::builtin_site_tests::a_site_with_any_builtin_edge_is_builtin` and
     `literal_reach_reads_the_tree_unknown_code_sites`.
 - **Measured.** CDO (`analyze --scope all`, d50/d8/d9), master (29ac2461d) against this change's
@@ -723,8 +737,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `alsem fingerprint` and `prove throws-error` on both routines: byte-identical (neither
   answer turns on unknown code). Measured on the round 4 head, before the final round: the
   trap search's union with its typed-edge test and the workspace pass's index do not touch
-  d50's findings, but reading every `#if` alternative (ENG-473) can add d50 findings where a
-  non-last alternative runs unknown code; not re-measured on CDO.
+  d50's findings, but reading every `#if` alternative (ENG-473) and the dependency guard can add
+  d50 findings (a non-last alternative running unknown code; a dependency `Maybe` method call
+  before a checked run); to be re-measured on the final head.
 
 ### Fixed (TLS-234: the lint checks the shipped build too)
 

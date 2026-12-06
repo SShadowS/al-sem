@@ -1347,7 +1347,8 @@ fn derive_unknown_code(ledger: &Ledger<'_>) -> TreeUnknownCode {
     let sites: std::collections::BTreeSet<&str> =
         crate::engine::l5::pending_writes::unknown_code_sites(
             ledger.ws_routines,
-            ledger.calls.iter().chain(ledger.dependency_calls),
+            ledger.calls,
+            ledger.dependency_calls,
         )
         .into_iter()
         .collect();
