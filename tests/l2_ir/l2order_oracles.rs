@@ -62,8 +62,8 @@
 //!     `terminatesBy`); root/loop/try frames OMIT all three branch fields;
 //!   - relative pre-order: condition leaf BEFORE its owning op/call; if-condition
 //!     BEFORE then/else; then BEFORE else; case selector BEFORE branches; loop
-//!     condition BEFORE body (incl. the `repeat` quirk — condition leaves precede
-//!     the body).
+//!     condition BEFORE body, except `repeat`: its body BEFORE its `until`
+//!     condition leaves, which come before the code after the loop (ENG-446).
 //!
 //! ## NOT asserted (per the plan — these are VALID at L2, not bugs)
 //!   - Global contiguous/unique `orderId` across emitted entries: `exit`/`error`
@@ -681,36 +681,38 @@ fn preorder_loop_condition_before_body() {
     );
 }
 
-/// The `repeat` quirk: the loop's condition leaves precede the body even though
-/// `until` is syntactically at the END. The walker walks the condition leaves
-/// first (in the parent frame), then the loop frame + body.
+/// A `repeat` runs its body before its `until` condition (ENG-446), so the body
+/// takes lower orderIds than the condition leaves, and the code after the loop
+/// comes after both. The condition leaves stay in the PARENT frame (in the loop
+/// frame, `ordered_before(body, until)` would be false: a shared loop frame), so
+/// order readers see body -> until -> after.
 #[test]
-fn preorder_repeat_condition_before_body() {
-    let src = "codeunit 50100 A\n{\n    procedure P(var Cust: Record Customer)\n    begin\n        repeat\n            Cust.Modify();\n        until Cust.Next() = 0;\n    end;\n}";
+fn preorder_repeat_body_before_condition() {
+    let src = "codeunit 50100 A\n{\n    procedure P(var Cust: Record Customer)\n    begin\n        repeat\n            Cust.Modify();\n        until Cust.Next() = 0;\n        Cust.Insert();\n    end;\n}";
     let a = analyze(src, "P");
     assert_frame_table_wellformed(&a);
 
-    // `Cust.Next()` (line 7, the `until` condition) is the repeat-loop condition
-    // leaf (record op) — walked BEFORE the body per the repeat quirk → lower
-    // orderId than the body op on line 6.
-    let cond = op_order_at_line(&a, 7, None).expect("repeat until-condition leaf has order");
     let body = op_order_at_line(&a, 6, None).expect("repeat body op has order");
+    let cond = op_order_at_line(&a, 7, None).expect("repeat until-condition leaf has order");
+    let after = op_order_at_line(&a, 8, None).expect("op after the loop has order");
     assert!(
-        cond.order_id < body.order_id,
-        "repeat condition (order {}) must precede the body (order {}) [repeat quirk]",
+        body.order_id < cond.order_id && cond.order_id < after.order_id,
+        "order must be body ({}) < until ({}) < after ({})",
+        body.order_id,
         cond.order_id,
-        body.order_id
+        after.order_id
     );
-    // The body lives in a loop frame; the condition leaf is in the parent (root).
     let frames = frame_map(&a);
     assert_eq!(
-        frames[&cond.frame_id].kind, "block",
-        "repeat condition leaf must be in the parent (root block) frame"
+        cond.frame_id, after.frame_id,
+        "repeat condition leaf must be in the parent frame"
     );
+    assert_eq!(frames[&cond.frame_id].kind, "block");
     assert_eq!(
         frames[&body.frame_id].kind, "loop",
         "repeat body op must be in the loop frame"
     );
+    assert_eq!(frames[&body.frame_id].parent_frame_id, cond.frame_id);
 }
 
 // ===========================================================================

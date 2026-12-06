@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-446: a `repeat` loop's body now comes before its `until` in the order numbers)
+
+- **What was wrong.** The operation-order walk (`src/program/body/operation_order.rs`)
+  numbered a `repeat ... until C` loop's condition before its body. At run time the body
+  runs first and `C` after it. The readers that ask "does X run before Y" by comparing
+  these numbers (the ordering engine behind d47, d49 and d51, and the digest / prove /
+  explain guarantees) therefore had body-versus-`until` order backwards.
+- **Wrong answers it gave.** A false d49 finding: `Rec.Modify(); repeat Commit(); until
+  not Confirm('Again?');` was reported as an uncommitted write before the Confirm, though
+  the Commit always runs first. By the same rule an HTTP call in the `until` could give a
+  false d47 "write pending at external IO" (not tested). And a missed fact: `repeat Client.Post(..);
+  until DoCommit();` got no EXTERNAL_IO_BEFORE_COMMIT.
+- **The fix.** A `repeat` now numbers its body first, then its `until` leaves. The `until`
+  leaves stay in the parent frame, so a body site is still ordered before them. `while`,
+  `for` and `foreach` keep the condition first. Frame ids do not change.
+- **What moved.** Only order numbers, swapped inside `repeat` loops: six `tests/r1a-goldens`
+  files (ws-d10-self-mod, ws-d3-method-stmt, ws-d4-repeated-get, ws-d5-modifyall,
+  ws-inline-suppress, ws-statement-tree) and the `b_repeat_no_extra_frame` vector in
+  `tests/r1c-vectors/l2order-vectors.json`. No finding golden moved. On real code d47,
+  d49 and d51 findings and the digest / prove / explain guarantees can move where a
+  `repeat` splits a write, commit, UI call or IO call between its body and its `until`.
+- **Tests.** d49 through the detector (a commit in the body clears the write before a
+  Confirm in the `until`; the same loop without the commit is still reported), the
+  EXTERNAL_IO_BEFORE_COMMIT fact for an HTTP call in the body and a commit in the
+  `until`, and the order fact (body < `until` < code after the loop). Each was red with
+  the old numbering.
+- **Follow-ups.** ENG-476: a body `break` reaches the code after the loop without running
+  the `until`, but the `until` still counts as always running before that code. ENG-477:
+  an `until` that can never run (the body always exits) still counts as on the success
+  path.
+
 ### Fixed (TLS-246: GitHub CI red since TLS-229: the land reclaim test read the runner's processes)
 
 - **What was wrong.** `tooling land_script::land_push_reclaims_the_landed_worktrees_target`
