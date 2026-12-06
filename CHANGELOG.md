@@ -117,6 +117,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   script test no longer edits `tests/cli/main.rs`, which `scripts/land` asks an
   `output` pre-submit record for.
 
+### Added (TLS-229: land reclaims a landed worktree's target/; scripts/prune-worktrees)
+
+- **Why.** On 2026-12-03 the 89 worktrees under /work/alsem-wt held 441 GB of `target/`, and server1 was
+  short of disk. `scripts/sweep-builds` only deletes artifacts unused for 7 days.
+- **`scripts/prune-worktrees`** (new, python3). A dry run unless given `--apply`; it prints each worktree's
+  verdict, the space each removal frees, and the total. Every check fails closed: what it cannot read or
+  understand, it skips.
+  - Default mode removes a worktree with `git worktree remove` (no `--force`; git's own refusal stands, so a
+    submodule-era tree is left to the CLAUDE.md steps by hand) only when every check passes, in this order:
+    not protected (the main checkout, the land gate worktree `LAND_WORKTREE`, `/work/bench`, any
+    `--protect`; checked both ways: a worktree inside a protected folder, or holding one, is kept); its listed path has no symlink in it; a plain worktree (not locked, prunable or gone); on a
+    branch other than master or `landing/*`; the branch names its coord task(s) and nothing else task-like
+    (`tools/tls-229-...` -> TLS-229, `alsem/eng-154-...` -> ENG-154, `tools/tls-178-186-...` -> both; a
+    name such as `tools/tls-1-eng-2-fix` is unclear and skipped), each with a folder under `--coord`
+    (default `/coord/tasks`); each task accepted or dropped; HEAD merged into `origin/master` (`master` with
+    no remote ref; the header says which); no uncommitted change; no ignored path but known build output
+    (`target/`, `target2/`, `target-verify/`, `tests/goldens/semantic-edges/cdo-deanon-map.json`, any
+    `__pycache__/` or `.pytest_cache/`), and no git repository (a `.git` file or folder, or a bare
+    repository: a folder holding `HEAD`, `objects/` and `refs/`, at any depth) in any ignored folder the
+    removal would delete (the build folders and every accepted cache folder; with `--allow-ignored`, every
+    ignored folder); no live process inside. With `--apply` every check runs again right before each action, and the
+    HEAD, branch and verdict must still be the listed ones. Branches are never deleted. Read-only git calls
+    run with `GIT_OPTIONAL_LOCKS=0`.
+  - A finished worktree that fails only on ignored files that are not build output (a nested
+    `tree-sitter-al/` clone, `.agent/` notes) keeps its worktree and notes and has its `target/` reclaimed,
+    with reclaim's guards; the listing says `reclaim <wt>/target (...): <size> (notes kept: <paths>)`.
+    `--allow-ignored` removes it whole instead; better, save or delete the named files by hand.
+  - `--reclaim-targets <branch>...` deletes only `<worktree>/target` of the worktrees on those branches, when
+    the worktree is not protected and its target/ holds no protected folder, has no symlink in its path, is a plain worktree, is merged, its target/
+    is a real folder (a symlinked target/ is skipped, never unlinked) with no tracked or changed file in
+    git and no git repository (`.git` or bare) at any depth, and no live process is inside. It walks to the worktree without
+    following a symlink and deletes relative to that folder. `target2/` (WIP builds) is kept.
+  - **Live processes.** Every thread of every process is read (`/proc/<pid>/task/<tid>`: cwd, root, exe,
+    open files, maps); a zombie thread holds nothing. A pid is gone only when `/proc/<pid>` is gone;
+    anything else unreadable while it exists (a missing cwd included) makes `--apply` refuse and change
+    nothing. PID 1 is the one exemption, because it is the container's init: it never runs inside a
+    worktree and is owned by root, so it is always unreadable to us and refusing on it would block every
+    apply. When readable it is checked like any other. A process caught mid-exit (its cwd dropped before its
+    state turns Z) is read again up to 5 times 20 ms apart, a dead (X) thread holds nothing like a zombie, and
+    a pid still unreadable after that refuses the apply (in scripts/land only a warning).
+  - **Test hooks** `PRUNE_WORKTREES_TEST_PROC` (a stand-in /proc), `PRUNE_WORKTREES_TEST_PIDS` (read only
+    these pids; the fixture runs pass their own, so no host process can make them flake) and
+    `PRUNE_WORKTREES_TEST_AFTER_LIST`:
+    a run with one set prints a `TEST HOOK:` header, `--apply` with one set refuses on the real repository
+    (`/work/alsem`, or any repository whose common git folder is `/work/alsem/.git`), and scripts/land
+    refuses to start with one set (gate-env classifies the `PRUNE_WORKTREES_` prefix).
+  - **Limits.** "Live" means a process this container can see: one on the host or in another container
+    that mounts `/work` is invisible. Sizes come from `du`, so a copy-on-write seeded `target/` may count
+    blocks it shares.
+- **`scripts/land`**: after a successful `--push` it runs `prune-worktrees --apply --reclaim-targets` on the
+  landed branches (log `reclaim.log`, a summary line on the terminal). A failure there is a warning; the
+  landing still passes.
+- **Tests**: `tests/tooling/prune_worktrees.rs` (new) on throwaway repos
+  and a fake coord folder, never the real /work/alsem-wt; `land_script::land_push_reclaims_the_landed_worktrees_target`.
+  One discrimination proof per guard, listed in `/work/.al-sem/tools-notes/tls229/proofs.md`.
+
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 
 - **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no
