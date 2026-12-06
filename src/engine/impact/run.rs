@@ -378,3 +378,7 @@ fn tests_outcome(
 #[cfg(test)]
 #[path = "run_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "render_matrix_tests.rs"]
+mod render_matrix_tests;
