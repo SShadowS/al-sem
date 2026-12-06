@@ -179,6 +179,8 @@ impl<'a> UnknownCode<'a> {
         }
         // ENG-464 (ENG-466 folded in): a row nobody read is unknown code too.
         seeds.extend(facts.unread.iter().filter_map(|&i| row(i)));
+        // ENG-464 (sol review6): a workspace row whose cone lacks a callee's writes.
+        seeds.extend(facts.cone_gaps.iter().filter_map(|&i| row(i)));
         // ENG-473 (folded in): an unknown site in ANY row of a routine id seeds it, not only in
         // the last row `routines` keeps (each `#if` alternative owns its sites).
         for r in rows {
@@ -219,6 +221,13 @@ pub(crate) struct UnknownFacts {
     /// folded in, or a body parsed incompletely). Seeded as unknown code: a call into one, from
     /// either half, may run code nobody read.
     pub unread: Vec<u32>,
+    /// The workspace rows holding a targeted call the typed cone does not carry
+    /// ([`crate::engine::l4::combined_graph::typed_cone_carries`] false: a `Maybe` method edge,
+    /// `T.Get(RecordRef)` beside the platform's `Get`). Seeded as unknown code: the pending
+    /// effects read a routine's writes from its cone, which lacks that callee's, so a caller of
+    /// the row would see none of them (sol review6, a workspace wrapper). The site itself keeps
+    /// master's reading. The narrowest answer until ENG-468 carries those writes.
+    pub cone_gaps: Vec<u32>,
 }
 
 impl UnknownFacts {
@@ -255,9 +264,19 @@ impl UnknownFacts {
             })
             .map(|(i, _)| i)
             .collect();
+        let mut cone_gaps: Vec<u32> = primary
+            .iter()
+            .filter(|e| e.to.is_some() && !crate::engine::l4::combined_graph::typed_cone_carries(e))
+            // Only rows of `routines` (a hand-built model can carry an edge of no row).
+            .filter(|e| e.from_ix.get() < routines.len())
+            .filter_map(|e| u32::try_from(e.from_ix.get()).ok())
+            .collect();
+        cone_gaps.sort_unstable();
+        cone_gaps.dedup();
         let mut out = UnknownFacts {
             sites,
             unread,
+            cone_gaps,
             ..Default::default()
         };
         let mut work = 0u64;
@@ -320,14 +339,14 @@ impl UnknownFacts {
 /// `primary` are the workspace callers' edges and `dependency` the dependency routines' own
 /// (the two halves of a cross-app split; a single-app model has no dependency half).
 ///
-/// In DEPENDENCY code only (the owner's scope, 2026-12-06), a targeted edge the typed cone does
-/// not carry ([`crate::engine::l4::combined_graph::typed_cone_carries`] false: a `Maybe` method
-/// edge into a procedure that shadows a platform method, `T.Get(RecordRef)`) is an unknown
-/// alternative too: the dependency half's cone does not carry its callee's writes, so the
-/// pending effects cannot see them, and master read every dependency call site as unknown code.
-/// Workspace sites are outside it: the workspace's combined graph follows such an edge, and the
-/// pending effects name the callee's writes there. The root fix, carrying those writes in the
-/// dependency half too, is ENG-468.
+/// In DEPENDENCY code, a targeted edge the typed cone does not carry
+/// ([`crate::engine::l4::combined_graph::typed_cone_carries`] false: a `Maybe` method edge into a
+/// procedure that shadows a platform method, `T.Get(RecordRef)`) is an unknown alternative too
+/// (the owner's guard, sol review5): the dependency half's cone does not carry its callee's
+/// writes, and master read every dependency call site as unknown code. In workspace code such a
+/// site keeps master's reading (the combined graph names the callee's writes right before a
+/// run); the routine holding it is seeded instead ([`UnknownFacts::cone_gaps`], sol review6).
+/// The root fix, carrying those writes in the cone, is ENG-468.
 pub(crate) fn unknown_code_sites<'a, 'e>(
     routines: &'a [ModelRoutine],
     primary: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
@@ -1603,6 +1622,8 @@ mod tests {
         );
         e.to = to.map(str::to_string);
         e.resolution = res;
+        // A kind the typed cone carries: a test that needs another kind sets it.
+        e.dispatch_kind = crate::program::model::taxonomy::DispatchKind::Direct;
         e
     }
 
@@ -1660,33 +1681,76 @@ mod tests {
         );
     }
 
-    /// ENG-464 (the owner's guard, sol review5): a targeted `Maybe` method edge (no typed edge,
-    /// so no cone) makes its site unknown code in the DEPENDENCY half only; the same edge in the
-    /// workspace half keeps master's reading (known). A `Resolved` method edge is known in both.
-    /// Stated by hand.
+    /// ENG-464 (the guard, sol reviews 5 and 6): a targeted `Maybe` method edge (no typed edge,
+    /// so no cone) makes its SITE unknown code in the dependency half only; in the workspace half
+    /// the site keeps master's reading and the ROW holding it is a cone gap (seeded). A
+    /// `Resolved` method edge is neither, in both halves. Stated by hand.
     #[test]
-    fn a_dependency_edge_the_typed_cone_drops_makes_its_site_unknown_code() {
+    fn an_edge_the_typed_cone_drops_is_unknown_code_or_a_cone_gap() {
         use crate::engine::l5::test_support::{call_site, routine};
         use crate::program::model::taxonomy::{DispatchKind, Resolution as R};
-        let mut r = routine("r", "procedure");
-        for id in ["ws/maybe", "dep/maybe", "dep/resolved"] {
-            r.call_sites.push(call_site(id, "T.Get", vec![]));
+        let mut ws = routine("ws", "procedure");
+        for id in ["ws/maybe", "ws/resolved"] {
+            ws.call_sites.push(call_site(id, "T.Get", vec![]));
         }
-        let rows = vec![r];
-        let method = |cs: &str, res: R| {
+        let mut wsk = routine("wsk", "procedure");
+        wsk.call_sites
+            .push(call_site("wsk/resolved", "T.Get", vec![]));
+        let mut dep = routine("dep", "procedure");
+        for id in ["dep/maybe", "dep/resolved"] {
+            dep.call_sites.push(call_site(id, "T.Get", vec![]));
+        }
+        let rows = vec![ws, wsk, dep, routine("t", "procedure")];
+        let method = |ix: u32, cs: &str, res: R| {
             let mut e = alt(cs, Some("t"), res);
             e.dispatch_kind = DispatchKind::Method;
+            e.from_ix = crate::program::model::ix::RoutineIx(ix);
             e
         };
-        let primary = [method("ws/maybe", R::Maybe)];
-        let dependency = [
-            method("dep/maybe", R::Maybe),
-            method("dep/resolved", R::Resolved),
+        let primary = [
+            method(0, "ws/maybe", R::Maybe),
+            method(0, "ws/resolved", R::Resolved),
+            method(1, "wsk/resolved", R::Resolved),
         ];
-        let got: BTreeSet<&str> = unknown_code_sites(&rows, &primary, &dependency)
-            .into_iter()
-            .collect();
-        assert_eq!(got, BTreeSet::from(["dep/maybe"]));
+        let dependency = [
+            method(2, "dep/maybe", R::Maybe),
+            method(2, "dep/resolved", R::Resolved),
+        ];
+        let facts = UnknownFacts::of(&rows, None, &primary, &dependency);
+        let sites: BTreeSet<&str> = facts.sites.iter().map(String::as_str).collect();
+        assert_eq!(sites, BTreeSet::from(["dep/maybe"]));
+        assert_eq!(
+            facts.cone_gaps,
+            vec![0],
+            "only the workspace row with the Maybe edge"
+        );
+    }
+
+    /// ENG-464 (sol review6): a cone gap seeds its row, and the reach climbs to the row's
+    /// callers (the wrapper's caller); the row's callees are not seeded. Stated by hand.
+    #[test]
+    fn a_cone_gap_seeds_its_row_for_its_callers() {
+        use crate::engine::l5::test_support::routine;
+        let rows = vec![
+            routine("root", "procedure"),
+            routine("helper", "procedure"),
+            routine("get", "procedure"),
+        ];
+        let facts = UnknownFacts {
+            cone_gaps: vec![1],
+            ..Default::default()
+        };
+        let by_id: HashMap<&str, &ModelRoutine> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut fwd: ForwardSites<'_> = HashMap::new();
+        fwd.entry("root")
+            .or_default()
+            .push((Some("root/cs0"), "helper"));
+        fwd.entry("helper")
+            .or_default()
+            .push((Some("helper/cs0"), "get"));
+        let u = UnknownCode::build(&facts, &fwd, &rows, &by_id);
+        let reach: BTreeSet<&str> = u.reach.iter().copied().collect();
+        assert_eq!(reach, BTreeSet::from(["helper", "root"]));
     }
 
     /// ENG-464 (orchestrator a): a checked run is the classification's only exception. A

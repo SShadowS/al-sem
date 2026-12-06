@@ -671,15 +671,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Every reader seeds a routine from an unknown site in ANY of its rows (each `#if`
     alternative owns its sites), and tells a checked run from the site's own row (ENG-473,
     folded in).
-  - A guard, in DEPENDENCY code only (the owner's scope): a call site whose targeted edges
-    include one the typed cone does not carry (`combined_graph::typed_cone_carries`, now the
-    one gate of `build_typed_edges`' targeted branch) is unknown code. That is a `Maybe` method
-    edge into a table procedure that shadows a platform method (`T.Get(RecordRef)`): the
-    dependency half's cone does not carry the procedure's writes, so d50 would have read the
-    run after it as clean, where master read every dependency call site as unknown code.
-    Workspace sites are outside the guard: the workspace's combined graph follows the `Maybe`
-    edge, so d50 names the procedure's writes there itself. The root fix, carrying those writes
-    in the dependency half too, is ENG-468.
+  - A guard for targeted edges the typed cone does not carry (`combined_graph::typed_cone_carries`,
+    now the one gate of `build_typed_edges`' targeted branch): a `Maybe` method edge into a
+    table procedure that shadows a platform method (`T.Get(RecordRef)`). No typed cone carries
+    the procedure's writes, and the pending effects read a callee's writes from its cone. The
+    narrowest rule that answers "unknown" where the writes would otherwise be lost:
+    - In dependency code (the owner's scope, sol review5) the call SITE is unknown code: d50
+      would have read the run after it as clean, where master read every dependency call site
+      as unknown code.
+    - In workspace code (sol review6) the site keeps master's reading; the ROUTINE holding it is
+      seeded as unknown code (`UnknownFacts::cone_gaps`), so its callers read "unknown code
+      behind ...". A workspace wrapper (`Root` calls `Helper`, which calls `T.Get(RR)`) hid the
+      write, because the effects at `Root`'s call read `Helper`'s cone; master warned there only
+      through the false dependency flag on `Helper`'s other dependency call. Making the workspace
+      site itself unknown would have added a label where the write is already named.
+    - A write right before the run is still named, from the combined graph: the test's
+      workspace twin names `E464 Log2` with no unknown-code label, on master and on this change
+      alike (an earlier note here said master was silent at workspace sites, which was wrong).
+    The root fix, carrying those writes in the cone, is ENG-468, which deletes this guard.
   - One test decides "code nobody read" (`pending_writes::unread_row`): a body parsed
     incompletely, or a dependency routine whose code is not loaded
     (`platform_natives::unfetched_dependency`: no body, not a cataloged platform native such as
@@ -688,9 +697,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     dependency callers alike.
   - The dependency pass and the reach's workspace pass index each caller's call sites once
     (both scanned them per edge to tell a checked run).
-  - Left for cards: a `Maybe` method edge has no typed edge, so the trap search reads such a
-    site as unknown code, and in dependency code d50 reads it as unknown code (the guard)
-    rather than naming the callee's writes (ENG-468, open);
+  - Left for cards: a `Maybe` method edge has no typed edge, so the trap search and d50 (the
+    guard) read such a site as unknown code rather than naming the callee's writes (ENG-468,
+    open);
     the try-refusal readers still judge knownness from typed edges (ENG-471); a routine that is
     itself unread is not judged in its own frame, only as a callee (ENG-472); `RecRefFlow`'s new
     input has no test (ENG-470).
@@ -701,8 +710,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dependency code that runs only platform methods no longer reads as meeting a pending write,
   and one after a call into a routine with no body now does. Both modes: a call site with a known
   and an unknown alternative, a call into a body parsed incompletely, or unknown code in any
-  `#if` alternative of a callee is now unknown code (d50 and the trap search). d8 and d9 gate on
-  physical tables and do not move.
+  `#if` alternative of a callee is now unknown code (d50 and the trap search). For d50 (the
+  guard), a `Maybe` method call in dependency code is unknown code, and a call into a workspace
+  routine holding one reads "unknown code behind ..." at its callers. d8 and d9 gate on physical
+  tables and do not move.
 - **Tests** (each with a discrimination proof):
   - `cli_eng24_pending_writes` (a source dependency):
     `dependency_calls_are_unknown_code_only_when_their_cone_reaches_some` (platform calls only:
@@ -712,8 +723,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `the_snapshot_trap_search_reads_dependency_platform_calls`,
     `the_snapshot_trap_search_reads_a_routine_with_no_body_as_unknown_code` and
     `the_trap_search_keeps_a_site_with_no_typed_edge_unknown` (`prove throws-error`), and
-    `a_dependency_call_the_typed_cone_drops_is_unknown_code` (the guard; its workspace twin
-    pinned unchanged from master).
+    `a_dependency_call_the_typed_cone_drops_is_unknown_code` (the guard in dependency code,
+    with the workspace twin), and `a_workspace_wrapper_over_a_dropped_edge_keeps_its_pending_write`
+    (sol's wrapper input: red with the dependency-only guard).
   - `pending_writes::tests` (stated by hand):
     `the_reach_follows_every_dependency_edge_that_makes_a_site_sited` (a maybe-method edge,
     which has no cone edge, is followed), `of_collects_a_dependency_target_with_no_row`,
@@ -722,8 +734,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `a_checked_run_of_unknown_code_is_not_unknown_code`,
     `the_dependency_pass_is_linear_in_a_routines_calls` and
     `the_fwd_pass_is_linear_in_a_routines_calls` (work counters, N = 200),
-    `an_unknown_site_in_any_if_alternative_seeds_the_routine` and
-    `a_dependency_edge_the_typed_cone_drops_makes_its_site_unknown_code`.
+    `an_unknown_site_in_any_if_alternative_seeds_the_routine`,
+    `an_edge_the_typed_cone_drops_is_unknown_code_or_a_cone_gap` and
+    `a_cone_gap_seeds_its_row_for_its_callers`.
   - `snapshot::builtin_site_tests::a_site_with_any_builtin_edge_is_builtin` and
     `literal_reach_reads_the_tree_unknown_code_sites`.
 - **Measured.** CDO (`analyze --scope all`, d50/d8/d9), master (29ac2461d) against this change's
@@ -737,9 +750,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `alsem fingerprint` and `prove throws-error` on both routines: byte-identical (neither
   answer turns on unknown code). Measured on the round 4 head, before the final round: the
   trap search's union with its typed-edge test and the workspace pass's index do not touch
-  d50's findings, but reading every `#if` alternative (ENG-473) and the dependency guard can add
-  d50 findings (a non-last alternative running unknown code; a dependency `Maybe` method call
-  before a checked run); to be re-measured on the final head.
+  d50's findings, but reading every `#if` alternative (ENG-473) and the guard can add d50
+  findings or unknown-code labels (a non-last alternative running unknown code; a `Maybe` method
+  call, in either half, before a checked run); to be re-measured on the final head.
 
 ### Fixed (TLS-234: the lint checks the shipped build too)
 

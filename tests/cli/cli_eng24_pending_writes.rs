@@ -1033,6 +1033,25 @@ codeunit 50981 "E464 Ops"
         if T.Get(RR) then;
         if Codeunit.Run(Codeunit::"E464 Worker") then;
     end;
+
+    // sol review6: a workspace wrapper. `WrapHelper` reaches `E464 T2.Get` (it writes
+    // `E464 Log2`) through a `Maybe` method edge; `ViaWsWrapper` calls it, then a checked run.
+    procedure ViaWsWrapper()
+    begin
+        WrapHelper();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WrapHelper()
+    var
+        D: Codeunit "E464 Dep";
+        T: Record "E464 T2";
+        RR: RecordRef;
+    begin
+        D.Builtins();
+        RR.GetTable(T);
+        if T.Get(RR) then;
+    end;
 }
 
 table 50983 "E464 T2"
@@ -1264,11 +1283,11 @@ fn the_trap_search_keeps_a_site_with_no_typed_edge_unknown() {
 /// agrees. Break: drop the guard's arm in `unknown_code_sites` -> `ViaDepMaybeWrite` loses its
 /// finding.
 ///
-/// The workspace twin (`ViaMaybeWriteWs`, the same call in workspace code) is outside the guard,
-/// the owner's scope (2026-12-06), and pinned as it reads without it: the workspace's combined
-/// graph follows the `Maybe` edge, so d50 names the table procedure's write itself
-/// (`E464 Log2`), with no unknown-code label; the trap search keeps the run pending (its
-/// typed-edge test). Only the dependency half loses that write (ENG-468 carries it).
+/// The workspace twin (`ViaMaybeWriteWs`, the same call in workspace code, right before the
+/// run) keeps master's reading: the workspace's combined graph follows the `Maybe` edge, so d50
+/// names the table procedure's write itself (`E464 Log2`), with no unknown-code label (the
+/// narrowest guard: the workspace site is not unknown code; only its row seeds its callers,
+/// see the wrapper row). The trap search keeps the run pending (its typed-edge test).
 #[test]
 fn a_dependency_call_the_typed_cone_drops_is_unknown_code() {
     let t = e464_workspace();
@@ -1282,4 +1301,19 @@ fn a_dependency_call_the_typed_cone_drops_is_unknown_code() {
         "{ws}"
     );
     assert!(e464_run_may_meet_a_write(&t, "ViaMaybeWriteWs"));
+}
+
+/// ENG-464 (sol review6): a WORKSPACE wrapper. `ViaWsWrapper` calls `WrapHelper`, whose
+/// `T.Get(RR)` may run `E464 T2.Get` (it writes `E464 Log2`) through a `Maybe` method edge the
+/// typed cone drops, so `WrapHelper`'s cone, which the pending effects read at Root's call,
+/// lacks the write. Master warned here only through the false dependency flag on `D.Builtins`.
+/// The run must still meet a pending write: "unknown code behind WrapHelper" (`WrapHelper` is a
+/// cone gap, `UnknownFacts::cone_gaps`). Break: seed no cone gap -> no finding.
+#[test]
+fn a_workspace_wrapper_over_a_dropped_edge_keeps_its_pending_write() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    let d =
+        cause(&fs, "ViaWsWrapper").unwrap_or_else(|| panic!("ViaWsWrapper: no finding in {fs:?}"));
+    assert!(d.contains("unknown code behind WrapHelper"), "{d}");
 }
