@@ -14,14 +14,21 @@ Exit 0 iff every proof is GOOD (fails when broken, passes when restored).
 """
 import io
 import json
+import os
 import subprocess
 import sys
+from pathlib import Path
+
+# ⟨TLS-199⟩ The tests run with no rewrite switch (REGEN_*, REMINT_*): a test that
+# sees one writes its expected result, so a proof could come back GOOD and leave
+# a re-minted file behind. The same rule as the gates (scripts/build-entry).
+TEST_ENV = {k: v for k, v in os.environ.items() if not k.startswith(("REGEN_", "REMINT_"))}
 
 
 def run_test(filt):
     r = subprocess.run(
         ["cargo", "test", "-p", "al-sem", "--lib", filt],
-        capture_output=True, text=True,
+        capture_output=True, text=True, env=TEST_ENV,
     )
     return r.returncode == 0, r.stdout + r.stderr
 
@@ -30,6 +37,11 @@ def main():
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
+    # The gates' own check: one "ignoring" line per switch, and a refusal when a
+    # Cargo or nextest config would hand the tests one.
+    entry = Path(__file__).resolve().parent / "build-entry"
+    if subprocess.run(["bash", "-c", 'source "$1" && clear_rewrite_switches disc-proof', "_", entry]).returncode:
+        return 1
     specs = json.load(open(sys.argv[1], encoding="utf-8"))
     ok = True
     for s in specs:

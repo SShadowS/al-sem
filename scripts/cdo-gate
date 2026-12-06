@@ -714,6 +714,12 @@ export ENFORCE_CDO_WS=1
 # their repository with `git -C "$repo"`.)
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars 2>/dev/null)
+# ⟨TLS-199⟩ No phase runs a test that may rewrite its expected result (a CDO
+# golden too): every REGEN_*/REMINT_* switch is cleared, with a line each.
+# Sourced for that function only (its build_entry is not called here).
+# shellcheck source=build-entry
+source "$(dirname "$0")/build-entry" || exit 1
+clear_rewrite_switches cdo-gate || exit 1
 
 echo "cdo-gate: CDO_WS=$CDO_WS ENFORCE_CDO_WS=1"
 
