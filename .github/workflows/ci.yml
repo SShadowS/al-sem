@@ -82,6 +82,17 @@ jobs:
         # never the missing piece. Matches CLAUDE.md's documented lint bar.
         run: scripts/ci-steps clippy
 
+      # TLS-240: Windows-gated code (build-and-deploy.yml ships it) never compiles in
+      # the Linux lint; the shipped passes are cross-checked for Windows here, with
+      # MinGW for the grammar's C. macOS-only code: the `lint-macos` job.
+      - name: Lint for Windows
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+          scripts/ci-steps clippy-windows
+
       - name: Generated vocab is fresh
         env:
           TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
@@ -153,3 +164,43 @@ jobs:
         # would be meaningless. The shipped `release-ship` profile is built by
         # build-and-deploy.yml on every code push to master.
         run: scripts/ci-steps perf-bounds
+
+  # TLS-240: macOS-only code (`all(unix, not(target_os = "linux"))`) compiles in no
+  # Linux or Windows lint, yet build-and-deploy.yml ships macOS binaries. The
+  # shipped passes, on macOS (no cross toolchain for Apple targets on Linux). A
+  # failure here fails `scripts/land --gh-ci` too: it requires every job to succeed.
+  lint-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout al-call-hierarchy
+        uses: actions/checkout@v4
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+          ref: ${{ inputs.grammar_ref || 'main' }}
+
+      - name: Install Rust
+        # Version pinned by rust-toolchain.toml; see the `test` job.
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo builds
+        uses: Swatinem/rust-cache@v2
+
+      # ci-steps and build-entry need bash 4+ (BASHPID, `local -A`); macOS ships
+      # 3.2. build-entry calls `bash` by name, so Homebrew's goes first on PATH.
+      - name: Install bash
+        run: |
+          brew install bash
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+
+      # The shipped passes only: the tests gate many helpers to Linux, so a
+      # `--all-targets` lint on macOS would call them dead (no test ships).
+      - name: Lint (shipped)
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: |
+          bash --version | head -n 1
+          scripts/ci-steps clippy-shipped

@@ -20,7 +20,7 @@
 # missing `parser.c`.
 #
 # Usage: scripts/ci-steps <step>
-#   fmt | clippy | clippy-dev | clippy-dev-all | gen-syntax | locale | test | build | perf-bounds | gate-env | gate-inert
+#   fmt | clippy | clippy-windows | clippy-shipped | clippy-dev | clippy-dev-all | gen-syntax | locale | test | build | perf-bounds | gate-env | gate-inert
 #   affected-filter — task-affected's path map alone: paths on stdin, the filter out (tests)
 #   task   — the per-task gate: fmt, clippy-dev, gen-syntax, locale, gate-env, gate-inert, test
 #   task-affected — `task` with only the tests the changed paths can reach (inner loop),
@@ -101,11 +101,45 @@ run_gate_inert() { "$(dirname "$0")/gate-inert"; }
 # code) calls looks used, and dead code in a SHIPPED build slips through. Shipped are:
 # the default features (`al-call-hierarchy`, `aldump`; `al-syntax` linted as its own
 # package too), and `alsem` with `--no-default-features` (build-and-deploy.yml,
-# release.yml: no telemetry). Linux only: Windows/macOS-gated code is TLS-240.
-# "$@" is the profile: `--release` here, nothing for the dev lint.
+# release.yml: no telemetry). Windows-gated code: `clippy-windows`; macOS: ci.yml's
+# `lint-macos` job runs `clippy-shipped` (TLS-240).
+# "$@" is the profile (`--release` here, nothing for the dev lint), and a `--target`.
 clippy_shipped() {
     cargo clippy -p al-sem -p al-syntax "$@" --lib --bins -- -D warnings || return 1
     cargo clippy -p al-sem "$@" --no-default-features --lib --bin alsem -- -D warnings
+}
+
+# ⟨TLS-240⟩ The shipped passes cross-checked for Windows, at the release bar: code
+# under `#[cfg(windows)]` (and `not(target_os = "linux")`) never compiles in a
+# Linux lint, yet build-and-deploy.yml ships it. The gnu target stands for the
+# shipped msvc one: no code is gated on `target_env`. The grammar's C is compiled
+# for the target, so MinGW's gcc is needed; both are refused loudly when missing.
+WINDOWS_TARGET=x86_64-pc-windows-gnu
+run_clippy_windows() {
+    require_grammar || return 1
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*)
+            echo "ci-steps: clippy-windows: a Windows host; 'clippy' already linted its Windows code natively"
+            return 0
+            ;;
+    esac
+    if ! rustup target list --installed 2>/dev/null | grep -qx "$WINDOWS_TARGET"; then
+        echo "ci-steps: the $WINDOWS_TARGET target is required (rustup target add $WINDOWS_TARGET)" >&2
+        return 1
+    fi
+    if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
+        echo "ci-steps: x86_64-w64-mingw32-gcc is required (apt-get install gcc-mingw-w64-x86-64): the grammar's C is compiled for $WINDOWS_TARGET" >&2
+        return 1
+    fi
+    clippy_shipped --release --target "$WINDOWS_TARGET"
+}
+
+# ⟨TLS-240⟩ The shipped passes alone, at the release bar: ci.yml's `lint-macos`.
+# Not `clippy`: its `--all-targets` pass also lints the tests, which gate many
+# helpers to Linux, and those are dead code on macOS (no test ships).
+run_clippy_shipped() {
+    require_grammar || return 1
+    clippy_shipped --release
 }
 
 run_clippy() {
@@ -726,6 +760,8 @@ clear_rewrite_switches ci-steps || exit 1
 case "$step" in
     fmt)         run_fmt ;;
     clippy)      run_clippy ;;
+    clippy-windows) run_clippy_windows ;;
+    clippy-shipped) run_clippy_shipped ;;
     clippy-dev)  run_clippy_dev ;;
     clippy-dev-all) run_clippy_dev_all ;;
     gen-syntax)  run_gen_syntax ;;
@@ -810,7 +846,7 @@ case "$step" in
             fi
         }
         tree_before="$(clean_tree_id)" || tree_before=""
-        for s in fmt clippy gen-syntax locale gate-env gate-inert; do
+        for s in fmt clippy clippy-windows gen-syntax locale gate-env gate-inert; do
             echo "=== ci-steps: $s ==="
             win="$(suspend_window_start)" src=0
             build_step "$0" "$s" || src=$?
@@ -856,7 +892,7 @@ case "$step" in
         exit "$rc"
         ;;
     *)
-        echo "usage: scripts/ci-steps <fmt|clippy|clippy-dev|clippy-dev-all|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|affected-filter|all>" >&2
+        echo "usage: scripts/ci-steps <fmt|clippy|clippy-windows|clippy-shipped|clippy-dev|clippy-dev-all|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|affected-filter|all>" >&2
         exit 2
         ;;
 esac

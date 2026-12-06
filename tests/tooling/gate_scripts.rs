@@ -2881,6 +2881,95 @@ fn cdo_gate_is_serial_unless_parallel_is_asked() {
     assert!(got.starts_with("sequential:"), "{got}");
 }
 
+/// ⟨TLS-240, sol r1 P2⟩ CI runs every step of `ci-steps all`'s step loop
+/// (TLS-230: the CI run equals the local gate), and the `lint-macos` job runs
+/// `clippy-shipped` on macOS, each after the setup it needs. ci.yml is parsed,
+/// and only the command lines of steps' `run:` blocks count (sol r2: never a
+/// comment or another field's text).
+///
+/// Proof (2026-12-06, with Edit): ci.yml's `scripts/ci-steps clippy-windows`
+/// line removed -> red; restored -> green. The release job's perf-bounds step
+/// made `run: true # scripts/ci-steps perf-bounds` (the text left in a comment)
+/// -> red; restored -> green. `rustup target add ...` made
+/// `true # rustup target add ...` -> red; restored -> green.
+#[test]
+fn ci_yml_runs_every_step_of_ci_steps_all() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let steps = std::fs::read_to_string(format!("{root}/scripts/ci-steps")).unwrap();
+    let ci: serde_yaml::Value = serde_yaml::from_str(
+        &std::fs::read_to_string(format!("{root}/.github/workflows/ci.yml")).unwrap(),
+    )
+    .unwrap();
+    // One job's steps' run blocks, each as its command lines (comments and blanks dropped).
+    let runs = |job: &str| -> Vec<Vec<String>> {
+        ci["jobs"][job]["steps"]
+            .as_sequence()
+            .unwrap_or_else(|| panic!("ci.yml has no job `{job}`"))
+            .iter()
+            .filter_map(|s| s["run"].as_str())
+            .map(|r| {
+                r.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                    .map(String::from)
+                    .collect()
+            })
+            .collect()
+    };
+    let test_runs = runs("test");
+    // `all`'s loop is the first `for s in fmt` after its `all)` label (task modes have their own).
+    let list = steps
+        .lines()
+        .skip_while(|l| l.trim() != "all)")
+        .find_map(|l| l.trim().strip_prefix("for s in fmt "))
+        .and_then(|l| l.strip_suffix("; do"))
+        .expect("all's step loop");
+    // The run block holding `scripts/ci-steps <step>` as a command line, if any.
+    let block = |runs: &[Vec<String>], step: &str| -> Option<Vec<String>> {
+        let cmd = format!("scripts/ci-steps {step}");
+        runs.iter().find(|r| r.contains(&cmd)).cloned()
+    };
+    for s in std::iter::once("fmt").chain(list.split_whitespace()) {
+        assert!(
+            block(&test_runs, s).is_some(),
+            "ci.yml's test job never runs `scripts/ci-steps {s}`"
+        );
+    }
+    // `all`'s steps after the loop (Fable r3): its test, and the release build with
+    // perf bounds, which CI runs in its own `release` job.
+    assert!(block(&test_runs, "test").is_some(), "{test_runs:?}");
+    let release_runs = runs("release");
+    for s in ["build", "perf-bounds"] {
+        assert!(block(&release_runs, s).is_some(), "{s}: {release_runs:?}");
+    }
+    // The Windows lint installs its target and MinGW before it runs. Whole lines,
+    // so text in an inline comment never counts (sol r3).
+    let win = block(&test_runs, "clippy-windows").unwrap();
+    let at = |b: &[String], what: &str| b.iter().position(|l| l == what);
+    let lint = at(&win, "scripts/ci-steps clippy-windows").unwrap();
+    for need in [
+        "sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64",
+        "rustup target add x86_64-pc-windows-gnu",
+    ] {
+        assert!(at(&win, need).is_some_and(|i| i < lint), "{need}: {win:?}");
+    }
+    // lint-macos runs on macOS, with Homebrew's bash first on PATH, before the lint.
+    assert_eq!(
+        ci["jobs"]["lint-macos"]["runs-on"].as_str(),
+        Some("macos-latest")
+    );
+    let mac = runs("lint-macos");
+    let lint = mac
+        .iter()
+        .position(|r| r.contains(&"scripts/ci-steps clippy-shipped".to_string()))
+        .expect("lint-macos runs `scripts/ci-steps clippy-shipped`");
+    let bash = mac.iter().position(|r| {
+        at(r, "brew install bash").is_some()
+            && at(r, r#"echo "$(brew --prefix)/bin" >> "$GITHUB_PATH""#).is_some()
+    });
+    assert!(bash.is_some_and(|i| i < lint), "{mac:?}");
+}
+
 /// TLS-71, TLS-230: `ci-steps all` runs the gate-env check
 /// (`scripts/gate-env`; the retired agentflow suite held it until TLS-230) and
 /// gate-inert, and fails when either fails. Run in a temp repo with `cargo`
@@ -2948,8 +3037,8 @@ fn ci_steps_all_runs_and_judges_the_gate_env_check() {
         r#"echo "gate-env $*" >> "$GE_LOG"; exit "${GE_RC:-0}""#,
     );
     // TLS-190: the suspend windows. `--window-start` hands out tokens 1, 2, ...
-    // in call order (fmt 1, clippy 2, gen-syntax 3, locale 4, gate-env 5,
-    // gate-inert 6, the background build 7, test 8, perf-bounds' own 9); `--window-check` says
+    // in call order (fmt 1, clippy 2, clippy-windows 3, gen-syntax 4, locale 5,
+    // gate-env 6, gate-inert 7, the background build 8, test 9, perf-bounds' own 10); `--window-check` says
     // VOID for the tokens VOID_WINDOWS lists, clear for the rest. Every other
     // mode prints `stub` as before.
     exe(
@@ -2978,17 +3067,26 @@ esac"#,
     exe(
         bin.join("cargo"),
         &format!(
-            r#"case " $* " in *" --no-run "*) echo '{{"profile":{{"test":true}},"target":{{"name":"perf_bounds"}},"executable":"{}"}}' ;; " build "*) exit "${{BUILD_RC:-0}}" ;; esac; exit 0"#,
+            r#"echo "$*" >> "$CARGO_ARGS_LOG"; case " $* " in *" --no-run "*) echo '{{"profile":{{"test":true}},"target":{{"name":"perf_bounds"}},"executable":"{}"}}' ;; " build "*) exit "${{BUILD_RC:-0}}" ;; esac; exit 0"#,
             perf.display()
         ),
     );
+    // TLS-240: `clippy-windows` checks the Windows target and MinGW's gcc before
+    // its (stub) cargo runs; stand-ins, so the test needs neither on the host.
+    exe(
+        bin.join("rustup"),
+        r#"[ "$*" = "target list --installed" ] && [ -z "${NO_WIN_TARGET:-}" ] && echo x86_64-pc-windows-gnu; exit 0"#,
+    );
+    exe(bin.join("x86_64-w64-mingw32-gcc"), "exit 0");
     crate::git::run(&repo, &["init", "-q"]);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let log = dir.path().join("gate-env.log");
     let count = dir.path().join("windows");
+    let cargo_args = dir.path().join("cargo-args");
     let run_with = |rc: &str, extra: &[(&str, &str)]| {
         let _ = std::fs::remove_file(&log);
         let _ = std::fs::remove_file(&count);
+        let _ = std::fs::remove_file(&cargo_args);
         let mut cmd = crate::clean_env::command("bash");
         crate::cdo_slot::owned(&mut cmd)
             .arg(repo.join("scripts/ci-steps"))
@@ -3001,6 +3099,7 @@ esac"#,
             .env("GE_LOG", &log)
             .env("GE_RC", rc)
             .env("WIN_COUNT", &count)
+            .env("CARGO_ARGS_LOG", &cargo_args)
             // TLS-108: the temp repo has no cdo-slot; a slot folder that cannot
             // be made takes perf-bounds' no-slot path (said in its line).
             .env("CDO_SLOT_DIR", "/proc/no-slot-here");
@@ -3022,6 +3121,14 @@ esac"#,
         std::fs::read_to_string(&log).unwrap_or_default(),
         "gate-env \n"
     );
+    // ⟨TLS-240⟩ Both shipped passes reach cargo for the Windows target.
+    let args = std::fs::read_to_string(&cargo_args).unwrap_or_default();
+    for pass in [
+        "clippy -p al-sem -p al-syntax --release --target x86_64-pc-windows-gnu --lib --bins",
+        "clippy -p al-sem --release --target x86_64-pc-windows-gnu --no-default-features",
+    ] {
+        assert!(args.lines().any(|l| l.starts_with(pass)), "{pass}: {args}");
+    }
     assert!(text.contains("=== ci-steps: gate-inert ==="), "{text}");
     let (code, text) = run("1");
     assert_eq!(
@@ -3034,32 +3141,42 @@ esac"#,
     let (code, text) = run_with("0", &[("GI_RC", "1")]);
     assert_eq!(code, Some(1), "a red gate-inert must fail `all`: {text}");
     assert!(text.contains("FAILED at 'gate-inert'"), "{text}");
+    // ⟨TLS-240⟩ `all` lints for Windows too, and a host without the target
+    // fails that step by name rather than skipping it.
+    assert!(text.contains("=== ci-steps: clippy-windows ==="), "{text}");
+    let (code, text) = run_with("0", &[("NO_WIN_TARGET", "1")]);
+    assert_eq!(code, Some(1), "no Windows target must fail `all`: {text}");
+    assert!(text.contains("FAILED at 'clippy-windows'"), "{text}");
+    assert!(
+        text.contains("the x86_64-pc-windows-gnu target is required"),
+        "{text}"
+    );
 
     // ⟨TLS-190⟩ Each step's own window (the stub's tokens, above). perf-bounds
     // VOID with every other step green: `all` exits 66, its last line the
     // anchored `ci-steps: VOID at 'perf-bounds'`. The same VOID beside a real
     // failure (gate-env red, its window clear): exit 1, the failure not hidden.
-    // A failed step whose own window a suspend overlapped (gate-env, window 5;
-    // the background build, window 7) is VOID, not FAILED: exit 66. The same
+    // A failed step whose own window a suspend overlapped (gate-env, window 6;
+    // the background build, window 8) is VOID, not FAILED: exit 66. The same
     // build failure with its window clear: FAILED, 1.
     // Planned proofs: `all_step` treating every non-zero as FAILED -> the
     // gate-env and build VOID cases exit 1 (red); the VOID exit taken even
     // when `rc` is 1 -> the mixed case exits 66 (red); the build's window token
     // taken after its join -> (the stub hands out tokens in order) the build
-    // case's token is no longer 7 and it exits 1 (red).
+    // case's token is no longer 8 and it exits 1 (red).
     // (stdout and stderr are joined here, so the line is looked for, not placed.)
     let said = |text: &str, line: &str| text.lines().any(|l| l == line);
-    let (code, text) = run_with("0", &[("VOID_WINDOWS", "9")]);
+    let (code, text) = run_with("0", &[("VOID_WINDOWS", "10")]);
     assert_eq!(code, Some(66), "{text}");
     assert!(said(&text, "ci-steps: VOID at 'perf-bounds'"), "{text}");
-    let (code, text) = run_with("1", &[("VOID_WINDOWS", "9")]);
+    let (code, text) = run_with("1", &[("VOID_WINDOWS", "10")]);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("FAILED at 'gate-env'"), "{text}");
-    let (code, text) = run_with("1", &[("VOID_WINDOWS", "5")]);
+    let (code, text) = run_with("1", &[("VOID_WINDOWS", "6")]);
     assert_eq!(code, Some(66), "{text}");
     assert!(!text.contains("FAILED at"), "{text}");
     assert!(said(&text, "ci-steps: VOID at 'gate-env'"), "{text}");
-    let (code, text) = run_with("0", &[("VOID_WINDOWS", "7"), ("BUILD_RC", "1")]);
+    let (code, text) = run_with("0", &[("VOID_WINDOWS", "8"), ("BUILD_RC", "1")]);
     assert_eq!(code, Some(66), "{text}");
     assert!(said(&text, "ci-steps: VOID at 'build'"), "{text}");
     let (code, text) = run_with("0", &[("BUILD_RC", "1")]);
