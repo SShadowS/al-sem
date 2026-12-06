@@ -4742,6 +4742,61 @@ fn speed_counts_instructions_with_the_real_perf() {
             .map(|r| &r["uncounted"])
             .collect::<Vec<_>>()
     );
+    // TLS-183 (Fable TLS-143 after-review): the real perf's `-v` enabled times reach
+    // `partial_count`. A stub call is one Python thread, so a whole count's running time
+    // summed over the PMUs equals its enabled time: a share of 100 % (Fable read exactly
+    // that on real single-thread calls). Every counted call must carry both shares (perf
+    // -v read, not "no enabled time"), and one must read 100 %. Not bitwise 100: the PMUs'
+    // enabled clocks can stop up to ~9 us apart (TLS-143 probe), so a 0.1-point band; a
+    // missing `-v` reads `null`, far outside it. Only one call must read 100 %, as a pinned
+    // rival under the suite's load can take the counters part-way through a call (TLS-172).
+    // That call's `partial` is null, or exactly `partial_count`'s "<pmu> not counted" for
+    // one PMU (review r1, Fable and sol): a call that stayed on one core type leaves the
+    // other PMU at 0 ns, which `partial_count` takes as partial while its shares read 100;
+    // whether a call does is the scheduler's choice. Any other `partial` is rejected.
+    let counted_calls: Vec<_> = calls.iter().filter(|r| !r["instr"].is_null()).collect();
+    let unread: Vec<String> = counted_calls
+        .iter()
+        .filter(|r| {
+            r["partial"]
+                .as_str()
+                .is_some_and(|p| p.contains("no enabled time"))
+                || ["instructions", "cycles"]
+                    .iter()
+                    .any(|k| !r["running_pct"][k].is_number())
+        })
+        .map(|r| {
+            format!(
+                "{} {} r{}: partial {} running_pct {}",
+                r["call"], r["side"], r["round"], r["partial"], r["running_pct"]
+            )
+        })
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "the real perf's enabled times (perf -v, in the -o file) were not read: {unread:?}\n{text}"
+    );
+    let whole_at_100 = |r: &&&serde_json::Value| {
+        let partial_ok = match r["partial"].as_str() {
+            None => r["partial"].is_null(),
+            Some(p) => p == "cpu_core not counted" || p == "cpu_atom not counted",
+        };
+        partial_ok
+            && ["instructions", "cycles"].iter().all(|k| {
+                r["running_pct"][k]
+                    .as_f64()
+                    .is_some_and(|p| (p - 100.0).abs() < 0.1)
+            })
+    };
+    assert!(
+        counted_calls.iter().any(whole_at_100),
+        "no counted single-thread call read a running share of 100 % (partial null or one PMU \
+         not counted): {:?}\n{text}",
+        counted_calls
+            .iter()
+            .map(|r| (&r["call"], &r["partial"], &r["running_pct"]))
+            .collect::<Vec<_>>()
+    );
     if uncounted.is_empty() {
         assert!(
             v.contains("(instructions: build x") && v.contains("round-total x"),
