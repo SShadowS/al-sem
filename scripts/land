@@ -673,12 +673,13 @@ void_stop() {
     echo "land: VOID at $1: re-run scripts/land; $2 ($landing kept)" >&2
     exit "$SUSPEND_VOID_EXIT"
 }
-# ⟨TLS-228⟩ cpu_timer <step>: T is the prefix that writes the step's CPU seconds
+# ⟨TLS-228⟩ cpu_timer <step>: cpu_t is the prefix that writes the step's CPU seconds
 # (user, sys of it and every descendant it reaped) to $run/<step>.cpu; empty
 # without GNU time. To measure what moving `ci` to GitHub saves server1.
+# Lowercase (TLS-144): a script's own variable, outside gate-env's scan.
 cpu_timer() {
-    T=()
-    [[ ! -x /usr/bin/time ]] || T=(/usr/bin/time -o "$run/$1.cpu" -f '%U %S')
+    cpu_t=()
+    [[ ! -x /usr/bin/time ]] || cpu_t=(/usr/bin/time -o "$run/$1.cpu" -f '%U %S')
 }
 verdict() { # verdict <step> <exit> <start>
     local secs=$((SECONDS - $3)) cpu=-
@@ -1084,7 +1085,7 @@ if ((gh_ci)); then
                     cdo_state=1
                     (
                         cd "$worktree" || exit 1
-                        setsid "${T[@]}" bash scripts/cdo-gate "${cdo_flags[@]}" "$cdo_ws" >>"$run/cdo.log" 2>&1 &
+                        setsid "${cpu_t[@]}" bash scripts/cdo-gate "${cdo_flags[@]}" "$cdo_ws" >>"$run/cdo.log" 2>&1 &
                         echo $! >"$run/cdo.pid"
                         src=0
                         wait $! || src=$?
@@ -1187,7 +1188,7 @@ else
     mark ci start
     rc=0
     cpu_timer ci
-    (cd "$worktree" && "${T[@]}" bash scripts/ci-steps all) >"$run/ci.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
+    (cd "$worktree" && "${cpu_t[@]}" bash scripts/ci-steps all) >"$run/ci.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
     verdict ci "$rc" "$start"
     ((rc == 0)) || ! step_void ci "$rc" || void_stop ci "cdo-gate not run, nothing pushed"
     ((rc == 0)) || die "FAIL at ci: cdo-gate not run, nothing pushed ($landing kept)"
@@ -1238,7 +1239,7 @@ else
     mark cdo start
     rc=0
     cpu_timer cdo
-    (cd "$worktree" && "${T[@]}" bash scripts/cdo-gate "${cdo_flags[@]}" "$cdo_ws") >>"$run/cdo.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
+    (cd "$worktree" && "${cpu_t[@]}" bash scripts/cdo-gate "${cdo_flags[@]}" "$cdo_ws") >>"$run/cdo.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
     verdict cdo "$rc" "$start"
     ((no_speed_given == 0)) || echo "cdo no-speed: $no_speed" >>"$run/verdict"
     ((rc == 0)) || ! step_void cdo "$rc" || void_stop cdo "nothing pushed"

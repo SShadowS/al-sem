@@ -3160,6 +3160,428 @@ fn ci_steps_task_runs_the_gate_env_check() {
     }
 }
 
+/// TLS-144: `scripts/gate-env` on a scratch copy of `scripts/` with added
+/// files. (1) `tls144-lib` and `tls144-lib2` have no shebang, no `.sh` suffix
+/// and no shellcheck line; `tls144-probe` sources them as
+/// `"$(dirname "$0")/NAME"`, lib2 only second on a line (`source a && source
+/// b`), so their reads are scanned. (2) `tls144-dyn` sources what gate-env
+/// cannot resolve, a failure each, never a skip: `"$lib"` alone (:3), in
+/// `if ! source "$lib"; then` (:4), after a multi-line string closes (:11),
+/// in backticks (:12), after `$'it\'s'` (:13) and after a heredoc holding
+/// `it's` (:18); `<(echo x)` after `source` (:5) and `.` (:6); `. \` with the
+/// path on the next line (:7); `. -- "$lib"` (:9); `source \$lib` (:14);
+/// inside a string, in a backtick substitution (:19) and in `$(...)` (:20).
+/// `tls144-heredoc-src`: a heredoc holding `it's`, then a source on the line
+/// that closes a multi-line string (:6), which both readings would miss if
+/// the carried one read the heredoc body.
+/// (3) `tls144-order`: a plain read
+/// counts unless a top-of-file assignment on an earlier line, or an earlier
+/// `local` (or `declare` without -g/-p/-n/-I) at its function's own indent,
+/// provably runs first. A read before the assignment, `X="$X"`, a bare
+/// `export X`, an assignment in an `if`, a `local` in an `if`, `declare -g`,
+/// `declare -p`, `declare -I`, a `local` after `false &&`, a `local` inside a
+/// multi-line `printf` string, a top-of-file `declare -p X=1` (assigns
+/// nothing) and `X=1 cmd` all count; `declare -r X=1` proves X.
+/// `tls144-heredoc-local`: a `local` in a `<<-` heredoc body counts as text.
+/// `tls144-unclear`: a heredoc never closed makes the file unclear, so its
+/// earlier `local` proves nothing. (4) One
+/// file each for what ends the top-of-file part (each would hide the cases
+/// after it): `false &&` before `X=1` (`tls144-and`), `fi &&` (`tls144-fiand`),
+/// a quoted text holding a column-0 `}` (`tls144-string`), and `if echo " fi
+/// "; then` with a column-0 body (`tls144-oneline`). The TLS-144 base
+/// (2a60aaae3's gate-env) passed this whole copy (exit 0): it missed every case.
+///
+/// Proofs (2026-12-05, each made with Edit on scripts/gate-env and reverted;
+/// run as the same checks on a scratch copy, no cargo; each reverted -> passed):
+/// - sourced files not followed (`if kinds.get(t) != "sh" and t != me:` ->
+///   `if False:`) -> red: TLS144_SOURCED_KNOB not named.
+/// - an unresolved source skipped (`failures.extend(bad)` -> `extend([])`)
+///   -> red: no "cannot resolve".
+/// - order ignored (`first.get(n, r) < r` -> `n in first`) -> red:
+///   TLS144_READ_FIRST and TLS144_SELF not named.
+/// - a `local` in a branch taken (`_indent(lines[b]) == base` -> `>= base`)
+///   -> red: TLS144_BRANCH_LOCAL not named.
+/// - `X=1 cmd` taken as an assignment (`if not rest or ...` -> `if True or
+///   ...`) -> red: TLS144_PREFIX not named.
+/// - the preamble walks into a block: three edits (block end `i = j + 1` ->
+///   `i += 1`; the `_indent(line)` stop dropped; ASSIGN_LINE `^` -> `^\s*`)
+///   -> red: TLS144_IN_IF not named. With only the first two it stayed
+///   GREEN: ASSIGN_LINE's column-0 anchor is a second layer of the same guard.
+///   (The `if` block stands before the function on purpose: after it, the
+///   broken walk stopped at the function's own `if` and hid the break.)
+///   Re-run on the review-r1 form: red, the same.
+///
+/// Review r1 (sol, Fable) guards:
+/// - a `source` anywhere on the line (SOURCE -> `^\s*(source|\.)\s+`) ->
+///   red: TLS144_SECOND_KNOB not named, no "cannot resolve" at tls144-dyn:4.
+/// - a continued line ends the top-of-file part (`or _joined(line)` dropped
+///   from its stop) -> red: TLS144_AFTER_AND not named.
+/// - the same after a block's closer (`or _joined(lines[j])` dropped) -> red:
+///   TLS144_AFTER_FI not named.
+/// - a `local` the line before continues (`and not _joined(lines[prev])`
+///   dropped) -> red: TLS144_LOCAL_AFTER_AND not named.
+/// - `declare -g` / `-p` (`set("gpnI")` -> `set("nI")`) -> red:
+///   TLS144_DECLARE_G and TLS144_DECLARE_P not named.
+/// - a quote open at a block's column-0 line (`if open_: return sets` ->
+///   `if False:`) -> red: TLS144_IN_STRING not named.
+/// - an opener ending in then/do/{/( is never one line (that `re.search`
+///   dropped) -> red: TLS144_ONE_LINE not named.
+///
+/// Review r2 (Fable) guards:
+/// - `. <(` is a source (`and not rest.startswith("<(")` dropped) -> red: :6.
+/// - `. \` at the line's end is a source (`and len(rest) > 1` dropped) -> red: :7.
+/// - the skip list only after `.` (`word == "." and` dropped) -> red: :14.
+/// - `-- X` is X (its `if` -> `if False:`) -> red: :9.
+/// - the reading with quotes carried from earlier lines (its loop ->
+///   `for state in ([],):`) -> red: :11 and heredoc-src:6. The line-alone
+///   reading dropped (`for state in () if line in body else
+///   (states[line],):`) stayed GREEN on the r3 form: the heredoc skip (r3)
+///   now also guards :18. With the heredoc skip off as well (`pending +=
+///   [...]` -> `pending += []`) -> red: :18 (and :19, :20, heredoc-src:6,
+///   TLS144_IN_HEREDOC, TLS144_UNCLEAR).
+/// - `$'...'` escapes (`elif s.startswith("$'", i):` -> `elif False:`) -> red: :13.
+/// - a source after a backtick (the backtick dropped from SOURCE's
+///   look-behind) -> red: :12.
+/// - `declare -I` (`set("gpnI")` -> `set("gpn")`) -> red: TLS144_DECLARE_I.
+///
+/// Review r3 (sol, Fable) guards:
+/// - a backtick in a string is code (`elif c == "`":` in the string branch ->
+///   `elif False:`) -> red: :19.
+/// - `$(` in a string is code (that branch's `s.startswith("$(", i) or` dropped)
+///   -> red: :20.
+/// - a `local` counts only with nothing but `{` open (`code = b not in body and
+///   set(states[b]) <= {"{"}` -> `code = b not in body`) -> red: TLS144_IN_PRINTF.
+/// - not in a heredoc body (-> `code = set(states[b]) <= {"{"}`) -> red:
+///   TLS144_IN_HEREDOC.
+/// - an unclear file counts no `local` (`or not clear` dropped) -> red:
+///   TLS144_UNCLEAR.
+/// - the top-of-file flag allowlist (`set(...) <= ASSIGN_FLAGS` -> `True`) ->
+///   red: TLS144_DECLARE_P_TOP.
+/// - heredoc bodies out of the carried reading (`pending += [...]` ->
+///   `pending += []`) -> red: heredoc-src:6 (and TLS144_IN_HEREDOC,
+///   TLS144_UNCLEAR, which read the same heredoc state).
+///
+/// The `+`-flag refusal has no proof: every `+` flag still assigns, so it only
+/// makes the check stricter.
+///
+/// Review r4 (sol, Fable) guards:
+/// - `<<` in `$((`, `((` or `$[` is a shift (`quoted | _arith(...)` -> `quoted`)
+///   -> red: TLS144_AFTER_ARITH named (the file reads unclear). arith:10 is
+///   still reported under this break: the raw reading catches it.
+/// - an unclear file gets the raw reading (`if not clear:` -> `if False:`) ->
+///   red: unclear-src:6.
+/// - flags per builtin (`ASSIGN_FLAGS[m.group(1)]` -> `ASSIGN_FLAGS["declare"]`)
+///   -> red: TLS144_EXPORT_G (`readonly -p` stays out: `-p` is in no list).
+/// - `<<\EOF` ends at `EOF` (`.replace("\\", "")` dropped) -> red:
+///   TLS144_AFTER_BS_HEREDOC named.
+/// - a `#` in backticks ends at the next backtick (`j = s.find(...) if "`" in
+///   stack else -1` -> `j = -1`) stayed GREEN: the line ends with a backtick
+///   open, so the file reads unclear and the raw reading catches :21. With the
+///   raw reading off as well -> red: :21 (and unclear-src:6).
+///
+/// Every proof above was re-run on the review-r4 form: each red as stated
+/// (r1's source-anywhere break now reds :4, :11, :12, :13, :19, :20, :21,
+/// heredoc-src:6, arith:10, unclear-src:6 and bs-heredoc:6; the backtick
+/// look-behind break :12 and :19; r0's not-followed break also
+/// TLS144_SECOND_KNOB; its unresolved-skip break every unresolved line; the
+/// carried-reading break also arith:10 and bs-heredoc:6; the r3 flag-allowlist
+/// break also TLS144_EXPORT_G and TLS144_READONLY_P). Two now need one more
+/// edit, because the raw reading (r4) is a further layer: r2's line-alone
+/// proof also needs `if not clear:` -> `if False:` (with it: red :18, :19, :20,
+/// :21, heredoc-src:6, unclear-src:6, TLS144_IN_HEREDOC, TLS144_UNCLEAR; with
+/// only the two r3 edits: red TLS144_IN_HEREDOC and TLS144_UNCLEAR, no source
+/// line), and r3's heredoc-skip proof reds TLS144_IN_HEREDOC and TLS144_UNCLEAR
+/// but no longer heredoc-src:6, which the raw reading now catches.
+#[cfg(unix)]
+#[test]
+fn gate_env_scans_sourced_files_and_reads_before_an_assignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let scripts = dir.path().join("scripts");
+    crate::copy_dir(
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts")),
+        &scripts,
+    );
+    for (name, body) in [
+        (
+            "tls144-probe",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "source \"$(dirname \"$0\")/tls144-lib\"\n",
+                "source \"$(dirname \"$0\")/tls144-lib\" && source \"$(dirname \"$0\")/tls144-lib2\"\n",
+            ),
+        ),
+        (
+            "tls144-lib",
+            "# sourced by tls144-probe, not run\necho \"${TLS144_SOURCED_KNOB:-off}\"\n",
+        ),
+        (
+            "tls144-lib2",
+            "# sourced by tls144-probe, second on its line\necho \"${TLS144_SECOND_KNOB:-off}\"\n",
+        ),
+        (
+            "tls144-dyn",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "lib=/x/y\n",
+                ". \"$lib\"\n",
+                "if ! source \"$lib\"; then exit 1; fi\n",
+                "source <(echo x)\n",
+                ". <(echo x)\n",
+                ". \\\n",
+                "    \"$lib\"\n",
+                ". -- \"$lib\"\n",
+                "x=\"a\n",
+                "b\"; source \"$lib\"\n",
+                "y=`. \"$lib\"`\n",
+                "echo $'it\\'s'; . \"$lib\"\n",
+                "source \\$lib\n",
+                "cat <<EOF\n",
+                "it's\n",
+                "EOF\n",
+                "source \"$lib\"\n",
+                "x=\"`source \"$lib\"`\"\n",
+                "x=\"$(source \"$lib\")\"\n",
+                "x=\"`echo #`\"; source \"$lib\"\n",
+            ),
+        ),
+        (
+            "tls144-arith",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "n=$((1 << 2))\n",
+                "(( n = n << 1 ))\n",
+                "m=$[n << 1]\n",
+                "f() {\n",
+                "    local TLS144_AFTER_ARITH\n",
+                "    echo \"$TLS144_AFTER_ARITH\"\n",
+                "}\n",
+                "x=\"a\n",
+                "b\"; source \"$lib\"\n",
+            ),
+        ),
+        (
+            "tls144-unclear-src",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "cat <<''\n",
+                "it's\n",
+                "\n",
+                "x=\"a\n",
+                "b\"; source \"$lib\"\n",
+            ),
+        ),
+        (
+            "tls144-bs-heredoc",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "cat <<\\EOF\n",
+                "x\n",
+                "EOF\n",
+                "y=\"a\n",
+                "b\"; source \"$lib\"\n",
+                "f() {\n",
+                "    local TLS144_AFTER_BS_HEREDOC\n",
+                "    echo \"$TLS144_AFTER_BS_HEREDOC\"\n",
+                "}\n",
+            ),
+        ),
+        (
+            "tls144-heredoc-src",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "cat <<E\n",
+                "it's\n",
+                "E\n",
+                "x=\"a\n",
+                "b\"; source \"$lib\"\n",
+            ),
+        ),
+        (
+            "tls144-heredoc-local",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "g() {\n",
+                "    cat <<-E\n",
+                "    local TLS144_IN_HEREDOC\n",
+                "\tE\n",
+                "    echo \"$TLS144_IN_HEREDOC\"\n",
+                "}\n",
+            ),
+        ),
+        (
+            "tls144-unclear",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "f() {\n",
+                "    local TLS144_UNCLEAR\n",
+                "    echo \"$TLS144_UNCLEAR\"\n",
+                "}\n",
+                "cat <<E\n",
+                "x\n",
+            ),
+        ),
+        (
+            "tls144-and",
+            "#!/usr/bin/env bash\nfalse &&\nTLS144_AFTER_AND=1\necho \"$TLS144_AFTER_AND\"\n",
+        ),
+        (
+            "tls144-fiand",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "if true; then\n",
+                "    :\n",
+                "fi &&\n",
+                "TLS144_AFTER_FI=1\n",
+                "echo \"$TLS144_AFTER_FI\"\n",
+            ),
+        ),
+        (
+            "tls144-string",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "g() {\n",
+                "    echo \"\n",
+                "}\n",
+                "\"; echo \"\n",
+                "TLS144_IN_STRING=1\n",
+                "\"\n",
+                "}\n",
+                "echo \"$TLS144_IN_STRING\"\n",
+            ),
+        ),
+        (
+            "tls144-oneline",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "if echo \" fi \"; then\n",
+                "TLS144_ONE_LINE=1\n",
+                "fi\n",
+                "echo \"$TLS144_ONE_LINE\"\n",
+            ),
+        ),
+        (
+            "tls144-order",
+            concat!(
+                "#!/usr/bin/env bash\n",
+                "TLS144_SET_FIRST=1\n",
+                "echo \"$TLS144_SET_FIRST\"\n",
+                "declare -p TLS144_DECLARE_P_TOP=1\n",
+                "echo \"$TLS144_DECLARE_P_TOP\"\n",
+                "declare -r TLS144_DECLARE_R=1\n",
+                "echo \"$TLS144_DECLARE_R\"\n",
+                "export -g TLS144_EXPORT_G=1\n",
+                "echo \"$TLS144_EXPORT_G\"\n",
+                "readonly -p TLS144_READONLY_P=1\n",
+                "echo \"$TLS144_READONLY_P\"\n",
+                "export TLS144_EXPORTED=1\n",
+                "echo \"$TLS144_EXPORTED\"\n",
+                "echo \"$TLS144_READ_FIRST\"\n",
+                "TLS144_READ_FIRST=1\n",
+                "TLS144_SELF=\"$TLS144_SELF\"\n",
+                "export TLS144_BARE\n",
+                "echo \"$TLS144_BARE\"\n",
+                "if true; then\n",
+                "    TLS144_IN_IF=1\n",
+                "fi\n",
+                "echo \"$TLS144_IN_IF\"\n",
+                "f() {\n",
+                "    local TLS144_LOCAL\n",
+                "    echo \"$TLS144_LOCAL\"\n",
+                "    if true; then\n",
+                "        local TLS144_BRANCH_LOCAL=1\n",
+                "    fi\n",
+                "    echo \"$TLS144_BRANCH_LOCAL\"\n",
+                "    declare TLS144_DECLARED\n",
+                "    echo \"$TLS144_DECLARED\"\n",
+                "    declare -g TLS144_DECLARE_G\n",
+                "    echo \"$TLS144_DECLARE_G\"\n",
+                "    declare -p TLS144_DECLARE_P\n",
+                "    echo \"$TLS144_DECLARE_P\"\n",
+                "    declare -I TLS144_DECLARE_I\n",
+                "    echo \"$TLS144_DECLARE_I\"\n",
+                "    false &&\n",
+                "    local TLS144_LOCAL_AFTER_AND\n",
+                "    echo \"$TLS144_LOCAL_AFTER_AND\"\n",
+                "    printf '%s\\n' '\n",
+                "    local TLS144_IN_PRINTF\n",
+                "    '\n",
+                "    echo \"$TLS144_IN_PRINTF\"\n",
+                "}\n",
+                "TLS144_PREFIX=1 true\n",
+                "echo \"$TLS144_PREFIX\"\n",
+            ),
+        ),
+    ] {
+        std::fs::write(scripts.join(name), body).unwrap();
+    }
+    let out = crate::clean_env::command("python3")
+        .arg(scripts.join("gate-env"))
+        .output()
+        .expect("spawn python3 scripts/gate-env");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("which gate-env cannot resolve"), "{text}");
+    for line in [3, 4, 5, 6, 7, 9, 11, 12, 13, 14, 18, 19, 20, 21] {
+        assert!(
+            text.contains(&format!("scripts/tls144-dyn:{line} sources ")),
+            "{line}: {text}"
+        );
+    }
+    for at in ["heredoc-src:6", "arith:10", "unclear-src:6", "bs-heredoc:6"] {
+        assert!(
+            text.contains(&format!("scripts/tls144-{at} sources ")),
+            "{at}: {text}"
+        );
+    }
+    for read in [
+        "TLS144_SOURCED_KNOB",
+        "TLS144_SECOND_KNOB",
+        "TLS144_READ_FIRST",
+        "TLS144_SELF",
+        "TLS144_BARE",
+        "TLS144_IN_IF",
+        "TLS144_BRANCH_LOCAL",
+        "TLS144_DECLARE_G",
+        "TLS144_DECLARE_P",
+        "TLS144_DECLARE_I",
+        "TLS144_LOCAL_AFTER_AND",
+        "TLS144_PREFIX",
+        "TLS144_AFTER_AND",
+        "TLS144_AFTER_FI",
+        "TLS144_IN_STRING",
+        "TLS144_ONE_LINE",
+        "TLS144_DECLARE_P_TOP",
+        "TLS144_IN_PRINTF",
+        "TLS144_IN_HEREDOC",
+        "TLS144_UNCLEAR",
+        "TLS144_EXPORT_G",
+        "TLS144_READONLY_P",
+    ] {
+        assert!(
+            text.contains(&format!("'{read}'")),
+            "{read} not named: {text}"
+        );
+    }
+    // Scanned (the file's other reads are named), yet proved assigned first. The last
+    // two are locals that count only in a file that reads clear: `$((1 << 2))` and
+    // `<<\EOF` must not leave it unclear.
+    for assigned_first in [
+        "'TLS144_SET_FIRST'",
+        "'TLS144_LOCAL'",
+        "'TLS144_DECLARED'",
+        "'TLS144_DECLARE_R'",
+        "'TLS144_EXPORTED'",
+        "'TLS144_AFTER_ARITH'",
+        "'TLS144_AFTER_BS_HEREDOC'",
+    ] {
+        assert!(!text.contains(assigned_first), "{assigned_first}: {text}");
+    }
+}
+
 /// A warm build folder written by hand: one dependency, plus the two folders
 /// `scripts/seed-target` leaves out.
 fn warm_target(src: &tempfile::TempDir) {

@@ -270,6 +270,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stamp; a failed build in a stamped folder leaves no stamp. Existing tests read the new
   key.
 
+### Fixed (TLS-144: the gate-env check sees sourced files and reads that come before an assignment)
+
+- **Sourced files are scanned.** `scripts/gate-env` now also scans every file a scanned bash script
+  sources, whatever its first line, down the whole chain. Until now a sourced file was scanned only
+  if its first line said it was bash (`scripts/awake-clock` and `scripts/build-entry` say so since
+  TLS-199; a new one without that line would have gone unseen). Every `source` word and lone `.`
+  word outside quotes and comments counts, wherever it stands and however many a line holds
+  (`if ! source x; then`, `source a && source b`, `FOO=1 source x`, `command . x`, in backticks,
+  in a `$(...)` or backtick substitution inside a string, after a line that closes a multi-line
+  string, heredoc bodies aside, `<<\EOF` and an arithmetic `<<` shift (`$((1 << 2))`) read right,
+  a `#` inside backticks a comment only up to the next backtick). A file whose quotes and heredocs
+  the check cannot follow gets one more, raw reading in which every `source` or `.` word on a
+  non-comment line counts, so it fails rather than passes. A sourced path the check cannot resolve (neither
+  `"$(dirname "$0")/NAME"` nor a `# shellcheck source=NAME` line above it) now fails the check
+  instead of being skipped, `source <(gen)` and a path on the next line included; only after a
+  lone `.` is a word that cannot be a file skipped (`find . -name`).
+- **A read counts unless an assignment provably runs first.** A plain `$NAME` / `${NAME}` read used
+  to be dropped whenever the same file assigned NAME anywhere, so `X="$X"`, a bare `export X` and a
+  read before the assignment were missed. Now only two shapes hide a read: an assignment at the top
+  of the file on an earlier line (`declare`/`typeset` only with flags that really assign:
+  `declare -p X=1` assigns nothing; `export`/`readonly` with no flag at all: bash refuses
+  `export -g X=1` and the read still runs), with only plain commands and whole column-0
+  blocks before it; and a `local NAME` (or `declare`/`typeset` without `-g`, `-p`, `-n` or `-I`)
+  earlier in the same function at the body's own indent, on a code line (not inside a multi-line
+  string or a heredoc body; a file whose quotes or heredocs cannot be read counts none). A line
+  continued by the next (ending in `&&`, `||`, `|` or `\`), a
+  quote still open where a block seems to end, and a block opener ending in `then`/`do`/`{`/`(`
+  all end the proven part, since what follows may not run. `NAME=v cmd`, an assignment in a branch
+  or loop, `for NAME in` and `read NAME` hide nothing. The rule and why it is sound are in the
+  script's docstring.
+- **What the stricter scan found on the real tree.** 12 more `CS_*` names in `scripts/cdo-slot`,
+  which `spawn_keeper` hands its keeper as `CS_X="..." exec ...` (owner, reason, token, the bound
+  PIDs, ready file, timing id): now gate settings through a `CS_` prefix, which also replaces the
+  four `CS_` names listed one by one. And `T` in `scripts/land`, the array `cpu_timer` sets just
+  before each read: renamed to `cpu_t` (a script's own variable takes a lowercase name, outside
+  the scan), rather than kept by a name every script could then read unseen.
+- Test: `gate_env_scans_sourced_files_and_reads_before_an_assignment` (`tests/tooling/gate_scripts.rs`)
+  runs the check on a scratch copy of `scripts/` with markerless sourced files (one second on its
+  line), eighteen unresolvable sources in different positions and shapes (one in a file the check
+  cannot read clearly), and reads before, after and beside assignments, continued lines,
+  `declare -g`/`-p`/`-I`, top-level `declare -p X=1`, `export -g X=1` and `readonly -p X=1`,
+  `local` lines inside a string and a heredoc and after `$((1 << 2))` and `<<\EOF`, an open quote
+  and a false one-line block. The TLS-144 base passed that copy (it missed every case).
+  Thirty-four discrimination proofs are on the test (reviews r1 by sol and Fable, r2 by Fable and
+  r3 and r4 by sol and Fable added twenty-eight), each re-run on the final form; three needed more
+  than one edit, because more than one layer guards the same rule.
+
 ### Fixed (TLS-183: three tests from the 11-30 tool landings now fail when their guard is gone)
 
 - **TLS-167's slow-drop test checks that its hook was armed.** It set `slow-drop:120000` and then
