@@ -298,7 +298,7 @@
           "startLine": 5,
           "startColumn": 12,
           "order": {
-            "orderId": 1,
+            "orderId": 0,
             "frameId": 1,
             "onSuccessPath": true,
             "dominatesSuccessReturn": false
@@ -310,7 +310,7 @@
           "startLine": 6,
           "startColumn": 14,
           "order": {
-            "orderId": 0,
+            "orderId": 1,
             "frameId": 0,
             "onSuccessPath": true,
             "dominatesSuccessReturn": false
@@ -333,6 +333,7 @@
         "exactly two frames: root + loop (no synthetic block frame)",
         "frame 1 is the loop",
         "repeat body Modify lives in the loop frame 1",
+        "the body Modify (orderId 0) is numbered before the until's Next (orderId 1, root frame): the body runs first (ENG-446)",
         "no block frame other than the root exists"
       ]
     },

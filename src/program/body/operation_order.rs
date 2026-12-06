@@ -1,8 +1,9 @@
 //! L2 operation-order index walker — faithful port of al-sem
 //! `src/index/operation-order.ts` (`computeOperationOrder`).
 //!
-//! Walks the R1a CFN skeleton (`features::PCFNNode`) in the SAME pre-order as
-//! control-context (conditionLeaves BEFORE body children) and assigns an
+//! Walks the R1a CFN skeleton (`features::PCFNNode`) in run order: conditionLeaves
+//! BEFORE body children, except a `repeat`, whose body comes BEFORE its `until`
+//! leaves (ENG-446; control-context walks conditions first) — and assigns an
 //! `OperationOrder` (`orderId`, `frameId`, `onSuccessPath`, `dominatesSuccessReturn`)
 //! to every callsiteId and operationId, plus the routine's `ScopeFrame[]` table.
 //!
@@ -453,23 +454,27 @@ fn walk_case_node(
 // Loop walker
 // ============================================================================
 
-/// Walk a loop node. conditionLeaves walk in the PARENT frame, then a loop frame
-/// is pushed AFTER them, then the body. Ops in loop bodies NEVER dominate.
+/// Walk a loop node. conditionLeaves walk in the PARENT frame; the loop frame and
+/// the body take the orderIds in run order: `while`/`for`/`foreach` number the
+/// condition first, `repeat` numbers its body first and its `until` leaves after
+/// it (ENG-446). Ops in loop bodies NEVER dominate.
 fn walk_loop_node(
     node: &PCFNNode,
     frame_id: i64,
     on_success_path: bool,
     result: &mut OrderWalkResult,
 ) {
-    walk_condition_leaves(node, frame_id, on_success_path, result);
+    if node.kind != "repeat" {
+        walk_condition_leaves(node, frame_id, on_success_path, result);
+    }
 
     let loop_frame_id = push_frame(result, frame_id, "loop", None);
 
     if node.kind == "repeat" {
         // repeat body = flat children. Walk via a synthetic block that carries the
-        // body children but NO conditionLeaves of its own (already walked above) →
-        // the synthetic block does NOT push its own frame and does NOT re-process
-        // the repeat's conditionLeaves.
+        // body children but NO conditionLeaves of its own (walked below, in the
+        // parent frame) → the synthetic block does NOT push its own frame and does
+        // NOT process the repeat's conditionLeaves.
         let synthetic = PCFNNode {
             kind: "block".to_string(),
             operation_id: None,
@@ -483,6 +488,10 @@ fn walk_loop_node(
             flow: None,
         };
         walk_block(&synthetic, loop_frame_id, on_success_path, false, result);
+        // The `until` runs after the body; in the parent frame, so that
+        // `ordered_before(body site, until site)` holds (a shared loop frame
+        // would make it false).
+        walk_condition_leaves(node, frame_id, on_success_path, result);
         return;
     }
 
