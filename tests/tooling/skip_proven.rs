@@ -29,10 +29,11 @@ const NOT_OUTPUT: [&str; 4] = [
     "lib_cdo",
 ];
 /// cdo-gate and what it runs (copied into each throwaway repository).
-const SCRIPTS: [&str; 8] = [
+const SCRIPTS: [&str; 9] = [
     "cdo-gate",
     "cdo-slot",
     "awake-clock",
+    "build-entry",
     "require-rttime",
     "cdo-speed",
     "host-suspended",
@@ -502,6 +503,7 @@ fn what_can_change_runs() {
         "scripts/cdo-gate",
         "scripts/cdo-slot",
         "scripts/awake-clock",
+        "scripts/build-entry",
     ] {
         fx.edit(s, "# x\n");
         let r = fx.skip(&[]);
@@ -601,7 +603,8 @@ fn binaries_are_keyed() {
 }
 
 /// Section 10: each context field runs every phase when it changes (grammar
-/// commit, rustc, cc, an ancestor cargo config, `~/.al-sem/config.json`, an
+/// commit, rustc, cc, an ancestor cargo config (also one above the physical
+/// folder of a checkout reached through a symlink), `~/.al-sem/config.json`, an
 /// `.app` byte, the workspace HEAD, `COLUMNS`, `GIT_CONFIG_GLOBAL`); an
 /// ignored `.al` file or a tracked symlink in the workspace, and a symlink in
 /// the grammar clone that leaves it, give no ctx. Python bytecode in the
@@ -630,6 +633,27 @@ fn context_is_keyed() {
     let ancestor = fx.root.join(".cargo/config.toml");
     write(&ancestor, "[build]\n");
     none_skipped("ancestor cargo config", fx.skip(&[]));
+    std::fs::remove_file(&ancestor).unwrap();
+    // A checkout reached through a symlink in another folder: cargo reads the
+    // configs above its PHYSICAL folder (the fixture root), which the logical
+    // walk never visits. Proof: the `cargo-config-phys` walk dropped from
+    // pass_ctx -> this run skips every phase (red).
+    let other = tempfile::tempdir().unwrap();
+    let via = other.path().canonicalize().unwrap().join("link");
+    std::os::unix::fs::symlink(fx.repo(), &via).unwrap();
+    let r = fx.run_in(&via, &[], &[]).ok();
+    assert!(
+        r.text.contains(": 6 phase(s)"),
+        "via a symlink records: {}",
+        r.text
+    );
+    let r = fx.run_in(&via, &["--skip-proven"], &[]).ok();
+    assert_eq!(r.skipped(), all(), "the control via a symlink: {}", r.text);
+    write(&ancestor, "[build]\n");
+    none_skipped(
+        "physical-parent cargo config",
+        fx.run_in(&via, &["--skip-proven"], &[]).ok(),
+    );
     std::fs::remove_file(&ancestor).unwrap();
     let user = fx.root.join("home/.al-sem/config.json");
     write(&user, "{}\n");
@@ -1244,7 +1268,7 @@ fn script_map_is_complete() {
             (s.trim_start_matches("scripts/").to_string(), p.to_string())
         })
         .collect();
-    assert!(rows.len() >= 8, "{table}");
+    assert!(!rows.is_empty(), "no table: {table}");
     let names: Vec<String> = std::fs::read_dir(&scripts)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -1300,6 +1324,9 @@ fn script_map_is_complete() {
         !nextest_in(&gate),
         "cdo-gate runs nextest: .config/ is no longer inert (pass_in)"
     );
+    // A floor on the table's size, after the per-script check (review r3,
+    // Fable P3-1): a missing row must fail there, by name, not here.
+    assert!(rows.len() >= 8, "{table}");
 }
 
 /// Section 4's guard: every environment name the Rust sources read by a
@@ -1320,6 +1347,10 @@ fn env_names_are_classified() {
         ("GIT_DIR", "cdo-gate unsets git's repository variables"),
         ("TREE_SITTER_AL_PATH", "the grammar clone is keyed"),
         ("PACK_BENCH_WS", "a bench, in no phase"),
+        (
+            "UPDATE_EXPECTED",
+            "a snippet in a string literal (tests/cli/regen_atomic_writes.rs), never read",
+        ),
     ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut names = std::collections::BTreeSet::new();

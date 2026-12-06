@@ -431,7 +431,7 @@ pass_fail=""
 # Every other file under scripts/ is inert for content (its name is still
 # keyed). `skip_proven::script_map_is_complete` checks that every script these
 # run or source is listed; scripts/gate-inert reads the three lists.
-pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/require-rttime scripts/host-suspended scripts/suspend_log.py)
+pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py)
 pass_scripts_output=(scripts/ir-cache-report-check)
 # Ends before the first test phase starts: keyed for no phase.
 pass_scripts_none=(scripts/cdo-speed)
@@ -553,7 +553,7 @@ pass_listing() {
 # `<out>`: the context every phase shares (section 4). Sets pass_grammar and
 # pass_ws_top, the ctime walk's roots.
 pass_ctx() {
-    local g top w st f n head rustc_id cc_id d apps
+    local g top w st f n head rustc_id cc_id d apps phys
     g=$(pass_grammar_dir) || { pass_fail="the grammar clone is not found"; return 1; }
     [[ "$(git -C "$g" rev-parse --show-toplevel 2>/dev/null)" == "$g" ]] ||
         { pass_fail="the grammar clone $g is not a git checkout of its own"; return 1; }
@@ -602,6 +602,7 @@ pass_ctx() {
     [[ -n "$rustc_id" ]] || { pass_fail="rustc -vV gave no commit-hash"; return 1; }
     cc_id=$(cc --version 2>/dev/null | head -n 1)
     [[ -n "$cc_id" ]] || { pass_fail="cc --version gave nothing"; return 1; }
+    phys=$(cd "$repo" && pwd -P) || { pass_fail="cannot find the checkout's physical path"; return 1; }
     apps=$(cd "$top" && find -P . -path ./.git -prune -o -type f -name '*.app' -print0 |
         LC_ALL=C sort -z | xargs -0 -r sha256sum) || { pass_fail="cannot hash the CDO workspace's .app files"; return 1; }
     {
@@ -615,6 +616,17 @@ pass_ctx() {
             [[ "$d" != / ]] || break
             d=$(dirname "$d")
         done
+        # cargo looks up its configs from the physical folder it runs in, so a
+        # checkout reached through a symlink has a second set of parents.
+        if [[ "$phys" != "$repo" ]]; then
+            d=$phys
+            while :; do
+                pass_file_line cargo-config-phys "$d/.cargo/config"
+                pass_file_line cargo-config-phys "$d/.cargo/config.toml"
+                [[ "$d" != / ]] || break
+                d=$(dirname "$d")
+            done
+        fi
         d=${CARGO_HOME:-${HOME:-}/.cargo}
         pass_file_line cargo-home "$d/config"
         pass_file_line cargo-home "$d/config.toml"

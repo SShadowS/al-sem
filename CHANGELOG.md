@@ -120,6 +120,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `skipped as proven: ...` in the PASS line; land copies them to its output, its
   verdict and its PASS line. `scripts/gate-inert` checks that no keyed code reads an
   inert path.
+- **build-entry and cargo configs.** `scripts/build-entry` (sourced for TLS-199's
+  `clear_rewrite_switches`) is keyed for every phase. The cargo configs are keyed above
+  the checkout's physical folder too (`cargo-config-phys`), since cargo reads those when
+  the checkout is reached through a symlink. `.config/nextest.toml` stays inert:
+  every CDO phase runs plain `cargo test`, and build-entry's refusal of a bad config
+  exits before any skip or record. gate-inert exempts those build-entry lines and says why.
 - **Accepted risks (owner, 2026-12-04; design section 8).** Host: the container image
   (packages, libraries, git, python, bash), tools on `PATH` other than rustc's commit
   and cc's version, git's global and system config content, `/proc`, `/sys`, cgroup

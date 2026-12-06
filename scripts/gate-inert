@@ -79,6 +79,18 @@ _MENTIONS_ONLY = {
     ("src/watcher.rs", '"/p/ws/README.md"'): "a fake path fed to the watcher's map",
     ("tests/cli/output_fixture.rs", "— run scripts/check-goldens --regen"): "a failure message naming a script",
     ("scripts/cdo-gate", "(path ~ /^scripts\\// && index(keep,"): "pass_in's inert rule names the folder; reads none",
+    # TLS-232 + TLS-199: build-entry's clear_rewrite_switches reads the cargo and
+    # nextest configs only to refuse. Sound while every CDO phase runs plain cargo
+    # test (nextest.toml is read by none); cargo configs are keyed by cdo-gate's
+    # pass_ctx; the refusal exits before pass_start, so it never skips or records.
+    ("scripts/build-entry", "(scripts?|setup)([][:space:].="): (
+        "a regex for nextest's `script`/`setup` keys, not a path to a script"),
+    ("scripts/build-entry", 'files+=("$d/.cargo/config" "$d/.cargo/config.toml" "$d/.config/nextest.toml")'): (
+        "the refusal's file list: every CDO phase runs plain cargo test (nextest.toml is read by none); "
+        "cargo configs are keyed by cdo-gate's pass_ctx; the refusal exits before pass_start"),
+    ("scripts/build-entry", '*/.config/nextest.toml) grep -qE "$setup" "$f"'): (
+        "the refusal's nextest case: every CDO phase runs plain cargo test (nextest.toml is read by none); "
+        "the refusal exits before pass_start, so it never skips or records"),
     # TLS-232's own tests: inert files of a tempdir fixture repo, edited to show a skip.
     ("tests/tooling/skip_proven.rs", '    "docs/x.md",'): "a file in the fixture repo's INERT list",
     ("tests/tooling/skip_proven.rs", '    "CHANGELOG.md",'): "a file in the fixture repo's INERT list",
