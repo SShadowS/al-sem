@@ -103,6 +103,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edge of such a site turns from a resolved builtin call (`resolvedCatalog`) into a record
   operation edge with no route, as `LockTable`'s; d61's critical writes stay master's set.
   ENG-464's guard is not in this tree: ENG-464 rebases on this change.
+- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after b01c319f3 -> c1ff9f7f1`, release-fast,
+  on a host that throttles under heat, so its seconds are not comparable): `--scope primary`
+  2,138 -> 2,138, nothing moved. `--scope all` 31,244 -> 31,248: d1 (database operation in a loop)
+  3,118 -> 3,122, **4 fingerprints added, 0 removed** (release note): all real link writes in a
+  loop in Base Application code (`TempLine.DeleteLinks()` in PurchPost :3138 and SalesPost :3201,
+  which deletes the real Record Link rows for that key; a header `DeleteLinks` inside the lines
+  loop in AssemblyPost :260; `CopyLinks` once per G/L entry in GenJnlPostLine :2000). Two kept
+  fingerprints changed their finding id (op4 -> op5, op17 -> op18, see below). The call-graph
+  numbers did not move. The opt-in d50 and d61, run separately on both binaries at both scopes:
+  d50 2 = 2 and d61 0 = 0, no fingerprint moved.
 - **Finding ids that move, and why fingerprints do not.** The body walk numbers a routine's
   call sites (`<routine>/csN`) and its record operations (`<routine>/opN`) in source order, each
   with its own counter. A call to one of the five was a call site and is now a record operation:
