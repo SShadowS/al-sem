@@ -963,6 +963,32 @@ mod tests {
         );
     }
 
+    /// ENG-488 (d11/d21 design §2.4, r1 P2-12): the record-state table is total over the catalog's
+    /// `Record` and `RecordRef` members, and holds nothing else, so a new builtin must be classed there
+    /// before any reader sees it. DISCRIMINATION (2026-12-07): the `"settable"` row removed fails
+    /// "no row"; a row `"notamethod"` added fails "not in the catalog".
+    #[test]
+    fn every_record_builtin_has_a_state_row() {
+        use crate::engine::record_state;
+        let missing: Vec<String> = [("Record", &RECORD), ("RecordRef", &RECORDREF)]
+            .into_iter()
+            .flat_map(|(kind, set)| set.iter().map(move |m| (kind, *m)))
+            .filter(|(_, m)| record_state::lookup(m).is_none())
+            .map(|(kind, m)| format!("{kind}::{m}"))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "Record/RecordRef builtins with no row in engine::record_state: {missing:?}"
+        );
+        let extra: Vec<&str> = record_state::names()
+            .filter(|n| !RECORD.contains(n) && !RECORDREF.contains(n))
+            .collect();
+        assert!(
+            extra.is_empty(),
+            "engine::record_state rows that are not in the catalog: {extra:?}"
+        );
+    }
+
     #[test]
     fn keyref_members_resolve() {
         assert!(member_builtin(MemberCatalogKind::KeyRef, "fieldcount"));

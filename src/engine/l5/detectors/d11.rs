@@ -2,8 +2,8 @@
 //! `src/detectors/d11-modify-without-get.ts`.
 //!
 //! Flags `Modify` / `Validate` on a record variable that was never loaded
-//! earlier in the same routine (no prior Get/FindFirst/FindLast/FindSet/Find/
-//! Next/Init/Insert/Copy before the mutating op). Which records need no load of
+//! earlier in the same routine (no prior load before the mutating op: the
+//! `text_loads` operations of `engine::record_state`). Which records need no load of
 //! their own (a parameter, a platform-loaded `Rec`, a load that reaches the op,
 //! the caller-owned receiver `Rec`, #299: stats key `callerOwnedRec`, checked
 //! last) is one answer d11 and d21 share: `detectors::record_loaded` (ENG-179).

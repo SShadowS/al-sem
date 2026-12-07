@@ -15,9 +15,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::engine::l4::summary_runner::record_flow_role;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{PathQuestion, PathStates, before_anchor, walk_paths};
+use crate::engine::record_state::l4_role;
 use crate::program::body::features::{PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee};
 use crate::program::model::workspace::{ModelRecordOperation, ModelRoutine};
 
@@ -134,7 +134,7 @@ fn op_effect(op: &ModelRecordOperation, var_lc: &str, var_id: Option<&str>) -> V
     ) {
         return VarEffect::None;
     }
-    match record_flow_role(&op.op) {
+    match l4_role(&op.op) {
         "persistsCurrent" => VarEffect::Persists,
         "loadsFromDb" | "initialises" | "copiesInto" => VarEffect::Resets,
         _ => VarEffect::None,
@@ -471,7 +471,7 @@ impl<'c> Proofs<'c> {
                 // on the callee's own body) treats it as a reset: path-insensitively
                 // we cannot tell whether a Validate follows it.
                 !op.record_variable_name.eq_fold_identifier(var_lc)
-                    || !matches!(record_flow_role(&op.op), "validates" | "copiesInto")
+                    || !matches!(l4_role(&op.op), "validates" | "copiesInto")
             })
             && routine
                 .call_sites
@@ -681,7 +681,7 @@ impl PathQuestion for CleanReturn<'_, '_> {
             if !op.record_variable_name.eq_fold_identifier(self.var_lc) {
                 return s;
             }
-            return match record_flow_role(&op.op) {
+            return match l4_role(&op.op) {
                 "validates" => DIRTY,
                 "persistsCurrent" | "loadsFromDb" | "initialises" | "copiesInto" => CLEAN,
                 _ => s,

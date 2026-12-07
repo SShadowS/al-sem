@@ -340,12 +340,12 @@ as record loads (G-10)`).**
 Shared gate `record_loaded_by_call_before` (`src/engine/l5/detectors/mod.rs`), consulted
 by d11/d21 after their intraprocedural `loaded_before` scan. Tier 1 (platform built-ins):
 a member CALL SITE `<var>.GetBySystemId(...)` strictly before the op counts as a load —
-exact-name allowlist `PLATFORM_LOADER_METHODS`, receiver must equal the record variable
+the `call_loads_receiver` column of `engine::record_state` (ENG-488), receiver must equal the record variable
 (case-insensitive). Tier 2 (one-hop callee summary): the record was passed as an argument
 whose binding RESOLVED to a by-`var` record parameter of a workspace callee
 (`resolved_call_edge_by_callsite` + `upgraded_bindings_by_callsite`, the d37/d39/d40 join)
 and the callee's own body performs a recognized load op on that parameter —
-`RECORD_LOAD_OPS` is the exact set d11/d21 use intraprocedurally, now shared so the two
+`record_state`'s `text_loads` column is the exact set d11/d21 use intraprocedurally, shared so the two
 stay in lockstep. Covers custom `FindXxx`/`GetXxx` wrappers, `InsertIfNotExists` (Insert
 is a recognized load) and var-out facade loaders in one mechanism; this is the load analog
 of G-3's filter summary (one hop, callee body only — G-3 can reuse the pattern). Anything
@@ -538,7 +538,7 @@ join (`callee_applies_op_to_by_var_arg`), and a wrapper-internal `<param>.GetByS
 counts as a tier-1 load too. A load 4+ hops down, an unresolved hop, a by-value binding, or a
 chain that never loads keep firing (`remaining_hops` strictly decreases, so mutually recursive
 wrappers terminate). `InsertIfNotExists`-style Get-or-Insert was already covered at one hop
-(`Init`/`Insert` are in `RECORD_LOAD_OPS`) — locked in as a regression guard. (b) NEW
+(`Init`/`Insert` are text loads in `record_state`) — locked in as a regression guard. (b) NEW
 `record_loaded_by_assignment_before`: a whole-record assignment `RecB := RecA` strictly before
 the op loads `RecB` when `RecA` is provably loaded at the assignment point (recognized load op /
 loading call before it, platform-loaded trigger `Rec`, parameter record — the detectors' own

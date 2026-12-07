@@ -54,10 +54,10 @@ use crate::engine::l5::detectors::may_load::{
     call_may_load, op_never_runs, record_may_be_loaded_at,
 };
 use crate::engine::l5::detectors::{
-    RECORD_LOAD_OPS, bare_rec_assignments, before_anchor, is_platform_loaded_trigger_rec,
-    is_table_receiver_rec, names_implicit_rec, record_loaded_by_assignment_before,
-    record_loaded_by_call_before,
+    bare_rec_assignments, before_anchor, is_platform_loaded_trigger_rec, is_table_receiver_rec,
+    names_implicit_rec, record_loaded_by_assignment_before, record_loaded_by_call_before,
 };
+use crate::engine::record_state;
 use crate::program::body::features::{PAnchor, PCallee};
 use crate::program::model::workspace::{ModelRecordOperation, ModelRoutine};
 
@@ -101,9 +101,7 @@ pub(crate) fn global_loads<'a>(ctx: &'a DetectorContext) -> &'a GlobalLoads {
             let mut touched: HashSet<String> = HashSet::new();
             for o in &r.record_operations {
                 let n = o.record_variable_name.fold_identifier();
-                if globals.contains(&n)
-                    && (RECORD_LOAD_OPS.contains(&o.op.as_str()) || o.op == "TransferFields")
-                {
+                if globals.contains(&n) && record_state::walk_loads(&o.op) {
                     touched.insert(n);
                 }
             }
@@ -113,7 +111,7 @@ pub(crate) fn global_loads<'a>(ctx: &'a DetectorContext) -> &'a GlobalLoads {
                         && v.scope.as_deref() == Some("local")
                         && v.name.fold_identifier() == x
                 }) && !r.record_operations.iter().any(|o| {
-                    RECORD_LOAD_OPS.contains(&o.op.as_str())
+                    record_state::text_loads(&o.op)
                         && o.record_variable_name.fold_identifier() == x
                 })
                     // Loaded through a call (a `var` helper, a table procedure on it,
@@ -185,7 +183,7 @@ fn own_evidence_before(routine: &ModelRoutine, v: &str, anchor: &PAnchor) -> boo
     routine.record_operations.iter().any(|o| {
         o.record_variable_name.fold_identifier() == v
             && before_anchor(&o.source_anchor, anchor)
-            && RECORD_LOAD_OPS.contains(&o.op.as_str())
+            && record_state::text_loads(&o.op)
     }) || routine.var_assignments.iter().any(|a| {
         // A copy from a variable (whose state the path walk can judge); a function result or an
         // expression is unknown, no evidence (Fable r2 on ENG-179: `G := GetIt()`).
@@ -247,7 +245,7 @@ pub(crate) fn no_load_needed(
     };
     let loaded_textually =
         routine.record_operations.iter().any(|other| {
-            RECORD_LOAD_OPS.contains(&other.op.as_str())
+            record_state::text_loads(&other.op)
                 && other.record_variable_name.fold_identifier() == var
                 && before_anchor(&other.source_anchor, &op.source_anchor)
         }) || record_loaded_by_call_before(routine, ctx, name, &op.source_anchor)
