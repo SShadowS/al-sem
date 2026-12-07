@@ -113,6 +113,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fingerprints changed their finding id (op4 -> op5, op17 -> op18, see below). The call-graph
   numbers did not move. The opt-in d50 and d61, run separately on both binaries at both scopes:
   d50 2 = 2 and d61 0 = 0, no fingerprint moved.
+- **`explain` and `query effects` text moves** (release note): a dependency-call row's per-operation
+  table count rises when the code it enters reaches one of the five. On CDO, one row moves in the
+  `IssueReminder` and `RunReportID` answers: `"Import Attachment - Inc. Doc."::CreateNewAttachment`
+  goes from `Delete on 74` to `75` (and `67` to `68`), the new table being Record Link, whose
+  `DeleteLinks` that code reaches. Its table total, Insert and Modify counts and events stay the
+  same. The output_cdo rendering goldens for those 4 answers are re-minted.
 - **Finding ids that move, and why fingerprints do not.** The body walk numbers a routine's
   call sites (`<routine>/csN`) and its record operations (`<routine>/opN`) in source order, each
   with its own counter. A call to one of the five was a call site and is now a record operation:
