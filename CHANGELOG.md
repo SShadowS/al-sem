@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-187 step 1: today's d11/d21 verdicts pinned, tests only)
+
+- **`tests/gap/gap_eng187_pin_today.rs`**: one object per row of the d11/d21 cluster design's per-shape
+  table (about 70 shapes: locals, `TransferFields`, copies and loops, calls, globals, page and report
+  triggers, the shapes later steps report), each line marked with the verdict it gets today
+  (`// @d11`, `// @d21`) and compared as a set; the later steps move a row by editing its marker. Also
+  pins `global_loads`' never-loaded-local rule, `usable`, the shadowing local, the operation after a
+  terminating and after an `ErrorInfo` `Error`, and `Rec` in a `TableNo` codeunit's other procedure.
+  One discrimination break per guard, recorded in the file. The load arm of `own_evidence_before`
+  decides no verdict today (the walk unloads only through a copy, which the copy arm reads).
+- **`tests/cli/cli_eng187_edge_unknown.rs`**: `edge_unknown` through `analyze --scope all` with a
+  source dependency: a dependency call with no edge keeps d11 silent; the workspace twin reports.
+
 ### Fixed (TLS-253: a panic while `alsem_impact` or `alsem_tests` composes its answer no longer ends `alsem mcp`)
 
 - **The coordinator runs in a child.** `alsem_impact` and `alsem_tests` used to compute their
