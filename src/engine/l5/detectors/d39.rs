@@ -84,8 +84,6 @@ use crate::program::model::workspace::Model;
 
 pub(crate) const DETECTOR: &str = "d39-record-left-dirty-across-chain";
 
-const PERSIST_OPS: &[&str] = &["Modify", "Insert", "Rename"];
-
 pub fn detect_d39(
     resolved: &Model,
     ctx: &DetectorContext,
@@ -258,7 +256,7 @@ pub fn detect_d39(
 
                 // Did caller persist the source variable after the callsite?
                 let persisted_after = caller.record_operations.iter().any(|op| {
-                    PERSIST_OPS.contains(&op.op.as_str())
+                    crate::engine::record_state::l4_role(&op.op) == "persistsCurrent"
                         && al_syntax::fold_identifier(&op.record_variable_name) == source_name_lc
                         && before_anchor(&cs.source_anchor, &op.source_anchor)
                 });

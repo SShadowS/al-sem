@@ -654,10 +654,11 @@ fn compute_record_roles(routine: &ModelRoutine, fields: &FieldIndex) -> Vec<Reco
             if op.op == "SetLoadFields" || op.op == "AddLoadFields" || op.op == "Reset" {
                 may_change_load_fields = true;
             }
-            if op.op == "Copy" || op.op == "TransferFields" {
+            let role = crate::engine::record_state::l4_role(&op.op);
+            if role == "copiesInto" {
                 may_assign_record = true;
             }
-            match crate::engine::record_state::l4_role(&op.op) {
+            match role {
                 "loadsFromDb" => loads_from_db_param = EffectPresence::Yes,
                 "initialises" => initialises_param = EffectPresence::Yes,
                 "persistsCurrent" => persists_current_record = EffectPresence::Yes,

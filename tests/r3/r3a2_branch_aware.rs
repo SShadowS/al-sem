@@ -114,6 +114,78 @@ fn conditional_insert_yields_unknown_dirty_at_exit() {
     assert_eq!(role["persistsCurrentRecord"], "yes");
 }
 
+/// ENG-488: `mayAssignRecord` is set by the operations whose L4 role is `copiesInto`
+/// (`engine::record_state`), not by a persist. No other test pinned the field. DISCRIMINATION
+/// (2026-12-07): the `transferfields` row's role set to `neutral` fails the `TransferFields`
+/// routine's assert; with the old literal `Copy || TransferFields` test restored in
+/// `summary_runner` under that flip, it passes (the failure is the may-assign read's).
+#[test]
+fn copies_into_a_parameter_may_assign_the_record() {
+    let src = r#"codeunit 50020 Assigner
+{
+    procedure ByTransfer(var A: Record AssignA; B: Record AssignB)
+    begin
+        A.TransferFields(B);
+    end;
+
+    procedure ByCopy(var C: Record AssignC; D: Record AssignC)
+    begin
+        C.Copy(D);
+    end;
+
+    procedure ByModify(var E: Record AssignE)
+    begin
+        E.Modify();
+    end;
+}
+"#;
+    let table = |id: u32, name: &str| {
+        format!(
+            "table {id} {name}\n{{\n    fields\n    {{\n        field(1; \"No.\"; Code[20]) {{ }}\n    }}\n    keys\n    {{\n        key(PK; \"No.\") {{ Clustered = true; }}\n    }}\n}}\n"
+        )
+    };
+    let (ta, tb, tc, te) = (
+        table(50021, "AssignA"),
+        table(50022, "AssignB"),
+        table(50023, "AssignC"),
+        table(50025, "AssignE"),
+    );
+    let resolved = assemble_and_resolve_inline_program(
+        &files(&[
+            ("Assigner.al", src),
+            ("A.al", &ta),
+            ("B.al", &tb),
+            ("C.al", &tc),
+            ("E.al", &te),
+        ]),
+        APP_GUID,
+    );
+    let proj = project_r3a2(&resolved);
+    let summaries = serde_json::to_value(&proj.summaries).unwrap();
+    let summaries = summaries.as_array().unwrap();
+    let may_assign = |table_marker: &str| {
+        let s = role_of(summaries, table_marker);
+        s["parameterRoles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["tableId"].as_str().unwrap().ends_with(table_marker))
+            .unwrap_or_else(|| panic!("no parameter role on {table_marker} in {s}"))["mayAssignRecord"]
+            .clone()
+    };
+    assert_eq!(
+        may_assign("Table:50021"),
+        true,
+        "TransferFields into a var parameter"
+    );
+    assert_eq!(may_assign("Table:50023"), true, "Copy into a var parameter");
+    assert_eq!(
+        may_assign("Table:50025"),
+        false,
+        "a persist does not assign the record"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // T1.1: `repeat` bodies are FLAT multi-statement children — the walker must
 // visit ALL of them, not just the first. Coupled with a real break/continue

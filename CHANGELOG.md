@@ -13,9 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Record`/`RecordRef` operation does to its record: L4's role (`record_flow_role`, a parameter's caller
   contract) beside the detectors' text load, walk load, tested load and receiver-loading method. It replaces
   five lists in four files (`record_flow_role`, `RECORD_LOAD_OPS` and its `+ TransferFields` twin,
-  `TESTED_LOADS`, `PLATFORM_LOADER_METHODS`), which are deleted. A pure refactor: every column holds exactly
+  `TESTED_LOADS`, `PLATFORM_LOADER_METHODS`), which are deleted, and two private copies of its role sets
+  (d39's `PERSIST_OPS`, L4's `Copy || TransferFields` may-assign test) now read `l4_role`. Facts the table
+  does not hold yet (filter resets, load fields, `SetTable`'s argument, `Clear`) stay at their readers until
+  step 4a. A pure refactor: every column holds exactly
   the list it replaced (a test pins it), and the lookup folds case as the readers did (operation names come
-  in their canonical spelling, method names in any case).
+  in their canonical spelling, method names in any case). The lookup folds into a stack buffer through the
+  new `al_syntax::fold_identifier_chars` (the house fold as chars), so it allocates nothing.
 - **Total over the catalog**: every `Record` and `RecordRef` member of `member_catalog` has a row and the
   table holds nothing else (`every_record_builtin_has_a_state_row`), so a new builtin is classed here first.
 - **Which readers each column reaches** (one flipped cell per reader, recorded in the module): `l4_role` the

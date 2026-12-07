@@ -17,12 +17,18 @@
 //! `text_loads` and `walk_loads` are today's two-valued answers; design step 4a replaces them with a
 //! transfer on record states.
 //!
-//! Every reader reads this table and nothing else. DISCRIMINATION (2026-12-07, ENG-488; one cell flipped,
+//! For these five facts every reader reads this table and nothing else (d39's persist test and L4's
+//! may-assign read `l4_role` too, after Fable r1). Other record facts still sit at their readers until
+//! step 4a's atoms: filter resets and load fields (`summary_runner`), `SetTable` loading its argument and
+//! `Clear` (d11/d21), d37's own persist list. DISCRIMINATION (2026-12-07, ENG-488; one cell flipped,
 //! the narrowest tests run, reverted):
 //! - `l4_role`: `insert` -> `loadsFromDb` fails `--test r3`'s r3a2 goldens (the L4 summary:
 //!   `summary_runner`, `cfg_walker`); `validate` -> `neutral` fails the lib's `d39_reads_each_arms_call` and
 //!   `--test r4`'s goldens (`d39_persist`); `get` -> `neutral` fails 17 gap tests of d39 and d40
-//!   (`record_load_points`).
+//!   (`record_load_points`); `modify` -> `neutral` fails 7 of `gap_d39_var_param_passthrough`'s tests, all
+//!   through d39's persisted-after read (with its old list put back they pass); `transferfields` ->
+//!   `neutral` fails `r3a2_branch_aware::copies_into_a_parameter_may_assign_the_record` through L4's
+//!   may-assign read (same check).
 //! - `text_loads`: `copy` false fails `gap_eng187_pin_today` on `CopyNeverLoaded` only (the text rules).
 //! - `walk_loads`: `copy` false fails the same row through the walk; `transferfields` false fails the walk's
 //!   `GetCopyTransferModify` and `global_loads`' two `Pin GC Transfer*` rows.
@@ -119,10 +125,24 @@ static TABLE: phf::Map<&'static str, OpRow> = phf::phf_map! {
     "tablecaption" => N, "tablename" => N, "testfield" => N, "truncate" => N, "writepermission" => N,
 };
 
+/// The fold buffer's size: longer than every key (`keys_fit_the_fold_buffer`).
+const KEY_MAX: usize = 32;
+
 /// The row of `name` (any case), or `None` when the table holds no such operation.
 pub(crate) fn lookup(name: &str) -> Option<&'static OpRow> {
-    // The one identifier fold (TLS-43), as the readers compared before.
-    TABLE.get(al_syntax::fold_identifier(name).as_str())
+    // The one identifier fold (TLS-43), as the readers compared before, into a stack buffer: no
+    // allocation on the walk's hot path (Fable r1 S2). A name folding longer than the buffer is no key.
+    let mut buf = [0u8; KEY_MAX];
+    let mut len = 0;
+    for c in al_syntax::fold_identifier_chars(name) {
+        let n = c.len_utf8();
+        if len + n > KEY_MAX {
+            return None;
+        }
+        c.encode_utf8(&mut buf[len..]);
+        len += n;
+    }
+    TABLE.get(std::str::from_utf8(&buf[..len]).ok()?)
 }
 
 /// The row of `name`, or [`NEUTRAL`].
@@ -165,9 +185,9 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 mod tests {
     use super::*;
 
-    /// The names whose `col` is set, sorted.
-    fn set(col: fn(&OpRow) -> bool) -> Vec<&'static str> {
-        let mut v: Vec<_> = names().filter(|n| col(&TABLE[n])).collect();
+    /// The names the accessor `col` answers yes for, sorted (through the accessors the readers call).
+    fn set(col: fn(&str) -> bool) -> Vec<&'static str> {
+        let mut v: Vec<_> = names().filter(|n| col(n)).collect();
         v.sort_unstable();
         v
     }
@@ -189,13 +209,13 @@ mod tests {
             "insert",
             "next",
         ];
-        assert_eq!(set(|r| r.text_loads), text);
+        assert_eq!(set(text_loads), text);
         let mut walk = text.to_vec();
         walk.push("transferfields");
         walk.sort_unstable();
-        assert_eq!(set(|r| r.walk_loads), walk);
+        assert_eq!(set(walk_loads), walk);
         assert_eq!(
-            set(|r| r.tested_load),
+            set(tested_load),
             [
                 "find",
                 "findfirst",
@@ -205,10 +225,7 @@ mod tests {
                 "getbysystemid"
             ]
         );
-        assert_eq!(
-            set(|r| r.call_loads_receiver),
-            ["getbysystemid", "gettable"]
-        );
+        assert_eq!(set(call_loads_receiver), ["getbysystemid", "gettable"]);
         let roles: Vec<(&str, &str)> = [
             ("Get", "loadsFromDb"),
             ("GetBySystemId", "loadsFromDb"),
@@ -238,5 +255,28 @@ mod tests {
         assert!(!text_loads("NoSuchMethod") && !walk_loads("NoSuchMethod"));
         // The readers compared case-insensitively (method names) or by the canonical spelling (ops).
         assert!(call_loads_receiver("GETBYSYSTEMID") && text_loads("FindFirst"));
+    }
+
+    /// `lookup` folds into a `KEY_MAX` buffer: every key fits, and it finds the same row as the
+    /// allocating fold for any spelling, a non-ASCII one and one longer than the buffer included.
+    #[test]
+    fn keys_fit_the_fold_buffer() {
+        assert!(names().all(|n| n.len() <= KEY_MAX));
+        for name in [
+            "FindFirst",
+            "GETBYSYSTEMID",
+            "SetRange",
+            "Şet",
+            "NoSuchMethod",
+            &"x".repeat(40),
+        ] {
+            assert_eq!(
+                lookup(name).map(|r| r as *const OpRow),
+                TABLE
+                    .get(al_syntax::fold_identifier(name).as_str())
+                    .map(|r| r as *const OpRow),
+                "{name}"
+            );
+        }
     }
 }
