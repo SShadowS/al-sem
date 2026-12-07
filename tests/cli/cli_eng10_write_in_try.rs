@@ -884,3 +884,24 @@ fn unknown_code_under_asserterror_keeps_the_group_caught() {
     });
     assert!(group.is_none(), "the group stays caught: {group:?} {r}");
 }
+
+/// ENG-464 (sol review9; the narrow guard until ENG-479): a Record builtin the engine does not
+/// model as a record operation (`AddLink`: it writes a Record Link row; no `record_op_type`)
+/// is no proof of "no write" in dependency code. A try call over dependency code that runs
+/// one may be refused: its refusal is raised, as before ENG-464. Break: drop the guard (an
+/// unclassified Record builtin in dependency code reads as known) -> "not raised".
+#[test]
+fn a_try_call_over_an_unmodelled_record_builtin_may_be_refused() {
+    let r = try_over_dependency(
+        "e10e10e0-0000-4000-8000-0000000000e3",
+        "XDepL",
+        "codeunit 52472 \"XDep Lib\"\n{\n    procedure Post()\n    var\n        R: Record \"XDep Row\";\n    begin\n        R.Get(1);\n        R.AddLink('https://example.test/');\n    end;\n}\n",
+    );
+    assert!(
+        refusals(&r)
+            .iter()
+            .any(|(l, v, _)| *l == 7 && v == "escapes-if-write-refused"),
+        "{:?} {r}",
+        refusals(&r)
+    );
+}

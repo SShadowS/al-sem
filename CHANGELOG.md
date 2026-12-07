@@ -732,6 +732,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     unknown code (the false flag).
   - A site under `asserterror` puts no routine in `nested`: the `asserterror` catches the refusal
     of anything it runs, as the seeds already skip such a site.
+- **Unclassified Record builtins in dependency code are unknown code.** A Record or RecordRef
+  platform method the engine does not classify as a record operation (no `record_op_type`:
+  `AddLink`, which writes a Record Link row, `DeleteLinks`, `CopyLinks`, `Truncate`, and also
+  read-only ones such as `GetFilter`, since nothing yet says which of them write) counts as
+  unknown code in dependency code, in the shared classification, so d50 and the trap search
+  both read it so. Why: a try call over dependency code that runs `R.AddLink(..)` answered
+  `throws-error: no` without it (sol review9); with it the try call keeps its refusal. Workspace
+  code keeps reading such a call as a platform call. On CDO this currently keeps the two d50
+  license findings (`LogAutoSendFailure`, `RunDocHandleIsolated`): the license cone reaches
+  Continia Core's `CSC Permission Mgt.ReadAccessToTable`, whose `RecRef.Open` and
+  `RecRef.ReadPermission` are unclassified until ENG-479's write-operation catalog classifies
+  them as reads.
 - **`explain` and `digest` on CDO**, for `CDO Issue Document::IssueReminder` and
   `CDO E-Mail Handler::RunReportID` (traced with `explain --detail` on the three owning
   routines), three try calls:
@@ -776,7 +788,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `a_try_call_over_an_unread_body_may_be_refused` (stated by hand).
   - `cli_eng10_write_in_try::a_try_call_into_an_open_world_interface_may_be_refused` (the try
     call's own refusal and the group beyond the dependency call both escape) and
-    `unknown_code_under_asserterror_keeps_the_group_caught`.
+    `unknown_code_under_asserterror_keeps_the_group_caught` and
+    `a_try_call_over_an_unmodelled_record_builtin_may_be_refused` (`AddLink`).
 - **Measured.** CDO (`bc3ccb18`), release-fast, master `36f9dfe7e` against this change's head
   `61e0a4faa`, `alsem analyze` at `--scope all` and `--scope primary`:
   - d50 (opt-in): 2 -> 0 findings at both scopes. Its 6 checked runs: master 2 findings and 4

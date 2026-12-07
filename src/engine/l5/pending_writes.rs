@@ -347,6 +347,12 @@ impl UnknownFacts {
 /// site keeps master's reading (the combined graph names the callee's writes right before a
 /// run); the routine holding it is seeded instead ([`UnknownFacts::cone_gaps`], sol review6).
 /// The root fix, carrying those writes in the cone, is ENG-468.
+///
+/// Also in DEPENDENCY code only, a platform-method site whose method is a Record or RecordRef
+/// member the engine does not classify as a record operation ([`unmodelled_record_builtin`]:
+/// `AddLink`, which writes a Record Link row) is unknown code (sol review9): no write fact
+/// stands for it. ENG-479's write-operation catalog classifies these methods (the read-only ones
+/// then stop counting).
 pub(crate) fn unknown_code_sites<'a, 'e>(
     routines: &'a [ModelRoutine],
     primary: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
@@ -357,9 +363,14 @@ pub(crate) fn unknown_code_sites<'a, 'e>(
     for e in primary {
         *unknown.entry(e.callsite_id.as_str()).or_default() |= is_unknown_alternative(e);
     }
+    // The dependency half's platform-method sites, for the record-builtin guard.
+    let mut dependency_builtin: HashSet<&str> = HashSet::new();
     for e in dependency {
         *unknown.entry(e.callsite_id.as_str()).or_default() |= is_unknown_alternative(e)
             || (e.to.is_some() && !crate::engine::l4::combined_graph::typed_cone_carries(e));
+        if e.resolution == crate::program::model::taxonomy::Resolution::Builtin {
+            dependency_builtin.insert(e.callsite_id.as_str());
+        }
     }
     routines
         .iter()
@@ -367,10 +378,28 @@ pub(crate) fn unknown_code_sites<'a, 'e>(
         .filter(|c| {
             // `is_checked_run` reads the resolver's `checked_run` too, which also covers a
             // codeunit variable's `Ok := C.Run()` with no `OnRun` row (sol).
-            unknown.get(c.id.as_str()).copied().unwrap_or(true) && !is_checked_run(c, None)
+            (unknown.get(c.id.as_str()).copied().unwrap_or(true)
+                || (dependency_builtin.contains(c.id.as_str()) && unmodelled_record_builtin(c)))
+                && !is_checked_run(c, None)
         })
         .map(|c| c.id.as_str())
         .collect()
+}
+
+/// ENG-464 (sol review9): whether call site `c` names a Record or RecordRef platform method
+/// (the member catalog) that [`crate::record_ops::record_op_type`] does not model as a record
+/// operation, so no write fact stands for it (`AddLink`, `DeleteLinks`, `CopyLinks`,
+/// `Truncate`, but read-only ones such as `GetFilter` too: the catalog does not say which
+/// write; ENG-479). Read by the method name: the platform edge does not carry its receiver kind.
+fn unmodelled_record_builtin(c: &crate::program::body::features::PCallSite) -> bool {
+    use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
+    let crate::program::body::features::PCallee::Member { method, .. } = &c.callee else {
+        return false;
+    };
+    let m = al_syntax::fold_identifier(method);
+    (member_builtin(MemberCatalogKind::Record, &m)
+        || member_builtin(MemberCatalogKind::RecordRef, &m))
+        && crate::record_ops::record_op_type(&m).is_none()
 }
 
 /// ENG-24: the label of unknown code at a call site, by its text.
