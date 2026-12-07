@@ -28,8 +28,8 @@ pub(crate) fn map_op(op: &str) -> Option<&'static str> {
         "Modify" | "ModifyAll" => Some("modify"),
         "Insert" => Some("insert"),
         "Delete" | "DeleteAll" | "Truncate" => Some("delete"),
-        // ENG-479: the link family writes the Record Link table (its resource,
-        // `record_ops::writes_record_link`), measured on BC 28.4.
+        // ENG-479: the link family writes the Record Link table, measured on BC
+        // 28.4 (the model sets that table: `record_types::record_link_operation`).
         "AddLink" | "CopyLinks" => Some("insert"),
         "DeleteLink" | "DeleteLinks" => Some("delete"),
         // Rename writes the table and LockTable locks it, so both are table

@@ -246,12 +246,11 @@ pub const NO_EVERY_CANDIDATE_DECIDED: &str = "no (every candidate decided)";
 /// kinds mix (or none is known).
 #[must_use]
 pub fn write_verb<'k>(kinds: impl IntoIterator<Item = &'k str>) -> &'static str {
-    let verb_of = |k: &str| match k {
-        "Delete" | "DeleteAll" | "Truncate" | "DeleteLink" | "DeleteLinks" => "delete",
-        "Insert" | "AddLink" | "CopyLinks" => "insert",
-        "Modify" | "ModifyAll" => "modify",
-        "Rename" => "rename",
-        _ => "change",
+    // ENG-479: the one table op map's verb (`Truncate`, the link family too).
+    let verb_of = |k: &str| {
+        crate::program::body::capability::table_commit::map_op(k)
+            .filter(|v| matches!(*v, "delete" | "insert" | "modify" | "rename"))
+            .unwrap_or("change")
     };
     let mut verb: Option<&'static str> = None;
     for k in kinds {

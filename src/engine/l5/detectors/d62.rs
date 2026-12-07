@@ -21,14 +21,8 @@ use crate::program::model::workspace::Model;
 
 pub(crate) const DETECTOR: &str = "d62-telemetry-before-success";
 
-const WRITE_OPS: &[&str] = &[
-    "Insert",
-    "Modify",
-    "Delete",
-    "DeleteAll",
-    "ModifyAll",
-    "Rename",
-];
+// ENG-479: a write is the one class table's, never a list of d62's own.
+use crate::engine::l5::op_classification::is_db_write;
 
 /// Which arm of an `if`/`case` ancestor a descent passed through, on the way
 /// down to a located site. `Case(idx)` is the index of the chosen
@@ -50,7 +44,7 @@ type TrailEntry = (Option<(u32, u32, u32, u32)>, Arm);
 /// Identifies one call-site/operation-site leaf in the statement tree. `id`
 /// matches `PCFNNode.callsite_id`/`operation_id` directly when the site's own
 /// id lives in that namespace (true for a `LogUsage` call site and a
-/// `WRITE_OPS` record operation); `range` is the fallback for a site whose id
+/// write record operation); `range` is the fallback for a site whose id
 /// does NOT appear in the tree under that name — an `error-call`
 /// `POperationSite` carries its own synthetic op-counter id, but the CFN leaf
 /// for `Error(...)` is built from the paired CALL SITE id instead (see
@@ -241,11 +235,10 @@ pub fn detect_d62(
             };
 
             let raw_write_after = routine.record_operations.iter().any(|op| {
-                WRITE_OPS.contains(&op.op.as_str())
-                    && before_anchor(&cs.source_anchor, &op.source_anchor)
+                is_db_write(&op.op) && before_anchor(&cs.source_anchor, &op.source_anchor)
             });
             let write_after = routine.record_operations.iter().any(|op| {
-                WRITE_OPS.contains(&op.op.as_str())
+                is_db_write(&op.op)
                     && before_anchor(&cs.source_anchor, &op.source_anchor)
                     && not_exclusive_with_log(&Locator {
                         id: Some(op.id.as_str()),

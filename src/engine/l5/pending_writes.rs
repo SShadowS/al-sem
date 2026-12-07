@@ -886,11 +886,14 @@ fn effects(
             // publisher's `publish`): before any target.
             // A target that is not ALSO before itself (a loop) adds its event
             // only, unless its operation has written by then (`written`).
-            let at_target = at.is_some_and(|w| {
-                !sites.contains(w) && targets.contains(w.as_str()) && !written.contains(w.as_str())
+            // ENG-479: an operation on a call's result or a FieldRef
+            // (`GetRow().AddLink()`) sits at its call site.
+            let at = at.map(|w| {
+                crate::program::model::workspace::field_ref_op_call_site(w).unwrap_or(w.as_str())
             });
-            if at.is_some_and(|w| !sites.contains(w) && !written.contains(w.as_str())) && !at_target
-            {
+            let at_target = at
+                .is_some_and(|w| !sites.contains(w) && targets.contains(w) && !written.contains(w));
+            if at.is_some_and(|w| !sites.contains(w) && !written.contains(w)) && !at_target {
                 continue;
             }
             // ENG-24: the shared rule's cases with no physical table to name:

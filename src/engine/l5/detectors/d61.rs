@@ -34,15 +34,6 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 
 pub(crate) const DETECTOR: &str = "d61-ishandled-bypasses-critical-write";
 
-const CRITICAL_WRITE_OPS: &[&str] = &[
-    "Insert",
-    "Modify",
-    "Delete",
-    "DeleteAll",
-    "ModifyAll",
-    "Rename",
-];
-
 fn is_ishandled_name(raw: &str) -> bool {
     let n = raw.trim_matches('"').fold_identifier();
     n == "ishandled" || n == "handled"
@@ -233,7 +224,7 @@ pub fn detect_d61(
             candidates_considered += 1;
             // A critical write inside the guarded statement.
             let Some(write) = caller.record_operations.iter().find(|op| {
-                CRITICAL_WRITE_OPS.contains(&op.op.as_str())
+                crate::engine::l5::op_classification::is_db_write(&op.op)
                     && anchor_within(&op.source_anchor, &guard.statement_anchor)
             }) else {
                 skipped_no_critical_write += 1;

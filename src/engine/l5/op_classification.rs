@@ -99,6 +99,12 @@ pub fn is_db_touching_class(cls: OpEffectClass) -> bool {
     )
 }
 
+/// ENG-479: whether record operation `op` writes a table: the one answer every
+/// reader asks (d1, d61, d62, explain, query), never a list of its own.
+pub fn is_db_write(op: &str) -> bool {
+    classify_op(op) == OpEffectClass::DbWrite
+}
+
 // ===========================================================================
 // Native oracles — ground-truth-free spot checks on the class table.
 // ===========================================================================

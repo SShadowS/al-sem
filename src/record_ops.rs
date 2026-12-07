@@ -80,30 +80,16 @@ fn is_this(ir: &al_syntax::ir::Ir, e: al_syntax::ir::ExprId) -> bool {
     matches!(&ir.expr(e).kind, al_syntax::ir::ExprKind::Identifier(t) if t.eq_ignore_ascii_case("this"))
 }
 
-/// Whether the record method (lowercase) reads, writes or locks its table.
+/// Whether the record method (lowercase) is a record operation that reads, writes
+/// or locks a table. ENG-479: derived from [`record_builtin_access`], so a new
+/// writer cannot be left out (it was a hand list without the link family and
+/// `Truncate`).
 pub fn touches_table(method_lc: &str) -> bool {
-    matches!(
-        method_lc,
-        "find"
-            | "findfirst"
-            | "findlast"
-            | "findset"
-            | "get"
-            | "getbysystemid"
-            | "next"
-            | "count"
-            | "countapprox"
-            | "isempty"
-            | "calcfields"
-            | "calcsums"
-            | "modify"
-            | "modifyall"
-            | "insert"
-            | "delete"
-            | "deleteall"
-            | "rename"
-            | "locktable"
-    )
+    record_op_type(method_lc).is_some()
+        && matches!(
+            record_builtin_access(method_lc),
+            Some(DbAccess::Read | DbAccess::Write(_) | DbAccess::Lock)
+        )
 }
 
 /// A record-op receiver's text as both engines key it: an object global
@@ -259,13 +245,18 @@ pub enum Written {
 /// member catalog (`member_catalog`'s contract test holds it total), by its
 /// lowercase name. `None` for a name that is no such builtin.
 ///
-/// The writes, and the no-writes Microsoft Learn leaves open, were measured on
-/// BC 28.4 (a checked `Codeunit.Run` after the call fails iff a write is
-/// pending; the probe is named in the CHANGELOG's ENG-479 entry).
-/// `Consistent(false)` writes nothing, though a checked run after it fails
-/// (ENG-480). `Validate` assigns and checks the table relation (a read); its
-/// `OnValidate` code is a call edge of its own. `ChangeCompany` checks the
-/// company exists.
+/// Measured on BC 28.4 (a checked `Codeunit.Run` after the call fails iff a
+/// write is pending; the probe is named in the CHANGELOG's ENG-479 entry), on
+/// `Record` and `RecordRef`: the writes `AddLink`, `CopyLinks`, `DeleteLink`,
+/// `DeleteLinks`, `Truncate`, `Modify` (control); no write for `ChangeCompany`,
+/// `LoadFields`, `SetPermissionFilter`, `ReadPermission`, `WritePermission`,
+/// `Open`, `HasLinks`, `Mark`, `ClearMarks`, `CountApprox`, `Consistent`, `Get`
+/// (control). `Consistent(false)` writes nothing, though a checked run after it
+/// fails (ENG-480). Every other name is classed by its documented meaning:
+/// the record operations the engine already modelled (`Find*`, `Insert`, …),
+/// and the filter, key, field, metadata and in-memory members. `Validate`
+/// assigns and checks the table relation (a read); its `OnValidate` code is a
+/// call edge of its own. `ChangeCompany` checks the company exists.
 pub fn record_builtin_access(method_lc: &str) -> Option<DbAccess> {
     use DbAccess::{Lock, None as NoAccess, Read, Write};
     Some(match method_lc {
