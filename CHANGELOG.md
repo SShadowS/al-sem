@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-188: d11/d21 cluster step 0, measurements only)
+
+- **`tests/bc-probes/eng187-record-state`**: a BC test app (codeunits 71740 and 71750, 52 tests, red by design)
+  measuring what each record operation leaves in a record variable and which row each page, report, request-page
+  and XMLport trigger sees, on BC 28.4 (Linux sidecar; the trigger rows also on Windows Cronus). Among the results:
+  `Init` then `Modify` on an existing key silently blanks the row; `Report.Run(Id, true)` in an open write
+  transaction fails with BC's generic error (ENG-487).
+- **`docs/superpowers/notes/2026-12-07-eng188-d11-d21-step0.md`**: the cluster's base counts (CDO and DO), the
+  walk-only preview by class, and the ENG-185/180/181 censuses. No engine change.
+
 ### Changed (TLS-249: impact's human answer is rendered from its JSON answer; the CDO ratchets ask once per computation)
 
 - **One home for every rendered fact.** `alsem impact` now builds its JSON answer first and
