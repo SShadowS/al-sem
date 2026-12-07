@@ -1,0 +1,48 @@
+codeunit	method	status	message
+71740	P1_InitExistingKeyModify	failed	MEASURED P1 Modify ok; rows r1=0 r2=20
+71740	P1b_GetInitModify	failed	MEASURED P1b after Init K=1 V=0; Modify ok; rows r1=0 r2=20
+71740	P3_MissingKeyModify	failed	The P187 T does not exist. Identification fields and values: K='99'
+71740	P18_KeyByHandModify	failed	MEASURED P18 Modify ok; rows r1=55 r2=20
+71740	P19_ClearModify	failed	The P187 T does not exist. Identification fields and values: K='0'
+71740	P19b_ClearKeyBackModify	failed	MEASURED P19b Modify ok; rows r1=0 r2=20
+71740	P20_InitTestField	failed	MEASURED P20 TestField ok after Init
+71740	P20b_InitCalcFields	failed	MEASURED P20b Init K=0 CalcFields F=0; key 1 then F=3
+71740	P4_GetTableUnloadedModify	failed	MEASURED P4 RR.Modify ok; rows r1=77 r2=20
+71740	P4b_GetTableEmptyModify	failed	The P187 T does not exist. Identification fields and values: K='0'
+71740	P5a_LoadedA_TransferLoadedB	failed	MEASURED P5a A.K=1 A.V=100; Modify ok; rows r1=100 r2=20
+71740	P5b_LoadedA_TransferUnloadedB	failed	MEASURED P5b A.K=2 A.V=200; Modify ok; rows r1=10 r2=200
+71740	P5c_LoadedA_TransferLoadedB_KeepKey	failed	MEASURED P5c A.K=2 A.V=100; Modify ok; rows r1=10 r2=100
+71740	P5d_LoadedA_TransferUnloadedB_KeepKey	failed	MEASURED P5d A.K=2 A.V=300; Modify ok; rows r1=10 r2=300
+71740	P5e_UnloadedA_TransferLoadedB	failed	MEASURED P5e A.K=1 A.V=100; Modify ok; rows r1=100 r2=20
+71740	P5f_UnloadedA_TransferLoadedB_KeepKey	failed	MEASURED P5f A.K=2 A.V=100; Modify ok; rows r1=10 r2=100
+71740	P6a_CopyLoaded	failed	MEASURED P6a Modify ok; rows r1=10 r2=21
+71740	P6b_CopyUnloaded	failed	MEASURED P6b Modify ok; rows r1=66 r2=20
+71740	P6c_AssignLoaded	failed	MEASURED P6c Modify ok; rows r1=10 r2=22
+71740	P6d_AssignUnloaded	failed	MEASURED P6d Modify ok; rows r1=67 r2=20
+71740	P6e_AssignUnloadedMissingKey	failed	The P187 T does not exist. Identification fields and values: K='98'
+71740	P7_FailedGetKeepsRecord	failed	MEASURED P7 before K=1 V=11 after K=1 V=11
+71740	P8a_CaseTruePatterns	failed	MEASURED P8a hit=1 calls=F1;
+71740	P8b_CaseTwoPatterns	failed	MEASURED P8b hit=1 calls=F1;
+71740	P8c_CaseFirstFalse	failed	MEASURED P8c hit=2 calls=F1;F2;
+71740	P9_AssertErrorByVar	failed	MEASURED P9 var K=2 V=20; rows
+71740	P10_CalcOnUnloaded	failed	MEASURED P10 CalcSums unfiltered=7 filtered K=1=3; CalcFields K=0 F=0, filter K=2 (K still 0) F=0
+71740	P14_SeedThenRun	failed	MEASURED P14 OnRun K=1 V=10;OnRun K=0 V=0;
+71740	P15a_ByValueRecordRef	failed	MEASURED P15a caller K=1 V=10
+71740	P15b_ByValueRecordRefModify	failed	MEASURED P15b RR.Modify ok; rows r1=12 r2=20
+71740	P15c_ByValueRecord	failed	MEASURED P15c caller K=0 V=0
+71740	P16_FormatLeavesRecord	failed	MEASURED P16 after Message/Format/StrSubstNo K=1 V=42 (Format gave 1\t42\t0)
+71740	P21_TryFunctionLoadThenRaise	failed	MEASURED P21 returned No; caller K=2 V=20
+71750	P2_ModifyInOnNewRecord	failed	MEASURED P2 OnInit K=0 V=0;OnOpenPage K=0 V=0;OnNewRecord K=0 V=0;OnNewRecord Rec.Modify()=No;
+71750	P2b_ModifyInOnInsertRecord	failed	MEASURED P2b OnInit K=0 V=0;OnOpenPage K=0 V=0;OnNewRecord K=0 V=0;OnInsertRecord K=5 V=0;OnInsertRecord Rec.Modify()=No;ext OnBeforeValidate K=5 V=50;ext OnAfterValidate K=5 V=50; | rows r1=10 r2=20 r5=50
+71750	P11_PageExtTriggers	failed	MEASURED P11 OnInit K=0 V=0;OnOpenPage K=0 V=0;OnAfterGetRecord K=1 V=10;OnAfterGetRecord K=1 V=10;ext OnBeforeValidate K=1 V=33;ext OnAfterValidate K=1 V=33;OnAfterGetRecord K=1 V=33;ext OnBeforeAction K=1 V=33;OnAction K=1 V=33;ext OnAfterAction K=1 V=33;OnAfterGetRecord K=1 V=33;OnAfterGetRecord K=1 V=33;
+71750	P12a_CurrPageSetRecord	failed	MEASURED P12a Rec after CurrPage.SetRecord: K=2 V=20 | OnInit K=0 V=0;
+71750	P12b_SetRecordThenRead	failed	MEASURED P12b Rec after P.SetRecord: K=2 V=20 | OnInit K=0 V=0;
+71750	P13a_RunWithRecord	failed	MEASURED P13a OnInit K=2 V=20;OnOpenPage K=2 V=20;OnAfterGetRecord K=2 V=20;
+71750	P13b_SetRecordThenRun	failed	MEASURED P13b OnInit K=0 V=0;OnOpenPage K=2 V=20;OnAfterGetRecord K=2 V=20;
+71750	P13c_SetTableViewThenRun	failed	MEASURED P13c OnInit K=0 V=0;OnOpenPage K=0 V=0;OnAfterGetRecord K=2 V=20;
+71750	P13d_OpenNoRecord	failed	MEASURED P13d OnInit K=0 V=0;OnOpenPage K=0 V=0;OnAfterGetRecord K=1 V=10;
+71750	P24_ListFindNextClose	failed	MEASURED P24 OnOpenPage K=0 V=0;OnFindRecord =>< K=0 V=0;OnNextRecord 1 K=1 V=10;OnNextRecord 1 K=2 V=20;OnNextRecord -1 K=1 V=10;OnQueryClosePage K=2 V=20;OnClosePage K=2 V=20;
+71750	P22_ReportDataItems	failed	MEASURED P22 OnPreReport Parent K=0 V=0;Parent OnPreDataItem Parent K=0 V=0;Parent OnAfterGetRecord Parent K=1 V=10;Child OnPreDataItem Parent K=1 Child E=0;Child OnAfterGetRecord Parent K=1 V=10 Child E=1;Child OnAfterGetRecord Parent K=1 V=10 Child E=2;Parent OnAfterGetRecord Parent K=2 V=20;Child OnPreDataItem Parent K=2 Child E=2;Child OnAfterGetRecord Parent K=2 V=20 Child E=3;Parent OnPostDataItem Parent K=2 V=20;
+71750	P17_RequestPage	failed	An error occurred and the transaction is stopped. Contact your administrator or partner for further assistance.
+71750	P17b_RequestPageRunModal	failed	An error occurred and the transaction is stopped. Contact your administrator or partner for further assistance.
+71750	P23_XmlportImport	failed	MEASURED P23 OnBeforeInsertRecord T K=5 V=50 stored row exists=No;OnAfterInsertRecord T K=5 V=50; | rows r1=10 r2=20 r5=50

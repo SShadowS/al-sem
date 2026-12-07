@@ -10,6 +10,7 @@ run on BC, `RESULTS.tsv` (the raw first line of every test's result). Nothing he
 | `eng139-settable` | ENG-139 | see its `MEASURED.md` | BC 28.4, Linux sidecar |
 | `eng232-p1` | ENG-59, ENG-61, ENG-74 | 71675, 71677, 71679, run in that order (87 tests: 86 red by design, 1 green) | BC 28.4, Linux sidecar |
 | `eng232-currreport` | ENG-74 | none: compile-only, never published | alc 18.0.41 |
+| `eng187-record-state` | ENG-187, ENG-188, ENG-181 (P8), ENG-243 (P15), ENG-240 (1) (P14), ENG-182 (3) (P16) | 71740 (33 tests) and 71750 (14 tests: pages, report, XMLport), all red by design | BC 28.4, Linux sidecar |
 
 ## Running an app on BC
 
