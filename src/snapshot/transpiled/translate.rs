@@ -1307,6 +1307,16 @@ impl Tx<'_> {
                             }
                         } else if method == "ALValidateSafeAsync" || method == "ALValidate" {
                             self.untranslated("Validate", line);
+                        } else if !PURE_INSTANCE.contains(&method)
+                            && al_method_name(method).is_some_and(|n| {
+                                crate::record_ops::record_builtin_access(&n.to_ascii_lowercase())
+                                    .is_none()
+                            })
+                        {
+                            // ENG-479: a record method the class table does not
+                            // know (another runtime spelling, a new builtin) may
+                            // write: never silently dropped.
+                            self.untranslated(&format!("record .{method}"), line);
                         }
                     }
                     VarType::Object { kind, .. } => match method {
@@ -1732,8 +1742,10 @@ public sealed class Codeunit50100 : NavCodeunit
     /// link family and `Truncate` included, in each runtime spelling
     /// (`AL<Name>`, `…Async`, `…Safe…`): the writes come from the one class
     /// table, not a list here.
-    /// Break (2026-12-07): restore the hand list without the five -> their
-    /// lines vanish. Fails; restored, it passes.
+    /// A record method the class table does not know is marked untranslated.
+    /// Breaks (2026-12-07): restore the hand list without the five -> their
+    /// lines vanish; never mark an unknown method -> its line vanishes. Each
+    /// fails; restored, it passes.
     #[test]
     fn every_record_write_translates_in_each_spelling() {
         const SRC: &str = r#"
@@ -1759,6 +1771,7 @@ public sealed class Codeunit50103 : NavCodeunit
                 await γscope.Target.rec.Target.ALLockTableAsync();
                 await γscope.Target.rec.Target.ALModifyAllSafeAsync(DataError.ThrowError);
                 await γscope.Target.rec.Target.ALSetRangeAsync();
+                await γscope.Target.rec.Target.ALFrobnicateAsync();
             }
         }
         finally
@@ -1793,6 +1806,8 @@ public sealed class Codeunit50103 : NavCodeunit
                 "\"rec\".Truncate",
                 "\"rec\".LockTable",
                 "\"rec\".ModifyAll",
+                // A method the class table does not know is never dropped.
+                "\"__alsem_untranslated\"",
             ]
         );
     }

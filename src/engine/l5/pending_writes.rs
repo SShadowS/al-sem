@@ -829,6 +829,16 @@ fn effects(
         clean,
         unknown,
     } = *cx;
+    // ENG-479: whether site `w` is before the target. An operation on a call's
+    // result or a FieldRef (`<cs>/callresult`, `<cs>/fieldref`) is never a
+    // statement site: it is before when its call site is, unless it is itself
+    // a target (its own trigger leads to the Commit: that cone is the span
+    // member's to count, as for a variable's operation).
+    let before = |w: &str| {
+        sites.contains(w)
+            || crate::program::model::workspace::field_ref_op_call_site(w)
+                .is_some_and(|site| sites.contains(site) && !targets.contains(w))
+    };
     let mut out = Pending::default();
     // ENG-24: unknown code before the target (a call no edge resolves): it may
     // write. A call into a routine that may reach unknown code (not through a
@@ -840,7 +850,7 @@ fn effects(
             }
         }
         for &(site, to) in fwd.get(r.id.as_str()).map_or(&[][..], Vec::as_slice) {
-            let Some(site) = site.filter(|s| sites.contains(*s)) else {
+            let Some(site) = site.filter(|s| before(s)) else {
                 continue;
             };
             if !unknown.reach.contains(to) {
@@ -886,14 +896,12 @@ fn effects(
             // publisher's `publish`): before any target.
             // A target that is not ALSO before itself (a loop) adds its event
             // only, unless its operation has written by then (`written`).
-            // ENG-479: an operation on a call's result or a FieldRef
-            // (`GetRow().AddLink()`) sits at its call site.
-            let at = at.map(|w| {
-                crate::program::model::workspace::field_ref_op_call_site(w).unwrap_or(w.as_str())
-            });
-            let at_target = at
-                .is_some_and(|w| !sites.contains(w) && targets.contains(w) && !written.contains(w));
-            if at.is_some_and(|w| !sites.contains(w) && !written.contains(w)) && !at_target {
+            // ENG-479: an operation on a call's result sits at its call site
+            // (`before`); `targets` and `written` know it by its own id.
+            let at = at.map(String::as_str);
+            let at_target =
+                at.is_some_and(|w| !before(w) && targets.contains(w) && !written.contains(w));
+            if at.is_some_and(|w| !before(w) && !written.contains(w)) && !at_target {
                 continue;
             }
             // ENG-24: the shared rule's cases with no physical table to name:
@@ -917,7 +925,7 @@ fn effects(
     }
     for (site, to) in fwd.get(r.id.as_str()).map_or(&[][..], Vec::as_slice) {
         let Some(site) = site else { continue };
-        if !sites.contains(*site) {
+        if !before(site) {
             continue;
         }
         if r.call_sites

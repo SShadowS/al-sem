@@ -512,6 +512,114 @@ codeunit 54798 "E479 S Ops"
     assert!(text.contains("AddLink"), "{text}");
 }
 
+/// Fable r1 delta: an operation on a call's result and its trigger.
+const TRIGGERS: &str = r#"
+table 54800 "E479T Row"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    trigger OnInsert()
+    begin
+        if Codeunit.Run(Codeunit::"E479T Worker") then;
+    end;
+}
+table 54801 "E479U Row"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+table 54802 "E479V Row"
+{
+    fields
+    {
+        field(1; K; Integer)
+        {
+            trigger OnValidate()
+            var
+                L: Record "E479V Log";
+            begin
+                L.Insert();
+            end;
+        }
+    }
+    keys { key(PK; K) { } }
+}
+table 54803 "E479V Log"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+codeunit 54804 "E479T Worker"
+{
+    trigger OnRun()
+    begin
+    end;
+}
+codeunit 54805 "E479T Subs"
+{
+    [EventSubscriber(ObjectType::Table, Database::"E479U Row", 'OnAfterInsertEvent', '', false, false)]
+    local procedure RunsAfterInsert(var Rec: Record "E479U Row"; RunTrigger: Boolean)
+    begin
+        if Codeunit.Run(Codeunit::"E479T Worker") then;
+    end;
+}
+codeunit 54806 "E479T Ops"
+{
+    procedure InsertRunsInTrigger()
+    begin
+        GetT().Insert(true);
+    end;
+
+    procedure InsertThenSubscriberRuns()
+    begin
+        GetU().Insert(true);
+    end;
+
+    procedure ValidateWritesThenRun()
+    begin
+        GetV().Validate(K, 1);
+        if Codeunit.Run(Codeunit::"E479T Worker") then;
+    end;
+
+    local procedure GetT() R: Record "E479T Row"
+    begin
+    end;
+
+    local procedure GetU() R: Record "E479U Row"
+    begin
+    end;
+
+    local procedure GetV() R: Record "E479V Row"
+    begin
+    end;
+}
+"#;
+
+/// A call's result's `Insert(true)` whose own `OnInsert` does the checked run
+/// is the run's target: BC runs `OnInsert` before the row is written, so
+/// nothing is pending there. The same insert before an `OnAfterInsertEvent`
+/// subscriber's run has written: pending. A call's result's `Validate`
+/// whose `OnValidate` writes another table leaves that write pending at a run
+/// after it (its trigger cone counts).
+/// Breaks (2026-12-07): the delta's mapping (targets asked with the call
+/// site's id) -> `OnInsert` names E479T Row; the forward loops without
+/// `before` -> `ValidateWritesThenRun` has no finding. Each fails; restored,
+/// it passes.
+#[test]
+fn a_call_results_operation_is_a_target_and_its_trigger_counts() {
+    let t = workspace(TRIGGERS);
+    let fs = d50(t.path());
+    assert!(
+        !fs.iter().any(|(_, c)| c.contains("E479T Row")),
+        "the insert whose OnInsert runs the codeunit is not pending there: {fs:?}"
+    );
+    let c = cause(&fs, "RunsAfterInsert").unwrap_or_else(|| panic!("{fs:?}"));
+    assert!(c.contains("E479U Row"), "{c}");
+    let c = cause(&fs, "ValidateWritesThenRun").unwrap_or_else(|| panic!("{fs:?}"));
+    assert!(c.contains("E479V Log"), "{c}");
+}
+
 /// d1 (a database operation in a loop) rates an `AddLink` in a loop as a write:
 /// `high`, as every write (Fable r1 F4: it read its own write list).
 /// Break (2026-12-07): see the CHANGELOG's ENG-479 entry.

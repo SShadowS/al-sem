@@ -58,9 +58,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `opFamily` and kind judgement (`write_effect_type`, from `table_commit::map_op`).
   `vocab::write_verb` reads `map_op` too.
 - **d50 missed every operation on a call's result**, even `GetRow().Modify()` on master: its
-  witness (`<call site>/callresult`) is never a statement site, so the pending walk
-  (`pending_writes::effects`) skipped it. It now sits at its call site (a FieldRef's
-  `Validate` too).
+  id (`<call site>/callresult`) is never a statement site, so the pending walk
+  (`pending_writes::effects`) skipped its own write and its trigger's cone (`GetRow().Validate(F,
+  x)` whose `OnValidate` writes). Such an operation, and a FieldRef's (`<call site>/fieldref`),
+  now counts as before the target when its call site is, in all three of the walk's loops (own
+  facts, unknown code, callee cones). An operation that is itself the target (its own trigger
+  leads to the checked run, `GetRow().Insert(true)` whose `OnInsert` runs one) stays the target,
+  as a variable's operation does: BC runs `OnInsert` before the row is written, so nothing is
+  pending there; an `OnAfterInsertEvent` subscriber's run after it is.
+- **The C# translator never drops a record method silently**: an `AL*` method on a record that
+  the class table does not know (another runtime spelling, a new builtin) becomes an untranslated
+  line, so the routine is incomplete instead of write-free.
 - **The contract test** (`member_catalog`'s `every_record_builtin_has_a_database_access_class`)
   fails naming any catalog member with no class, and any write or lock that is not a record
   operation, has another class in `classify_op`, has no table fact (`map_op`), or is no
@@ -68,8 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Rows** (`tests/cli/cli_eng479_record_builtin_writes.rs`, red on master, green here): d50
   finds the pending write after `AddLink` (a variable, a temporary record, a temporary
   RecordRef, a call's result, a protected var), `CopyLinks`, `DeleteLink`, `DeleteLinks`
-  (Record and RecordRef), `Truncate` (a variable, a call's result), `GetRow().Modify()`, and a
-  dependency's `AddLink` and `Truncate`; none after `CopyLinks` onto a temporary record,
+  (Record and RecordRef), `Truncate` (a variable, a call's result), `GetRow().Modify()`, a
+  call's result's `Validate` whose trigger writes, an `OnAfterInsertEvent` subscriber's run
+  after a call's result's `Insert(true)`, and a dependency's `AddLink` and `Truncate`; none at a
+  run inside the `OnInsert` of that very insert, none after `CopyLinks` onto a temporary record,
   `Truncate` of a temporary record, or reads; `prove … throws-error` sees the `AddLink`; d1 rates
   an `AddLink` in a loop `high`; `digest` lists the link write as `DB_INSERT` on Record Link and
   `Truncate` as `DB_DELETE`; with `System` loaded both inserts are one table. The translator has
@@ -81,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - leave writes out of `touches_table` -> `CallResultAddLinkThenRun` and the contract test fail;
   - restore a translator list without the five -> the translate test fails;
   - drop the call-site mapping in `pending_writes::effects` -> `CallResultAddLinkThenRun` fails;
+    let a call-result target count as before itself -> `OnInsert` names its own table; skip the
+    mapping in the callee-cone loop -> `ValidateWritesThenRun` has no finding; never mark an
+    unknown record method untranslated -> the translate test fails;
   - drop the five from `classify_op` -> the d1 row and the contract test fail;
   - spell the Record Link id's guid in upper case -> the one-table row fails (two ids).
 - **What else moves**, each a newly seen write: required permissions gain
