@@ -249,10 +249,24 @@ mod tests {
         for (op, role) in &roles {
             assert_eq!(l4_role(op), *role, "{op}");
         }
-        let non_neutral = names().filter(|n| TABLE[n].l4_role != "neutral").count();
-        assert_eq!(non_neutral, roles.len(), "only the listed rows have a role");
-        assert_eq!(l4_role("NoSuchMethod"), "neutral");
-        assert!(!text_loads("NoSuchMethod") && !walk_loads("NoSuchMethod"));
+        // Every other row, through the accessor the readers call, is `neutral` (gpt-6.2-sol r1).
+        for n in names() {
+            if !roles
+                .iter()
+                .any(|(op, _)| al_syntax::eq_fold_identifier(op, n))
+            {
+                assert_eq!(l4_role(n), "neutral", "{n}");
+            }
+        }
+        // A name with no row answers as no list held it, on all five columns.
+        let miss = "NoSuchMethod";
+        assert_eq!(l4_role(miss), "neutral");
+        assert!(
+            !text_loads(miss)
+                && !walk_loads(miss)
+                && !tested_load(miss)
+                && !call_loads_receiver(miss)
+        );
         // The readers compared case-insensitively (method names) or by the canonical spelling (ops).
         assert!(call_loads_receiver("GETBYSYSTEMID") && text_loads("FindFirst"));
     }
