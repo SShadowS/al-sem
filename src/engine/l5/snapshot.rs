@@ -4482,6 +4482,99 @@ codeunit 50991 "E464 B"
         assert!(caught(Vec::new()), "precondition: a platform Add is known");
         assert!(!caught(vec![add.clone()]));
     }
+
+    /// ENG-464 (sol review8, item 1): a try call over a routine whose body the parser did not
+    /// read whole (`parse_incomplete`, the shared `unread_row`) may be refused. Stated by hand on
+    /// a real tree: `Helper` runs only a platform `Format`, so it has no write fact (as an
+    /// incompletely parsed body's dropped facts give none); marking its row `parse_incomplete`
+    /// must make it a routine that may be refused, and `UseTry`'s try call raise its refusal.
+    /// Break: the try-refusal seeds skip unread rows -> not refused.
+    #[test]
+    fn a_try_call_over_an_unread_body_may_be_refused() {
+        use crate::engine::l5::literal_reach::{LiteralReach, TrapVerdict};
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("app.json"),
+            r#"{"id":"e4640000-0000-4000-8000-0000000000b2","name":"E464U","publisher":"t","version":"1.0.0.0","dependencies":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("src/a.al"),
+            r#"codeunit 50992 "E464 U"
+{
+    procedure UseTry()
+    var
+        Ok: Boolean;
+    begin
+        Ok := TryPost();
+    end;
+
+    [TryFunction]
+    local procedure TryPost()
+    begin
+        Helper();
+    end;
+
+    procedure Helper()
+    var
+        T: Text;
+    begin
+        T := Format(1);
+    end;
+}
+"#,
+        )
+        .unwrap();
+        let (mut base, tree) = crate::engine::l5::digest::wave2_index_tests::tree_over(
+            tmp.path(),
+            crate::engine::l4::cone_derived::WitnessScope::All,
+        );
+        let row = |base: &crate::engine::l4::capability_cone::R3a5CrossAppBase, name: &str| {
+            base.resolved
+                .workspace
+                .routines
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .clone()
+        };
+        let (use_try, helper) = (row(&base, "UseTry"), row(&base, "Helper"));
+        let site = use_try
+            .call_sites
+            .iter()
+            .find(|c| c.callee_text.contains("TryPost"))
+            .expect("the try call")
+            .id
+            .clone();
+        let verdict = |base: &crate::engine::l4::capability_cone::R3a5CrossAppBase| {
+            let reach = LiteralReach::new(&tree, &base.resolved);
+            let open = reach.refusal_reach(&use_try.stable_routine_id);
+            (
+                reach.may_refuse(&helper.stable_routine_id),
+                reach.try_refusal_verdict(&use_try.stable_routine_id, open.as_ref(), &site),
+            )
+        };
+        let (may, v) = verdict(&base);
+        assert!(!may, "precondition: a Format-only body is not refused");
+        assert!(
+            matches!(v, Some(TrapVerdict::Caught(_))),
+            "precondition: not raised: {v:?}"
+        );
+        base.resolved
+            .workspace
+            .routines
+            .iter_mut()
+            .find(|r| r.name == "Helper")
+            .unwrap()
+            .parse_incomplete = true;
+        let (may, v) = verdict(&base);
+        assert!(may, "an unread body may be refused");
+        assert!(
+            matches!(v, Some(TrapVerdict::UnlessWritePending(_))),
+            "the refusal is raised: {v:?}"
+        );
+    }
 }
 
 #[cfg(test)]

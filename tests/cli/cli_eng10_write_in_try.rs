@@ -825,3 +825,62 @@ fn a_try_call_into_an_open_world_interface_may_be_refused() {
     );
     assert_eq!(group["trap"]["kind"], "try-write-refused", "{group}");
 }
+
+/// A workspace `WX Caller` whose `UseTry` makes the try call `Ok := TryPost();` (line 7) and
+/// whose `[TryFunction] TryPost` calls `L.Post()` of the source dependency `XDepLib` with
+/// `lib` as that codeunit's source (`table`: an extra object in it). The prove answer of
+/// `UseTry`.
+fn try_over_dependency(guid: &str, app: &str, lib: &str) -> Value {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path();
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"e10e10e0-0000-4000-8000-0000000000af","name":"ENG10X","publisher":"t","version":"1.0.0.0",
+            "dependencies":[{{"id":"{guid}","name":"{app}","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("src/c.al"),
+        "codeunit 52470 \"WX Caller\"\n{\n    procedure UseTry()\n    var\n        Ok: Boolean;\n    begin\n        Ok := TryPost();\n    end;\n\n    [TryFunction]\n    local procedure TryPost()\n    var\n        L: Codeunit \"XDep Lib\";\n    begin\n        L.Post();\n    end;\n}\n",
+    )
+    .unwrap();
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_XDep_1.0.0.0.app"),
+        guid,
+        app,
+        "1.0.0.0",
+        &format!(
+            r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":52473,"Name":"XDep Row","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}],"Codeunits":[{{"Id":52472,"Name":"XDep Lib","Methods":[{{"Name":"Post","Parameters":[]}}]}}],"AppId":"{guid}","Name":"{app}","Publisher":"probe","Version":"1.0.0.0"}}"#
+        ),
+        &[
+            (
+                "src/Row.al",
+                "table 52473 \"XDep Row\"\n{\n    fields\n    {\n        field(1; K; Integer)\n        {\n        }\n    }\n}\n",
+            ),
+            ("src/Lib.al", lib),
+        ],
+        "",
+    );
+    ask(ws.to_str().unwrap(), "WX Caller::UseTry", &[])
+}
+
+/// ENG-464 (sol review8, item 2): unknown code under `asserterror` cannot leave a try call
+/// around it (the asserterror catches its refusal), so it puts no routine in `nested`: the
+/// group of errors beyond the call into `XDep Lib.Post` (its `R.Get(1)`) stays CAUGHT by the
+/// try call (not listed). Break: the `nested` read counts sites under asserterror -> the group
+/// escapes.
+#[test]
+fn unknown_code_under_asserterror_keeps_the_group_caught() {
+    let r = try_over_dependency(
+        "e10e10e0-0000-4000-8000-0000000000e2",
+        "XDepA",
+        "codeunit 52472 \"XDep Lib\"\n{\n    procedure Post()\n    var\n        R: Record \"XDep Row\";\n        Missing: Codeunit \"XDep Not Loaded\";\n    begin\n        asserterror Missing.DoIt();\n        R.Get(1);\n    end;\n}\n",
+    );
+    let group = r["evidence"].as_array().into_iter().flatten().find(|e| {
+        e["detail"]["boundary"] == "Codeunit XDep Lib::Post" && e["type"] == "ERROR_IMPLICIT"
+    });
+    assert!(group.is_none(), "the group stays caught: {group:?} {r}");
+}

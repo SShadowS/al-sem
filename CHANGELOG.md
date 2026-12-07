@@ -726,6 +726,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     though it sends through three open-world interface calls a caller can set
     (`HttpAuthentication.IsAuthenticationRequired`, `HttpClientHandler.Send`,
     `HttpAuthentication.GetAuthorizationHeaders`, RestClientImpl.Codeunit.al:290, 293, 319).
+  - A routine nobody read whole (the shared `unread_row`: a body parsed incompletely, whose own
+    facts are dropped, or a dependency routine whose code is not loaded) counts as one that may
+    write, as d50 reads it. Before, such a body was refused only through a platform call read as
+    unknown code (the false flag).
+  - A site under `asserterror` puts no routine in `nested`: the `asserterror` catches the refusal
+    of anything it runs, as the seeds already skip such a site.
 - **`explain` and `digest` on CDO**, for `CDO Issue Document::IssueReminder` and
   `CDO E-Mail Handler::RunReportID` (traced with `explain --detail` on the three owning
   routines), three try calls:
@@ -765,8 +771,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `an_unknown_site_in_any_if_alternative_seeds_the_routine`,
     `an_edge_the_typed_cone_drops_is_unknown_code_or_a_cone_gap` and
     `a_cone_gap_seeds_its_row_for_its_callers`.
-  - `snapshot::builtin_site_tests::a_site_with_any_builtin_edge_is_builtin` and
-    `literal_reach_reads_the_tree_unknown_code_sites`.
+  - `snapshot::builtin_site_tests::a_site_with_any_builtin_edge_is_builtin`,
+    `literal_reach_reads_the_tree_unknown_code_sites` and
+    `a_try_call_over_an_unread_body_may_be_refused` (stated by hand).
+  - `cli_eng10_write_in_try::a_try_call_into_an_open_world_interface_may_be_refused` (the try
+    call's own refusal and the group beyond the dependency call both escape) and
+    `unknown_code_under_asserterror_keeps_the_group_caught`.
 - **Measured.** CDO (`bc3ccb18`), release-fast, master `36f9dfe7e` against this change's head
   `61e0a4faa`, `alsem analyze` at `--scope all` and `--scope primary`:
   - d50 (opt-in): 2 -> 0 findings at both scopes. Its 6 checked runs: master 2 findings and 4

@@ -3448,6 +3448,11 @@ impl<'a> LiteralReach<'a> {
                 if !row.body_available && !row.object_type.eq_fold_identifier("Interface") {
                     seeds.insert(id);
                 }
+                // ENG-464 (sol review8): a body nobody read whole (the shared `unread_row`,
+                // d50's: an incomplete parse drops the routine's own facts) may write too.
+                if self.unread.contains(id) {
+                    seeds.insert(id);
+                }
                 for op in row
                     .operation_sites
                     .iter()
@@ -3555,11 +3560,12 @@ impl<'a> LiteralReach<'a> {
             }
             // ENG-464: a site the reader counts as may-write (unknown code, or an open-world
             // interface call) may run a try call of its own that writes (T14): its refusal
-            // leaves any try call around.
+            // leaves any try call around. Not under `asserterror`, which catches it (as the
+            // seeds skip such a site; sol review8).
             if rows.iter().any(|row| {
-                row.call_sites
-                    .iter()
-                    .any(|c| self.refusal_unknown_site(c.id.as_str()))
+                row.call_sites.iter().any(|c| {
+                    self.refusal_unknown_site(c.id.as_str()) && c.under_asserterror != Some(true)
+                })
             }) {
                 nested.insert(id);
             }
