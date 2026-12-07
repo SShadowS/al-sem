@@ -61,6 +61,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spells it `<digest>`).
   Goldens added: the 72 under `tests/cli-output-goldens/impact/render/`.
 
+### Fixed (ENG-136: a method id upper-cases the name the way alc does)
+
+- **The wrong answer** (found by Fable reviewing ENG-131). `method_id` hashed
+  `name.to_uppercase()`, Unicode's FULL uppercase: `ß` became `SS`, `ﬁ` became `FI`, `ᾳ` became
+  `ΑΙ`, `ı` became `I`. A method id names a dependency method in compiled C#
+  (`__alsem_mid_`), so a method whose name held such a char got an id alc never gives, and a call
+  to it stayed unbound.
+- **The compiler's answer** (alc 18.0.41.62505 on Linux; Windows confirmation pending). A
+  codeunit of 131 methods, each named with one such char, `ı`, `ſ`, `İ` or one of the 27 chars
+  ENG-131's fold changed, plus an ASCII control; and a second one of 14 more names and the same
+  control (Fable's review), with chars outside the BMP, a titlecase `ǅ` and `i`, compiled under a
+  C and a Turkish locale (same ids). alc's ids match .NET `ToUpperInvariant` on all 146 distinct
+  names (147 methods): each scalar to its simple uppercase;
+  `ß`, `ı` and `İ` stay; `ſ` becomes `S`; the locale does not count. The full uppercase gave the
+  wrong id for 103 of them. Probe apps: `docs/superpowers/notes/eng136-probes/`.
+- **The fix.** `al_syntax::upper_identifier` (`crates/al-syntax/src/casing.rs`, beside the
+  compare fold): .NET `ToUpperInvariant` one char at a time. It equals .NET 10.0.15's answer on
+  every Unicode scalar, with that .NET on this host's ICU 78.2 (Unicode 17; 1,504 chars change; a
+  test pins the count and a checksum of every pair). An alc on an older ICU may differ on Unicode 16 and 17 additions. It is
+  not the compare rule: `ſx` and `sx` are two identifiers yet hash to one method id. Tests: the
+  146 alc ids, and the uppercase pairs.
+- **What moves: nothing on CDO or DO.** No such char occurs in an identifier in CDO's source,
+  its 11 packages (source and symbols), the 11 of the BC 28.0 package set, or DO's 814 files: the
+  only one found, `ß`, sits in four string literals. No id, fingerprint or golden moves.
+
 ### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)
 
 - **lint-macos, its first run:** `NoKey::Failed` (src/program/ir_cache/key.rs) is never built on
