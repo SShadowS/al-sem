@@ -153,14 +153,26 @@ hazard: exit 0, no probe. Else `cdo-slot probe`, its timeout what is left of the
 deadline (no probe starts after it). Free or own untimed: exit 0, no file read. Else
 the files are read and the matrix applied once. The deadline before the probe's
 answer: refused, "a retry is fine: the slot may be free". After it: an `unknown`
-("ran out of time", counted as from a file) joins the hazards for the known state.
-A probe that fails (not the deadline) still allows, as before.
+("ran out of time", counted as from a file) joins the hazards for the known state;
+each script not read keeps its `cdo-slot run --` mark (still queued there).
+
+**Fail closed (review r1, sol and Fable).** A probe that fails, is killed or prints
+no state line refuses a guarded command, the slot free included: the guard cannot
+tell it is free, and "a retry is fine" says so. A line with nothing guarded never
+asks. An exception while reading the line, or a script after the probe, is an
+`unknown` (`reason=internal`) judged by the state. A crash of the hook, or input it
+cannot read, probes the slot (its own 5 s) and allows only when it is free or the
+session's own untimed hold, as any command does there; held, timed or the probe
+failing: refused. No session id means no hold is the caller's. The test hooks
+(`CDO_SLOT_GUARD_TEST_DEADLINE_S`, `_STALL`) can only shorten the deadline: a stall
+or a longer value is capped at the 10 s deadline, under the 30 s hook timeout.
 
 **Refusal log.** One line per refusal in `$CDO_SLOT_DIR/guard-refusals.log` (default
 `/work/.al-sem/cdo-slot/guard-refusals.log`): UTC time, `state=timed|held|undecided`,
 `hazard=`, `reason=` (a short kind such as `missing`, `written-earlier`, `cd`,
 `header`) and `in-run` when inside `cdo-slot run --`. Never the command text. Not
-written when the folder does not exist.
+written when the folder does not exist, nor into anything but a regular file (opened
+`O_NONBLOCK | O_NOFOLLOW`: a FIFO with no reader never holds the refusal up).
 
 **Limits, measured** (server1, master 24a0f4067 plus this branch; every repo script's
 text read as a scratch file would be, `repo_script` forced off; 400 `.sh`/`.py` files
@@ -178,17 +190,72 @@ under `/work/.al-sem`):
   the 10 s deadline; 512 KiB is ~5.6 s. Over it: `unknown` ("too big").
 - **Depth: 4, as D4.** Real call chains of the 400 drivers reached depth 1 (237 files),
   2 (150), 3 (12) and 4 (1).
+- **Scratch drivers, how often `unknown` (review r1, Fable's script, 848 `.sh`/`.py`
+  files under `/work/.al-sem`, each read as `bash f` / `python3 f`):** python 15 of
+  564 (2.7 %; before the r1 code rule 328, 58 %, mostly prose after `source`/`python3`
+  read as a missing script); shell 193 of 284 (68 %; 196 of 283 before), Q1's accepted
+  cost. The shell reasons, by count of hazards: a command through a variable (1,176),
+  a `cd` the guard does not follow (694, mostly `cd X` on its own line before a
+  relative script), a missing script (142), a process call in embedded code it cannot
+  read (122), a script path it cannot resolve (70). No exception; none over 1 s. The
+  "39 of the 88" above is the PATH sample, a different set.
 
 **Read as built, stated:** cargo, aldump and alsem are judged by name and never read
-(so `target/cdo/aldump` missing in a worktree is not `unknown`). In python, perl,
-ruby, node and php files a command counts only where the code starts a process (D4);
-their words are no command names, so "a command word the guard cannot resolve" is
-`unknown` in shell files only. For perl, ruby, node and php the script operand is the
-first word after their options (each one's code and value options listed); with a
-script named, their stdin is data. The header check skips whole-line `#` comments (a
-`reason=` would switch the check off for the whole file). A `wrapper` script's
-command starts after `--`, else at its first word that is no option and no value of
-a one-letter option.
+(so `target/cdo/aldump` missing in a worktree is not `unknown`). make/gmake, just and
+`npm|pnpm|yarn run|run-script|test|build` are builds by name or path (D1); make's
+`-n/--dry-run/--just-print/--recon/-q/--question/-v/--version/-h/--help` and just's
+list, dry-run and show options are not.
+
+**Code (review r1).** In python, perl, ruby, node and php code a command counts
+only at a call that starts a process (subprocess.*, os.system/popen/exec*/spawn*,
+asyncio's create_subprocess_*, child_process exec/spawn/execFile, system/exec,
+Open3, IO.popen, shell_exec, backticks and qx// in perl, ruby and php), read from
+that call's program argument: a literal string (a shell line when the call takes
+one) or list, a variable the code gives exactly one literal, `sys.executable`
+(python3), `os.path.join` of literals, or a join whose last part is a repo script's
+file name (that script, judged by its header; `os.path.join(ROOT, "scripts",
+"cdo-gate")`). A call whose program the guard cannot read is `unknown` only when a
+one-line string in the code (not a docstring or comment) starts with a guarded
+command's name; else nothing. Words elsewhere (prose, a docstring, `print("cargo
+build")`) are no commands. In a script file only those calls count. On the command
+line (`python3 -c`, a heredoc, perl/ruby/node `-e`) today's word scan is kept beside
+them (TLS-251: no list of process APIs is complete), judging scripts by name and
+header only, reading no file for it. For perl, ruby, node and php the script operand
+is the first word after their options; with a script named, their stdin is data.
+
+**Command line vs file (Q1, Fable r1).** A script path with a variable the line gives
+(`D=/tmp/x; bash $D/run.sh`) is read with each value. One it still cannot resolve is
+a command-line unknown (counted under another session's untimed hold only when the
+line names CDO, today's rule); inside a file it is a file's unknown. Not changed,
+by Q1's text: `source ~/.bashrc` is read, and an unknown inside it (Fable's sample:
+lesspipe's `eval "$(...)"`) is a file's unknown, refused under another session's
+untimed hold; `. "$HOME/.cargo/env"` is read where it exists (it passes) and is a
+missing file where it does not.
+
+**Same line (Fable r1).** Command substitutions are read before the line's commands,
+and a nested line's commands (`bash -c`, `eval`) count as earlier parts of the outer
+line, so a write in either is seen. `cat > f <<'EOF'` and `tee f <<'EOF'` (one
+heredoc, `>` or tee's one file) replace f with the body, which is read as f's text
+instead of being refused.
+
+**cd (sol r1, Fable r1).** A literal `cd DIR` first in its `&&` chain moves the folder
+for the rest of the line, as before. One later in a chain (`false && cd x && a; b`)
+may not run: it moves the folder to the chain's end, after which a relative script is
+unknown. A `cd`, `pushd` or `popd` inside an `eval` or a sourced file makes a later
+relative script unknown.
+
+**pwsh (Fable r1).** `pwsh [-File] x` reads x (a repo script by its header, any other
+as a shell file: an approximation, what it cannot read is unknown); `-Command` reads
+its text; `-EncodedCommand` is unknown.
+
+**Headers (review r1).** `values=` lists a script's options that take the next word:
+such a value is never read as an info argument (`land --name --dry-run x` builds) and
+never the start of a wrapper's command (`profile -o out.json.gz --dry-run alsem ...`
+is a dry run). A `wrapper`'s command starts after `--`, else at its first word that
+is neither an option nor such a value. `reason=` no longer switches the header check
+off: `skip=build,cdo,scripts,dynamic` names the checks it excuses (skip= needs a
+reason=). The transitive check also sees a bare operand of a runner (`cd scripts &&
+bash check-goldens`). The header check skips whole-line `#` comments.
 
 ## Carded separately
 
@@ -214,3 +281,16 @@ and the text and transitive checks; the same-line rewrite; `cd a && bash x.sh`,
 refused, unknown under a timing refused, unknown under another's untimed hold passes,
 `held=0 timed=1` all three pass to the queue, own hold judged as a plain line; the
 deadline.
+
+Review r1 added: fail closed (`cdo_slot_guard_fails_closed`: a failed probe free and
+under a real hold, a bug before, after and while reading a script, each on a
+harmless command so a broken guard fails it); realistic harmless python drivers (a
+`#!`, a docstring with "source", a git process call, cargo in a `print`) and the
+inline heredoc, `Nothing` in every state; a helper run by path, `sys.executable`,
+`os.path.join` of a repo script's name, an unreadable program with and without a
+guarded name in the code; make, just and npm; BASH_ENV before a PATH hit; the
+conditional `cd`; `cd` in eval and in a sourced file; a write inside `bash -c`; a
+heredoc written then run; `$D` from the line; pwsh; a NUL past 4 KiB; a CDO cargo
+command and a harmless python driver under `cdo-slot run`; the in-run deadline; a
+FIFO log; `values=`, `skip=` and a bare operand in the header check; the outward
+symlink to a harmless target.

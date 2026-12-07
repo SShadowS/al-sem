@@ -14,15 +14,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was on none of them; neither was any scratch script (`bash /tmp/x.sh` that runs
   `cargo build`). Now the guard reads the scripts a command runs. A repo script is
   judged by a `# cdo-slot-guard:` header in its first lines (`build`, `cdo`, `none`, the
-  arguments that only print, `wrapper` when its arguments name the command it runs, and
-  a `reason=`); every file in `scripts/` has one, and `cdo-slot-guard --check-headers`
-  checks that each header covers what the script's text runs, through the scripts it
-  calls. Any other script is read as text, up to 4 files deep and 512 KiB each (both
+  arguments that only print, `values=` for its options that take a value, `wrapper`
+  when its arguments name the command it runs, and `skip=` with a `reason=` for a
+  check that does not apply); every file in `scripts/` has one, and
+  `cdo-slot-guard --check-headers` checks that each header covers what the script's
+  text runs, through the scripts it calls (`bash scripts/x` and `cd scripts && bash x`).
+  Any other script is read as text, up to 4 files deep and 512 KiB each (both
   measured: the slowest repo script reads in 0.77 s; the design's 1 MiB could pass the
-  10 s deadline). A script the guard cannot read (missing, a directory, too big, a path
-  it cannot resolve, an unknown `#!`, written earlier on the same line, after a `cd` it
-  cannot follow) is "unknown": refused under a timing and under another session's
-  untimed hold, never with the slot free or under the session's own hold.
+  10 s deadline). In python, perl, ruby, node and php code a command counts only at a
+  call that starts a process, read from its program argument (`subprocess.run([...])`,
+  `os.system("...")`, `sys.executable`, a path joined from literals or a repo
+  script's name); words in prose, docstrings or a `print` are no commands. A script
+  the guard cannot read (missing, a directory, too big, an unknown `#!`, written
+  earlier on the same line other than by a heredoc, after a `cd` it cannot follow,
+  or a process call whose program it cannot read in code that names a guarded
+  command) is "unknown": refused under a timing and under another session's untimed
+  hold, never with the slot free or under the session's own hold. A script path made
+  with a variable the line gives (`D=/tmp/x; bash $D/run.sh`) is read with each
+  value; one it cannot resolve keeps the command line's rule.
+- **`make`, `just` and `npm|pnpm|yarn run|test|build` were not builds.** They are now,
+  by name or by path (`/usr/bin/make`); their dry-run and list options are not.
+  `pwsh [-File] x` reads x; `pwsh -Command` reads its text.
+- **The guard failed open.** A `cdo-slot probe` that failed allowed the command, and
+  a bug in the hook allowed everything. Now a probe that fails refuses a guarded
+  command (the slot free included: the guard cannot tell it is free); a bug while
+  reading the line or a script is an unknown judged by the slot's state; a crash, or
+  input it cannot read, probes the slot and allows only when it is free or the
+  session's own untimed hold. A cargo build that names CDO is both a build and a CDO
+  run, so `cdo-slot run --` no longer queues it beside another session's timing.
 - **The docs said a timing holder's own CDO runs pass.** The hook's docstring and
   CLAUDE.md said only ANOTHER session's CDO runs are refused under any hold, so a
   timing's own holder could start one beside its own timing. Under a timing, every
@@ -32,8 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build or an unknown under a timing is refused.
 - The guard decides within one 10 s deadline (the probe gets what is left). Out of time
   before the slot's state is known it refuses and says a retry is fine; after, the
-  rest counts as unknown. It writes one line per refusal (time, state, kind, reason
-  code, never the command) to `$CDO_SLOT_DIR/guard-refusals.log`.
+  rest counts as unknown (inside `cdo-slot run --` still queued). It writes one line
+  per refusal (time, state, kind, reason code, never the command) to
+  `$CDO_SLOT_DIR/guard-refusals.log`, only into a regular file and without blocking.
 
 ### Added (ENG-187 step 1: today's d11/d21 verdicts pinned, tests only)
 
