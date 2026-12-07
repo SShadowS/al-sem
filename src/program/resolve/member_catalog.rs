@@ -611,9 +611,13 @@ pub fn builtin_imports_media(b: &BuiltinId) -> bool {
 /// rule can tell a call it has read from one it has not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteTxnClass {
-    /// Can touch no database table: a value type, a pure function, the client,
-    /// the network, telemetry, an in-memory setting.
-    NoDatabaseEffect,
+    /// Runs no AL code and touches no database table: a value type, a pure
+    /// function, the client, the network, telemetry, an in-memory setting. A
+    /// builtin that makes the platform raise an event (the `... Triggers`
+    /// codeunits: `UI Helper Triggers`, `Filter Helper Triggers`, `Reporting
+    /// Triggers`, …) or run an object's triggers runs subscribers' AL, so it is
+    /// never here (sol review12).
+    NoAlCodeNoDatabase,
     /// A `Record` / `RecordRef` / `FieldRef` member ENG-479 classes
     /// ([`crate::record_ops::record_builtin_access`]): a read, a lock or no access,
     /// or a write the call's record operation stands for.
@@ -672,19 +676,97 @@ fn framework_kind_of_prefix(prefix: &str) -> Option<FrameworkKind> {
     })
 }
 
+/// ENG-464 (sol review12): the builtins that make the platform raise an event of
+/// one of its `... Triggers` codeunits, with the event, so their subscribers'
+/// AL runs inside the call: always [`WriteTxnClass::Unmodelled`], read before
+/// the per-kind table. The ONE list of them: the engine's other home of
+/// platform events, `program::model::global_triggers`, covers only codeunit
+/// 2000000002 "Global Triggers", raised by record writes (the Record class).
+///
+/// Source: the platform codeunits' declarations in the loaded System
+/// Application (`System Codeunits/Triggers/*.Codeunit.al`: `UI Helper Triggers`,
+/// `Filter Helper Triggers`, `Reporting Triggers`, `System Action Triggers`,
+/// `Company Triggers`, `Version Triggers`, `Environment Triggers`, `Upgrade
+/// Triggers`, `Extension Triggers`, `User Triggers`, `Feature Management
+/// Triggers`, `Smartlist Designer Triggers`) and their subscribers there
+/// (`CaptionClassImpl`, `AutoFormatImpl`, `LanguageImpl`). The other events
+/// are raised by the client, login, install, upgrade or a report or page run,
+/// never by a catalog builtin outside the `Unmodelled` kinds. "(doubtful)":
+/// the builtin is not known to raise it.
+pub const BUILTINS_RAISING_PLATFORM_EVENTS: &[(&str, &str)] = &[
+    (
+        "System::captionclasstranslate",
+        "UI Helper Triggers.CaptionClassTranslate",
+    ),
+    (
+        "System::round",
+        "UI Helper Triggers.GetDefaultRoundingPrecision (no precision given)",
+    ),
+    (
+        "System::globallanguage",
+        "UI Helper Triggers.GetApplicationLanguage (doubtful)",
+    ),
+    (
+        "System::windowslanguage",
+        "UI Helper Triggers.GetApplicationLanguage (doubtful)",
+    ),
+    (
+        "FieldRef::setfilter",
+        "Filter Helper Triggers.Make*Filter, filter tokens (doubtful)",
+    ),
+    (
+        "FilterPageBuilder::runmodal",
+        "Filter Helper Triggers.Make*Filter, the filter page's typed filters",
+    ),
+    (
+        "ReportInstance::defaultlayout",
+        "Reporting Triggers.HasCustomLayout / SelectReportLayoutCode (doubtful)",
+    ),
+    (
+        "ReportInstance::excellayout",
+        "Reporting Triggers.FetchReportLayoutByCode (doubtful)",
+    ),
+    (
+        "ReportInstance::rdlclayout",
+        "Reporting Triggers.FetchReportLayoutByCode (doubtful)",
+    ),
+    (
+        "ReportInstance::wordlayout",
+        "Reporting Triggers.FetchReportLayoutByCode (doubtful)",
+    ),
+    (
+        "ReportInstance::wordxmlpart",
+        "Reporting Triggers.FetchReportLayoutByCode (doubtful)",
+    ),
+    (
+        "ReportInstance::validateandpreparelayout",
+        "Reporting Triggers.SelectReportLayoutCode / FetchReportLayoutByCode (doubtful)",
+    ),
+];
+
 /// The class of member `m` of the catalog kind named `kind` (the `BuiltinId`
 /// prefix, [`member_builtin_id`]). `None`: a member this table does not class.
 fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
-    use WriteTxnClass::{ModelledWrite, NoDatabaseEffect as NoDb, Record, Unmodelled};
+    use WriteTxnClass::{ModelledWrite, NoAlCodeNoDatabase as NoDb, Record, Unmodelled};
+    if BUILTINS_RAISING_PLATFORM_EVENTS
+        .iter()
+        .any(|(id, _)| id.split_once("::") == Some((kind, m)))
+    {
+        return Some(Unmodelled);
+    }
     Some(match kind {
         // Value types, pure and in-memory surfaces: no table at all.
         "JsonObject" | "JsonToken" | "JsonArray" | "JsonValue" | "TextBuilder" | "Text"
         | "BigText" | "SecretText" | "List" | "Dictionary" | "Xml" | "Date" | "DateTime"
         | "Time" | "Duration" | "Guid" | "Scalar" | "Version" | "ErrorInfo" | "RecordId"
         | "ModuleInfo" | "Enum" | "EnumTypeStatic" | "ProductName" | "SessionInformation"
-        | "Variant" | "InStream" | "OutStream" | "FileUpload" | "Dialog" | "FilterPageBuilder" => {
-            NoDb
-        }
+        | "Variant" | "InStream" | "OutStream" | "FileUpload" | "Dialog" => NoDb,
+        // `RunModal`: [`BUILTINS_RAISING_PLATFORM_EVENTS`].
+        "FilterPageBuilder" => match m {
+            "addfield" | "addfieldno" | "addrecord" | "addrecordref" | "addtable" | "count"
+            | "getview" | "name" | "pagecaption" | "setview" => NoDb,
+            _ => return None,
+        },
         // The network and the server's file system: no database table.
         "HttpClient"
         | "HttpRequestMessage"
@@ -692,8 +774,15 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
         | "HttpContent"
         | "HttpHeaders"
         | "File" => NoDb,
-        // Reads (`CompanyProperty` reads the Company table; a query runs no write).
-        "CompanyProperty" | "QueryInstance" => NoDb,
+        // Reads (`CompanyProperty` reads the Company table).
+        "CompanyProperty" => NoDb,
+        "QueryInstance" => match m {
+            // Runs the query's `OnBeforeOpen` trigger (AL code).
+            "open" | "saveascsv" | "saveasjson" | "saveasxml" => Unmodelled,
+            "close" | "columncaption" | "columnname" | "columnno" | "getfilter" | "getfilters"
+            | "read" | "securityfiltering" | "setfilter" | "setrange" | "topnumberofrows" => NoDb,
+            _ => return None,
+        },
         // ENG-479's classification.
         "Record" | "RecordRef" => {
             crate::record_ops::record_builtin_access(m)?;
@@ -703,6 +792,7 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
             "calcfield" | "calcsum" => Record,
             // Runs the field's `OnValidate`, a field the engine does not know.
             "validate" => Unmodelled,
+            // `SetFilter`: [`BUILTINS_RAISING_PLATFORM_EVENTS`].
             "active"
             | "caption"
             | "class"
@@ -726,7 +816,6 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
             | "optionstring"
             | "record"
             | "relation"
-            | "setfilter"
             | "setrange"
             | "testfield"
             | "type"
@@ -854,12 +943,13 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
             | "exportobjects"
             | "importobjects"
             | "importstreamwithurlaccess" => Unmodelled,
+            // `CaptionClassTranslate`, `Round`, `GlobalLanguage`, `WindowsLanguage`:
+            // [`BUILTINS_RAISING_PLATFORM_EVENTS`].
             "abs"
             | "applicationpath"
             | "arraylen"
             | "calcdate"
             | "canloadtype"
-            | "captionclasstranslate"
             | "clear"
             | "clearall"
             | "clearcollectederrors"
@@ -892,7 +982,6 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
             | "getlasterrorobject"
             | "getlasterrortext"
             | "geturl"
-            | "globallanguage"
             | "guiallowed"
             | "hascollectederrors"
             | "hyperlink"
@@ -904,7 +993,6 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
             | "power"
             | "random"
             | "randomize"
-            | "round"
             | "rounddatetime"
             | "sleep"
             | "temporarypath"
@@ -912,21 +1000,22 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
             | "today"
             | "variant2date"
             | "variant2time"
-            | "windowslanguage"
             | "workdate" => NoDb,
             _ => return None,
         },
-        // Runs the object's code, or saves the page's record.
+        // Runs the object's code or its triggers (`Close`: `OnQueryClosePage` /
+        // `OnClosePage`; `Activate`: may run `OnAfterGetCurrRecord`), or saves
+        // the page's record.
         "PageInstance" => match m {
             "run"
             | "runmodal"
             | "saverecord"
             | "update"
+            | "activate"
+            | "close"
             | "enqueuebackgroundtask"
             | "cancelbackgroundtask" => Unmodelled,
-            "activate"
-            | "caption"
-            | "close"
+            "caption"
             | "editable"
             | "getbackgroundparameters"
             | "getrecord"
@@ -940,39 +1029,18 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
             _ => return None,
         },
         "RequestPage" => match m {
-            "saverecord" | "update" => Unmodelled,
-            "activate" | "caption" | "close" | "editable" | "lookupmode" | "objectid"
-            | "setselectionfilter" => NoDb,
+            "saverecord" | "update" | "activate" | "close" => Unmodelled,
+            "caption" | "editable" | "lookupmode" | "objectid" | "setselectionfilter" => NoDb,
             _ => return None,
         },
         "ReportInstance" => match m {
             "execute" | "print" | "run" | "runmodal" | "runrequestpage" | "saveas"
             | "saveasexcel" | "saveashtml" | "saveaspdf" | "saveasword" | "saveasxml" => Unmodelled,
-            "break"
-            | "createtotals"
-            | "defaultlayout"
-            | "excellayout"
-            | "formatregion"
-            | "isreadonly"
-            | "language"
-            | "newpage"
-            | "newpageperrecord"
-            | "objectid"
-            | "pageno"
-            | "papersource"
-            | "preview"
-            | "printonlyifdetail"
-            | "quit"
-            | "rdlclayout"
-            | "settableview"
-            | "showoutput"
-            | "skip"
-            | "targetformat"
-            | "totalscausedby"
-            | "userequestpage"
-            | "validateandpreparelayout"
-            | "wordlayout"
-            | "wordxmlpart" => NoDb,
+            // The layout members: [`BUILTINS_RAISING_PLATFORM_EVENTS`].
+            "break" | "createtotals" | "formatregion" | "isreadonly" | "language" | "newpage"
+            | "newpageperrecord" | "objectid" | "pageno" | "papersource" | "preview"
+            | "printonlyifdetail" | "quit" | "settableview" | "showoutput" | "skip"
+            | "targetformat" | "totalscausedby" | "userequestpage" => NoDb,
             _ => return None,
         },
         "XmlPortInstance" => match m {
@@ -1550,10 +1618,20 @@ mod tests {
             .map(|m| BuiltinId((*m).to_string()));
         let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
         let mut missing = Vec::new();
-        for (part, ids) in [
-            ("member", framework.chain(records).collect::<Vec<_>>()),
-            ("global", globals.collect()),
-        ] {
+        let members = framework.chain(records).collect::<Vec<_>>();
+        // Every platform-event entry names a real catalog member (no typo hides one).
+        for (id, event) in BUILTINS_RAISING_PLATFORM_EVENTS {
+            assert!(
+                members.iter().any(|m| m.0 == *id),
+                "{id} ({event}) is no catalog member"
+            );
+            assert_eq!(
+                builtin_write_txn_class(&BuiltinId((*id).into())),
+                Some(WriteTxnClass::Unmodelled),
+                "{id}"
+            );
+        }
+        for (part, ids) in [("member", members), ("global", globals.collect())] {
             for id in ids {
                 match builtin_write_txn_class(&id) {
                     Some(c) => *counts.entry(format!("{part} {c:?}")).or_default() += 1,
@@ -1577,7 +1655,12 @@ mod tests {
             class("Media::importstream"),
             Some(WriteTxnClass::ModelledWrite)
         );
-        assert_eq!(class("format"), Some(WriteTxnClass::NoDatabaseEffect));
+        assert_eq!(class("format"), Some(WriteTxnClass::NoAlCodeNoDatabase));
+        // Raises `UI Helper Triggers.CaptionClassTranslate` (sol review12).
+        assert_eq!(
+            class("captionclasstranslate"),
+            Some(WriteTxnClass::Unmodelled)
+        );
         assert_eq!(class("commit"), Some(WriteTxnClass::ModelledWrite));
         assert_eq!(class("modify"), Some(WriteTxnClass::Unmodelled));
     }

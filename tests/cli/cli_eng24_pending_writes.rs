@@ -968,6 +968,11 @@ codeunit 70980 "E464 Dep"
         if J.Contains('k') then
             Message(S);
     end;
+
+    procedure TranslateCaption(): Text
+    begin
+        exit(CaptionClassTranslate('999,x'));
+    end;
 }
 
 table 70985 "E464 DepPics"
@@ -1249,7 +1254,7 @@ codeunit 50981 "E464 Ops"
     end;
 
     // sol review11: a `DataTransfer` bulk update in dependency code (unknown code), and
-    // dependency builtins with no database effect (the clean control).
+    // dependency builtins with no AL code and no database (the clean control).
     procedure ViaDepCopyFields()
     var
         D: Codeunit "E464 Dep";
@@ -1263,6 +1268,15 @@ codeunit 50981 "E464 Ops"
         D: Codeunit "E464 Dep";
     begin
         D.PureWork();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // sol review12: the platform raises `UI Helper Triggers.CaptionClassTranslate`.
+    procedure ViaDepCaptionClass()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.TranslateCaption();
         if Codeunit.Run(Codeunit::"E464 Worker") then;
     end;
 }
@@ -1359,7 +1373,7 @@ fn e464_workspace() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
     let symbols = format!(
-        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}},{{"Name":"CopyRowFields","Parameters":[]}},{{"Name":"PureWork","Parameters":[]}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}},{{"Name":"CopyRowFields","Parameters":[]}},{{"Name":"PureWork","Parameters":[]}},{{"Name":"TranslateCaption","Parameters":[],"ReturnTypeDefinition":{{"Name":"Text"}}}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
@@ -1588,9 +1602,13 @@ fn a_media_import_is_a_pending_write() {
 /// gave "unknown code behind D.…" (every dependency call was unknown code); this change before
 /// the fix said nothing. `LockTable` is modelled (a LockTable, on master and here alike);
 /// `FindSet(false)` and `PureWork` (`Format`, `CopyStr`, `StrSubstNo`, `TextBuilder`,
-/// `JsonObject`, `Message`: no database effect) are the clean controls.
+/// `JsonObject`, `Message`: no AL code and no database) are the clean controls.
+/// sol review12: a bare `CaptionClassTranslate` makes the platform raise
+/// `UI Helper Triggers.CaptionClassTranslate`, whose subscribers run AL that may write, so
+/// `ViaDepCaptionClass` is unknown code too, as on master.
 /// Breaks: `builtin_may_open_unmodelled_write_txn` returns false -> `ViaDepMediaSetInsert` has
-/// no finding; `DataTransfer` classed `NoDatabaseEffect` -> `ViaDepCopyFields` has none.
+/// no finding; `DataTransfer` classed `NoAlCodeNoDatabase` -> `ViaDepCopyFields` has none;
+/// `captionclasstranslate` classed `NoAlCodeNoDatabase` -> `ViaDepCaptionClass` has none.
 #[test]
 fn a_dependency_builtin_with_an_unmodelled_write_transaction_is_unknown_code() {
     let t = e464_workspace();
@@ -1598,12 +1616,14 @@ fn a_dependency_builtin_with_an_unmodelled_write_transaction_is_unknown_code() {
     assert_unknown_behind(&fs, "ViaDepMediaSetInsert", "MediaSetInsert");
     assert_unknown_behind(&fs, "ViaDepMediaSetRemove", "MediaSetRemove");
     assert_unknown_behind(&fs, "ViaDepCopyFields", "CopyRowFields");
+    assert_unknown_behind(&fs, "ViaDepCaptionClass", "TranslateCaption");
     let d = cause(&fs, "ViaDepLockTable").unwrap_or_else(|| panic!("{fs:?}"));
     assert!(d.contains("(a LockTable)"), "{d}");
     for r in [
         "ViaDepMediaSetInsert",
         "ViaDepMediaSetRemove",
         "ViaDepCopyFields",
+        "ViaDepCaptionClass",
         "ViaDepLockTable",
     ] {
         assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");

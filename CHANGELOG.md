@@ -391,10 +391,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   known** (master's reading; sol review11 found `DataTransfer.CopyFields`, the third family
   after IsolatedStorage and Media, so the exception list gave way to a default).
   `member_catalog::builtin_write_txn_class` gives every catalog builtin an explicit class:
-  no database effect (value types, pure functions, the client, the network, telemetry), a
-  Record class (ENG-479's `record_builtin_access`), a modelled write (IsolatedStorage writes,
-  Media imports, `Commit`) or unmodelled (everything else: `DataTransfer`, `MediaSet.Insert` /
-  `Remove`, object runs, `FieldRef.Validate`, `TaskScheduler`, `NumberSequence` changes, …).
+  no AL code and no database (value types, pure functions, the client, the network,
+  telemetry), a Record class (ENG-479's `record_builtin_access`), a modelled write
+  (IsolatedStorage writes, Media imports, `Commit`) or unmodelled (everything else:
+  `DataTransfer`, `MediaSet.Insert` / `Remove`, object runs, `FieldRef.Validate`,
+  `TaskScheduler`, `NumberSequence` changes, …). A builtin that makes the platform raise an
+  event runs its subscribers' AL, so it is unmodelled (sol review12), listed with its event in
+  one place, `member_catalog::BUILTINS_RAISING_PLATFORM_EVENTS` (sourced from the System
+  Application's `... Triggers` codeunits; the engine's `global_triggers` covers only the record
+  writes' `Global Triggers`): `CaptionClassTranslate`
+  (`UI Helper Triggers.CaptionClassTranslate`), `Round` (`GetDefaultRoundingPrecision`), and,
+  as doubtful, `GlobalLanguage` / `WindowsLanguage` (`GetApplicationLanguage`),
+  `FieldRef.SetFilter` and `FilterPageBuilder.RunModal` (`Filter Helper Triggers`), the
+  report layout members (`Reporting Triggers`); so are `Page` / `RequestPage` `Close` /
+  `Activate` and `Query` `Open` / `SaveAs*`, which run the object's triggers.
   A bare global builtin takes the class of its bare-callable kind (`System`, `Dialog`,
   `Database`, `Text`, `Session`), else unmodelled. A contract test fails for a catalog entry
   with no class. The class is set on the call site by `program_calls`

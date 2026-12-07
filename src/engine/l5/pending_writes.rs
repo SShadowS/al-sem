@@ -349,9 +349,9 @@ impl UnknownFacts {
 /// The root fix, carrying those writes in the cone, is ENG-468.
 ///
 /// Also in DEPENDENCY code only, a platform-method site whose builtin may open a write
-/// transaction no fact stands for is unknown code, master's reading (sol reviews 9-11):
+/// transaction no fact stands for is unknown code, master's reading (sol reviews 9-12):
 /// `PCallSite::unmodelled_write_txn`, from `member_catalog::builtin_write_txn_class`, where
-/// known is earned per class (no database effect, ENG-479's Record classes, a modelled write
+/// known is earned per class (no AL code and no database, ENG-479's Record classes, a modelled write
 /// such as `AddLink`'s or an IsolatedStorage write) and everything else stays unknown.
 pub(crate) fn unknown_code_sites<'a, 'e>(
     routines: &'a [ModelRoutine],
