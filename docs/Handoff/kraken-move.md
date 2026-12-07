@@ -109,18 +109,21 @@ than one engine lane clears it.
 | Agent | Branch | Coord lane | Scope |
 |-------|--------|------------|-------|
 | `lane-engine` | `alsem/lane-engine` | `engine` | L4, L5, detectors, lowerer: anything that moves goldens |
-| `lane-engine2` | `alsem/lane-engine2` | `engine2` | the same scope as `lane-engine` |
+| `lane-engine2` | `alsem/lane-engine2` | `engine` | the same scope as `lane-engine` |
 | `lane-tools` | `alsem/lane-tools` | `tools` | digest, CLI, outside consumers, docs, gate scripts |
 
-- **One task in progress per lane.** kraken allows one agent per coord lane, and a task can be claimed only from
-  its own lane. The orchestrator files new engine tasks on `engine` or `engine2` to balance the two, and keeps
-  tasks that touch the same code on one lane.
-- **Golden families: never two engine lanes at once.** Before a task regenerates or moves goldens, it takes a
+- **One task in progress per agent.** The two engine agents share coord lane `engine` (kraken, 2026-12-07:
+  claims are per task and exclusive, so a task is never claimed twice). New engine tasks go on lane `engine`.
+  The orchestrator keeps tasks that touch the same code with one agent.
+- **Golden families: never two engine agents at once.** Before a task regenerates or moves goldens, it takes a
   coord lease on each family it moves, `kraken coord lease goldens-<family> <task id>`, and releases it after the
   task lands (`kraken coord release goldens-<family> <task id>`). The families are the test targets of CLAUDE.md's
-  golden table: `r4`, `l2_ir`, `cli`, `differential`, `r3`, `l4_summary`, `harness`, plus `cdo-output` for
-  `output_cdo`'s CDO goldens. A lease held by another task means wait or pick another task. `kraken coord holder
-  goldens-<family>` says who holds it.
+  golden table: `goldens-r4`, `goldens-l2-ir`, `goldens-cli`, `goldens-differential`, `goldens-r3`,
+  `goldens-l4-summary`, `goldens-harness`, plus `goldens-cdo-output` for `output_cdo`'s CDO goldens (coord names
+  allow only letters, digits and `-`). A lease records the lane, so one engine agent's lease blocks the other
+  too. A lease held by another task means wait or pick another task. `kraken coord holder goldens-<family>` says
+  who holds it. kraken allocates these at the redeploy that adds `lane-engine2`; until then the orchestrator
+  keeps the record.
 - **Build budget for three lanes** (heat: the 60 % share rule; the fan runs at full speed since 2026-12-07):
   12 build jobs in total. A lane building alone uses `CARGO_BUILD_JOBS=11` and `NEXTEST_TEST_THREADS=11`; two
   lanes building use 6 each; three use 4 each. Each lane checks for the other lanes' cargo in the same command
