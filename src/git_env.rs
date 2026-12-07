@@ -89,7 +89,12 @@ const IDENTITY_VARS: &[&str] = &[
 /// [`git_command`] for a repository the caller made itself: no system or
 /// user config is read (no `core.hooksPath`, signing or default-branch
 /// surprise from the machine), and the identity is fixed with `-c`, so
-/// nothing is ever written into a config file.
+/// nothing is ever written into a config file. ⟨TLS-257⟩ No automatic
+/// maintenance: `git commit` otherwise starts a DETACHED `git maintenance run
+/// --auto`, which creates and deletes `.git/objects/maintenance.lock`,
+/// `packed-refs.lock` and `HEAD.lock` (and more on a larger repository) after
+/// the commit returns; a test copying the repository then saw a file vanish
+/// (CI, a3b9c5c43).
 #[must_use]
 pub fn scratch_git_command() -> Command {
     let mut cmd = git_command();
@@ -109,6 +114,8 @@ pub fn scratch_git_command() -> Command {
             "tag.gpgsign=false",
             "-c",
             "init.defaultBranch=master",
+            "-c",
+            "maintenance.auto=false",
         ]);
     cmd
 }
@@ -143,5 +150,29 @@ mod tests {
                 assert!(gone.iter().any(|g| g == var), "{var} is not removed");
             }
         }
+    }
+
+    /// ⟨TLS-257⟩ A scratch commit starts no detached maintenance, whose lock
+    /// files appear and vanish in `.git` after the commit returns.
+    #[test]
+    fn a_scratch_commit_starts_no_maintenance() {
+        let t = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = scratch_git_command()
+                .arg("-C")
+                .arg(t.path())
+                .args(args)
+                .env("GIT_TRACE", "1")
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        std::fs::write(t.path().join("a"), "x").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "a"]);
+        let trace = git(&["commit", "-qm", "base"]);
+        assert!(trace.contains("built-in: git commit"), "{trace}");
+        assert!(!trace.contains("maintenance run"), "{trace}");
     }
 }
