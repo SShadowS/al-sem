@@ -349,10 +349,9 @@ impl UnknownFacts {
 /// The root fix, carrying those writes in the cone, is ENG-468.
 ///
 /// Also in DEPENDENCY code only, a platform-method site whose method is a Record or RecordRef
-/// member the engine does not classify as a record operation ([`unmodelled_record_builtin`]:
-/// `AddLink`, which writes a Record Link row) is unknown code (sol review9): no write fact
-/// stands for it. ENG-479's write-operation catalog classifies these methods (the read-only ones
-/// then stop counting).
+/// member ENG-479's classification does not class ([`unmodelled_record_builtin`]) is unknown
+/// code (sol review9): no write fact stands for it. A classified write such as `AddLink` has
+/// its own write fact.
 pub(crate) fn unknown_code_sites<'a, 'e>(
     routines: &'a [ModelRoutine],
     primary: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
@@ -387,10 +386,10 @@ pub(crate) fn unknown_code_sites<'a, 'e>(
 }
 
 /// ENG-464 (sol review9): whether call site `c` names a Record or RecordRef platform method
-/// (the member catalog) that [`crate::record_ops::record_op_type`] does not model as a record
-/// operation, so no write fact stands for it (`AddLink`, `DeleteLinks`, `CopyLinks`,
-/// `Truncate`, but read-only ones such as `GetFilter` too: the catalog does not say which
-/// write; ENG-479). Read by the method name: the platform edge does not carry its receiver kind.
+/// (the member catalog) that ENG-479's classification ([`crate::record_ops::record_builtin_access`])
+/// does not class, so no write fact can stand for it. `member_catalog`'s contract test holds that
+/// classification total, so this fires only on a builtin added to the catalog unclassed.
+/// Read by the method name: the platform edge does not carry its receiver kind.
 fn unmodelled_record_builtin(c: &crate::program::body::features::PCallSite) -> bool {
     use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
     let crate::program::body::features::PCallee::Member { method, .. } = &c.callee else {
@@ -399,7 +398,7 @@ fn unmodelled_record_builtin(c: &crate::program::body::features::PCallSite) -> b
     let m = al_syntax::fold_identifier(method);
     (member_builtin(MemberCatalogKind::Record, &m)
         || member_builtin(MemberCatalogKind::RecordRef, &m))
-        && crate::record_ops::record_op_type(&m).is_none()
+        && crate::record_ops::record_builtin_access(&m).is_none()
 }
 
 /// ENG-24: the label of unknown code at a call site, by its text.
