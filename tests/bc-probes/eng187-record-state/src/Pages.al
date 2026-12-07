@@ -275,6 +275,95 @@ report 71748 "P187 Rep"
     end;
 }
 
+// P17c-e: which part of "P187 Rep" makes Report.Run(Id, true) fail before the request page opens (P17, P17b).
+// c: a request page with one field and no triggers; d: the same plus an OnOpenPage that touches no dataitem;
+// e: no request page at all.
+report 71751 "P187 Rep C"
+{
+    ProcessingOnly = true;
+
+    dataset
+    {
+        dataitem(Parent; "P187 T") { }
+    }
+
+    requestpage
+    {
+        layout
+        {
+            area(Content)
+            {
+                field(Dummy; Dummy) { ApplicationArea = All; }
+            }
+        }
+    }
+
+    var
+        Dummy: Integer;
+
+    trigger OnPreReport()
+    var
+        C: Codeunit "P187 Counter";
+    begin
+        C.Bump('C OnPreReport');
+    end;
+}
+
+report 71752 "P187 Rep D"
+{
+    ProcessingOnly = true;
+
+    dataset
+    {
+        dataitem(Parent; "P187 T") { }
+    }
+
+    requestpage
+    {
+        layout
+        {
+            area(Content)
+            {
+                field(Dummy; Dummy) { ApplicationArea = All; }
+            }
+        }
+
+        trigger OnOpenPage()
+        var
+            C: Codeunit "P187 Counter";
+        begin
+            C.Bump('D RequestPage OnOpenPage');
+        end;
+    }
+
+    var
+        Dummy: Integer;
+
+    trigger OnPreReport()
+    var
+        C: Codeunit "P187 Counter";
+    begin
+        C.Bump('D OnPreReport');
+    end;
+}
+
+report 71753 "P187 Rep E"
+{
+    ProcessingOnly = true;
+
+    dataset
+    {
+        dataitem(Parent; "P187 T") { }
+    }
+
+    trigger OnPreReport()
+    var
+        C: Codeunit "P187 Counter";
+    begin
+        C.Bump('E OnPreReport');
+    end;
+}
+
 // P23: the table element's record in OnBeforeInsertRecord on import (built from the file, not yet inserted).
 xmlport 71749 "P187 Xml"
 {

@@ -4,6 +4,8 @@
 codeunit 71740 "P187 Tests"
 {
     Subtype = Test;
+    // Windows Cronus's runner applies restrictive test permissions otherwise (Insert on "P187 T" refused).
+    TestPermissions = Disabled;
 
     local procedure Seed()
     var

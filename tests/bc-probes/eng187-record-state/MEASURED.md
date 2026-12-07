@@ -61,14 +61,24 @@ seeded row. Pages run through TestPage.
 | P13d | `TestPage.OpenView()`, no record | OnInit and OnOpenPage K = 0; OnAfterGetRecord row 1 | no row in OnInit or OnOpenPage |
 | P24 | list with `OnFindRecord`/`OnNextRecord` overridden: open, `First`, `Next`, `Close` | OnFindRecord sees K = 0 (it runs before the find); OnNextRecord sees the current row; OnQueryClosePage and OnClosePage see a row (K = 2) | OnFindRecord: no row yet; OnNextRecord, OnQueryClosePage, OnClosePage: the current row |
 | P22 | processing-only report, `Parent` ("P187 T") with linked `Child` ("P187 L") | OnPreReport and Parent's OnPreDataItem: K = 0; Child's OnPreDataItem and OnAfterGetRecord see the parent's current row; Parent's OnPostDataItem sees the LAST row (K = 2, V = 20) | ENG-186 (1): a child's triggers see the parent dataitem's row; a dataitem's pre trigger has no row; its post trigger still holds the last row |
-| P17 | request page `OnOpenPage`/`OnQueryClosePage` logging the dataitem records | not measured: `Report.Run(Id, true)` and `Report.RunModal(Id, true)` with a `RequestPageHandler` both fail with BC's generic "An error occurred and the transaction is stopped" on this sidecar | compile-time only (alc): the dataitem variables (`Parent`, `Child`) are in scope in request-page triggers, `Rec` is not (`AL0118: The name 'Rec' does not exist in the current context`). The runtime half is owed on Windows Cronus |
+| P17, P17b | request page `OnOpenPage`/`OnQueryClosePage` logging the dataitem records; `Report.Run(Id, true)` / `Report.RunModal(Id, true)` right after the test's (uncommitted) seeding | both fail at the `Report.Run` call, before any trigger or handler, with BC's generic "An error occurred and the transaction is stopped" (sidecar and Windows alike) | see P17c-g: the open write transaction, not the request page |
+| P17c-e | the same call on reduced reports: a request page with no triggers (c), with a trigger touching no dataitem (d), and NO request page at all (e) | all three fail the same way | the failure needs neither a request page nor its triggers: `Run(Id, true)` (request page asked for) inside an open write transaction fails; P22's `Run(Id, false)` in the same state runs |
+| P17f | P17d with `Commit()` before the call | runs: request page OnOpenPage, then the handler, then OnPreReport | root cause confirmed: a request-page run is refused while a write transaction is open, with the generic message |
+| P17g | P17's own report with `Commit()` before the call | order: request page OnOpenPage, handler, OnQueryClosePage, OnPreReport, then the dataitems as in P22. In both request-page triggers `Parent` is K = 0 and `Child` E = 0 | the request page's triggers run before any dataitem has a row; `Rec` is not in scope there at all (alc: `AL0118: The name 'Rec' does not exist in the current context`) |
 | P23 | XMLport import of `<T><K>5</K><V>50</V></T>` | OnBeforeInsertRecord: T = K 5, V 50, no stored row; OnAfterInsertRecord: the row exists | the table element's record in OnBeforeInsertRecord is built from the file, with no row (`{Hollow}`-like) |
 
-## Owed: one Windows Cronus run (BC 28, the bc-dev test runner)
+## Windows Cronus run (done 2026-12-07 ~14:56Z by kraken)
 
-Same app, unchanged: publish, run codeunit 71750 (all 14 methods), compare each line with `RESULTS.tsv`, then
-uninstall with data and unpublish. Nothing else is needed: no extra symbols beyond `Microsoft_System`, no setup data
-(each test seeds its own rows).
+Cronus28: Windows BC 28.4.53241.56590-DK, en-US, alc 30.0.47.48228 against BC 28.0 symbols, `Run-TestsInBcContainer`
+(Test Runner - Isol. Disabled, 130451), app at commit 6123e4f6d. Raw output: `/work/.al-sem/eng188-cronus28-output.txt`.
+- Run 1, app unchanged: all 14 tests failed before any trigger ("Sorry, the current permissions prevented the action.
+  (TableData 71730 P187 T Insert ...)"): the runner applies restrictive test permissions to a codeunit without
+  `TestPermissions`. Both test codeunits now declare `TestPermissions = Disabled`.
+- Run 2, with that one line: the 12 methods P2-P13d, P24, P22, P23 gave the same `MEASURED` lines as the sidecar,
+  character for character. P17/P17b failed the same generic way, which led to P17c-g (sidecar, above): the cause is
+  the open write transaction. P17c-g were not run on Windows.
+
+The list below is what the run was asked to confirm (kept for the record).
 
 | probe | method(s) | why Windows | what to confirm |
 |---|---|---|---|

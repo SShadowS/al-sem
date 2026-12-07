@@ -46,3 +46,8 @@ codeunit	method	status	message
 71750	P17_RequestPage	failed	An error occurred and the transaction is stopped. Contact your administrator or partner for further assistance.
 71750	P17b_RequestPageRunModal	failed	An error occurred and the transaction is stopped. Contact your administrator or partner for further assistance.
 71750	P23_XmlportImport	failed	MEASURED P23 OnBeforeInsertRecord T K=5 V=50 stored row exists=No;OnAfterInsertRecord T K=5 V=50; | rows r1=10 r2=20 r5=50
+71750	P17c_RequestPageNoTriggers	failed	An error occurred and the transaction is stopped. Contact your administrator or partner for further assistance.
+71750	P17d_RequestPagePlainTrigger	failed	An error occurred and the transaction is stopped. Contact your administrator or partner for further assistance.
+71750	P17e_NoRequestPage	failed	An error occurred and the transaction is stopped. Contact your administrator or partner for further assistance.
+71750	P17f_CommitThenRequestPage	failed	MEASURED P17f D RequestPage OnOpenPage;D handler;D OnPreReport;
+71750	P17g_CommitThenP17	failed	MEASURED P17g RequestPage OnOpenPage Parent K=0 V=0 Child E=0;RequestPage OnQueryClosePage Parent K=0 V=0;OnPreReport Parent K=0 V=0;Parent OnPreDataItem Parent K=0 V=0;Parent OnAfterGetRecord Parent K=1 V=10;Child OnPreDataItem Parent K=1 Child E=0;Child OnAfterGetRecord Parent K=1 V=10 Child E=1;Child OnAfterGetRecord Parent K=1 V=10 Child E=2;Parent OnAfterGetRecord Parent K=2 V=20;Child OnPreDataItem Parent K=2 Child E=2;Child OnAfterGetRecord Parent K=2 V=20 Child E=3;Parent OnPostDataItem Parent K=2 V=20;

@@ -2,6 +2,8 @@
 codeunit 71750 "P187 Tests 2"
 {
     Subtype = Test;
+    // Windows Cronus's runner applies restrictive test permissions otherwise (Insert on "P187 T" refused).
+    TestPermissions = Disabled;
 
     local procedure Seed(Mode: Text)
     var
@@ -230,6 +232,73 @@ codeunit 71750 "P187 Tests 2"
     [RequestPageHandler]
     procedure ReqHandler(var RP: TestRequestPage "P187 Rep")
     begin
+        RP.OK().Invoke();
+    end;
+
+    // P17c-e: isolate P17's failure (see the reports' comment).
+    [Test]
+    [HandlerFunctions('ReqHandlerC')]
+    procedure P17c_RequestPageNoTriggers()
+    begin
+        Seed('');
+        Report.Run(Report::"P187 Rep C", true);
+        Error('MEASURED P17c %1', Log());
+    end;
+
+    [Test]
+    [HandlerFunctions('ReqHandlerD')]
+    procedure P17d_RequestPagePlainTrigger()
+    begin
+        Seed('');
+        Report.Run(Report::"P187 Rep D", true);
+        Error('MEASURED P17d %1', Log());
+    end;
+
+    [Test]
+    procedure P17e_NoRequestPage()
+    begin
+        Seed('');
+        Report.Run(Report::"P187 Rep E", true);
+        Error('MEASURED P17e %1', Log());
+    end;
+
+    // P17f: as P17d, with the seeding committed first (is it the open write transaction?).
+    [Test]
+    [HandlerFunctions('ReqHandlerD')]
+    procedure P17f_CommitThenRequestPage()
+    begin
+        Seed('');
+        Commit();
+        Report.Run(Report::"P187 Rep D", true);
+        Error('MEASURED P17f %1', Log());
+    end;
+
+    // P17g: P17's own report, seeding committed first.
+    [Test]
+    [HandlerFunctions('ReqHandler')]
+    procedure P17g_CommitThenP17()
+    begin
+        Seed('');
+        Commit();
+        Report.Run(Report::"P187 Rep", true);
+        Error('MEASURED P17g %1', Log());
+    end;
+
+    [RequestPageHandler]
+    procedure ReqHandlerC(var RP: TestRequestPage "P187 Rep C")
+    var
+        C: Codeunit "P187 Counter";
+    begin
+        C.Bump('C handler');
+        RP.OK().Invoke();
+    end;
+
+    [RequestPageHandler]
+    procedure ReqHandlerD(var RP: TestRequestPage "P187 Rep D")
+    var
+        C: Codeunit "P187 Counter";
+    begin
+        C.Bump('D handler');
         RP.OK().Invoke();
     end;
 
