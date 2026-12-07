@@ -115,6 +115,7 @@
         "error": "base not built: every place is held",
         "ok": false
       },
+      "digest": "blake3:32ce1a9522cc6f3b4bf0abd8f5b6ff8d24c3ada09879ce8454662ad353f44267",
       "exit": 0,
       "outcome": "answered",
       "render": {

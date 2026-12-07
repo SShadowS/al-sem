@@ -377,10 +377,15 @@ fn cases() -> Vec<(String, Rendered, Rendered, Input)> {
     let none: Up = Err("no changed routine resolved".into());
     let none_tests: Tests = || Err("no changed routine resolved".into());
     for (cn, cmp) in comparisons() {
+        let mut main = main_none();
+        if cn == "routines" {
+            // Named routines have no diff to account (Fable r3).
+            main["accounting"] = Value::Null;
+        }
         push(
             format!("none {cn}"),
             &cmp,
-            &main_none(),
+            &main,
             &none,
             none_tests,
             no_delta,
@@ -435,10 +440,12 @@ fn cases() -> Vec<(String, Rendered, Rendered, Input)> {
         delta_signature,
         RenderOpts::default(),
     );
+    // A diff without a base on MCP: the line naming `base: "<ref>"` (sol r3).
+    let (_, diff) = comparisons().swap_remove(1);
     push(
-        "routines surface-mcp no-base".into(),
-        &routines,
-        &no_accounting,
+        "diff surface-mcp no-base".into(),
+        &diff,
+        &main_doc(),
         &Ok(up_doc()),
         tests_ok,
         no_delta,

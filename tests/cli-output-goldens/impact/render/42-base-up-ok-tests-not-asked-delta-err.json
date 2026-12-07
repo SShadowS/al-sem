@@ -120,6 +120,7 @@
         "error": "base not built: every place is held",
         "ok": false
       },
+      "digest": "blake3:9943b0884cc553a937250d2979ecdaa8d07e0ad1233e25cf1444bad5808ecd29",
       "exit": 0,
       "outcome": "answered",
       "render": {

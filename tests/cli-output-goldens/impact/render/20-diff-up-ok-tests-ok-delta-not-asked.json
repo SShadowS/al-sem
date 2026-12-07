@@ -135,6 +135,7 @@
         "error": "not asked",
         "ok": false
       },
+      "digest": "blake3:a87f19d65dd3704521b4fbbfbc1764f45ae9891518070d8e2537e600961e075d",
       "exit": 0,
       "outcome": "answered",
       "render": {

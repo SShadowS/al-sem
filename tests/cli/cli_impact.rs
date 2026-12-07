@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::regen;
 
@@ -259,47 +259,50 @@ fn from_json_refuses_what_it_cannot_trust() {
         }),
         "no maxRoots",
     );
-    // Cut or edited data is refused, never read as empty (review r1, sol and Fable).
-    refused(
-        "no-roots",
-        with(&|v| {
-            v.as_object_mut().unwrap().remove("roots");
-        }),
-        "no valid /roots",
-    );
-    refused(
-        "tests-ok-without-tests",
-        with(&|v| v["tests"] = Value::Null),
-        "no valid /tests",
-    );
-    refused(
-        "up-ok-without-flag",
-        with(&|v| {
-            v["result"]["computation"]["up"]
-                .as_object_mut()
-                .unwrap()
-                .remove("localSourceDependencies");
-        }),
-        "no valid /result/computation/up/localSourceDependencies",
-    );
     refused(
         "exit-past-255",
         with(&|v| v["result"]["computation"]["exit"] = 256.into()),
         "an exit past 255",
     );
-    // Review r2 (sol): a source or root the render would fill with defaults.
-    refused(
-        "unknown-source",
-        with(&|v| v["comparison"]["source"] = "branch".into()),
-        "no valid /comparison/source",
-    );
-    refused(
-        "root-without-id",
-        with(&|v| {
-            v["roots"][0].as_object_mut().unwrap().remove("stableId");
+    // Cut or edited data is refused whichever key it touches, never read as a
+    // default (reviews r1-r3, sol and Fable): the digest is the answer's own.
+    let edited = "is not as alsem wrote it";
+    type Cut<'a> = &'a dyn Fn(&mut Value);
+    let edits: [(&str, Cut); 7] = [
+        ("no-roots", &|v| {
+            v.as_object_mut().unwrap().remove("roots");
         }),
-        "root 0 has no stableId or display",
-    );
+        ("tests-emptied", &|v| v["tests"] = json!({})),
+        ("up-without-flag", &|v| {
+            v["result"]["computation"]["up"]
+                .as_object_mut()
+                .unwrap()
+                .remove("localSourceDependencies");
+        }),
+        ("unknown-source", &|v| {
+            v["comparison"]["source"] = "branch".into()
+        }),
+        ("root-without-anchor", &|v| {
+            v["roots"][0].as_object_mut().unwrap().remove("anchor");
+        }),
+        ("a-count-edited", &|v| v["schemaLines"] = 7.into()),
+        ("no-digest", &|v| {
+            v["result"]["computation"]
+                .as_object_mut()
+                .unwrap()
+                .remove("digest");
+        }),
+    ];
+    for (name, f) in edits {
+        refused(name, with(f), edited);
+    }
+    // The digest is over the content, not the text: the same answer re-serialized
+    // (compact, here) renders.
+    let p = dir.path().join("compact.json");
+    std::fs::write(&p, with(&|_| {})).unwrap();
+    let (out, err, code) = from_json(&p);
+    assert_eq!(code, 0, "compact: {err}");
+    assert!(!out.is_empty() && err.is_empty(), "compact: {out}{err}");
     refused("not-json", "{ cut".into(), "is not JSON");
     // Any other argument: clap refuses the combination.
     let p = dir.path().join("good.json");
@@ -356,8 +359,8 @@ fn json(ws: &Path, args: &[&str], stdin: Option<&str>) -> Value {
     serde_json::from_str(&out).expect("al-sem.impact JSON")
 }
 
-/// The golden check: `text` with the temporary root spelled `<root>` and
-/// test-universe keys spelled `<key>`.
+/// The golden check: `text` with the temporary root spelled `<root>`,
+/// test-universe keys spelled `<key>` and the answer's digest `<digest>`.
 fn golden(name: &str, text: &str, root: &Path) {
     let mut text = text.replace(&root.to_string_lossy().to_string(), "<root>");
     let mut from = 0;
@@ -370,6 +373,11 @@ fn golden(name: &str, text: &str, root: &Path) {
             text.replace_range(i..i + 16, "<key>");
         }
         from = i;
+    }
+    // The answer's digest covers the temporary root too, so it moves with it
+    // (`--from-json` checks it; the refusal test proves that).
+    if let Some(i) = text.find("\"digest\": \"blake3:").map(|i| i + 11) {
+        text.replace_range(i..i + 7 + 64, "<digest>");
     }
     let path = repo_root()
         .join("tests/cli-output-goldens/impact")

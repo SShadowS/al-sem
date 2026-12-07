@@ -9,7 +9,7 @@
   "comparison": {
     "comparisonBase": null,
     "comparisonBaseNote": "",
-    "diffHash": null,
+    "diffHash": "d1ff",
     "head": {
       "commit": null,
       "inputsStamp": null
@@ -23,7 +23,7 @@
     "mergeBase": null,
     "requestedRef": null,
     "resolvedCommit": null,
-    "source": "routines"
+    "source": "diff"
   },
   "coverage": {
     "graph": {
@@ -37,7 +37,32 @@
   },
   "deleted": null,
   "input": {
-    "accounting": null,
+    "accounting": {
+      "changedLines": 5,
+      "errors": [],
+      "files": [],
+      "onlyIn": [],
+      "totals": {
+        "objectDeclaration": {
+          "byKind": {
+            "field": 2
+          },
+          "total": 2
+        },
+        "outsideObject": 0,
+        "removedRoutineText": 0,
+        "routineBody": 2,
+        "routineNotInModel": 0,
+        "routineSignature": 0,
+        "total": 5,
+        "unmapped": {
+          "byReason": {
+            "not-in-workspace": 1
+          },
+          "total": 1
+        }
+      }
+    },
     "diagnostics": [
       {
         "endLine": 6,
@@ -71,6 +96,7 @@
         "error": "not asked",
         "ok": false
       },
+      "digest": "blake3:a9a71ade006247a26555508c1a0262416beb8bce2a52c427c45d48d219c7f9e5",
       "exit": 0,
       "outcome": "answered",
       "render": {
@@ -195,7 +221,7 @@
   ],
   "schema": "al-sem.impact",
   "schemaChanges": null,
-  "schemaLines": 0,
+  "schemaLines": 2,
   "tests": {
     "assumptions": [
       "static reachability, not coverage: a reached test may not exercise the changed lines"

@@ -71,6 +71,7 @@
         "error": "not asked",
         "ok": false
       },
+      "digest": "blake3:4fbca0683c423d0684fd220593863cc5f2308973b35e25b9b30c1cc28b3bc572",
       "exit": 0,
       "outcome": "answered",
       "render": {

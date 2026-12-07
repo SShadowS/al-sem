@@ -31,32 +31,7 @@
   },
   "deleted": null,
   "input": {
-    "accounting": {
-      "changedLines": 5,
-      "errors": [],
-      "files": [],
-      "onlyIn": [],
-      "totals": {
-        "objectDeclaration": {
-          "byKind": {
-            "field": 2
-          },
-          "total": 2
-        },
-        "outsideObject": 0,
-        "removedRoutineText": 0,
-        "routineBody": 2,
-        "routineNotInModel": 0,
-        "routineSignature": 0,
-        "total": 5,
-        "unmapped": {
-          "byReason": {
-            "not-in-workspace": 1
-          },
-          "total": 1
-        }
-      }
-    },
+    "accounting": null,
     "diagnostics": [
       {
         "endLine": 6,
@@ -92,6 +67,7 @@
         "error": "not asked",
         "ok": false
       },
+      "digest": "blake3:3c9b4dd11f7c0664948ff655c66ad785de104da971e15994107062a642b3cc74",
       "exit": 0,
       "outcome": "no-routine-changed",
       "render": {
@@ -129,7 +105,7 @@
   "roots": [],
   "schema": "al-sem.impact",
   "schemaChanges": null,
-  "schemaLines": 2,
+  "schemaLines": 0,
   "tests": {
     "notComputed": "no changed routine resolved"
   },

@@ -1420,6 +1420,7 @@ pub fn render(
         let view = View::of(&doc).expect("an answer this build assembled reads back");
         doc["result"]["scope"] = view.header().scope_json(serde_json::Map::new());
         if opts.json {
+            doc["result"]["computation"]["digest"] = json!(digest_of(&doc));
             return view.rendered(serde_json::to_string_pretty(&doc).expect("serializes") + "\n");
         }
         view.human()
@@ -1467,15 +1468,40 @@ fn computation(
             "surface": opts.surface.as_str(),
             "singleApp": opts.single_app,
         },
+        // Set last, over the whole answer (see `digest_of`).
+        "digest": null,
     })
+}
+
+/// blake3 of the answer's compact text with `result.computation.digest` null
+/// (TLS-249 r3): `--from-json` renders only an answer exactly as this build wrote
+/// it, so a cut or edited key is refused whichever key it is, never read as a
+/// default. It catches accidents, not forgery: anyone can recompute it.
+fn digest_of(doc: &Value) -> String {
+    let mut d = doc.clone();
+    // Replaced in place: the key keeps its position, so the text is the writer's.
+    d["result"]["computation"]["digest"] = Value::Null;
+    format!(
+        "blake3:{}",
+        blake3::hash(serde_json::to_string(&d).expect("serializes").as_bytes()).to_hex()
+    )
 }
 
 /// The human answer of an `al-sem.impact/1` JSON answer (`impact --from-json`,
 /// TLS-249): the text the same request prints, rendered from the document
 /// alone. A document this build cannot trust is refused, never rendered with
-/// defaults (principle 5): another schema or version, or no `result.computation`.
+/// defaults (principle 5): another schema or version, no `result.computation`,
+/// or a digest that is not the document's (cut or edited).
 pub fn render_human(doc: &Value) -> Result<Rendered, String> {
-    Ok(View::of(doc)?.human())
+    let view = View::of(doc)?;
+    if doc["result"]["computation"]["digest"].as_str() != Some(digest_of(doc).as_str()) {
+        return Err(
+            "the answer is not as alsem wrote it (result.computation.digest does not match: \
+             cut or edited): ask the question again with --format json"
+                .into(),
+        );
+    }
+    Ok(view.human())
 }
 
 /// What the human answer reads, rebuilt from the JSON document (TLS-249): the
@@ -1526,60 +1552,11 @@ impl View {
                 None => Err(format!("result.computation.{k}: no state")),
             }
         };
-        // Every key the render reads, of the shape this build writes: a cut or
-        // edited document is refused, never filled with defaults (sol r1).
-        let need = |ptr: &str, shape: fn(&Value) -> bool| -> Result<(), String> {
-            match doc.pointer(ptr) {
-                Some(v) if shape(v) => Ok(()),
-                _ => Err(format!("the answer has no valid {ptr}")),
-            }
-        };
-        for p in [
-            "/roots",
-            "/assumptions",
-            "/limits",
-            "/input/diagnostics",
-            "/input/hunksOutsideRoutines",
-            "/input/mismatches",
-        ] {
-            need(p, Value::is_array)?;
-        }
-        // A source this build writes; `Comparison::from_json` would read any other
-        // as routines (sol r2).
-        need("/comparison/source", |v| {
-            matches!(
-                v.as_str(),
-                Some("routines" | "files" | "diff" | "base" | "base+diff")
-            )
-        })?;
-        // Every root names itself (sol r2): the render keys on both.
-        for (i, r) in doc["roots"].as_array().into_iter().flatten().enumerate() {
-            if !(r["stableId"].is_string() && r["display"].is_string()) {
-                return Err(format!("the answer's root {i} has no stableId or display"));
-            }
-        }
-        // Null for a request that names routines (no diff to account).
-        need("/input/accounting", |v| v.is_object() || v.is_null())?;
-        need("/schemaLines", Value::is_u64)?;
+        // No key-by-key shape check here: `render_human` renders only an answer
+        // whose digest is its own (r3; checks per key were never complete, sol r1-r3).
         let up = part("up")?;
-        if up.is_ok() {
-            need("/union", Value::is_object)?;
-            need(
-                "/result/computation/up/localSourceDependencies",
-                Value::is_boolean,
-            )?;
-        }
         let tests = part("tests")?;
-        if tests.is_ok() {
-            need("/tests", Value::is_object)?;
-        }
         let delta = part("delta")?;
-        if delta.is_ok() {
-            need("/base", Value::is_object)?;
-            need("/behavior", Value::is_object)?;
-            need("/deleted", Value::is_array)?;
-            need("/schemaChanges", Value::is_object)?;
-        }
         let up = up.map(|()| {
             json!({"union": doc["union"],
                    "localSourceDependencies": c["up"]["localSourceDependencies"]})

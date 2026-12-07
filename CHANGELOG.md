@@ -14,24 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The JSON answer gains `result.computation` (version 1): the exit and outcome, whether each
   part was computed (`up`, `tests`, `delta`: `{"ok": true}` or `{"ok": false, "error": ...}`),
   the up part's `localSourceDependencies`, and the render options of the request (`maxRoots`,
-  `detail`, `budget`, `surface`, `singleApp`). An additive field: no existing key changes.
+  `detail`, `budget`, `surface`, `singleApp`), and `digest`: blake3 of the answer's compact
+  text with the digest itself null. An additive field: no existing key changes.
   Every human answer is unchanged: a 58-case render matrix (every comparison, up, tests and
   delta state, and four render options) gives byte-identical human text before and after;
   the JSON gains only the new block (`render_matrix_tests.rs`).
 - **`alsem impact --from-json <file|->`** prints the human answer of a saved JSON answer,
   with its exit code. It takes no other argument (the render options are in the answer), and
   it refuses, exit 3, a document that is not an `al-sem.impact/1` answer, has no
-  `result.computation` version 1, or lacks a part's state or a render option, rather than
-  print a plausible answer built on defaults. It also refuses a document with a key the
-  render reads missing or of the wrong shape (`roots`, `input`, `comparison`, the data of
-  each part marked `ok`, the local-source flag) and an exit past 255 (review r1), a
-  comparison source this build does not write, and a root without its `stableId` or
-  `display` (review r2).
+  `result.computation` version 1, lacks a part's state or a render option, or has an exit
+  past 255, rather than print a plausible answer built on defaults. It renders only an
+  answer exactly as alsem wrote it: a document whose `digest` is not its own (any key cut or
+  edited) is refused whichever key it touches (reviews r1-r3: checks key by key were never
+  complete). Formatting does not matter (the digest is over the parsed content). The digest
+  catches accidents, not forgery.
 - **A standing guard on the human renderer:** `tests/cli-output-goldens/impact/render/`
   holds 72 JSON answers (the render matrix's cases, now with several roots, a budget cut,
   no root in the state `run` gives it, a no-answer exit 2, a real `--base` plus `--diff`,
   `--file`, every root status, a delta paired by signature, a stopped reverse walk, removed
-  routine headers, the MCP wording without a base, and a dependency loaded from source) and,
+  routine headers, the MCP wording of a diff without a base, and a dependency loaded from source) and,
   per answer, the `--from-json` human text and exit as a golden
   (`cli_impact::from_json_renders_every_kept_answer`). Each golden was checked equal to the
   old renderer's text before it was committed. The matrix test fails when a kept answer is
@@ -50,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before/after assumptions line, so it stayed green with the base line broken (true on
   master too; found by this task's discrimination proof). It now requires a line starting
   with `base ` that names the packages.
-- Golden moved: `tests/cli-output-goldens/impact/diff.json` (+23 lines, the new block only).
+- Golden moved: `tests/cli-output-goldens/impact/diff.json` (+24 lines, the new block only; its `digest` covers the temporary workspace path, so the golden
+  spells it `<digest>`).
   Goldens added: the 72 under `tests/cli-output-goldens/impact/render/`.
 
 ### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)

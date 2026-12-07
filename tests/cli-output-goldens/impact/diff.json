@@ -373,6 +373,7 @@
         "error": "not asked",
         "ok": false
       },
+      "digest": "<digest>",
       "exit": 0,
       "outcome": "answered",
       "render": {

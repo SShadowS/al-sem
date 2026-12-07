@@ -59,6 +59,7 @@
         "error": "not asked",
         "ok": false
       },
+      "digest": "blake3:5aad18ca2897d25623f5da3c036630c305459d6714951ce93a0215ccb6b67bdf",
       "exit": 2,
       "outcome": "input-not-mapped",
       "render": {

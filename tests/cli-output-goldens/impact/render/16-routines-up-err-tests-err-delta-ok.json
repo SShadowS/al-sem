@@ -130,6 +130,7 @@
       "delta": {
         "ok": true
       },
+      "digest": "blake3:a362a565b8d4f5dfb21769a68d3daf4613b459d6dda8228df91986f44ba09157",
       "exit": 0,
       "outcome": "answered",
       "render": {
