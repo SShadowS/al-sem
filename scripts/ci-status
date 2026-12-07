@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: none
 # scripts/ci-status — is master's last COMPLETED CI run green?
 #
 # Exits non-zero when it is not, so a scheduler can raise an alert. CI was red

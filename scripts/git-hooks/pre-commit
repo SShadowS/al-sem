@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: build
 # scripts/git-hooks/pre-commit — block a commit that touches detectors, fixtures,
 # substrate, or goldens unless every byte-compared golden family still matches.
 #

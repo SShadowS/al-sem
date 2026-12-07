@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# cdo-slot-guard: none reason=sourced, never run: it defines the entry check; ci-steps, check-goldens and cdo-gate source it and carry their own headers
 # scripts/build-entry — sourced by the gate entry points (ci-steps,
 # check-goldens), not run: a build never STARTS beside a CDO timing (TLS-135).
 # It also holds clear_rewrite_switches (TLS-199, at the end; cdo-gate sources

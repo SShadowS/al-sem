@@ -1,3 +1,4 @@
+# cdo-slot-guard: none
 """scripts/suspend_log.py: did the host suspend during a window? (TLS-190)
 
 The one place that knows the host's suspend log, its format, PAD and the clock

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: none reason=runs only `cargo metadata`, which builds nothing
 """check-parse-path-locale: the parse path's C code calls nothing locale-sensitive (TLS-117).
 
     check-parse-path-locale

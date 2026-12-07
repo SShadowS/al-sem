@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: none reason=names alsem only in the report records it judges; runs nothing
 """ir-cache-report-check: judge an ENG-110 IR cache report file (ALSEM_IR_CACHE_REPORT).
 
     ir-cache-report-check [--require-key] --rule output|impact|warm-build <report-file>

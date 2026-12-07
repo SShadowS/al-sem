@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: build cdo info-any=-h,--help
 """ir-cache-acceptance: ENG-110's acceptance on CDO, as the spec fixes it before any run
 (docs/superpowers/specs/2026-11-18-eng110-ir-cache-design.md, "Acceptance").
 

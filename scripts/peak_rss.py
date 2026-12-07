@@ -1,3 +1,4 @@
+# cdo-slot-guard: none wrapper
 import subprocess, sys, time
 import psutil
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: none
 # scripts/compiler-graph — engine-switch S9.0d: write the AL compiler's call graph
 # for a workspace, the reference the semantic-edges golden is minted from.
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: none
 # scripts/host-suspended — the seconds this HOST has spent suspended since it
 # booted (TLS-104): CLOCK_BOOTTIME minus CLOCK_MONOTONIC (the first keeps
 # counting through a suspend, the second does not). A rise between two readings

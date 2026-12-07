@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: build
 # scripts/check-goldens — run the byte-compared golden test families in one shot.
 #
 # WHY: a change under tests/r0-corpus/ (fixtures), src/engine/, or a golden dir can
