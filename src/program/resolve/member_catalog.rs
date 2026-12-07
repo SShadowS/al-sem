@@ -744,13 +744,78 @@ pub const BUILTINS_RAISING_PLATFORM_EVENTS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The AL test handlers, the ONE home of them: each handler attribute
+/// (lowercase) with the builtins whose call the test runner hands to a
+/// procedure carrying it, so the procedure's AL runs inside the call (sol
+/// review13). `analysis::is_framework_invocation_attribute` reads the attribute
+/// names (a handler is never unused); [`builtin_write_txn_class`] classes every
+/// intercepted builtin `Unmodelled`. `test_coverage` follows a test's
+/// `HandlerFunctions` by name and needs no kinds.
+pub const TEST_HANDLERS: &[(&str, &[&str])] = &[
+    ("confirmhandler", &["Dialog::confirm"]),
+    ("messagehandler", &["Dialog::message"]),
+    ("strmenuhandler", &["Dialog::strmenu"]),
+    ("pagehandler", &["PageInstance::run"]),
+    ("modalpagehandler", &["PageInstance::runmodal"]),
+    (
+        "reporthandler",
+        &[
+            "ReportInstance::run",
+            "ReportInstance::runmodal",
+            "ReportInstance::execute",
+            "ReportInstance::print",
+            "ReportInstance::saveas",
+            "ReportInstance::saveasexcel",
+            "ReportInstance::saveashtml",
+            "ReportInstance::saveaspdf",
+            "ReportInstance::saveasword",
+            "ReportInstance::saveasxml",
+        ],
+    ),
+    (
+        "requestpagehandler",
+        &[
+            "ReportInstance::run",
+            "ReportInstance::runmodal",
+            "ReportInstance::runrequestpage",
+        ],
+    ),
+    ("sendnotificationhandler", &["Notification::send"]),
+    ("recallnotificationhandler", &["Notification::recall"]),
+    (
+        "sessionsettingshandler",
+        &["SessionSettings::requestsessionupdate"],
+    ),
+    ("filterpagehandler", &["FilterPageBuilder::runmodal"]),
+    ("hyperlinkhandler", &["System::hyperlink"]),
+    // `recref_alias` keeps `HttpClient` off its safe types for this handler.
+    (
+        "httpclienthandler",
+        &[
+            "HttpClient::send",
+            "HttpClient::get",
+            "HttpClient::post",
+            "HttpClient::put",
+            "HttpClient::delete",
+            "HttpClient::patch",
+        ],
+    ),
+];
+
+/// Whether lowercase attribute `name` is one of [`TEST_HANDLERS`].
+pub fn is_test_handler_attribute(name: &str) -> bool {
+    TEST_HANDLERS.iter().any(|(a, _)| *a == name)
+}
+
 /// The class of member `m` of the catalog kind named `kind` (the `BuiltinId`
 /// prefix, [`member_builtin_id`]). `None`: a member this table does not class.
 fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
     use WriteTxnClass::{ModelledWrite, NoAlCodeNoDatabase as NoDb, Record, Unmodelled};
+    let is = |id: &&str| id.split_once("::") == Some((kind, m));
     if BUILTINS_RAISING_PLATFORM_EVENTS
         .iter()
-        .any(|(id, _)| id.split_once("::") == Some((kind, m)))
+        .any(|(id, _)| is(id))
+        || TEST_HANDLERS.iter().any(|(_, ids)| ids.iter().any(is))
     {
         return Some(Unmodelled);
     }
@@ -1014,7 +1079,9 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
             | "activate"
             | "close"
             | "enqueuebackgroundtask"
-            | "cancelbackgroundtask" => Unmodelled,
+            | "cancelbackgroundtask"
+            // Hands a result to the page's `OnPageBackgroundTaskCompleted`.
+            | "setbackgroundtaskresult" => Unmodelled,
             "caption"
             | "editable"
             | "getbackgroundparameters"
@@ -1022,7 +1089,6 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
             | "lookupmode"
             | "objectid"
             | "promptmode"
-            | "setbackgroundtaskresult"
             | "setrecord"
             | "setselectionfilter"
             | "settableview" => NoDb,
@@ -1620,13 +1686,20 @@ mod tests {
         let mut missing = Vec::new();
         let members = framework.chain(records).collect::<Vec<_>>();
         // Every platform-event entry names a real catalog member (no typo hides one).
-        for (id, event) in BUILTINS_RAISING_PLATFORM_EVENTS {
+        let handled = TEST_HANDLERS
+            .iter()
+            .flat_map(|(h, ids)| ids.iter().map(move |id| (*id, *h)));
+        for (id, event) in BUILTINS_RAISING_PLATFORM_EVENTS
+            .iter()
+            .copied()
+            .chain(handled)
+        {
             assert!(
-                members.iter().any(|m| m.0 == *id),
+                members.iter().any(|m| m.0 == id),
                 "{id} ({event}) is no catalog member"
             );
             assert_eq!(
-                builtin_write_txn_class(&BuiltinId((*id).into())),
+                builtin_write_txn_class(&BuiltinId(id.into())),
                 Some(WriteTxnClass::Unmodelled),
                 "{id}"
             );
@@ -1661,6 +1734,19 @@ mod tests {
             class("captionclasstranslate"),
             Some(WriteTxnClass::Unmodelled)
         );
+        // A test handler may run AL inside these (sol review13).
+        for s in [
+            "confirm",
+            "message",
+            "strmenu",
+            "hyperlink",
+            "HttpClient::send",
+        ] {
+            assert_eq!(class(s), Some(WriteTxnClass::Unmodelled), "{s}");
+        }
+        assert!(crate::analysis::is_framework_invocation_attribute(
+            "HttpClientHandler"
+        ));
         assert_eq!(class("commit"), Some(WriteTxnClass::ModelledWrite));
         assert_eq!(class("modify"), Some(WriteTxnClass::Unmodelled));
     }

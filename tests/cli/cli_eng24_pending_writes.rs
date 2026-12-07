@@ -966,12 +966,26 @@ codeunit 70980 "E464 Dep"
         S := CopyStr(StrSubstNo('%1', TB.ToText()), 1, 1);
         J.Add('k', S);
         if J.Contains('k') then
-            Message(S);
+            S := LowerCase(S);
     end;
 
     procedure TranslateCaption(): Text
     begin
         exit(CaptionClassTranslate('999,x'));
+    end;
+
+    procedure AskFirst(): Boolean
+    begin
+        exit(Confirm('Go on?'));
+    end;
+
+    procedure SendRequest(): Boolean
+    var
+        Client: HttpClient;
+        Request: HttpRequestMessage;
+        Response: HttpResponseMessage;
+    begin
+        exit(Client.Send(Request, Response));
     end;
 }
 
@@ -1279,6 +1293,24 @@ codeunit 50981 "E464 Ops"
         D.TranslateCaption();
         if Codeunit.Run(Codeunit::"E464 Worker") then;
     end;
+
+    // sol review13: in a test run, `Confirm` runs a `[ConfirmHandler]` and
+    // `HttpClient.Send` an `[HttpClientHandler]` (AL that may write).
+    procedure ViaDepConfirm()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.AskFirst();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepHttpSend()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.SendRequest();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
 }
 
 table 50985 "E464 Pics"
@@ -1373,7 +1405,7 @@ fn e464_workspace() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
     let symbols = format!(
-        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}},{{"Name":"CopyRowFields","Parameters":[]}},{{"Name":"PureWork","Parameters":[]}},{{"Name":"TranslateCaption","Parameters":[],"ReturnTypeDefinition":{{"Name":"Text"}}}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}},{{"Name":"CopyRowFields","Parameters":[]}},{{"Name":"PureWork","Parameters":[]}},{{"Name":"TranslateCaption","Parameters":[],"ReturnTypeDefinition":{{"Name":"Text"}}}},{{"Name":"AskFirst","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"SendRequest","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
@@ -1602,13 +1634,16 @@ fn a_media_import_is_a_pending_write() {
 /// gave "unknown code behind D.…" (every dependency call was unknown code); this change before
 /// the fix said nothing. `LockTable` is modelled (a LockTable, on master and here alike);
 /// `FindSet(false)` and `PureWork` (`Format`, `CopyStr`, `StrSubstNo`, `TextBuilder`,
-/// `JsonObject`, `Message`: no AL code and no database) are the clean controls.
+/// `JsonObject`, `LowerCase`: no AL code and no database) are the clean controls.
 /// sol review12: a bare `CaptionClassTranslate` makes the platform raise
 /// `UI Helper Triggers.CaptionClassTranslate`, whose subscribers run AL that may write, so
-/// `ViaDepCaptionClass` is unknown code too, as on master.
+/// `ViaDepCaptionClass` is unknown code too, as on master. sol review13: in a test run a bare
+/// `Confirm` runs a `[ConfirmHandler]` and `HttpClient.Send` an `[HttpClientHandler]`
+/// (`member_catalog::TEST_HANDLERS`), so `ViaDepConfirm` / `ViaDepHttpSend` are unknown code.
 /// Breaks: `builtin_may_open_unmodelled_write_txn` returns false -> `ViaDepMediaSetInsert` has
 /// no finding; `DataTransfer` classed `NoAlCodeNoDatabase` -> `ViaDepCopyFields` has none;
-/// `captionclasstranslate` classed `NoAlCodeNoDatabase` -> `ViaDepCaptionClass` has none.
+/// `captionclasstranslate` classed `NoAlCodeNoDatabase` -> `ViaDepCaptionClass` has none;
+/// `TEST_HANDLERS` read by no classification -> `ViaDepConfirm` has none.
 #[test]
 fn a_dependency_builtin_with_an_unmodelled_write_transaction_is_unknown_code() {
     let t = e464_workspace();
@@ -1617,6 +1652,8 @@ fn a_dependency_builtin_with_an_unmodelled_write_transaction_is_unknown_code() {
     assert_unknown_behind(&fs, "ViaDepMediaSetRemove", "MediaSetRemove");
     assert_unknown_behind(&fs, "ViaDepCopyFields", "CopyRowFields");
     assert_unknown_behind(&fs, "ViaDepCaptionClass", "TranslateCaption");
+    assert_unknown_behind(&fs, "ViaDepConfirm", "AskFirst");
+    assert_unknown_behind(&fs, "ViaDepHttpSend", "SendRequest");
     let d = cause(&fs, "ViaDepLockTable").unwrap_or_else(|| panic!("{fs:?}"));
     assert!(d.contains("(a LockTable)"), "{d}");
     for r in [
@@ -1624,6 +1661,8 @@ fn a_dependency_builtin_with_an_unmodelled_write_transaction_is_unknown_code() {
         "ViaDepMediaSetRemove",
         "ViaDepCopyFields",
         "ViaDepCaptionClass",
+        "ViaDepConfirm",
+        "ViaDepHttpSend",
         "ViaDepLockTable",
     ] {
         assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");

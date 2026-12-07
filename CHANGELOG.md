@@ -404,7 +404,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as doubtful, `GlobalLanguage` / `WindowsLanguage` (`GetApplicationLanguage`),
   `FieldRef.SetFilter` and `FilterPageBuilder.RunModal` (`Filter Helper Triggers`), the
   report layout members (`Reporting Triggers`); so are `Page` / `RequestPage` `Close` /
-  `Activate` and `Query` `Open` / `SaveAs*`, which run the object's triggers.
+  `Activate` and `Query` `Open` / `SaveAs*`, which run the object's triggers, and
+  `Page.SetBackgroundTaskResult`. A builtin a test handler intercepts runs the handler's AL in a
+  test run, so it is unmodelled too (sol review13): `Confirm`, `Message`, `StrMenu`,
+  `Hyperlink`, `HttpClient.Send` / `Get` / `Post` / `Put` / `Delete` / `Patch`, the page,
+  report, request page, notification, session settings and filter page runs. The handler kinds
+  have one home, `member_catalog::TEST_HANDLERS` (each attribute with the builtins it
+  intercepts), which `analysis::is_framework_invocation_attribute` reads as well, so an
+  `[HttpClientHandler]` procedure is no longer reported unused.
   A bare global builtin takes the class of its bare-callable kind (`System`, `Dialog`,
   `Database`, `Text`, `Session`), else unmodelled. A contract test fails for a catalog entry
   with no class. The class is set on the call site by `program_calls`
