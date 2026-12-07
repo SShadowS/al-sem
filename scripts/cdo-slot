@@ -232,15 +232,15 @@ test_pause() {
 # finds the lock busy looks again with a 0.1 s wait: another `x` probe has it
 # for an instant, a timing keeps it. (TLS-89's second landing: a 0.1 s wait on
 # every busy probe made the guard test pass its 300 s watchdog under load.)
-# Any other flock failure stops with exit 5 (the hook then allows: a broken probe
-# is no holder).
+# Any other flock failure stops with exit 5 (the hook then refuses what it would
+# judge by the state: it cannot tell the slot is free; TLS-256 review r1).
 # ⟨TLS-150⟩ `x` probes queue on `probe.lock` first, so one never meets another's
 # instant on the lock: under load that instant outlasted the 0.1 s look, and a
 # guard read a timing where none ran ("timed (its timing is starting)", eight
 # guard calls at once). The 0.1 s look stays for an older cdo-slot's probe, which
 # does not queue. A queue held 4 s (a stopped probe) is passed by, named on
 # stderr: the probe then decides as before. 4 s, because the guard waits for
-# the whole `probe` and ALLOWS after 30 s: the queue plus the 0.1 s look, two
+# the whole `probe` and REFUSES past its 10 s deadline (TLS-256): the queue plus the 0.1 s look, two
 # host-suspended reads (up to 6 s each) and a commit-mark read (TLS-160, up to
 # 3 s) must stay well under it on a loaded host (Fable, case 3 r1). An acquire
 # with --timeout waits in it at most what is left of its deadline, worked out at
@@ -589,8 +589,8 @@ timed_describe() {
         # ⟨TLS-160⟩ Before its commit point a timing only waits for the builds
         # already running (its drain): say so, or "since" reads as the time it
         # began timing (a record with no commit id, from an older cdo-slot,
-        # says nothing more). The guard waits for this whole line and ALLOWS
-        # when it times out (30 s), so the mark is read only when it is a
+        # says nothing more). The guard waits for this whole line and REFUSES
+        # when its 10 s deadline passes (TLS-256), so the mark is read only when it is a
         # regular file, and within 2 s (sol r1, r2: a FIFO, a file swapped in
         # after the check, or a slow read); no mark yet is a timing still
         # starting; a mark not read in time, or anything else, says no more.
