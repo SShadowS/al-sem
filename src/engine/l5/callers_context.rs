@@ -1419,17 +1419,15 @@ impl<'a, 'c> Visitor<'a, 'c> {
             let own = r
                 .record_operations
                 .iter()
-                .filter(|o| rep.sites.contains(&o.id))
+                // ENG-479: an operation on a call's result sits at its call
+                // site; a write is the one class table's.
                 .filter(|o| {
-                    [
-                        "insert",
-                        "modify",
-                        "delete",
-                        "rename",
-                        "modifyall",
-                        "deleteall",
-                    ]
-                    .contains(&o.op.fold_identifier().as_str())
+                    rep.sites.contains(&o.id)
+                        || crate::program::model::workspace::field_ref_op_call_site(&o.id)
+                            .is_some_and(|s| rep.sites.contains(s))
+                })
+                .filter(|o| {
+                    crate::engine::l5::op_classification::is_db_write(&o.op)
                         && !crate::program::body::features::temp_state_suppresses(
                             o.temp_state.get(r),
                         )

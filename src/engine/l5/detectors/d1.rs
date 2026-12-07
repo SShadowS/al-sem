@@ -118,14 +118,6 @@ const BOUNDS: WalkBounds = WalkBounds {
     max_nodes: 500,
 };
 
-const WRITE_OPS: [&str; 6] = [
-    "Modify",
-    "ModifyAll",
-    "Insert",
-    "Delete",
-    "DeleteAll",
-    "Rename",
-];
 const HEAVY_READ_OPS: [&str; 2] = ["CalcFields", "CalcSums"];
 /// RV-1 (Task 11): ops whose temp-downgrade is GATED on the field arguments. A
 /// FlowField calculation queries the (physical) flow-target tables even on a
@@ -398,7 +390,10 @@ pub(crate) fn severity_for(
     // SAME precedence — `op` is in at most one of the disjoint op-sets, so the OR is
     // behaviourally identical to the two ordered branches.
     let mut base: &'static str =
-        if WRITE_OPS.contains(&op.op.as_str()) || HEAVY_READ_OPS.contains(&op.op.as_str()) {
+        // ENG-479: a write is the one class table's (`is_db_write`).
+        if crate::engine::l5::op_classification::is_db_write(&op.op)
+            || HEAVY_READ_OPS.contains(&op.op.as_str())
+        {
             "high" // write inside loop / FlowField materialisation = high
         } else if RETRIEVAL_OPS.contains(&op.op.as_str()) {
             "medium" // pure retrieval = medium

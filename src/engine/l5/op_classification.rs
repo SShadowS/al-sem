@@ -70,6 +70,11 @@ pub fn classify_op(op: &str) -> OpEffectClass {
         "Delete" => OpEffectClass::DbWrite,
         "DeleteAll" => OpEffectClass::DbWrite,
         "Rename" => OpEffectClass::DbWrite,
+        // ENG-479: Truncate deletes the table's rows; the link family writes
+        // the Record Link table.
+        "Truncate" | "AddLink" | "CopyLinks" | "DeleteLink" | "DeleteLinks" => {
+            OpEffectClass::DbWrite
+        }
         "LockTable" => OpEffectClass::DbLock,
         "SetLoadFields" => OpEffectClass::StateOnly,
         "AddLoadFields" => OpEffectClass::StateOnly,
@@ -92,6 +97,12 @@ pub fn is_db_touching_class(cls: OpEffectClass) -> bool {
         cls,
         OpEffectClass::DbRead | OpEffectClass::DbWrite | OpEffectClass::DbLock
     )
+}
+
+/// ENG-479: whether record operation `op` writes a table: the one answer every
+/// reader asks (d1, d61, d62, explain, query), never a list of its own.
+pub fn is_db_write(op: &str) -> bool {
+    classify_op(op) == OpEffectClass::DbWrite
 }
 
 // ===========================================================================

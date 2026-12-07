@@ -1961,6 +1961,10 @@ fn convert<'a>(
                     op.temp_state
                         .set(Some(crate::program::body::scope::ts_known(true)));
                 }
+                // ENG-479: a link-family operation writes Record Link; after the
+                // receiver's own temporary state is known (`CopyLinks` onto a
+                // temporary record writes nothing).
+                crate::program::model::record_types::record_link_operation(&mut op);
                 dataset_edges.extend(op_edges);
                 dataset_ops.ops.push((ri, vec![op]));
             }
@@ -3362,13 +3366,13 @@ impl<'a> Converter<'a> {
             PCallee::Member { receiver, .. } => receiver.clone(),
             _ => String::new(),
         };
-        let table_id = match &cr.table.key {
+        let table_id = cr.table.as_ref().and_then(|t| match &t.key {
             crate::program::node::ObjKey::Id(number) => Some(crate::engine::ids::encode_table_id(
-                &self.graph.apps.resolve(cr.table.app).guid,
+                &self.graph.apps.resolve(t.app).guid,
                 *number,
             )),
             crate::program::node::ObjKey::Name(_) => None,
-        };
+        });
         let op = ModelRecordOperation {
             id: format!(
                 "{}{}",

@@ -80,30 +80,16 @@ fn is_this(ir: &al_syntax::ir::Ir, e: al_syntax::ir::ExprId) -> bool {
     matches!(&ir.expr(e).kind, al_syntax::ir::ExprKind::Identifier(t) if t.eq_ignore_ascii_case("this"))
 }
 
-/// Whether the record method (lowercase) reads, writes or locks its table.
+/// Whether the record method (lowercase) is a record operation that reads, writes
+/// or locks a table. ENG-479: derived from [`record_builtin_access`], so a new
+/// writer cannot be left out (it was a hand list without the link family and
+/// `Truncate`).
 pub fn touches_table(method_lc: &str) -> bool {
-    matches!(
-        method_lc,
-        "find"
-            | "findfirst"
-            | "findlast"
-            | "findset"
-            | "get"
-            | "getbysystemid"
-            | "next"
-            | "count"
-            | "countapprox"
-            | "isempty"
-            | "calcfields"
-            | "calcsums"
-            | "modify"
-            | "modifyall"
-            | "insert"
-            | "delete"
-            | "deleteall"
-            | "rename"
-            | "locktable"
-    )
+    record_op_type(method_lc).is_some()
+        && matches!(
+            record_builtin_access(method_lc),
+            Some(DbAccess::Read | DbAccess::Write(_) | DbAccess::Lock)
+        )
 }
 
 /// A record-op receiver's text as both engines key it: an object global
@@ -200,7 +186,119 @@ pub fn record_op_type(method_lc: &str) -> Option<&'static str> {
         "countapprox" => "CountApprox",
         "isempty" => "IsEmpty",
         "locktable" => "LockTable",
+        // ENG-479: writes the receiver's own table, all rows in its filter
+        // (measured on BC 28.4: rows 3 -> 0, a write pending at a checked run).
+        "truncate" => "Truncate",
+        // ENG-479: the link family writes the Record Link table, not the
+        // receiver's ([`writes_record_link`]).
+        "addlink" => "AddLink",
+        "copylinks" => "CopyLinks",
+        "deletelink" => "DeleteLink",
+        "deletelinks" => "DeleteLinks",
         _ => return None,
+    })
+}
+
+/// The Record Link system table (2000000068): where the link and note family
+/// writes.
+pub const RECORD_LINK_TABLE_NUMBER: i64 = 2_000_000_068;
+
+/// ENG-479: a record operation (as [`record_op_type`] spells it) that writes the
+/// Record Link table instead of the receiver's own table.
+pub fn writes_record_link(op: &str) -> bool {
+    matches!(op, "AddLink" | "CopyLinks" | "DeleteLink" | "DeleteLinks")
+}
+
+/// ENG-479: a Record Link write that happens whatever the receiver's temporary
+/// state. Measured on BC 28.4: a temporary record's links are the real table's
+/// rows for its key, so `AddLink`, `DeleteLink` and `DeleteLinks` on a
+/// temporary record write them; `CopyLinks` onto a temporary target writes
+/// nothing, so it keeps the receiver's state.
+pub fn link_write_ignores_temp(op: &str) -> bool {
+    matches!(op, "AddLink" | "DeleteLink" | "DeleteLinks")
+}
+
+/// What a `Record` / `RecordRef` builtin does to the database (ENG-479).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbAccess {
+    /// Works on the variable in memory only.
+    None,
+    /// Reads, never writes.
+    Read,
+    /// Writes a table; [`record_op_type`] lists it, so the body walk emits it
+    /// as a record operation.
+    Write(Written),
+    /// `LockTable`: a write transaction once a read follows (ENG-22).
+    Lock,
+}
+
+/// The table a [`DbAccess::Write`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    /// The receiver's own table.
+    OwnTable,
+    /// The Record Link table ([`RECORD_LINK_TABLE_NUMBER`]).
+    RecordLink,
+}
+
+/// ENG-479: the database access of every `Record` and `RecordRef` builtin of the
+/// member catalog (`member_catalog`'s contract test holds it total), by its
+/// lowercase name. `None` for a name that is no such builtin.
+///
+/// Measured on BC 28.4 (a checked `Codeunit.Run` after the call fails iff a
+/// write is pending; the probe is named in the CHANGELOG's ENG-479 entry), on
+/// `Record` and `RecordRef`: the writes `AddLink`, `CopyLinks`, `DeleteLink`,
+/// `DeleteLinks`, `Truncate`, `Modify` (control); no write for `ChangeCompany`,
+/// `LoadFields`, `SetPermissionFilter`, `ReadPermission`, `WritePermission`,
+/// `Open`, `HasLinks`, `Mark`, `ClearMarks`, `CountApprox`, `Consistent`, `Get`
+/// (control). `Consistent(false)` writes nothing, though a checked run after it
+/// fails (ENG-480). Every other name is classed by its documented meaning:
+/// the record operations the engine already modelled (`Find*`, `Insert`, …),
+/// and the filter, key, field, metadata and in-memory members. `Validate`
+/// assigns and checks the table relation (a read); its `OnValidate` code is a
+/// call edge of its own. `ChangeCompany` checks the company exists.
+pub fn record_builtin_access(method_lc: &str) -> Option<DbAccess> {
+    use DbAccess::{Lock, None as NoAccess, Read, Write};
+    Some(match method_lc {
+        "insert" | "modify" | "modifyall" | "delete" | "deleteall" | "rename" | "truncate" => {
+            Write(Written::OwnTable)
+        }
+        "addlink" | "copylinks" | "deletelink" | "deletelinks" => Write(Written::RecordLink),
+        "locktable" => Lock,
+        "calcfields"
+        | "calcsums"
+        | "changecompany"
+        | "count"
+        | "countapprox"
+        | "find"
+        | "findfirst"
+        | "findlast"
+        | "findset"
+        | "get"
+        | "getbysystemid"
+        | "haslinks"
+        | "isempty"
+        | "loadfields"
+        | "next"
+        | "readpermission"
+        | "setpermissionfilter"
+        | "validate"
+        | "writepermission" => Read,
+        "addloadfields" | "arefieldsloaded" | "ascending" | "caption" | "clearmarks" | "close"
+        | "consistent" | "copy" | "copyfilter" | "copyfilters" | "currentcompany"
+        | "currentkey" | "currentkeyindex" | "duplicate" | "field" | "fieldactive"
+        | "fieldcaption" | "fieldcount" | "fielderror" | "fieldexist" | "fieldindex"
+        | "fieldname" | "fieldno" | "filtergroup" | "fullyqualifiedname" | "getascending"
+        | "getfilter" | "getfilters" | "getposition" | "getrangemax" | "getrangemin"
+        | "gettable" | "getview" | "hasfilter" | "init" | "isdirty" | "istemporary"
+        | "keycount" | "keyindex" | "mark" | "markedonly" | "name" | "number" | "open"
+        | "readconsistency" | "readisolation" | "recordid" | "recordlevellocking" | "relation"
+        | "reset" | "securityfiltering" | "setascending" | "setautocalcfields"
+        | "setbaseloadfields" | "setcurrentkey" | "setfilter" | "setloadfields" | "setposition"
+        | "setrange" | "setrecfilter" | "settable" | "setview" | "systemcreatedatno"
+        | "systemcreatedbyno" | "systemidno" | "systemmodifiedatno" | "systemmodifiedbyno"
+        | "tablecaption" | "tablename" | "testfield" | "transferfields" => NoAccess,
+        _ => return Option::None,
     })
 }
 

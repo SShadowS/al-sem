@@ -150,7 +150,7 @@ fn guarded_operations(
     let writes: HashMap<&str, HolderKey> = r
         .record_operations
         .iter()
-        .filter(|op| WRITE_OPS.contains(&op.op.fold_identifier().as_str()))
+        .filter(|op| writes_own_table(&op.op))
         .filter_map(|op| Some((op.id.as_str(), key_of(&op.record_variable_name)?)))
         .collect();
     let top: &[PCFNNode] = match tree.kind.as_str() {
@@ -211,15 +211,16 @@ fn guarded_operations(
 /// statement.
 const OWN_TRIGGER_KEEPS: &[&str] = &["insert", "modify", "delete", "rename"];
 
-/// The record operations that write.
-const WRITE_OPS: &[&str] = &[
-    "insert",
-    "modify",
-    "delete",
-    "modifyall",
-    "deleteall",
-    "rename",
-];
+/// ENG-479: a record operation that writes its receiver's own table, from the one
+/// class table (`record_ops::record_builtin_access`): `Truncate` too; never the
+/// link family, whose write is Record Link's, where no receiver field guards it.
+fn writes_own_table(op: &str) -> bool {
+    use crate::record_ops::{DbAccess, Written, record_builtin_access};
+    matches!(
+        record_builtin_access(&op.fold_identifier()),
+        Some(DbAccess::Write(Written::OwnTable))
+    )
+}
 
 fn collect<'a>(n: &'a PCFNNode, ops: &mut Vec<&'a str>, sites: &mut Vec<&'a str>) {
     if let Some(op) = &n.operation_id {

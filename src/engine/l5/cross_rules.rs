@@ -150,17 +150,6 @@ pub const EXPANSION_BUDGET: usize = 200_000;
 /// thread's stack.
 pub const MAX_DEPTH: usize = 512;
 
-/// The record operations that write.
-const WRITE_OPS: &[&str] = &[
-    "insert",
-    "modify",
-    "modifyall",
-    "delete",
-    "deleteall",
-    "rename",
-    "validate",
-];
-
 /// A rule seen from another routine.
 #[derive(Debug, Clone)]
 pub struct Inh {
@@ -1520,10 +1509,14 @@ fn own_writes(r: &ModelRoutine) -> Vec<&PAnchor> {
     out.extend(
         r.record_operations
             .iter()
+            // ENG-479: the one class table's writes, and `Validate` (it assigns
+            // a field). A Record Link write happens whatever the receiver's
+            // temporary state (`record_ops::link_write_ignores_temp`).
             .filter(|op| {
-                WRITE_OPS.contains(&op.op.fold_identifier().as_str())
+                (crate::engine::l5::op_classification::is_db_write(&op.op) || op.op == "Validate")
                     && !temp_state_suppresses(op.temp_state.get(r))
-                    && !temp_var(&op.record_variable_name)
+                    && (crate::record_ops::link_write_ignores_temp(&op.op)
+                        || !temp_var(&op.record_variable_name))
             })
             .map(|op| &op.source_anchor),
     );

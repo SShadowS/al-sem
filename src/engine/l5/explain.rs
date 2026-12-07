@@ -1764,12 +1764,8 @@ fn own_state_changes(model: &crate::program::model::workspace::Model, root: &str
     let writes: Vec<String> = r
         .record_operations
         .iter()
-        .filter(|o| {
-            matches!(
-                o.op.as_str(),
-                "Insert" | "Modify" | "ModifyAll" | "Delete" | "DeleteAll" | "Rename" | "Validate"
-            )
-        })
+        // ENG-479: the one class table's writes, and `Validate` (its trigger may write).
+        .filter(|o| crate::engine::l5::op_classification::is_db_write(&o.op) || o.op == "Validate")
         .map(|o| format!("{} on {}", o.op, o.record_variable_name))
         .collect::<BTreeSet<_>>()
         .into_iter()

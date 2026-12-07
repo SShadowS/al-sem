@@ -643,12 +643,14 @@ impl Pool {
     /// engine; each test app's select part on a test-universe engine (keyed by
     /// the test app's folder, universe `tests`, opened with the descriptor
     /// registered here), started on its first part; the workspace's own tests
-    /// on the production engine (its sited graph). The answer is rendered by
-    /// `test_select::run::orchestrate`, the CLI's own function, so its stdout
-    /// is `alsem tests`' bytes; the envelope carries the revision vector
-    /// (`revisions`: the production revision and each test universe's).
+    /// on the production engine (its sited graph). The answer is computed by
+    /// `alsem tests` itself in a compose child that asks here for each part
+    /// (TLS-253, `engine::compose`), so its stdout is `alsem tests`' bytes and
+    /// a child that dies is an error answer for this call alone; the envelope
+    /// carries the revision vector (`revisions`: the production revision and
+    /// each test universe's).
     pub fn run_tests(&self, id: &Value, call: &tools::TestsCall) {
-        use crate::engine::test_select::run::{Target, orchestrate};
+        use crate::engine::test_select::run::Target;
         let shared = &self.shared;
         shared
             .in_flight
@@ -667,7 +669,10 @@ impl Pool {
         let mut production_rev = Value::Null;
         let mut test_revs: Vec<Value> = Vec::new();
         let mut parts_fresh = PartsFreshness::default();
-        let mut run = |t: Target<'_>, argv: Vec<String>| -> Result<Value, String> {
+        let mut run = |t: Target<'_>,
+                       argv: Vec<String>,
+                       stdin: Option<String>|
+         -> Result<Value, String> {
             let base = &call.command;
             let roots = matches!(t, Target::Production);
             let (workspace, universe, key) = match t {
@@ -693,7 +698,7 @@ impl Pool {
                 universe,
                 freshness: base.freshness,
                 argv,
-                diff_text: if roots { base.diff_text.clone() } else { None },
+                diff_text: stdin,
                 out: None,
                 max_inline_bytes: Some(crate::wire::MAX_INLINE_BYTES as u64),
                 always_file: false,
@@ -719,7 +724,21 @@ impl Pool {
             }
             Ok(v)
         };
-        let rendered = orchestrate(&call.request, call.opts, &mut run);
+        // TLS-253: the answer is computed by `alsem tests` itself in a child
+        // that asks for each part here; a panic there ends that child only.
+        let rendered = crate::engine::compose::run_child(
+            &shared.program,
+            &shared.child_env,
+            &call.command.argv,
+            call.command.diff_text.as_deref(),
+            None,
+            &cancel,
+            crate::engine::compose::Serve {
+                part: &mut run,
+                base: None,
+                stamp: &|| None,
+            },
+        );
         let compute_ms = started.elapsed().as_millis() as u64;
         let mut envelope = match rendered {
             Ok(mut r) => {
@@ -762,7 +781,7 @@ impl Pool {
                             Stdout::Text(t) => {
                                 // Round 2 G12: a large inline JSON answer
                                 // gets the summary too.
-                                if call.opts.json && inline_needs_summary(&t) {
+                                if call.json && inline_needs_summary(&t) {
                                     e["summary"] = inline_summary(summary);
                                 }
                                 e["stdoutText"] = json!(t)
@@ -789,7 +808,7 @@ impl Pool {
         parts_fresh.apply(&mut envelope, call.command.freshness);
         envelope["timing"] = json!({"computeMs": compute_ms});
         let is_error = envelope["kind"] == "failed";
-        let output = match (&envelope.get("stdoutText"), call.opts.json) {
+        let output = match (&envelope.get("stdoutText"), call.json) {
             (Some(Value::String(t)), true) => serde_json::from_str(t).ok(),
             _ => None,
         };
@@ -803,20 +822,20 @@ impl Pool {
         }
     }
 
-    /// `alsem_impact` (agent-tasks design §8.4): the comparison tuple first,
-    /// resolved here (`base`: git, read only; the diff text it yields goes
-    /// to the main part like a call's own diff), then the parts as a
-    /// composite request, one at a time: the main part and the up part on
-    /// the production engine (the up part reads its sited graph), then the
-    /// tests' select parts on the test engines, as `alsem_tests` runs them.
-    /// A part that fails or is not admitted is reported `not computed` in
-    /// the answer (B-10); the rest stands. The answer is rendered by
-    /// `impact::run::orchestrate_with`, the CLI's own function, so its stdout
-    /// is `alsem impact`'s bytes (the tuple's inputs stamp is the main
-    /// part's revision; a one-shot CLI run has none). Over the inline cap or
-    /// the client's budget it goes to a file with its summary.
+    /// `alsem_impact` (agent-tasks design §8.4): `alsem impact` itself runs
+    /// in a compose child (TLS-253, `engine::compose`): it resolves the
+    /// comparison tuple (`base`: git, read only) and asks here for the parts
+    /// as a composite request, one at a time: the main part and the up part
+    /// on the production engine (the up part reads its sited graph), then
+    /// the tests' select parts on the test engines, as `alsem_tests` runs
+    /// them, and the base side's one-shot part. A part that fails or is not
+    /// admitted is reported `not computed` in the answer (B-10); the rest
+    /// stands. Its stdout is `alsem impact`'s bytes (the tuple's inputs
+    /// stamp is the main part's revision, sent with each part's answer; a
+    /// one-shot CLI run has none). A child that dies is an error answer for
+    /// this call alone. Over the inline cap or the client's budget the answer
+    /// goes to a file with its summary.
     pub fn run_impact(&self, id: &Value, call: &tools::ImpactCall) {
-        use crate::engine::impact::compare;
         use crate::engine::test_select::run::Target;
         let shared = &self.shared;
         shared
@@ -831,30 +850,15 @@ impl Pool {
             .expect("cancels")
             .insert(id_key(id), Arc::clone(&cancel));
         let started = Instant::now();
-        let ws = Path::new(&call.command.workspace);
-        let prepared: Result<(compare::Comparison, Option<String>), String> =
-            match &call.request.base {
-                Some(rev) if call.request.diff => {
-                    let text = call.command.diff_text.clone().unwrap_or_default();
-                    compare::for_base_and_diff(ws, rev, &text).map(|c| (c, Some(text)))
-                }
-                Some(rev) => compare::for_base(ws, rev).map(|(c, t)| (c, Some(t))),
-                None if call.request.diff => Ok((
-                    compare::for_input("diff", ws, call.command.diff_text.as_deref()),
-                    call.command.diff_text.clone(),
-                )),
-                None if !call.request.files.is_empty() => {
-                    Ok((compare::for_input("files", ws, None), None))
-                }
-                None => Ok((compare::for_input("routines", ws, None), None)),
-            };
         let main_rev = std::cell::RefCell::new(Value::Null);
         let mut part_revs: Vec<Value> = Vec::new();
         let mut parts_fresh = PartsFreshness::default();
-        let rendered = match prepared {
-            Err(e) => Err(e),
-            Ok((cmp, diff_text)) => {
-                let mut run = |t: Target<'_>, argv: Vec<String>| -> Result<Value, String> {
+        let rendered = {
+            {
+                let mut run = |t: Target<'_>,
+                               argv: Vec<String>,
+                               stdin: Option<String>|
+                 -> Result<Value, String> {
                     let base = &call.command;
                     let main = argv.iter().any(|a| a == "main");
                     let (workspace, universe, key) = match t {
@@ -880,11 +884,7 @@ impl Pool {
                         universe,
                         freshness: base.freshness,
                         argv: argv.clone(),
-                        diff_text: if argv.iter().any(|a| a == "--diff=-") {
-                            diff_text.clone()
-                        } else {
-                            None
-                        },
+                        diff_text: stdin,
                         out: None,
                         max_inline_bytes: Some(crate::wire::MAX_INLINE_BYTES as u64),
                         always_file: false,
@@ -925,50 +925,49 @@ impl Pool {
                 // children bound, run after the production parts.
                 let base_cancel = Arc::clone(&cancel);
                 let base_rev = std::cell::RefCell::new(Value::Null);
-                let mut bcx = call.request.delta.then(|| {
-                    let cache = crate::engine::impact::cache::Cache::default_dir()
-                        .map(|d| crate::engine::impact::cache::Cache::new(d, Default::default()));
-                    let scratch = crate::engine::impact::before::scratch_for(cache.as_ref());
-                    // The live workspace's anchors, from the front end's own
-                    // decision on the impact argv (#363 spec §5).
-                    let anchors = shared
-                        .decide
-                        .decide(&call.command.argv, call.command.diff_text.as_deref())
-                        .map(|d| d.path_anchors)
-                        .unwrap_or_default();
-                    crate::engine::impact::before::BaseCx {
-                        cache,
-                        scratch,
-                        diff_text: diff_text.clone().unwrap_or_default(),
-                        anchors,
-                        run: Box::new(|argv: Vec<String>, stdin: String| {
-                            let waited = Instant::now();
-                            let slot = self.admit_oneshot(base_admit_wait(), &base_cancel)?;
-                            let admitted_ms = waited.elapsed().as_millis() as u64;
-                            let ran = run_oneshot(
-                                &shared.program,
-                                &shared.child_env,
-                                &argv,
-                                &stdin,
-                                &base_cancel,
-                            );
-                            drop(slot);
-                            *base_rev.borrow_mut() = json!({"part": "base", "admitWaitMs": admitted_ms,
-                                "ms": waited.elapsed().as_millis() as u64 - admitted_ms,
-                                "peakRssKiB": ran.as_ref().ok().map(|r| r.1)});
-                            ran.map(|r| r.0)
-                        }),
-                    }
-                });
-                let r = crate::engine::impact::run::orchestrate_with(
-                    &call.request,
-                    cmp,
-                    call.opts,
-                    &mut run,
-                    &stamp,
-                    bcx.as_mut(),
+                let mut base = |argv: Vec<String>, stdin: String| {
+                    let waited = Instant::now();
+                    let slot = self.admit_oneshot(base_admit_wait(), &base_cancel)?;
+                    let admitted_ms = waited.elapsed().as_millis() as u64;
+                    let ran = run_oneshot(
+                        &shared.program,
+                        &shared.child_env,
+                        &argv,
+                        &stdin,
+                        &base_cancel,
+                    );
+                    drop(slot);
+                    *base_rev.borrow_mut() = json!({"part": "base", "admitWaitMs": admitted_ms,
+                        "ms": waited.elapsed().as_millis() as u64 - admitted_ms,
+                        "peakRssKiB": ran.as_ref().ok().map(|r| r.1)});
+                    ran.map(|r| r.0)
+                };
+                // TLS-253: the answer (the comparison, the base side, the
+                // delta, the render) is computed by `alsem impact` itself in
+                // a child that asks for each part and the base here; a panic
+                // there ends that child only.
+                // Where the CLI makes its base copies (sol r2: the call's
+                // folder there is removed here, so a killed child leaves none);
+                // only a call with a base makes one (sol and Fable r3).
+                let with_base = call.command.argv.iter().any(|a| a.starts_with("--base="));
+                let scratch = crate::engine::impact::before::scratch_for(
+                    crate::engine::impact::cache::Cache::default_dir()
+                        .map(|d| crate::engine::impact::cache::Cache::new(d, Default::default()))
+                        .as_ref(),
                 );
-                drop(bcx);
+                let r = crate::engine::compose::run_child(
+                    &shared.program,
+                    &shared.child_env,
+                    &call.command.argv,
+                    call.command.diff_text.as_deref(),
+                    with_base.then_some(scratch.as_path()),
+                    &cancel,
+                    crate::engine::compose::Serve {
+                        part: &mut run,
+                        base: Some(&mut base),
+                        stamp: &stamp,
+                    },
+                );
                 let b = base_rev.into_inner();
                 if !b.is_null() {
                     part_revs.push(b);
@@ -1042,7 +1041,7 @@ impl Pool {
         parts_fresh.apply(&mut envelope, call.command.freshness);
         envelope["timing"] = json!({"computeMs": compute_ms});
         let is_error = envelope["kind"] == "failed";
-        let output = match (&envelope.get("stdoutText"), call.opts.json) {
+        let output = match (&envelope.get("stdoutText"), call.json) {
             (Some(Value::String(t)), true) => serde_json::from_str(t).ok(),
             _ => None,
         };

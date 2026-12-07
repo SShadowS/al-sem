@@ -915,14 +915,25 @@ const PURE_INSTANCE: &[&str] = &[
 /// Record methods that read or write the database, raise an error, or run
 /// trigger code: their AL name. Other record methods (filters, keys, field
 /// access, `Init`, `Copy`, `TransferFields`, …) have no effect al-sem reads.
+///
+/// ENG-479: a write or lock is derived from the one class table
+/// (`record_ops::record_builtin_access`): any `AL<Name>[Async][Safe]` whose AL
+/// name writes or locks becomes that record operation, so no writer can vanish
+/// from a dependency body (the link family and `Truncate` did). The list below
+/// stays for the reads and errors, a different question from "does it write",
+/// with the runtime's own spellings (`GetALCountAsync`; `GetBySystemId` read as
+/// `Get`).
 fn record_op(method: &str) -> Option<&'static str> {
+    if let Some(name) = al_method_name(method) {
+        let name_lc = name.to_ascii_lowercase();
+        if matches!(
+            crate::record_ops::record_builtin_access(&name_lc),
+            Some(crate::record_ops::DbAccess::Write(_) | crate::record_ops::DbAccess::Lock)
+        ) {
+            return crate::record_ops::record_op_type(&name_lc);
+        }
+    }
     Some(match method {
-        "ALInsertAsync" | "ALInsert" => "Insert",
-        "ALModifyAsync" | "ALModify" => "Modify",
-        "ALModifyAllSafeAsync" | "ALModifyAllAsync" | "ALModifyAll" => "ModifyAll",
-        "ALDeleteAsync" | "ALDelete" => "Delete",
-        "ALDeleteAllAsync" | "ALDeleteAll" => "DeleteAll",
-        "ALRenameAsync" | "ALRename" => "Rename",
         "ALGetAsync" | "ALGet" | "ALGetBySystemIdAsync" | "ALGetBySystemId" => "Get",
         "ALFindSetAsync" | "ALFindSet" => "FindSet",
         "ALFindFirstAsync" | "ALFindFirst" => "FindFirst",
@@ -934,9 +945,19 @@ fn record_op(method: &str) -> Option<&'static str> {
         "ALCalcSumsAsync" | "ALCalcSums" => "CalcSums",
         "ALTestFieldSafe" | "ALTestField" => "TestField",
         "ALFieldErrorAsync" | "ALFieldError" => "FieldError",
-        "ALLockTable" | "ALLockTableAsync" => "LockTable",
         _ => return None,
     })
+}
+
+/// ENG-479: an `AL*` record method the class table
+/// (`record_ops::record_builtin_access`) does not know (another runtime
+/// spelling, a new builtin). It may write, so the translator marks it
+/// untranslated instead of dropping it.
+fn unknown_record_method(method: &str) -> bool {
+    !PURE_INSTANCE.contains(&method)
+        && al_method_name(method).is_some_and(|n| {
+            crate::record_ops::record_builtin_access(&n.to_ascii_lowercase()).is_none()
+        })
 }
 
 /// The AL method name of an `AL`-prefixed runtime method (`ALPostAsync` → `Post`).
@@ -1240,6 +1261,18 @@ impl Tx<'_> {
                         self.untranslated("Validate", line);
                         return;
                     }
+                    // ENG-479: never drop an unknown record method silently (a
+                    // table's own method or event is not one, nor a
+                    // `CurrReport`/`CurrXmlPort` member).
+                    if unknown_record_method(method)
+                        && (matches!(target.as_str(), "Rec" | "xRec")
+                            || target.is_empty()
+                                && !self.cx.events.contains(method)
+                                && !self.cx.methods_by_cs_name.contains_key(method))
+                    {
+                        self.untranslated(&format!("record .{method}"), line);
+                        return;
+                    }
                 }
                 if !target.is_empty() {
                     return;
@@ -1297,6 +1330,8 @@ impl Tx<'_> {
                             }
                         } else if method == "ALValidateSafeAsync" || method == "ALValidate" {
                             self.untranslated("Validate", line);
+                        } else if unknown_record_method(method) {
+                            self.untranslated(&format!("record .{method}"), line);
                         }
                     }
                     VarType::Object { kind, .. } => match method {
@@ -1715,6 +1750,138 @@ public sealed class Codeunit50100 : NavCodeunit
             body.lines[0].ends_with("// cs 23"),
             "{:?}",
             body.lines[0]
+        );
+    }
+
+    /// ENG-479: every write a dependency body makes reaches the body walk, the
+    /// link family and `Truncate` included, in each runtime spelling
+    /// (`AL<Name>`, `…Async`, `…Safe…`): the writes come from the one class
+    /// table, not a list here.
+    /// A record method the class table does not know is marked untranslated.
+    /// Breaks (2026-12-07): restore the hand list without the five -> their
+    /// lines vanish; never mark an unknown method -> its line vanishes. Each
+    /// fails; restored, it passes.
+    #[test]
+    fn every_record_write_translates_in_each_spelling() {
+        const SRC: &str = r#"
+public sealed class Codeunit50103 : NavCodeunit
+{
+    [NavName("W")]
+    [MethodId(5)]
+    public async ValueTask W()
+    {
+        ALMethodScope<(NavRecordHandle rec, bool γfiller)> γscope = default;
+        try
+        {
+            γscope = new ALMethodScope<(NavRecordHandle rec, bool γfiller)>(this, "W", MethodScopeFlags.None, 5);
+            γscope.Target.rec = new NavRecordHandle(γscope, 50150, false, SecurityFiltering.Validated);
+            {
+                await γscope.Target.rec.Target.ALAddLinkAsync(new NavText("u"), new NavText("d"));
+                γscope.Target.rec.Target.ALAddLink(new NavText("u"));
+                await γscope.Target.rec.Target.ALCopyLinksAsync(γscope.Target.rec);
+                γscope.Target.rec.Target.ALDeleteLink(ALCompiler.ToNavValue(7));
+                await γscope.Target.rec.Target.ALDeleteLinksAsync();
+                await γscope.Target.rec.Target.ALTruncateAsync(DataError.ThrowError);
+                γscope.Target.rec.Target.ALTruncateSafe();
+                await γscope.Target.rec.Target.ALLockTableAsync();
+                await γscope.Target.rec.Target.ALModifyAllSafeAsync(DataError.ThrowError);
+                await γscope.Target.rec.Target.ALSetRangeAsync();
+                await γscope.Target.rec.Target.ALFrobnicateAsync();
+            }
+        }
+        finally
+        {
+            ALMethodScope.ALFinally(γscope);
+        }
+    }
+}
+"#;
+        let classes = classes(&lex(SRC));
+        let class = &classes[0];
+        let globals = class_globals(class);
+        let cx = ObjectCx::of(class, "Codeunit", &globals);
+        let m = class.methods().find(|m| m.name == "W").unwrap();
+        let ops: Vec<String> = translate(&cx, m)
+            .lines
+            .iter()
+            .map(|l| {
+                let s = l.split(" // cs").next().unwrap().trim();
+                s.split('(').next().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                "\"rec\".AddLink",
+                "\"rec\".AddLink",
+                "\"rec\".CopyLinks",
+                "\"rec\".DeleteLink",
+                "\"rec\".DeleteLinks",
+                "\"rec\".Truncate",
+                "\"rec\".Truncate",
+                "\"rec\".LockTable",
+                "\"rec\".ModifyAll",
+                // A method the class table does not know is never dropped.
+                "\"__alsem_untranslated\"",
+            ]
+        );
+    }
+
+    /// ENG-479: a table's own record (`this`) too: a write is translated, an
+    /// unknown record method is marked untranslated, the table's own method is
+    /// a call.
+    /// Break (2026-12-07): drop the own-record arm's mark -> the unknown
+    /// method's line vanishes. Fails; restored, it passes.
+    #[test]
+    fn a_tables_own_record_marks_an_unknown_method() {
+        const SRC: &str = r#"
+public sealed class Record50104 : NavRecord
+{
+    [NavName("W")]
+    [MethodId(6)]
+    public async ValueTask W()
+    {
+        ALMethodScope<(bool γfiller, bool γfiller2)> γscope = default;
+        try
+        {
+            γscope = new ALMethodScope<(bool γfiller, bool γfiller2)>(this, "W", MethodScopeFlags.None, 6);
+            {
+                await this.ALTruncateAsync(DataError.ThrowError);
+                await this.ALFrobnicateAsync();
+                await Helper();
+            }
+        }
+        finally
+        {
+            ALMethodScope.ALFinally(γscope);
+        }
+    }
+
+    [NavName("Helper")]
+    [MethodId(7)]
+    public async ValueTask Helper()
+    {
+    }
+}
+"#;
+        let classes = classes(&lex(SRC));
+        let class = &classes[0];
+        let globals = class_globals(class);
+        let cx = ObjectCx::of(class, "Table", &globals);
+        let m = class.methods().find(|m| m.name == "W").unwrap();
+        let lines: Vec<String> = translate(&cx, m)
+            .lines
+            .iter()
+            .map(|l| l.split(" // cs").next().unwrap().trim().to_string())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Rec.Truncate();",
+                "\"__alsem_untranslated\"('record .ALFrobnicateAsync');",
+                "\"__alsem_mid_7\"();",
+            ],
+            "{lines:?}"
         );
     }
 

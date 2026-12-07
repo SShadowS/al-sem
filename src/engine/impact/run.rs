@@ -1,6 +1,6 @@
 //! **One impact answer, part by part** (agent-tasks design §8.4): the
-//! comparison tuple first (resolved once by the front: the CLI process, or
-//! the MCP front end before it sends anything), then
+//! comparison tuple first (resolved once by `alsem impact`: the CLI process,
+//! or under MCP the compose child the front end starts, TLS-253), then
 //!
 //! 1. the main part in the production universe (roots, accounting, current
 //!    effects, test scope),
