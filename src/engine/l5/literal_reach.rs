@@ -1762,6 +1762,10 @@ pub(crate) struct LiteralReach<'a> {
     /// ([`CapabilitySnapshot::unknown_code`]: the one classification d50 reads too). Read as a
     /// UNION with this search's own typed-edge test ([`Self::unknown_site`]).
     unknown_sites: HashSet<&'a str>,
+    /// ENG-464: the call sites the tree marks as open-world interface dispatch
+    /// (`callsite_resolutions`' `open_world`, the flag prove's `open-world-dispatch` blocker
+    /// reads): an implementation outside the model may run there.
+    open_world_sites: HashSet<&'a str>,
     /// Engine limits B2 (per-arm ids): for a routine with several rows (two
     /// `#if` arms of one routine), each of its sites (call site, its
     /// operation id, operation, record operation) -> the row that holds it
@@ -2483,11 +2487,18 @@ impl<'a> LiteralReach<'a> {
             .map(|r| r.stable_routine_id.as_str())
             .collect();
         let unknown_sites = tree.unknown_code.sites.iter().map(String::as_str).collect();
+        let open_world_sites = tree
+            .callsite_resolutions
+            .iter()
+            .filter(|c| c.open_world == Some(true))
+            .map(|c| c.callsite_id.as_str())
+            .collect();
         let mut reach = LiteralReach {
             out,
             by_stable,
             unread,
             unknown_sites,
+            open_world_sites,
             site_rows,
             arm_rows,
             kept,
@@ -3453,9 +3464,12 @@ impl<'a> LiteralReach<'a> {
                     .flatten()
                     .filter_map(|&(_, s, _, _)| s.and_then(EdgeSite::guarded))
                     .collect();
+                // ENG-464: and a site the shared classification calls unknown code, or an
+                // open-world interface call ([`Self::refusal_unknown_site`]).
                 if row.call_sites.iter().any(|c| {
-                    !sited.contains(c.id.as_str())
-                        && !self.builtin_sites.contains(c.id.as_str())
+                    ((!sited.contains(c.id.as_str())
+                        && !self.builtin_sites.contains(c.id.as_str()))
+                        || self.refusal_unknown_site(c.id.as_str()))
                         && c.under_asserterror != Some(true)
                 }) {
                     seeds.insert(id);
@@ -3536,6 +3550,16 @@ impl<'a> LiteralReach<'a> {
                 row.operation_sites
                     .iter()
                     .any(|o| arg_ops.contains_key(o.id.as_str()))
+            }) {
+                nested.insert(id);
+            }
+            // ENG-464: a site the reader counts as may-write (unknown code, or an open-world
+            // interface call) may run a try call of its own that writes (T14): its refusal
+            // leaves any try call around.
+            if rows.iter().any(|row| {
+                row.call_sites
+                    .iter()
+                    .any(|c| self.refusal_unknown_site(c.id.as_str()))
             }) {
                 nested.insert(id);
             }
@@ -3714,6 +3738,11 @@ impl<'a> LiteralReach<'a> {
         // closure, a target with no row, or no edge at all (not a platform
         // method): unknown code.
         let runs_refused = |s: &str| {
+            // ENG-464: unknown code by the shared classification, or an open-world interface
+            // call ([`Self::refusal_unknown_site`]).
+            if self.refusal_unknown_site(s) {
+                return true;
+            }
             let mut edge = false;
             for &(to, es, _, _) in outs {
                 if es.and_then(EdgeSite::guarded) == Some(s) {
@@ -3952,6 +3981,16 @@ impl<'a> LiteralReach<'a> {
         self.row_at(f, s)
             .and_then(|r| r.call_sites.iter().find(|c| c.id == s))
             .is_some_and(|c| self.unknown_site(c, has_edge))
+    }
+
+    /// ENG-464 (the orchestrator's option 1): whether the try-refusal reader must read call
+    /// site `s` as code that may write: a site the shared classification calls unknown code
+    /// (the tree's `unknown_code.sites`), or an open-world interface call (an implementation
+    /// outside the model may run, as behind System Application's `Rest Client`, whose
+    /// `Http Client Handler` and `Http Authentication` a caller can set). Read on top of the
+    /// reader's own typed-edge test, which stays as it was (ENG-471).
+    fn refusal_unknown_site(&self, s: &str) -> bool {
+        self.unknown_sites.contains(s) || self.open_world_sites.contains(s)
     }
 
     /// ENG-464: whether call site `c` is unknown code for the trap search: the UNION of the

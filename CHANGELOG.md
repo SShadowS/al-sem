@@ -714,6 +714,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   guard), a `Maybe` method call in dependency code is unknown code, and a call into a workspace
   routine holding one reads "unknown code behind ..." at its callers. d8 and d9 gate on physical
   tables and do not move.
+- **The try-refusal reader** (ENG-10's refusal of a write inside a try call, behind `prove`,
+  `explain` and `digest`) changes twice:
+  - It reads the platform-call sites from both halves, so a try call whose dependency code runs
+    only platform methods no longer reads as one that may write.
+  - It also reads as may-write a site the shared classification calls unknown code, or an
+    open-world interface call (the tree's `open_world` flag: an implementation outside the model
+    may run). The routine holding such a site counts as one that may run a try call of its own
+    that writes (`nested`), so errors beyond a call into it escape a try call around it. Without
+    this, the first change made `Rest Client.Post` (System Application) read as write-free,
+    though it sends through three open-world interface calls a caller can set
+    (`HttpAuthentication.IsAuthenticationRequired`, `HttpClientHandler.Send`,
+    `HttpAuthentication.GetAuthorizationHeaders`, RestClientImpl.Codeunit.al:290, 293, 319).
+- **`explain` and `digest` on CDO**, for `CDO Issue Document::IssueReminder` and
+  `CDO E-Mail Handler::RunReportID` (traced with `explain --detail` on the three owning
+  routines), three try calls:
+  - `CDOPaymentLinkHandler.Codeunit.al:86` (`Image Handler Management.GetImageSizeBlob`, Base
+    Application): its write refusal is now "not raised". Right: the try call runs only Temp Blob
+    streams and the DotNet `ImageHandler`; before, dependency code's platform calls read as code
+    that may write.
+  - `CDOTemplateVariantMgt.Codeunit.al:154` (`TryEvaluateChain`): its write refusal is now raised.
+    Stricter than before: its only call goes through the public, settable interface
+    `CDO IField Chain Evaluator` (open world), which the reader now counts as may-write.
+  - `CDOUniversigneSealService.Codeunit.al:135` (`TrySendRequest` over `RestClient.Post`):
+    unchanged. Its own refusal is still raised, and the errors beyond `Rest Client.Post` still
+    escape it (they did before only through the false flag; now through the open-world calls).
+  The two moves balance: the "errors" counts and "not raised" stay as before, and only which try
+  call's refusal is listed in the full lists changes. The `output_cdo` rendering goldens (which
+  show the counts and the first entries) do not move: re-minted, they equal master's texts.
 - **Tests** (each with a discrimination proof):
   - `cli_eng24_pending_writes` (a source dependency):
     `dependency_calls_are_unknown_code_only_when_their_cone_reaches_some` (platform calls only:
