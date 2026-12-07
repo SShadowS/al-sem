@@ -1,10 +1,12 @@
 //! **One tests answer, part by part** (agent-tasks design §4.3, §4.6): the
 //! roots part in the production universe, then one select part per test
 //! universe (the workspace's own tests, then each sibling test app, one at a
-//! time), then the render. The CLI runs each part in this process; the MCP
-//! tool runs each on an engine child (a composite request: a part never
-//! holds one child while waiting for another). Both go through
-//! [`orchestrate`], so they decide, retry and render alike.
+//! time), then the render. The CLI runs each part in this process; under
+//! MCP, `alsem tests` runs in a compose child (TLS-253, `engine::compose`)
+//! that asks the front end for each part, run on an engine child (a
+//! composite request: a part never holds one child while waiting for
+//! another). Both go through [`orchestrate`], so they decide, retry and
+//! render alike.
 //!
 //! **Consistency** (§4.3). Each select part reports the production stamp of
 //! the bytes its universe consumed; the roots part reports the production
