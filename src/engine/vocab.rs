@@ -247,8 +247,8 @@ pub const NO_EVERY_CANDIDATE_DECIDED: &str = "no (every candidate decided)";
 #[must_use]
 pub fn write_verb<'k>(kinds: impl IntoIterator<Item = &'k str>) -> &'static str {
     let verb_of = |k: &str| match k {
-        "Delete" | "DeleteAll" => "delete",
-        "Insert" => "insert",
+        "Delete" | "DeleteAll" | "Truncate" | "DeleteLink" | "DeleteLinks" => "delete",
+        "Insert" | "AddLink" | "CopyLinks" => "insert",
         "Modify" | "ModifyAll" => "modify",
         "Rename" => "rename",
         _ => "change",

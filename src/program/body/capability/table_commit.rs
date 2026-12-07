@@ -27,7 +27,11 @@ pub(crate) fn map_op(op: &str) -> Option<&'static str> {
         | "Count" | "CountApprox" | "Next" | "CalcFields" | "CalcSums" => Some("read"),
         "Modify" | "ModifyAll" => Some("modify"),
         "Insert" => Some("insert"),
-        "Delete" | "DeleteAll" => Some("delete"),
+        "Delete" | "DeleteAll" | "Truncate" => Some("delete"),
+        // ENG-479: the link family writes the Record Link table (its resource,
+        // `record_ops::writes_record_link`), measured on BC 28.4.
+        "AddLink" | "CopyLinks" => Some("insert"),
+        "DeleteLink" | "DeleteLinks" => Some("delete"),
         // Rename writes the table and LockTable locks it, so both are table
         // facts with their own ops: d1/d2 prune callees with no table fact, and
         // both ops are their terminals (`is_db_touching_class`). Rename still
@@ -64,7 +68,11 @@ pub fn extract_table(
         let extra = TableExtra {
             kind: "table",
             record_variable_id: op.record_variable_id.clone(),
-            temp_state: Some(op.temp_state.clone()),
+            temp_state: Some(if crate::record_ops::link_write_ignores_temp(&op.op) {
+                crate::program::body::scope::ts_known(false)
+            } else {
+                op.temp_state.clone()
+            }),
             op_subtype: Some(op.op.clone()),
         };
 

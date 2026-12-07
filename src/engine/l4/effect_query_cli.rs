@@ -1759,10 +1759,8 @@ fn effects_summary(routine: &str, effects: &[TableTouch<'_>], tables: &TableName
         } else {
             table_set.insert(tables.get(e.table_id).unwrap_or(e.table_id));
         }
-        let write = matches!(
-            e.op,
-            "Insert" | "Modify" | "ModifyAll" | "Delete" | "DeleteAll" | "Rename"
-        );
+        let write = crate::engine::l5::op_classification::classify_op(e.op)
+            == crate::engine::l5::op_classification::OpEffectClass::DbWrite;
         if write && !matches!(e.temp_state, TempStateKind::Known(true)) {
             physical_writes += 1;
         }
@@ -3654,7 +3652,8 @@ use crate::engine::l5::routine_rollup::{fold_len, thousands};
 fn op_family(op: &str) -> &'static str {
     match op {
         "LockTable" => "lock",
-        "Insert" | "Modify" | "ModifyAll" | "Delete" | "DeleteAll" | "Rename" => "write",
+        "Insert" | "Modify" | "ModifyAll" | "Delete" | "DeleteAll" | "Rename" | "Truncate"
+        | "AddLink" | "CopyLinks" | "DeleteLink" | "DeleteLinks" => "write",
         "Validate" => "validate",
         "Get" | "GetBySystemId" | "Next" | "IsEmpty" | "CalcFields" | "CalcSums" => "read",
         o if o.starts_with("Find") || o.starts_with("Count") => "read",

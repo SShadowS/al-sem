@@ -3415,6 +3415,8 @@ impl<'a> Converter<'a> {
             flow_field_reads: Vec::new(),
             dataset_reason: None,
         };
+        let mut op = op;
+        crate::program::model::record_types::record_link_operation(&mut op);
         let mut edges = self.trigger_edges(ix, r, &op, &cr.triggers, c);
         edges.extend(self.table_event_edges(
             ix,

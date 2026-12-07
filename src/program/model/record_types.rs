@@ -25,7 +25,7 @@
 //!     `object_by_type_name`.
 
 use super::symbol_table::SymbolTable;
-use super::workspace::{ModelObject, ModelRecordVariable, ModelRoutine};
+use super::workspace::{ModelObject, ModelRecordOperation, ModelRecordVariable, ModelRoutine};
 use al_syntax::IdentifierFoldExt;
 
 use crate::program::body::node_util::strip_quotes;
@@ -949,6 +949,30 @@ pub fn resolve_routine_record_types(
         }
         // ...and so must a call argument that passes the implicit Rec/xRec.
         mark_implicit_rec_bindings_temp(routine);
+    }
+
+    // Last, so no temp pass above overrides it.
+    for op in routine.record_operations.iter_mut() {
+        record_link_operation(op);
+    }
+}
+
+/// ENG-479: a link-family operation (`AddLink`, `CopyLinks`, `DeleteLink`,
+/// `DeleteLinks`) writes the Record Link table, not its receiver's: its table
+/// is Record Link, and `AddLink`/`DeleteLink`/`DeleteLinks` write it even on a
+/// temporary record (measured on BC 28.4; `CopyLinks` onto a temporary target
+/// writes nothing, so it keeps its receiver's state).
+pub(crate) fn record_link_operation(op: &mut ModelRecordOperation) {
+    if !crate::record_ops::writes_record_link(&op.op) {
+        return;
+    }
+    op.table_id = Some(crate::engine::ids::encode_table_id(
+        crate::program::model::platform_natives::SYSTEM_APP,
+        crate::record_ops::RECORD_LINK_TABLE_NUMBER,
+    ));
+    if crate::record_ops::link_write_ignores_temp(&op.op) {
+        op.temp_state
+            .set(Some(crate::program::body::scope::ts_known(false)));
     }
 }
 

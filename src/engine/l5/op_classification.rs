@@ -70,6 +70,11 @@ pub fn classify_op(op: &str) -> OpEffectClass {
         "Delete" => OpEffectClass::DbWrite,
         "DeleteAll" => OpEffectClass::DbWrite,
         "Rename" => OpEffectClass::DbWrite,
+        // ENG-479: Truncate deletes the table's rows; the link family writes
+        // the Record Link table.
+        "Truncate" | "AddLink" | "CopyLinks" | "DeleteLink" | "DeleteLinks" => {
+            OpEffectClass::DbWrite
+        }
         "LockTable" => OpEffectClass::DbLock,
         "SetLoadFields" => OpEffectClass::StateOnly,
         "AddLoadFields" => OpEffectClass::StateOnly,

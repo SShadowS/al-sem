@@ -917,6 +917,37 @@ mod tests {
         ));
     }
 
+    /// ENG-479 contract: every `Record` and `RecordRef` builtin has a database
+    /// access class, so a builtin added to the catalog cannot slip in
+    /// unclassified; and every write or lock is a record operation the body walk
+    /// emits, classified a write or lock by the one class table.
+    #[test]
+    fn every_record_builtin_has_a_database_access_class() {
+        use crate::engine::l5::op_classification::{OpEffectClass, classify_op};
+        use crate::record_ops::{DbAccess, record_builtin_access, record_op_type};
+        let mut unclassified: Vec<String> = Vec::new();
+        for (kind, set) in [("Record", &RECORD), ("RecordRef", &RECORDREF)] {
+            for m in set.iter() {
+                let Some(access) = record_builtin_access(m) else {
+                    unclassified.push(format!("{kind}::{m}"));
+                    continue;
+                };
+                let want = match access {
+                    DbAccess::Write(_) => OpEffectClass::DbWrite,
+                    DbAccess::Lock => OpEffectClass::DbLock,
+                    DbAccess::Read | DbAccess::None => continue,
+                };
+                let op = record_op_type(m)
+                    .unwrap_or_else(|| panic!("{kind}::{m} writes but is no record operation"));
+                assert_eq!(classify_op(op), want, "{kind}::{m} ({op})");
+            }
+        }
+        assert!(
+            unclassified.is_empty(),
+            "Record/RecordRef builtins with no database access class (record_ops::record_builtin_access): {unclassified:?}"
+        );
+    }
+
     #[test]
     fn keyref_members_resolve() {
         assert!(member_builtin(MemberCatalogKind::KeyRef, "fieldcount"));

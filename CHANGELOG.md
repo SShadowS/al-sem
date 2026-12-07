@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-479: the Record and RecordRef builtins that write were not seen as writes)
+
+- **What was wrong.** `R.AddLink(...)` adds a row to the Record Link table, but the record
+  operation table (`record_ops::record_op_type`) did not list it. The body walk saw an ordinary
+  call, so a workspace `R.AddLink` before a checked `Codeunit.Run` left nothing pending: d50,
+  the transaction spans and `prove … throws-error` all missed the write. `CopyLinks`,
+  `DeleteLink`, `DeleteLinks` and `Truncate` had the same gap.
+- **Measured first** (BC 28.4 Linux sidecar, probe app and results in
+  `/work/.al-sem/engine-notes/eng479/probe/`, unpublished after the run). Each test committed a
+  clean state, ran one builtin, counted the rows, then ran a checked `Codeunit.Run`, which fails
+  exactly when a write is pending. On `Record` and `RecordRef` alike:
+  - `AddLink`, `CopyLinks`, `DeleteLink` and `DeleteLinks` write the Record Link table
+    (2000000068). On a temporary record `AddLink`, `DeleteLink` and `DeleteLinks` still write it:
+    a temporary record's links are the real table's rows for its key. `CopyLinks` onto a
+    temporary target writes nothing.
+  - `Truncate` deletes the record's own table's rows.
+  - `ChangeCompany`, `LoadFields`, `SetPermissionFilter`, `ReadPermission`, `WritePermission`,
+    `RecordRef.Open`, `HasLinks`, `Mark`, `ClearMarks` and `CountApprox` write nothing.
+  - `Consistent(false)` writes nothing, but a checked run after it fails with "The transaction
+    cannot be completed because it will cause inconsistencies". Filed as ENG-480.
+- **The fix.** The five writers are record operations now. Their table facts are writes:
+  `Truncate` a delete of its own table; `AddLink` and `CopyLinks` an insert, `DeleteLink` and
+  `DeleteLinks` a delete, of the Record Link table (`record_types::record_link_operation` sets
+  the table, and the temporary state where the write ignores it). The one class table
+  (`op_classification::classify_op`) calls them writes; the L4 summary's "touches the database"
+  and `query touches`' write count now read that table instead of their own copies.
+- **Every builtin classified.** `record_ops::record_builtin_access` gives every `Record` and
+  `RecordRef` builtin of the member catalog its database access: no access, read, write (with
+  the table it writes) or lock. A contract test (`member_catalog`'s
+  `every_record_builtin_has_a_database_access_class`) fails naming any catalog member with no
+  class, and any write or lock the body walk would not emit as a record operation.
+- **Rows** (`tests/cli/cli_eng479_record_builtin_writes.rs`, red on master, green here): d50
+  finds the pending write after `AddLink`, a temporary `AddLink`, `CopyLinks`,
+  `RecordRef.DeleteLinks`, `DeleteLink` and `Truncate`; none after `CopyLinks` onto a temporary
+  record or after reads; `prove … throws-error` sees the `AddLink`. Discrimination proofs are in
+  the test's doc comment.
+
 ### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)
 
 - **lint-macos, its first run:** `NoKey::Failed` (src/program/ir_cache/key.rs) is never built on
