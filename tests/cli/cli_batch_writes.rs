@@ -1573,16 +1573,9 @@ fn batch_protects_the_users_git_excludes_file() {
 /// fails (exit 0, not 3); restored, passes.
 #[test]
 fn batch_protects_a_worktrees_git_exclude() {
+    // The scratch git (TLS-257: no detached maintenance after the commit).
     let git = |dir: &Path, args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
+        crate::git::run(dir, args);
     };
     let main = tempfile::tempdir().unwrap();
     git(main.path(), &["init", "-q"]);

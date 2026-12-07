@@ -1090,10 +1090,16 @@ fn schema_findings(findings: &Value) -> Vec<(String, String)> {
 #[test]
 fn b9_schema_findings_are_alsem_diffs_keys_included() {
     let r = repo(BASE_POST);
-    // The base, as a plain folder for `alsem diff`.
+    // The base, as a plain folder for `alsem diff`: its files, never `.git`
+    // (TLS-257: git may still be writing there). A FILE at `old/.git` makes a
+    // copy that descends into `.git` fail every time, on any OS and as any
+    // user: it cannot make that folder (sol r1, r2).
     let old = r.dir.path().join("old");
-    crate::copy_dir(&r.ws(), &old);
-    let _ = std::fs::remove_dir_all(old.join(".git"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join(".git"), "not a folder").unwrap();
+    crate::copy_dir(&r.ws().join("src"), &old.join("src"));
+    std::fs::copy(r.ws().join("app.json"), old.join("app.json")).unwrap();
+    std::fs::remove_file(old.join(".git")).unwrap();
     r.write(
         "src/Tables.al",
         &TABLES

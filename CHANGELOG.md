@@ -30,6 +30,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `prune_worktrees::an_uppercase_task_branch_is_read` (`eng/ENG-14`, `Eng/eng-15-fix`; a mixed
   `eng/ENG-16-TLS-17` and `tools/tlſ-1` still skipped).
 
+### Fixed (TLS-257: a test's scratch repository starts no background git maintenance)
+
+- `git_env::scratch_git_command` (the git command for a repository a test made itself) sets
+  `maintenance.auto=false`. Without it, `git commit` starts a detached `git maintenance run
+  --auto`, which creates and deletes lock files in `.git` (`objects/maintenance.lock`,
+  `packed-refs.lock`, `HEAD.lock`, measured locally; more on a larger repository) after the
+  commit returns. `cli_impact_base::b9` copied the repository, `.git` included, right after its
+  commit and failed on master's CI (a3b9c5c43) because a file it listed was gone; the log does
+  not name the file, and this is the one writer left running then. b9 now copies only the
+  workspace files, never `.git`, and `cli_batch_writes`'s worktree test commits through the
+  scratch command too. Tests: `git_env::tests::a_scratch_commit_starts_no_maintenance`
+  (fails without the setting); b9 puts a file at the copy's `.git` first, so a copy that
+  descends into `.git` cannot make that folder and fails. The function's only callers are tests, so the shipped binaries do not change.
+
 ### Fixed (TLS-253: a panic while `alsem_impact` or `alsem_tests` composes its answer no longer ends `alsem mcp`)
 
 - **The coordinator runs in a child.** `alsem_impact` and `alsem_tests` used to compute their
