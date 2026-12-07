@@ -63,6 +63,13 @@ pub fn eq_fold_identifier(a: &str, b: &str) -> bool {
     }
 }
 
+/// The chars of [`fold_identifier`]`(s)`, without allocating: for a lookup keyed by folded
+/// names that folds into a buffer of its own (ENG-488's `engine::record_state`).
+#[inline]
+pub fn fold_identifier_chars(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars().map(fold_char)
+}
+
 /// Upper-case an AL identifier the way the compiler does when it hashes a method's name
 /// into its method id: .NET `ToUpperInvariant`, one scalar to one scalar, whatever the
 /// locale (ENG-136, measured with alc 18.0.41 on Linux on 146 names; the full uppercase gave
@@ -347,6 +354,27 @@ mod tests {
             let once = fold_identifier(s);
             let twice = fold_identifier(&once);
             assert_eq!(once, twice, "fold_identifier must be idempotent for {s:?}");
+        }
+    }
+
+    #[test]
+    fn fold_chars_spell_the_fold() {
+        for s in [
+            "MyProcedure",
+            "GETBYSYSTEMID",
+            "Løbenr",
+            "Größe",
+            "İstanbul",
+            "ıſ",
+            "ΣΑΣ",
+            "µ",
+            "",
+        ] {
+            assert_eq!(
+                fold_identifier_chars(s).collect::<String>(),
+                fold_identifier(s),
+                "{s:?}"
+            );
         }
     }
 

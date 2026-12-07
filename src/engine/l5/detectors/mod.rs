@@ -177,8 +177,8 @@ impl LoadPoint<'_> {
 }
 
 /// Every point in `routine` where a record variable becomes loaded, keyed by the
-/// lowercased variable name: its own load / init / copy-into ops (the
-/// `record_flow_role` classes), and every call that hands the variable `var` to a
+/// lowercased variable name: its own load / init / copy-into ops (their L4 roles,
+/// `record_state::l4_role`), and every call that hands the variable `var` to a
 /// helper whose parameter role [`puts_in_loaded_state`]. The role fact is composed
 /// through var-to-var forwarding by L4, so a helper two levels down counts too.
 /// One definition of "loaded", shared by d39 (dirt reset after a call) and d40
@@ -189,11 +189,10 @@ pub(crate) fn record_load_points<'a>(
     routine: &'a ModelRoutine,
     ctx: &DetectorContext,
 ) -> HashMap<String, Vec<LoadPoint<'a>>> {
-    use crate::engine::l4::summary_runner::record_flow_role;
     let mut out: HashMap<String, Vec<LoadPoint<'a>>> = HashMap::new();
     for op in &routine.record_operations {
         if !matches!(
-            record_flow_role(&op.op),
+            crate::engine::record_state::l4_role(&op.op),
             "loadsFromDb" | "initialises" | "copiesInto"
         ) {
             continue;
@@ -808,39 +807,6 @@ fn page_may_modify(routine: &ModelRoutine, ctx: &DetectorContext, symbols: &Symb
     page.editable != Some(false) && page.modify_allowed != Some(false)
 }
 
-/// The record-op names d11/d21 recognize as satisfying the "record is loaded"
-/// precondition (Get/Find* load from the DB; Init initialises; Insert/Copy put
-/// the record in a well-defined state; Next advances a loaded cursor). Shared so
-/// the G-10 one-hop callee summary (`record_loaded_by_call_before`) provably
-/// uses the SAME set the detectors apply intraprocedurally.
-pub(crate) const RECORD_LOAD_OPS: &[&str] = &[
-    "Get",
-    // ENG-12 (L35): a record operation now, no longer only tier 1's call site.
-    "GetBySystemId",
-    "FindFirst",
-    "FindLast",
-    "FindSet",
-    "Find",
-    "Next",
-    "Init",
-    "Insert",
-    "Copy",
-];
-
-/// G-10 tier 1: platform BUILT-IN record loaders seen as member CALL SITES,
-/// not record operations, that perform a complete row fetch, equivalent to `Get`
-/// (since ENG-12 `GetBySystemId` on a variable or an array element is a record
-/// operation in `RECORD_LOAD_OPS`; this tier still sees it on any other
-/// receiver, a call's result)
-/// for the "record is loaded" precondition. EXACT method names, matched
-/// case-insensitively. Deliberately conservative: only platform built-ins that
-/// load the full current record are listed; custom `FindXxx`/`GetXxx` wrappers
-/// are covered by the tier-2 one-hop callee summary instead. ENG-179 (r3):
-/// `RecRef.GetTable(X)` points the RecordRef at a record's current row, a
-/// well-defined state as `Copy` gives a record (`RecRef.GetTable(Variant);
-/// ... RecRef.Modify()`).
-const PLATFORM_LOADER_METHODS: &[&str] = &["GetBySystemId", "GetTable"];
-
 /// G-10 suppression signal: true iff a CALL SITE strictly before `op_anchor`
 /// in `routine` provably loaded the record variable `record_variable_name`
 /// (docs/engine-gaps.md G-10). Two exact, structural tiers:
@@ -888,11 +854,7 @@ pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &st
     if let PCallee::Member { receiver, method } = &cs.callee
         && receiver.fold_identifier() == var_lc
     {
-        if platform
-            && PLATFORM_LOADER_METHODS
-                .iter()
-                .any(|m| m.eq_fold_identifier(method))
-        {
+        if platform && crate::engine::record_state::call_loads_receiver(method) {
             return true;
         }
         if let Some(callee) = receiver_procedure(ctx, cs)
@@ -981,7 +943,7 @@ fn callee_loads_by_var_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) 
 }
 
 /// Does `callee`'s body load its record `param_lc` (lowercased: a parameter, or `rec` for a
-/// table procedure's own record) -- directly (a recognised `RECORD_LOAD_OPS` op or a tier-1
+/// table procedure's own record) -- directly (a `record_state` text load or a tier-1
 /// platform loader call on it), or through resolved callees it hands it to by `var` or calls ON
 /// it, at any depth? ENG-179: one summary per run ([`param_loads`]) replaced the 3-hop bound
 /// (a wrapper chain on CDO loads 4 calls deep). Branching is ignored, as the detectors'
@@ -1045,7 +1007,7 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
         let usable = |r: &ModelRoutine| r.body_available && !r.parse_incomplete;
         for r in ctx.routine_by_id.values().filter(|r| usable(r)) {
             for op in &r.record_operations {
-                if RECORD_LOAD_OPS.contains(&op.op.as_str()) {
+                if crate::engine::record_state::text_loads(&op.op) {
                     queue.push((r.id.clone(), op.record_variable_name.fold_identifier()));
                 }
             }
@@ -1069,11 +1031,7 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
                 }
                 if let PCallee::Member { receiver, method } = &cs.callee {
                     let recv = receiver.fold_identifier();
-                    if platform
-                        && PLATFORM_LOADER_METHODS
-                            .iter()
-                            .any(|m| m.eq_fold_identifier(method))
-                    {
+                    if platform && crate::engine::record_state::call_loads_receiver(method) {
                         queue.push((r.id.clone(), recv));
                     } else if let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
                         && let Some(n) = receiver_name_lc(c)
@@ -1271,7 +1229,7 @@ fn variable_proven_loaded_before(
         return true;
     }
     if routine.record_operations.iter().any(|op| {
-        RECORD_LOAD_OPS.contains(&op.op.as_str())
+        crate::engine::record_state::text_loads(&op.op)
             && op.record_variable_name.eq_fold_identifier(var_lc)
             && before_anchor(&op.source_anchor, anchor)
     }) {
