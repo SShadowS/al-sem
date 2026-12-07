@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-489: ENG-187 step 1's pin closed against skipped rows, tests only)
+
+- **`gap_eng187_pin_today` no longer passes a row d11/d21 skipped**: `every_row_op_is_judged` asserts every
+  routine has a body and only `Pin Broken`'s `Broken` an incomplete parse (helpers included), and that each
+  fixture line holds exactly one record operation per `Modify`/`Validate`/`TestField`/`CalcFields`/`Rename`
+  call written on it as `.Op(` (the fixtures' one spelling; an op the model emits under another spelling
+  fails the count); also that `Pin Rep Loaded`'s loader loads `Parent`. Made unparseable, a silent row's
+  routine left the verdict test green; this test fails it.
+- **Two design rows added**: `ClearAll(); G.TestField(X)` (silent today; step 6's move), and `Pin Rep Loaded`'s
+  `OnPostDataItem` (d21), so its three triggers and its procedure are all pinned.
+- **`cli_eng187_edge_unknown`** asserts `NoEdge` is in the model `analyze` hands d11
+  (`build_analysis_model`), with a body, a complete parse and its `Modify`, and analyzes it again without its
+  call, where it reports.
+- From the gpt-6.2-sol after-review of step 1 and the gpt-6.2-sol and Fable reviews of this card; stale
+  wording fixed in the pin's doc and this file.
+
 ### Changed (ENG-488, d11/d21 design step 2: one table of what each record operation does)
 
 - **`src/engine/record_state.rs`** is now the one table L4 and the d11/d21 detectors read for what a
@@ -30,9 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (ENG-187 step 1: today's d11/d21 verdicts pinned, tests only)
 
-- **`tests/gap/gap_eng187_pin_today.rs`**: one object per row of the d11/d21 cluster design's per-shape
-  table (about 70 shapes: locals, `TransferFields`, copies and loops, calls, globals, page and report
-  triggers, the shapes later steps report), each line marked with the verdict it gets today
+- **`tests/gap/gap_eng187_pin_today.rs`**: the rows of the d11/d21 cluster design's per-shape table (about
+  70 shapes: locals, `TransferFields`, copies and loops, calls, globals, page and report triggers, the
+  shapes later steps report; a row reading a global has its own object), each line marked with the verdict it gets today
   (`// @d11`, `// @d21`) and compared as a set; the later steps move a row by editing its marker. Also
   pins `global_loads`' never-loaded-local rule, `usable`, the shadowing local, the operation after a
   terminating and after an `ErrorInfo` `Error`, and `Rec` in a `TableNo` codeunit's other procedure.
