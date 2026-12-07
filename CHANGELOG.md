@@ -430,21 +430,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never sat before the run in the routine's own walk, so `prove throws-error` gave
   `CallResultAddLinkThenRun` no `escapes-if-write-pending` verdict where d50 had a finding.
 - **`explain` and `digest` on CDO**, for `CDO Issue Document::IssueReminder` and
-  `CDO E-Mail Handler::RunReportID` (traced with `explain --detail` on the three owning
-  routines), three try calls:
-  - `CDOPaymentLinkHandler.Codeunit.al:86` (`Image Handler Management.GetImageSizeBlob`, Base
-    Application): its write refusal is now "not raised". Right: the try call runs only Temp Blob
-    streams and the DotNet `ImageHandler`; before, dependency code's platform calls read as code
-    that may write.
+  `CDO E-Mail Handler::RunReportID` (head against master, rendered on CDO): one try call moves.
   - `CDOTemplateVariantMgt.Codeunit.al:154` (`TryEvaluateChain`): its write refusal is now raised.
     Stricter than before: its only call goes through the public, settable interface
-    `CDO IField Chain Evaluator` (open world), which the reader now counts as may-write.
+    `CDO IField Chain Evaluator` (open world), which the reader now counts as may-write. Errors
+    291 -> 292 (IssueReminder) and 290 -> 291 (RunReportID); "not raised" 12 -> 11 try calls;
+    the digest's per-file error map no longer marks line 154 "caught".
+  - `CDOPaymentLinkHandler.Codeunit.al:86` (`Image Handler Management.GetImageSizeBlob`) reads as
+    on master: its refusal is raised, because the DotNet `ImageHandler` calls in `GetImageSize`
+    are `Unmodelled` (a DotNet call may run code no fact stands for), so unknown code in
+    dependency code again.
   - `CDOUniversigneSealService.Codeunit.al:135` (`TrySendRequest` over `RestClient.Post`):
     unchanged. Its own refusal is still raised, and the errors beyond `Rest Client.Post` still
-    escape it (they did before only through the false flag; now through the open-world calls).
-  The two moves balance: the "errors" counts and "not raised" stay as before, and only which try
-  call's refusal is listed in the full lists changes. The `output_cdo` rendering goldens (which
-  show the counts and the first entries) do not move: re-minted, they equal master's texts.
+    escape it (now through the open-world calls).
+  The `output_cdo` rendering goldens move for that one try call only (`IssueReminder` and
+  `RunReportID` explain and digest-summary: the errors count and "not raised"). The digest also
+  shows the Tenant Media write of System Application's `Email Account Impl.ImportLogo`
+  (`Logo.ImportStream`): the physical insert at the Email Connector Logo site
+  (`IsAnyAccountRegistered`) gains its second resource (`resourcesOriginalCount` 1 -> 2).
 - **Tests** (each with a discrimination proof):
   - `cli_eng24_pending_writes` (a source dependency):
     `dependency_calls_are_unknown_code_only_when_their_cone_reaches_some` (platform calls only:
