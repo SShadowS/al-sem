@@ -63,6 +63,39 @@ pub fn eq_fold_identifier(a: &str, b: &str) -> bool {
     }
 }
 
+/// Upper-case an AL identifier the way the compiler does when it hashes a method's name
+/// into its method id: .NET `ToUpperInvariant`, one scalar to one scalar, whatever the
+/// locale (ENG-136, measured with alc 18.0.41 on Linux on 146 names; the full uppercase gave
+/// the wrong id for 103 of them; Windows confirmation pending). Each char takes its simple uppercase
+/// ([`upper_char`]), so `ß` stays `ß` and never becomes `SS`. Not `str::to_uppercase()`,
+/// whose FULL mapping expands such chars and gives a different id.
+///
+/// This is not the comparison rule: `ſ` upper-cases to `S` here, yet `ſx` and `sx` are two
+/// identifiers to the compiler ([`fold_identifier`]). Two such names share a method id.
+pub fn upper_identifier(s: &str) -> String {
+    if s.is_ascii() {
+        s.to_ascii_uppercase()
+    } else {
+        s.chars().map(upper_char).collect()
+    }
+}
+
+/// .NET `ToUpperInvariant` of one char: its simple uppercase, except dotless `ı` (U+0131),
+/// which stays `ı` (the invariant culture leaves the Turkish i alone). `ſ` (U+017F) becomes
+/// `S`. Equal to .NET 10.0.15's `ToUpperInvariant` on every scalar, with .NET on this host's
+/// ICU 78.2 (Unicode 17) and this toolchain's tables (checked 2026-12-07; `casing::tests` pins
+/// how many chars it changes). A .NET on an older ICU, such as a Windows alc's, may keep
+/// Unicode 16 and 17 additions unchanged.
+fn upper_char(c: char) -> char {
+    if c.is_ascii() {
+        c.to_ascii_uppercase()
+    } else if c == '\u{131}' {
+        c
+    } else {
+        simple_upper(c)
+    }
+}
+
 /// The compiler's fold for one char (ENG-131, measured with alc 18.0.41): two chars are
 /// one identifier char when their simple UPPERCASE mappings are equal, as .NET
 /// `StringComparison.OrdinalIgnoreCase` compares, except that a non-ASCII char never maps
@@ -378,5 +411,60 @@ mod tests {
             "Løbenr".eq_fold_identifier("Æble"),
             eq_fold_identifier("Løbenr", "Æble")
         );
+    }
+
+    /// ENG-136: the method-id uppercase is .NET `ToUpperInvariant`, one char to one char.
+    /// The pairs are .NET 10.0.15's answers; the method-id hashes alc gave names with
+    /// these chars are pinned in `program::resolve::method_id`'s tests.
+    #[test]
+    fn upper_identifier_is_dotnet_to_upper_invariant() {
+        let cases = [
+            ("Abc", "ABC"),
+            ("ß", "ß"),       // full mapping: "SS"
+            ("ẞ", "ẞ"),       // already upper
+            ("ı", "ı"),       // dotless i: not "I"
+            ("ſ", "S"),       // long s: ASCII "S"
+            ("İ", "İ"),       // dotted capital I stays
+            ("µ", "\u{39C}"), // micro sign → Greek capital mu
+            ("ς", "Σ"),       // final sigma
+            ("ﬁ", "ﬁ"),       // ligature: full mapping "FI"
+            ("ŉ", "ŉ"),       // full mapping "ʼN"
+            ("ᾳ", "ᾼ"),       // subscript iota: titlecase, full "ΑΙ"
+            ("ᾀ", "ᾈ"),
+            ("\u{345}", "Ι"),         // combining ypogegrammeni → capital iota
+            ("\u{1C80}", "В"),        // Cyrillic rounded ve
+            ("\u{212A}", "\u{212A}"), // Kelvin sign is already upper
+            ("Løbenr", "LØBENR"),
+        ];
+        for (s, up) in cases {
+            assert_eq!(upper_identifier(s), up, "{s:?}");
+        }
+    }
+
+    /// Every scalar `upper_char` changes, with its uppercase, is .NET 10.0.15's
+    /// `ToUpperInvariant` table (ICU 78.2): 1,504 pairs, pinned by count and by a 64-bit FNV-1a
+    /// over each pair's two scalars (u32 little-endian, in scalar order), the same checksum
+    /// taken of .NET's dump (`docs/superpowers/notes/eng136-probes/all.cs`) on 2026-12-07. A
+    /// toolchain whose tables add or change a case pair moves it, and the method ids of names
+    /// using that pair.
+    #[test]
+    fn the_uppercase_table_is_dotnets() {
+        let pairs: Vec<(u32, u32)> = (0..=0x10FFFFu32)
+            .filter_map(char::from_u32)
+            .map(|c| (c as u32, upper_char(c) as u32))
+            .filter(|&(c, u)| c != u)
+            .collect();
+        assert_eq!(
+            pairs.len(),
+            1504,
+            "chars whose method-id uppercase is not themselves"
+        );
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for (c, u) in pairs {
+            for b in c.to_le_bytes().into_iter().chain(u.to_le_bytes()) {
+                h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(h, 0x078a_9ad8_c30e_4046, "the uppercase table moved");
     }
 }
