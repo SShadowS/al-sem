@@ -12,7 +12,9 @@
 //! The rule (runtime ≥ Spring 2021, alc 18.0 `MethodSymbol.CalculateMethodId`,
 //! reimplemented from its behaviour, checked against alc-compiled probes and
 //! against every computable method of a real package's symbols):
-//! - FNV-1a over the UTF-16LE bytes of the upper-cased name;
+//! - FNV-1a over the UTF-16LE bytes of the name upper-cased like .NET
+//!   `ToUpperInvariant`, one char to one char (`al_syntax::upper_identifier`,
+//!   ENG-136: `ß` stays `ß`);
 //! - [`combine`] with the return type's kind (0 for none);
 //! - per parameter, `combine` its index, its `var` flag (1/0) and its kind, the
 //!   `_ReturnValue` bit cleared for the kinds [`MASKED_KINDS`] lists, an array
@@ -324,7 +326,10 @@ pub(crate) fn method_id(
     overloadable: bool,
     subtype_hash: impl Fn(usize, &TypeShape) -> Option<SubtypeHash>,
 ) -> Option<i32> {
-    let mut h = combine(fnv_utf16(&name.to_uppercase()), ret.map_or(0, |t| t.kind));
+    let mut h = combine(
+        fnv_utf16(&al_syntax::upper_identifier(name)),
+        ret.map_or(0, |t| t.kind),
+    );
     let with_subtypes = overloadable && params.iter().any(|p| p.ty.triggers_subtypes());
     for (i, p) in params.iter().enumerate() {
         let kind = if MASKED_KINDS.contains(&p.ty.keyword) {
@@ -429,6 +434,173 @@ mod tests {
         for &(name, ret, params, want) in cases {
             assert_eq!(sig(name, ret, params), Some(want), "{name}{params:?}");
         }
+    }
+
+    /// ENG-136: ids alc 18.0.41.62505 gave methods (no parameters, no return value) whose
+    /// names hold a char that `str::to_uppercase` expands (`ß` → `SS`, the ligatures, the
+    /// Greek letters with a subscript iota), `ı`, `ſ`, `İ`, or one of the chars ENG-131's
+    /// fold changed. alc upper-cases like .NET `ToUpperInvariant`, one char to one char;
+    /// the full uppercase matched 29 of the first 132. Probe apps:
+    /// `docs/superpowers/notes/eng136-probes/`.
+    #[test]
+    fn matches_alc_ids_for_names_with_special_case_chars() {
+        let cases: &[(&str, i32)] = &[
+            ("P0x\u{B5}y", 1499520015),
+            ("P1x\u{DF}y", -1098931375),
+            ("P2x\u{130}y", 1768434888),
+            ("P3x\u{131}y", -1971029380),
+            ("P4x\u{149}y", -1895051740),
+            ("P5x\u{17F}y", -2018960551),
+            ("P6x\u{1F0}y", -1350988810),
+            ("P7x\u{345}y", -10583308),
+            ("P8x\u{390}y", -36697530),
+            ("P9x\u{3B0}y", 766708901),
+            ("P10x\u{3C2}y", -777351868),
+            ("P11x\u{3D0}y", -1250873767),
+            ("P12x\u{3D1}y", 1763001348),
+            ("P13x\u{3D5}y", -1363448407),
+            ("P14x\u{3D6}y", 1903595748),
+            ("P15x\u{3F0}y", -1302225319),
+            ("P16x\u{3F1}y", 474374807),
+            ("P17x\u{3F4}y", -1821219907),
+            ("P18x\u{3F5}y", -1799038276),
+            ("P19x\u{587}y", -189460650),
+            ("P20x\u{1C80}y", 203960862),
+            ("P21x\u{1C81}y", -1106677345),
+            ("P22x\u{1C82}y", -726212274),
+            ("P23x\u{1C83}y", -350264499),
+            ("P24x\u{1C84}y", 1016159670),
+            ("P25x\u{1C85}y", 1954270148),
+            ("P26x\u{1C86}y", -1797174130),
+            ("P27x\u{1C87}y", -958764727),
+            ("P28x\u{1C88}y", -402292350),
+            ("P29x\u{1E96}y", 1995846054),
+            ("P30x\u{1E97}y", -1848445392),
+            ("P31x\u{1E98}y", 91248315),
+            ("P32x\u{1E99}y", 820262076),
+            ("P33x\u{1E9A}y", -1841599738),
+            ("P34x\u{1E9B}y", 1275492242),
+            ("P35x\u{1E9E}y", -1568950984),
+            ("P36x\u{1F50}y", -551821362),
+            ("P37x\u{1F52}y", 525955320),
+            ("P38x\u{1F54}y", 1845968469),
+            ("P39x\u{1F56}y", -1814727019),
+            ("P40x\u{1F80}y", -1459157803),
+            ("P41x\u{1F81}y", 446596434),
+            ("P42x\u{1F82}y", 1823941458),
+            ("P43x\u{1F83}y", 1980514787),
+            ("P44x\u{1F84}y", 61405601),
+            ("P45x\u{1F85}y", 1268438430),
+            ("P46x\u{1F86}y", 1595323923),
+            ("P47x\u{1F87}y", -1844348667),
+            ("P48x\u{1F88}y", 650367456),
+            ("P49x\u{1F89}y", 806940753),
+            ("P50x\u{1F8A}y", -905993803),
+            ("P51x\u{1F8B}y", -1461496831),
+            ("P52x\u{1F8C}y", -1689340801),
+            ("P53x\u{1F8D}y", 699872259),
+            ("P54x\u{1F8E}y", -1134611338),
+            ("P55x\u{1F8F}y", -1590976312),
+            ("P56x\u{1F90}y", 831479906),
+            ("P57x\u{1F91}y", -375552954),
+            ("P58x\u{1F92}y", -784957704),
+            ("P59x\u{1F93}y", -1640252410),
+            ("P60x\u{1F94}y", -2015883583),
+            ("P61x\u{1F95}y", -110129346),
+            ("P62x\u{1F96}y", 1718266892),
+            ("P63x\u{1F97}y", -1369667575),
+            ("P64x\u{1F98}y", 876711053),
+            ("P65x\u{1F99}y", 2083743882),
+            ("P66x\u{1F9A}y", 1267215678),
+            ("P67x\u{1F9B}y", 1423788975),
+            ("P68x\u{1F9C}y", 499108611),
+            ("P69x\u{1F9D}y", 655681940),
+            ("P70x\u{1F9E}y", 2092370373),
+            ("P71x\u{1F9F}y", -1485206805),
+            ("P72x\u{1FA0}y", -874854114),
+            ("P73x\u{1FA1}y", -1730148820),
+            ("P74x\u{1FA2}y", 470107305),
+            ("P75x\u{1FA3}y", -85395724),
+            ("P76x\u{1FA4}y", 1918602468),
+            ("P77x\u{1FA5}y", 1762029171),
+            ("P78x\u{1FA6}y", -1915405408),
+            ("P79x\u{1FA7}y", 1524267182),
+            ("P80x\u{1FA8}y", 1894338810),
+            ("P81x\u{1FA9}y", -1845125425),
+            ("P82x\u{1FAA}y", 882470807),
+            ("P83x\u{1FAB}y", 1737765513),
+            ("P84x\u{1FAC}y", 2122956345),
+            ("P85x\u{1FAD}y", -1715645944),
+            ("P86x\u{1FAE}y", -638092597),
+            ("P87x\u{1FAF}y", 1267661640),
+            ("P88x\u{1FB2}y", 1140355236),
+            ("P89x\u{1FB3}y", -674018398),
+            ("P90x\u{1FB4}y", -1994200564),
+            ("P91x\u{1FB6}y", 1460657672),
+            ("P92x\u{1FB7}y", -29803716),
+            ("P93x\u{1FBC}y", 1732483755),
+            ("P94x\u{1FBE}y", 1515082692),
+            ("P95x\u{1FC2}y", -344620344),
+            ("P96x\u{1FC3}y", -1215386862),
+            ("P97x\u{1FC4}y", -446111544),
+            ("P98x\u{1FC6}y", -871418539),
+            ("P99x\u{1FC7}y", -2063368189),
+            ("P100x\u{1FCC}y", 688523576),
+            ("P101x\u{1FD2}y", 139504793),
+            ("P102x\u{1FD3}y", -312333063),
+            ("P103x\u{1FD6}y", 304375680),
+            ("P104x\u{1FD7}y", 1538291922),
+            ("P105x\u{1FE2}y", -400705474),
+            ("P106x\u{1FE3}y", -1939924543),
+            ("P107x\u{1FE4}y", 616263566),
+            ("P108x\u{1FE6}y", 324005006),
+            ("P109x\u{1FE7}y", -531289731),
+            ("P110x\u{1FF2}y", -1842792247),
+            ("P111x\u{1FF3}y", -1098673732),
+            ("P112x\u{1FF4}y", 529930178),
+            ("P113x\u{1FF6}y", 1691610971),
+            ("P114x\u{1FF7}y", 457732680),
+            ("P115x\u{1FFC}y", -305792821),
+            ("P116x\u{2126}y", 1865386587),
+            ("P117x\u{212A}y", -320824639),
+            ("P118x\u{212B}y", -1303317202),
+            ("P119x\u{FB00}y", 493320017),
+            ("P120x\u{FB01}y", -198035763),
+            ("P121x\u{FB02}y", -565065748),
+            ("P122x\u{FB03}y", -1569786454),
+            ("P123x\u{FB04}y", -1611402597),
+            ("P124x\u{FB05}y", 1341960975),
+            ("P125x\u{FB06}y", 1497542295),
+            ("P126x\u{FB13}y", -1167899842),
+            ("P127x\u{FB14}y", 1172694765),
+            ("P128x\u{FB15}y", 878886087),
+            ("P129x\u{FB16}y", 539260725),
+            ("P130x\u{FB17}y", -336441754),
+            ("PlainControl", -410633901),
+            // A second probe (Fable): chars outside the BMP upper-case as one scalar, not
+            // per UTF-16 unit; a titlecase digraph; `i` under a Turkish locale (the ids
+            // were the same under `C.UTF-8` and `tr_TR.UTF-8`).
+            ("Q0x\u{10428}y", 415392825),
+            ("R0x\u{10400}y", -425549974),
+            ("Q1x\u{1E922}y", -1892604769),
+            ("Q2xiy", 1440971745),
+            ("Q3x\u{1C5}y", 1410582552),
+            ("Q4xa\u{301}y", 715742169),
+            ("Q5x\u{10D0}y", 934791708),
+            ("Q6x\u{16E80}y", -1815319684),
+            ("Q7x\u{A7CB}y", 1941080460),
+            ("Q8x\u{19B}y", 1867508640),
+            ("Q9x\u{10D70}y", -1865802544),
+            ("QAx\u{A7CD}y", -1786562241),
+            ("QBx\u{1C8A}y", -2101833730),
+            ("QCx\u{264}y", 1742658492),
+        ];
+        let wrong: Vec<_> = cases
+            .iter()
+            .filter(|&&(name, want)| sig(name, None, &[]) != Some(want))
+            .map(|&(name, _)| name)
+            .collect();
+        assert!(wrong.is_empty(), "ids differ from alc's: {wrong:?}");
     }
 
     #[test]
