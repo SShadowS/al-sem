@@ -2040,7 +2040,20 @@ fn resolve_call_site_obligation(
                         ReceiverType::Record { table: Some(tid) } => graph.object_first(tid),
                         _ => None,
                     };
+                    // ENG-479 (sol r3): only routes to a table procedure of the
+                    // method's name (ENG-173: it hides the platform method, or
+                    // the platform cannot take the call): no platform operation
+                    // runs, so none is made (`GetRow().DeleteLinks()` with a
+                    // table's own `DeleteLinks()` deletes no link).
+                    let platform_may_run = r.is_empty()
+                        || r.iter().any(|x| {
+                            !matches!(
+                                x.target,
+                                RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
+                            )
+                        });
                     match (table_node, &recv) {
+                        _ if !platform_may_run => {}
                         // A known table: the call stays the builtin call, and the
                         // model makes the operation a record operation of its
                         // own (`CallResultRecord`): its table, triggers (by the

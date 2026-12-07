@@ -685,6 +685,66 @@ fn a_call_results_operation_is_a_target_and_its_trigger_counts() {
     assert!(c.contains(RECORD_LINK), "{c}");
 }
 
+/// sol r3: a table procedure named like a link builtin (`procedure
+/// DeleteLinks()`, exactly the platform's types) hides it (alc AL0524; ENG-173):
+/// the call runs the procedure only, and deletes no link, on a call's result or
+/// a variable. The table's `AddLink`, which it does not declare, still writes.
+/// Break (2026-12-07): drop the `platform_may_run` arm in `full.rs` ->
+/// `CallResultShadowedThenRun` has a Record Link finding.
+#[test]
+fn a_table_procedure_that_hides_a_link_builtin_writes_no_link() {
+    let t = workspace(
+        r#"
+table 54860 "E479S Row"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    procedure DeleteLinks()
+    begin
+    end;
+}
+codeunit 54861 "E479S Worker"
+{
+    trigger OnRun()
+    begin
+    end;
+}
+codeunit 54862 "E479S Ops"
+{
+    procedure CallResultShadowedThenRun()
+    begin
+        GetS().DeleteLinks();
+        if Codeunit.Run(Codeunit::"E479S Worker") then;
+    end;
+
+    procedure VariableShadowedThenRun()
+    var
+        R: Record "E479S Row";
+    begin
+        R.DeleteLinks();
+        if Codeunit.Run(Codeunit::"E479S Worker") then;
+    end;
+
+    procedure CallResultAddLinkThenRun()
+    begin
+        GetS().AddLink('x');
+        if Codeunit.Run(Codeunit::"E479S Worker") then;
+    end;
+
+    local procedure GetS() R: Record "E479S Row"
+    begin
+    end;
+}
+"#,
+    );
+    let fs = d50(t.path());
+    assert!(cause(&fs, "CallResultShadowedThenRun").is_none(), "{fs:?}");
+    assert!(cause(&fs, "VariableShadowedThenRun").is_none(), "{fs:?}");
+    let c = cause(&fs, "CallResultAddLinkThenRun").unwrap_or_else(|| panic!("{fs:?}"));
+    assert!(c.contains(RECORD_LINK), "{c}");
+}
+
 /// sol r2: d61 picks the bypassed write, not the first write: a write on the
 /// flag's true arm (`if IsHandled then R.AddLink(..) else R.Modify()`) does
 /// not hide the `Modify` a subscriber setting IsHandled skips (master found it).

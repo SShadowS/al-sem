@@ -134,6 +134,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     that does not resolve".
   - The C# translator marks an unknown `AL*` method untranslated on a table's own record and a
     page's `Rec`/`xRec` too (Fable delta 2).
+- **Review round 3 (sol)**: an operation on a call's result was made from the method name alone,
+  so `GetRow().DeleteLinks()` on a table that declares its own `procedure DeleteLinks()` (which
+  hides the platform method, ENG-173) made a phantom Record Link deletion and a d50 false
+  positive. A call's result now gets a platform operation only when the platform method may run
+  (a route that is not only the table's procedure); this also holds for `Modify` and the other
+  record operations, where master made the same phantom. A variable receiver already ran the
+  procedure only (ENG-173's `table_procedure`); a row pins both.
 
 ### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)
 
