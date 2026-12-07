@@ -424,11 +424,26 @@ impl Slot {
         let (_, text) = self.run("probe", &["probe"], &[]);
         text.lines().next().unwrap_or_default().to_string()
     }
-    /// The hook, for a Bash call `command` from session `session`.
+    /// The hook, for a Bash call `command` from session `session`, run in the
+    /// repository (the hook input's `cwd`). `@REPO@` in it is the repository,
+    /// `@T@` this slot's own temporary folder (TLS-256: script files it reads).
     fn guard(&self, session: &str, command: &str) -> (Option<i32>, String) {
+        self.guard_at(session, command, env!("CARGO_MANIFEST_DIR").as_ref())
+    }
+    /// [`Slot::guard`] with the hook input's `cwd` at `cwd`.
+    fn guard_at(
+        &self,
+        session: &str,
+        command: &str,
+        cwd: &std::path::Path,
+    ) -> (Option<i32>, String) {
+        let command = command
+            .replace("@REPO@", env!("CARGO_MANIFEST_DIR"))
+            .replace("@T@", &self.0.path().display().to_string());
         let input = serde_json::json!({
             "tool_name": "Bash",
             "session_id": session,
+            "cwd": cwd,
             "tool_input": { "command": command },
         });
         self.guard_raw(&input.to_string())
@@ -437,8 +452,17 @@ impl Slot {
         self.guard_raw_env(input, &[])
     }
     fn guard_raw_env(&self, input: &str, env: &[(&str, &str)]) -> (Option<i32>, String) {
+        self.guard_raw_env_at(GUARD.as_ref(), input, env)
+    }
+    /// [`Slot::guard_raw_env`] with the hook at `guard` (a copy in another repository).
+    fn guard_raw_env_at(
+        &self,
+        guard: &std::path::Path,
+        input: &str,
+        env: &[(&str, &str)],
+    ) -> (Option<i32>, String) {
         use std::io::Write;
-        let mut cmd = scrubbed(std::process::Command::new(GUARD));
+        let mut cmd = scrubbed(std::process::Command::new(guard));
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -589,11 +613,27 @@ fn keepers(s: &Slot, kind: &[u8]) -> Vec<i32> {
 /// time: each call is its own python and bash, and one after another the guard
 /// test's ~400 passed its watchdog under a landing's load (TLS-102).
 fn guard_many(s: &Slot, who: &str, cmds: &[&str]) -> Vec<(Option<i32>, String)> {
+    guard_many_at(s, who, cmds, env!("CARGO_MANIFEST_DIR").as_ref())
+}
+
+/// [`guard_many`] with the hook input's `cwd` at `cwd`.
+fn guard_many_at<S: AsRef<str> + Sync>(
+    s: &Slot,
+    who: &str,
+    cmds: &[S],
+    cwd: &std::path::Path,
+) -> Vec<(Option<i32>, String)> {
     let size = cmds.len().div_ceil(8).max(1);
     std::thread::scope(|sc| {
         let parts: Vec<_> = cmds
             .chunks(size)
-            .map(|part| sc.spawn(move || part.iter().map(|c| s.guard(who, c)).collect::<Vec<_>>()))
+            .map(|part| {
+                sc.spawn(move || {
+                    part.iter()
+                        .map(|c| s.guard_at(who, c.as_ref(), cwd))
+                        .collect::<Vec<_>>()
+                })
+            })
             .collect();
         parts.into_iter().flat_map(|h| h.join().unwrap()).collect()
     })
@@ -1358,10 +1398,10 @@ fn cdo_slot_a_hold_lives_exactly_as_long_as_its_processes() {
 /// word) -> commit messages and greps naming `cargo test` are refused; the
 /// heredoc skip dropped -> a heredoc line `cargo test` is refused; the
 /// information modes dropped -> `land --dry-run` is refused; the own-session
-/// check dropped -> A is refused; TLS-61: the `cdo-before-after` entry of
-/// `INFO_ANYWHERE` dropped -> its `--dry-run` and `--help` are refused.
-/// TLS-200 (2026-12-03): `--speed-skip` dropped from cdo-gate's entry -> it
-/// is refused under a timed hold (red).
+/// check dropped -> A is refused; TLS-61: `--dry-run` dropped from
+/// `cdo-before-after`'s info arguments (its header since TLS-256) -> its
+/// `--dry-run` is refused. TLS-200 (2026-12-03): `--speed-skip` dropped from
+/// cdo-gate's -> it is refused under a timed hold (red).
 /// TLS-89 review r7 (2026-11-19): the `cdo-slot` branch of `script_guarded`
 /// dropped -> `scripts/cdo-slot run ... -- cargo build` passes the timing (red).
 /// Review r8: `run`'s own words parsed as "the first `--`" again -> the
@@ -1376,7 +1416,7 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "TREE_SITTER_AL_PATH=/x cargo clippy",
         "bash scripts/ci-steps task",
         "scripts/cdo-gate --only harness",
-        "bash /work/alsem/scripts/check-goldens",
+        "bash @REPO@/scripts/check-goldens",
         "timeout 60 cargo nextest run",
         "bash -c \"cargo check\"",
         "env FOO=1 setsid nohup cargo bench",
@@ -1590,6 +1630,10 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
     // runs): refused under an untimed hold too. Every other `guarded` entry is a
     // cargo build/test, ci-steps or check-goldens.
     let not_builds = [
+        // TLS-256: the script `$G/gate.sh` is a file the guard cannot find, which
+        // counts under another session's untimed hold too (Q1).
+        "bash $G/gate.sh && cd /w && E=\"env -u CDO_WS CARGO_BUILD_JOBS=6 timeout 1200\"; \
+         ($E cargo test -p al-sem --lib x; $E cargo test --test cli y) > log 2>&1",
         "scripts/cdo-gate --only harness",
         "target/cdo/aldump --program-call-graph-stats /work/src/cdo-baseline/Cloud",
         "alsem analyze \"$CDO_WS\"",
@@ -1678,15 +1722,15 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "git log --oneline -3",
         "grep -rn cargo scripts/",
         "kraken coord status",
-        "scripts/cdo-slot run tools tls233 --timed -- python3 /work/x/mcp_drive.py --block C",
-        "bash scripts/cdo-slot run tools t --timed -- timeout 4800 python3 driver.py",
+        // TLS-256: a timed run's own driver, read and found harmless.
+        "scripts/cdo-slot run tools tls233 --timed -- python3 @T@/driver.py --block C",
+        "bash scripts/cdo-slot run tools t --timed -- timeout 4800 python3 @T@/driver.py",
         // TLS-248: expansions that are not a command name.
         "X=$(git rev-parse HEAD); echo $X",
         "cat $LOG",
-        "python3 \"$SCRATCH/probe.py\"",
         // Review r2 (Fable): a scratch script given a gate script's path.
-        "bash \"$S/probe.sh\" scripts/cdo-gate",
-        "python3 -B \"$W\"/scripts/gate-env scripts/land",
+        "bash @T@/driver.sh scripts/cdo-gate",
+        "python3 -B @REPO@/scripts/gate-env scripts/land",
         // Review r3 (Fable): arithmetic is part of a word; sol: `command -v` prints.
         "tail -n +$((n+1)) \"$LOG\"",
         "echo $(( $(wc -l < f) + 1 ))",
@@ -1694,7 +1738,6 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         // Review r4 (sol): bash refuses an invalid option and runs nothing.
         "command -x cargo test",
         "\"$CLAUDE_PROJECT_DIR\"/scripts/cdo-slot status",
-        "$HOME/bin/tool --list",
         "echo \"$E cargo test\"",
         // TLS-251: what a shell or python reads is read; braces only expand
         // unquoted; cargo's own non-building subcommands; printing modes.
@@ -1734,11 +1777,27 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         // Review r4 (sol): an interpreter's stdin that runs nothing guarded, a
         // script with an input file, a printing mode.
         "node <<'EOF'\nconsole.log(1)\nEOF",
-        "node script.js < input.txt",
+        "node @T@/driver.js < input.txt",
         "node --version",
         // Review r5 (sol): inline code with no stdin.
         "node -e 'console.log(1)'",
     ];
+    // TLS-256: script files the guard cannot read (a path with an expansion, a
+    // missing file): unknown, refused under a timing and under another session's
+    // untimed hold (Q1), never with the slot free or under the session's own hold.
+    let from_files = [
+        "python3 \"$SCRATCH/probe.py\"",
+        "bash \"$S/probe.sh\" scripts/cdo-gate",
+        "python3 -B \"$W\"/scripts/gate-env scripts/land",
+        "$HOME/tls256-no-such-dir/tool --list",
+        "node script.js < input.txt",
+    ];
+    std::fs::write(s.0.path().join("driver.py"), "print('measuring')\n").unwrap();
+    std::fs::write(s.0.path().join("driver.sh"), "echo \"$1\"\n").unwrap();
+    std::fs::write(s.0.path().join("driver.js"), "console.log(1)\n").unwrap();
+    for (c, (code, text)) in from_files.iter().zip(guard_many(&s, "B", &from_files)) {
+        assert_eq!(code, Some(0), "slot free: {c}: {text}");
+    }
     // The hook's calls run 8 at a time (`guard_many`): one after another, the
     // ~400 calls passed the 300 s watchdog under a landing's load (TLS-102).
     let both: Vec<&str> = guarded.iter().chain(&free).copied().collect();
@@ -1775,6 +1834,15 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
     for (c, (code, text)) in free.iter().zip(guard_many(&s, "B", &free)) {
         assert_eq!(code, Some(0), "timed: {c}: {text}");
     }
+    for who in ["A", "B"] {
+        for (c, (code, text)) in from_files.iter().zip(guard_many(&s, who, &from_files)) {
+            assert_eq!(
+                code,
+                Some(2),
+                "timed, {who}, a file it cannot read: {c}: {text}"
+            );
+        }
+    }
     // TLS-248: a refusal of a name it cannot read says so.
     let (code, text) = s.guard("B", "\"$CARGO\" build");
     assert_eq!(code, Some(2), "{text}");
@@ -1804,6 +1872,18 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
     }
     for (c, (code, text)) in free.iter().zip(guard_many(&s, "B", &free)) {
         assert_eq!(code, Some(0), "{c}: {text}");
+    }
+    let (from_b, from_a) = (
+        guard_many(&s, "B", &from_files),
+        guard_many(&s, "A", &from_files),
+    );
+    for ((c, (code, text)), (a_code, a_text)) in from_files.iter().zip(from_b).zip(from_a) {
+        assert_eq!(
+            code,
+            Some(2),
+            "untimed, a file it cannot read (Q1): {c}: {text}"
+        );
+        assert_eq!(a_code, Some(0), "the holder's own: {c}: {a_text}");
     }
     let (code, text) = s.guard_raw("not json");
     assert_eq!(code, Some(0), "{text}");
@@ -1855,6 +1935,536 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
     assert_eq!(a.0, Some(0), "A under its own bound hold: {}", a.1);
     assert_eq!(b.0, Some(2), "B: {}", b.1);
     assert!(s.wait_free());
+}
+
+/// What a command line's scripts do, for [`cdo_slot_guard_reads_scripts`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Does {
+    Build,
+    Cdo,
+    /// A file the guard cannot read or judge (Q1: counts under another
+    /// session's untimed hold too).
+    Unknown,
+    Nothing,
+}
+
+/// The scratch scripts of [`cdo_slot_guard_reads_scripts`], in `t`.
+fn script_fixtures(t: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let write = |name: &str, text: &str, exec: bool| {
+        let p = t.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+        let mode = if exec { 0o755 } else { 0o644 };
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let td = t.display();
+    write("build.sh", "cargo build\n", false);
+    write("x", "#!/bin/bash\ncargo test\n", true);
+    write("y", "cargo test\n", true);
+    write(
+        "b.py",
+        "import subprocess\nsubprocess.run([\"cargo\", \"build\"])\n",
+        false,
+    );
+    write("say.py", "print('cargo build is not run here')\n", false);
+    write(
+        "cdo.sh",
+        "alsem analyze /work/src/cdo-baseline/Cloud\n",
+        false,
+    );
+    write("outer.sh", &format!("bash {td}/build.sh\n"), false);
+    write(
+        "looped.sh",
+        &format!("for i in 1 2; do bash {td}/build.sh; done\n"),
+        false,
+    );
+    write("loop1", &format!("bash {td}/loop2\n"), false);
+    write("loop2", &format!("bash {td}/loop1\necho hi\n"), false);
+    write("d1/run.sh", "bash ./w.sh\n", false);
+    write("d1/w.sh", "echo hi\n", false);
+    write("d2/w.sh", "cargo build\n", false);
+    // Harmless where a rule is what makes the row unknown (the proof can fail).
+    write("run.sh", "echo hi\n", false);
+    write("new.sh", "echo hi\n", false);
+    // Five files deep: past the limit of 4.
+    for i in 1..5 {
+        write(
+            &format!("c{i}.sh"),
+            &format!("bash {td}/c{}.sh\n", i + 1),
+            false,
+        );
+    }
+    write("c5.sh", "echo hi\n", false);
+    // The same file (one inode) in two folders: the memo keys on the folder.
+    std::fs::hard_link(t.join("d1/run.sh"), t.join("d2/run.sh")).unwrap();
+    write("bunny", "#!/usr/bin/env bun\nconsole.log(1)\n", true);
+    let test = "[[ -n x && cargo == y ]] && echo\n";
+    write("dbl", &format!("#!/bin/bash\n{test}"), true);
+    write("dashy", &format!("#!/bin/dash\n{test}"), true);
+    write("noshebang", test, true);
+    write("big.sh", &"echo hi\n".repeat(80 * 1024), false);
+    write("locked.sh", "echo hi\n", false);
+    std::fs::set_permissions(t.join("locked.sh"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::create_dir_all(t.join("dir.sh")).unwrap();
+    std::os::unix::fs::symlink(t.join("build.sh"), t.join("link.sh")).unwrap();
+    std::os::unix::fs::symlink(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/check-goldens"),
+        t.join("cg-link"),
+    )
+    .unwrap();
+}
+
+/// ⟨TLS-256⟩ The guard reads the scripts a command runs (D3-D5): a scratch
+/// script that builds or runs alsem on CDO is judged by its text, one it cannot
+/// read is `unknown` (Q1), and the matrix (D1) holds per state: free and the
+/// session's own untimed hold refuse nothing; another session's untimed hold
+/// refuses CDO and unknown; a timing refuses build, CDO and unknown, the timing
+/// holder's own included.
+#[test]
+fn cdo_slot_guard_reads_scripts() {
+    // Named, not `*`: a glob import hides the env-var consts from regen_atomic_writes' scan.
+    use Does::{Build, Cdo, Nothing, Unknown};
+    let s = Slot::new();
+    let t = s.0.path().join("fx");
+    script_fixtures(&t);
+    let rows: &[(&str, Does)] = &[
+        ("bash build.sh", Build),
+        ("./x", Build),
+        ("./y", Build),
+        ("python3 b.py", Build),
+        ("python3 say.py", Nothing),
+        ("source build.sh", Build),
+        (". ./build.sh", Build),
+        ("bash outer.sh", Build),
+        ("bash looped.sh", Build),
+        ("bash link.sh", Build),
+        // A symlink into scripts/: judged by the repo script's header.
+        ("bash cg-link", Build),
+        ("bash cdo.sh", Cdo),
+        ("bash loop1", Nothing),
+        ("bash c2.sh", Nothing),
+        ("bash c1.sh", Unknown),
+        // The same file in two folders: read in each (the memo keys on cwd).
+        ("cd d1 && bash run.sh", Nothing),
+        ("cd d2 && bash run.sh", Build),
+        ("cd d1 && bash run.sh && cd ../d2 && bash run.sh", Build),
+        // A `cd` the guard does not follow: a later relative script unknown.
+        ("cd d1; bash run.sh", Unknown),
+        ("(cd d1; bash run.sh)", Unknown),
+        ("pushd d1; bash run.sh", Unknown),
+        ("CDPATH=/x; cd d1 && bash run.sh", Unknown),
+        // `[[ ]]` is a test in bash, words in dash and with no `#!`.
+        ("./dbl", Nothing),
+        ("./dashy", Unknown),
+        ("./noshebang", Unknown),
+        ("./bunny", Unknown),
+        ("bash missing.sh", Unknown),
+        ("bash dir.sh", Unknown),
+        ("bash big.sh", Unknown),
+        ("bash locked.sh", Unknown),
+        // Written earlier on the same line: its text is not the one that runs.
+        ("echo cargo build > new.sh; bash new.sh", Unknown),
+        ("cat build.sh; bash build.sh", Build),
+        ("/usr/bin/git status", Nothing),
+        ("bash -n build.sh", Nothing),
+        (
+            "TREE_SITTER_AL_PATH=/work/src/tree-sitter-al kraken coord status",
+            Nothing,
+        ),
+        ("PATH=@T@/fx:$PATH kraken coord status", Nothing),
+        // A bare name found in the line's PATH= folder is read.
+        ("PATH=@T@/fx:$PATH x", Build),
+    ];
+    let cmds: Vec<&str> = rows.iter().map(|r| r.0).collect();
+    let check = |state: &str, who: &str, refused: &dyn Fn(Does) -> bool| {
+        let answers = guard_many_at(&s, who, &cmds, &t);
+        for ((c, does), (code, text)) in rows.iter().zip(answers) {
+            let want = if refused(*does) { 2 } else { 0 };
+            assert_eq!(code, Some(want), "{state}, {who}: {c} ({does:?}): {text}");
+        }
+    };
+    check("free", "B", &|_| false);
+    let (code, text) = s.run("A", &["acquire", "orchestrator", "landing x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    check("its own untimed hold", "A", &|_| false);
+    check("another's untimed hold", "B", &|d| {
+        matches!(d, Cdo | Unknown)
+    });
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    let mut timing = sleeper();
+    let tpid = timing.id().to_string();
+    let (code, text) = s.run(
+        "A",
+        &[
+            "acquire",
+            "orchestrator",
+            "speed",
+            "--bind",
+            &tpid,
+            "--timed",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    for who in ["A", "B"] {
+        check("timed", who, &|d| d != Nothing);
+    }
+    timing.kill().unwrap();
+    timing.wait().unwrap();
+    assert!(s.wait_free());
+}
+
+/// ⟨TLS-256 D6⟩ `cdo-slot run -- <cmd>` under another session's hold: the slot
+/// queues what it starts, so only a build or an unknown under a timing is
+/// refused; with no hold but a timing (`held=0 timed=1`) `run` waits for the
+/// timing, so all pass; under the session's own hold the line is judged as a
+/// plain line.
+#[test]
+fn cdo_slot_guard_judges_the_command_run_wraps() {
+    let s = Slot::new();
+    let t = s.0.path().join("fx");
+    script_fixtures(&t);
+    let run = |what: &str| format!("scripts/cdo-slot run lane x -- bash @T@/fx/{what}");
+    let (cdo, build, unknown) = (run("cdo.sh"), run("build.sh"), run("missing.sh"));
+    let all = [cdo.as_str(), build.as_str(), unknown.as_str()];
+    let answer = |who: &str| -> Vec<Option<i32>> {
+        guard_many(&s, who, &all).into_iter().map(|a| a.0).collect()
+    };
+    assert_eq!(answer("B"), [Some(0); 3], "free");
+    let (code, text) = s.run("A", &["acquire", "orchestrator", "landing x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(answer("B"), [Some(0); 3], "another's untimed hold: queued");
+    assert_eq!(answer("A"), [Some(0); 3], "its own untimed hold");
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    let mut timing = sleeper();
+    let tpid = timing.id().to_string();
+    let (code, text) = s.run(
+        "A",
+        &[
+            "acquire",
+            "orchestrator",
+            "speed",
+            "--bind",
+            &tpid,
+            "--timed",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        answer("B"),
+        [Some(0), Some(2), Some(2)],
+        "another's timing: CDO queued, build and unknown refused"
+    );
+    assert_eq!(answer("A"), [Some(2); 3], "its own timing: a plain line");
+    timing.kill().unwrap();
+    timing.wait().unwrap();
+    assert!(s.wait_free());
+    // A timing with no hold: `run` waits for it.
+    std::fs::create_dir_all(s.dir()).unwrap();
+    let lock = s.dir().join("timed.lock");
+    std::fs::write(&lock, "").unwrap();
+    let lock_s = lock.display().to_string();
+    let _held = stand_in(
+        &s,
+        "flock",
+        &[
+            "-x".as_ref(),
+            lock_s.as_ref(),
+            "sleep".as_ref(),
+            "600".as_ref(),
+        ],
+    );
+    until("timed", &|| s.probe() == "held=0 own=0 timed=1");
+    assert_eq!(answer("B"), [Some(0); 3], "held=0 timed=1: run waits");
+    assert_eq!(
+        s.guard("B", "cargo build").0,
+        Some(2),
+        "a plain build still refused"
+    );
+}
+
+/// ⟨TLS-256⟩ The deadline: before the probe answers, refused with "a retry is
+/// fine"; after it, an `unknown` for the known state (refused under another
+/// session's hold, allowed free). One log line per refusal, without the command.
+#[test]
+fn cdo_slot_guard_deadline_and_refusal_log() {
+    let s = Slot::new();
+    let t = s.0.path().join("fx");
+    script_fixtures(&t);
+    let input = |who: &str, command: &str| {
+        serde_json::json!({
+            "tool_name": "Bash",
+            "session_id": who,
+            "cwd": t,
+            "tool_input": { "command": command },
+        })
+        .to_string()
+    };
+    // 3 s: the probe must answer within it, even on a loaded host.
+    let fast = [("CDO_SLOT_GUARD_TEST_DEADLINE_S", "3")];
+    std::fs::create_dir_all(s.dir()).unwrap(); // the log is written only into a slot folder
+    let stall = |what: &'static str| [fast[0], ("CDO_SLOT_GUARD_TEST_STALL", what)];
+    let (code, text) = s.guard_raw_env(&input("B", "bash say.py"), &stall("parse:5"));
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("a retry is fine"), "{text}");
+    // Free: no file is read, so a stalled read is never reached.
+    let (code, text) = s.guard_raw_env(&input("B", "python3 say.py"), &stall("read:5"));
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text) = s.run("A", &["acquire", "orchestrator", "landing x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        s.guard_at("B", "python3 say.py", &t).0,
+        Some(0),
+        "precondition"
+    );
+    let (code, text) = s.guard_raw_env(&input("B", "python3 say.py"), &stall("read:5"));
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("ran out of time"), "{text}");
+    let (code, text) = s.guard_at("B", "bash cdo.sh", &t);
+    assert_eq!(code, Some(2), "{text}");
+    let log = std::fs::read_to_string(s.dir().join("guard-refusals.log")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 3, "{log}");
+    assert!(
+        lines[0].ends_with(" state=undecided hazard=unknown reason=deadline"),
+        "{log}"
+    );
+    assert!(
+        lines[1].ends_with(" state=held hazard=unknown reason=deadline"),
+        "{log}"
+    );
+    assert!(
+        lines[2].ends_with(" state=held hazard=cdo reason=cdo-run"),
+        "{log}"
+    );
+    assert!(!log.contains("say.py") && !log.contains("cdo.sh"), "{log}");
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+}
+
+/// A git repository at `root` with the guard and cdo-slot in it, plus `files`
+/// (path, text, executable) under it, all tracked.
+fn guard_repo(root: &std::path::Path, files: &[(&str, &str, bool)]) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let hooks = root.join("scripts/claude-hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::copy(
+        src.join("claude-hooks/cdo-slot-guard"),
+        hooks.join("cdo-slot-guard"),
+    )
+    .unwrap();
+    std::fs::copy(src.join("cdo-slot"), root.join("scripts/cdo-slot")).unwrap();
+    for (name, text, exec) in files {
+        let p = root.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+        let mode = if *exec { 0o755 } else { 0o644 };
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let out = scrubbed(std::process::Command::new("git"))
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A", "."]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-qm",
+        "x",
+    ]);
+    hooks.join("cdo-slot-guard")
+}
+
+/// The header check's problems for a repository (`--check-headers <root>`).
+fn check_headers(guard: &std::path::Path, root: &std::path::Path) -> (Option<i32>, String) {
+    let out = scrubbed(std::process::Command::new(guard))
+        .arg("--check-headers")
+        .arg(root)
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// ⟨TLS-256 D2⟩ Repo scripts are judged by their `# cdo-slot-guard:` header:
+/// a header-less one is `unknown` (and `cdo-slot status` stays allowed); the
+/// header grammar; a symlink in scripts/ that leads out of it is read as a
+/// file. The header check (`--check-headers`): every tracked script needs a
+/// valid header, its text's commands and the scripts it names need its kinds
+/// (transitively), a script named by a variable needs `wrapper`. And this
+/// repository's own scripts pass it.
+#[test]
+fn cdo_slot_guard_repo_script_headers() {
+    let (code, text) = check_headers(
+        GUARD.as_ref(),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+    );
+    assert_eq!(code, Some(0), "this repository's headers: {text}");
+
+    let s = Slot::new();
+    let root = s.0.path().join("repo");
+    let out = s.0.path().join("outside.sh");
+    std::fs::write(&out, "cargo build\n").unwrap();
+    let guard = guard_repo(
+        &root,
+        &[
+            ("scripts/bare", "#!/bin/bash\necho hi\n", true),
+            (
+                "scripts/b",
+                "#!/bin/bash\n# cdo-slot-guard: build\nmake\n",
+                true,
+            ),
+            (
+                "scripts/i",
+                "#!/bin/bash\n# cdo-slot-guard: build cdo info-any=--dry-run info-first=fmt\ncargo x\nalsem y\n",
+                true,
+            ),
+            (
+                "scripts/n",
+                "#!/bin/bash\n# cdo-slot-guard: none\necho hi\n",
+                true,
+            ),
+            (
+                "scripts/two",
+                "#!/bin/bash\n# cdo-slot-guard: none\n# cdo-slot-guard: build\n",
+                true,
+            ),
+            ("scripts/bad", "#!/bin/bash\n# cdo-slot-guard: fast\n", true),
+            (
+                "scripts/late",
+                // Kinds come first: malformed, so unknown (read as `none`, it would pass).
+                "#!/bin/bash\n# cdo-slot-guard: info-any=-h none\n",
+                true,
+            ),
+        ],
+    );
+    std::os::unix::fs::symlink(&out, root.join("scripts/out")).unwrap();
+    let mut timing = sleeper();
+    let tpid = timing.id().to_string();
+    let (code, text) = s.run(
+        "A",
+        &[
+            "acquire",
+            "orchestrator",
+            "speed",
+            "--bind",
+            &tpid,
+            "--timed",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let ask = |command: &str| {
+        let input = serde_json::json!({
+            "tool_name": "Bash",
+            "session_id": "B",
+            "cwd": root,
+            "tool_input": { "command": command },
+        })
+        .to_string();
+        s.guard_raw_env_at(&guard, &input, &[])
+    };
+    for (command, want) in [
+        ("scripts/bare", 2),
+        ("scripts/cdo-slot status", 0),
+        ("scripts/b", 2),
+        ("scripts/n", 0),
+        ("scripts/i --dry-run", 0),
+        ("scripts/i fmt", 0),
+        ("scripts/i run", 2),
+        ("scripts/two", 2),
+        ("scripts/bad", 2),
+        ("scripts/late", 2),
+        ("scripts/out", 2),
+    ] {
+        let (code, text) = ask(command);
+        assert_eq!(code, Some(want), "{command}: {text}");
+    }
+    timing.kill().unwrap();
+    timing.wait().unwrap();
+    assert!(s.wait_free());
+
+    // The check.
+    let (code, text) = check_headers(&guard, &root);
+    assert_eq!(code, Some(1), "{text}");
+    for want in [
+        "scripts/bare: ",
+        "scripts/two: ",
+        "scripts/bad: ",
+        "scripts/late: ",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    let words = s.0.path().join("words");
+    let guard = guard_repo(
+        &words,
+        &[
+            (
+                "scripts/uses-cargo",
+                "#!/bin/bash\n# cdo-slot-guard: none\ncargo build\n",
+                true,
+            ),
+            (
+                "scripts/says-cargo",
+                "#!/bin/bash\n# cdo-slot-guard: none\n# cargo build, in a comment\necho /work/alsem-wt\n",
+                true,
+            ),
+            (
+                "scripts/reason",
+                "#!/bin/bash\n# cdo-slot-guard: none reason=prints cargo's help only\ncargo --help\n",
+                true,
+            ),
+            (
+                "scripts/calls",
+                "#!/bin/bash\n# cdo-slot-guard: none\nbash scripts/builder\n",
+                true,
+            ),
+            (
+                "scripts/builder",
+                "#!/bin/bash\n# cdo-slot-guard: build\ncargo build\n",
+                true,
+            ),
+            (
+                "scripts/dyn",
+                "#!/bin/bash\n# cdo-slot-guard: none\nbash \"scripts/$1\"\n",
+                true,
+            ),
+            (
+                "scripts/dyn-ok",
+                "#!/bin/bash\n# cdo-slot-guard: none wrapper\nbash \"scripts/$1\"\n",
+                true,
+            ),
+        ],
+    );
+    let (code, text) = check_headers(&guard, &words);
+    assert_eq!(code, Some(1), "{text}");
+    let problems: Vec<&str> = text.lines().collect();
+    assert_eq!(problems.len(), 3, "{text}");
+    assert!(
+        text.contains("scripts/uses-cargo: its text names cargo"),
+        "{text}"
+    );
+    assert!(
+        text.contains("scripts/calls: its text names scripts/builder"),
+        "{text}"
+    );
+    assert!(
+        text.contains("scripts/dyn: it runs a repo script named by a variable"),
+        "{text}"
+    );
 }
 
 /// Review r1 (Fable): the slot stays truthful under races and bad records.
