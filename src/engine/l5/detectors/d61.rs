@@ -34,6 +34,21 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 
 pub(crate) const DETECTOR: &str = "d61-ishandled-bypasses-critical-write";
 
+/// A critical write: one of the record's own table (`record_ops::record_builtin_access`'s
+/// own-table writes). The link family writes the record's attachments (the Record Link table),
+/// not the record, so it is no critical write. `Truncate` stays out: it raises an error on a
+/// temporary record (BC 28.4, ENG-482), so a `TempBuffer.Truncate()` on the flag's arm would
+/// decide the candidate as a write (sol r5); taking it in needs a temporary-state check (carded).
+fn critical_write(op: &str) -> bool {
+    use crate::record_ops::{DbAccess, Written, record_builtin_access};
+    let op = op.fold_identifier();
+    op != "truncate"
+        && matches!(
+            record_builtin_access(&op),
+            Some(DbAccess::Write(Written::OwnTable))
+        )
+}
+
 fn is_ishandled_name(raw: &str) -> bool {
     let n = raw.trim_matches('"').fold_identifier();
     n == "ishandled" || n == "handled"
@@ -222,12 +237,13 @@ pub fn detect_d61(
                 continue;
             };
             candidates_considered += 1;
-            // A critical write inside the guarded statement.
-            let mut writes = caller.record_operations.iter().filter(|op| {
-                crate::engine::l5::op_classification::is_db_write(&op.op)
-                    && anchor_within(&op.source_anchor, &guard.statement_anchor)
-            });
-            let Some(first) = writes.next() else {
+            // The first critical write inside the guarded statement: a write of
+            // the record's own table (ENG-479: the class table's own-table
+            // writes, `Truncate` too; never the link family, which writes the
+            // record's attachments in Record Link, not the record).
+            let Some(write) = caller.record_operations.iter().find(|op| {
+                critical_write(&op.op) && anchor_within(&op.source_anchor, &guard.statement_anchor)
+            }) else {
                 skipped_no_critical_write += 1;
                 continue;
             };
@@ -235,17 +251,13 @@ pub fn detect_d61(
             // `if not IsHandled then <write>` or `if IsHandled then .. else <write>`.
             // A write that runs when the subscriber set the flag is not bypassed
             // (engine-switch S7.6 triage: `if IsReportLayoutSelected then ..
-            // Modify()` after OnSelectReportLayout, 5 false positives on CDO/DO).
-            // ENG-479 (sol r2): the first such write, not the first write: a
-            // write on the flag's true arm (`if IsHandled then R.AddLink(..)
-            // else R.Modify()`) does not hide the bypassed one.
-            let skipped = |op: &&crate::program::model::workspace::ModelRecordOperation| {
-                write_skipped_when_flag_set(caller, guard, &op.source_anchor)
-            };
-            let Some(write) = std::iter::once(first).chain(writes).find(skipped) else {
+            // Modify()` after OnSelectReportLayout, 5 false positives on CDO/DO;
+            // the first write decides: a later write in the else arm of such a
+            // "go ahead" flag is no bypass, ENG-479 CDO triage).
+            if !write_skipped_when_flag_set(caller, guard, &write.source_anchor) {
                 skipped_write_runs_when_handled += 1;
                 continue;
-            };
+            }
             let Some(flippers) = flippers_by_event.get(event_id) else {
                 skipped_no_flipping_subscriber += 1;
                 continue;

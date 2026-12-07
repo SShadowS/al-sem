@@ -745,10 +745,19 @@ codeunit 54862 "E479S Ops"
     assert!(c.contains(RECORD_LINK), "{c}");
 }
 
-/// sol r2: d61 picks the bypassed write, not the first write: a write on the
-/// flag's true arm (`if IsHandled then R.AddLink(..) else R.Modify()`) does
-/// not hide the `Modify` a subscriber setting IsHandled skips (master found it).
-/// Break (2026-12-07): select the first write again -> no finding.
+/// d61's critical write is a write of the record's own table, the FIRST one
+/// after the publisher, and it decides: (sol r2) a link write on the flag's
+/// true arm (`if IsHandled then R.AddLink(..) else R.Modify()`) is no critical
+/// write, so the bypassed `Modify` is found, as on master; (CDO triage,
+/// `CDOReportLayoutManagement`) a "go ahead" flag whose true arm writes
+/// (`if Selected then R.Modify() else if Confirm(..) then R.Modify()`) bypasses
+/// nothing, so the else arm's `Modify` is no finding.
+/// (sol r5) A temporary buffer's `Truncate` on the true arm is no critical write
+/// either, so `PostTemp`'s `Modify` is found, as on master.
+/// Breaks (2026-12-07): count the link family as critical -> `Post` has no
+/// finding; pick the first bypassed write instead of the first write (sol r2's
+/// pick) -> `SelectLayout` has one; count `Truncate` as critical -> `PostTemp`
+/// has none. Each fails; restored, it passes.
 #[test]
 fn d61_finds_the_bypassed_write_after_a_true_arm_write() {
     let t = workspace(
@@ -762,6 +771,11 @@ codeunit 54821 "E479H Events"
 {
     [IntegrationEvent(false, false)]
     procedure OnBeforePost(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnSelectLayout(var IsHandled: Boolean)
     begin
     end;
 }
@@ -779,11 +793,50 @@ codeunit 54822 "E479H Poster"
         else
             R.Modify();
     end;
+
+    // sol r5: a temporary buffer's Truncate on the flag's arm is no critical
+    // write either (it raises on a temporary record), so the Modify decides.
+    procedure PostTemp()
+    var
+        Ev: Codeunit "E479H Events";
+        TempBuffer: Record "E479H Row" temporary;
+        Invoice: Record "E479H Row";
+        IsHandled: Boolean;
+    begin
+        Ev.OnBeforePost(IsHandled);
+        if IsHandled then
+            TempBuffer.Truncate()
+        else
+            Invoice.Modify();
+    end;
+
+    procedure SelectLayout()
+    var
+        Ev: Codeunit "E479H Events";
+        R: Record "E479H Row";
+        Selected: Boolean;
+    begin
+        Ev.OnSelectLayout(Selected);
+        if Selected then begin
+            R.K := 1;
+            R.Modify();
+        end else
+            if Confirm('Use the default?') then begin
+                R.K := 0;
+                R.Modify();
+            end;
+    end;
 }
 codeunit 54823 "E479H Subs"
 {
     [EventSubscriber(ObjectType::Codeunit, Codeunit::"E479H Events", 'OnBeforePost', '', false, false)]
     local procedure Handle(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E479H Events", 'OnSelectLayout', '', false, false)]
+    local procedure PickLayout(var IsHandled: Boolean)
     begin
         IsHandled := true;
     end;
@@ -807,13 +860,14 @@ codeunit 54823 "E479H Subs"
         .expect("spawn alsem");
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-    let n = v["payload"]["findings"]
+    let routines: Vec<&str> = v["payload"]["findings"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|f| f["detector"] == "d61-ishandled-bypasses-critical-write")
-        .count();
-    assert_eq!(n, 1, "{v}");
+        .map(|f| f["primaryLocation"]["routineName"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(routines, ["Post", "PostTemp"], "{v}");
 }
 
 /// Every value at key `key` anywhere in `v`.

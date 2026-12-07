@@ -54,7 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gate for an operation on a call's result or a protected var), the C# translator's writes
   (any `AL<Name>[Async][Safe]` whose name writes; the list there keeps only the reads and
   errors with the runtime's own spellings), the L4 summary's "touches the database", d1's
-  write severity, d61's and d62's writes, explain's "writes" line, and `query`'s write count,
+  write severity, d62's writes, d61's critical writes (the own-table writes only, see below),
+  explain's "writes" line, and `query`'s write count,
   `opFamily` and kind judgement (`write_effect_type`, from `table_commit::map_op`).
   `vocab::write_verb` reads `map_op` too.
 - **d50 missed every operation on a call's result**, even `GetRow().Modify()` on master: its
@@ -100,8 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tabledata "Record Link" = I` / `D` for the link family and `D` on its own table for
   `Truncate` (the natural rights, not measured: ENG-483); d1 finds the five in loops; the call
   edge of such a site turns from a resolved builtin call (`resolvedCatalog`) into a record
-  operation edge with no route, as `LockTable`'s; d61 can now report a bypassed write that a
-  write on the flag's true arm hid before (sol r2), and a bypassed link write or `Truncate`.
+  operation edge with no route, as `LockTable`'s; d61's critical writes stay master's set.
   ENG-464's guard is not in this tree: ENG-464 rebases on this change.
 - **Finding ids that move, and why fingerprints do not.** The body walk numbers a routine's
   call sites (`<routine>/csN`) and its record operations (`<routine>/opN`) in source order, each
@@ -122,7 +122,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `CopyLinks` on a call's result of a `TableType = Temporary` table was a physical write:
     the table was redirected to Record Link before the temporary-table check. The check now runs
     first.
-  - d61 took the first write in the guarded statement; now the first bypassed one.
+  - d61: `if IsHandled then R.AddLink('x') else R.Modify();` lost master's `Modify` finding,
+    because the `AddLink` became the first write. Round 2 made d61 take the first BYPASSED
+    write; on CDO that made 3 false positives (`CDOReportLayoutManagement` :44, :84, :145:
+    `OnSelectReportLayout(.., IsReportLayoutSelected); if IsReportLayoutSelected then .. Modify()
+    else if Confirm(..) then .. Modify()`, a "go ahead" flag, where the else arm's write is no
+    bypass). Root fix (round 4): d61's pick is master's again (the first critical write
+    decides), and a critical write is a write of the record's own table (the class table's
+    own-table writes), exactly master's set: not the link family, which writes the record's
+    attachments, and not `Truncate` (sol r5: it raises on a temporary record, ENG-482, so
+    `if IsHandled then TempBuffer.Truncate() else Invoice.Modify()` would have lost master's
+    `Modify` finding; taking `Truncate` in needs a temporary-state check, carded). The row has
+    three shapes: `Post` (AddLink, else Modify) and `PostTemp` (temporary Truncate, else Modify)
+    are found, as on master; `SelectLayout` (the CDO shape) is not. Red on b22d03200
+    (`SelectLayout` found); breaks: count the link family as critical -> `Post` has no finding;
+    count `Truncate` -> `PostTemp` has none.
   - `cross_rules` (explain's inherited rules: a check called after an `AddLink` is not
     inherited; a link write counts on a temporary record too), `field_guard` (a field-guarded
     `RR.Truncate()` writes only tables with the field; a link write is never field-guarded) and
