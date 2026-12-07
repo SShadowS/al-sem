@@ -24,24 +24,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   10 s deadline). In python, perl, ruby, node and php code a command counts only at a
   call that starts a process, read from its program argument (`subprocess.run([...])`,
   `os.system("...")`, `sys.executable`, a path joined from literals or a repo
-  script's name); words in prose, docstrings or a `print` are no commands. A script
-  the guard cannot read (missing, a directory, too big, an unknown `#!`, written
-  earlier on the same line other than by a heredoc, after a `cd` it cannot follow,
-  or a process call whose program it cannot read in code that names a guarded
-  command) is "unknown": refused under a timing and under another session's untimed
-  hold, never with the slot free or under the session's own hold. A script path made
-  with a variable the line gives (`D=/tmp/x; bash $D/run.sh`) is read with each
-  value; one it cannot resolve keeps the command line's rule.
+  script's name; through import aliases and a call's literal `cwd=`); words in
+  prose, docstrings, comments or a `print` are no commands. A script the guard
+  cannot read (missing, a directory, too big, an unknown `#!`, written earlier on
+  the same line other than by a heredoc, after a `cd` it cannot follow, or a
+  process call whose program or a word it cannot read, in code that names the CDO
+  workspace or a guarded command at a command position) is "unknown": refused under
+  a timing and under another session's untimed hold, never with the slot free or
+  under the session's own hold. A script path made with a variable the line gives
+  (`D=/tmp/x; bash $D/run.sh`) is read with each value; one it cannot resolve keeps
+  the command line's rule.
+- **Where the shell could take either of two readings, the guard read one.** Now it
+  reads every one and keeps every hazard (the union rule): a `cd` that may not run or
+  may fail (`false && cd safe && : || bash run.sh`, `cd safe; bash run.sh`) leaves
+  both folders in play; a heredoc write that may be skipped (`false && cat > run.sh
+  <<EOF`) reads the old file and the body; a process call's `cwd=` adds its folder;
+  an assignment that may not run keeps the environment's value; BASH_ENV is read
+  from the folder of the command that starts the shell; a command substitution runs
+  in its own command's folder (`cd d1 && echo "$(bash run.sh)"` reads `d1/run.sh`).
 - **`make`, `just` and `npm|pnpm|yarn run|test|build` were not builds.** They are now,
-  by name or by path (`/usr/bin/make`); their dry-run and list options are not.
-  `pwsh [-File] x` reads x; `pwsh -Command` reads its text.
+  by name or by path (`/usr/bin/make`). Only `--version` and `--help` (and just's
+  list and show options) are not: `make -n` still runs `+` recipe lines, and just's
+  dry run still runs its backticks. `pwsh [-File] x` reads x; `pwsh -Command` reads
+  its text. The header check counts a build runner at a command position.
 - **The guard failed open.** A `cdo-slot probe` that failed allowed the command, and
   a bug in the hook allowed everything. Now a probe that fails refuses a guarded
   command (the slot free included: the guard cannot tell it is free); a bug while
   reading the line or a script is an unknown judged by the slot's state; a crash, or
   input it cannot read, probes the slot and allows only when it is free or the
-  session's own untimed hold. A cargo build that names CDO is both a build and a CDO
-  run, so `cdo-slot run --` no longer queues it beside another session's timing.
+  session's own untimed hold. The decision runs in a forked worker: a worker killed
+  by a signal (the OOM killer) or ending with no verdict refuses. A cargo build that
+  names CDO is both a build and a CDO run, so `cdo-slot run --` no longer queues it
+  beside another session's timing.
 - **The docs said a timing holder's own CDO runs pass.** The hook's docstring and
   CLAUDE.md said only ANOTHER session's CDO runs are refused under any hold, so a
   timing's own holder could start one beside its own timing. Under a timing, every
@@ -50,7 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another session's hold is judged on what the slot does with it: it queues, so only a
   build or an unknown under a timing is refused.
 - The guard decides within one 10 s deadline (the probe gets what is left). Out of time
-  before the slot's state is known it refuses and says a retry is fine; after, the
+  before the slot's state is known it refuses and says it could not tell whether the
+  slot is free (a failure that lasts refuses every guarded line while it lasts); after, the
   rest counts as unknown (inside `cdo-slot run --` still queued). It writes one line
   per refusal (time, state, kind, reason code, never the command) to
   `$CDO_SLOT_DIR/guard-refusals.log`, only into a regular file and without blocking.

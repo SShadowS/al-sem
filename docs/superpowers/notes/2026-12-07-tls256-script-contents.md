@@ -152,13 +152,16 @@ line is parsed alone; a file to read is a `file` hazard (a reader not yet run). 
 hazard: exit 0, no probe. Else `cdo-slot probe`, its timeout what is left of the
 deadline (no probe starts after it). Free or own untimed: exit 0, no file read. Else
 the files are read and the matrix applied once. The deadline before the probe's
-answer: refused, "a retry is fine: the slot may be free". After it: an `unknown`
+answer: refused, "the slot may be free, but the guard could not tell" (review r2, Fable
+P3-5: a failure that lasts refuses every line with a hazard, a script path included,
+for as long as it lasts; `scripts/cdo-slot status` shows whether the slot answers).
+After it: an `unknown`
 ("ran out of time", counted as from a file) joins the hazards for the known state;
 each script not read keeps its `cdo-slot run --` mark (still queued there).
 
 **Fail closed (review r1, sol and Fable).** A probe that fails, is killed or prints
 no state line refuses a guarded command, the slot free included: the guard cannot
-tell it is free, and "a retry is fine" says so. A line with nothing guarded never
+tell it is free, and the message says so. A line with nothing guarded never
 asks. An exception while reading the line, or a script after the probe, is an
 `unknown` (`reason=internal`) judged by the state. A crash of the hook, or input it
 cannot read, probes the slot (its own 5 s) and allows only when it is free or the
@@ -166,6 +169,43 @@ session's own untimed hold, as any command does there; held, timed or the probe
 failing: refused. No session id means no hold is the caller's. The test hooks
 (`CDO_SLOT_GUARD_TEST_DEADLINE_S`, `_STALL`) can only shorten the deadline: a stall
 or a longer value is capped at the 10 s deadline, under the 30 s hook timeout.
+
+**A killed hook (review r2, sol).** The hook forks: a worker decides, the parent only
+waits. The parent allows only on the worker's own verdict `0`, written to a pipe just
+before it exits 0. A worker killed by a signal (the OOM killer, a stray kill) or ending
+with no verdict refuses, naming the signal or the exit code; a fork that fails refuses
+too. The parent holds no logic beyond that. Claude Code's own hook timeout (30 s),
+which kills the parent itself, is outside the guard's reach: what Claude Code does
+then is Claude Code's. Test hook: `CDO_SLOT_GUARD_TEST_STALL=<point>:kill`.
+
+**The union rule (review r2, sol and Fable).** Where the guard cannot be sure which
+reading the shell takes, it takes the union: it reads every candidate and keeps every
+hazard, never one reading in place of another.
+- A `cd`: a literal `cd DIR` that surely runs (first in the line or after `;`, a
+  newline or `&`, at the top level, before any compound command) and is followed by
+  `&&` moves the folder for the rest of its `&&` run; where that run ends (`||`, `;`, a
+  newline, `|`) the folders it left join again (`cd x && a || b`: b may run in either).
+  A `cd` that may not run (`false && cd x`, `a || cd x`, a second `cd` in a chain) or
+  may fail (`cd x; b`) adds its folder to the ones the shell may be in. A relative
+  script is read in every folder where it exists (one where it does not exist runs
+  nothing there).
+- A heredoc write that may be skipped (`false && cat > f <<'EOF'`): the body and the
+  file as it is now are both read. A write that surely runs: the body alone, as r1.
+- A process call's literal `cwd=` (python) or `cwd:` (node): that folder and the
+  current one; one it cannot read makes a relative script unknown.
+- An assignment that may not run (`false && D=/x; bash $D/run.sh`): the line's
+  values and the environment's (unknown) both; only an assignment-only part that
+  surely runs gives the one value.
+- BASH_ENV/ENV: read from the folder of the part that starts the shell (sol r2:
+  `BASH_ENV=./setup.sh drv; cd safe && true` reads `./setup.sh`, not `safe/setup.sh`).
+- A command substitution (Fable r2) runs in its own command's folder, after what that
+  command's earlier parts wrote: `cd d1 && echo "$(bash run.sh)"` reads `d1/run.sh`;
+  `cd scripts && x=$(./tree-stamp)` reads `scripts/tree-stamp` (nothing) and
+  `cd scripts && x=$(./ci-steps test)` reads `scripts/ci-steps` (a build). One not in a
+  command's words (in an unquoted heredoc body) is read in every folder the line
+  visits.
+- A wrapper header whose arguments hold `--`: the scan's start and the word after the
+  first `--` are both read (`scripts/x -j 4 -- cargo build` with no `values=-j`).
 
 **Refusal log.** One line per refusal in `$CDO_SLOT_DIR/guard-refusals.log` (default
 `/work/.al-sem/cdo-slot/guard-refusals.log`): UTC time, `state=timed|held|undecided`,
@@ -194,7 +234,11 @@ under `/work/.al-sem`):
   files under `/work/.al-sem`, each read as `bash f` / `python3 f`):** python 15 of
   564 (2.7 %; before the r1 code rule 328, 58 %, mostly prose after `source`/`python3`
   read as a missing script); shell 193 of 284 (68 %; 196 of 283 before), Q1's accepted
-  cost. The shell reasons, by count of hazards: a command through a variable (1,176),
+  cost. **After review r2** (same 848 files, Fable's r2 census script): python 17 of
+  564 unknown (3.0 %; the 2 more are r25-warm.py and r26-table.py, the unreadable
+  process calls Fable named), none a build; shell 172 unknown and 57 build or CDO of
+  284 (the union reads the folder a `cd X` line may have left, where r1 made a later
+  relative script unknown). No exception; none over 1 s. The shell reasons, by count of hazards: a command through a variable (1,176),
   a `cd` the guard does not follow (694, mostly `cd X` on its own line before a
   relative script), a missing script (142), a process call in embedded code it cannot
   read (122), a script path it cannot resolve (70). No exception; none over 1 s. The
@@ -202,9 +246,11 @@ under `/work/.al-sem`):
 
 **Read as built, stated:** cargo, aldump and alsem are judged by name and never read
 (so `target/cdo/aldump` missing in a worktree is not `unknown`). make/gmake, just and
-`npm|pnpm|yarn run|run-script|test|build` are builds by name or path (D1); make's
-`-n/--dry-run/--just-print/--recon/-q/--question/-v/--version/-h/--help` and just's
-list, dry-run and show options are not.
+`npm|pnpm|yarn run|run-script|test|build` are builds by name or path (D1); only
+make's `-v/--version/-h/--help` and just's list, show, dump, variables, completions,
+help and version options are not (review r2, sol: make runs `+` recipe lines under
+`-n`, `-q` and `-t`, and `-p` builds after printing; just's `--dry-run` and
+`--evaluate` run its backticks).
 
 **Code (review r1).** In python, perl, ruby, node and php code a command counts
 only at a call that starts a process (subprocess.*, os.system/popen/exec*/spawn*,
@@ -214,10 +260,31 @@ that call's program argument: a literal string (a shell line when the call takes
 one) or list, a variable the code gives exactly one literal, `sys.executable`
 (python3), `os.path.join` of literals, or a join whose last part is a repo script's
 file name (that script, judged by its header; `os.path.join(ROOT, "scripts",
-"cdo-gate")`). A call whose program the guard cannot read is `unknown` only when a
-one-line string in the code (not a docstring or comment) starts with a guarded
-command's name; else nothing. Words elsewhere (prose, a docstring, `print("cargo
-build")`) are no commands. In a script file only those calls count. On the command
+"cdo-gate")`). Words elsewhere (prose, a docstring, `print("cargo
+build")`) are no commands. In a script file only those calls count.
+Review r2 (Fable P1, sol and Fable P2/P3):
+- A call whose program, or any of whose words, the guard cannot read
+  (`[sys.argv[1], "mcp", "--workspace", WS]`, `["git", sys.argv[1]]`, a function's
+  `cmd` parameter) is `unknown` unless the file is plainly harmless: it counts when
+  the code or its command line names the CDO workspace, a word of the command line
+  names cargo, alsem, aldump, a build runner or a guarded repo script
+  (`--alsem target/.../alsem`), or a one-line string in the code holds a build or CDO
+  run, or a guarded name, at any command position (`sh("CARGO_BUILD_JOBS=4 cargo
+  build")`, `sh("cd x && cargo test")`, `CARGO = "cargo"`). Fable's rule; measured
+  below.
+- Comments and docstrings (a triple-quoted string that starts its line) are blanked
+  before the call scan, so an example in them is no call; another triple-quoted string
+  is read as a one-line string (a real call's argument stays readable).
+- Import aliases are spelled out (`import subprocess as sp`, `from subprocess import
+  run as go`).
+- A list the code changes (`.append`, `.extend`, `.insert`, `+=`, an item assigned) is
+  not the value it was given: unreadable (the union of what it may hold is unknown).
+- Judged per sol's and Fable's lists: ruby/perl `system "cargo", "build"` (no
+  parentheses, several words) is read as words; perl's pipe `open` (`open(my $fh,
+  "cargo test 2>&1 |")`, or a `-|`/`|-` mode with words) is read as a shell line; a
+  python file's `import b` or `from b import x` of a module beside it reads that
+  module as python (its top level runs). An import from elsewhere (an installed or
+  `sys.path` module) is not read: carded with TLS-258's Python imports. On the command
 line (`python3 -c`, a heredoc, perl/ruby/node `-e`) today's word scan is kept beside
 them (TLS-251: no list of process APIs is complete), judging scripts by name and
 header only, reading no file for it. For perl, ruby, node and php the script operand
@@ -238,11 +305,9 @@ line, so a write in either is seen. `cat > f <<'EOF'` and `tee f <<'EOF'` (one
 heredoc, `>` or tee's one file) replace f with the body, which is read as f's text
 instead of being refused.
 
-**cd (sol r1, Fable r1).** A literal `cd DIR` first in its `&&` chain moves the folder
-for the rest of the line, as before. One later in a chain (`false && cd x && a; b`)
-may not run: it moves the folder to the chain's end, after which a relative script is
-unknown. A `cd`, `pushd` or `popd` inside an `eval` or a sourced file makes a later
-relative script unknown.
+**cd (sol r1, Fable r1; replaced by the union rule in r2).** A `cd`, `pushd` or
+`popd` that is not a literal `cd DIR` at the top level, or one inside an `eval` or a
+sourced file, makes a later relative script unknown. A literal one: see the union rule.
 
 **pwsh (Fable r1).** `pwsh [-File] x` reads x (a repo script by its header, any other
 as a shell file: an approximation, what it cannot read is unknown); `-Command` reads
@@ -256,6 +321,12 @@ is neither an option nor such a value. `reason=` no longer switches the header c
 off: `skip=build,cdo,scripts,dynamic` names the checks it excuses (skip= needs a
 reason=). The transitive check also sees a bare operand of a runner (`cd scripts &&
 bash check-goldens`). The header check skips whole-line `#` comments.
+Review r2 (Fable): the header check also counts a build runner (make, gmake, just,
+npm, pnpm, yarn) at a command position (a line's start or after `;`, `&`, `|`, `(`, a
+backtick or `$(`, past assignments and wrappers; "make sure" in a message is no
+command), and a shell's `-O`/`-o` option takes its word (`bash -O extglob builder`
+names `builder`). The hook's docstring and `check_headers`' list `values=` and
+`skip=`.
 
 ## Carded separately
 
