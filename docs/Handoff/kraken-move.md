@@ -81,7 +81,7 @@ Everything else is in `CLAUDE.md`, which applies as written.
 - **Re-mint CDO goldens with plain cargo test**, not nextest: `REGEN_TEMP_GOLDENS=1 CDO_WS=<ws> cargo test --profile cdo --test cli output_cdo::`. Set `CDO_WS` for that one command only. Read every diff. Explain every moved pin; on wave 2, a switch-off experiment proved each cause.
 - **Reinstall the MCP binary once per batch of merges**, after the last landing, and before recording a validation round. Recipe: a detached worktree of the commit; `CARGO_TARGET_DIR=<a stable dir> cargo build --profile release-ship --bin alsem`; copy to `alsem.new` and `mv -f`.
 - **Build throughput (owner's rules, 2026-11-10):**
-  1. At most 2–3 agents building at once.
+  1. At most 2–3 agents building at once (the job budget per lane is in section 7).
   2. A fix round reuses the branch's existing warm worktree. Reviewers probe with the implementer's built binary and do not build their own.
   3. Iterate with `scripts/ci-steps task-affected`, and run the full `task` gate once at the end.
   4. Nothing else builds or runs beside `scripts/cdo-gate`.
@@ -100,3 +100,36 @@ Everything else is in `CLAUDE.md`, which applies as written.
 None. Waves 0–2 and the grammar upgrade are landed and pushed. There are no open worktrees with changes.
 
 On the desktop, the local branches `integrate/*`, `fix/w0*`, `fix/w1*`, `fix/w2*` and `chore/grammar-5` are merged and can be deleted. The worktree `../al-sem-w2` is clean and can be removed. The `target*` folders and build logs in the main checkout were left alone on purpose.
+
+## 7. Lanes (three since 2026-12-07)
+
+The owner added a third lane on 2026-12-07, because the engine backlog (about 345 ready tasks) grows faster
+than one engine lane clears it.
+
+| Agent | Branch | Coord lane | Scope |
+|-------|--------|------------|-------|
+| `lane-engine` | `alsem/lane-engine` | `engine` | L4, L5, detectors, lowerer: anything that moves goldens |
+| `lane-engine2` | `alsem/lane-engine2` | `engine` | the same scope as `lane-engine` |
+| `lane-tools` | `alsem/lane-tools` | `tools` | digest, CLI, outside consumers, docs, gate scripts |
+
+- **One task in progress per agent.** The two engine agents share coord lane `engine` (kraken, 2026-12-07:
+  claims are per task and exclusive, so a task is never claimed twice). New engine tasks go on lane `engine`.
+  The orchestrator keeps tasks that touch the same code with one agent.
+- **Golden families: never two engine agents at once.** Before a task regenerates or moves goldens, it takes a
+  coord lease on each family it moves, `kraken coord lease goldens-<family> <task id>`, and releases it after the
+  task lands (`kraken coord release goldens-<family> <task id>`). The families are the test targets of CLAUDE.md's
+  golden table: `goldens-r4`, `goldens-l2-ir`, `goldens-cli`, `goldens-differential`, `goldens-r3`,
+  `goldens-l4-summary`, `goldens-harness`, plus `goldens-cdo-output` for `output_cdo`'s CDO goldens (coord names
+  allow only letters, digits and `-`). A lease records the lane, so one engine agent's lease blocks the other
+  too. A lease held by another task means wait or pick another task. `kraken coord holder goldens-<family>` says
+  who holds it. kraken allocates these at the redeploy that adds `lane-engine2`; until then the orchestrator
+  keeps the record.
+- **Build budget for three lanes** (heat: the 60 % share rule; the fan runs at full speed since 2026-12-07):
+  12 build jobs in total. A lane building alone uses `CARGO_BUILD_JOBS=11` and `NEXTEST_TEST_THREADS=11`; two
+  lanes building use 6 each; three use 4 each. Each lane checks for the other lanes' cargo in the same command
+  that starts its build, and picks its share from that. Timed and measured runs are never capped. During a
+  landing one lane may build, at 4 jobs, and none while `scripts/cdo-slot status` shows `timed by`.
+- **Landings:** one `scripts/land` run at a time; batch two or three branches that do not conflict.
+- **Before a container restart** (a kraken redeploy restarts every agent): every lane worktree must be clean and on
+  its own lane branch (`alsem/lane-engine`, `alsem/lane-engine2`, `alsem/lane-tools`). A worktree left on a task
+  branch makes the container restart-loop.
