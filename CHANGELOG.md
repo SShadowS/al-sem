@@ -20,6 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`tests/cli/cli_eng187_edge_unknown.rs`**: `edge_unknown` through `analyze --scope all` with a
   source dependency: a dependency call with no edge keeps d11 silent; the workspace twin reports.
 
+### Fixed (TLS-255: prune-worktrees reads an uppercase task branch)
+
+- `scripts/prune-worktrees` reads the task kind in a branch name in any ASCII case. lane-engine2's
+  branches are `eng/ENG-<n>`, so a landed, accepted engine2 worktree was skipped as "no clear
+  coord task id" and never pruned (seen after ENG-136 landed; land's `--reclaim-targets`
+  matches branch names exactly and already reclaimed its target/). `scripts/land` already read
+  branch ids in any case. ASCII only, so `tools/tlſ-1` is not TLS-1. Test:
+  `prune_worktrees::an_uppercase_task_branch_is_read` (`eng/ENG-14`, `Eng/eng-15-fix`; a mixed
+  `eng/ENG-16-TLS-17` and `tools/tlſ-1` still skipped).
+
 ### Fixed (TLS-253: a panic while `alsem_impact` or `alsem_tests` composes its answer no longer ends `alsem mcp`)
 
 - **The coordinator runs in a child.** `alsem_impact` and `alsem_tests` used to compute their
