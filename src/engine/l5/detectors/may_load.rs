@@ -38,7 +38,8 @@ use std::collections::{HashMap, HashSet};
 use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::{RECORD_LOAD_OPS, call_site_loads};
+use crate::engine::l5::detectors::call_site_loads;
+use crate::engine::record_state;
 use crate::program::body::features::{
     FlowFact, PCFNNode, PCallSite, PCallee, PVarAssignment, PathHint,
 };
@@ -49,17 +50,6 @@ const MAX_DEPTH: usize = 512;
 /// Rounds of a loop's fixed point. The state only grows (OR), so it settles within one round per
 /// tracked variable plus one; a loop that has not settled by then answers "may be loaded".
 const MAX_LOOP_ROUNDS: usize = 64;
-
-/// The loads whose `false` result means they found, so loaded, nothing (ENG-177 sol r1, Fable r3):
-/// a branch that says one returned false has not loaded the record through it.
-const TESTED_LOADS: &[&str] = &[
-    "Get",
-    "GetBySystemId",
-    "Find",
-    "FindFirst",
-    "FindLast",
-    "FindSet",
-];
 
 /// One flag per tracked variable (may it be loaded?); `None` when no path reaches the point.
 type State = Option<Vec<bool>>;
@@ -387,7 +377,7 @@ impl<'a> Walk<'a> {
                     // exists, with the record as filled as after a true one (Fable r3: the upsert
                     // `if not A.Insert() then A.Modify()`).
                     let missed = match (self.branch, n.missed_on()) {
-                        _ if !TESTED_LOADS.contains(&op.op.as_str()) => false,
+                        _ if !record_state::tested_load(&op.op) => false,
                         (Some(then), Some((on_then, on_else))) => {
                             if then {
                                 on_then
@@ -442,7 +432,7 @@ impl<'a> Walk<'a> {
     /// The tracked variable a record operation loads: a recognised load, or `TransferFields` (a
     /// well-defined state, as `Copy` and `Init`).
     fn op_effect(&self, op: &ModelRecordOperation) -> Option<usize> {
-        (RECORD_LOAD_OPS.contains(&op.op.as_str()) || op.op == "TransferFields")
+        record_state::walk_loads(&op.op)
             .then(|| self.index(&op.record_variable_name.fold_identifier()))
             .flatten()
     }

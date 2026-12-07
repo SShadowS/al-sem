@@ -543,6 +543,20 @@ codeunit 72130 "Pin Calls"
         X.Modify(); // @d11
     end;
 
+    // A callee pointing its by-var RecordRef at a record (`param_loads`' platform-loader seed, ENG-488).
+    procedure GetTableByHelper()
+    var RR: RecordRef;
+    begin
+        PointAt(RR);
+        RR.Modify();
+    end;
+
+    local procedure PointAt(var RR: RecordRef)
+    var E: Record "Pin T";
+    begin
+        RR.GetTable(E);
+    end;
+
     local procedure P(var A: Record "Pin T"; var B: Record "Pin T")
     begin
         A := B;

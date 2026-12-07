@@ -29,7 +29,8 @@ use crate::program::body::features::{PAnchor, PCFNNode, PCallSite, PFieldAccess}
 use crate::program::model::calls::UpgradedBinding;
 use crate::program::model::workspace::{ModelRecordOperation, ModelRoutine};
 
-use super::summary_runner::{record_flow_role, summaries_census};
+use super::summary_runner::summaries_census;
+use crate::engine::record_state;
 
 // ---------------------------------------------------------------------------
 // Lattice element types (mirror control-flow-walker.ts).
@@ -1132,7 +1133,7 @@ fn apply_op(state: PerParamState, op: &ModelRecordOperation, param: &ParamCtx) -
     if !op_affects_param(op, param) {
         return state;
     }
-    let role = record_flow_role(&op.op);
+    let role = record_state::l4_role(&op.op);
     let mut out = state;
     match role {
         "loadsFromDb" => {

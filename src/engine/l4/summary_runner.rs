@@ -471,23 +471,6 @@ fn is_db_touching(op: &str) -> bool {
     is_db_touching_class(classify_op(op))
 }
 
-pub(crate) fn record_flow_role(op: &str) -> &'static str {
-    match op {
-        "Get" | "GetBySystemId" | "FindFirst" | "FindLast" | "FindSet" | "Find" | "Next" => {
-            "loadsFromDb"
-        }
-        "Init" => "initialises",
-        // Rename writes the current record back under its new key (d39 already
-        // counts it as a persist op).
-        "Modify" | "Insert" | "Rename" => "persistsCurrent",
-        "ModifyAll" | "DeleteAll" => "setBasedWrite",
-        "Validate" => "validates",
-        "Copy" | "TransferFields" => "copiesInto",
-        "Reset" => "resetsFilter",
-        _ => "neutral",
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Base intraprocedural summary (ports baseIntraproceduralSummaryCtx).
 // ---------------------------------------------------------------------------
@@ -674,7 +657,7 @@ fn compute_record_roles(routine: &ModelRoutine, fields: &FieldIndex) -> Vec<Reco
             if op.op == "Copy" || op.op == "TransferFields" {
                 may_assign_record = true;
             }
-            match record_flow_role(&op.op) {
+            match crate::engine::record_state::l4_role(&op.op) {
                 "loadsFromDb" => loads_from_db_param = EffectPresence::Yes,
                 "initialises" => initialises_param = EffectPresence::Yes,
                 "persistsCurrent" => persists_current_record = EffectPresence::Yes,
