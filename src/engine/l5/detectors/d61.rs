@@ -223,10 +223,11 @@ pub fn detect_d61(
             };
             candidates_considered += 1;
             // A critical write inside the guarded statement.
-            let Some(write) = caller.record_operations.iter().find(|op| {
+            let mut writes = caller.record_operations.iter().filter(|op| {
                 crate::engine::l5::op_classification::is_db_write(&op.op)
                     && anchor_within(&op.source_anchor, &guard.statement_anchor)
-            }) else {
+            });
+            let Some(first) = writes.next() else {
                 skipped_no_critical_write += 1;
                 continue;
             };
@@ -235,10 +236,16 @@ pub fn detect_d61(
             // A write that runs when the subscriber set the flag is not bypassed
             // (engine-switch S7.6 triage: `if IsReportLayoutSelected then ..
             // Modify()` after OnSelectReportLayout, 5 false positives on CDO/DO).
-            if !write_skipped_when_flag_set(caller, guard, &write.source_anchor) {
+            // ENG-479 (sol r2): the first such write, not the first write: a
+            // write on the flag's true arm (`if IsHandled then R.AddLink(..)
+            // else R.Modify()`) does not hide the bypassed one.
+            let skipped = |op: &&crate::program::model::workspace::ModelRecordOperation| {
+                write_skipped_when_flag_set(caller, guard, &op.source_anchor)
+            };
+            let Some(write) = std::iter::once(first).chain(writes).find(skipped) else {
                 skipped_write_runs_when_handled += 1;
                 continue;
-            }
+            };
             let Some(flippers) = flippers_by_event.get(event_id) else {
                 skipped_no_flipping_subscriber += 1;
                 continue;

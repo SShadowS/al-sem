@@ -949,6 +949,17 @@ fn record_op(method: &str) -> Option<&'static str> {
     })
 }
 
+/// ENG-479: an `AL*` record method the class table
+/// (`record_ops::record_builtin_access`) does not know (another runtime
+/// spelling, a new builtin). It may write, so the translator marks it
+/// untranslated instead of dropping it.
+fn unknown_record_method(method: &str) -> bool {
+    !PURE_INSTANCE.contains(&method)
+        && al_method_name(method).is_some_and(|n| {
+            crate::record_ops::record_builtin_access(&n.to_ascii_lowercase()).is_none()
+        })
+}
+
 /// The AL method name of an `AL`-prefixed runtime method (`ALPostAsync` → `Post`).
 fn al_method_name(method: &str) -> Option<String> {
     let m = method.strip_prefix("AL")?;
@@ -1250,6 +1261,18 @@ impl Tx<'_> {
                         self.untranslated("Validate", line);
                         return;
                     }
+                    // ENG-479: never drop an unknown record method silently (a
+                    // table's own method or event is not one, nor a
+                    // `CurrReport`/`CurrXmlPort` member).
+                    if unknown_record_method(method)
+                        && (matches!(target.as_str(), "Rec" | "xRec")
+                            || target.is_empty()
+                                && !self.cx.events.contains(method)
+                                && !self.cx.methods_by_cs_name.contains_key(method))
+                    {
+                        self.untranslated(&format!("record .{method}"), line);
+                        return;
+                    }
                 }
                 if !target.is_empty() {
                     return;
@@ -1307,15 +1330,7 @@ impl Tx<'_> {
                             }
                         } else if method == "ALValidateSafeAsync" || method == "ALValidate" {
                             self.untranslated("Validate", line);
-                        } else if !PURE_INSTANCE.contains(&method)
-                            && al_method_name(method).is_some_and(|n| {
-                                crate::record_ops::record_builtin_access(&n.to_ascii_lowercase())
-                                    .is_none()
-                            })
-                        {
-                            // ENG-479: a record method the class table does not
-                            // know (another runtime spelling, a new builtin) may
-                            // write: never silently dropped.
+                        } else if unknown_record_method(method) {
                             self.untranslated(&format!("record .{method}"), line);
                         }
                     }
@@ -1809,6 +1824,64 @@ public sealed class Codeunit50103 : NavCodeunit
                 // A method the class table does not know is never dropped.
                 "\"__alsem_untranslated\"",
             ]
+        );
+    }
+
+    /// ENG-479: a table's own record (`this`) too: a write is translated, an
+    /// unknown record method is marked untranslated, the table's own method is
+    /// a call.
+    /// Break (2026-12-07): drop the own-record arm's mark -> the unknown
+    /// method's line vanishes. Fails; restored, it passes.
+    #[test]
+    fn a_tables_own_record_marks_an_unknown_method() {
+        const SRC: &str = r#"
+public sealed class Record50104 : NavRecord
+{
+    [NavName("W")]
+    [MethodId(6)]
+    public async ValueTask W()
+    {
+        ALMethodScope<(bool γfiller, bool γfiller2)> γscope = default;
+        try
+        {
+            γscope = new ALMethodScope<(bool γfiller, bool γfiller2)>(this, "W", MethodScopeFlags.None, 6);
+            {
+                await this.ALTruncateAsync(DataError.ThrowError);
+                await this.ALFrobnicateAsync();
+                await Helper();
+            }
+        }
+        finally
+        {
+            ALMethodScope.ALFinally(γscope);
+        }
+    }
+
+    [NavName("Helper")]
+    [MethodId(7)]
+    public async ValueTask Helper()
+    {
+    }
+}
+"#;
+        let classes = classes(&lex(SRC));
+        let class = &classes[0];
+        let globals = class_globals(class);
+        let cx = ObjectCx::of(class, "Table", &globals);
+        let m = class.methods().find(|m| m.name == "W").unwrap();
+        let lines: Vec<String> = translate(&cx, m)
+            .lines
+            .iter()
+            .map(|l| l.split(" // cs").next().unwrap().trim().to_string())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Rec.Truncate();",
+                "\"__alsem_untranslated\"('record .ALFrobnicateAsync');",
+                "\"__alsem_mid_7\"();",
+            ],
+            "{lines:?}"
         );
     }
 

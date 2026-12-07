@@ -550,6 +550,17 @@ table 54803 "E479V Log"
     fields { field(1; K; Integer) { } }
     keys { key(PK; K) { } }
 }
+table 54807 "E479W Row"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+table 54808 "E479X Tmp"
+{
+    TableType = Temporary;
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
 codeunit 54804 "E479T Worker"
 {
     trigger OnRun()
@@ -569,6 +580,49 @@ codeunit 54806 "E479T Ops"
     procedure InsertRunsInTrigger()
     begin
         GetT().Insert(true);
+    end;
+
+    // sol r2: a write after the target, and a write a `Commit()` cleared
+    // before it, are not pending at the run inside OnInsert.
+    procedure InsertThenLaterModify()
+    begin
+        GetT().Insert(true);
+        GetW().Modify();
+    end;
+
+    procedure CommittedThenInsert()
+    begin
+        GetW().Modify();
+        Commit();
+        GetT().Insert(true);
+    end;
+
+    // sol r2: CopyLinks onto a record of a temporary table writes nothing.
+    procedure TempTableCopyLinksThenRun()
+    var
+        S: Record "E479V Log";
+    begin
+        GetX().CopyLinks(S);
+        if Codeunit.Run(Codeunit::"E479T Worker") then;
+    end;
+
+    // sol r2: a RecordRef result's link write.
+    procedure RecRefResultAddLinkThenRun()
+    begin
+        GetRef().AddLink('x');
+        if Codeunit.Run(Codeunit::"E479T Worker") then;
+    end;
+
+    local procedure GetW() R: Record "E479W Row"
+    begin
+    end;
+
+    local procedure GetX() R: Record "E479X Tmp"
+    begin
+    end;
+
+    local procedure GetRef() RR: RecordRef
+    begin
     end;
 
     procedure InsertThenSubscriberRuns()
@@ -618,6 +672,273 @@ fn a_call_results_operation_is_a_target_and_its_trigger_counts() {
     assert!(c.contains("E479U Row"), "{c}");
     let c = cause(&fs, "ValidateWritesThenRun").unwrap_or_else(|| panic!("{fs:?}"));
     assert!(c.contains("E479V Log"), "{c}");
+    // sol r2: the Modify after the insert, or committed before it, is not
+    // pending at the run inside OnInsert.
+    assert!(
+        !fs.iter().any(|(_, c)| c.contains("E479W Row")),
+        "a write after the target or before a Commit is not pending: {fs:?}"
+    );
+    // sol r2: CopyLinks onto a temporary table's record writes nothing.
+    assert!(cause(&fs, "TempTableCopyLinksThenRun").is_none(), "{fs:?}");
+    // sol r2: a RecordRef result's AddLink writes Record Link.
+    let c = cause(&fs, "RecRefResultAddLinkThenRun").unwrap_or_else(|| panic!("{fs:?}"));
+    assert!(c.contains(RECORD_LINK), "{c}");
+}
+
+/// sol r2: d61 picks the bypassed write, not the first write: a write on the
+/// flag's true arm (`if IsHandled then R.AddLink(..) else R.Modify()`) does
+/// not hide the `Modify` a subscriber setting IsHandled skips (master found it).
+/// Break (2026-12-07): select the first write again -> no finding.
+#[test]
+fn d61_finds_the_bypassed_write_after_a_true_arm_write() {
+    let t = workspace(
+        r#"
+table 54820 "E479H Row"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+codeunit 54821 "E479H Events"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnBeforePost(var IsHandled: Boolean)
+    begin
+    end;
+}
+codeunit 54822 "E479H Poster"
+{
+    procedure Post()
+    var
+        Ev: Codeunit "E479H Events";
+        R: Record "E479H Row";
+        IsHandled: Boolean;
+    begin
+        Ev.OnBeforePost(IsHandled);
+        if IsHandled then
+            R.AddLink('x')
+        else
+            R.Modify();
+    end;
+}
+codeunit 54823 "E479H Subs"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E479H Events", 'OnBeforePost', '', false, false)]
+    local procedure Handle(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+}
+"#,
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args([
+            "analyze",
+            t.path().to_str().unwrap(),
+            "--detector",
+            "d61-ishandled-bypasses-critical-write",
+            "--format",
+            "json",
+            "--deterministic",
+            "--scope",
+            "all",
+        ])
+        .env("RUST_LOG", "off")
+        .output()
+        .expect("spawn alsem");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    let n = v["payload"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["detector"] == "d61-ishandled-bypasses-critical-write")
+        .count();
+    assert_eq!(n, 1, "{v}");
+}
+
+/// Every value at key `key` anywhere in `v`.
+fn values_at<'a>(v: &'a serde_json::Value, key: &str, out: &mut Vec<&'a serde_json::Value>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, x) in m {
+                if k == key {
+                    out.push(x);
+                }
+                values_at(x, key, out);
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| values_at(x, key, out)),
+        _ => {}
+    }
+}
+
+/// sol r2: explain's inherited rules hold before the routine's FIRST write,
+/// and an `AddLink` is a write: a check called after it is not inherited (it
+/// is when called before it).
+/// Break (2026-12-07): `cross_rules::own_writes` with its old write list ->
+/// the check after the AddLink is inherited.
+#[test]
+fn explain_inherits_no_check_called_after_a_link_write() {
+    let t = workspace(
+        r#"
+table 54830 "E479C Row"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+codeunit 54831 "E479C Ops"
+{
+    procedure LinkThenCheck()
+    var
+        R: Record "E479C Row";
+    begin
+        R.Get(1);
+        R.AddLink('x');
+        Check(R);
+        R.Modify();
+    end;
+
+    procedure CheckThenLink()
+    var
+        R: Record "E479C Row";
+    begin
+        R.Get(1);
+        Check(R);
+        R.AddLink('x');
+        R.Modify();
+    end;
+
+    local procedure Check(var R: Record "E479C Row")
+    begin
+        if R.K = 0 then
+            Error('E479 check');
+    end;
+}
+"#,
+    );
+    let inherited = |routine: &str| -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .args([
+                "explain",
+                t.path().to_str().unwrap(),
+                "--routine",
+                routine,
+                "--format",
+                "json",
+            ])
+            .env("RUST_LOG", "off")
+            .output()
+            .expect("spawn alsem");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        let mut found = Vec::new();
+        values_at(&v, "inherited", &mut found);
+        serde_json::Value::Array(found.into_iter().cloned().collect()).to_string()
+    };
+    assert!(
+        inherited("E479C Ops::CheckThenLink").contains("E479 check"),
+        "precondition: a check before the first write is inherited"
+    );
+    let after = inherited("E479C Ops::LinkThenCheck");
+    assert!(!after.contains("E479 check"), "{after}");
+}
+
+/// sol r2: a field-guarded `RR.Truncate()` writes only a table with the field
+/// (G36's guard, `field_guard`, reads the one class table's own-table writes).
+/// Break (2026-12-07): `field_guard`'s old write list -> `unknown`.
+#[test]
+fn a_field_guarded_truncate_writes_only_tables_with_the_field() {
+    let t = workspace(
+        r#"
+table 54840 "E479G Doc"
+{
+    fields { field(1; K; Integer) { } field(50; Handled; Boolean) { } }
+    keys { key(PK; K) { } }
+}
+table 54841 "E479G Log"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+codeunit 54842 "E479G Ops"
+{
+    procedure TruncateGuarded(var RR: RecordRef)
+    begin
+        if not RR.FieldExist(50) then
+            exit;
+        RR.Truncate();
+    end;
+}
+"#,
+    );
+    let answer = |table: &str| -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .arg("prove")
+            .arg(t.path())
+            .args([
+                "TruncateGuarded",
+                &format!("writes-table:{table}"),
+                "--deterministic",
+            ])
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        v["payload"]["result"]["answer"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(answer("E479G Doc"), "yes");
+    assert_eq!(answer("E479G Log"), "no");
+}
+
+/// sol r2: `prove … callers-have-pending-writes` names the caller's own
+/// `AddLink` as the pending write before the call.
+/// Break (2026-12-07): `callers_context`'s old write list -> the evidence
+/// names no `AddLink`.
+#[test]
+fn callers_pending_writes_name_the_link_write() {
+    let t = workspace(
+        r#"
+table 54850 "E479P Row"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+codeunit 54851 "E479P Ops"
+{
+    procedure Caller()
+    var
+        R: Record "E479P Row";
+    begin
+        R.Get(1);
+        R.AddLink('x');
+        Target();
+    end;
+
+    procedure Target()
+    begin
+    end;
+}
+"#,
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .arg("prove")
+        .arg(t.path())
+        .args([
+            "E479P Ops::Target",
+            "callers-have-pending-writes",
+            "--deterministic",
+        ])
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(v["payload"]["result"]["answer"], "yes", "{v}");
+    assert!(v.to_string().contains("AddLink on"), "{v}");
 }
 
 /// d1 (a database operation in a loop) rates an `AddLink` in a loop as a write:

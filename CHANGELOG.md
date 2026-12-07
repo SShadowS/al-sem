@@ -100,10 +100,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tabledata "Record Link" = I` / `D` for the link family and `D` on its own table for
   `Truncate` (the natural rights, not measured: ENG-483); d1 finds the five in loops; the call
   edge of such a site turns from a resolved builtin call (`resolvedCatalog`) into a record
-  operation edge with no route, as `LockTable`'s; internal ids move in every routine holding one
-  of the five (`opN` up, `csN` down after it), and a finding anchored on such a call keys
-  `op:AddLink:R#n` instead of `cs:R.AddLink#n`. ENG-464's guard is not in this tree: ENG-464
-  rebases on this change.
+  operation edge with no route, as `LockTable`'s; d61 can now report a bypassed write that a
+  write on the flag's true arm hid before (sol r2), and a bypassed link write or `Truncate`.
+  ENG-464's guard is not in this tree: ENG-464 rebases on this change.
+- **Finding ids that move, and why fingerprints do not.** The body walk numbers a routine's
+  call sites (`<routine>/csN`) and its record operations (`<routine>/opN`) in source order, each
+  with its own counter. A call to one of the five was a call site and is now a record operation:
+  in every routine that holds one, each later call site's number drops by one and each later
+  operation's number rises by one. A finding id that carries such a number (d62's, for one,
+  takes its call site's) changes; a finding anchored on the converted call itself keys
+  `op:AddLink:R#n` instead of `cs:R.AddLink#n`. A fingerprint does not change for that: its site
+  key counts per class and per text (`stable_site`: `cs:<callee text>#n`, `op:<op>:<receiver>#n`),
+  so an unrelated site keeps its key. The before-after's "ids changed under a shared
+  fingerprint" lines are expected in exactly those routines.
+- **Review round 2 (sol)**, each red on d275bb64a and green here:
+  - d50 could count a write AFTER the target: with the target an operation on a call's result
+    (`GetT().Insert(true)` whose `OnInsert` runs the checked run), the statement walk did not
+    find its id, took the whole body, and the later `GetW().Modify()` counted. The walk now
+    locates such a target at its call site (`sites_before_where`), so a later write, or one a
+    `Commit()` cleared before it, is not pending.
+  - `CopyLinks` on a call's result of a `TableType = Temporary` table was a physical write:
+    the table was redirected to Record Link before the temporary-table check. The check now runs
+    first.
+  - d61 took the first write in the guarded statement; now the first bypassed one.
+  - `cross_rules` (explain's inherited rules: a check called after an `AddLink` is not
+    inherited; a link write counts on a temporary record too), `field_guard` (a field-guarded
+    `RR.Truncate()` writes only tables with the field; a link write is never field-guarded) and
+    `callers_context` (the pending-write evidence names the caller's own `AddLink`, also on a
+    call's result) read the one class table instead of their own lists.
+  - `GetRef().AddLink('x')` on a RecordRef result (or a protected RecordRef, or a table not
+    loaded) had no operation: a write that runs no trigger (the link family, `Truncate`) now
+    gets one without a receiver table; the link family writes Record Link, a `Truncate` "a table
+    that does not resolve".
+  - The C# translator marks an unknown `AL*` method untranslated on a table's own record and a
+    page's `Rec`/`xRec` too (Fable delta 2).
 
 ### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)
 

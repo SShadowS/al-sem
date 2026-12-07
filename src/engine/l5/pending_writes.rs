@@ -697,9 +697,12 @@ pub(crate) fn sites_before_where(
         for t in targets {
             let mut before = BTreeSet::new();
             let mut cleared = false;
+            // ENG-479: an operation on a call's result or a FieldRef
+            // (`<cs>/callresult`) is no statement site: it runs at its call site.
+            let at = crate::program::model::workspace::field_ref_op_call_site(t).unwrap_or(t);
             if !walk_list(
                 std::slice::from_ref(tree),
-                t,
+                at,
                 &commits,
                 &mut before,
                 &mut cleared,

@@ -1040,8 +1040,10 @@ pub(crate) fn table_code_not_loaded(
 pub struct CallResultRecord {
     /// The operation, as `record_ops::record_op_type` spells it (`Modify`).
     pub op: &'static str,
-    /// The returned record's table (the function's declared return type).
-    pub table: ObjectNodeId,
+    /// The returned record's table (the function's declared return type);
+    /// `None` for a RecordRef or a table not loaded (ENG-479: only a write that
+    /// runs no trigger, the link family or `Truncate`).
+    pub table: Option<ObjectNodeId>,
     /// ENG-26: whether the record is `temporary`, when a declaration says so
     /// (a base object's protected var); `None` for a call's result.
     pub temporary: Option<bool>,
@@ -2070,7 +2072,7 @@ fn resolve_call_site_obligation(
                             }
                             facts_out.rare_mut().call_result_record = Some(CallResultRecord {
                                 op,
-                                table: table_node.id.clone(),
+                                table: Some(table_node.id.clone()),
                                 // A protected var's declaration says whether it
                                 // is temporary; a call's result does not.
                                 // The trailing modifier only, never a word of a
@@ -2087,6 +2089,30 @@ fn resolve_call_site_obligation(
                                     ),
                                 code_not_loaded,
                             });
+                        }
+                        // ENG-479 (sol r2): a write that runs no trigger and
+                        // raises no table event (the link family, `Truncate`)
+                        // on a RecordRef or a table not loaded: its operation
+                        // all the same. The call stays the builtin call; the
+                        // link family writes Record Link whatever the
+                        // receiver, a `Truncate` a table that does not resolve.
+                        (None, _)
+                            if trigger_op.is_none()
+                                && matches!(
+                                    crate::record_ops::record_builtin_access(&method_lc),
+                                    Some(crate::record_ops::DbAccess::Write(_))
+                                ) =>
+                        {
+                            if let Some(op) = crate::record_ops::record_op_type(&method_lc) {
+                                facts_out.rare_mut().call_result_record = Some(CallResultRecord {
+                                    op,
+                                    table: None,
+                                    temporary: None,
+                                    triggers: Vec::new(),
+                                    table_events: Vec::new(),
+                                    code_not_loaded: false,
+                                });
+                            }
                         }
                         // A RecordRef result: its table is runtime-typed, an
                         // honest open dispatch (no route, `DynamicOpen`).
@@ -2985,7 +3011,9 @@ pub(crate) fn resolve_file_obligations(
                             _ => return false,
                         };
                         obj_node_opt.is_some_and(|from| {
-                            !index.table_scope_may_have_field(graph, from, &cr.table, &method_lc)
+                            cr.table.as_ref().is_none_or(|t| {
+                                !index.table_scope_may_have_field(graph, from, t, &method_lc)
+                            })
                         })
                     })
                     // A protected RecordRef (no fields) or a record of a table not

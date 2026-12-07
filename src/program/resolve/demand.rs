@@ -303,7 +303,7 @@ mod tests {
             SiteFacts::from(RareSiteFacts {
                 call_result_record: Some(CallResultRecord {
                     op: "Modify",
-                    table: table.clone(),
+                    table: Some(table.clone()),
                     temporary: None,
                     triggers: vec![src(&on_modify)],
                     table_events: vec![src(&event)],
