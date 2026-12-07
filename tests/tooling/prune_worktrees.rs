@@ -245,6 +245,32 @@ fn prune_lists_only_finished_merged_clean_idle_worktrees() {
     }
 }
 
+/// ⟨TLS-255⟩ The task kind in a branch is read in any case: lane-engine2 names
+/// its branches `eng/ENG-<n>`, and those landed worktrees were never pruned.
+#[test]
+fn an_uppercase_task_branch_is_read() {
+    let f = fixture();
+    f.add("upper", Some("eng/ENG-14"), true);
+    f.task("ENG-14", Some("accepted"));
+    f.add("mixcase", Some("Eng/eng-15-fix"), true);
+    f.task("ENG-15", Some("accepted"));
+    f.add("upmixed", Some("eng/ENG-16-TLS-17"), true);
+    f.task("ENG-16", Some("accepted"));
+    // sol r1: only ASCII folds; `ſ` (U+017F) is no `s`, so this is not TLS-1
+    // (accepted in the fixture).
+    f.add("longs", Some("tools/tl\u{17f}-1"), true);
+    let (code, text) = f.run(&[]);
+    assert_eq!(code, Some(0), "{text}");
+    for line in [
+        "remove  /upper (eng/ENG-14): ",
+        "remove  /mixcase (Eng/eng-15-fix): ",
+        "skip    /upmixed: no clear coord task id in branch eng/ENG-16-TLS-17",
+        "skip    /longs: no clear coord task id in branch tools/tl\u{17f}-1",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
+
 /// `--apply` removes the two finished worktrees (source, target/ and all) and
 /// no other; branches stay. The finished one holding notes (`ign`) keeps its
 /// worktree and notes and loses only its target/. `--allow-ignored` would

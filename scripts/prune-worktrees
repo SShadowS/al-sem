@@ -96,7 +96,9 @@ KNOWN_OUTPUT = tuple(d + "/" for d in BUILD_DIRS) + (
     "tests/goldens/semantic-edges/cdo-deanon-map.json",
 )
 KNOWN_OUTPUT_DIRS = ("__pycache__/", ".pytest_cache/")  # at any depth
-TASK_BRANCH = re.compile(r"^[^/]+/(tls|eng|grm|doc)((?:-\d+)+)(?=-|$)")
+# ⟨TLS-255⟩ Any ASCII case: lane-engine2's branches are `eng/ENG-<n>`. ASCII
+# only, or `ſ` would fold to `s` (`tools/tlſ-1` read as TLS-1; sol r1).
+TASK_BRANCH = re.compile(r"(?ai)^[^/]+/(tls|eng|grm|doc)((?:-\d+)+)(?=-|$)")
 TASK_TOKEN = re.compile(r"(?i)(?<![a-z])(tls|eng|grm|doc)[-_]?\d")
 # Read-only git calls never take an optional lock (a lane's `git add` must not race them).
 GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
