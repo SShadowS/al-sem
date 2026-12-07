@@ -1629,11 +1629,9 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
     // TLS-89: the guarded commands that are NOT only builds or tests (gates, CDO
     // runs): refused under an untimed hold too. Every other `guarded` entry is a
     // cargo build/test, ci-steps or check-goldens.
+    // `bash $G/gate.sh ...` (a script path with a variable the line does not
+    // give) is a command-line unknown: today's rule, a build here (Fable r1).
     let not_builds = [
-        // TLS-256: the script `$G/gate.sh` is a file the guard cannot find, which
-        // counts under another session's untimed hold too (Q1).
-        "bash $G/gate.sh && cd /w && E=\"env -u CDO_WS CARGO_BUILD_JOBS=6 timeout 1200\"; \
-         ($E cargo test -p al-sem --lib x; $E cargo test --test cli y) > log 2>&1",
         "scripts/cdo-gate --only harness",
         "target/cdo/aldump --program-call-graph-stats /work/src/cdo-baseline/Cloud",
         "alsem analyze \"$CDO_WS\"",
@@ -1877,48 +1875,31 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         guard_many(&s, "B", &from_files),
         guard_many(&s, "A", &from_files),
     );
-    for ((c, (code, text)), (a_code, a_text)) in from_files.iter().zip(from_b).zip(from_a) {
-        assert_eq!(
-            code,
-            Some(2),
-            "untimed, a file it cannot read (Q1): {c}: {text}"
-        );
+    for (k, ((c, (code, text)), (a_code, a_text))) in
+        from_files.iter().zip(from_b).zip(from_a).enumerate()
+    {
+        // The first three: a script path the LINE makes with a variable it does
+        // not give, a command-line unknown, keeps today's rule (Fable r1); the
+        // others: a missing file (Q1).
+        let want = if k < 3 { 0 } else { 2 };
+        assert_eq!(code, Some(want), "untimed: {c}: {text}");
         assert_eq!(a_code, Some(0), "the holder's own: {c}: {a_text}");
     }
+    // Fail closed (review r1, both): input it cannot read or no session id, under
+    // another's untimed hold: refused for what counts there, as for B.
     let (code, text) = s.guard_raw("not json");
-    assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains("(allowed)"), "{text}");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("internal error"), "{text}");
     let other_tool = r#"{"tool_name":"Read","session_id":"B","tool_input":{"file_path":"x"}}"#;
     assert_eq!(s.guard_raw(other_tool).0, Some(0));
-    let no_session = r#"{"tool_name":"Bash","tool_input":{"command":"cargo test"}}"#;
-    assert_eq!(s.guard_raw(no_session).0, Some(0), "it cannot tell: allow");
-    // A probe that fails (a `flock` that errors, first on PATH; not file
-    // permissions, which a privileged user ignores: review r2, sol) is no
-    // holder: allow (review r1, sol). Mutation: any probe failure read as
-    // held -> refused.
-    let broken = Slot::new();
-    std::fs::create_dir_all(broken.dir()).unwrap();
-    std::fs::write(broken.dir().join("lock"), "").unwrap();
-    let bin = broken.0.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("flock"), "#!/bin/sh\nexit 64\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(bin.join("flock"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let input = serde_json::json!({
-        "tool_name": "Bash",
-        "session_id": "B",
-        "tool_input": { "command": "cargo test" },
-    })
-    .to_string();
-    let (code, text) = broken.guard_raw_env(&input, &[("PATH", &path)]);
-    assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains("(allowed)"), "{text}");
+    let no_session = |c: &str| {
+        serde_json::json!({"tool_name": "Bash", "tool_input": {"command": c}}).to_string()
+    };
+    assert_eq!(s.guard_raw(&no_session("cargo test")).0, Some(0), "a build");
+    let (code, text) = s.guard_raw(&no_session("scripts/cdo-gate"));
+    assert_eq!(code, Some(2), "no session id is no holder: {text}");
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert_eq!(s.guard_raw("not json").0, Some(0), "free: allowed");
 
     // A's own BOUND hold (its land or cdo-gate): A's commands still pass, B's
     // do not (review r2: only another session's hold stops a session).
@@ -1968,6 +1949,53 @@ fn script_fixtures(t: &std::path::Path) {
         false,
     );
     write("say.py", "print('cargo build is not run here')\n", false);
+    // Review r1: real drivers' shapes. Harmless: a `#!`, a docstring with prose
+    // after "source" and "python3", a process start of git, cargo in a print.
+    write(
+        "drv.py",
+        "#!/usr/bin/env python3\n\"\"\"Count the rows of each source file; python3 is the type.\"\"\"\n\
+         import subprocess, sys\n# walk every node; system fields are skipped\n\
+         head = subprocess.run([\"git\", \"rev-parse\", \"HEAD\"], capture_output=True).stdout\n\
+         print(\"cargo build\", file=sys.stderr)\n",
+        false,
+    );
+    write("bd", "#!/bin/bash\ncargo build\n", true);
+    write(
+        "helper.py",
+        &format!("import subprocess\nsubprocess.run([\"{td}/bd\"], check=True)\n"),
+        false,
+    );
+    write(
+        "exe.py",
+        "import subprocess, sys\nsubprocess.run([sys.executable, \"b.py\"], check=True)\n",
+        false,
+    );
+    write(
+        "join.py",
+        "import os, subprocess\nROOT = os.environ[\"ROOT\"]\n\
+         subprocess.run([os.path.join(ROOT, \"scripts\", \"check-goldens\")], check=True)\n",
+        false,
+    );
+    write(
+        "args.py",
+        "import subprocess, sys\nsubprocess.run(sys.argv[1:], check=True)\n",
+        false,
+    );
+    write(
+        "args-cargo.py",
+        "import subprocess, sys\nCARGO = \"cargo\"\nsubprocess.run([sys.argv[1]], check=True)\n",
+        false,
+    );
+    write("pbin/drv", "#!/bin/bash\necho hi\n", true);
+    write("build-env", "cargo build\n", false);
+    write("ok.ps1", "echo hi\n", false);
+    // A NUL past the first 4 KiB, in a script name (it crashed os.stat: Fable r1).
+    write(
+        "nul.sh",
+        &format!("{}bash x\0y\n", "echo hi\n".repeat(600)),
+        false,
+    );
+    write("cd.sh", "cd d2\n", false);
     write(
         "cdo.sh",
         "alsem analyze /work/src/cdo-baseline/Cloud\n",
@@ -2025,7 +2053,9 @@ fn script_fixtures(t: &std::path::Path) {
 fn cdo_slot_guard_reads_scripts() {
     // Named, not `*`: a glob import hides the env-var consts from regen_atomic_writes' scan.
     use Does::{Build, Cdo, Nothing, Unknown};
-    let s = Slot::new();
+    // Under /tmp: the PATH= rows name its folder, which must not name the
+    // workspace or hold a word the guard reads (Fable r1).
+    let s = Slot::new_in(std::path::Path::new("/tmp"));
     let t = s.0.path().join("fx");
     script_fixtures(&t);
     let rows: &[(&str, Does)] = &[
@@ -2075,6 +2105,54 @@ fn cdo_slot_guard_reads_scripts() {
         ("PATH=@T@/fx:$PATH kraken coord status", Nothing),
         // A bare name found in the line's PATH= folder is read.
         ("PATH=@T@/fx:$PATH x", Build),
+        // Review r1: code counts at a process call's program argument only.
+        ("python3 drv.py", Nothing),
+        (
+            "python3 - <<'EOF'\nimport subprocess\n# read the source file list\nprint(subprocess.run([\"git\",\"log\",\"-1\"]))\nEOF",
+            Nothing,
+        ),
+        ("python3 helper.py", Build),
+        ("python3 exe.py", Build),
+        ("ROOT=/x python3 join.py", Build),
+        ("python3 args.py", Nothing),
+        ("python3 args-cargo.py", Unknown),
+        // D1's build runners, by name or path.
+        ("make test", Build),
+        ("/usr/bin/make -C x all", Build),
+        ("make -n all", Nothing),
+        ("just test", Build),
+        ("just --list", Nothing),
+        ("npm run build", Build),
+        ("yarn --cwd x test", Build),
+        ("pnpm install", Nothing),
+        // BASH_ENV runs before a bare PATH hit that is a shell script (sol r1).
+        (
+            "PATH=@T@/fx/pbin:$PATH BASH_ENV=@T@/fx/build-env drv",
+            Build,
+        ),
+        ("PATH=@T@/fx/pbin:$PATH drv", Nothing),
+        // A `cd` that may not run holds to its chain's end only (sol r1).
+        ("false && cd d1 && bash run.sh; bash run.sh", Unknown),
+        ("cd d1 && bash run.sh; bash w.sh", Nothing),
+        // A `cd` in an eval or a sourced file (Fable r1).
+        ("eval 'cd d2'; bash run.sh", Unknown),
+        ("source cd.sh; bash run.sh", Unknown),
+        // A write inside `bash -c` earlier on the line (Fable r1).
+        ("bash -c 'echo cargo build > new.sh'; bash new.sh", Unknown),
+        // A heredoc written then run on the same line: its body is read (Fable r1).
+        ("cat > hd.py <<'EOF'\nprint(1)\nEOF\npython3 hd.py", Nothing),
+        (
+            "cat > hd.py <<'EOF'\nimport subprocess\nsubprocess.run(['cargo', 'build'])\nEOF\npython3 hd.py",
+            Build,
+        ),
+        // A script path made with the line's own variable is read (Fable r1).
+        ("D=@T@/fx; bash $D/run.sh", Nothing),
+        ("D=@T@/fx; bash $D/build.sh", Build),
+        // pwsh reads the file it is given (Fable r1).
+        ("pwsh -File ok.ps1", Nothing),
+        ("pwsh -NoProfile build.sh", Build),
+        ("pwsh -Command 'cargo build'", Build),
+        ("bash nul.sh", Unknown),
     ];
     let cmds: Vec<&str> = rows.iter().map(|r| r.0).collect();
     let check = |state: &str, who: &str, refused: &dyn Fn(Does) -> bool| {
@@ -2158,6 +2236,18 @@ fn cdo_slot_guard_judges_the_command_run_wraps() {
         "another's timing: CDO queued, build and unknown refused"
     );
     assert_eq!(answer("A"), [Some(2); 3], "its own timing: a plain line");
+    // Review r1: a cargo build naming CDO is a build too (sol); a harmless python
+    // driver queued under `run --timed` passes (Fable: the card's case).
+    let (code, text) = s.guard(
+        "B",
+        "scripts/cdo-slot run lane smoke -- env CDO_WS=/work/src/cdo-baseline/Cloud cargo test --test cli",
+    );
+    assert_eq!(code, Some(2), "{text}");
+    let (code, text) = s.guard(
+        "B",
+        "scripts/cdo-slot run lane x --timed -- python3 @T@/fx/drv.py",
+    );
+    assert_eq!(code, Some(0), "{text}");
     timing.kill().unwrap();
     timing.wait().unwrap();
     assert!(s.wait_free());
@@ -2202,15 +2292,16 @@ fn cdo_slot_guard_deadline_and_refusal_log() {
         })
         .to_string()
     };
-    // 3 s: the probe must answer within it, even on a loaded host.
-    let fast = [("CDO_SLOT_GUARD_TEST_DEADLINE_S", "3")];
+    // 5 s: the probe must answer within it, even on a loaded host (Fable r1: 3 s
+    // was tight).
+    let fast = [("CDO_SLOT_GUARD_TEST_DEADLINE_S", "5")];
     std::fs::create_dir_all(s.dir()).unwrap(); // the log is written only into a slot folder
     let stall = |what: &'static str| [fast[0], ("CDO_SLOT_GUARD_TEST_STALL", what)];
-    let (code, text) = s.guard_raw_env(&input("B", "bash say.py"), &stall("parse:5"));
+    let (code, text) = s.guard_raw_env(&input("B", "bash say.py"), &stall("parse:9"));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("a retry is fine"), "{text}");
     // Free: no file is read, so a stalled read is never reached.
-    let (code, text) = s.guard_raw_env(&input("B", "python3 say.py"), &stall("read:5"));
+    let (code, text) = s.guard_raw_env(&input("B", "python3 say.py"), &stall("read:9"));
     assert_eq!(code, Some(0), "{text}");
     let (code, text) = s.run("A", &["acquire", "orchestrator", "landing x"], &[]);
     assert_eq!(code, Some(0), "{text}");
@@ -2219,9 +2310,15 @@ fn cdo_slot_guard_deadline_and_refusal_log() {
         Some(0),
         "precondition"
     );
-    let (code, text) = s.guard_raw_env(&input("B", "python3 say.py"), &stall("read:5"));
+    let (code, text) = s.guard_raw_env(&input("B", "python3 say.py"), &stall("read:9"));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("ran out of time"), "{text}");
+    // Inside `cdo-slot run --` the unread script stays queued (sol r1): allowed.
+    let (code, text) = s.guard_raw_env(
+        &input("B", "scripts/cdo-slot run lane smoke -- python3 say.py"),
+        &stall("read:9"),
+    );
+    assert_eq!(code, Some(0), "{text}");
     let (code, text) = s.guard_at("B", "bash cdo.sh", &t);
     assert_eq!(code, Some(2), "{text}");
     let log = std::fs::read_to_string(s.dir().join("guard-refusals.log")).unwrap();
@@ -2240,7 +2337,135 @@ fn cdo_slot_guard_deadline_and_refusal_log() {
         "{log}"
     );
     assert!(!log.contains("say.py") && !log.contains("cdo.sh"), "{log}");
+    // A FIFO with no reader in the log's place never blocks a refusal (sol r1).
+    let log = s.dir().join("guard-refusals.log");
+    std::fs::remove_file(&log).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&log)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let started = std::time::Instant::now();
+    let (code, text) = s.guard_at("B", "bash cdo.sh", &t);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+}
+
+/// ⟨TLS-256 review r1⟩ The guard fails closed. A probe that fails (a `flock` that
+/// errors, first on PATH; not file permissions, which a privileged user ignores)
+/// refuses a guarded command, under a real hold and with the slot free alike
+/// (the guard cannot tell it is free); a line with nothing guarded never asks.
+/// A bug while reading the line or a script is an unknown judged by the state;
+/// a crash before or after the probe refuses unless the slot is free or the
+/// session's own untimed hold.
+#[test]
+fn cdo_slot_guard_fails_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Slot::new();
+    let bin = s.0.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("flock"), "#!/bin/sh\nexit 64\n").unwrap();
+    std::fs::set_permissions(bin.join("flock"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let input = |who: &str, command: &str| {
+        serde_json::json!({
+            "tool_name": "Bash",
+            "session_id": who,
+            "tool_input": { "command": command },
+        })
+        .to_string()
+    };
+    let broken =
+        |who: &str, command: &str| s.guard_raw_env(&input(who, command), &[("PATH", &path)]);
+    let stall = |who: &str, command: &str, at: &str| {
+        s.guard_raw_env(&input(who, command), &[("CDO_SLOT_GUARD_TEST_STALL", at)])
+    };
+    // Free (a lock file, so the probe calls flock).
+    std::fs::create_dir_all(s.dir()).unwrap();
+    std::fs::write(s.dir().join("lock"), "").unwrap();
+    let (code, text) = broken("B", "cargo test");
+    assert_eq!(code, Some(2), "free, the probe failing: {text}");
+    assert!(text.contains("probe failed"), "{text}");
+    assert_eq!(
+        broken("B", "git status").0,
+        Some(0),
+        "nothing guarded: no probe"
+    );
+    assert_eq!(
+        stall("B", "cargo test", "parse:raise").0,
+        Some(0),
+        "free: {text}"
+    );
+    assert_eq!(stall("B", "cargo test", "input:raise").0, Some(0), "free");
+    // Another session's untimed hold.
+    let (code, text) = s.run("A", &["acquire", "orchestrator", "landing x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        s.guard("B", "cargo test").0,
+        Some(0),
+        "precondition: a build passes"
+    );
+    let (code, text) = broken("B", "cargo test");
+    assert_eq!(code, Some(2), "held, the probe failing: {text}");
+    let (code, text) = stall("B", "git status && cargo test", "parse:raise");
+    assert_eq!(code, Some(2), "held, a bug reading the line: {text}");
+    assert!(text.contains("failed reading this command"), "{text}");
+    let (code, text) = stall("B", "cargo test", "input:raise");
+    assert_eq!(code, Some(2), "held, a crash before the probe: {text}");
+    assert_eq!(
+        stall("A", "cargo test", "input:raise").0,
+        Some(0),
+        "its own hold"
+    );
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    // A timing: a bug after the probe answered.
+    let mut timing = sleeper();
+    let tpid = timing.id().to_string();
+    let (code, text) = s.run(
+        "A",
+        &[
+            "acquire",
+            "orchestrator",
+            "speed",
+            "--bind",
+            &tpid,
+            "--timed",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    // A harmless script: passes a timing unless the guard fails (discriminating).
+    let ok = s.0.path().join("ok.sh");
+    std::fs::write(&ok, "echo hi\n").unwrap();
+    let ok = format!("bash {}", ok.display());
+    for who in ["A", "B"] {
+        assert_eq!(s.guard(who, &ok).0, Some(0), "precondition, {who}");
+        let (code, text) = stall(who, &ok, "verdict:raise");
+        assert_eq!(
+            code,
+            Some(2),
+            "timed, {who}, a crash after the probe: {text}"
+        );
+        assert!(text.contains("internal error"), "{text}");
+        let (code, text) = stall(who, &ok, "read:raise");
+        assert_eq!(
+            code,
+            Some(2),
+            "timed, {who}, a bug reading a script: {text}"
+        );
+    }
+    timing.kill().unwrap();
+    timing.wait().unwrap();
+    assert!(s.wait_free());
 }
 
 /// A git repository at `root` with the guard and cdo-slot in it, plus `files`
@@ -2317,11 +2542,18 @@ fn cdo_slot_guard_repo_script_headers() {
     let s = Slot::new();
     let root = s.0.path().join("repo");
     let out = s.0.path().join("outside.sh");
-    std::fs::write(&out, "cargo build\n").unwrap();
+    // Harmless (sol r1): read as a file it passes a timing; judged as a
+    // header-less repo script it would be refused.
+    std::fs::write(&out, "echo hi\n").unwrap();
     let guard = guard_repo(
         &root,
         &[
             ("scripts/bare", "#!/bin/bash\necho hi\n", true),
+            (
+                "scripts/w",
+                "#!/bin/bash\n# cdo-slot-guard: build info-any=--dry-run values=-o wrapper\ncargo build\n",
+                true,
+            ),
             (
                 "scripts/b",
                 "#!/bin/bash\n# cdo-slot-guard: build\nmake\n",
@@ -2388,7 +2620,12 @@ fn cdo_slot_guard_repo_script_headers() {
         ("scripts/two", 2),
         ("scripts/bad", 2),
         ("scripts/late", 2),
-        ("scripts/out", 2),
+        ("scripts/out", 0),
+        // values= (sol r1, Fable r1): an option's value is no info argument and
+        // no start of the wrapped command.
+        ("scripts/w -o out.json --dry-run alsem x", 0),
+        ("scripts/w -o --dry-run x", 2),
+        ("scripts/w git --dry-run", 2),
     ] {
         let (code, text) = ask(command);
         assert_eq!(code, Some(want), "{command}: {text}");
@@ -2424,12 +2661,24 @@ fn cdo_slot_guard_repo_script_headers() {
             ),
             (
                 "scripts/reason",
-                "#!/bin/bash\n# cdo-slot-guard: none reason=prints cargo's help only\ncargo --help\n",
+                "#!/bin/bash\n# cdo-slot-guard: none skip=build reason=prints cargo's help only\ncargo --help\n",
+                true,
+            ),
+            (
+                // skip= excuses only what it names (Fable r1): the script it runs still counts.
+                "scripts/skipped",
+                "#!/bin/bash\n# cdo-slot-guard: none skip=build reason=prints cargo's help only\ncargo --help\nbash scripts/builder\n",
                 true,
             ),
             (
                 "scripts/calls",
                 "#!/bin/bash\n# cdo-slot-guard: none\nbash scripts/builder\n",
+                true,
+            ),
+            (
+                // A bare operand of a runner (sol r1).
+                "scripts/calls-bare",
+                "#!/bin/bash\n# cdo-slot-guard: none\ncd scripts && bash -e builder\n",
                 true,
             ),
             (
@@ -2452,15 +2701,17 @@ fn cdo_slot_guard_repo_script_headers() {
     let (code, text) = check_headers(&guard, &words);
     assert_eq!(code, Some(1), "{text}");
     let problems: Vec<&str> = text.lines().collect();
-    assert_eq!(problems.len(), 3, "{text}");
+    assert_eq!(problems.len(), 5, "{text}");
     assert!(
         text.contains("scripts/uses-cargo: its text names cargo"),
         "{text}"
     );
-    assert!(
-        text.contains("scripts/calls: its text names scripts/builder"),
-        "{text}"
-    );
+    for f in ["calls", "calls-bare", "skipped"] {
+        assert!(
+            text.contains(&format!("scripts/{f}: its text names scripts/builder")),
+            "{f}: {text}"
+        );
+    }
     assert!(
         text.contains("scripts/dyn: it runs a repo script named by a variable"),
         "{text}"

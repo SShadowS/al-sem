@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cdo-slot-guard: none reason=reads the gate scripts' text; runs only git ls-files
+# cdo-slot-guard: none skip=build,cdo,scripts reason=reads the gate scripts' text; runs only git ls-files
 """scripts/gate-inert: no gate reads CHANGELOG.md or prose under docs/.
 
     gate-inert   scan (exit 0 clean, 1 with the lines that name such a path)

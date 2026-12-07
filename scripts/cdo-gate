@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: build cdo info-any=-h,--help,--dry-run,--layout,--product-paths,--speed-skip info-prefix=--summary=
+# cdo-slot-guard: build cdo info-any=-h,--help,--dry-run,--layout,--product-paths,--speed-skip info-prefix=--summary= values=--only
 # scripts/cdo-gate — Task T0.2: the CDO ratchet's ENFORCE-gated release runner.
 #
 # Runs the north-star CDO-gated test suite against a real Business Central

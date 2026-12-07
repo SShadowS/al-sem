@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cdo-slot-guard: none reason=reads the scripts' text to check their environment variables; runs none of them
+# cdo-slot-guard: none skip=build,cdo,scripts reason=reads the scripts' text to check their environment variables; runs none of them
 """scripts/gate-env: every environment variable a script reads is classified (TLS-141).
 
     gate-env               check scripts/ (exit 0 clean, 1 with the unclassified names)

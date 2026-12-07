@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cdo-slot-guard: build cdo info-any=-h,--help
+# cdo-slot-guard: build cdo info-any=-h,--help values=--warm,--base,--head,--base-exe,--head-exe,--rounds,--max-rounds,--out,--warm-samples
 """scripts/cdo-speed: the CDO speed and memory gate (docs/engine-limits.md L14).
 
 Usage:

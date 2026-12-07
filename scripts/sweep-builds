@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: none reason=runs only `cargo sweep`, which builds nothing
+# cdo-slot-guard: none skip=build reason=runs only `cargo sweep`, which builds nothing
 # Delete stale Rust build output: the main checkout's target/ and every
 # al-sem-issue-* worktree beside it. Run it after an issue is finished, before a
 # release, and whenever `df -h` shows U: getting full.

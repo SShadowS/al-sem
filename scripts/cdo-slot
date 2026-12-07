@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: none reason=judged in the guard's own code (its `run` reads the command it wraps), never by this header
+# cdo-slot-guard: none skip=build reason=judged in the guard's own code (its `run` reads the command it wraps), never by this header
 # scripts/cdo-slot — the one CDO slot of this tentacle: who may run CDO-heavy or
 # timed work (a landing, cdo-gate, a CDO measurement) right now.
 #
