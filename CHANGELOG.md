@@ -376,6 +376,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run, where master warned only by accident ("unknown code behind ..."); master missed the
   workspace form outright. `Session.LogMessage`, the other non-table capability the probes
   measured, opens no write transaction (Wtx07, Run08) and stays out.
+- **A Media import is a write to the Tenant Media table.** `ImportStream` and `ImportFile` on a
+  `Media` or `MediaSet` value (`member_catalog::builtin_imports_media`, the catalog's own
+  members) add an `Insert` on Tenant Media (2000000184) at the call site
+  (`program_calls::media_import_operation`, id `{call site}/media`), as the link family writes
+  Record Link (ENG-479). Every reader of record operations sees it: d50 and the trap search (a
+  run after it may meet a pending write), and the other write readers alike (d1 in a loop,
+  required permissions). Measured on BC 28.4 (`tests/bc-probes/eng232-p1`: `Media.ImportStream`
+  opens a write transaction, Wtx08, and a checked run after it fails, Run12; the same Blob work
+  without the import opens none, Wtx09). `ImportFile` and the `MediaSet` imports write the same
+  table and were not measured on their own. Why: a dependency import before a checked run gave
+  a clean run (master warned only by accident); master missed the workspace form outright.
+- **The trap search reads an operation minted on a call site at that call site** (a write on a
+  call's result, ENG-479's `GetRow().AddLink(..)`, and a Media import): before, such a write
+  never sat before the run in the routine's own walk, so `prove throws-error` gave
+  `CallResultAddLinkThenRun` no `escapes-if-write-pending` verdict where d50 had a finding.
 - **`explain` and `digest` on CDO**, for `CDO Issue Document::IssueReminder` and
   `CDO E-Mail Handler::RunReportID` (traced with `explain --detail` on the three owning
   routines), three try calls:
@@ -405,7 +420,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with the workspace twin), and `a_workspace_wrapper_over_a_dropped_edge_keeps_its_pending_write`
     (sol's wrapper input: red with the dependency-only guard), and
     `an_isolated_storage_write_is_a_pending_write` (dependency and workspace forms, with
-    `Session.LogMessage` as the clean control).
+    `Session.LogMessage` as the clean control), and `a_media_import_is_a_pending_write`
+    (dependency and workspace forms, `Media` and `MediaSet`, with `HasValue` as the control);
+    `cli_eng479_record_builtin_writes::the_trap_search_sees_the_link_write` gains
+    `CallResultAddLinkThenRun`; `member_catalog::tests::the_media_importers_are_catalog_members`.
   - `pending_writes::tests` (stated by hand):
     `the_reach_follows_every_dependency_edge_that_makes_a_site_sited` (a maybe-method edge,
     which has no cone edge, is followed), `of_collects_a_dependency_target_with_no_row`,

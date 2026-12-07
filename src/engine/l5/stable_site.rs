@@ -35,7 +35,9 @@ use al_syntax::IdentifierFoldExt;
 use crate::program::body::features::{PCallSite, PCallee};
 use crate::program::model::holder_key::canonical;
 use crate::program::model::recref_alias::HolderScope;
-use crate::program::model::workspace::{CALL_RESULT_OP_SUFFIX, FIELD_REF_OP_SUFFIX, ModelRoutine};
+use crate::program::model::workspace::{
+    CALL_RESULT_OP_SUFFIX, FIELD_REF_OP_SUFFIX, MEDIA_IMPORT_OP_SUFFIX, ModelRoutine,
+};
 
 /// The dataset tail a report or XmlPort run mints on its call site (`program_calls`' `DATASET_OP`).
 const DATASET_TAIL: &str = "dataset";
@@ -313,6 +315,7 @@ pub fn site_keys(id: &str, rows: &[&ModelRoutine]) -> SiteKeys {
                 datasets.entry(cs).or_default().push((n, rest, class));
             } else if format!("/{tail}") == CALL_RESULT_OP_SUFFIX
                 || format!("/{tail}") == FIELD_REF_OP_SUFFIX
+                || format!("/{tail}") == MEDIA_IMPORT_OP_SUFFIX
             {
                 tails.push((rest.to_string(), format!("{cs_key}/{tail}")));
             }

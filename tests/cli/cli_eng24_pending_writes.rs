@@ -909,6 +909,27 @@ codeunit 70980 "E464 Dep"
     begin
         IsolatedStorage.Set('k', 'v', DataScope::Module);
     end;
+
+    procedure ImportPic()
+    var
+        R: Record "E464 DepPics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'x');
+    end;
+}
+
+table 70985 "E464 DepPics"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+        field(2; Pic; Media) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
 }
 
 table 70983 "E464 DepT"
@@ -1086,6 +1107,73 @@ codeunit 50981 "E464 Ops"
         Session.LogMessage('E464', 'm', Verbosity::Normal, DataClassification::SystemMetadata, TelemetryScope::ExtensionPublisher, 'k', 'v');
         if Codeunit.Run(Codeunit::"E464 Worker") then;
     end;
+
+    // A Media import in dependency code, then a checked run.
+    procedure ViaDepMedia()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.ImportPic();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // The workspace forms: each Media / MediaSet import right before the run.
+    procedure WsMediaImport()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'x');
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WsMediaImportFile()
+    var
+        R: Record "E464 Pics";
+    begin
+        R.Pic.ImportFile('f.png', 'x');
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WsMediaSetImport()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pics.ImportStream(IS, 'x');
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WsMediaSetImportFile()
+    var
+        R: Record "E464 Pics";
+    begin
+        R.Pics.ImportFile('f.png', 'x');
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // The control: reading a Media value opens no write transaction.
+    procedure WsMediaHasValue()
+    var
+        R: Record "E464 Pics";
+    begin
+        if R.Pic.HasValue() then;
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+
+table 50985 "E464 Pics"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+        field(2; Pic; Media) { }
+        field(3; Pics; MediaSet) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
 }
 
 table 50983 "E464 T2"
@@ -1166,7 +1254,7 @@ fn e464_workspace() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
     let symbols = format!(
-        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}}]}}],"Tables":[{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
@@ -1357,6 +1445,35 @@ fn an_isolated_storage_write_is_a_pending_write() {
     }
     assert!(cause(&fs, "WsLogMessage").is_none(), "{fs:?}");
     assert!(!e464_run_may_meet_a_write(&t, "WsLogMessage"));
+}
+
+/// ENG-464 (sol review10): a `Media` / `MediaSet` import inserts into the Tenant Media table
+/// (2000000184), so it leaves a write pending (measured on BC 28.4, `tests/bc-probes/eng232-p1`
+/// Wtx08 / Run12: the checked run after `Media.ImportStream` fails), for d50 and the trap search
+/// alike, from dependency code (`ViaDepMedia`) and workspace code (`ImportStream` and `ImportFile`
+/// on a Media and a MediaSet field). Before: master (36f9dfe7e) said nothing for the workspace
+/// forms and flagged `ViaDepMedia` only as "unknown code behind D.ImportPic"; this change before
+/// the fix said nothing for all five. The control `WsMediaHasValue` stays clean.
+/// Breaks: `builtin_imports_media` returns false -> `ViaDepMedia` has no finding; insert the
+/// operation's own id in the trap search's write sites (not its call site's) -> `WsMediaImport`'s
+/// trap row fails.
+#[test]
+fn a_media_import_is_a_pending_write() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    for r in [
+        "ViaDepMedia",
+        "WsMediaImport",
+        "WsMediaImportFile",
+        "WsMediaSetImport",
+        "WsMediaSetImportFile",
+    ] {
+        let d = cause(&fs, r).unwrap_or_else(|| panic!("{r}: no finding in {fs:?}"));
+        assert!(d.contains("/table/2000000184)"), "{r}: {d}");
+        assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    }
+    assert!(cause(&fs, "WsMediaHasValue").is_none(), "{fs:?}");
+    assert!(!e464_run_may_meet_a_write(&t, "WsMediaHasValue"));
 }
 
 /// ENG-464 (sol review6): a WORKSPACE wrapper. `ViaWsWrapper` calls `WrapHelper`, whose

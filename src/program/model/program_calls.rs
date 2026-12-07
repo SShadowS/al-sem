@@ -357,6 +357,50 @@ fn open_record_edge(
     e
 }
 
+/// ENG-464 (sol review10): the Tenant Media insert a `Media` / `MediaSet` import at
+/// call site `cs` performs (`member_catalog::builtin_imports_media`), anchored at the
+/// site (id `{call site}/media`). Measured on BC 28.4 (`tests/bc-probes/eng232-p1`,
+/// RESULTS.tsv Wtx08, Run12): the import opens a write transaction, so a checked
+/// `Codeunit.Run` after it fails. The row is the system table's, whatever the record
+/// (as the Record Link writes, ENG-479), so it is known not temporary.
+fn media_import_operation(cs: &PCallSite) -> ModelRecordOperation {
+    ModelRecordOperation {
+        id: format!(
+            "{}{}",
+            cs.id,
+            crate::program::model::workspace::MEDIA_IMPORT_OP_SUFFIX
+        ),
+        op: "Insert".to_string(),
+        record_variable_name: match &cs.callee {
+            PCallee::Member { receiver, .. } => receiver.clone(),
+            _ => String::new(),
+        },
+        record_variable_id: None,
+        table_id: Some(crate::engine::ids::encode_table_id(
+            crate::program::model::platform_natives::SYSTEM_APP,
+            crate::record_ops::TENANT_MEDIA_TABLE_NUMBER,
+        )),
+        temp_state: crate::program::model::workspace::OpTemp::new(Some(
+            crate::program::body::scope::ts_known(false),
+        )),
+        field_arguments: None,
+        source_anchor: cs.source_anchor.clone(),
+        loop_stack: cs.loop_stack.clone(),
+        field_argument_infos: None,
+        in_until_condition: false,
+        in_statement_position: cs.in_statement_position,
+        run_trigger: None,
+        modify_all_field: None,
+        transfer_fields_source: None,
+        receiver_is_record_ref: false,
+        flow_field_reads: Vec::new(),
+        dataset_reason: Some(format!(
+            "{} imports into table \"Tenant Media\"",
+            cs.callee_text
+        )),
+    }
+}
+
 /// The call site whose object run performs the dataset operation `op_id`;
 /// `None` for any other record operation.
 #[must_use]
@@ -1890,6 +1934,16 @@ fn convert<'a>(
                 })
             }) {
                 dataset_ops.write_txn_query_sites.push((ri, ci));
+            }
+            // ENG-464 (sol review10): a Media / MediaSet import, as the
+            // resolver bound it, inserts into the Tenant Media table.
+            if program_edge.is_some_and(|ce| {
+                ce.edge.routes.iter().any(|r| {
+                    matches!(&r.target, RouteTarget::Builtin(b)
+                        if crate::program::resolve::member_catalog::builtin_imports_media(b))
+                })
+            }) {
+                dataset_ops.ops.push((ri, vec![media_import_operation(cs)]));
             }
             // ENG-10 (measured on BC 28 on premises): any use of a try
             // function's value makes the call a try call for the write

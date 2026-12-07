@@ -588,6 +588,20 @@ pub fn member_builtin_id(kind: MemberCatalogKind<'_>, method_lc: &str) -> Option
     Some(BuiltinId(format!("{prefix}::{method_lc}")))
 }
 
+/// ENG-464 (sol review10): whether builtin `b` is a `Media` / `MediaSet` member
+/// ([`MEDIA`], one catalog kind) that imports into the Tenant Media table, a
+/// database write that is not the record's. Measured on BC 28.4
+/// (`tests/bc-probes/eng232-p1`, RESULTS.tsv): `Media.ImportStream` on a record
+/// not inserted opens a write transaction (Wtx08; the same Blob work without
+/// the import opens none, Wtx09) and a checked `Codeunit.Run` after it fails
+/// (Run12). `ImportFile` and the `MediaSet` imports write the same table (not
+/// measured on their own). `MediaSet.Insert` / `Remove` change the Tenant Media
+/// Set, another table, and are not counted here.
+pub fn builtin_imports_media(b: &BuiltinId) -> bool {
+    b.0.strip_prefix("Media::")
+        .is_some_and(|m| matches!(m, "importstream" | "importfile"))
+}
+
 // ---------------------------------------------------------------------------
 // T0.3: entry-dispatching builtin catalog members (diagnostic-only)
 // ---------------------------------------------------------------------------
@@ -987,6 +1001,23 @@ mod tests {
             extra.is_empty(),
             "engine::record_state rows that are not in the catalog: {extra:?}"
         );
+    }
+
+    /// ENG-464: the Media importers are catalog members, under the id the
+    /// resolver gives them.
+    #[test]
+    fn the_media_importers_are_catalog_members() {
+        for m in ["importstream", "importfile"] {
+            let id = member_builtin_id(MemberCatalogKind::Framework(&FrameworkKind::Media), m)
+                .unwrap_or_else(|| panic!("Media::{m} is no catalog member"));
+            assert!(builtin_imports_media(&id), "{id:?}");
+        }
+        let read = member_builtin_id(
+            MemberCatalogKind::Framework(&FrameworkKind::Media),
+            "hasvalue",
+        )
+        .unwrap();
+        assert!(!builtin_imports_media(&read));
     }
 
     #[test]

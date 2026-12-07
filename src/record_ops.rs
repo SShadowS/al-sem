@@ -203,6 +203,10 @@ pub fn record_op_type(method_lc: &str) -> Option<&'static str> {
 /// writes.
 pub const RECORD_LINK_TABLE_NUMBER: i64 = 2_000_000_068;
 
+/// The Tenant Media system table (2000000184): where a Media / MediaSet import
+/// writes (ENG-464, `member_catalog::builtin_imports_media`).
+pub const TENANT_MEDIA_TABLE_NUMBER: i64 = 2_000_000_184;
+
 /// ENG-479: a record operation (as [`record_op_type`] spells it) that writes the
 /// Record Link table instead of the receiver's own table.
 pub fn writes_record_link(op: &str) -> bool {
