@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-256: the CDO slot guard reads the scripts a command runs)
+
+- **`scripts/profile` passed the guard during a timing.** The guard judged a script by
+  its name, from fixed lists, and `profile` (which builds and then runs alsem or aldump)
+  was on none of them; neither was any scratch script (`bash /tmp/x.sh` that runs
+  `cargo build`). Now the guard reads the scripts a command runs. A repo script is
+  judged by a `# cdo-slot-guard:` header in its first lines (`build`, `cdo`, `none`, the
+  arguments that only print, `wrapper` when its arguments name the command it runs, and
+  a `reason=`); every file in `scripts/` has one, and `cdo-slot-guard --check-headers`
+  checks that each header covers what the script's text runs, through the scripts it
+  calls. Any other script is read as text, up to 4 files deep and 512 KiB each (both
+  measured: the slowest repo script reads in 0.77 s; the design's 1 MiB could pass the
+  10 s deadline). A script the guard cannot read (missing, a directory, too big, a path
+  it cannot resolve, an unknown `#!`, written earlier on the same line, after a `cd` it
+  cannot follow) is "unknown": refused under a timing and under another session's
+  untimed hold, never with the slot free or under the session's own hold.
+- **The docs said a timing holder's own CDO runs pass.** The hook's docstring and
+  CLAUDE.md said only ANOTHER session's CDO runs are refused under any hold, so a
+  timing's own holder could start one beside its own timing. Under a timing, every
+  session's builds, CDO runs and unknown commands are refused, the holder's own
+  included; the docstring and CLAUDE.md now say so. `cdo-slot run -- <cmd>` under
+  another session's hold is judged on what the slot does with it: it queues, so only a
+  build or an unknown under a timing is refused.
+- The guard decides within one 10 s deadline (the probe gets what is left). Out of time
+  before the slot's state is known it refuses and says a retry is fine; after, the
+  rest counts as unknown. It writes one line per refusal (time, state, kind, reason
+  code, never the command) to `$CDO_SLOT_DIR/guard-refusals.log`.
+
 ### Added (ENG-187 step 1: today's d11/d21 verdicts pinned, tests only)
 
 - **`tests/gap/gap_eng187_pin_today.rs`**: one object per row of the d11/d21 cluster design's per-shape

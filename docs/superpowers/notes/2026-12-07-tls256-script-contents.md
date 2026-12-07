@@ -84,7 +84,8 @@ at a process call; a function or branch that may not run is read as if it ran
 (over-approximate, stated). A command word the guard cannot resolve inside a file is
 `unknown` (Q1). Recursion: the command line is depth 0, a file it runs 1, up to 4; a
 cycle is stopped by the active stack; a file is memoized by (device, inode, mode, cwd)
-(S P1-3). Unreadable, missing, a directory, past depth 4, over 1 MiB: `unknown`. The
+(S P1-3). Unreadable, missing, a directory, past depth 4, over 1 MiB (512 KiB as built,
+measured below): `unknown`. The
 limits are confirmed by measurement on the repo scripts and the scratch drivers in
 `/work/.al-sem` once built (S P2-4).
 
@@ -143,6 +144,51 @@ native binary's behaviour (judged by name); a system tool's script on PATH outsi
 D3 roots. The run-time checks (TLS-98's cargo wrapper, build-entry) are the layer that
 does not depend on command text; TLS-258 measures and extends them for the shapes the
 guard cannot see.
+
+## As built (2026-12-07): order, limits, log
+
+**main() order.** One 10 s deadline (`signal.setitimer`) from the hook's start. The
+line is parsed alone; a file to read is a `file` hazard (a reader not yet run). No
+hazard: exit 0, no probe. Else `cdo-slot probe`, its timeout what is left of the
+deadline (no probe starts after it). Free or own untimed: exit 0, no file read. Else
+the files are read and the matrix applied once. The deadline before the probe's
+answer: refused, "a retry is fine: the slot may be free". After it: an `unknown`
+("ran out of time", counted as from a file) joins the hazards for the known state.
+A probe that fails (not the deadline) still allows, as before.
+
+**Refusal log.** One line per refusal in `$CDO_SLOT_DIR/guard-refusals.log` (default
+`/work/.al-sem/cdo-slot/guard-refusals.log`): UTC time, `state=timed|held|undecided`,
+`hazard=`, `reason=` (a short kind such as `missing`, `written-earlier`, `cd`,
+`header`) and `in-run` when inside `cdo-slot run --`. Never the command text. Not
+written when the folder does not exist.
+
+**Limits, measured** (server1, master 24a0f4067 plus this branch; every repo script's
+text read as a scratch file would be, `repo_script` forced off; 400 `.sh`/`.py` files
+under `/work/.al-sem`):
+- The first parse fix (names_cdo once per text) was not enough: `land`, `cdo-slot` and
+  `cdo-gate` each still passed 20 s. Two more causes, fixed: every command was re-read
+  once per value of every variable in the file (now only the variables it expands), and
+  the CDO-check text was copied whole per value combination and into each of a script's
+  121 command substitutions (now only the parts holding a variable are substituted, and
+  a nested text carries the outer text's yes/no, which names_cdo makes equal).
+- After: the slowest repo script reads in 0.77 s (`land`, 71 KB, ~11 us/B); the
+  largest, `cdo-speed` (164 KB), in 0.15 s; the slowest scratch driver in 0.23 s (the
+  largest is 75 KB).
+- **Size: 512 KiB, not D4's 1 MiB.** At the slowest rate measured 1 MiB is ~11 s, past
+  the 10 s deadline; 512 KiB is ~5.6 s. Over it: `unknown` ("too big").
+- **Depth: 4, as D4.** Real call chains of the 400 drivers reached depth 1 (237 files),
+  2 (150), 3 (12) and 4 (1).
+
+**Read as built, stated:** cargo, aldump and alsem are judged by name and never read
+(so `target/cdo/aldump` missing in a worktree is not `unknown`). In python, perl,
+ruby, node and php files a command counts only where the code starts a process (D4);
+their words are no command names, so "a command word the guard cannot resolve" is
+`unknown` in shell files only. For perl, ruby, node and php the script operand is the
+first word after their options (each one's code and value options listed); with a
+script named, their stdin is data. The header check skips whole-line `#` comments (a
+`reason=` would switch the check off for the whole file). A `wrapper` script's
+command starts after `--`, else at its first word that is no option and no value of
+a one-letter option.
 
 ## Carded separately
 
