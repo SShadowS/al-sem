@@ -236,6 +236,18 @@ fn isolated_storage_op(method_lc: &str) -> Option<&'static str> {
     }
 }
 
+/// The capability op of call site `cs` when it is a platform `IsolatedStorage`
+/// call (the `isolated-storage` facts; the trap search reads it too, ENG-464).
+pub(crate) fn isolated_storage_site_op(cs: &PCallSite) -> Option<&'static str> {
+    let PCallee::Member { receiver, method } = &cs.callee else {
+        return None;
+    };
+    if receiver.fold_identifier() != "isolatedstorage" || cs.platform_declared() {
+        return None;
+    }
+    isolated_storage_op(&method.fold_identifier())
+}
+
 /// Parse a DataScope enum text → `StorageExtra.scope` (al-sem `parseDataScope`).
 fn parse_data_scope(text: &str) -> String {
     let lower = text.fold_identifier();
@@ -932,13 +944,7 @@ pub(crate) fn direct_facts_for_routine(
 
     // ── isolated-storage family (al-sem isolated-storage.ts) ───────────────
     for cs in &call_sites {
-        let PCallee::Member { receiver, method } = &cs.callee else {
-            continue;
-        };
-        if receiver.fold_identifier() != "isolatedstorage" || cs.platform_declared() {
-            continue;
-        }
-        let Some(op) = isolated_storage_op(&method.fold_identifier()) else {
+        let Some(op) = isolated_storage_site_op(cs) else {
             continue;
         };
         let key_source = match cs.argument_infos.first() {

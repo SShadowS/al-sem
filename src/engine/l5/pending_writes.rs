@@ -465,7 +465,7 @@ pub(crate) struct Pending {
     pub events: BTreeSet<String>,
     /// ENG-24: what may leave a write pending without a physical table to
     /// name, as labels a finding can show: [`PENDING_LOCK`],
-    /// [`PENDING_UNRESOLVED_WRITE`].
+    /// [`PENDING_UNRESOLVED_WRITE`], [`PENDING_STORE_WRITE`].
     pub other: BTreeSet<String>,
 }
 
@@ -473,6 +473,9 @@ pub(crate) struct Pending {
 pub(crate) const PENDING_LOCK: &str = "a LockTable";
 /// ENG-24: a write whose table does not resolve (a RecordRef's, typically).
 pub(crate) const PENDING_UNRESOLVED_WRITE: &str = "a write to a table that does not resolve";
+/// ENG-464 (sol review10): an IsolatedStorage write
+/// ([`crate::engine::l4::cone_derived::store_op_may_leave_write_pending`]).
+pub(crate) const PENDING_STORE_WRITE: &str = "an IsolatedStorage write";
 
 /// ENG-266: whether routine `id`'s cone holds a routine marked binding-undecided
 /// (its coverage carries the reason, folded up from the marked routine).
@@ -571,10 +574,13 @@ struct Effects<'a> {
 
 /// ENG-24: the [`Pending::other`] labels a cone's presence bits stand for.
 fn cone_other(flags: u8) -> impl Iterator<Item = &'static str> {
-    use crate::engine::l4::cone_derived::{MAY_PENDING_LOCK, MAY_PENDING_UNRESOLVED_WRITE};
+    use crate::engine::l4::cone_derived::{
+        MAY_PENDING_LOCK, MAY_PENDING_STORE_WRITE, MAY_PENDING_UNRESOLVED_WRITE,
+    };
     [
         (MAY_PENDING_LOCK, PENDING_LOCK),
         (MAY_PENDING_UNRESOLVED_WRITE, PENDING_UNRESOLVED_WRITE),
+        (MAY_PENDING_STORE_WRITE, PENDING_STORE_WRITE),
     ]
     .into_iter()
     .filter(move |(bit, _)| flags & bit != 0)
@@ -583,6 +589,10 @@ fn cone_other(flags: u8) -> impl Iterator<Item = &'static str> {
 
 /// ENG-24: the [`Pending::other`] label of one direct fact, by the shared rule.
 fn fact_other(f: &crate::engine::l4::capability_cone::CapabilityFact) -> Option<&'static str> {
+    if f.resource_kind == "isolated-storage" {
+        return crate::engine::l4::cone_derived::store_op_may_leave_write_pending(f.op)
+            .then_some(PENDING_STORE_WRITE);
+    }
     if f.resource_kind != "table" || !op_may_leave_write_pending(f.op, fact_is_known_temp(f)) {
         return None;
     }

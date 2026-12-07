@@ -3916,6 +3916,16 @@ impl<'a> LiteralReach<'a> {
                         write_sites.insert(op.id.as_str());
                         seeds.insert(id);
                     }
+                    // ENG-464 (sol review10): an IsolatedStorage write too
+                    // (`cone_derived::store_op_may_leave_write_pending`, measured).
+                    for c in row.call_sites.iter().filter(|c| {
+                        crate::engine::l4::capability_cone::isolated_storage_site_op(c).is_some_and(
+                            crate::engine::l4::cone_derived::store_op_may_leave_write_pending,
+                        )
+                    }) {
+                        write_sites.insert(c.id.as_str());
+                        seeds.insert(id);
+                    }
                 }
             }
             let mut rev: HashMap<&'a str, Vec<(&'a str, u32)>> = HashMap::new();

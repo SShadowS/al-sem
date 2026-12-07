@@ -134,6 +134,9 @@ pub const MAY_PENDING_LOCK: u8 = 1 << 5;
 /// ENG-24: a reachable write, not known temporary, whose table does not
 /// resolve ([`op_may_leave_write_pending`]).
 pub const MAY_PENDING_UNRESOLVED_WRITE: u8 = 1 << 6;
+/// ENG-464 (sol review10): a reachable IsolatedStorage write
+/// ([`store_op_may_leave_write_pending`]).
+pub const MAY_PENDING_STORE_WRITE: u8 = 1 << 7;
 
 /// `op == "insert"`.
 pub const OP_INSERT: u8 = 1 << 0;
@@ -160,6 +163,18 @@ pub fn op_may_leave_write_pending(op: &str, known_temp: bool) -> bool {
         "lock" => true,
         _ => false,
     }
+}
+
+/// ENG-464 (sol review10): the pending-write rule for an `isolated-storage`
+/// operation (`capability_cone::isolated_storage_op`'s family), read by the
+/// same three readers. Measured on BC 28.4 (`tests/bc-probes/eng232-p1`,
+/// RESULTS.tsv): `IsolatedStorage.Set` opens a write transaction (Wtx06) and a
+/// checked `Codeunit.Run` after it fails (Run07); `Delete` writes the same
+/// store (not measured on its own). A read opens none. Of the other non-table
+/// capabilities the probes measured, `Session.LogMessage` opens none (Wtx07,
+/// Run08), so telemetry stays out.
+pub fn store_op_may_leave_write_pending(op: &str) -> bool {
+    matches!(op, "store-write" | "store-delete")
 }
 
 pub fn write_op_bit(op: &str) -> Option<u8> {
@@ -1117,6 +1132,11 @@ impl Scratch {
                     && f.resource_id.as_deref() != Some(super::capability_cone::RUN_COMMIT)
                 {
                     self.flags |= MAY_COMMIT;
+                }
+            }
+            "isolated-storage" => {
+                if store_op_may_leave_write_pending(f.op) {
+                    self.flags |= MAY_PENDING_STORE_WRITE;
                 }
             }
             "event" => {

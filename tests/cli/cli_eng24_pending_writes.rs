@@ -904,6 +904,11 @@ codeunit 70980 "E464 Dep"
         RR.GetTable(T);
         if T.Get(RR) then;
     end;
+
+    procedure SaveStore()
+    begin
+        IsolatedStorage.Set('k', 'v', DataScope::Module);
+    end;
 }
 
 table 70983 "E464 DepT"
@@ -1052,6 +1057,35 @@ codeunit 50981 "E464 Ops"
         RR.GetTable(T);
         if T.Get(RR) then;
     end;
+
+    // sol review10: an IsolatedStorage write in dependency code, then a checked run.
+    procedure ViaDepStore()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.SaveStore();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // The workspace forms: an IsolatedStorage write or delete right before the run.
+    procedure WsStore()
+    begin
+        IsolatedStorage.Set('k', 'v', DataScope::Module);
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WsStoreDelete()
+    begin
+        IsolatedStorage.Delete('k', DataScope::Module);
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // The control: `Session.LogMessage` opens no write transaction (measured).
+    procedure WsLogMessage()
+    begin
+        Session.LogMessage('E464', 'm', Verbosity::Normal, DataClassification::SystemMetadata, TelemetryScope::ExtensionPublisher, 'k', 'v');
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
 }
 
 table 50983 "E464 T2"
@@ -1132,7 +1166,7 @@ fn e464_workspace() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
     let symbols = format!(
-        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}}]}}],"Tables":[{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}}]}}],"Tables":[{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
@@ -1301,6 +1335,28 @@ fn a_dependency_call_the_typed_cone_drops_is_unknown_code() {
         "{ws}"
     );
     assert!(e464_run_may_meet_a_write(&t, "ViaMaybeWriteWs"));
+}
+
+/// ENG-464 (sol review10): an IsolatedStorage write leaves a write pending (measured on BC
+/// 28.4, `tests/bc-probes/eng232-p1` Wtx06 / Run07: the checked run after it fails), for d50
+/// and the trap search alike, from workspace code (`WsStore`, `WsStoreDelete`) and dependency
+/// code (`ViaDepStore`). Before: master (36f9dfe7e) said nothing for the workspace forms and
+/// flagged `ViaDepStore` only as "unknown code behind D.SaveStore" (every dependency call site
+/// was unknown code); this change before the fix said nothing for all three. The control
+/// `WsLogMessage` stays clean (`Session.LogMessage` opens no write transaction: Wtx07 / Run08).
+/// Breaks: `store_op_may_leave_write_pending` returns false -> `ViaDepStore` has no finding;
+/// drop the trap search's IsolatedStorage seeds (`build_pending_writes`) -> its trap row fails.
+#[test]
+fn an_isolated_storage_write_is_a_pending_write() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    for r in ["ViaDepStore", "WsStore", "WsStoreDelete"] {
+        let d = cause(&fs, r).unwrap_or_else(|| panic!("{r}: no finding in {fs:?}"));
+        assert!(d.contains("(an IsolatedStorage write)"), "{r}: {d}");
+        assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    }
+    assert!(cause(&fs, "WsLogMessage").is_none(), "{fs:?}");
+    assert!(!e464_run_may_meet_a_write(&t, "WsLogMessage"));
 }
 
 /// ENG-464 (sol review6): a WORKSPACE wrapper. `ViaWsWrapper` calls `WrapHelper`, whose

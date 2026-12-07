@@ -366,6 +366,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write fact, and `RecRef.Open` / `RecRef.ReadPermission` (read by the license cone into
   Continia Core's `CSC Permission Mgt.ReadAccessToTable`) are reads. Workspace code keeps
   reading such a call as a platform call.
+- **An IsolatedStorage write leaves a write pending** (sol review10), in workspace and dependency
+  code, for d50 (label "an IsolatedStorage write") and the trap search alike: one rule,
+  `cone_derived::store_op_may_leave_write_pending` (`Set`, `SetEncrypted`, `Delete`; the fold's
+  new `MAY_PENDING_STORE_WRITE` bit). Measured on BC 28.4 (`tests/bc-probes/eng232-p1`:
+  `IsolatedStorage.Set` opens a write transaction, Wtx06, and a checked `Codeunit.Run` after it
+  fails, Run07; `Delete` was not measured on its own). Why: once platform calls in dependency
+  code read as known code, a dependency `IsolatedStorage.Set` before a checked run gave a clean
+  run, where master warned only by accident ("unknown code behind ..."); master missed the
+  workspace form outright. `Session.LogMessage`, the other non-table capability the probes
+  measured, opens no write transaction (Wtx07, Run08) and stays out.
 - **`explain` and `digest` on CDO**, for `CDO Issue Document::IssueReminder` and
   `CDO E-Mail Handler::RunReportID` (traced with `explain --detail` on the three owning
   routines), three try calls:
@@ -393,7 +403,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `the_trap_search_keeps_a_site_with_no_typed_edge_unknown` (`prove throws-error`), and
     `a_dependency_call_the_typed_cone_drops_is_unknown_code` (the guard in dependency code,
     with the workspace twin), and `a_workspace_wrapper_over_a_dropped_edge_keeps_its_pending_write`
-    (sol's wrapper input: red with the dependency-only guard).
+    (sol's wrapper input: red with the dependency-only guard), and
+    `an_isolated_storage_write_is_a_pending_write` (dependency and workspace forms, with
+    `Session.LogMessage` as the clean control).
   - `pending_writes::tests` (stated by hand):
     `the_reach_follows_every_dependency_edge_that_makes_a_site_sited` (a maybe-method edge,
     which has no cone edge, is followed), `of_collects_a_dependency_target_with_no_row`,
