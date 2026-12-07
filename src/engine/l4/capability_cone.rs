@@ -705,6 +705,8 @@ pub(crate) fn direct_facts_for_routine(
         let Some(cap_op) = table_commit::map_op(&op.op) else {
             continue;
         };
+        // ENG-479: a link-family operation's table is Record Link
+        // (`record_types::record_link_operation`).
         let resource_id = op.table_id.clone();
         let confidence = if resource_id.is_some() {
             "static"

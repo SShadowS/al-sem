@@ -86,6 +86,171 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its 11 packages (source and symbols), the 11 of the BC 28.0 package set, or DO's 814 files: the
   only one found, `ß`, sits in four string literals. No id, fingerprint or golden moves.
 
+### Fixed (ENG-479: the Record and RecordRef builtins that write were not seen as writes)
+
+- **What was wrong.** `R.AddLink(...)` adds a row to the Record Link table, but the record
+  operation table (`record_ops::record_op_type`) did not list it. The body walk saw an ordinary
+  call, so an `R.AddLink` before a checked `Codeunit.Run` left nothing pending: d50, the
+  transaction spans and `prove … throws-error` all missed the write. `CopyLinks`, `DeleteLink`,
+  `DeleteLinks` and `Truncate` had the same gap, on a variable, on a call's result
+  (`GetRow().AddLink()`), on a base page's `protected var`, and in dependency code (from AL
+  source, and from a runtime package's transpiled C#, whose translator kept its own list).
+- **Measured first** (BC 28.4 Linux sidecar; probe app and results in
+  `/work/.al-sem/engine-notes/eng479/probe/`, `RESULTS.md` and `RESULTS-r1.md`, unpublished after
+  each run). Each test committed a clean state, ran one builtin, counted the rows, then ran a
+  checked `Codeunit.Run`, which fails exactly when a write is pending. On `Record` and
+  `RecordRef` alike:
+  - `AddLink`, `CopyLinks`, `DeleteLink` and `DeleteLinks` write the Record Link table
+    (2000000068). On a temporary record `AddLink`, `DeleteLink` and `DeleteLinks` still write it:
+    a temporary record's links are the real table's rows for its key. `CopyLinks` onto a
+    temporary target writes nothing; from a temporary source onto a real target it writes.
+  - `Truncate` deletes the record's own table's rows. It fires no trigger and no table event:
+    with a delete-event subscriber on the table it raises "Truncate is not supported when the
+    OnBeforeDelete and/or OnAfterDelete event is subscribed", and on a temporary record
+    "Temporary tables does not support truncation". The engine does not model those two errors
+    yet: ENG-482.
+  - `ChangeCompany`, `LoadFields`, `SetPermissionFilter`, `ReadPermission`, `WritePermission`,
+    `RecordRef.Open`, `HasLinks`, `Mark`, `ClearMarks` and `CountApprox` write nothing.
+    `LockTable` then `LoadFields` or `HasLinks` is pending; the engine already counts every
+    `LockTable` as pending (ENG-22).
+  - `Consistent(false)` writes nothing, but a checked run after it fails with "The transaction
+    cannot be completed because it will cause inconsistencies". Classified no access; the run
+    failure is ENG-480.
+  - The rights these calls need could not be measured: the sidecar's test runner enforces no
+    permission (`TestPermissions = Restrictive`, an Insert into the probe's own table passed, as
+    #9 found). ENG-483 measures them on a Windows Cronus.
+- **The fix.** The five writers are record operations now, and their table facts are writes:
+  `Truncate` a delete of its own table; `AddLink` and `CopyLinks` an insert, `DeleteLink` and
+  `DeleteLinks` a delete, of the Record Link table (`record_types::record_link_operation` sets
+  the table, and the temporary state where the write ignores it). Its id is the `System` app's
+  (`8874ed3a-…/table/2000000068`, the lower-case spelling CDO's `Microsoft_System_28.0` package
+  carries): with `System` loaded, `R.AddLink()` and an `Insert` on a `Record "Record Link"` are
+  one table.
+- **One home for "does it write".** `record_ops::record_builtin_access` gives every `Record` and
+  `RecordRef` builtin of the member catalog its database access: no access, read, write (with
+  the table it writes) or lock. The other lists now read it or the one class table
+  (`op_classification::classify_op`, `is_db_write`) instead of a copy: `touches_table` (the
+  gate for an operation on a call's result or a protected var), the C# translator's writes
+  (any `AL<Name>[Async][Safe]` whose name writes; the list there keeps only the reads and
+  errors with the runtime's own spellings), the L4 summary's "touches the database", d1's
+  write severity, d62's writes, d61's critical writes (the own-table writes only, see below),
+  explain's "writes" line, and `query`'s write count,
+  `opFamily` and kind judgement (`write_effect_type`, from `table_commit::map_op`).
+  `vocab::write_verb` reads `map_op` too.
+- **d50 missed every operation on a call's result**, even `GetRow().Modify()` on master: its
+  id (`<call site>/callresult`) is never a statement site, so the pending walk
+  (`pending_writes::effects`) skipped its own write and its trigger's cone (`GetRow().Validate(F,
+  x)` whose `OnValidate` writes). Such an operation, and a FieldRef's (`<call site>/fieldref`),
+  now counts as before the target when its call site is, in all three of the walk's loops (own
+  facts, unknown code, callee cones). An operation that is itself the target (its own trigger
+  leads to the checked run, `GetRow().Insert(true)` whose `OnInsert` runs one) stays the target,
+  as a variable's operation does: BC runs `OnInsert` before the row is written, so nothing is
+  pending there; an `OnAfterInsertEvent` subscriber's run after it is.
+- **The C# translator never drops a record method silently**: an `AL*` method on a record that
+  the class table does not know (another runtime spelling, a new builtin) becomes an untranslated
+  line, so the routine is incomplete instead of write-free.
+- **The contract test** (`member_catalog`'s `every_record_builtin_has_a_database_access_class`)
+  fails naming any catalog member with no class, and any write or lock that is not a record
+  operation, has another class in `classify_op`, has no table fact (`map_op`), or is no
+  operation on a call's result (`touches_table`).
+- **Rows** (`tests/cli/cli_eng479_record_builtin_writes.rs`, red on master, green here): d50
+  finds the pending write after `AddLink` (a variable, a temporary record, a temporary
+  RecordRef, a call's result, a protected var), `CopyLinks`, `DeleteLink`, `DeleteLinks`
+  (Record and RecordRef), `Truncate` (a variable, a call's result), `GetRow().Modify()`, a
+  call's result's `Validate` whose trigger writes, an `OnAfterInsertEvent` subscriber's run
+  after a call's result's `Insert(true)`, and a dependency's `AddLink` and `Truncate`; none at a
+  run inside the `OnInsert` of that very insert, none after `CopyLinks` onto a temporary record,
+  `Truncate` of a temporary record, or reads; `prove … throws-error` sees the `AddLink`; d1 rates
+  an `AddLink` in a loop `high`; `digest` lists the link write as `DB_INSERT` on Record Link and
+  `Truncate` as `DB_DELETE`; with `System` loaded both inserts are one table. The translator has
+  a test per runtime spelling. Each guard's discrimination proof is in its test's doc comment or
+  below:
+  - drop `addlink` from `record_op_type` -> the AddLink rows and the contract test fail; drop
+    `truncate` -> the Truncate rows (the dependency one too: master names "unknown code behind
+    W.TruncateIt"), the digest row, the contract test and the translate test fail;
+  - leave writes out of `touches_table` -> `CallResultAddLinkThenRun` and the contract test fail;
+  - restore a translator list without the five -> the translate test fails;
+  - drop the call-site mapping in `pending_writes::effects` -> `CallResultAddLinkThenRun` fails;
+    let a call-result target count as before itself -> `OnInsert` names its own table; skip the
+    mapping in the callee-cone loop -> `ValidateWritesThenRun` has no finding; never mark an
+    unknown record method untranslated -> the translate test fails;
+  - drop the five from `classify_op` -> the d1 row and the contract test fail;
+  - spell the Record Link id's guid in upper case -> the one-table row fails (two ids).
+- **What else moves**, each a newly seen write: required permissions gain
+  `tabledata "Record Link" = I` / `D` for the link family and `D` on its own table for
+  `Truncate` (the natural rights, not measured: ENG-483); d1 finds the five in loops; the call
+  edge of such a site turns from a resolved builtin call (`resolvedCatalog`) into a record
+  operation edge with no route, as `LockTable`'s; d61's critical writes stay master's set.
+  ENG-464's guard is not in this tree: ENG-464 rebases on this change.
+- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after b01c319f3 -> c1ff9f7f1`, release-fast,
+  on a host that throttles under heat, so its seconds are not comparable): `--scope primary`
+  2,138 -> 2,138, nothing moved. `--scope all` 31,244 -> 31,248: d1 (database operation in a loop)
+  3,118 -> 3,122, **4 fingerprints added, 0 removed** (release note): all real link writes in a
+  loop in Base Application code (`TempLine.DeleteLinks()` in PurchPost :3138 and SalesPost :3201,
+  which deletes the real Record Link rows for that key; a header `DeleteLinks` inside the lines
+  loop in AssemblyPost :260; `CopyLinks` once per G/L entry in GenJnlPostLine :2000). Two kept
+  fingerprints changed their finding id (op4 -> op5, op17 -> op18, see below). The call-graph
+  numbers did not move. The opt-in d50 and d61, run separately on both binaries at both scopes:
+  d50 2 = 2 and d61 0 = 0, no fingerprint moved.
+- **`explain` and `query effects` text moves** (release note): a dependency-call row's per-operation
+  table count rises when the code it enters reaches one of the five. On CDO, one row moves in the
+  `IssueReminder` and `RunReportID` answers: `"Import Attachment - Inc. Doc."::CreateNewAttachment`
+  goes from `Delete on 74` to `75` (and `67` to `68`), the new table being Record Link, whose
+  `DeleteLinks` that code reaches. Its table total, Insert and Modify counts and events stay the
+  same. The output_cdo rendering goldens for those 4 answers are re-minted.
+- **Finding ids that move, and why fingerprints do not.** The body walk numbers a routine's
+  call sites (`<routine>/csN`) and its record operations (`<routine>/opN`) in source order, each
+  with its own counter. A call to one of the five was a call site and is now a record operation:
+  in every routine that holds one, each later call site's number drops by one and each later
+  operation's number rises by one. A finding id that carries such a number (d62's, for one,
+  takes its call site's) changes; a finding anchored on the converted call itself keys
+  `op:AddLink:R#n` instead of `cs:R.AddLink#n`. A fingerprint does not change for that: its site
+  key counts per class and per text (`stable_site`: `cs:<callee text>#n`, `op:<op>:<receiver>#n`),
+  so an unrelated site keeps its key. The before-after's "ids changed under a shared
+  fingerprint" lines are expected in exactly those routines.
+- **Review round 2 (sol)**, each red on d275bb64a and green here:
+  - d50 could count a write AFTER the target: with the target an operation on a call's result
+    (`GetT().Insert(true)` whose `OnInsert` runs the checked run), the statement walk did not
+    find its id, took the whole body, and the later `GetW().Modify()` counted. The walk now
+    locates such a target at its call site (`sites_before_where`), so a later write, or one a
+    `Commit()` cleared before it, is not pending.
+  - `CopyLinks` on a call's result of a `TableType = Temporary` table was a physical write:
+    the table was redirected to Record Link before the temporary-table check. The check now runs
+    first.
+  - d61: `if IsHandled then R.AddLink('x') else R.Modify();` lost master's `Modify` finding,
+    because the `AddLink` became the first write. Round 2 made d61 take the first BYPASSED
+    write; on CDO that made 3 false positives (`CDOReportLayoutManagement` :44, :84, :145:
+    `OnSelectReportLayout(.., IsReportLayoutSelected); if IsReportLayoutSelected then .. Modify()
+    else if Confirm(..) then .. Modify()`, a "go ahead" flag, where the else arm's write is no
+    bypass). Root fix (round 4): d61's pick is master's again (the first critical write
+    decides), and a critical write is a write of the record's own table (the class table's
+    own-table writes), exactly master's set: not the link family, which writes the record's
+    attachments, and not `Truncate` (sol r5: it raises on a temporary record, ENG-482, so
+    `if IsHandled then TempBuffer.Truncate() else Invoice.Modify()` would have lost master's
+    `Modify` finding; taking `Truncate` in needs a temporary-state check, carded). The row has
+    three shapes: `Post` (AddLink, else Modify) and `PostTemp` (temporary Truncate, else Modify)
+    are found, as on master; `SelectLayout` (the CDO shape) is not. Red on b22d03200
+    (`SelectLayout` found); breaks: count the link family as critical -> `Post` has no finding;
+    count `Truncate` -> `PostTemp` has none.
+  - `cross_rules` (explain's inherited rules: a check called after an `AddLink` is not
+    inherited; a link write counts on a temporary record too), `field_guard` (a field-guarded
+    `RR.Truncate()` writes only tables with the field; a link write is never field-guarded) and
+    `callers_context` (the pending-write evidence names the caller's own `AddLink`, also on a
+    call's result) read the one class table instead of their own lists.
+  - `GetRef().AddLink('x')` on a RecordRef result (or a protected RecordRef, or a table not
+    loaded) had no operation: a write that runs no trigger (the link family, `Truncate`) now
+    gets one without a receiver table; the link family writes Record Link, a `Truncate` "a table
+    that does not resolve".
+  - The C# translator marks an unknown `AL*` method untranslated on a table's own record and a
+    page's `Rec`/`xRec` too (Fable delta 2).
+- **Review round 3 (sol)**: an operation on a call's result was made from the method name alone,
+  so `GetRow().DeleteLinks()` on a table that declares its own `procedure DeleteLinks()` (which
+  hides the platform method, ENG-173) made a phantom Record Link deletion and a d50 false
+  positive. A call's result now gets a platform operation only when the platform method may run
+  (a route that is not only the table's procedure); this also holds for `Modify` and the other
+  record operations, where master made the same phantom. A variable receiver already ran the
+  procedure only (ENG-173's `table_procedure`); a row pins both.
+
 ### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)
 
 - **lint-macos, its first run:** `NoKey::Failed` (src/program/ir_cache/key.rs) is never built on

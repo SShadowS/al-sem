@@ -464,29 +464,11 @@ pub(crate) mod summaries_census {
 // Op classification (ports src/engine/op-classification.ts).
 // ---------------------------------------------------------------------------
 
+/// ENG-479: the one class table (`op_classification`), so a new write (the
+/// link family, `Truncate`) touches the database here too.
 fn is_db_touching(op: &str) -> bool {
-    matches!(
-        op,
-        "FindSet"
-            | "FindFirst"
-            | "FindLast"
-            | "Find"
-            | "Get"
-            | "GetBySystemId"
-            | "Next"
-            | "Count"
-            | "CountApprox"
-            | "IsEmpty"
-            | "CalcFields"
-            | "CalcSums"
-            | "Modify"
-            | "ModifyAll"
-            | "Insert"
-            | "Delete"
-            | "DeleteAll"
-            | "Rename"
-            | "LockTable"
-    )
+    use crate::engine::l5::op_classification::{classify_op, is_db_touching_class};
+    is_db_touching_class(classify_op(op))
 }
 
 pub(crate) fn record_flow_role(op: &str) -> &'static str {

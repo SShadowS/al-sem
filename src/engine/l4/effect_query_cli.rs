@@ -881,12 +881,16 @@ type ConeEffect = crate::engine::l5::digest_cli::DigestEffectFull;
 /// The cone's effect type of an L4 write kind (`digest::map_op`: `Rename`
 /// is a modify); `None` for a kind the kind-level judgement does not map
 /// (`ModifyAll`, whose cone fact kind is not pinned here): it then judges
-/// nothing.
+/// nothing. ENG-479: read from the one table op map (`table_commit::map_op`),
+/// so every write kind (the link family, `Truncate`) is judged.
 fn write_effect_type(op: &str) -> Option<&'static str> {
-    match op {
-        "Insert" => Some("DB_INSERT"),
-        "Modify" | "Rename" => Some("DB_MODIFY"),
-        "Delete" | "DeleteAll" => Some("DB_DELETE"),
+    if op == "ModifyAll" {
+        return None;
+    }
+    match crate::program::body::capability::table_commit::map_op(op)? {
+        "insert" => Some("DB_INSERT"),
+        "modify" | "rename" => Some("DB_MODIFY"),
+        "delete" => Some("DB_DELETE"),
         _ => None,
     }
 }
@@ -1759,10 +1763,7 @@ fn effects_summary(routine: &str, effects: &[TableTouch<'_>], tables: &TableName
         } else {
             table_set.insert(tables.get(e.table_id).unwrap_or(e.table_id));
         }
-        let write = matches!(
-            e.op,
-            "Insert" | "Modify" | "ModifyAll" | "Delete" | "DeleteAll" | "Rename"
-        );
+        let write = crate::engine::l5::op_classification::is_db_write(e.op);
         if write && !matches!(e.temp_state, TempStateKind::Known(true)) {
             physical_writes += 1;
         }
@@ -3652,13 +3653,16 @@ use crate::engine::l5::routine_rollup::{fold_len, thousands};
 /// write, validate (it runs the field's trigger and may write: never a read),
 /// read, and unclassified for any other kind.
 fn op_family(op: &str) -> &'static str {
-    match op {
-        "LockTable" => "lock",
-        "Insert" | "Modify" | "ModifyAll" | "Delete" | "DeleteAll" | "Rename" => "write",
-        "Validate" => "validate",
-        "Get" | "GetBySystemId" | "Next" | "IsEmpty" | "CalcFields" | "CalcSums" => "read",
-        o if o.starts_with("Find") || o.starts_with("Count") => "read",
-        _ => "unclassified",
+    // ENG-479: the one class table (`op_classification::classify_op`).
+    use crate::engine::l5::op_classification::{OpEffectClass, classify_op};
+    if op == "Validate" {
+        return "validate";
+    }
+    match classify_op(op) {
+        OpEffectClass::DbLock => "lock",
+        OpEffectClass::DbWrite => "write",
+        OpEffectClass::DbRead => "read",
+        OpEffectClass::StateOnly | OpEffectClass::Trigger => "unclassified",
     }
 }
 
