@@ -1526,12 +1526,53 @@ impl View {
                 None => Err(format!("result.computation.{k}: no state")),
             }
         };
-        let up = part("up")?.map(|()| {
+        // Every key the render reads, of the shape this build writes: a cut or
+        // edited document is refused, never filled with defaults (sol r1).
+        let need = |ptr: &str, shape: fn(&Value) -> bool| -> Result<(), String> {
+            match doc.pointer(ptr) {
+                Some(v) if shape(v) => Ok(()),
+                _ => Err(format!("the answer has no valid {ptr}")),
+            }
+        };
+        for p in [
+            "/roots",
+            "/assumptions",
+            "/limits",
+            "/input/diagnostics",
+            "/input/hunksOutsideRoutines",
+            "/input/mismatches",
+        ] {
+            need(p, Value::is_array)?;
+        }
+        need("/comparison", Value::is_object)?;
+        // Null for a request that names routines (no diff to account).
+        need("/input/accounting", |v| v.is_object() || v.is_null())?;
+        need("/schemaLines", Value::is_u64)?;
+        let up = part("up")?;
+        if up.is_ok() {
+            need("/union", Value::is_object)?;
+            need(
+                "/result/computation/up/localSourceDependencies",
+                Value::is_boolean,
+            )?;
+        }
+        let tests = part("tests")?;
+        if tests.is_ok() {
+            need("/tests", Value::is_object)?;
+        }
+        let delta = part("delta")?;
+        if delta.is_ok() {
+            need("/base", Value::is_object)?;
+            need("/behavior", Value::is_object)?;
+            need("/deleted", Value::is_array)?;
+            need("/schemaChanges", Value::is_object)?;
+        }
+        let up = up.map(|()| {
             json!({"union": doc["union"],
                    "localSourceDependencies": c["up"]["localSourceDependencies"]})
         });
-        let tests = part("tests")?.map(|()| doc["tests"].clone());
-        let delta = part("delta")?.map(|()| super::run::DeltaOutcome {
+        let tests = tests.map(|()| doc["tests"].clone());
+        let delta = delta.map(|()| super::run::DeltaOutcome {
             block: doc["base"].clone(),
             delta: json!({"paired": doc["behavior"]["paired"],
                           "behaviorChanged": doc["behavior"]["behaviorChanged"],
@@ -1583,7 +1624,8 @@ impl View {
             up,
             tests,
             delta,
-            exit: c["exit"].as_u64().ok_or("result.computation: no exit")? as u8,
+            exit: u8::try_from(c["exit"].as_u64().ok_or("result.computation: no exit")?)
+                .map_err(|_| "result.computation: an exit past 255")?,
             assumptions: strings(&doc["assumptions"]),
             limits: strings(&doc["limits"]),
             opts,

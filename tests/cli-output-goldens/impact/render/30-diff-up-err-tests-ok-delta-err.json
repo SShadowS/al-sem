@@ -1,0 +1,305 @@
+{
+  "assumptions": [
+    "current effects only: no base was built, so there is no before/after and no routine is called added or deleted",
+    "callers and entries are static may-paths over the sited graph (R0's reverse walk)",
+    "tests are static reachability, not coverage"
+  ],
+  "base": {
+    "notComputed": "base not built: every place is held"
+  },
+  "behavior": null,
+  "comparison": {
+    "comparisonBase": null,
+    "comparisonBaseNote": "",
+    "diffHash": "d1ff",
+    "head": {
+      "commit": null,
+      "inputsStamp": null
+    },
+    "layers": {
+      "committed": [],
+      "staged": [],
+      "unstaged": [],
+      "untracked": []
+    },
+    "mergeBase": null,
+    "requestedRef": null,
+    "resolvedCommit": null,
+    "source": "diff"
+  },
+  "coverage": {
+    "graph": null,
+    "states": null
+  },
+  "deleted": null,
+  "input": {
+    "accounting": {
+      "changedLines": 5,
+      "errors": [],
+      "files": [
+        {
+          "added": 3,
+          "buckets": {
+            "routineBody": 5,
+            "total": 5
+          },
+          "hunks": [
+            {
+              "buckets": {
+                "total": 1
+              },
+              "endLine": 2,
+              "routines": [],
+              "startLine": 1
+            }
+          ],
+          "mismatch": {
+            "firstLine": 3,
+            "lines": 1
+          },
+          "path": "src/a.al",
+          "removed": 2
+        }
+      ],
+      "onlyIn": [],
+      "totals": {
+        "objectDeclaration": {
+          "byKind": {
+            "field": 2
+          },
+          "total": 2
+        },
+        "outsideObject": 0,
+        "removedRoutineText": 0,
+        "routineBody": 2,
+        "routineNotInModel": 0,
+        "routineSignature": 0,
+        "total": 5,
+        "unmapped": {
+          "byReason": {
+            "not-in-workspace": 1
+          },
+          "total": 1
+        }
+      }
+    },
+    "diagnostics": [
+      {
+        "endLine": 6,
+        "file": "src/t.al",
+        "kind": "hunk-outside-routines",
+        "startLine": 4,
+        "text": "hunk outside routines: src/t.al:4-6"
+      },
+      {
+        "file": "other/x.al",
+        "kind": "diff-file-unmatched",
+        "text": "diff file unmatched: other/x.al"
+      }
+    ],
+    "hunksOutsideRoutines": [
+      {
+        "buckets": {
+          "total": 1
+        },
+        "endLine": 2,
+        "file": "src/a.al",
+        "startLine": 1
+      }
+    ],
+    "layers": {
+      "committed": 0,
+      "staged": 0,
+      "unstaged": 0,
+      "untracked": 0
+    },
+    "mismatches": [
+      {
+        "file": "src/a.al",
+        "firstLine": 3,
+        "lines": 1
+      }
+    ],
+    "rootsResolved": 1,
+    "untracked": []
+  },
+  "limits": [
+    "callers and entries not computed: the engine refused it: over the memory budget"
+  ],
+  "lineBase": 1,
+  "result": {
+    "computation": {
+      "delta": {
+        "error": "base not built: every place is held",
+        "ok": false
+      },
+      "exit": 0,
+      "outcome": "answered",
+      "render": {
+        "budget": 38912,
+        "detail": false,
+        "maxRoots": 20,
+        "singleApp": false,
+        "surface": "cli"
+      },
+      "tests": {
+        "ok": true
+      },
+      "up": {
+        "error": "the engine refused it: over the memory budget",
+        "ok": false
+      },
+      "version": 1
+    },
+    "scope": {
+      "analysis": "partial",
+      "assumptions": [
+        "current effects only: no base was built, so there is no before/after and no routine is called added or deleted",
+        "callers and entries are static may-paths over the sited graph (R0's reverse walk)",
+        "tests are static reachability, not coverage"
+      ],
+      "limits": [],
+      "reasons": [
+        "callers and entries not computed: the engine refused it: over the memory budget"
+      ],
+      "scope": "callers and entries over the whole program, dependency code in its own tier; test code is not in these callers (tests: reports it); entries include the roots.config overlay's; effects through every resolved call with literal arguments",
+      "universe": "cross-app"
+    },
+    "selection": {
+      "byRelation": {
+        "UI navigation": 0,
+        "code": 0
+      },
+      "capAsked": null,
+      "complete": true,
+      "fallback": [],
+      "reachesComplete": false,
+      "returned": 0,
+      "total": 0
+    }
+  },
+  "revisions": null,
+  "roots": [
+    {
+      "anchor": {
+        "file": "ws:src/a.al",
+        "line": 3
+      },
+      "delta": null,
+      "display": "Codeunit A::R",
+      "effects": {
+        "commits": {
+          "answer": "may",
+          "ownSites": 1
+        },
+        "events": {
+          "distinct": 0
+        },
+        "kinds": {
+          "errors": 3
+        },
+        "mayWriteTables": {
+          "byDependencies": 1,
+          "count": 2,
+          "ownedByApp": 1
+        }
+      },
+      "stableId": "p:Codeunit:1#aa",
+      "status": "changed",
+      "tests": {
+        "local": 0,
+        "nearest": null,
+        "nearestTestedCaller": null,
+        "onlyOpen": 0,
+        "status": "reached",
+        "throughDependency": 0
+      },
+      "up": null
+    }
+  ],
+  "schema": "al-sem.impact",
+  "schemaChanges": null,
+  "schemaLines": 2,
+  "tests": {
+    "assumptions": [
+      "static reachability, not coverage: a reached test may not exercise the changed lines"
+    ],
+    "byTier": {
+      "local": 0,
+      "onlyOpen": 0,
+      "throughDependency": 0
+    },
+    "changed": [
+      {
+        "display": "Codeunit A::R",
+        "nearestTestedCaller": null,
+        "stableId": "p:Codeunit:1#aa",
+        "status": "reached",
+        "testStatus": "tests with a modeled path"
+      }
+    ],
+    "diagnostics": [
+      "hunk outside routines: src/t.al:4-6"
+    ],
+    "groups": [],
+    "hidden": [],
+    "limits": [],
+    "lineBase": 1,
+    "next": null,
+    "productionSourceStamp": "S",
+    "requiredFallback": [],
+    "result": {
+      "scope": {
+        "analysis": "complete",
+        "assumptions": [
+          "static reachability, not coverage: a reached test may not exercise the changed lines"
+        ],
+        "limits": [],
+        "reasons": [],
+        "scope": "tests on a local path",
+        "universe": "cross-app"
+      },
+      "selection": {
+        "byRelation": {
+          "UI navigation": 0,
+          "code": 0
+        },
+        "capAsked": null,
+        "complete": true,
+        "fallback": [],
+        "reachesComplete": false,
+        "returned": 0,
+        "total": 0
+      }
+    },
+    "runFirst": [],
+    "runFirstLine": "run first: no test with a modeled local path; selection complete",
+    "runFirstTotal": 0,
+    "schema": "al-sem.tests",
+    "scope": {
+      "apps": [
+        {
+          "appId": "t",
+          "files": 1,
+          "found": "auto",
+          "name": "T",
+          "productionTier": "localApproximate",
+          "root": "/ws/Test",
+          "testsLoaded": 2,
+          "universe": "tests:x"
+        }
+      ],
+      "discovery": "auto",
+      "discoveryComplete": true,
+      "ignoredByGit": null,
+      "searched": 1,
+      "skipped": [],
+      "workspaceTests": 0
+    },
+    "selectionComplete": true,
+    "tier": "local",
+    "version": 1
+  },
+  "union": null,
+  "version": 1
+}

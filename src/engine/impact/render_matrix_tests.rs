@@ -1,8 +1,12 @@
-//! TLS-249: every branch of impact's renderer, from hand-stated parts. Each case
-//! renders the human and the JSON answer. With `ALSEM_IMPACT_RENDER_MATRIX_OUT=<file>`
-//! the test writes every text to that file, so two revisions' renders can be
-//! compared byte for byte (the refactor's proof: the dumps of the commit before
-//! the render split and of the split itself are equal).
+//! TLS-249: impact's renderer on hand-stated parts: each comparison, up, tests and
+//! delta state, the render options, several roots (with a budget cut) and none. Each
+//! case renders the human and the JSON answer. With `ALSEM_IMPACT_RENDER_MATRIX_OUT=<file>`
+//! the test writes every text to that file, so two revisions' renders can be compared
+//! byte for byte (the refactor's proof: the dumps of the commit before the render split
+//! and of the split itself differ only by the added `result.computation`). With
+//! `ALSEM_IMPACT_RENDER_MATRIX_ANSWERS=<folder>` it writes each case's JSON answer
+//! there: the inputs of the standing `--from-json` goldens
+//! (`tests/cli-output-goldens/impact/render/`, `cli_impact::from_json_renders_every_kept_answer`).
 
 use serde_json::{Value, json};
 
@@ -86,6 +90,53 @@ fn main_mismatch() -> Value {
         "hunks": [{"startLine": 1, "endLine": 2, "routines": [], "buckets": {"total": 1}}],
         "mismatch": {"firstLine": 3, "lines": 1}}]);
     m
+}
+
+/// Three changed routines (one added) and a file only the diff names (review r1, sol and
+/// Fable: every other case has one root).
+fn main_many() -> Value {
+    let mut m = main_doc();
+    let one = m["roots"][0].clone();
+    for (id, display, line, status) in [
+        ("p:Codeunit:1#ab", "Codeunit A::S", 9, "changed"),
+        ("p:Codeunit:3#cc", "Codeunit C::T", 1, "added"),
+    ] {
+        let mut r = one.clone();
+        r["stableId"] = json!(id);
+        r["display"] = json!(display);
+        r["anchor"]["line"] = json!(line);
+        r["status"] = json!(status);
+        m["roots"].as_array_mut().unwrap().push(r);
+    }
+    m["accounting"]["onlyIn"] = json!([{"path": "src/gone.al", "workspaceFile": false}]);
+    m
+}
+
+/// The up part of [`main_many`], with a dependency loaded from a source folder.
+fn up_many() -> Value {
+    let mut u = up_doc();
+    let one = u["roots"][0].clone();
+    for id in ["p:Codeunit:1#ab", "p:Codeunit:3#cc"] {
+        let mut r = one.clone();
+        r["stableId"] = json!(id);
+        u["roots"].as_array_mut().unwrap().push(r);
+    }
+    u["union"]["ancestors"]["total"] = json!(2);
+    u["localSourceDependencies"] = json!(true);
+    u
+}
+
+/// No changed routine.
+fn main_none() -> Value {
+    let mut m = main_doc();
+    m["roots"] = json!([]);
+    m
+}
+
+fn up_none() -> Value {
+    let mut u = up_doc();
+    u["roots"] = json!([]);
+    u
 }
 
 type Up = Result<Value, String>;
@@ -204,6 +255,73 @@ fn cases() -> Vec<(String, Rendered, Rendered, Input)> {
             o,
         );
     }
+    // Several roots with each display option and a budget that cuts the list; a base
+    // with a diff; no root at all (review r1).
+    let (_, routines) = comparisons().swap_remove(0);
+    let not_asked: Tests = || Err("not asked (--no-tests; MCP `tests: false`)".into());
+    let no_delta: Delta = || Err("not asked".into());
+    let many: Up = Ok(up_many());
+    let many_opts = [
+        ("default", RenderOpts::default()),
+        ("detail", RenderOpts::new(false, None, true)),
+        ("max-roots-1", RenderOpts::new(false, Some(1), false)),
+        (
+            "budget-cut",
+            RenderOpts {
+                budget: Some(900),
+                ..RenderOpts::default()
+            },
+        ),
+    ];
+    for (on, o) in many_opts {
+        push(
+            format!("many routines up-ok {on}"),
+            &routines,
+            &main_many(),
+            &many,
+            not_asked,
+            no_delta,
+            o,
+        );
+    }
+    let base_diff = Comparison {
+        diff_hash: Some("d1ff".into()),
+        ..base.clone()
+    };
+    push(
+        "many base+diff up-ok tests-ok delta-ok".into(),
+        &base_diff,
+        &main_many(),
+        &many,
+        tests_ok,
+        delta_ok,
+        RenderOpts::default(),
+    );
+    // A request that names routines has no diff, so no accounting (review r1: a check
+    // that wanted an object here broke every such answer).
+    let mut no_accounting = main_doc();
+    no_accounting["accounting"] = Value::Null;
+    push(
+        "routines no-accounting up-ok".into(),
+        &routines,
+        &no_accounting,
+        &Ok(up_doc()),
+        not_asked,
+        no_delta,
+        RenderOpts::default(),
+    );
+    let none: Up = Ok(up_none());
+    for (cn, cmp) in comparisons() {
+        push(
+            format!("none {cn} up-ok"),
+            &cmp,
+            &main_none(),
+            &none,
+            not_asked,
+            no_delta,
+            RenderOpts::default(),
+        );
+    }
     out
 }
 
@@ -211,15 +329,20 @@ fn cases() -> Vec<(String, Rendered, Rendered, Input)> {
 #[test]
 fn every_render_branch_renders() {
     let cases = cases();
-    assert_eq!(cases.len(), 3 * 2 * 3 * 3 + 4);
+    assert_eq!(cases.len(), 3 * 2 * 3 * 3 + 4 + 4 + 1 + 1 + 3);
+    let answers = std::env::var("ALSEM_IMPACT_RENDER_MATRIX_ANSWERS").ok();
     let mut dump = String::new();
-    for (name, human, json, _) in &cases {
+    for (i, (name, human, json, _)) in cases.iter().enumerate() {
         let (human, json) = (&human.text, &json.text);
         assert!(!human.is_empty(), "{name}");
         let _: Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{name}: {e}"));
         dump.push_str(&format!(
             "===== {name} (human)\n{human}===== {name} (json)\n{json}"
         ));
+        if let Some(dir) = &answers {
+            let file = format!("{:02}-{}.json", i + 1, name.replace([' ', '+'], "-"));
+            std::fs::write(std::path::Path::new(dir).join(file), json).unwrap();
+        }
     }
     if let Ok(path) = std::env::var("ALSEM_IMPACT_RENDER_MATRIX_OUT") {
         std::fs::write(&path, dump).unwrap();

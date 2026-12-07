@@ -162,6 +162,36 @@ fn from_json_prints_the_same_requests_human_answer() {
     }
 }
 
+/// TLS-249 (review r1, sol and Fable): the standing guard on the human renderer.
+/// Each JSON answer in `tests/cli-output-goldens/impact/render/` (one per case of the
+/// lib's render matrix, kept with `ALSEM_IMPACT_RENDER_MATRIX_ANSWERS=<folder>`)
+/// rendered by `--from-json` is its `.human.txt` golden: the exit, then the text. A
+/// renderer change that moves a human byte moves a golden; an answer this build can no
+/// longer read (a new `result.computation` version) fails until the answers are kept
+/// again from the matrix. When added, every golden was the old renderer's human text
+/// (the matrix dump of the commit before the split).
+#[test]
+fn from_json_renders_every_kept_answer() {
+    let dir = repo_root().join("tests/cli-output-goldens/impact/render");
+    let mut answers: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    answers.sort();
+    assert_eq!(answers.len(), 67, "one answer per matrix case");
+    for p in answers {
+        let (out, err, code) = from_json(&p);
+        assert!(err.is_empty(), "{}: {err}", p.display());
+        let stem = p.file_stem().unwrap().to_string_lossy();
+        golden(
+            &format!("render/{stem}.human.txt"),
+            &format!("exit {code}\n{out}"),
+            &dir,
+        );
+    }
+}
+
 /// TLS-249 (principle 5): `--from-json` refuses a document it cannot trust,
 /// never printing a plausible answer with defaults, and takes no other
 /// argument.
@@ -228,6 +258,34 @@ fn from_json_refuses_what_it_cannot_trust() {
                 .remove("maxRoots");
         }),
         "no maxRoots",
+    );
+    // Cut or edited data is refused, never read as empty (review r1, sol and Fable).
+    refused(
+        "no-roots",
+        with(&|v| {
+            v.as_object_mut().unwrap().remove("roots");
+        }),
+        "no valid /roots",
+    );
+    refused(
+        "tests-ok-without-tests",
+        with(&|v| v["tests"] = Value::Null),
+        "no valid /tests",
+    );
+    refused(
+        "up-ok-without-flag",
+        with(&|v| {
+            v["result"]["computation"]["up"]
+                .as_object_mut()
+                .unwrap()
+                .remove("localSourceDependencies");
+        }),
+        "no valid /result/computation/up/localSourceDependencies",
+    );
+    refused(
+        "exit-past-255",
+        with(&|v| v["result"]["computation"]["exit"] = 256.into()),
+        "an exit past 255",
     );
     refused("not-json", "{ cut".into(), "is not JSON");
     // Any other argument: clap refuses the combination.

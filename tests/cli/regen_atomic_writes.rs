@@ -289,6 +289,7 @@ const NOT_SWITCHES: &[(&[&str], &str)] = &[
             "ALSEM_SELECT_TIMING",
             "ALSEM_IMPACT_CDO_KEEP",
             "ALSEM_IMPACT_RENDER_MATRIX_OUT",
+            "ALSEM_IMPACT_RENDER_MATRIX_ANSWERS",
             "L4_CANONICAL_DUMP",
             "TRANSPILED_OUT",
         ],

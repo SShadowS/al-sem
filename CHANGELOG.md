@@ -22,11 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with its exit code. It takes no other argument (the render options are in the answer), and
   it refuses, exit 3, a document that is not an `al-sem.impact/1` answer, has no
   `result.computation` version 1, or lacks a part's state or a render option, rather than
-  print a plausible answer built on defaults.
+  print a plausible answer built on defaults. It also refuses a document with a key the
+  render reads missing or of the wrong shape (`roots`, `input`, `comparison`, the data of
+  each part marked `ok`, the local-source flag) and an exit past 255 (review r1).
+- **A standing guard on the human renderer:** `tests/cli-output-goldens/impact/render/`
+  holds 66 JSON answers (the render matrix's cases, now with several roots, a budget cut,
+  no root, a base with a diff and a dependency loaded from source) and, per answer, the
+  `--from-json` human text and exit as a golden (`cli_impact::from_json_renders_every_kept_answer`).
+  Each golden was checked equal to the old renderer's text before it was committed.
 - **The CDO impact ratchets ask 3 times, not 5** (owner, q-20261206T134122-97358fc8): the
   diff, the routine and the base are each computed once, as JSON. The human checks (exit 0,
   the 40 KiB cap, the `+681 routines` fold, the base fold and the base line) now run on
-  `--from-json` of those same answers. Same coverage. `ALSEM_IMPACT_CDO_KEEP=<folder>` keeps the
+  `--from-json` of those same answers. Same coverage, with two changes: the base JSON
+  checks now read the tests-on answer (no `--base --no-tests` run on CDO any more; none of
+  its checks reads tests), and the base call now also asserts exit 0. `ALSEM_IMPACT_CDO_KEEP=<folder>` keeps the
   answers, and the `#[ignore]`d `cli_impact::cdo_impact_human_from_kept_answers` checks the
   human assertions on them without a CDO run (`ALSEM_IMPACT_CDO_SAVED=<folder>`). The three names start with `ALSEM_`, so
   `cdo-gate --skip-proven` refuses to record or skip a run that sets one.
@@ -36,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   master too; found by this task's discrimination proof). It now requires a line starting
   with `base ` that names the packages.
 - Golden moved: `tests/cli-output-goldens/impact/diff.json` (+23 lines, the new block only).
+  Goldens added: the 66 under `tests/cli-output-goldens/impact/render/`.
 
 ### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)
 

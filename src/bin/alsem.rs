@@ -3173,7 +3173,8 @@ fn run_impact_cmd(t: ImpactCli) -> ExitCode {
 
 /// `alsem impact --from-json <file|->` (TLS-249): the human answer of a saved
 /// JSON answer, rendered by the one human renderer from the document alone. A
-/// document it cannot trust is refused (exit 1), never rendered with defaults.
+/// document it cannot trust is refused (exit 3, a configuration error), never
+/// rendered with defaults.
 fn impact_from_json(src: &str) -> ExitCode {
     let text = if src == "-" {
         let mut s = String::new();
@@ -3192,9 +3193,10 @@ fn impact_from_json(src: &str) -> ExitCode {
         }
     };
     match al_sem::engine::impact::render::render_human(&doc) {
+        // As the computing path prints (a closed pipe is no panic, Fable r1).
         Ok(r) => {
-            print!("{}", r.text);
-            ExitCode::from(r.exit)
+            let out = JobOutput::text(None, Ok((r.text, r.exit)));
+            ExitCode::from(al_sem::engine::batch::output::replay(&out, 1))
         }
         Err(e) => {
             eprintln!("al-sem impact: --from-json: {e}");

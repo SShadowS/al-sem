@@ -1,0 +1,11 @@
+exit 0
+impact base HEAD~1 (comparison base 0123456789), 0 files → 0 changed routines   [cross-app]
+answer: no routine changed — every changed line is accounted outside routines (outcome: no-routine-changed)
+analysis complete · assumptions: current effects only: no base was built, so there is no before/after and no routine is called added or deleted; callers and entries are static may-paths over the sited graph (R0's reverse walk); tests are static reachability, not coverage · limits: none · scope: callers and entries over the whole program, dependency code in its own tier; test code is not in these callers (tests: reports it); entries include the roots.config overlay's; effects through every resolved call with literal arguments
+more: --format json for every routine with its callers, effects and tests
+impact of the working tree against comparison base 0123456789 (the merge base of HEAD~1 0123456789 and HEAD ); 0 files; one-shot run (no resident revision)
+input: 0 changed routines resolved; changed lines 5 = routine bodies 2, signatures 0, object declarations 2 (fields 2), outside objects 0, unmapped 1 (not in the workspace 1)
+  layers: committed 1, staged 1, unstaged 0, untracked .al 7 (App/src/new1.al, App/src/new2.al, App/src/new3.al, App/src/new4.al, App/src/new5.al, … +2)
+  root diagnostics: 1 (diff-file-unmatched 1)
+    diff file unmatched: other/x.al
+no changed routine resolved, so no caller, effect or test was computed
