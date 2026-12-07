@@ -1608,6 +1608,12 @@ fn an_isolated_storage_write_is_a_pending_write() {
 /// Breaks: `builtin_imports_media` returns false -> `ViaDepMedia` has no finding; insert the
 /// operation's own id in the trap search's write sites (not its call site's) -> `WsMediaImport`'s
 /// trap row fails.
+/// The import has no "ok" Boolean of its own (it returns a Guid or nothing and writes a fresh
+/// media id), so a bare import statement, `D.ImportPic`'s included, raises no G20 implicit
+/// error: CDO's System Application `Email Account Impl.ImportLogo` gained a false
+/// `ERROR_IMPLICIT` through it. Break: `media_import_operation` copies the call site's
+/// `in_statement_position` -> each routine's `throws-error` evidence holds an `ERROR_IMPLICIT`
+/// at the import.
 #[test]
 fn a_media_import_is_a_pending_write() {
     let t = e464_workspace();
@@ -1622,6 +1628,25 @@ fn a_media_import_is_a_pending_write() {
         let d = cause(&fs, r).unwrap_or_else(|| panic!("{r}: no finding in {fs:?}"));
         assert!(d.contains("/table/2000000184)"), "{r}: {d}");
         assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+        let p = run_json(
+            t.path(),
+            &["prove", &format!("E464 Ops::{r}"), "throws-error"],
+        );
+        let at_import: Vec<&serde_json::Value> = p["payload"]["result"]["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| {
+                e["type"] == "ERROR_IMPLICIT"
+                    && e["evidence"]["excerpt"]
+                        .as_str()
+                        .is_some_and(|x| x.contains("Import"))
+            })
+            .collect();
+        assert!(
+            at_import.is_empty(),
+            "{r}: an implicit error at the import: {at_import:?}"
+        );
     }
     assert!(cause(&fs, "WsMediaHasValue").is_none(), "{fs:?}");
     assert!(!e464_run_may_meet_a_write(&t, "WsMediaHasValue"));

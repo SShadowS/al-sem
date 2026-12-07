@@ -388,7 +388,10 @@ fn media_import_operation(cs: &PCallSite) -> ModelRecordOperation {
         loop_stack: cs.loop_stack.clone(),
         field_argument_infos: None,
         in_until_condition: false,
-        in_statement_position: cs.in_statement_position,
+        // No "ok" Boolean of its own to discard: the import returns a Guid (`ImportStream`) or
+        // nothing (`ImportFile`) and writes a fresh media id, so it never fails as an `Insert`
+        // on an existing key. A bare import statement is no G20 implicit error.
+        in_statement_position: false,
         run_trigger: None,
         modify_all_field: None,
         transfer_fields_source: None,

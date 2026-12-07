@@ -670,6 +670,8 @@ pub struct ModelRecordOperation {
     /// (`PRecordOperation.in_statement_position`, forwarded): an unguarded
     /// lookup (`Get`, `FindFirst`, …) or write (`Insert`, `Modify`, …) raises
     /// an error when it fails (`ui_events_error::implicit_error_record_op`).
+    /// `false` for an op with no "ok" result of its own (ENG-464: a Media
+    /// import's Tenant Media insert, `program_calls::media_import_operation`).
     /// Never serialized.
     pub in_statement_position: bool,
     /// Detector-audit d29 FP-1: literal `RunTrigger` arg of a mutating op

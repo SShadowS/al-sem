@@ -387,6 +387,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without the import opens none, Wtx09). `ImportFile` and the `MediaSet` imports write the same
   table and were not measured on their own. Why: a dependency import before a checked run gave
   a clean run (master warned only by accident); master missed the workspace form outright.
+  The minted `Insert` has no "ok" result of its own (the import returns a Guid or nothing and
+  writes a fresh media id), so a bare import statement is no G20 implicit error. Before that
+  fix, CDO's IssueReminder and RunReportID explains gained a false `ERROR_IMPLICIT` beyond
+  four Email Account / Email Scenario entries (System Application's `ImportLogo`), and the
+  IssueReminder digest core passed its budget.
 - **In dependency code, a builtin stays unknown code unless its write-transaction class is
   known** (master's reading; sol review11 found `DataTransfer.CopyFields`, the third family
   after IsolatedStorage and Media, so the exception list gave way to a default).
