@@ -387,6 +387,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without the import opens none, Wtx09). `ImportFile` and the `MediaSet` imports write the same
   table and were not measured on their own. Why: a dependency import before a checked run gave
   a clean run (master warned only by accident); master missed the workspace form outright.
+- **In dependency code, a builtin that may open a write transaction the engine does not model
+  stays unknown code** (master's reading): `member_catalog::builtin_opens_unmodelled_write_txn`,
+  set on the call site by `program_calls` (`PCallSite::unmodelled_write_txn`) and read by the
+  shared classification (`unknown_code_sites`), so d50 and the trap search agree. Today it holds
+  `MediaSet.Insert` / `Remove` (they change the Tenant Media Set; not measured, counted to be
+  safe). The other shapes `tests/bc-probes/eng232-p1` measured as opening a write transaction
+  are modelled (`Insert`, `LockTable`, IsolatedStorage writes, Media imports) or are no call:
+  `FindSet(true)` (a record operation) and `ReadIsolation :=` (an assignment), which master did
+  not flag in dependency code either (ENG-61 models them). Workspace code reads these builtins
+  as master did.
 - **The trap search reads an operation minted on a call site at that call site** (a write on a
   call's result, ENG-479's `GetRow().AddLink(..)`, and a Media import): before, such a write
   never sat before the run in the routine's own walk, so `prove throws-error` gave
@@ -421,7 +431,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (sol's wrapper input: red with the dependency-only guard), and
     `an_isolated_storage_write_is_a_pending_write` (dependency and workspace forms, with
     `Session.LogMessage` as the clean control), and `a_media_import_is_a_pending_write`
-    (dependency and workspace forms, `Media` and `MediaSet`, with `HasValue` as the control);
+    (dependency and workspace forms, `Media` and `MediaSet`, with `HasValue` as the control),
+    and `a_dependency_builtin_with_an_unmodelled_write_transaction_is_unknown_code`
+    (`MediaSet.Insert` / `Remove`, `LockTable`, with `FindSet(false)` as the control);
     `cli_eng479_record_builtin_writes::the_trap_search_sees_the_link_write` gains
     `CallResultAddLinkThenRun`; `member_catalog::tests::the_media_importers_are_catalog_members`.
   - `pending_writes::tests` (stated by hand):

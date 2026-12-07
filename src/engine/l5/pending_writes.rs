@@ -351,7 +351,8 @@ impl UnknownFacts {
 /// Also in DEPENDENCY code only, a platform-method site whose method is a Record or RecordRef
 /// member ENG-479's classification does not class ([`unmodelled_record_builtin`]) is unknown
 /// code (sol review9): no write fact stands for it. A classified write such as `AddLink` has
-/// its own write fact.
+/// its own write fact. So is a builtin that may open a write transaction the engine does not
+/// model (`PCallSite::unmodelled_write_txn`, `MediaSet.Insert` / `Remove`): master's reading.
 pub(crate) fn unknown_code_sites<'a, 'e>(
     routines: &'a [ModelRoutine],
     primary: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
@@ -378,7 +379,8 @@ pub(crate) fn unknown_code_sites<'a, 'e>(
             // `is_checked_run` reads the resolver's `checked_run` too, which also covers a
             // codeunit variable's `Ok := C.Run()` with no `OnRun` row (sol).
             (unknown.get(c.id.as_str()).copied().unwrap_or(true)
-                || (dependency_builtin.contains(c.id.as_str()) && unmodelled_record_builtin(c)))
+                || (dependency_builtin.contains(c.id.as_str())
+                    && (unmodelled_record_builtin(c) || c.unmodelled_write_txn)))
                 && !is_checked_run(c, None)
         })
         .map(|c| c.id.as_str())

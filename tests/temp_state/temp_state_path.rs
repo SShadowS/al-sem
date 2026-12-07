@@ -149,6 +149,7 @@ fn call_site(id: &str, parameter_index: u32, source_temp_state: Option<PTempStat
         write_txn_query: false,
         try_call: false,
         runs_own_procedure: false,
+        unmodelled_write_txn: false,
         platform: Default::default(),
     }
 }

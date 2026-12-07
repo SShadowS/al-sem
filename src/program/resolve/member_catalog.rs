@@ -596,10 +596,24 @@ pub fn member_builtin_id(kind: MemberCatalogKind<'_>, method_lc: &str) -> Option
 /// the import opens none, Wtx09) and a checked `Codeunit.Run` after it fails
 /// (Run12). `ImportFile` and the `MediaSet` imports write the same table (not
 /// measured on their own). `MediaSet.Insert` / `Remove` change the Tenant Media
-/// Set, another table, and are not counted here.
+/// Set, another table: [`builtin_opens_unmodelled_write_txn`].
 pub fn builtin_imports_media(b: &BuiltinId) -> bool {
     b.0.strip_prefix("Media::")
         .is_some_and(|m| matches!(m, "importstream" | "importfile"))
+}
+
+/// ENG-464 (owner's rule via the orchestrator, 2026-12-07): whether builtin `b`
+/// may open a write transaction that the engine does not model as a pending
+/// write. In dependency code such a call stays unknown code, as master read every
+/// dependency call (`pending_writes::unknown_code_sites`); workspace code reads it
+/// as master did. `MediaSet.Insert` / `Remove` (members of the `Media` kind that
+/// only `MediaSet` has) change the Tenant Media Set table; not measured, counted
+/// to be safe. The other shapes the probes measured as opening one
+/// (`tests/bc-probes/eng232-p1`) are modelled (`Insert`, `LockTable`,
+/// IsolatedStorage writes, Media imports) or are no call (`FindSet(true)`, a
+/// record operation, and `ReadIsolation :=`, an assignment: ENG-61).
+pub fn builtin_opens_unmodelled_write_txn(b: &BuiltinId) -> bool {
+    matches!(b.0.as_str(), "Media::insert" | "Media::remove")
 }
 
 // ---------------------------------------------------------------------------

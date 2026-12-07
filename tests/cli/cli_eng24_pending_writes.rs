@@ -917,6 +917,35 @@ codeunit 70980 "E464 Dep"
     begin
         R.Pic.ImportStream(IS, 'x');
     end;
+
+    procedure ReadRows()
+    var
+        R: Record "E464 DepLog";
+    begin
+        if R.FindSet(false) then;
+    end;
+
+    procedure LockTableRows()
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.LockTable();
+        if R.FindFirst() then;
+    end;
+
+    procedure MediaSetInsert()
+    var
+        R: Record "E464 DepPics";
+    begin
+        R.Pics.Insert(CreateGuid());
+    end;
+
+    procedure MediaSetRemove()
+    var
+        R: Record "E464 DepPics";
+    begin
+        R.Pics.Remove(CreateGuid());
+    end;
 }
 
 table 70985 "E464 DepPics"
@@ -925,6 +954,7 @@ table 70985 "E464 DepPics"
     {
         field(1; Id; Integer) { }
         field(2; Pic; Media) { }
+        field(3; Pics; MediaSet) { }
     }
     keys
     {
@@ -1160,6 +1190,41 @@ codeunit 50981 "E464 Ops"
         if R.Pic.HasValue() then;
         if Codeunit.Run(Codeunit::"E464 Worker") then;
     end;
+
+    // Dependency code that may open a write transaction, then a checked run:
+    // `MediaSet.Insert` / `Remove` (not modelled as a write) and `LockTable` (modelled);
+    // `ViaDepReadRows` (`FindSet(false)`) is the control.
+    procedure ViaDepReadRows()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.ReadRows();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepLockTable()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.LockTableRows();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepMediaSetInsert()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.MediaSetInsert();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepMediaSetRemove()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.MediaSetRemove();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
 }
 
 table 50985 "E464 Pics"
@@ -1254,7 +1319,7 @@ fn e464_workspace() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
     let symbols = format!(
-        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
@@ -1474,6 +1539,34 @@ fn a_media_import_is_a_pending_write() {
     }
     assert!(cause(&fs, "WsMediaHasValue").is_none(), "{fs:?}");
     assert!(!e464_run_may_meet_a_write(&t, "WsMediaHasValue"));
+}
+
+/// ENG-464 (the orchestrator's rule, 2026-12-07): in dependency code, a builtin that may open a
+/// write transaction the engine does not model as a pending write stays unknown code, as master
+/// read it (`member_catalog::builtin_opens_unmodelled_write_txn`: `MediaSet.Insert` / `Remove`,
+/// which change the Tenant Media Set; not measured, counted to be safe). Before: master gave
+/// `ViaDepMediaSetInsert` / `ViaDepMediaSetRemove` "unknown code behind D.MediaSet…" (every
+/// dependency call was unknown code); this change before the fix said nothing. `LockTable` is
+/// modelled (a LockTable, on master and here alike); `FindSet(false)` is the clean control.
+/// Break: `builtin_opens_unmodelled_write_txn` returns false -> `ViaDepMediaSetInsert` has no
+/// finding.
+#[test]
+fn a_dependency_builtin_with_an_unmodelled_write_transaction_is_unknown_code() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    assert_unknown_behind(&fs, "ViaDepMediaSetInsert", "MediaSetInsert");
+    assert_unknown_behind(&fs, "ViaDepMediaSetRemove", "MediaSetRemove");
+    let d = cause(&fs, "ViaDepLockTable").unwrap_or_else(|| panic!("{fs:?}"));
+    assert!(d.contains("(a LockTable)"), "{d}");
+    for r in [
+        "ViaDepMediaSetInsert",
+        "ViaDepMediaSetRemove",
+        "ViaDepLockTable",
+    ] {
+        assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    }
+    assert!(cause(&fs, "ViaDepReadRows").is_none(), "{fs:?}");
+    assert!(!e464_run_may_meet_a_write(&t, "ViaDepReadRows"));
 }
 
 /// ENG-464 (sol review6): a WORKSPACE wrapper. `ViaWsWrapper` calls `WrapHelper`, whose

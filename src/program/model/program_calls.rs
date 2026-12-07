@@ -671,6 +671,9 @@ fn attach_program_calls_with(
     for (ri, ci) in dataset_ops.write_txn_query_sites {
         rows.workspace.routines[ri].call_sites[ci].write_txn_query = true;
     }
+    for (ri, ci) in dataset_ops.unmodelled_write_txn_sites {
+        rows.workspace.routines[ri].call_sites[ci].unmodelled_write_txn = true;
+    }
     for (ri, ci) in dataset_ops.checked_run_sites {
         rows.workspace.routines[ri].call_sites[ci].checked_run = true;
     }
@@ -1945,6 +1948,16 @@ fn convert<'a>(
             }) {
                 dataset_ops.ops.push((ri, vec![media_import_operation(cs)]));
             }
+            // ENG-464: a builtin that may open a write transaction the engine
+            // does not model (unknown code in dependency code).
+            if program_edge.is_some_and(|ce| {
+                ce.edge.routes.iter().any(|r| {
+                    matches!(&r.target, RouteTarget::Builtin(b)
+                        if crate::program::resolve::member_catalog::builtin_opens_unmodelled_write_txn(b))
+                })
+            }) {
+                dataset_ops.unmodelled_write_txn_sites.push((ri, ci));
+            }
             // ENG-10 (measured on BC 28 on premises): any use of a try
             // function's value makes the call a try call for the write
             // refusal; only a call statement is ordinary.
@@ -2097,6 +2110,9 @@ struct DatasetOps {
     /// ENG-22: the sites that call the platform's `IsInWriteTransaction()`
     /// (`PCallSite::write_txn_query`).
     write_txn_query_sites: Vec<(usize, usize)>,
+    /// ENG-464: the sites whose builtin may open a write transaction the engine
+    /// does not model (`PCallSite::unmodelled_write_txn`).
+    unmodelled_write_txn_sites: Vec<(usize, usize)>,
     /// ENG-10: the sites that may start a `[TryFunction]` with the value used
     /// (`PCallSite::try_call`).
     try_call_sites: Vec<(usize, usize)>,
