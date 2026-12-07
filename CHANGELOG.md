@@ -63,6 +63,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`docs/superpowers/notes/2026-12-07-eng188-d11-d21-step0.md`**: the cluster's base counts (CDO and DO), the
   walk-only preview by class, and the ENG-185/180/181 censuses. No engine change.
 
+### Fixed (TLS-251: the slot guard missed builds that exist only after a shell step)
+
+- **What passed a timing before.** TLS-248's reviews found commands whose build the guard
+  (`scripts/claude-hooks/cdo-slot-guard`) never saw, because it did not model the shell step
+  that makes them: `bash <<'EOF'` with `cargo test` in the heredoc (the likeliest agent shape),
+  `printf 'cargo test' | bash`, `cargo {te,tes}st`, a cargo alias (`cargo --config
+  'alias.x="test"' x`), `echo build | xargs cargo`, `W=/work/src; aldump $W/cdo-baseline/Cloud`,
+  `trap 'cargo test' EXIT`, zsh `repeat 1 cargo test`, `BASH_ENV=scripts/cdo-gate bash -c :`,
+  `python3 -c 'subprocess.run(["cargo","test"])'` and `coproc NAME { cargo test; }`.
+- **Now read:**
+  - brace expansion is done, on unquoted braces only (`'{a,b}'` and `${x,,}` stay as they are);
+  - a shell or python with no script (or `bash -s`, `python3 -`) runs its heredoc or
+    here-string, and that text is read as a command line or as python code;
+  - code given to python (`-c` or a heredoc) is read as a command line from each word a
+    command can start with; for perl, ruby, node and php every argument is read so, since
+    their option grammars differ and code may sit in any of them (`php -n -r`,
+    `node --eval=...`, `perl -0x1e -e`); their stdin is read as code too, whatever the
+    options (`ruby -r open3 <<'EOF'`, `perl -I ./lib <<'EOF'`): a heredoc is read, and a pipe
+    fails closed under a timing, so `cat f | perl -ne 'print'` or `cat f | node x.js` waits
+    for the timing to end. No list of process APIs is complete
+    (`Open3.capture3`, a perl pipe open), so under a timing a build named in the code is
+    refused whether or not it visibly starts a process, with a message that says so; under an
+    untimed hold only code that uses a process API (`subprocess`, `system`, `Open3`...) counts,
+    so code that only reads a gate script's text passes;
+  - `sh < scripts/cdo-gate` (or `<>`) runs that script (the last redirect of stdin wins; `9<x`
+    is not stdin; `<&3` is unknown, like a pipe); `trap '<command>' SIG`, `repeat N`, `coproc NAME { ... }`, and a `BASH_ENV`/`ENV`
+    script when the line starts a shell or a script (its program word, through wrappers,
+    `command -p`, `env -S` and variables), are read;
+  - the CDO check also reads the line with the variables' values in place: each value, and
+    their combinations (`$SRC/$NAME/Cloud`; an assignment that may not run), up to 64, and
+    reads the workspace as named when there are more; it takes a relative path or glob that
+    reaches the workspace (`cd /work/src && aldump cdo-baseline/Cloud`, `cdo-*/Cloud`);
+  - xargs's long options (`--max-procs 1`) take their value; `cargo --explain E0308` takes its
+    value and builds nothing.
+- **Now refused under a timing because the guard cannot read them (fail closed):** a shell or
+  python fed from a pipe, a cargo subcommand it does not know (aliases; cargo's own
+  non-building subcommands such as `fmt`, `metadata` and `clean` still pass), and `xargs cargo`
+  with no subcommand. An untimed hold refuses them only when the line names the CDO workspace.
+- **Speed.** A scan of interpreter code starts only at words a command can start with: a
+  2,000-line heredoc of `eval(` calls took over 100 s before (the hook's limit is 30 s) and
+  takes 0.02 s now.
+
 ### Changed (TLS-249: impact's human answer is rendered from its JSON answer; the CDO ratchets ask once per computation)
 
 - **One home for every rendered fact.** `alsem impact` now builds its JSON answer first and
