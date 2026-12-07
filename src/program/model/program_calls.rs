@@ -1948,12 +1948,12 @@ fn convert<'a>(
             }) {
                 dataset_ops.ops.push((ri, vec![media_import_operation(cs)]));
             }
-            // ENG-464: a builtin that may open a write transaction the engine
-            // does not model (unknown code in dependency code).
+            // ENG-464: a builtin that may open a write transaction no fact
+            // stands for (unknown code in dependency code).
             if program_edge.is_some_and(|ce| {
                 ce.edge.routes.iter().any(|r| {
                     matches!(&r.target, RouteTarget::Builtin(b)
-                        if crate::program::resolve::member_catalog::builtin_opens_unmodelled_write_txn(b))
+                        if crate::program::resolve::member_catalog::builtin_may_open_unmodelled_write_txn(b))
                 })
             }) {
                 dataset_ops.unmodelled_write_txn_sites.push((ri, ci));

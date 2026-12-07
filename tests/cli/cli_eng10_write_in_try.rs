@@ -888,8 +888,8 @@ fn unknown_code_under_asserterror_keeps_the_group_caught() {
 /// ENG-464 (sol review9): a dependency `AddLink` is a write (ENG-479 classes it: it writes a
 /// Record Link row), so a try call over dependency code that runs one may be refused: its
 /// refusal is raised, as before ENG-464. It holds through the write fact, not through
-/// ENG-464's unclassified-builtin guard (checked: with `unmodelled_record_builtin` returning
-/// false the row still passes). Break: drop `addlink` from `record_op_type` -> "not raised".
+/// ENG-464's unclassified-builtin guard (checked in review9: with that guard returning false
+/// the row still passes). Break: drop `addlink` from `record_op_type` -> "not raised".
 #[test]
 fn a_try_call_over_a_dependency_add_link_may_be_refused() {
     let r = try_over_dependency(

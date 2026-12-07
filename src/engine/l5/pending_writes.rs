@@ -348,11 +348,11 @@ impl UnknownFacts {
 /// run); the routine holding it is seeded instead ([`UnknownFacts::cone_gaps`], sol review6).
 /// The root fix, carrying those writes in the cone, is ENG-468.
 ///
-/// Also in DEPENDENCY code only, a platform-method site whose method is a Record or RecordRef
-/// member ENG-479's classification does not class ([`unmodelled_record_builtin`]) is unknown
-/// code (sol review9): no write fact stands for it. A classified write such as `AddLink` has
-/// its own write fact. So is a builtin that may open a write transaction the engine does not
-/// model (`PCallSite::unmodelled_write_txn`, `MediaSet.Insert` / `Remove`): master's reading.
+/// Also in DEPENDENCY code only, a platform-method site whose builtin may open a write
+/// transaction no fact stands for is unknown code, master's reading (sol reviews 9-11):
+/// `PCallSite::unmodelled_write_txn`, from `member_catalog::builtin_write_txn_class`, where
+/// known is earned per class (no database effect, ENG-479's Record classes, a modelled write
+/// such as `AddLink`'s or an IsolatedStorage write) and everything else stays unknown.
 pub(crate) fn unknown_code_sites<'a, 'e>(
     routines: &'a [ModelRoutine],
     primary: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
@@ -379,28 +379,11 @@ pub(crate) fn unknown_code_sites<'a, 'e>(
             // `is_checked_run` reads the resolver's `checked_run` too, which also covers a
             // codeunit variable's `Ok := C.Run()` with no `OnRun` row (sol).
             (unknown.get(c.id.as_str()).copied().unwrap_or(true)
-                || (dependency_builtin.contains(c.id.as_str())
-                    && (unmodelled_record_builtin(c) || c.unmodelled_write_txn)))
+                || (dependency_builtin.contains(c.id.as_str()) && c.unmodelled_write_txn))
                 && !is_checked_run(c, None)
         })
         .map(|c| c.id.as_str())
         .collect()
-}
-
-/// ENG-464 (sol review9): whether call site `c` names a Record or RecordRef platform method
-/// (the member catalog) that ENG-479's classification ([`crate::record_ops::record_builtin_access`])
-/// does not class, so no write fact can stand for it. `member_catalog`'s contract test holds that
-/// classification total, so this fires only on a builtin added to the catalog unclassed.
-/// Read by the method name: the platform edge does not carry its receiver kind.
-fn unmodelled_record_builtin(c: &crate::program::body::features::PCallSite) -> bool {
-    use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
-    let crate::program::body::features::PCallee::Member { method, .. } = &c.callee else {
-        return false;
-    };
-    let m = al_syntax::fold_identifier(method);
-    (member_builtin(MemberCatalogKind::Record, &m)
-        || member_builtin(MemberCatalogKind::RecordRef, &m))
-        && crate::record_ops::record_builtin_access(&m).is_none()
 }
 
 /// ENG-24: the label of unknown code at a call site, by its text.

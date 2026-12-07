@@ -946,6 +946,28 @@ codeunit 70980 "E464 Dep"
     begin
         R.Pics.Remove(CreateGuid());
     end;
+
+    procedure CopyRowFields()
+    var
+        DT: DataTransfer;
+    begin
+        DT.SetTables(70983, 70983);
+        DT.AddConstantValue('X', 1);
+        DT.CopyFields();
+    end;
+
+    procedure PureWork()
+    var
+        TB: TextBuilder;
+        J: JsonObject;
+        S: Text;
+    begin
+        TB.Append(Format(1));
+        S := CopyStr(StrSubstNo('%1', TB.ToText()), 1, 1);
+        J.Add('k', S);
+        if J.Contains('k') then
+            Message(S);
+    end;
 }
 
 table 70985 "E464 DepPics"
@@ -1225,6 +1247,24 @@ codeunit 50981 "E464 Ops"
         D.MediaSetRemove();
         if Codeunit.Run(Codeunit::"E464 Worker") then;
     end;
+
+    // sol review11: a `DataTransfer` bulk update in dependency code (unknown code), and
+    // dependency builtins with no database effect (the clean control).
+    procedure ViaDepCopyFields()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.CopyRowFields();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepPureWork()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.PureWork();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
 }
 
 table 50985 "E464 Pics"
@@ -1319,7 +1359,7 @@ fn e464_workspace() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
     let symbols = format!(
-        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}},{{"Name":"CopyRowFields","Parameters":[]}},{{"Name":"PureWork","Parameters":[]}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
@@ -1541,32 +1581,37 @@ fn a_media_import_is_a_pending_write() {
     assert!(!e464_run_may_meet_a_write(&t, "WsMediaHasValue"));
 }
 
-/// ENG-464 (the orchestrator's rule, 2026-12-07): in dependency code, a builtin that may open a
-/// write transaction the engine does not model as a pending write stays unknown code, as master
-/// read it (`member_catalog::builtin_opens_unmodelled_write_txn`: `MediaSet.Insert` / `Remove`,
-/// which change the Tenant Media Set; not measured, counted to be safe). Before: master gave
-/// `ViaDepMediaSetInsert` / `ViaDepMediaSetRemove` "unknown code behind D.MediaSet…" (every
-/// dependency call was unknown code); this change before the fix said nothing. `LockTable` is
-/// modelled (a LockTable, on master and here alike); `FindSet(false)` is the clean control.
-/// Break: `builtin_opens_unmodelled_write_txn` returns false -> `ViaDepMediaSetInsert` has no
-/// finding.
+/// ENG-464 (the orchestrator's rule, 2026-12-07; sol review11): in dependency code, a builtin
+/// whose write-transaction class is not known (`member_catalog::builtin_write_txn_class`:
+/// `Unmodelled`, or no class) stays unknown code, as master read it. `MediaSet.Insert` /
+/// `Remove` (the Tenant Media Set) and sol's `DataTransfer.CopyFields` (a bulk update): master
+/// gave "unknown code behind D.…" (every dependency call was unknown code); this change before
+/// the fix said nothing. `LockTable` is modelled (a LockTable, on master and here alike);
+/// `FindSet(false)` and `PureWork` (`Format`, `CopyStr`, `StrSubstNo`, `TextBuilder`,
+/// `JsonObject`, `Message`: no database effect) are the clean controls.
+/// Breaks: `builtin_may_open_unmodelled_write_txn` returns false -> `ViaDepMediaSetInsert` has
+/// no finding; `DataTransfer` classed `NoDatabaseEffect` -> `ViaDepCopyFields` has none.
 #[test]
 fn a_dependency_builtin_with_an_unmodelled_write_transaction_is_unknown_code() {
     let t = e464_workspace();
     let fs = e464_d50(&t);
     assert_unknown_behind(&fs, "ViaDepMediaSetInsert", "MediaSetInsert");
     assert_unknown_behind(&fs, "ViaDepMediaSetRemove", "MediaSetRemove");
+    assert_unknown_behind(&fs, "ViaDepCopyFields", "CopyRowFields");
     let d = cause(&fs, "ViaDepLockTable").unwrap_or_else(|| panic!("{fs:?}"));
     assert!(d.contains("(a LockTable)"), "{d}");
     for r in [
         "ViaDepMediaSetInsert",
         "ViaDepMediaSetRemove",
+        "ViaDepCopyFields",
         "ViaDepLockTable",
     ] {
         assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
     }
-    assert!(cause(&fs, "ViaDepReadRows").is_none(), "{fs:?}");
-    assert!(!e464_run_may_meet_a_write(&t, "ViaDepReadRows"));
+    for r in ["ViaDepReadRows", "ViaDepPureWork"] {
+        assert!(cause(&fs, r).is_none(), "{r}: {fs:?}");
+        assert!(!e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    }
 }
 
 /// ENG-464 (sol review6): a WORKSPACE wrapper. `ViaWsWrapper` calls `WrapHelper`, whose

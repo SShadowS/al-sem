@@ -472,8 +472,8 @@ pub struct PCallSite {
     #[serde(skip)]
     pub runs_own_procedure: bool,
     /// ENG-464: the resolver bound this call to a builtin that may open a write transaction
-    /// the engine does not model as a pending write
-    /// (`member_catalog::builtin_opens_unmodelled_write_txn`); in dependency code it is
+    /// no fact stands for (`member_catalog::builtin_write_txn_class`: `Unmodelled`, or no
+    /// class); in dependency code it is
     /// unknown code. Set by `program_calls` after resolution, never by the body walk.
     ///
     /// INTERNAL-ONLY (`serde(skip)`, excluded from PartialEq), as
