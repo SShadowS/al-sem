@@ -1,0 +1,246 @@
+{
+  "assumptions": [
+    "before/after: the base is analyzed under the current dependency environment (its commit's files, today's packages); effects are compared by semantic keys, never by position",
+    "callers and entries are static may-paths over the sited graph (R0's reverse walk)",
+    "tests are static reachability, not coverage",
+    "a key only the base side has is \"no longer observed\", not removed, when the new side's coverage of that routine is incomplete"
+  ],
+  "base": {
+    "cache": {
+      "status": "hit"
+    },
+    "commit": "0123456789abcdef0123",
+    "dependencyDeclarationChanged": [
+      "Base App 29 -> 30"
+    ],
+    "environment": {
+      "packages": [
+        "a.app",
+        "b.app"
+      ],
+      "packagesDigest": "sha256:feedfacecafebeef0011"
+    },
+    "packagesRead": {
+      "same": true
+    }
+  },
+  "behavior": {
+    "added": 0,
+    "behaviorChanged": 1,
+    "deleted": 1,
+    "paired": 1
+  },
+  "comparison": {
+    "comparisonBase": "0123456789abcdef0123",
+    "comparisonBaseNote": "the ref itself",
+    "diffHash": null,
+    "head": {
+      "commit": null,
+      "inputsStamp": null
+    },
+    "layers": {
+      "committed": [
+        "App/src/a.al"
+      ],
+      "staged": [
+        "App/src/b.al"
+      ],
+      "unstaged": [],
+      "untracked": [
+        "App/src/new1.al",
+        "App/src/new2.al",
+        "App/src/new3.al",
+        "App/src/new4.al",
+        "App/src/new5.al",
+        "App/src/new6.al",
+        "App/src/new7.al"
+      ]
+    },
+    "mergeBase": null,
+    "requestedRef": "HEAD~1",
+    "resolvedCommit": "0123456789abcdef0123",
+    "source": "base"
+  },
+  "coverage": {
+    "graph": null,
+    "states": null
+  },
+  "deleted": [
+    {
+      "baseCallers": {
+        "count": 1,
+        "first": [
+          {
+            "display": "Codeunit C::K",
+            "file": "ws:src/c.al",
+            "line": 4
+          }
+        ]
+      },
+      "display": "Codeunit A::Gone",
+      "stableId": "p:Codeunit:9#zz"
+    }
+  ],
+  "input": {
+    "accounting": {
+      "changedLines": 5,
+      "errors": [],
+      "files": [],
+      "onlyIn": [],
+      "totals": {
+        "objectDeclaration": {
+          "byKind": {
+            "field": 2
+          },
+          "total": 2
+        },
+        "outsideObject": 0,
+        "removedRoutineText": 0,
+        "routineBody": 2,
+        "routineNotInModel": 0,
+        "routineSignature": 0,
+        "total": 5,
+        "unmapped": {
+          "byReason": {
+            "not-in-workspace": 1
+          },
+          "total": 1
+        }
+      }
+    },
+    "diagnostics": [
+      {
+        "endLine": 6,
+        "file": "src/t.al",
+        "kind": "hunk-outside-routines",
+        "startLine": 4,
+        "text": "hunk outside routines: src/t.al:4-6"
+      },
+      {
+        "file": "other/x.al",
+        "kind": "diff-file-unmatched",
+        "text": "diff file unmatched: other/x.al"
+      }
+    ],
+    "hunksOutsideRoutines": [],
+    "layers": {
+      "committed": 1,
+      "staged": 1,
+      "unstaged": 0,
+      "untracked": 7
+    },
+    "mismatches": [],
+    "rootsResolved": 1,
+    "untracked": [
+      "App/src/new1.al",
+      "App/src/new2.al",
+      "App/src/new3.al",
+      "App/src/new4.al",
+      "App/src/new5.al",
+      "App/src/new6.al",
+      "App/src/new7.al"
+    ]
+  },
+  "limits": [
+    "callers and entries not computed: the engine refused it: over the memory budget"
+  ],
+  "lineBase": 1,
+  "result": {
+    "computation": {
+      "delta": {
+        "ok": true
+      },
+      "digest": "blake3:82fc4fdc984ea9baffc7a969e84bcfa9540348318734d074c397bd89bcfef061",
+      "exit": 0,
+      "outcome": "answered",
+      "render": {
+        "budget": 38912,
+        "detail": false,
+        "maxRoots": 20,
+        "singleApp": false,
+        "surface": "cli"
+      },
+      "tests": {
+        "error": "not asked (--no-tests; MCP `tests: false`)",
+        "ok": false
+      },
+      "up": {
+        "error": "the engine refused it: over the memory budget",
+        "ok": false
+      },
+      "version": 1
+    },
+    "scope": {
+      "analysis": "partial",
+      "assumptions": [
+        "before/after: the base is analyzed under the current dependency environment (its commit's files, today's packages); effects are compared by semantic keys, never by position",
+        "callers and entries are static may-paths over the sited graph (R0's reverse walk)",
+        "tests are static reachability, not coverage",
+        "a key only the base side has is \"no longer observed\", not removed, when the new side's coverage of that routine is incomplete"
+      ],
+      "limits": [],
+      "reasons": [
+        "callers and entries not computed: the engine refused it: over the memory budget"
+      ],
+      "scope": "callers and entries over the whole program, dependency code in its own tier; test code is not in these callers (tests: reports it); entries include the roots.config overlay's; effects through every resolved call with literal arguments",
+      "universe": "cross-app"
+    },
+    "selection": null
+  },
+  "revisions": null,
+  "roots": [
+    {
+      "anchor": {
+        "file": "ws:src/a.al",
+        "line": 3
+      },
+      "delta": {
+        "cone": [],
+        "own": [
+          {
+            "change": "added",
+            "label": "calls Codeunit B::X"
+          },
+          {
+            "change": "removed",
+            "label": "write T Insert (physical)"
+          }
+        ],
+        "pairing": "id"
+      },
+      "display": "Codeunit A::R",
+      "effects": {
+        "commits": {
+          "answer": "may",
+          "ownSites": 1
+        },
+        "events": {
+          "distinct": 0
+        },
+        "kinds": {
+          "errors": 3
+        },
+        "mayWriteTables": {
+          "byDependencies": 1,
+          "count": 2,
+          "ownedByApp": 1
+        }
+      },
+      "stableId": "p:Codeunit:1#aa",
+      "status": "changed",
+      "tests": null,
+      "up": null
+    }
+  ],
+  "schema": "al-sem.impact",
+  "schemaChanges": {
+    "findings": [],
+    "notComputed": "events"
+  },
+  "schemaLines": 2,
+  "tests": {
+    "notComputed": "not asked (--no-tests; MCP `tests: false`)"
+  },
+  "union": null,
+  "version": 1
+}

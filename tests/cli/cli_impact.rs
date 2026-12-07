@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::regen;
 
@@ -71,6 +71,286 @@ fn impact(ws: &Path, args: &[&str], stdin: Option<&str>) -> (String, String, i32
     )
 }
 
+/// `alsem impact --from-json <path>` (TLS-249): (stdout, stderr, exit).
+pub(crate) fn from_json(path: &Path) -> (String, String, i32) {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["impact", "--from-json"])
+        .arg(path)
+        .output()
+        .expect("spawn alsem");
+    (
+        String::from_utf8(out.stdout).expect("utf8"),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+/// TLS-249: a CDO ratchet's JSON answer, written to `dir/name` (and, with
+/// `ALSEM_IMPACT_CDO_KEEP=<folder>`, copied there, for
+/// `cdo_impact_human_from_kept_answers`): its path.
+pub(crate) fn keep_answer(dir: &Path, name: &str, text: &str) -> PathBuf {
+    let p = dir.join(name);
+    std::fs::write(&p, text).unwrap();
+    if let Ok(k) = std::env::var("ALSEM_IMPACT_CDO_KEEP") {
+        std::fs::create_dir_all(&k).unwrap();
+        std::fs::write(Path::new(&k).join(name), text).unwrap();
+    }
+    p
+}
+
+/// The diff's human answer (B1's CDO acceptance): exit 0, under the MCP tool's
+/// 40 KiB inline cap, its routine list folded.
+pub(crate) fn assert_cdo_diff_human(human: &str, err: &str, code: i32) {
+    assert_eq!(code, 0, "{err}");
+    assert!(human.len() <= 40 * 1024, "{} bytes", human.len());
+    // +681 since 2026-11-06 (was +679): each `reached from` list now names
+    // its open-only count and non-local witnesses' tiers (round-1 c20), so
+    // two fewer routines fit the 40 KiB budget. +682 on the integration with
+    // F1 and field-writers (`integrate/outval-r1-fixes`, each alone kept
+    // +679): the text before the cut grew, so one more routine falls past
+    // the budget. +683 since output validation V3 (the one routine display:
+    // AL quotes, overloads' parameter types): the text before the cut grew.
+    // +688 since output validation V2 (the reach split by tier, kind and
+    // context, the code-callers line, the run line first): each routine's
+    // block grew, so five fewer fit the budget. +682 since round-2 W1
+    // (the first entry per kind behind `detail`, no `external:` line, the
+    // hubs line once per answer): each block is shorter, so six more fit.
+    // +686 since round-2 W2 (the reach split into populations, each
+    // established one with its nearest witness, entries by kind and share,
+    // and `external:` for the code population): each block is longer, so
+    // four fewer fit; the ranking is unchanged. +685 with the review's
+    // landing changes (§R2.4: the ancestor-publishers line leaves the human
+    // text, the entry and test-code qualifiers join): one more fits. +681
+    // since round-2 W5 (G37: in a change of several routines a routine's
+    // block prints each population's line and nearest entry, no entries by
+    // kind): each block is shorter, so four more fit.
+    assert!(human.contains("  … +681 routines"), "{human}");
+}
+
+/// TLS-249's contract: a request's JSON answer, rendered by `--from-json`, is
+/// that request's human answer byte for byte, with its exit code: the human
+/// answer is rendered from the JSON document alone. Every computation and
+/// display flag on both sides (`--detail` is part of the computation: the up
+/// part keeps more witnesses with it).
+#[test]
+fn from_json_prints_the_same_requests_human_answer() {
+    let t = universe();
+    let ws = t.path().join("App");
+    let cases: Vec<(Vec<&str>, Option<&str>)> = vec![
+        (vec!["--diff", "-"], Some(DIFF)),
+        (vec!["--diff", "-", "--detail"], Some(DIFF)),
+        (vec!["--diff", "-", "--max-roots", "1"], Some(DIFF)),
+        (vec!["--diff", "-", "--no-tests"], Some(DIFF)),
+        (vec!["--diff", "-", "--surface", "mcp"], Some(DIFF)),
+        (vec!["--diff", "-", "--single-app"], Some(DIFF)),
+        (vec!["--file", "src/Core.al"], None),
+        (vec!["--routine", "TU Core.Post"], None),
+        (vec!["--routine", "TU Core.NoSuchRoutine"], None),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (i, (args, stdin)) in cases.iter().enumerate() {
+        let (human, herr, hcode) = impact(&ws, args, *stdin);
+        let mut ja = args.clone();
+        ja.extend(["--format", "json"]);
+        let (j, jerr, jcode) = impact(&ws, &ja, *stdin);
+        assert_eq!(jcode, hcode, "{args:?}: {jerr}{herr}");
+        let p = dir.path().join(format!("{i}.json"));
+        std::fs::write(&p, &j).unwrap();
+        let (r, rerr, rcode) = from_json(&p);
+        assert_eq!(rcode, hcode, "{args:?}: {rerr}");
+        assert_eq!(r, human, "{args:?}");
+    }
+}
+
+/// TLS-249 (review r1, sol and Fable): the standing guard on the human renderer.
+/// Each JSON answer in `tests/cli-output-goldens/impact/render/` (one per case of the
+/// lib's render matrix, kept with `ALSEM_IMPACT_RENDER_MATRIX_ANSWERS=<folder>`)
+/// rendered by `--from-json` is its `.human.txt` golden: the exit, then the text. A
+/// renderer change that moves a human byte moves a golden; an answer this build can no
+/// longer read (a new `result.computation` version) fails until the answers are kept
+/// again from the matrix. When added, every golden was the old renderer's human text
+/// (the matrix dump of the commit before the split).
+#[test]
+fn from_json_renders_every_kept_answer() {
+    let dir = repo_root().join("tests/cli-output-goldens/impact/render");
+    let mut answers: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    answers.sort();
+    assert_eq!(answers.len(), 72, "one answer per matrix case");
+    for p in answers {
+        let (out, err, code) = from_json(&p);
+        assert!(err.is_empty(), "{}: {err}", p.display());
+        let stem = p.file_stem().unwrap().to_string_lossy();
+        golden(
+            &format!("render/{stem}.human.txt"),
+            &format!("exit {code}\n{out}"),
+            &dir,
+        );
+    }
+}
+
+/// TLS-249 (principle 5): `--from-json` refuses a document it cannot trust,
+/// never printing a plausible answer with defaults, and takes no other
+/// argument.
+#[test]
+fn from_json_refuses_what_it_cannot_trust() {
+    let t = universe();
+    let ws = t.path().join("App");
+    let (j, err, code) = impact(&ws, &["--diff", "-", "--format", "json"], Some(DIFF));
+    assert_eq!(code, 0, "{err}");
+    let good: Value = serde_json::from_str(&j).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let refused = |name: &str, doc: String, want: &str| {
+        let p = dir.path().join(name);
+        std::fs::write(&p, doc).unwrap();
+        let (out, err, code) = from_json(&p);
+        // 3: impact's configuration error, as for a diff file it cannot read.
+        assert_eq!(code, 3, "{name}: {out}{err}");
+        assert!(out.is_empty(), "{name}: {out}");
+        assert!(err.contains(want), "{name}: {err}");
+    };
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut v = good.clone();
+        f(&mut v);
+        v.to_string()
+    };
+    refused(
+        "schema",
+        with(&|v| v["schema"] = "al-sem.explain".into()),
+        "not an al-sem.impact/1 answer",
+    );
+    refused(
+        "version",
+        with(&|v| v["version"] = 2.into()),
+        "not an al-sem.impact/1 answer",
+    );
+    refused(
+        "computation-version",
+        with(&|v| v["result"]["computation"]["version"] = 2.into()),
+        "no result.computation version 1",
+    );
+    refused(
+        "no-computation",
+        with(&|v| {
+            v["result"].as_object_mut().unwrap().remove("computation");
+        }),
+        "no result.computation",
+    );
+    refused(
+        "no-part-state",
+        with(&|v| {
+            v["result"]["computation"]["up"]
+                .as_object_mut()
+                .unwrap()
+                .remove("ok");
+        }),
+        "result.computation.up: no state",
+    );
+    refused(
+        "no-render-options",
+        with(&|v| {
+            v["result"]["computation"]["render"]
+                .as_object_mut()
+                .unwrap()
+                .remove("maxRoots");
+        }),
+        "no maxRoots",
+    );
+    refused(
+        "exit-past-255",
+        with(&|v| v["result"]["computation"]["exit"] = 256.into()),
+        "an exit past 255",
+    );
+    // Cut or edited data is refused whichever key it touches, never read as a
+    // default (reviews r1-r3, sol and Fable): the digest is the answer's own.
+    let edited = "is not as alsem wrote it";
+    type Cut<'a> = &'a dyn Fn(&mut Value);
+    let edits: [(&str, Cut); 7] = [
+        ("no-roots", &|v| {
+            v.as_object_mut().unwrap().remove("roots");
+        }),
+        ("tests-emptied", &|v| v["tests"] = json!({})),
+        ("up-without-flag", &|v| {
+            v["result"]["computation"]["up"]
+                .as_object_mut()
+                .unwrap()
+                .remove("localSourceDependencies");
+        }),
+        ("unknown-source", &|v| {
+            v["comparison"]["source"] = "branch".into()
+        }),
+        ("root-without-anchor", &|v| {
+            v["roots"][0].as_object_mut().unwrap().remove("anchor");
+        }),
+        ("a-count-edited", &|v| v["schemaLines"] = 7.into()),
+        ("no-digest", &|v| {
+            v["result"]["computation"]
+                .as_object_mut()
+                .unwrap()
+                .remove("digest");
+        }),
+    ];
+    for (name, f) in edits {
+        refused(name, with(f), edited);
+    }
+    // The digest is over the content, not the text: the same answer re-serialized
+    // (compact, here) renders.
+    let p = dir.path().join("compact.json");
+    std::fs::write(&p, with(&|_| {})).unwrap();
+    let (out, err, code) = from_json(&p);
+    assert_eq!(code, 0, "compact: {err}");
+    assert!(!out.is_empty() && err.is_empty(), "compact: {out}{err}");
+    refused("not-json", "{ cut".into(), "is not JSON");
+    // Any other argument: clap refuses the combination.
+    let p = dir.path().join("good.json");
+    std::fs::write(&p, &j).unwrap();
+    for extra in [
+        vec![ws.to_string_lossy().to_string()],
+        vec!["--detail".into()],
+        vec!["--format".into(), "json".into()],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .args(["impact", "--from-json"])
+            .arg(&p)
+            .args(&extra)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{extra:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("cannot be used with"),
+            "{extra:?}: {out:?}"
+        );
+    }
+}
+
+/// TLS-249: the CDO ratchets' human assertions on answers a CDO run kept
+/// (`ALSEM_IMPACT_CDO_KEEP=<folder>`), rendered again by this build's `--from-json`:
+/// how each human assertion's discrimination proof breaks the renderer
+/// without a CDO run. Run by hand (`--ignored`); skips when `ALSEM_IMPACT_CDO_SAVED`
+/// is unset.
+#[test]
+#[ignore = "hand-run on answers a CDO run kept (ALSEM_IMPACT_CDO_SAVED)"]
+fn cdo_impact_human_from_kept_answers() {
+    let Ok(dir) = std::env::var("ALSEM_IMPACT_CDO_SAVED") else {
+        return;
+    };
+    let dir = Path::new(&dir);
+    let (human, err, code) = from_json(&dir.join("diff.json"));
+    assert_cdo_diff_human(&human, &err, code);
+    let base: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("base.json")).unwrap()).unwrap();
+    let (human, err, code) = from_json(&dir.join("base.json"));
+    crate::cli_impact_base::assert_cdo_base_human(
+        &human,
+        &err,
+        code,
+        base["roots"].as_array().unwrap().len(),
+    );
+}
+
 fn json(ws: &Path, args: &[&str], stdin: Option<&str>) -> Value {
     let mut a = args.to_vec();
     a.extend(["--format", "json"]);
@@ -79,8 +359,8 @@ fn json(ws: &Path, args: &[&str], stdin: Option<&str>) -> Value {
     serde_json::from_str(&out).expect("al-sem.impact JSON")
 }
 
-/// The golden check: `text` with the temporary root spelled `<root>` and
-/// test-universe keys spelled `<key>`.
+/// The golden check: `text` with the temporary root spelled `<root>`,
+/// test-universe keys spelled `<key>` and the answer's digest `<digest>`.
 fn golden(name: &str, text: &str, root: &Path) {
     let mut text = text.replace(&root.to_string_lossy().to_string(), "<root>");
     let mut from = 0;
@@ -93,6 +373,11 @@ fn golden(name: &str, text: &str, root: &Path) {
             text.replace_range(i..i + 16, "<key>");
         }
         from = i;
+    }
+    // The answer's digest covers the temporary root too, so it moves with it
+    // (`--from-json` checks it; the refusal test proves that).
+    if let Some(i) = text.find("\"digest\": \"blake3:").map(|i| i + 11) {
+        text.replace_range(i..i + 7 + 64, "<digest>");
     }
     let path = repo_root()
         .join("tests/cli-output-goldens/impact")
@@ -790,7 +1075,9 @@ fn refused_combinations() {
     }
 }
 
-/// B1's CDO acceptance (`scripts/cdo-gate`), on the pinned baseline:
+/// B1's CDO acceptance (`scripts/cdo-gate`), on the pinned baseline (TLS-249:
+/// two calls, the diff's JSON and the routine's; the diff's human answer is
+/// rendered from its JSON by `--from-json`):
 /// - the 94-file range `bc3ccb18~5..bc3ccb18` (the diff made with `git diff
 ///   --diff-algorithm=histogram`, read only): 699 routines, 12,395 changed lines in buckets that sum, every
 ///   one of digest's 93 `hunk-outside-routines` named among the hunks that
@@ -827,21 +1114,27 @@ pub(crate) fn cdo_impact_ratchets() {
     assert!(out.status.success(), "{out:?}");
     let diff = String::from_utf8(out.stdout).unwrap();
     let root = top.to_string_lossy().to_string();
-    // The three one-shot calls are independent: run at once (2026-11-09,
-    // cdo-gate's longest test; measured alone, cdo profile: the diff's JSON
-    // 275 s, its human answer 263 s, the routine 65 s, 603 s in a row).
-    let diff_args = ["--diff", "-", "--diff-root", root.as_str()];
-    let (v, (human, _, code), routine) = std::thread::scope(|s| {
-        let v = s.spawn(|| json(&ws, &diff_args, Some(&diff)));
-        let human = s.spawn(|| impact(&ws, &diff_args, Some(&diff)));
+    // TLS-249 (owner, 2026-12-06): one call per computation. The diff's human
+    // answer is rendered from its JSON answer (`--from-json`), not computed a
+    // second time; the two calls run at once.
+    let diff_args = [
+        "--diff",
+        "-",
+        "--diff-root",
+        root.as_str(),
+        "--format",
+        "json",
+    ];
+    let ((text, err, code), routine) = std::thread::scope(|s| {
+        let v = s.spawn(|| impact(&ws, &diff_args, Some(&diff)));
         let routine =
             s.spawn(|| json(&ws, &["--routine", "CDO Telemetry::UpdateLastUpload"], None));
-        (
-            crate::joined(v),
-            crate::joined(human),
-            crate::joined(routine),
-        )
+        (crate::joined(v), crate::joined(routine))
     });
+    assert_eq!(code, 0, "{err}");
+    let v: Value = serde_json::from_str(&text).expect("al-sem.impact JSON");
+    let dir = tempfile::tempdir().unwrap();
+    let saved = keep_answer(dir.path(), "diff.json", &text);
     let i = &v["input"];
     assert_eq!(i["rootsResolved"], 699);
     assert_eq!(i["accounting"]["changedLines"], 12395);
@@ -886,30 +1179,8 @@ pub(crate) fn cdo_impact_ratchets() {
         "{}",
         i["mismatches"]
     );
-    assert_eq!(code, 0);
-    assert!(human.len() <= 40 * 1024, "{} bytes", human.len());
-    // +681 since 2026-11-06 (was +679): each `reached from` list now names
-    // its open-only count and non-local witnesses' tiers (round-1 c20), so
-    // two fewer routines fit the 40 KiB budget. +682 on the integration with
-    // F1 and field-writers (`integrate/outval-r1-fixes`, each alone kept
-    // +679): the text before the cut grew, so one more routine falls past
-    // the budget. +683 since output validation V3 (the one routine display:
-    // AL quotes, overloads' parameter types): the text before the cut grew.
-    // +688 since output validation V2 (the reach split by tier, kind and
-    // context, the code-callers line, the run line first): each routine's
-    // block grew, so five fewer fit the budget. +682 since round-2 W1
-    // (the first entry per kind behind `detail`, no `external:` line, the
-    // hubs line once per answer): each block is shorter, so six more fit.
-    // +686 since round-2 W2 (the reach split into populations, each
-    // established one with its nearest witness, entries by kind and share,
-    // and `external:` for the code population): each block is longer, so
-    // four fewer fit; the ranking is unchanged. +685 with the review's
-    // landing changes (§R2.4: the ancestor-publishers line leaves the human
-    // text, the entry and test-code qualifiers join): one more fits. +681
-    // since round-2 W5 (G37: in a change of several routines a routine's
-    // block prints each population's line and nearest entry, no entries by
-    // kind): each block is shorter, so four more fit.
-    assert!(human.contains("  … +681 routines"), "{human}");
+    let (human, err, code) = from_json(&saved);
+    assert_cdo_diff_human(&human, &err, code);
 
     let v = routine;
     let r = &v["roots"][0];

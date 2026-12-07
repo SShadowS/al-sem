@@ -1303,8 +1303,6 @@ pub fn render(
     if deltas.is_some() {
         roots.sort_by_key(|r| !delta_changed(&r["delta"]));
     }
-    let files =
-        acc["files"].as_array().map_or(0, Vec::len) + acc["onlyIn"].as_array().map_or(0, Vec::len);
     let diags: Vec<Value> = main["diagnosticsDetail"]
         .as_array()
         .cloned()
@@ -1367,22 +1365,8 @@ pub fn render(
     {
         limits.push(format!("before/after not computed: {e}"));
     }
-    // Output validation §5.2: the header's facts (human: the four lines;
-    // JSON: `result.scope`, F76).
-    let header = impact_header(
-        cmp,
-        &roots,
-        files,
-        up,
-        delta,
-        exit,
-        &assumptions,
-        &limits,
-        opts,
-    );
-
-    if opts.json {
-        let doc = json!({
+    {
+        let mut doc = json!({
             "schema": SCHEMA, "version": VERSION, "lineBase": 1,
             "comparison": cmp.to_json(),
             "input": {
@@ -1414,14 +1398,16 @@ pub fn render(
                          "states": up.as_ref().ok().map(|u| json!({"perRoot": u["cost"]["perRootStates"], "union": u["cost"]["unionStates"]}))},
             "assumptions": assumptions,
             "limits": limits,
-            // Output validation V4 (F76, additive): the header's facts; the
-            // tests' selection when they were computed.
+            // Output validation V4 (F76, additive): the header's facts (`scope`,
+            // added below from the document); the tests' selection when they
+            // were computed. TLS-249: `computation`, what the human text reads
+            // that the rest of the document does not state.
             "result": {
-                "scope": header.scope_json(serde_json::Map::new()),
                 "selection": match tests {
                     Ok(t) => t.doc.pointer("/result/selection").cloned().unwrap_or(Value::Null),
                     Err(_) => Value::Null,
                 },
+                "computation": computation(up, tests, delta, exit, roots.len(), opts),
             },
             "base": match delta {
                 Ok(d) => d.block.clone(),
@@ -1429,200 +1415,451 @@ pub fn render(
                 Err(e) => json!({"notComputed": e}),
             },
         });
-        let text = serde_json::to_string_pretty(&doc).expect("serializes") + "\n";
-        let outcome = impact_outcome(roots.len(), exit);
-        return Rendered {
-            summary: impact_summary(
-                &header,
-                outcome,
-                summary_text(cmp, main, &roots, files, tests, delta),
-                &roots,
-            ),
-            text,
-            exit,
-            outcome,
+        // Output validation §5.2: the header's facts (human: the four lines;
+        // JSON: `result.scope`, F76), from the document as `render_human` reads it.
+        let view = View::of(&doc).expect("an answer this build assembled reads back");
+        doc["result"]["scope"] = view.header().scope_json(serde_json::Map::new());
+        if opts.json {
+            doc["result"]["computation"]["digest"] = json!(digest_of(&doc));
+            return view.rendered(serde_json::to_string_pretty(&doc).expect("serializes") + "\n");
+        }
+        view.human()
+    }
+}
+
+/// The version of `result.computation` (TLS-249): what `render_human` needs.
+const COMPUTATION_VERSION: u32 = 1;
+
+/// Whether a part answered, and its error text when it did not (`not asked`
+/// included: the text is what the human answer prints).
+fn part_state<T>(r: &Result<T, String>) -> Value {
+    match r {
+        Ok(_) => json!({"ok": true}),
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+/// `result.computation` (TLS-249): the exit code and outcome, each part's
+/// state, the up part's `localSourceDependencies`, and the render options the
+/// human answer of the same request uses.
+fn computation(
+    up: &Result<Value, String>,
+    tests: &Result<TestsOutcome, String>,
+    delta: &Result<super::run::DeltaOutcome, String>,
+    exit: u8,
+    roots: usize,
+    opts: RenderOpts,
+) -> Value {
+    let mut up_state = part_state(up);
+    if let Ok(u) = up {
+        up_state["localSourceDependencies"] = json!(u["localSourceDependencies"] == json!(true));
+    }
+    json!({
+        "version": COMPUTATION_VERSION,
+        "exit": exit,
+        "outcome": impact_outcome(roots, exit),
+        "up": up_state,
+        "tests": part_state(tests),
+        "delta": part_state(delta),
+        "render": {
+            "maxRoots": opts.max_roots,
+            "detail": opts.detail,
+            "budget": opts.budget,
+            "surface": opts.surface.as_str(),
+            "singleApp": opts.single_app,
+        },
+        // Set last, over the whole answer (see `digest_of`).
+        "digest": null,
+    })
+}
+
+/// blake3 of the answer's compact text with `result.computation.digest` null
+/// (TLS-249 r3): `--from-json` renders only an answer exactly as this build wrote
+/// it, so a cut or edited key is refused whichever key it is, never read as a
+/// default. It catches accidents, not forgery: anyone can recompute it. It reads
+/// the text this build prints: integers and strings only today; a float in the
+/// answer would need serde_json's `float_roundtrip` to read back the same (Fable r3).
+fn digest_of(doc: &Value) -> String {
+    let mut d = doc.clone();
+    // Replaced in place: the key keeps its position, so the text is the writer's.
+    d["result"]["computation"]["digest"] = Value::Null;
+    format!(
+        "blake3:{}",
+        blake3::hash(serde_json::to_string(&d).expect("serializes").as_bytes()).to_hex()
+    )
+}
+
+/// The human answer of an `al-sem.impact/1` JSON answer (`impact --from-json`,
+/// TLS-249): the text the same request prints, rendered from the document
+/// alone. A document this build cannot trust is refused, never rendered with
+/// defaults (principle 5): another schema or version, no `result.computation`,
+/// or a digest that is not the document's (cut or edited).
+pub fn render_human(doc: &Value) -> Result<Rendered, String> {
+    let view = View::of(doc)?;
+    if doc["result"]["computation"]["digest"].as_str() != Some(digest_of(doc).as_str()) {
+        return Err(
+            "the answer is not as alsem wrote it (result.computation.digest does not match: \
+             cut or edited): ask the question again with --format json"
+                .into(),
+        );
+    }
+    Ok(view.human())
+}
+
+/// What the human answer reads, rebuilt from the JSON document (TLS-249): the
+/// document is the one home of every fact; these are views of it in the shapes
+/// the renderer reads.
+pub(super) struct View {
+    pub(super) cmp: Comparison,
+    roots: Vec<Value>,
+    acc: Value,
+    diags: Vec<Value>,
+    hunks_outside: Vec<Value>,
+    mismatches: Vec<Value>,
+    schema_lines: usize,
+    files: usize,
+    pub(super) up: Result<Value, String>,
+    pub(super) tests: Result<Value, String>,
+    pub(super) delta: Result<super::run::DeltaOutcome, String>,
+    pub(super) exit: u8,
+    assumptions: Vec<String>,
+    limits: Vec<String>,
+    pub(super) opts: RenderOpts,
+}
+
+impl View {
+    pub(super) fn of(doc: &Value) -> Result<View, String> {
+        if doc["schema"] != json!(SCHEMA) || doc["version"] != json!(VERSION) {
+            return Err(format!(
+                "not an {SCHEMA}/{VERSION} answer (schema {}, version {})",
+                doc["schema"], doc["version"]
+            ));
+        }
+        let c = &doc["result"]["computation"];
+        if c["version"] != json!(COMPUTATION_VERSION) {
+            return Err(format!(
+                "the answer has no result.computation version {COMPUTATION_VERSION} (an answer \
+                 from another build, or cut): ask the question again with --format json"
+            ));
+        }
+        // A part's state: `Ok(Ok(()))` answered, `Ok(Err(text))` not; `Err` the
+        // document does not say.
+        let part = |k: &str| -> Result<Result<(), String>, String> {
+            match c[k]["ok"].as_bool() {
+                Some(true) => Ok(Ok(())),
+                Some(false) => c[k]["error"]
+                    .as_str()
+                    .map(|e| Err(e.to_string()))
+                    .ok_or_else(|| format!("result.computation.{k}: no error text")),
+                None => Err(format!("result.computation.{k}: no state")),
+            }
         };
+        // No key-by-key shape check here: `render_human` renders only an answer
+        // whose digest is its own (r3; checks per key were never complete, sol r1-r3).
+        let up = part("up")?;
+        let tests = part("tests")?;
+        let delta = part("delta")?;
+        let up = up.map(|()| {
+            json!({"union": doc["union"],
+                   "localSourceDependencies": c["up"]["localSourceDependencies"]})
+        });
+        let tests = tests.map(|()| doc["tests"].clone());
+        let delta = delta.map(|()| super::run::DeltaOutcome {
+            block: doc["base"].clone(),
+            delta: json!({"paired": doc["behavior"]["paired"],
+                          "behaviorChanged": doc["behavior"]["behaviorChanged"],
+                          "deleted": doc["deleted"], "schemaChanges": doc["schemaChanges"]}),
+        });
+        let r = &c["render"];
+        let opts = RenderOpts {
+            json: false,
+            max_roots: r["maxRoots"]
+                .as_u64()
+                .ok_or("result.computation.render: no maxRoots")? as usize,
+            detail: r["detail"]
+                .as_bool()
+                .ok_or("result.computation.render: no detail")?,
+            budget: match &r["budget"] {
+                Value::Null => None,
+                b => Some(
+                    b.as_u64()
+                        .ok_or("result.computation.render: a bad budget")?
+                        as usize,
+                ),
+            },
+            surface: crate::engine::follow_up::Surface::parse(s(r, "surface"))
+                .ok_or("result.computation.render: no surface")?,
+            single_app: r["singleApp"]
+                .as_bool()
+                .ok_or("result.computation.render: no singleApp")?,
+        };
+        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        let strings = |v: &Value| -> Vec<String> {
+            list(v)
+                .iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        };
+        let input = &doc["input"];
+        let acc = input["accounting"].clone();
+        let files = acc["files"].as_array().map_or(0, Vec::len)
+            + acc["onlyIn"].as_array().map_or(0, Vec::len);
+        Ok(View {
+            cmp: Comparison::from_json(&doc["comparison"]),
+            roots: list(&doc["roots"]),
+            acc,
+            diags: list(&input["diagnostics"]),
+            hunks_outside: list(&input["hunksOutsideRoutines"]),
+            mismatches: list(&input["mismatches"]),
+            schema_lines: u(doc, "schemaLines"),
+            files,
+            up,
+            tests,
+            delta,
+            exit: u8::try_from(c["exit"].as_u64().ok_or("result.computation: no exit")?)
+                .map_err(|_| "result.computation: an exit past 255")?,
+            assumptions: strings(&doc["assumptions"]),
+            limits: strings(&doc["limits"]),
+            opts,
+        })
     }
 
-    let mut out: Vec<String> = vec![header.human().trim_end().to_string()];
-    // §6.1: inputs in the surface's words.
-    let base_in = match opts.surface {
-        crate::engine::follow_up::Surface::Cli => "--base <ref>",
-        crate::engine::follow_up::Surface::Mcp => "base: \"<ref>\"",
-    };
-    let more_in = format!(
-        "{} or {}",
-        opts.input(crate::engine::follow_up::Input::Detail),
-        opts.input(crate::engine::follow_up::Input::FormatJson)
-    );
-    // Output validation V2 (§4.7, F27): a change mode's first line states
-    // the computation performed, and whether the diff matched the source.
-    match (cmp.source, delta) {
-        ("diff", Err(_)) => out.push(format!(
-            "computed: current effects of the {} this diff touches, in the working tree (the \
-             diff's lines match it: {}); no before/after computed — {base_in} gives it",
-            plural(roots.len(), "routine", "routines"),
-            if mismatches.is_empty() {
-                "yes".to_string()
-            } else {
-                format!(
-                    "no, {} at uncertain positions; routines placed by name",
-                    plural(mismatches.len(), "file", "files")
-                )
-            }
-        )),
-        ("base", Err(e)) if e != "not asked" => out.push(format!(
-            "computed: base {} given; before/after not computed ({e})",
-            cmp.requested_ref.as_deref().unwrap_or("")
-        )),
-        _ => {}
+    fn header(&self) -> crate::engine::result_header::Header {
+        impact_header(
+            &self.cmp,
+            &self.roots,
+            self.files,
+            &self.up,
+            &self.delta,
+            self.exit,
+            &self.assumptions,
+            &self.limits,
+            self.opts,
+        )
     }
-    out.push(comparison_line(cmp, files));
-    if let Ok(d) = delta {
-        out.push(base_clause(&d.block));
+
+    /// `text` with the exit code, the outcome and the MCP envelope summary.
+    fn rendered(&self, text: String) -> Rendered {
+        let outcome = impact_outcome(self.roots.len(), self.exit);
+        Rendered {
+            summary: impact_summary(
+                &self.header(),
+                outcome,
+                summary_text(
+                    &self.cmp,
+                    &self.acc,
+                    &self.roots,
+                    self.files,
+                    &self.tests,
+                    &self.delta,
+                ),
+                &self.roots,
+            ),
+            text,
+            exit: self.exit,
+            outcome,
+        }
     }
-    // 1. Input accounting (always first).
-    let mut input = match delta {
-        Ok(d) => format!(
-            "input: {} resolved: {} paired with the base, {} added, {} deleted (complete inventories)",
-            plural(roots.len(), "changed routine", "changed routines"),
-            d.delta["paired"],
-            roots.iter().filter(|r| r["status"] == "added").count(),
-            d.delta["deleted"].as_array().map_or(0, Vec::len)
-        ),
-        Err(_) => format!(
-            "input: {} resolved",
-            plural(roots.len(), "changed routine", "changed routines")
-        ),
-    };
-    if !acc.is_null() {
-        input.push_str(&format!(
-            "; changed lines {} = {}",
-            thousands(u(acc, "changedLines")),
-            buckets_clause(&acc["totals"])
-        ));
-    }
-    out.push(input);
-    out.extend(object_header_line(acc));
-    if cmp.source == "base" {
-        out.push(format!(
-            "  layers: committed {}, staged {}, unstaged {}, untracked .al {}{}",
-            cmp.committed.len(),
-            cmp.staged.len(),
-            cmp.unstaged.len(),
-            cmp.untracked.len(),
-            if cmp.untracked.is_empty() {
-                String::new()
-            } else {
-                let show = if opts.detail { usize::MAX } else { 5 };
-                format!(
-                    " ({}{})",
-                    cmp.untracked
-                        .iter()
-                        .take(show)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    if cmp.untracked.len() > show {
-                        format!(", … +{}", cmp.untracked.len() - show)
-                    } else {
-                        String::new()
-                    }
-                )
-            }
-        ));
-    }
-    if !hunks_outside.is_empty() && !opts.detail {
-        // Round-2 G30: folded to its count of files; `detail` lists them.
-        let files: std::collections::BTreeSet<&str> =
-            hunks_outside.iter().map(|h| s(h, "file")).collect();
-        out.push(format!(
-            "  hunks outside routines: {} in {} ({} lists them)",
-            hunks_outside.len(),
-            plural(files.len(), "file", "files"),
+
+    /// The human answer.
+    fn human(&self) -> Rendered {
+        let View {
+            cmp,
+            roots,
+            acc,
+            diags,
+            hunks_outside,
+            mismatches,
+            schema_lines,
+            files,
+            up,
+            tests,
+            delta,
+            exit,
+            opts,
+            ..
+        } = self;
+        let (acc, schema_lines, files, exit, opts) = (acc, *schema_lines, *files, *exit, *opts);
+        let header = self.header();
+        let mut out: Vec<String> = vec![header.human().trim_end().to_string()];
+        // §6.1: inputs in the surface's words.
+        let base_in = match opts.surface {
+            crate::engine::follow_up::Surface::Cli => "--base <ref>",
+            crate::engine::follow_up::Surface::Mcp => "base: \"<ref>\"",
+        };
+        let more_in = format!(
+            "{} or {}",
             opts.input(crate::engine::follow_up::Input::Detail),
-        ));
-    } else if !hunks_outside.is_empty() {
-        let show = usize::MAX;
-        let first: Vec<String> = hunks_outside
-            .iter()
-            .take(show)
-            .map(|h| {
+            opts.input(crate::engine::follow_up::Input::FormatJson)
+        );
+        // Output validation V2 (§4.7, F27): a change mode's first line states
+        // the computation performed, and whether the diff matched the source.
+        match (cmp.source, delta) {
+            ("diff", Err(_)) => out.push(format!(
+                "computed: current effects of the {} this diff touches, in the working tree (the \
+             diff's lines match it: {}); no before/after computed — {base_in} gives it",
+                plural(roots.len(), "routine", "routines"),
+                if mismatches.is_empty() {
+                    "yes".to_string()
+                } else {
+                    format!(
+                        "no, {} at uncertain positions; routines placed by name",
+                        plural(mismatches.len(), "file", "files")
+                    )
+                }
+            )),
+            ("base", Err(e)) if e != "not asked" => out.push(format!(
+                "computed: base {} given; before/after not computed ({e})",
+                cmp.requested_ref.as_deref().unwrap_or("")
+            )),
+            _ => {}
+        }
+        out.push(comparison_line(cmp, files));
+        if let Ok(d) = delta {
+            out.push(base_clause(&d.block));
+        }
+        // 1. Input accounting (always first).
+        let mut input = match delta {
+            Ok(d) => format!(
+                "input: {} resolved: {} paired with the base, {} added, {} deleted (complete inventories)",
+                plural(roots.len(), "changed routine", "changed routines"),
+                d.delta["paired"],
+                roots.iter().filter(|r| r["status"] == "added").count(),
+                d.delta["deleted"].as_array().map_or(0, Vec::len)
+            ),
+            Err(_) => format!(
+                "input: {} resolved",
+                plural(roots.len(), "changed routine", "changed routines")
+            ),
+        };
+        if !acc.is_null() {
+            input.push_str(&format!(
+                "; changed lines {} = {}",
+                thousands(u(acc, "changedLines")),
+                buckets_clause(&acc["totals"])
+            ));
+        }
+        out.push(input);
+        out.extend(object_header_line(acc));
+        if cmp.source == "base" {
+            out.push(format!(
+                "  layers: committed {}, staged {}, unstaged {}, untracked .al {}{}",
+                cmp.committed.len(),
+                cmp.staged.len(),
+                cmp.unstaged.len(),
+                cmp.untracked.len(),
+                if cmp.untracked.is_empty() {
+                    String::new()
+                } else {
+                    let show = if opts.detail { usize::MAX } else { 5 };
+                    format!(
+                        " ({}{})",
+                        cmp.untracked
+                            .iter()
+                            .take(show)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        if cmp.untracked.len() > show {
+                            format!(", … +{}", cmp.untracked.len() - show)
+                        } else {
+                            String::new()
+                        }
+                    )
+                }
+            ));
+        }
+        if !hunks_outside.is_empty() && !opts.detail {
+            // Round-2 G30: folded to its count of files; `detail` lists them.
+            let files: std::collections::BTreeSet<&str> =
+                hunks_outside.iter().map(|h| s(h, "file")).collect();
+            out.push(format!(
+                "  hunks outside routines: {} in {} ({} lists them)",
+                hunks_outside.len(),
+                plural(files.len(), "file", "files"),
+                opts.input(crate::engine::follow_up::Input::Detail),
+            ));
+        } else if !hunks_outside.is_empty() {
+            let show = usize::MAX;
+            let first: Vec<String> = hunks_outside
+                .iter()
+                .take(show)
+                .map(|h| {
+                    format!(
+                        "{}:{}-{} {}",
+                        s(h, "file"),
+                        h["startLine"],
+                        h["endLine"],
+                        buckets_short(&h["buckets"])
+                    )
+                })
+                .collect();
+            let rest = hunks_outside.len().saturating_sub(first.len());
+            out.push(format!(
+                "  hunks outside routines: {} ({}{})",
+                hunks_outside.len(),
+                first.join("; "),
+                if rest > 0 {
+                    format!("; … +{rest}, every one with {more_in}")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        let unmapped: Vec<String> = acc["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| !f["unmapped"].is_null())
+            .map(|f| {
                 format!(
-                    "{}:{}-{} {}",
-                    s(h, "file"),
-                    h["startLine"],
-                    h["endLine"],
-                    buckets_short(&h["buckets"])
+                    "{} ({}, {})",
+                    s(f, "path"),
+                    unmapped_human(s(f, "unmapped")),
+                    plural(u(f, "added") + u(f, "removed"), "line", "lines")
                 )
             })
             .collect();
-        let rest = hunks_outside.len().saturating_sub(first.len());
-        out.push(format!(
-            "  hunks outside routines: {} ({}{})",
-            hunks_outside.len(),
-            first.join("; "),
-            if rest > 0 {
-                format!("; … +{rest}, every one with {more_in}")
-            } else {
-                String::new()
-            }
-        ));
-    }
-    let unmapped: Vec<String> = acc["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|f| !f["unmapped"].is_null())
-        .map(|f| {
-            format!(
-                "{} ({}, {})",
-                s(f, "path"),
-                unmapped_human(s(f, "unmapped")),
-                plural(u(f, "added") + u(f, "removed"), "line", "lines")
-            )
-        })
-        .collect();
-    if !unmapped.is_empty() {
-        let show = if opts.detail { usize::MAX } else { 5 };
-        out.push(format!(
-            "  files not mapped: {} ({}{})",
-            unmapped.len(),
-            unmapped
-                .iter()
-                .take(show)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("; "),
-            if unmapped.len() > show {
-                format!("; … +{}", unmapped.len() - show)
-            } else {
-                String::new()
-            }
-        ));
-    }
-    let removed: Vec<String> = acc["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|f| {
-            f["removedRoutineNames"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|n| n.as_str().map(|n| format!("{n} ({})", s(f, "path"))))
-        })
-        .collect();
-    if !removed.is_empty() {
-        out.push(format!(
+        if !unmapped.is_empty() {
+            let show = if opts.detail { usize::MAX } else { 5 };
+            out.push(format!(
+                "  files not mapped: {} ({}{})",
+                unmapped.len(),
+                unmapped
+                    .iter()
+                    .take(show)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                if unmapped.len() > show {
+                    format!("; … +{}", unmapped.len() - show)
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        let removed: Vec<String> = acc["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|f| {
+                f["removedRoutineNames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|n| n.as_str().map(|n| format!("{n} ({})", s(f, "path"))))
+            })
+            .collect();
+        if !removed.is_empty() {
+            out.push(format!(
             "  removed lines held {} no routine of the new side has (removed or moved; a base decides): {}",
             plural(removed.len(), "routine header", "routine headers"),
             removed.iter().take(if opts.detail { usize::MAX } else { 5 }).cloned().collect::<Vec<_>>().join(", ")
                 + &if removed.len() > 5 && !opts.detail { format!(", … +{}", removed.len() - 5) } else { String::new() }
         ));
-    }
-    if !mismatches.is_empty() {
-        out.push(format!(
+        }
+        if !mismatches.is_empty() {
+            out.push(format!(
             "  the diff does not match the working tree: {} ({}); their routines' positions are uncertain",
             plural(mismatches.len(), "file", "files"),
             mismatches
@@ -1632,184 +1869,175 @@ pub fn render(
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
-    }
-    let other_diags: Vec<String> = diags
-        .iter()
-        .filter(|d| s(d, "kind") != "hunk-outside-routines")
-        .map(|d| s(d, "text").to_string())
-        .collect();
-    if !other_diags.is_empty() {
-        let mut by: BTreeMap<&str, usize> = BTreeMap::new();
-        for d in diags
+        }
+        let other_diags: Vec<String> = diags
             .iter()
             .filter(|d| s(d, "kind") != "hunk-outside-routines")
-        {
-            *by.entry(s(d, "kind")).or_default() += 1;
+            .map(|d| s(d, "text").to_string())
+            .collect();
+        if !other_diags.is_empty() {
+            let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+            for d in diags
+                .iter()
+                .filter(|d| s(d, "kind") != "hunk-outside-routines")
+            {
+                *by.entry(s(d, "kind")).or_default() += 1;
+            }
+            out.push(format!(
+                "  root diagnostics: {} ({})",
+                other_diags.len(),
+                by.iter()
+                    .map(|(k, n)| format!("{k} {n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            let show = if opts.detail { usize::MAX } else { 5 };
+            for d in other_diags.iter().take(show) {
+                out.push(format!("    {d}"));
+            }
+            if other_diags.len() > show {
+                out.push(format!("    … +{} ({more_in})", other_diags.len() - show));
+            }
         }
-        out.push(format!(
-            "  root diagnostics: {} ({})",
-            other_diags.len(),
-            by.iter()
-                .map(|(k, n)| format!("{k} {n}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-        let show = if opts.detail { usize::MAX } else { 5 };
-        for d in other_diags.iter().take(show) {
-            out.push(format!("    {d}"));
+        if roots.is_empty() {
+            out.push(
+                "no changed routine resolved, so no caller, effect or test was computed".into(),
+            );
+            if let Ok(d) = delta {
+                before_after_tail(&mut out, d, opts);
+            } else if let Err(e) = delta
+                && e != "not asked"
+            {
+                out.push(format!("before/after: not computed — {e}"));
+            }
+            let text = out.join("\n") + "\n";
+            let outcome = impact_outcome(roots.len(), exit);
+            return Rendered {
+                summary: impact_summary(&header, outcome, text.clone(), roots),
+                text,
+                exit,
+                outcome,
+            };
         }
-        if other_diags.len() > show {
-            out.push(format!("    … +{} ({more_in})", other_diags.len() - show));
-        }
-    }
-    if roots.is_empty() {
-        out.push("no changed routine resolved, so no caller, effect or test was computed".into());
-        if let Ok(d) = delta {
-            before_after_tail(&mut out, d, opts);
-        } else if let Err(e) = delta
-            && e != "not asked"
-        {
-            out.push(format!("before/after: not computed — {e}"));
-        }
-        let text = out.join("\n") + "\n";
-        let outcome = impact_outcome(roots.len(), exit);
-        return Rendered {
-            summary: impact_summary(&header, outcome, text.clone(), &roots),
-            text,
-            exit,
-            outcome,
-        };
-    }
-    // 2. Per root: each shown routine's block, then the whole change (3),
-    // the tests (4) and what was not seen (5). The routines shown are the
-    // first `max_roots`, fewer when the answer would pass its size budget
-    // (`RenderOpts::budget`); the fold says how many it hides and why.
-    let block_header = |shown: usize| -> Vec<String> {
-        let which = if shown == roots.len() {
-            "all shown".to_string()
-        } else {
-            format!("first {shown}")
-        };
-        match delta {
-            Ok(d) => vec![format!(
-                "behavior changed in {} of the {} paired with the base; ranked: changed behavior first, then reached from a user or a job, then by ancestors; {which}:",
-                d.delta["behaviorChanged"],
-                plural(u(&d.delta, "paired"), "routine", "routines"),
-            )],
-            Err(e) => {
-                let mut h = Vec::new();
-                if e != "not asked" {
-                    h.push(format!("before/after: not computed — {e}"));
-                }
-                // §7.6: "no base given" prints once, in the header.
-                h.push(format!(
+        // 2. Per root: each shown routine's block, then the whole change (3),
+        // the tests (4) and what was not seen (5). The routines shown are the
+        // first `max_roots`, fewer when the answer would pass its size budget
+        // (`RenderOpts::budget`); the fold says how many it hides and why.
+        let block_header = |shown: usize| -> Vec<String> {
+            let which = if shown == roots.len() {
+                "all shown".to_string()
+            } else {
+                format!("first {shown}")
+            };
+            match delta {
+                Ok(d) => vec![format!(
+                    "behavior changed in {} of the {} paired with the base; ranked: changed behavior first, then reached from a user or a job, then by ancestors; {which}:",
+                    d.delta["behaviorChanged"],
+                    plural(u(&d.delta, "paired"), "routine", "routines"),
+                )],
+                Err(e) => {
+                    let mut h = Vec::new();
+                    if e != "not asked" {
+                        h.push(format!("before/after: not computed — {e}"));
+                    }
+                    // §7.6: "no base given" prints once, in the header.
+                    h.push(format!(
                     "current effects of the {}; ranked: reached from a user or a job first, then by ancestors; {which}:",
                     plural(roots.len(), "changed routine", "changed routines"),
                 ));
-                h
+                    h
+                }
             }
+        };
+        // Round-2 r2 §2.1: one hubs line per answer: a routine's block prints it
+        // only when it is the only routine (else the whole change does).
+        let one_root = roots.len() == 1 || up.is_err();
+        let blocks: Vec<Vec<String>> = roots
+            .iter()
+            .take(opts.max_roots)
+            .map(|r| root_block(r, opts, one_root))
+            .collect();
+        let mut tail: Vec<String> = Vec::new();
+        // 3. The whole change (§7.6: not for a change of one routine, whose
+        // block already says it).
+        if let Ok(up) = up
+            && roots.len() > 1
+        {
+            let un = &up["union"];
+            tail.push("the whole change:".to_string());
+            // Round-2 r2 §2.1: the hubs line prints once per answer, here
+            // (the union holds every routine's).
+            tail.extend(reach_lines(
+                un,
+                false,
+                "  ",
+                opts.surface,
+                true,
+                false,
+                Reach::Counts,
+            ));
         }
-    };
-    // Round-2 r2 §2.1: one hubs line per answer: a routine's block prints it
-    // only when it is the only routine (else the whole change does).
-    let one_root = roots.len() == 1 || up.is_err();
-    let blocks: Vec<Vec<String>> = roots
-        .iter()
-        .take(opts.max_roots)
-        .map(|r| root_block(r, opts, one_root))
-        .collect();
-    let mut tail: Vec<String> = Vec::new();
-    // 3. The whole change (§7.6: not for a change of one routine, whose
-    // block already says it).
-    if let Ok(up) = up
-        && roots.len() > 1
-    {
-        let un = &up["union"];
-        tail.push("the whole change:".to_string());
-        // Round-2 r2 §2.1: the hubs line prints once per answer, here
-        // (the union holds every routine's).
-        tail.extend(reach_lines(
-            un,
-            false,
-            "  ",
-            opts.surface,
-            true,
-            false,
-            Reach::Counts,
-        ));
-    }
-    if let Ok(d) = delta {
-        before_after_tail(&mut tail, d, opts);
-    } else if schema_lines > 0 {
-        tail.push(format!(
+        if let Ok(d) = delta {
+            before_after_tail(&mut tail, d, opts);
+        } else if schema_lines > 0 {
+            tail.push(format!(
             "schema: {} field, key or field group lines changed (current revision only; a base gives the schema findings)",
             thousands(schema_lines)
         ));
-    }
-    // 4. Tests.
-    tail.push(match tests {
-        Err(e) if e.starts_with("not asked") => format!(
-            "tests: not asked ({})",
-            match opts.surface {
-                crate::engine::follow_up::Surface::Cli => "--no-tests",
-                crate::engine::follow_up::Surface::Mcp => "tests: false",
-            }
-        ),
-        Err(e) => format!("tests: not computed — {e}"),
-        Ok(t) => tests_line(&t.doc),
-    });
-    // 5. What was not seen: the header's limits and assumptions (§5.2).
-    let fold = |shown: usize, cut: bool| -> Option<String> {
-        (roots.len() > shown).then(|| {
-            format!(
-                "  … +{} ({}{} to show more, or {} for every one)",
-                plural(roots.len() - shown, "routine", "routines"),
-                if cut {
-                    format!(
-                        "the answer is kept under {} KiB: ",
-                        opts.budget.unwrap_or(0) / 1024
-                    )
-                } else {
-                    String::new()
-                },
-                opts.input(crate::engine::follow_up::Input::MaxRoots),
-                opts.input(crate::engine::follow_up::Input::FormatJson)
-            )
-        })
-    };
-    let bytes = |lines: &[String]| -> usize { lines.iter().map(|l| l.len() + 1).sum() };
-    let mut shown = blocks.len();
-    if let Some(budget) = opts.budget {
-        let fixed = bytes(&out) + bytes(&tail);
-        let size = |k: usize| {
-            fixed
-                + bytes(&block_header(k))
-                + blocks[..k].iter().map(|b| bytes(b)).sum::<usize>()
-                + fold(k, k < blocks.len()).map_or(0, |l| l.len() + 1)
-        };
-        // At least one routine is always shown.
-        while shown > 1 && size(shown) > budget {
-            shown -= 1;
         }
-    }
-    out.extend(block_header(shown));
-    for b in &blocks[..shown] {
-        out.extend(b.iter().cloned());
-    }
-    out.extend(fold(shown, shown < blocks.len()));
-    out.extend(tail);
-    let text = out.join("\n") + "\n";
-    let outcome = impact_outcome(roots.len(), exit);
-    Rendered {
-        summary: impact_summary(
-            &header,
-            outcome,
-            summary_text(cmp, main, &roots, files, tests, delta),
-            &roots,
-        ),
-        text,
-        exit,
-        outcome,
+        // 4. Tests.
+        tail.push(match tests {
+            Err(e) if e.starts_with("not asked") => format!(
+                "tests: not asked ({})",
+                match opts.surface {
+                    crate::engine::follow_up::Surface::Cli => "--no-tests",
+                    crate::engine::follow_up::Surface::Mcp => "tests: false",
+                }
+            ),
+            Err(e) => format!("tests: not computed — {e}"),
+            Ok(t) => tests_line(t),
+        });
+        // 5. What was not seen: the header's limits and assumptions (§5.2).
+        let fold = |shown: usize, cut: bool| -> Option<String> {
+            (roots.len() > shown).then(|| {
+                format!(
+                    "  … +{} ({}{} to show more, or {} for every one)",
+                    plural(roots.len() - shown, "routine", "routines"),
+                    if cut {
+                        format!(
+                            "the answer is kept under {} KiB: ",
+                            opts.budget.unwrap_or(0) / 1024
+                        )
+                    } else {
+                        String::new()
+                    },
+                    opts.input(crate::engine::follow_up::Input::MaxRoots),
+                    opts.input(crate::engine::follow_up::Input::FormatJson)
+                )
+            })
+        };
+        let bytes = |lines: &[String]| -> usize { lines.iter().map(|l| l.len() + 1).sum() };
+        let mut shown = blocks.len();
+        if let Some(budget) = opts.budget {
+            let fixed = bytes(&out) + bytes(&tail);
+            let size = |k: usize| {
+                fixed
+                    + bytes(&block_header(k))
+                    + blocks[..k].iter().map(|b| bytes(b)).sum::<usize>()
+                    + fold(k, k < blocks.len()).map_or(0, |l| l.len() + 1)
+            };
+            // At least one routine is always shown.
+            while shown > 1 && size(shown) > budget {
+                shown -= 1;
+            }
+        }
+        out.extend(block_header(shown));
+        for b in &blocks[..shown] {
+            out.extend(b.iter().cloned());
+        }
+        out.extend(fold(shown, shown < blocks.len()));
+        out.extend(tail);
+        self.rendered(out.join("\n") + "\n")
     }
 }
 
@@ -2373,13 +2601,12 @@ fn tests_line(d: &Value) -> String {
 /// the input line, the first five routines (one line each), the tests line.
 fn summary_text(
     cmp: &Comparison,
-    main: &Value,
+    acc: &Value,
     roots: &[Value],
     files: usize,
-    tests: &Result<TestsOutcome, String>,
+    tests: &Result<Value, String>,
     delta: &Result<super::run::DeltaOutcome, String>,
 ) -> String {
-    let acc = &main["accounting"];
     let mut out = vec![comparison_line(cmp, files)];
     if let Ok(d) = delta {
         out.push(base_clause(&d.block));
@@ -2442,7 +2669,7 @@ fn summary_text(
     }
     out.push(match tests {
         Err(e) => format!("tests: not computed — {e}"),
-        Ok(t) => tests_line(&t.doc),
+        Ok(t) => tests_line(t),
     });
     out.join("\n") + "\n"
 }

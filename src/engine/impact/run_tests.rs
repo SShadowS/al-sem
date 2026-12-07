@@ -7,10 +7,10 @@ use serde_json::{Value, json};
 use super::*;
 use crate::engine::impact::render::RenderOpts;
 
-const ROOT: &str = "p:Codeunit:1#aa";
+pub(super) const ROOT: &str = "p:Codeunit:1#aa";
 const CALLER: &str = "p:Codeunit:2#bb";
 
-fn main_doc() -> Value {
+pub(super) fn main_doc() -> Value {
     json!({
         "schema": "al-sem.impact-main", "version": 1, "workspace": "/ws/App", "appId": "p",
         "productionSourceStamp": "S", "workspaceTests": 0,
@@ -35,7 +35,7 @@ fn main_doc() -> Value {
     })
 }
 
-fn up_doc() -> Value {
+pub(super) fn up_doc() -> Value {
     json!({
         "schema": "al-sem.impact-up", "version": 1, "graph": {"nodes": 9, "sites": 9},
         "roots": [{"stableId": ROOT, "status": "walked", "display": "Codeunit A::R",
@@ -50,7 +50,7 @@ fn up_doc() -> Value {
     })
 }
 
-fn select(root_status: &str, probes: Vec<Value>) -> Value {
+pub(super) fn select(root_status: &str, probes: Vec<Value>) -> Value {
     json!({
         "schema": "al-sem.tests-select", "version": 1, "universe": "tests:x", "testAppId": "t",
         "productionSourceStamp": "S", "productionTier": "localApproximate", "testsLoaded": 2,
@@ -60,7 +60,7 @@ fn select(root_status: &str, probes: Vec<Value>) -> Value {
     })
 }
 
-fn req() -> ImpactRequest {
+pub(super) fn req() -> ImpactRequest {
     ImpactRequest {
         workspace: "/ws/App".into(),
         routines: vec!["R".into()],

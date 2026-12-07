@@ -1,0 +1,108 @@
+{
+  "assumptions": [
+    "current effects only: no base was built, so there is no before/after and no routine is called added or deleted",
+    "callers and entries are static may-paths over the sited graph (R0's reverse walk)",
+    "tests are static reachability, not coverage"
+  ],
+  "base": null,
+  "behavior": null,
+  "comparison": {
+    "comparisonBase": null,
+    "comparisonBaseNote": "",
+    "diffHash": null,
+    "head": {
+      "commit": null,
+      "inputsStamp": null
+    },
+    "layers": {
+      "committed": [],
+      "staged": [],
+      "unstaged": [],
+      "untracked": []
+    },
+    "mergeBase": null,
+    "requestedRef": null,
+    "resolvedCommit": null,
+    "source": "routines"
+  },
+  "coverage": {
+    "graph": null,
+    "states": null
+  },
+  "deleted": null,
+  "input": {
+    "accounting": null,
+    "diagnostics": [
+      {
+        "kind": "selector-unmatched",
+        "text": "selector unmatched: Nope"
+      }
+    ],
+    "hunksOutsideRoutines": [],
+    "layers": {
+      "committed": 0,
+      "staged": 0,
+      "unstaged": 0,
+      "untracked": 0
+    },
+    "mismatches": [],
+    "rootsResolved": 0,
+    "untracked": []
+  },
+  "limits": [
+    "callers and entries not computed: no changed routine resolved"
+  ],
+  "lineBase": 1,
+  "result": {
+    "computation": {
+      "delta": {
+        "error": "not asked",
+        "ok": false
+      },
+      "digest": "blake3:5aad18ca2897d25623f5da3c036630c305459d6714951ce93a0215ccb6b67bdf",
+      "exit": 2,
+      "outcome": "input-not-mapped",
+      "render": {
+        "budget": 38912,
+        "detail": false,
+        "maxRoots": 20,
+        "singleApp": false,
+        "surface": "cli"
+      },
+      "tests": {
+        "error": "no changed routine resolved",
+        "ok": false
+      },
+      "up": {
+        "error": "no changed routine resolved",
+        "ok": false
+      },
+      "version": 1
+    },
+    "scope": {
+      "analysis": "notAnalyzed",
+      "assumptions": [
+        "current effects only: no base was built, so there is no before/after and no routine is called added or deleted",
+        "callers and entries are static may-paths over the sited graph (R0's reverse walk)",
+        "tests are static reachability, not coverage"
+      ],
+      "limits": [],
+      "reasons": [
+        "the input did not map"
+      ],
+      "scope": "callers and entries over the whole program, dependency code in its own tier; test code is not in these callers (tests: reports it); entries include the roots.config overlay's; effects through every resolved call with literal arguments",
+      "universe": "cross-app"
+    },
+    "selection": null
+  },
+  "revisions": null,
+  "roots": [],
+  "schema": "al-sem.impact",
+  "schemaChanges": null,
+  "schemaLines": 0,
+  "tests": {
+    "notComputed": "no changed routine resolved"
+  },
+  "union": null,
+  "version": 1
+}
