@@ -46,6 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answers, and the `#[ignore]`d `cli_impact::cdo_impact_human_from_kept_answers` checks the
   human assertions on them without a CDO run (`ALSEM_IMPACT_CDO_SAVED=<folder>`). The three names start with `ALSEM_`, so
   `cdo-gate --skip-proven` refuses to record or skip a run that sets one.
+  Measured 2026-12-07 on server1 (`output_cdo::cdo_impact`, both ratchets, `cdo` profile,
+  `--test-threads=1`, IR cache off on both sides, pinned to 4 E-cores to stay under the
+  heat stop; master 36f9dfe7e against 67ca8890c, two runs each, alternating, no suspend):
+  **instructions x0.53** (user-mode, the test and every `alsem` child; x0.527 and x0.528
+  per pair). Wall time, pinned and indicative only: 819-823 s against 548-578 s. The
+  largest process peaked at 3.5 GB on both sides.
 - **Fixed: the base ratchet's base-line check never pinned the base line.** Its
   `contains("analyzed under the current dependency environment")` also matched the
   before/after assumptions line, so it stayed green with the base line broken (true on

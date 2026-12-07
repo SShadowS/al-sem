@@ -1476,7 +1476,9 @@ fn computation(
 /// blake3 of the answer's compact text with `result.computation.digest` null
 /// (TLS-249 r3): `--from-json` renders only an answer exactly as this build wrote
 /// it, so a cut or edited key is refused whichever key it is, never read as a
-/// default. It catches accidents, not forgery: anyone can recompute it.
+/// default. It catches accidents, not forgery: anyone can recompute it. It reads
+/// the text this build prints: integers and strings only today; a float in the
+/// answer would need serde_json's `float_roundtrip` to read back the same (Fable r3).
 fn digest_of(doc: &Value) -> String {
     let mut d = doc.clone();
     // Replaced in place: the key keeps its position, so the text is the writer's.
