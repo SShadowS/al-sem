@@ -13,13 +13,21 @@ agents:
     session_name: alsem-orchestrator
     start:
       - /kraken:kraken-join
-      - "/loop You are alsem-orchestrator. Do one sweep: read docs/Handoff/kraken-move.md if you have not in this session, keep the coord board in step with it on lanes engine and tools, at most one task in progress per lane, one merge and one cdo-gate at a time. Its section 2 says start nothing without the owner's go-ahead: for those items file `kraken coord ask --to owner` once and keep the id, and at the start of each sweep check your ids with `kraken coord question <id>`."
+      - "/loop You are alsem-orchestrator. Do one sweep: read docs/Handoff/kraken-move.md if you have not in this session, keep the coord board in step with it on lanes engine, engine2 and tools, at most one task in progress per lane, one merge and one cdo-gate at a time, and the build budget and golden-family leases of its section 7. Its section 2 says start nothing without the owner's go-ahead: for those items file `kraken coord ask --to owner` once and keep the id, and at the start of each sweep check your ids with `kraken coord question <id>`."
   # L4, L5, detectors, lowerer: anything that moves goldens
   - name: lane-engine
     branch: alsem/lane-engine
     model: opus
     session_name: alsem-engine
     coord_lane: engine
+    start: [/kraken:kraken-join]
+  # a second engine lane (owner, 2026-12-07): same scope as lane-engine; the two never move
+  # the same golden family at once (a coord lease per family, docs/Handoff/kraken-move.md section 7)
+  - name: lane-engine2
+    branch: alsem/lane-engine2
+    model: opus
+    session_name: alsem-engine2
+    coord_lane: engine2
     start: [/kraken:kraken-join]
   # digest, CLI, outside consumers, docs
   - name: lane-tools
