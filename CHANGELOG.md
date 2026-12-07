@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-249: impact's human answer is rendered from its JSON answer; the CDO ratchets ask once per computation)
+
+- **One home for every rendered fact.** `alsem impact` now builds its JSON answer first and
+  renders the human text from that document alone (`src/engine/impact/render.rs`, `View::of`).
+  The JSON answer gains `result.computation` (version 1): the exit and outcome, whether each
+  part was computed (`up`, `tests`, `delta`: `{"ok": true}` or `{"ok": false, "error": ...}`),
+  the up part's `localSourceDependencies`, and the render options of the request (`maxRoots`,
+  `detail`, `budget`, `surface`, `singleApp`), and `digest`: blake3 of the answer's compact
+  text with the digest itself null. An additive field: no existing key changes.
+  Every human answer is unchanged: a 58-case render matrix (every comparison, up, tests and
+  delta state, and four render options) gives byte-identical human text before and after;
+  the JSON gains only the new block (`render_matrix_tests.rs`).
+- **`alsem impact --from-json <file|->`** prints the human answer of a saved JSON answer,
+  with its exit code. It takes no other argument (the render options are in the answer), and
+  it refuses, exit 3, a document that is not an `al-sem.impact/1` answer, has no
+  `result.computation` version 1, lacks a part's state or a render option, or has an exit
+  past 255, rather than print a plausible answer built on defaults. It renders only an
+  answer exactly as alsem wrote it: a document whose `digest` is not its own (any key cut or
+  edited) is refused whichever key it touches (reviews r1-r3: checks key by key were never
+  complete). Formatting does not matter (the digest is over the parsed content). The digest
+  catches accidents, not forgery.
+- **A standing guard on the human renderer:** `tests/cli-output-goldens/impact/render/`
+  holds 72 JSON answers (the render matrix's cases, now with several roots, a budget cut,
+  no root in the state `run` gives it, a no-answer exit 2, a real `--base` plus `--diff`,
+  `--file`, every root status, a delta paired by signature, a stopped reverse walk, removed
+  routine headers, the MCP wording of a diff without a base, and a dependency loaded from source) and,
+  per answer, the `--from-json` human text and exit as a golden
+  (`cli_impact::from_json_renders_every_kept_answer`). Each golden was checked equal to the
+  old renderer's text before it was committed. The matrix test fails when a kept answer is
+  not what the writer now writes, or when an answer is kept that no case writes.
+- **The CDO impact ratchets ask 3 times, not 5** (owner, q-20261206T134122-97358fc8): the
+  diff, the routine and the base are each computed once, as JSON. The human checks (exit 0,
+  the 40 KiB cap, the `+681 routines` fold, the base fold and the base line) now run on
+  `--from-json` of those same answers. Same coverage, with two changes: the base JSON
+  checks now read the tests-on answer (no `--base --no-tests` run on CDO any more; none of
+  its checks reads tests), and the base call now also asserts exit 0. `ALSEM_IMPACT_CDO_KEEP=<folder>` keeps the
+  answers, and the `#[ignore]`d `cli_impact::cdo_impact_human_from_kept_answers` checks the
+  human assertions on them without a CDO run (`ALSEM_IMPACT_CDO_SAVED=<folder>`). The three names start with `ALSEM_`, so
+  `cdo-gate --skip-proven` refuses to record or skip a run that sets one.
+  Measured 2026-12-07 on server1 (`output_cdo::cdo_impact`, both ratchets, `cdo` profile,
+  `--test-threads=1`, IR cache off on both sides, pinned to 4 E-cores to stay under the
+  heat stop; master 36f9dfe7e against 67ca8890c, two runs each, alternating, no suspend):
+  **instructions x0.53** (user-mode, the test and every `alsem` child; x0.527 and x0.528
+  per pair). Wall time, pinned and indicative only: 819-823 s against 548-578 s. The
+  largest process peaked at 3.5 GB on both sides.
+- **Fixed: the base ratchet's base-line check never pinned the base line.** Its
+  `contains("analyzed under the current dependency environment")` also matched the
+  before/after assumptions line, so it stayed green with the base line broken (true on
+  master too; found by this task's discrimination proof). It now requires a line starting
+  with `base ` that names the packages.
+- Golden moved: `tests/cli-output-goldens/impact/diff.json` (+24 lines, the new block only; its `digest` covers the temporary workspace path, so the golden
+  spells it `<digest>`).
+  Goldens added: the 72 under `tests/cli-output-goldens/impact/render/`.
+
 ### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)
 
 - **lint-macos, its first run:** `NoKey::Failed` (src/program/ir_cache/key.rs) is never built on

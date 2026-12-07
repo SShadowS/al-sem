@@ -7,16 +7,18 @@ ARG DEBIAN_FRONTEND=noninteractive
 # TLS-239 dropped cmake (no build step needs it since TLS-121: libz-ng-sys is gone) and
 # python3-pytest (agentflow's suite was its only user; TLS-230 retired it);
 # time: GNU `/usr/bin/time -v` for peak-memory measurements (CLAUDE.md's `aldump --snapshot-memory`
-# recipe; the image lacked it, TLS-26)
+# recipe; the image lacked it, TLS-26); gcc-mingw-w64-x86-64: `ci-steps clippy-windows` (TLS-240) compiles
+# the grammar's C for x86_64-pc-windows-gnu (hand-installed until the 2026-12-07 redeploy dropped it)
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential pkg-config python3 python-is-python3 python3-psutil jq libicu-dev time \
-      ca-certificates curl \
+      ca-certificates curl gcc-mingw-w64-x86-64 \
     && rm -rf /var/lib/apt/lists/*
 # Rust as rust-toolchain.toml pins it, outside the cache volume (the base points CARGO_HOME at ~/.cache
 # for the registry). A toolchain bump in the repo makes rustup install the new one on first use.
 ENV RUSTUP_HOME=/opt/rustup
 RUN curl -fsSL https://sh.rustup.rs | CARGO_HOME=/opt/cargo sh -s -- -y --profile minimal \
-      --default-toolchain 1.96.0 --component rustfmt,clippy,rust-analyzer --no-modify-path
+      --default-toolchain 1.96.0 --component rustfmt,clippy,rust-analyzer --no-modify-path \
+      --target x86_64-pc-windows-gnu
 ENV PATH=/opt/cargo/bin:$PATH
 # cargo-nextest: ci-steps test, check-goldens and the pre-commit hook refuse to run without it (prebuilt binary)
 RUN curl -fsSL https://get.nexte.st/latest/linux | tar -xzf - -C /opt/cargo/bin && cargo-nextest nextest --version

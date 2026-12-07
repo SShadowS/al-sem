@@ -1,0 +1,10 @@
+exit 2
+impact routines → 0 changed routines   [cross-app]
+answer: no answer — the input did not map to the working tree's routines (outcome: input-not-mapped)
+not analyzed (the input did not map) · assumptions: current effects only: no base was built, so there is no before/after and no routine is called added or deleted; callers and entries are static may-paths over the sited graph (R0's reverse walk); tests are static reachability, not coverage · limits: none · scope: callers and entries over the whole program, dependency code in its own tier; test code is not in these callers (tests: reports it); entries include the roots.config overlay's; effects through every resolved call with literal arguments
+more: --format json for every routine with its callers, effects and tests
+impact of the named routines; one-shot run (no resident revision)
+input: 0 changed routines resolved
+  root diagnostics: 1 (selector-unmatched 1)
+    selector unmatched: Nope
+no changed routine resolved, so no caller, effect or test was computed

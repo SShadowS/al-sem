@@ -111,6 +111,13 @@ fn alsem_impact_answers_the_clis_bytes() {
     );
     let env = envelope(&r);
     let (stdout, _, _) = cli_bytes(&env);
+    // The MCP answer is one `--from-json` renders: its digest is its own
+    // (TLS-249 r3), revision stamp included.
+    let saved = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(saved.path(), &stdout).unwrap();
+    let (human, err, code) = crate::cli_impact::from_json(saved.path());
+    assert_eq!(code, 0, "{err}");
+    assert!(!human.is_empty() && err.is_empty(), "{human}{err}");
     let mut mcp: Value = serde_json::from_slice(&stdout).unwrap();
     let stamp = env["revision"]["inputsStamp"].clone();
     assert!(stamp.is_string(), "{env}");
@@ -119,7 +126,7 @@ fn alsem_impact_answers_the_clis_bytes() {
         "the revision's stamp"
     );
     mcp["comparison"]["head"]["inputsStamp"] = Value::Null;
-    let want: Value = serde_json::from_str(&cli(
+    let mut want: Value = serde_json::from_str(&cli(
         &ws,
         &[
             "--routine",
@@ -131,6 +138,11 @@ fn alsem_impact_answers_the_clis_bytes() {
         ],
     ))
     .unwrap();
+    // The digest covers the stamp the CLI answer cannot have; the MCP one was
+    // checked by `--from-json` above.
+    for v in [&mut mcp, &mut want] {
+        v["result"]["computation"]["digest"] = Value::Null;
+    }
     assert_eq!(mcp, want);
     assert_eq!(
         env["revisions"]["parts"].as_array().unwrap().len(),

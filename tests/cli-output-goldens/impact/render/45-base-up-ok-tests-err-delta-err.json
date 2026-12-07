@@ -1,0 +1,244 @@
+{
+  "assumptions": [
+    "current effects only: no base was built, so there is no before/after and no routine is called added or deleted",
+    "callers and entries are static may-paths over the sited graph (R0's reverse walk)",
+    "tests are static reachability, not coverage"
+  ],
+  "base": {
+    "notComputed": "base not built: every place is held"
+  },
+  "behavior": null,
+  "comparison": {
+    "comparisonBase": "0123456789abcdef0123",
+    "comparisonBaseNote": "the ref itself",
+    "diffHash": null,
+    "head": {
+      "commit": null,
+      "inputsStamp": null
+    },
+    "layers": {
+      "committed": [
+        "App/src/a.al"
+      ],
+      "staged": [
+        "App/src/b.al"
+      ],
+      "unstaged": [],
+      "untracked": [
+        "App/src/new1.al",
+        "App/src/new2.al",
+        "App/src/new3.al",
+        "App/src/new4.al",
+        "App/src/new5.al",
+        "App/src/new6.al",
+        "App/src/new7.al"
+      ]
+    },
+    "mergeBase": null,
+    "requestedRef": "HEAD~1",
+    "resolvedCommit": "0123456789abcdef0123",
+    "source": "base"
+  },
+  "coverage": {
+    "graph": {
+      "nodes": 9,
+      "sites": 9
+    },
+    "states": {
+      "perRoot": 2,
+      "union": 2
+    }
+  },
+  "deleted": null,
+  "input": {
+    "accounting": {
+      "changedLines": 5,
+      "errors": [],
+      "files": [],
+      "onlyIn": [],
+      "totals": {
+        "objectDeclaration": {
+          "byKind": {
+            "field": 2
+          },
+          "total": 2
+        },
+        "outsideObject": 0,
+        "removedRoutineText": 0,
+        "routineBody": 2,
+        "routineNotInModel": 0,
+        "routineSignature": 0,
+        "total": 5,
+        "unmapped": {
+          "byReason": {
+            "not-in-workspace": 1
+          },
+          "total": 1
+        }
+      }
+    },
+    "diagnostics": [
+      {
+        "endLine": 6,
+        "file": "src/t.al",
+        "kind": "hunk-outside-routines",
+        "startLine": 4,
+        "text": "hunk outside routines: src/t.al:4-6"
+      },
+      {
+        "file": "other/x.al",
+        "kind": "diff-file-unmatched",
+        "text": "diff file unmatched: other/x.al"
+      }
+    ],
+    "hunksOutsideRoutines": [],
+    "layers": {
+      "committed": 1,
+      "staged": 1,
+      "unstaged": 0,
+      "untracked": 7
+    },
+    "mismatches": [],
+    "rootsResolved": 1,
+    "untracked": [
+      "App/src/new1.al",
+      "App/src/new2.al",
+      "App/src/new3.al",
+      "App/src/new4.al",
+      "App/src/new5.al",
+      "App/src/new6.al",
+      "App/src/new7.al"
+    ]
+  },
+  "limits": [
+    "before/after not computed: base not built: every place is held"
+  ],
+  "lineBase": 1,
+  "result": {
+    "computation": {
+      "delta": {
+        "error": "base not built: every place is held",
+        "ok": false
+      },
+      "digest": "blake3:b3f3d41805ea28828f5f98c8784c1add99015f74127e1971c1d32e4431ad63f8",
+      "exit": 0,
+      "outcome": "answered",
+      "render": {
+        "budget": 38912,
+        "detail": false,
+        "maxRoots": 20,
+        "singleApp": false,
+        "surface": "cli"
+      },
+      "tests": {
+        "error": "the test app was not analyzed",
+        "ok": false
+      },
+      "up": {
+        "localSourceDependencies": false,
+        "ok": true
+      },
+      "version": 1
+    },
+    "scope": {
+      "analysis": "complete",
+      "assumptions": [
+        "current effects only: no base was built, so there is no before/after and no routine is called added or deleted",
+        "callers and entries are static may-paths over the sited graph (R0's reverse walk)",
+        "tests are static reachability, not coverage"
+      ],
+      "limits": [
+        "before/after not computed: base not built: every place is held"
+      ],
+      "reasons": [],
+      "scope": "callers and entries over the whole program, dependency code in its own tier; test code is not in these callers (tests: reports it); entries include the roots.config overlay's; effects through every resolved call with literal arguments",
+      "universe": "cross-app"
+    },
+    "selection": null
+  },
+  "revisions": null,
+  "roots": [
+    {
+      "anchor": {
+        "file": "ws:src/a.al",
+        "line": 3
+      },
+      "delta": null,
+      "display": "Codeunit A::R",
+      "effects": {
+        "commits": {
+          "answer": "may",
+          "ownSites": 1
+        },
+        "events": {
+          "distinct": 0
+        },
+        "kinds": {
+          "errors": 3
+        },
+        "mayWriteTables": {
+          "byDependencies": 1,
+          "count": 2,
+          "ownedByApp": 1
+        }
+      },
+      "stableId": "p:Codeunit:1#aa",
+      "status": "changed",
+      "tests": null,
+      "up": {
+        "ancestors": {
+          "local": 1,
+          "onlyOpen": 0,
+          "throughDependency": 0,
+          "total": 1
+        },
+        "callers": {
+          "count": 1,
+          "first": [
+            {
+              "display": "Codeunit B::C",
+              "file": "ws:src/b.al",
+              "line": 7
+            }
+          ],
+          "local": 1
+        },
+        "display": "Codeunit A::R",
+        "entries": [],
+        "eventPublishers": {
+          "count": 0,
+          "first": []
+        },
+        "external": [],
+        "hidden": {
+          "byChannel": {},
+          "universalHub": false
+        },
+        "limited": null,
+        "nearestAncestors": [
+          {
+            "display": "Codeunit B::C",
+            "hops": 1,
+            "stableId": "p:Codeunit:2#bb"
+          }
+        ],
+        "stableId": "p:Codeunit:1#aa",
+        "status": "walked",
+        "userOrJobEntries": 0
+      }
+    }
+  ],
+  "schema": "al-sem.impact",
+  "schemaChanges": null,
+  "schemaLines": 2,
+  "tests": {
+    "notComputed": "the test app was not analyzed"
+  },
+  "union": {
+    "ancestors": {
+      "total": 1
+    },
+    "entries": []
+  },
+  "version": 1
+}

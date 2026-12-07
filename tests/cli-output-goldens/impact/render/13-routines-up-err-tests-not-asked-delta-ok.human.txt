@@ -1,0 +1,20 @@
+exit 0
+impact routines → 1 changed routine   [cross-app]
+answer: 1 changed routine resolved; behavior changed in 1 of the 1 paired with the base; ranked first: Codeunit A::R
+analysis partial (callers and entries not computed: the engine refused it: over the memory budget) · assumptions: before/after: the base is analyzed under the current dependency environment (its commit's files, today's packages); effects are compared by semantic keys, never by position; callers and entries are static may-paths over the sited graph (R0's reverse walk); tests are static reachability, not coverage; a key only the base side has is "no longer observed", not removed, when the new side's coverage of that routine is incomplete · limits: none · scope: callers and entries over the whole program, dependency code in its own tier; test code is not in these callers (tests: reports it); entries include the roots.config overlay's; effects through every resolved call with literal arguments
+more: --detail lists each routine's direct callers, its first entry of each kind and its UI navigation entries by kind; --format json for every routine with its callers, effects and tests
+impact of the named routines; one-shot run (no resident revision)
+base 0123456789 analyzed under the current dependency environment (packages: 2, the same files on both sides; sha256:feedfacecafebe); cached base; unreliable where a change reaches dependency code: the dependency declaration changed (Base App 29 -> 30)
+input: 1 changed routine resolved: 1 paired with the base, 0 added, 1 deleted (complete inventories); changed lines 5 = routine bodies 2, signatures 0, object declarations 2 (fields 2), outside objects 0, unmapped 1 (not in the workspace 1)
+  root diagnostics: 1 (diff-file-unmatched 1)
+    diff file unmatched: other/x.al
+behavior changed in 1 of the 1 routine paired with the base; ranked: changed behavior first, then reached from a user or a job, then by ancestors; all shown:
+  Codeunit A::R (ws:src/a.al:3) — changed
+      before/after: + calls Codeunit B::X; - write T Insert (physical)
+      now: effects: may write 2 tables (1 owned by this app, 1 by dependencies); commits: may (1 own commit site); errors 3
+      reached from: not computed
+deleted: 1 routine (in the base, no routine of the working tree has or pairs with them; complete inventories); 1 still called in the base
+  Codeunit A::Gone (in the base at :null): called in the base by 1 routine (first: Codeunit C::K at ws:src/c.al:4)
+schema and contract (the diff engine's abi and schema checks): no finding
+  not computed here: events
+tests: not asked (--no-tests)
