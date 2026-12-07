@@ -46,18 +46,18 @@ table 50801 "FX Two"
 }
 "#;
 
-struct Repo {
+pub(crate) struct Repo {
     dir: tempfile::TempDir,
 }
 
 impl Repo {
-    fn ws(&self) -> PathBuf {
+    pub(crate) fn ws(&self) -> PathBuf {
         self.dir.path().join("ws")
     }
-    fn cache(&self) -> PathBuf {
+    pub(crate) fn cache(&self) -> PathBuf {
         self.dir.path().join("cache")
     }
-    fn write(&self, rel: &str, text: &str) {
+    pub(crate) fn write(&self, rel: &str, text: &str) {
         let p = self.ws().join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
@@ -72,7 +72,7 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// A repository whose top is `ws/`, holding `app.json`, the tables and
 /// `src/Core.al` = `base`, committed.
-fn repo(base: &str) -> Repo {
+pub(crate) fn repo(base: &str) -> Repo {
     let r = Repo {
         dir: tempfile::tempdir().unwrap(),
     };
@@ -139,7 +139,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-const BASE_POST: &str = r#"codeunit 50810 "FX Core"
+pub(crate) const BASE_POST: &str = r#"codeunit 50810 "FX Core"
 {
     procedure Post()
     var

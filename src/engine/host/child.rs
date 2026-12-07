@@ -933,15 +933,17 @@ fn flood<W: Write + Send>(
 /// The child's protocol stream: the process's real stdout, with fd 1 then
 /// pointed at stderr, so a stray print anywhere in the engine lands in the
 /// drained log and can never break the framing. On other platforms, stdout
-/// itself.
+/// itself. The stream is close-on-exec (TLS-253): a process this one starts
+/// (`git`, `tar`) never holds it, so the front end sees it end when this
+/// process does.
 #[cfg(unix)]
 pub fn protocol_stdout() -> std::io::Result<std::fs::File> {
     use std::os::fd::FromRawFd;
     // SAFETY: plain descriptor calls on this process's own fds 1 and 2,
-    // before any thread writes to stdout; `dup` returns a fresh fd this
-    // function alone owns, handed to the `File`.
+    // before any thread writes to stdout; `F_DUPFD_CLOEXEC` returns a fresh
+    // fd this function alone owns, handed to the `File`.
     unsafe {
-        let proto = libc::dup(1);
+        let proto = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 0);
         if proto < 0 || libc::dup2(2, 1) < 0 {
             return Err(std::io::Error::last_os_error());
         }

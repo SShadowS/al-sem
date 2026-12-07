@@ -16,6 +16,8 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -49,11 +51,42 @@ fn cli_stdin(argv: &[&str], stdin: Option<&str>) -> (Vec<u8>, Vec<u8>, u8) {
     (out.stdout, out.stderr, code)
 }
 
+/// How long a test waits for one response before it fails (TLS-253): a
+/// response the server never writes fails the test naming the request,
+/// instead of hanging the suite.
+const RESPONSE_DEADLINE: Duration = Duration::from_secs(300);
+
+/// `stdout`'s lines, read by a thread so a wait can have a deadline (`Err`:
+/// the stream failed; the channel closes at its end).
+fn lines_of(stdout: ChildStdout) -> Receiver<std::io::Result<String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => return,
+                Ok(_) => {
+                    if tx.send(Ok(line)).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            }
+        }
+    });
+    rx
+}
+
 /// One `alsem mcp` server and its client end.
 pub(crate) struct Server {
     child: Child,
     input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    /// The server's stdout, one line per message ([`lines_of`]).
+    output: Receiver<std::io::Result<String>>,
     /// Notifications read while waiting for responses.
     notifications: Vec<Value>,
     _root: tempfile::TempDir,
@@ -66,6 +99,16 @@ impl Server {
     }
 
     fn start_args(workspace: &Path, hook: Option<&str>, extra: &[&str]) -> Server {
+        Server::start_env(workspace, hook, extra, &[])
+    }
+
+    /// The server with `env` set too (its children inherit it).
+    fn start_env(
+        workspace: &Path,
+        hook: Option<&str>,
+        extra: &[&str],
+        env: &[(&str, &Path)],
+    ) -> Server {
         let root = tempfile::tempdir().unwrap();
         let mut cmd = Command::new(ALSEM);
         cmd.args(["mcp", "--workspace"])
@@ -80,9 +123,10 @@ impl Server {
         if let Some(h) = hook {
             cmd.env("ALSEM_ENGINE_TEST_HOOK", h);
         }
+        cmd.envs(env.iter().copied());
         let mut child = cmd.spawn().expect("alsem mcp starts");
         let input = child.stdin.take().unwrap();
-        let output = BufReader::new(child.stdout.take().unwrap());
+        let output = lines_of(child.stdout.take().unwrap());
         Server {
             child,
             input,
@@ -99,7 +143,17 @@ impl Server {
     }
 
     pub(crate) fn ready_args(workspace: &Path, hook: Option<&str>, extra: &[&str]) -> Server {
-        let mut s = Server::start_args(workspace, hook, extra);
+        Server::ready_env(workspace, hook, extra, &[])
+    }
+
+    /// [`Self::ready_args`] with `env` set on the server.
+    pub(crate) fn ready_env(
+        workspace: &Path,
+        hook: Option<&str>,
+        extra: &[&str],
+        env: &[(&str, &Path)],
+    ) -> Server {
+        let mut s = Server::start_env(workspace, hook, extra, env);
         let r = s.request(json!(0), "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}));
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18", "{r}");
         s.notify("notifications/initialized", json!({}));
@@ -127,10 +181,19 @@ impl Server {
 
     /// The next message with an id (a response), keeping notifications.
     fn response(&mut self) -> Value {
+        self.response_within(RESPONSE_DEADLINE, "next response")
+    }
+
+    /// [`Self::response`], failing after `deadline` naming `what` (TLS-253).
+    fn response_within(&mut self, deadline: Duration, what: &str) -> Value {
+        let end = Instant::now() + deadline;
         loop {
-            let mut line = String::new();
-            let n = self.output.read_line(&mut line).unwrap();
-            assert!(n > 0, "the server closed its stdout");
+            let left = end.saturating_duration_since(Instant::now());
+            let line = match self.output.recv_timeout(left) {
+                Ok(read) => read.expect("the server's stdout reads"),
+                Err(RecvTimeoutError::Timeout) => panic!("no {what} within {deadline:?}"),
+                Err(RecvTimeoutError::Disconnected) => panic!("the server closed its stdout"),
+            };
             assert!(line.ends_with('\n'), "one line per message");
             let v: Value = serde_json::from_str(&line).expect("each line is JSON");
             assert_eq!(v["jsonrpc"], "2.0", "{v}");
@@ -143,7 +206,7 @@ impl Server {
 
     pub(crate) fn request(&mut self, id: Value, method: &str, params: Value) -> Value {
         self.send(id.clone(), method, params);
-        let r = self.response();
+        let r = self.response_within(RESPONSE_DEADLINE, &format!("response to {method} id {id}"));
         assert_eq!(r["id"], id, "{r}");
         r
     }
@@ -162,6 +225,12 @@ impl Server {
     pub(crate) fn finish(mut self) -> std::process::ExitStatus {
         drop(self.input);
         self.child.wait().unwrap()
+    }
+
+    /// Kill the server process alone (a crash): what it started lives on.
+    pub(crate) fn crash(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
     }
 }
 
@@ -237,6 +306,16 @@ pub(crate) fn file_bytes(f: &Value) -> Vec<u8> {
         f["sha256"].as_str().unwrap()
     );
     b
+}
+
+/// TLS-253: a response the server never writes fails the test at the
+/// deadline, naming the request, instead of hanging it. Nothing answers id 7
+/// here (the request is never sent).
+#[test]
+#[should_panic(expected = "no response to tools/call id 7 within")]
+fn a_missing_response_fails_at_the_deadline_naming_the_request() {
+    let mut s = Server::ready(&ws_explain(), None);
+    s.response_within(Duration::from_secs(2), "response to tools/call id 7");
 }
 
 const DIFF: &str = "--- a/src/post.al\n+++ b/src/post.al\n@@ -14,5 +14,5 @@\n         if IsHandled then\n             exit;\n-        Order.Posted := false;\n+        Order.Posted := true;\n         Order.Validate(Status, Order.Status::Posted);\n         Order.Modify(true);\n";

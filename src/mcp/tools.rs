@@ -124,24 +124,24 @@ pub struct EngineCall {
 }
 
 /// A call of `alsem_tests` (agent-tasks §4): `command` is the CLI command
-/// it equals (`alsem tests …`, the byte contract); the pool runs it as a
-/// composite request, part by part ([`crate::engine::test_select::run`]).
+/// it equals (`alsem tests …`, the byte contract); the pool runs that
+/// command in a compose child that asks for the parts (TLS-253: the argv is
+/// the request's one home, parsed by the CLI's clap).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestsCall {
     pub command: CommandCall,
-    pub request: crate::engine::test_select::run::TestsRequest,
-    pub opts: crate::engine::test_select::render::RenderOpts,
+    /// `format: json` (the envelope's `output`).
+    pub json: bool,
 }
 
 /// A call of `alsem_impact` (agent-tasks §8): `command` is the CLI command
-/// it equals (`alsem impact …`); the pool resolves the comparison tuple
-/// (git, read only) and runs the parts as a composite request
-/// ([`crate::engine::impact::run`]).
+/// it equals (`alsem impact …`); the pool runs that command in a compose
+/// child that asks for the parts (TLS-253).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImpactCall {
     pub command: CommandCall,
-    pub request: crate::engine::impact::run::ImpactRequest,
-    pub opts: crate::engine::impact::render::RenderOpts,
+    /// `format: json` (the envelope's `output`).
+    pub json: bool,
 }
 
 /// A validated tool call.
@@ -1161,49 +1161,34 @@ fn parse_known(tool: &'static str, a: &Args<'_>, defaults: &Defaults) -> Result<
             if a.string("diffRoot")?.is_some() && diff.is_none() {
                 return Err("'diffRoot' goes with 'diff'".into());
             }
-            let mut req = crate::engine::test_select::run::TestsRequest {
-                workspace: workspace.clone(),
-                single_app: universe == Universe::SingleApp,
-                ..Default::default()
-            };
             for r in routines.unwrap_or_default() {
                 v.opt("routine", r);
-                req.routines.push(r.to_string());
             }
             for f in files.unwrap_or_default() {
                 v.opt("file", f);
-                req.files.push(f.to_string());
             }
             if let Some(d) = diff {
                 v.opt("diff", "-");
-                req.diff = Some("-".into());
                 diff_text = Some(d.to_string());
                 if let Some(root) = a.string("diffRoot")? {
                     v.opt("diff-root", root);
-                    req.diff_root = Some(root.to_string());
                 }
             }
             for t in a.strings("testApps")?.unwrap_or_default() {
-                let t = absolute(t);
-                v.opt("test-app", &t);
-                req.test_apps.push(t);
+                v.opt("test-app", &absolute(t));
             }
-            let tier = if events {
+            if events {
                 if a.string("tier")?.is_some() || a.count("maxTests")?.is_some() {
                     return Err("'events' does not take 'tier' or 'maxTests'".into());
                 }
                 v.switch("events", true);
                 for e in event {
                     v.opt("event", e);
-                    req.event_filter.push(e.to_string());
                 }
-                req.events = true;
-                "local".to_string()
             } else {
                 let tier = a.enumerated("tier", &["local", "dependency", "all"], "local")?;
                 v.opt("tier", &tier);
-                tier
-            };
+            }
             let max_tests = if events { None } else { a.count("maxTests")? };
             if let Some(n) = max_tests {
                 v.opt("max-tests", &n.to_string());
@@ -1217,29 +1202,18 @@ fn parse_known(tool: &'static str, a: &Args<'_>, defaults: &Defaults) -> Result<
             if events && a.count("schema")?.is_some() {
                 return Err("'events' does not take 'schema'".into());
             }
-            let schema = match a.count("schema")? {
-                None => 3,
-                Some(n @ (1..=3)) => {
-                    v.opt("schema", &n.to_string());
-                    n as u32
-                }
+            match a.count("schema")? {
+                None => {}
+                Some(n @ (1..=3)) => v.opt("schema", &n.to_string()),
                 Some(n) => {
                     return Err(format!(
                         "alsem_tests: unknown schema {n}. Expected: 1, 2 or 3"
                     ));
                 }
-            };
+            }
             // §6.1: the MCP front end's answers are worded for it; the CLI's
             // argv carries the same `--surface=mcp`, so the bytes are equal.
             v.opt("surface", "mcp");
-            let opts = crate::engine::test_select::render::RenderOpts {
-                tier: crate::engine::test_select::render::TierPick::parse(&tier)?,
-                max_tests: max_tests.map(|n| n as usize),
-                json: format == "json",
-                surface: crate::engine::follow_up::Surface::Mcp,
-                single_app: universe == Universe::SingleApp,
-                schema,
-            };
             return Ok(ToolCall::Tests(TestsCall {
                 command: CommandCall {
                     tool,
@@ -1253,8 +1227,7 @@ fn parse_known(tool: &'static str, a: &Args<'_>, defaults: &Defaults) -> Result<
                     always_file,
                     client_budget_chars,
                 },
-                request: req,
-                opts,
+                json: format == "json",
             }));
         }
         "alsem_impact" => {
@@ -1290,65 +1263,44 @@ fn parse_known(tool: &'static str, a: &Args<'_>, defaults: &Defaults) -> Result<
                         .into(),
                 );
             }
-            let mut req = crate::engine::impact::run::ImpactRequest {
-                workspace: workspace.clone(),
-                single_app: universe == Universe::SingleApp,
-                tests: match a.map.get("tests") {
-                    None | Some(Value::Null) => true,
-                    Some(Value::Bool(b)) => *b,
-                    Some(_) => return Err("'tests' must be a boolean".into()),
-                },
-                assume_no_dependents: a.flag("assumeNoDependents")?,
-                detail: a.flag("detail")?,
-                ..Default::default()
+            let tests = match a.map.get("tests") {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("'tests' must be a boolean".into()),
             };
+            let assume_no_dependents = a.flag("assumeNoDependents")?;
+            let detail = a.flag("detail")?;
             for r in routines.unwrap_or_default() {
                 v.opt("routine", r);
-                req.routines.push(r.to_string());
             }
             for f in files.unwrap_or_default() {
                 v.opt("file", f);
-                req.files.push(f.to_string());
             }
             if let Some(d) = diff {
                 v.opt("diff", "-");
-                req.diff = true;
                 diff_text = Some(d.to_string());
                 if let Some(root) = a.string("diffRoot")? {
                     v.opt("diff-root", root);
-                    req.diff_root = Some(root.to_string());
                 }
             }
             if let Some(b) = base {
                 v.opt("base", b);
-                req.base = Some(b.to_string());
             }
-            req.delta = delta;
             v.switch("no-delta", base.is_some() && !delta);
             for t in a.strings("testApps")?.unwrap_or_default() {
-                let t = absolute(t);
-                v.opt("test-app", &t);
-                req.test_apps.push(t);
+                v.opt("test-app", &absolute(t));
             }
-            v.switch("no-tests", !req.tests);
-            let max_roots = a.count("maxRoots")?;
-            if let Some(n) = max_roots {
+            v.switch("no-tests", !tests);
+            if let Some(n) = a.count("maxRoots")? {
                 v.opt("max-roots", &n.to_string());
             }
-            v.switch("detail", req.detail);
-            v.switch("no-dependents", req.assume_no_dependents);
+            v.switch("detail", detail);
+            v.switch("no-dependents", assume_no_dependents);
             let format = a.enumerated("format", &["human", "json"], "human")?;
             v.opt("format", &format);
             v.switch("single-app", universe == Universe::SingleApp);
             // §6.1, as for every command tool.
             v.opt("surface", "mcp");
-            let opts = crate::engine::impact::render::RenderOpts::new(
-                format == "json",
-                max_roots.map(|n| n as usize),
-                req.detail,
-            )
-            .with_surface(crate::engine::follow_up::Surface::Mcp)
-            .with_single_app(universe == Universe::SingleApp);
             return Ok(ToolCall::Impact(ImpactCall {
                 command: CommandCall {
                     tool,
@@ -1362,8 +1314,7 @@ fn parse_known(tool: &'static str, a: &Args<'_>, defaults: &Defaults) -> Result<
                     always_file,
                     client_budget_chars,
                 },
-                request: req,
-                opts,
+                json: format == "json",
             }));
         }
         _ => unreachable!("every tool is listed"),
@@ -1628,7 +1579,6 @@ mod tests {
         assert!(bad(json!({"routines": ["A"], "event": ["OnX"]})).contains("'event'"));
         match parse_call("alsem_tests", Some(&json!({"events": true})), &defaults()) {
             Ok(ToolCall::Tests(t)) => {
-                assert!(t.request.events);
                 assert!(
                     t.command.argv.iter().any(|a| a == "--events"),
                     "{:?}",

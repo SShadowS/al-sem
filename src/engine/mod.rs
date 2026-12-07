@@ -8,6 +8,9 @@
 pub mod batch;
 /// The retained byte census under `ALSEM_RETAINED_CENSUS=1` (#160 §4.1.5).
 pub mod census;
+/// TLS-253: a composite answer (`alsem impact`, `alsem tests`) computed in a
+/// child that asks its front end for the parts.
+pub mod compose;
 pub mod deps;
 /// Follow-ups in the asking surface's words (output validation §6.1).
 pub mod follow_up;

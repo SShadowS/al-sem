@@ -69,6 +69,7 @@ const _: () = assert!(
      from mimalloc.h before trusting MI_OPTION_PURGE_DELAY"
 );
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use al_sem::engine::batch::admission::{JobKind, admit};
@@ -83,6 +84,7 @@ use al_sem::engine::batch::worker::{
     WorkerBatch, WorkerInput, WorkerJob, Workers, report_peak, run_workers,
 };
 use al_sem::engine::batch::{JobLine, JobStreams, run_batch, run_standalone};
+use al_sem::engine::compose::{Composed, Parent};
 use al_sem::engine::follow_up::Surface;
 use al_sem::engine::gate::cache_prune::{format_prune_report, prune_cache};
 use al_sem::engine::gate::events::{EventsChainsOptions, EventsFanoutOptions, EventsJob};
@@ -466,6 +468,11 @@ struct TestsCli {
     #[arg(long = "part", hide = true)]
     part: Option<String>,
 
+    /// Internal (TLS-253): ask the parent (`alsem mcp`) for each part over
+    /// stdin/stdout and send it the answer (`engine::compose`).
+    #[arg(long = "parts-from-parent", hide = true, default_value_t = false)]
+    parts_from_parent: bool,
+
     /// Internal (`--part select`): the production app's folder, injected as a
     /// source dependency of the test app.
     #[arg(long = "production-root", hide = true)]
@@ -606,6 +613,11 @@ struct ImpactCli {
     /// Internal: one part of the answer (`main` or `up`), as JSON.
     #[arg(long = "part", hide = true)]
     part: Option<String>,
+
+    /// Internal (TLS-253): ask the parent (`alsem mcp`) for each part over
+    /// stdin/stdout and send it the answer (`engine::compose`).
+    #[arg(long = "parts-from-parent", hide = true, default_value_t = false)]
+    parts_from_parent: bool,
 
     /// Internal (`--part up`): a changed root's StableRoutineId; with
     /// `--part main --summaries`, a routine summarized as well when present.
@@ -2862,6 +2874,35 @@ fn run_tests_cmd(t: TestsCli) -> ExitCode {
         single_app: t.single_app,
         schema: t.schema.unwrap_or(3),
     };
+    if t.parts_from_parent {
+        // TLS-253: under `alsem mcp`, the parts come from the parent; the
+        // roots part (the production one) reads the call's diff.
+        let (parent, diff) = match Parent::open() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("al-sem: tests: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        let parent = RefCell::new(parent);
+        let mut run = |target: al_sem::engine::test_select::run::Target<'_>,
+                       argv: Vec<String>|
+         -> Result<serde_json::Value, String> {
+            let production = matches!(target, al_sem::engine::test_select::run::Target::Production);
+            let stdin = production.then(|| diff.clone()).flatten();
+            parent.borrow_mut().part(target, argv, stdin)
+        };
+        let answer = al_sem::engine::test_select::run::orchestrate(&t.request(), opts, &mut run);
+        return finish_compose(
+            parent.into_inner(),
+            answer.map(|r| Composed {
+                text: r.text,
+                exit: r.exit,
+                outcome: None,
+                summary: r.summary,
+            }),
+        );
+    }
     let mut run = |_: al_sem::engine::test_select::run::Target<'_>,
                    argv: Vec<String>|
      -> Result<serde_json::Value, String> { run_tests_part(&argv) };
@@ -2872,6 +2913,18 @@ fn run_tests_cmd(t: TestsCli) -> ExitCode {
         }
         Err(e) => {
             eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// TLS-253: send a composed answer (or the coordinator's error) to the
+/// parent; the parent prints nothing of this process's.
+fn finish_compose(parent: Parent, answer: Result<Composed, String>) -> ExitCode {
+    match parent.finish(answer) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("al-sem: {e}");
             ExitCode::from(1)
         }
     }
@@ -3050,20 +3103,41 @@ fn run_impact_cmd(t: ImpactCli) -> ExitCode {
     if let Some(src) = &t.from_json {
         return impact_from_json(src);
     }
-    if !["human", "json"].contains(&t.format.as_str()) {
-        eprintln!(
+    // TLS-253: under `alsem mcp` the parts (and the diff text) come from the
+    // parent, and the answer (or a refusal) goes back to it.
+    let composing = if t.parts_from_parent {
+        match Parent::open() {
+            Ok((parent, diff)) => Some((RefCell::new(parent), diff)),
+            Err(e) => {
+                eprintln!("al-sem: impact: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
+    let refused = if !["human", "json"].contains(&t.format.as_str()) {
+        let e = format!(
             "al-sem impact: invalid --format '{}'. Expected: human | json",
             t.format
         );
-        return ExitCode::from(1);
-    }
-    if let Err(e) = impact_modes(&t) {
+        Some((e, 1))
+    } else {
+        impact_modes(&t).err().map(|e| (e, exit::CONFIG_ERROR))
+    };
+    if let Some((e, code)) = refused {
+        if let Some((parent, _)) = composing {
+            return finish_compose(parent.into_inner(), Err(e));
+        }
         eprintln!("{e}");
-        return ExitCode::from(exit::CONFIG_ERROR);
+        return ExitCode::from(code);
     }
     let ws = Path::new(t.ws());
     let read_diff = |d: &str| -> Result<String, String> {
         if d == "-" {
+            if let Some((_, diff)) = &composing {
+                return Ok(diff.clone().unwrap_or_default());
+            }
             let mut s = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
                 .map_err(|_| "al-sem: impact: failed to read diff from stdin".to_string())?;
@@ -3073,48 +3147,41 @@ fn run_impact_cmd(t: ImpactCli) -> ExitCode {
                 .map_err(|e| format!("al-sem: impact: could not read diff file '{d}': {e}"))
         }
     };
-    // The tuple, and the diff text the main part reads on stdin.
-    let (cmp, diff_text) = if let (Some(rev), Some(d)) = (&t.base, &t.diff) {
-        let text = match read_diff(d) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::from(exit::CONFIG_ERROR);
+    // The tuple, and the diff text the main part reads on stdin. An error is
+    // (the CLI's line, the bare message an MCP answer carries).
+    let prepared = (|| -> Result<_, (String, String)> {
+        let diff = |d: &str| read_diff(d).map_err(|e| (e.clone(), e));
+        let git = |e: String| (format!("al-sem {e}"), e);
+        Ok(if let (Some(rev), Some(d)) = (&t.base, &t.diff) {
+            let text = diff(d)?;
+            let c = compare::for_base_and_diff(ws, rev, &text).map_err(git)?;
+            (c, Some(text))
+        } else if let Some(rev) = &t.base {
+            let (c, text) = compare::for_base(ws, rev).map_err(git)?;
+            (c, Some(text))
+        } else if let Some(d) = &t.diff {
+            let text = diff(d)?;
+            (compare::for_input("diff", ws, Some(&text)), Some(text))
+        } else if !t.file.is_empty() {
+            (compare::for_input("files", ws, None), None)
+        } else {
+            (compare::for_input("routines", ws, None), None)
+        })
+    })();
+    let (cmp, diff_text) = match prepared {
+        Ok(p) => p,
+        Err((line, message)) => {
+            if let Some((parent, _)) = composing {
+                return finish_compose(parent.into_inner(), Err(message));
             }
-        };
-        match compare::for_base_and_diff(ws, rev, &text) {
-            Ok(c) => (c, Some(text)),
-            Err(e) => {
-                eprintln!("al-sem {e}");
-                return ExitCode::from(exit::CONFIG_ERROR);
-            }
+            eprintln!("{line}");
+            return ExitCode::from(exit::CONFIG_ERROR);
         }
-    } else if let Some(rev) = &t.base {
-        match compare::for_base(ws, rev) {
-            Ok((c, text)) => (c, Some(text)),
-            Err(e) => {
-                eprintln!("al-sem {e}");
-                return ExitCode::from(exit::CONFIG_ERROR);
-            }
-        }
-    } else if let Some(d) = &t.diff {
-        let text = match read_diff(d) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::from(exit::CONFIG_ERROR);
-            }
-        };
-        (compare::for_input("diff", ws, Some(&text)), Some(text))
-    } else if !t.file.is_empty() {
-        (compare::for_input("files", ws, None), None)
-    } else {
-        (compare::for_input("routines", ws, None), None)
     };
     let opts = RenderOpts::new(t.format == "json", t.max_roots, t.detail)
         .with_surface(t.surface)
         .with_single_app(t.single_app);
-    let mut run = |_: al_sem::engine::test_select::run::Target<'_>,
+    let mut run = |target: al_sem::engine::test_select::run::Target<'_>,
                    argv: Vec<String>|
      -> Result<serde_json::Value, String> {
         let stdin = argv
@@ -3122,7 +3189,10 @@ fn run_impact_cmd(t: ImpactCli) -> ExitCode {
             .any(|a| a == "--diff=-")
             .then(|| diff_text.clone())
             .flatten();
-        run_part_with_stdin(&argv, stdin)
+        match &composing {
+            Some((parent, _)) => parent.borrow_mut().part(target, argv, stdin),
+            None => run_part_with_stdin(&argv, stdin),
+        }
     };
     // The base side (B2): the copy is made under the cache's folder (or the
     // system's temporary folder without a cache); the base part runs here.
@@ -3131,7 +3201,12 @@ fn run_impact_cmd(t: ImpactCli) -> ExitCode {
         .then(al_sem::engine::impact::cache::Cache::default_dir)
         .flatten()
         .map(|d| al_sem::engine::impact::cache::Cache::new(d, Default::default()));
-    let scratch = al_sem::engine::impact::before::scratch_for(cache.as_ref());
+    // Under MCP the front end's folder for this call: it removes it once
+    // this process has ended, killed by a cancel or not (TLS-253, sol r2).
+    let scratch = composing
+        .as_ref()
+        .and_then(|(p, _)| p.borrow().scratch())
+        .unwrap_or_else(|| al_sem::engine::impact::before::scratch_for(cache.as_ref()));
     // The live workspace's anchors, decided once by the decision the main part
     // makes (same builder, this process), for the base run (#363 spec §5).
     let anchors = {
@@ -3147,18 +3222,41 @@ fn run_impact_cmd(t: ImpactCli) -> ExitCode {
         diff_text: diff_text.clone().unwrap_or_default(),
         anchors,
         // TLS-28: the base side's part shares no graph with a later part.
-        run: Box::new(|argv: Vec<String>, stdin: String| {
-            al_sem::engine::batch::sited_cache::without_sited_cache(|| {
+        run: Box::new(|argv: Vec<String>, stdin: String| match &composing {
+            Some((parent, _)) => parent.borrow_mut().base(argv, stdin),
+            None => al_sem::engine::batch::sited_cache::without_sited_cache(|| {
                 run_part_with_stdin(&argv, Some(stdin))
-            })
+            }),
         }),
     });
+    // The main part's inputs stamp, as the parent's engine reported it (a
+    // one-shot run has none).
+    let stamp = || composing.as_ref().and_then(|(p, _)| p.borrow().stamp());
     // TLS-28: the parts run one after another in this process; a part that
     // reads only the sited graph runs on the one an earlier part built from
     // the same inputs (spec 2026-11-12-impact-shared-sited).
     let answer = al_sem::engine::batch::sited_cache::with_sited_cache(|| {
-        al_sem::engine::impact::run::orchestrate(&req, cmp, opts, &mut run, bcx.as_mut())
+        al_sem::engine::impact::run::orchestrate_with(
+            &req,
+            cmp,
+            opts,
+            &mut run,
+            &stamp,
+            bcx.as_mut(),
+        )
     });
+    drop(bcx);
+    if let Some((parent, _)) = composing {
+        return finish_compose(
+            parent.into_inner(),
+            answer.map(|r| Composed {
+                text: r.text,
+                exit: r.exit,
+                outcome: Some(r.outcome.to_string()),
+                summary: r.summary,
+            }),
+        );
+    }
     match answer {
         Ok(r) => {
             let out = JobOutput::text(t.out.as_deref(), Ok((r.text, r.exit)));

@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-253: a panic while `alsem_impact` or `alsem_tests` composes its answer no longer ends `alsem mcp`)
+
+- **The coordinator runs in a child.** `alsem_impact` and `alsem_tests` used to compute their
+  answer inside the MCP front end: the comparison (git), the impact base side and its cache,
+  the delta and the render ran on a front-end thread, while only the parts ran in engine
+  children. A panic there killed the thread without a response (the client waited forever;
+  the TLS-249 round 1 hang), and under `release-ship` (`panic = "abort"`) it ended the whole
+  server. The context-server design keeps every crash in a child. Now the front end starts
+  `alsem impact` / `alsem tests` itself with a hidden `--parts-from-parent` switch: the child
+  asks the front end for each part, and for the base side's one-shot part, over its
+  stdin/stdout (one JSON line each way, `src/engine/compose.rs`), and sends back the rendered
+  answer. The front end keeps admission, the children bound, cancel, freshness and the
+  revision vector, and serves the parts as before (`Pool::run_composite`). A child that dies
+  is answered `kind: "failed"`, `engineError`, "the impact child ended without an answer
+  (...)" with its stderr's last lines; the server serves on. The answer's bytes do not change:
+  they are the CLI command's own, so the CLI's argument parser is the one home of the request
+  (the MCP inputs stamp reaches the child with each part's answer; the tool calls no longer
+  carry a second, parsed copy of the request, only whether the format is JSON).
+  A cancel now also kills a child busy with its own work (the comparison, the delta, the
+  render), which before ran uncancellable on the front-end thread; the base copy such a child
+  was making goes too. The front end gives each call with a `base` its own scratch folder and
+  removes it once the child and everything it started have ended: the child runs in its own
+  process group on Unix and in a job object on Windows, so the kill also stops a
+  `git archive | tar` still writing there. A folder that cannot be made (an unwritable state
+  folder) never fails the call; a child that cannot be contained (no job object) is refused,
+  never run uncontained. The server and its child both hold a lock in the call's folder; the
+  next call removes the folders whose lock is free and that are older than ten minutes (left
+  by a killed server and its ended child), never one a live process still uses. On a file
+  system without locks the call still uses its own folder, marked young every hour while the
+  call runs and removed by age (a day) once it has not been. On Windows the job dies with the
+  server. The front end keeps only the
+  last 16 KiB of a child's stderr, and waits at most a second for it once the child has ended.
+  The engine children's protocol stream is now close-on-exec, so a process a child starts
+  (`git`, `tar`) never holds it after the child has ended. A request `alsem impact` refuses
+  (`routines: []`) is answered with its own message, not as a child that ended.
+- **Front-end paths checked for engine logic** (the card asked for the list): `alsem_tests`
+  and `alsem_impact` (moved, above); every command tool (`Request::Command`: the argv goes to
+  an engine child); `alsem_status` and `alsem_refresh` (engine calls, plus the freshness check:
+  the input manifest against the disk, by file stats or, with `verify`, file hashes); the diff-root decision (`Decide`, #363: argv and path logic, no model);
+  the part answers' reading (`part_answer`, `record_test_scope`) and the spill, summary and
+  envelope code (plumbing on finished answers). The LSP front end refuses both composite tools
+  (`src/lsp/engine.rs`), so nothing moves there.
+- **The MCP tests fail at a deadline.** The test client (`tests/cli/mcp_server.rs`) read each
+  response with no deadline, so a response the server never wrote hung the suite. It now reads
+  on a thread and fails after 300 s naming the request's method and id.
+
 ### Changed (TLS-249: impact's human answer is rendered from its JSON answer; the CDO ratchets ask once per computation)
 
 - **One home for every rendered fact.** `alsem impact` now builds its JSON answer first and

@@ -608,6 +608,14 @@ pub mod test_hooks {
         /// many milliseconds when dropped ([`SleepOnDrop`]), a stand-in for a
         /// resident model that takes seconds to free.
         SlowDrop(u64),
+        /// TLS-253: a compose child (`alsem impact|tests
+        /// --parts-from-parent`) panics right before it sends its answer:
+        /// the front end answers that call with an error and serves on.
+        PanicInCompose,
+        /// TLS-253: a compose child sleeps this many milliseconds before it
+        /// asks for the base (its own work: no part runs, the base copy
+        /// exists), so a cancel can be seen to kill it and the copy to go.
+        SleepInCompose(u64),
     }
 
     /// [`Hook::SlowDrop`]'s value: sleeps for its duration in `Drop`.
@@ -663,6 +671,8 @@ pub mod test_hooks {
             "no-stderr-marks" => Hook::NoStderrMarks,
             "no-output-dir" => Hook::NoOutputDir,
             "slow-drop" => Hook::SlowDrop(arg.parse().ok()?),
+            "panic-in-compose" => Hook::PanicInCompose,
+            "sleep-in-compose" => Hook::SleepInCompose(arg.parse().ok()?),
             "flood-after-open" => {
                 let (kind, count) = arg.split_once(':')?;
                 let kind = match kind {

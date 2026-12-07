@@ -53,7 +53,10 @@ agents and, later, custom methods on the existing LSP server for editors.
 
 - The engine runs in a **child process** per workspace and universe, owned by the front
   end, because the shipped binaries abort on panic (`release-ship`); a crash kills the
-  child, never the protocol endpoint. The child is the `alsem` binary (mimalloc with
+  child, never the protocol endpoint. *(As built, TLS-253: the composite tools
+  `alsem_impact` and `alsem_tests` keep this too: their coordinator runs in a compose child,
+  `alsem impact|tests --parts-from-parent`, that asks the front end for each part;
+  `src/engine/compose.rs`.)* The child is the `alsem` binary (mimalloc with
   immediate purge, the CLI's clap).
 - A revision is **immutable**; requests never mutate it. Its analysis artifacts live in
   immutable **artifact snapshots** that requests pin; fills and evictions publish new
