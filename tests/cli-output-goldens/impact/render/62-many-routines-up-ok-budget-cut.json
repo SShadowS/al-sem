@@ -104,7 +104,7 @@
       "exit": 0,
       "outcome": "answered",
       "render": {
-        "budget": 900,
+        "budget": 2048,
         "detail": false,
         "maxRoots": 20,
         "singleApp": false,

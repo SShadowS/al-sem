@@ -179,7 +179,7 @@ fn from_json_renders_every_kept_answer() {
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
         .collect();
     answers.sort();
-    assert_eq!(answers.len(), 67, "one answer per matrix case");
+    assert_eq!(answers.len(), 72, "one answer per matrix case");
     for p in answers {
         let (out, err, code) = from_json(&p);
         assert!(err.is_empty(), "{}: {err}", p.display());
@@ -286,6 +286,19 @@ fn from_json_refuses_what_it_cannot_trust() {
         "exit-past-255",
         with(&|v| v["result"]["computation"]["exit"] = 256.into()),
         "an exit past 255",
+    );
+    // Review r2 (sol): a source or root the render would fill with defaults.
+    refused(
+        "unknown-source",
+        with(&|v| v["comparison"]["source"] = "branch".into()),
+        "no valid /comparison/source",
+    );
+    refused(
+        "root-without-id",
+        with(&|v| {
+            v["roots"][0].as_object_mut().unwrap().remove("stableId");
+        }),
+        "root 0 has no stableId or display",
     );
     refused("not-json", "{ cut".into(), "is not JSON");
     // Any other argument: clap refuses the combination.

@@ -24,12 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `result.computation` version 1, or lacks a part's state or a render option, rather than
   print a plausible answer built on defaults. It also refuses a document with a key the
   render reads missing or of the wrong shape (`roots`, `input`, `comparison`, the data of
-  each part marked `ok`, the local-source flag) and an exit past 255 (review r1).
+  each part marked `ok`, the local-source flag) and an exit past 255 (review r1), a
+  comparison source this build does not write, and a root without its `stableId` or
+  `display` (review r2).
 - **A standing guard on the human renderer:** `tests/cli-output-goldens/impact/render/`
-  holds 66 JSON answers (the render matrix's cases, now with several roots, a budget cut,
-  no root, a base with a diff and a dependency loaded from source) and, per answer, the
-  `--from-json` human text and exit as a golden (`cli_impact::from_json_renders_every_kept_answer`).
-  Each golden was checked equal to the old renderer's text before it was committed.
+  holds 72 JSON answers (the render matrix's cases, now with several roots, a budget cut,
+  no root in the state `run` gives it, a no-answer exit 2, a real `--base` plus `--diff`,
+  `--file`, every root status, a delta paired by signature, a stopped reverse walk, removed
+  routine headers, the MCP wording without a base, and a dependency loaded from source) and,
+  per answer, the `--from-json` human text and exit as a golden
+  (`cli_impact::from_json_renders_every_kept_answer`). Each golden was checked equal to the
+  old renderer's text before it was committed. The matrix test fails when a kept answer is
+  not what the writer now writes, or when an answer is kept that no case writes.
 - **The CDO impact ratchets ask 3 times, not 5** (owner, q-20261206T134122-97358fc8): the
   diff, the routine and the base are each computed once, as JSON. The human checks (exit 0,
   the 40 KiB cap, the `+681 routines` fold, the base fold and the base line) now run on
@@ -45,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   master too; found by this task's discrimination proof). It now requires a line starting
   with `base ` that names the packages.
 - Golden moved: `tests/cli-output-goldens/impact/diff.json` (+23 lines, the new block only).
-  Goldens added: the 66 under `tests/cli-output-goldens/impact/render/`.
+  Goldens added: the 72 under `tests/cli-output-goldens/impact/render/`.
 
 ### Fixed (TLS-250: GitHub CI red after TLS-240, run 47666259604)
 

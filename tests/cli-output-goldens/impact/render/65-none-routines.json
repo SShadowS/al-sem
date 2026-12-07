@@ -7,45 +7,27 @@
   "base": null,
   "behavior": null,
   "comparison": {
-    "comparisonBase": "0123456789abcdef0123",
-    "comparisonBaseNote": "the ref itself",
+    "comparisonBase": null,
+    "comparisonBaseNote": "",
     "diffHash": null,
     "head": {
       "commit": null,
       "inputsStamp": null
     },
     "layers": {
-      "committed": [
-        "App/src/a.al"
-      ],
-      "staged": [
-        "App/src/b.al"
-      ],
+      "committed": [],
+      "staged": [],
       "unstaged": [],
-      "untracked": [
-        "App/src/new1.al",
-        "App/src/new2.al",
-        "App/src/new3.al",
-        "App/src/new4.al",
-        "App/src/new5.al",
-        "App/src/new6.al",
-        "App/src/new7.al"
-      ]
+      "untracked": []
     },
     "mergeBase": null,
-    "requestedRef": "HEAD~1",
-    "resolvedCommit": "0123456789abcdef0123",
-    "source": "base"
+    "requestedRef": null,
+    "resolvedCommit": null,
+    "source": "routines"
   },
   "coverage": {
-    "graph": {
-      "nodes": 9,
-      "sites": 9
-    },
-    "states": {
-      "perRoot": 2,
-      "union": 2
-    }
+    "graph": null,
+    "states": null
   },
   "deleted": null,
   "input": {
@@ -91,24 +73,18 @@
     ],
     "hunksOutsideRoutines": [],
     "layers": {
-      "committed": 1,
-      "staged": 1,
+      "committed": 0,
+      "staged": 0,
       "unstaged": 0,
-      "untracked": 7
+      "untracked": 0
     },
     "mismatches": [],
     "rootsResolved": 0,
-    "untracked": [
-      "App/src/new1.al",
-      "App/src/new2.al",
-      "App/src/new3.al",
-      "App/src/new4.al",
-      "App/src/new5.al",
-      "App/src/new6.al",
-      "App/src/new7.al"
-    ]
+    "untracked": []
   },
-  "limits": [],
+  "limits": [
+    "callers and entries not computed: no changed routine resolved"
+  ],
   "lineBase": 1,
   "result": {
     "computation": {
@@ -126,12 +102,12 @@
         "surface": "cli"
       },
       "tests": {
-        "error": "not asked (--no-tests; MCP `tests: false`)",
+        "error": "no changed routine resolved",
         "ok": false
       },
       "up": {
-        "localSourceDependencies": false,
-        "ok": true
+        "error": "no changed routine resolved",
+        "ok": false
       },
       "version": 1
     },
@@ -155,13 +131,8 @@
   "schemaChanges": null,
   "schemaLines": 2,
   "tests": {
-    "notComputed": "not asked (--no-tests; MCP `tests: false`)"
+    "notComputed": "no changed routine resolved"
   },
-  "union": {
-    "ancestors": {
-      "total": 1
-    },
-    "entries": []
-  },
+  "union": null,
   "version": 1
 }

@@ -12,7 +12,7 @@ current effects of the 3 changed routines; ranked: reached from a user or a job 
       effects: may write 2 tables (1 owned by this app, 1 by dependencies); commits: may (1 own commit site); errors 3
       direct code callers: 1 (Codeunit B::C at ws:src/b.al:7)
       reached by code: none — no established code-path witness in the analyzed graph (every candidate decided)
-  … +2 routines (the answer is kept under 0 KiB: --max-roots N to show more, or --format json for every one)
+  … +2 routines (the answer is kept under 2 KiB: --max-roots N to show more, or --format json for every one)
 the whole change:
   reached by code: none — no established code-path witness in the analyzed graph (every candidate decided)
 schema: 2 field, key or field group lines changed (current revision only; a base gives the schema findings)

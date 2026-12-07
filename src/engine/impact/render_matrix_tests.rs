@@ -133,10 +133,73 @@ fn main_none() -> Value {
     m
 }
 
-fn up_none() -> Value {
+/// The real base-plus-diff tuple (`compare::for_base_and_diff`).
+fn base_and_diff() -> Comparison {
+    Comparison {
+        source: "base+diff",
+        requested_ref: Some("origin/master".into()),
+        resolved_commit: Some("89abcdef0123456789ab".into()),
+        merge_base: Some("0123456789abcdef0123".into()),
+        comparison_base: Some("0123456789abcdef0123".into()),
+        comparison_base_note: "the merge base of the requested ref and HEAD; the diff's \
+                               pre-images are checked against it"
+            .into(),
+        head_commit: Some("fedcba9876543210fedc".into()),
+        diff_hash: Some("blake3:d1ffd1ffd1ffd1ffd1ffd1ff".into()),
+        ..Default::default()
+    }
+}
+
+const STATUSES: [(&str, &str, &str); 4] = [
+    ("p:Codeunit:4#d1", "Codeunit D::Sig", "signatureChanged"),
+    ("p:Codeunit:4#d2", "Codeunit D::New", "addedInDiff"),
+    (
+        "p:Codeunit:4#d3",
+        "Codeunit D::Lines",
+        "signatureLinesChanged",
+    ),
+    ("p:Codeunit:4#d4", "Codeunit D::Moved", "positionUncertain"),
+];
+
+/// A root of each status the main part writes, and a file whose removed lines held
+/// routine headers.
+fn main_statuses() -> Value {
+    let mut m = main_doc();
+    let one = m["roots"][0].clone();
+    for (i, (id, display, status)) in STATUSES.iter().enumerate() {
+        let mut r = one.clone();
+        r["stableId"] = json!(id);
+        r["display"] = json!(display);
+        r["anchor"]["line"] = json!(10 * (i + 1));
+        r["status"] = json!(status);
+        m["roots"].as_array_mut().unwrap().push(r);
+    }
+    m["accounting"]["files"] = json!([{"path": "src/d.al", "added": 4, "removed": 3,
+        "buckets": {"total": 7, "routineBody": 7}, "hunks": [],
+        "removedRoutineNames": ["OldProc", "OtherOldProc"]}]);
+    m
+}
+
+/// The up part of [`main_statuses`]: one walk stopped by its budget.
+fn up_statuses() -> Value {
     let mut u = up_doc();
-    u["roots"] = json!([]);
+    let one = u["roots"][0].clone();
+    for (id, display, _) in STATUSES {
+        let mut r = one.clone();
+        r["stableId"] = json!(id);
+        r["display"] = json!(display);
+        u["roots"].as_array_mut().unwrap().push(r);
+    }
+    u["roots"][1]["limited"] = json!("the state budget");
     u
+}
+
+/// A base whose delta pairs the root by signature only.
+fn delta_signature() -> Result<DeltaOutcome, String> {
+    let mut d = delta_ok()?;
+    d.delta["deltas"][ROOT]["pairing"] = json!("signature");
+    d.delta["deleted"] = json!([]);
+    Ok(d)
 }
 
 type Up = Result<Value, String>;
@@ -268,7 +331,7 @@ fn cases() -> Vec<(String, Rendered, Rendered, Input)> {
         (
             "budget-cut",
             RenderOpts {
-                budget: Some(900),
+                budget: Some(2048),
                 ..RenderOpts::default()
             },
         ),
@@ -289,7 +352,7 @@ fn cases() -> Vec<(String, Rendered, Rendered, Input)> {
         ..base.clone()
     };
     push(
-        "many base+diff up-ok tests-ok delta-ok".into(),
+        "many base-with-diff-hash up-ok tests-ok delta-ok".into(),
         &base_diff,
         &main_many(),
         &many,
@@ -310,27 +373,92 @@ fn cases() -> Vec<(String, Rendered, Rendered, Input)> {
         no_delta,
         RenderOpts::default(),
     );
-    let none: Up = Ok(up_none());
+    // No root resolved: the states `run` gives every part then (run.rs).
+    let none: Up = Err("no changed routine resolved".into());
+    let none_tests: Tests = || Err("no changed routine resolved".into());
     for (cn, cmp) in comparisons() {
         push(
-            format!("none {cn} up-ok"),
+            format!("none {cn}"),
             &cmp,
             &main_none(),
             &none,
-            not_asked,
+            none_tests,
             no_delta,
             RenderOpts::default(),
         );
     }
+    // Review r2 (sol, Fable): the sources, exit and root states no case above reached.
+    push(
+        "base+diff-real up-ok tests-ok delta-ok".into(),
+        &base_and_diff(),
+        &main_doc(),
+        &Ok(up_doc()),
+        tests_ok,
+        delta_ok,
+        RenderOpts::default(),
+    );
+    let files = Comparison {
+        source: "files",
+        comparison_base_note: "none: no diff and no base were given (no before/after)".into(),
+        ..Default::default()
+    };
+    push(
+        "files up-ok tests-ok".into(),
+        &files,
+        &no_accounting,
+        &Ok(up_doc()),
+        tests_ok,
+        no_delta,
+        RenderOpts::default(),
+    );
+    // A selector that matched nothing: no answer (exit 2).
+    let mut unmatched = main_none();
+    unmatched["diagnostics"] = json!(["selector unmatched: Nope"]);
+    unmatched["diagnosticsDetail"] =
+        json!([{"kind": "selector-unmatched", "text": "selector unmatched: Nope"}]);
+    unmatched["accounting"] = Value::Null;
+    push(
+        "exit-2 selector-unmatched".into(),
+        &routines,
+        &unmatched,
+        &none,
+        none_tests,
+        no_delta,
+        RenderOpts::default(),
+    );
+    push(
+        "statuses base+diff up-limited delta-signature".into(),
+        &base_and_diff(),
+        &main_statuses(),
+        &Ok(up_statuses()),
+        tests_ok,
+        delta_signature,
+        RenderOpts::default(),
+    );
+    push(
+        "routines surface-mcp no-base".into(),
+        &routines,
+        &no_accounting,
+        &Ok(up_doc()),
+        tests_ok,
+        no_delta,
+        RenderOpts::default().with_surface(Surface::Mcp),
+    );
     out
 }
 
-/// Every case renders, and the dump (when asked for) holds every text.
+/// The standing `--from-json` goldens' answers.
+const KEPT: &str = "tests/cli-output-goldens/impact/render";
+
+/// Every case renders, and the dump (when asked for) holds every text. Each JSON
+/// answer equals its kept copy in [`KEPT`] (Fable r2: a kept answer the writer no
+/// longer writes would pin nothing), and no other answer is kept.
 #[test]
 fn every_render_branch_renders() {
     let cases = cases();
-    assert_eq!(cases.len(), 3 * 2 * 3 * 3 + 4 + 4 + 1 + 1 + 3);
+    assert_eq!(cases.len(), 3 * 2 * 3 * 3 + 4 + 4 + 1 + 1 + 3 + 5);
     let answers = std::env::var("ALSEM_IMPACT_RENDER_MATRIX_ANSWERS").ok();
+    let kept = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(KEPT);
     let mut dump = String::new();
     for (i, (name, human, json, _)) in cases.iter().enumerate() {
         let (human, json) = (&human.text, &json.text);
@@ -339,10 +467,28 @@ fn every_render_branch_renders() {
         dump.push_str(&format!(
             "===== {name} (human)\n{human}===== {name} (json)\n{json}"
         ));
-        if let Some(dir) = &answers {
-            let file = format!("{:02}-{}.json", i + 1, name.replace([' ', '+'], "-"));
-            std::fs::write(std::path::Path::new(dir).join(file), json).unwrap();
+        let file = format!("{:02}-{}.json", i + 1, name.replace([' ', '+'], "-"));
+        match &answers {
+            Some(dir) => std::fs::write(std::path::Path::new(dir).join(file), json).unwrap(),
+            None => assert!(
+                std::fs::read_to_string(kept.join(&file)).ok().as_ref() == Some(json),
+                "{KEPT}/{file} is not the answer the writer gives: write the answers again \
+                 with ALSEM_IMPACT_RENDER_MATRIX_ANSWERS=<folder> and mint the goldens"
+            ),
         }
+    }
+    if answers.is_none() {
+        let n = std::fs::read_dir(&kept)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "json")
+            })
+            .count();
+        assert_eq!(n, cases.len(), "{KEPT} keeps an answer no case writes");
     }
     if let Ok(path) = std::env::var("ALSEM_IMPACT_RENDER_MATRIX_OUT") {
         std::fs::write(&path, dump).unwrap();

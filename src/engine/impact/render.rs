@@ -1544,7 +1544,20 @@ impl View {
         ] {
             need(p, Value::is_array)?;
         }
-        need("/comparison", Value::is_object)?;
+        // A source this build writes; `Comparison::from_json` would read any other
+        // as routines (sol r2).
+        need("/comparison/source", |v| {
+            matches!(
+                v.as_str(),
+                Some("routines" | "files" | "diff" | "base" | "base+diff")
+            )
+        })?;
+        // Every root names itself (sol r2): the render keys on both.
+        for (i, r) in doc["roots"].as_array().into_iter().flatten().enumerate() {
+            if !(r["stableId"].is_string() && r["display"].is_string()) {
+                return Err(format!("the answer's root {i} has no stableId or display"));
+            }
+        }
         // Null for a request that names routines (no diff to account).
         need("/input/accounting", |v| v.is_object() || v.is_null())?;
         need("/schemaLines", Value::is_u64)?;
