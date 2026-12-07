@@ -1515,6 +1515,76 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "env - scripts/cdo-gate",
         "bash --noprofile --rcfile scripts/cdo-gate -i",
         "python3 --check-hash-based-pycs always scripts/cdo-before-after master .",
+        // TLS-251: commands that only exist after a shell step. A shell or python
+        // reading stdin (a heredoc or here-string is read; a pipe fails closed).
+        "printf '%s\\n' 'cargo test' | bash",
+        "bash <<'EOF'\ncargo test\nEOF",
+        "bash -s <<< 'cargo test'",
+        "cat x | python3",
+        "python3 - <<'EOF'\nimport os\nos.system('cargo build')\nEOF",
+        // Brace expansion.
+        "cargo {te,tes}st",
+        "{scripts/ci-steps,all}",
+        "{scripts/cdo-gate,--only} harness",
+        // Cargo aliases and subcommands it does not know; xargs supplying one.
+        "cargo --config 'alias.x=\"test\"' x",
+        "cargo t2",
+        "echo build | xargs cargo",
+        // A CDO path built from a variable (refused untimed too).
+        "W=/work/src; target/cdo/aldump --stats $W/cdo-baseline/Cloud",
+        // Shell-language forms and python's `-c` code.
+        "trap 'cargo test' EXIT",
+        "repeat 1 cargo test",
+        "BASH_ENV=scripts/cdo-gate bash -c :",
+        "python3 -c 'import subprocess; subprocess.run([\"cargo\",\"test\"])'",
+        "coproc NAME { cargo test; }",
+        // Review r1 (Fable): two variables at once, a script read as stdin, other
+        // process starts; other interpreters' code; relative paths and globs.
+        "SRC=/work/src; NAME=cdo-baseline; alsem analyze $SRC/$NAME/Cloud",
+        "A=/work/src/cdo; B=baseline/Cloud; alsem analyze $A-$B",
+        "bash < scripts/cdo-gate",
+        "python3 -c 'from os import system; system(\"cargo test\")'",
+        "perl -le 'system q(cargo build)'",
+        "node -e \"require('child_process').execSync('cargo test')\"",
+        "cd /work/src && target/cdo/aldump --stats cdo-baseline/Cloud",
+        "alsem analyze /work/src/cdo-*/Cloud",
+        // Review r1 (sol): xargs's long options; a process API no list names
+        // (under a timing any build named in code is refused, untimed only code
+        // that starts a process counts, so these two pass an untimed hold);
+        // values from different assignments mixed (refused untimed too).
+        "printf test | xargs --max-procs 1 cargo",
+        "ruby -e 'require \"open3\"; Open3.capture3(\"cargo\",\"test\")'",
+        "python3 -c 'print(\"cargo test\")'",
+        "python3 -c 'print(open(\"scripts/cdo-gate\").read())'",
+        "A=/work; false && A=/tmp; B=/tmp; B=src; alsem analyze $A/$B/cdo-baseline/Cloud",
+        // Review r2 (sol): an fd-numbered redirect is not stdin; an option value
+        // holding `e`; a shell started through a variable; more value
+        // combinations than are tried (refused untimed too, but the ruby line).
+        "sh <scripts/cdo-gate 9</dev/null",
+        "ruby -ropen3 -e 'Open3.capture3(\"cargo\",\"test\")'",
+        "S=bash; BASH_ENV=scripts/cdo-gate; $S -c :",
+        "A=/tmp;A=/work;B=/bad;B=/src;C=/bad;C=/cdo;D=/bad;D=-baseline;E=/bad;E=/Cloud;\
+         F=/bad;F=;G=/bad;G=;alsem analyze $A$B$C$D$E$F$G",
+        // Review r3 (sol): any argument of perl/ruby/node/php is read as code; the
+        // program behind `command -p` / `env -S`; `<>` and `<&` on stdin (the
+        // `<>`, BASH_ENV rows refused untimed too).
+        "php -n -r 'exec(\"cargo test\");'",
+        "node --eval='require(\"child_process\").execSync(\"cargo test\")'",
+        "perl -0x1e -e 'system q(cargo test)'",
+        "BASH_ENV=scripts/cdo-gate command -p bash -c :",
+        "BASH_ENV=scripts/cdo-gate env -S 'bash -c :'",
+        "bash <> scripts/cdo-gate",
+        "bash </dev/null <&3",
+        // Review r4 (sol): perl/ruby/node/php code from stdin: a heredoc is read,
+        // a pipe with no program argument fails closed.
+        "node <<'EOF'\nrequire(\"child_process\").execSync(\"cargo test\")\nEOF",
+        "echo 'system(\"cargo test\")' | perl",
+        // Review r5 (sol): a heredoc is read whatever the options; a pipe fails
+        // closed unless a script file is named.
+        "ruby -r open3 <<'RUBY'\nOpen3.capture3(\"cargo\", \"test\")\nRUBY",
+        "echo 'Open3.capture3(\"cargo\")' | ruby -r open3",
+        // Review r6 (sol): an operand that looks like a file is no program.
+        "perl -I ./lib <<'PERL'\nsystem \"cargo test\";\nPERL",
     ];
     // TLS-89: the guarded commands that are NOT only builds or tests (gates, CDO
     // runs): refused under an untimed hold too. Every other `guarded` entry is a
@@ -1544,6 +1614,22 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "env - scripts/cdo-gate",
         "bash --noprofile --rcfile scripts/cdo-gate -i",
         "python3 --check-hash-based-pycs always scripts/cdo-before-after master .",
+        "{scripts/cdo-gate,--only} harness",
+        "W=/work/src; target/cdo/aldump --stats $W/cdo-baseline/Cloud",
+        "BASH_ENV=scripts/cdo-gate bash -c :",
+        "SRC=/work/src; NAME=cdo-baseline; alsem analyze $SRC/$NAME/Cloud",
+        "A=/work/src/cdo; B=baseline/Cloud; alsem analyze $A-$B",
+        "bash < scripts/cdo-gate",
+        "cd /work/src && target/cdo/aldump --stats cdo-baseline/Cloud",
+        "alsem analyze /work/src/cdo-*/Cloud",
+        "A=/work; false && A=/tmp; B=/tmp; B=src; alsem analyze $A/$B/cdo-baseline/Cloud",
+        "sh <scripts/cdo-gate 9</dev/null",
+        "S=bash; BASH_ENV=scripts/cdo-gate; $S -c :",
+        "A=/tmp;A=/work;B=/bad;B=/src;C=/bad;C=/cdo;D=/bad;D=-baseline;E=/bad;E=/Cloud;\
+         F=/bad;F=;G=/bad;G=;alsem analyze $A$B$C$D$E$F$G",
+        "BASH_ENV=scripts/cdo-gate command -p bash -c :",
+        "BASH_ENV=scripts/cdo-gate env -S 'bash -c :'",
+        "bash <> scripts/cdo-gate",
     ];
     assert!(not_builds.iter().all(|c| guarded.contains(c)));
     let free = [
@@ -1610,6 +1696,48 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "\"$CLAUDE_PROJECT_DIR\"/scripts/cdo-slot status",
         "$HOME/bin/tool --list",
         "echo \"$E cargo test\"",
+        // TLS-251: what a shell or python reads is read; braces only expand
+        // unquoted; cargo's own non-building subcommands; printing modes.
+        "bash <<'EOF'\ngit status\nEOF",
+        "python3 -c 'import json; print(1)'",
+        "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['git','log'])\nEOF",
+        "python3 --version",
+        "bash --version",
+        "echo {a,b}",
+        "jq '{a,b}' x.json",
+        "find . -exec ls {} \\;",
+        "echo ${x,,}",
+        "cargo fmt --check",
+        "cargo metadata --format-version 1",
+        "trap - EXIT",
+        "W=/work/src; ls $W",
+        "jq . <<< '{\"a\":1}'",
+        // Review r1 (Fable): `--explain` takes a value; code that starts no
+        // process; a lone wildcard or a look-alike path is not the workspace.
+        "cargo --explain E0308",
+        "node -e 'console.log(1)'",
+        "perl -ne 'print' x.txt",
+        "target/cdo/aldump --stats *",
+        "alsem analyze /tmp/cdo-baseline-copy/Cloud",
+        // Review r1 (sol): BASH_ENV/ENV with no shell started; the last stdin
+        // redirect wins.
+        "ENV=scripts/cdo-gate git status",
+        "sh <scripts/cdo-gate </dev/null",
+        // Review r2 (sol): a shell name as data starts no shell; a heredoc on
+        // fd 3 is not what bash reads.
+        "BASH_ENV=scripts/cdo-gate echo bash",
+        "bash 3<<'EOF' <<'X'\ncargo test\nEOF\ngit status\nX",
+        // Review r3 (sol): interpreter code that names nothing guarded; `command -v`.
+        "node -e 'console.log(process.version)'",
+        "ruby -ropen3 -e 'puts 1'",
+        "BASH_ENV=scripts/cdo-gate command -v bash",
+        // Review r4 (sol): an interpreter's stdin that runs nothing guarded, a
+        // script with an input file, a printing mode.
+        "node <<'EOF'\nconsole.log(1)\nEOF",
+        "node script.js < input.txt",
+        "node --version",
+        // Review r5 (sol): inline code with no stdin.
+        "node -e 'console.log(1)'",
     ];
     // The hook's calls run 8 at a time (`guard_many`): one after another, the
     // ~400 calls passed the 300 s watchdog under a landing's load (TLS-102).
