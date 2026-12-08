@@ -144,6 +144,10 @@ pub const OP_INSERT: u8 = 1 << 0;
 pub const OP_MODIFY: u8 = 1 << 1;
 /// `op == "delete"`.
 pub const OP_DELETE: u8 = 1 << 2;
+/// ENG-464: an `insert` whose key the platform generates fresh
+/// (`capability_cone::fact_inserts_fresh_platform_key`). Decoded as `insert`; only d44 reads
+/// it apart ([`ConeDerivedStore::fresh_key_insert_only_tables_of`]).
+pub const OP_INSERT_FRESH: u8 = 1 << 3;
 
 /// The table-write op bit for `op`, or `None` when `op` is not a write
 /// (al-sem `TABLE_WRITE_OPS = {insert, modify, delete}`; identical to d44's
@@ -210,7 +214,7 @@ pub fn decode_op_mask(mask: u8) -> Vec<&'static str> {
     if mask & OP_DELETE != 0 {
         out.push("delete");
     }
-    if mask & OP_INSERT != 0 {
+    if mask & (OP_INSERT | OP_INSERT_FRESH) != 0 {
         out.push("insert");
     }
     if mask & OP_MODIFY != 0 {
@@ -949,6 +953,20 @@ impl ConeDerivedStore {
             .collect()
     }
 
+    /// ENG-464: the PHYSICAL tables `routine_id`'s cone writes ONLY by fresh-key inserts
+    /// ([`OP_INSERT_FRESH`]): rows no other operation can meet. d44 leaves them out of its
+    /// overlap check.
+    pub fn fresh_key_insert_only_tables_of(&self, routine_id: &str) -> BTreeSet<String> {
+        window(
+            &self.phys_writes_pool,
+            &self.row(routine_id).physical_table_writes,
+        )
+        .iter()
+        .filter(|(_, mask)| *mask == OP_INSERT_FRESH)
+        .map(|(id, _)| self.interner.resolve(*id).to_string())
+        .collect()
+    }
+
     /// Resolve a pooled id run to sorted `String`s. The run is already deduped by
     /// [`ResId`] and interning is injective, so the resolved strings are distinct
     /// — identical to the raw helpers' `BTreeSet<String>` collect.
@@ -1117,6 +1135,11 @@ impl Scratch {
                     let id = interner.res_id(rid);
                     self.writes_all.push(id);
                     if !is_temp {
+                        let bit = if super::capability_cone::fact_inserts_fresh_platform_key(f) {
+                            OP_INSERT_FRESH
+                        } else {
+                            bit
+                        };
                         self.phys_writes.push((id, bit));
                     }
                 } else if f.op == "read" && !is_temp {

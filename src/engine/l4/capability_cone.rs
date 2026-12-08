@@ -1563,15 +1563,34 @@ fn build_typed_edge_graph(
 /// of it needs triage on a real workspace, the READ half included — and note
 /// that `physical_table_reads_of` has exactly ONE consumer anywhere (d44), so
 /// the larger half of what this unmasks is also the hardest half to observe.
+///
+/// ENG-464: a fresh-key insert ([`fact_inserts_fresh_platform_key`]) keys apart from the other
+/// inserts on its table, so the fold's fresh bit stays a function of the key.
 fn inherited_fact_key(f: &CapabilityFact) -> String {
     format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}{}",
         f.op,
         f.resource_kind,
         f.resource_id.as_deref().unwrap_or(""),
         f.confidence,
-        if fact_is_known_temp(f) { "kt" } else { "nt" }
+        if fact_is_known_temp(f) { "kt" } else { "nt" },
+        if fact_inserts_fresh_platform_key(f) {
+            "|fresh"
+        } else {
+            ""
+        }
     )
+}
+
+/// ENG-464: a table insert whose key the platform generates fresh (its witness operation is
+/// marked by [`crate::program::model::workspace::op_inserts_fresh_platform_key`]: a Media
+/// import's Tenant Media row). An inherited fact keeps its representative's witness.
+pub fn fact_inserts_fresh_platform_key(f: &CapabilityFact) -> bool {
+    f.resource_kind == "table"
+        && f.op == "insert"
+        && f.witness_operation_id
+            .as_deref()
+            .is_some_and(crate::program::model::workspace::op_inserts_fresh_platform_key)
 }
 
 /// Serialize a ValueSource to a stable JSON-ish string for `repKey`

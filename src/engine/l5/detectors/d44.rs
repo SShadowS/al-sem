@@ -82,9 +82,16 @@ pub fn detect_d44(
             // `unique_subs` and `op_union` below are both `BTreeSet`s, so
             // collapsing duplicate facts on the SAME (table, op) into one entry
             // is invisible.
+            // ENG-464: a table the cone writes only by fresh-key inserts (a Media import's
+            // Tenant Media row) overlaps nothing: no other subscriber can meet its row.
+            let fresh_only = ctx
+                .cone_derived
+                .fresh_key_insert_only_tables_of(&summary.routine_id);
             for (table_id, ops) in ctx
                 .cone_derived
                 .physical_table_write_ops_of(&summary.routine_id)
+                .into_iter()
+                .filter(|(t, _)| !fresh_only.contains(t))
             {
                 let entry = grouped.entry(format!("{event_id}|{table_id}")).or_default();
                 for op in ops {
@@ -186,9 +193,15 @@ pub fn detect_d44(
             // ⟨C1 Task 2⟩ Both sides are subscriber SETS per (event, table), so
             // only the distinct table ids matter — the folded row's write / read
             // id-sets are exactly those.
+            // ENG-464: no reader can see a fresh-key insert's row before or after.
+            let fresh_only = ctx
+                .cone_derived
+                .fresh_key_insert_only_tables_of(&summary.routine_id);
             for table_id in ctx
                 .cone_derived
                 .writes_physical_tables_of(&summary.routine_id)
+                .into_iter()
+                .filter(|t| !fresh_only.contains(t))
             {
                 writers_by_event_table
                     .entry(format!("{event_id}|{table_id}"))

@@ -2143,3 +2143,147 @@ fn a_read_isolation_level_in_dependency_code_is_unknown_code_whatever_it_names()
     let fs = e464_d50(&t);
     assert_unknown_behind(&fs, "ViaDepCommitted", "CommittedIsolation");
 }
+
+const E464_D44_SOURCE: &str = r#"
+table 50970 "E464 Pics"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+        field(2; Pic; Media) { }
+    }
+    keys { key(PK; Id) { } }
+}
+table 50971 "E464 Log"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+    }
+    keys { key(PK; Id) { } }
+}
+codeunit 50972 "E464 Pub"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnTwoImports()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnImportAndRead()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnTwoWrites()
+    begin
+    end;
+}
+codeunit 50973 "E464 Subs"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnTwoImports', '', false, false)]
+    local procedure ImportA()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'a');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnTwoImports', '', false, false)]
+    local procedure ImportB()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'b');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndRead', '', false, false)]
+    local procedure ImportC()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'c');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndRead', '', false, false)]
+    local procedure ReadMedia()
+    var
+        TM: Record "Tenant Media";
+    begin
+        if TM.FindFirst() then;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnTwoWrites', '', false, false)]
+    local procedure WriteA()
+    var
+        L: Record "E464 Log";
+    begin
+        L.Insert();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnTwoWrites', '', false, false)]
+    local procedure WriteB()
+    var
+        L: Record "E464 Log";
+    begin
+        L.Get(1);
+        L.Modify();
+    end;
+}
+"#;
+
+/// ENG-464: a Media import's Tenant Media insert takes a key the platform generates fresh
+/// (`workspace::op_inserts_fresh_platform_key`), so no other subscriber can meet its row:
+/// d44 leaves it out of both overlap families. Two subscribers that each import media on one
+/// event, and one that imports beside one that reads Tenant Media, give no d44; two
+/// subscribers that insert and modify the same ordinary table stay a finding. CDO: the
+/// before-after (575bde136 -> d013f0d68) added 3 such d44 findings (OnRegisterManualSetup,
+/// OnRegisterAssistedSetup, OnBeforePostSalesDoc). Break: d44 ignores
+/// `fresh_key_insert_only_tables_of` -> the two import events each have a finding.
+#[test]
+fn d44_leaves_out_a_media_imports_fresh_key_insert() {
+    let t = tempfile::tempdir().unwrap();
+    crate::symbol_app::write_symbol_app(
+        &t.path().join(".alpackages/Microsoft_System_1.0.0.0.app"),
+        "8874ed3a-0643-4247-9ced-7a7002f7135d",
+        "System",
+        "1.0.0.0",
+        r#"{"RuntimeVersion":"15.0","AppId":"8874ed3a-0643-4247-9ced-7a7002f7135d","Name":"System","Publisher":"Microsoft","Version":"1.0.0.0","Tables":[{"Id":2000000184,"Name":"Tenant Media","Fields":[{"Id":1,"Name":"ID","TypeDefinition":{"Name":"Guid"}}]}]}"#,
+    );
+    std::fs::create_dir_all(t.path().join("src")).unwrap();
+    std::fs::write(
+        t.path().join("app.json"),
+        r#"{"id":"e24e24e0-0000-4000-8000-0000000000ad","name":"E464 D44","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{"from":50000,"to":59999}],"dependencies":[{"id":"8874ed3a-0643-4247-9ced-7a7002f7135d","name":"System","publisher":"Microsoft","version":"1.0.0.0"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(t.path().join("src/a.al"), E464_D44_SOURCE).unwrap();
+    let v = run_json(
+        t.path(),
+        &[
+            "analyze",
+            "--detector",
+            "d44-event-multi-subscriber-overlap",
+            "--deterministic",
+            "--scope",
+            "all",
+        ],
+    );
+    let causes: Vec<&str> = v["payload"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{v}"))
+        .iter()
+        .map(|f| f["rootCause"].as_str().unwrap_or_default())
+        .collect();
+    let on = |event: &str| {
+        causes
+            .iter()
+            .filter(|c| c.to_ascii_lowercase().contains(event))
+            .count()
+    };
+    assert_eq!(on("ontwoimports"), 0, "{causes:?}");
+    assert_eq!(on("onimportandread"), 0, "{causes:?}");
+    assert_eq!(on("ontwowrites"), 1, "{causes:?}");
+}

@@ -437,9 +437,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   local Option, a named return value, an implicit-`Rec` field, a base table's `protected var`
   read from an extension, an enum object: sol reviews 17-19), and the model has no one scope
   source to tell. That is master's reading of these calls; the precision returns with ENG-493.
-  On a
-  call's result and on a variable alike, when the call is a call site. `GetRow().LockTable()` is a modelled lock (a record operation minted on the
-  call's result): d50 named it, and the trap search now reads it as well (it read only `lock`
+  On a call's result and on a variable alike, when the call is a call site.
+  `GetRow().LockTable()` is a modelled lock (a record operation minted on the call's result): d50 named it, and the trap search now reads it as well (it read only `lock`
   operation sites, which a call's result has none of). The direct forms that are no call site
   (`R.FindSet(true)`, `R.ReadIsolation := ...`) and every workspace form are silent here and on
   master alike: ENG-61's.
@@ -507,23 +506,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `a_try_call_over_a_dependency_add_link_may_be_refused` (`AddLink`, a write since ENG-479:
     it passes with the unclassified-builtin rule switched off, and fails with `addlink` dropped
     from `record_op_type`).
-- **Measured.** CDO (`bc3ccb18`), release-fast, master `36f9dfe7e` against this change's head
-  `61e0a4faa`, `alsem analyze` at `--scope all` and `--scope primary`:
-  - d50 (opt-in): 2 -> 0 findings at both scopes. Its 6 checked runs: master 2 findings and 4
-    "no write pending", the head 6 "no write pending". The two that move to safe are
-    `LogAutoSendFailure` (fingerprint `bccc8819d5fd9bcd`) and `RunDocHandleIsolated`
-    (`85115f8aa7644239`), both resting only on "unknown code behind
-    LicenseManagement.GetHasAccessToDOInCompany": master's label came from every dependency
-    call site counting as unknown code; the license check's cone (into Continia Core, Continia
-    System Application and Microsoft's System Application) reaches no unknown code by the whole
-    rule.
-  - d50 split by cause: dependency code falsely read as unknown, removed: 2 (the two above);
-    calls into code nobody read (no body, incomplete parse), added: 0; dependency `Maybe`
-    method calls (the guard), added: 0; workspace cone gaps, added: 0. Of the false alarms this
-    change removes, none comes back.
-  - Fingerprints: the two above removed, none added.
-  - d8 (opt-in): 10 = 10, and the default detector set (d9 39 included): every finding and
-    every detector's stats byte-identical to master, at both scopes.
+- **d44 leaves out a Media import's Tenant Media insert.** The import's row takes a key the
+  platform generates fresh (a new media id each time), so no other subscriber can meet it: not
+  a second import, and not a read of Tenant Media. The record operation carries the one marker
+  (`workspace::op_inserts_fresh_platform_key`, its `/media` id); the capability fold keys such
+  an insert apart and gives it its own op bit (`cone_derived::OP_INSERT_FRESH`, decoded as
+  `insert` for every other reader), and d44 skips a table a subscriber's cone writes only that
+  way, in both its write/write and its read-after-write checks. A real overlap (two subscribers
+  that insert and modify one ordinary table) stays a finding
+  (`cli_eng24_pending_writes::d44_leaves_out_a_media_imports_fresh_key_insert`).
+- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after 575bde136 -> d013f0d68`, release-fast,
+  `--scope all` and `--scope primary`; to confirm on the final head):
+  - Unknown call-graph edges: 0 -> 0.
+  - d50 (opt-in): 2 -> 2, 0 moved. Both rest on "unknown code behind
+    LicenseManagement.GetHasAccessToDOInCompany": the Continia license path into CTS-SYS Http,
+    an interface dispatch and `HttpClient.Send`, which are now unmodelled builtins in dependency
+    code (master's reading).
+  - Fingerprints, release note: d43 +12 at `--scope all`, all on Tenant Media (2000000184) from
+    the Media import write: callers that guard a Media import on `IsHandled` with a subscriber
+    that sets it and does not import. Real by d43's contract; new fingerprints, none removed.
+  - d44: +3 before the fix above (2 at `--scope primary`: the subscribers of
+    `OnRegisterManualSetup` (6) and `OnRegisterAssistedSetup` (4) that all import media, and
+    `OnBeforePostSalesDoc`, where one subscriber imports and another reads Tenant Media); +0
+    after it, since each of the three rests only on the imports' fresh-key inserts.
 
 ### Fixed (ENG-479: the Record and RecordRef builtins that write were not seen as writes)
 

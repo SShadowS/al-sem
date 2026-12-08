@@ -1339,6 +1339,16 @@ pub const CALL_RESULT_OP_SUFFIX: &str = "/callresult";
 /// `{call site id}/media`.
 pub const MEDIA_IMPORT_OP_SUFFIX: &str = "/media";
 
+/// ENG-464: whether record operation `op_id` is an insert whose key the platform generates
+/// fresh (a Media import's Tenant Media row: a new media id each time), so no other
+/// operation can meet its row. The one marker, its id (minted only by
+/// `program_calls::media_import_operation`); read by the capability fold
+/// (`capability_cone::fact_inserts_fresh_platform_key`) for d44's overlap check.
+#[must_use]
+pub fn op_inserts_fresh_platform_key(op_id: &str) -> bool {
+    op_id.ends_with(MEDIA_IMPORT_OP_SUFFIX)
+}
+
 /// The call site a `FieldRef`, call-result or Media-import operation id stands
 /// for, `None` for any other operation id. Such an operation has no operation
 /// site of its own, so its control context, order and `asserterror` state are
