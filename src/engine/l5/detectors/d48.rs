@@ -29,7 +29,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::engine::l4::capability_cone::CapabilityExtra;
 use crate::engine::l4::combined_graph::CombinedEdge;
 use crate::engine::l4::cone_derived::{ConeDerivedStore, io_kind_bit};
-use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
+use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::anchor_of;
 use crate::engine::l5::finding::{
@@ -584,13 +584,9 @@ pub fn detect_d48(
                         loop_info.loop_type, routine.name, io_method_note_s, terminal_routine_name
                     ),
                     severity: severity.to_string(),
+                    // ENG-287: the walk starts at the callee, so its cone.
                     confidence: to_confidence(
-                        &if crate::engine::l5::confidence::probe_conf_from_coverage() {
-                            // The walk starts at the callee, so its cone.
-                            crate::engine::l5::confidence::coverage_lites(ctx, [edge.to.as_str()])
-                        } else {
-                            uncertainty_lites(&result.uncertainties)
-                        },
+                        &crate::engine::l5::confidence::coverage_lites(ctx, [edge.to.as_str()]),
                         "likely",
                     ),
                     primary_location: matched.source_anchor.clone(),
@@ -646,12 +642,4 @@ pub fn detect_d48(
         diagnostics: vec![],
         d1_cohort_index: None,
     })
-}
-
-/// Convert accumulated `Uncertainty` to `UncertaintyLite` (`UncertaintyLite::of`
-/// applies the shared callsiteId → operationId → routineId precedence).
-fn uncertainty_lites(
-    uncertainties: &[crate::engine::l4::summary::Uncertainty],
-) -> Vec<UncertaintyLite> {
-    uncertainties.iter().map(UncertaintyLite::of).collect()
 }

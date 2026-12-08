@@ -192,18 +192,11 @@ pub fn detect_d35(
             // `summary_commits` is "unknown" here ("no" was skipped above).
             (None, _) => {
                 let reasons = coverage_reasons(summary, routine, &incomplete_ids, &dead, ctx);
-                // Capped by what kept the cone incomplete — the subscriber's own
-                // uncertainty set (CORE_SUMMARIES). It may be empty: a cone can be
-                // partial for a reason the summarize step does not record.
+                // Capped by what kept the cone incomplete: the subscriber's
+                // coverage record (ENG-287), so the labels name the same holes as
+                // `reasons` above.
                 let lites: Vec<UncertaintyLite> =
-                    if crate::engine::l5::confidence::probe_conf_from_coverage() {
-                        crate::engine::l5::confidence::coverage_lites(ctx, [routine.id.as_str()])
-                    } else {
-                        ctx.uncertainty_view()
-                            .values_of(&routine.id)
-                            .map(UncertaintyLite::of)
-                            .collect()
-                    };
+                    crate::engine::l5::confidence::coverage_lites(ctx, [routine.id.as_str()]);
                 (
                     "Commit may be reachable from event subscriber (incomplete call coverage)",
                     format!(
@@ -502,7 +495,14 @@ mod tests {
     fn no_summary_is_unknown_with_no_effect_summary() {
         let f = one_finding(HashMap::new());
         assert_unknown_with(&f, "no effect summary");
-        assert_eq!(f.confidence, to_confidence(&[], "possible"));
+        // ENG-287: no coverage record caps as `coverage-unknown` (no label).
+        assert_eq!(
+            f.confidence,
+            to_confidence(
+                &[UncertaintyLite::new("coverage-unknown", "sub")],
+                "possible"
+            )
+        );
     }
 
     #[test]
@@ -882,16 +882,24 @@ mod tests {
         );
     }
 
-    /// The unknown arm's confidence is the subscriber's own uncertainty set,
-    /// passed through `to_confidence` — `cappedBy` AND the per-uncertainty evidence.
+    /// ENG-287: the unknown arm's confidence is the subscriber's coverage
+    /// record, passed through `to_confidence` — `cappedBy` AND one evidence
+    /// note per reason. The solver set stated beside it (a different kind) is
+    /// not read.
     #[test]
-    fn unknown_confidence_reads_the_subscriber_uncertainties() {
+    fn unknown_confidence_reads_the_subscriber_coverage_record() {
         let routines = vec![routine("sub", "event-subscriber")];
-        let mut owned = minimal_ctx(&routines, HashMap::new(), HashMap::new());
+        let mut cov = coverage("partial");
+        cov.reasons = vec!["member-not-found".into()];
+        let summaries = HashMap::from([(
+            "sub".to_string(),
+            summary("sub", Vec::new(), Vec::new(), Some(cov)),
+        )]);
+        let mut owned = minimal_ctx(&routines, HashMap::new(), summaries);
         owned.art_mut().set_uncertainties_for_test(
             "sub",
             vec![Uncertainty {
-                kind: "unresolved-call".to_string(),
+                kind: "external-target".to_string(),
                 callsite_id: Some("cs1".to_string()),
                 operation_id: None,
                 routine_id: None,
@@ -907,7 +915,7 @@ mod tests {
         assert_eq!(c.evidence.len(), 1);
         assert_eq!(
             c.evidence[0].note.as_deref(),
-            Some("unresolved-call at cs1")
+            Some("member-not-found at sub")
         );
     }
 }

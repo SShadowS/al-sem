@@ -570,7 +570,9 @@ fn centralgauge_repro_is_unknown_at_medium() {
     assert_cg_unknown_medium(
         "cg",
         CG_SUBSCRIBER,
-        json!({"level": "possible", "cappedBy": ["opaque-callee"]}),
+        // ENG-287: `IsDue`'s open-world call is in the subscriber's cone, so it
+        // labels the cap too (the solver set never lifted it to the caller).
+        json!({"level": "possible", "cappedBy": ["dynamic-dispatch", "opaque-callee"]}),
         "Check what could not be analysed (interface-open-world; partly analysed: IsDue \
          (Codeunit 50103)); if a Commit is reachable, move it out of the subscriber or defer it.",
     );
@@ -1934,9 +1936,11 @@ fn dependency_subscriber_names_its_own_sites() {
         }
         assert_transitive_id(f);
         assert_eq!(f["severity"], "medium", "{label}: severity");
+        // ENG-287: an `interface-open-world` reason carries both labels (the
+        // coverage record does not say whether an implementer exists).
         assert_eq!(
             f["confidence"],
-            json!({"level": "possible", "cappedBy": ["dynamic-dispatch"]}),
+            json!({"level": "possible", "cappedBy": ["dynamic-dispatch", "opaque-callee"]}),
             "{label}: confidence"
         );
         assert_eq!(f["fingerprint"], BASE_FINGERPRINT, "{label}: fingerprint");

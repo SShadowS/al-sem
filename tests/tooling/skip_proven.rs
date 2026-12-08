@@ -1365,10 +1365,6 @@ fn script_map_is_complete() {
 #[test]
 fn env_names_are_classified() {
     const ALLOWED: &[(&str, &str)] = &[
-        (
-            "ENG287_CONF_FROM_COVERAGE",
-            "the ENG-287 measurement probe, on a branch that never lands; removed with the real change",
-        ),
         ("PATH", "the host's tools (host risk)"),
         ("HOME", "the per-user config is keyed by content"),
         ("BASH_ENV", "a test that clears it for its children"),

@@ -730,21 +730,17 @@ const WAVE_E2: &[Smoke] = &[
 ///
 /// **`ws-d1-uncertain-path` covers `Finding.confidence.evidence` for d1**, and
 /// `ws-d2-uncertain` (in `WAVE_D2` below) does the same for d2 — together they are
-/// the only goldens in this repository that cover the field at all. Until
-/// `ws-d2-uncertain` was added, d1's was the ONLY one, which left d2's half of the
-/// same substrate (`sub_summary_uncertainties` borrows straight out of
-/// `ctx.uncertainties_by_node`) with no coverage that could fail. Every other
-/// fixture's d1 winner path is
-/// certain, so `to_confidence` takes its `is_empty()` fast path and the field
-/// serializes as `[]`; and no `alsem analyze` golden family can EVER cover it,
-/// because `FindingSummary` projects only `{level, cappedBy}`. Its workspace
-/// (`tests/r0-corpus/ws-d1-uncertain-path/src/chain.al`, which documents the shape
-/// in full) is built so the emitted evidence pins ORDER (byte-sorted key order
-/// differs from path-discovery order), DE-DUPLICATION (one uncertainty spans two
-/// nodes of the same path) and RESOLUTION (four distinct entries, so an off-by-one
-/// in the id → value mapping shows). Byte-comparing it here is what keeps
-/// the interned ids (`detector_context::UncertaintyIndex`) — and anything that later rewrites
-/// how `Evidence` is built from it — honest.
+/// the only goldens in this repository that cover the field at all. Every other
+/// fixture's d1 loop routine has a complete coverage record, so `to_confidence`
+/// takes its `is_empty()` fast path and the field serializes as `[]`; and no
+/// `alsem analyze` golden family can EVER cover it, because `FindingSummary`
+/// projects only `{level, cappedBy}`. Since ENG-287 both read the coverage
+/// record of the finding's root (d1: the loop routine; d2: the counted
+/// subscribers), one note per reason at the root, so the golden pins the
+/// reason → `cappedBy` map and the note text on real source. The workspace
+/// (`tests/r0-corpus/ws-d1-uncertain-path/src/chain.al`) was built for the
+/// path's solver set; its order, de-duplication and resolution claims now
+/// hold for d1's cohort key, which still reads that set, not for the evidence.
 const WAVE_D1: &[Smoke] = &[
     Smoke {
         fixture: "ws-d1",

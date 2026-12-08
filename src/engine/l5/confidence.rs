@@ -14,36 +14,42 @@ use std::sync::Arc;
 use crate::engine::l4::summary::{Uncertainty, uncertainty_at};
 use crate::engine::l5::finding::{ConfidenceEvidence, FindingConfidence};
 
-/// ENG-287 MEASUREMENT PROBE, not a feature: `ENG287_CONF_FROM_COVERAGE=1`
-/// (read once, default off) makes d1, d2, d3, d35, d46 and d48 cap confidence
-/// from [`coverage_lites`] instead of the solver's uncertainty set. Only the
-/// `to_confidence` input changes: walks, cohorts, verdicts and ids do not.
-/// Remove with ENG-287's real change.
-pub(crate) fn probe_conf_from_coverage() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("ENG287_CONF_FROM_COVERAGE").is_ok_and(|v| v == "1"))
-}
-
-/// The probe's input: the coverage record of each root's cone (ENG-283's one
-/// hole rule, inherited through callees), one lite per reason, noted at the
-/// root. A partial cone with no reason caps as `coverage-partial`; a routine
-/// with no record as `coverage-unknown`. Deduped by note, in root order.
+/// ENG-287: a finding's confidence input, from the coverage record of each
+/// root's cone (ENG-283's one hole rule, inherited through every callee, the
+/// ones off the reported path included), one lite per reason, noted at the
+/// root. A partial cone with no reason caps as `coverage-partial`, a routine
+/// with no record as `coverage-unknown`: both cap with no label, as any kind
+/// [`to_capped_by_kind`] does not know. Deduped by note, in root order.
+///
+/// d1, d2, d3, d35, d46 and d48 read it. Until ENG-287 they read the solver's
+/// uncertainty set along the walked path, which by design never lifts a
+/// callee's call-site-local kinds to its callers. d1's cohort key (`unc`) and
+/// witness choice still read the solver set (`d1_reach`); only confidence
+/// reads this. The detector must declare `substrate::SUMMARIES` (an undeclared
+/// one caps every finding as `coverage-unknown`; the full-vs-minimal substrate
+/// parity test catches it) and `CORE_SUMMARIES`, for the solver's
+/// `fixpoint-capped`, which is unioned in per root.
 pub(crate) fn coverage_lites<'r>(
     ctx: &crate::engine::l5::detector_context::DetectorContext,
     roots: impl IntoIterator<Item = &'r str>,
 ) -> Vec<UncertaintyLite> {
-    assert!(
-        !ctx.summaries.is_empty(),
-        "ENG-287 probe: the run built no summaries (add d1 to the run)"
-    );
     let mut out: Vec<UncertaintyLite> = Vec::new();
     for root in roots {
-        let kinds: Vec<&str> = match ctx.summaries.get(root).and_then(|s| s.coverage.as_ref()) {
+        let mut kinds: Vec<&str> = match ctx.summaries.get(root).and_then(|s| s.coverage.as_ref()) {
             None => vec!["coverage-unknown"],
             Some(c) if c.inherited_status.as_str() == "complete" => Vec::new(),
             Some(c) if c.reasons.is_empty() => vec!["coverage-partial"],
             Some(c) => c.reasons.iter().map(|r| r.as_str()).collect(),
         };
+        // The solver's roles-fixpoint cap is no coverage reason but still a
+        // limit of the analysis: keep it (the detector needs CORE_SUMMARIES).
+        if ctx
+            .uncertainty_view()
+            .values_of(root)
+            .any(|u| u.kind == "fixpoint-capped")
+        {
+            kinds.push("fixpoint-capped");
+        }
         for k in kinds {
             let lite = UncertaintyLite::new(k, root);
             if !out.contains(&lite) {
@@ -140,39 +146,51 @@ impl UncertaintyLite {
     }
 }
 
-/// Map a new resolver-upgrade uncertainty kind onto an existing `cappedBy` value
-/// (`UNCERTAINTY_TO_CAPPED_BY` alias map in confidence.ts).
-fn alias_capped_by(kind: &str) -> Option<&'static str> {
+/// Map an uncertainty kind or a coverage reason onto existing `cappedBy` values
+/// (`UNCERTAINTY_TO_CAPPED_BY` alias map in confidence.ts, plus ENG-287's
+/// coverage reasons).
+///
+/// ENG-287: `interface-open-world` carries `opaque-callee` too. Before, the
+/// solver set gave an interface call with an implementer both labels: the
+/// open-world edge's, and an `opaque-callee` for the `interface` edge. The
+/// coverage record keeps only the reason. A to-less dynamic run
+/// (`dynamic-dispatch`, `object-run-unresolved`) had no edge, so it keeps one
+/// label. `opaque-dependency` is the coverage record's name for a routine with
+/// no body (the solver's `opaque-body`, and its `opaque-callee` for a call to
+/// one).
+fn alias_capped_by(kind: &str) -> &'static [&'static str] {
     match kind {
-        "ambiguous-overload" => Some("unresolved-call"),
-        "member-not-found" => Some("unresolved-call"),
-        "external-target" => Some("opaque-callee"),
+        "ambiguous-overload" | "member-not-found" => &["unresolved-call"],
+        // ENG-266: a platform call the resolver could not bind.
+        "binding-undecided" => &["unresolved-call"],
+        "external-target" | "missing-dep-package" => &["opaque-callee"],
         // #22: a symbol-only routine's own body is unseen, like an opaque callee's.
-        "opaque-body" => Some("opaque-callee"),
-        "interface-open-world" => Some("dynamic-dispatch"),
-        "unreadable-event-subscriber" => Some("dynamic-dispatch"),
+        "opaque-body" | "opaque-dependency" => &["opaque-callee"],
+        "interface-open-world" => &["dynamic-dispatch", "opaque-callee"],
+        "dynamic-dispatch" | "object-run-unresolved" => &["dynamic-dispatch"],
+        "unreadable-event-subscriber" => &["dynamic-dispatch"],
         // ENG-06: a record op on a table not known may run any table's triggers.
-        "record-table-unresolved" => Some("dynamic-dispatch"),
-        // ENG-382: a site that may bind to user code runs unknown code, as an unresolved call does.
-        "binding-undecided" => Some("unresolved-call"),
-        _ => None,
+        "record-table-unresolved" => &["dynamic-dispatch"],
+        _ => &[],
     }
 }
 
 /// `toCappedByKind` — alias mapping first, then identity against
 /// `VALID_CAPPED_BY`.
 ///
-/// Returns the `&'static str` *from* those tables rather than a fresh `String`:
-/// the answer is one of a five-value closed set either way, and a finding with
+/// Returns `&'static str`s *from* those tables rather than fresh `String`s:
+/// the answer is from a five-value closed set either way, and a finding with
 /// hundreds of uncertainties (max measured: 893) would otherwise allocate one
 /// `String` per uncertainty only for the `BTreeSet` to drop all but the distinct
 /// few. Byte-identical — the identity arm returns the table entry that compared
 /// equal to `kind`.
-fn to_capped_by_kind(kind: &str) -> Option<&'static str> {
-    if let Some(alias) = alias_capped_by(kind) {
-        return Some(alias);
-    }
-    VALID_CAPPED_BY.iter().copied().find(|&v| v == kind)
+fn to_capped_by_kind(kind: &str) -> impl Iterator<Item = &'static str> {
+    let alias = alias_capped_by(kind);
+    let identity = alias
+        .is_empty()
+        .then(|| VALID_CAPPED_BY.iter().copied().find(|&v| v == kind))
+        .flatten();
+    alias.iter().copied().chain(identity)
 }
 
 /// Port of `toConfidence`. Empty `uncertainties` ⇒ `{ level: base_level,
@@ -194,9 +212,7 @@ pub fn to_confidence(uncertainties: &[UncertaintyLite], base_level: &str) -> Fin
     let mut capped_by_set: std::collections::BTreeSet<&'static str> =
         std::collections::BTreeSet::new();
     for u in uncertainties {
-        if let Some(mapped) = to_capped_by_kind(u.kind()) {
-            capped_by_set.insert(mapped);
-        }
+        capped_by_set.extend(to_capped_by_kind(u.kind()));
     }
     let capped_by = if capped_by_set.is_empty() {
         None
@@ -322,6 +338,239 @@ mod tests {
             std::mem::size_of::<ConfidenceEvidence>(),
             2 * std::mem::size_of::<usize>(),
             "ConfidenceEvidence must stay just an Option<Arc<str>> — see its doc"
+        );
+    }
+
+    /// ENG-287: the coverage record's reasons carry the labels the solver set
+    /// gave the same holes: an interface call both of its labels, a to-less
+    /// dynamic run one, a routine with no body `opaque-callee`; a partial cone
+    /// with no reason caps with no label, as any kind the map does not know.
+    #[test]
+    fn eng287_coverage_reasons_keep_todays_labels() {
+        for (reason, want) in [
+            (
+                "interface-open-world",
+                vec!["dynamic-dispatch", "opaque-callee"],
+            ),
+            ("dynamic-dispatch", vec!["dynamic-dispatch"]),
+            ("object-run-unresolved", vec!["dynamic-dispatch"]),
+            ("opaque-dependency", vec!["opaque-callee"]),
+            ("missing-dep-package", vec!["opaque-callee"]),
+            ("external-target", vec!["opaque-callee"]),
+            ("binding-undecided", vec!["unresolved-call"]),
+            ("ambiguous-overload", vec!["unresolved-call"]),
+            ("parse-incomplete", vec!["parse-incomplete"]),
+            ("coverage-partial", vec![]),
+        ] {
+            let c = to_confidence(&[UncertaintyLite::new(reason, "r")], "likely");
+            assert_eq!(c.level, "possible", "{reason}");
+            let got: Vec<String> = c.capped_by.unwrap_or_default();
+            assert_eq!(got, want, "{reason}");
+        }
+    }
+
+    const ENG287_TABLE: &str = r#"
+table 50287 "E287 Cust"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+        field(2; Name; Text[100]) { }
+        field(3; Address; Text[100]) { }
+    }
+    keys { key(PK; "No.") { } }
+}
+
+interface "E287 IOpen"
+{
+    procedure Ping();
+}
+"#;
+
+    /// One detector's findings over an inline app.
+    fn eng287_findings(src: &str, detector: &str) -> Vec<crate::engine::l5::finding::Finding> {
+        let model = crate::engine::l5::test_support::inline_model(&[
+            ("src/Tab.al", ENG287_TABLE),
+            ("src/Code.al", src),
+        ]);
+        let selected: Vec<_> = crate::engine::l5::detectors::registered_detectors()
+            .into_iter()
+            .filter(|d| d.name == detector)
+            .collect();
+        assert_eq!(selected.len(), 1, "{detector} is registered");
+        crate::engine::l5::registry::run_detectors(&model, &selected)
+            .findings
+            .into_iter()
+            .filter(|f| f.detector == detector)
+            .collect()
+    }
+
+    /// `Side` calls an interface with no implementer: an `interface-open-world`
+    /// hole, a call-site-local kind the solver never lifts to `Side`'s callers.
+    const ENG287_SIDE: &str = r#"
+    procedure Side()
+    var
+        Open: Interface "E287 IOpen";
+    begin
+        Open.Ping();
+    end;
+"#;
+
+    /// ENG-287 through d1: `Run`'s loop reaches `Touch`'s `FindFirst`; `Run`
+    /// also calls `Side`, which is NOT on the reported path and holds an
+    /// open-world call. The finding reads `possible`, capped by the dispatch
+    /// labels, from `Run`'s cone. Precondition: the path does not visit `Side`,
+    /// and with no `Side()` call the same finding reads `likely` (the solver
+    /// set's answer either way). Break: d1 reads the terminal routine's cone
+    /// instead of the loop routine's -> `likely`.
+    #[test]
+    fn eng287_d1_caps_from_a_hole_off_the_reported_path() {
+        let src = |call_side: &str| {
+            format!(
+                r#"codeunit 50288 "E287 D1"
+{{
+    procedure Run()
+    var
+        i: Integer;
+    begin
+        {call_side}
+        for i := 1 to 5 do
+            Touch();
+    end;
+
+    procedure Touch()
+    var
+        C: Record "E287 Cust";
+    begin
+        C.FindFirst();
+    end;
+{ENG287_SIDE}}}
+"#
+            )
+        };
+        let control = eng287_findings(&src(""), "d1-db-op-in-loop");
+        assert_eq!(control.len(), 1, "precondition: one d1 finding");
+        assert_eq!(
+            control[0].confidence.level, "likely",
+            "precondition: no hole, likely"
+        );
+        let found = eng287_findings(&src("Side();"), "d1-db-op-in-loop");
+        assert_eq!(found.len(), 1, "one d1 finding");
+        let f = &found[0];
+        assert_eq!(f.id, control[0].id, "precondition: the same finding");
+        assert!(
+            f.evidence_path
+                .iter()
+                .all(|s| !s.routine_id.contains("Side") && !s.note.contains("Side")),
+            "precondition: the reported path does not visit Side: {:#?}",
+            f.evidence_path
+        );
+        assert_eq!(f.confidence.level, "possible");
+        assert_eq!(
+            f.confidence.capped_by,
+            Some(vec![
+                "dynamic-dispatch".to_string(),
+                "opaque-callee".to_string()
+            ])
+        );
+    }
+
+    /// ENG-287: d1 builds each loop routine's lites once and shares them. Two
+    /// findings from two loop routines must keep their own: `RunA` calls
+    /// `Side` (a hole), `RunB` does not. Break: share one loop's lites across
+    /// findings (a wrong cache key) -> both read the same level.
+    #[test]
+    fn eng287_d1_each_loop_routine_keeps_its_own_confidence() {
+        let src = format!(
+            r#"codeunit 50290 "E287 D1 Two"
+{{
+    procedure RunA()
+    var
+        i: Integer;
+    begin
+        Side();
+        for i := 1 to 5 do
+            TouchA();
+    end;
+
+    procedure RunB()
+    var
+        i: Integer;
+    begin
+        for i := 1 to 5 do
+            TouchB();
+    end;
+
+    procedure TouchA()
+    var
+        C: Record "E287 Cust";
+    begin
+        C.FindFirst();
+    end;
+
+    procedure TouchB()
+    var
+        C: Record "E287 Cust";
+    begin
+        C.FindFirst();
+    end;
+{ENG287_SIDE}}}
+"#
+        );
+        let found = eng287_findings(&src, "d1-db-op-in-loop");
+        assert_eq!(found.len(), 2, "precondition: one finding per terminal");
+        let level_in = |touch: &str| {
+            found
+                .iter()
+                .find(|f| f.root_cause.contains(&format!("in {touch},")))
+                .unwrap_or_else(|| panic!("a finding in {touch}: {found:#?}"))
+                .confidence
+                .level
+                .clone()
+        };
+        assert_eq!(level_in("TouchA"), "possible", "RunA's cone holds Side");
+        assert_eq!(level_in("TouchB"), "likely", "RunB's cone is complete");
+    }
+
+    /// ENG-287 through d3: the routine retrieving `C` without `SetLoadFields`
+    /// also calls `Side` (an open-world hole), so its advice reads `possible`
+    /// with the dispatch labels; without the call, `likely` (d3 read no
+    /// uncertainty before). Break: drop d3's coverage read -> `likely`.
+    #[test]
+    fn eng287_d3_caps_from_a_hole_in_its_routines_cone() {
+        let src = |call_side: &str| {
+            format!(
+                r#"codeunit 50289 "E287 D3"
+{{
+    procedure MissingLoad()
+    var
+        C: Record "E287 Cust";
+    begin
+        {call_side}
+        C.FindSet();
+        if C.Name <> '' then
+            C.Name := C.Name;
+    end;
+{ENG287_SIDE}}}
+"#
+            )
+        };
+        let control = eng287_findings(&src(""), "d3-missing-setloadfields");
+        assert_eq!(control.len(), 1, "precondition: one d3 finding");
+        assert_eq!(
+            control[0].confidence.level, "likely",
+            "precondition: likely"
+        );
+        let found = eng287_findings(&src("Side();"), "d3-missing-setloadfields");
+        assert_eq!(found.len(), 1, "one d3 finding");
+        assert_eq!(found[0].id, control[0].id, "precondition: the same finding");
+        assert_eq!(found[0].confidence.level, "possible");
+        assert_eq!(
+            found[0].confidence.capped_by,
+            Some(vec![
+                "dynamic-dispatch".to_string(),
+                "opaque-callee".to_string()
+            ])
         );
     }
 }

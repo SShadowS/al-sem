@@ -799,6 +799,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   untimed hold).
 - The local path (without `--gh-ci`) is unchanged: it holds the slot from start to end.
 
+### Changed (ENG-287: finding confidence reads the coverage record)
+
+- **What changes for users.** d1, d2, d3, d35, d46 and d48 now set a finding's confidence from the coverage
+  record of the finding's cone (ENG-283's one hole rule, carried up through every callee). Before, they read
+  the solver's uncertainty set along the reported path. That set never passes a callee's call-site-local
+  holes up to its callers: an open-world interface call, an external target, an ambiguous or missing member,
+  an unreadable subscriber, an unknown record table. So a finding read `likely` while a callee it can reach,
+  off the reported path, held such a hole. Now it reads `possible`.
+- Only confidence moves: `level`, `cappedBy` and the evidence notes. The level moves from `likely` to
+  `possible`, with one exception: a path whose only uncertainty was a resolved, closed interface or dynamic
+  call (the solver added `opaque-callee` for every such edge) can now read `likely`. A closed dispatch whose
+  every target is resolved is no hole, so the coverage record holds no reason for it. The probe's CDO run
+  showed no level going up. The solver's `fixpoint-capped` (a parameter-roles fixpoint that did not
+  converge) is no coverage reason either; it is added to the read per root, so it still caps. A note
+  now names a reason at the root (`interface-open-world at <loop routine>`), one per reason, instead of one
+  per uncertain site on the path; d1 builds each loop routine's notes once and shares them across its
+  findings. Finding ids, counts, fingerprints, severities and evidence paths stay the same. Two r4 goldens
+  move for this, and in their notes only: `ws-d1-uncertain-path` (six site notes become one root note) and
+  `ws-d2-uncertain` (two site notes become one root note); level and `cappedBy` stay.
+- Which cone each detector reads:
+  - d1: the winning loop routine. Its cohort key (`unc`) and its witness choice still read the solver set.
+  - d2: every subscriber it counted.
+  - d3: the routine that retrieves the record. d3 read no uncertainty before, so this cap is new; it sits
+    beside d3's own `recordref-or-variant` bail reason.
+  - d35, d46: the routine itself.
+  - d48: the callee (its walk starts there).
+- `cappedBy` keeps today's labels, through one map (`alias_capped_by`, which now returns a list):
+  - `interface-open-world` gives `dynamic-dispatch` and `opaque-callee`, as an interface call with an
+    implementer did before: the solver added an `opaque-callee` for every interface edge. A call to an
+    interface with no implementer in the model had only `dynamic-dispatch`; it now carries both, because
+    the coverage record does not tell the two apart.
+  - `dynamic-dispatch` and `object-run-unresolved` (a to-less dynamic run) give `dynamic-dispatch`, as
+    before.
+  - a routine with no body (`opaque-dependency`) and `missing-dep-package` give `opaque-callee`.
+  - `binding-undecided` gives `unresolved-call`.
+  - a partial cone with no reason caps the level with no label, as any unknown kind did before.
+- d3 and d46 now declare `substrate::SUMMARIES`, which holds the coverage record. Every reading detector
+  keeps `CORE_SUMMARIES`, for `fixpoint-capped`.
+- d2's own copies of the solver set (`sub_summary_uncertainties`) and the now-unused helpers in d1, d2, d46
+  and d48 are removed.
+- Measured on CDO with the ENG-287 probe (3e23994cf; probe, re-measure on the final head). Finding count /
+  level moves (`likely` to `possible`) / `cappedBy` changed:
+
+  | Detector | primary | all |
+  |---|---|---|
+  | d1 | 1148 / 167 / 761 | 3122 / 417 / 1319 |
+  | d3 | 339 / 113 / 113 | 2181 / 457 / 457 |
+  | d35 | 52 / 0 / 38 (level fixed at `possible`) | 240 / 0 / 123 |
+  | d46 | 1 / 1 / 1 | 1 / 1 / 1 |
+  | d48 | 94 / 10 / 91 | 94 / 10 / 91 |
+
+  d2 had no findings in this run. No level went up. The probe had no label map, so its `cappedBy` counts
+  are not final; this change keeps the `opaque-callee` labels the probe dropped.
+- Tests: `confidence::tests::eng287_*`:
+  - the label map, one case per reason;
+  - d1 caps from a hole in a callee off the reported path;
+  - d3 caps from a hole in its routine's cone;
+  - two d1 findings from two loop routines keep their own levels (the shared notes are per loop routine);
+  - and `d1::assembly_tests::cohort_confidence_keeps_the_solvers_fixpoint_cap`.
+
+  Each has a discrimination proof: d1 reading the terminal routine's cone instead of the loop routine's,
+  dropping d3's read, a dispatch reason losing `opaque-callee`, sharing one loop's notes across all
+  findings, and dropping the `fixpoint-capped` union each make a test fail; building the notes per finding
+  fails `cohort_evidence_notes_are_shared_across_findings`.
+
 ### Fixed (ENG-185: d11 no longer reports `Validate`; d11/d21 design step 3)
 
 - **d11 (`Modify` without a load) reported a `Validate` on a record that was never loaded**, such as the
