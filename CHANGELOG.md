@@ -837,7 +837,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Not done: an interface member's own signature.** For an interface call with no implementer,
   the member's declared `var`-ness would be exact. The call edge carries only the interface
   name, not the member, so finding the member would mean matching by name and argument count
-  (overloads make that inexact). Those sites stay unknown.
+  (overloads make that inexact). Those sites stay unknown until ENG-514 carries the member
+  on the edge; ENG-514 also gives dependency-internal call sites their real targets.
 - **Measured before the fix** (CDO, `aldump --literal-pruning-stats` with a temporary probe,
   since removed): the fix makes 11 guard parameters in 10 routines unusable in literal
   pruning's view (10 call sites), and 1 in the cone's view. Usable guard parameters before:
