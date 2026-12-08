@@ -2979,6 +2979,11 @@ fn ci_yml_runs_every_step_of_ci_steps_all() {
 /// step loop -> the red step gives exit 0 and the test fails. Again 2026-12-04
 /// on the TLS-230 form, with Edit: `gate-env` taken out of `all`'s step loop ->
 /// FAILED; restored -> passed.
+///
+/// TLS-269: an edit made and undone between the run's start and end is not
+/// stamped. Proofs (2026-12-08, with Edit): run_test's first
+/// `check_tested_tree` removed -> red (the clippy/nextest row); its second
+/// removed -> red (the nextest/no-run row); restored -> green.
 #[cfg(unix)]
 #[test]
 fn ci_steps_all_runs_and_judges_the_gate_env_check() {
@@ -3019,7 +3024,6 @@ fn ci_steps_all_runs_and_judges_the_gate_env_check() {
     for s in [
         // TLS-149: prints no clock, so awake-clock counts wall time (said in the line).
         "host-suspended",
-        "tree-stamp",
         "require-rttime",
         "nextest-priority-check",
         "check-ir-image",
@@ -3028,6 +3032,12 @@ fn ci_steps_all_runs_and_judges_the_gate_env_check() {
     ] {
         exe(repo.join("scripts").join(s), "echo stub");
     }
+    // The stamp's path is `stub` (in the repo), and so is the tree, or `edited`
+    // while the EDIT_MARK file exists (TLS-269: an edit made and undone).
+    exe(
+        repo.join("scripts/tree-stamp"),
+        r#"[ "${1:-}" = --path ] && { echo stub; exit 0; }; [ -n "${EDIT_MARK:-}" ] && [ -e "$EDIT_MARK" ] && { echo edited; exit 0; }; echo stub"#,
+    );
     // TLS-230: gate-inert scans the real crate's Rust sources, which this repo
     // lacks; the stub exits GI_RC.
     exe(repo.join("scripts/gate-inert"), r#"exit "${GI_RC:-0}""#);
@@ -3067,7 +3077,11 @@ esac"#,
     exe(
         bin.join("cargo"),
         &format!(
-            r#"echo "$*" >> "$CARGO_ARGS_LOG"; case " $* " in *" --no-run "*) echo '{{"profile":{{"test":true}},"target":{{"name":"perf_bounds"}},"executable":"{}"}}' ;; " build "*) exit "${{BUILD_RC:-0}}" ;; esac; exit 0"#,
+            // ⟨TLS-269⟩ With EDIT_MARK set the tree is edited at `cargo clippy`
+            // (EDIT_AT=clippy: before the test step) or `cargo nextest run`
+            // (EDIT_AT=nextest: during it), and undone at `cargo nextest run`
+            // (UNDO_AT=nextest) or perf-bounds' `--no-run` (UNDO_AT=no-run).
+            r#"if [ -n "${{EDIT_MARK:-}}" ]; then case "$UNDO_AT|$*" in "nextest|nextest run "* | "no-run|"*" --no-run"*) rm -f "$EDIT_MARK" ;; esac; case "$EDIT_AT|$*" in "clippy|clippy "* | "nextest|nextest run "*) touch "$EDIT_MARK" ;; esac; fi; echo "$*" >> "$CARGO_ARGS_LOG"; case " $* " in *" --no-run "*) echo '{{"profile":{{"test":true}},"target":{{"name":"perf_bounds"}},"executable":"{}"}}' ;; " build "*) exit "${{BUILD_RC:-0}}" ;; esac; exit 0"#,
             perf.display()
         ),
     );
@@ -3202,6 +3216,33 @@ esac"#,
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("FAILED at 'build'"), "{text}");
     only(&text, "ci-steps: FAILED (1 of 10 steps: build)");
+    // ⟨TLS-269, hole 1⟩ An edit made and undone between the run's start and end,
+    // so both read the same tree, while the tests ran on another one: made at
+    // clippy and undone during the tests (the test step's first reading sees
+    // it), or made during the tests and undone at perf-bounds (its second
+    // reading sees it). PASS, and no stamp.
+    let mark = dir.path().join("edit-mark");
+    for (at, undo) in [("clippy", "nextest"), ("nextest", "no-run")] {
+        let (code, text) = run_with(
+            "0",
+            &[
+                ("EDIT_MARK", mark.to_str().unwrap()),
+                ("EDIT_AT", at),
+                ("UNDO_AT", undo),
+            ],
+        );
+        assert_eq!(code, Some(0), "{at}: {text}");
+        assert_eq!(last(&text), "ci-steps: PASS (10 steps)", "{at}: {text}");
+        assert!(!mark.exists(), "{at}: the edit was not undone: {text}");
+        assert!(
+            !repo.join("stub").exists(),
+            "{at}: a tree the tests did not see was stamped: {text}"
+        );
+    }
+    // The same run with no edit still stamps.
+    let (code, text) = run_with("0", &[("EDIT_MARK", mark.to_str().unwrap())]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(repo.join("stub").exists(), "{text}");
 }
 
 /// ⟨TLS-261⟩ The lines of a `ci-steps` output that are a run's verdict: PASS,
@@ -3350,6 +3391,14 @@ fn ci_steps_task_runs_the_gate_env_check() {
 /// the `all` test, `said_verdict=1` removed from the VOID exit and the nested
 /// perf-bounds VOID line printed again -> red (two verdict lines); each
 /// restored -> green. /work/.al-sem/tools-notes/tls261/proofs.md.
+///
+/// TLS-269 (proofs in /work/.al-sem/tools-notes/tls269/proofs.md, with Edit):
+/// two runs in one checkout, in both orders; a stamp in a read-only folder; a
+/// passing or refused task-affected keeps the stamp; an end with status 0 and
+/// no verdict exits 1. end_drop's stamp drop, its claim drop, the claim check
+/// in write_gate_stamp, task-affected's failed-step condition, the emptying
+/// fallback and the trap's `exit 1` each removed -> red; restored -> green.
+/// (The test step's tree readings: `ci_steps_all_runs_and_judges_the_gate_env_check`.)
 #[cfg(unix)]
 #[test]
 fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
@@ -3387,10 +3436,11 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     }
     let stamp = dir.path().join("gate-stamp");
     // `tree-1`, or with MOVING set a new tree on every read (an edit during the run).
+    // The stamp's path: STAMP_PATH when set (TLS-269: a read-only folder).
     exe(
         repo.join("scripts/tree-stamp"),
         &format!(
-            r#"if [ "${{1:-}}" = --path ]; then echo "{}"; elif [ -n "${{MOVING:-}}" ]; then n=$(( $(cat "$MOVING" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOVING"; echo "tree-$n"; else echo tree-1; fi"#,
+            r#"if [ "${{1:-}}" = --path ]; then echo "${{STAMP_PATH:-{}}}"; elif [ -n "${{MOVING:-}}" ]; then n=$(( $(cat "$MOVING" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOVING"; echo "tree-$n"; else echo tree-1; fi"#,
             stamp.display()
         ),
     );
@@ -3399,7 +3449,7 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     // refuses the run's fresh admission after it (build-entry: "stopping").
     exe(
         bin.join("cargo"),
-        r#"[ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"; if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${STOP_MARK:-}" ] || touch "$STOP_MARK"; if [ -n "${SLEEP_MARK:-}" ]; then touch "$SLEEP_MARK"; sleep 3; fi; echo "Summary: 9 tests run: 9 passed"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
+        r#"[ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"; if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${STOP_MARK:-}" ] || touch "$STOP_MARK"; if [ -n "${SLEEP_MARK:-}" ]; then touch "$SLEEP_MARK"; [ -z "${WAIT_FOR:-}" ] || for _ in $(seq 600); do [ -e "$WAIT_FOR" ] && break; sleep 0.1; done; sleep "${SLEEP_S:-3}"; fi; echo "Summary: 9 tests run: 9 passed"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
     );
     exe(
         repo.join("scripts/cdo-slot"),
@@ -3407,12 +3457,8 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     );
     crate::git::run(&repo, &["init", "-q"]);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    // <step>, its environment, and whether a stamp for `tree-1` is there before.
-    let run_env = |step: &str, extra: &[(&str, std::path::PathBuf)], seeded: bool| {
-        let _ = std::fs::remove_file(&stamp);
-        if seeded {
-            std::fs::write(&stamp, "tree-1\n").unwrap();
-        }
+    // `ci-steps <step>` with its environment, stdout and stderr on one pipe.
+    let command = |step: &str, extra: &[(&str, std::path::PathBuf)]| {
         let mut cmd = crate::clean_env::command("bash");
         cmd.args(["-c", r#"exec bash "$0" "$1" 2>&1"#])
             .arg(repo.join("scripts/ci-steps"))
@@ -3425,7 +3471,17 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
         for (k, v) in extra {
             cmd.env(k, v);
         }
-        let out = cmd.output().expect("spawn bash scripts/ci-steps");
+        cmd
+    };
+    // <step>, its environment, and whether a stamp for `tree-1` is there before.
+    let run_env = |step: &str, extra: &[(&str, std::path::PathBuf)], seeded: bool| {
+        let _ = std::fs::remove_file(&stamp);
+        if seeded {
+            std::fs::write(&stamp, "tree-1\n").unwrap();
+        }
+        let out = command(step, extra)
+            .output()
+            .expect("spawn bash scripts/ci-steps");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let last = text.lines().last().unwrap_or_default().to_string();
         (out.status.code(), last, stamp.exists(), text)
@@ -3497,6 +3553,7 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     assert!(!stamped, "{text}");
     // ⟨r2, sol P2a⟩ The stamp goes before anything can refuse the run: refused
     // at its start (the admission), each judging run leaves no stamp for its tree.
+    // ⟨TLS-269, item 7⟩ task-affected aside: refused, it judged nothing (below).
     std::fs::write(&mark, "").unwrap();
     for step in ["task", "task-affected", "test"] {
         let (code, last, stamped, text) = run_env(
@@ -3512,8 +3569,16 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
             last, "ci-steps: FAILED (stopped before its first step, exit 1)",
             "{step}: {text}"
         );
-        assert!(!stamped, "{step}: a refused run kept the stamp: {text}");
+        if step == "task-affected" {
+            assert!(stamped, "a refused task-affected dropped the stamp: {text}");
+        } else {
+            assert!(!stamped, "{step}: a refused run kept the stamp: {text}");
+        }
     }
+    // ⟨TLS-269, item 7⟩ A passing task-affected keeps a valid stamp for its tree.
+    let (code, _, stamped, text) = run_env("task-affected", &[], true);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(stamped, "a passing task-affected dropped the stamp: {text}");
     // ⟨r2, Fable N1/N4⟩ A failed `test` alone and a failed `task-affected` drop it too.
     let (code, _, stamped, text) = run_env("test", &[("NEXTEST_RC", "1".into())], true);
     assert_eq!(code, Some(1), "{text}");
@@ -3521,6 +3586,134 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     let (code, _, stamped, text) = run_env("task-affected", &[("CLIPPY_RC", "1".into())], true);
     assert_eq!(code, Some(1), "{text}");
     assert!(!stamped, "a failed task-affected kept the stamp: {text}");
+    // ⟨TLS-269, hole 2⟩ Two runs in one checkout, both on tree-1. Each holds in
+    // its `cargo nextest run` (SLEEP_MARK made, then WAIT_FOR awaited), so the
+    // order is fixed. (a) B (task, its tests red) starts, A (test alone) passes
+    // and stamps, then B fails: B's failure drops A's stamp.
+    let wait_for = |m: &std::path::Path| {
+        let start = std::time::Instant::now();
+        while !m.exists() {
+            assert!(start.elapsed().as_secs() < 60, "{} never made", m.display());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    let mk = |n: &str| dir.path().join(format!("tls269-{n}"));
+    let _ = std::fs::remove_file(&stamp);
+    let b = command(
+        "task",
+        &[
+            ("SLEEP_MARK", mk("b-in")),
+            ("WAIT_FOR", mk("b-go")),
+            ("SLEEP_S", "0".into()),
+            ("NEXTEST_RC", "1".into()),
+        ],
+    )
+    .stdout(std::process::Stdio::piped())
+    .spawn()
+    .expect("spawn run B");
+    wait_for(&mk("b-in"));
+    let (code, last, stamped, text) = run_env("test", &[], false);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(last, "ci-steps: PASS (1 step)", "{text}");
+    assert!(stamped, "A's pass wrote no stamp: {text}");
+    std::fs::write(mk("b-go"), "").unwrap();
+    let out = b.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        !stamp.exists(),
+        "a run that failed on tree-1 left the other run's stamp: {text}"
+    );
+    // (b) B (task, red) starts; A (test alone) starts and holds; B fails while A
+    // runs; A then passes: no stamp (B's failure took A's claim on tree-1).
+    let b = command(
+        "task",
+        &[
+            ("SLEEP_MARK", mk("b2-in")),
+            ("WAIT_FOR", mk("a2-in")),
+            ("SLEEP_S", "0".into()),
+            ("NEXTEST_RC", "1".into()),
+        ],
+    )
+    .stdout(std::process::Stdio::piped())
+    .spawn()
+    .expect("spawn run B");
+    wait_for(&mk("b2-in"));
+    let a = command(
+        "test",
+        &[
+            ("SLEEP_MARK", mk("a2-in")),
+            ("WAIT_FOR", mk("a2-go")),
+            ("SLEEP_S", "0".into()),
+        ],
+    )
+    .stdout(std::process::Stdio::piped())
+    .spawn()
+    .expect("spawn run A");
+    let out = b.wait_with_output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    std::fs::write(mk("a2-go"), "").unwrap();
+    let out = a.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert_eq!(
+        text.lines().last(),
+        Some("ci-steps: PASS (1 step)"),
+        "{text}"
+    );
+    assert!(
+        !stamp.exists(),
+        "a pass stamped the tree another run had failed on meanwhile: {text}"
+    );
+    // ⟨TLS-269, item 3⟩ A stamp in a folder it cannot be removed from is emptied,
+    // so it names no tree, and the run goes on to its own verdict.
+    let ro = dir.path().join("tls269-ro");
+    std::fs::create_dir_all(&ro).unwrap();
+    std::fs::write(ro.join("gate-stamp"), "tree-1\n").unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (code, last, _, text) = run_env(
+        "task",
+        &[
+            ("STAMP_PATH", ro.join("gate-stamp")),
+            ("CLIPPY_RC", "1".into()),
+        ],
+        false,
+    );
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(
+        last, "ci-steps: FAILED (1 of 7 steps: clippy-dev)",
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ro.join("gate-stamp")).unwrap(),
+        "",
+        "the stamp in a read-only folder still names the tree: {text}"
+    );
+    // ⟨TLS-269, item 8⟩ A run that ends with status 0 and no verdict of its own
+    // (build-entry stubbed to `exit 0`) says so and exits 1.
+    std::fs::write(
+        repo.join("scripts/build-entry"),
+        "build_entry() { exit 0; }\n",
+    )
+    .unwrap();
+    let (code, last, _, text) = run_env("fmt", &[], false);
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/build-entry"),
+        repo.join("scripts/build-entry"),
+    )
+    .unwrap();
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(
+        last,
+        "ci-steps: FAILED (stopped before its first step: a signal, or an end with no verdict)",
+        "{text}"
+    );
     // ⟨r2, sol P2d⟩ A PASS whose verdict line cannot be written writes no stamp
     // (the exit is the run's, 0: every step passed).
     let full = crate::clean_env::command("bash")

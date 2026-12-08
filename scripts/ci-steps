@@ -43,9 +43,11 @@
 # build-entry, a refused perf-bounds hold) ends `ci-steps: FAILED (stopped during
 # '<step>', exit <n>)` or `(stopped before its first step, exit <n>)`, from an
 # EXIT trap; a run ended by a signal says `(stopped during '<step>': a signal, or
-# an end with no verdict)` and exits 1. A usage error (exit 2) prints the usage
-# and no verdict. The gate stamp is dropped before anything else and written
-# only after a PASS verdict line was written (see write_gate_stamp, finish).
+# an end with no verdict)` and exits non-zero (the signal's code, 143 for a TERM,
+# since bash re-raises it; 1 for an end with no verdict). A usage error (exit 2)
+# prints the usage and no verdict. The gate stamp is dropped before anything else
+# and written only after a PASS verdict line was written, by the run that still
+# holds the checkout's run claim (see write_gate_stamp, finish, TLS-269).
 set -uo pipefail
 
 # ⟨2026-11-05⟩ Drop a git hook's repository variables (`GIT_DIR`,
@@ -61,6 +63,10 @@ step="${1:-}"
 in_run="${2:-}"
 said_verdict=""
 cur_step=""
+passed=""
+failed=()
+stamp_start=""
+run_id="$$.$RANDOM$RANDOM"
 
 # ⟨TLS-261⟩ The run's verdict line (see the header). <failed...> in step order.
 # Its status is the echo's: a verdict that could not be written writes no stamp.
@@ -82,26 +88,91 @@ verdict() { # <steps run> [<failed step>...]
 # since <before>, and only after the PASS verdict was written. `test` alone
 # writes it after a green run; `task` and `all` at their end, only when every
 # step passed: their `test` step (--in-run) writes none, since a green test step
-# said nothing of an earlier failed step. A tree changed and restored between
-# the two readings, or two runs at once in one checkout, are not caught (TLS-269).
+# said nothing of an earlier failed step. ⟨TLS-269⟩ And only while this run's
+# claim is still in place (see claim_file): the tree the test step saw at its
+# start and end was <before>, and no other run in this checkout started since or
+# failed on that tree.
 write_gate_stamp() { # <stamp taken before the run>
     local after file
     after="$("$(dirname "$0")/tree-stamp")" || return 0
     [[ "$1" == "$after" ]] || return 0
+    file="$(claim_file)" || return 0
+    [[ "$(cat "$file" 2>/dev/null)" == "$run_id $1" ]] || return 0
     file="$("$(dirname "$0")/tree-stamp" --path)" || return 0
     printf '%s\n' "$1" > "$file"
 }
 
-# ⟨TLS-261 r1, r2⟩ The first thing a run that judges the tree does (task,
-# task-affected, all, test alone), before any check that can refuse it: a stamp
+# ⟨TLS-269⟩ The run claim, `<stamp path>.run`: `<run id> <tree>`, written by a
+# stamping run (task, all, test alone) at its start, after its stamp drop. Two
+# start and end readings of the tree cannot see a change made and undone between
+# them, nor a second run in the same checkout, so the claim carries both: a later
+# stamping run replaces it, a judging run that does not pass removes it when it
+# names its tree (end_drop), and the test step removes it when the tree it starts
+# or ends on is not the claimed one (check_tested_tree). The stamp is written only
+# by the run whose claim is still there at its end. (Per worktree, as the stamp.)
+claim_file() {
+    local f
+    f="$("$(dirname "$0")/tree-stamp" --path)" || return 1
+    printf '%s.run' "$f"
+}
+
+# Writes this run's claim on the tree it starts on (a write that fails: no stamp).
+claim_run() {
+    local f
+    f="$(claim_file)" || return 0
+    printf '%s %s\n' "$run_id" "$stamp_start" 2>/dev/null > "$f" || true
+}
+
+# Removes <file>; when that fails (a read-only folder), empties it, so it names
+# no tree. 1 when neither works (an immutable file).
+remove_or_empty() { rm -f "$1" 2>/dev/null || { : > "$1"; } 2>/dev/null; }
+
+# ⟨TLS-269⟩ The claim goes when it names <tree> (any claim, for an empty <tree>).
+drop_claim() { # <tree, or empty>
+    local f c
+    f="$(claim_file)" || return 0
+    c="$(cat "$f" 2>/dev/null)" || return 0
+    [[ -n "$1" && "${c#* }" != "$1" ]] || remove_or_empty "$f" || true
+}
+
+# ⟨TLS-269⟩ In the test step, before its tests and after them: a claim naming
+# another tree than the one this step is testing goes. (No claim: not a stamping
+# run, nothing to do.)
+check_tested_tree() {
+    local f c t
+    f="$(claim_file)" || return 0
+    c="$(cat "$f" 2>/dev/null)" || return 0
+    t="$("$(dirname "$0")/tree-stamp")" || t=""
+    [[ -n "$t" && "${c#* }" == "$t" ]] || remove_or_empty "$f" || true
+}
+
+# ⟨TLS-261 r1, r2⟩ The first thing a run that judges the tree does (task, all,
+# test alone), before any check that can refuse it: a stamp
 # naming the tree about to be tested goes (any stamp, when the tree cannot be
 # read), so a run that then fails or is refused leaves no earlier pass stamp for
-# its tree (the grammar clone moved, a flaky test). 1 when it cannot be removed.
+# its tree (the grammar clone moved, a flaky test). 1 when it cannot be removed
+# or emptied (TLS-269: a stamp in a read-only folder is emptied).
 drop_gate_stamp() { # <stamp of the tree now, or empty>
     local file
     file="$("$(dirname "$0")/tree-stamp" --path)" || return 1
     [[ -e "$file" ]] || return 0
-    if [[ -z "$1" || "$(cat "$file" 2>/dev/null)" == "$1" ]]; then rm -f "$file" || return 1; fi
+    if [[ -z "$1" || "$(cat "$file" 2>/dev/null)" == "$1" ]]; then remove_or_empty "$file" || return 1; fi
+}
+
+# ⟨TLS-269⟩ From the EXIT trap: a judging run that did not pass (failed,
+# stopped, VOID, a verdict that could not be written) drops the stamp and the
+# claim naming its tree, so a run beside it in this checkout cannot stamp the
+# tree it failed on, before or after it. task-affected only after a failed step:
+# a pass or a refusal of it judges nothing new (TLS-261 r3, Q2).
+end_drop() {
+    [[ "$in_run" != --in-run && -z "$passed" ]] || return 0
+    case "$step" in
+        task | all | test) ;;
+        task-affected) ((${#failed[@]} > 0)) || return 0 ;;
+        *) return 0 ;;
+    esac
+    drop_gate_stamp "$stamp_start" || true
+    drop_claim "$stamp_start"
 }
 
 # ⟨TLS-261 r1, r2⟩ The EXIT trap of a top-level run: a run that ends with no
@@ -110,9 +181,11 @@ drop_gate_stamp() { # <stamp of the tree now, or empty>
 # trap of a run ended by a signal `$?` is the last command's status, often 0:
 # the signal's name cannot be known here (a TERM trap would wait for the running
 # step to end), so a 0 is said as a signal or a missing verdict, and the run
-# exits 1: the line and the exit code never disagree.
+# exits non-zero (1 here; bash then re-raises a signal, so 143 for a TERM): the
+# line and the exit code never disagree.
 exit_verdict() { # [<status>]
     local code="${1:-$?}" where="before its first step"
+    end_drop
     [[ -z "$said_verdict" && "$in_run" != --in-run ]] || return 0
     [[ -z "$cur_step" ]] || where="during '$cur_step'"
     if ((code == 0)); then
@@ -127,6 +200,7 @@ exit_verdict() { # [<status>]
 finish() { # <steps run> [<failed step>...]
     verdict "$@" || return 0
     ((rc == 0)) || return 0
+    passed=1
     case "$step" in
         task | all) [[ -z "$tree_before" ]] || record_gate_pass "$step" "$tree_before" ;;
         test) ;;
@@ -294,7 +368,8 @@ run_locale() {
 # The stamp is taken BEFORE the run and written only if the run is green AND the
 # tree did not change while it ran, so it always names a tree that was tested.
 # The top-level run takes and writes it (`finish`, TLS-261): `test` alone, or
-# `task` and `all` on a whole PASS.
+# `task` and `all` on a whole PASS. This step also reads the tree before and after
+# its tests, against the run's claim (check_tested_tree, TLS-269).
 #
 # nextest, then the doc-tests (nextest does not run them). Measured 2026-10-18,
 # warm tree, 3430 tests on both runners: 46-50 s against 81-104 s for `cargo test`.
@@ -302,10 +377,12 @@ run_test() {
     require_grammar || return 1
     require_nextest || return 1
     require_rttime || return 1
+    check_tested_tree # ⟨TLS-269⟩ the tree these tests see is the one claimed
     env -u CDO_WS -u ENFORCE_CDO_WS cargo nextest run --workspace || return 1
     # ⟨TLS-11⟩ A warning only: a long test with no nextest priority (the run's JUnit report).
     "$(dirname "$0")/nextest-priority-check" || true
     env -u CDO_WS -u ENFORCE_CDO_WS cargo test --workspace --doc || return 1
+    check_tested_tree
 }
 
 # ⟨2026-10-20⟩ The per-TASK inner loop: the nextest filterset the changed paths can
@@ -841,15 +918,18 @@ if [ "$step" = affected-filter ]; then affected_filter; exit; fi
 trap exit_verdict EXIT
 # ⟨TLS-261 r2⟩ A run that judges the tree drops its stamp first, before anything
 # can refuse it (the grammar check, the admission, the rewrite check below).
-stamp_start=""
+# ⟨TLS-269⟩ Then a stamping run claims the checkout (claim_file). task-affected
+# drops nothing here: only a failed step of it does, at its end (end_drop).
 if [[ "$in_run" != --in-run ]]; then
     case "$step" in
-        task | task-affected | all | test)
+        task-affected) stamp_start="$("$(dirname "$0")/tree-stamp")" || stamp_start="" ;;
+        task | all | test)
             stamp_start="$("$(dirname "$0")/tree-stamp")" || stamp_start=""
             if ! drop_gate_stamp "$stamp_start"; then
                 echo "ci-steps: the gate stamp for this tree could not be removed; stopping" >&2
                 exit 1
             fi
+            [[ -z "$stamp_start" ]] || claim_run
             ;;
     esac
 fi
