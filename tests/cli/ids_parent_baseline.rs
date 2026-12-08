@@ -108,6 +108,12 @@
 //! P2-2), so their schema-3 baselines keep proving that a cross-app baseline suppresses:
 //! 11 sample fixtures, 138 schema-3 baselines.
 //!
+//! Re-minted 2026-12-08 (ENG-185, d11/d21 design step 3, licensed by the orchestrator) at
+//! `59c4fd522+ENG-185`: d11 no longer reports `Validate`, so exactly two d11 findings left the record
+//! (`ws-implicit-trigger`'s `Line.Validate(Quantity)`, `c259a25a…`; `ws-triggers`' `Item.Validate(Description)`,
+//! `24904742…`) with their entries in those two baselines. Every stable id and every other fixture's record is
+//! byte-identical (compared with the pre-mint copy in `/work/.al-sem/engine-notes/eng185/`).
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.

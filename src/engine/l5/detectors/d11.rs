@@ -1,7 +1,7 @@
 //! D11 — Modify without Get. Port of al-sem
 //! `src/detectors/d11-modify-without-get.ts`.
 //!
-//! Flags `Modify` / `Validate` on a record variable that was never loaded
+//! Flags `Modify` on a record variable that was never loaded
 //! earlier in the same routine (no prior load before the mutating op: the
 //! `text_loads` operations of `engine::record_state`). Which records need no load of
 //! their own (a parameter, a platform-loaded `Rec`, a load that reaches the op,
@@ -25,7 +25,10 @@ use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::model::workspace::Model;
 pub(crate) const DETECTOR: &str = "d11-modify-without-get";
 
-const MUTATING_OPS: &[&str] = &["Modify", "Validate"];
+/// ENG-185 (design step 3): not `Validate`. It runs the field's OnValidate on the record in memory and writes no
+/// row, so a record built for an `Insert` (`R."No." := X; R.Validate(F, Y); R.Insert()`) needs no load; a later
+/// `Modify` on the record is still reported.
+const MUTATING_OPS: &[&str] = &["Modify"];
 
 pub fn detect_d11(
     resolved: &Model,

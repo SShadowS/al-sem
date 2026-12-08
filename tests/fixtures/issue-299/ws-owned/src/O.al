@@ -49,19 +49,19 @@ table 50290 "O Cust"
         Reset();
     end;
 
-    procedure ProcShadow()                 // declared local Rec -> d11 x2; no d37 (Modify follows)
+    procedure ProcShadow()                 // declared local Rec -> d11 (Modify); no d37 (Modify follows)
     var Rec: Record "O Cust";
     begin
         Rec.Validate(Name, 'x');
         Rec.Modify();
     end;
 
-    procedure ProcNamedReturn() Rec: Record "O Cust" // named return Rec -> fail closed
+    procedure ProcNamedReturn() Rec: Record "O Cust" // named return Rec -> fail closed (d37; d11: O Named Ret)
     begin
         Rec.Validate(Name, 'x');
     end;
 
-    procedure ProcLocal()                  // local record control -> d11 x2; no d37 (Modify follows)
+    procedure ProcLocal()                  // local record control -> d11 (Modify); no d37 (Modify follows)
     var Other: Record "O Cust";
     begin
         Other.Validate(Name, 'x');
@@ -228,7 +228,7 @@ codeunit 50294 "O H"
         R.Get('A');
     end;
 
-    procedure LocalControl()               // codeunit local control -> d11 x2; no d37 (Modify follows)
+    procedure LocalControl()               // codeunit local control -> d11 (Modify); no d37 (Modify follows)
     var C: Record "O Cust";
     begin
         C.Validate(Name, 'x');
@@ -282,5 +282,17 @@ codeunit 50297 "O D11 Controls"
     begin
         C.Modify();
         H.Loads(C);
+    end;
+}
+
+// ENG-185: d11 no longer judges Validate, so ProcNamedReturn's fail-closed d11 row moved here, on a Modify.
+table 50298 "O Named Ret"
+{
+    fields { field(1; "No."; Code[20]) { } field(2; Name; Text[100]) { } }
+    keys { key(PK; "No.") { } }
+
+    procedure ProcNamedReturnModify() Rec: Record "O Named Ret" // named return Rec -> fail closed: d11
+    begin
+        Rec.Modify();
     end;
 }

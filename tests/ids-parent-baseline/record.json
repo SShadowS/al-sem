@@ -1,5 +1,5 @@
 {
-  "mintedAt": "085a3e9fa+ENG-154",
+  "mintedAt": "59c4fd522+ENG-185",
   "fixtures": {
     "fixtures/analyze-json": {
       "findings": [
@@ -2298,7 +2298,6 @@
     "r0-corpus/ws-implicit-trigger": {
       "findings": [
         "d1-db-op-in-loop|al-sem/v2=9191014271257d52",
-        "d11-modify-without-get|al-sem/v2=c259a25a28e70bb8",
         "d37-validate-without-persist|al-sem/v2=3588a544c1d2eb05"
       ],
       "stableIds": [
@@ -2310,7 +2309,7 @@
         "11111111-d1it-0000-0000-000000000001:Table:72100#d0d13ca15525734863ee081657498aa6e4e0ea85a19ffcb6c256ed97ec5bee0a",
         "11111111-d1it-0000-0000-000000000001:Table:72100#d0d13ca15525734863ee081657498aa6e4e0ea85a19ffcb6c256ed97ec5bee0a/op0"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-d1it-0000-0000-000000000001\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"3588a544c1d2eb05\",\n    \"9191014271257d52\",\n    \"c259a25a28e70bb8\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"3588a544c1d2eb05\",\n      \"detector\": \"d37-validate-without-persist\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"9191014271257d52\",\n      \"detector\": \"d1-db-op-in-loop\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"c259a25a28e70bb8\",\n      \"detector\": \"d11-modify-without-get\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-d1it-0000-0000-000000000001\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"3588a544c1d2eb05\",\n    \"9191014271257d52\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"3588a544c1d2eb05\",\n      \"detector\": \"d37-validate-without-persist\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"9191014271257d52\",\n      \"detector\": \"d1-db-op-in-loop\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-inline-suppress": {
       "findings": [
@@ -3234,7 +3233,6 @@
     },
     "r0-corpus/ws-triggers": {
       "findings": [
-        "d11-modify-without-get|al-sem/v2=2490474207fd8567",
         "d11-modify-without-get|al-sem/v2=a41267a2cfd3313b",
         "d11-modify-without-get|al-sem/v2=cbd580f1b80d79e7",
         "d37-validate-without-persist|al-sem/v2=7904cdc5e10dd34a"
@@ -3250,7 +3248,7 @@
         "77777777-7777-7777-7777-777777777777:Table:51100#440dcf23126accbfbacb03611807b37ec5791111556b0d7b23a400294d56491e",
         "77777777-7777-7777-7777-777777777777:Table:51100#63b4541a24f63b3659b9b29bf5ef73537a6715d1ec840fb6d39de361ea7ca603"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"77777777-7777-7777-7777-777777777777\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"2490474207fd8567\",\n    \"7904cdc5e10dd34a\",\n    \"a41267a2cfd3313b\",\n    \"cbd580f1b80d79e7\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"2490474207fd8567\",\n      \"detector\": \"d11-modify-without-get\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"7904cdc5e10dd34a\",\n      \"detector\": \"d37-validate-without-persist\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"a41267a2cfd3313b\",\n      \"detector\": \"d11-modify-without-get\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"cbd580f1b80d79e7\",\n      \"detector\": \"d11-modify-without-get\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"77777777-7777-7777-7777-777777777777\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"7904cdc5e10dd34a\",\n    \"a41267a2cfd3313b\",\n    \"cbd580f1b80d79e7\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"7904cdc5e10dd34a\",\n      \"detector\": \"d37-validate-without-persist\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"a41267a2cfd3313b\",\n      \"detector\": \"d11-modify-without-get\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"cbd580f1b80d79e7\",\n      \"detector\": \"d11-modify-without-get\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-tx-span": {
       "findings": [],

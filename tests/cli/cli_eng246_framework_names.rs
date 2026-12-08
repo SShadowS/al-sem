@@ -306,8 +306,8 @@ page 50602 "S Page"
 {
     SourceTable = "S Main";
 
-    // Reported (d21 TestField; d11 and d37 Validate, never persisted): a local named Rec of another table is not
-    // the row the platform loaded.
+    // Reported (d21 TestField; d37 Validate, never persisted; d11 judges no Validate since ENG-185): a local
+    // named Rec of another table is not the row the platform loaded.
     trigger OnAfterGetRecord()
     var
         Rec: Record "S Other";
@@ -493,7 +493,7 @@ fn framework_names_bind_before_they_count() {
             ("d3-missing-setloadfields", set(&["OnModifyRecord"])),
             (
                 "d11-modify-without-get",
-                set(&["CuLocalRecRecord", "OnAfterGetRecord", "TblLocalRecModify"])
+                set(&["CuLocalRecRecord", "TblLocalRecModify"])
             ),
             ("d20-unreachable-after-exit", set(&["OnPostReport"])),
             (
