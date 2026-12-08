@@ -2506,6 +2506,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   - `with` (ENG-509): a bare call inside `with Other do` runs on `Other`, but the call site does not record that
     it sits under `with`. A census found 0 `with` statements in the CDO and DO workspace sources.
   - pages (ENG-510): a page's bare call to a page procedure that loads the page's `Rec` is not read as a load.
+- Measured with `cdo-before-after` from eebc3002b to 012a7d76b (the reviewed head): 0 findings added or removed
+  on CDO (2138 primary, 31216 all) and on DO (2187 primary, 31189 all). No detector moved and the call graph did
+  not change. Neither workspace has the shape today, so the tests are the proof that the rule fires.
 - Tests: `tests/cli/cli_eng508_bare_calls.rs` (d11 and d21 rows) and a unit test in
   `detectors::edge_unknown_tests`. Their doc comments list the discrimination proofs (each break red, then
   restored and green).
