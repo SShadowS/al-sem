@@ -78,6 +78,16 @@ const SOURCE: &str = r#"table 50508 "B Entry"
         Modify();
     end;
 
+    // Reported: a member call runs on its receiver, not on `Rec` (Fable r2 N1: only a BARE call is `Rec`'s).
+    procedure MemberCallOnOther()
+    var
+        N, Other: Record "B Entry";
+    begin
+        Rec := N;
+        Other.LoadMe();
+        Modify();
+    end;
+
     // Reported: a bare platform call (`Message`) is no table procedure, so the walk's may-rule does not apply
     // (Fable r1 F2).
     procedure BarePlatformCallInWalk()
@@ -174,7 +184,8 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// this replaced); `call_may_load` without its bare arm reports `BareRunsOnRecInWalk`; `param_loads` without
 /// its bare callers entry reports `ViaWrapper`. Fable r1 round (2026-12-08, each restored and green): the bare
 /// tier 3 off also reports d21's `ReadAfterBareReload`; `call_may_load`'s bare arm without its table-procedure
-/// check (`receiver_procedure`) drops `BarePlatformCallInWalk`.
+/// check (`receiver_procedure`) drops `BarePlatformCallInWalk`. Fable r2 N1: `bare_call_record` answering for
+/// any callee shape (its `PCallee::Bare` test off) drops `MemberCallOnOther`.
 #[test]
 fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
     let t = tempfile::tempdir().unwrap();
@@ -197,6 +208,7 @@ fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
                 "BareCallAfter",
                 "BareCallNoLoad",
                 "BarePlatformCallInWalk",
+                "MemberCallOnOther",
                 "ViaWrapperNoLoad"
             ]),
             set(&["ReadAfterBareNoLoad"])
