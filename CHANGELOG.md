@@ -12,10 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **d11 (`Modify` without a load) reported a `Validate` on a record that was never loaded**, such as the
   build-then-insert pattern `R."No." := X; R.Validate(Name, Y); R.Insert();` or a record filled by
   `TransferFields` before its `Insert`. A `Validate` runs the field's OnValidate on the record in memory and
-  writes no row, so it needs no load. d11 now judges `Modify` only; a `Modify` after the `Validate` is still
-  reported, and d37 (`Validate` never persisted) is unchanged.
+  does not itself write the row, so it needs no existing row. d11 now judges `Modify` only; a `Modify` after
+  the `Validate` is still judged, and d37 (`Validate` never persisted) is unchanged.
 - Release note: d11 findings on a `Validate` line disappear; no other finding moves. A baseline that held one
-  keeps an unused fingerprint. d11's skip counters (`parameter`, `triggerRec`, `callerOwnedRec`, ...) no longer
+  keeps an unused fingerprint. d11's skip counters (`other`, `triggerRec`, `callerOwnedRec`, ...) no longer
   count skipped Validates.
 - Not changed: L4 still says a `Validate` on an unloaded record parameter needs a loaded row (the design keeps
   L4's caller contract as it is), so opt-in d40 still reports build-then-insert when the `Validate` sits in a

@@ -24,7 +24,8 @@
 //! - A stated limit, pinned: `Validate; Clear(Rec)` (`ProcValidateThenClear`) has
 //!   no row. d37's helper rule suppresses it before the receiver rule runs (an
 //!   unresolved call that takes `Rec`), as it does for any record.
-//! - Fail closed: a named return `Rec` (`ProcNamedReturn`) is not the receiver.
+//! - Fail closed: a named return `Rec` is not the receiver (`ProcNamedReturn` for d37;
+//!   `O Named Ret`'s `ProcNamedReturnModify` for d11, which judges no Validate since ENG-185).
 //! - Controls: a local record in a table (`ProcLocal`) and in a codeunit
 //!   (`LocalControl`), and the page copies of #272's reader shapes (`O Card`),
 //!   which keep the d37 helper walk on an implicit `Rec` covered now that the
