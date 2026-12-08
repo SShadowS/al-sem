@@ -743,13 +743,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release (Business Foundation 24, the others every release); an unreadable `application` version still implies
   all four. On BC 23 there is no "dependency ... is missing" warning for it now, and the answers cautious about a
   missing package (`query touches`' `field-list-incomplete`, ENG-163's `namespace-not-decided`) are no longer
-  cautious because of it.
+  cautious because of it. d17 (declared minimum version drift) reads implied rows too: a workspace on `application`
+  23 or lower with BC 24+ packages that calls Business Foundation no longer gets a `d17/f3552374-...` finding (and
+  fingerprint), since it never declared Business Foundation (it reaches it through the Application package). The
+  pinned CDO workspace is on `application` 28: nothing moves there.
 - The `Application` umbrella app is in every release from BC 15 (the first built from AL apps) to 25, by each
   release's own manifests, with the same dependencies up to BC 23; alc refuses an app on `application` 18.0.0.0
   without it (AL1022).
 - Tests: `cli_eng491_application_tier` (BC 23 without Business Foundation: nothing missing; BC 24 without it: one
-  warning naming it). Discrimination: Business Foundation's first release set back to 0 fails BC 23 with
-  `[("Ref", "field-list-incomplete")]`.
+  warning naming it; an unreadable `application` version: Business Foundation still implied). Discrimination:
+  Business Foundation's first release set back to 0 fails BC 23 with `[("Ref", "field-list-incomplete")]`; an
+  unreadable version implying nothing (`is_some_and`) fails `an_unreadable_application_version_implies_business_foundation`
+  with no warning.
 
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 

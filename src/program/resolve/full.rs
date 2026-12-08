@@ -5102,8 +5102,8 @@ pub struct LedgerEntry {
     pub declared_version: String,
     /// A Microsoft Application/Platform-tier app. For the primary app these
     /// come from app.json's `application`/`platform` fields, added by
-    /// `dependencies::append_implicit_ms_tier_deps`, and may legitimately be
-    /// absent (e.g. "Business Foundation" before BC 25).
+    /// `dependencies::append_implicit_ms_tier_deps` (ENG-491: each only from
+    /// its first release, so "Business Foundation" is not implied before BC 24).
     pub ms_tier: bool,
     /// ENG-241: the field that implies this dependency (`"application"`, `"platform"`) when no
     /// `dependencies[]` entry declares it ([`crate::dependencies::AppDependency::implied_by`]).

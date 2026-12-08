@@ -26,13 +26,18 @@ const AL: &str = "namespace MI;\n\ntable 50290 \"MI Item\"\n{\n    fields\n    {
 /// A workspace on BC `major` (`platform` and `application` `major`.0.0.0) holding every package but Business
 /// Foundation, each at `major`.5.0.0.
 fn ws(major: u32) -> tempfile::TempDir {
+    ws_on(major, &format!("{major}.0.0.0"))
+}
+
+/// [`ws`] with app.json's `application` set to `application`.
+fn ws_on(major: u32, application: &str) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join("src")).unwrap();
     std::fs::write(tmp.path().join("src/MI.al"), AL).unwrap();
     std::fs::write(
         tmp.path().join("app.json"),
         format!(
-            r#"{{"id":"49149149-0000-4000-8000-000000000491","name":"MI","publisher":"DR","version":"1.0.0.0","platform":"{major}.0.0.0","application":"{major}.0.0.0"}}"#
+            r#"{{"id":"49149149-0000-4000-8000-000000000491","name":"MI","publisher":"DR","version":"1.0.0.0","platform":"{major}.0.0.0","application":"{application}"}}"#
         ),
     )
     .unwrap();
@@ -127,5 +132,18 @@ fn business_foundation_is_implied_from_bc24() {
             "dependency \"Business Foundation\" ({BF}), implied by \"MI\"'s `application` version 24.0.0.0, is missing"
         )],
         "one warning, naming Business Foundation"
+    );
+}
+
+/// An `application` version whose major cannot be read implies every application-tier app, as before ENG-491
+/// (Fable r1 on ENG-491): Business Foundation is then missing even beside BC 23 packages.
+#[test]
+fn an_unreadable_application_version_implies_business_foundation() {
+    let ws = ws_on(23, "x.0.0.0");
+    assert_eq!(
+        warnings(ws.path()),
+        [format!(
+            "dependency \"Business Foundation\" ({BF}), implied by \"MI\"'s `application` version x.0.0.0, is missing"
+        )]
     );
 }
