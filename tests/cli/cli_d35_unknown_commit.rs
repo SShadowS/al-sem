@@ -1877,7 +1877,10 @@ const A6D_WS: &str = r#"codeunit 50101 "Ws Caller"
 /// as is the reasons string's leading `interface-open-world`), in the default
 /// selection and with `--detector d35` alone. The fingerprint moved once since, on
 /// purpose, in the fingerprint release (ENG-154: no tables part in the hash input;
-/// was `84abf5ea8c006512`); id, severity and confidence are still the base values.
+/// was `84abf5ea8c006512`); id and severity are still the base values. The
+/// confidence moved in ENG-440: `HandleRaised` is a dependency leaf, and its leaf
+/// summary now keeps its own `interface-open-world` site, so it is capped by
+/// `dynamic-dispatch` (the base had no cap, which was the #227 loss).
 #[test]
 fn dependency_subscriber_names_its_own_sites() {
     const REASONS: &str = "interface-open-world; unresolved: S.NextKm (line 8)";
@@ -1933,7 +1936,7 @@ fn dependency_subscriber_names_its_own_sites() {
         assert_eq!(f["severity"], "medium", "{label}: severity");
         assert_eq!(
             f["confidence"],
-            json!({"level": "possible"}),
+            json!({"level": "possible", "cappedBy": ["dynamic-dispatch"]}),
             "{label}: confidence"
         );
         assert_eq!(f["fingerprint"], BASE_FINGERPRINT, "{label}: fingerprint");
