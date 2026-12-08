@@ -30,6 +30,11 @@ codeunit	method	status	message
 71740	P15a_ByValueRecordRef	failed	MEASURED P15a caller K=1 V=10
 71740	P15b_ByValueRecordRefModify	failed	MEASURED P15b RR.Modify ok; rows r1=12 r2=20
 71740	P15c_ByValueRecord	failed	MEASURED P15c caller K=0 V=0
+71740	P15d_CalleeOpens	failed	MEASURED P15d caller open=table=71730 K=1 V=10
+71740	P15e_CalleeOpensThenModify	failed	MEASURED P15e RR.Modify ok; rows r1=13 r2=20
+71740	P15f_CalleeReassigns	failed	MEASURED P15f caller table=71730 K=0 V=0
+71740	P15g_CalleeClosesReopens	failed	MEASURED P15g caller table=71731 K=0 V=0
+71740	P15h_CalleeClearsReopens	failed	MEASURED P15h caller table=71731 K=0 V=0
 71740	P16_FormatLeavesRecord	failed	MEASURED P16 after Message/Format/StrSubstNo K=1 V=42 (Format gave 1\t42\t0)
 71740	P21_TryFunctionLoadThenRaise	failed	MEASURED P21 returned No; caller K=2 V=20
 71750	P2_ModifyInOnNewRecord	failed	MEASURED P2 OnInit K=0 V=0;OnOpenPage K=0 V=0;OnNewRecord K=0 V=0;OnNewRecord Rec.Modify()=No;

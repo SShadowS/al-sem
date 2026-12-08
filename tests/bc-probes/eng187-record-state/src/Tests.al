@@ -534,6 +534,110 @@ codeunit 71740 "P187 Tests"
         Error('MEASURED P15c caller K=%1 V=%2', R.K, R.V);
     end;
 
+    // P15d-g (ENG-243, Fable r1 F1): the callee, not the caller, opens or replaces the by-value RecordRef.
+    // P15d: the caller never opens RR; the callee opens and loads it. Does the caller see an open, loaded RR?
+    [Test]
+    procedure P15d_CalleeOpens()
+    var
+        RR: RecordRef;
+    begin
+        Seed();
+        OpenLoadRR(RR);
+        Error('MEASURED P15d caller open=%1', RecRefState(RR));
+    end;
+
+    // P15e: as P15d, then the caller writes a field and modifies.
+    [Test]
+    procedure P15e_CalleeOpensThenModify()
+    var
+        RR: RecordRef;
+        FR: FieldRef;
+    begin
+        Seed();
+        OpenLoadRR(RR);
+        FR := RR.Field(2);
+        FR.Value := 13;
+        RR.Modify();
+        Error('MEASURED P15e RR.Modify ok; rows %1', Rows());
+    end;
+
+    // P15f: the caller opens RR; the callee assigns another, loaded RecordRef to its parameter.
+    [Test]
+    procedure P15f_CalleeReassigns()
+    var
+        RR: RecordRef;
+    begin
+        Seed();
+        RR.Open(Database::"P187 T");
+        ReassignRR(RR);
+        Error('MEASURED P15f caller %1', RecRefState(RR));
+    end;
+
+    // P15g: the caller opens RR on table B; the callee closes it, opens it on T and loads.
+    [Test]
+    procedure P15g_CalleeClosesReopens()
+    var
+        RR: RecordRef;
+    begin
+        Seed();
+        RR.Open(Database::"P187 B");
+        ReopenLoadRR(RR);
+        Error('MEASURED P15g caller %1', RecRefState(RR));
+    end;
+
+    // P15h: the caller opens RR on table B; the callee clears it, opens it on T and loads.
+    [Test]
+    procedure P15h_CalleeClearsReopens()
+    var
+        RR: RecordRef;
+    begin
+        Seed();
+        RR.Open(Database::"P187 B");
+        ClearLoadRR(RR);
+        Error('MEASURED P15h caller %1', RecRefState(RR));
+    end;
+
+    local procedure ClearLoadRR(R: RecordRef)
+    begin
+        Clear(R);
+        R.Open(Database::"P187 T");
+        R.FindFirst();
+    end;
+
+    local procedure RecRefState(RR: RecordRef): Text
+    var
+        KR: FieldRef;
+        FR: FieldRef;
+    begin
+        if RR.Number = 0 then
+            exit('not open');
+        KR := RR.Field(1);
+        FR := RR.Field(2);
+        exit(StrSubstNo('table=%1 K=%2 V=%3', RR.Number, Format(KR.Value), Format(FR.Value)));
+    end;
+
+    local procedure OpenLoadRR(R: RecordRef)
+    begin
+        R.Open(Database::"P187 T");
+        R.FindFirst();
+    end;
+
+    local procedure ReassignRR(R: RecordRef)
+    var
+        Other: RecordRef;
+    begin
+        Other.Open(Database::"P187 T");
+        Other.FindLast();
+        R := Other;
+    end;
+
+    local procedure ReopenLoadRR(R: RecordRef)
+    begin
+        R.Close();
+        R.Open(Database::"P187 T");
+        R.FindFirst();
+    end;
+
     local procedure LoadRR(RR: RecordRef)
     begin
         RR.FindFirst();

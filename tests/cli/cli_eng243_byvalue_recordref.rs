@@ -1,7 +1,8 @@
 //! ENG-243: AL does not copy a RecordRef: a by-value RecordRef parameter shares the caller's record (measured on
-//! BC 28.4, `tests/bc-probes/eng187-record-state` P15a/b; a by-value `Record` is a copy, P15c). So a user
-//! procedure that loads a RecordRef it takes by value loads the caller's, and d11 (Modify without Get) no
-//! longer reports the caller's write. A by-value `Record` stays a copy.
+//! BC 28.4, `tests/bc-probes/eng187-record-state` P15a/b, and P15d/e where the callee opens it; a by-value
+//! `Record` is a copy, P15c). So a user procedure that loads a RecordRef it takes by value loads the caller's,
+//! and d11 (Modify without Get) no longer reports the caller's write. A by-value `Record` stays a copy, and so
+//! does a RecordRef the callee assigns, closes or clears (P15f-h: the caller's is then as before the call).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -47,6 +48,43 @@ codeunit 50244 "R Mgt"
         RR.Modify();
     end;
 
+    // Silent: P15a's own shape: the caller opens, the callee only finds.
+    procedure CallerOpensCalleeFinds()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        Find(RR);
+        RR.Modify();
+    end;
+
+    // Reported: the callee replaces its handle, then loads through it (P15f: after `R := Other` the
+    // caller's RecordRef is as before the call).
+    procedure CalleeReassigns()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        Reassign(RR);
+        RR.Modify();
+    end;
+
+    // Reported: the callee closes and reopens its handle (P15g).
+    procedure CalleeReopens()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        Reopen(RR);
+        RR.Modify();
+    end;
+
+    // Reported: the callee clears and reopens its handle (P15h).
+    procedure CalleeClears()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        ClearReopen(RR);
+        RR.Modify();
+    end;
+
     // Reported: a by-value `Record` is a copy; the callee's load stays in the callee.
     procedure ByValueRecordCopy()
     var R: Record "R Entry";
@@ -75,6 +113,33 @@ codeunit 50244 "R Mgt"
     local procedure Touch(R: RecordRef)
     begin
         R.Open(50243);
+    end;
+
+    local procedure Find(R: RecordRef)
+    begin
+        R.FindFirst();
+    end;
+
+    local procedure Reassign(R: RecordRef)
+    var Other: RecordRef;
+    begin
+        Other.Open(50243);
+        R := Other;
+        R.FindFirst();
+    end;
+
+    local procedure Reopen(R: RecordRef)
+    begin
+        R.Close();
+        R.Open(50243);
+        R.FindFirst();
+    end;
+
+    local procedure ClearReopen(R: RecordRef)
+    begin
+        Clear(R);
+        R.Open(50243);
+        R.FindFirst();
     end;
 
     local procedure LoadRec(R: Record "R Entry")
@@ -110,6 +175,11 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// DISCRIMINATION (2026-12-08, each break restored and green): `shares_argument` without its RecordRef arm
 /// reports `ByValueRecordRefLoaded` and `ByValueRecordRefTwoHops` (and `gap_eng187_pin_today`'s
 /// `ByValueRecordRef`); `shares_argument` true for every by-value parameter drops `ByValueRecordCopy`.
+/// Fable r1 F1, `rebinds_record_ref` (BC P15f-h): always false drops `CalleeReopens` (and, once the
+/// reassigning callee loads through `R`, `CalleeReassigns`); its assignment arm off drops `CalleeReassigns`;
+/// its `Close` arm off drops `CalleeReopens`; its `Clear` arm off drops `CalleeClears`. A `Close` arm on
+/// record operations was dead (off with the call-site arm on: green; the call-site arm alone off: red) and was
+/// deleted.
 #[test]
 fn a_by_value_record_ref_shares_the_callers_record() {
     let t = tempfile::tempdir().unwrap();
@@ -124,6 +194,12 @@ fn a_by_value_record_ref_shares_the_callers_record() {
     let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     assert_eq!(
         reported(t.path(), "d11-modify-without-get"),
-        set(&["ByValueRecordCopy", "ByValueRecordRefNotLoaded"])
+        set(&[
+            "ByValueRecordCopy",
+            "ByValueRecordRefNotLoaded",
+            "CalleeClears",
+            "CalleeReassigns",
+            "CalleeReopens"
+        ])
     );
 }

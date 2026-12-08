@@ -2489,11 +2489,15 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 
 - AL does not copy a RecordRef. A user procedure that takes one by value works on the caller's record, so a
   procedure that loads it loads the caller's. A by-value `Record` is a copy. Both were measured on BC 28.4
-  (`tests/bc-probes/eng187-record-state`, P15a-c).
+  (`tests/bc-probes/eng187-record-state`, P15a-c). A callee that opens a RecordRef the caller never opened
+  shares it too (P15d-e). A callee that replaces its handle (`R := Other`, `R.Close()`, `Clear(R)`) does not:
+  the caller's RecordRef is as before the call (P15f-h, added after Fable r1).
 - d11 (Modify without Get) and d21 (read without load) used to count only a `var` parameter as a load of the
   caller's record (`takes_by_var`). The path walk already said "may load" for a RecordRef argument, so the two
   halves of the shared answer disagreed and `Load(RR); RR.Modify();` stayed a false d11.
-- The rule is now `detectors::shares_argument`: a `var` parameter, or a RecordRef parameter taken by value.
+- The rule is now `detectors::shares_argument`: a `var` parameter, or a RecordRef parameter taken by value
+  that the callee never assigns, closes or clears (`rebinds_record_ref`; order is ignored, which keeps the
+  finding).
   The source-order rule and the per-run summary (`param_loads`) both read it, so a load two by-value hops deep
   counts too. ENG-499's `validate_writes` reads the same rule for its writes. No `Validate` finding can reach a
   RecordRef that way today, because d11 judges `Validate` on a `Record` only.

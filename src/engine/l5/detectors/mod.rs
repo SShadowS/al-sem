@@ -846,8 +846,8 @@ pub(crate) fn bare_call_record(routine: &ModelRoutine, cs: &PCallSite) -> Option
 }
 
 /// Whether call site `cs` of `routine` loads the record variable `var_lc` (lowercased): tier 1, a
-/// platform built-in loader called ON the record; tier 2, a by-var argument into a resolved callee
-/// that loads it; tier 3 (ENG-179), a resolved procedure called ON the record (a table procedure
+/// platform built-in loader called ON the record; tier 2, an argument into a resolved callee that
+/// shares it ([`shares_argument`]: by `var`, or a by-value RecordRef) and loads it; tier 3 (ENG-179), a resolved procedure called ON the record (a table procedure
 /// runs on the caller's record), bare or as `V.Proc()` (ENG-508), whose body loads its own `Rec`
 /// (Base App's `TransferLine.FindLinesWithItemToPlan(..)`). One call's answer, for
 /// [`record_loaded_by_call_before`] and the path walk ([`may_load`]).
@@ -903,7 +903,7 @@ pub(crate) fn call_site_loads_with(
             return true;
         }
     }
-    callee_loads_by_var_arg(ctx, cs, var_lc)
+    callee_loads_shared_arg(ctx, cs, var_lc)
 }
 
 /// ENG-184 (a), in ENG-179: a call site with no resolved edge inside a dependency routine. The
@@ -957,11 +957,11 @@ pub(crate) fn receiver_name_lc(routine: &ModelRoutine) -> Option<String> {
         .map(|rv| rv.name.fold_identifier())
 }
 
-/// G-10/G-16 tier 2: does the RESOLVED callee of `cs` load the by-`var` record parameter bound
-/// to caller variable `var_lc` (lowercased)? Every hop is the same resolved-binding join
-/// (resolved callee, by-`var` record parameter); how deep the load lands is the summary's
-/// business ([`callee_loads_param`]). Every uncertainty returns `false`.
-fn callee_loads_by_var_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
+/// G-10/G-16 tier 2: does the RESOLVED callee of `cs` load the parameter bound to caller variable
+/// `var_lc` (lowercased), where that parameter shares the caller's record ([`shares_argument`])?
+/// Every hop is the same resolved-binding join; how deep the load lands is the summary's business
+/// ([`callee_loads_param`]). Every uncertainty returns `false`.
+fn callee_loads_shared_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
     let Some(callee) = ctx
         .resolved_call_edge_by_callsite
         .get(&cs.id)
@@ -984,8 +984,8 @@ fn callee_loads_by_var_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) 
 
 /// Does `callee`'s body load its record `param_lc` (lowercased: a parameter, or `rec` for a
 /// table procedure's own record) -- directly (a `record_state` text load or a tier-1
-/// platform loader call on it), or through resolved callees it hands it to by `var` or calls ON
-/// it, at any depth? ENG-179: one summary per run ([`param_loads`]) replaced the 3-hop bound
+/// platform loader call on it), or through resolved callees it shares it with ([`shares_argument`])
+/// or calls ON it, at any depth? ENG-179: one summary per run ([`param_loads`]) replaced the 3-hop bound
 /// (a wrapper chain on CDO loads 4 calls deep). Branching is ignored, as the detectors'
 /// intraprocedural scan ignores it (`if not R.Get(..) then begin R.Init(); R.Insert(); end`).
 fn callee_loads_param(ctx: &DetectorContext, callee: &ModelRoutine, param_lc: &str) -> bool {
@@ -1044,6 +1044,9 @@ fn binding_source(cs: &PCallSite, i: usize) -> Option<String> {
 /// caller, while a by-value `Record` is a copy; `tests/bc-probes/eng187-record-state` P15). The
 /// call-graph's upgraded bindings say `var` for record arguments only (a RecordRef argument stays
 /// "non-record-arg"); the callee's parameter list says it for every argument (ENG-179 (r1)).
+/// The by-value RecordRef shares only while the callee keeps the handle it was given: after
+/// `R := Other` or `R.Close()` the callee's `R` is its own (P15f, P15g), so a callee that does
+/// either anywhere shares nothing ([`rebinds_record_ref`]).
 fn shares_argument(
     callee: &ModelRoutine,
     b: &crate::program::body::features::PCallArgumentBinding,
@@ -1051,13 +1054,44 @@ fn shares_argument(
     callee
         .parameters
         .get(b.parameter_index as usize)
-        .is_some_and(|p| p.is_var || p.type_text.trim().eq_fold_identifier("recordref"))
+        .is_some_and(|p| {
+            p.is_var
+                || (p.type_text.trim().eq_fold_identifier("recordref")
+                    && !rebinds_record_ref(callee, &p.name.fold_identifier()))
+        })
+}
+
+/// Whether `routine` may replace the handle of its RecordRef `v` (lowercased): a whole assignment to
+/// it, `Close` on it, or `Clear` of it, anywhere in the body (order ignored: the answer that keeps
+/// the caller's finding). Measured on BC 28.4: after `R := Other` (P15f), `R.Close(); R.Open(..)`
+/// (P15g) or `Clear(R); R.Open(..)` (P15h) in a callee taking `R: RecordRef` by value, the caller's
+/// RecordRef is as before the call. `R.Close()` is a call site, never a record operation.
+fn rebinds_record_ref(routine: &ModelRoutine, v: &str) -> bool {
+    let names = |t: &str| {
+        crate::record_ops::receiver_key_text(t)
+            .trim_matches('"')
+            .fold_identifier()
+            == v
+    };
+    routine
+        .var_assignments
+        .iter()
+        .any(|a| a.lhs_name == v && !a.lhs_is_member)
+        || routine.call_sites.iter().any(|c| match &c.callee {
+            PCallee::Member { receiver, method } => {
+                method.eq_fold_identifier("close") && names(receiver)
+            }
+            PCallee::Bare { name } => {
+                name.eq_fold_identifier("clear") && c.argument_texts.iter().any(|a| names(a))
+            }
+            _ => false,
+        })
 }
 
 /// The (routine id, record variable) pairs each routine loads, built once per run: seeded by
 /// the direct loads (a recognised load op, a tier-1 loader call on it), then propagated
-/// backwards over two kinds of edge -- a resolved by-`var` binding (the caller's variable
-/// loaded when the callee's parameter is) and a resolved procedure called ON a record (loaded
+/// backwards over two kinds of edge -- a resolved binding that shares the caller's record
+/// ([`shares_argument`]; the caller's variable loaded when the callee's parameter is) and a resolved procedure called ON a record (loaded
 /// when the callee loads its own `rec`). A worklist, so each pair is visited once: cycle-safe,
 /// no depth bound. Routines without a body or with an incomplete parse load nothing.
 fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
@@ -1169,9 +1203,10 @@ fn load_summary(
                     if !shares_argument(c, b) || !held(&source) {
                         continue;
                     }
-                    // Any parameter, a RecordRef included (by value too: ENG-243) (ENG-179 (r1): a CDO procedure
-                    // taking `var RecordRef` loads through it): the variable list holds every
-                    // parameter, the record rows only the record ones.
+                    // Any parameter, a RecordRef included: a CDO procedure taking `var RecordRef`
+                    // loads through it (ENG-179 (r1)), and so does one taking it by value
+                    // (ENG-243). The variable list holds every parameter, the record rows only the
+                    // record ones.
                     if let Some(p) =
                         c.variables.own().iter().find(|v| {
                             v.is_parameter && v.parameter_index == Some(b.parameter_index)
