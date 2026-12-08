@@ -3178,24 +3178,42 @@ esac"#,
     // when `rc` is 1 -> the mixed case exits 66 (red); the build's window token
     // taken after its join -> (the stub hands out tokens in order) the build
     // case's token is no longer 8 and it exits 1 (red).
-    // (stdout and stderr are joined here, so the line is looked for, not placed.)
-    let said = |text: &str, line: &str| text.lines().any(|l| l == line);
+    // ⟨TLS-261 r2⟩ One pipe: the VOID or FAILED verdict is the last line and
+    // the only verdict line (the nested perf-bounds step says none of its own).
+    let only = |text: &str, line: &str| {
+        assert_eq!(verdict_lines(text), [line], "{text}");
+        assert_eq!(last(text), line, "{text}");
+    };
     let (code, text) = run_with("0", &[("VOID_WINDOWS", "10")]);
     assert_eq!(code, Some(66), "{text}");
-    assert!(said(&text, "ci-steps: VOID at 'perf-bounds'"), "{text}");
+    only(&text, "ci-steps: VOID at 'perf-bounds'");
     let (code, text) = run_with("1", &[("VOID_WINDOWS", "10")]);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("FAILED at 'gate-env'"), "{text}");
+    only(&text, "ci-steps: FAILED (1 of 10 steps: gate-env)");
     let (code, text) = run_with("1", &[("VOID_WINDOWS", "6")]);
     assert_eq!(code, Some(66), "{text}");
     assert!(!text.contains("FAILED at"), "{text}");
-    assert!(said(&text, "ci-steps: VOID at 'gate-env'"), "{text}");
+    only(&text, "ci-steps: VOID at 'gate-env'");
     let (code, text) = run_with("0", &[("VOID_WINDOWS", "8"), ("BUILD_RC", "1")]);
     assert_eq!(code, Some(66), "{text}");
-    assert!(said(&text, "ci-steps: VOID at 'build'"), "{text}");
+    only(&text, "ci-steps: VOID at 'build'");
     let (code, text) = run_with("0", &[("BUILD_RC", "1")]);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("FAILED at 'build'"), "{text}");
+    only(&text, "ci-steps: FAILED (1 of 10 steps: build)");
+}
+
+/// ⟨TLS-261⟩ The lines of a `ci-steps` output that are a run's verdict: PASS,
+/// FAILED (with its parenthesis; a step's `FAILED at` line is not one) or VOID.
+fn verdict_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|l| {
+            l.starts_with("ci-steps: PASS (")
+                || l.starts_with("ci-steps: FAILED (")
+                || l.starts_with("ci-steps: VOID at ")
+        })
+        .collect()
 }
 
 /// TLS-141, TLS-230: `ci-steps task` and `task-affected` run the real
@@ -3325,6 +3343,13 @@ fn ci_steps_task_runs_the_gate_env_check() {
 /// `failed+=` and its `verdict` call each removed -> the `all` test red (last
 /// line PASS after a failure; the trap's "stopped" line instead of PASS);
 /// each restored -> green.
+///
+/// Review r2: the stamp drop moved after the admission -> red ("a refused run
+/// kept the stamp"); `finish` writing the stamp when the verdict echo failed ->
+/// red (the /dev/full case); the signal wording removed -> red (`exit 0`); in
+/// the `all` test, `said_verdict=1` removed from the VOID exit and the nested
+/// perf-bounds VOID line printed again -> red (two verdict lines); each
+/// restored -> green. /work/.al-sem/tools-notes/tls261/proofs.md.
 #[cfg(unix)]
 #[test]
 fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
@@ -3357,7 +3382,8 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
         "gate-env",
         "gate-inert",
     ] {
-        exe(repo.join("scripts").join(s), "echo stub");
+        // `exit 0`: green even when stdout cannot be written (the /dev/full case).
+        exe(repo.join("scripts").join(s), "echo stub; exit 0");
     }
     let stamp = dir.path().join("gate-stamp");
     // `tree-1`, or with MOVING set a new tree on every read (an edit during the run).
@@ -3373,7 +3399,7 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     // refuses the run's fresh admission after it (build-entry: "stopping").
     exe(
         bin.join("cargo"),
-        r#"[ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"; if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${STOP_MARK:-}" ] || touch "$STOP_MARK"; echo "Summary: 9 tests run: 9 passed"; fi; exit 0"#,
+        r#"[ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"; if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${STOP_MARK:-}" ] || touch "$STOP_MARK"; if [ -n "${SLEEP_MARK:-}" ]; then touch "$SLEEP_MARK"; sleep 3; fi; echo "Summary: 9 tests run: 9 passed"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
     );
     exe(
         repo.join("scripts/cdo-slot"),
@@ -3458,7 +3484,7 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     let mark = dir.path().join("stop-mark");
     let (code, last, stamped, text) = run_env(
         "task",
-        &[("CDO_SLOT_DIR", slot), ("STOP_MARK", mark)],
+        &[("CDO_SLOT_DIR", slot), ("STOP_MARK", mark.clone())],
         false,
     );
     assert_eq!(code, Some(1), "{text}");
@@ -3469,6 +3495,83 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
         "{text}"
     );
     assert!(!stamped, "{text}");
+    // ⟨r2, sol P2a⟩ The stamp goes before anything can refuse the run: refused
+    // at its start (the admission), each judging run leaves no stamp for its tree.
+    std::fs::write(&mark, "").unwrap();
+    for step in ["task", "task-affected", "test"] {
+        let (code, last, stamped, text) = run_env(
+            step,
+            &[
+                ("CDO_SLOT_DIR", dir.path().join("slot")),
+                ("STOP_MARK", mark.clone()),
+            ],
+            true,
+        );
+        assert_eq!(code, Some(1), "{step}: {text}");
+        assert_eq!(
+            last, "ci-steps: FAILED (stopped before its first step, exit 1)",
+            "{step}: {text}"
+        );
+        assert!(!stamped, "{step}: a refused run kept the stamp: {text}");
+    }
+    // ⟨r2, Fable N1/N4⟩ A failed `test` alone and a failed `task-affected` drop it too.
+    let (code, _, stamped, text) = run_env("test", &[("NEXTEST_RC", "1".into())], true);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(!stamped, "a failed lone test kept the stamp: {text}");
+    let (code, _, stamped, text) = run_env("task-affected", &[("CLIPPY_RC", "1".into())], true);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(!stamped, "a failed task-affected kept the stamp: {text}");
+    // ⟨r2, sol P2d⟩ A PASS whose verdict line cannot be written writes no stamp
+    // (the exit is the run's, 0: every step passed).
+    let full = crate::clean_env::command("bash")
+        .args(["-c", r#"exec bash "$0" test >/dev/full 2>/dev/null"#])
+        .arg(repo.join("scripts/ci-steps"))
+        .current_dir(&repo)
+        .env("PATH", &path)
+        .env("TREE_SITTER_AL_PATH", &grammar)
+        .env("CARGO_TARGET_DIR", dir.path().join("target"))
+        .env("CDO_SLOT_DIR", "/proc/no-slot-here")
+        .status()
+        .expect("spawn bash scripts/ci-steps test");
+    assert!(full.success(), "{full:?}");
+    assert!(!stamp.exists(), "a stamp with no verdict line written");
+    // ⟨r2, Fable N3⟩ Ended by a signal during the test step: FAILED, not
+    // "exit 0", and a non-zero exit.
+    let sleep_mark = dir.path().join("sleep-mark");
+    let child = crate::clean_env::command("bash")
+        .args(["-c", r#"exec bash "$0" task 2>&1"#])
+        .arg(repo.join("scripts/ci-steps"))
+        .current_dir(&repo)
+        .env("PATH", &path)
+        .env("TREE_SITTER_AL_PATH", &grammar)
+        .env("CARGO_TARGET_DIR", dir.path().join("target"))
+        .env("CDO_SLOT_DIR", "/proc/no-slot-here")
+        .env("SLEEP_MARK", &sleep_mark)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn bash scripts/ci-steps task");
+    let start = std::time::Instant::now();
+    while !sleep_mark.exists() {
+        assert!(
+            start.elapsed().as_secs() < 60,
+            "the test step never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!out.status.success(), "{text}");
+    // The killed run's last line; the orphaned test step still prints after it.
+    assert_eq!(
+        verdict_lines(&text),
+        ["ci-steps: FAILED (stopped during 'test': a signal, or an end with no verdict)"],
+        "{text}"
+    );
 }
 
 /// TLS-144: `scripts/gate-env` on a scratch copy of `scripts/` with added
@@ -10062,8 +10165,10 @@ fn perf_bounds_is_void_on_a_suspend_in_its_window() {
             && text.contains(" hibernate): nothing is judged; re-run;"),
         "{text}"
     );
-    assert!(
-        text.lines().any(|l| l == "ci-steps: VOID at 'perf-bounds'"),
+    // ⟨TLS-261 r2⟩ The VOID line is the run's one verdict (no trap line after it).
+    assert_eq!(
+        verdict_lines(&text),
+        ["ci-steps: VOID at 'perf-bounds'"],
         "{text}"
     );
 
