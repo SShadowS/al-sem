@@ -854,7 +854,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that may raise one did not occur). Finding ids, counts, fingerprints and everything outside `confidence`
   are unchanged. The same check on a second real workspace gave the same result (0 labels lost, 0 ups).
   d2 fires on neither workspace; its cover is the `ws-d2-uncertain` fixture, whose level and `cappedBy`
-  stay.
+  stay, and the unit tests.
 - Tests: `confidence::tests::eng287_*`:
   - the label map, one case per reason;
   - d1 caps from a hole in a callee off the reported path;
