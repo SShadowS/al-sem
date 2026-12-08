@@ -1,5 +1,5 @@
 dependencies: System (missing)
-Event chains report  (1 roots, max depth 2, 0 cycles, 0 depth-truncated)
+Event chains report  (1 roots, max depth 2, 0 cycles, 0 depth-truncated, 0 node-truncated)
 
 root 02c15bde2d0fbc7a/95cd05cf885ec68ac8c618e64490b83ba1773847d93a61121c645934aae1168c
   ↪ OnE

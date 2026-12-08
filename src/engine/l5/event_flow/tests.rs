@@ -423,6 +423,156 @@ fn walk_event_chain_node_budget_bounds() {
         },
     );
     assert!(tree.children.is_empty());
+    // ENG-257: the cut is marked on the root, whose events the cap left out.
+    assert!(tree.node_truncated && !tree.depth_truncated);
+}
+
+/// ENG-257: the node cap's cuts are marked where they happen and counted. DISCRIMINATION (2026-12-08):
+/// each mark's assignment in `walk_event_chain` made `false`/`Cut::None` fails its assert: `node_trunc` on
+/// the event-dispatch node ("E1's subscriber loop was cut"), `cut = Cut::Nodes` in the event loop ("E2 was
+/// cut"), the early `Cut::Nodes` return ("s1's E2 was cut", and `walk_event_chain_node_budget_bounds`'s
+/// root); reverted, green. A dispatch marked whenever its loop ends on an empty budget (`node_trunc ||
+/// (!subs.is_empty() && self.node_budget <= 0)`) fails "E1's subscribers were all walked"; reverted, green.
+#[test]
+fn walk_event_chain_node_cap_cuts_are_marked() {
+    // P --E1--> {s1, s2, s3}; s1 publishes nothing. max_nodes = 3: root, E1, s1; s2 and s3 are cut.
+    let g = EventGraph {
+        events: vec![ev("E1", Some("P"), "OnFoo", "integration")],
+        edges: vec![
+            edge("E1", "s1", "resolved"),
+            edge("E1", "s2", "resolved"),
+            edge("E1", "s3", "resolved"),
+        ],
+    };
+    let ix = build_event_flow_indexes(&g, &[routine("P", "event-publisher")], &no_deps());
+    let opts = ChainWalkOptions {
+        max_depth: None,
+        max_nodes: Some(3),
+    };
+    let tree = walk_event_chain("P", &ix, &opts);
+    let e1 = &tree.children[0];
+    assert!(e1.node_truncated, "E1's subscriber loop was cut");
+    assert_eq!(e1.children.len(), 1);
+    let s1 = &e1.children[0];
+    assert!(
+        !s1.node_truncated && !s1.depth_truncated,
+        "s1 publishes nothing: no cut"
+    );
+    assert!(!tree.node_truncated, "the root's one event was walked");
+    let rep = compute_chain_report(&ix, &opts, Scope::All);
+    assert_eq!(rep.node_truncated_nodes, 1);
+    assert_eq!(rep.depth_truncated_nodes, 0);
+
+    // P publishes E1 (no subscribers) and E2. max_nodes = 2: root, E1; the root's event loop is cut.
+    let g = EventGraph {
+        events: vec![
+            ev("E1", Some("P"), "OnFoo", "integration"),
+            ev("E2", Some("P"), "OnBar", "integration"),
+        ],
+        edges: vec![edge("E2", "s1", "resolved")],
+    };
+    let ix = build_event_flow_indexes(&g, &[routine("P", "event-publisher")], &no_deps());
+    let tree = walk_event_chain(
+        "P",
+        &ix,
+        &ChainWalkOptions {
+            max_depth: None,
+            max_nodes: Some(2),
+        },
+    );
+    assert_eq!(tree.children.len(), 1);
+    assert!(tree.node_truncated, "E2 was cut");
+    assert!(
+        !tree.children[0].node_truncated,
+        "E1 has no subscriber to cut"
+    );
+
+    // P --E1--> s1; s1 publishes E2. max_nodes = 3: root, E1, s1; s1's own events are cut.
+    let g = EventGraph {
+        events: vec![
+            ev("E1", Some("P"), "OnFoo", "integration"),
+            ev("E2", Some("s1"), "OnBar", "integration"),
+        ],
+        edges: vec![edge("E1", "s1", "resolved"), edge("E2", "s2", "resolved")],
+    };
+    let ix = build_event_flow_indexes(
+        &g,
+        &[
+            routine("P", "event-publisher"),
+            routine("s1", "event-publisher"),
+        ],
+        &no_deps(),
+    );
+    let tree = walk_event_chain(
+        "P",
+        &ix,
+        &ChainWalkOptions {
+            max_depth: None,
+            max_nodes: Some(3),
+        },
+    );
+    let s1 = &tree.children[0].children[0];
+    assert!(
+        s1.children.is_empty() && s1.node_truncated,
+        "s1's E2 was cut"
+    );
+    // s1, E1's last subscriber, took the budget's last slot: E1 left nothing out.
+    assert!(
+        !tree.children[0].node_truncated,
+        "E1's subscribers were all walked"
+    );
+}
+
+/// ENG-257: the depth cap on a subscriber's own events is marked on that subscriber, and only when it
+/// publishes something. DISCRIMINATION (2026-12-08): the `Cut::Depth` return in `expand` made `Cut::None`
+/// fails the first assert; the `events.is_empty()` guard removed fails the second (and
+/// `walk_event_chain_node_cap_cuts_are_marked`'s "s1 publishes nothing"); reverted, green.
+#[test]
+fn walk_event_chain_subscriber_depth_cut_is_marked() {
+    // P --E1--> {s1, t}; s1 publishes E2 (--> s2), t publishes nothing. max_depth = 2: s1's E2 would land at
+    // depth 2.
+    let g = EventGraph {
+        events: vec![
+            ev("E1", Some("P"), "OnFoo", "integration"),
+            ev("E2", Some("s1"), "OnBar", "integration"),
+        ],
+        edges: vec![
+            edge("E1", "s1", "resolved"),
+            edge("E1", "t", "resolved"),
+            edge("E2", "s2", "resolved"),
+        ],
+    };
+    let ix = build_event_flow_indexes(
+        &g,
+        &[
+            routine("P", "event-publisher"),
+            routine("s1", "event-publisher"),
+        ],
+        &no_deps(),
+    );
+    let opts = ChainWalkOptions {
+        max_depth: Some(2),
+        max_nodes: None,
+    };
+    let tree = walk_event_chain("P", &ix, &opts);
+    let subs = &tree.children[0].children;
+    let s1 = subs
+        .iter()
+        .find(|n| n.routine_id.as_deref() == Some("s1"))
+        .unwrap();
+    let t = subs
+        .iter()
+        .find(|n| n.routine_id.as_deref() == Some("t"))
+        .unwrap();
+    assert!(
+        s1.depth_truncated && s1.children.is_empty(),
+        "s1's E2 was cut"
+    );
+    assert!(!t.depth_truncated, "t publishes nothing: no cut");
+    let rep = compute_chain_report(&ix, &opts, Scope::All);
+    // Root P's tree marks s1; root s1's own tree (E2 at depth 0, s2 at 1) is whole.
+    assert_eq!(rep.depth_truncated_nodes, 1);
+    assert_eq!(rep.node_truncated_nodes, 0);
 }
 
 #[test]
@@ -661,6 +811,116 @@ fn compute_chain_report_primary_scope_filters() {
     // dep1's chain touches no primary routine → dropped; P's chain kept.
     assert_eq!(primary.total_roots, 1);
     assert_eq!(primary.chains[0].routine_id, Some("P".to_string()));
+}
+
+/// ENG-257 (Fable and gpt-6.2-sol review): a dependency root whose only workspace subscriber the node cap cut
+/// stays in `scope = Primary`, marked, instead of vanishing with its cut. DISCRIMINATION (2026-12-08): the
+/// scope read back on the walked tree (master's `tree_touches_primary`) fails `total_roots` (1: only dep3);
+/// `routines_reaching_primary` stopped after one step back (no `todo.extend` past the primary routines'
+/// direct publishers) fails it too; reverted, green.
+#[test]
+fn compute_chain_report_primary_scope_keeps_a_cut_tree() {
+    // dep1 --E1--> {dep2, dep3}, dep3 --E2--> p1; only p1 is primary, two steps from dep1. max_nodes = 3:
+    // dep1's walk is root, E1, dep2, and dep3 is cut; dep3's own root walks whole.
+    let g = EventGraph {
+        events: vec![
+            ev("E1", Some("dep1"), "OnFoo", "integration"),
+            ev("E2", Some("dep3"), "OnBar", "integration"),
+        ],
+        edges: vec![
+            edge("E1", "dep2", "resolved"),
+            edge("E1", "dep3", "resolved"),
+            edge("E2", "p1", "resolved"),
+        ],
+    };
+    let rs = vec![
+        routine("dep1", "event-publisher"),
+        routine("dep2", "event-subscriber"),
+        routine("dep3", "event-publisher"),
+        routine("p1", "event-subscriber"),
+    ];
+    let deps: BTreeSet<String> = ["dep1", "dep2", "dep3"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let ix = build_event_flow_indexes(&g, &rs, &deps);
+    let rep = compute_chain_report(
+        &ix,
+        &ChainWalkOptions {
+            max_depth: None,
+            max_nodes: Some(3),
+        },
+        Scope::Primary,
+    );
+    assert_eq!(rep.total_roots, 2, "the cut tree must stay");
+    assert_eq!(rep.chains[0].routine_id.as_deref(), Some("dep1"));
+    assert_eq!(rep.node_truncated_nodes, 1);
+    assert!(rep.chains[0].children[0].node_truncated);
+}
+
+/// ENG-257 (gpt-6.2-sol r3): two publishers of one event id (overloads share it) both stay in `scope =
+/// Primary`, as on master, with no cap. DISCRIMINATION (2026-12-08): the backward pass over
+/// `publishers_by_subscriber` (one publisher per event id) keeps only depB and fails `total_roots` (1);
+/// reverted, green.
+#[test]
+fn compute_chain_report_primary_scope_keeps_every_publisher_of_a_shared_event() {
+    let g = EventGraph {
+        events: vec![
+            ev("E1", Some("depA"), "OnFoo", "integration"),
+            ev("E1", Some("depB"), "OnFoo", "integration"),
+        ],
+        edges: vec![edge("E1", "p1", "resolved")],
+    };
+    let rs = vec![
+        routine("depA", "event-publisher"),
+        routine("depB", "event-publisher"),
+        routine("p1", "event-subscriber"),
+    ];
+    let deps: BTreeSet<String> = ["depA", "depB"].iter().map(|s| s.to_string()).collect();
+    let ix = build_event_flow_indexes(&g, &rs, &deps);
+    let rep = compute_chain_report(&ix, &ChainWalkOptions::default(), Scope::Primary);
+    let roots: Vec<_> = rep.chains.iter().map(|c| c.routine_id.as_deref()).collect();
+    assert_eq!(roots, [Some("depA"), Some("depB")]);
+    assert_eq!(rep.total_roots, 2);
+}
+
+/// ENG-257 (review): the depth cap marks only what it left out. An event with no subscriber at the cap is not
+/// marked; a root cut at `max_depth = 0` is. DISCRIMINATION (2026-12-08): `depth_trunc = true` (master's)
+/// fails the first assert; the root's `cut == Cut::Depth` made `false` fails the second; reverted, green.
+#[test]
+fn walk_event_chain_depth_marks_only_what_was_left_out() {
+    // P publishes E1 (subscriber s1) and E0 (none). max_depth = 1: E1's subscriber is cut, E0 has none.
+    let g = EventGraph {
+        events: vec![
+            ev("E0", Some("P"), "OnNone", "integration"),
+            ev("E1", Some("P"), "OnFoo", "integration"),
+        ],
+        edges: vec![edge("E1", "s1", "resolved")],
+    };
+    let ix = build_event_flow_indexes(&g, &[routine("P", "event-publisher")], &no_deps());
+    let walk = |max_depth| {
+        walk_event_chain(
+            "P",
+            &ix,
+            &ChainWalkOptions {
+                max_depth: Some(max_depth),
+                max_nodes: None,
+            },
+        )
+    };
+    let tree = walk(1);
+    let marks: Vec<(Option<&str>, bool)> = tree
+        .children
+        .iter()
+        .map(|n| (n.event_id.as_deref(), n.depth_truncated))
+        .collect();
+    assert_eq!(marks, [(Some("E0"), false), (Some("E1"), true)]);
+
+    let tree = walk(0);
+    assert!(
+        tree.children.is_empty() && tree.depth_truncated && !tree.node_truncated,
+        "max_depth 0 cuts the root's events"
+    );
 }
 
 /// TLS-43 review sol r3: a raw parameter name matches like its folded spelling
