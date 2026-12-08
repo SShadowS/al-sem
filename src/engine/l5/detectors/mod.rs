@@ -828,23 +828,45 @@ pub(crate) fn record_loaded_by_call_before(
     op_anchor: &PAnchor,
 ) -> bool {
     let var_lc = al_syntax::fold_identifier(record_variable_name);
-    routine
-        .call_sites
-        .iter()
-        .any(|cs| before_anchor(&cs.source_anchor, op_anchor) && call_site_loads(ctx, cs, &var_lc))
+    routine.call_sites.iter().any(|cs| {
+        before_anchor(&cs.source_anchor, op_anchor) && call_site_loads(ctx, routine, cs, &var_lc)
+    })
 }
 
-/// Whether call site `cs` loads the record variable `var_lc` (lowercased): tier 1, a platform
-/// built-in loader called ON the record; tier 2, a by-var argument into a resolved callee that
-/// loads it; tier 3 (ENG-179), a resolved procedure called ON the record (a table procedure runs
-/// on the caller's record) whose body loads its own `Rec` (Base App's
-/// `TransferLine.FindLinesWithItemToPlan(..)`). One call's answer, for
+/// ENG-508: the record a BARE call of `routine` runs on: in a routine with a receiver row (a table or table
+/// extension routine), a bare call to a table procedure runs on the caller's own `Rec`, so it is called ON
+/// that record as `Rec.Proc()` would be. The receiver row's name (lowercased); `None` for a member call or a
+/// routine with no receiver row.
+pub(crate) fn bare_call_record(routine: &ModelRoutine, cs: &PCallSite) -> Option<String> {
+    matches!(cs.callee, PCallee::Bare { .. })
+        .then(|| receiver_name_lc(routine))
+        .flatten()
+}
+
+/// Whether call site `cs` of `routine` loads the record variable `var_lc` (lowercased): tier 1, a
+/// platform built-in loader called ON the record; tier 2, a by-var argument into a resolved callee
+/// that loads it; tier 3 (ENG-179), a resolved procedure called ON the record (a table procedure
+/// runs on the caller's record), bare or as `V.Proc()` (ENG-508), whose body loads its own `Rec`
+/// (Base App's `TransferLine.FindLinesWithItemToPlan(..)`). One call's answer, for
 /// [`record_loaded_by_call_before`] and the path walk ([`may_load`]).
-pub(crate) fn call_site_loads(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
+pub(crate) fn call_site_loads(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    var_lc: &str,
+) -> bool {
+    let bare_on = bare_call_record(routine, cs);
     // ENG-184 (a): inside dependency code "no edge" says nothing; the call may load what it is
-    // handed or called on.
+    // handed or called on (ENG-508: a bare call in a table routine may run on its `Rec`).
     if edge_unknown(ctx, cs) {
-        return call_names(cs).any(|n| n == var_lc);
+        return call_names(cs).any(|n| n == var_lc) || bare_on.as_deref() == Some(var_lc);
+    }
+    // ENG-508: a bare call to a table procedure that loads its `Rec` loads the caller's.
+    if bare_on.as_deref() == Some(var_lc)
+        && let Some(callee) = receiver_procedure(ctx, cs)
+        && receiver_name_lc(callee).is_some_and(|n| callee_loads_param(ctx, callee, &n))
+    {
+        return true;
     }
     // A platform method only when no user routine of that name took the call (Fable r1 on
     // ENG-179: a user `SetTable(R)` or table `GetTable()` loads nothing).
@@ -1015,7 +1037,11 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
             for cs in &r.call_sites {
                 // ENG-184 (a): a call in dependency code with no edge may load what it touches.
                 if edge_unknown(ctx, cs) {
-                    queue.extend(call_names(cs).map(|n| (r.id.clone(), n)));
+                    queue.extend(
+                        call_names(cs)
+                            .chain(bare_call_record(r, cs))
+                            .map(|n| (r.id.clone(), n)),
+                    );
                     continue;
                 }
                 let callee = ctx
@@ -1042,6 +1068,16 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
                             .or_default()
                             .push((r.id.clone(), recv));
                     }
+                }
+                // ENG-508: a bare call to a table procedure runs on the caller's own `Rec`.
+                if let Some(own) = bare_call_record(r, cs)
+                    && let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
+                    && let Some(n) = receiver_name_lc(c)
+                {
+                    callers
+                        .entry((c.id.clone(), n))
+                        .or_default()
+                        .push((r.id.clone(), own));
                 }
                 let Some(c) = callee else { continue };
                 for (i, b) in cs.argument_bindings.iter().enumerate() {
@@ -3175,12 +3211,12 @@ mod edge_unknown_tests {
                 "in the workspace"
             };
             assert_eq!(
-                call_site_loads(&ctx, &cs, "a"),
+                call_site_loads(&ctx, &routines[0], &cs, "a"),
                 in_dependency,
                 "call_site_loads {at}"
             );
             assert_eq!(
-                super::may_load::call_may_load(&ctx, &cs, "a"),
+                super::may_load::call_may_load(&ctx, &routines[0], &cs, "a"),
                 in_dependency,
                 "call_may_load {at}"
             );
@@ -3189,9 +3225,12 @@ mod edge_unknown_tests {
                 in_dependency,
                 "param_loads {at}"
             );
-            assert!(!call_site_loads(&ctx, &cs, "b"), "another record {at}");
+            assert!(
+                !call_site_loads(&ctx, &routines[0], &cs, "b"),
+                "another record {at}"
+            );
             assert_eq!(
-                call_site_loads(&ctx, &cs, "c"),
+                call_site_loads(&ctx, &routines[0], &cs, "c"),
                 in_dependency,
                 "call_site_loads, an argument {at}"
             );
@@ -3199,6 +3238,63 @@ mod edge_unknown_tests {
                 callee_loads_param(&ctx, &routines[0], "c"),
                 in_dependency,
                 "param_loads, an argument {at}"
+            );
+        }
+    }
+
+    /// ENG-508: a BARE call in a dependency table routine with no edge may run on the routine's own `Rec` (a
+    /// table procedure runs on the caller's record), so it may load it; in a routine with no receiver row it
+    /// names no record. DISCRIMINATION (2026-12-08, each break restored and green): `call_site_loads`'s
+    /// `edge_unknown` arm without `bare_on` fails "call_site_loads, own Rec"; `param_loads`' seed without
+    /// `bare_call_record` fails "param_loads, own Rec"; `bare_call_record` ignoring the callee shape (any call)
+    /// fails "a member call".
+    #[test]
+    fn a_dependency_bare_call_with_no_edge_may_load_its_own_rec() {
+        let receiver = |is_receiver| ModelRecordVariable {
+            id: "dep/t/rec".into(),
+            name: "Rec".to_string(),
+            table_name: None,
+            table_id: None,
+            is_parameter: false,
+            parameter_index: None,
+            temp_state: crate::engine::l5::test_support::ts_known(false),
+            scope: None,
+            is_receiver,
+            is_implicit_rec: true,
+        };
+        for is_receiver in [true, false] {
+            let mut r = routine("dep/t", "procedure");
+            r.record_variables
+                .push(std::sync::Arc::new(receiver(is_receiver)));
+            let bare = call_site("dep/t/cs0", "DoIt", vec![]);
+            let mut member = call_site("dep/t/cs1", "DoIt", vec![]);
+            member.callee = PCallee::Member {
+                receiver: "X".to_string(),
+                method: "DoIt".to_string(),
+            };
+            r.call_sites.push(bare.clone());
+            let routines = [r];
+            let mut owned = minimal_ctx(&routines, HashMap::new(), HashMap::new());
+            owned.art_mut().dep_routine_ids.insert("dep/t".to_string());
+            let ctx = owned.ctx();
+            let at = if is_receiver {
+                "a table routine"
+            } else {
+                "no receiver row"
+            };
+            assert_eq!(
+                call_site_loads(&ctx, &routines[0], &bare, "rec"),
+                is_receiver,
+                "call_site_loads, own Rec, {at}"
+            );
+            assert_eq!(
+                callee_loads_param(&ctx, &routines[0], "rec"),
+                is_receiver,
+                "param_loads, own Rec, {at}"
+            );
+            assert!(
+                !call_site_loads(&ctx, &routines[0], &member, "rec"),
+                "a member call, {at}"
             );
         }
     }

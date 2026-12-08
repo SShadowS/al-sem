@@ -32,6 +32,11 @@
 //! (`ValidateModify`'s Validate, `FieldSetValidateInsert`, `TransferValidateInsert`). DISCRIMINATION:
 //! `Validate` put back in d11's `MUTATING_OPS` fails (1) with exactly those three lines "reported, not
 //! marked"; reverted, green.
+//!
+//! ENG-508 (2026-12-08): `param_loads` follows a table procedure's bare call to another procedure of its table,
+//! so `ReceiverBareCall` (design row ENG-186 (2), step 4a's cell) is no longer reported; its marker moved.
+//! DISCRIMINATION: `param_loads`' bare callers entry off reports exactly that line again (the same break
+//! reports `ViaWrapper` in `cli_eng508_bare_calls`).
 
 use std::collections::BTreeSet;
 
@@ -699,12 +704,12 @@ codeunit 72130 "Pin Calls"
         RR.Modify(); // @d11
     end;
 
-    // ENG-186 (2); step 4a.
+    // ENG-186 (2); fixed by ENG-508 (design step 4a's cell).
     procedure ReceiverBareCall()
     var X: Record "Pin T";
     begin
         X.A();
-        X.Modify(); // @d11
+        X.Modify();
     end;
 
     // A callee pointing its by-var RecordRef at a record (`param_loads`' platform-loader seed, ENG-488).

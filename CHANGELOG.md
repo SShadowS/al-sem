@@ -2485,6 +2485,25 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   jobs ran in instructions x0.70 of master's (measured on the earlier head 54b8368f8 against 449ebcbd0,
   two readings each side, within 0.03 %), with the same peak memory.
 
+### Fixed (ENG-508: d11 and d21 read a bare table-procedure call as a call on the routine's own `Rec`)
+
+- In a table routine, a bare call to a table procedure (`LoadMe();`) runs on the routine's own `Rec`, just as
+  `Rec.LoadMe()` does. d11 (Modify without Get) and d21 (read without load) counted only the `Rec.LoadMe()`
+  spelling as a possible load. Now one helper, `detectors::bare_call_record`, gives the bare spelling the same
+  answer in every reader:
+  - the source-order rule (`call_site_loads`): `Rec := N; LoadMe(); Modify();` is no longer reported;
+  - the path walk (`call_may_load`): a bare table-procedure call may leave `Rec` loaded, as `Rec.Proc()` may;
+  - the per-run summary (`param_loads`): a table procedure that loads its `Rec` through a bare call loads
+    its callers' record, so `X.Wrapper(); X.Modify();` is no longer reported. This is ENG-186 (2), a false
+    finding the d11/d21 design meant to fix in step 4a. Its row in `gap_eng187_pin_today` (`ReceiverBareCall`)
+    loses its d11 marker: an intended removal of a false d11. ENG-186 keeps only its part (1);
+  - dependency code with no call edge (ENG-184 (a)): a bare call there may load the routine's own `Rec`.
+- ENG-499's `validate_writes` drops its own copy of this rule and uses `call_site_loads`.
+- `with` is left to ENG-509. A bare call inside `with Other do` runs on `Other`, but the call site does not
+  record that it sits under `with`. A census found 0 `with` statements in the CDO and DO workspace sources.
+- Tests: `tests/cli/cli_eng508_bare_calls.rs` and a unit test in `detectors::edge_unknown_tests`. Their doc
+  comments list the discrimination proofs (six breaks, each red, then restored and green).
+
 ### Fixed (ENG-499: d11 reports an unloaded `Validate` whose validation writes the record)
 
 - ENG-185 stopped d11 reporting `Validate`, because a `Validate` writes no row itself. But the field's
@@ -2529,7 +2548,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   - calls inside dependency code, which have no call edges in the detectors' model (ENG-184 (b)). A
     dependency OnValidate is seen through its own operations only, and a write after any call there that
     names the record counts as reloaded, because such a call "may load" it;
-  - a bare call inside `with` (ENG-508);
+  - a bare call inside `with` (ENG-509);
   - `#if` arms under different routine ids, a call dead only by a constant branch or `exit`, and a validate
     subscriber whose record parameter is not named `Rec` (ENG-573).
 - New module: `src/engine/l5/detectors/validate_writes.rs`. It works out "may this routine persist this record

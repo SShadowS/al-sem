@@ -302,6 +302,7 @@ mod cli_eng493_inherited_protected_labels;
 mod cli_eng494_dual_event_detectors;
 mod cli_eng495_shared_event_id;
 mod cli_eng499_validate_writes;
+mod cli_eng508_bare_calls;
 mod cli_eng584_unseen_table_members;
 mod cli_eng593_lost_code;
 mod cli_eng595_bare_call_order;

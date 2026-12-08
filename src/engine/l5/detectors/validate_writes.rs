@@ -264,11 +264,10 @@ fn first_reset(ctx: &DetectorContext, routine: &ModelRoutine, var_lc: &str) -> O
         // A field write (`X.R := 1`, `lhs_name` then the member's name) is no whole-record assignment.
         !a.lhs_is_member && a.lhs_name.eq_fold_identifier(var_lc)
     });
-    let calls = routine.call_sites.iter().filter(|cs| {
-        call_site_loads(ctx, cs, var_lc)
-            || bare_call_loads_rec(ctx, routine, cs, var_lc)
-            || firm_clear_of(cs, var_lc)
-    });
+    let calls = routine
+        .call_sites
+        .iter()
+        .filter(|cs| call_site_loads(ctx, routine, cs, var_lc) || firm_clear_of(cs, var_lc));
     ops.map(|o| &o.source_anchor)
         .chain(assigns.map(|a| &a.source_anchor))
         .chain(calls.map(|cs| &cs.source_anchor))
@@ -289,22 +288,6 @@ fn firm_clear_of(cs: &PCallSite, var_lc: &str) -> bool {
                 .fold_identifier()
                 == var_lc
         })
-}
-
-/// A bare call in a table routine to a table procedure, which runs on the caller's own `Rec` (`var_lc` names
-/// it), whose body loads its `Rec`: `ReloadMe(); Modify();` in an OnValidate. `call_site_loads` reads member
-/// calls only.
-fn bare_call_loads_rec(
-    ctx: &DetectorContext,
-    routine: &ModelRoutine,
-    cs: &PCallSite,
-    var_lc: &str,
-) -> bool {
-    matches!(cs.callee, PCallee::Bare { .. })
-        && receiver_name_lc(routine).as_deref() == Some(var_lc)
-        && receiver_procedure(ctx, cs)
-            .and_then(|c| receiver_name_lc(c).map(|n| (c, n)))
-            .is_some_and(|(c, n)| callee_loads_param(ctx, c, &n))
 }
 
 /// The routes a record operation runs (its trigger and table-event edges), by operation id, for the

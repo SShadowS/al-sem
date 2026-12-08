@@ -154,6 +154,7 @@ fn walk_to<'a>(
     }
     let mut w = Walk {
         ctx,
+        routine,
         vars,
         target_id: &op.id,
         ops: routine
@@ -185,6 +186,8 @@ struct LoopFrame {
 
 struct Walk<'a> {
     ctx: &'a DetectorContext<'a>,
+    /// The walked routine: a bare call of it may run on its own `Rec` (ENG-508).
+    routine: &'a ModelRoutine,
     vars: Vec<String>,
     target_id: &'a str,
     ops: HashMap<&'a str, &'a ModelRecordOperation>,
@@ -439,7 +442,7 @@ impl<'a> Walk<'a> {
 
     /// [`call_may_load`] with this walk's context.
     fn call_may_load(&self, cs: &PCallSite, v: &str) -> bool {
-        call_may_load(self.ctx, cs, v)
+        call_may_load(self.ctx, self.routine, cs, v)
     }
 
     /// The assignment at `pos` (one row per value it may take: ENG-175's conditional leaves).
@@ -527,8 +530,19 @@ impl<'a> Walk<'a> {
 /// caller's record, Fable r1; never a platform method, Fable r2), or is handed it other than by
 /// a resolved by-value parameter (`Clear` leaves a well-defined state, as `Init`; a by-var out
 /// parameter, `GetCriterion(Edited)`, the callee's, unknown). Shared with the object-wide
-/// global rule ([`super::record_loaded::GlobalLoads`], ENG-179).
-pub(crate) fn call_may_load(ctx: &DetectorContext, cs: &PCallSite, v: &str) -> bool {
+/// global rule ([`super::record_loaded::GlobalLoads`], ENG-179). A bare call of a table routine
+/// `routine` to a table procedure runs on its own `Rec`, as `Rec.Proc()` does (ENG-508).
+pub(crate) fn call_may_load(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    v: &str,
+) -> bool {
+    if super::bare_call_record(routine, cs).as_deref() == Some(v)
+        && super::receiver_procedure(ctx, cs).is_some()
+    {
+        return true;
+    }
     let named = |t: &str| {
         crate::record_ops::receiver_key_text(t)
             .trim_matches('"')
@@ -561,5 +575,5 @@ pub(crate) fn call_may_load(ctx: &DetectorContext, cs: &PCallSite, v: &str) -> b
             return true;
         }
     }
-    call_site_loads(ctx, cs, v)
+    call_site_loads(ctx, routine, cs, v)
 }
