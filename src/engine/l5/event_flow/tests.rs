@@ -858,6 +858,32 @@ fn compute_chain_report_primary_scope_keeps_a_cut_tree() {
     assert!(rep.chains[0].children[0].node_truncated);
 }
 
+/// ENG-257 (gpt-6.2-sol r3): two publishers of one event id (overloads share it) both stay in `scope =
+/// Primary`, as on master, with no cap. DISCRIMINATION (2026-12-08): the backward pass over
+/// `publishers_by_subscriber` (one publisher per event id) keeps only depB and fails `total_roots` (1);
+/// reverted, green.
+#[test]
+fn compute_chain_report_primary_scope_keeps_every_publisher_of_a_shared_event() {
+    let g = EventGraph {
+        events: vec![
+            ev("E1", Some("depA"), "OnFoo", "integration"),
+            ev("E1", Some("depB"), "OnFoo", "integration"),
+        ],
+        edges: vec![edge("E1", "p1", "resolved")],
+    };
+    let rs = vec![
+        routine("depA", "event-publisher"),
+        routine("depB", "event-publisher"),
+        routine("p1", "event-subscriber"),
+    ];
+    let deps: BTreeSet<String> = ["depA", "depB"].iter().map(|s| s.to_string()).collect();
+    let ix = build_event_flow_indexes(&g, &rs, &deps);
+    let rep = compute_chain_report(&ix, &ChainWalkOptions::default(), Scope::Primary);
+    let roots: Vec<_> = rep.chains.iter().map(|c| c.routine_id.as_deref()).collect();
+    assert_eq!(roots, [Some("depA"), Some("depB")]);
+    assert_eq!(rep.total_roots, 2);
+}
+
 /// ENG-257 (review): the depth cap marks only what it left out. An event with no subscriber at the cap is not
 /// marked; a root cut at `max_depth = 0` is. DISCRIMINATION (2026-12-08): `depth_trunc = true` (master's)
 /// fails the first assert; the root's `cut == Cut::Depth` made `false` fails the second; reverted, green.

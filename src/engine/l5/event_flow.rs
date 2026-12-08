@@ -701,21 +701,30 @@ fn chain_stats(node: &ChainNode, depth: usize, acc: &mut ChainStatsAcc) {
 }
 
 /// The routines whose whole event chain a primary routine takes part in (itself, or any subscriber reached
-/// through events): one backward pass from the primary routines over `publishers_by_subscriber`, the walker's
-/// own edges reversed. Read on the event graph, not the walked tree, so a cap that cut the walk cannot hide
-/// the routine that keeps a root (ENG-257); without a cut it is what the walk shows.
+/// through events): one backward pass from the primary routines over the walker's own two maps
+/// (`events_by_publisher`, `subscribers_by_event`) reversed. Not `publishers_by_subscriber`: it goes through
+/// `publisher_by_event`, which keeps one publisher per event id, and overloads share an id. Read on the event
+/// graph, not the walked tree, so a cap that cut the walk cannot hide the routine that keeps a root (ENG-257);
+/// without a cut it is what the walk shows.
 fn routines_reaching_primary(ix: &EventFlowIndexes) -> BTreeSet<&str> {
+    let mut publishers_of: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (publisher, events) in &ix.events_by_publisher {
+        for ev in events {
+            publishers_of.entry(ev).or_default().push(publisher);
+        }
+    }
+    let mut back: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (ev, subs) in &ix.subscribers_by_event {
+        for sub in subs {
+            let publishers = publishers_of.get(ev.as_str()).into_iter().flatten();
+            back.entry(sub).or_default().extend(publishers);
+        }
+    }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut todo: Vec<&str> = ix.primary_routines.iter().map(String::as_str).collect();
     while let Some(r) = todo.pop() {
         if seen.insert(r) {
-            todo.extend(
-                ix.publishers_by_subscriber
-                    .get(r)
-                    .into_iter()
-                    .flatten()
-                    .map(String::as_str),
-            );
+            todo.extend(back.get(r).into_iter().flatten());
         }
     }
     seen
