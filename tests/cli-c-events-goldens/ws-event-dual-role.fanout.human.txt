@@ -1,5 +1,5 @@
 dependencies: System (missing)
-Event fanout report  (10 publishers, 10 events, 0 hot)
+Event fanout report  (11 publishers, 11 events, 0 hot)
 
   OnL  (integration) → 1 subscriber(s) [✓✓✓]
   OnArm  (integration) → 0 subscriber(s) [✓✓?]
@@ -8,6 +8,7 @@ Event fanout report  (10 publishers, 10 events, 0 hot)
   OnB2  (integration) → 1 subscriber(s) [✓✓✓]
   OnA  (integration) → 5 subscriber(s) [✓✓✓]
   OnGate  (integration) → 1 subscriber(s) [✓✓✓]
+  OnArmInner  (integration) → 0 subscriber(s) [✓✓?]
   OnB  (integration) → 1 subscriber(s) [✓✓✓]
   OnGateRelay  (integration) → 0 subscriber(s) [✓✓?]
   OnY  (integration) → 1 subscriber(s) [✓✓✓]

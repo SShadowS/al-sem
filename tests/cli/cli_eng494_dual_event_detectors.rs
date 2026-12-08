@@ -24,7 +24,7 @@ use al_sem::engine::gate::filter::Scope;
 use al_sem::engine::gate::run::{AnalyzeArgs, OutputFormat, run_analyze_with_exit};
 
 /// The analyze findings, default (cross-app) mode, sorted by `rows`' key.
-fn findings(scope: Scope, detector: Option<&str>) -> Vec<serde_json::Value> {
+fn findings(scope: Scope, detector: Option<&str>, with_evidence: bool) -> Vec<serde_json::Value> {
     let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/r0-corpus/ws-event-dual-role");
     let args = AnalyzeArgs {
         workspace: ws.to_string_lossy().to_string(),
@@ -44,7 +44,7 @@ fn findings(scope: Scope, detector: Option<&str>) -> Vec<serde_json::Value> {
         deterministic: true,
         single_app: false,
         focus: None,
-        with_evidence: false,
+        with_evidence,
     };
     let out =
         match run_analyze_with_exit(&args.read_inputs(), &args.read_request(), &args, "494-test") {
@@ -60,7 +60,7 @@ fn findings(scope: Scope, detector: Option<&str>) -> Vec<serde_json::Value> {
 
 /// `"dNN | <object> | <routine>"` for every finding, primary scope, sorted.
 fn rows() -> Vec<String> {
-    let mut rows: Vec<String> = findings(Scope::Primary, None)
+    let mut rows: Vec<String> = findings(Scope::Primary, None, false)
         .iter()
         .map(|f| {
             let loc = &f["primaryLocation"];
@@ -82,10 +82,12 @@ fn dual_role_event_findings() {
         rows(),
         vec![
             "d12 | Dual ArmsEventFirst | OnArm",
+            "d12 | Dual ArmsEventFirst | OnArmInner",
             "d12 | Dual ArmsEventLast | OnArm",
             "d12 | Dual GateRelay | OnGateRelay",
             "d2 | Dual Loop | Loop",
             "d2 | Dual RelayLoop | LoopA",
+            "d54 | Dual ArmsEventFirst | ArmTry",
             "d54 | Dual ArmsEventFirst | ArmTry",
             "d54 | Dual ArmsEventLast | ArmTry",
             "d54 | Dual Loop | TryIt",
@@ -101,25 +103,28 @@ fn dual_role_event_findings() {
 
 #[test]
 fn d45_counts_the_writer_behind_a_relay() {
-    let mut got: Vec<(String, String)> =
-        findings(Scope::All, Some("d45-event-transitive-table-exposure"))
-            .iter()
-            .map(|f| {
-                let rc = f["rootCause"].as_str().unwrap();
-                let count = rc
-                    .split(" dispatches to ")
-                    .nth(1)
-                    .and_then(|s| s.split(" that write").next())
-                    .unwrap_or(rc);
-                (
-                    f["primaryLocation"]["routineName"]
-                        .as_str()
-                        .unwrap()
-                        .to_string(),
-                    count.to_string(),
-                )
-            })
-            .collect();
+    let mut got: Vec<(String, String)> = findings(
+        Scope::All,
+        Some("d45-event-transitive-table-exposure"),
+        false,
+    )
+    .iter()
+    .map(|f| {
+        let rc = f["rootCause"].as_str().unwrap();
+        let count = rc
+            .split(" dispatches to ")
+            .nth(1)
+            .and_then(|s| s.split(" that write").next())
+            .unwrap_or(rc);
+        (
+            f["primaryLocation"]["routineName"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+            count.to_string(),
+        )
+    })
+    .collect();
     got.sort();
     assert_eq!(
         got,
@@ -128,5 +133,66 @@ fn d45_counts_the_writer_behind_a_relay() {
             ("OnL".to_string(), "1 subscriber(s)".to_string()),
         ],
         "OnA reaches OnL and, through OnL's own event, HL"
+    );
+}
+
+/// Each finding's evidence as `"note @startLine"` steps, for `detector` on `routine` in `object`, sorted.
+fn evidence(detector: &str, object: &str, routine: &str) -> Vec<Vec<String>> {
+    let mut paths: Vec<Vec<String>> = findings(Scope::Primary, Some(detector), true)
+        .iter()
+        .filter(|f| {
+            f["primaryLocation"]["objectName"] == object
+                && f["primaryLocation"]["routineName"] == routine
+        })
+        .map(|f| {
+            f["evidencePath"]
+                .as_array()
+                .expect("evidencePath")
+                .iter()
+                .map(|s| {
+                    let note = s["note"].as_str().unwrap();
+                    // The subscriber note names the app; keep the routine part.
+                    let note = note.split(" (app ").next().unwrap();
+                    format!("{note} @{}", s["sourceAnchor"]["range"]["startLine"])
+                })
+                .collect()
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// d54 walks on through the `#if` arm that is a plain subscriber (its body calls `OnArmInner`) and
+/// cites the event arm (line 167), not the plain one (173), for `OnArm` itself.
+#[test]
+fn d54_walks_through_a_plain_arm_and_cites_the_event_arm() {
+    assert_eq!(
+        evidence(
+            "d54-publish-in-tryfunction-cone",
+            "Dual ArmsEventFirst",
+            "ArmTry"
+        ),
+        [
+            vec![
+                "[TryFunction] ArmTry @159",
+                "OnArm @173",
+                "event publisher OnArmInner @180"
+            ],
+            vec!["[TryFunction] ArmTry @159", "event publisher OnArm @167"],
+        ]
+    );
+}
+
+/// d2's evidence names the relay between the raised event and the writing subscriber.
+#[test]
+fn d2_evidence_names_the_relay() {
+    assert_eq!(
+        evidence("d2-event-fanout-in-loop", "Dual RelayLoop", "LoopA"),
+        [vec![
+            "loop raises event OnA @142",
+            "subscriber OnL raises its own event OnL @116",
+            "subscriber HL in Dual LoopSub @124",
+            "Insert on Dual Log @129",
+        ]]
     );
 }

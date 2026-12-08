@@ -853,6 +853,7 @@ fn dual_role_events_and_real_cycle() {
         ("OnA", 5),
         ("OnArm", 0),
         ("OnArm", 0),
+        ("OnArmInner", 0),
         ("OnB", 1),
         ("OnB2", 1),
         ("OnGate", 1),

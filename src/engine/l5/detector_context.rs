@@ -1303,16 +1303,34 @@ impl<'v> DetectorContext<'v> {
         Some(self.arm_rows.row_for(id, site, row))
     }
 
-    /// ENG-494: whether any row of routine `id` declares an event
-    /// ([`ModelRoutine::declares_event`]). Two `#if` arms that subscribe alike share one id even when
-    /// only one of them is also an event, and `routine_by_id` holds the LAST row only.
+    /// ENG-494: the last row of routine `id` that declares an event ([`ModelRoutine::declares_event`]).
+    /// Two `#if` arms that subscribe alike share one id even when only one of them is also an event,
+    /// and `routine_by_id` holds the LAST row only.
+    #[must_use]
+    pub fn event_row(&self, id: &str) -> Option<&'v ModelRoutine> {
+        let row = *self.routine_by_id.get(id)?;
+        self.arm_rows
+            .rows_or(id, row)
+            .into_iter()
+            .rev()
+            .find(|r| r.declares_event())
+    }
+
+    /// ENG-494: whether any row of routine `id` declares an event ([`DetectorContext::event_row`]).
     #[must_use]
     pub fn id_declares_event(&self, id: &str) -> bool {
+        self.event_row(id).is_some()
+    }
+
+    /// ENG-494: whether some row of routine `id` is not an event, so it has a body whose calls run
+    /// (an event's body is empty by definition: alc refuses one, AL0286).
+    #[must_use]
+    pub fn id_has_non_event_row(&self, id: &str) -> bool {
         self.routine_by_id.get(id).is_some_and(|row| {
             self.arm_rows
                 .rows_or(id, row)
                 .iter()
-                .any(|r| r.declares_event())
+                .any(|r| !r.declares_event())
         })
     }
 

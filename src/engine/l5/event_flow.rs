@@ -861,6 +861,10 @@ pub fn collect_relay_subscribers(
                 // Follow call-graph edges from this subscriber to event-publisher callees.
                 if let Some(call_edges) = edges_by_from.get(sub) {
                     for edge in call_edges {
+                        // ENG-494: a relay's own dispatch edges are the hop above, one depth further.
+                        if edge.kind == "event-dispatch" {
+                            continue;
+                        }
                         let callee = &edge.to;
                         if !ix.events_by_publisher.contains_key(callee) {
                             continue;

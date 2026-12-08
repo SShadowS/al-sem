@@ -74,9 +74,12 @@ pub fn detect_d54(
                 let Some(target) = ctx.routine_by_id.get(e.to.as_str()) else {
                     continue;
                 };
-                if ctx.id_declares_event(&target.id) {
-                    reached.push(target); // do not traverse THROUGH a publisher
-                } else {
+                // Do not traverse THROUGH a publisher: its body is empty. ENG-494: an id whose `#if`
+                // arms are an event and a plain procedure is both reached and traversed.
+                if let Some(event) = ctx.event_row(&target.id) {
+                    reached.push(event);
+                }
+                if ctx.id_has_non_event_row(&target.id) {
                     queue.push_back(e.to.as_str());
                 }
             }
@@ -105,8 +108,17 @@ pub fn detect_d54(
                 .filter_map(|rid| {
                     if *rid == routine.id {
                         Some(routine)
+                    } else if *rid == publisher.id {
+                        // ENG-494: the arm that declares the event.
+                        Some(publisher)
                     } else {
-                        ctx.routine_by_id.get(rid).copied()
+                        // ENG-494: a hop runs a body, so the arm that is not an event.
+                        let row = ctx.routine_by_id.get(rid).copied()?;
+                        ctx.arm_rows
+                            .rows_or(rid, row)
+                            .into_iter()
+                            .rev()
+                            .find(|r| !r.declares_event())
                     }
                 })
                 .map(|r| EvidenceStep {
@@ -115,7 +127,7 @@ pub fn detect_d54(
                     callsite_id: None,
                     loop_id: None,
                     source_anchor: anchor_of(&r.source_anchor, r),
-                    note: if ctx.id_declares_event(&r.id) {
+                    note: if r.declares_event() {
                         format!("event publisher {}", r.name)
                     } else if has_attribute(&r.attributes_parsed, "TryFunction") {
                         format!("[TryFunction] {}", r.name)

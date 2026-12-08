@@ -143,6 +143,20 @@
       "publisherRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50012#f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2"
     },
     {
+      "id": "49449449-4494-4494-4494-494494494494:Codeunit:50012::OnArmInner::04cd6499dcdfb80af629cdf432fcfdd8290b5e3ed8d4c5dfca390819578f6af3",
+      "publisherObjectId": "49449449-4494-4494-4494-494494494494:Codeunit:50012",
+      "eventName": "OnArmInner",
+      "eventKind": "integration",
+      "signatureHash": "04cd6499dcdfb80af629cdf432fcfdd8290b5e3ed8d4c5dfca390819578f6af3",
+      "parameters": [],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "publisherRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50012#04cd6499dcdfb80af629cdf432fcfdd8290b5e3ed8d4c5dfca390819578f6af3"
+    },
+    {
       "id": "49449449-4494-4494-4494-494494494494:Codeunit:50013::OnArm::f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2",
       "publisherObjectId": "49449449-4494-4494-4494-494494494494:Codeunit:50013",
       "eventName": "OnArm",

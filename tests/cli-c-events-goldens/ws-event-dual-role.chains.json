@@ -14,8 +14,8 @@
     "mode": "crossApp"
   },
   "summary": {
-    "totalRoots": 10,
-    "rootsWithEvents": 10,
+    "totalRoots": 11,
+    "rootsWithEvents": 11,
     "maxChainDepth": 4,
     "cyclesDetected": 2,
     "depthTruncatedNodes": 0,
@@ -227,6 +227,18 @@
               ]
             }
           ]
+        }
+      ]
+    },
+    {
+      "kind": "root",
+      "routineId": "3fa09653aa8fd25c/b6aa64ba798482cfd1dd384582cac131d07fb6bd07ca902983d2f990d91b49f7",
+      "children": [
+        {
+          "kind": "event-dispatch",
+          "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50012/event/onarminner",
+          "eventName": "OnArmInner",
+          "children": []
         }
       ]
     },

@@ -591,11 +591,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   moves. The event inventory (`program::model::events`: `events fanout`/`chains` and every reader of the event
   graph, such as d7, d12, d43, d44, d45) and d2, d54 and d55 read it. d54 and d55 ask it of every `#if` arm of the
   callee (`DetectorContext::id_declares_event`): two arms that subscribe alike share one routine id even when only
-  one is also an event.
+  one is also an event. d54 reports the event arm (its evidence cites that declaration) and walks on through an arm
+  that is a plain procedure, whose body runs.
 - **A relay is followed**: such a procedure raises its event each time it runs as a subscriber, so its own
-  subscribers run too. d45's chain walk (`event_flow::collect_relay_subscribers`) now takes that hop, as
-  `events chains` already did, and d2 counts the relay's subscribers among the raised event's (a loop raising
-  `OnA`, whose subscriber `OnL` is an event with a writing subscriber, is a d2 finding).
+  subscribers run too. d45's chain walk (`event_flow::collect_relay_subscribers`) now takes that hop, one depth
+  further each time (a relay's dispatch edges are not calls), as `events chains` already did; d2 counts the relay's
+  subscribers among the raised event's (a loop raising `OnA`, whose subscriber `OnL` is an event with a writing
+  subscriber, is a d2 finding), and its evidence names each relay on the way.
 - Kept on `kind`, on purpose: d19 (such a routine is skipped either way: its signature is fixed by the event it
   subscribes to, and an event has no body); d59 (that signature is not its own to make non-var, and the event it
   subscribes to carries the finding when it is a workspace event; a relayed DEPENDENCY event's guard is reported by
@@ -631,7 +633,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     fixture (breaks: d2/d54/d55 back on kind remove their rows; d59 on `declares_event` adds `OnGateRelay`;
     `id_declares_event` on the last row only removes d54/d55 on `Dual ArmsEventFirst`; no relay hop in d2 removes
     d2 on `LoopA`), and `d45_counts_the_writer_behind_a_relay` pins `OnA`'s two writers (break: no own-event hop
-    in the d45 walk counts 1);
+    in the d45 walk counts 1); `d54_walks_through_a_plain_arm_and_cites_the_event_arm` (breaks: no walk through a
+    plain arm loses `OnArmInner`; the last row as the publisher cites the plain arm's line) and
+    `d2_evidence_names_the_relay` (break: no relay steps drops `OnL`);
+  - `event_flow::tests::collect_relay_subscribers_consecutive_relays_keep_their_depth` (break: a relay's dispatch
+    edges read as calls put the writer at depth 2, not 3);
   - `cli_c_events_differential::symbol_only_dependency_event_that_is_also_a_subscriber` (break: no publisher kind
     for a subscriber in `abi_ingest` leaves OnB2 with 0 subscribers, coverage partial);
   - `detector_context::tests_11b::event_param_temp_refuses_an_event_that_is_also_a_subscriber` (break:

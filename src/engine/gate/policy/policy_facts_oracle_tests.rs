@@ -126,7 +126,7 @@
 //!
 //! Re-recorded (2026-12-08, ENG-494: new fixture `r0-corpus/ws-event-dual-role`) with
 //! `REMINT_POLICY_FACTS_ORACLE=1`: only its two cases were added (single and cross: routines
-//! 22, `direct` 23, `inherited` 56, `any` 79); every other case is identical.
+//! 23, `direct` 24, `inherited` 62, `any` 86); every other case is identical.
 
 use super::*;
 use crate::engine::gate::policy::policy_loader::{LoadResult, load_policy_from_string};

@@ -779,6 +779,62 @@ fn collect_relay_subscribers_records_min_depth() {
     assert_eq!(result.get("RelaySub1"), Some(&1), "RelaySub1 at depth 1");
 }
 
+/// ENG-494: consecutive relays. B and C are each a subscriber that is also an event: A --EA--> B,
+/// B raises EB each time it runs --EB--> C, C raises EC --EC--> W. The combined graph carries each
+/// publisher's dispatch edges in `edges_by_from`; they are not calls, so C lands one hop below B and
+/// W one below C.
+#[test]
+fn collect_relay_subscribers_consecutive_relays_keep_their_depth() {
+    let g = EventGraph {
+        events: vec![
+            ev("EA", Some("A"), "OnA", "integration"),
+            ev("EB", Some("B"), "OnB", "integration"),
+            ev("EC", Some("C"), "OnC", "integration"),
+        ],
+        edges: vec![
+            edge("EA", "B", "resolved"),
+            edge("EB", "C", "resolved"),
+            edge("EC", "W", "resolved"),
+        ],
+    };
+    let rs = vec![
+        routine("A", "event-publisher"),
+        routine("B", "event-subscriber"),
+        routine("C", "event-subscriber"),
+        routine("W", "event-subscriber"),
+    ];
+    let ix = build_event_flow_indexes(&g, &rs, &no_deps());
+    let mut edges: HashMap<String, Vec<CombinedEdge>> = HashMap::new();
+    for (from, to, event) in [("A", "B", "EA"), ("B", "C", "EB"), ("C", "W", "EC")] {
+        edges
+            .entry(from.to_string())
+            .or_default()
+            .push(CombinedEdge {
+                kind: "event-dispatch".to_string(),
+                event_id: Some(event.to_string()),
+                ..call_edge(from, to)
+            });
+    }
+
+    let result = collect_relay_subscribers("A", &ix, &edges, &RelayWalkOptions::default());
+    let got: Vec<(&str, usize)> = result.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    assert_eq!(got, [("B", 1), ("C", 2), ("W", 3)]);
+
+    let capped = collect_relay_subscribers(
+        "A",
+        &ix,
+        &edges,
+        &RelayWalkOptions {
+            max_depth: 2,
+            max_nodes: 256,
+        },
+    );
+    assert!(
+        !capped.contains_key("W"),
+        "W is three hops down: {capped:?}"
+    );
+}
+
 #[test]
 fn compute_chain_report_primary_scope_filters() {
     // P primary, dep1 a dependency publisher with a dep-only subtree. scope=Primary

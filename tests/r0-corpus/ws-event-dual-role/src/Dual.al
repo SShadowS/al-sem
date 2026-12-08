@@ -168,11 +168,18 @@ codeunit 50012 "Dual ArmsEventFirst"
     begin
     end;
 #else
+    // This arm is a plain subscriber with a body: d54 walks on through it to OnArmInner.
     [EventSubscriber(ObjectType::Codeunit, Codeunit::"Dual Pub", 'OnA', '', false, false)]
     local procedure OnArm()
     begin
+        OnArmInner();
     end;
 #endif
+
+    [IntegrationEvent(false, false)]
+    local procedure OnArmInner()
+    begin
+    end;
 }
 
 // The same with the arms the other way round: the event arm is the last row.
