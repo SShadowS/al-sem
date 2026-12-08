@@ -972,8 +972,8 @@ fn callee_loads_by_var_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) 
     };
     cs.argument_bindings.iter().enumerate().any(|(i, b)| {
         binding_source(cs, i).as_deref() == Some(var_lc)
-            && takes_by_var(callee, b)
-            // Any parameter, a `var RecordRef` included (ENG-179 (r1)), as the summary maps it.
+            && shares_argument(callee, b)
+            // Any parameter, a RecordRef included (ENG-179 (r1), ENG-243), as the summary maps it.
             && callee.variables.own().iter().any(|p| {
                 p.is_parameter
                     && p.parameter_index == Some(b.parameter_index)
@@ -1038,17 +1038,20 @@ fn binding_source(cs: &PCallSite, i: usize) -> Option<String> {
     .then(|| t.fold_identifier())
 }
 
-/// Whether the resolved `callee` takes argument `i` by `var` (its declaration says so). The
-/// call-graph's upgraded bindings say it for record arguments only (a RecordRef argument stays
+/// Whether the resolved `callee`'s parameter for this argument works on the caller's own record:
+/// a `var` parameter (its declaration says so), or a `RecordRef` taken by value, which AL does not
+/// copy (ENG-243: measured on BC 28.4, a by-value RecordRef loaded in the callee is loaded in the
+/// caller, while a by-value `Record` is a copy; `tests/bc-probes/eng187-record-state` P15). The
+/// call-graph's upgraded bindings say `var` for record arguments only (a RecordRef argument stays
 /// "non-record-arg"); the callee's parameter list says it for every argument (ENG-179 (r1)).
-fn takes_by_var(
+fn shares_argument(
     callee: &ModelRoutine,
     b: &crate::program::body::features::PCallArgumentBinding,
 ) -> bool {
     callee
         .parameters
         .get(b.parameter_index as usize)
-        .is_some_and(|p| p.is_var)
+        .is_some_and(|p| p.is_var || p.type_text.trim().eq_fold_identifier("recordref"))
 }
 
 /// The (routine id, record variable) pairs each routine loads, built once per run: seeded by
@@ -1163,10 +1166,10 @@ fn load_summary(
                     let Some(source) = binding_source(cs, i) else {
                         continue;
                     };
-                    if !takes_by_var(c, b) || !held(&source) {
+                    if !shares_argument(c, b) || !held(&source) {
                         continue;
                     }
-                    // Any parameter, a `var RecordRef` included (ENG-179 (r1): a CDO procedure
+                    // Any parameter, a RecordRef included (by value too: ENG-243) (ENG-179 (r1): a CDO procedure
                     // taking `var RecordRef` loads through it): the variable list holds every
                     // parameter, the record rows only the record ones.
                     if let Some(p) =

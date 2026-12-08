@@ -23,7 +23,7 @@ use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::may_load::op_never_runs;
 use crate::engine::l5::detectors::{
     anchor_of, before_anchor, binding_source, call_site_loads, callee_loads_param,
-    receiver_name_lc, takes_by_var,
+    receiver_name_lc, shares_argument,
 };
 use crate::engine::l5::finding::EvidenceStep;
 use crate::program::body::features::{PAnchor, PCallSite, PCallee};
@@ -150,12 +150,17 @@ impl RecordPersists {
                     // sol r1 (4): one record handed to two `var` parameters is one record under two names; the
                     // callee may load it through one and write it through the other, which the per-parameter
                     // summary cannot see. Such a source is handed nothing. Fable r3 (P2-B): the receiver of a
-                    // table procedure is a name too (`LoadAndSave(Rec)` loads `O`, writes `Rec`).
+                    // table procedure is a name too (`LoadAndSave(Rec)` loads `O`, writes `Rec`). ENG-243: a
+                    // by-value RecordRef shares its record too, so it is one of these names.
                     let by_var: Vec<Option<String>> = cs
                         .argument_bindings
                         .iter()
                         .enumerate()
-                        .map(|(i, b)| takes_by_var(c, b).then(|| binding_source(cs, i)).flatten())
+                        .map(|(i, b)| {
+                            shares_argument(c, b)
+                                .then(|| binding_source(cs, i))
+                                .flatten()
+                        })
                         .collect();
                     // A table procedure run on a record: `V.Proc()`, or a bare `Proc()` on the caller's own `Rec`.
                     let run_on = on.clone().filter(|_| receiver_name_lc(c).is_some());

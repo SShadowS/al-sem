@@ -2485,6 +2485,23 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   jobs ran in instructions x0.70 of master's (measured on the earlier head 54b8368f8 against 449ebcbd0,
   two readings each side, within 0.03 %), with the same peak memory.
 
+### Fixed (ENG-243: d11 and d21 read a by-value RecordRef as the caller's own record)
+
+- AL does not copy a RecordRef. A user procedure that takes one by value works on the caller's record, so a
+  procedure that loads it loads the caller's. A by-value `Record` is a copy. Both were measured on BC 28.4
+  (`tests/bc-probes/eng187-record-state`, P15a-c).
+- d11 (Modify without Get) and d21 (read without load) used to count only a `var` parameter as a load of the
+  caller's record (`takes_by_var`). The path walk already said "may load" for a RecordRef argument, so the two
+  halves of the shared answer disagreed and `Load(RR); RR.Modify();` stayed a false d11.
+- The rule is now `detectors::shares_argument`: a `var` parameter, or a RecordRef parameter taken by value.
+  The source-order rule and the per-run summary (`param_loads`) both read it, so a load two by-value hops deep
+  counts too. ENG-499's `validate_writes` reads the same rule for its writes. No `Validate` finding can reach a
+  RecordRef that way today, because d11 judges `Validate` on a `Record` only.
+- `gap_eng187_pin_today`'s `ByValueRecordRef` row (design row ENG-243, step 4a's cell) loses its d11 marker:
+  an intended removal of a false d11.
+- Tests: `tests/cli/cli_eng243_byvalue_recordref.rs` (d11 rows only: d21 judges `TestField` and `CalcFields`,
+  which the rows do not use on a RecordRef). Its doc comment lists the discrimination proofs.
+
 ### Fixed (ENG-508: d11 and d21 read a bare table-procedure call as a call on the routine's own `Rec`)
 
 - In a table routine, a bare call to a table procedure (`LoadMe();`) runs on the routine's own `Rec`, just as
