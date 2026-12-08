@@ -1071,8 +1071,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a bare call inside `with` (ENG-508).
 - New module: `src/engine/l5/detectors/validate_writes.rs`. It works out "may this routine persist this record
   variable" for every routine at once, the way `record_loaded::param_loads` does for loads.
-- Measured with `cdo-before-after` from 371418897 to 65657306e: 0 findings added or removed on CDO (2138 primary,
-  31216 all) and on DO (2187 primary, 31189 all). No detector moved, and the call graph did not change.
+- Measured with `cdo-before-after` from 14a94db41 to b1da9b139 (the reviewed head): 0 findings added or removed
+  on CDO (2138 primary, 31216 all) and on DO (2187 primary, 31189 all). No detector moved, the call graph did
+  not change, and `analyze` took as long as before (CDO 11.4 -> 11.3 s primary).
 - Neither workspace has this pattern, and ENG-185's triage of its 45 unloaded `Validate`s on CDO agrees. So the
   tests in `tests/cli/cli_eng499_validate_writes.rs` are the only proof that the rule fires. They cover the
   single-app shapes and a dependency table shipped with source (cross-app). The test's doc comments list each
