@@ -306,6 +306,33 @@ pub fn record_builtin_access(method_lc: &str) -> Option<DbAccess> {
     })
 }
 
+/// ENG-464 (sol review15): whether a call of `Record` / `RecordRef` builtin `method_lc` with
+/// `args` (as written) may open a write transaction that neither [`record_builtin_access`]'s
+/// class nor a record operation or lock fact stands for: by its arguments, the class says a
+/// read or no access. Measured on BC 28.4 (`tests/bc-probes/eng232-p1`, RESULTS.tsv):
+/// `FindSet(true)` opens one even on an empty table (Wtx02; a checked run after it fails,
+/// Run03); `ReadIsolation` `UpdLock` / `RepeatableRead` open one with no read (Wtx12, Wtx19;
+/// Run14, Run15), while `ReadCommitted` / `ReadUncommitted` reads open none (Wtx13, Wtx14).
+/// `Consistent(false)` makes a checked run after it fail (ENG-480). An argument that is no such
+/// literal may be either. `LockTable` is [`DbAccess::Lock`], a fact of its own; a plain read
+/// opens none (Wtx01).
+pub fn record_call_may_open_unmodelled_write_txn(method_lc: &str, args: &[String]) -> bool {
+    let arg = |i: usize| args.get(i).map(|a| a.trim().to_ascii_lowercase());
+    match method_lc {
+        // `FindSet([ForUpdate [, UpdateKey]])`: no argument is `false`.
+        "findset" => arg(0).is_some_and(|a| a != "false"),
+        // `ReadIsolation([Level])`: no argument only reads the level.
+        "readisolation" => arg(0).is_some_and(|a| {
+            !matches!(
+                a.strip_prefix("isolationlevel::").unwrap_or(&a),
+                "readcommitted" | "readuncommitted"
+            )
+        }),
+        "consistent" => arg(0).is_none_or(|a| a != "true"),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::receiver_key_text;

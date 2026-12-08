@@ -422,9 +422,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no class. The class is set on the call site by `program_calls`
   (`PCallSite::unmodelled_write_txn`) and read by the shared classification
   (`unknown_code_sites`), so d50 and the trap search agree; it replaces the Record-only guard
-  of review9. `FindSet(true)` (a record operation) and `ReadIsolation :=` (an assignment) are
-  no builtin call, which master did not flag in dependency code either (ENG-61 models them).
-  Workspace code reads builtins as master did.
+  of review9. Workspace code reads builtins as master did.
+- **A dependency `Record` call that takes locks by its arguments stays unknown code** (sol
+  review15: `GetRow().FindSet(true)` on a returned record read as a plain read, so d50 was clean
+  where master warned). `record_ops::record_call_may_open_unmodelled_write_txn` is the one rule,
+  read through `builtin_may_open_unmodelled_write_txn`: `FindSet` whose update argument is not a
+  literal `false` (Wtx02, Run03), `ReadIsolation` with a level other than a literal
+  `ReadCommitted` / `ReadUncommitted` (Wtx12-14, Wtx19, Run14-15), and `Consistent` other than
+  a literal `true` (ENG-480). On a call's result and on a variable alike, when the call is a
+  call site. `GetRow().LockTable()` is a modelled lock (a record operation minted on the
+  call's result): d50 named it, and the trap search now reads it as well (it read only `lock`
+  operation sites, which a call's result has none of). The direct forms that are no call site
+  (`R.FindSet(true)`, `R.ReadIsolation := ...`) and every workspace form are silent here and on
+  master alike: ENG-61's.
 - **The trap search reads an operation minted on a call site at that call site** (a write on a
   call's result, ENG-479's `GetRow().AddLink(..)`, and a Media import): before, such a write
   never sat before the run in the routine's own walk, so `prove throws-error` gave

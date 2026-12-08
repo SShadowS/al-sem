@@ -656,12 +656,18 @@ pub fn builtin_write_txn_class(b: &BuiltinId) -> Option<WriteTxnClass> {
     }
 }
 
-/// ENG-464: whether a call of builtin `b` may open a write transaction no fact
-/// stands for (class [`WriteTxnClass::Unmodelled`], or no class). In dependency
-/// code such a call stays unknown code, as master read every dependency call
+/// ENG-464: whether a call of builtin `b` with `args` (as written) may open a write
+/// transaction no fact stands for: class [`WriteTxnClass::Unmodelled`], no class, or a
+/// `Record` / `RecordRef` call whose arguments take locks
+/// ([`crate::record_ops::record_call_may_open_unmodelled_write_txn`], sol review15). In
+/// dependency code such a call stays unknown code, as master read every dependency call
 /// (`pending_writes::unknown_code_sites`); workspace code reads it as master did.
-pub fn builtin_may_open_unmodelled_write_txn(b: &BuiltinId) -> bool {
+pub fn builtin_may_open_unmodelled_write_txn(b: &BuiltinId, args: &[String]) -> bool {
     builtin_write_txn_class(b).is_none_or(|c| c == WriteTxnClass::Unmodelled)
+        || b.0.split_once("::").is_some_and(|(kind, m)| {
+            matches!(kind, "Record" | "RecordRef")
+                && crate::record_ops::record_call_may_open_unmodelled_write_txn(m, args)
+        })
 }
 
 /// The bare-callable kinds [`builtin_write_txn_class`] looks a global name up in.

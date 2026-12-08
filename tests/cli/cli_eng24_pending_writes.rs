@@ -933,6 +933,65 @@ codeunit 70980 "E464 Dep"
         if R.FindFirst() then;
     end;
 
+    // sol review15: record calls on a call's result (no record operation of their own).
+    procedure GetRow(): Record "E464 DepLog"
+    var
+        R: Record "E464 DepLog";
+    begin
+        exit(R);
+    end;
+
+    procedure TakeLocks()
+    begin
+        if GetRow().FindSet(true) then;
+    end;
+
+    procedure TakeLocksVar(ForUpdate: Boolean)
+    begin
+        if GetRow().FindSet(ForUpdate) then;
+    end;
+
+    procedure ResultLockTable()
+    begin
+        GetRow().LockTable();
+    end;
+
+    procedure ResultReads()
+    begin
+        if GetRow().FindSet(false) then;
+        if GetRow().FindSet() then;
+        if GetRow().FindFirst() then;
+    end;
+
+    procedure DirectFindSetTrue()
+    var
+        R: Record "E464 DepLog";
+    begin
+        if R.FindSet(true) then;
+    end;
+
+    procedure UpdLockIsolation()
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.ReadIsolation(IsolationLevel::UpdLock);
+    end;
+
+    procedure CommittedIsolation()
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.ReadIsolation(IsolationLevel::ReadCommitted);
+        if R.FindFirst() then;
+    end;
+
+    procedure NotConsistent()
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.Consistent(false);
+    end;
+
     procedure MediaSetInsert()
     var
         R: Record "E464 DepPics";
@@ -1251,6 +1310,93 @@ codeunit 50981 "E464 Ops"
         if Codeunit.Run(Codeunit::"E464 Worker") then;
     end;
 
+    // sol review15: dependency record calls on a call's result, then a checked run.
+    procedure ViaDepTakeLocks()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.TakeLocks();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepTakeLocksVar()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.TakeLocksVar(false);
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepResultLockTable()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.ResultLockTable();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepResultReads()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.ResultReads();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepDirectFindSetTrue()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.DirectFindSetTrue();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepUpdLock()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.UpdLockIsolation();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepCommitted()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.CommittedIsolation();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepNotConsistent()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.NotConsistent();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // The workspace forms (ENG-61's: master is silent for both).
+    procedure WsDirectFindSetTrue()
+    var
+        R: Record "E464 Log2";
+    begin
+        if R.FindSet(true) then;
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WsResultFindSetTrue()
+    begin
+        if WsGetRow().FindSet(true) then;
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    local procedure WsGetRow(): Record "E464 Log2"
+    var
+        R: Record "E464 Log2";
+    begin
+        exit(R);
+    end;
+
     procedure ViaDepMediaSetInsert()
     var
         D: Codeunit "E464 Dep";
@@ -1405,7 +1551,7 @@ fn e464_workspace() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
     let symbols = format!(
-        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}},{{"Name":"CopyRowFields","Parameters":[]}},{{"Name":"PureWork","Parameters":[]}},{{"Name":"TranslateCaption","Parameters":[],"ReturnTypeDefinition":{{"Name":"Text"}}}},{{"Name":"AskFirst","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"SendRequest","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}},{{"Name":"CopyRowFields","Parameters":[]}},{{"Name":"PureWork","Parameters":[]}},{{"Name":"TranslateCaption","Parameters":[],"ReturnTypeDefinition":{{"Name":"Text"}}}},{{"Name":"AskFirst","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"SendRequest","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"TakeLocks","Parameters":[]}},{{"Name":"TakeLocksVar","Parameters":[{{"Name":"ForUpdate","TypeDefinition":{{"Name":"Boolean"}}}}]}},{{"Name":"ResultLockTable","Parameters":[]}},{{"Name":"ResultReads","Parameters":[]}},{{"Name":"DirectFindSetTrue","Parameters":[]}},{{"Name":"UpdLockIsolation","Parameters":[]}},{{"Name":"CommittedIsolation","Parameters":[]}},{{"Name":"NotConsistent","Parameters":[]}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
@@ -1711,4 +1857,52 @@ fn a_workspace_wrapper_over_a_dropped_edge_keeps_its_pending_write() {
     let d =
         cause(&fs, "ViaWsWrapper").unwrap_or_else(|| panic!("ViaWsWrapper: no finding in {fs:?}"));
     assert!(d.contains("unknown code behind WrapHelper"), "{d}");
+}
+
+/// ENG-464 (sol review15): a dependency `Record` call that opens a write transaction by its
+/// arguments, on a call's result or a record variable (measured on BC 28.4,
+/// `tests/bc-probes/eng232-p1`: `FindSet(true)` Wtx02 / Run03; `ReadIsolation(UpdLock)` Wtx12 /
+/// Run14; `Consistent(false)` ENG-480), stays unknown code, as master read every dependency call
+/// site: `record_ops::record_call_may_open_unmodelled_write_txn`. `GetRow().FindSet(true)`,
+/// `GetRow().FindSet(ForUpdate)` (no literal), `R.ReadIsolation(IsolationLevel::UpdLock)` and
+/// `R.Consistent(false)`: this change before the fix said nothing (each a `Record` builtin
+/// read as a read or no access). `GetRow().LockTable()` is a modelled lock (a record operation
+/// minted on the call's result): d50 named it, and the trap search now reads it too (it had
+/// no operation site). Clean: `FindSet(false)`, `FindSet()`, `FindFirst` on a call's result,
+/// `ReadIsolation(ReadCommitted)` then a read. Direct `R.FindSet(true)` (a record operation, no
+/// call site) and both workspace forms are silent here and on master: ENG-61's.
+/// Breaks: `record_call_may_open_unmodelled_write_txn` returns false -> `ViaDepTakeLocks` has
+/// no finding; drop the trap search's `LockTable` record-operation seeds ->
+/// `ViaDepResultLockTable`'s trap row fails.
+#[test]
+fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    assert_unknown_behind(&fs, "ViaDepTakeLocks", "TakeLocks");
+    assert_unknown_behind(&fs, "ViaDepTakeLocksVar", "TakeLocksVar");
+    assert_unknown_behind(&fs, "ViaDepUpdLock", "UpdLockIsolation");
+    assert_unknown_behind(&fs, "ViaDepNotConsistent", "NotConsistent");
+    let d = cause(&fs, "ViaDepResultLockTable").unwrap_or_else(|| panic!("{fs:?}"));
+    assert!(d.contains("(a LockTable)"), "{d}");
+    for r in [
+        "ViaDepTakeLocks",
+        "ViaDepTakeLocksVar",
+        "ViaDepUpdLock",
+        "ViaDepNotConsistent",
+        "ViaDepResultLockTable",
+    ] {
+        assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    }
+    for r in ["ViaDepResultReads", "ViaDepCommitted"] {
+        assert!(cause(&fs, r).is_none(), "{r}: {fs:?}");
+        assert!(!e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    }
+    // ENG-61's: silent here and on master.
+    for r in [
+        "ViaDepDirectFindSetTrue",
+        "WsDirectFindSetTrue",
+        "WsResultFindSetTrue",
+    ] {
+        assert!(cause(&fs, r).is_none(), "{r}: {fs:?}");
+    }
 }

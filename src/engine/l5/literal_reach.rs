@@ -3921,6 +3921,16 @@ impl<'a> LiteralReach<'a> {
                         write_sites.insert(op.id.as_str());
                         seeds.insert(id);
                     }
+                    // ENG-464 (sol review15): a `LockTable` minted on a call's result
+                    // (`GetRow().LockTable()`) has no operation site; its call site's.
+                    for op in row.record_operations.iter().filter(|o| o.op == "LockTable") {
+                        if let Some(site) =
+                            crate::program::model::workspace::field_ref_op_call_site(&op.id)
+                        {
+                            write_sites.insert(site);
+                            seeds.insert(id);
+                        }
+                    }
                     // ENG-464 (sol review10): an IsolatedStorage write too
                     // (`cone_derived::store_op_may_leave_write_pending`, measured).
                     for c in row.call_sites.iter().filter(|c| {
