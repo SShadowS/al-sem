@@ -1053,17 +1053,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - d11 keeps its usual exemptions for these findings (a parameter, a platform-loaded record, a load that reaches
   the call, a record the caller owns).
 - These cases count as no write, so they give no finding:
-  - a write after the routine reloaded that record (`if Rec.Find() then Rec.Modify()`);
+  - a write after the routine may have put that record in another state, by source order: a load (`if
+    Rec.Find() then Rec.Modify()`), `TransferFields` or `Copy`, a call that may load it (a bare table
+    procedure on `Rec` included), or a whole-record assignment;
+  - a write that never runs (after `Error` or `exit`);
   - a by-value argument;
-  - an unresolved call.
+  - a call that is not `Resolved`.
+- A `FieldRef.Validate` is not judged: its operation is named after the FieldRef, not after a record.
+- The title is "Validate writes a record never loaded", and the fix text names validating.
+- The witness is chosen in the model's own order, so the evidence path is the same on every run. The model's
+  `#if` arms are each read.
+- Not followed yet, carded:
+  - a write by a subscriber of an event that the OnValidate raises (ENG-507);
+  - calls inside dependency code, which have no call edges in the detectors' model, so a dependency
+    OnValidate is seen through its own operations only (ENG-184 (b));
+  - a bare call inside `with` (ENG-508).
 - New module: `src/engine/l5/detectors/validate_writes.rs`. It works out "may this routine persist this record
   variable" for every routine at once, the way `record_loaded::param_loads` does for loads.
 - Measured with `cdo-before-after` from 371418897 to 65657306e: 0 findings added or removed on CDO (2138 primary,
   31216 all) and on DO (2187 primary, 31189 all). No detector moved, and the call graph did not change.
 - Neither workspace has this pattern, and ENG-185's triage of its 45 unloaded `Validate`s on CDO agrees. So the
   tests in `tests/cli/cli_eng499_validate_writes.rs` are the only proof that the rule fires. They cover the
-  single-app shapes and a dependency table shipped with source (cross-app); each guard has a discrimination
-  proof.
+  single-app shapes and a dependency table shipped with source (cross-app). The test's doc comments list each
+  discrimination proof.
+  - d11's exemptions are pinned by d11's own `Modify` tests: the same `no_load_needed`, and no separate proof
+    here.
+  - The `Resolved` filter and the body checks have no proof of their own.
 - No fingerprint changed. The new findings get new ids (`d11/<routine>/<Validate op>`).
 
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)

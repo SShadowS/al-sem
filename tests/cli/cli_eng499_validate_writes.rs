@@ -69,6 +69,52 @@ const SOURCE: &str = r#"table 50990 "V Entry"
                     Rec.Modify();
             end;
         }
+        field(10; Inserts; Integer)
+        {
+            trigger OnValidate()
+            begin
+                Insert();
+            end;
+        }
+        field(11; BySubBefore; Integer) { }
+        field(12; ReloadsByCall; Integer)
+        {
+            trigger OnValidate()
+            begin
+                ReloadMe();
+                Modify();
+            end;
+        }
+        field(13; ReloadsByCopy; Integer)
+        {
+            trigger OnValidate()
+            var
+                O: Record "V Entry";
+            begin
+                O.Get(1);
+                Rec := O;
+                Modify();
+            end;
+        }
+        field(14; DeadWrite; Integer)
+        {
+            trigger OnValidate()
+            begin
+                Error('stop');
+                Modify();
+            end;
+        }
+        field(15; TwoWitnesses; Integer)
+        {
+            trigger OnValidate()
+            var
+                H: Codeunit "V Helper";
+            begin
+                H.Save(Rec);
+                Modify();
+            end;
+        }
+        field(16; ExtValidated; Integer) { }
     }
     keys { key(PK; K) { } }
 
@@ -76,6 +122,25 @@ const SOURCE: &str = r#"table 50990 "V Entry"
     begin
         Rec.Modify();
     end;
+
+    procedure ReloadMe()
+    begin
+        Rec.Get(Rec.K);
+    end;
+}
+
+tableextension 50993 "V Entry Ext" extends "V Entry"
+{
+    fields
+    {
+        modify(ExtValidated)
+        {
+            trigger OnAfterValidate()
+            begin
+                Rec.Modify();
+            end;
+        }
+    }
 }
 
 codeunit 50991 "V Helper"
@@ -92,6 +157,12 @@ codeunit 50991 "V Helper"
 
     [EventSubscriber(ObjectType::Table, Database::"V Entry", 'OnAfterValidateEvent', 'BySubscriber', false, false)]
     local procedure OnBySubscriber(var Rec: Record "V Entry"; var xRec: Record "V Entry"; CurrFieldNo: Integer)
+    begin
+        Rec.Modify();
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"V Entry", 'OnBeforeValidateEvent', 'BySubBefore', false, false)]
+    local procedure OnBySubBefore(var Rec: Record "V Entry"; var xRec: Record "V Entry"; CurrFieldNo: Integer)
     begin
         Rec.Modify();
     end;
@@ -171,6 +242,75 @@ codeunit 50992 "V Mgt"
         A.Validate(Reloads, 5);
     end;
 
+    // Reported: Insert is a write too.
+    procedure InsertWrite()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(Inserts, 5);
+    end;
+
+    // Reported: an OnBeforeValidateEvent subscriber modifies its var Rec.
+    procedure BeforeSubscriberWrite()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(BySubBefore, 5);
+    end;
+
+    // Reported: a table extension's OnAfterValidate of the field modifies Rec.
+    procedure ExtTriggerWrite()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(ExtValidated, 5);
+    end;
+
+    // Reported, with one evidence path every run: the helper's write and the trigger's own both qualify.
+    procedure TwoWitnessWrite()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(TwoWitnesses, 5);
+    end;
+
+    // Silent: the OnValidate reloads Rec through a table procedure before its Modify.
+    procedure ReloadByCallField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(ReloadsByCall, 5);
+    end;
+
+    // Silent: the OnValidate copies a loaded record into Rec before its Modify.
+    procedure ReloadByCopyField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(ReloadsByCopy, 5);
+    end;
+
+    // Silent: the OnValidate's Modify never runs (after Error).
+    procedure DeadWriteField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(DeadWrite, 5);
+    end;
+
+    // Silent: a FieldRef.Validate on a loaded record; the op is named after the FieldRef, not a record.
+    procedure FieldRefLoaded()
+    var
+        A: Record "V Entry";
+        RecRef: RecordRef;
+        FldRef: FieldRef;
+    begin
+        A.Get(1);
+        RecRef.GetTable(A);
+        FldRef := RecRef.Field(2);
+        FldRef.Validate(5);
+    end;
+
     // Silent: a parameter (the caller owns the load), as for Modify.
     procedure ParamRecord(var A: Record "V Entry")
     begin
@@ -242,7 +382,7 @@ fn reported(dir: &Path) -> BTreeSet<String> {
     reported_with(dir, &["--single-app"])
 }
 
-fn reported_with(dir: &Path, extra: &[&str]) -> BTreeSet<String> {
+fn d11_findings(dir: &Path, extra: &[&str]) -> Vec<serde_json::Value> {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(["analyze", "ws", "--format", "json"])
         .args(extra)
@@ -257,6 +397,27 @@ fn reported_with(dir: &Path, extra: &[&str]) -> BTreeSet<String> {
         .unwrap()
         .iter()
         .filter(|f| f["detector"] == "d11-modify-without-get")
+        .cloned()
+        .collect()
+}
+
+/// The evidence notes of the d11 finding in `routine`.
+fn evidence_notes(dir: &Path, routine: &str) -> Vec<String> {
+    let f = d11_findings(dir, &["--single-app", "--with-evidence"])
+        .into_iter()
+        .find(|f| f["primaryLocation"]["routineName"] == routine)
+        .unwrap_or_else(|| panic!("no d11 finding in {routine}"));
+    f["evidencePath"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["note"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn reported_with(dir: &Path, extra: &[&str]) -> BTreeSet<String> {
+    d11_findings(dir, extra)
+        .iter()
         .map(|f| {
             f["primaryLocation"]["routineName"]
                 .as_str()
@@ -270,7 +431,11 @@ fn reported_with(dir: &Path, extra: &[&str]) -> BTreeSet<String> {
 /// `AssignsOnlyField`, `OtherRecordField` and `ByValueField`; a by-value argument followed as by `var` reports
 /// `ByValueField`; the reload guard off reports `ReloadedField`; a bare call not run on the caller's `Rec` drops
 /// `TableProcWrite`; a validate-event subscriber's `var Rec` not read drops `SubscriberWrite`. Each restored,
-/// passes.
+/// passes. Fable r1 round (2026-12-08), all restored and green: the `FieldRef.Validate` skip off reports
+/// `FieldRefLoaded`; `bare_call_loads_rec` off reports `ReloadByCallField` (found by this row: `call_site_loads`
+/// reads member calls only, ENG-508); the whole-record assignment clause off reports `ReloadByCopyField`;
+/// `op_never_runs` off reports `DeadWriteField`; the routines walked in `routine_by_id`'s hash order cites the
+/// trigger's own `Modify` instead of the helper's in 3 runs of 3 (`TwoWitnessWrite`'s evidence).
 #[test]
 fn a_validate_whose_validation_writes_an_unloaded_record_is_reported() {
     let t = tempfile::tempdir().unwrap();
@@ -284,15 +449,30 @@ fn a_validate_whose_validation_writes_an_unloaded_record_is_reported() {
     std::fs::write(ws.join("src/a.al"), SOURCE).unwrap();
     let got = reported(t.path());
     let want: BTreeSet<String> = [
+        "BeforeSubscriberWrite",
         "DirectWrite",
+        "ExtTriggerWrite",
         "HelperWrite",
+        "InsertWrite",
         "SubscriberWrite",
         "TableProcWrite",
+        "TwoWitnessWrite",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
     assert_eq!(got, want);
+    // Fable r1: the witness was picked in hash-map order; every run must cite the same write.
+    for _ in 0..5 {
+        assert_eq!(
+            evidence_notes(t.path(), "TwoWitnessWrite"),
+            [
+                "Validate on A with no prior Get/Find in this routine runs code that writes the record",
+                "hands the record to Save, which may write it",
+                "Modify writes R",
+            ]
+        );
+    }
 }
 
 /// The validated table is a dependency's, shipped with source: in the default (cross-app) mode its OnValidate is

@@ -8,19 +8,24 @@
 //! `persistsCurrent`: `Modify`, `Insert`, `Rename`) for every (routine, variable) pair at once: the direct
 //! persists, propagated backwards over a resolved by-`var` binding and a resolved table procedure called on
 //! a record, bare or as `V.Proc()`. A worklist, so cycle-safe with no depth bound, as
-//! `record_loaded::param_loads`. A "may" fact: branching is ignored. Every uncertainty (no body, an
-//! incomplete parse, an unresolved callee, a by-value argument) proves nothing, so no finding.
+//! `record_loaded::param_loads`. A "may" fact: branching is ignored, except that an operation no path reaches
+//! (`may_load::op_never_runs`) writes nothing. Every uncertainty (no body, an incomplete parse, a callee not
+//! `Resolved`, a by-value argument) proves nothing, so no finding. Not followed (cards): a write by a subscriber
+//! of an event the OnValidate raises; a call inside dependency code, which has no call edges in the detectors'
+//! model, so a dependency OnValidate is seen through its own operations only.
 
 use std::collections::HashMap;
 
 use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l5::detector_context::DetectorContext;
+use crate::engine::l5::detectors::may_load::op_never_runs;
 use crate::engine::l5::detectors::{
-    anchor_of, before_anchor, binding_source, receiver_name_lc, receiver_procedure, takes_by_var,
+    anchor_of, before_anchor, binding_source, call_site_loads, callee_loads_param,
+    receiver_name_lc, receiver_procedure, takes_by_var,
 };
 use crate::engine::l5::finding::EvidenceStep;
-use crate::program::body::features::{PAnchor, PCallee};
+use crate::program::body::features::{PAnchor, PCallSite, PCallee};
 use crate::program::model::calls::CallEdge;
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{Model, ModelRoutine};
@@ -47,16 +52,19 @@ pub(super) struct RecordPersists {
 }
 
 impl RecordPersists {
-    pub(super) fn build(ctx: &DetectorContext) -> Self {
+    /// Every row of the model in its own order (Fable r1: a hash map's order picked the witness, so the evidence
+    /// path changed from run to run), each `#if` arm included (its row owns its operations and sites).
+    pub(super) fn build(model: &Model, ctx: &DetectorContext) -> Self {
         let usable = |r: &ModelRoutine| r.body_available && !r.parse_incomplete;
         let mut queue: Vec<(Key, Witness)> = Vec::new();
         // callee pair → the caller pairs (with the call site) that hand it their record.
         let mut callers: HashMap<Key, Vec<(Key, String)>> = HashMap::new();
-        for r in ctx.routine_by_id.values().filter(|r| usable(r)) {
+        for r in model.workspace.routines.iter().filter(|r| usable(r)) {
             for op in &r.record_operations {
                 let var = op.record_variable_name.fold_identifier();
                 if crate::engine::record_state::l4_role(&op.op) == "persistsCurrent"
-                    && !reloaded_before(r, &var, &op.source_anchor)
+                    && !reloaded_before(ctx, r, &var, &op.source_anchor)
+                    && !op_never_runs(r, ctx, op)
                 {
                     queue.push((
                         (r.id.clone(), var),
@@ -76,8 +84,13 @@ impl RecordPersists {
                     PCallee::Bare { .. } => receiver_name_lc(r),
                     _ => None,
                 };
-                if let Some(on) = on
-                    && !reloaded_before(r, &on, &cs.source_anchor)
+                let resolved = ctx
+                    .resolved_call_edge_by_callsite
+                    .get(&cs.id)
+                    .is_some_and(|e| e.resolution == Resolution::Resolved);
+                if resolved
+                    && let Some(on) = on
+                    && !reloaded_before(ctx, r, &on, &cs.source_anchor)
                     && let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
                     && let Some(n) = receiver_name_lc(c)
                 {
@@ -103,7 +116,7 @@ impl RecordPersists {
                     if !takes_by_var(c, b) {
                         continue;
                     }
-                    if reloaded_before(r, &source, &cs.source_anchor) {
+                    if reloaded_before(ctx, r, &source, &cs.source_anchor) {
                         continue;
                     }
                     if let Some(p) =
@@ -188,15 +201,47 @@ impl RecordPersists {
     }
 }
 
-/// Whether `routine` loads record `var_lc` (lowercased) before `at` (a `record_state` text load, by source
-/// order): a write after it saves the row read from the database, not the record the routine was handed
-/// (`if Rec.Find() then Rec.Modify()` in an OnValidate).
-fn reloaded_before(routine: &ModelRoutine, var_lc: &str, at: &PAnchor) -> bool {
+/// Whether `routine` may put record `var_lc` (lowercased) in another state before `at`, by source order: a
+/// `record_state` text load, `TransferFields` or `Copy` on it, a call that may load it (`call_site_loads`: a
+/// loading platform method, a helper that loads its `var` parameter, a table procedure that loads its `Rec`), or
+/// a whole-record assignment to it. A write after that saves another state than the record the routine was
+/// handed (`if Rec.Find() then Rec.Modify()` in an OnValidate), so it proves nothing. Source order, not paths
+/// (Fable r1): `if C then Rec.Find(); Rec.Modify()` counts as reloaded too, the silent direction.
+fn reloaded_before(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    var_lc: &str,
+    at: &PAnchor,
+) -> bool {
     routine.record_operations.iter().any(|o| {
-        crate::engine::record_state::text_loads(&o.op)
+        (crate::engine::record_state::text_loads(&o.op)
+            || o.op == "TransferFields"
+            || o.op == "Copy")
             && o.record_variable_name.eq_fold_identifier(var_lc)
             && before_anchor(&o.source_anchor, at)
-    })
+    }) || routine.call_sites.iter().any(|cs| {
+        before_anchor(&cs.source_anchor, at)
+            && (call_site_loads(ctx, cs, var_lc) || bare_call_loads_rec(ctx, routine, cs, var_lc))
+    }) || routine
+        .var_assignments
+        .iter()
+        .any(|a| a.lhs_name.eq_fold_identifier(var_lc) && before_anchor(&a.source_anchor, at))
+}
+
+/// A bare call in a table routine to a table procedure, which runs on the caller's own `Rec` (`var_lc` names
+/// it), whose body loads its `Rec`: `ReloadMe(); Modify();` in an OnValidate. `call_site_loads` reads member
+/// calls only.
+fn bare_call_loads_rec(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    var_lc: &str,
+) -> bool {
+    matches!(cs.callee, PCallee::Bare { .. })
+        && receiver_name_lc(routine).as_deref() == Some(var_lc)
+        && receiver_procedure(ctx, cs)
+            .and_then(|c| receiver_name_lc(c).map(|n| (c, n)))
+            .is_some_and(|(c, n)| callee_loads_param(ctx, c, &n))
 }
 
 /// The routes a record operation runs (its trigger and table-event edges), by operation id, for the

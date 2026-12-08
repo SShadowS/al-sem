@@ -67,7 +67,9 @@ pub fn detect_d11(
             // field's OnValidate (or a validate-event subscriber) may write the record; decided below,
             // once every candidate is known.
             if op.op == "Validate" {
-                if no_load_needed(routine, ctx, op).is_none() {
+                // Fable r1: a `FieldRef.Validate` is named after the FieldRef, not a record: its record's load
+                // is not this variable's to judge.
+                if !op.receiver_is_record_ref && no_load_needed(routine, ctx, op).is_none() {
                     validates.push((routine, op));
                 }
                 continue;
@@ -111,7 +113,7 @@ pub fn detect_d11(
                 "{} calls {} on {} but never loaded it — the record's state may be stale or partial.",
                 routine.name, op.op, op.record_variable_name
             );
-            findings.push(finding(routine, op, path, root_cause, fp_index));
+            findings.push(finding(routine, op, path, root_cause, MODIFY, fp_index));
         }
     }
 
@@ -119,7 +121,7 @@ pub fn detect_d11(
     let wanted: HashSet<&str> = validates.iter().map(|(_, op)| op.id.as_str()).collect();
     let routes = routes_by_op(resolved, &wanted);
     if !routes.is_empty() {
-        let persists = RecordPersists::build(ctx);
+        let persists = RecordPersists::build(resolved, ctx);
         for (routine, op) in validates {
             let Some(r) = routes.get(op.id.as_str()) else {
                 continue;
@@ -141,7 +143,7 @@ pub fn detect_d11(
                  record — the row is saved from a partial or default record.",
                 routine.name, op.record_variable_name
             );
-            findings.push(finding(routine, op, path, root_cause, fp_index));
+            findings.push(finding(routine, op, path, root_cause, VALIDATE, fp_index));
         }
     }
 
@@ -173,11 +175,31 @@ fn first_step(routine: &ModelRoutine, op: &ModelRecordOperation, note: String) -
     }
 }
 
+/// A finding's title and fix text, by the operation it is reported on.
+struct Wording {
+    title: &'static str,
+    fix: &'static str,
+}
+
+const MODIFY: Wording = Wording {
+    title: "Modify without Get",
+    fix: "Load the record with Get / FindFirst before mutating, or pass it in \
+          as a var parameter from a caller that loaded it.",
+};
+
+/// ENG-499 (Fable r1: the `Modify` wording on a `Validate` site misled).
+const VALIDATE: Wording = Wording {
+    title: "Validate writes a record never loaded",
+    fix: "Load the record with Get / FindFirst before validating, or pass it in \
+          as a var parameter from a caller that loaded it.",
+};
+
 fn finding(
     routine: &ModelRoutine,
     op: &ModelRecordOperation,
     path: Vec<EvidenceStep>,
     root_cause: String,
+    wording: Wording,
     fp_index: &FingerprintIndex,
 ) -> Finding {
     let id = format!("d11/{}/{}", routine.id, op.id);
@@ -187,7 +209,7 @@ fn finding(
         root_cause_key: id.clone(),
         id,
         detector: DETECTOR.to_string(),
-        title: "Modify without Get".into(),
+        title: wording.title.into(),
         root_cause,
         severity: "medium".to_string(),
         confidence,
@@ -197,9 +219,7 @@ fn finding(
         affected_objects: id_list(vec![routine.object_id.clone()]),
         affected_tables: id_list(affected_tables),
         fix_options: vec![FixOption {
-            description: "Load the record with Get / FindFirst before mutating, or pass it in \
-                 as a var parameter from a caller that loaded it."
-                .into(),
+            description: wording.fix.into(),
             safety: "high".into(),
         }],
         provenance: vec![Evidence {
