@@ -2077,7 +2077,7 @@ fn script_fixtures(t: &std::path::Path) {
         &format!("{}bash x\0y\n", "echo hi\n".repeat(600)),
         false,
     );
-    write("cd.sh", "cd d2\n", false);
+    write("cd.sh", &format!("cd {td}/d2\n"), false);
     // Review r2, the union rule: a build here, harmless in safe/ (and build/run.py
     // a build, ./run.py harmless), so a reading of only one folder fails a row.
     write("risky.sh", "cargo build\n", false);
@@ -2174,7 +2174,9 @@ fn script_fixtures(t: &std::path::Path) {
     );
     write(
         "chdir.py",
-        "import os, subprocess, sys\nos.chdir(\"build\")\nsubprocess.run([sys.executable, \"run.py\"])\n",
+        &format!(
+            "import os, subprocess, sys\nos.chdir(\"{td}/build\")\nsubprocess.run([sys.executable, \"run.py\"])\n"
+        ),
         false,
     );
     write(
@@ -2189,7 +2191,9 @@ fn script_fixtures(t: &std::path::Path) {
     );
     write(
         "shcwd.py",
-        "import subprocess\nsubprocess.run(\"python3 run.py\", shell=True, cwd=\"build\")\n",
+        &format!(
+            "import subprocess\nsubprocess.run(\"python3 run.py\", shell=True, cwd=\"{td}/build\")\n"
+        ),
         false,
     );
     write(
@@ -2217,14 +2221,18 @@ fn script_fixtures(t: &std::path::Path) {
     );
     write(
         "n1.js",
-        "const {spawn} = require(\"child_process\");\nspawn(\"python3\", [\"run.py\"], {cwd: \"build\"});\n",
+        &format!(
+            "const {{spawn}} = require(\"child_process\");\nspawn(\"python3\", [\"run.py\"], {{cwd: \"{td}/build\"}});\n"
+        ),
         false,
     );
     // Review r4: a driver of a relative script; a sourced file's value and `cd`;
     // two PATH folders holding one name; code whose folder, program or helper
     // parameter the guard cannot read as a literal.
     write("drv2.sh", "bash run.sh\n", false);
-    write("setd.sh", "D=d2\n", false);
+    // Absolute folders (TLS-270: a relative one is unknown from the folders it
+    // does not exist from).
+    write("setd.sh", &format!("D={td}/d2\n"), false);
     write("srcdrv.sh", "source cd.sh\nbash run.sh\n", false);
     write("psafe/pdrv", "#!/bin/bash\necho hi\n", true);
     write("pbuild/pdrv", "#!/bin/bash\ncargo build\n", true);
@@ -2322,6 +2330,14 @@ fn script_fixtures(t: &std::path::Path) {
     write("d2/w.sh", "cargo build\n", false);
     // TLS-262: a folder literally named `$HOME` (`S='$HOME'; PATH="${S:-x}:$PATH"`).
     write("$HOME/slotprobe262", "#!/bin/bash\ncargo build\n", true);
+    // TLS-270: folders a line nests into. n1/x.sh builds, x.sh is harmless (what
+    // `../x.sh` from n1 reads; from n1/n1 it is n1/x.sh); fa/, fb/ and ga/gb/
+    // exist, fa/fb/ and gb/ do not.
+    write("n1/x.sh", "cargo build\n", false);
+    write("x.sh", "echo hi\n", false);
+    for d in ["fa", "fb", "ga/gb"] {
+        std::fs::create_dir_all(t.join(d)).unwrap();
+    }
     // Harmless where a rule is what makes the row unknown (the proof can fail).
     write("run.sh", "echo hi\n", false);
     write("new.sh", "echo hi\n", false);
@@ -2385,23 +2401,28 @@ fn cdo_slot_guard_reads_scripts() {
         ("bash loop1", Nothing),
         ("bash c2.sh", Nothing),
         ("bash c1.sh", Unknown),
-        // The same file in two folders: read in each (the memo keys on cwd).
-        ("cd d1 && bash run.sh", Nothing),
-        ("cd d2 && bash run.sh", Build),
-        ("cd d1 && bash run.sh && cd ../d2 && bash run.sh", Build),
+        // The same file in two folders: read in each (the memo keys on cwd). The
+        // folders are absolute here and below: a relative `cd` is unknown from the
+        // folders it does not exist from (TLS-270, the rows by mkdir newd).
+        ("cd @T@/fx/d1 && bash run.sh", Nothing),
+        ("cd @T@/fx/d2 && bash run.sh", Build),
+        (
+            "cd @T@/fx/d1 && bash run.sh && cd @T@/fx/d2 && bash run.sh",
+            Build,
+        ),
         // A `cd` that may fail (`;`): both folders are read (review r2, the union).
-        ("cd d1; bash run.sh", Nothing),
-        ("cd d2; bash run.sh", Build),
+        ("cd @T@/fx/d1; bash run.sh", Nothing),
+        ("cd @T@/fx/d2; bash run.sh", Build),
         // Review r3: a literal folder change anywhere on the line (a subshell, a
         // group, a substitution, after the script, pushd, env -C, an eval) adds
         // its folder; every relative script is read from every folder.
-        ("(cd d1; bash run.sh)", Nothing),
-        ("(cd d2; bash run.sh)", Build),
-        ("{ cd d2; }; bash run.sh", Build),
-        ("echo $(cd d2); bash run.sh", Build),
-        ("bash run.sh; cd d2", Build),
-        ("pushd d2; bash run.sh", Build),
-        ("env -C d2 bash run.sh", Build),
+        ("(cd @T@/fx/d1; bash run.sh)", Nothing),
+        ("(cd @T@/fx/d2; bash run.sh)", Build),
+        ("{ cd @T@/fx/d2; }; bash run.sh", Build),
+        ("echo $(cd @T@/fx/d2); bash run.sh", Build),
+        ("bash run.sh; cd @T@/fx/d2", Build),
+        ("pushd @T@/fx/d2; bash run.sh", Build),
+        ("env -C @T@/fx/d2 bash run.sh", Build),
         // One the guard cannot read: a relative script unknown.
         ("cd \"$X\"; bash run.sh", Unknown),
         ("popd; bash run.sh", Unknown),
@@ -2456,11 +2477,11 @@ fn cdo_slot_guard_reads_scripts() {
         ),
         ("PATH=@T@/fx/pbin:$PATH drv", Nothing),
         // A `cd` that may not run: both folders, to the line's end (sol r1, r2).
-        ("false && cd d2 && bash run.sh; bash run.sh", Build),
-        ("cd d1 && bash run.sh; bash w.sh", Nothing),
+        ("false && cd @T@/fx/d2 && bash run.sh; bash run.sh", Build),
+        ("cd @T@/fx/d1 && bash run.sh; bash w.sh", Nothing),
         // A `cd` in an eval (joins the line's folders: r3) or a sourced file (Fable
         // r1; r4: the sourced text is read into the line, so its folder joins).
-        ("eval 'cd d2'; bash run.sh", Build),
+        ("eval 'cd @T@/fx/d2'; bash run.sh", Build),
         ("source cd.sh; bash run.sh", Build),
         // A write inside `bash -c` earlier on the line (Fable r1).
         ("bash -c 'echo cargo build > new.sh'; bash new.sh", Unknown),
@@ -2493,13 +2514,13 @@ fn cdo_slot_guard_reads_scripts() {
         ("bash nul.sh", Unknown),
         // Review r2, the union rule: every reading the shell may take is read.
         // A `cd` that may not run, or may fail.
-        ("false && cd safe && : || bash risky.sh", Build),
-        ("true || cd safe && bash risky.sh", Build),
+        ("false && cd @T@/fx/safe && : || bash risky.sh", Build),
+        ("true || cd @T@/fx/safe && bash risky.sh", Build),
         // Line-wide (r3): the start folder is read too, even after `cd && `.
-        ("cd safe && bash risky.sh", Build),
-        ("cd safe; bash risky.sh", Build),
-        ("cd safe && true; bash risky.sh", Build),
-        ("cd d1 && cd ../d2 && bash run.sh", Build),
+        ("cd @T@/fx/safe && bash risky.sh", Build),
+        ("cd @T@/fx/safe; bash risky.sh", Build),
+        ("cd @T@/fx/safe && true; bash risky.sh", Build),
+        ("cd @T@/fx/d1 && cd @T@/fx/d2 && bash run.sh", Build),
         // A heredoc write that may be skipped: the old file and the body.
         (
             "false && cat > risky.sh <<'EOF'\necho ok\nEOF\nbash risky.sh",
@@ -2532,12 +2553,12 @@ fn cdo_slot_guard_reads_scripts() {
         ),
         // A process call's literal cwd= and the current folder.
         (
-            "python3 -c 'import subprocess,sys; subprocess.run([sys.executable, \"run.py\"], cwd=\"build\")'",
+            "python3 -c 'import subprocess,sys; subprocess.run([sys.executable, \"run.py\"], cwd=\"@T@/fx/build\")'",
             Build,
         ),
         // BASH_ENV from the folder of the part that starts the shell.
         (
-            "PATH=@T@/fx/pbin:$PATH BASH_ENV=./build-env drv; cd safe && true",
+            "PATH=@T@/fx/pbin:$PATH BASH_ENV=./build-env drv; cd @T@/fx/safe && true",
             Build,
         ),
         // An assignment that may not run: D unset in the hook's environment is
@@ -2545,15 +2566,15 @@ fn cdo_slot_guard_reads_scripts() {
         // only safe/risky.sh is read.
         ("false && D=@T@/fx/safe; bash $D/risky.sh", Nothing),
         // A command substitution is read from every folder (Fable r2, r3).
-        ("cd d2 && echo \"$(bash run.sh)\"", Build),
-        ("cd d2 && out=`bash run.sh`", Build),
+        ("cd @T@/fx/d2 && echo \"$(bash run.sh)\"", Build),
+        ("cd @T@/fx/d2 && out=`bash run.sh`", Build),
         // Each by occurrence: two equal ones are two (sol r3).
         (
-            "echo \"$(python3 run.py)\"; cd build && echo \"$(python3 run.py)\"",
+            "echo \"$(python3 run.py)\"; cd @T@/fx/build && echo \"$(python3 run.py)\"",
             Build,
         ),
         // An absolute script runs from every folder of the line (sol r3).
-        ("cd build; bash @T@/fx/drv-run.sh", Build),
+        ("cd @T@/fx/build; bash @T@/fx/drv-run.sh", Build),
         ("bash @T@/fx/drv-run.sh", Nothing),
         // Code (review r2): import aliases; docstrings and comments are no calls;
         // a list the code changes is unread; a call the guard cannot read counts
@@ -2611,12 +2632,30 @@ fn cdo_slot_guard_reads_scripts() {
         // read through it (P3).
         ("cd \"$X\"; bash @T@/fx/drv2.sh", Unknown),
         ("cd \"$(pwd)/d2\" && bash @T@/fx/drv2.sh", Unknown),
-        ("X=d2; cd \"$X\"; bash @T@/fx/drv2.sh", Build),
-        ("X=d1; cd $X && bash run.sh", Nothing),
+        ("X=@T@/fx/d2; cd \"$X\"; bash @T@/fx/drv2.sh", Build),
+        ("X=@T@/fx/d1; cd $X && bash run.sh", Nothing),
         // A `cd` into a folder that does not exist (yet): unknown. A KNOWN FALSE
         // REFUSAL when the line makes it, carded TLS-271 (as are a `for` head read
         // as writes and a sourced `cd "$(dirname "${BASH_SOURCE[0]}")"`).
         ("mkdir -p newd && cd newd && bash run.sh", Unknown),
+        // TLS-270: a relative `cd` must lead to an existing folder from EVERY folder
+        // of the line, not just one: the line may make the one it reaches (here each
+        // builds, master allowed each under a timing). The task's repro (`../x.sh`
+        // from n1/n1 is n1/x.sh), Fable's TLS-262 r1 P1-1, and a `cd b` that runs from
+        // the start folder while only ga/gb exists (gb/x.sh is n1/x.sh's copy).
+        ("mkdir -p n1/n1 && cd n1 && cd n1 && bash ../x.sh", Unknown),
+        (
+            "mkdir -p fa/fb; echo cargo build > fa/fb/run.sh; cd fa; cd fb; bash run.sh",
+            Unknown,
+        ),
+        ("cp -r n1 gb; (cd ga); cd gb; bash x.sh", Unknown),
+        // KNOWN FALSE REFUSALS, carded (TLS-270): the folders have no order, so a
+        // `cd` may run twice (d1/d1) or without the one before it (./gb).
+        ("cd d1 && bash run.sh", Unknown),
+        ("cd ga && cd gb && bash run.sh", Unknown),
+        // Absolute folders and `..` keep today's verdict.
+        ("cd @T@/fx/ga && cd @T@/fx/ga/gb && bash run.sh", Nothing),
+        ("cd @T@/fx/d1 && cd .. && bash run.sh", Nothing),
         // A `for` head's words are maybe-writes: a body that writes `$s` in a form
         // the guard cannot read (sed's `w`) is caught by them (TLS-262 review r1).
         ("for s in run.sh new.sh; do bash $s; done", Unknown),
@@ -2717,7 +2756,10 @@ fn cdo_slot_guard_reads_scripts() {
         // A sourced file's values reach every command and folder of the text
         // that sources it (sol P1-2).
         ("source ./ws.env; alsem analyze \"$WS\"", Cdo),
-        ("D=safe; source setd.sh; cd \"$D\"; bash run.sh", Build),
+        (
+            "D=@T@/fx/safe; source setd.sh; cd \"$D\"; bash run.sh",
+            Build,
+        ),
         // `env VAR=...` gives a value (sol P1-3).
         ("env PATH=@T@/fx/pbuild:$PATH pdrv", Build),
         // `cp`/`mv` write the source's text into the destination file, a

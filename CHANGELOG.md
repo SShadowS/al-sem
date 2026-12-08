@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-270: the CDO slot guard no longer misses a folder a nested `cd` reaches)
+
+- `scripts/claude-hooks/cdo-slot-guard` kept a relative `cd` target when it led to an existing folder
+  from at least one folder of the line. So `mkdir -p d1/d1 && cd d1 && cd d1 && bash ../../x.sh` never
+  listed `d1/d1`, read `../../x.sh` from the wrong folders, and let the `x.sh` that runs (it may build)
+  through under a timing. The same hole let `mkdir -p a/b; echo cargo build > a/b/run.sh; cd a; cd b;
+  bash run.sh` (Fable, TLS-262 review r1) and `cp -r n1 b; (cd a); cd b; bash x.sh` (only `a/b`
+  existing) through. Now a relative target must be an existing folder from EVERY folder of the set, or
+  the line's folders are unknown: a relative script is refused under a timing and under another
+  session's untimed hold. This only tightens the rule. Absolute folders and `..` are not affected.
+- The cost: the guard keeps no order between `cd`s, so `cd d1 && bash run.sh` (no `d1/d1`) and
+  `cd a && cd b && bash run.sh` (no `./b`) are refused too. These are known false refusals, carded.
+  The tools lane's 5,528 real commands: newly refused 0, no longer refused 0.
+
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
 - `scripts/claude-hooks/cdo-slot-guard` now matches a write through `${N:-w}` or `${N-w}` (w plain text) by
