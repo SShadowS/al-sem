@@ -1,4 +1,4 @@
-dependencies: System (missing), System Application (missing)
+dependencies: System (missing)
 Policy check — default
 
 Rule summaries:

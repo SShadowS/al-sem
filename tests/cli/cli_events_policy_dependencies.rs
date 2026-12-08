@@ -504,23 +504,19 @@ fn strip_dependencies(text: &str) -> String {
     format!("{}{}", &text[..line_start], &text[line_end..])
 }
 
-/// Does this fixture's `app.json` declare `platform` (an implicit System +
-/// System Application dependency)?
+/// Does this fixture's `app.json` declare `platform` (an implicit System
+/// dependency; ENG-241: System Application comes with `application`, not `platform`)?
 fn declares_platform(ws: &Path) -> bool {
     let text = std::fs::read_to_string(ws.join("app.json")).unwrap_or_default();
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
     v.get("platform").is_some_and(|p| !p.is_null())
 }
 
-/// The cross-app statement's expected `apps`, as `(name, source)`: the two
-/// implicit platform dependencies, both missing (no fixture has a package),
-/// in `loaded_apps`' name order; or none.
+/// The cross-app statement's expected `apps`, as `(name, source)`: the
+/// implicit platform dependency, missing (no fixture has a package); or none.
 fn expected_cross_apps(ws: &Path) -> Vec<(String, String)> {
     if declares_platform(ws) {
-        vec![
-            ("System".to_string(), "missing".to_string()),
-            ("System Application".to_string(), "missing".to_string()),
-        ]
+        vec![("System".to_string(), "missing".to_string())]
     } else {
         Vec::new()
     }
@@ -626,7 +622,7 @@ fn contract_runs() -> Vec<(Vec<String>, std::path::PathBuf, &'static [&'static s
 /// workspaces has a package), cross-app vs `--single-app`: exit codes equal,
 /// stderr (analyzer diagnostics) equal, the dependencies statement right PER
 /// MODE (single-app `{singleApp, []}` and no human line; cross-app `crossApp`
-/// with exactly the missing System / System Application rows when `app.json`
+/// with exactly the missing System row when `app.json`
 /// declares `platform`, else none, and the human first line present iff `apps`
 /// is non-empty), and everything else byte-equal (JSON minus `dependencies`,
 /// human minus that first line, SARIF whole).
@@ -672,7 +668,7 @@ fn without_dependencies_events_and_policy_cross_app_equal_single_app() {
                         assert!(!cross.starts_with("dependencies:"), "{what}: {cross}");
                         cross.as_str()
                     } else {
-                        let line = "dependencies: System (missing), System Application (missing)\n";
+                        let line = "dependencies: System (missing)\n";
                         assert!(cross.starts_with(line), "{what}: {cross}");
                         &cross[line.len()..]
                     };
