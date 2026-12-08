@@ -27,6 +27,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lone `..`. These are known false refusals, carded. The tools lane's 5,528 real commands: newly
   refused 0, no longer refused 0.
 
+### Fixed (TLS-269: the gate stamp names only a tree the tests saw, and a failed run beside it in the checkout removes it)
+
+- `ci-steps` wrote the gate stamp (with it the pre-commit hook skips its golden run on that
+  exact tree) when the tree read the same at the run's start and end. Two holes were left
+  (TLS-261 review, sol): a tree changed before the `test` step and changed back before the run
+  ended was stamped, though the tests ran on the changed tree; and in one checkout, a run that
+  failed on a tree could leave the stamp another run beside it had just written.
+- Design decision (note `docs/superpowers/notes/2026-12-08-tls269-gate-stamp.md`): a run claim
+  beside the stamp, `<stamp path>.run`, holding `<run id> <tree>`. `task`, `all` and `test`
+  alone write it at their start; a later run in the same checkout replaces it. The `test` step
+  reads the tree before and after its tests and removes the claim when either reading is not the
+  claimed tree. A judging run that does not pass (failed, stopped, VOID, or a verdict it could
+  not write) removes, from its EXIT trap, the stamp and the claim that name its tree. The stamp
+  is written only by the run whose claim is still in place at its end. A missing claim only
+  costs a stamp, never adds one; a single passing run still stamps. Review r1 (Fable, B1): a
+  failing run's claim removal could fall between a passing run's claim check and its stamp
+  write. Now the passing run reads its claim again after the write and takes the stamp back
+  when the claim is gone, and the failing run drops the claim first, then the stamp, so
+  whichever comes second removes the stamp (no lock).
+- `scripts/git-hooks/pre-commit` trusts only a non-empty stamp (`-s`): ci-steps can now empty
+  a stamp, and an empty stamp must not match a `git write-tree` that failed and printed nothing
+  (review r1, M1). The hook runs from the main checkout's copy, so this takes effect only once
+  it lands there.
+- `task-affected` now drops the stamp only after a failed step: a pass, or a refusal at its
+  start, judged nothing new and keeps a valid stamp (the next commit's hook no longer runs the
+  goldens, with cargo, for nothing).
+- A stamp that cannot be removed (a read-only folder) is emptied instead, so it names no tree,
+  and the run goes on.
+- Wording: a run ended by a signal exits with the signal's code (143 for a TERM; bash re-raises
+  it), not 1. Corrected in `ci-steps` and in the TLS-261 entry.
+- `scripts/prune-worktrees`: the TASK_TOKEN comment no longer says Unicode folding finds MORE
+  tokens (the `(?<![a-z])` lookbehind folds too); a token found only ever makes the branch
+  unclear (TLS-268 review).
+- Tests: `gate_scripts::ci_steps_all_runs_and_judges_the_gate_env_check` (an edit made at
+  clippy and undone in the tests, and one made in the tests and undone at perf-bounds: PASS, no
+  stamp; no edit: stamped) and `gate_scripts::ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass`
+  (two runs in one checkout, in both orders; the read-only folder; a passing or refused
+  `task-affected` keeps the stamp; a run that ends with status 0 and no verdict exits 1 with the
+  "end with no verdict" line, item 8; review r1: a failing run ending between a pass's claim
+  check and its write, a failing run held between its two drops while a pass runs whole, and
+  three runs where a third run's claim names the same tree). No test row for the hook's `-s`
+  (it needs a `write-tree` that fails). Discrimination proofs P1-P11:
+  `/work/.al-sem/tools-notes/tls269/proofs.md`.
+- Still open (from TLS-261's last review): an immutable stamp still stops the run and stays
+  (the hook would have to check it); an all-green run whose verdict cannot be written exits 0
+  with no verdict line (item 4); a TERM during `finish`, after PASS was printed, leaves PASS last
+  with a non-zero exit (item 5); a run of `task`, `all` or `test` refused at its start still
+  drops its tree's stamp (kept: the drop before anything can refuse is what covers a run killed
+  with no trap); `tree-stamp` runs before the admission, beside a timing it would wait for
+  (item 9); a TERM sent to the top process alone leaves the running step alive (item 10); and an
+  edit made and undone between the test step's own two readings is not seen. From review r1: a
+  failing run drops the stamp and claim of the tree it STARTED on, so a run whose tree moved to
+  T and then failed on T leaves T's stamp (M2, as before TLS-269); and `task-affected` stopped
+  by a signal during a failing step keeps the stamp, since its failed step is recorded only
+  after the step returns (M3, the price of item 7), as does a failing run killed with SIGKILL
+  after a peer stamped.
+
 ### Fixed (TLS-268: prune-worktrees keeps a branch with a non-ASCII digit after its task id; a guard test row checks brace expansion)
 
 - `scripts/prune-worktrees` again keeps a worktree whose branch has a digit of another script right after
@@ -119,7 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ci-steps: FAILED (stopped during '<step>', exit <n>)` (or `stopped before its first step`).
   A run ended by a signal (its trap sees status 0; naming the signal would need a TERM trap,
   which bash runs only after the running step ends) says `ci-steps: FAILED (stopped during
-  '<step>': a signal, or an end with no verdict)` and exits 1, so the line and the exit code
+  '<step>': a signal, or an end with no verdict)` and exits non-zero (the signal's code, 143 for
+  a TERM: bash re-raises it; TLS-269 corrected "exits 1"), so the line and the exit code
   never disagree. The verdict or VOID line is the run's only verdict line: inside `all` the
   `perf-bounds` step no longer prints its own VOID line (the parent says it), and `all`'s cleanup
   runs before the stopped line. When a step's process outlives a killed run, its output can
