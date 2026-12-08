@@ -522,6 +522,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   would tell a keyed `Get` apart), a `DeleteAll` on it, a subscriber whose cone also inserts
   into Tenant Media the ordinary way, and two subscribers that insert and modify one ordinary
   table (`cli_eng24_pending_writes::d44_leaves_out_a_media_imports_fresh_key_insert`).
+  One witness choice: where a cone reaches both a Media import and an ordinary Tenant Media
+  insert, the ordinary insert is the witness (policy evidence, explain `via`, query
+  `literalRoute`), the one master showed, since master had no Media import operation.
 - **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after 575bde136 -> d013f0d68`, release-fast,
   `--scope all` and `--scope primary`; to confirm on the final head):
   - Unknown call-graph edges: 0 -> 0.
@@ -532,16 +535,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Fingerprints, release note: d43 +12 at `--scope all`, all on Tenant Media (2000000184) from
     the Media import write: callers that guard a Media import on `IsHandled` with a subscriber
     that sets it and does not import. Real by d43's contract; new fingerprints, none removed.
-  - d44: +3 before the fix above (2 at `--scope primary`): two write/write findings, on the
-    subscribers of `OnRegisterManualSetup` (6) and `OnRegisterAssistedSetup` (4) that all
-    import media, and one read-after-write on `OnBeforePostSalesDoc`. Expected after it: +1.
-    The two import-only groups go; `OnBeforePostSalesDoc` stays as a release note: Base App's
+  - d44, release note: +1 at `--scope primary`, on `OnBeforePostSalesDoc`. Base App's
     `Sales Alloc. Acc. Mgt.`.`HandlePostDocument` imports media, and CDO's `CDO
-    Subscribers`.`OnBeforeSalesPost` reaches a Tenant Media read. The only Tenant Media record
-    in CDO's own source is `CDO Table Field Array Mgt.`.`GetBlobOrMedia`: a keyed
-    `TenantMedia.Get(<media id from a field>)` and `CalcFields(Content)` (its `Tenant Media
-    Set` lookup is a `SetRange` + `FindFirst` on another table). Read by hand, not traced, so
-    the read d44 pairs may also sit in dependency code.
+    Subscribers`.`OnBeforeSalesPost` reaches a Tenant Media read. CDO's own read of it
+    (`CDO Table Field Array Mgt.`.`GetBlobOrMedia`) is a keyed `Get` plus `CalcFields`, which
+    d44 cannot yet tell from a scan (ENG-496). The two write/write findings the Media import
+    first added, on the subscribers of `OnRegisterManualSetup` (6) and
+    `OnRegisterAssistedSetup` (4) that all import media, are gone by the fresh-key skip.
 
 ### Fixed (ENG-479: the Record and RecordRef builtins that write were not seen as writes)
 
