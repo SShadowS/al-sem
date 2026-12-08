@@ -672,8 +672,10 @@ with the neighbouring line that must stay refused (`cdo_slot_guard_reads_scripts
    it is read at; the read memo now keys on that path, so two links of one file each
    get their own folder). Bash sets BASH_SOURCE and ignores an inherited or assigned
    one; sh and zsh have none (an empty value: `cd .`, in the set already) but take
-   one from the environment, so a BASH_SOURCE any text of the chain or the
-   environment gives leaves the `cd` unknown.
+   one from the environment. Bash never exports it (checked: `export BASH_SOURCE=x`
+   and a prefix assignment reach no child; `env BASH_SOURCE=x` does), so a
+   BASH_SOURCE any text of the chain gives leaves the `cd` unknown; the hook's own
+   environment is not read (scripts/gate-env would count it as a gate input).
 
 Regression (the tools lane's 5,528 real commands, master 45f8ab048 against the
 branch, in-process, states H and T): newly refused 0; no longer refused 21 (21 under

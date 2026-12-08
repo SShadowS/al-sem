@@ -26,8 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **`for s in a.sh b.sh; do bash $s; done`**: the words of a `for`, `select` or `case` head were read as
     writes of those files. A head writes nothing; a write in the loop body still counts.
   - **A file's `cd "$(dirname "${BASH_SOURCE[0]}")"`** (common in sourced libraries): the guard now goes
-    to that file's own folder. When the line or the environment gives BASH_SOURCE a value (sh takes it from
-    the environment), the folder is still unknown.
+    to that file's own folder. When the line gives BASH_SOURCE a value (`env BASH_SOURCE=x sh f`: sh takes it
+    from the environment), the folder is still unknown.
 - Measured on the tools lane's 5,528 real commands against master's guard: no command is newly refused. 21
   are no longer refused (21 under another session's hold, 2 of them under a timing too). Each one `cd`s into
   a lane worktree that has since been removed (`/work/alsem-wt/lane-tools-92` and three others), so the
