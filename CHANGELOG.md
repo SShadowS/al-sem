@@ -808,10 +808,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an unreadable subscriber, an unknown record table. So a finding read `likely` while a callee it can reach,
   off the reported path, held such a hole. Now it reads `possible`.
 - Only confidence moves: `level`, `cappedBy` and the evidence notes. The level moves from `likely` to
-  `possible`, with one exception: a path whose only uncertainty was a resolved, closed interface or dynamic
-  call (the solver added `opaque-callee` for every such edge) can now read `likely`. A closed dispatch whose
-  every target is resolved is no hole, so the coverage record holds no reason for it. The probe's CDO run
-  showed no level going up. The solver's `fixpoint-capped` (a parameter-roles fixpoint that did not
+  `possible`, with one exception: a path whose only uncertainty was a resolved, closed interface call (the
+  solver added `opaque-callee` for every such edge) can now read `likely`. A closed dispatch whose every
+  target is resolved is no hole, so the coverage record holds no reason for it. (A dynamic call is never
+  closed: it has no target.) The solver's `fixpoint-capped` (a parameter-roles fixpoint that did not
   converge) is no coverage reason either; it is added to the read per root, so it still caps. A note
   now names a reason at the root (`interface-open-world at <loop routine>`), one per reason, instead of one
   per uncertain site on the path; d1 builds each loop routine's notes once and shares them across its

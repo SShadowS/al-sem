@@ -359,8 +359,14 @@ mod tests {
             ("external-target", vec!["opaque-callee"]),
             ("binding-undecided", vec!["unresolved-call"]),
             ("ambiguous-overload", vec!["unresolved-call"]),
+            ("member-not-found", vec!["unresolved-call"]),
+            ("unresolved-call", vec!["unresolved-call"]),
+            ("record-table-unresolved", vec!["dynamic-dispatch"]),
+            ("unreadable-event-subscriber", vec!["dynamic-dispatch"]),
             ("parse-incomplete", vec!["parse-incomplete"]),
             ("coverage-partial", vec![]),
+            ("coverage-unknown", vec![]),
+            ("fixpoint-capped", vec![]),
         ] {
             let c = to_confidence(&[UncertaintyLite::new(reason, "r")], "likely");
             assert_eq!(c.level, "possible", "{reason}");
