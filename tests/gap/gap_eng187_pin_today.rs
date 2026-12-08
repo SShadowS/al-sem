@@ -154,14 +154,34 @@ fn code_of(line: &str) -> &str {
     line
 }
 
+/// A lowercased code line's calls of `op` outside a `'...'` string: `X.op(` with a receiver, or a bare `op(`
+/// (ENG-490: a dataitem trigger's own record) not preceded by a name character or a quote.
+fn op_calls(code: &str, op: &str) -> usize {
+    let call = format!("{op}(");
+    code.match_indices(&call)
+        .filter(|(i, _)| {
+            let before = code[..*i].chars().next_back();
+            code[..*i].matches('\'').count().is_multiple_of(2)
+                && (before == Some('.')
+                    || !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '"'))
+        })
+        .count()
+}
+
+/// A page extension's layout `modify(V)` is a keyword, not a call: a line starting `modify(` with no `;`.
+fn is_layout_modify(code: &str) -> bool {
+    code.trim_start().starts_with("modify(") && !code.contains(';')
+}
+
 /// ENG-489 (gpt-6.2-sol and Fable after-reviews): no row passes by being skipped. A silent row is only
 /// evidence when d11/d21 looked at it, so (1) every routine has a body and only `Pin Broken`'s `Broken` has
 /// an incomplete parse (its parse error is that row; any other routine, a helper included, would be
 /// skipped or "load nothing"), and (2) each line holds exactly as many record operations of each `ROW_OPS`
-/// op as it has `.Op(` calls (case-insensitive, comments dropped outside strings), so no call is missing
-/// behind another on the same line. The scan reads only a call with a receiver and parentheses (the
-/// fixtures write every call so); an op the model emits under another spelling (bare `Modify();`, spaced,
-/// split over lines) fails the equality rather than passing silently. (3) `Pin Rep Loaded`'s `LoadParent`
+/// op as it has calls (`op_calls`: with a receiver or bare, outside strings, case-insensitive, comments
+/// dropped), so no call is missing behind another on the same line; the one skipped line is the layout
+/// `modify(V)` keyword, asserted to be the only one. An op the model emits under a spelling the scan cannot
+/// read (spaced, split over lines) fails the equality; a call in such a spelling that the model ALSO drops
+/// passes unseen (the fixtures write every call plainly). (3) `Pin Rep Loaded`'s `LoadParent`
 /// loads `Parent`, so its reads report despite another routine's load.
 /// DISCRIMINATION (2026-12-07): `Pin LoadArm`'s `Use` (a silent `TestField` row) made unparseable fails (1)
 /// while the verdict test stays green; `Broken`'s parse error removed fails (1) (and the verdict test);
@@ -169,6 +189,14 @@ fn code_of(line: &str) -> &str {
 /// line only, the verdict test green; `R.Rename ('2')` (a spelling the scan cannot read) fails (2) as
 /// "x0, ops x1"; `LoadParent`'s `FindFirst` removed, or moved to another record, fails (3), the verdict
 /// test green.
+/// ENG-490 (2026-12-08): a bare `TestField(V);` in `OnPreReport` and in a report procedure (alc refuses both,
+/// AL0118; the engine makes no operation) failed (2) as "x1, ops x0" on exactly those two lines, so a counted
+/// bare call the model drops fails; the layout `modify(V)` counted as a call failed (2) as "x1, ops x0"; the
+/// four pinned bare reads unmarked failed the verdict test ("reported, not marked", each line); the bare
+/// branch of `op_calls` disabled failed (2) as "x0, ops x1" on those four lines; its string check dropped
+/// failed (2) on `LoadParent`'s `Message('Modify(V);')` only; `Pin NewRecord`'s `Rec.Modify();` made a bare
+/// `Modify()` with no `;` failed the layout assert (two keyword lines); the layout line's count set to 1 for
+/// `Modify` failed (2) on that line ("x1, ops x0"), so it is compared, not skipped. Each reverted, green.
 #[test]
 fn every_row_op_is_judged() {
     let files = workspace();
@@ -208,12 +236,22 @@ fn every_row_op_is_judged() {
         }
     }
     let mut mismatched = Vec::new();
+    let mut layout_modify = Vec::new();
     for (path, text) in &files {
         for (i, line) in text.lines().enumerate() {
             let n = i as u32 + 1;
             let code = code_of(line).to_lowercase();
+            let layout = is_layout_modify(&code);
+            if layout {
+                layout_modify.push(format!("{path}:{}", line.trim()));
+            }
             for op in ROW_OPS {
-                let calls = code.matches(&format!(".{}(", op.to_lowercase())).count();
+                // A layout keyword holds no call, so an op the model made there still fails.
+                let calls = if layout {
+                    0
+                } else {
+                    op_calls(&code, &op.to_lowercase())
+                };
                 let seen = ops.get(&(path.clone(), n, op)).copied().unwrap_or(0);
                 if calls != seen {
                     mismatched.push(format!(
@@ -229,6 +267,12 @@ fn every_row_op_is_judged() {
         "call text and record operations disagree (a call d11/d21 never see, or an op the scan \
          cannot spell):\n{}",
         mismatched.join("\n")
+    );
+    // The one line read as a keyword is `Pin Plain Ext`'s layout `modify(V)`: a bare `Modify()` alone on its
+    // line with no `;` (a last statement) would be read so too, so any second such line fails here.
+    assert!(
+        layout_modify == ["src/Pages.al:modify(V)"],
+        "only `Pin Plain Ext`'s layout `modify(V)` may be skipped as a keyword: {layout_modify:?}"
     );
     // A "loaded elsewhere" row's setup: `Pin Rep Loaded`'s reads report although `LoadParent` loads.
     let rep_loaded = resolved
@@ -1219,14 +1263,17 @@ report 72300 "Pin Rep"
                 end;
             }
 
+            // ENG-490: the bare reads (the dataitem's own record) report as the named ones do.
             trigger OnPreDataItem()
             begin
                 Parent.TestField(V); // @d21
+                TestField(V); // @d21
             end;
 
             trigger OnPostDataItem()
             begin
                 Parent.TestField(V); // @d21
+                TestField(V); // @d21
             end;
         }
     }
@@ -1245,7 +1292,9 @@ report 72300 "Pin Rep"
 
 // 2.3's cell, decided by this pin at step 1: a dataitem record another routine of the report loads. A
 // dataitem name is no global for `loaded_elsewhere`, so every read still reports: the three triggers
-// (`OnPreDataItem`, `OnPostDataItem`, `OnPreReport`) and the procedure.
+// (`OnPreDataItem`, `OnPostDataItem`, `OnPreReport`) and the procedure. ENG-490: the bare reads too (the
+// dataitem triggers' own record; alc 18.0.41 refuses a bare read in `OnPreReport` or a report procedure,
+// AL0118, and the engine makes no operation for one, so they have no row).
 report 72302 "Pin Rep Loaded"
 {
     ProcessingOnly = true;
@@ -1257,11 +1306,13 @@ report 72302 "Pin Rep Loaded"
             trigger OnPreDataItem()
             begin
                 Parent.TestField(V); // @d21
+                TestField(V); // @d21
             end;
 
             trigger OnPostDataItem()
             begin
                 Parent.TestField(V); // @d21
+                TestField(V); // @d21
             end;
         }
     }
@@ -1274,6 +1325,7 @@ report 72302 "Pin Rep Loaded"
     procedure LoadParent()
     begin
         Parent.FindFirst();
+        Message('Modify(V);'); // an op word in a string is no call (`op_calls`)
     end;
 
     procedure ReadParent()
