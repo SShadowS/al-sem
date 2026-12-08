@@ -476,6 +476,34 @@ pub(super) fn resolve_label(
     }
 }
 
+/// ENG-464 (sol review17): the member (folded) of the platform option type `type_lc` (folded,
+/// e.g. `isolationlevel`) that argument `info` names in routine `r`'s scope, by the engine's
+/// own binding ([`resolve_label`]), never by spelling. `None` for anything else: an expression
+/// that is no qualified value, an Option member of a variable, parameter, global or
+/// implicit-`Rec` field of that name, an `Enum::` object value, a label that does not resolve,
+/// or any value while the model holds an enum object of that name (`enum_object_named`: then
+/// the bare `X::M` may name it).
+pub(crate) fn platform_option_member(
+    r: &ModelRoutine,
+    tables: &HashMap<&str, &ModelTable>,
+    info: &crate::program::body::features::PExpressionInfo,
+    type_lc: &str,
+    enum_object_named: bool,
+) -> Option<Arc<str>> {
+    if enum_object_named {
+        return None;
+    }
+    let l = ValueLabel::of_info(info)?;
+    if matches!(&l, ValueLabel::Qualified { path, .. } if path.first().is_some_and(|p| p == "enum"))
+    {
+        return None;
+    }
+    match resolve_label(r, tables, &l)? {
+        Val::Enum(e, m) if &*e == type_lc => Some(m),
+        _ => None,
+    }
+}
+
 /// The labels in domain `d`, sorted and distinct; `None` when one does not
 /// resolve or converts to no value of `d`.
 fn label_set(

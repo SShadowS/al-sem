@@ -660,16 +660,23 @@ pub fn builtin_write_txn_class(b: &BuiltinId) -> Option<WriteTxnClass> {
 /// `argument_infos`) may open a write transaction no fact stands for: class
 /// [`WriteTxnClass::Unmodelled`], no class, or a `Record` / `RecordRef` call whose arguments
 /// take locks ([`crate::record_ops::record_call_may_open_unmodelled_write_txn`], sol
-/// review15/16). In dependency code such a call stays unknown code, as master read every
-/// dependency call (`pending_writes::unknown_code_sites`); workspace code reads it as master did.
+/// review15-17; `isolation_level`: the caller's binding of an argument to a platform
+/// `IsolationLevel` member). In dependency code such a call stays unknown code, as master read
+/// every dependency call (`pending_writes::unknown_code_sites`); workspace code reads it as
+/// master did.
 pub fn builtin_may_open_unmodelled_write_txn(
     b: &BuiltinId,
     args: &[crate::program::body::features::PExpressionInfo],
+    isolation_level: &dyn Fn(&crate::program::body::features::PExpressionInfo) -> Option<String>,
 ) -> bool {
     builtin_write_txn_class(b).is_none_or(|c| c == WriteTxnClass::Unmodelled)
         || b.0.split_once("::").is_some_and(|(kind, m)| {
             matches!(kind, "Record" | "RecordRef")
-                && crate::record_ops::record_call_may_open_unmodelled_write_txn(m, args)
+                && crate::record_ops::record_call_may_open_unmodelled_write_txn(
+                    m,
+                    args,
+                    isolation_level,
+                )
         })
 }
 

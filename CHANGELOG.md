@@ -429,10 +429,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read through `builtin_may_open_unmodelled_write_txn`: `FindSet` whose update argument is not a
   literal `false` (Wtx02, Run03), `ReadIsolation` with a level other than the enum value
   `IsolationLevel::ReadCommitted` / `ReadUncommitted` (Wtx12-14, Wtx19, Run14-15), and
-  `Consistent` other than a literal `true` (ENG-480). It reads each argument's expression shape
-  (the call site's `argument_infos`), never its text (sol review16: a variable named
-  `ReadCommitted` holding `UpdLock` is no safe level). On a call's result and on a variable
-  alike, when the call is a call site. `GetRow().LockTable()` is a modelled lock (a record operation minted on the
+  `Consistent` other than a literal `true` (ENG-480). Every check judges by the engine's
+  binding, never by spelling: the method and the receiver type by the resolver's builtin id,
+  a Boolean only as the keyword literal (the IR's `Literal::Bool`), and the level only when the
+  engine's label binding (`literal_values::platform_option_member`, over `resolve_label`)
+  gives the platform `IsolationLevel` type (sol review16: a variable named `ReadCommitted`
+  holding `UpdLock`; review17: a local Option or an implicit-`Rec` Option field named
+  `IsolationLevel`, or an enum object of that name in the model, are no safe level). On a
+  call's result and on a variable alike, when the call is a call site. `GetRow().LockTable()` is a modelled lock (a record operation minted on the
   call's result): d50 named it, and the trap search now reads it as well (it read only `lock`
   operation sites, which a call's result has none of). The direct forms that are no call site
   (`R.FindSet(true)`, `R.ReadIsolation := ...`) and every workspace form are silent here and on

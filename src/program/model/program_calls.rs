@@ -1845,6 +1845,13 @@ fn convert<'a>(
         .filter(|t| t.is_temporary)
         .map(|t| t.id.as_str())
         .collect();
+    // ENG-464 (sol review17): what binds a `ReadIsolation` argument to the platform
+    // `IsolationLevel` type: the routine's scope and the model's tables, and whether an enum
+    // object of that name exists (then a bare `IsolationLevel::M` may name it).
+    let tables_by_id = crate::program::model::workspace::table_by_id_preferring_real(&ws.tables);
+    let isolation_enum_object = ws.objects.iter().any(|o| {
+        o.object_type.eq_fold_identifier("enum") && o.name.eq_fold_identifier("IsolationLevel")
+    });
     // Call sites in routine order, then the implicit-trigger edges in
     // routine/op order (the legacy resolver's order), then the dataset
     // operations' trigger and table-event edges (B6).
@@ -1953,10 +1960,24 @@ fn convert<'a>(
             }
             // ENG-464: a builtin that may open a write transaction no fact
             // stands for (unknown code in dependency code).
+            let isolation_level = |a: &crate::program::body::features::PExpressionInfo| {
+                crate::engine::l5::literal_reach::values::platform_option_member(
+                    r,
+                    &tables_by_id,
+                    a,
+                    "isolationlevel",
+                    isolation_enum_object,
+                )
+                .map(|m| m.to_string())
+            };
             if program_edge.is_some_and(|ce| {
-                ce.edge.routes.iter().any(|r| {
-                    matches!(&r.target, RouteTarget::Builtin(b)
-                        if crate::program::resolve::member_catalog::builtin_may_open_unmodelled_write_txn(b, &cs.argument_infos))
+                ce.edge.routes.iter().any(|rt| {
+                    matches!(&rt.target, RouteTarget::Builtin(b)
+                        if crate::program::resolve::member_catalog::builtin_may_open_unmodelled_write_txn(
+                            b,
+                            &cs.argument_infos,
+                            &isolation_level,
+                        ))
                 })
             }) {
                 dataset_ops.unmodelled_write_txn_sites.push((ri, ci));
