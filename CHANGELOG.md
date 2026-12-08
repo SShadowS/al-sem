@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
+
+- The stub `perf` that `tests/tooling/gate_scripts.rs` writes for cdo-speed waited for a SIGINT in a
+  sleep loop. When cdo-speed was killed (a stopped `ci-steps task`), no SIGINT came: on 2026-12-08 one
+  ran 2h18m, reparented to init, and held a worktree.
+- Why the tests' sentinel (`cdo_slot::owned`, which kills marked processes once the test process is
+  gone) did not end it: a background task's stop kills the whole process tree, across process
+  groups, so the sentinel (a child of the test process) died with it. Shown with a probe on
+  2026-12-08. A process in the tree when the stop walked it gets the signal and ends, so the stub was
+  most likely started just after: cdo-speed starts one per timed call. That last step is reasoned,
+  not reproduced. Such a stub can find its parent already gone when it starts.
+- Now a watcher thread in the stub ends it once its parent is gone, or once every attached pid
+  (`-p`) is gone, as real `perf stat -p` does. The stub servers end with cdo-speed, so this also
+  covers a stub whose parent died before the stub could read it. Such a stub reads its adopter (init
+  or a subreaper) as its parent, and /proc cannot tell an adopter from a real parent, so there is no
+  separate check for that. It covers every place the stub waits: the loop after the `ack`,
+  the `STUB_PERF_NOACK` loop, and the open of a control FIFO nobody writes. A `STUB_PERF_NOSTOP` stub
+  still ignores SIGINT while its parent lives.
+- Before, a perf that cdo-speed failed to stop lived on, and the stub reaper's "N left" failed the
+  test. Now the stub ends by itself, so the reaper's count reads 0 left. To keep that check, the
+  watcher writes `$STUB_DIR/perf-orphaned` when it ends a stub, and every `speed_with_stub` run
+  requires that file to be absent.
+- The fake engine children in `speed_close_does_not_wait_on_a_zombie` slept up to an hour once
+  their server was gone, so a killed test left them that long. They now live on only while their
+  parent is that test's Python driver (the subreaper that adopts them), so they also end when the
+  driver is killed before their server ends.
+- The other stubs these tests write end by themselves: the fake `alsem` server ends at its stdin's
+  end (its parent's pipe), and the other stand-ins are short shell scripts or bounded sleeps.
+- New test `gate_scripts::stub_perf_ends_with_its_parent`: kills the stub's parent in each of those
+  waits, and also starts a stub whose parent is gone at once (the driver is a subreaper, so only
+  the attached pid's end can stop that stub). It requires the stub gone within 30 s (a stub's
+  Python start alone has passed 5 s on a loaded host), with `perf-orphaned` written. It also kills
+  the zombie test's driver while the server lives and requires the child gone. It leaves no
+  process behind, pass or fail.
+- The stub ends even when it cannot write `perf-orphaned` (its folder gone, a full disk): the
+  write sits in a `try`, with the exit in its `finally` (review r2).
+
 ### Fixed (TLS-270: the CDO slot guard no longer misses a folder a nested `cd` reaches)
 
 - `scripts/claude-hooks/cdo-slot-guard` kept a relative `cd` target when it led to an existing folder
