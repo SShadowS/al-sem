@@ -99,8 +99,13 @@ KNOWN_OUTPUT = tuple(d + "/" for d in BUILD_DIRS) + (
 KNOWN_OUTPUT_DIRS = ("__pycache__/", ".pytest_cache/")  # at any depth
 # ⟨TLS-255⟩ Any ASCII case: lane-engine2's branches are `eng/ENG-<n>`. ASCII
 # only, or `ſ` would fold to `s` (`tools/tlſ-1` read as TLS-1; sol r1).
-TASK_BRANCH = re.compile(r"(?ai)^[^/]+/(tls|eng|grm|doc)((?:-\d+)+)(?=-|$)")
+# ⟨TLS-268⟩ `(?a)` would also narrow `\d`, so the id's digits are `[0-9]`, and a
+# digit of any script right after them makes the branch unclear (task_ids).
+TASK_BRANCH = re.compile(r"(?ai)^[^/]+/(tls|eng|grm|doc)((?:-[0-9]+)+)(?=-|$)")
+# No `(?a)` here on purpose: Unicode `\d` and case folding find MORE tokens,
+# and a token found makes the branch unclear, so it is kept.
 TASK_TOKEN = re.compile(r"(?i)(?<![a-z])(tls|eng|grm|doc)[-_]?\d")
+FURTHER_ID = re.compile(r"-\d")  # Unicode `\d`: `tls-14-١٥` may name TLS-١٥ too
 # Read-only git calls never take an optional lock (a lane's `git add` must not race them).
 GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
 TEST_PROC = os.environ.get("PRUNE_WORKTREES_TEST_PROC")
@@ -132,7 +137,7 @@ def worktrees(repo):
 def task_ids(branch):
     """The task ids the branch names, or None when the name is unclear."""
     m = TASK_BRANCH.match(branch)
-    if not m:
+    if not m or FURTHER_ID.match(branch, m.end(2)):
         return None
     if TASK_TOKEN.search(branch[:m.start(1)] + "/" + branch[m.end(2):]):
         return None
