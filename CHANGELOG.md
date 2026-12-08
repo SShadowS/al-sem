@@ -594,7 +594,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one is also an event. d54 reports the event arm (its evidence cites that declaration) and walks on through every
   reached routine, events included: an `#if` arm or an event attribute under `#if` can make it a plain procedure in
   another build, whose body runs (an event's own body is empty, AL0286). Each step of its evidence cites the arm
-  that makes the next call.
+  that makes the next call. d12, d45 and d7 cite an event's own arm too (`DetectorContext::event_row`), not the id's
+  last row (d12 is pinned on the fixture; d45 and d7 share the lookup, with no fixture shape that tells the arms
+  apart there).
 - **A relay is followed**: such a procedure raises its event each time it runs as a subscriber, so its own
   subscribers run too. d45's chain walk (`event_flow::collect_relay_subscribers`) now takes that hop, one depth
   further each time (dispatch edges, table-event ones included, are not calls), as `events chains` already did; d2
@@ -640,8 +642,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     in the d45 walk counts 1); `d54_walks_through_a_plain_arm_and_cites_the_event_arm` (breaks: no walk through a
     plain arm loses `OnArmInner`; the last row as the publisher cites the plain arm's line; the last row as a hop
     cites the empty arm, line 180, not the calling one, 173), `d54_walks_through_a_conditional_event` (break: no walk
-    through a routine whose row is an event loses `OnCondInner`) and `d2_evidence_names_the_relay` (break: no relay
-    steps drops `OnL`);
+    through a routine whose row is an event loses `OnCondInner`), `d2_evidence_names_the_relay` (break: no relay
+    steps drops `OnL`) and `d12_cites_the_event_arm` (break: the id's last row cites `OnArm @180`, not 167);
   - `event_flow::tests::collect_relay_subscribers_consecutive_relays_keep_their_depth` (break: a relay's dispatch
     edges read as calls put the writer at depth 2, not 3) and `..._does_not_follow_table_event_edges` (break: a
     table-event edge read as a call places `W` at depth 2);
