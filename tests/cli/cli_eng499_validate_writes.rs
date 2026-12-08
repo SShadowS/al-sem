@@ -115,6 +115,16 @@ const SOURCE: &str = r#"table 50990 "V Entry"
             end;
         }
         field(16; ExtValidated; Integer) { }
+        field(17; R; Integer) { }
+        field(18; FieldWriteFirst; Integer)
+        {
+            trigger OnValidate()
+            var
+                H: Codeunit "V Helper";
+            begin
+                H.SaveAfterFieldWrite(Rec);
+            end;
+        }
     }
     keys { key(PK; K) { } }
 
@@ -147,6 +157,15 @@ codeunit 50991 "V Helper"
 {
     procedure Save(var R: Record "V Entry")
     begin
+        R.Modify();
+    end;
+
+    // A field write named like the record (`O.R`) is no reload of `R`.
+    procedure SaveAfterFieldWrite(var R: Record "V Entry")
+    var
+        O: Record "V Entry";
+    begin
+        O.R := 1;
         R.Modify();
     end;
 
@@ -272,6 +291,14 @@ codeunit 50992 "V Mgt"
     begin
         A.K := 1;
         A.Validate(TwoWitnesses, 5);
+    end;
+
+    // Reported: the helper writes a field of another record named like its parameter, then writes the parameter.
+    procedure FieldWriteThenWrite()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(FieldWriteFirst, 5);
     end;
 
     // Silent: the OnValidate reloads Rec through a table procedure before its Modify.
@@ -435,7 +462,8 @@ fn reported_with(dir: &Path, extra: &[&str]) -> BTreeSet<String> {
 /// `FieldRefLoaded`; `bare_call_loads_rec` off reports `ReloadByCallField` (found by this row: `call_site_loads`
 /// reads member calls only, ENG-508); the whole-record assignment clause off reports `ReloadByCopyField`;
 /// `op_never_runs` off reports `DeadWriteField`; the routines walked in `routine_by_id`'s hash order cites the
-/// trigger's own `Modify` instead of the helper's in 3 runs of 3 (`TwoWitnessWrite`'s evidence).
+/// trigger's own `Modify` instead of the helper's in 3 runs of 3 (`TwoWitnessWrite`'s evidence). Fable r2: a field
+/// write counted as a whole-record assignment (`!lhs_is_member` off) drops `FieldWriteThenWrite`; restored, green.
 #[test]
 fn a_validate_whose_validation_writes_an_unloaded_record_is_reported() {
     let t = tempfile::tempdir().unwrap();
@@ -452,6 +480,7 @@ fn a_validate_whose_validation_writes_an_unloaded_record_is_reported() {
         "BeforeSubscriberWrite",
         "DirectWrite",
         "ExtTriggerWrite",
+        "FieldWriteThenWrite",
         "HelperWrite",
         "InsertWrite",
         "SubscriberWrite",

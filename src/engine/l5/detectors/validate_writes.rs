@@ -53,7 +53,9 @@ pub(super) struct RecordPersists {
 
 impl RecordPersists {
     /// Every row of the model in its own order (Fable r1: a hash map's order picked the witness, so the evidence
-    /// path changed from run to run), each `#if` arm included (its row owns its operations and sites).
+    /// path changed from run to run), each `#if` arm included (its row owns its operations and sites). The queue
+    /// is a stack, so of two witnesses for one pair the one queued last wins: a hop found while propagating beats
+    /// the pair's own seeded operation (`TwoWitnessWrite` cites the helper's `Modify`).
     pub(super) fn build(model: &Model, ctx: &DetectorContext) -> Self {
         let usable = |r: &ModelRoutine| r.body_available && !r.parse_incomplete;
         let mut queue: Vec<(Key, Witness)> = Vec::new();
@@ -88,11 +90,13 @@ impl RecordPersists {
                     .resolved_call_edge_by_callsite
                     .get(&cs.id)
                     .is_some_and(|e| e.resolution == Resolution::Resolved);
+                // The reload check last: it scans the routine's call sites (Fable r2: first, it ran for every
+                // resolved call, quadratic in a routine's call sites).
                 if resolved
                     && let Some(on) = on
-                    && !reloaded_before(ctx, r, &on, &cs.source_anchor)
                     && let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
                     && let Some(n) = receiver_name_lc(c)
+                    && !reloaded_before(ctx, r, &on, &cs.source_anchor)
                 {
                     callers
                         .entry((c.id.clone(), n))
@@ -213,19 +217,20 @@ fn reloaded_before(
     var_lc: &str,
     at: &PAnchor,
 ) -> bool {
+    // `walk_loads`: the text loads plus `TransferFields` and `Copy`.
     routine.record_operations.iter().any(|o| {
-        (crate::engine::record_state::text_loads(&o.op)
-            || o.op == "TransferFields"
-            || o.op == "Copy")
+        crate::engine::record_state::walk_loads(&o.op)
             && o.record_variable_name.eq_fold_identifier(var_lc)
             && before_anchor(&o.source_anchor, at)
+    }) || routine.var_assignments.iter().any(|a| {
+        // A field write (`X.R := 1`, `lhs_name` then the member's name) is no whole-record assignment.
+        !a.lhs_is_member
+            && a.lhs_name.eq_fold_identifier(var_lc)
+            && before_anchor(&a.source_anchor, at)
     }) || routine.call_sites.iter().any(|cs| {
         before_anchor(&cs.source_anchor, at)
             && (call_site_loads(ctx, cs, var_lc) || bare_call_loads_rec(ctx, routine, cs, var_lc))
-    }) || routine
-        .var_assignments
-        .iter()
-        .any(|a| a.lhs_name.eq_fold_identifier(var_lc) && before_anchor(&a.source_anchor, at))
+    })
 }
 
 /// A bare call in a table routine to a table procedure, which runs on the caller's own `Rec` (`var_lc` names

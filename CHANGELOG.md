@@ -1065,8 +1065,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#if` arms are each read.
 - Not followed yet, carded:
   - a write by a subscriber of an event that the OnValidate raises (ENG-507);
-  - calls inside dependency code, which have no call edges in the detectors' model, so a dependency
-    OnValidate is seen through its own operations only (ENG-184 (b));
+  - calls inside dependency code, which have no call edges in the detectors' model (ENG-184 (b)). A
+    dependency OnValidate is seen through its own operations only, and a write after any call there that
+    names the record counts as reloaded, because such a call "may load" it;
   - a bare call inside `with` (ENG-508).
 - New module: `src/engine/l5/detectors/validate_writes.rs`. It works out "may this routine persist this record
   variable" for every routine at once, the way `record_loaded::param_loads` does for loads.
