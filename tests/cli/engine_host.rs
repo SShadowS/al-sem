@@ -926,10 +926,11 @@ fn exit_three_is_preserved() {
 /// ENG-382 (the batch census, 12-08): the pending-writes callers' answer reads the
 /// relation (`View::rel`) and the detector run. On one resident revision, prove's and
 /// `explain --callers-context`'s pending-writes answers follow other asks and each other,
-/// each the CLI's bytes, through one child that never dies. A resident view keeps every
-/// cell for later asks (`LaterReads::EVERYTHING`), so this passes with or without the
-/// `rel`/`det` declarations (`cli_eng382_unknown_code::batch_a_later_pending_writes_demand_
-/// keeps_the_relation` is their discrimination); it guards the resident path.
+/// each the CLI's bytes, through one child that never dies. It does NOT guard the
+/// `rel`/`det` declarations: a resident request gets its own view, computed with
+/// `LaterReads::EVERYTHING` (nothing released mid-request), so it passes with or without
+/// them, and no resident mode frees a cell today. Their guard is
+/// `cli_eng382_unknown_code::batch_a_later_pending_writes_demand_keeps_the_relation`.
 #[test]
 fn pending_writes_answers_follow_other_asks_on_one_revision() {
     let ws = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/r0-corpus/ws-d1-multi-caller");
