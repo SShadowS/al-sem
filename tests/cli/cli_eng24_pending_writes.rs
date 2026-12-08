@@ -2178,6 +2178,49 @@ codeunit 50972 "E464 Pub"
     procedure OnTwoWrites()
     begin
     end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnImportAndCount()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnImportAndDeleteAll()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnImportAndMixed()
+    begin
+    end;
+}
+codeunit 50974 "E464 Helpers"
+{
+    procedure Hub()
+    begin
+        ImportNear();
+        InsertFar();
+    end;
+
+    local procedure ImportNear()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'h');
+    end;
+
+    local procedure InsertFar()
+    begin
+        InsertTenantMedia();
+    end;
+
+    local procedure InsertTenantMedia()
+    var
+        TM: Record "Tenant Media";
+    begin
+        TM.Insert();
+    end;
 }
 codeunit 50973 "E464 Subs"
 {
@@ -2232,17 +2275,70 @@ codeunit 50973 "E464 Subs"
         L.Get(1);
         L.Modify();
     end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndCount', '', false, false)]
+    local procedure ImportD()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'd');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndCount', '', false, false)]
+    local procedure CountMedia()
+    var
+        TM: Record "Tenant Media";
+    begin
+        if TM.Count() > 0 then;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndDeleteAll', '', false, false)]
+    local procedure ImportE()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'e');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndDeleteAll', '', false, false)]
+    local procedure DeleteAllMedia()
+    var
+        TM: Record "Tenant Media";
+    begin
+        TM.DeleteAll();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndMixed', '', false, false)]
+    local procedure ImportF()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'f');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndMixed', '', false, false)]
+    local procedure Mixed()
+    var
+        H: Codeunit "E464 Helpers";
+    begin
+        H.Hub();
+    end;
 }
 "#;
 
 /// ENG-464: a Media import's Tenant Media insert takes a key the platform generates fresh
-/// (`workspace::op_inserts_fresh_platform_key`), so no other subscriber can meet its row:
-/// d44 leaves it out of both overlap families. Two subscribers that each import media on one
-/// event, and one that imports beside one that reads Tenant Media, give no d44; two
-/// subscribers that insert and modify the same ordinary table stay a finding. CDO: the
-/// before-after (575bde136 -> d013f0d68) added 3 such d44 findings (OnRegisterManualSetup,
-/// OnRegisterAssistedSetup, OnBeforePostSalesDoc). Break: d44 ignores
-/// `fresh_key_insert_only_tables_of` -> the two import events each have a finding.
+/// (`workspace::op_inserts_fresh_platform_key`), so two such inserts never collide: d44 skips
+/// a write/write group made only of them. Everything else still pairs with the import: a
+/// reader (a `FindFirst` or `Count` scan sees the new row, and d44's reads carry no op kind
+/// to tell a keyed `Get` apart), a `DeleteAll` on Tenant Media, and a subscriber whose cone
+/// holds an ordinary Tenant Media insert beside a nearer import (`Mixed` via `Hub`: the
+/// merged fact is fresh only when every merged witness is). Two subscribers that insert and
+/// modify the same ordinary table stay a finding. Breaks: d44 ignores
+/// `has_ordinary_writer` -> `OnTwoImports` has a write/write finding; the cone merge
+/// (`reduce_candidates`) stops preferring a non-fresh witness -> `OnImportAndMixed` loses its.
 #[test]
 fn d44_leaves_out_a_media_imports_fresh_key_insert() {
     let t = tempfile::tempdir().unwrap();
@@ -2271,19 +2367,35 @@ fn d44_leaves_out_a_media_imports_fresh_key_insert() {
             "all",
         ],
     );
-    let causes: Vec<&str> = v["payload"]["findings"]
+    let ids: Vec<&str> = v["payload"]["findings"]
         .as_array()
         .unwrap_or_else(|| panic!("{v}"))
         .iter()
-        .map(|f| f["rootCause"].as_str().unwrap_or_default())
+        .map(|f| f["id"].as_str().unwrap_or_default())
         .collect();
-    let on = |event: &str| {
-        causes
-            .iter()
-            .filter(|c| c.to_ascii_lowercase().contains(event))
+    // `d44/` = write/write, `d44-rw/` = read-after-write; the event id ends `/event/<name>|`.
+    let on = |family: &str, event: &str| {
+        ids.iter()
+            .filter(|id| {
+                id.starts_with(family)
+                    && id
+                        .to_ascii_lowercase()
+                        .contains(&format!("/event/{event}|"))
+            })
             .count()
     };
-    assert_eq!(on("ontwoimports"), 0, "{causes:?}");
-    assert_eq!(on("onimportandread"), 0, "{causes:?}");
-    assert_eq!(on("ontwowrites"), 1, "{causes:?}");
+    for event in [
+        "ontwoimports",
+        "onimportandread",
+        "onimportandcount",
+        "onimportanddeleteall",
+    ] {
+        let want_ww = usize::from(event == "onimportanddeleteall");
+        assert_eq!(on("d44/", event), want_ww, "{event}: {ids:?}");
+    }
+    assert_eq!(on("d44-rw/", "ontwoimports"), 0, "{ids:?}");
+    assert_eq!(on("d44-rw/", "onimportandread"), 1, "{ids:?}");
+    assert_eq!(on("d44-rw/", "onimportandcount"), 1, "{ids:?}");
+    assert_eq!(on("d44/", "onimportandmixed"), 1, "{ids:?}");
+    assert_eq!(on("d44/", "ontwowrites"), 1, "{ids:?}");
 }

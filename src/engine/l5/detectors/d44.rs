@@ -67,6 +67,8 @@ pub fn detect_d44(
     // key = `${eventId}|${tableId}`. BTreeMap → sorted-key iteration (deterministic;
     // the final id sort makes insertion order irrelevant either way).
     let mut grouped: BTreeMap<String, Vec<SubWrite>> = BTreeMap::new();
+    // ENG-464: the groups with at least one writer that is not fresh-key inserts only.
+    let mut has_ordinary_writer: BTreeSet<String> = BTreeSet::new();
     for (event_id, subs) in &ix.subscribers_by_event {
         for sub in subs {
             let Some(r) = ctx.routine_by_id.get(sub.as_str()).copied() else {
@@ -83,17 +85,21 @@ pub fn detect_d44(
             // collapsing duplicate facts on the SAME (table, op) into one entry
             // is invisible.
             // ENG-464: a table the cone writes only by fresh-key inserts (a Media import's
-            // Tenant Media row) overlaps nothing: no other subscriber can meet its row.
+            // Tenant Media row) cannot collide with another such insert: each makes its own
+            // new row. It still meets any other write (a DeleteAll, a Modify), so only a
+            // group made of fresh-key inserts alone is skipped below.
             let fresh_only = ctx
                 .cone_derived
                 .fresh_key_insert_only_tables_of(&summary.routine_id);
             for (table_id, ops) in ctx
                 .cone_derived
                 .physical_table_write_ops_of(&summary.routine_id)
-                .into_iter()
-                .filter(|(t, _)| !fresh_only.contains(t))
             {
-                let entry = grouped.entry(format!("{event_id}|{table_id}")).or_default();
+                let key = format!("{event_id}|{table_id}");
+                if !fresh_only.contains(&table_id) {
+                    has_ordinary_writer.insert(key.clone());
+                }
+                let entry = grouped.entry(key).or_default();
                 for op in ops {
                     entry.push(SubWrite {
                         subscriber: sub.clone(),
@@ -106,7 +112,7 @@ pub fn detect_d44(
 
     for (key, writes) in &grouped {
         let unique_subs: BTreeSet<&str> = writes.iter().map(|w| w.subscriber.as_str()).collect();
-        if unique_subs.len() < 2 {
+        if unique_subs.len() < 2 || !has_ordinary_writer.contains(key) {
             continue;
         }
         candidates += 1;
@@ -193,15 +199,12 @@ pub fn detect_d44(
             // ⟨C1 Task 2⟩ Both sides are subscriber SETS per (event, table), so
             // only the distinct table ids matter — the folded row's write / read
             // id-sets are exactly those.
-            // ENG-464: no reader can see a fresh-key insert's row before or after.
-            let fresh_only = ctx
-                .cone_derived
-                .fresh_key_insert_only_tables_of(&summary.routine_id);
+            // ENG-464: a fresh-key insert stays a writer here. A scan (`Count`, an
+            // unfiltered `FindSet`) sees its new row, and the folded reads carry no op
+            // kind that would tell such a scan from a keyed `Get`.
             for table_id in ctx
                 .cone_derived
                 .writes_physical_tables_of(&summary.routine_id)
-                .into_iter()
-                .filter(|t| !fresh_only.contains(t))
             {
                 writers_by_event_table
                     .entry(format!("{event_id}|{table_id}"))

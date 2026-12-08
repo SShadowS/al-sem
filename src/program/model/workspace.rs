@@ -1340,8 +1340,9 @@ pub const CALL_RESULT_OP_SUFFIX: &str = "/callresult";
 pub const MEDIA_IMPORT_OP_SUFFIX: &str = "/media";
 
 /// ENG-464: whether record operation `op_id` is an insert whose key the platform generates
-/// fresh (a Media import's Tenant Media row: a new media id each time), so no other
-/// operation can meet its row. The one marker, its id (minted only by
+/// fresh (a Media import's Tenant Media row: a new media id each time), so two such inserts
+/// never collide (a scan or a bulk write still meets the row). The one marker, its id (minted
+/// only by
 /// `program_calls::media_import_operation`); read by the capability fold
 /// (`capability_cone::fact_inserts_fresh_platform_key`) for d44's overlap check.
 #[must_use]

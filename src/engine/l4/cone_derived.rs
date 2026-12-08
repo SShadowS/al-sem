@@ -954,8 +954,9 @@ impl ConeDerivedStore {
     }
 
     /// ENG-464: the PHYSICAL tables `routine_id`'s cone writes ONLY by fresh-key inserts
-    /// ([`OP_INSERT_FRESH`]): rows no other operation can meet. d44 leaves them out of its
-    /// overlap check.
+    /// ([`OP_INSERT_FRESH`]): each insert makes its own new row, so two of them never collide.
+    /// d44 skips a write/write group made only of such writers; a reader or any other write
+    /// still pairs with them.
     pub fn fresh_key_insert_only_tables_of(&self, routine_id: &str) -> BTreeSet<String> {
         window(
             &self.phys_writes_pool,
@@ -1469,6 +1470,9 @@ fn normalize_ids(scratch: &mut Vec<ResId>) {
 }
 
 /// Sort by id and OR-merge the masks of equal ids.
+///
+/// ENG-464: [`OP_INSERT_FRESH`] means "every insert on this table is a fresh-key insert", so
+/// an ordinary [`OP_INSERT`] clears it (an AND, where the other bits OR).
 fn normalize_masked(scratch: &mut Vec<(ResId, u8)>) {
     scratch.sort_unstable();
     // `dedup_by` hands (later, kept): a later entry with the kept one's id folds its mask in.
@@ -1480,6 +1484,11 @@ fn normalize_masked(scratch: &mut Vec<(ResId, u8)>) {
             false
         }
     });
+    for (_, mask) in scratch.iter_mut() {
+        if *mask & OP_INSERT != 0 {
+            *mask &= !OP_INSERT_FRESH;
+        }
+    }
 }
 
 /// Hand-built facts and edges, shared by this module's tests and the
@@ -1605,6 +1614,44 @@ mod tests {
         let mut b = ConeDerivedBuilder::default();
         b.begin_routine();
         b.fold_fact(&fact("X", "insert", "table", Some("")));
+    }
+
+    /// ENG-464: the fresh-key bit is an AND over the table's inserts (`normalize_masked`): an
+    /// ordinary insert beside a fresh one leaves the row's mask `OP_INSERT` alone, the mask a
+    /// raw fold of the merged representative (never fresh then) gives. Break: drop the clear
+    /// in `normalize_masked` -> `mixed`'s mask is `OP_INSERT | OP_INSERT_FRESH`.
+    #[test]
+    fn a_fresh_key_insert_bit_holds_only_when_every_insert_is_fresh() {
+        let fresh = CapabilityFact {
+            witness_operation_id: Some("cs1/media".into()),
+            ..fact("X", "insert", "table", Some("t/M"))
+        };
+        let plain = CapabilityFact {
+            witness_operation_id: Some("r/op1".into()),
+            ..fact("X", "insert", "table", Some("t/M"))
+        };
+        let mut b = ConeDerivedBuilder::default();
+        b.begin_routine();
+        b.fold_fact(&fresh);
+        b.fold_fact(&plain);
+        b.finish_routine("mixed");
+        b.begin_routine();
+        b.fold_fact(&fresh);
+        b.finish_routine("fresh");
+        let s = b.finish();
+        let mask = |r: &str| {
+            window(&s.phys_writes_pool, &s.row(r).physical_table_writes)
+                .iter()
+                .map(|(_, m)| *m)
+                .collect::<Vec<u8>>()
+        };
+        assert_eq!(mask("mixed"), vec![OP_INSERT]);
+        assert_eq!(mask("fresh"), vec![OP_INSERT_FRESH]);
+        assert!(s.fresh_key_insert_only_tables_of("mixed").is_empty());
+        assert_eq!(
+            s.fresh_key_insert_only_tables_of("fresh"),
+            BTreeSet::from(["t/M".to_string()])
+        );
     }
 
     // -- fixture constructors -------------------------------------------------

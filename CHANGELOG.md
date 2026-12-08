@@ -506,15 +506,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `a_try_call_over_a_dependency_add_link_may_be_refused` (`AddLink`, a write since ENG-479:
     it passes with the unclassified-builtin rule switched off, and fails with `addlink` dropped
     from `record_op_type`).
-- **d44 leaves out a Media import's Tenant Media insert.** The import's row takes a key the
-  platform generates fresh (a new media id each time), so no other subscriber can meet it: not
-  a second import, and not a read of Tenant Media. The record operation carries the one marker
-  (`workspace::op_inserts_fresh_platform_key`, its `/media` id); the capability fold keys such
-  an insert apart and gives it its own op bit (`cone_derived::OP_INSERT_FRESH`, decoded as
-  `insert` for every other reader), and d44 skips a table a subscriber's cone writes only that
-  way, in both its write/write and its read-after-write checks. A real overlap (two subscribers
-  that insert and modify one ordinary table) stays a finding
-  (`cli_eng24_pending_writes::d44_leaves_out_a_media_imports_fresh_key_insert`).
+- **d44 no longer pairs two Media imports.** A Media import's Tenant Media row takes a key the
+  platform generates fresh (a new media id each time), so two imports never collide. The record
+  operation carries the one marker (`workspace::op_inserts_fresh_platform_key`, its `/media`
+  id). The capability fold gives such an insert its own op bit (`cone_derived::OP_INSERT_FRESH`,
+  decoded as `insert` for every other reader), and d44 skips a write/write group only when every
+  writer in it writes the table by such inserts alone. The facts keep one key per (table, op) as
+  before: a merged fact is a fresh-key insert only when every fact merged into it is (each
+  representative choice prefers another witness, and the fold clears the bit beside an ordinary
+  insert), so the raw output keeps one fact where it had one, and the derived rows still equal
+  the raw fold's (`a_fresh_key_insert_merges_as_an_and_on_both_paths`,
+  `a_fresh_key_insert_bit_holds_only_when_every_insert_is_fresh`; the row comparator now checks
+  the bit too). Everything else still pairs with an import: a reader of Tenant Media (a `Count`
+  or an unfiltered `FindFirst` sees the new row, and d44's folded reads carry no op kind that
+  would tell a keyed `Get` apart), a `DeleteAll` on it, a subscriber whose cone also inserts
+  into Tenant Media the ordinary way, and two subscribers that insert and modify one ordinary
+  table (`cli_eng24_pending_writes::d44_leaves_out_a_media_imports_fresh_key_insert`).
 - **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after 575bde136 -> d013f0d68`, release-fast,
   `--scope all` and `--scope primary`; to confirm on the final head):
   - Unknown call-graph edges: 0 -> 0.
@@ -525,10 +532,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Fingerprints, release note: d43 +12 at `--scope all`, all on Tenant Media (2000000184) from
     the Media import write: callers that guard a Media import on `IsHandled` with a subscriber
     that sets it and does not import. Real by d43's contract; new fingerprints, none removed.
-  - d44: +3 before the fix above (2 at `--scope primary`: the subscribers of
-    `OnRegisterManualSetup` (6) and `OnRegisterAssistedSetup` (4) that all import media, and
-    `OnBeforePostSalesDoc`, where one subscriber imports and another reads Tenant Media); +0
-    after it, since each of the three rests only on the imports' fresh-key inserts.
+  - d44: +3 before the fix above (2 at `--scope primary`): two write/write findings, on the
+    subscribers of `OnRegisterManualSetup` (6) and `OnRegisterAssistedSetup` (4) that all
+    import media, and one read-after-write on `OnBeforePostSalesDoc`. Expected after it: +1.
+    The two import-only groups go; `OnBeforePostSalesDoc` stays as a release note: Base App's
+    `Sales Alloc. Acc. Mgt.`.`HandlePostDocument` imports media, and CDO's `CDO
+    Subscribers`.`OnBeforeSalesPost` reaches a Tenant Media read. The only Tenant Media record
+    in CDO's own source is `CDO Table Field Array Mgt.`.`GetBlobOrMedia`: a keyed
+    `TenantMedia.Get(<media id from a field>)` and `CalcFields(Content)` (its `Tenant Media
+    Set` lookup is a `SetRange` + `FindFirst` on another table). Read by hand, not traced, so
+    the read d44 pairs may also sit in dependency code.
 
 ### Fixed (ENG-479: the Record and RecordRef builtins that write were not seen as writes)
 

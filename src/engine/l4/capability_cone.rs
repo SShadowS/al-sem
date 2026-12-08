@@ -1564,27 +1564,25 @@ fn build_typed_edge_graph(
 /// that `physical_table_reads_of` has exactly ONE consumer anywhere (d44), so
 /// the larger half of what this unmasks is also the hardest half to observe.
 ///
-/// ENG-464: a fresh-key insert ([`fact_inserts_fresh_platform_key`]) keys apart from the other
-/// inserts on its table, so the fold's fresh bit stays a function of the key.
+/// ENG-464: a fresh-key insert ([`fact_inserts_fresh_platform_key`]) shares its key with the
+/// other inserts on its table. Every representative choice prefers a witness that is NOT a
+/// fresh-key insert ([`dedup_direct`], [`reduce_candidates`], [`candidate_wins`]), so a key's
+/// representative is fresh only when every fact merged into it is.
 fn inherited_fact_key(f: &CapabilityFact) -> String {
     format!(
-        "{}|{}|{}|{}|{}{}",
+        "{}|{}|{}|{}|{}",
         f.op,
         f.resource_kind,
         f.resource_id.as_deref().unwrap_or(""),
         f.confidence,
-        if fact_is_known_temp(f) { "kt" } else { "nt" },
-        if fact_inserts_fresh_platform_key(f) {
-            "|fresh"
-        } else {
-            ""
-        }
+        if fact_is_known_temp(f) { "kt" } else { "nt" }
     )
 }
 
 /// ENG-464: a table insert whose key the platform generates fresh (its witness operation is
 /// marked by [`crate::program::model::workspace::op_inserts_fresh_platform_key`]: a Media
-/// import's Tenant Media row). An inherited fact keeps its representative's witness.
+/// import's Tenant Media row). An inherited fact keeps its representative's witness, and a
+/// representative is fresh only when every fact merged into it is (see [`inherited_fact_key`]).
 pub fn fact_inserts_fresh_platform_key(f: &CapabilityFact) -> bool {
     f.resource_kind == "table"
         && f.op == "insert"
@@ -1862,7 +1860,9 @@ fn dedup_direct(facts: &[CapabilityFact]) -> BTreeMap<String, Arc<CapabilityFact
     for f in facts.iter().filter(|f| !is_producer(f)) {
         let k = inherited_fact_key(f);
         match byk.get(&k) {
-            Some(cur) if rep_key(f) >= rep_key(cur) => {}
+            Some(cur)
+                if (fact_inserts_fresh_platform_key(f), rep_key(f))
+                    >= (fact_inserts_fresh_platform_key(cur), rep_key(cur)) => {}
             _ => {
                 byk.insert(k, f);
             }
@@ -1985,11 +1985,20 @@ struct CoverageCone {
 
 /// The per-key witness rule of a routine's inherited output: min dist wins;
 /// equal dist → smaller edgeSortKey of the first hop wins. Mirrors
-/// inheritedFactsForSingleton. `cur`: the current winner's `(dist, first hop)`.
-fn candidate_wins(dist: usize, edge: &TypedOutEdge, cur: Option<(usize, &TypedOutEdge)>) -> bool {
+/// inheritedFactsForSingleton. `cur`: the current winner's `(rep, dist, first hop)`.
+/// ENG-464: before both, a fresh-key insert loses to any other witness ([`inherited_fact_key`]).
+fn candidate_wins(
+    rep: &CapabilityFact,
+    dist: usize,
+    edge: &TypedOutEdge,
+    cur: Option<(&CapabilityFact, usize, &TypedOutEdge)>,
+) -> bool {
     match cur {
         None => true,
-        Some((d, e)) => dist < d || (dist == d && edge.sort_key < e.sort_key),
+        Some((r, d, e)) => {
+            (fact_inserts_fresh_platform_key(rep), dist, &edge.sort_key)
+                < (fact_inserts_fresh_platform_key(r), d, &e.sort_key)
+        }
     }
 }
 
@@ -2223,7 +2232,12 @@ fn inherited_facts_for_singleton<'g>(
             // unknown here, so a guarded fact is a possible one. One fact, one key.
             let key = base_key_of(key, entry);
             let cand_dist = entry.dist + 1;
-            let wins = candidate_wins(cand_dist, edge, best.get(&**key).map(|c| (c.dist, c.edge)));
+            let wins = candidate_wins(
+                &entry.rep,
+                cand_dist,
+                edge,
+                best.get(&**key).map(|c| (&**c.rep, c.dist, c.edge)),
+            );
             if wins {
                 c_wins += 1;
                 best.insert(
@@ -2248,9 +2262,10 @@ fn inherited_facts_for_singleton<'g>(
     for (e, key) in own.iter().zip(&own_keys) {
         c_own += 1;
         if candidate_wins(
+            &e.rep,
             e.dist,
             e.first_hop,
-            best.get(key.as_str()).map(|c| (c.dist, c.edge)),
+            best.get(key.as_str()).map(|c| (&**c.rep, c.dist, c.edge)),
         ) {
             c_wins += 1;
             best.insert(
@@ -2343,8 +2358,8 @@ fn pick_nearest<'g>(
 ) {
     match seen.get(key) {
         Some(&i) => {
-            let (_, d, hop) = picked[i];
-            if candidate_wins(dist, first_hop, Some((d, hop))) {
+            let (r, d, hop) = picked[i];
+            if candidate_wins(rep, dist, first_hop, Some((r, d, hop))) {
                 picked[i] = (rep, dist, first_hop);
             }
         }
@@ -2584,6 +2599,12 @@ impl<'c> Cand<'c> {
             CandEntry::Succ(e) => &e.rep_key,
         }
     }
+    fn fresh(&self) -> bool {
+        match &self.entry {
+            CandEntry::Owned(e) => fact_inserts_fresh_platform_key(&e.rep),
+            CandEntry::Succ(e) => fact_inserts_fresh_platform_key(&e.rep),
+        }
+    }
     fn into_entry(self) -> (Arc<str>, ConeFactEntry) {
         let key = match self.key {
             CandKey::Owned(k) => k,
@@ -2620,8 +2641,9 @@ fn reduce_candidates(mut cands: Vec<Cand<'_>>) -> (Vec<Cand<'_>>, u64) {
         let mut win = Cand { key, entry };
         while let Some(next) = it.next_if(|c| c.key() == win.key()) {
             tiebreaks += 1;
-            if next.dist() < win.dist()
-                || (next.dist() == win.dist() && next.rep_key() < win.rep_key())
+            // ENG-464: a fresh-key insert loses to any other witness first (`inherited_fact_key`).
+            if (next.fresh(), next.dist(), next.rep_key())
+                < (win.fresh(), win.dist(), win.rep_key())
             {
                 // The winner's entry under the first candidate's key.
                 win.entry = next.entry;
@@ -8473,6 +8495,9 @@ mod scc_set_tests {
                 "writes_physical_tables_of"
             } else if a.physical_table_write_ops_of(id) != b.physical_table_write_ops_of(id) {
                 "physical_table_write_ops_of"
+            } else if a.fresh_key_insert_only_tables_of(id) != b.fresh_key_insert_only_tables_of(id)
+            {
+                "fresh_key_insert_only_tables_of"
             } else if a.physical_table_reads_of(id) != b.physical_table_reads_of(id) {
                 "physical_table_reads_of"
             } else if a.publishes_events_of(id) != b.publishes_events_of(id) {
@@ -8506,11 +8531,15 @@ mod scc_set_tests {
         b.finish()
     }
 
-    /// §5.1: seven pairs, each differing in one thing; the comparator panics
+    /// §5.1: eight pairs, each differing in one thing; the comparator panics
     /// on each and names the field (or "row ids"). Equal stores pass.
     #[test]
     fn rows_comparator_sees_each_field() {
         let phys = |op: &'static str, t: &str| fact("X", op, "table", Some(t));
+        let fresh = |t: &str| CapabilityFact {
+            witness_operation_id: Some("cs/media".into()),
+            ..phys("insert", t)
+        };
         let tmp = |op: &'static str, t: &str| temp_fact("X", op, t, "known", Some(true));
         let commit = fact("X", "commit", "transaction", None);
         let publish = |e: &str| fact("X", "publish", "event", Some(e));
@@ -8534,6 +8563,11 @@ mod scc_set_tests {
                 "physical_table_write_ops_of",
                 vec![("X", vec![phys("insert", "t/A")])],
                 vec![("X", vec![phys("modify", "t/A")])],
+            ),
+            (
+                "fresh_key_insert_only_tables_of",
+                vec![("X", vec![fresh("t/A")])],
+                vec![("X", vec![phys("insert", "t/A")])],
             ),
             (
                 "physical_table_reads_of",
@@ -8667,6 +8701,56 @@ mod scc_set_tests {
         assert_eq!(d.publishes_events_of("C"), Vec::<String>::new());
         assert_eq!(d.flags_of("C"), TABLE_FLAGS, "C: flags");
         assert_rows_equal("T1", d, &oracle);
+    }
+
+    /// ENG-464: a fresh-key insert (N, near) and an ordinary insert (T, farther) on one table
+    /// share a key; the merged fact is fresh only when every merged witness is. Singleton
+    /// path: S -> Hub, Hub -> N, Hub -> F -> T. Recursive path: R1 <-> R2, R1 -> N, R2 -> F.
+    /// Direct: D does both itself, P -> D. Every caller of both is not fresh-only, N alone is,
+    /// and the derived rows equal the raw fold's. Breaks: `reduce_candidates` ignores
+    /// freshness -> `S` fresh-only; `candidate_wins` ignores it -> `Hub (raw)` fresh-only;
+    /// `dedup_direct` ignores it -> `P` fresh-only (D's fresh witness sorts first).
+    #[test]
+    fn a_fresh_key_insert_merges_as_an_and_on_both_paths() {
+        let fresh_of = |s: &str| CapabilityFact {
+            witness_operation_id: Some(format!("{s}/cs1/media")),
+            ..insert(s, "t/M")
+        };
+        let plain_of = |s: &str| CapabilityFact {
+            witness_operation_id: Some(format!("{s}/op1")),
+            ..insert(s, "t/M")
+        };
+        let (fresh, plain) = (fresh_of("N"), plain_of("T"));
+        let typed = vec![
+            call_edge("S", "Hub", "cs/S"),
+            call_edge("Hub", "N", "cs/HN"),
+            call_edge("Hub", "F", "cs/HF"),
+            call_edge("F", "T", "cs/FT"),
+            call_edge("R1", "R2", "cs/R12"),
+            call_edge("R2", "R1", "cs/R21"),
+            call_edge("R1", "N", "cs/R1N"),
+            call_edge("R2", "F", "cs/R2F"),
+            call_edge("P", "D", "cs/PD"),
+        ];
+        let direct: Direct = [
+            ("N".to_string(), vec![fresh]),
+            ("T".to_string(), vec![plain]),
+            ("D".to_string(), vec![plain_of("D"), fresh_of("D")]),
+        ]
+        .into();
+        let nodes = strs(&["S", "Hub", "N", "F", "T", "R1", "R2", "P", "D"]);
+        let (new, _raw, oracle) = derived_and_raw_fold(&typed, &nodes, &direct);
+        let d = &new.derived;
+        let m = BTreeSet::from(["t/M".to_string()]);
+        assert_eq!(d.fresh_key_insert_only_tables_of("N"), m, "N");
+        for r in ["S", "Hub", "F", "T", "R1", "R2", "P", "D"] {
+            assert!(d.fresh_key_insert_only_tables_of(r).is_empty(), "{r}");
+            assert!(
+                oracle.fresh_key_insert_only_tables_of(r).is_empty(),
+                "{r} (raw)"
+            );
+        }
+        assert_rows_equal("ENG-464 AND", d, &oracle);
     }
 
     // -- helpers over inline AL -----------------------------------------------
