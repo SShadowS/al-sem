@@ -177,35 +177,54 @@ with no verdict refuses, naming the signal or the exit code; a fork that fails r
 too. The parent holds no logic beyond that. Claude Code's own hook timeout (30 s),
 which kills the parent itself, is outside the guard's reach: what Claude Code does
 then is Claude Code's. Test hook: `CDO_SLOT_GUARD_TEST_STALL=<point>:kill`.
+Review r3 (sol): the parent also bounds its own wait, at the deadline plus 8 s (18 s,
+under the 30 s hook timeout; `CDO_SLOT_GUARD_TEST_WAIT_S` may only shorten it). A
+worker with no verdict by then (stopped by SIGSTOP, stuck) is killed and the command
+refused, "gave no verdict in N s" (`reason=worker-timeout` in the log). A pipe,
+fork, read or wait error refuses with its reason. Test hook: `<point>:stop`.
 
-**The union rule (review r2, sol and Fable).** Where the guard cannot be sure which
-reading the shell takes, it takes the union: it reads every candidate and keeps every
-hazard, never one reading in place of another.
-- A `cd`: a literal `cd DIR` that surely runs (first in the line or after `;`, a
-  newline or `&`, at the top level, before any compound command) and is followed by
-  `&&` moves the folder for the rest of its `&&` run; where that run ends (`||`, `;`, a
-  newline, `|`) the folders it left join again (`cd x && a || b`: b may run in either).
-  A `cd` that may not run (`false && cd x`, `a || cd x`, a second `cd` in a chain) or
-  may fail (`cd x; b`) adds its folder to the ones the shell may be in. A relative
-  script is read in every folder where it exists (one where it does not exist runs
-  nothing there).
-- A heredoc write that may be skipped (`false && cat > f <<'EOF'`): the body and the
-  file as it is now are both read. A write that surely runs: the body alone, as r1.
-- A process call's literal `cwd=` (python) or `cwd:` (node): that folder and the
-  current one; one it cannot read makes a relative script unknown.
-- An assignment that may not run (`false && D=/x; bash $D/run.sh`): the line's
-  values and the environment's (unknown) both; only an assignment-only part that
-  surely runs gives the one value.
-- BASH_ENV/ENV: read from the folder of the part that starts the shell (sol r2:
-  `BASH_ENV=./setup.sh drv; cd safe && true` reads `./setup.sh`, not `safe/setup.sh`).
-- A command substitution (Fable r2) runs in its own command's folder, after what that
-  command's earlier parts wrote: `cd d1 && echo "$(bash run.sh)"` reads `d1/run.sh`;
-  `cd scripts && x=$(./tree-stamp)` reads `scripts/tree-stamp` (nothing) and
-  `cd scripts && x=$(./ci-steps test)` reads `scripts/ci-steps` (a build). One not in a
-  command's words (in an unquoted heredoc body) is read in every folder the line
-  visits.
-- A wrapper header whose arguments hold `--`: the scan's start and the word after the
-  first `--` are both read (`scripts/x -j 4 -- cargo build` with no `values=-j`).
+**Line-wide unions (review r3, replacing r2's position rules).** r2 tracked where on
+the line each command stood (which `cd` surely ran, which write surely came first).
+Every r3 finding was a reading that tracking dropped. So the guard no longer tracks
+position. One text (the command line, or one script file) is read as a whole, and
+every question is answered with the union over the whole text: its command
+substitutions, `( )` and `{ }` groups, `bash -c`, `eval`, `trap` and code's process
+calls included.
+- **Folders.** The set is the start folder plus every literal folder any `cd DIR`,
+  `pushd DIR`, bare `cd` (HOME), `env -C DIR`/`--chdir`, python `os.chdir("x")`, node
+  `process.chdir`, or a process call's literal `cwd=`/`cwd:` names anywhere in the
+  text, before or after the script, joined to every folder already in the set, to a
+  fixed point (only folders that exist; more than 32 is unknown). Every script
+  (relative, absolute, a bare name by PATH from each folder, BASH_ENV/ENV) is read
+  with every folder as its working folder. A relative script is read where it exists
+  (a folder without it runs nothing there). Any folder change the guard cannot read
+  (`cd "$X"`, `cd -`, `popd`, CDPATH set, a `cd` in a sourced file, a non-literal
+  `chdir` or `cwd=`, a python `**opts` or node options variable that may carry `cwd`)
+  makes every relative script of that text unknown.
+- **Variables.** A variable's values are every value any form in the text gives it,
+  before or after its use: `D=v` (also after `export`, `declare`, `local`,
+  `readonly`, `typeset`), `for D in a b`, `${D:=v}` and `${D=v}`, `local D`/`unset D`
+  (empty). `read`, `mapfile`, `readarray`, `getopts`, `printf -v D` and `for D;` give a
+  value the guard cannot read: unknown. The inherited values join them: those of the
+  texts that run this one, and the hook's environment (the Bash tool's). A variable
+  the text (or a text that runs it) sets, but the environment does not, may also be
+  empty where the text starts: a path made with that empty value is read only where
+  it exists (a missing one runs nothing). A variable nothing the guard reads sets
+  (`python3 "$SCRATCH/probe.py"`) stays unknown, as before (the shell's profile may
+  set it). See "Measured, review r3" for the cost.
+- **Writes.** A write never replaces a file. For a script it reads, the guard reads
+  the file as it is (when it exists) and every text any command of the text may
+  write into it, in any folder: `cat > f <<'EOF'` and `tee f <<'EOF'` (past `{`, a
+  function header and other keywords) write their body. Any other write to it (`echo
+  x > f`, `cp`, a word of a command that may write, a write inside a substitution or
+  heredoc body) is text the guard cannot read: unknown. `set -C`, a backgrounded
+  heredoc and a write in a function body need no rule of their own.
+- **Substitutions.** Every `$(...)` and backtick is read by occurrence (two equal
+  ones are two), in every folder, wherever it stands (a heredoc body too).
+- A wrapper header that declares `delimited` (its command follows `--`): the word
+  after the first `--` is read as the command too (`scripts/x -j 4 -- cargo build` with
+  no `values=-j`). Without `delimited` the command is its first word that is no option
+  (sol r3: `peak_rss.py printf '%s\n' -- cargo build` prints; its `--` is data).
 
 **Refusal log.** One line per refusal in `$CDO_SLOT_DIR/guard-refusals.log` (default
 `/work/.al-sem/cdo-slot/guard-refusals.log`): UTC time, `state=timed|held|undecided`,
@@ -243,6 +262,31 @@ under `/work/.al-sem`):
   relative script), a missing script (142), a process call in embedded code it cannot
   read (122), a script path it cannot resolve (70). No exception; none over 1 s. The
   "39 of the 88" above is the PATH sample, a different set.
+- **Measured, review r3** (server1, 2026-12-08; the r2 hook 55ba9785f against this
+  one, both in-process; script
+  `/tmp/claude-1000/s/675964388041/scratchpad/r4/census4.py`). "Refused" means
+  under another session's untimed hold or under a timing.
+  - The 848 scratch files: 5 newly refused, 0.6 %, the same 5 in both states. 2 run
+    `scripts/host-suspended` of a worktree still on master, whose scripts have no
+    header yet (gone once TLS-256 lands). 2 are qc.py: `from . import x` is now
+    read, and a module it imports has a call the guard cannot read. 1 (eng181) runs
+    a binary the same script writes with `cp`: a write whose text the guard cannot
+    read (rule 3). No file went from refused to allowed for a dropped reason; 47
+    went from "build" to "unknown" (both refused). No exception; the slowest file
+    1.0 s; the whole set 11.6 s against r2's 21.3 s.
+  - 53 ordinary command lines (git, cargo, `scripts/...`, `cd X && ...`, heredocs,
+    `python3 -c`, `D=...; bash $D/...`, `for`, `pushd`, `env -C`): 2 newly refused,
+    in both states. Both are `cd <this worktree> && scripts/x` started in a worktree
+    on master: the start folder is now read too, and its `scripts/x` has no header
+    yet. After TLS-256 lands every worktree has headers, and both copies are judged
+    by them.
+  - The variable rule's own cost: with "a variable the environment does not set is
+    unknown" (the first r3 draft) 2 more scratch files were refused
+    (`OUT=...; "$OUT/alsem-scratch"`, `D=...; $D/heat.sh`), and the test row
+    `D=@T@/fx; bash $D/run.sh` turned unknown. Reading such a variable as empty too
+    (where the text sets it) removed them; a variable nothing sets stays unknown.
+  - Fable's 435 KiB big.py (5,500 strings): r2 14-27 s in-process (on a loaded
+    host), r3 0.12-0.36 s; the whole hook under a timing 1.1 s.
 
 **Read as built, stated:** cargo, aldump and alsem are judged by name and never read
 (so `target/cdo/aldump` missing in a worktree is not `unknown`). make/gmake, just and
@@ -272,11 +316,22 @@ Review r2 (Fable P1, sol and Fable P2/P3):
   run, or a guarded name, at any command position (`sh("CARGO_BUILD_JOBS=4 cargo
   build")`, `sh("cd x && cargo test")`, `CARGO = "cargo"`). Fable's rule; measured
   below.
-- Comments and docstrings (a triple-quoted string that starts its line) are blanked
-  before the call scan, so an example in them is no call; another triple-quoted string
-  is read as a one-line string (a real call's argument stays readable).
-- Import aliases are spelled out (`import subprocess as sp`, `from subprocess import
-  run as go`).
+- Comments and docstrings are blanked before the call scan, so an example in them is
+  no call. A docstring is a triple-quoted string that is a statement of its own: at
+  the start of its line and outside any bracket (r3, Fable: one inside a call's
+  parentheses is its argument). Another triple-quoted string is read as a one-line
+  string (a real call's argument stays readable).
+- Review r3: calls are found in a copy of the code with every string's contents
+  blanked, and their arguments read from the code at the same place, so a string
+  that holds call text (`print("subprocess.run(['cargo', 'build'])")`) is no call.
+- Import aliases are read, never written into the code (r3: rewriting changed string
+  contents): `import os, subprocess as sp`, `from subprocess import (run as go,
+  call)` over several lines, `r = subprocess.run`.
+- Review r3: a recognized call whose program the guard cannot find, positionally or
+  as `args=` (sol: `subprocess.run(args=[...])`), is unknown, never skipped.
+- Review r3: `python3 -m mod`, `-c "import mod"`, `import a.b` and `from pkg import
+  mod` (`pkg/mod.py`) and `from . import x` read the module where it resolves beside
+  the file or in a folder of the text (`mod.py`, `mod/__init__.py`, `mod/__main__.py`).
 - A list the code changes (`.append`, `.extend`, `.insert`, `+=`, an item assigned) is
   not the value it was given: unreadable (the union of what it may hold is unknown).
 - Judged per sol's and Fable's lists: ruby/perl `system "cargo", "build"` (no
@@ -291,7 +346,7 @@ header only, reading no file for it. For perl, ruby, node and php the script ope
 is the first word after their options; with a script named, their stdin is data.
 
 **Command line vs file (Q1, Fable r1).** A script path with a variable the line gives
-(`D=/tmp/x; bash $D/run.sh`) is read with each value. One it still cannot resolve is
+(`D=/tmp/x; bash $D/run.sh`) is read with each value (r3: see Variables). One it still cannot resolve is
 a command-line unknown (counted under another session's untimed hold only when the
 line names CDO, today's rule); inside a file it is a file's unknown. Not changed,
 by Q1's text: `source ~/.bashrc` is read, and an unknown inside it (Fable's sample:
@@ -299,15 +354,9 @@ lesspipe's `eval "$(...)"`) is a file's unknown, refused under another session's
 untimed hold; `. "$HOME/.cargo/env"` is read where it exists (it passes) and is a
 missing file where it does not.
 
-**Same line (Fable r1).** Command substitutions are read before the line's commands,
-and a nested line's commands (`bash -c`, `eval`) count as earlier parts of the outer
-line, so a write in either is seen. `cat > f <<'EOF'` and `tee f <<'EOF'` (one
-heredoc, `>` or tee's one file) replace f with the body, which is read as f's text
-instead of being refused.
-
-**cd (sol r1, Fable r1; replaced by the union rule in r2).** A `cd`, `pushd` or
-`popd` that is not a literal `cd DIR` at the top level, or one inside an `eval` or a
-sourced file, makes a later relative script unknown. A literal one: see the union rule.
+**Same line (Fable r1; r3).** A nested line's commands (a substitution, `bash -c`,
+`eval`) are part of the outer text, so a write or a `cd` in them is seen wherever it
+stands. No order is read: see "Line-wide unions".
 
 **pwsh (Fable r1).** `pwsh [-File] x` reads x (a repo script by its header, any other
 as a shell file: an approximation, what it cannot read is unknown); `-Command` reads
@@ -326,12 +375,15 @@ npm, pnpm, yarn) at a command position (a line's start or after `;`, `&`, `|`, `
 backtick or `$(`, past assignments and wrappers; "make sure" in a message is no
 command), and a shell's `-O`/`-o` option takes its word (`bash -O extglob builder`
 names `builder`). The hook's docstring and `check_headers`' list `values=` and
-`skip=`.
+`skip=`. Review r3: a runner after a keyword that starts a command (`if`, `then`,
+`else`, `elif`, `do`, `while`, `until`, `time`, `{`, `!`, `sudo`, `command`) counts too;
+the header grammar gains `delimited` (after `wrapper`; `scripts/instr-count` has it).
 
 ## Carded separately
 
 `flock ... cmd`, `perf stat ... cmd`, `find -exec`, `git rebase --exec`, a commit's
-pre-commit hook, Python imports, `function f { ... }`: TLS-258 (S P2-6).
+pre-commit hook, Python imports from anywhere but beside the file or the text's
+folders (site-packages, PYTHONPATH), `function f { ... }`: TLS-258 (S P2-6).
 
 Header coverage ignores
 tracked symlinks only if any exist (none today); measured size/depth limits are

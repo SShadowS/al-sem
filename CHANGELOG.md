@@ -35,13 +35,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`D=/tmp/x; bash $D/run.sh`) is read with each value; one it cannot resolve keeps
   the command line's rule.
 - **Where the shell could take either of two readings, the guard read one.** Now it
-  reads every one and keeps every hazard (the union rule): a `cd` that may not run or
-  may fail (`false && cd safe && : || bash run.sh`, `cd safe; bash run.sh`) leaves
-  both folders in play; a heredoc write that may be skipped (`false && cat > run.sh
-  <<EOF`) reads the old file and the body; a process call's `cwd=` adds its folder;
-  an assignment that may not run keeps the environment's value; BASH_ENV is read
-  from the folder of the command that starts the shell; a command substitution runs
-  in its own command's folder (`cd d1 && echo "$(bash run.sh)"` reads `d1/run.sh`).
+  takes no position on the line at all and reads every reading over the whole text
+  (a command line, or one script file; its substitutions, groups, `bash -c` and
+  `eval` included). Folders: the start folder and every literal folder any `cd`,
+  `pushd`, `env -C`, `os.chdir` or a process call's `cwd=` names anywhere, and every
+  script (relative, absolute, a PATH hit, BASH_ENV) is read from each; a folder
+  change it cannot read (`cd "$X"`, `popd`, a python `**opts`) makes a relative
+  script unknown. Variables: every value any form gives (`D=`, `for D in`,
+  `${D:=}`, before or after the use) and the inherited ones; `read D` or
+  `printf -v D` is unknown. Writes: a write never replaces a file; the old text and
+  every heredoc body written to it are both read, any other write is unknown. Every
+  command substitution is read, by occurrence. In code, a string that holds call
+  text is no call, `args=` names the program, aliases are read without rewriting
+  the code (`r = subprocess.run`, multi-line `from ... import (`), and `python3 -m
+  mod` and `from pkg import mod` read the module beside the file or in the line's
+  folders. Measured cost (the r2 guard against this one): of 848 scratch scripts
+  under `/work/.al-sem`, 5 more are refused under another session's hold or a
+  timing (0.6 %: 2 call a master worktree's header-less script, gone once this
+  lands; 2 import a module with a call it cannot read; 1 runs a binary it writes);
+  of 53 ordinary command lines, 2 more (both `cd <worktree> && scripts/x` from a
+  worktree on master, again until this lands). A 435 KiB file with 5,500 strings
+  reads in 0.12-0.36 s (r2: 14-27 s).
+- **A wrapper's `--` read the wrapped command's data as a command.** Only a header
+  that declares `delimited` (its command follows `--`: `scripts/instr-count`) reads
+  past `--`; `peak_rss.py printf '%s\n' -- cargo build` prints. The header check
+  also counts a build runner after `if`, `then`, `do`, `time`, `{`, `!` or `sudo`.
 - **`make`, `just` and `npm|pnpm|yarn run|test|build` were not builds.** They are now,
   by name or by path (`/usr/bin/make`). Only `--version` and `--help` (and just's
   list and show options) are not: `make -n` still runs `+` recipe lines, and just's
@@ -53,7 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reading the line or a script is an unknown judged by the slot's state; a crash, or
   input it cannot read, probes the slot and allows only when it is free or the
   session's own untimed hold. The decision runs in a forked worker: a worker killed
-  by a signal (the OOM killer) or ending with no verdict refuses. A cargo build that
+  by a signal (the OOM killer) or ending with no verdict refuses, and one with no
+  verdict after 18 s (stopped, stuck) is killed and the command refused; a pipe or
+  fork error refuses with its reason. A cargo build that
   names CDO is both a build and a CDO run, so `cdo-slot run --` no longer queues it
   beside another session's timing.
 - **The docs said a timing holder's own CDO runs pass.** The hook's docstring and
