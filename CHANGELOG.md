@@ -33,6 +33,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new `Modify` (`O Named Ret`), and `cli_d21_record_loaded`'s `OnNewRecord` row is now a `Modify`.
   `tests/ids-parent-baseline/record.json` re-minted (licensed): two d11 Validate fingerprints left it.
 
+### Fixed (TLS-261: `ci-steps` ends with the run's verdict, and only a whole pass writes the gate stamp)
+
+- ENG-490's task gate failed at `clippy-dev` (a lint error), but `ci-steps` runs on after a
+  failed step, so the `test` step's green summary printed last. It was read as a pass, the
+  branch was committed, and the landing failed at GitHub's Lint job.
+- Now the very last line of every `ci-steps` run is its verdict, after every step's own output:
+  `ci-steps: PASS (<m> steps)` or `ci-steps: FAILED (<n> of <m> steps: <names>)`. This holds for
+  `task`, `task-affected`, `all` and a single step run alone (`ci-steps test`: `PASS (1 step)`).
+  `all`'s VOID line (TLS-190) stays its last line when a suspend voided a step and none failed.
+  The exit code is unchanged.
+- The gate stamp (`scripts/tree-stamp`; with it the pre-commit hook skips its golden run on that
+  exact tree) was written by the green `test` step even when an earlier step of the same `task`
+  or `all` run had failed: ENG-490's tree got a stamp. Design decision: the stamp is written only
+  when the whole run passed. `task` and `all` take the tree stamp at their start and write it at
+  their end, on PASS only; their steps now run as `ci-steps <step> --in-run`, which prints no
+  verdict and writes no stamp. `ci-steps test` run alone writes it as before. The pre-commit hook
+  is unchanged.
+- Test: `gate_scripts::ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass` (a failing
+  `clippy-dev` before a green `test` step: the last line names it, exit 1, no stamp), and
+  `ci_steps_all_runs_and_judges_the_gate_env_check` checks `all`'s verdict and stamp.
+
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
 - `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own
