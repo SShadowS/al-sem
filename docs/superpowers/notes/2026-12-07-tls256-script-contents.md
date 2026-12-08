@@ -589,9 +589,9 @@ Carded in review r5 (the coordinator's list; not fixed here):
 - A child script's write not seen by its parent or a sibling (writes flow down the
   chain only).
 - A sourced library's `cd "$(dirname ...)"` (a folder change the guard cannot read
-  inside a sourced file). Fixed by TLS-262 (below).
+  inside a sourced file). Tried and reverted in TLS-262 (below); carded TLS-271.
 - `mkdir -p x && cd x && <relative script>`, refused under a hold (the new folder's
-  contents are not known). Fixed by TLS-262.
+  contents are not known). Tried and reverted in TLS-262; carded TLS-271.
 
 Proposed as cards (found in r5, not fixed):
 - A script named by a literal path that equals an unreadable value at run time (see
@@ -604,7 +604,7 @@ Proposed as cards (found in r5, not fixed):
   timing). A fix needs order: a name run inside the substitution that makes a PATH
   value cannot be found by that value. No command of the tools lane's 5,528 sources a
   venv; `venv/bin/python` works without activating. Fixture: `venv2` (the unmodified
-  stock file). Fixed by TLS-262.
+  stock file). Tried and reverted in TLS-262; carded TLS-271.
 
 Carded in review r6 (the reviewers' remaining items; not fixed here):
 - Fable 4: cp/mv into a folder with a source the guard does not name: `cp $S
@@ -617,7 +617,8 @@ Carded in review r6 (the reviewers' remaining items; not fixed here):
   command word, as `code_guarded` does.
 - Fable 7: a `for` list of scripts is read as writes of them (`for s in a.sh b.sh;
   do bash $s; done` refused under another's hold, a false refusal; none in the
-  5,528). Fix: a `for`/`select`/`case` head writes nothing. Fixed by TLS-262.
+  5,528). Fix: a `for`/`select`/`case` head writes nothing. Tried and reverted in
+  TLS-262 (the head's words catch body writes the guard cannot read); carded TLS-271.
 - sol: unreadable writer forms (sed's embedded write targets, a wholly unresolved
   redirect target) and a worker stuck in kernel I/O holding the output descriptors
   (the 1 s grace does not cover it); both already carded above.
@@ -626,71 +627,54 @@ Header coverage ignores
 tracked symlinks only if any exist (none today); measured size/depth limits are
 recorded here before tests pin them.
 
-## TLS-262 (2026-12-08): four carded false refusals removed
+## TLS-262 (2026-12-08): `${N:-w}` read; the four carded false refusals reverted
 
-Each fix allows a line that builds nothing and runs nothing on CDO. Each is tested
-with the neighbouring line that must stay refused (`cdo_slot_guard_reads_scripts`).
+What stays: `path_values` reads `${N:-w}` and `${N-w}` (w plain text) as N's values
+or w. That closes a master hole: `echo cargo build > ${OUT:-run.sh}; bash run.sh` was
+allowed under a timing and is refused now. It is skipped (the word stays unknown, as
+on master) when w holds a `~` (bash expands it) or a glob, or when a value of N holds
+a `$` or a backtick: the guard's values lose their quotes, so `S='$PATH'` (plain text
+`$PATH`) looks like `S="$PATH"` (sol r1, 7).
 
-1. **A name inside the substitution that makes a PATH value** (the stock venv
-   `activate`). `Scope.path_candidates(own)`: the PATHs that search for the bare
-   name `own`. A substitution that runs `own` alone (`$(own args)`, no redirect,
-   pipe, list or nested expansion) is read as empty in the values the texts give
-   (never in an environment value, which is text). Why that is sound, without
-   tracking order: while no PATH finds `own`, every run of `$(own ...)` prints
-   nothing, so its value is empty, so no PATH made from it finds `own` either (by
-   induction over the runs). So the blanked PATHs are used only when `own` is found
-   by none of them (`found_anywhere`: a file in any folder they name, under the roots
-   or not, or a script the line writes there) and is no builtin or function of the
-   text; else the plain PATHs. A name outside the substitution (sol's
-   `PATH="$(cat f):$PATH" cygpath`) or one some PATH finds keeps the plain PATHs,
-   unknown as before. The stock file needed two more readings, both general:
-   `${N:-w}` and `${N-w}` (w literal) are N's values or w (`path_values`), and a
-   value that holds `$PATH` (`_OLD_VIRTUAL_PATH="$PATH"`) stands for a PATH candidate
-   as PATH's own values do (`_path_candidates`' `fix`).
-2. **`mkdir -p x && cd x`.** A `cd` target that exists from no folder of the text is
-   a new folder (`Scope._new`), joined from each folder that exists (one level), up
-   to MAX_FOLDERS. It holds what the line writes there: written_on_line reads the
-   writes into it as for any folder, and a script there that no write names runs
-   nothing. Two rules keep it closed:
-   - A command that may write files it does not name (`Scope.opaque`: not
-     `cannot_write`, not a quiet builtin such as `cd` or `export`; `git clone u x`,
-     `bash setup.sh`, `cp -r`, `tar x`) makes every script in a new folder unknown,
-     unless it is the command that runs that script or runs after it in an ordered
-     text (`written_later`).
-   - New folders are one level deep: `cd a; cd b` may be in `a/b`, which is not
-     listed. A relative path from there that climbs (`../../w.sh`) could reach a
-     file the guard never reads, so a text chain with a new folder and a `..`
-     anywhere (its text, a folder, a script path, a value the texts or the
-     environment give) has folders the guard cannot read (`Scope.bad`).
-   A script that exists in no folder of the text is still `missing` (unknown), so
-   `mkdir -p x && cd x && ./script` is allowed only when the script exists in some
-   folder of the line or the line writes it.
-3. **`for`/`select`/`case` heads** are no writes (`cannot_write`). Their words are
-   values (`collect_vars`); a write in the body still counts.
-4. **`cd "$(dirname "${BASH_SOURCE[0]}")[/x]"`** in a file (`$BASH_SOURCE` and
-   `${BASH_SOURCE}` too) is a `cd` into the file's own folder (`CTX.file`, the path
-   it is read at; the read memo now keys on that path, so two links of one file each
-   get their own folder). Bash sets BASH_SOURCE and ignores an inherited or assigned
-   one; sh and zsh have none (an empty value: `cd .`, in the set already) but take
-   one from the environment. Bash never exports it (checked: `export BASH_SOURCE=x`
-   and a prefix assignment reach no child; `env BASH_SOURCE=x` does), so a
-   BASH_SOURCE any text of the chain gives leaves the `cd` unknown; the hook's own
-   environment is not read (scripts/gate-env would count it as a gate input).
+The first round removed all four carded false refusals. Review r1 (Fable, sol;
+`/work/.al-sem/tools-notes/tls262/{fable,sol}-code-r1.md`) found new fail-opens in
+each: lines the branch allowed under a timing that build, and master refused. The
+coordinator's decision: revert rules 2 and 4, keep 1 and 3 only if made sound. Both
+were then reverted too, for holes the asked-for fixes do not close. All four are
+carded TLS-271:
+
+1. **A name inside the substitution that makes a PATH value** (venv `activate`'s
+   `cygpath`). The rule read `$(cygpath a)` as empty while no PATH finds `cygpath`.
+   Broken by: a newline inside the substitution (`$(cygpath a` newline
+   `echo /evil)`), a `command_not_found_handle` (it prints on a miss), and, beyond
+   the review, any command the guard cannot read that may put the name into a PATH
+   folder first (`python3 -c ...`, `tar x`): the "no PATH finds it" check looks at
+   the files as they are now. The venv row itself runs `python3 -c`, so a sound rule
+   would refuse it anyway.
+2. **`mkdir -p x && cd x`** (a new folder holds only what the line writes there).
+   Broken by: a folder two levels deep (`cd a; cd b`) not listed, `git worktree add`
+   (in GIT_NO_WRITE), writes the guard cannot name (`> "$F"` after `read`, `sed -n
+   'w f'`), `shopt -s cdable_vars`, and bash searching PATH for a script missing in
+   the new folder.
+3. **`for`/`select`/`case` heads read as writes.** The head's words are what
+   catches a body that writes `$s` in a form the guard cannot read. Without them
+   `for s in run.sh; do sed -n "w $s" build.sh; bash $s; done` and the same with
+   `python3 -c "shutil.copy('build.sh', '$s')"` were allowed (checked on the guard);
+   an unresolved-redirect rule (sol 5) closes neither.
+4. **`cd "$(dirname "${BASH_SOURCE[0]}")"`** read as the file's own folder. Bash
+   keeps the name as written, so after another `cd` (or with CDPATH) it goes
+   elsewhere; a copied file kept the original's folder; a hard link re-entered under
+   the read stack's inode key.
 
 Regression (the tools lane's 5,528 real commands, master 45f8ab048 against the
-branch, in-process, states H and T): newly refused 0; no longer refused 21 (21 under
-H, 2 of them under T too), each a `cd` into a lane worktree removed since
-(`/work/alsem-wt/lane-tools-{83,92,121,145}`), so a folder that holds nothing today:
-genuine false refusals. None of the four carded shapes is in the set. Slowest
-judgement 0.034 s (master's 0.022 s). A module (`optional`: a python import) in a
-new folder is not read, as master did not read one in a folder it could not name
-(the regression found one such line refused by the first draft).
+branch, in-process, states H and T): every verdict and reason the same; newly
+refused 0, no longer refused 0 (the kept `${N:-w}` reading un-refuses none of them).
+Slowest judgement 0.25 s (master's 0.35 s; a loaded host, both sides in one run).
 
-Found while doing it, not fixed (master behaves the same; proposed as a card): a
-target that exists from some folder is never read as new from the others. In
-`mkdir -p d1/d1 && cd d1 && cd d1 && bash ../../x.sh` the guard lists the start
-folder and `d1`, not `d1/d1`, so it reads `../../x.sh` from those two and never the
-start folder's own `x.sh`, which is the one that runs.
+Found on the way, master the same (for TLS-271): `cygpath() {...}; ...; env cygpath
+b` passes the function exemption though `env` skips functions (Fable P2-2); a bare
+name a line's opaque command creates in a PATH folder is not seen (`bare_hits` needs
+the file now).
 
 ## Tests (each with a discrimination proof)
 

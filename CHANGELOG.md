@@ -7,33 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed (TLS-262: four false refusals of the CDO slot guard)
+### Fixed (TLS-262: the CDO slot guard reads `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
-- `scripts/claude-hooks/cdo-slot-guard` refused four kinds of ordinary command under another session's hold
-  and under a timing, though they build nothing and run nothing on CDO. Each is allowed now, and the
-  neighbouring command that must stay refused still is:
-  - **The stock python venv `activate`** (`source venv/bin/activate && ...`). Its Windows-only branch sets
-    `VIRTUAL_ENV=$(cygpath ...)`, and PATH is built from that value, so the guard thought `cygpath` might be
-    found through a PATH it cannot read. It cannot: a name that runs alone inside the substitution making the
-    value prints nothing while no PATH finds it, so the value is then empty, on every run. The guard now reads
-    the value as empty for that name, but only when no PATH finds the name at all.
-    `PATH="$(cat f):$PATH" cygpath` (sol's case from TLS-256) is still refused under a timing. A saved PATH
-    (`_OLD=$PATH; PATH="${_OLD:-}"`) now reads as a PATH, and `${N:-w}` / `${N-w}` as N's values or w.
-  - **`mkdir -p x && cd x && ...`**: a folder that does not exist yet holds only what the line writes into it.
-    A command that may write files the guard cannot name (`git clone u x`, `bash setup.sh`), run before the
-    script, still makes the script unknown. A `..` path on such a line is unknown too, since the guard
-    follows a new folder one level deep only. A script that exists in no folder stays unknown, as before.
-  - **`for s in a.sh b.sh; do bash $s; done`**: the words of a `for`, `select` or `case` head were read as
-    writes of those files. A head writes nothing; a write in the loop body still counts.
-  - **A file's `cd "$(dirname "${BASH_SOURCE[0]}")"`** (common in sourced libraries): the guard now goes
-    to that file's own folder. When the line gives BASH_SOURCE a value (`env BASH_SOURCE=x sh f`: sh takes it
-    from the environment), the folder is still unknown.
-- Measured on the tools lane's 5,528 real commands against master's guard: no command is newly refused. 21
-  are no longer refused (21 under another session's hold, 2 of them under a timing too). Each one `cd`s into
-  a lane worktree that has since been removed (`/work/alsem-wt/lane-tools-92` and three others), so the
-  folder holds nothing today: genuine false refusals. The slowest judgement took 0.034 s.
-- Tests: `cdo_slot_guard_reads_scripts` flips the venv2 and new-folder rows and adds 13 rows, each fix with
-  the counter-row that must stay refused. Discrimination proofs: `/work/.al-sem/tools-notes/tls262/proofs.md`.
+- `scripts/claude-hooks/cdo-slot-guard` now reads `${N:-w}` and `${N-w}` (w plain text) as "N's values, or w".
+  Before, a write through it was missed: `echo cargo build > ${OUT:-run.sh}; bash run.sh` was allowed under
+  a timing, though it builds. It is refused now. The reading is skipped (the word stays unknown, as before)
+  when w holds a `~` or a glob, or when a value of N holds a `$` or a backtick: `S='$PATH'` keeps the
+  `$PATH` as plain text, and the guard cannot tell that from `S="$PATH"`.
+- TLS-262 first tried to remove four false refusals: the stock python venv `activate` (its `cygpath`),
+  `mkdir -p x && cd x && <script>`, a `for` head read as writes, and a sourced file's
+  `cd "$(dirname "${BASH_SOURCE[0]}")"`. Review found new ways past the guard in all four (each line
+  allowed under a timing builds; the guard before allowed none of them), so all four are reverted and
+  carded as TLS-271:
+  - venv: a newline or a `command_not_found_handle` lets the substitution print a folder, and any command
+    the guard cannot read (`python3 -c`, `tar x`) may put the name in a PATH folder first;
+  - new folder: a folder two levels deep (`cd a; cd b`) was not listed, `git worktree add` and `sed -n 'w f'`
+    fill a folder without the guard seeing it, and `shopt -s cdable_vars` turns a folder name into a variable;
+  - `for` head: those words are what catches a body that writes `$s` in a form the guard cannot read
+    (`sed -n "w $s"`, python code);
+  - BASH_SOURCE: bash keeps the file's name as written, so after another `cd` the folder differs; a copied
+    file kept the original's folder.
+- Measured on the tools lane's 5,528 real commands against master's guard: every verdict and every reason is
+  the same (none newly refused, none no longer refused). The slowest judgement took 0.25 s (master's
+  0.35 s on the same busy host).
+- Tests: `cdo_slot_guard_reads_scripts` adds 6 rows (the `${OUT:-run.sh}` write; the skipped forms
+  `${N:-~/bin}`, `S='$PATH'` and `S='$HOME'`, with a folder literally named `$HOME` that builds; the `for`
+  head with sed's `w`; a `for` over two scripts) and marks the venv and new-folder rows as carded
+  TLS-271. Discrimination proofs: `/work/.al-sem/tools-notes/tls262/proofs.md`.
 
 ### Fixed (ENG-185: d11 no longer reports `Validate`; d11/d21 design step 3)
 
