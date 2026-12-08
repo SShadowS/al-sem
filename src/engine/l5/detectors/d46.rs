@@ -310,7 +310,14 @@ pub fn detect_d46(
                     routine.name, subtype_raw
                 ),
                 severity: "high".to_string(),
-                confidence: to_confidence(&uncertainty_lites(&result.uncertainties), "likely"),
+                confidence: to_confidence(
+                    &if crate::engine::l5::confidence::probe_conf_from_coverage() {
+                        crate::engine::l5::confidence::coverage_lites(ctx, [routine.id.as_str()])
+                    } else {
+                        uncertainty_lites(&result.uncertainties)
+                    },
+                    "likely",
+                ),
                 primary_location: anchor_from(&routine.source_anchor, &routine.id),
                 evidence_path: result.path.clone(),
                 additional_paths: None,

@@ -14,6 +14,46 @@ use std::sync::Arc;
 use crate::engine::l4::summary::{Uncertainty, uncertainty_at};
 use crate::engine::l5::finding::{ConfidenceEvidence, FindingConfidence};
 
+/// ENG-287 MEASUREMENT PROBE, not a feature: `ENG287_CONF_FROM_COVERAGE=1`
+/// (read once, default off) makes d1, d2, d3, d35, d46 and d48 cap confidence
+/// from [`coverage_lites`] instead of the solver's uncertainty set. Only the
+/// `to_confidence` input changes: walks, cohorts, verdicts and ids do not.
+/// Remove with ENG-287's real change.
+pub(crate) fn probe_conf_from_coverage() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ENG287_CONF_FROM_COVERAGE").is_ok_and(|v| v == "1"))
+}
+
+/// The probe's input: the coverage record of each root's cone (ENG-283's one
+/// hole rule, inherited through callees), one lite per reason, noted at the
+/// root. A partial cone with no reason caps as `coverage-partial`; a routine
+/// with no record as `coverage-unknown`. Deduped by note, in root order.
+pub(crate) fn coverage_lites<'r>(
+    ctx: &crate::engine::l5::detector_context::DetectorContext,
+    roots: impl IntoIterator<Item = &'r str>,
+) -> Vec<UncertaintyLite> {
+    assert!(
+        !ctx.summaries.is_empty(),
+        "ENG-287 probe: the run built no summaries (add d1 to the run)"
+    );
+    let mut out: Vec<UncertaintyLite> = Vec::new();
+    for root in roots {
+        let kinds: Vec<&str> = match ctx.summaries.get(root).and_then(|s| s.coverage.as_ref()) {
+            None => vec!["coverage-unknown"],
+            Some(c) if c.inherited_status.as_str() == "complete" => Vec::new(),
+            Some(c) if c.reasons.is_empty() => vec!["coverage-partial"],
+            Some(c) => c.reasons.iter().map(|r| r.as_str()).collect(),
+        };
+        for k in kinds {
+            let lite = UncertaintyLite::new(k, root);
+            if !out.contains(&lite) {
+                out.push(lite);
+            }
+        }
+    }
+    out
+}
+
 /// The `Uncertainty` kinds that are also valid `cappedBy` values
 /// (`VALID_CAPPED_BY` in confidence.ts).
 const VALID_CAPPED_BY: &[&str] = &[

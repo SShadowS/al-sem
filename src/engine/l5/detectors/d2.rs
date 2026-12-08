@@ -429,6 +429,8 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             affected_objects.insert(routine.object_id.clone());
             let mut affected_tables: BTreeSet<String> = BTreeSet::new();
             let mut uncertainties: Vec<Uncertainty> = Vec::new();
+            // ENG-287 probe: the counted subscribers, whose cones it reads.
+            let mut probe_roots: Vec<&str> = Vec::new();
             let mut any_db_subscriber = false;
             let mut all_resolved = true;
 
@@ -490,6 +492,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 };
 
                 any_db_subscriber = true;
+                probe_roots.push(sub_routine.id.as_str());
                 affected_objects.insert(sub_routine.object_id.clone());
                 for u in sub_summary_uncertainties(ctx, &sub_routine.id) {
                     uncertainties.push(u.clone());
@@ -560,7 +563,11 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
 
             let base_level = if all_resolved { "likely" } else { "possible" };
             let confidence: FindingConfidence = to_confidence(
-                &uncertainty_lites(&dedupe_uncertainties(uncertainties)),
+                &if crate::engine::l5::confidence::probe_conf_from_coverage() {
+                    crate::engine::l5::confidence::coverage_lites(ctx, probe_roots)
+                } else {
+                    uncertainty_lites(&dedupe_uncertainties(uncertainties))
+                },
                 base_level,
             );
 

@@ -189,6 +189,10 @@ fn regen_paths_write_only_through_write_golden() {
 /// passes on a sample. Delete it; the test compares everything.
 const NOT_SWITCHES: &[(&[&str], &str)] = &[
     (
+        &["ENG287_CONF_FROM_COVERAGE"],
+        "ENG-287 measurement probe: confidence input only, rewrites nothing; removed with ENG-287's real change",
+    ),
+    (
         &[
             "CARGO_MANIFEST_DIR",
             "CARGO_PKG_VERSION",

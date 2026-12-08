@@ -195,11 +195,15 @@ pub fn detect_d35(
                 // Capped by what kept the cone incomplete — the subscriber's own
                 // uncertainty set (CORE_SUMMARIES). It may be empty: a cone can be
                 // partial for a reason the summarize step does not record.
-                let lites: Vec<UncertaintyLite> = ctx
-                    .uncertainty_view()
-                    .values_of(&routine.id)
-                    .map(UncertaintyLite::of)
-                    .collect();
+                let lites: Vec<UncertaintyLite> =
+                    if crate::engine::l5::confidence::probe_conf_from_coverage() {
+                        crate::engine::l5::confidence::coverage_lites(ctx, [routine.id.as_str()])
+                    } else {
+                        ctx.uncertainty_view()
+                            .values_of(&routine.id)
+                            .map(UncertaintyLite::of)
+                            .collect()
+                    };
                 (
                     "Commit may be reachable from event subscriber (incomplete call coverage)",
                     format!(

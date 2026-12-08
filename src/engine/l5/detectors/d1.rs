@@ -1947,7 +1947,11 @@ fn assemble_cohort_findings(
         };
 
         let confidence: FindingConfidence = to_confidence(
-            &uncertainty_lites_of_ids(&winner_rep.uncertainties, &ctx.uncertainties),
+            &if crate::engine::l5::confidence::probe_conf_from_coverage() {
+                crate::engine::l5::confidence::coverage_lites(ctx, [loop_routine_id])
+            } else {
+                uncertainty_lites_of_ids(&winner_rep.uncertainties, &ctx.uncertainties)
+            },
             "likely",
         );
 

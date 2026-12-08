@@ -584,7 +584,15 @@ pub fn detect_d48(
                         loop_info.loop_type, routine.name, io_method_note_s, terminal_routine_name
                     ),
                     severity: severity.to_string(),
-                    confidence: to_confidence(&uncertainty_lites(&result.uncertainties), "likely"),
+                    confidence: to_confidence(
+                        &if crate::engine::l5::confidence::probe_conf_from_coverage() {
+                            // The walk starts at the callee, so its cone.
+                            crate::engine::l5::confidence::coverage_lites(ctx, [edge.to.as_str()])
+                        } else {
+                            uncertainty_lites(&result.uncertainties)
+                        },
+                        "likely",
+                    ),
                     primary_location: matched.source_anchor.clone(),
                     evidence_path: result.path.clone(),
                     additional_paths: None,
