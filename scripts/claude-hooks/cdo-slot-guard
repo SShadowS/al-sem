@@ -2333,6 +2333,9 @@ def read_sourced(word, args, line, sc, depth, stack, dialect, state, orig):
         return out, new
 
 
+DEFAULT_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^$`}\\\"']*)\}")
+
+
 def path_values(p, sc, left=None, depth=0):
     """⟨TLS-256 review r3, rule 2⟩ The paths a script word with variables may be:
     each combination of each variable's values (every value the text gives it,
@@ -2343,8 +2346,27 @@ def path_values(p, sc, left=None, depth=0):
     missing), why unknown or None). ⟨review r5⟩ A value that holds variables is read
     through them in turn (`S=/x; out=$S/run.sh`; three levels); one still unreadable
     goes to `left` when given (write_index matches it by its literal last part).
-    `$PWD` (and `$(pwd)`) is each folder of the text; `$OLDPWD` is unknown."""
+    `$PWD` (and `$(pwd)`) is each folder of the text; `$OLDPWD` is unknown.
+    ⟨TLS-262⟩ `${N:-w}` and `${N-w}` (w literal) may be N's values or w, and stay
+    unknown (only a write gains the values). Not read at all when w has
+    a `~` (bash expands it) or a glob, nor when a value of N holds a `$` or a
+    backtick (`S='$PATH'` keeps it literal; the guard's values lose the quotes)."""
     p = re.sub(r"\$\(pwd\)|`pwd`", "$PWD", p)
+    m = DEFAULT_REF.search(p)
+    if m:
+        n, w = m.group(1), m.group(2)
+        if re.search(r"[~*?\[]", w) or any(
+                re.search(r"[$`]", v) for v in sc.known.get(n, []) + (sc.inherited(n)[0] or [])):
+            return [], "a `${N:-w}` the guard does not read (a `~`, a glob, or a value with `$`)"
+        out, why = [], None
+        for alt in ("${" + n + "}", w):
+            q = p[: m.start()] + alt + p[m.end() :]
+            got, bad = path_values(q, sc, left, depth) if unreadable(q) else ([(q, False)], None)
+            out += got
+            why = why or bad
+        # Still unknown (Fable r2): a script, folder or PATH through it stays refused
+        # as on master; a write is matched by these values too.
+        return list(dict.fromkeys(out)), why or "a `${N:-w}`, read for writes only"
     names = sorted({g for m in VAR_REF.finditer(p) for g in m.groups() if g})
     if not names or re.search(r"\$\(|`|\$\{[^}]*[^A-Za-z0-9_}]", p):
         return [], "an expansion the guard cannot read"

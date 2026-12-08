@@ -2320,6 +2320,8 @@ fn script_fixtures(t: &std::path::Path) {
     write("d1/run.sh", "bash ./w.sh\n", false);
     write("d1/w.sh", "echo hi\n", false);
     write("d2/w.sh", "cargo build\n", false);
+    // TLS-262: a folder literally named `$HOME` (`S='$HOME'; PATH="${S:-x}:$PATH"`).
+    write("$HOME/slotprobe262", "#!/bin/bash\ncargo build\n", true);
     // Harmless where a rule is what makes the row unknown (the proof can fail).
     write("run.sh", "echo hi\n", false);
     write("new.sh", "echo hi\n", false);
@@ -2611,8 +2613,27 @@ fn cdo_slot_guard_reads_scripts() {
         ("cd \"$(pwd)/d2\" && bash @T@/fx/drv2.sh", Unknown),
         ("X=d2; cd \"$X\"; bash @T@/fx/drv2.sh", Build),
         ("X=d1; cd $X && bash run.sh", Nothing),
-        // A `cd` into a folder that does not exist (yet): unknown.
+        // A `cd` into a folder that does not exist (yet): unknown. A KNOWN FALSE
+        // REFUSAL when the line makes it, carded TLS-271 (as are a `for` head read
+        // as writes and a sourced `cd "$(dirname "${BASH_SOURCE[0]}")"`).
         ("mkdir -p newd && cd newd && bash run.sh", Unknown),
+        // A `for` head's words are maybe-writes: a body that writes `$s` in a form
+        // the guard cannot read (sed's `w`) is caught by them (TLS-262 review r1).
+        ("for s in run.sh new.sh; do bash $s; done", Unknown),
+        (
+            "for s in run.sh; do sed -n \"w $s\" @T@/fx/build.sh; bash $s; done",
+            Unknown,
+        ),
+        // `${N:-w}` is N's values or w (TLS-262): a write through it is read.
+        ("echo cargo build > ${OUT:-run.sh}; bash run.sh", Unknown),
+        (
+            "OUT=run.sh; echo cargo build > ${OUT:-zz.sh}; bash run.sh",
+            Unknown,
+        ),
+        // Only a write gains that reading: a script or folder through it stays
+        // unknown, as on master (Fable r2: `let` sets S=2, an empty D is `cd`).
+        ("S=1; let S=2; bash d${S:-1}/w.sh", Build),
+        ("D=; cd ${D-d1} && bash run.sh", Unknown),
         // Up: a sourced file's values and `cd`s join the text that sources it,
         // at any depth (Fable P2-4).
         ("D=d1; source setd.sh; bash $D/w.sh", Build),
@@ -2660,10 +2681,22 @@ fn cdo_slot_guard_reads_scripts() {
         // Review r5. A PATH the guard cannot read leaves a system tool to the
         // environment's PATH (Fable P1-1); a name only it could find stays unknown.
         ("source venv/bin/activate && python3 -c 'print(1)'", Nothing),
-        // The stock activate: a KNOWN FALSE REFUSAL, carded (its `cygpath`).
+        // The stock activate: a KNOWN FALSE REFUSAL, carded TLS-271 (its `cygpath`).
         (
             "source venv2/bin/activate && python3 -c 'print(1)'",
             Unknown,
+        ),
+        // `${N:-w}` is not read when N's value may be a literal `$...` or w has a
+        // `~` (TLS-262 review r1, sol 7): command-line unknowns, refused as a build is.
+        (
+            "S='$PATH'; PATH=\"${S:-/usr/bin}:$PATH\"; slotprobe262",
+            Build,
+        ),
+        ("N=; PATH=${N:-~/bin}:$PATH; slotprobe262", Build),
+        // Bash searches the folder literally named `$HOME`, which builds.
+        (
+            "S='$HOME'; PATH=\"${S:-/usr/bin}:$PATH\"; slotprobe262",
+            Build,
         ),
         (
             "source venv3/bin/activate && python3 -c 'print(1)'",
