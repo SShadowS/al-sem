@@ -168,8 +168,9 @@ if ! run_clean "$repo_root/scripts/check-goldens" --verify-coverage; then
 fi
 
 # ⟨2026-10-04, test tiers⟩ Skip the re-run when the tree being committed is
-# EXACTLY a tree that `scripts/ci-steps test` (run by `ci-steps task`/`all`) just
-# passed: that run is the whole suite, which already contains every target
+# EXACTLY a tree that a whole `scripts/ci-steps task`/`all` run (every step green;
+# TLS-261), or `ci-steps test` alone, just passed: its test step is the whole
+# suite, which already contains every target
 # `check-goldens` drives, with `REGEN_TEMP_GOLDENS` unset. The stamp is the
 # tracked working tree at that run (see `scripts/tree-stamp`); `git write-tree`
 # here is the tree this commit records. Any difference — partial staging, an

@@ -346,9 +346,12 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   gate with it: ~1,300 s on 2026-11-09 (test build 243 s, speed 203 s, then the lanes
   853 s), and ~935 s on a second run the same day with the test build fresh (speed 178 s,
   the lanes 756 s), against 834-910 s without it.
-- **The pre-commit hook trusts a green task gate.** A green `ci-steps test` writes a
+- **The pre-commit hook trusts a green task gate.** A wholly green `ci-steps task` or
+  `all` run (every step passed), or a green `ci-steps test` run alone, writes a
   stamp of the tested tree (`scripts/tree-stamp`, stored at
-  `git rev-parse --git-path gate-stamp`). The hook skips its golden run only when the
+  `git rev-parse --git-path gate-stamp`), and only when the tree did not change during
+  the run; a `task`/`all`/`test` run first removes a stamp for its own tree (TLS-261).
+  The hook skips its golden run only when the
   commit's tree is IDENTICAL to that stamp; partial staging or any later edit runs the
   goldens as before. `fmt` and the coverage check never skip.
 - Measured 2026-10-04 (dev machine, warm caches, no source edit between runs). Before,
@@ -364,7 +367,7 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   test, and `program_resolve_harness` rebuilds its shared CDO context in each. Install
   it once with `cargo install cargo-nextest --locked`; the scripts refuse to run without it.
 
-**Do not pipe a long-running gate/test through `| tail`** (e.g. `bash scripts/cdo-gate … | tail`): the pipeline's exit code is `tail`'s, not the command's, so a FAILURE reads as success. Redirect to a log file and `grep` it, or run it with `run_in_background` and read the output file.
+**Do not pipe a long-running gate/test through `| tail`** (e.g. `bash scripts/cdo-gate … | tail`): the pipeline's exit code is `tail`'s, not the command's, so a FAILURE reads as success. Redirect to a log file and `grep` it, or run it with `run_in_background` and read the output file. **Read `ci-steps`' verdict, its last line** (TLS-261): `ci-steps: PASS (<m> steps)`, `ci-steps: FAILED (<n> of <m> steps: <names>)`, `ci-steps: FAILED (stopped ...)` or `ci-steps: VOID at '<step>'`. A run goes on after a failed step, so a later step's green test summary is no pass (ENG-490).
 
 ## Running
 
@@ -894,8 +897,8 @@ metric-definition change is never stat-juked.
   enabled via `git config core.hooksPath scripts/git-hooks`) blocks a commit
   touching any of those paths unless `check-goldens` passes; enable it once per
   clone. It costs ~23s warm-cache when it fires, plus any debug rebuild, and it
-  skips the golden run when the exact tree already passed `scripts/ci-steps test`
-  (see Test tiers).
+  skips the golden run when the exact tree already passed a whole `scripts/ci-steps task`
+  or `all` run, or `ci-steps test` alone (see Test tiers).
 - **A NEW `tests/r0-corpus/` fixture moves THREE golden families, and
   `--test r4` alone will not tell you.** Adding `ws-d2-uncertain` (2026-07-31) needed
   `tests/r4-goldens/*.r4.golden.json`, `tests/r2c-goldens/*.l3eg.golden.json` (the l3eg

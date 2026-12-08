@@ -42,17 +42,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ci-steps: PASS (<m> steps)` or `ci-steps: FAILED (<n> of <m> steps: <names>)`. This holds for
   `task`, `task-affected`, `all` and a single step run alone (`ci-steps test`: `PASS (1 step)`).
   `all`'s VOID line (TLS-190) stays its last line when a suspend voided a step and none failed.
-  The exit code is unchanged.
+  A run that stops before its own verdict (refused at its start, a refused rewrite-switch check,
+  build-entry's "stopping" exits, a refused perf-bounds hold) now ends, from an EXIT trap,
+  `ci-steps: FAILED (stopped during '<step>', exit <n>)` (or `stopped before its first step`).
+  A usage error (exit 2) prints the usage and no verdict. The exit code is unchanged.
 - The gate stamp (`scripts/tree-stamp`; with it the pre-commit hook skips its golden run on that
   exact tree) was written by the green `test` step even when an earlier step of the same `task`
   or `all` run had failed: ENG-490's tree got a stamp. Design decision: the stamp is written only
   when the whole run passed. `task` and `all` take the tree stamp at their start and write it at
-  their end, on PASS only; their steps now run as `ci-steps <step> --in-run`, which prints no
-  verdict and writes no stamp. `ci-steps test` run alone writes it as before. The pre-commit hook
-  is unchanged.
+  their end, on PASS only and only when the tree did not change during the run; their steps now
+  run as `ci-steps <step> --in-run` (listed in the usage), which prints no verdict and writes no
+  stamp. `ci-steps test` run alone writes it as before. `task`, `all` and `test` alone also
+  remove, at their start, a stamp that names the tree they test, so a failed run never leaves an
+  older pass stamp for its tree. The pre-commit hook's behaviour is unchanged (comments updated).
+- The empty failed-steps list is expanded so `set -u` accepts it on bash before 4.4.
+- CLAUDE.md (Test tiers, goldens, the `| tail` paragraph: read the verdict line), and the
+  comments in `tree-stamp`, the pre-commit hook, `check-goldens` and `cdo-slot-guard` now say
+  this.
 - Test: `gate_scripts::ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass` (a failing
-  `clippy-dev` before a green `test` step: the last line names it, exit 1, no stamp), and
-  `ci_steps_all_runs_and_judges_the_gate_env_check` checks `all`'s verdict and stamp.
+  `clippy-dev` before a green `test` step: the last line names it, exit 1, no stamp; a tree that
+  moved during the run: PASS, no stamp; a failed run removes its tree's old stamp; a run stopped
+  after its green test step ends with the `stopped` line), and
+  `ci_steps_all_runs_and_judges_the_gate_env_check` checks `all`'s verdict as its last line, its
+  stamp, and the old-stamp removal.
 
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
