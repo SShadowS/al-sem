@@ -18,7 +18,8 @@
     "rootsWithEvents": 2,
     "maxChainDepth": 2,
     "cyclesDetected": 0,
-    "depthTruncatedNodes": 0
+    "depthTruncatedNodes": 0,
+    "nodeTruncatedNodes": 0
   },
   "chains": [
     {

@@ -387,6 +387,52 @@ fn events_ws_event_d45_deep_max_depth_1() {
     }
 }
 
+// ── max-nodes=4 variant (ws-event-fanout): ENG-257's node-cap mark ──────────────
+//
+// `OnE` has 6 subscribers; the cap keeps the root, the event and 2 subscribers, and marks the event.
+// DISCRIMINATION (2026-12-08), each run under REGEN_TEMP_GOLDENS=1 so no golden compare can catch it:
+// `push_cut_marks` without its `nodeTruncated` pair fails the JSON assert (left: Null, right: true), and
+// `cut_tail` without `(node cap reached)` the human one ("the cut event must be marked"); reverted, green.
+
+#[test]
+fn events_ws_event_fanout_max_nodes_4() {
+    let ws = corpus_dir().join("ws-event-fanout");
+    assert!(ws.is_dir(), "fixture missing: {}", ws.display());
+    let run = |format| {
+        run_events_chains(&EventsChainsOptions {
+            inputs: &al_sem::program::inputs::WorkspaceInputs::read(&ws, &Default::default()),
+            format,
+            scope: Scope::Primary,
+            max_depth: None,
+            max_nodes: Some(4),
+            coverage_policy: "warn",
+            driver_version: ALSEM_VERSION,
+            deterministic: true,
+            strict: false,
+            single_app: false,
+        })
+        .text
+    };
+
+    let human = run("human");
+    assert!(
+        human.contains("1 node-truncated)") && human.contains("↪ OnE  (node cap reached)"),
+        "the cut event must be marked:\n{human}"
+    );
+    let golden = golden_or_regen("ws-event-fanout.max-nodes-4.chains.human.txt", &human);
+    assert_eq!(human, golden, "max-nodes-4 chains.human mismatch");
+
+    let json = run("json");
+    let doc: serde_json::Value = serde_json::from_str(&json).expect("chains JSON");
+    let event = &doc["chains"][0]["children"][0];
+    assert_eq!(event["eventName"], "OnE");
+    assert_eq!(event["nodeTruncated"], true, "the cut event must be marked");
+    assert_eq!(event["children"].as_array().map(Vec::len), Some(2));
+    assert_eq!(doc["summary"]["nodeTruncatedNodes"], 1);
+    let golden = golden_or_regen("ws-event-fanout.max-nodes-4.chains.json", &json);
+    assert_eq!(json, golden, "max-nodes-4 chains.json mismatch");
+}
+
 // ── --coverage-policy {warn,strict,ignore} differential (ws-event-partial-coverage) ──
 //
 // MUST-FIX corpus differential: for each policy, byte-compares fanout human + json

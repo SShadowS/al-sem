@@ -1,4 +1,4 @@
-Event chains report  (1 roots, max depth 2, 0 cycles, 0 depth-truncated)
+Event chains report  (1 roots, max depth 2, 0 cycles, 0 depth-truncated, 0 node-truncated)
 
 root 469fd5cc0952e4c7/cef6be65ffad540c497f12505e92be6971f278eddb0f9cf1180f61e12fe6ef20
   ↪ OnAfterPostSalesDoc

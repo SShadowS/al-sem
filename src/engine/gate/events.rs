@@ -98,19 +98,21 @@ fn fanout_entry_to_jv(e: &crate::engine::l5::event_flow::FanoutEntry) -> Jv {
 fn chain_node_to_jv(node: &ChainNode) -> Jv {
     match node.kind {
         "root" => {
-            // root → {kind, routineId, children}
+            // root → {kind, routineId, children[, depthTruncated:true][, nodeTruncated:true]}
             let routine_id = node.routine_id.as_deref().unwrap_or("?");
-            Jv::Obj(vec![
+            let mut pairs = vec![
                 ("kind".to_string(), Jv::s("root")),
                 ("routineId".to_string(), Jv::s(routine_id)),
                 (
                     "children".to_string(),
                     Jv::Arr(node.children.iter().map(chain_node_to_jv).collect()),
                 ),
-            ])
+            ];
+            push_cut_marks(node, &mut pairs);
+            Jv::Obj(pairs)
         }
         "event-dispatch" => {
-            // event-dispatch → {kind, eventId, eventName, children[, depthTruncated:true]}
+            // event-dispatch → {kind, eventId, eventName, children[, depthTruncated:true][, nodeTruncated:true]}
             let mut pairs: Vec<(String, Jv)> = Vec::new();
             pairs.push(("kind".to_string(), Jv::s("event-dispatch")));
             if let Some(eid) = &node.event_id {
@@ -123,16 +125,12 @@ fn chain_node_to_jv(node: &ChainNode) -> Jv {
                 "children".to_string(),
                 Jv::Arr(node.children.iter().map(chain_node_to_jv).collect()),
             ));
-            if node.depth_truncated {
-                pairs.push(("depthTruncated".to_string(), Jv::Bool(true)));
-            }
+            push_cut_marks(node, &mut pairs);
             Jv::Obj(pairs)
         }
         "subscriber" => {
-            // subscriber → {kind, routineId, children[, cycleDetected:true]}
-            // TS `walkEventChain` only sets `depthTruncated` on event-dispatch
-            // nodes — never on subscriber nodes — so there is no `depthTruncated`
-            // branch here (matching format-events.ts).
+            // subscriber → {kind, routineId, children[, cycleDetected:true][, depthTruncated:true]
+            // [, nodeTruncated:true]}: a cap that cut the subscriber's own events (ENG-257).
             let mut pairs: Vec<(String, Jv)> = Vec::new();
             pairs.push(("kind".to_string(), Jv::s("subscriber")));
             if let Some(rid) = &node.routine_id {
@@ -145,10 +143,33 @@ fn chain_node_to_jv(node: &ChainNode) -> Jv {
             if node.cycle_detected {
                 pairs.push(("cycleDetected".to_string(), Jv::Bool(true)));
             }
+            push_cut_marks(node, &mut pairs);
             Jv::Obj(pairs)
         }
         _ => Jv::Obj(vec![]),
     }
+}
+
+/// A node's cap marks, present only when set: `depthTruncated`, then `nodeTruncated` (ENG-257).
+fn push_cut_marks(node: &ChainNode, pairs: &mut Vec<(String, Jv)>) {
+    if node.depth_truncated {
+        pairs.push(("depthTruncated".to_string(), Jv::Bool(true)));
+    }
+    if node.node_truncated {
+        pairs.push(("nodeTruncated".to_string(), Jv::Bool(true)));
+    }
+}
+
+/// A node's human tail for its cap marks.
+fn cut_tail(node: &ChainNode) -> String {
+    let mut tail = String::new();
+    if node.depth_truncated {
+        tail.push_str("  (depth truncated)");
+    }
+    if node.node_truncated {
+        tail.push_str("  (node cap reached)");
+    }
+    tail
 }
 
 // ---------------------------------------------------------------------------
@@ -228,6 +249,10 @@ pub fn format_chains_json(
             "depthTruncatedNodes".to_string(),
             Jv::n(report.depth_truncated_nodes),
         ),
+        (
+            "nodeTruncatedNodes".to_string(),
+            Jv::n(report.node_truncated_nodes),
+        ),
     ]);
 
     let chains = Jv::Arr(report.chains.iter().map(chain_node_to_jv).collect());
@@ -290,7 +315,7 @@ fn render_chain(node: &ChainNode, depth: usize, lines: &mut Vec<String>) {
     match node.kind {
         "root" => {
             let rid = node.routine_id.as_deref().unwrap_or("?");
-            lines.push(format!("{indent}root {rid}"));
+            lines.push(format!("{indent}root {rid}{}", cut_tail(node)));
         }
         "event-dispatch" => {
             let name = node
@@ -298,19 +323,12 @@ fn render_chain(node: &ChainNode, depth: usize, lines: &mut Vec<String>) {
                 .as_deref()
                 .or(node.event_id.as_deref())
                 .unwrap_or("");
-            let tail = if node.depth_truncated {
-                "  (depth truncated)"
-            } else {
-                ""
-            };
-            lines.push(format!("{indent}↪ {name}{tail}"));
+            lines.push(format!("{indent}↪ {name}{}", cut_tail(node)));
         }
         "subscriber" => {
-            // TS `walkEventChain` never sets `depthTruncated` on a subscriber node
-            // (only on event-dispatch), so the only reachable marker is `(cycle)`.
             let rid = node.routine_id.as_deref().unwrap_or("");
             let marker = if node.cycle_detected { "  (cycle)" } else { "" };
-            lines.push(format!("{indent}• {rid}{marker}"));
+            lines.push(format!("{indent}• {rid}{marker}{}", cut_tail(node)));
         }
         _ => {}
     }
@@ -323,11 +341,12 @@ fn render_chain(node: &ChainNode, depth: usize, lines: &mut Vec<String>) {
 pub fn format_chains_human(report: &ChainReport) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!(
-        "Event chains report  ({} roots, max depth {}, {} cycles, {} depth-truncated)",
+        "Event chains report  ({} roots, max depth {}, {} cycles, {} depth-truncated, {} node-truncated)",
         report.total_roots,
         report.max_chain_depth,
         report.cycles_detected,
-        report.depth_truncated_nodes
+        report.depth_truncated_nodes,
+        report.node_truncated_nodes
     ));
     lines.push(String::new());
     for c in &report.chains {
@@ -721,7 +740,7 @@ mod tests {
     use super::*;
     use crate::engine::l5::event_flow::{
         ChainWalkOptions, Scope, build_event_flow_indexes, compute_chain_report,
-        compute_fanout_report,
+        compute_fanout_report, walk_event_chain,
     };
     use crate::program::model::events::{EventEdge, EventGraph, EventSymbol, Evidence};
     use std::collections::{BTreeSet, HashMap};
@@ -906,6 +925,58 @@ mod tests {
 
         // Summary: depthTruncatedNodes = 1.
         assert_eq!(report.depth_truncated_nodes, 1);
+    }
+
+    /// ENG-257 (Fable review): the root's and a subscriber's cut marks render. P --E1--> S1, S1 publishes E2
+    /// (--> S2): `max_depth = 2` cuts S1's events, `max_nodes = 1` the root's. DISCRIMINATION (2026-12-08):
+    /// the subscriber arm's `push_cut_marks` removed fails the JSON assert, its `cut_tail` removed the human
+    /// one, the root arm's of either the `max_nodes` ones; reverted, green.
+    #[test]
+    fn root_and_subscriber_cut_marks_render() {
+        let event_graph = EventGraph {
+            events: vec![
+                ev_sym("E1", Some("P"), "OnP"),
+                ev_sym("E2", Some("S1"), "OnS"),
+            ],
+            edges: vec![ev_edge("E1", "S1"), ev_edge("E2", "S2")],
+        };
+        let routines: Vec<crate::program::model::workspace::ModelRoutine> = Vec::new();
+        let ix = build_event_flow_indexes(&event_graph, &routines, &BTreeSet::new());
+        let render = |max_depth, max_nodes| {
+            let tree = walk_event_chain(
+                "P",
+                &ix,
+                &ChainWalkOptions {
+                    max_depth,
+                    max_nodes,
+                },
+            );
+            let report = ChainReport {
+                chains: vec![tree],
+                total_roots: 1,
+                roots_with_events: 1,
+                max_chain_depth: 0,
+                cycles_detected: 0,
+                depth_truncated_nodes: 0,
+                node_truncated_nodes: 0,
+            };
+            let json = format_chains_json(&report, &LoadedDependencies::default(), "v", true);
+            let doc: serde_json::Value = serde_json::from_str(&json).expect("json");
+            (format_chains_human(&report), doc)
+        };
+
+        let (human, doc) = render(Some(2), None);
+        let s1 = &doc["chains"][0]["children"][0]["children"][0];
+        assert_eq!(s1["routineId"], "S1");
+        assert_eq!(s1["depthTruncated"], true, "S1's events were cut");
+        assert!(human.contains("• S1  (depth truncated)"), "{human}");
+
+        let (human, doc) = render(None, Some(1));
+        assert_eq!(
+            doc["chains"][0]["nodeTruncated"], true,
+            "the root's events were cut"
+        );
+        assert!(human.contains("root P  (node cap reached)"), "{human}");
     }
 
     /// Insertion-order JSON: fanout envelope keys appear in TS order.

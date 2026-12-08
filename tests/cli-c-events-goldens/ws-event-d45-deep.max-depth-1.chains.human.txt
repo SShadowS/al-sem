@@ -1,5 +1,5 @@
 dependencies: System (missing)
-Event chains report  (2 roots, max depth 1, 0 cycles, 2 depth-truncated)
+Event chains report  (2 roots, max depth 1, 0 cycles, 2 depth-truncated, 0 node-truncated)
 
 root 9b12a6c1bcd456dd/5bb994ddbc480751ae3d89df05a0ee3a22f66901520dbd052f6dca38d10e53ca
   ↪ OnAfterSales  (depth truncated)
