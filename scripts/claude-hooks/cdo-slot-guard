@@ -2276,8 +2276,10 @@ def run_file(word, args, how, line, bare=False, optional=False):
         return header_hazards(real, args, line) if real and repo_script(real) else []
     m = EXPANSION.fullmatch(word)
     if m and any(g in CTX.known and not any(g in sc.unknown_vars for sc in CTX.scope.chain())
-                 for g in m.groups() if g):
-        return []  # ⟨TLS-256 r5⟩ `python3 $P`: the readings with P's values judge it
+                 and CTX.scope.inherited(g) == (None, False) for g in m.groups() if g):
+        # ⟨TLS-256 r5⟩ `python3 $P`: the readings with P's values judge it. ⟨sol r6, B3⟩
+        # Not when P is inherited (the line's value may not run: `false && P=x`).
+        return []
     if name_unreadable(word):  # ⟨TLS-248⟩ `bash $S`: an unknown script
         return line_unknown("unreadable-name", UNREADABLE, " ".join([word, *args]))
     if CTX.seg is not None:
@@ -2318,10 +2320,15 @@ def read_sourced(word, args, line, sc, depth, stack, dialect, state, orig):
         state["first"] = False
         new = False
         for r, _ in places:
-            if r in sc.sourced:  # read into this text once (a walk again re-asks)
+            # ⟨sol r6, B4⟩ Read once per source command and walk (each walk makes new
+            # ones), so a command inside a sourced file is judged again with the values
+            # a later source gave; `sourced` only tells a new place (a cycle is cut by
+            # the read stack).
+            if r in state.setdefault("read", set()):
                 continue
+            state["read"].add(r)
+            new |= r not in sc.sourced
             sc.sourced.add(r)
-            new = True
             out += run_place(r, None, word, args, ("shell", dialect), line, sc, depth)
         return out, new
 
@@ -2413,9 +2420,10 @@ def script_places(word, line, sc, depth, bare, optional):
             # `PATH="$(pwd)/bin:$PATH"`) leaves a name the environment's PATH finds
             # outside the roots (a system tool), or a function the text defines
             # (`deactivate`), to that tool or function; any other name is unknown. The
-            # hits it can read are read either way.
+            # hits it can read are read either way. ⟨r6⟩ `cygpath` is the stock venv
+            # activate's Windows-only call (Fable's one-line fix).
             if hits is None or any(unreadable(c) for c in sc.path_candidates() or []) \
-                    and not env_outside(q) and q not in sc.functions:
+                    and not env_outside(q) and q not in sc.functions and q != "cygpath":
                 out += unknown("path-expansion", f"{word} is found by a PATH the guard cannot read")
             here = hits or []
         elif os.path.isabs(q):
@@ -2448,7 +2456,15 @@ def run_place(p, cwd, word, args, how, line, sc, depth):
     for body in bodies:
         if isinstance(body, tuple):  # ⟨r5⟩ a `cp`/`mv` onto it: the source's text
             for src in body[1]:
-                out += read_file(src, tuple(args), how, line, cwd, depth + 1, into=into)
+                # ⟨Fable r6, card 6⟩ A copied cargo/alsem/aldump is judged by its name
+                # (`cp .../alsem /tmp/x/before && /tmp/x/before analyze <CDO>`).
+                if os.path.basename(src) in ("cargo", "alsem", "aldump"):
+                    out += guarded_segment([os.path.basename(src), *args], line)
+                # ⟨sol r6, B2⟩ The source as the line leaves it: its file and every
+                # write into it (a copy cycle ends at the depth limit).
+                out += (file_unknown("too-deep", f"{src} is more than {MAX_DEPTH} scripts deep")
+                        if depth + 1 > MAX_DEPTH else
+                        run_place(src, cwd, word, args, how, line, sc, depth + 1))
             continue
         # ⟨Fable r1⟩ `cat > p.py <<'EOF' ... EOF; python3 p.py`: the heredoc is a text it runs.
         out += read_text(p, body, how, line, cwd, depth + 1, args=args, into=into)
@@ -2692,7 +2708,8 @@ def expand(hs, rewalk=None):
             sources += nxt
         if moved and rewalk is not None and walks < MAX_WALKS:
             walks += 1
-            hs = rewalk()  # the text's own commands, judged again (the sourced files stay read)
+            # The text's own commands, and the sourced files' (sol r6, B4), judged again.
+            hs, from_sources = rewalk(), []
             continue
         break
     out = own + from_sources
@@ -2902,9 +2919,12 @@ ORDER = {}
 def text_order(segs, text):
     """⟨TLS-256 r5, real commands⟩ The run order of a text's commands: a group per
     pipeline (its commands run at once), in text order. None when the order is not
-    certain: a loop, a function, a `trap`, or a command left running (`&`)."""
-    if re.search(r"\(\)\s*\{|\bfunction\s+\w", text) or any(
-            sg.sep == "&" or (sg.words and sg.words[0] in ("for", "while", "until", "select", "trap"))
+    certain: a loop, a function, a `trap`, or a command left running (`&`).
+    ⟨r6, sol B1 / Fable 1⟩ Looked for anywhere in the text, not per command:
+    `{ for ...` and `( ... ) &` hid it."""
+    if re.search(r"\(\)\s*\{|\bfunction\s+\w|\b(?:for|while|until|select|trap)\b"
+                 r"|(?<![&|>])&(?![&>])", text) or any(
+            sg.sep == "&"
             or any(os.path.basename(w) in ("setsid", "nohup", "coproc", "disown") for w in sg.words)
             for sg in segs):
         return None
@@ -2923,8 +2943,11 @@ def written_later(tag):
     order = ORDER.get(tag[:2])
     if order is None:
         return False
+    # ⟨r6, Fable 2⟩ Only a read started straight from this text: one through a file
+    # (run twice, from a loop, or leaving a job behind) is not ordered by it.
     mine = [o for o in CTX.origins if isinstance(o, tuple) and o[:2] == tag[:2]]
-    return bool(mine) and all(order[o[2]] < order[tag[2]] for o in mine)
+    return bool(mine) and len(mine) == len(CTX.origins) and all(
+        order[o[2]] < order[tag[2]] for o in mine)
 
 
 def collect_vars(words, known, sc):

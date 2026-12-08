@@ -1932,6 +1932,85 @@ enum Does {
     Nothing,
 }
 
+/// The `bin/activate` python 3.14's `venv` writes, its folder as `@VENV@`.
+const STOCK_ACTIVATE: &str = r#"# This file must be used with "source bin/activate" *from bash*
+# You cannot run it directly
+
+deactivate () {
+    # reset old environment variables
+    if [ -n "${_OLD_VIRTUAL_PATH:-}" ] ; then
+        PATH="${_OLD_VIRTUAL_PATH:-}"
+        export PATH
+        unset _OLD_VIRTUAL_PATH
+    fi
+    if [ -n "${_OLD_VIRTUAL_PYTHONHOME:-}" ] ; then
+        PYTHONHOME="${_OLD_VIRTUAL_PYTHONHOME:-}"
+        export PYTHONHOME
+        unset _OLD_VIRTUAL_PYTHONHOME
+    fi
+
+    # Call hash to forget past locations. Without forgetting
+    # past locations the $PATH changes we made may not be respected.
+    # See "man bash" for more details. hash is usually a builtin of your shell
+    hash -r 2> /dev/null
+
+    if [ -n "${_OLD_VIRTUAL_PS1:-}" ] ; then
+        PS1="${_OLD_VIRTUAL_PS1:-}"
+        export PS1
+        unset _OLD_VIRTUAL_PS1
+    fi
+
+    unset VIRTUAL_ENV
+    unset VIRTUAL_ENV_PROMPT
+    if [ ! "${1:-}" = "nondestructive" ] ; then
+    # Self destruct!
+        unset -f deactivate
+    fi
+}
+
+# unset irrelevant variables
+deactivate nondestructive
+
+# on Windows, a path can contain colons and backslashes and has to be converted:
+case "$(uname)" in
+    CYGWIN*|MSYS*|MINGW*)
+        # transform D:\path\to\venv to /d/path/to/venv on MSYS and MINGW
+        # and to /cygdrive/d/path/to/venv on Cygwin
+        VIRTUAL_ENV=$(cygpath @VENV@)
+        export VIRTUAL_ENV
+        ;;
+    *)
+        # use the path as-is
+        export VIRTUAL_ENV=@VENV@
+        ;;
+esac
+
+_OLD_VIRTUAL_PATH="$PATH"
+PATH="$VIRTUAL_ENV/"bin":$PATH"
+export PATH
+
+VIRTUAL_ENV_PROMPT=venv
+export VIRTUAL_ENV_PROMPT
+
+# unset PYTHONHOME if set
+# this will fail if PYTHONHOME is set to the empty string (which is bad anyway)
+# could use `if (set -u; : $PYTHONHOME) ;` in bash
+if [ -n "${PYTHONHOME:-}" ] ; then
+    _OLD_VIRTUAL_PYTHONHOME="${PYTHONHOME:-}"
+    unset PYTHONHOME
+fi
+
+if [ -z "${VIRTUAL_ENV_DISABLE_PROMPT:-}" ] ; then
+    _OLD_VIRTUAL_PS1="${PS1:-}"
+    PS1="("venv") ${PS1:-}"
+    export PS1
+fi
+
+# Call hash to forget past commands. Without forgetting
+# past commands the $PATH changes we made may not be respected
+hash -r 2> /dev/null
+"#;
+
 /// The scratch scripts of [`cdo_slot_guard_reads_scripts`], in `t`.
 fn script_fixtures(t: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -2183,22 +2262,31 @@ fn script_fixtures(t: &std::path::Path) {
         ),
         false,
     );
-    // The stock python 3.14 activate's PATH part (cygpath, no tool here, made
-    // realpath): its PATH values give more than 16 orders, and it calls its own
-    // `deactivate` function.
+    // The stock python 3.14 `activate`, unmodified but for its folder (review r6):
+    // its PATH values give more than 16 orders, it calls its own `deactivate`, and
+    // its Windows branch runs `cygpath`, which no PATH finds here.
     write(
         "venv2/bin/activate",
-        &format!(
-            "deactivate () {{\n    if [ -n \"${{_OLD_VIRTUAL_PATH:-}}\" ] ; then\n        \
-             PATH=\"${{_OLD_VIRTUAL_PATH:-}}\"\n        export PATH\n        unset _OLD_VIRTUAL_PATH\n    fi\n    \
-             hash -r 2> /dev/null\n    unset VIRTUAL_ENV\n    if [ ! \"${{1:-}}\" = \"nondestructive\" ] ; then\n        \
-             unset -f deactivate\n    fi\n}}\ndeactivate nondestructive\n\
-             case \"$(uname)\" in\n    CYGWIN*|MSYS*|MINGW*)\n        VIRTUAL_ENV=$(realpath {td}/venv2)\n        \
-             export VIRTUAL_ENV\n        ;;\n    *)\n        export VIRTUAL_ENV={td}/venv2\n        ;;\nesac\n\
-             _OLD_VIRTUAL_PATH=\"$PATH\"\nPATH=\"$VIRTUAL_ENV/\"bin\":$PATH\"\nexport PATH\nhash -r 2> /dev/null\n"
-        ),
+        &STOCK_ACTIVATE.replace("@VENV@", &format!("{td}/venv2")),
         false,
     );
+    // Review r6: a file run twice; one that leaves a job behind; copy sources; an
+    // inherited script path; a source inside a sourced file; a copied alsem.
+    write("twice.sh", "bash run.sh\ncp build.sh run.sh\n", false);
+    write("bgdrv.sh", "(sleep 3; bash run.sh) &\n", false);
+    write("src.sh", "echo hi\n", false);
+    write("old.sh", "echo hi\n", false);
+    write(
+        "inh.sh",
+        &format!("false && P={td}/run.sh; bash \"$P\"\n"),
+        false,
+    );
+    write(
+        "souter.sh",
+        "source ./ws.env; alsem analyze \"$WS\"\n",
+        false,
+    );
+    write("d3/alsem", "\u{7f}ELF\0binary", true);
     write("ws.env", "WS=/work/src/cdo-baseline/Cloud\n", false);
     write(
         "pipe.pl",
@@ -2632,6 +2720,32 @@ fn cdo_slot_guard_reads_scripts() {
         ("perf stat -x, cargo build", Build),
         ("bash run.sh; python3 say.py run.sh", Nothing),
         ("bash run.sh & python3 say.py run.sh", Unknown),
+        // Review r6 (sol B1-B4, Fable cards 1-3 and 6): a loop after `{`, a
+        // backgrounded subshell, a file run twice or leaving a job: no order. A
+        // copy's source as the line leaves it. An inherited `$P`. A source inside a
+        // sourced file. A copied alsem judged by its name.
+        (
+            "{ for i in 1 2; do bash run.sh; printf '%s\\n' 'cargo build' > run.sh; done; }",
+            Unknown,
+        ),
+        ("(bash run.sh) & cp build.sh run.sh", Build),
+        ("bash twice.sh; bash twice.sh", Build),
+        ("bash bgdrv.sh; cp build.sh run.sh", Build),
+        (
+            "printf '%s\\n' 'cargo build' > src.sh; cp src.sh x2.sh; bash x2.sh",
+            Unknown,
+        ),
+        (
+            "cat > old.sh <<'EOF'\ncargo build\nEOF\ncp old.sh new4.sh; bash new4.sh",
+            Build,
+        ),
+        ("P=@T@/fx/build.sh; export P; bash inh.sh", Unknown),
+        ("source ./souter.sh", Cdo),
+        (
+            "cp d3/alsem d3/before && d3/before analyze /work/src/cdo-baseline/Cloud",
+            Cdo,
+        ),
+        ("cp d3/alsem d3/before && d3/before --version", Nothing),
         ("p+=($!); echo x", Nothing),
         (
             "python3 -c \"import ast; ast.parse(open('scripts/cdo-speed').read())\"",
