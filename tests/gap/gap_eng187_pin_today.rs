@@ -161,7 +161,7 @@ fn op_calls(code: &str, op: &str) -> usize {
     code.match_indices(&call)
         .filter(|(i, _)| {
             let before = code[..*i].chars().next_back();
-            code[..*i].matches('\'').count() % 2 == 0
+            code[..*i].matches('\'').count().is_multiple_of(2)
                 && (before == Some('.')
                     || !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '"'))
         })
