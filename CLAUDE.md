@@ -99,7 +99,9 @@ scripts/land [--push] [--dry-run] [--gh-ci] [--full-cdo] <branch>...  # The land
                                # landing/* only), dispatches ci.yml on it with the grammar commit and
                                # its run id (ci.yml names the run `land <id>`: only that run is its own), runs
                                # cdo-gate in the CDO slot (taken only
-                               # then) WHILE the run goes; master is pushed only when both are green on
+                               # then, and let go as soon as cdo-gate passed, TLS-267: GitHub is waited for
+                               # under the land lock only, and merge-and-push waits out another owner's
+                               # timed hold) WHILE the run goes; master is pushed only when both are green on
                                # that sha, and a red side stops the other. It deletes the landing/*
                                # branch it pushed (with a lease) after a push or a failure. The
                                # verdict's 4th column is each step's CPU seconds

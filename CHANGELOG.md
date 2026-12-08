@@ -388,6 +388,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The 134 files the retired issue flow (agentflow, retired in TLS-230) kept per issue are gone: each `.agent/issue-<n>/` held a `findings.json` and a `ledger.md`. Nothing reads them; `.agent/` holds only lane notes now. Their untracked state was archived on 2026-12-07 (`/work/.al-sem/archive/agentflow-leftovers-2026-12-07.tar.gz`).
 - About a dozen source and test comments still cite a ledger as the design of their tests (for example `.agent/issue-254/ledger.md`). Those ledgers remain in git history: read one with `git show 93520318d:.agent/issue-254/ledger.md` (93520318d is the last master commit that holds them).
 
+### Changed (TLS-267: `scripts/land --gh-ci` lets the CDO slot go once cdo-gate passed)
+
+- **`scripts/land --gh-ci` no longer holds the CDO slot while it waits for GitHub.** GitHub's run takes
+  1,300-3,300 s and the CDO part 750-2,200 s, so the slot often sat idle for many minutes while lanes' CDO
+  runs and the next landing's pre-submit waited. Now land lets the slot go as soon as cdo-gate passed (after
+  any process cdo-gate left behind has ended), says so with the time on its output, and writes
+  `slot released <time>` to the verdict. Another owner can then take the slot.
+- It keeps the land lock, so still only one land runs at a time, and the recheck before the push (the gate
+  worktree, `landing/<name>`, master and land's grammar checkout have not moved) is unchanged. None of the
+  steps after cdo-gate needs the slot; the note `docs/superpowers/notes/2026-12-08-tls267-land-slot-release.md`
+  goes through each one.
+- Before `merge-and-push` (which builds), land waits while another owner holds the slot timed, so the push
+  does not disturb someone's timing. It never takes the slot again. `LAND_SLOT_TIMEOUT_S`, when set, also
+  limits this wait.
+- The local path (without `--gh-ci`) is unchanged: it holds the slot from start to end.
+
 ### Fixed (ENG-185: d11 no longer reports `Validate`; d11/d21 design step 3)
 
 - **d11 (`Modify` without a load) reported a `Validate` on a record that was never loaded**, such as the
