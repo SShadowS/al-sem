@@ -387,11 +387,17 @@ impl Job for ExplainJob<'_> {
         };
         // W2-2: a plan with a tree also declares `l4`, the temp-state join's
         // store (explain_plan); a plan with none reads neither.
-        let reads = if resolved.roots.is_empty() {
+        let mut reads = if resolved.roots.is_empty() {
             vec![Cell::Effects]
         } else {
             vec![Cell::Effects, Cell::L4]
         };
+        // `--callers-context` reads the detector run (`det`) and, for the pending-writes
+        // answer, the relation's unknown-code facts (`rel`, ENG-382): declared, so an earlier
+        // demand on the same view in a batch keeps them.
+        if self.callers_context && !resolved.roots.is_empty() {
+            reads.extend([Cell::Det, Cell::Rel]);
+        }
         // `--writes-table` reads the cones' gap counts (declared needs:
         // only then are they counted).
         let mut plan = if self.writes_tables.is_empty() {

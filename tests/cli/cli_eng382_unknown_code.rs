@@ -1270,3 +1270,55 @@ fn k_witness_carries_its_call_guard() {
         "the human answer prints the witness's guard: {text}\n{err}"
     );
 }
+
+/// The batch census (12-08): the pending-writes callers' answer reads the relation's
+/// unknown-code facts (`View::rel`), in prove and in `explain --callers-context`. In one
+/// `alsem batch`, demands share a view, and the driver releases every cell no later demand
+/// declares: an undeclared `rel` was gone by the second demand ("rel cell not filled"), and an
+/// undeclared `det` the same for explain after prove. Each batch answers, every job as its
+/// standalone run.
+/// DISCRIMINATION: drop `reads.push(Cell::Rel)` in prove's `resolve` → the first batch panics;
+/// drop `Cell::Rel` from explain's `reads.extend` → the second does; drop `Cell::Det` there →
+/// the third does; each fails this.
+#[test]
+fn batch_a_later_pending_writes_demand_keeps_the_relation() {
+    use crate::cli_batch_plan::{argv, assert_each_standalone, batch};
+    let ws = "tests/r0-corpus/ws-d1-multi-caller";
+    let q = "callers-have-pending-writes";
+    let prove = |extra: &[&str]| {
+        argv(
+            &[
+                &[
+                    "prove",
+                    ws,
+                    "CallerA",
+                    q,
+                    "--format",
+                    "json",
+                    "--deterministic",
+                ],
+                extra,
+            ]
+            .concat(),
+        )
+    };
+    let explain = argv(&[
+        "explain",
+        ws,
+        "--routine",
+        "CallerA",
+        "--callers-context",
+        "--format",
+        "json",
+    ]);
+    for jobs in [
+        vec![prove(&[]), prove(&["--no-dependents"])],
+        vec![prove(&[]), explain.clone()],
+        vec![
+            argv(&["prove", ws, "CallerA", "may-commit", "--deterministic"]),
+            explain,
+        ],
+    ] {
+        assert_each_standalone(&batch(&jobs), &jobs, None);
+    }
+}

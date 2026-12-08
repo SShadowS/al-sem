@@ -4319,9 +4319,18 @@ impl Job for ProveJob<'_> {
             ),
             None => prove_plan(self.detectors.clone(), tree_root),
         };
+        // ENG-382: the pending-writes callers' question reads the relation's unknown-code
+        // facts (`callers_answer`), so it declares `rel`: in a batch, an earlier demand on the
+        // same view would release it otherwise.
+        let mut reads = vec![Cell::Det, Cell::L4, Cell::Effects];
+        if self.callers_question()
+            == Some(crate::engine::l5::callers_context::CallersQuestion::PendingWrites)
+        {
+            reads.push(Cell::Rel);
+        }
         Ok(PlanPart {
             plan,
-            reads: vec![Cell::Det, Cell::L4, Cell::Effects],
+            reads,
             carry: Some(Box::new(changed_roots)),
         })
     }

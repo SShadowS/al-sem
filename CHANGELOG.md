@@ -492,6 +492,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Model::calls`, which holds only the workspace callers' edges cross-app, so a finding whose path ran
   through a dependency routine with an undecided site lost the note, and the coverage diagnostic did not
   count that routine.
+- `alsem batch`: a `prove` callers-have-pending-writes job, or an `explain --callers-context` job, after
+  another job on the same workspace no longer panics ("rel cell not filled", "det cell not filled"). Both
+  read the execution relation's unknown-code facts and the detector run, and now declare them, so the
+  batch driver keeps them for the later job. The `explain` case after `prove` also panicked on master.
 
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
