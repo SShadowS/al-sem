@@ -525,17 +525,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   One witness choice: where a cone reaches both a Media import and an ordinary Tenant Media
   insert, the ordinary insert is the witness (policy evidence, explain `via`, query
   `literalRoute`), the one master showed, since master had no Media import operation.
-- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after 575bde136 -> d013f0d68`, release-fast,
-  `--scope all` and `--scope primary`; to confirm on the final head):
-  - Unknown call-graph edges: 0 -> 0.
-  - d50 (opt-in): 2 -> 2, 0 moved. Both rest on "unknown code behind
+- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after 575bde136 -> 8d883ae36`, release-fast,
+  2026-12-08):
+  - `--scope primary`: 2138 -> 2138 findings, 0 added, 0 removed, no detector moved.
+  - `--scope all`: 31248 -> 31261 findings: d43 +12, d44 +1, 0 removed.
+  - Unknown call-graph edges: 0 -> 0 (whole program and primary-scoped).
+  - d50 (opt-in, measured on `575bde136 -> d013f0d68`; later commits touch only d44 and the
+    cone fold, not d50's inputs): 2 -> 2, 0 moved. Both rest on "unknown code behind
     LicenseManagement.GetHasAccessToDOInCompany": the Continia license path into CTS-SYS Http,
     an interface dispatch and `HttpClient.Send`, which are now unmodelled builtins in dependency
     code (master's reading).
   - Fingerprints, release note: d43 +12 at `--scope all`, all on Tenant Media (2000000184) from
     the Media import write: callers that guard a Media import on `IsHandled` with a subscriber
     that sets it and does not import. Real by d43's contract; new fingerprints, none removed.
-  - d44, release note: +1 at `--scope primary`, on `OnBeforePostSalesDoc`. Base App's
+  - d44, release note: +1 at `--scope all` only (writer and pairing are dependency-side for
+    `--scope primary`), on `OnBeforePostSalesDoc`. Base App's
     `Sales Alloc. Acc. Mgt.`.`HandlePostDocument` imports media, and CDO's `CDO
     Subscribers`.`OnBeforeSalesPost` reaches a Tenant Media read. CDO's own read of it
     (`CDO Table Field Array Mgt.`.`GetBlobOrMedia`) is a keyed `Get` plus `CalcFields`, which
