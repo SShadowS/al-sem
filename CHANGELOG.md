@@ -128,12 +128,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the run it would reach, a bash array value, and a repo script named in code that
   neither starts a process nor loads code. Master refused H 128 / T 2,228 of them
   (H = another session's untimed hold, T = a timing); this guard H 320 / T 2,389. Of
-  the newly refused (H 226, T 190), 180 / 108 name paths that no longer exist and 46 /
-  82 are catches the design means (unreadable process code, scripts written then
-  run). Six false-refusal classes found and fixed (before them H 234, T 187). A
-  110-line fixture of them, `tests/tooling/real_commands.jsonl`, asserts each verdict
-  per state. Still refused: the stock python venv `activate`, whose Windows branch
-  runs `cygpath` (proposed as a card; no tools-lane command sources a venv).
+  the newly refused (H 226, T 190), about 198 / 108 name paths that no longer exist
+  and about 28 / 82 are catches the design means (unreadable process code, scripts
+  written then run). Six false-refusal classes found and fixed (before them H 234,
+  T 187). A 110-line fixture of them, `tests/tooling/real_commands.jsonl`, asserts
+  each verdict per state. The stock python venv `activate` passes too (its
+  Windows-only `cygpath` is not made unknown).
+- **Holes the r5 rules opened, closed (review r6).** A write's place in the line
+  counts only where the order is certain: never when the text holds an `&` or a loop
+  word anywhere (`{ for ...; done; }`, `( ... ) &`), and never for a read through a
+  file (a script run twice or leaving a job behind). A copy's source is read with
+  what the line writes into it. An inherited `$P` keeps `bash "$P"` unknown after
+  `false && P=x`. A source inside a sourced file is judged again with its values. A
+  copied cargo, alsem or aldump is judged by its name. The tools lane's 5,528 real
+  commands: the same verdicts as before these fixes.
 
 ### Added (ENG-187 step 1: today's d11/d21 verdicts pinned, tests only)
 

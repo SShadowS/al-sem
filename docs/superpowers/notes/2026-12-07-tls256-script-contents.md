@@ -346,15 +346,17 @@ and `.../r5/realcmds.py`):
 - 67 ordinary lines (r4's 64 plus a stock venv `activate`, `export
   PATH="$(pwd)/bin:$PATH"; git status`, `PATH="$(npm bin):$PATH" git status`): 0
   newly refused; the two PATH lines no longer refused under a timing. The stock venv
-  is still refused, in both versions (see "Proposed as cards").
+  is still refused, in both versions (it passes since r6).
 - **Real commands, tools lane only** (5,528 unique Bash commands this lane ran;
   other lanes' transcripts were not readable). Run in-process through master's
   guard and this one, from this worktree (repo scripts judged by this worktree's
   headers), states H (another session's untimed hold) and T (a timing):
   master refused H 128, T 2,228; this guard H 320, T 2,389. Newly refused: H 226,
-  T 190. Of those, 180 (H) and 108 (T) name a path that no longer exists (a
+  T 190. Of those, about 198 (H) and 108 (T) name a path that no longer exists (a
   removed scratch file or worktree, read as missing: the recorded line cannot be
-  replayed); the rest, 46 (H) and 82 (T), are the design's catches: code that starts
+  replayed; ⟨r6, Fable⟩ the triage script put 18 more H lines, whose missing path
+  lies past the 200 characters it kept, among the catches); the rest, about 28 (H)
+  and 82 (T), are the design's catches: code that starts
   processes the guard cannot read (probes, `measure.py` that runs alsem on CDO), a
   `cargo test` plus `$bin` stress script, a script written by `git show` or `sed`
   then run, a `mktemp` script, `ln -s` to bash, and `cdo-slot run --timed` timing
@@ -364,6 +366,37 @@ and `.../r5/realcmds.py`):
   classes were found and fixed (listed above; before them: newly refused H 234,
   T 187). Each judgement took at most 0.053 s. 110 of these lines (repo-relative,
   no private paths) are a test fixture, `tests/tooling/real_commands.jsonl`.
+
+**Review r6** (the last round: sol's four blockers, Fable's cards 1-3 and 6, the
+venv). Proofs P142-P149.
+- **Order for writes only where it is certain** (sol B1, Fable 1, 2). A text has no
+  order when an `&` operator (not `&&`, `&>`, `>&`, `|&`) or a `for`, `while`,
+  `until`, `select` or `trap` word stands anywhere in it (`{ for ...`, `( ... ) &`
+  hid them), as well as for a function or setsid/nohup/coproc/disown. And order
+  counts only for a read started straight from the writing text: a read through a
+  file (run twice, from a loop, or leaving a job behind) sees every write.
+- **A copy's source as the line leaves it** (sol B2, Fable 3): its file and every
+  write into it, read as a script would be (`printf ... > src.sh; cp src.sh x.sh;
+  bash x.sh`). A copy cycle ends at the depth limit.
+- **An inherited `$P`** (sol B3): the r5 rule that leaves `$P` to the readings with
+  the line's values holds only when P is not inherited (from a text that runs this
+  one, or the environment); else `bash "$P"` stays unknown (`false && P=x`).
+- **Sources inside sourced files** (sol B4): each source command reads its file once
+  per walk, and a walk again (after a new place) reads every sourced file again, so
+  `source ./outer.sh` with `source ./workspace.env; alsem analyze "$WS"` inside is a
+  CDO run. `sourced` only tells a new place; the read stack cuts a cycle.
+- **A copied cargo, alsem or aldump** is judged by that name too (Fable 6: `cp
+  target/release-fast/alsem /tmp/x/before && /tmp/x/before analyze <CDO>`).
+- **The stock venv** passes: `cygpath` (its Windows-only call) is not made unknown by
+  an unreadable PATH (Fable's one-line fix). The test fixture is the unmodified stock
+  python 3.14 `activate`.
+
+**Measured, review r6** (server1, 2026-12-08; the r6 head a627b9b7f against this one):
+the 5,528 real commands: H 320, T 2,389, the same lines refused as at a627b9b7f (0
+newly refused, 0 no longer refused; at most 0.068 s each). The 848 scratch files: 0
+moved. The 67 ordinary lines: only the stock venv line moved, now allowed in both
+states. Scripts: `/tmp/claude-1000/s/675964388041/scratchpad/r7/` (census7.py,
+realcmds.out.jsonl) and `.../r6/r6fix.py` (the reviewers' repros).
 
 **Refusal log.** One line per refusal in `$CDO_SLOT_DIR/guard-refusals.log` (default
 `/work/.al-sem/cdo-slot/guard-refusals.log`): UTC time, `state=timed|held|undecided`,
@@ -556,14 +589,27 @@ Carded in review r5 (the coordinator's list; not fixed here):
   contents are not known).
 
 Proposed as cards (found in r5, not fixed):
-- The stock python venv `activate` is still refused under another session's hold or
-  a timing: its Windows-only branch runs `cygpath`, which no PATH finds, inside the
-  substitution that gives VIRTUAL_ENV, so it reads like `PATH=$X:$PATH; driver`. No
-  command of the tools lane's 5,528 sources a venv; the test fixture (`venv2`) is the
-  stock file with `cygpath` made `realpath`, which passes. A fix needs order: a name
-  run inside the substitution that makes a PATH value cannot be found by that value.
 - A script named by a literal path that equals an unreadable value at run time (see
   "Write targets").
+- (The stock python venv `activate`, refused at r5 for its Windows-only `cygpath`,
+  passes since r6: see "Review r6". The risk left is a file named `cygpath` in a
+  PATH folder the guard cannot read.)
+
+Carded in review r6 (the reviewers' remaining items; not fixed here):
+- Fable 4: cp/mv into a folder with a source the guard does not name: `cp $S
+  stage/` (the name is taken from the word, not its value), a glob (`cp new/*.sh
+  stage/`), a folder source (`cp -r new/. stage/`), `rsync -a new/ stage/`. Allowed
+  at r5 and by master too. Fix: take the name from the value; a glob, folder source
+  or rsync writes "something in the folder" (unknown for every script under it).
+- Fable 5: perf options with a value not in its list hide the command (`perf stat
+  --timeout 1000 cargo build`, `--log-fd 3`). Fix: also read each tail at a known
+  command word, as `code_guarded` does.
+- Fable 7: a `for` list of scripts is read as writes of them (`for s in a.sh b.sh;
+  do bash $s; done` refused under another's hold, a false refusal; none in the
+  5,528). Fix: a `for`/`select`/`case` head writes nothing.
+- sol: unreadable writer forms (sed's embedded write targets, a wholly unresolved
+  redirect target) and a worker stuck in kernel I/O holding the output descriptors
+  (the 1 s grace does not cover it); both already carded above.
 
 Header coverage ignores
 tracked symlinks only if any exist (none today); measured size/depth limits are
