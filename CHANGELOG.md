@@ -71,6 +71,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`--scope all`) whose own call is open world now has
   `confidence.cappedBy: ["dynamic-dispatch"]` (it had no cap). Its id, severity
   and fingerprint do not move (`dependency_subscriber_names_its_own_sites`).
+- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after` 45f8ab048 ->
+  1c7afddb6, `release-fast`, 2026-12-08). Findings: 2138 -> 2138 at
+  `--scope primary` and 31216 -> 31216 at `--scope all`. No fingerprint was
+  added or removed, no detector's count moved, and the unknown call-graph edges
+  stay 0. No finding's content changed at `--scope primary`. At `--scope all`
+  three did, all d35 on dependency price subscribers
+  (`OnAfterApplyPricePurchHandler`, `OnAfterApplyPriceSalesHandler`,
+  `OnAfterApplyDiscountSalesHandler`): the confidence stays `possible` and gains
+  `cappedBy: ["dynamic-dispatch"]`, with the same fingerprints. No d1 witness or
+  cohort moved.
+- Two related gaps have their own cards: ENG-501 (a dependency event publisher
+  is solved, not a leaf, so its own dependency-half edges still miss the solve)
+  and ENG-502 (uncertainty kinds that pass to callers do not yet travel along
+  calls inside the dependency; only the flag does).
 
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
