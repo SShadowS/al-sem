@@ -712,6 +712,30 @@ commands, master against the branch, states H and T): newly refused 0, no longer
 0; only reasons with a relative `cd` changed wording (they name the folder now).
 Discrimination proof: `/work/.al-sem/tools-notes/tls270/proofs.md`.
 
+In words, the cost is wider than two shapes: every relative `cd` target that does
+not land on an existing folder from every folder of the set is unknown. Only an
+absolute target, `.` or a lone `..` passes. So `cd /abs/d1 && cd ../d2 && bash run.sh`
+is refused too (`../d2` from the start folder is missing). The same holds in code (a
+relative `cwd=`/`chdir`), which shares the target list.
+
+Review r1 (Fable, `/work/.al-sem/tools-notes/tls270/fable-code-r1.md`): `$PWD` had the same
+hole, and master has it too.
+- A script path through `$PWD` or `$(pwd)` became absolute (each folder of the set),
+  and the absolute branch never asked whether the folders are known. So `cd n1 && cd
+  n1 && bash $PWD/../x.sh` passed. Now `path_values` notes a `$PWD` read, and
+  `script_places` adds the same `cd` file unknown as for a relative script when the
+  folders are unknown.
+- A `cd "$PWD/m1"` target read `$PWD` while the set was still being made, so it gave
+  only the start folder. Now a leading `$PWD` in a target is replaced by `.`, so the
+  target is the relative `m1` and the every-folder rule applies. A `$PWD` anywhere
+  else in a target is unknown.
+- A line that sets PWD itself makes every `$PWD` unknown.
+- When the folders are known, `$PWD` stays each folder of the set: `cd /abs/d1 &&
+  bash $PWD/w.sh` keeps its verdict.
+- Carded by the coordinator, not fixed here: a relative PATH folder searched from the
+  known folders when the folders are unknown (P2-3), and the physical `..` and `env`
+  forms (P3-3).
+
 ## Tests (each with a discrimination proof)
 
 Matrix rows per state; a scratch script that builds (bash, `./x` with and without `#!`,

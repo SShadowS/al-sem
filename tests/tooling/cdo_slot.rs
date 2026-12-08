@@ -2338,6 +2338,12 @@ fn script_fixtures(t: &std::path::Path) {
     for d in ["fa", "fb", "ga/gb"] {
         std::fs::create_dir_all(t.join(d)).unwrap();
     }
+    // Review r1 (Fable): ga/only.sh builds (`cd ga/gb && cd ..` reaches it); in m1,
+    // run.sh is harmless and m1/m1/run.sh and m1/x.sh build.
+    write("ga/only.sh", "cargo build\n", false);
+    write("m1/run.sh", "echo hi\n", false);
+    write("m1/m1/run.sh", "cargo build\n", false);
+    write("m1/x.sh", "cargo build\n", false);
     // Harmless where a rule is what makes the row unknown (the proof can fail).
     write("run.sh", "echo hi\n", false);
     write("new.sh", "echo hi\n", false);
@@ -2649,13 +2655,42 @@ fn cdo_slot_guard_reads_scripts() {
             Unknown,
         ),
         ("cp -r n1 gb; (cd ga); cd gb; bash x.sh", Unknown),
+        // The same through `$PWD` (review r1, Fable P2-1 and P2-2): a script under
+        // `$PWD` is unknown when the folders are; a `cd "$PWD/m1"` is the relative
+        // `m1` (master read `$PWD` there as the start folder only).
+        (
+            "mkdir -p n1/n1 && cd n1 && cd n1 && bash $PWD/../x.sh",
+            Unknown,
+        ),
+        (
+            "mkdir -p n1/n1 && cd n1 && cd n1 && bash \"$(pwd)/../x.sh\"",
+            Unknown,
+        ),
+        (
+            "mkdir -p n1/n1 && cd n1 && cd n1 && . $PWD/../x.sh",
+            Unknown,
+        ),
+        ("cd \"$PWD/m1\" && cd \"$PWD/m1\" && bash run.sh", Unknown),
+        ("cd @T@/fx/m1 && cd $PWD/m1 && bash run.sh", Unknown),
+        ("cd @T@/fx/m1 && cd \"$PWD/m1\" && bash ../x.sh", Unknown),
+        // A relative folder in code joins the same rule (no build/build).
+        (
+            "python3 -c 'import subprocess; subprocess.run([\"bash\", \"run.sh\"], cwd=\"build\")'",
+            Unknown,
+        ),
         // KNOWN FALSE REFUSALS, carded (TLS-270): the folders have no order, so a
-        // `cd` may run twice (d1/d1) or without the one before it (./gb).
+        // `cd` may run twice (d1/d1) or without the one before it (./gb). Every
+        // `cd <folder> && <relative script>` whose target is not a folder from
+        // every folder of the line is one.
         ("cd d1 && bash run.sh", Unknown),
         ("cd ga && cd gb && bash run.sh", Unknown),
-        // Absolute folders and `..` keep today's verdict.
+        ("cd @T@/fx/d1 && cd ../d2 && bash run.sh", Unknown),
+        // Absolute folders, a lone `..`, and `$PWD` from known folders keep today's
+        // verdict; `..` is read from the folder a `cd` reached (Fable P3-1).
         ("cd @T@/fx/ga && cd @T@/fx/ga/gb && bash run.sh", Nothing),
         ("cd @T@/fx/d1 && cd .. && bash run.sh", Nothing),
+        ("cd @T@/fx/ga/gb && cd .. && bash only.sh", Build),
+        ("cd @T@/fx/d1 && bash $PWD/w.sh", Nothing),
         // A `for` head's words are maybe-writes: a body that writes `$s` in a form
         // the guard cannot read (sed's `w`) is caught by them (TLS-262 review r1).
         ("for s in run.sh new.sh; do bash $s; done", Unknown),
@@ -2790,7 +2825,7 @@ fn cdo_slot_guard_reads_scripts() {
             Nothing,
         ),
         // $PWD is each folder of the line (Fable P2-2).
-        ("cd d2 && bash $PWD/w.sh", Build),
+        ("cd @T@/fx/d2 && bash $PWD/w.sh", Build),
         // A line-set variable's empty reading is no folder change (Fable P2-3).
         ("WT=@T@/fx; cd $WT/d2 && bash run.sh", Build),
         // Code's own arguments: from the first, and at a command word (Fable P3).

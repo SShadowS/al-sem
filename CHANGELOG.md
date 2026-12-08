@@ -16,10 +16,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bash run.sh` (Fable, TLS-262 review r1) and `cp -r n1 b; (cd a); cd b; bash x.sh` (only `a/b`
   existing) through. Now a relative target must be an existing folder from EVERY folder of the set, or
   the line's folders are unknown: a relative script is refused under a timing and under another
-  session's untimed hold. This only tightens the rule. Absolute folders and `..` are not affected.
-- The cost: the guard keeps no order between `cd`s, so `cd d1 && bash run.sh` (no `d1/d1`) and
-  `cd a && cd b && bash run.sh` (no `./b`) are refused too. These are known false refusals, carded.
-  The tools lane's 5,528 real commands: newly refused 0, no longer refused 0.
+  session's untimed hold. This only tightens the rule. It covers code too (a relative `cwd=` or `chdir`).
+- `$PWD` and `$(pwd)` (review r1): a script path through them (`bash $PWD/../x.sh`, `. $PWD/../x.sh`)
+  is now unknown when the line's folders are, as a relative script is; before, it was read from the
+  known folders and the line was allowed. A `cd` target with a leading `$PWD` (`cd "$PWD/m1"`) is read as
+  the relative rest (`m1`); before, `$PWD` there was only the start folder, so `cd "$PWD/m1" && cd
+  "$PWD/m1" && bash run.sh` read neither `m1/m1` nor its `run.sh`. A `$PWD` elsewhere in a target, or
+  any `$PWD` on a line that sets PWD itself, is unknown.
+- The cost: the guard keeps no order between `cd`s, so every `cd <folder> && <relative script>` whose
+  relative target is not an existing folder from every folder of the line is refused. This includes
+  `cd d1 && bash run.sh` (no `d1/d1`), `cd a && cd b && bash run.sh` (no `./b`), and an absolute folder
+  followed by a relative one (`cd /abs/d1 && cd ../d2 && bash run.sh`: `../d2` from the start folder
+  is missing). Only a target that is a folder from every folder passes: an absolute one, `.`, or a
+  lone `..`. These are known false refusals, carded. The tools lane's 5,528 real commands: newly
+  refused 0, no longer refused 0.
 
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
