@@ -548,6 +548,55 @@ fn eng440_a_dependency_leaf_keeps_its_own_ambiguous_overload() {
     );
 }
 
+/// ENG-440 gap 1: on T4's workspace (`Go` -> dependency `Outer` -> dependency
+/// `Inner`, whose ambiguous call is the only hole), the production solve
+/// (`build_l4` with the base's cross-app inputs) gives `Outer` and `Go`
+/// `has_unresolved_calls`, as one app does. `Outer` is a leaf whose only call
+/// is dependency-internal, so the solve cannot see `Inner` behind it. Break:
+/// skip the callee-to-caller walk in `dependency_unresolved` -> `Outer` and
+/// `Go` read false.
+#[test]
+fn eng440_the_flag_follows_calls_inside_the_dependency() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write_fixture_dep_ambiguous(&ws);
+    let base = cross_app_base(&ws);
+    let (go, inner) = dep_ambiguous_preconditions(&base);
+    let outer = id_in(base.ws_routines(), "Outer");
+    assert!(
+        base.leaf_summaries.contains_key(&outer),
+        "precondition: Outer is a dependency leaf"
+    );
+    assert!(
+        base.rel()
+            .cone()
+            .iter()
+            .any(|e| e.from == outer && e.to.as_deref() == Some(inner.as_str()))
+            && base
+                .rel()
+                .primary()
+                .edges_by_from
+                .get(&outer)
+                .is_none_or(Vec::is_empty),
+        "precondition: Outer calls Inner in the dependency half only"
+    );
+    let (_, core) = crate::engine::l4::analysis::build_l4(
+        &base.resolved,
+        base.rel(),
+        crate::engine::l4::analysis::L4Request {
+            extra_diagnostics: Vec::new(),
+            control: None,
+        },
+        Some(&base.cross_app_inputs()),
+    );
+    let flag = |id: &str| core.0.get(id).map(|s| s.has_unresolved_calls);
+    assert_eq!(
+        [flag(&inner), flag(&outer), flag(&go)],
+        [Some(true); 3],
+        "Inner, Outer and Go are has_unresolved_calls"
+    );
+}
+
 /// #160 step 6 T8 (I5, the materialized half) on T4's workspace: a view
 /// prepared with policy's request (`WitnessRequest::primary()`) materializes raw
 /// for no dependency routine, and `Go`'s raw (which reaches `Inner`'s write)

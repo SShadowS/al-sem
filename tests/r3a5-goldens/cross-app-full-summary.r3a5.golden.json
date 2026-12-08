@@ -128,7 +128,7 @@
       "uncertainties": [],
       "parameterRoles": [],
       "inRecursiveCycle": false,
-      "hasUnresolvedCalls": false,
+      "hasUnresolvedCalls": true,
       "capabilityFactsDirect": [],
       "capabilityFactsInherited": [
         {

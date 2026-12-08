@@ -54,10 +54,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run. Test `eng440_a_dependency_leaf_keeps_its_own_ambiguous_overload` pins it
   through a prepared cross-app view (break: the fold keyed on no routine; the
   test failed with `left: []`, then passed again after the revert).
+- **The flag also follows calls inside the dependency.** The solve sees no call
+  a dependency routine makes, so with workspace `Go` -> dependency `Mid` ->
+  dependency `Inner` (the ambiguous call), `Mid` and `Go` still read
+  `hasUnresolvedCalls: false`. `build_cross_app_base` now runs the solver's
+  callee-to-caller rule for this flag (no kind filter) over the Cone's edges out
+  of dependency code (`dependency_unresolved`). A dependency routine is flagged
+  when it has its own dependency-half uncertainty edge, calls a target with no
+  body or outside the model, or calls a flagged dependency routine. A flagged
+  leaf passes the flag to its workspace callers through the solve. Test
+  `eng440_the_flag_follows_calls_inside_the_dependency` pins it through
+  `build_l4` with the base's cross-app inputs (break: the walk skipped; the test
+  failed with `[Some(true), Some(false), Some(false)]` for Inner, Outer, Go,
+  then passed again after the revert).
 - **Output change:** a d35 finding on a subscriber in a source dependency
   (`--scope all`) whose own call is open world now has
   `confidence.cappedBy: ["dynamic-dispatch"]` (it had no cap). Its id, severity
   and fingerprint do not move (`dependency_subscriber_names_its_own_sites`).
+
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
 - `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own

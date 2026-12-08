@@ -5543,6 +5543,43 @@ impl R3a5CrossAppBase {
     }
 }
 
+/// ENG-440: the dependency routines whose `has_unresolved_calls` the solver
+/// would set if it saw the dependency code's own calls. The solve sees a
+/// dependency leaf only through its leaf summary, so the callee-to-caller rule
+/// (no kind filter) runs here over the Cone's edges out of dependency code. A
+/// seed has its own dependency-half uncertainty edge, or calls a target with
+/// no body (the solver's opaque callee) or outside the model; every
+/// dependency caller of a flagged dependency routine is flagged.
+fn dependency_unresolved<'a>(
+    rel: &'a crate::engine::l4::exec_relation::ExecRelation,
+    dep_routine_ids: &BTreeSet<String>,
+    routines_by_id: &HashMap<String, &ModelRoutine>,
+    own_uncertainty: &HashMap<&'a str, Vec<&'a UncertaintyEdge>>,
+) -> HashSet<&'a str> {
+    let mut flagged: HashSet<&str> = own_uncertainty.keys().copied().collect();
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    for e in rel.cone() {
+        let Some(to) = e.to.as_deref() else { continue };
+        if !dep_routine_ids.contains(&e.from) {
+            continue;
+        }
+        if !routines_by_id.get(to).is_some_and(|r| r.body_available) {
+            flagged.insert(e.from.as_str());
+        } else if dep_routine_ids.contains(to) {
+            callers.entry(to).or_default().push(e.from.as_str());
+        }
+    }
+    let mut queue: Vec<&str> = flagged.iter().copied().collect();
+    while let Some(n) = queue.pop() {
+        for &c in callers.get(n).into_iter().flatten() {
+            if flagged.insert(c) {
+                queue.push(c);
+            }
+        }
+    }
+    flagged
+}
+
 /// The cross-app L4 BASE (engine-switch S7.4): every intermediate the R3a-5
 /// projection and the cross-app detectors read, from ONE program-backed model
 /// (`assemble_and_resolve_cross_app_program`): the workspace and every dependency,
@@ -5729,6 +5766,12 @@ pub(crate) fn cross_app_base_of(
             .or_default()
             .push(e);
     }
+    let dep_unresolved = dependency_unresolved(
+        &rel,
+        &dep_routine_ids,
+        &routines_by_id,
+        &dep_uncertainty_by_from,
+    );
     for r in &ws.routines {
         let mut leaf = None;
         if dep_routine_ids.contains(&r.id) && r.body_available {
@@ -5743,10 +5786,13 @@ pub(crate) fn cross_app_base_of(
                 let mut s = base_intraprocedural_summary(r, &routines_by_id, &field_index);
                 // ENG-440: the solve sees a leaf only through this summary, so it
                 // carries the leaf's own dependency-half uncertainty edges the way
-                // the solver folds a Primary routine's own edges (kept here, the
-                // flag set; callers get the flag, never a callsite-local kind).
-                if let Some(own) = dep_uncertainty_by_from.get(r.id.as_str()) {
+                // the solver folds a Primary routine's own edges (kept here;
+                // callers get the flag, never a callsite-local kind), and the flag
+                // of the dependency code it calls.
+                if dep_unresolved.contains(r.id.as_str()) {
                     s.has_unresolved_calls = true;
+                }
+                if let Some(own) = dep_uncertainty_by_from.get(r.id.as_str()) {
                     s.uncertainties = crate::engine::l4::summary::dedupe_uncertainties(
                         s.uncertainties
                             .into_iter()
