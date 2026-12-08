@@ -271,6 +271,26 @@ fn an_uppercase_task_branch_is_read() {
     }
 }
 
+/// ⟨TLS-268⟩ A digit of another script after the id may be a second id the
+/// script cannot read (`tls-14-١٥`: TLS-14 and TLS-١٥, Arabic-Indic digits),
+/// so the branch is unclear and `--apply` keeps it although TLS-14 is accepted.
+/// With TLS-255's `(?a)` narrowing `\d` it read as TLS-14 alone and was removed.
+#[test]
+fn a_non_ascii_digit_after_the_id_keeps_the_worktree() {
+    let f = fixture();
+    f.add("arabic", Some("tools/tls-14-\u{661}\u{665}-pair"), true);
+    f.task("TLS-14", Some("accepted"));
+    let (code, text) = f.run(&["--apply"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(
+            "skip    /arabic: no clear coord task id in branch tools/tls-14-\u{661}\u{665}-pair"
+        ),
+        "{text}"
+    );
+    assert!(exists(&f.wt("arabic").join("target/debug/big")), "{text}");
+}
+
 /// `--apply` removes the two finished worktrees (source, target/ and all) and
 /// no other; branches stay. The finished one holding notes (`ign`) keeps its
 /// worktree and notes and loses only its target/. `--allow-ignored` would

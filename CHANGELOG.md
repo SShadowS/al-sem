@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-268: prune-worktrees keeps a branch with a non-ASCII digit after its task id; a guard test row checks brace expansion)
+
+- `scripts/prune-worktrees` again keeps a worktree whose branch has a digit of another script right after
+  its task id, such as `tools/tls-14-١٥-pair` (Arabic-Indic digits). TLS-255's ASCII-only case folding
+  (`(?a)`) also made `\d` match only 0-9, so that branch read as TLS-14 alone and `--apply` could delete it
+  once TLS-14 was accepted. Before TLS-255 it needed TLS-١٥ accepted too, which never happens. Now the id's
+  digits are written as `[0-9]`, and a `-` followed by a digit of any script after the id makes the branch
+  "no clear coord task id", so it is skipped. This also skips an ASCII form such as `tls-14-15x`, which may
+  name TLS-15 too. The second check (other task names in the branch) keeps Unicode digits and case folding
+  on purpose: it can only skip more branches, never prune more.
+- `tests/tooling/cdo_slot.rs`: the timed guard test now also checks that `cargo {te,tes}st` is refused as a
+  build (brace expansion ran, giving `cargo test tesst`), through the refusal log's `hazard=build`. Before,
+  it checked only the refusal, and the unexpanded word, an unknown cargo subcommand, is refused under a
+  timing too, so a broken brace expansion went unseen.
+
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
 - `scripts/claude-hooks/cdo-slot-guard` now matches a write through `${N:-w}` or `${N-w}` (w plain text) by

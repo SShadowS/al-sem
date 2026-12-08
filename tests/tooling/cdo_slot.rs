@@ -1851,6 +1851,24 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         text.contains("variable or command substitution the guard cannot read"),
         "{text}"
     );
+    // TLS-268: `cargo {te,tes}st` is refused as the build `cargo test tesst`
+    // (brace expansion ran), not as the unknown subcommand `{te,tes}st`, which
+    // a timing refuses too.
+    // The log line read is this call's own: every earlier call has returned.
+    let log_path = s.dir().join("guard-refusals.log");
+    let before = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let (code, text) = s.guard("B", "cargo {te,tes}st");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("Not run:") && !text.contains("does not know"),
+        "{text}"
+    );
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    let new = log
+        .strip_prefix(before.as_str())
+        .expect("the log only grows");
+    assert_eq!(new.lines().count(), 1, "{new}");
+    assert!(new.contains(" hazard=build "), "{new}");
     timing.kill().unwrap();
     timing.wait().unwrap();
     assert!(s.wait_free());
