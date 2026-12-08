@@ -105,8 +105,9 @@ scripts/land [--push] [--dry-run] [--gh-ci] [--full-cdo] <branch>...  # The land
                                # that sha, and a red side stops the other. It deletes the landing/*
                                # branch it pushed (with a lease) after a push or a failure. The
                                # verdict's 4th column is each step's CPU seconds
-scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot (TLS-60): land and
-                               # cdo-gate hold it for their whole run; a lane's CDO measurement or timed run
+scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot (TLS-60): cdo-gate
+                               # holds it for its whole run, land on its local path too (with --gh-ci only
+                               # from cdo-gate's start until it passed: TLS-228, TLS-267); a lane's CDO measurement or timed run
                                # (an output_cdo re-mint, a hand CDO probe; TLS-61's cdo-before-after) takes it
                                # too: `run ... -- <cmd>`, or `acquire --wait` + `release` by hand (cdo-gate
                                # --only inside such a hand hold shares it). A TIMING takes it `--timed`
