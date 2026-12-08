@@ -349,10 +349,11 @@ class Scope:
 
     def folders(self):
         """The folder fixed point. A target with a variable is read through its
-        values (r4); one the guard cannot resolve, or a literal folder that exists
-        from no folder of the set (`mkdir -p n && cd n`: what is in it is not
-        known), is a folder change it cannot read (`_fbad`, recomputed with the
-        folders). A value that may be empty only where it is unset (`WT` set on the
+        values (r4); one the guard cannot resolve, or a relative folder that does not
+        exist from EVERY folder of the set (`mkdir -p n && cd n`, TLS-270's
+        `mkdir -p d1/d1 && cd d1 && cd d1`: what is in it is not known; the set
+        has no order, so `cd d1` may run from d1), is a folder change it cannot
+        read (`_fbad`, recomputed with the folders). A value that may be empty only where it is unset (`WT` set on the
         line) is skipped when the folder it gives does not exist (Fable r5)."""
         key = self.version()
         if self._folders is None or self._folders[0] != key:
@@ -367,21 +368,22 @@ class Scope:
                     targets += vals
                 else:
                     targets.append((t, False))
-            fs, k, reached = [self.start], 0, set()
+            fs, k = [self.start], 0
             while k < len(fs):
-                for t, _ in targets:
+                for t, skip in targets:
                     d = os.path.normpath(os.path.join(fs[k], t))
                     if os.path.isdir(d):
-                        reached.add(t)
                         if d not in fs:
                             if len(fs) >= MAX_FOLDERS:
                                 fbad = fbad or f"its `cd`s reach more than {MAX_FOLDERS} folders"
                                 break
                             fs.append(d)
+                    elif not skip:
+                        # ⟨TLS-270⟩ From EVERY folder of the set, not just one: the line
+                        # may create d (`mkdir -p d1/d1 && cd d1 && cd d1`), and what is
+                        # in it, or beside it, is not known.
+                        fbad = fbad or f"a `cd` into {t} from {fs[k]}, a folder that does not exist (yet)"
                 k += 1
-            for t, skip in targets:
-                if t not in reached and not skip:
-                    fbad = fbad or f"a `cd` into {t}, a folder that does not exist (yet)"
             self._fbad = fbad
             self._folders = (key, tuple(fs))
         return self._folders[1]

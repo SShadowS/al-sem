@@ -682,6 +682,52 @@ b` passes the function exemption though `env` skips functions (Fable P2-2); a ba
 name a line's opaque command creates in a PATH folder is not seen (`bare_hits` needs
 the file now).
 
+## TLS-270 (2026-12-08): a relative `cd` must exist from every folder of the set
+
+The hole (master had it): `Scope.folders` kept a relative `cd` target when it led to an
+existing folder from ANY folder of the set. `mkdir -p d1/d1 && cd d1 && cd d1 && bash
+../../x.sh`: `d1` exists from the start folder, so `d1/d1` (made on the line) was never
+listed, `../../x.sh` was read from the wrong folders, and the `x.sh` that runs (it may
+build) was missed. Two more shapes of it: Fable's TLS-262 r1 P1-1 (`mkdir -p a/b; echo
+cargo build > a/b/run.sh; cd a; cd b; bash run.sh` with `a`, `b` existing and a harmless
+`run.sh` in the start folder) and `cp -r n1 b; (cd a); cd b; bash x.sh` with `a/b`
+existing and `b` not (`cd b` runs from the start folder; `echo ... > b/run.sh` there is
+already caught by the written-earlier name match, a `cp -r` is a write the guard does
+not see). Master allows all three under a timing; each builds.
+
+The rule: for every folder f of the fixed point and every relative target t (one a
+value-skip may drop aside), f/t must be an existing folder; else the folders are unknown
+(`_fbad`), so a relative script is refused under a timing (and, as a file unknown, under
+another session's untimed hold). It only tightens: master's check ("exists from one
+folder") is the case f = some folder; now it is every folder. An absolute target and
+`..` are never caught (f/t is t, or a parent that exists).
+
+The cost: the set has no order, so a single `cd d1 && bash run.sh` is unknown too (`d1/d1`
+does not exist, and a loop, a function or `trap ... DEBUG` may run the `cd` twice), and
+`cd a && cd b && bash run.sh` with no `./b` cannot be told from the third shape above.
+Both are KNOWN FALSE REFUSALS, carded by the coordinator (a repetition-count refinement).
+The test rows that meant to test something else (the memo per folder, a folder change
+anywhere on the line) now `cd` into absolute folders. Regression (the 5,528 real
+commands, master against the branch, states H and T): newly refused 0, no longer refused
+0; only reasons with a relative `cd` changed wording (they name the folder now).
+Discrimination proof: `/work/.al-sem/tools-notes/tls270/proofs.md`.
+
+In words, the cost is wider than two shapes: every relative `cd` target that does
+not land on an existing folder from every folder of the set is unknown. Only an
+absolute target, `.` or a lone `..` passes. So `cd /abs/d1 && cd ../d2 && bash run.sh`
+is refused too (`../d2` from the start folder is missing). The same holds in code (a
+relative `cwd=`/`chdir`), which shares the target list.
+
+Reviews (Fable r1 and r2, `/work/.al-sem/tools-notes/tls270/fable-code-r{1,2}.md`):
+- Still open, as on master: the `$PWD` form of the repro (`bash $PWD/../x.sh` after
+  nested `cd`s) is allowed. TLS-274 carries it: r1 tried a fix, and r2 found that it
+  loosened two families, so it was taken back out.
+- Carded by the coordinator, not fixed here: a relative PATH folder searched from the
+  known folders when the folders are unknown (r1 P2-3), and the physical `..` and
+  `env` forms (r1 P3-3).
+- Added rows: `cd /abs/ga/gb && cd .. && bash only.sh` (a `..` read from a folder a
+  `cd` reached) and a relative `cwd=` in code.
+
 ## Tests (each with a discrimination proof)
 
 Matrix rows per state; a scratch script that builds (bash, `./x` with and without `#!`,
