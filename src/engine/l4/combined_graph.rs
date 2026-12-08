@@ -282,6 +282,21 @@ fn is_object_run_kind(kind: &str) -> bool {
     matches!(kind, "codeunit-run" | "page-run" | "report-run")
 }
 
+/// ENG-464: whether [`build_typed_edges`] gives a TARGETED call edge `ce` a typed edge: the one
+/// gate of its targeted branch (it emits an edge for each kind allowed here). Edges keyed by a
+/// record operation (implicit trigger, table event) are typed apart, always. Every other targeted
+/// edge (a `Maybe` method edge: a table procedure beside the platform method it shadows; any
+/// other method resolution; a `Resolved` interface edge; `Dynamic`, `Builtin`, `Unresolved` with
+/// a target) has no typed edge, so no cone and no physical-write reader sees its callee.
+pub(crate) fn typed_cone_carries(ce: &CallEdge) -> bool {
+    match ce.dispatch_kind {
+        DispatchKind::ImplicitTrigger | DispatchKind::TableEvent | DispatchKind::Direct => true,
+        DispatchKind::Method => ce.resolution == Resolution::Resolved,
+        DispatchKind::Interface => ce.resolution == Resolution::Maybe,
+        k => dispatch_kind_to_object_type(k.as_str()).is_some(),
+    }
+}
+
 /// Map a call-graph dispatchKind to the GraphEdge objectType field.
 fn dispatch_kind_to_object_type(kind: &str) -> Option<&'static str> {
     match kind {
@@ -361,6 +376,12 @@ pub(crate) fn assemble(
         // skips it here regardless (event hops come from the event graph), so no
         // check is needed.
         if let Some(to) = &ce.to {
+            // ENG-464: the unknown-code rule counts a site with a targeted edge as resolved, and
+            // the reach follows these combined edges: a targeted edge must become one.
+            debug_assert!(
+                is_edge_kind_enum(ce.dispatch_kind),
+                "a targeted edge has an edge kind: {ce:?}"
+            );
             if is_edge_kind_enum(ce.dispatch_kind) {
                 // F1: a table-event edge names its platform event and whether
                 // the subscription may be skipped; never isolated.
@@ -885,8 +906,11 @@ fn build_typed_edges(
         };
 
         if let Some(to) = &ce.to {
-            // Resolved edges
-            if ce.dispatch_kind == DispatchKind::Direct {
+            // Resolved edges. ENG-464: [`typed_cone_carries`] is the one gate; the unknown-code
+            // rule reads it to tell which targeted edges no typed edge (and no cone) carries.
+            if !typed_cone_carries(ce) {
+                // method unresolved / interface non-maybe etc. — skip
+            } else if ce.dispatch_kind == DispatchKind::Direct {
                 typed_edges.push(TypedEdge {
                     kind: "direct-call".to_string(),
                     from: ce.from.clone(),
@@ -992,8 +1016,9 @@ fn build_typed_edges(
                     // B6 round 2: a trigger the run may skip (`CallEdge::fires`).
                     fires: ce.fires,
                 });
+            } else {
+                debug_assert!(false, "typed_cone_carries has no arm for {ce:?}");
             }
-            // method unresolved / interface non-maybe etc. — skip
         } else {
             // Unresolved edges. A run of a source object that declares no
             // trigger the run reaches is `Builtin` (`program_calls`): it runs no

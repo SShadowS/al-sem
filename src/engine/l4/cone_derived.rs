@@ -134,6 +134,9 @@ pub const MAY_PENDING_LOCK: u8 = 1 << 5;
 /// ENG-24: a reachable write, not known temporary, whose table does not
 /// resolve ([`op_may_leave_write_pending`]).
 pub const MAY_PENDING_UNRESOLVED_WRITE: u8 = 1 << 6;
+/// ENG-464 (sol review10): a reachable IsolatedStorage write
+/// ([`store_op_may_leave_write_pending`]).
+pub const MAY_PENDING_STORE_WRITE: u8 = 1 << 7;
 
 /// `op == "insert"`.
 pub const OP_INSERT: u8 = 1 << 0;
@@ -141,6 +144,10 @@ pub const OP_INSERT: u8 = 1 << 0;
 pub const OP_MODIFY: u8 = 1 << 1;
 /// `op == "delete"`.
 pub const OP_DELETE: u8 = 1 << 2;
+/// ENG-464: an `insert` whose key the platform generates fresh
+/// (`capability_cone::fact_inserts_fresh_platform_key`). Decoded as `insert`; only d44 reads
+/// it apart ([`ConeDerivedStore::fresh_key_insert_only_tables_of`]).
+pub const OP_INSERT_FRESH: u8 = 1 << 3;
 
 /// The table-write op bit for `op`, or `None` when `op` is not a write
 /// (al-sem `TABLE_WRITE_OPS = {insert, modify, delete}`; identical to d44's
@@ -160,6 +167,18 @@ pub fn op_may_leave_write_pending(op: &str, known_temp: bool) -> bool {
         "lock" => true,
         _ => false,
     }
+}
+
+/// ENG-464 (sol review10): the pending-write rule for an `isolated-storage`
+/// operation (`capability_cone::isolated_storage_op`'s family), read by the
+/// same three readers. Measured on BC 28.4 (`tests/bc-probes/eng232-p1`,
+/// RESULTS.tsv): `IsolatedStorage.Set` opens a write transaction (Wtx06) and a
+/// checked `Codeunit.Run` after it fails (Run07); `Delete` writes the same
+/// store (not measured on its own). A read opens none. Of the other non-table
+/// capabilities the probes measured, `Session.LogMessage` opens none (Wtx07,
+/// Run08), so telemetry stays out.
+pub fn store_op_may_leave_write_pending(op: &str) -> bool {
+    matches!(op, "store-write" | "store-delete")
 }
 
 pub fn write_op_bit(op: &str) -> Option<u8> {
@@ -195,7 +214,7 @@ pub fn decode_op_mask(mask: u8) -> Vec<&'static str> {
     if mask & OP_DELETE != 0 {
         out.push("delete");
     }
-    if mask & OP_INSERT != 0 {
+    if mask & (OP_INSERT | OP_INSERT_FRESH) != 0 {
         out.push("insert");
     }
     if mask & OP_MODIFY != 0 {
@@ -934,6 +953,21 @@ impl ConeDerivedStore {
             .collect()
     }
 
+    /// ENG-464: the PHYSICAL tables `routine_id`'s cone writes ONLY by fresh-key inserts
+    /// ([`OP_INSERT_FRESH`]): each insert makes its own new row, so two of them never collide.
+    /// d44 skips a write/write group made only of such writers; a reader or any other write
+    /// still pairs with them.
+    pub fn fresh_key_insert_only_tables_of(&self, routine_id: &str) -> BTreeSet<String> {
+        window(
+            &self.phys_writes_pool,
+            &self.row(routine_id).physical_table_writes,
+        )
+        .iter()
+        .filter(|(_, mask)| *mask == OP_INSERT_FRESH)
+        .map(|(id, _)| self.interner.resolve(*id).to_string())
+        .collect()
+    }
+
     /// Resolve a pooled id run to sorted `String`s. The run is already deduped by
     /// [`ResId`] and interning is injective, so the resolved strings are distinct
     /// — identical to the raw helpers' `BTreeSet<String>` collect.
@@ -1102,6 +1136,11 @@ impl Scratch {
                     let id = interner.res_id(rid);
                     self.writes_all.push(id);
                     if !is_temp {
+                        let bit = if super::capability_cone::fact_inserts_fresh_platform_key(f) {
+                            OP_INSERT_FRESH
+                        } else {
+                            bit
+                        };
                         self.phys_writes.push((id, bit));
                     }
                 } else if f.op == "read" && !is_temp {
@@ -1117,6 +1156,11 @@ impl Scratch {
                     && f.resource_id.as_deref() != Some(super::capability_cone::RUN_COMMIT)
                 {
                     self.flags |= MAY_COMMIT;
+                }
+            }
+            "isolated-storage" => {
+                if store_op_may_leave_write_pending(f.op) {
+                    self.flags |= MAY_PENDING_STORE_WRITE;
                 }
             }
             "event" => {
@@ -1426,6 +1470,9 @@ fn normalize_ids(scratch: &mut Vec<ResId>) {
 }
 
 /// Sort by id and OR-merge the masks of equal ids.
+///
+/// ENG-464: [`OP_INSERT_FRESH`] means "every insert on this table is a fresh-key insert", so
+/// an ordinary [`OP_INSERT`] clears it (an AND, where the other bits OR).
 fn normalize_masked(scratch: &mut Vec<(ResId, u8)>) {
     scratch.sort_unstable();
     // `dedup_by` hands (later, kept): a later entry with the kept one's id folds its mask in.
@@ -1437,6 +1484,11 @@ fn normalize_masked(scratch: &mut Vec<(ResId, u8)>) {
             false
         }
     });
+    for (_, mask) in scratch.iter_mut() {
+        if *mask & OP_INSERT != 0 {
+            *mask &= !OP_INSERT_FRESH;
+        }
+    }
 }
 
 /// Hand-built facts and edges, shared by this module's tests and the
@@ -1562,6 +1614,44 @@ mod tests {
         let mut b = ConeDerivedBuilder::default();
         b.begin_routine();
         b.fold_fact(&fact("X", "insert", "table", Some("")));
+    }
+
+    /// ENG-464: the fresh-key bit is an AND over the table's inserts (`normalize_masked`): an
+    /// ordinary insert beside a fresh one leaves the row's mask `OP_INSERT` alone, the mask a
+    /// raw fold of the merged representative (never fresh then) gives. Break: drop the clear
+    /// in `normalize_masked` -> `mixed`'s mask is `OP_INSERT | OP_INSERT_FRESH`.
+    #[test]
+    fn a_fresh_key_insert_bit_holds_only_when_every_insert_is_fresh() {
+        let fresh = CapabilityFact {
+            witness_operation_id: Some("cs1/media".into()),
+            ..fact("X", "insert", "table", Some("t/M"))
+        };
+        let plain = CapabilityFact {
+            witness_operation_id: Some("r/op1".into()),
+            ..fact("X", "insert", "table", Some("t/M"))
+        };
+        let mut b = ConeDerivedBuilder::default();
+        b.begin_routine();
+        b.fold_fact(&fresh);
+        b.fold_fact(&plain);
+        b.finish_routine("mixed");
+        b.begin_routine();
+        b.fold_fact(&fresh);
+        b.finish_routine("fresh");
+        let s = b.finish();
+        let mask = |r: &str| {
+            window(&s.phys_writes_pool, &s.row(r).physical_table_writes)
+                .iter()
+                .map(|(_, m)| *m)
+                .collect::<Vec<u8>>()
+        };
+        assert_eq!(mask("mixed"), vec![OP_INSERT]);
+        assert_eq!(mask("fresh"), vec![OP_INSERT_FRESH]);
+        assert!(s.fresh_key_insert_only_tables_of("mixed").is_empty());
+        assert_eq!(
+            s.fresh_key_insert_only_tables_of("fresh"),
+            BTreeSet::from(["t/M".to_string()])
+        );
     }
 
     // -- fixture constructors -------------------------------------------------

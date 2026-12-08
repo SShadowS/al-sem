@@ -670,6 +670,8 @@ pub struct ModelRecordOperation {
     /// (`PRecordOperation.in_statement_position`, forwarded): an unguarded
     /// lookup (`Get`, `FindFirst`, …) or write (`Insert`, `Modify`, …) raises
     /// an error when it fails (`ui_events_error::implicit_error_record_op`).
+    /// `false` for an op with no "ok" result of its own (ENG-464: a Media
+    /// import's Tenant Media insert, `program_calls::media_import_operation`).
     /// Never serialized.
     pub in_statement_position: bool,
     /// Detector-audit d29 FP-1: literal `RunTrigger` arg of a mutating op
@@ -1332,15 +1334,32 @@ pub const FIELD_REF_OP_SUFFIX: &str = "/fieldref";
 /// of a known table): `{call site id}/callresult`.
 pub const CALL_RESULT_OP_SUFFIX: &str = "/callresult";
 
-/// The call site a `FieldRef` or call-result operation id stands for, `None`
-/// for any other operation id. Such an operation has no operation site of its
-/// own, so its control context, order and `asserterror` state are its call
-/// site's.
+/// The suffix of a Media import's record operation id (ENG-464: the Tenant Media
+/// insert a `Media` / `MediaSet` import performs, `program_calls::media_import_operation`):
+/// `{call site id}/media`.
+pub const MEDIA_IMPORT_OP_SUFFIX: &str = "/media";
+
+/// ENG-464: whether record operation `op_id` is an insert whose key the platform generates
+/// fresh (a Media import's Tenant Media row: a new media id each time), so two such inserts
+/// never collide (a scan or a bulk write still meets the row). The one marker, its id (minted
+/// only by
+/// `program_calls::media_import_operation`); read by the capability fold
+/// (`capability_cone::fact_inserts_fresh_platform_key`) for d44's overlap check.
+#[must_use]
+pub fn op_inserts_fresh_platform_key(op_id: &str) -> bool {
+    op_id.ends_with(MEDIA_IMPORT_OP_SUFFIX)
+}
+
+/// The call site a `FieldRef`, call-result or Media-import operation id stands
+/// for, `None` for any other operation id. Such an operation has no operation
+/// site of its own, so its control context, order and `asserterror` state are
+/// its call site's.
 #[must_use]
 pub fn field_ref_op_call_site(op_id: &str) -> Option<&str> {
     op_id
         .strip_suffix(FIELD_REF_OP_SUFFIX)
         .or_else(|| op_id.strip_suffix(CALL_RESULT_OP_SUFFIX))
+        .or_else(|| op_id.strip_suffix(MEDIA_IMPORT_OP_SUFFIX))
 }
 
 /// What [`ModelRoutine::effect_operation_site`] returns.
@@ -3558,6 +3577,7 @@ fn rewrite_routine_site_ids(r: &mut ModelRoutine, f: &dyn Fn(&str) -> String) {
             write_txn_query: _,
             try_call: _,
             runs_own_procedure: _,
+            unmodelled_write_txn: _,
             platform: _,
         } = c;
         *id = f(id);

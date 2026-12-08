@@ -841,3 +841,1561 @@ fn checked_runs_end_unknown_code() {
         assert!(!escapes, "{routine}: {p}");
     }
 }
+
+/// ENG-464's dependency: SOURCE, so its routines are model rows with their own call sites.
+/// Each procedure states its precondition:
+/// - `Builtins` calls platform methods only (`Dictionary`, `Format`): no AL callee, no
+///   unknown code.
+/// - `D1` runs unknown code only through the dependency's own call to `D2`, whose codeunit
+///   variable names an object no app declares.
+/// - `RunsChecked` runs `E464 DepWorker` through a checked `Codeunit.Run`; the worker runs
+///   unknown code, which ends with the run.
+/// - `CallsSymbolOnly` calls `Listed` of the symbol-only app `E464 Sym`: a row with no body.
+const E464_DEP: &str = r#"codeunit 70982 "E464 DepWorker"
+{
+    trigger OnRun()
+    var
+        Missing: Codeunit "E464 Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+}
+
+codeunit 70980 "E464 Dep"
+{
+    var
+        Dims: Dictionary of [Text, Text];
+
+    procedure Builtins()
+    begin
+        if not Dims.ContainsKey('k') then
+            Dims.Add('k', Format(1));
+    end;
+
+    procedure D1()
+    begin
+        D2();
+    end;
+
+    local procedure D2()
+    var
+        Missing: Codeunit "E464 Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+
+    procedure RunsChecked()
+    begin
+        if Codeunit.Run(Codeunit::"E464 DepWorker") then;
+    end;
+
+    procedure CallsSymbolOnly()
+    var
+        S: Codeunit "E464 Sym Cu";
+    begin
+        S.Listed();
+    end;
+
+    procedure F()
+    var
+        T: Record "E464 DepT";
+        RR: RecordRef;
+    begin
+        RR.GetTable(T);
+        if T.Get(RR) then;
+    end;
+
+    procedure SaveStore()
+    begin
+        IsolatedStorage.Set('k', 'v', DataScope::Module);
+    end;
+
+    procedure ImportPic()
+    var
+        R: Record "E464 DepPics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'x');
+    end;
+
+    procedure ReadRows()
+    var
+        R: Record "E464 DepLog";
+    begin
+        if R.FindSet(false) then;
+    end;
+
+    procedure LockTableRows()
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.LockTable();
+        if R.FindFirst() then;
+    end;
+
+    // sol review15: record calls on a call's result (no record operation of their own).
+    procedure GetRow(): Record "E464 DepLog"
+    var
+        R: Record "E464 DepLog";
+    begin
+        exit(R);
+    end;
+
+    procedure TakeLocks()
+    begin
+        if GetRow().FindSet(true) then;
+    end;
+
+    procedure TakeLocksVar(ForUpdate: Boolean)
+    begin
+        if GetRow().FindSet(ForUpdate) then;
+    end;
+
+    procedure ResultLockTable()
+    begin
+        GetRow().LockTable();
+    end;
+
+    procedure ResultReads()
+    begin
+        if GetRow().FindSet(false) then;
+        if GetRow().FindSet() then;
+        if GetRow().FindFirst() then;
+    end;
+
+    procedure DirectFindSetTrue()
+    var
+        R: Record "E464 DepLog";
+    begin
+        if R.FindSet(true) then;
+    end;
+
+    procedure UpdLockIsolation()
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.ReadIsolation(IsolationLevel::UpdLock);
+    end;
+
+    // sol review16: a variable named like the safe level, holding UpdLock.
+    procedure UpdLockByName()
+    var
+        R: Record "E464 DepLog";
+        ReadCommitted: IsolationLevel;
+    begin
+        ReadCommitted := IsolationLevel::UpdLock;
+        R.ReadIsolation(ReadCommitted);
+    end;
+
+    procedure CommittedIsolation()
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.ReadIsolation(IsolationLevel::ReadCommitted);
+        if R.FindFirst() then;
+    end;
+
+    procedure NotConsistent()
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.Consistent(false);
+    end;
+
+    procedure MediaSetInsert()
+    var
+        R: Record "E464 DepPics";
+    begin
+        R.Pics.Insert(CreateGuid());
+    end;
+
+    procedure MediaSetRemove()
+    var
+        R: Record "E464 DepPics";
+    begin
+        R.Pics.Remove(CreateGuid());
+    end;
+
+    procedure CopyRowFields()
+    var
+        DT: DataTransfer;
+    begin
+        DT.SetTables(70983, 70983);
+        DT.AddConstantValue('X', 1);
+        DT.CopyFields();
+    end;
+
+    procedure PureWork()
+    var
+        TB: TextBuilder;
+        J: JsonObject;
+        S: Text;
+    begin
+        TB.Append(Format(1));
+        S := CopyStr(StrSubstNo('%1', TB.ToText()), 1, 1);
+        J.Add('k', S);
+        if J.Contains('k') then
+            S := LowerCase(S);
+    end;
+
+    procedure TranslateCaption(): Text
+    begin
+        exit(CaptionClassTranslate('999,x'));
+    end;
+
+    procedure AskFirst(): Boolean
+    begin
+        exit(Confirm('Go on?'));
+    end;
+
+    procedure SendRequest(): Boolean
+    var
+        Client: HttpClient;
+        Request: HttpRequestMessage;
+        Response: HttpResponseMessage;
+    begin
+        exit(Client.Send(Request, Response));
+    end;
+}
+
+table 70985 "E464 DepPics"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+        field(2; Pic; Media) { }
+        field(3; Pics; MediaSet) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
+}
+
+table 70983 "E464 DepT"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { }
+    }
+
+    // sol review5: `T.Get(RR)` may run this or the platform's `Get` (a `Maybe` method edge,
+    // which the typed cone drops). It writes `E464 DepLog`, no Commit.
+    procedure Get(X: RecordRef): Boolean
+    var
+        Log: Record "E464 DepLog";
+    begin
+        Log.Insert();
+    end;
+
+    // A plain call to `Get`: the workspace's call to this makes `Get` a loaded row.
+    procedure LoadGet(X: RecordRef)
+    begin
+        Get(X);
+    end;
+}
+
+table 70984 "E464 DepLog"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
+}
+"#;
+
+/// ENG-464 (sol reviews 17-19): dependency code that spells the platform level through a
+/// declaration of its own named `IsolationLevel`, one workspace each ([`e464_workspace_with`]).
+/// A local Option (member 4 = UpdLock).
+const E464_SPOOF_LOCAL: (&str, &str) = (
+    r#"codeunit 70987 "E464 DepSpoof"
+{
+    procedure UpdLockByOption()
+    var
+        R: Record "E464 DepLog";
+        "IsolationLevel": Option A,B,C,D,ReadCommitted;
+    begin
+        R.ReadIsolation("IsolationLevel"::ReadCommitted);
+    end;
+}
+"#,
+    r#"codeunit 50990 "E464 Spoof Callers"
+{
+    procedure ViaDepUpdLockByOption()
+    var
+        D: Codeunit "E464 DepSpoof";
+    begin
+        D.UpdLockByOption();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+"#,
+);
+
+/// sol review19: a named return value (member 4 = UpdLock).
+const E464_SPOOF_RETURN: (&str, &str) = (
+    r#"codeunit 70991 "E464 DepSpoofRet"
+{
+    procedure UpdLockByReturn() "IsolationLevel": Option A,B,C,D,ReadCommitted
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.ReadIsolation("IsolationLevel"::ReadCommitted);
+    end;
+}
+"#,
+    r#"codeunit 50990 "E464 Spoof Callers"
+{
+    procedure ViaDepUpdLockByReturn()
+    var
+        D: Codeunit "E464 DepSpoofRet";
+    begin
+        D.UpdLockByReturn();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+"#,
+);
+
+/// An Option field of the implicit Rec. `Rec.` is written out: a bare `ReadIsolation(..)` in
+/// table code is unknown code before the level is read (ENG-492).
+const E464_SPOOF_FIELD: (&str, &str) = (
+    r#"table 70986 "E464 DepLevels"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+        field(2; IsolationLevel; Option) { OptionMembers = A,B,C,D,ReadCommitted; }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
+
+    procedure LevelByField()
+    begin
+        Rec.ReadIsolation(IsolationLevel::ReadCommitted);
+    end;
+}
+"#,
+    r#"codeunit 50990 "E464 Spoof Callers"
+{
+    procedure ViaDepLevelByField()
+    var
+        L: Record "E464 DepLevels";
+    begin
+        L.LevelByField();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+"#,
+);
+
+/// sol review18: a base table's `protected var`, read from a table extension. The model's
+/// label scope does not hold a base object's protected vars (ENG-493).
+const E464_SPOOF_PROTECTED: (&str, &str) = (
+    r#"table 70988 "E464 DepBase"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
+
+    protected var
+        "IsolationLevel": Option A,B,C,D,ReadCommitted;
+}
+
+tableextension 70989 "E464 DepBaseExt" extends "E464 DepBase"
+{
+    procedure ProtectedLevel()
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.ReadIsolation("IsolationLevel"::ReadCommitted);
+    end;
+}
+"#,
+    r#"codeunit 50990 "E464 Spoof Callers"
+{
+    procedure ViaDepProtectedLevel()
+    var
+        B: Record "E464 DepBase";
+    begin
+        B.ProtectedLevel();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+"#,
+);
+
+const E464_WS: &str = r#"codeunit 50980 "E464 Worker"
+{
+    trigger OnRun()
+    begin
+    end;
+}
+
+codeunit 50981 "E464 Ops"
+{
+    procedure ViaBuiltins()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.Builtins();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepUnknown()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.D1();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepCheckedRun()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.RunsChecked();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepSymbolOnly()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.CallsSymbolOnly();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure DirectSym()
+    var
+        S: Codeunit "E464 Sym Cu";
+    begin
+        S.Listed();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaMaybeGet()
+    var
+        T: Record "E464 T";
+        RR: RecordRef;
+    begin
+        RR.GetTable(T);
+        if T.Get(RR) then;
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // sol review5's Root: dependency `D.F` runs `T.Get(RR)`, whose table procedure writes.
+    procedure ViaDepMaybeWrite()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.F();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // Unrelated: a plain call that makes `E464 DepT.Get` a loaded row.
+    procedure LoadsGet()
+    var
+        T: Record "E464 DepT";
+        RR: RecordRef;
+    begin
+        T.LoadGet(RR);
+    end;
+
+    // The workspace twin: the same `Maybe` method call in workspace code.
+    procedure ViaMaybeWriteWs()
+    var
+        T: Record "E464 T2";
+        RR: RecordRef;
+    begin
+        RR.GetTable(T);
+        if T.Get(RR) then;
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // sol review6: a workspace wrapper. `WrapHelper` reaches `E464 T2.Get` (it writes
+    // `E464 Log2`) through a `Maybe` method edge; `ViaWsWrapper` calls it, then a checked run.
+    procedure ViaWsWrapper()
+    begin
+        WrapHelper();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WrapHelper()
+    var
+        D: Codeunit "E464 Dep";
+        T: Record "E464 T2";
+        RR: RecordRef;
+    begin
+        D.Builtins();
+        RR.GetTable(T);
+        if T.Get(RR) then;
+    end;
+
+    // sol review10: an IsolatedStorage write in dependency code, then a checked run.
+    procedure ViaDepStore()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.SaveStore();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // The workspace forms: an IsolatedStorage write or delete right before the run.
+    procedure WsStore()
+    begin
+        IsolatedStorage.Set('k', 'v', DataScope::Module);
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WsStoreDelete()
+    begin
+        IsolatedStorage.Delete('k', DataScope::Module);
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // The control: `Session.LogMessage` opens no write transaction (measured).
+    procedure WsLogMessage()
+    begin
+        Session.LogMessage('E464', 'm', Verbosity::Normal, DataClassification::SystemMetadata, TelemetryScope::ExtensionPublisher, 'k', 'v');
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // A Media import in dependency code, then a checked run.
+    procedure ViaDepMedia()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.ImportPic();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // The workspace forms: each Media / MediaSet import right before the run.
+    procedure WsMediaImport()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'x');
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WsMediaImportFile()
+    var
+        R: Record "E464 Pics";
+    begin
+        R.Pic.ImportFile('f.png', 'x');
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WsMediaSetImport()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pics.ImportStream(IS, 'x');
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WsMediaSetImportFile()
+    var
+        R: Record "E464 Pics";
+    begin
+        R.Pics.ImportFile('f.png', 'x');
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // The control: reading a Media value opens no write transaction.
+    procedure WsMediaHasValue()
+    var
+        R: Record "E464 Pics";
+    begin
+        if R.Pic.HasValue() then;
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // Dependency code that may open a write transaction, then a checked run:
+    // `MediaSet.Insert` / `Remove` (not modelled as a write) and `LockTable` (modelled);
+    // `ViaDepReadRows` (`FindSet(false)`) is the control.
+    procedure ViaDepReadRows()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.ReadRows();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepLockTable()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.LockTableRows();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // sol review15: dependency record calls on a call's result, then a checked run.
+    procedure ViaDepTakeLocks()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.TakeLocks();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepTakeLocksVar()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.TakeLocksVar(false);
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepResultLockTable()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.ResultLockTable();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepResultReads()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.ResultReads();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepDirectFindSetTrue()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.DirectFindSetTrue();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepUpdLock()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.UpdLockIsolation();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepUpdLockByName()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.UpdLockByName();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepCommitted()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.CommittedIsolation();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepNotConsistent()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.NotConsistent();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // The workspace forms (ENG-61's: master is silent for both).
+    procedure WsDirectFindSetTrue()
+    var
+        R: Record "E464 Log2";
+    begin
+        if R.FindSet(true) then;
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure WsResultFindSetTrue()
+    begin
+        if WsGetRow().FindSet(true) then;
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    local procedure WsGetRow(): Record "E464 Log2"
+    var
+        R: Record "E464 Log2";
+    begin
+        exit(R);
+    end;
+
+    procedure ViaDepMediaSetInsert()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.MediaSetInsert();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepMediaSetRemove()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.MediaSetRemove();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // sol review11: a `DataTransfer` bulk update in dependency code (unknown code), and
+    // dependency builtins with no AL code and no database (the clean control).
+    procedure ViaDepCopyFields()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.CopyRowFields();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepPureWork()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.PureWork();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // sol review12: the platform raises `UI Helper Triggers.CaptionClassTranslate`.
+    procedure ViaDepCaptionClass()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.TranslateCaption();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    // sol review13: in a test run, `Confirm` runs a `[ConfirmHandler]` and
+    // `HttpClient.Send` an `[HttpClientHandler]` (AL that may write).
+    procedure ViaDepConfirm()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.AskFirst();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaDepHttpSend()
+    var
+        D: Codeunit "E464 Dep";
+    begin
+        D.SendRequest();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+
+table 50985 "E464 Pics"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+        field(2; Pic; Media) { }
+        field(3; Pics; MediaSet) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
+}
+
+table 50983 "E464 T2"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { }
+    }
+
+    procedure Get(X: RecordRef): Boolean
+    var
+        Log: Record "E464 Log2";
+    begin
+        Log.Insert();
+    end;
+}
+
+table 50984 "E464 Log2"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
+}
+
+table 50982 "E464 T"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { }
+    }
+
+    // `T.Get(RR)` may run this or the platform's `Get` (a `Maybe` method edge, as
+    // `cli_table_procedure_overload`'s `BothGet`); this runs unknown code.
+    procedure Get(X: RecordRef): Boolean
+    var
+        Id: Integer;
+    begin
+        Codeunit.Run(Id);
+    end;
+}
+"#;
+
+/// ENG-464: a workspace with `E464_WS`, `E464_DEP` as a source dependency, and the
+/// symbol-only app `E464 Sym` both depend on (its routine `Listed` is a row with no body).
+fn e464_workspace() -> tempfile::TempDir {
+    e464_workspace_with(("", ""), "", "", "")
+}
+
+/// The ENG-464 workspace plus one spoof ([`E464_SPOOF_LOCAL`] and the others): its dependency
+/// source, its workspace callers, and its symbols (`codeunits`, `tables`: JSON objects, each
+/// with a leading comma, after the plain ones; `table_exts`: the `TableExtensions` entries).
+fn e464_workspace_with(
+    (dep_extra, ws_extra): (&str, &str),
+    codeunits: &str,
+    tables: &str,
+    table_exts: &str,
+) -> tempfile::TempDir {
+    let guid = "46400000-0000-4000-8000-000000000001";
+    let sym = "46400000-0000-4000-8000-000000000002";
+    let t = tempfile::tempdir().unwrap();
+    crate::symbol_app::write_symbol_app(
+        &t.path().join(".alpackages/t_E464 Sym_1.0.0.0.app"),
+        sym,
+        "E464 Sym",
+        "1.0.0.0",
+        &format!(
+            r#"{{"RuntimeVersion":"15.0","AppId":"{sym}","Name":"E464 Sym","Publisher":"t","Version":"1.0.0.0","Codeunits":[{{"Id":70990,"Name":"E464 Sym Cu","Methods":[{{"Name":"Listed","Parameters":[]}}]}}]}}"#
+        ),
+    );
+    std::fs::create_dir_all(t.path().join("src")).unwrap();
+    std::fs::write(
+        t.path().join("app.json"),
+        format!(
+            r#"{{"id":"e24e24e0-0000-4000-8000-0000000000ac","name":"E464","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{{"from":50000,"to":59999}}],"dependencies":[{{"id":"{guid}","name":"E464 Dep","publisher":"t","version":"1.0.0.0"}},{{"id":"{sym}","name":"E464 Sym","publisher":"t","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
+    if !ws_extra.is_empty() {
+        std::fs::write(t.path().join("src/spoof.al"), ws_extra).unwrap();
+    }
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}},{{"Name":"CopyRowFields","Parameters":[]}},{{"Name":"PureWork","Parameters":[]}},{{"Name":"TranslateCaption","Parameters":[],"ReturnTypeDefinition":{{"Name":"Text"}}}},{{"Name":"AskFirst","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"SendRequest","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"TakeLocks","Parameters":[]}},{{"Name":"TakeLocksVar","Parameters":[{{"Name":"ForUpdate","TypeDefinition":{{"Name":"Boolean"}}}}]}},{{"Name":"ResultLockTable","Parameters":[]}},{{"Name":"ResultReads","Parameters":[]}},{{"Name":"DirectFindSetTrue","Parameters":[]}},{{"Name":"UpdLockIsolation","Parameters":[]}},{{"Name":"UpdLockByName","Parameters":[]}},{{"Name":"CommittedIsolation","Parameters":[]}},{{"Name":"NotConsistent","Parameters":[]}}]}}{codeunits}],"TableExtensions":[{table_exts}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}{tables}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+    );
+    crate::symbol_app::write_source_app(
+        &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
+        guid,
+        "E464 Dep",
+        "1.0.0.0",
+        &symbols,
+        &[("src/Dep.al", E464_DEP), ("src/Spoof.al", dep_extra)],
+        &format!(
+            r#"<Dependencies><Dependency Id="{sym}" Name="E464 Sym" Publisher="t" MinVersion="1.0.0.0" /></Dependencies>"#
+        ),
+    );
+    t
+}
+
+/// The d50 findings of the ENG-464 workspace: (routine, root cause).
+fn e464_d50(t: &tempfile::TempDir) -> Vec<(String, String)> {
+    let v = run_json(
+        t.path(),
+        &[
+            "analyze",
+            "--detector",
+            D50,
+            "--deterministic",
+            "--scope",
+            "all",
+        ],
+    );
+    v["payload"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{v}"))
+        .iter()
+        .map(|f| {
+            (
+                f["primaryLocation"]["routineName"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                f["rootCause"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Whether `prove throws-error` on `E464 Ops::<routine>` says a checked run there may meet a
+/// pending write (the snapshot trap search, `LiteralReach`).
+fn e464_run_may_meet_a_write(t: &tempfile::TempDir, routine: &str) -> bool {
+    e464_run_may_meet_a_write_in(t, "E464 Ops", routine)
+}
+
+/// [`e464_run_may_meet_a_write`] for a routine of codeunit `object`.
+fn e464_run_may_meet_a_write_in(t: &tempfile::TempDir, object: &str, routine: &str) -> bool {
+    let p = run_json(
+        t.path(),
+        &["prove", &format!("{object}::{routine}"), "throws-error"],
+    );
+    let r = &p["payload"]["result"];
+    assert!(r["answer"].is_string(), "{routine}: {p}");
+    // An answer with no evidence carries no `evidence` key.
+    r["evidence"].as_array().into_iter().flatten().any(|e| {
+        e["trap"]["kind"] == "checked-run-pending-write"
+            && e["trap"]["verdict"] == "escapes-if-write-pending"
+    })
+}
+
+/// `routine`'s d50 finding names unknown code behind its call `D.<callee>`.
+fn assert_unknown_behind(fs: &[(String, String)], routine: &str, callee: &str) {
+    let d = cause(fs, routine).unwrap_or_else(|| panic!("{routine}: no finding in {fs:?}"));
+    assert!(
+        d.contains(&format!("unknown code behind D.{callee}")),
+        "{routine}: {d}"
+    );
+}
+
+/// ENG-464 (the transaction spans, d50): cross-app, a call into dependency code is unknown
+/// code only when the dependency's cone reaches some, read from one edge set. Breaks and
+/// their outcomes: /work/.al-sem/engine-notes/eng464/red-proofs.md.
+/// - `ViaBuiltins`: the cone is platform methods; nothing pending, no finding. Master gave
+///   one (every call site in dependency code counted as unknown code).
+/// - `ViaDepUnknown`: unknown code two dependency calls down still counts.
+#[test]
+fn dependency_calls_are_unknown_code_only_when_their_cone_reaches_some() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    assert!(cause(&fs, "ViaBuiltins").is_none(), "{fs:?}");
+    assert_unknown_behind(&fs, "ViaDepUnknown", "D1");
+}
+
+/// ENG-464 (ENG-466 folded in): a call into a symbol-only routine (a row with no body) is
+/// unknown code, from the workspace (`DirectSym`: "unknown code behind S.Listed", which master
+/// missed too) and from dependency code (`ViaDepSymbolOnly`: "unknown code behind
+/// D.CallsSymbolOnly"). Break: seed only callees with no row -> both lose their finding.
+#[test]
+fn a_call_into_a_routine_with_no_body_is_unknown_code() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    let d = cause(&fs, "DirectSym").unwrap_or_else(|| panic!("DirectSym: no finding in {fs:?}"));
+    assert!(d.contains("unknown code behind S.Listed"), "{d}");
+    assert_unknown_behind(&fs, "ViaDepSymbolOnly", "CallsSymbolOnly");
+}
+
+/// ENG-464 review (F3): in dependency code, unknown code reached only through a checked
+/// `Codeunit.Run` ends with the run: `ViaDepCheckedRun` has no finding. Its control,
+/// `ViaDepUnknown`, reaches the same kind of unknown code without the run.
+#[test]
+fn a_dependency_checked_run_ends_the_unknown_code_behind_it() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    assert!(cause(&fs, "ViaDepCheckedRun").is_none(), "{fs:?}");
+    assert_unknown_behind(&fs, "ViaDepUnknown", "D1");
+}
+
+/// ENG-464 review (F2): the snapshot trap search (`prove throws-error`, `LiteralReach`) reads
+/// platform calls in dependency code as platform calls: `ViaBuiltins`'s checked run meets no
+/// pending write; `ViaDepUnknown`'s still may.
+#[test]
+fn the_snapshot_trap_search_reads_dependency_platform_calls() {
+    let t = e464_workspace();
+    assert!(!e464_run_may_meet_a_write(&t, "ViaBuiltins"));
+    assert!(e464_run_may_meet_a_write(&t, "ViaDepUnknown"));
+}
+
+/// ENG-464 (Fable r3, N2): the trap search reads a call into a routine with no body as unknown
+/// code too, as d50 does: from the workspace (`DirectSym`) and from dependency code
+/// (`ViaDepSymbolOnly`). Break: seed only callees with no row in `build_pending_writes`.
+#[test]
+fn the_snapshot_trap_search_reads_a_routine_with_no_body_as_unknown_code() {
+    let t = e464_workspace();
+    assert!(e464_run_may_meet_a_write(&t, "DirectSym"));
+    assert!(e464_run_may_meet_a_write(&t, "ViaDepSymbolOnly"));
+}
+
+/// ENG-464 (final round, the union): `T.Get(RR)` may run the table's own `Get`, which runs
+/// unknown code (a `Maybe` method edge, which the typed graph has no edge for). d50 follows it
+/// (its precondition here). The trap search cannot follow it, so it keeps master's own test: a
+/// site with no typed edge is unknown code, and the later checked run may meet a pending write,
+/// never ruled caught (ENG-468 keeps the coarse label). Break: drop the typed-edge arm of
+/// `LiteralReach::unknown_site` (only the shared classification, which calls the site known).
+#[test]
+fn the_trap_search_keeps_a_site_with_no_typed_edge_unknown() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    let d =
+        cause(&fs, "ViaMaybeGet").unwrap_or_else(|| panic!("ViaMaybeGet: no finding in {fs:?}"));
+    assert!(d.contains("unknown code behind T.Get"), "precondition: {d}");
+    assert!(e464_run_may_meet_a_write(&t, "ViaMaybeGet"));
+}
+
+/// ENG-464 (sol review5, the owner's guard): in DEPENDENCY code, a call whose targeted edges
+/// include one the typed cone drops (`D.F`'s `T.Get(RR)`: a `Maybe` method edge into a table
+/// procedure that writes `E464 DepLog`) is unknown code, as master read it: no cone carries
+/// that write, so without the guard d50 ruled the run "no write pending". The trap search
+/// agrees. Break: drop the guard's arm in `unknown_code_sites` -> `ViaDepMaybeWrite` loses its
+/// finding.
+///
+/// The workspace twin (`ViaMaybeWriteWs`, the same call in workspace code, right before the
+/// run) keeps master's reading: the workspace's combined graph follows the `Maybe` edge, so d50
+/// names the table procedure's write itself (`E464 Log2`), with no unknown-code label (the
+/// narrowest guard: the workspace site is not unknown code; only its row seeds its callers,
+/// see the wrapper row). The trap search keeps the run pending (its typed-edge test).
+#[test]
+fn a_dependency_call_the_typed_cone_drops_is_unknown_code() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    assert_unknown_behind(&fs, "ViaDepMaybeWrite", "F");
+    assert!(e464_run_may_meet_a_write(&t, "ViaDepMaybeWrite"));
+    let ws = cause(&fs, "ViaMaybeWriteWs")
+        .unwrap_or_else(|| panic!("ViaMaybeWriteWs: no finding in {fs:?}"));
+    assert!(
+        ws.contains("may be pending (E464 Log2)") && !ws.contains("unknown code"),
+        "{ws}"
+    );
+    assert!(e464_run_may_meet_a_write(&t, "ViaMaybeWriteWs"));
+}
+
+/// ENG-464 (sol review10): an IsolatedStorage write leaves a write pending (measured on BC
+/// 28.4, `tests/bc-probes/eng232-p1` Wtx06 / Run07: the checked run after it fails), for d50
+/// and the trap search alike, from workspace code (`WsStore`, `WsStoreDelete`) and dependency
+/// code (`ViaDepStore`). Before: master (36f9dfe7e) said nothing for the workspace forms and
+/// flagged `ViaDepStore` only as "unknown code behind D.SaveStore" (every dependency call site
+/// was unknown code); this change before the fix said nothing for all three. The control
+/// `WsLogMessage` stays clean (`Session.LogMessage` opens no write transaction: Wtx07 / Run08).
+/// Breaks: `store_op_may_leave_write_pending` returns false -> `ViaDepStore` has no finding;
+/// drop the trap search's IsolatedStorage seeds (`build_pending_writes`) -> its trap row fails.
+#[test]
+fn an_isolated_storage_write_is_a_pending_write() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    for r in ["ViaDepStore", "WsStore", "WsStoreDelete"] {
+        let d = cause(&fs, r).unwrap_or_else(|| panic!("{r}: no finding in {fs:?}"));
+        assert!(d.contains("(an IsolatedStorage write)"), "{r}: {d}");
+        assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    }
+    assert!(cause(&fs, "WsLogMessage").is_none(), "{fs:?}");
+    assert!(!e464_run_may_meet_a_write(&t, "WsLogMessage"));
+}
+
+/// ENG-464 (sol review10): a `Media` / `MediaSet` import inserts into the Tenant Media table
+/// (2000000184), so it leaves a write pending (measured on BC 28.4, `tests/bc-probes/eng232-p1`
+/// Wtx08 / Run12: the checked run after `Media.ImportStream` fails), for d50 and the trap search
+/// alike, from dependency code (`ViaDepMedia`) and workspace code (`ImportStream` and `ImportFile`
+/// on a Media and a MediaSet field). Before: master (36f9dfe7e) said nothing for the workspace
+/// forms and flagged `ViaDepMedia` only as "unknown code behind D.ImportPic"; this change before
+/// the fix said nothing for all five. The control `WsMediaHasValue` stays clean.
+/// Breaks: `builtin_imports_media` returns false -> `ViaDepMedia` has no finding; insert the
+/// operation's own id in the trap search's write sites (not its call site's) -> `WsMediaImport`'s
+/// trap row fails.
+/// The import has no "ok" Boolean of its own (it returns a Guid or nothing and writes a fresh
+/// media id), so a bare import statement, `D.ImportPic`'s included, raises no G20 implicit
+/// error: CDO's System Application `Email Account Impl.ImportLogo` gained a false
+/// `ERROR_IMPLICIT` through it. Break: `media_import_operation` copies the call site's
+/// `in_statement_position` -> each routine's `throws-error` evidence holds an `ERROR_IMPLICIT`
+/// at the import.
+#[test]
+fn a_media_import_is_a_pending_write() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    for r in [
+        "ViaDepMedia",
+        "WsMediaImport",
+        "WsMediaImportFile",
+        "WsMediaSetImport",
+        "WsMediaSetImportFile",
+    ] {
+        let d = cause(&fs, r).unwrap_or_else(|| panic!("{r}: no finding in {fs:?}"));
+        assert!(d.contains("/table/2000000184)"), "{r}: {d}");
+        assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+        let p = run_json(
+            t.path(),
+            &["prove", &format!("E464 Ops::{r}"), "throws-error"],
+        );
+        let at_import: Vec<&serde_json::Value> = p["payload"]["result"]["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| {
+                e["type"] == "ERROR_IMPLICIT"
+                    && e["evidence"]["excerpt"]
+                        .as_str()
+                        .is_some_and(|x| x.contains("Import"))
+            })
+            .collect();
+        assert!(
+            at_import.is_empty(),
+            "{r}: an implicit error at the import: {at_import:?}"
+        );
+    }
+    assert!(cause(&fs, "WsMediaHasValue").is_none(), "{fs:?}");
+    assert!(!e464_run_may_meet_a_write(&t, "WsMediaHasValue"));
+}
+
+/// ENG-464 (the orchestrator's rule, 2026-12-07; sol review11): in dependency code, a builtin
+/// whose write-transaction class is not known (`member_catalog::builtin_write_txn_class`:
+/// `Unmodelled`, or no class) stays unknown code, as master read it. `MediaSet.Insert` /
+/// `Remove` (the Tenant Media Set) and sol's `DataTransfer.CopyFields` (a bulk update): master
+/// gave "unknown code behind D.…" (every dependency call was unknown code); this change before
+/// the fix said nothing. `LockTable` is modelled (a LockTable, on master and here alike);
+/// `FindSet(false)` and `PureWork` (`Format`, `CopyStr`, `StrSubstNo`, `TextBuilder`,
+/// `JsonObject`, `LowerCase`: no AL code and no database) are the clean controls.
+/// sol review12: a bare `CaptionClassTranslate` makes the platform raise
+/// `UI Helper Triggers.CaptionClassTranslate`, whose subscribers run AL that may write, so
+/// `ViaDepCaptionClass` is unknown code too, as on master. sol review13: in a test run a bare
+/// `Confirm` runs a `[ConfirmHandler]` and `HttpClient.Send` an `[HttpClientHandler]`
+/// (`member_catalog::TEST_HANDLERS`), so `ViaDepConfirm` / `ViaDepHttpSend` are unknown code.
+/// Breaks: `builtin_may_open_unmodelled_write_txn` returns false -> `ViaDepMediaSetInsert` has
+/// no finding; `DataTransfer` classed `NoAlCodeNoDatabase` -> `ViaDepCopyFields` has none;
+/// `captionclasstranslate` classed `NoAlCodeNoDatabase` -> `ViaDepCaptionClass` has none;
+/// `TEST_HANDLERS` read by no classification -> `ViaDepConfirm` has none.
+#[test]
+fn a_dependency_builtin_with_an_unmodelled_write_transaction_is_unknown_code() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    assert_unknown_behind(&fs, "ViaDepMediaSetInsert", "MediaSetInsert");
+    assert_unknown_behind(&fs, "ViaDepMediaSetRemove", "MediaSetRemove");
+    assert_unknown_behind(&fs, "ViaDepCopyFields", "CopyRowFields");
+    assert_unknown_behind(&fs, "ViaDepCaptionClass", "TranslateCaption");
+    assert_unknown_behind(&fs, "ViaDepConfirm", "AskFirst");
+    assert_unknown_behind(&fs, "ViaDepHttpSend", "SendRequest");
+    let d = cause(&fs, "ViaDepLockTable").unwrap_or_else(|| panic!("{fs:?}"));
+    assert!(d.contains("(a LockTable)"), "{d}");
+    for r in [
+        "ViaDepMediaSetInsert",
+        "ViaDepMediaSetRemove",
+        "ViaDepCopyFields",
+        "ViaDepCaptionClass",
+        "ViaDepConfirm",
+        "ViaDepHttpSend",
+        "ViaDepLockTable",
+    ] {
+        assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    }
+    for r in ["ViaDepReadRows", "ViaDepPureWork"] {
+        assert!(cause(&fs, r).is_none(), "{r}: {fs:?}");
+        assert!(!e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    }
+}
+
+/// ENG-464 (sol review6): a WORKSPACE wrapper. `ViaWsWrapper` calls `WrapHelper`, whose
+/// `T.Get(RR)` may run `E464 T2.Get` (it writes `E464 Log2`) through a `Maybe` method edge the
+/// typed cone drops, so `WrapHelper`'s cone, which the pending effects read at Root's call,
+/// lacks the write. Master warned here only through the false dependency flag on `D.Builtins`.
+/// The run must still meet a pending write: "unknown code behind WrapHelper" (`WrapHelper` is a
+/// cone gap, `UnknownFacts::cone_gaps`). Break: seed no cone gap -> no finding.
+#[test]
+fn a_workspace_wrapper_over_a_dropped_edge_keeps_its_pending_write() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    let d =
+        cause(&fs, "ViaWsWrapper").unwrap_or_else(|| panic!("ViaWsWrapper: no finding in {fs:?}"));
+    assert!(d.contains("unknown code behind WrapHelper"), "{d}");
+}
+
+/// ENG-464 (sol review15): a dependency `Record` call that opens a write transaction by its
+/// arguments, on a call's result or a record variable (measured on BC 28.4,
+/// `tests/bc-probes/eng232-p1`: `FindSet(true)` Wtx02 / Run03; `ReadIsolation(UpdLock)` Wtx12 /
+/// Run14; `Consistent(false)` ENG-480), stays unknown code, as master read every dependency call
+/// site: `record_ops::record_call_may_open_unmodelled_write_txn`. `GetRow().FindSet(true)`,
+/// `GetRow().FindSet(ForUpdate)` (no literal), `R.ReadIsolation(IsolationLevel::UpdLock)` and
+/// `R.Consistent(false)`: this change before the fix said nothing (each a `Record` builtin
+/// read as a read or no access). `GetRow().LockTable()` is a modelled lock (a record operation
+/// minted on the call's result): d50 named it, and the trap search now reads it too (it had
+/// no operation site). Clean: `FindSet(false)`, `FindSet()`, `FindFirst` on a call's result.
+/// Direct `R.FindSet(true)` (a record operation, no call site) and both workspace forms are
+/// silent here and on master: ENG-61's.
+/// Any level set by `ReadIsolation` is unknown code, `R.ReadIsolation(ReadCommitted)` with a
+/// variable `ReadCommitted` holding `UpdLock` (`ViaDepUpdLockByName`, sol review16) and the
+/// platform's own `IsolationLevel::ReadCommitted` (`ViaDepCommitted`) alike: a level label can
+/// name a declaration of the program (sol reviews 17-19, rows of
+/// [`a_read_isolation_level_in_dependency_code_is_unknown_code_whatever_it_names`]), and the
+/// precision returns with ENG-493.
+/// Breaks: `record_call_may_open_unmodelled_write_txn` returns false -> `ViaDepTakeLocks` has
+/// no finding; drop the trap search's `LockTable` record-operation seeds ->
+/// `ViaDepResultLockTable`'s trap row fails; count a level spelled `ReadCommitted` as safe ->
+/// `ViaDepCommitted` has no finding.
+#[test]
+fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() {
+    let t = e464_workspace();
+    let fs = e464_d50(&t);
+    assert_unknown_behind(&fs, "ViaDepTakeLocks", "TakeLocks");
+    assert_unknown_behind(&fs, "ViaDepTakeLocksVar", "TakeLocksVar");
+    assert_unknown_behind(&fs, "ViaDepUpdLock", "UpdLockIsolation");
+    assert_unknown_behind(&fs, "ViaDepUpdLockByName", "UpdLockByName");
+    assert_unknown_behind(&fs, "ViaDepCommitted", "CommittedIsolation");
+    assert_unknown_behind(&fs, "ViaDepNotConsistent", "NotConsistent");
+    let d = cause(&fs, "ViaDepResultLockTable").unwrap_or_else(|| panic!("{fs:?}"));
+    assert!(d.contains("(a LockTable)"), "{d}");
+    for r in [
+        "ViaDepTakeLocks",
+        "ViaDepTakeLocksVar",
+        "ViaDepUpdLock",
+        "ViaDepUpdLockByName",
+        "ViaDepCommitted",
+        "ViaDepNotConsistent",
+        "ViaDepResultLockTable",
+    ] {
+        assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    }
+    let r = "ViaDepResultReads";
+    assert!(cause(&fs, r).is_none(), "{r}: {fs:?}");
+    assert!(!e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
+    // ENG-61's: silent here and on master.
+    for r in [
+        "ViaDepDirectFindSetTrue",
+        "WsDirectFindSetTrue",
+        "WsResultFindSetTrue",
+    ] {
+        assert!(cause(&fs, r).is_none(), "{r}: {fs:?}");
+    }
+}
+
+/// ENG-464 (sol reviews 17-19): in dependency code, a `ReadIsolation` that sets a level is
+/// unknown code whatever the level names: `IsolationLevel::ReadCommitted` can name a
+/// declaration of the program, and the model has no one scope source to tell (ENG-493). The
+/// spoofs, one workspace each, are unknown code in d50 and the trap search:
+/// - a local Option `"IsolationLevel"` (`ViaDepUpdLockByOption`);
+/// - a named return value `"IsolationLevel": Option` (`ViaDepUpdLockByReturn`, review19);
+/// - an implicit-`Rec` Option field (`ViaDepLevelByField`);
+/// - a base table's `protected var`, read from a table extension (`ViaDepProtectedLevel`,
+///   review18);
+/// - an enum object named `IsolationLevel` in the workspace (`ViaDepCommitted`).
+///
+/// The break is the platform level's row in
+/// [`a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code`].
+#[test]
+fn a_read_isolation_level_in_dependency_code_is_unknown_code_whatever_it_names() {
+    let base = r#",{"Id":70988,"Name":"E464 DepBase","Fields":[{"Id":1,"Name":"Id","TypeDefinition":{"Name":"Integer"}}],"Variables":[{"Name":"IsolationLevel","TypeDefinition":{"Name":"Option"},"Protected":true}]}"#;
+    let ext = r#"{"Id":70989,"Name":"E464 DepBaseExt","TargetObject":"E464 DepBase","Methods":[{"Name":"ProtectedLevel","Parameters":[]}]}"#;
+    let levels = r#",{"Id":70986,"Name":"E464 DepLevels","Fields":[{"Id":1,"Name":"Id","TypeDefinition":{"Name":"Integer"}},{"Id":2,"Name":"IsolationLevel","TypeDefinition":{"Name":"Option"}}],"Methods":[{"Name":"LevelByField","Parameters":[]}]}"#;
+    let spoof_cu = r#",{"Id":70987,"Name":"E464 DepSpoof","Methods":[{"Name":"UpdLockByOption","Parameters":[]}]}"#;
+    let spoof_ret = r#",{"Id":70991,"Name":"E464 DepSpoofRet","Methods":[{"Name":"UpdLockByReturn","Parameters":[],"ReturnTypeDefinition":{"Name":"Option"}}]}"#;
+    let rows: [(&str, tempfile::TempDir, &str); 4] = [
+        (
+            "ViaDepUpdLockByReturn",
+            e464_workspace_with(E464_SPOOF_RETURN, spoof_ret, "", ""),
+            "unknown code behind D.UpdLockByReturn",
+        ),
+        (
+            "ViaDepProtectedLevel",
+            e464_workspace_with(E464_SPOOF_PROTECTED, "", base, ext),
+            "unknown code behind B.ProtectedLevel",
+        ),
+        (
+            "ViaDepUpdLockByOption",
+            e464_workspace_with(E464_SPOOF_LOCAL, spoof_cu, "", ""),
+            "unknown code behind D.UpdLockByOption",
+        ),
+        (
+            "ViaDepLevelByField",
+            e464_workspace_with(E464_SPOOF_FIELD, "", levels, ""),
+            "unknown code behind L.LevelByField",
+        ),
+    ];
+    for (caller, t, want) in &rows {
+        let fs = e464_d50(t);
+        let d = cause(&fs, caller).unwrap_or_else(|| panic!("{caller}: {fs:?}"));
+        assert!(d.contains(want), "{caller}: {d}");
+        assert!(
+            e464_run_may_meet_a_write_in(t, "E464 Spoof Callers", caller),
+            "{caller}: the trap search"
+        );
+    }
+    let t = e464_workspace();
+    std::fs::write(
+        t.path().join("src/iso.al"),
+        "enum 50999 IsolationLevel\n{\n    value(0; ReadCommitted) { }\n}\n",
+    )
+    .unwrap();
+    let fs = e464_d50(&t);
+    assert_unknown_behind(&fs, "ViaDepCommitted", "CommittedIsolation");
+}
+
+const E464_D44_SOURCE: &str = r#"
+table 50970 "E464 Pics"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+        field(2; Pic; Media) { }
+    }
+    keys { key(PK; Id) { } }
+}
+table 50971 "E464 Log"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+    }
+    keys { key(PK; Id) { } }
+}
+codeunit 50972 "E464 Pub"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnTwoImports()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnImportAndRead()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnTwoWrites()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnImportAndCount()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnImportAndDeleteAll()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnImportAndMixed()
+    begin
+    end;
+}
+codeunit 50974 "E464 Helpers"
+{
+    procedure Hub()
+    begin
+        ImportNear();
+        InsertFar();
+    end;
+
+    local procedure ImportNear()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'h');
+    end;
+
+    local procedure InsertFar()
+    begin
+        InsertTenantMedia();
+    end;
+
+    local procedure InsertTenantMedia()
+    var
+        TM: Record "Tenant Media";
+    begin
+        TM.Insert();
+    end;
+}
+codeunit 50973 "E464 Subs"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnTwoImports', '', false, false)]
+    local procedure ImportA()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'a');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnTwoImports', '', false, false)]
+    local procedure ImportB()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'b');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndRead', '', false, false)]
+    local procedure ImportC()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'c');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndRead', '', false, false)]
+    local procedure ReadMedia()
+    var
+        TM: Record "Tenant Media";
+    begin
+        if TM.FindFirst() then;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnTwoWrites', '', false, false)]
+    local procedure WriteA()
+    var
+        L: Record "E464 Log";
+    begin
+        L.Insert();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnTwoWrites', '', false, false)]
+    local procedure WriteB()
+    var
+        L: Record "E464 Log";
+    begin
+        L.Get(1);
+        L.Modify();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndCount', '', false, false)]
+    local procedure ImportD()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'd');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndCount', '', false, false)]
+    local procedure CountMedia()
+    var
+        TM: Record "Tenant Media";
+    begin
+        if TM.Count() > 0 then;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndDeleteAll', '', false, false)]
+    local procedure ImportE()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'e');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndDeleteAll', '', false, false)]
+    local procedure DeleteAllMedia()
+    var
+        TM: Record "Tenant Media";
+    begin
+        TM.DeleteAll();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndMixed', '', false, false)]
+    local procedure ImportF()
+    var
+        R: Record "E464 Pics";
+        IS: InStream;
+    begin
+        R.Pic.ImportStream(IS, 'f');
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E464 Pub", 'OnImportAndMixed', '', false, false)]
+    local procedure Mixed()
+    var
+        H: Codeunit "E464 Helpers";
+    begin
+        H.Hub();
+    end;
+}
+"#;
+
+/// ENG-464: a Media import's Tenant Media insert takes a key the platform generates fresh
+/// (`workspace::op_inserts_fresh_platform_key`), so two such inserts never collide: d44 skips
+/// a write/write group made only of them. Everything else still pairs with the import: a
+/// reader (a `FindFirst` or `Count` scan sees the new row, and d44's reads carry no op kind
+/// to tell a keyed `Get` apart), a `DeleteAll` on Tenant Media, and a subscriber whose cone
+/// holds an ordinary Tenant Media insert beside a nearer import (`Mixed` via `Hub`: the
+/// merged fact is fresh only when every merged witness is). Two subscribers that insert and
+/// modify the same ordinary table stay a finding. Breaks: d44 ignores
+/// `has_ordinary_writer` -> `OnTwoImports` has a write/write finding; the cone merge
+/// (`reduce_candidates`) stops preferring a non-fresh witness -> `OnImportAndMixed` loses its.
+#[test]
+fn d44_leaves_out_a_media_imports_fresh_key_insert() {
+    let t = tempfile::tempdir().unwrap();
+    crate::symbol_app::write_symbol_app(
+        &t.path().join(".alpackages/Microsoft_System_1.0.0.0.app"),
+        "8874ed3a-0643-4247-9ced-7a7002f7135d",
+        "System",
+        "1.0.0.0",
+        r#"{"RuntimeVersion":"15.0","AppId":"8874ed3a-0643-4247-9ced-7a7002f7135d","Name":"System","Publisher":"Microsoft","Version":"1.0.0.0","Tables":[{"Id":2000000184,"Name":"Tenant Media","Fields":[{"Id":1,"Name":"ID","TypeDefinition":{"Name":"Guid"}}]}]}"#,
+    );
+    std::fs::create_dir_all(t.path().join("src")).unwrap();
+    std::fs::write(
+        t.path().join("app.json"),
+        r#"{"id":"e24e24e0-0000-4000-8000-0000000000ad","name":"E464 D44","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{"from":50000,"to":59999}],"dependencies":[{"id":"8874ed3a-0643-4247-9ced-7a7002f7135d","name":"System","publisher":"Microsoft","version":"1.0.0.0"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(t.path().join("src/a.al"), E464_D44_SOURCE).unwrap();
+    let v = run_json(
+        t.path(),
+        &[
+            "analyze",
+            "--detector",
+            "d44-event-multi-subscriber-overlap",
+            "--deterministic",
+            "--scope",
+            "all",
+        ],
+    );
+    let ids: Vec<&str> = v["payload"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{v}"))
+        .iter()
+        .map(|f| f["id"].as_str().unwrap_or_default())
+        .collect();
+    // `d44/` = write/write, `d44-rw/` = read-after-write; the event id ends `/event/<name>|`.
+    let on = |family: &str, event: &str| {
+        ids.iter()
+            .filter(|id| {
+                id.starts_with(family)
+                    && id
+                        .to_ascii_lowercase()
+                        .contains(&format!("/event/{event}|"))
+            })
+            .count()
+    };
+    for event in [
+        "ontwoimports",
+        "onimportandread",
+        "onimportandcount",
+        "onimportanddeleteall",
+    ] {
+        let want_ww = usize::from(event == "onimportanddeleteall");
+        assert_eq!(on("d44/", event), want_ww, "{event}: {ids:?}");
+    }
+    assert_eq!(on("d44-rw/", "ontwoimports"), 0, "{ids:?}");
+    assert_eq!(on("d44-rw/", "onimportandread"), 1, "{ids:?}");
+    assert_eq!(on("d44-rw/", "onimportandcount"), 1, "{ids:?}");
+    assert_eq!(on("d44/", "onimportandmixed"), 1, "{ids:?}");
+    assert_eq!(on("d44/", "ontwowrites"), 1, "{ids:?}");
+}

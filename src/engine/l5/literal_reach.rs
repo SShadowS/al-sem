@@ -1755,6 +1755,17 @@ fn shared_by_the_pass_workers(r: &LiteralReach<'_>, c: &SuffixCache<'_>, t: &Liv
 pub(crate) struct LiteralReach<'a> {
     out: HashMap<&'a str, Vec<OutEdge<'a>>>,
     by_stable: HashMap<&'a str, &'a ModelRoutine>,
+    /// ENG-464 (ENG-466): the rows nobody read ([`crate::engine::l5::pending_writes::unread_row`],
+    /// d50's own test): unknown code, as a callee with no row is.
+    unread: HashSet<&'a str>,
+    /// ENG-464: the tree's unknown-code call sites
+    /// ([`CapabilitySnapshot::unknown_code`]: the one classification d50 reads too). Read as a
+    /// UNION with this search's own typed-edge test ([`Self::unknown_site`]).
+    unknown_sites: HashSet<&'a str>,
+    /// ENG-464: the call sites the tree marks as open-world interface dispatch
+    /// (`callsite_resolutions`' `open_world`, the flag prove's `open-world-dispatch` blocker
+    /// reads): an implementation outside the model may run there.
+    open_world_sites: HashSet<&'a str>,
     /// Engine limits B2 (per-arm ids): for a routine with several rows (two
     /// `#if` arms of one routine), each of its sites (call site, its
     /// operation id, operation, record operation) -> the row that holds it
@@ -2258,6 +2269,11 @@ impl<'a> LiteralReach<'a> {
                 builtin_sites.insert(e.callsite_id.as_str());
             }
         }
+        // ENG-464: cross-app, `model.calls` holds the workspace callers' calls only; the
+        // tree holds every caller's builtin sites. Without these, a platform call in dependency
+        // code (`Dictionary.Add`) read as unknown code (a write may be pending behind it) and as
+        // a call that may change its arguments.
+        builtin_sites.extend(tree.builtin_callsites());
         let tables_by_id =
             crate::program::model::workspace::table_by_id_preferring_real(&model.workspace.tables);
         let mut frames = FxHashMap::default();
@@ -2435,7 +2451,7 @@ impl<'a> LiteralReach<'a> {
         // (and G33's table parameters).
         let flow = {
             let _f = crate::engine::perf_trace::span("literal", "literal.recref_flow");
-            RecRefFlow::new(model, edges, kept_elsewhere)
+            RecRefFlow::new(model, edges, tree.builtin_callsites(), kept_elsewhere)
         };
         let _g = crate::engine::perf_trace::span("literal", "literal.exit_guards");
         let mut guards = FxHashMap::default();
@@ -2465,9 +2481,24 @@ impl<'a> LiteralReach<'a> {
         } else {
             flow.relevance(seeds)
         };
+        let unread = routines
+            .iter()
+            .filter(|r| crate::engine::l5::pending_writes::unread_row(r, model.routine_role(r)))
+            .map(|r| r.stable_routine_id.as_str())
+            .collect();
+        let unknown_sites = tree.unknown_code.sites.iter().map(String::as_str).collect();
+        let open_world_sites = tree
+            .callsite_resolutions
+            .iter()
+            .filter(|c| c.open_world == Some(true))
+            .map(|c| c.callsite_id.as_str())
+            .collect();
         let mut reach = LiteralReach {
             out,
             by_stable,
+            unread,
+            unknown_sites,
+            open_world_sites,
             site_rows,
             arm_rows,
             kept,
@@ -3417,6 +3448,11 @@ impl<'a> LiteralReach<'a> {
                 if !row.body_available && !row.object_type.eq_fold_identifier("Interface") {
                     seeds.insert(id);
                 }
+                // ENG-464 (sol review8): a body nobody read whole (the shared `unread_row`,
+                // d50's: an incomplete parse drops the routine's own facts) may write too.
+                if self.unread.contains(id) {
+                    seeds.insert(id);
+                }
                 for op in row
                     .operation_sites
                     .iter()
@@ -3433,9 +3469,12 @@ impl<'a> LiteralReach<'a> {
                     .flatten()
                     .filter_map(|&(_, s, _, _)| s.and_then(EdgeSite::guarded))
                     .collect();
+                // ENG-464: and a site the shared classification calls unknown code, or an
+                // open-world interface call ([`Self::refusal_unknown_site`]).
                 if row.call_sites.iter().any(|c| {
-                    !sited.contains(c.id.as_str())
-                        && !self.builtin_sites.contains(c.id.as_str())
+                    ((!sited.contains(c.id.as_str())
+                        && !self.builtin_sites.contains(c.id.as_str()))
+                        || self.refusal_unknown_site(c.id.as_str()))
                         && c.under_asserterror != Some(true)
                 }) {
                     seeds.insert(id);
@@ -3516,6 +3555,17 @@ impl<'a> LiteralReach<'a> {
                 row.operation_sites
                     .iter()
                     .any(|o| arg_ops.contains_key(o.id.as_str()))
+            }) {
+                nested.insert(id);
+            }
+            // ENG-464: a site the reader counts as may-write (unknown code, or an open-world
+            // interface call) may run a try call of its own that writes (T14): its refusal
+            // leaves any try call around. Not under `asserterror`, which catches it (as the
+            // seeds skip such a site; sol review8).
+            if rows.iter().any(|row| {
+                row.call_sites.iter().any(|c| {
+                    self.refusal_unknown_site(c.id.as_str()) && c.under_asserterror != Some(true)
+                })
             }) {
                 nested.insert(id);
             }
@@ -3694,6 +3744,11 @@ impl<'a> LiteralReach<'a> {
         // closure, a target with no row, or no edge at all (not a platform
         // method): unknown code.
         let runs_refused = |s: &str| {
+            // ENG-464: unknown code by the shared classification, or an open-world interface
+            // call ([`Self::refusal_unknown_site`]).
+            if self.refusal_unknown_site(s) {
+                return true;
+            }
             let mut edge = false;
             for &(to, es, _, _) in outs {
                 if es.and_then(EdgeSite::guarded) == Some(s) {
@@ -3840,8 +3895,13 @@ impl<'a> LiteralReach<'a> {
                     TerminalSite::None => {
                         siteless_writers.insert(rec.owner);
                     }
+                    // An operation minted on a call site (a call's result, a
+                    // Media import) has no site of its own: its call site's.
                     t => {
-                        write_sites.insert(t.id());
+                        write_sites.insert(
+                            crate::program::model::workspace::field_ref_op_call_site(t.id())
+                                .unwrap_or(t.id()),
+                        );
                     }
                 }
             }
@@ -3861,6 +3921,26 @@ impl<'a> LiteralReach<'a> {
                         write_sites.insert(op.id.as_str());
                         seeds.insert(id);
                     }
+                    // ENG-464 (sol review15): a `LockTable` minted on a call's result
+                    // (`GetRow().LockTable()`) has no operation site; its call site's.
+                    for op in row.record_operations.iter().filter(|o| o.op == "LockTable") {
+                        if let Some(site) =
+                            crate::program::model::workspace::field_ref_op_call_site(&op.id)
+                        {
+                            write_sites.insert(site);
+                            seeds.insert(id);
+                        }
+                    }
+                    // ENG-464 (sol review10): an IsolatedStorage write too
+                    // (`cone_derived::store_op_may_leave_write_pending`, measured).
+                    for c in row.call_sites.iter().filter(|c| {
+                        crate::engine::l4::capability_cone::isolated_storage_site_op(c).is_some_and(
+                            crate::engine::l4::cone_derived::store_op_may_leave_write_pending,
+                        )
+                    }) {
+                        write_sites.insert(c.id.as_str());
+                        seeds.insert(id);
+                    }
                 }
             }
             let mut rev: HashMap<&'a str, Vec<(&'a str, u32)>> = HashMap::new();
@@ -3868,14 +3948,14 @@ impl<'a> LiteralReach<'a> {
                 for (j, &(to, _, _, _)) in list.iter().enumerate() {
                     let j = u32::try_from(j).expect("an edge position fits u32");
                     rev.entry(to).or_default().push((f, j));
-                    // A callee with no row: its code is not known.
-                    if !self.by_stable.contains_key(to) {
+                    // A callee with no row, or a row nobody read: unknown code.
+                    if !self.by_stable.contains_key(to) || self.unread.contains(to) {
                         seeds.insert(to);
                     }
                 }
             }
-            // A call no edge resolves (not a platform method): unknown code.
-            for (&id, r) in &self.by_stable {
+            // An unknown-code call site ([`Self::unknown_site`]), in any `#if` alternative.
+            for (&id, &r) in &self.by_stable {
                 let sited: HashSet<&str> = self
                     .out
                     .get(id)
@@ -3883,12 +3963,12 @@ impl<'a> LiteralReach<'a> {
                     .flatten()
                     .filter_map(|&(_, s, _, _)| s.and_then(EdgeSite::guarded))
                     .collect();
-                if r.call_sites.iter().any(|c| {
-                    crate::engine::l5::pending_writes::is_unknown_code_call(
-                        c,
-                        sited.contains(c.id.as_str()),
-                        self.builtin_sites.contains(c.id.as_str()),
-                    )
+                let one = [r];
+                let rows = self.arm_rows.get(id).map_or(&one[..], Vec::as_slice);
+                if rows.iter().any(|row| {
+                    row.call_sites
+                        .iter()
+                        .any(|c| self.unknown_site(c, sited.contains(c.id.as_str())))
                 }) {
                     seeds.insert(id);
                 }
@@ -3931,13 +4011,33 @@ impl<'a> LiteralReach<'a> {
         }
         self.row_at(f, s)
             .and_then(|r| r.call_sites.iter().find(|c| c.id == s))
-            .is_some_and(|c| {
-                crate::engine::l5::pending_writes::is_unknown_code_call(
-                    c,
-                    has_edge,
-                    self.builtin_sites.contains(s),
-                )
-            })
+            .is_some_and(|c| self.unknown_site(c, has_edge))
+    }
+
+    /// ENG-464 (the orchestrator's option 1): whether the try-refusal reader must read call
+    /// site `s` as code that may write: a site the shared classification calls unknown code
+    /// (the tree's `unknown_code.sites`), or an open-world interface call (an implementation
+    /// outside the model may run, as behind System Application's `Rest Client`, whose
+    /// `Http Client Handler` and `Http Authentication` a caller can set). Read on top of the
+    /// reader's own typed-edge test, which stays as it was (ENG-471).
+    fn refusal_unknown_site(&self, s: &str) -> bool {
+        self.unknown_sites.contains(s) || self.open_world_sites.contains(s)
+    }
+
+    /// ENG-464: whether call site `c` is unknown code for the trap search: the UNION of the
+    /// shared classification (the tree's `unknown_code.sites`, d50's) and this search's own
+    /// test, a site with no typed edge (`has_typed_edge`) that is neither a platform method
+    /// nor a checked run. The union never calls a site known that master called unknown (a
+    /// `Maybe` method edge has no typed edge: unknown here, as on master; ENG-468).
+    fn unknown_site(
+        &self,
+        c: &crate::program::body::features::PCallSite,
+        has_typed_edge: bool,
+    ) -> bool {
+        self.unknown_sites.contains(c.id.as_str())
+            || (!has_typed_edge
+                && !self.builtin_sites.contains(c.id.as_str())
+                && !crate::engine::l5::traps::is_checked_run(c, None))
     }
 
     /// B7 review: for out-edge `j` of `f`, whether a write `f` itself makes

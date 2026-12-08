@@ -396,7 +396,7 @@ pub fn may_run_user_code(
         "secrettext",
         "keyref",
         // Not `HttpClient`: in a test codeunit its `Send` runs an `[HttpClientHandler]`
-        // procedure (Fable on ENG-159).
+        // procedure (Fable on ENG-159; `member_catalog::TEST_HANDLERS`).
         "httpcontent",
         "httpheaders",
         "httprequestmessage",

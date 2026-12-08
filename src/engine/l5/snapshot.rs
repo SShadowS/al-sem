@@ -1286,6 +1286,75 @@ pub struct CapabilitySnapshot {
     /// each COMMIT it reports. Empty when no routine declares one. Shared;
     /// never serialized.
     pub commit_scopes: std::sync::Arc<crate::engine::l5::commit_scope::CommitScopes>,
+    /// ENG-464: the call sites with a builtin edge whose `callsite_resolutions` row does not
+    /// say `builtin` (a row's status is its group's first edge's). With those rows they make
+    /// [`Self::builtin_callsites`]. Shared; never serialized.
+    pub extra_builtin_sites: std::sync::Arc<Vec<String>>,
+    /// ENG-464: what the trap search reads as unknown code ([`TreeUnknownCode`]). Shared;
+    /// never serialized.
+    pub unknown_code: std::sync::Arc<TreeUnknownCode>,
+}
+
+/// ENG-464: the trap search's unknown-code input, derived from the tree's ledger (both halves
+/// of its calls). Right only when the ledger holds the dependency calls: a tree composed with
+/// `dependency_calls: &[]` over a cross-app model (`compose_snapshot_from_base`,
+/// `compose_full_snapshot`, `compose_callsite_resolutions`) would count every dependency call
+/// site as unknown code. No `LiteralReach` reads such a tree.
+#[derive(Debug, Default)]
+pub struct TreeUnknownCode {
+    /// The unknown-code call sites, every caller's, by the one classification
+    /// ([`crate::engine::l5::pending_writes::unknown_code_sites`]). Sorted.
+    pub sites: Vec<String>,
+}
+
+impl CapabilitySnapshot {
+    /// ENG-464: every call site with a builtin edge, every caller's (the dependency half
+    /// included): the set `pending_writes::unknown_code_sites` builds from the same edges.
+    pub(crate) fn builtin_callsites(&self) -> impl Iterator<Item = &str> {
+        self.callsite_resolutions
+            .iter()
+            .filter(|c| c.status == "builtin")
+            .map(|c| c.callsite_id.as_str())
+            .chain(self.extra_builtin_sites.iter().map(String::as_str))
+    }
+}
+
+/// ENG-464: the sites of [`CapabilitySnapshot::extra_builtin_sites`]: a builtin edge in the
+/// ledger (both halves, every dispatch kind) and no `builtin` row in `resolutions`. Sorted.
+fn derive_extra_builtin_sites(
+    ledger: &Ledger<'_>,
+    resolutions: &[SnapshotCallsiteResolution],
+) -> Vec<String> {
+    let rows: std::collections::HashSet<&str> = resolutions
+        .iter()
+        .filter(|c| c.status == "builtin")
+        .map(|c| c.callsite_id.as_str())
+        .collect();
+    let extra: std::collections::BTreeSet<&str> = ledger
+        .calls
+        .iter()
+        .chain(ledger.dependency_calls)
+        .filter(|e| e.resolution == crate::program::model::taxonomy::Resolution::Builtin)
+        .map(|e| e.callsite_id.as_str())
+        .filter(|s| !rows.contains(s))
+        .collect();
+    extra.into_iter().map(str::to_string).collect()
+}
+
+/// ENG-464: [`CapabilitySnapshot::unknown_code`]: the one classification over the ledger's
+/// rows (every row, each `#if` alternative's own sites) and both halves of its calls.
+fn derive_unknown_code(ledger: &Ledger<'_>) -> TreeUnknownCode {
+    let sites: std::collections::BTreeSet<&str> =
+        crate::engine::l5::pending_writes::unknown_code_sites(
+            ledger.ws_routines,
+            ledger.calls,
+            ledger.dependency_calls,
+        )
+        .into_iter()
+        .collect();
+    TreeUnknownCode {
+        sites: sites.into_iter().map(str::to_string).collect(),
+    }
 }
 
 /// Rule B's input (spec §14.3.5): the tree's dependency routines, by the role
@@ -1784,6 +1853,8 @@ pub fn compose_snapshot_from_base(
     let operation_index = derive_operation_evidence(&inp, raw, &collided);
     let callsite_index = derive_callsite_evidence(&inp, raw, &collided);
     let callsite_resolutions = derive_callsite_resolutions(&inp.ledger(), &typed_edges, &collided);
+    let extra_builtin_sites = derive_extra_builtin_sites(&inp.ledger(), &callsite_resolutions);
+    let unknown_code = derive_unknown_code(&inp.ledger());
     let analysis_gaps = derive_analysis_gaps(resolved, &inp);
     let coverage = derive_coverage(&inp);
     let event_declarations = derive_event_declarations(&inp);
@@ -1817,6 +1888,8 @@ pub fn compose_snapshot_from_base(
         // all there.
         commit_scopes: crate::engine::l5::commit_scope::CommitScopes::of_model(resolved, &[])
             .into(),
+        extra_builtin_sites: extra_builtin_sites.into(),
+        unknown_code: unknown_code.into(),
     })
 }
 
@@ -1995,6 +2068,8 @@ pub struct TreeBase {
     identities: std::sync::Arc<SnapshotIdentityTable>,
     typed_edges: std::sync::Arc<Vec<SnapshotGraphEdge>>,
     callsite_resolutions: std::sync::Arc<Vec<SnapshotCallsiteResolution>>,
+    extra_builtin_sites: std::sync::Arc<Vec<String>>,
+    unknown_code: std::sync::Arc<TreeUnknownCode>,
     analysis_gaps: std::sync::Arc<Vec<SnapshotAnalysisGap>>,
     coverage: std::sync::Arc<Vec<SnapshotCoverageRecord>>,
     event_declarations: std::sync::Arc<Vec<SnapshotEventDeclaration>>,
@@ -2020,6 +2095,8 @@ impl TreeBase {
             identities,
             typed_edges,
             callsite_resolutions,
+            extra_builtin_sites,
+            unknown_code,
             analysis_gaps,
             coverage,
             event_declarations,
@@ -2035,6 +2112,11 @@ impl TreeBase {
                 "tree_base.callsite_resolutions",
                 Box::new(callsite_resolutions),
             ),
+            (
+                "tree_base.extra_builtin_sites",
+                Box::new(extra_builtin_sites),
+            ),
+            ("tree_base.unknown_code", Box::new(unknown_code)),
             ("tree_base.analysis_gaps", Box::new(analysis_gaps)),
             ("tree_base.coverage", Box::new(coverage)),
             ("tree_base.event_declarations", Box::new(event_declarations)),
@@ -2066,11 +2148,12 @@ impl<'m> TreeInputParts<'m> {
         let bodyless = ws
             .routines
             .iter()
+            // ENG-464: the unknown-code rule's test too (`pending_writes::UnknownFacts`).
             .filter(|r| {
-                !r.body_available
-                    && model.routine_role(r) == crate::program::model::role::Role::Dependency
-                    // A cataloged platform native has known behaviour (no unfetched body).
-                    && crate::program::model::platform_natives::pure_native(r).is_none()
+                crate::program::model::platform_natives::unfetched_dependency(
+                    r,
+                    model.routine_role(r),
+                )
             })
             .map(|r| r.id.as_str())
             .collect();
@@ -2130,6 +2213,8 @@ pub(crate) fn derive_tree_base(
     drop(s);
     let s = sec("tree.callsite_resolutions");
     let callsite_resolutions = derive_callsite_resolutions(&inp.ledger(), &typed_edges, &collided);
+    let extra_builtin_sites = derive_extra_builtin_sites(&inp.ledger(), &callsite_resolutions);
+    let unknown_code = derive_unknown_code(&inp.ledger());
     drop(s);
     let s = sec("tree.analysis_gaps");
     let analysis_gaps = derive_analysis_gaps(model, &inp);
@@ -2159,6 +2244,8 @@ pub(crate) fn derive_tree_base(
         identities: identities.into(),
         typed_edges: typed_edges.into(),
         callsite_resolutions: callsite_resolutions.into(),
+        extra_builtin_sites: extra_builtin_sites.into(),
+        unknown_code: unknown_code.into(),
         analysis_gaps: analysis_gaps.into(),
         coverage: coverage.into(),
         event_declarations: event_declarations.into(),
@@ -2253,6 +2340,8 @@ pub(crate) fn compose_tree_over(
         identities,
         typed_edges,
         callsite_resolutions,
+        extra_builtin_sites,
+        unknown_code,
         analysis_gaps,
         coverage,
         event_declarations,
@@ -2264,6 +2353,8 @@ pub(crate) fn compose_tree_over(
             b.identities,
             b.typed_edges,
             b.callsite_resolutions,
+            b.extra_builtin_sites,
+            b.unknown_code,
             b.analysis_gaps,
             b.coverage,
             b.event_declarations,
@@ -2275,6 +2366,8 @@ pub(crate) fn compose_tree_over(
             std::sync::Arc::clone(&b.identities),
             std::sync::Arc::clone(&b.typed_edges),
             std::sync::Arc::clone(&b.callsite_resolutions),
+            std::sync::Arc::clone(&b.extra_builtin_sites),
+            std::sync::Arc::clone(&b.unknown_code),
             std::sync::Arc::clone(&b.analysis_gaps),
             std::sync::Arc::clone(&b.coverage),
             std::sync::Arc::clone(&b.event_declarations),
@@ -2306,6 +2399,8 @@ pub(crate) fn compose_tree_over(
             dependency_calls,
         )
         .into(),
+        extra_builtin_sites,
+        unknown_code,
     })
 }
 
@@ -4250,6 +4345,236 @@ pub fn project_r4f_snapshot(resolved: &Model, fixture_name: &str) -> String {
     let mut s = serde_json::to_string_pretty(&doc).expect("serialize R4-F snapshot projection");
     s.push('\n');
     s
+}
+
+#[cfg(test)]
+mod builtin_site_tests {
+    use super::*;
+    use crate::program::model::calls::CallEdge;
+    use crate::program::model::ix::RoutineIx;
+    use crate::program::model::taxonomy::{DispatchKind, Resolution};
+
+    /// ENG-464: the snapshot's builtin sites are every site with ANY builtin edge, as the
+    /// unknown-code rule's set (`pending_writes::unknown_code_sites`), not the resolution
+    /// row's status (its group's first edge). Stated by hand: one dependency site whose first
+    /// edge resolves to a routine and whose second is builtin; one site with a builtin edge
+    /// only.
+    #[test]
+    fn a_site_with_any_builtin_edge_is_builtin() {
+        let mut r = crate::engine::l5::test_support::routine("dep", "procedure");
+        for id in ["dep/cs0", "dep/cs1"] {
+            r.call_sites
+                .push(crate::engine::l5::test_support::call_site(id, "X", vec![]));
+        }
+        let rows = vec![r];
+        let edge = |cs: &str, to: Option<&str>, res: Resolution, kind: DispatchKind| {
+            let mut e = CallEdge::base(RoutineIx(0), "dep", cs, "");
+            e.to = to.map(str::to_string);
+            e.resolution = res;
+            e.dispatch_kind = kind;
+            e
+        };
+        let dependency = vec![
+            edge(
+                "dep/cs0",
+                Some("dep"),
+                Resolution::Resolved,
+                DispatchKind::Direct,
+            ),
+            edge("dep/cs0", None, Resolution::Builtin, DispatchKind::Builtin),
+            edge("dep/cs1", None, Resolution::Builtin, DispatchKind::Builtin),
+        ];
+        let map = RoutineIdMap::default();
+        let ledger = Ledger {
+            ws_routines: &rows,
+            typed_edges: &[],
+            calls: &[],
+            dependency_calls: &dependency,
+            routine_to_stable: &map,
+            bodyless_dependency: None,
+        };
+        let collided = CollidedRows::build(&rows);
+        let resolutions = derive_callsite_resolutions(&ledger, &[], &collided);
+        let status = |cs: &str| {
+            resolutions
+                .iter()
+                .find(|c| c.callsite_id == cs)
+                .map(|c| c.status.as_str())
+        };
+        assert_ne!(status("dep/cs0"), Some("builtin"), "precondition");
+        assert_eq!(status("dep/cs1"), Some("builtin"), "precondition");
+        let extra = derive_extra_builtin_sites(&ledger, &resolutions);
+        assert_eq!(extra, vec!["dep/cs0".to_string()]);
+    }
+
+    /// ENG-464 (sol r2 item 1): `LiteralReach` reads unknown code from the tree's
+    /// `unknown_code.sites` (the one classification), not from its own edges. Stated by hand on
+    /// a real tree: `Root`'s platform call `Dims.Add` is known, so its checked run is caught;
+    /// naming the same site in `unknown_code.sites` makes the run meet a possible pending write.
+    #[test]
+    fn literal_reach_reads_the_tree_unknown_code_sites() {
+        use crate::engine::l5::literal_reach::{LiteralReach, TrapVerdict};
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("app.json"),
+            r#"{"id":"e4640000-0000-4000-8000-0000000000b1","name":"E464B","publisher":"t","version":"1.0.0.0","dependencies":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("src/a.al"),
+            r#"codeunit 50990 "E464 W"
+{
+    trigger OnRun()
+    begin
+    end;
+}
+
+codeunit 50991 "E464 B"
+{
+    procedure Root()
+    var
+        Dims: Dictionary of [Text, Text];
+    begin
+        Dims.Add('k', 'v');
+        if Codeunit.Run(Codeunit::"E464 W") then;
+    end;
+}
+"#,
+        )
+        .unwrap();
+        let (base, tree) = crate::engine::l5::digest::wave2_index_tests::tree_over(
+            tmp.path(),
+            crate::engine::l4::cone_derived::WitnessScope::All,
+        );
+        let root = base
+            .resolved
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == "Root")
+            .expect("Root")
+            .clone();
+        let site = |text: &str| {
+            root.call_sites
+                .iter()
+                .find(|c| c.callee_text.contains(text))
+                .unwrap_or_else(|| panic!("{text} in {:?}", root.call_sites))
+                .id
+                .clone()
+        };
+        let (add, run) = (site("Add"), site("Codeunit.Run"));
+        assert!(
+            tree.unknown_code.sites.is_empty(),
+            "precondition: the composer derived no unknown site: {:?}",
+            tree.unknown_code.sites
+        );
+        let caught = |unknown: Vec<String>| {
+            let mut t = tree.clone();
+            t.unknown_code = std::sync::Arc::new(TreeUnknownCode { sites: unknown });
+            let reach = LiteralReach::new(&t, &base.resolved);
+            let points = reach.run_points(&root.stable_routine_id);
+            let (v, _) = reach
+                .run_error_verdict(points.as_ref(), &run)
+                .expect("the run is ruled");
+            matches!(v, TrapVerdict::Caught(_))
+        };
+        assert!(caught(Vec::new()), "precondition: a platform Add is known");
+        assert!(!caught(vec![add.clone()]));
+    }
+
+    /// ENG-464 (sol review8, item 1): a try call over a routine whose body the parser did not
+    /// read whole (`parse_incomplete`, the shared `unread_row`) may be refused. Stated by hand on
+    /// a real tree: `Helper` runs only a platform `Format`, so it has no write fact (as an
+    /// incompletely parsed body's dropped facts give none); marking its row `parse_incomplete`
+    /// must make it a routine that may be refused, and `UseTry`'s try call raise its refusal.
+    /// Break: the try-refusal seeds skip unread rows -> not refused.
+    #[test]
+    fn a_try_call_over_an_unread_body_may_be_refused() {
+        use crate::engine::l5::literal_reach::{LiteralReach, TrapVerdict};
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("app.json"),
+            r#"{"id":"e4640000-0000-4000-8000-0000000000b2","name":"E464U","publisher":"t","version":"1.0.0.0","dependencies":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("src/a.al"),
+            r#"codeunit 50992 "E464 U"
+{
+    procedure UseTry()
+    var
+        Ok: Boolean;
+    begin
+        Ok := TryPost();
+    end;
+
+    [TryFunction]
+    local procedure TryPost()
+    begin
+        Helper();
+    end;
+
+    procedure Helper()
+    var
+        T: Text;
+    begin
+        T := Format(1);
+    end;
+}
+"#,
+        )
+        .unwrap();
+        let (mut base, tree) = crate::engine::l5::digest::wave2_index_tests::tree_over(
+            tmp.path(),
+            crate::engine::l4::cone_derived::WitnessScope::All,
+        );
+        let row = |base: &crate::engine::l4::capability_cone::R3a5CrossAppBase, name: &str| {
+            base.resolved
+                .workspace
+                .routines
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .clone()
+        };
+        let (use_try, helper) = (row(&base, "UseTry"), row(&base, "Helper"));
+        let site = use_try
+            .call_sites
+            .iter()
+            .find(|c| c.callee_text.contains("TryPost"))
+            .expect("the try call")
+            .id
+            .clone();
+        let verdict = |base: &crate::engine::l4::capability_cone::R3a5CrossAppBase| {
+            let reach = LiteralReach::new(&tree, &base.resolved);
+            let open = reach.refusal_reach(&use_try.stable_routine_id);
+            (
+                reach.may_refuse(&helper.stable_routine_id),
+                reach.try_refusal_verdict(&use_try.stable_routine_id, open.as_ref(), &site),
+            )
+        };
+        let (may, v) = verdict(&base);
+        assert!(!may, "precondition: a Format-only body is not refused");
+        assert!(
+            matches!(v, Some(TrapVerdict::Caught(_))),
+            "precondition: not raised: {v:?}"
+        );
+        base.resolved
+            .workspace
+            .routines
+            .iter_mut()
+            .find(|r| r.name == "Helper")
+            .unwrap()
+            .parse_incomplete = true;
+        let (may, v) = verdict(&base);
+        assert!(may, "an unread body may be refused");
+        assert!(
+            matches!(v, Some(TrapVerdict::UnlessWritePending(_))),
+            "the refusal is raised: {v:?}"
+        );
+    }
 }
 
 #[cfg(test)]

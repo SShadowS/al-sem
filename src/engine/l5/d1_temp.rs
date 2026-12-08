@@ -380,6 +380,7 @@ mod tests {
             write_txn_query: false,
             try_call: false,
             runs_own_procedure: false,
+            unmodelled_write_txn: false,
             platform: Default::default(),
         }
     }

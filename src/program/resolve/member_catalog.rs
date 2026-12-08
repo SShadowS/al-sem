@@ -492,64 +492,69 @@ static ENUM_TYPE_STATIC: phf::Set<&'static str> = phf_set! {
 /// catalog. See `receiver::resolve_control_addin_receiver` and
 /// `resolver::resolve_member_with_args`'s `ReceiverType::ControlAddIn` arm.
 fn framework_lookup(fk: &FrameworkKind, method_lc: &str) -> bool {
-    match fk {
-        FrameworkKind::JsonObject => JSONOBJECT.contains(method_lc),
-        FrameworkKind::JsonToken => JSONTOKEN.contains(method_lc),
-        FrameworkKind::JsonArray => JSONARRAY.contains(method_lc),
-        FrameworkKind::JsonValue => JSONVALUE.contains(method_lc),
-        FrameworkKind::HttpClient => HTTPCLIENT.contains(method_lc),
-        FrameworkKind::HttpRequestMessage => HTTPREQUEST.contains(method_lc),
-        FrameworkKind::HttpResponseMessage => HTTPRESPONSE.contains(method_lc),
-        FrameworkKind::HttpContent => HTTPCONTENT.contains(method_lc),
-        FrameworkKind::HttpHeaders => HTTPHEADERS.contains(method_lc),
-        FrameworkKind::InStream => INSTREAM.contains(method_lc),
-        FrameworkKind::OutStream => OUTSTREAM.contains(method_lc),
-        FrameworkKind::TextBuilder => TEXTBUILDER.contains(method_lc),
-        FrameworkKind::Text => TEXT.contains(method_lc),
-        FrameworkKind::BigText => BIGTEXT.contains(method_lc),
-        FrameworkKind::SecretText => SECRETTEXT.contains(method_lc),
-        FrameworkKind::List => LIST.contains(method_lc),
-        FrameworkKind::Dictionary => DICTIONARY.contains(method_lc),
-        FrameworkKind::Xml => XML.contains(method_lc),
-        FrameworkKind::Date => DATE.contains(method_lc),
-        FrameworkKind::DateTime => DATETIME.contains(method_lc),
-        FrameworkKind::Time => TIME.contains(method_lc),
-        FrameworkKind::Duration => DURATION.contains(method_lc),
-        FrameworkKind::Guid => GUID.contains(method_lc),
-        FrameworkKind::Blob => BLOB.contains(method_lc),
-        FrameworkKind::Media => MEDIA.contains(method_lc),
-        FrameworkKind::Notification => NOTIFICATION.contains(method_lc),
-        FrameworkKind::ErrorInfo => ERRORINFO.contains(method_lc),
-        FrameworkKind::RecordId => RECORDID.contains(method_lc),
-        FrameworkKind::ModuleInfo => MODULEINFO.contains(method_lc),
-        FrameworkKind::DataTransfer => DATATRANSFER.contains(method_lc),
-        FrameworkKind::SessionSettings => SESSIONSETTINGS.contains(method_lc),
-        FrameworkKind::FilterPageBuilder => FILTERPAGEBUILDER.contains(method_lc),
-        FrameworkKind::File => FILE.contains(method_lc),
-        FrameworkKind::FileUpload => FILEUPLOAD.contains(method_lc),
-        FrameworkKind::NumberSequence => NUMBERSEQUENCE.contains(method_lc),
-        FrameworkKind::Version => VERSION.contains(method_lc),
-        FrameworkKind::Scalar => SCALAR.contains(method_lc),
-        FrameworkKind::Dialog => DIALOG.contains(method_lc),
-        FrameworkKind::PageInstance => PAGE_INSTANCE.contains(method_lc),
-        FrameworkKind::ReportInstance => REPORT_INSTANCE.contains(method_lc),
-        FrameworkKind::XmlPortInstance => XMLPORT_INSTANCE.contains(method_lc),
-        FrameworkKind::RequestPage => REQUEST_PAGE.contains(method_lc),
-        FrameworkKind::QueryInstance => QUERY_INSTANCE.contains(method_lc),
-        FrameworkKind::Session => SESSION.contains(method_lc),
-        FrameworkKind::NavApp => NAVAPP.contains(method_lc),
-        FrameworkKind::Database => DATABASE.contains(method_lc),
-        FrameworkKind::IsolatedStorage => ISOLATED_STORAGE.contains(method_lc),
-        FrameworkKind::TaskScheduler => TASKSCHEDULER.contains(method_lc),
-        FrameworkKind::System => SYSTEM.contains(method_lc),
-        FrameworkKind::CompanyProperty => COMPANY_PROPERTY.contains(method_lc),
-        FrameworkKind::SessionInformation => SESSION_INFORMATION.contains(method_lc),
-        FrameworkKind::ProductName => PRODUCTNAME.contains(method_lc),
-        FrameworkKind::Enum => ENUM_VALUE.contains(method_lc),
-        FrameworkKind::EnumTypeStatic => ENUM_TYPE_STATIC.contains(method_lc),
-        // Unknown/programmatic type — not in catalog.
-        FrameworkKind::Other(_) => false,
-    }
+    framework_set(fk).is_some_and(|s| s.contains(method_lc))
+}
+
+/// The member set of `fk`; `None` for `Other` (unknown/programmatic type — not
+/// in catalog).
+fn framework_set(fk: &FrameworkKind) -> Option<&'static phf::Set<&'static str>> {
+    Some(match fk {
+        FrameworkKind::JsonObject => &JSONOBJECT,
+        FrameworkKind::JsonToken => &JSONTOKEN,
+        FrameworkKind::JsonArray => &JSONARRAY,
+        FrameworkKind::JsonValue => &JSONVALUE,
+        FrameworkKind::HttpClient => &HTTPCLIENT,
+        FrameworkKind::HttpRequestMessage => &HTTPREQUEST,
+        FrameworkKind::HttpResponseMessage => &HTTPRESPONSE,
+        FrameworkKind::HttpContent => &HTTPCONTENT,
+        FrameworkKind::HttpHeaders => &HTTPHEADERS,
+        FrameworkKind::InStream => &INSTREAM,
+        FrameworkKind::OutStream => &OUTSTREAM,
+        FrameworkKind::TextBuilder => &TEXTBUILDER,
+        FrameworkKind::Text => &TEXT,
+        FrameworkKind::BigText => &BIGTEXT,
+        FrameworkKind::SecretText => &SECRETTEXT,
+        FrameworkKind::List => &LIST,
+        FrameworkKind::Dictionary => &DICTIONARY,
+        FrameworkKind::Xml => &XML,
+        FrameworkKind::Date => &DATE,
+        FrameworkKind::DateTime => &DATETIME,
+        FrameworkKind::Time => &TIME,
+        FrameworkKind::Duration => &DURATION,
+        FrameworkKind::Guid => &GUID,
+        FrameworkKind::Blob => &BLOB,
+        FrameworkKind::Media => &MEDIA,
+        FrameworkKind::Notification => &NOTIFICATION,
+        FrameworkKind::ErrorInfo => &ERRORINFO,
+        FrameworkKind::RecordId => &RECORDID,
+        FrameworkKind::ModuleInfo => &MODULEINFO,
+        FrameworkKind::DataTransfer => &DATATRANSFER,
+        FrameworkKind::SessionSettings => &SESSIONSETTINGS,
+        FrameworkKind::FilterPageBuilder => &FILTERPAGEBUILDER,
+        FrameworkKind::File => &FILE,
+        FrameworkKind::FileUpload => &FILEUPLOAD,
+        FrameworkKind::NumberSequence => &NUMBERSEQUENCE,
+        FrameworkKind::Version => &VERSION,
+        FrameworkKind::Scalar => &SCALAR,
+        FrameworkKind::Dialog => &DIALOG,
+        FrameworkKind::PageInstance => &PAGE_INSTANCE,
+        FrameworkKind::ReportInstance => &REPORT_INSTANCE,
+        FrameworkKind::XmlPortInstance => &XMLPORT_INSTANCE,
+        FrameworkKind::RequestPage => &REQUEST_PAGE,
+        FrameworkKind::QueryInstance => &QUERY_INSTANCE,
+        FrameworkKind::Session => &SESSION,
+        FrameworkKind::NavApp => &NAVAPP,
+        FrameworkKind::Database => &DATABASE,
+        FrameworkKind::IsolatedStorage => &ISOLATED_STORAGE,
+        FrameworkKind::TaskScheduler => &TASKSCHEDULER,
+        FrameworkKind::System => &SYSTEM,
+        FrameworkKind::CompanyProperty => &COMPANY_PROPERTY,
+        FrameworkKind::SessionInformation => &SESSION_INFORMATION,
+        FrameworkKind::ProductName => &PRODUCTNAME,
+        FrameworkKind::Enum => &ENUM_VALUE,
+        FrameworkKind::EnumTypeStatic => &ENUM_TYPE_STATIC,
+        FrameworkKind::Other(_) => return None,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -586,6 +591,547 @@ pub fn member_builtin_id(kind: MemberCatalogKind<'_>, method_lc: &str) -> Option
         MemberCatalogKind::Framework(fk) => format!("{fk:?}"),
     };
     Some(BuiltinId(format!("{prefix}::{method_lc}")))
+}
+
+/// ENG-464 (sol review10): whether builtin `b` is a `Media` / `MediaSet` member
+/// ([`MEDIA`], one catalog kind) that imports into the Tenant Media table, a
+/// database write that is not the record's. Measured on BC 28.4
+/// (`tests/bc-probes/eng232-p1`, RESULTS.tsv): `Media.ImportStream` on a record
+/// not inserted opens a write transaction (Wtx08; the same Blob work without
+/// the import opens none, Wtx09) and a checked `Codeunit.Run` after it fails
+/// (Run12). `ImportFile` and the `MediaSet` imports write the same table (not
+/// measured on their own). `MediaSet.Insert` / `Remove` change the Tenant Media
+/// Set, another table: [`builtin_write_txn_class`].
+pub fn builtin_imports_media(b: &BuiltinId) -> bool {
+    b.0.strip_prefix("Media::")
+        .is_some_and(|m| matches!(m, "importstream" | "importfile"))
+}
+
+/// ENG-464: what a builtin does to the write transaction, so the pending-write
+/// rule can tell a call it has read from one it has not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteTxnClass {
+    /// Runs no AL code and touches no database table: a value type, a pure
+    /// function, the client, the network, telemetry, an in-memory setting. A
+    /// builtin that makes the platform raise an event (the `... Triggers`
+    /// codeunits: `UI Helper Triggers`, `Filter Helper Triggers`, `Reporting
+    /// Triggers`, …) or run an object's triggers runs subscribers' AL, so it is
+    /// never here (sol review12).
+    NoAlCodeNoDatabase,
+    /// A `Record` / `RecordRef` / `FieldRef` member ENG-479 classes
+    /// ([`crate::record_ops::record_builtin_access`]): a read, a lock or no access,
+    /// or a write the call's record operation stands for.
+    Record,
+    /// A write the engine emits as its own fact: an IsolatedStorage write, a Media
+    /// import (its Tenant Media record operation), `Commit` (ends the transaction).
+    ModelledWrite,
+    /// Anything else: it may open a write transaction no fact stands for.
+    Unmodelled,
+}
+
+/// ENG-464 (owner's rule via the orchestrator, 2026-12-07; sol review11): the
+/// write-transaction class of builtin `b`, the ONE home of it. `None` is a
+/// builtin with no class (`builtin_write_txn_class_is_total` holds every catalog
+/// entry classed); a reader takes it as [`WriteTxnClass::Unmodelled`]
+/// ([`builtin_may_open_unmodelled_write_txn`]). Known is earned per class; the
+/// default is unknown. A doubtful kind or method is `Unmodelled`.
+///
+/// Measured on BC 28.4 (`tests/bc-probes/eng232-p1`, RESULTS.tsv): the Record
+/// rows (ENG-479), IsolatedStorage writes, `Media.ImportStream` (Wtx08, Run12),
+/// Blob stream work opens none (Wtx09). The rest is classed by its documented
+/// meaning; `MediaSet.Insert` / `Remove`, `DataTransfer` and the rest of
+/// `Unmodelled` are not measured.
+///
+/// A bare global builtin (no `::`) takes the class of the same name on
+/// `System`, `Dialog`, `Database`, `Text` or `Session` (the kinds callable bare),
+/// in that order; any other bare name is `Unmodelled`.
+pub fn builtin_write_txn_class(b: &BuiltinId) -> Option<WriteTxnClass> {
+    match b.0.split_once("::") {
+        Some((kind, method)) => kind_write_txn_class(kind, method),
+        None => ["System", "Dialog", "Database", "Text", "Session"]
+            .iter()
+            .filter(|k| framework_kind_of_prefix(k).is_some_and(|fk| framework_lookup(&fk, &b.0)))
+            .find_map(|k| kind_write_txn_class(k, &b.0))
+            .or(Some(WriteTxnClass::Unmodelled)),
+    }
+}
+
+/// ENG-464: whether a call of builtin `b` with arguments `args` (the call site's
+/// `argument_infos`) may open a write transaction no fact stands for: class
+/// [`WriteTxnClass::Unmodelled`], no class, or a `Record` / `RecordRef` call whose arguments
+/// take locks ([`crate::record_ops::record_call_may_open_unmodelled_write_txn`], sol
+/// review15-19). In dependency code such a call stays unknown code, as master read every
+/// dependency call (`pending_writes::unknown_code_sites`); workspace code reads it as master
+/// did.
+pub fn builtin_may_open_unmodelled_write_txn(
+    b: &BuiltinId,
+    args: &[crate::program::body::features::PExpressionInfo],
+) -> bool {
+    builtin_write_txn_class(b).is_none_or(|c| c == WriteTxnClass::Unmodelled)
+        || b.0.split_once("::").is_some_and(|(kind, m)| {
+            matches!(kind, "Record" | "RecordRef")
+                && crate::record_ops::record_call_may_open_unmodelled_write_txn(m, args)
+        })
+}
+
+/// The bare-callable kinds [`builtin_write_txn_class`] looks a global name up in.
+fn framework_kind_of_prefix(prefix: &str) -> Option<FrameworkKind> {
+    Some(match prefix {
+        "System" => FrameworkKind::System,
+        "Dialog" => FrameworkKind::Dialog,
+        "Database" => FrameworkKind::Database,
+        "Text" => FrameworkKind::Text,
+        "Session" => FrameworkKind::Session,
+        _ => return None,
+    })
+}
+
+/// ENG-464 (sol review12): the builtins that make the platform raise an event of
+/// one of its `... Triggers` codeunits, with the event, so their subscribers'
+/// AL runs inside the call: always [`WriteTxnClass::Unmodelled`], read before
+/// the per-kind table. The ONE list of them: the engine's other home of
+/// platform events, `program::model::global_triggers`, covers only codeunit
+/// 2000000002 "Global Triggers", raised by record writes (the Record class).
+///
+/// Source: the platform codeunits' declarations in the loaded System
+/// Application (`System Codeunits/Triggers/*.Codeunit.al`: `UI Helper Triggers`,
+/// `Filter Helper Triggers`, `Reporting Triggers`, `System Action Triggers`,
+/// `Company Triggers`, `Version Triggers`, `Environment Triggers`, `Upgrade
+/// Triggers`, `Extension Triggers`, `User Triggers`, `Feature Management
+/// Triggers`, `Smartlist Designer Triggers`) and their subscribers there
+/// (`CaptionClassImpl`, `AutoFormatImpl`, `LanguageImpl`). The other events
+/// are raised by the client, login, install, upgrade or a report or page run,
+/// never by a catalog builtin outside the `Unmodelled` kinds. "(doubtful)":
+/// the builtin is not known to raise it.
+pub const BUILTINS_RAISING_PLATFORM_EVENTS: &[(&str, &str)] = &[
+    (
+        "System::captionclasstranslate",
+        "UI Helper Triggers.CaptionClassTranslate",
+    ),
+    (
+        "System::round",
+        "UI Helper Triggers.GetDefaultRoundingPrecision (no precision given)",
+    ),
+    (
+        "System::globallanguage",
+        "UI Helper Triggers.GetApplicationLanguage (doubtful)",
+    ),
+    (
+        "System::windowslanguage",
+        "UI Helper Triggers.GetApplicationLanguage (doubtful)",
+    ),
+    (
+        "FieldRef::setfilter",
+        "Filter Helper Triggers.Make*Filter, filter tokens (doubtful)",
+    ),
+    (
+        "FilterPageBuilder::runmodal",
+        "Filter Helper Triggers.Make*Filter, the filter page's typed filters",
+    ),
+    (
+        "ReportInstance::defaultlayout",
+        "Reporting Triggers.HasCustomLayout / SelectReportLayoutCode (doubtful)",
+    ),
+    (
+        "ReportInstance::excellayout",
+        "Reporting Triggers.FetchReportLayoutByCode (doubtful)",
+    ),
+    (
+        "ReportInstance::rdlclayout",
+        "Reporting Triggers.FetchReportLayoutByCode (doubtful)",
+    ),
+    (
+        "ReportInstance::wordlayout",
+        "Reporting Triggers.FetchReportLayoutByCode (doubtful)",
+    ),
+    (
+        "ReportInstance::wordxmlpart",
+        "Reporting Triggers.FetchReportLayoutByCode (doubtful)",
+    ),
+    (
+        "ReportInstance::validateandpreparelayout",
+        "Reporting Triggers.SelectReportLayoutCode / FetchReportLayoutByCode (doubtful)",
+    ),
+];
+
+/// The AL test handlers, the ONE home of them: each handler attribute
+/// (lowercase) with the builtins whose call the test runner hands to a
+/// procedure carrying it, so the procedure's AL runs inside the call (sol
+/// review13). `analysis::is_framework_invocation_attribute` reads the attribute
+/// names (a handler is never unused); [`builtin_write_txn_class`] classes every
+/// intercepted builtin `Unmodelled`. `test_coverage` follows a test's
+/// `HandlerFunctions` by name and needs no kinds.
+pub const TEST_HANDLERS: &[(&str, &[&str])] = &[
+    ("confirmhandler", &["Dialog::confirm"]),
+    ("messagehandler", &["Dialog::message"]),
+    ("strmenuhandler", &["Dialog::strmenu"]),
+    ("pagehandler", &["PageInstance::run"]),
+    ("modalpagehandler", &["PageInstance::runmodal"]),
+    (
+        "reporthandler",
+        &[
+            "ReportInstance::run",
+            "ReportInstance::runmodal",
+            "ReportInstance::execute",
+            "ReportInstance::print",
+            "ReportInstance::saveas",
+            "ReportInstance::saveasexcel",
+            "ReportInstance::saveashtml",
+            "ReportInstance::saveaspdf",
+            "ReportInstance::saveasword",
+            "ReportInstance::saveasxml",
+        ],
+    ),
+    (
+        "requestpagehandler",
+        &[
+            "ReportInstance::run",
+            "ReportInstance::runmodal",
+            "ReportInstance::runrequestpage",
+        ],
+    ),
+    ("sendnotificationhandler", &["Notification::send"]),
+    ("recallnotificationhandler", &["Notification::recall"]),
+    (
+        "sessionsettingshandler",
+        &["SessionSettings::requestsessionupdate"],
+    ),
+    ("filterpagehandler", &["FilterPageBuilder::runmodal"]),
+    ("hyperlinkhandler", &["System::hyperlink"]),
+    // `recref_alias` keeps `HttpClient` off its safe types for this handler.
+    (
+        "httpclienthandler",
+        &[
+            "HttpClient::send",
+            "HttpClient::get",
+            "HttpClient::post",
+            "HttpClient::put",
+            "HttpClient::delete",
+            "HttpClient::patch",
+        ],
+    ),
+];
+
+/// Whether lowercase attribute `name` is one of [`TEST_HANDLERS`].
+pub fn is_test_handler_attribute(name: &str) -> bool {
+    TEST_HANDLERS.iter().any(|(a, _)| *a == name)
+}
+
+/// The class of member `m` of the catalog kind named `kind` (the `BuiltinId`
+/// prefix, [`member_builtin_id`]). `None`: a member this table does not class.
+fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
+    use WriteTxnClass::{ModelledWrite, NoAlCodeNoDatabase as NoDb, Record, Unmodelled};
+    let is = |id: &&str| id.split_once("::") == Some((kind, m));
+    if BUILTINS_RAISING_PLATFORM_EVENTS
+        .iter()
+        .any(|(id, _)| is(id))
+        || TEST_HANDLERS.iter().any(|(_, ids)| ids.iter().any(is))
+    {
+        return Some(Unmodelled);
+    }
+    Some(match kind {
+        // Value types, pure and in-memory surfaces: no table at all.
+        "JsonObject" | "JsonToken" | "JsonArray" | "JsonValue" | "TextBuilder" | "Text"
+        | "BigText" | "SecretText" | "List" | "Dictionary" | "Xml" | "Date" | "DateTime"
+        | "Time" | "Duration" | "Guid" | "Scalar" | "Version" | "ErrorInfo" | "RecordId"
+        | "ModuleInfo" | "Enum" | "EnumTypeStatic" | "ProductName" | "SessionInformation"
+        | "Variant" | "InStream" | "OutStream" | "FileUpload" | "Dialog" => NoDb,
+        // `RunModal`: [`BUILTINS_RAISING_PLATFORM_EVENTS`].
+        "FilterPageBuilder" => match m {
+            "addfield" | "addfieldno" | "addrecord" | "addrecordref" | "addtable" | "count"
+            | "getview" | "name" | "pagecaption" | "setview" => NoDb,
+            _ => return None,
+        },
+        // The network and the server's file system: no database table.
+        "HttpClient"
+        | "HttpRequestMessage"
+        | "HttpResponseMessage"
+        | "HttpContent"
+        | "HttpHeaders"
+        | "File" => NoDb,
+        // Reads (`CompanyProperty` reads the Company table).
+        "CompanyProperty" => NoDb,
+        "QueryInstance" => match m {
+            // Runs the query's `OnBeforeOpen` trigger (AL code).
+            "open" | "saveascsv" | "saveasjson" | "saveasxml" => Unmodelled,
+            "close" | "columncaption" | "columnname" | "columnno" | "getfilter" | "getfilters"
+            | "read" | "securityfiltering" | "setfilter" | "setrange" | "topnumberofrows" => NoDb,
+            _ => return None,
+        },
+        // ENG-479's classification.
+        "Record" | "RecordRef" => {
+            crate::record_ops::record_builtin_access(m)?;
+            Record
+        }
+        "FieldRef" => match m {
+            "calcfield" | "calcsum" => Record,
+            // Runs the field's `OnValidate`, a field the engine does not know.
+            "validate" => Unmodelled,
+            // `SetFilter`: [`BUILTINS_RAISING_PLATFORM_EVENTS`].
+            "active"
+            | "caption"
+            | "class"
+            | "enumvaluecount"
+            | "fielderror"
+            | "getenumvaluecaption"
+            | "getenumvaluecaptionfromordinalvalue"
+            | "getenumvaluename"
+            | "getenumvaluenamefromordinalvalue"
+            | "getenumvalueordinal"
+            | "getfilter"
+            | "getrangemax"
+            | "getrangemin"
+            | "isenum"
+            | "isoptimizedfortextsearch"
+            | "length"
+            | "name"
+            | "number"
+            | "optioncaption"
+            | "optionmembers"
+            | "optionstring"
+            | "record"
+            | "relation"
+            | "setrange"
+            | "testfield"
+            | "type"
+            | "value" => NoDb,
+            _ => return None,
+        },
+        "KeyRef" => NoDb,
+        "Blob" => match m {
+            "createinstream" | "createoutstream" | "hasvalue" | "length" => NoDb,
+            "export" | "import" => Unmodelled,
+            _ => return None,
+        },
+        "Media" => match m {
+            "importstream" | "importfile" => ModelledWrite,
+            // `MediaSet.Insert` / `Remove`: the Tenant Media Set table.
+            "insert" | "remove" => Unmodelled,
+            "count" | "exportfile" | "exportstream" | "findorphans" | "hasvalue" | "item"
+            | "mediaid" => NoDb,
+            _ => return None,
+        },
+        "IsolatedStorage" => match m {
+            "set" | "setencrypted" | "delete" => ModelledWrite,
+            "contains" | "get" => NoDb,
+            _ => return None,
+        },
+        "Notification" => match m {
+            "send" | "recall" => Unmodelled,
+            "addaction" | "getdata" | "hasdata" | "id" | "message" | "scope" | "setdata" => NoDb,
+            _ => return None,
+        },
+        "Session" => match m {
+            "startsession" | "stopsession" | "setdocumentservicetoken" => Unmodelled,
+            "applicationarea"
+            | "applicationidentifier"
+            | "bindsubscription"
+            | "currentclienttype"
+            | "currentexecutionmode"
+            | "defaultclienttype"
+            | "enableverbosetelemetry"
+            | "getcurrentmoduleexecutioncontext"
+            | "getexecutioncontext"
+            | "getmoduleexecutioncontext"
+            | "issessionactive"
+            | "logauditmessage"
+            | "logmessage"
+            | "logsecurityaudit"
+            | "sendtracetag"
+            | "unbindsubscription" => NoDb,
+            _ => return None,
+        },
+        "SessionSettings" => match m {
+            "requestsessionupdate" => Unmodelled,
+            "company" | "init" | "languageid" | "localeid" | "profileappid" | "profileid"
+            | "profilesystemscope" | "timezone" => NoDb,
+            _ => return None,
+        },
+        "NavApp" => match m {
+            "deletearchivedata" | "restorearchivedata" | "loadpackagedata" => Unmodelled,
+            "getarchiverecordref"
+            | "getarchiveversion"
+            | "getcallercallstackmoduleinfos"
+            | "getcallermoduleinfo"
+            | "getcurrentmoduleinfo"
+            | "getmoduleinfo"
+            | "getresource"
+            | "getresourceasjson"
+            | "getresourceastext"
+            | "isentitled"
+            | "isinstalling"
+            | "isunlicensed"
+            | "listresources" => NoDb,
+            _ => return None,
+        },
+        "Database" => match m {
+            "commit" => ModelledWrite,
+            "alterkey"
+            | "changeuserpassword"
+            | "checklicensefile"
+            | "copycompany"
+            | "currenttransactiontype"
+            | "exportdata"
+            | "importdata"
+            | "registertableconnection"
+            | "setdefaulttableconnection"
+            | "setuserpassword"
+            | "unregistertableconnection" => Unmodelled,
+            "companyname"
+            | "datafileinformation"
+            | "getdefaulttableconnection"
+            | "hastableconnection"
+            | "isinwritetransaction"
+            | "lastusedrowversion"
+            | "locktimeout"
+            | "locktimeoutduration"
+            | "minimumactiverowversion"
+            | "sid"
+            | "selectlatestversion"
+            | "serialnumber"
+            | "serviceinstanceid"
+            | "sessionid"
+            | "tenantid"
+            | "userid"
+            | "usersecurityid" => NoDb,
+            _ => return None,
+        },
+        "TaskScheduler" => match m {
+            "cancreatetask" | "taskexists" => NoDb,
+            "canceltask" | "createtask" | "settaskready" => Unmodelled,
+            _ => return None,
+        },
+        "NumberSequence" => match m {
+            "current" | "exists" => NoDb,
+            "delete" | "insert" | "next" | "range" | "restart" => Unmodelled,
+            _ => return None,
+        },
+        "System" => match m {
+            "codecoverageinclude"
+            | "codecoverageload"
+            | "codecoveragelog"
+            | "codecoveragerefresh"
+            | "createencryptionkey"
+            | "deleteencryptionkey"
+            | "exportencryptionkey"
+            | "importencryptionkey"
+            | "exportobjects"
+            | "importobjects"
+            | "importstreamwithurlaccess" => Unmodelled,
+            // `CaptionClassTranslate`, `Round`, `GlobalLanguage`, `WindowsLanguage`:
+            // [`BUILTINS_RAISING_PLATFORM_EVENTS`].
+            "abs"
+            | "applicationpath"
+            | "arraylen"
+            | "calcdate"
+            | "canloadtype"
+            | "clear"
+            | "clearall"
+            | "clearcollectederrors"
+            | "clearlasterror"
+            | "closingdate"
+            | "compressarray"
+            | "copyarray"
+            | "copystream"
+            | "createdatetime"
+            | "createguid"
+            | "currentdatetime"
+            | "dmy2date"
+            | "dt2date"
+            | "dt2time"
+            | "dwy2date"
+            | "dati2variant"
+            | "date2dmy"
+            | "date2dwy"
+            | "decrypt"
+            | "encrypt"
+            | "encryptionenabled"
+            | "encryptionkeyexists"
+            | "evaluate"
+            | "format"
+            | "getcollectederrors"
+            | "getdocumenturl"
+            | "getdotnettype"
+            | "getlasterrorcallstack"
+            | "getlasterrorcode"
+            | "getlasterrorobject"
+            | "getlasterrortext"
+            | "geturl"
+            | "guiallowed"
+            | "hascollectederrors"
+            | "hyperlink"
+            | "iscollectingerrors"
+            | "isnull"
+            | "isnullguid"
+            | "isservicetier"
+            | "normaldate"
+            | "power"
+            | "random"
+            | "randomize"
+            | "rounddatetime"
+            | "sleep"
+            | "temporarypath"
+            | "time"
+            | "today"
+            | "variant2date"
+            | "variant2time"
+            | "workdate" => NoDb,
+            _ => return None,
+        },
+        // Runs the object's code or its triggers (`Close`: `OnQueryClosePage` /
+        // `OnClosePage`; `Activate`: may run `OnAfterGetCurrRecord`), or saves
+        // the page's record.
+        "PageInstance" => match m {
+            "run"
+            | "runmodal"
+            | "saverecord"
+            | "update"
+            | "activate"
+            | "close"
+            | "enqueuebackgroundtask"
+            | "cancelbackgroundtask"
+            // Hands a result to the page's `OnPageBackgroundTaskCompleted`.
+            | "setbackgroundtaskresult" => Unmodelled,
+            "caption"
+            | "editable"
+            | "getbackgroundparameters"
+            | "getrecord"
+            | "lookupmode"
+            | "objectid"
+            | "promptmode"
+            | "setrecord"
+            | "setselectionfilter"
+            | "settableview" => NoDb,
+            _ => return None,
+        },
+        "RequestPage" => match m {
+            "saverecord" | "update" | "activate" | "close" => Unmodelled,
+            "caption" | "editable" | "lookupmode" | "objectid" | "setselectionfilter" => NoDb,
+            _ => return None,
+        },
+        "ReportInstance" => match m {
+            "execute" | "print" | "run" | "runmodal" | "runrequestpage" | "saveas"
+            | "saveasexcel" | "saveashtml" | "saveaspdf" | "saveasword" | "saveasxml" => Unmodelled,
+            // The layout members: [`BUILTINS_RAISING_PLATFORM_EVENTS`].
+            "break" | "createtotals" | "formatregion" | "isreadonly" | "language" | "newpage"
+            | "newpageperrecord" | "objectid" | "pageno" | "papersource" | "preview"
+            | "printonlyifdetail" | "quit" | "settableview" | "showoutput" | "skip"
+            | "targetformat" | "totalscausedby" | "userequestpage" => NoDb,
+            _ => return None,
+        },
+        "XmlPortInstance" => match m {
+            "export" | "import" | "importfile" | "run" => Unmodelled,
+            "break" | "breakunbound" | "currentpath" | "fielddelimiter" | "fieldseparator"
+            | "filename" | "quit" | "recordseparator" | "setdestination" | "setsource"
+            | "settableview" | "skip" | "tableseparator" | "textencoding" => NoDb,
+            _ => return None,
+        },
+        // A bulk table update (sol review11; d60 reads it as `Modify`'s kin).
+        "DataTransfer" => Unmodelled,
+        // A control add-in's JavaScript, a .NET type: not read.
+        "ControlAddIn" | "DotNet" => Unmodelled,
+        _ => return None,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -987,6 +1533,232 @@ mod tests {
             extra.is_empty(),
             "engine::record_state rows that are not in the catalog: {extra:?}"
         );
+    }
+
+    /// ENG-464: the Media importers are catalog members, under the id the
+    /// resolver gives them.
+    #[test]
+    fn the_media_importers_are_catalog_members() {
+        for m in ["importstream", "importfile"] {
+            let id = member_builtin_id(MemberCatalogKind::Framework(&FrameworkKind::Media), m)
+                .unwrap_or_else(|| panic!("Media::{m} is no catalog member"));
+            assert!(builtin_imports_media(&id), "{id:?}");
+        }
+        let read = member_builtin_id(
+            MemberCatalogKind::Framework(&FrameworkKind::Media),
+            "hasvalue",
+        )
+        .unwrap();
+        assert!(!builtin_imports_media(&read));
+    }
+
+    /// ENG-464 (sol review11): every catalog entry has an explicit write-transaction class, so
+    /// "known" is never a default: a member added to the catalog with no class fails here
+    /// (proved: a fake `Media` member made this red). Bare globals take the class of their
+    /// bare-callable kind, or `Unmodelled`. Prints the class counts (`--nocapture`).
+    #[test]
+    fn builtin_write_txn_class_is_total() {
+        use FrameworkKind as F;
+        let kinds = [
+            F::JsonObject,
+            F::JsonToken,
+            F::JsonArray,
+            F::JsonValue,
+            F::HttpClient,
+            F::HttpRequestMessage,
+            F::HttpResponseMessage,
+            F::HttpContent,
+            F::HttpHeaders,
+            F::InStream,
+            F::OutStream,
+            F::TextBuilder,
+            F::Text,
+            F::BigText,
+            F::SecretText,
+            F::List,
+            F::Dictionary,
+            F::Xml,
+            F::Date,
+            F::DateTime,
+            F::Time,
+            F::Duration,
+            F::Guid,
+            F::Blob,
+            F::Media,
+            F::Notification,
+            F::ErrorInfo,
+            F::RecordId,
+            F::ModuleInfo,
+            F::DataTransfer,
+            F::SessionSettings,
+            F::FilterPageBuilder,
+            F::File,
+            F::FileUpload,
+            F::NumberSequence,
+            F::Version,
+            F::Scalar,
+            F::Dialog,
+            F::PageInstance,
+            F::ReportInstance,
+            F::XmlPortInstance,
+            F::RequestPage,
+            F::QueryInstance,
+            F::Session,
+            F::NavApp,
+            F::Database,
+            F::IsolatedStorage,
+            F::TaskScheduler,
+            F::System,
+            F::CompanyProperty,
+            F::SessionInformation,
+            F::ProductName,
+            F::Enum,
+            F::EnumTypeStatic,
+        ];
+        // A new `FrameworkKind` fails to compile here: add it to `kinds` above.
+        for k in &kinds {
+            match k {
+                F::JsonObject
+                | F::JsonToken
+                | F::JsonArray
+                | F::JsonValue
+                | F::HttpClient
+                | F::HttpRequestMessage
+                | F::HttpResponseMessage
+                | F::HttpContent
+                | F::HttpHeaders
+                | F::InStream
+                | F::OutStream
+                | F::TextBuilder
+                | F::Text
+                | F::BigText
+                | F::SecretText
+                | F::List
+                | F::Dictionary
+                | F::Xml
+                | F::Date
+                | F::DateTime
+                | F::Time
+                | F::Duration
+                | F::Guid
+                | F::Blob
+                | F::Media
+                | F::Notification
+                | F::ErrorInfo
+                | F::RecordId
+                | F::ModuleInfo
+                | F::DataTransfer
+                | F::SessionSettings
+                | F::FilterPageBuilder
+                | F::File
+                | F::FileUpload
+                | F::NumberSequence
+                | F::Version
+                | F::Scalar
+                | F::Dialog
+                | F::PageInstance
+                | F::ReportInstance
+                | F::XmlPortInstance
+                | F::RequestPage
+                | F::QueryInstance
+                | F::Session
+                | F::NavApp
+                | F::Database
+                | F::IsolatedStorage
+                | F::TaskScheduler
+                | F::System
+                | F::CompanyProperty
+                | F::SessionInformation
+                | F::ProductName
+                | F::Enum
+                | F::EnumTypeStatic => {}
+                F::Other(_) => unreachable!(),
+            }
+        }
+        let framework = kinds.iter().flat_map(|k| {
+            framework_set(k)
+                .into_iter()
+                .flat_map(|s| s.iter())
+                .map(move |m| member_builtin_id(MemberCatalogKind::Framework(k), m).unwrap())
+        });
+        let records = [
+            (MemberCatalogKind::Record, &RECORD),
+            (MemberCatalogKind::RecordRef, &RECORDREF),
+            (MemberCatalogKind::FieldRef, &FIELDREF),
+            (MemberCatalogKind::KeyRef, &KEYREF),
+        ]
+        .into_iter()
+        .flat_map(|(k, s)| s.iter().map(move |m| member_builtin_id(k, m).unwrap()));
+        let globals = crate::program::resolve::global_builtins::GLOBAL_BUILTIN_METHODS
+            .iter()
+            .map(|m| BuiltinId((*m).to_string()));
+        let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut missing = Vec::new();
+        let members = framework.chain(records).collect::<Vec<_>>();
+        // Every platform-event entry names a real catalog member (no typo hides one).
+        let handled = TEST_HANDLERS
+            .iter()
+            .flat_map(|(h, ids)| ids.iter().map(move |id| (*id, *h)));
+        for (id, event) in BUILTINS_RAISING_PLATFORM_EVENTS
+            .iter()
+            .copied()
+            .chain(handled)
+        {
+            assert!(
+                members.iter().any(|m| m.0 == id),
+                "{id} ({event}) is no catalog member"
+            );
+            assert_eq!(
+                builtin_write_txn_class(&BuiltinId(id.into())),
+                Some(WriteTxnClass::Unmodelled),
+                "{id}"
+            );
+        }
+        for (part, ids) in [("member", members), ("global", globals.collect())] {
+            for id in ids {
+                match builtin_write_txn_class(&id) {
+                    Some(c) => *counts.entry(format!("{part} {c:?}")).or_default() += 1,
+                    None => missing.push(id.0),
+                }
+            }
+        }
+        eprintln!("write-transaction classes: {counts:?}");
+        assert!(
+            missing.is_empty(),
+            "catalog entries with no class: {missing:?}"
+        );
+        // The classes the pending-write rule leans on.
+        let class = |s: &str| builtin_write_txn_class(&BuiltinId(s.into()));
+        assert_eq!(
+            class("DataTransfer::copyfields"),
+            Some(WriteTxnClass::Unmodelled)
+        );
+        assert_eq!(class("Media::insert"), Some(WriteTxnClass::Unmodelled));
+        assert_eq!(
+            class("Media::importstream"),
+            Some(WriteTxnClass::ModelledWrite)
+        );
+        assert_eq!(class("format"), Some(WriteTxnClass::NoAlCodeNoDatabase));
+        // Raises `UI Helper Triggers.CaptionClassTranslate` (sol review12).
+        assert_eq!(
+            class("captionclasstranslate"),
+            Some(WriteTxnClass::Unmodelled)
+        );
+        // A test handler may run AL inside these (sol review13).
+        for s in [
+            "confirm",
+            "message",
+            "strmenu",
+            "hyperlink",
+            "HttpClient::send",
+        ] {
+            assert_eq!(class(s), Some(WriteTxnClass::Unmodelled), "{s}");
+        }
+        assert!(crate::analysis::is_framework_invocation_attribute(
+            "HttpClientHandler"
+        ));
+        assert_eq!(class("commit"), Some(WriteTxnClass::ModelledWrite));
+        assert_eq!(class("modify"), Some(WriteTxnClass::Unmodelled));
     }
 
     #[test]

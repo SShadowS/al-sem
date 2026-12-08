@@ -57,19 +57,25 @@ pub(crate) type ForwardSites<'a> = HashMap<&'a str, Vec<(Option<&'a str>, &'a st
 /// ([`crate::engine::l4::cone_derived::op_may_leave_write_pending`]).
 pub(crate) use crate::engine::l4::cone_derived::op_may_leave_write_pending;
 
-/// ENG-24: the pending rule's other case, unknown code: a call site that no
-/// resolved edge leaves (`has_edge`), that the resolver did not classify as a
-/// platform method (`builtin`), and that is not a checked run (a dynamic
-/// `Codeunit.Run(Id)`: its writes end with the run, astra round 1). Read by
-/// the trap search's pending writes and by this walk ([`unknown_code_sites`]).
-pub(crate) fn is_unknown_code_call(
-    cs: &crate::program::body::features::PCallSite,
-    has_edge: bool,
-    builtin: bool,
-) -> bool {
-    // `is_checked_run` reads the resolver's `checked_run` too, which also
-    // covers a codeunit variable's `Ok := C.Run()` with no `OnRun` row (sol).
-    !has_edge && !builtin && !is_checked_run(cs, None)
+/// ENG-464 (sol r2 item 2): whether `e` is an UNKNOWN alternative of its call site: an edge
+/// with no target that is not a platform method (`Resolution::Builtin`): an implementation
+/// outside the model (`ExternalTarget`), an unresolved or ambiguous call; or an edge whose
+/// dispatch metadata lists implementations that did not resolve.
+fn is_unknown_alternative(e: &crate::program::model::calls::CallEdge) -> bool {
+    (e.to.is_none() && e.resolution != crate::program::model::taxonomy::Resolution::Builtin)
+        || e.dispatch_meta
+            .as_ref()
+            .is_some_and(|m| !m.unresolved_impls.is_empty())
+}
+
+/// ENG-464: whether row `r` (of role `role`) is code nobody read, so a call into it is unknown
+/// code: a dependency routine whose code is not loaded
+/// ([`crate::program::model::platform_natives::unfetched_dependency`], ENG-466), or a body the
+/// parser did not read whole (`parse_incomplete`, sol r2 item 3). The one test d50's reach
+/// ([`UnknownFacts::unread`]) and the trap search's seeds both call.
+#[must_use]
+pub(crate) fn unread_row(r: &ModelRoutine, role: crate::program::model::role::Role) -> bool {
+    r.parse_incomplete || crate::program::model::platform_natives::unfetched_dependency(r, role)
 }
 
 /// ENG-24: the routines that may reach unknown code, `seeds` and every caller
@@ -97,24 +103,54 @@ where
 
 /// ENG-24: the unknown code the walk reads: the call sites ([`unknown_code_sites`])
 /// and the routines that may reach one ([`reach_back`]).
-#[derive(Default)]
 pub(crate) struct UnknownCode<'a> {
-    pub sites: HashSet<&'a str>,
+    pub sites: &'a HashSet<String>,
     pub reach: HashSet<&'a str>,
 }
 
 impl<'a> UnknownCode<'a> {
-    /// `sites`, and the routines over `fwd` that may reach one of them.
+    /// `facts.sites`, and the routines that may reach one of them: over `fwd` (the combined
+    /// graph: workspace callers and every event dispatch) and over the dependency half's own
+    /// calls (`facts`, rows of `rows`, the model's rows the facts were built over).
     pub(crate) fn build(
-        sites: HashSet<&'a str>,
+        facts: &'a UnknownFacts,
         fwd: &ForwardSites<'a>,
+        rows: &'a [ModelRoutine],
         routines: &HashMap<&'a str, &'a ModelRoutine>,
     ) -> Self {
+        Self::build_counted(facts, fwd, rows, routines).0
+    }
+
+    /// [`Self::build`], with the work its `fwd` pass did (call sites indexed plus edges looked
+    /// up; sol r3 S3: linear, each caller's sites indexed once, not scanned per edge).
+    fn build_counted(
+        facts: &'a UnknownFacts,
+        fwd: &ForwardSites<'a>,
+        rows: &'a [ModelRoutine],
+        routines: &HashMap<&'a str, &'a ModelRoutine>,
+    ) -> (Self, u64) {
         let mut seeds: HashSet<&'a str> = HashSet::new();
         let mut callers: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+        let mut work = 0u64;
+        // Each routine id's call sites by id, over EVERY row of the id (each `#if` alternative
+        // owns its sites, ENG-473), built once; first wins (as [`is_run_edge`]'s `find`).
+        let mut sites_of: HashMap<&str, HashMap<&str, &crate::program::body::features::PCallSite>> =
+            HashMap::new();
+        for r in rows {
+            work += r.call_sites.len() as u64;
+            let index = sites_of.entry(r.id.as_str()).or_default();
+            for c in &r.call_sites {
+                index.entry(c.id.as_str()).or_insert(c);
+            }
+        }
         for (&from, outs) in fwd {
+            let index = sites_of.get(from);
             for &(site, to) in outs {
-                if !is_run_edge(from, site, to, routines) {
+                work += 1;
+                let run = site
+                    .and_then(|s| index.and_then(|i| i.get(s)))
+                    .is_some_and(|cs| is_checked_run(cs, routines.get(to).copied()));
+                if !run {
                     callers.entry(to).or_default().push(from);
                 }
                 // A callee with no row: its code is not known, as the trap
@@ -124,41 +160,227 @@ impl<'a> UnknownCode<'a> {
                 }
             }
         }
-        for (&id, r) in routines {
-            if r.call_sites.iter().any(|c| sites.contains(c.id.as_str())) {
-                seeds.insert(id);
+        // ENG-464: the dependency half's calls, from the same edges `facts.sites` read (its
+        // checked runs already left out, [`UnknownFacts::of`]).
+        let row = |i: u32| {
+            debug_assert!((i as usize) < rows.len(), "facts over other rows");
+            rows.get(i as usize).map(|r| r.id.as_str())
+        };
+        for &(f, t) in &facts.dependency_calls {
+            if let (Some(f), Some(t)) = (row(f), row(t)) {
+                callers.entry(t).or_default().push(f);
+            }
+        }
+        for (f, to) in &facts.dependency_rowless {
+            if let Some(f) = row(*f) {
+                callers.entry(to.as_str()).or_default().push(f);
+                seeds.insert(to.as_str());
+            }
+        }
+        // ENG-464 (ENG-466 folded in): a row nobody read is unknown code too.
+        seeds.extend(facts.unread.iter().filter_map(|&i| row(i)));
+        // ENG-464 (sol review6): a workspace row whose cone lacks a callee's writes.
+        seeds.extend(facts.cone_gaps.iter().filter_map(|&i| row(i)));
+        // ENG-473 (folded in): an unknown site in ANY row of a routine id seeds it, not only in
+        // the last row `routines` keeps (each `#if` alternative owns its sites).
+        for r in rows {
+            if r.call_sites
+                .iter()
+                .any(|c| facts.sites.contains(c.id.as_str()))
+            {
+                seeds.insert(r.id.as_str());
             }
         }
         let reach = reach_back(seeds, |x| callers.get(x).into_iter().flatten().copied());
-        UnknownCode { sites, reach }
+        (
+            UnknownCode {
+                sites: &facts.sites,
+                reach,
+            },
+            work,
+        )
     }
 }
 
-/// ENG-24: the model's unknown-code call sites ([`is_unknown_code_call`] over
-/// every routine's call sites and the model's call edges).
-pub(crate) fn unknown_code_sites<'a>(
-    routines: &'a [ModelRoutine],
-    edges: &'a [crate::program::model::calls::CallEdge],
-) -> HashSet<&'a str> {
-    let mut sited: HashSet<&str> = HashSet::new();
-    let mut builtin: HashSet<&str> = HashSet::new();
-    for e in edges {
-        if e.to.is_some() {
-            sited.insert(e.callsite_id.as_str());
+/// ENG-464: the unknown-code facts of one call split, read from ONE edge set: every caller's
+/// calls, the dependency half's included. A cross-app model keeps only the workspace callers'
+/// calls (`build_cross_app_base` splits them off before the execution relation is built), so
+/// the rule read over `Model::calls` saw every call site in dependency code with no edge.
+/// Built once per relation ([`crate::engine::l4::exec_relation::ExecRelation::unknown_facts`]).
+#[derive(Debug, Default)]
+pub(crate) struct UnknownFacts {
+    /// The unknown-code call sites ([`unknown_code_sites`] over both halves).
+    pub sites: HashSet<String>,
+    /// The dependency half's calls with a target, as (caller row, callee row) indices into
+    /// the model's rows: the reach follows exactly the edges that make a site "sited" here.
+    /// A checked run is left out (its writes end with the run, [`is_checked_run`]).
+    pub dependency_calls: Vec<(u32, u32)>,
+    /// Those whose target id has no row (caller row, target id): seeded as unknown code.
+    pub dependency_rowless: Vec<(u32, String)>,
+    /// The rows nobody read ([`unread_row`]: a symbol-only dependency's routine, ENG-466
+    /// folded in, or a body parsed incompletely). Seeded as unknown code: a call into one, from
+    /// either half, may run code nobody read.
+    pub unread: Vec<u32>,
+    /// The workspace rows holding a targeted call the typed cone does not carry
+    /// ([`crate::engine::l4::combined_graph::typed_cone_carries`] false: a `Maybe` method edge,
+    /// `T.Get(RecordRef)` beside the platform's `Get`). Seeded as unknown code: the pending
+    /// effects read a routine's writes from its cone, which lacks that callee's, so a caller of
+    /// the row would see none of them (sol review6, a workspace wrapper). The site itself keeps
+    /// master's reading. The narrowest answer until ENG-468 carries those writes.
+    pub cone_gaps: Vec<u32>,
+}
+
+impl UnknownFacts {
+    /// The facts of the split `primary` (workspace callers) + `dependency` over `routines`;
+    /// `primary_app` names the primary app's guid for the role rule (`None`: every row primary).
+    pub(crate) fn of(
+        routines: &[ModelRoutine],
+        primary_app: Option<&str>,
+        primary: &[crate::program::model::calls::CallEdge],
+        dependency: &[crate::program::model::calls::CallEdge],
+    ) -> Self {
+        Self::of_counted(routines, primary_app, primary, dependency).0
+    }
+
+    /// [`Self::of`], with the work its dependency pass did (call sites indexed plus edges
+    /// looked up; sol r2 item 5: linear, each caller's sites indexed once).
+    fn of_counted(
+        routines: &[ModelRoutine],
+        primary_app: Option<&str>,
+        primary: &[crate::program::model::calls::CallEdge],
+        dependency: &[crate::program::model::calls::CallEdge],
+    ) -> (Self, u64) {
+        let sites = unknown_code_sites(routines, primary, dependency)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let unread = (0u32..)
+            .zip(routines)
+            .filter(|(_, r)| {
+                unread_row(
+                    r,
+                    crate::program::model::role::role_of_app_guid(primary_app, &r.app_guid),
+                )
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let mut cone_gaps: Vec<u32> = primary
+            .iter()
+            .filter(|e| e.to.is_some() && !crate::engine::l4::combined_graph::typed_cone_carries(e))
+            // Only rows of `routines` (a hand-built model can carry an edge of no row).
+            .filter(|e| e.from_ix.get() < routines.len())
+            .filter_map(|e| u32::try_from(e.from_ix.get()).ok())
+            .collect();
+        cone_gaps.sort_unstable();
+        cone_gaps.dedup();
+        let mut out = UnknownFacts {
+            sites,
+            unread,
+            cone_gaps,
+            ..Default::default()
+        };
+        let mut work = 0u64;
+        if dependency.is_empty() {
+            return (out, work);
         }
+        let mut row_of: HashMap<&str, u32> = HashMap::with_capacity(routines.len());
+        for (i, r) in routines.iter().enumerate() {
+            let i = u32::try_from(i).expect("a row index fits u32");
+            row_of.entry(r.id.as_str()).or_insert(i);
+        }
+        // Each caller's call sites by id, built once per caller (first site wins, as `find`).
+        let mut sites_of: HashMap<
+            usize,
+            HashMap<&str, &crate::program::body::features::PCallSite>,
+        > = HashMap::new();
+        for e in dependency {
+            let Some(to) = e.to.as_deref() else {
+                continue;
+            };
+            let from = e.from_ix.get();
+            debug_assert!(from < routines.len(), "an edge of other rows");
+            let Some(caller) = routines.get(from) else {
+                continue;
+            };
+            let index = sites_of.entry(from).or_insert_with(|| {
+                work += caller.call_sites.len() as u64;
+                let mut m = HashMap::with_capacity(caller.call_sites.len());
+                for c in &caller.call_sites {
+                    m.entry(c.id.as_str()).or_insert(c);
+                }
+                m
+            });
+            work += 1;
+            let callee = row_of.get(to).map(|&t| &routines[t as usize]);
+            if index
+                .get(e.callsite_id.as_str())
+                .is_some_and(|cs| is_checked_run(cs, callee))
+            {
+                continue;
+            }
+            let from = u32::try_from(from).expect("a row index fits u32");
+            match row_of.get(to) {
+                Some(&t) => out.dependency_calls.push((from, t)),
+                None => out.dependency_rowless.push((from, to.to_string())),
+            }
+        }
+        (out, work)
+    }
+}
+
+/// ENG-24 / ENG-464: the unknown-code classification, the ONE decider of "may this call site
+/// run code nobody read", read by d50's reach ([`UnknownFacts::of`]) and by the trap search
+/// (the tree's [`crate::engine::l5::snapshot::CapabilitySnapshot::unknown_code_sites`], derived
+/// with it). A call site is unknown code when some alternative of it is unknown: it has no
+/// edge, or one of its edges is an unknown alternative ([`is_unknown_alternative`]); a known
+/// target or a platform-method edge beside it does not make it known. The one exception is a
+/// checked run: a `Codeunit.Run` (or a codeunit variable's `Run`) whose Boolean result is used
+/// ([`is_checked_run`]) runs its code in its own transaction, so its writes end with the run.
+/// `primary` are the workspace callers' edges and `dependency` the dependency routines' own
+/// (the two halves of a cross-app split; a single-app model has no dependency half).
+///
+/// In DEPENDENCY code, a targeted edge the typed cone does not carry
+/// ([`crate::engine::l4::combined_graph::typed_cone_carries`] false: a `Maybe` method edge into a
+/// procedure that shadows a platform method, `T.Get(RecordRef)`) is an unknown alternative too
+/// (the owner's guard, sol review5): the dependency half's cone does not carry its callee's
+/// writes, and master read every dependency call site as unknown code. In workspace code such a
+/// site keeps master's reading (the combined graph names the callee's writes right before a
+/// run); the routine holding it is seeded instead ([`UnknownFacts::cone_gaps`], sol review6).
+/// The root fix, carrying those writes in the cone, is ENG-468.
+///
+/// Also in DEPENDENCY code only, a platform-method site whose builtin may open a write
+/// transaction no fact stands for is unknown code, master's reading (sol reviews 9-12):
+/// `PCallSite::unmodelled_write_txn`, from `member_catalog::builtin_write_txn_class`, where
+/// known is earned per class (no AL code and no database, ENG-479's Record classes, a modelled write
+/// such as `AddLink`'s or an IsolatedStorage write) and everything else stays unknown.
+pub(crate) fn unknown_code_sites<'a, 'e>(
+    routines: &'a [ModelRoutine],
+    primary: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
+    dependency: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
+) -> HashSet<&'a str> {
+    // Per site: whether some alternative is unknown (a site with no edge has no entry).
+    let mut unknown: HashMap<&str, bool> = HashMap::new();
+    for e in primary {
+        *unknown.entry(e.callsite_id.as_str()).or_default() |= is_unknown_alternative(e);
+    }
+    // The dependency half's platform-method sites, for the record-builtin guard.
+    let mut dependency_builtin: HashSet<&str> = HashSet::new();
+    for e in dependency {
+        *unknown.entry(e.callsite_id.as_str()).or_default() |= is_unknown_alternative(e)
+            || (e.to.is_some() && !crate::engine::l4::combined_graph::typed_cone_carries(e));
         if e.resolution == crate::program::model::taxonomy::Resolution::Builtin {
-            builtin.insert(e.callsite_id.as_str());
+            dependency_builtin.insert(e.callsite_id.as_str());
         }
     }
     routines
         .iter()
         .flat_map(|r| r.call_sites.iter())
         .filter(|c| {
-            is_unknown_code_call(
-                c,
-                sited.contains(c.id.as_str()),
-                builtin.contains(c.id.as_str()),
-            )
+            // `is_checked_run` reads the resolver's `checked_run` too, which also covers a
+            // codeunit variable's `Ok := C.Run()` with no `OnRun` row (sol).
+            (unknown.get(c.id.as_str()).copied().unwrap_or(true)
+                || (dependency_builtin.contains(c.id.as_str()) && c.unmodelled_write_txn))
+                && !is_checked_run(c, None)
         })
         .map(|c| c.id.as_str())
         .collect()
@@ -228,7 +450,7 @@ pub(crate) struct Pending {
     pub events: BTreeSet<String>,
     /// ENG-24: what may leave a write pending without a physical table to
     /// name, as labels a finding can show: [`PENDING_LOCK`],
-    /// [`PENDING_UNRESOLVED_WRITE`].
+    /// [`PENDING_UNRESOLVED_WRITE`], [`PENDING_STORE_WRITE`].
     pub other: BTreeSet<String>,
 }
 
@@ -236,6 +458,9 @@ pub(crate) struct Pending {
 pub(crate) const PENDING_LOCK: &str = "a LockTable";
 /// ENG-24: a write whose table does not resolve (a RecordRef's, typically).
 pub(crate) const PENDING_UNRESOLVED_WRITE: &str = "a write to a table that does not resolve";
+/// ENG-464 (sol review10): an IsolatedStorage write
+/// ([`crate::engine::l4::cone_derived::store_op_may_leave_write_pending`]).
+pub(crate) const PENDING_STORE_WRITE: &str = "an IsolatedStorage write";
 
 /// ENG-266: whether routine `id`'s cone holds a routine marked binding-undecided
 /// (its coverage carries the reason, folded up from the marked routine).
@@ -334,10 +559,13 @@ struct Effects<'a> {
 
 /// ENG-24: the [`Pending::other`] labels a cone's presence bits stand for.
 fn cone_other(flags: u8) -> impl Iterator<Item = &'static str> {
-    use crate::engine::l4::cone_derived::{MAY_PENDING_LOCK, MAY_PENDING_UNRESOLVED_WRITE};
+    use crate::engine::l4::cone_derived::{
+        MAY_PENDING_LOCK, MAY_PENDING_STORE_WRITE, MAY_PENDING_UNRESOLVED_WRITE,
+    };
     [
         (MAY_PENDING_LOCK, PENDING_LOCK),
         (MAY_PENDING_UNRESOLVED_WRITE, PENDING_UNRESOLVED_WRITE),
+        (MAY_PENDING_STORE_WRITE, PENDING_STORE_WRITE),
     ]
     .into_iter()
     .filter(move |(bit, _)| flags & bit != 0)
@@ -346,6 +574,10 @@ fn cone_other(flags: u8) -> impl Iterator<Item = &'static str> {
 
 /// ENG-24: the [`Pending::other`] label of one direct fact, by the shared rule.
 fn fact_other(f: &crate::engine::l4::capability_cone::CapabilityFact) -> Option<&'static str> {
+    if f.resource_kind == "isolated-storage" {
+        return crate::engine::l4::cone_derived::store_op_may_leave_write_pending(f.op)
+            .then_some(PENDING_STORE_WRITE);
+    }
     if f.resource_kind != "table" || !op_may_leave_write_pending(f.op, fact_is_known_temp(f)) {
         return None;
     }
@@ -1281,5 +1513,423 @@ mod tests {
         assert!(!before_committed(&other_loop, "T").1);
         let after = b(vec![op("a"), op("T"), op("C")]);
         assert_eq!(before_committed(&after, "T"), (vec!["a".into()], false));
+    }
+
+    /// ENG-464 (review1 F1): "sited" and "followed" read one edge set. `dep`'s call to `inner`
+    /// is a `Maybe` edge the typed cone carries (a direct call): it has a target, so `dep/cs0`
+    /// is no unknown code, and only the dependency reach can follow it (a filter to `Resolved`
+    /// edges would drop it). `inner` runs a call no edge resolves, so `dep`, and `ws` through
+    /// it, may reach unknown code. (A `Maybe` METHOD edge in dependency code is now unknown
+    /// code at its own site: the owner's guard, pinned apart.) Stated by hand.
+    #[test]
+    fn the_reach_follows_every_dependency_edge_that_makes_a_site_sited() {
+        use crate::engine::l5::test_support::{call_site, routine};
+        use crate::program::model::calls::CallEdge;
+        use crate::program::model::ix::RoutineIx;
+        use crate::program::model::taxonomy::{DispatchKind, Resolution};
+        let mut ws = routine("ws", "procedure");
+        ws.call_sites.push(call_site("ws/cs0", "Dep", vec![]));
+        let mut dep = routine("dep", "procedure");
+        dep.call_sites.push(call_site("dep/cs0", "Inner", vec![]));
+        let mut inner = routine("inner", "procedure");
+        inner
+            .call_sites
+            .push(call_site("inner/cs0", "Nowhere", vec![]));
+        let rows = vec![ws, dep, inner];
+        let edge = |ix: u32, from: &str, cs: &str, to: &str, res: Resolution| {
+            let mut e = CallEdge::base(RoutineIx(ix), from, cs, "");
+            e.to = Some(to.to_string());
+            e.dispatch_kind = DispatchKind::Method;
+            e.resolution = res;
+            e
+        };
+        let primary = [edge(0, "ws", "ws/cs0", "dep", Resolution::Resolved)];
+        let mut dependency = [edge(1, "dep", "dep/cs0", "inner", Resolution::Maybe)];
+        dependency[0].dispatch_kind = DispatchKind::Direct;
+        let facts = UnknownFacts::of(&rows, None, &primary, &dependency);
+        let sites: BTreeSet<&str> = facts.sites.iter().map(String::as_str).collect();
+        assert_eq!(sites, BTreeSet::from(["inner/cs0"]), "precondition");
+        let by_id: HashMap<&str, &ModelRoutine> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut fwd: ForwardSites<'_> = HashMap::new();
+        fwd.entry("ws").or_default().push((Some("ws/cs0"), "dep"));
+        let u = UnknownCode::build(&facts, &fwd, &rows, &by_id);
+        assert!(
+            ["inner", "dep", "ws"].iter().all(|r| u.reach.contains(r)),
+            "{:?}",
+            u.reach
+        );
+    }
+
+    /// ENG-464 (ENG-466 folded in): a dependency row with no body (a symbol-only app's) is
+    /// unknown code; a cataloged platform native with no body is not (its behaviour is known,
+    /// `platform_natives::pure_native`); a workspace row is never "not loaded". Stated by hand.
+    #[test]
+    fn a_row_with_no_body_is_unknown_code_unless_a_platform_native() {
+        use crate::engine::l5::test_support::routine;
+        use crate::program::model::platform_natives::SYSTEM_APP;
+        let row = |id: &str, app: &str, body: bool| {
+            let mut r = routine(id, "procedure");
+            r.app_guid = app.to_string();
+            r.body_available = body;
+            r
+        };
+        let mut native = row("native", SYSTEM_APP, false);
+        native.object_number = 2000000024;
+        native.name = "ToBase64".to_string();
+        // sol r2 item 3: a body the parser did not read whole is unread too, in either role.
+        let partial = |id: &str, app: &str| {
+            let mut r = row(id, app, true);
+            r.parse_incomplete = true;
+            r
+        };
+        let rows = vec![
+            row("ws", "primary", true),
+            row("sym", "dep", false),
+            native,
+            row("wsdecl", "primary", false),
+            partial("deppart", "dep"),
+            partial("wspart", "primary"),
+        ];
+        let facts = UnknownFacts::of(&rows, Some("primary"), &[], &[]);
+        assert_eq!(
+            facts.unread,
+            vec![1, 4, 5],
+            "the symbol-only row and the incompletely parsed bodies"
+        );
+        let by_id: HashMap<&str, &ModelRoutine> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut fwd: ForwardSites<'_> = HashMap::new();
+        fwd.entry("ws")
+            .or_default()
+            .extend([(Some("ws/cs0"), "sym"), (Some("ws/cs1"), "native")]);
+        let u = UnknownCode::build(&facts, &fwd, &rows, &by_id);
+        assert!(
+            u.reach.contains("ws") && u.reach.contains("sym"),
+            "{:?}",
+            u.reach
+        );
+        assert!(!u.reach.contains("native"), "{:?}", u.reach);
+        assert!(u.reach.contains("deppart") && u.reach.contains("wspart"));
+    }
+
+    /// A routine with one call site per (id, edges) case, and every edge of them.
+    fn classify(
+        cases: &[(&str, bool, Vec<crate::program::model::calls::CallEdge>)],
+    ) -> BTreeSet<String> {
+        use crate::engine::l5::test_support::{call_site, routine};
+        let mut r = routine("r", "procedure");
+        let mut edges = Vec::new();
+        for (id, checked, es) in cases {
+            let mut cs = call_site(id, "X.Y", vec![]);
+            cs.checked_run = *checked;
+            r.call_sites.push(cs);
+            edges.extend(es.iter().cloned());
+        }
+        let rows = vec![r];
+        unknown_code_sites(&rows, &edges, &[])
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// One edge of site `cs`: `to` its target, `res` its resolution.
+    fn alt(
+        cs: &str,
+        to: Option<&str>,
+        res: crate::program::model::taxonomy::Resolution,
+    ) -> crate::program::model::calls::CallEdge {
+        let mut e = crate::program::model::calls::CallEdge::base(
+            crate::program::model::ix::RoutineIx(0),
+            "r",
+            cs,
+            "",
+        );
+        e.to = to.map(str::to_string);
+        e.resolution = res;
+        // A kind the typed cone carries: a test that needs another kind sets it.
+        e.dispatch_kind = crate::program::model::taxonomy::DispatchKind::Direct;
+        e
+    }
+
+    /// ENG-464 (sol r2 item 2): the classification reads the WHOLE site: one unknown
+    /// alternative makes it unknown code whatever known target or platform-method edge sits
+    /// beside it; only sites whose every alternative is known are known. Stated by hand: the
+    /// interface shape (a loaded implementation `Maybe` + one outside the model, a to-less
+    /// `ExternalTarget`, `program_calls.rs`), a builtin beside an unknown edge, and dispatch
+    /// metadata naming an implementation that did not resolve.
+    #[test]
+    fn one_unknown_alternative_makes_the_site_unknown_code() {
+        use crate::program::model::taxonomy::Resolution as R;
+        let mut meta_open = alt("open", Some("impl"), R::Maybe);
+        meta_open.dispatch_meta = Some(crate::program::model::calls::DispatchMeta {
+            interface_name: "I".into(),
+            total_impls: 2,
+            unresolved_impls: vec![("Codeunit".into(), "Gone".into())],
+            enum_implementers: Vec::new(),
+            closed_over: Vec::new(),
+            publisher_scoped: false,
+        });
+        let got = classify(&[
+            (
+                "iface",
+                false,
+                vec![
+                    alt("iface", Some("impl"), R::Maybe),
+                    alt("iface", None, R::ExternalTarget),
+                ],
+            ),
+            (
+                "mixed",
+                false,
+                vec![
+                    alt("mixed", None, R::Builtin),
+                    alt("mixed", None, R::MemberNotFound),
+                ],
+            ),
+            ("open", false, vec![meta_open]),
+            ("none", false, vec![]),
+            ("known", false, vec![alt("known", Some("t"), R::Resolved)]),
+            (
+                "knownmix",
+                false,
+                vec![
+                    alt("knownmix", Some("t"), R::Maybe),
+                    alt("knownmix", None, R::Builtin),
+                ],
+            ),
+            ("platform", false, vec![alt("platform", None, R::Builtin)]),
+        ]);
+        assert_eq!(
+            got,
+            BTreeSet::from(["iface", "mixed", "open", "none"].map(String::from))
+        );
+    }
+
+    /// ENG-464 (the guard, sol reviews 5 and 6): a targeted `Maybe` method edge (no typed edge,
+    /// so no cone) makes its SITE unknown code in the dependency half only; in the workspace half
+    /// the site keeps master's reading and the ROW holding it is a cone gap (seeded). A
+    /// `Resolved` method edge is neither, in both halves. Stated by hand.
+    #[test]
+    fn an_edge_the_typed_cone_drops_is_unknown_code_or_a_cone_gap() {
+        use crate::engine::l5::test_support::{call_site, routine};
+        use crate::program::model::taxonomy::{DispatchKind, Resolution as R};
+        let mut ws = routine("ws", "procedure");
+        for id in ["ws/maybe", "ws/resolved"] {
+            ws.call_sites.push(call_site(id, "T.Get", vec![]));
+        }
+        let mut wsk = routine("wsk", "procedure");
+        wsk.call_sites
+            .push(call_site("wsk/resolved", "T.Get", vec![]));
+        let mut dep = routine("dep", "procedure");
+        for id in ["dep/maybe", "dep/resolved"] {
+            dep.call_sites.push(call_site(id, "T.Get", vec![]));
+        }
+        let rows = vec![ws, wsk, dep, routine("t", "procedure")];
+        let method = |ix: u32, cs: &str, res: R| {
+            let mut e = alt(cs, Some("t"), res);
+            e.dispatch_kind = DispatchKind::Method;
+            e.from_ix = crate::program::model::ix::RoutineIx(ix);
+            e
+        };
+        let primary = [
+            method(0, "ws/maybe", R::Maybe),
+            method(0, "ws/resolved", R::Resolved),
+            method(1, "wsk/resolved", R::Resolved),
+        ];
+        let dependency = [
+            method(2, "dep/maybe", R::Maybe),
+            method(2, "dep/resolved", R::Resolved),
+        ];
+        let facts = UnknownFacts::of(&rows, None, &primary, &dependency);
+        let sites: BTreeSet<&str> = facts.sites.iter().map(String::as_str).collect();
+        assert_eq!(sites, BTreeSet::from(["dep/maybe"]));
+        assert_eq!(
+            facts.cone_gaps,
+            vec![0],
+            "only the workspace row with the Maybe edge"
+        );
+    }
+
+    /// ENG-464 (sol review6): a cone gap seeds its row, and the reach climbs to the row's
+    /// callers (the wrapper's caller); the row's callees are not seeded. Stated by hand.
+    #[test]
+    fn a_cone_gap_seeds_its_row_for_its_callers() {
+        use crate::engine::l5::test_support::routine;
+        let rows = vec![
+            routine("root", "procedure"),
+            routine("helper", "procedure"),
+            routine("get", "procedure"),
+        ];
+        let facts = UnknownFacts {
+            cone_gaps: vec![1],
+            ..Default::default()
+        };
+        let by_id: HashMap<&str, &ModelRoutine> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut fwd: ForwardSites<'_> = HashMap::new();
+        fwd.entry("root")
+            .or_default()
+            .push((Some("root/cs0"), "helper"));
+        fwd.entry("helper")
+            .or_default()
+            .push((Some("helper/cs0"), "get"));
+        let u = UnknownCode::build(&facts, &fwd, &rows, &by_id);
+        let reach: BTreeSet<&str> = u.reach.iter().copied().collect();
+        assert_eq!(reach, BTreeSet::from(["helper", "root"]));
+    }
+
+    /// ENG-464 (orchestrator a): a checked run is the classification's only exception. A
+    /// checked run of unknown code is no unknown-code site (its writes end with the run); the
+    /// same unknown alternatives unchecked are.
+    #[test]
+    fn a_checked_run_of_unknown_code_is_not_unknown_code() {
+        use crate::program::model::taxonomy::Resolution as R;
+        let got = classify(&[
+            (
+                "checked",
+                true,
+                vec![alt(
+                    "checked",
+                    None,
+                    R::Unknown(crate::program::model::calls::UnknownReason::BareUnresolved),
+                )],
+            ),
+            (
+                "unchecked",
+                false,
+                vec![alt(
+                    "unchecked",
+                    None,
+                    R::Unknown(crate::program::model::calls::UnknownReason::BareUnresolved),
+                )],
+            ),
+            ("checkedbare", true, vec![]),
+            ("uncheckedbare", false, vec![]),
+        ]);
+        assert_eq!(
+            got,
+            BTreeSet::from(["unchecked", "uncheckedbare"].map(String::from))
+        );
+    }
+
+    /// ENG-464 (sol r2 tests): a dependency edge whose target has no row is collected by
+    /// `UnknownFacts::of` itself (production's collection, not an assigned field), and the
+    /// reach climbs from it to the workspace caller.
+    #[test]
+    fn of_collects_a_dependency_target_with_no_row() {
+        use crate::engine::l5::test_support::{call_site, routine};
+        use crate::program::model::taxonomy::Resolution as R;
+        let mut ws = routine("ws", "procedure");
+        ws.call_sites.push(call_site("ws/cs0", "Dep", vec![]));
+        let mut dep = routine("dep", "procedure");
+        dep.call_sites.push(call_site("dep/cs0", "Ghost", vec![]));
+        let rows = vec![ws, dep];
+        let mut primary = alt("ws/cs0", Some("dep"), R::Resolved);
+        primary.from = "ws".into();
+        let mut dependency = alt("dep/cs0", Some("ghost"), R::Resolved);
+        dependency.dispatch_kind = crate::program::model::taxonomy::DispatchKind::Direct;
+        dependency.from = "dep".into();
+        dependency.from_ix = crate::program::model::ix::RoutineIx(1);
+        let facts = UnknownFacts::of(&rows, None, &[primary], &[dependency]);
+        assert_eq!(facts.dependency_rowless, vec![(1, "ghost".to_string())]);
+        assert!(facts.sites.is_empty(), "precondition: no unknown site");
+        let by_id: HashMap<&str, &ModelRoutine> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut fwd: ForwardSites<'_> = HashMap::new();
+        fwd.entry("ws").or_default().push((Some("ws/cs0"), "dep"));
+        let u = UnknownCode::build(&facts, &fwd, &rows, &by_id);
+        assert!(["ghost", "dep", "ws"].iter().all(|r| u.reach.contains(r)));
+    }
+
+    /// ENG-464 (sol r2 item 5): the dependency pass indexes each caller's call sites once: one
+    /// routine with N targeted calls costs O(N), not N² (a scan of the caller's sites per edge).
+    #[test]
+    fn the_dependency_pass_is_linear_in_a_routines_calls() {
+        use crate::engine::l5::test_support::{call_site, routine};
+        use crate::program::model::taxonomy::Resolution as R;
+        const N: usize = 200;
+        let mut dep = routine("dep", "procedure");
+        let mut edges = Vec::new();
+        for i in 0..N {
+            let id = format!("dep/cs{i}");
+            dep.call_sites.push(call_site(&id, "T", vec![]));
+            let mut e = alt(&id, Some("t"), R::Resolved);
+            e.from = "dep".into();
+            edges.push(e);
+        }
+        let rows = vec![dep, routine("t", "procedure")];
+        let (facts, work) = UnknownFacts::of_counted(&rows, None, &[], &edges);
+        assert_eq!(facts.dependency_calls.len(), N, "precondition");
+        assert!(work <= 3 * N as u64, "work {work} for {N} calls");
+    }
+
+    /// ENG-464 (sol r3 S3): the reach's `fwd` pass indexes each caller's call sites once to
+    /// tell its checked runs: one routine with N calls costs O(N), not N².
+    #[test]
+    fn the_fwd_pass_is_linear_in_a_routines_calls() {
+        use crate::engine::l5::test_support::{call_site, routine};
+        const N: usize = 200;
+        let ids: Vec<String> = (0..N).map(|i| format!("ws/cs{i}")).collect();
+        let mut ws = routine("ws", "procedure");
+        for id in &ids {
+            ws.call_sites.push(call_site(id, "T", vec![]));
+        }
+        let rows = vec![ws, routine("t", "procedure")];
+        let by_id: HashMap<&str, &ModelRoutine> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut fwd: ForwardSites<'_> = HashMap::new();
+        fwd.entry("ws")
+            .or_default()
+            .extend(ids.iter().map(|s| (Some(s.as_str()), "t")));
+        let facts = UnknownFacts::default();
+        let (_, work) = UnknownCode::build_counted(&facts, &fwd, &rows, &by_id);
+        assert!(work >= N as u64, "precondition: every edge looked up");
+        assert!(work <= 3 * N as u64, "work {work} for {N} calls");
+    }
+
+    /// ENG-464 (ENG-473 folded in, sol review4 #2): `Helper` has two `#if` alternatives (two rows
+    /// with one id, each owning its sites): the FIRST runs unknown code (a call no edge resolves,
+    /// as an unchecked dynamic `Codeunit.Run(Id)`), the LAST only a known call. The by-id map
+    /// keeps the last row; the reach must still seed `Helper` from the first and climb to `Root`.
+    /// Stated by hand: the CLI fixtures declare no preprocessor alternatives.
+    #[test]
+    fn an_unknown_site_in_any_if_alternative_seeds_the_routine() {
+        use crate::engine::l5::test_support::{call_site, routine};
+        use crate::program::model::taxonomy::Resolution as R;
+        let mut first = routine("helper", "procedure");
+        first
+            .call_sites
+            .push(call_site("helper/a0", "Codeunit.Run", vec![]));
+        let mut last = routine("helper", "procedure");
+        last.call_sites
+            .push(call_site("helper/b0", "D.Builtins", vec![]));
+        let mut root = routine("root", "procedure");
+        root.call_sites
+            .push(call_site("root/cs0", "Helper", vec![]));
+        let rows = vec![first, last, root, routine("t", "procedure")];
+        let mut known = alt("helper/b0", Some("t"), R::Resolved);
+        known.from = "helper".into();
+        known.from_ix = crate::program::model::ix::RoutineIx(1);
+        let mut call = alt("root/cs0", Some("helper"), R::Resolved);
+        call.from = "root".into();
+        call.from_ix = crate::program::model::ix::RoutineIx(2);
+        let facts = UnknownFacts::of(&rows, None, &[known, call], &[]);
+        let sites: BTreeSet<&str> = facts.sites.iter().map(String::as_str).collect();
+        assert_eq!(sites, BTreeSet::from(["helper/a0"]), "precondition");
+        // The last row per id, as transaction spans pass it.
+        let by_id: HashMap<&str, &ModelRoutine> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+        assert!(
+            by_id["helper"].call_sites[0].id == "helper/b0",
+            "precondition: the map keeps the last alternative"
+        );
+        let mut fwd: ForwardSites<'_> = HashMap::new();
+        fwd.entry("root")
+            .or_default()
+            .push((Some("root/cs0"), "helper"));
+        fwd.entry("helper")
+            .or_default()
+            .push((Some("helper/b0"), "t"));
+        let u = UnknownCode::build(&facts, &fwd, &rows, &by_id);
+        assert!(
+            u.reach.contains("helper") && u.reach.contains("root"),
+            "{:?}",
+            u.reach
+        );
     }
 }

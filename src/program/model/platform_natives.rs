@@ -43,6 +43,14 @@ const CATALOG: &[(&str, i64, &str, NativeBehaviour)] = &[
     ),
 ];
 
+/// Whether `r` is a dependency routine whose code is not loaded: no body (a symbol-only
+/// app's), and not a cataloged platform native ([`pure_native`]: known behaviour). The one
+/// rule behind the snapshot's unfetched callees and the unknown-code rule (ENG-464).
+#[must_use]
+pub fn unfetched_dependency(r: &ModelRoutine, role: super::role::Role) -> bool {
+    !r.body_available && role == super::role::Role::Dependency && pure_native(r).is_none()
+}
+
 /// The catalog entry for `r`, when it is a body-less routine of the `System`
 /// package the catalog names.
 pub fn pure_native(r: &ModelRoutine) -> Option<NativeBehaviour> {

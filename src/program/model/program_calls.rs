@@ -357,6 +357,53 @@ fn open_record_edge(
     e
 }
 
+/// ENG-464 (sol review10): the Tenant Media insert a `Media` / `MediaSet` import at
+/// call site `cs` performs (`member_catalog::builtin_imports_media`), anchored at the
+/// site (id `{call site}/media`). Measured on BC 28.4 (`tests/bc-probes/eng232-p1`,
+/// RESULTS.tsv Wtx08, Run12): the import opens a write transaction, so a checked
+/// `Codeunit.Run` after it fails. The row is the system table's, whatever the record
+/// (as the Record Link writes, ENG-479), so it is known not temporary.
+fn media_import_operation(cs: &PCallSite) -> ModelRecordOperation {
+    ModelRecordOperation {
+        id: format!(
+            "{}{}",
+            cs.id,
+            crate::program::model::workspace::MEDIA_IMPORT_OP_SUFFIX
+        ),
+        op: "Insert".to_string(),
+        record_variable_name: match &cs.callee {
+            PCallee::Member { receiver, .. } => receiver.clone(),
+            _ => String::new(),
+        },
+        record_variable_id: None,
+        table_id: Some(crate::engine::ids::encode_table_id(
+            crate::program::model::platform_natives::SYSTEM_APP,
+            crate::record_ops::TENANT_MEDIA_TABLE_NUMBER,
+        )),
+        temp_state: crate::program::model::workspace::OpTemp::new(Some(
+            crate::program::body::scope::ts_known(false),
+        )),
+        field_arguments: None,
+        source_anchor: cs.source_anchor.clone(),
+        loop_stack: cs.loop_stack.clone(),
+        field_argument_infos: None,
+        in_until_condition: false,
+        // No "ok" Boolean of its own to discard: the import returns a Guid (`ImportStream`) or
+        // nothing (`ImportFile`) and writes a fresh media id, so it never fails as an `Insert`
+        // on an existing key. A bare import statement is no G20 implicit error.
+        in_statement_position: false,
+        run_trigger: None,
+        modify_all_field: None,
+        transfer_fields_source: None,
+        receiver_is_record_ref: false,
+        flow_field_reads: Vec::new(),
+        dataset_reason: Some(format!(
+            "{} imports into table \"Tenant Media\"",
+            cs.callee_text
+        )),
+    }
+}
+
 /// The call site whose object run performs the dataset operation `op_id`;
 /// `None` for any other record operation.
 #[must_use]
@@ -626,6 +673,9 @@ fn attach_program_calls_with(
     }
     for (ri, ci) in dataset_ops.write_txn_query_sites {
         rows.workspace.routines[ri].call_sites[ci].write_txn_query = true;
+    }
+    for (ri, ci) in dataset_ops.unmodelled_write_txn_sites {
+        rows.workspace.routines[ri].call_sites[ci].unmodelled_write_txn = true;
     }
     for (ri, ci) in dataset_ops.checked_run_sites {
         rows.workspace.routines[ri].call_sites[ci].checked_run = true;
@@ -1891,6 +1941,26 @@ fn convert<'a>(
             }) {
                 dataset_ops.write_txn_query_sites.push((ri, ci));
             }
+            // ENG-464 (sol review10): a Media / MediaSet import, as the
+            // resolver bound it, inserts into the Tenant Media table.
+            if program_edge.is_some_and(|ce| {
+                ce.edge.routes.iter().any(|r| {
+                    matches!(&r.target, RouteTarget::Builtin(b)
+                        if crate::program::resolve::member_catalog::builtin_imports_media(b))
+                })
+            }) {
+                dataset_ops.ops.push((ri, vec![media_import_operation(cs)]));
+            }
+            // ENG-464: a builtin that may open a write transaction no fact
+            // stands for (unknown code in dependency code).
+            if program_edge.is_some_and(|ce| {
+                ce.edge.routes.iter().any(|r| {
+                    matches!(&r.target, RouteTarget::Builtin(b)
+                        if crate::program::resolve::member_catalog::builtin_may_open_unmodelled_write_txn(b, &cs.argument_infos))
+                })
+            }) {
+                dataset_ops.unmodelled_write_txn_sites.push((ri, ci));
+            }
             // ENG-10 (measured on BC 28 on premises): any use of a try
             // function's value makes the call a try call for the write
             // refusal; only a call statement is ordinary.
@@ -2043,6 +2113,9 @@ struct DatasetOps {
     /// ENG-22: the sites that call the platform's `IsInWriteTransaction()`
     /// (`PCallSite::write_txn_query`).
     write_txn_query_sites: Vec<(usize, usize)>,
+    /// ENG-464: the sites whose builtin may open a write transaction the engine
+    /// does not model (`PCallSite::unmodelled_write_txn`).
+    unmodelled_write_txn_sites: Vec<(usize, usize)>,
     /// ENG-10: the sites that may start a `[TryFunction]` with the value used
     /// (`PCallSite::try_call`).
     try_call_sites: Vec<(usize, usize)>,
