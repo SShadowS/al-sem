@@ -180,6 +180,9 @@ COMPUTED_READS = {
                 "(engine switches and seams, build overrides), only to write no record and skip "
                 "nothing; with `${!v}` the values of pass_keyed_env, LC_* and CLICOLOR*, only "
                 "into the record's key. Neither changes what a phase runs",
+    "claude-hooks/cdo-slot-guard": "TLS-256 review r3: the inherited value of a variable a script "
+                                   "path names (`bash $D/run.sh`), only to read the script it may run; "
+                                   "it changes what the guard reads, never a gate's result",
 }
 
 N = r"([A-Z][A-Z0-9_]*)"
