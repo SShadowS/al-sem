@@ -350,7 +350,8 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   `all` run (every step passed), or a green `ci-steps test` run alone, writes a
   stamp of the tested tree (`scripts/tree-stamp`, stored at
   `git rev-parse --git-path gate-stamp`), and only when the tree did not change during
-  the run; a `task`/`all`/`test` run first removes a stamp for its own tree (TLS-261).
+  the run, after its PASS line; a `task`/`task-affected`/`all`/`test` run first of all removes
+  a stamp for its own tree (TLS-261).
   The hook skips its golden run only when the
   commit's tree is IDENTICAL to that stamp; partial staging or any later edit runs the
   goldens as before. `fmt` and the coverage check never skip.
