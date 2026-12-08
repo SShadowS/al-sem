@@ -1279,7 +1279,8 @@ fn k_witness_carries_its_call_guard() {
 /// standalone run.
 /// DISCRIMINATION: drop `reads.push(Cell::Rel)` in prove's `resolve` → the first batch panics;
 /// drop `Cell::Rel` from explain's `reads.extend` → the second does; drop `Cell::Det` there →
-/// the third does; each fails this.
+/// the third does; each fails this. The fourth batch (`query` first, the demand that releases
+/// the most) panics the same way under the first break, run alone (12-08).
 #[test]
 fn batch_a_later_pending_writes_demand_keeps_the_relation() {
     use crate::cli_batch_plan::{argv, assert_each_standalone, batch};
@@ -1317,6 +1318,20 @@ fn batch_a_later_pending_writes_demand_keeps_the_relation() {
         vec![
             argv(&["prove", ws, "CallerA", "may-commit", "--deterministic"]),
             explain,
+        ],
+        // `query` releases the most (every cell but L4, and Base) before the next demand.
+        vec![
+            argv(&[
+                "query",
+                "touches",
+                ws,
+                "--table",
+                "50101",
+                "--format",
+                "json",
+                "--deterministic",
+            ]),
+            prove(&[]),
         ],
     ] {
         assert_each_standalone(&batch(&jobs), &jobs, None);
