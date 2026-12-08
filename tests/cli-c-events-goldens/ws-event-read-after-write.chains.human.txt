@@ -1,5 +1,5 @@
 dependencies: System (missing)
-Event chains report  (1 roots, max depth 2, 0 cycles, 0 depth-truncated)
+Event chains report  (1 roots, max depth 2, 0 cycles, 0 depth-truncated, 0 node-truncated)
 
 root 1de0d88279f76ebc/9e1e6b0771b4bdb5de60aef74eaa7546b18a69264eef32468b66904317e024f4
   ↪ OnAfterAdjust

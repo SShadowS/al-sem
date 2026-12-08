@@ -39,6 +39,10 @@
 //!   2. depth wins when expansion would exceed max_depth before evaluating children
 //!   3. nodes wins globally once adding another node would exceed max_nodes
 //!
+//! Every cut is marked where it happens (ENG-257): `cycle_detected` on the revisiting subscriber,
+//! `depth_truncated` and `node_truncated` on the node whose children the cap cut (an event-dispatch node's
+//! subscribers, a root's or subscriber's events), and counted in the report.
+//!
 //! `on_path` is the active-path set (added on enter, removed on exit) so sibling
 //! subtrees do NOT see each other as cycles — only ancestors count. The root
 //! consumes one node from the budget BEFORE the first expand, exactly as al-sem
@@ -419,7 +423,20 @@ pub struct ChainNode {
     pub event_name: Option<String>,
     pub children: Vec<ChainNode>,
     pub cycle_detected: bool,
+    /// The depth cap cut this node's children: an event-dispatch node's subscribers, or (ENG-257) a root's or
+    /// subscriber's own events. A routine that publishes nothing is never marked.
     pub depth_truncated: bool,
+    /// ENG-257: the node cap (`max_nodes`) cut this node's children: an event-dispatch node's remaining
+    /// subscribers, or a root's or subscriber's (remaining) events.
+    pub node_truncated: bool,
+}
+
+/// Where `walk_event_chain`'s `expand` stopped short of a routine's events (ENG-257).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    None,
+    Depth,
+    Nodes,
 }
 
 /// Walk options. `None` ⇒ defaults (max_depth = 16, max_nodes = 1024).
@@ -452,23 +469,30 @@ pub fn walk_event_chain(root: &str, ix: &EventFlowIndexes, opts: &ChainWalkOptio
         // `event_depth` is the depth at which the event-dispatch nodes emitted by
         // this call land. Root is conceptually at depth -1; the initial call passes
         // 0 so the root's immediate events land at depth 0.
-        fn expand(&mut self, routine: &str, event_depth: usize) -> Vec<ChainNode> {
-            if event_depth >= self.max_depth {
-                return Vec::new();
-            }
-            if self.node_budget <= 0 {
-                return Vec::new();
-            }
-            self.on_path.insert(routine.to_string());
-            let mut out: Vec<ChainNode> = Vec::new();
+        // Returns the routine's event-dispatch nodes and the cap that cut them, if one did (a routine with no
+        // events is never cut).
+        fn expand(&mut self, routine: &str, event_depth: usize) -> (Vec<ChainNode>, Cut) {
             let events = self
                 .ix
                 .events_by_publisher
                 .get(routine)
                 .cloned()
                 .unwrap_or_default();
+            if events.is_empty() {
+                return (Vec::new(), Cut::None);
+            }
+            if event_depth >= self.max_depth {
+                return (Vec::new(), Cut::Depth);
+            }
+            if self.node_budget <= 0 {
+                return (Vec::new(), Cut::Nodes);
+            }
+            self.on_path.insert(routine.to_string());
+            let mut out: Vec<ChainNode> = Vec::new();
+            let mut cut = Cut::None;
             for ev in &events {
                 if self.node_budget <= 0 {
+                    cut = Cut::Nodes;
                     break;
                 }
                 self.node_budget -= 1;
@@ -481,13 +505,16 @@ pub fn walk_event_chain(root: &str, ix: &EventFlowIndexes, opts: &ChainWalkOptio
                     .unwrap_or_default();
                 let mut sub_children: Vec<ChainNode> = Vec::new();
                 let mut depth_trunc = false;
+                let mut node_trunc = false;
 
                 if event_depth + 1 >= self.max_depth {
-                    // Subscribers would land at depth >= max_depth — truncate entirely.
-                    depth_trunc = true;
+                    // Subscribers would land at depth >= max_depth — truncate entirely (marked only when
+                    // there was one to leave out, ENG-257).
+                    depth_trunc = !subs.is_empty();
                 } else {
                     for sub in &subs {
                         if self.node_budget <= 0 {
+                            node_trunc = true;
                             break;
                         }
                         self.node_budget -= 1;
@@ -501,10 +528,11 @@ pub fn walk_event_chain(root: &str, ix: &EventFlowIndexes, opts: &ChainWalkOptio
                                 children: Vec::new(),
                                 cycle_detected: true,
                                 depth_truncated: false,
+                                node_truncated: false,
                             });
                             continue;
                         }
-                        let grand = self.expand(sub, event_depth + 2);
+                        let (grand, grand_cut) = self.expand(sub, event_depth + 2);
                         sub_children.push(ChainNode {
                             kind: "subscriber",
                             routine_id: Some(sub.clone()),
@@ -512,7 +540,8 @@ pub fn walk_event_chain(root: &str, ix: &EventFlowIndexes, opts: &ChainWalkOptio
                             event_name: None,
                             children: grand,
                             cycle_detected: false,
-                            depth_truncated: false,
+                            depth_truncated: grand_cut == Cut::Depth,
+                            node_truncated: grand_cut == Cut::Nodes,
                         });
                     }
                 }
@@ -525,10 +554,11 @@ pub fn walk_event_chain(root: &str, ix: &EventFlowIndexes, opts: &ChainWalkOptio
                     children: sub_children,
                     cycle_detected: false,
                     depth_truncated: depth_trunc,
+                    node_truncated: node_trunc,
                 });
             }
             self.on_path.remove(routine);
-            out
+            (out, cut)
         }
     }
 
@@ -539,7 +569,7 @@ pub fn walk_event_chain(root: &str, ix: &EventFlowIndexes, opts: &ChainWalkOptio
         on_path: BTreeSet::new(),
     };
     walker.node_budget -= 1; // root counts as one node
-    let children = walker.expand(root, 0);
+    let (children, cut) = walker.expand(root, 0);
     ChainNode {
         kind: "root",
         routine_id: Some(root.to_string()),
@@ -547,7 +577,8 @@ pub fn walk_event_chain(root: &str, ix: &EventFlowIndexes, opts: &ChainWalkOptio
         event_name: None,
         children,
         cycle_detected: false,
-        depth_truncated: false,
+        depth_truncated: cut == Cut::Depth,
+        node_truncated: cut == Cut::Nodes,
     }
 }
 
@@ -640,12 +671,15 @@ pub struct ChainReport {
     pub max_chain_depth: usize,
     pub cycles_detected: usize,
     pub depth_truncated_nodes: usize,
+    /// ENG-257: nodes whose children the node cap cut.
+    pub node_truncated_nodes: usize,
 }
 
 struct ChainStatsAcc {
     max: usize,
     cycles: usize,
     depth_truncated: usize,
+    node_truncated: usize,
 }
 
 fn chain_stats(node: &ChainNode, depth: usize, acc: &mut ChainStatsAcc) {
@@ -658,25 +692,39 @@ fn chain_stats(node: &ChainNode, depth: usize, acc: &mut ChainStatsAcc) {
     if node.depth_truncated {
         acc.depth_truncated += 1;
     }
+    if node.node_truncated {
+        acc.node_truncated += 1;
+    }
     for c in &node.children {
         chain_stats(c, depth + 1, acc);
     }
 }
 
-fn tree_touches_primary(node: &ChainNode, primary: &BTreeSet<String>) -> bool {
-    if let Some(rid) = &node.routine_id
-        && primary.contains(rid)
-    {
-        return true;
+/// Does a primary routine take part in `root`'s whole event chain (root or any subscriber reached through
+/// events)? Read on the event graph itself, not the walked tree, so a cap that cut the walk cannot hide the
+/// routine that keeps it (ENG-257). Without a cut it reaches what the walk shows.
+fn chain_touches_primary(root: &str, ix: &EventFlowIndexes) -> bool {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut todo = vec![root];
+    while let Some(r) = todo.pop() {
+        if !seen.insert(r) {
+            continue;
+        }
+        if ix.primary_routines.contains(r) {
+            return true;
+        }
+        for ev in ix.events_by_publisher.get(r).into_iter().flatten() {
+            for sub in ix.subscribers_by_event.get(ev).into_iter().flatten() {
+                todo.push(sub);
+            }
+        }
     }
-    node.children
-        .iter()
-        .any(|c| tree_touches_primary(c, primary))
+    false
 }
 
 /// Compute the chain report over every publisher root (sorted by id). `scope =
-/// Primary` keeps a tree only when a primary routine participates (root or any
-/// descendant subscriber); stats accumulate over the KEPT trees.
+/// Primary` keeps a tree only when a primary routine takes part in its chain (root or any
+/// descendant subscriber, cut by a cap or not); stats accumulate over the KEPT trees.
 pub fn compute_chain_report(
     ix: &EventFlowIndexes,
     opts: &ChainWalkOptions,
@@ -689,12 +737,13 @@ pub fn compute_chain_report(
         max: 0,
         cycles: 0,
         depth_truncated: 0,
+        node_truncated: 0,
     };
     for root in &roots {
-        let tree = walk_event_chain(root, ix, opts);
-        if scope == Scope::Primary && !tree_touches_primary(&tree, &ix.primary_routines) {
+        if scope == Scope::Primary && !chain_touches_primary(root, ix) {
             continue;
         }
+        let tree = walk_event_chain(root, ix, opts);
         chain_stats(&tree, 0, &mut acc);
         chains.push(tree);
     }
@@ -707,6 +756,7 @@ pub fn compute_chain_report(
         max_chain_depth: acc.max,
         cycles_detected: acc.cycles,
         depth_truncated_nodes: acc.depth_truncated,
+        node_truncated_nodes: acc.node_truncated,
         chains,
     }
 }

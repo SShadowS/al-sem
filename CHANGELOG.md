@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-257: `events chains` marks every cut of its walk)
+
+- **A chain cut at the node cap (`--max-nodes`, default 1024 per root) was silent**: events and subscribers
+  left out with no flag, so a cut tree read as complete (on `ws-event-fanout`, `--max-nodes 4` showed 2 of
+  `OnE`'s 6 subscribers, unmarked). The node whose children the cap cut now carries `nodeTruncated: true`:
+  an event-dispatch node whose remaining subscribers were left out, or a root or subscriber whose (remaining)
+  events were. The summary counts them (`summary.nodeTruncatedNodes`); human output adds `(node cap reached)`
+  to the node and `N node-truncated` to the header.
+- **The depth cap on a subscriber's own events was silent too**: such a subscriber showed `children: []`, as
+  one that publishes nothing does. It now carries `depthTruncated: true` (JSON and the human tail
+  `(depth truncated)`), and only when it publishes an event; a root cut by `--max-depth 0` likewise.
+- **`--scope primary` (the default) dropped a cut tree whole**: a dependency publisher whose only workspace
+  subscriber lay past the cap vanished with no root, mark or count. Whether a root belongs to the primary scope
+  is now read on its whole event chain, not on the walked tree, so the cut tree stays and is marked. Without a
+  cut the answer is as before.
+- **A false depth mark is gone**: at the depth cap, an event with no subscriber was marked `depthTruncated`
+  though nothing was left out.
+- Output shape (`events.chains`): `nodeTruncated` on root, event-dispatch and subscriber nodes and
+  `depthTruncated` on root and subscriber nodes, each present only when true; `summary.nodeTruncatedNodes`
+  after `depthTruncatedNodes`, and `depthTruncatedNodes` (and the header's depth count) now also counts root
+  and subscriber nodes; the human header's new `N node-truncated` count. Every existing chains golden's header
+  and summary moved by that count (0); a new `--max-nodes 4` golden shows a cut.
+- Not reachable from real source today: a subscriber that publishes its own event (alc compiles a procedure
+  carrying both `[EventSubscriber]` and `[IntegrationEvent]`, but the engine drops that event: ENG-494), so the
+  subscriber depth cut is tested on a hand-built event graph.
+- Not here: the MCP `alsem_events` summary (TLS-156, unlanded) is to count these marks as partial coverage of
+  a root; the per-root answer is the root's tree (any mark in it) and the summary counts.
+
 ### Added (ENG-489: ENG-187 step 1's pin closed against skipped rows, tests only)
 
 - **`gap_eng187_pin_today` no longer passes a row d11/d21 skipped**: `every_row_op_is_judged` asserts every
