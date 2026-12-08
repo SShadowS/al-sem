@@ -741,7 +741,7 @@ pub(crate) fn is_table_receiver_rec(routine: &ModelRoutine, record_variable_name
 /// #299: the anchors of every bare whole-record replacement `Rec := Other` in
 /// `routine` (both sides bare identifiers: `rhs_identifier` is set; a member
 /// target `X.Rec := v` never sets it). d37 reads the ones after a `Validate`,
-/// d11 the ones before a `Modify` / `Validate`.
+/// d11 the ones before a `Modify`.
 pub(crate) fn bare_rec_assignments(routine: &ModelRoutine) -> impl Iterator<Item = &PAnchor> {
     routine
         .var_assignments

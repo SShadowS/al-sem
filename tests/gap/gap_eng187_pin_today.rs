@@ -27,6 +27,11 @@
 //! - an `Error` with one argument not proven text read as terminating (`ir_walk`'s
 //!   `MayRaise(Unproven::Text)` arm off): fails `AfterErrorInfo` only.
 //! - `edge_unknown` made false: fails `cli_eng187_edge_unknown` (`NoEdge` reports).
+//!
+//! Step 3 (ENG-185, 2026-12-08): d11 no longer reports `Validate`; the three Validate rows' markers moved
+//! (`ValidateModify`'s Validate, `FieldSetValidateInsert`, `TransferValidateInsert`). DISCRIMINATION:
+//! `Validate` put back in d11's `MUTATING_OPS` fails (1) with exactly those three lines "reported, not
+//! marked"; reverted, green.
 
 use std::collections::BTreeSet;
 
@@ -135,8 +140,9 @@ fn every_design_row_holds_todays_verdict() {
     );
 }
 
-/// The ops a row is about: the four d11 (`Modify`, `Validate`) and d21 (`TestField`, `CalcFields`) judge,
-/// and `Rename`, which neither judges but `RenameNeverSet`'s row is made of. A hand copy of d11's and
+/// The ops a row is about: the ones d11 (`Modify`; `Validate` until step 3, ENG-185) and d21 (`TestField`,
+/// `CalcFields`) judge, and `Rename`, which neither judges but `RenameNeverSet`'s row is made of. `Validate`
+/// stays: its rows still pin that it is silent. A hand copy of d11's and
 /// d21's op lists: a step that makes either judge another op adds it here.
 const ROW_OPS: [&str; 5] = ["Modify", "Validate", "TestField", "CalcFields", "Rename"];
 
@@ -383,20 +389,20 @@ codeunit 72100 "Pin Locals"
         R.CalcFields(Total);
     end;
 
-    // Step 3 removes the Validate finding.
+    // Step 3 (ENG-185) removed the Validate finding; the Modify stays.
     procedure ValidateModify()
     var R: Record "Pin T";
     begin
-        R.Validate(V, 1); // @d11
+        R.Validate(V, 1);
         R.Modify(); // @d11
     end;
 
-    // ENG-185; step 3 removes it.
+    // ENG-185; step 3 removed it.
     procedure FieldSetValidateInsert(X: Code[20])
     var R: Record "Pin T";
     begin
         R."No." := X;
-        R.Validate(V, 1); // @d11
+        R.Validate(V, 1);
         R.Insert();
     end;
 
@@ -509,13 +515,13 @@ codeunit 72110 "Pin Transfers"
         A.Modify();
     end;
 
-    // ENG-180's CreateReservEntry shape; step 3 removes it.
+    // ENG-180's CreateReservEntry shape; step 3 removed it.
     procedure TransferValidateInsert()
     var NewRec: Record "Pin T"; Old: Record "Pin T";
     begin
         Old.Get('1');
         NewRec.TransferFields(Old, false);
-        NewRec.Validate(V, 1); // @d11
+        NewRec.Validate(V, 1);
         NewRec.Insert();
     end;
 }
