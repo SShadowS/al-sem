@@ -195,6 +195,12 @@ WRAPPERS = {
     "watch": ({"-n", "-q", "--interval", "--equexit"}, 0),
     # ⟨TLS-248, Fable r4⟩ were keywords, so an option hid the command (`setsid -f cargo test`).
     "setsid": (set(), 0),
+    # ⟨TLS-256 r5, real commands⟩ `perf stat|record [opts] cmd`: its command runs (and
+    # names the script, so it is no write of it).
+    "perf": ({"-e", "--event", "-x", "--field-separator", "-o", "--output", "-p", "--pid",
+              "-t", "--tid", "-r", "--repeat", "-C", "--cpu", "-G", "--cgroup", "-I",
+              "--interval-print", "-F", "--freq", "-c", "--count", "-m", "--mmap-pages",
+              "--call-graph", "-D", "--delay", "-i", "--input", "-u", "--uid"}, 0),
     "nohup": (set(), 0),  # `nohup -- cargo test` (sol r7)
     "sudo": ({"-u", "-g", "-C", "-D", "-p", "-r", "-t", "-U", "-T", "-R",
               "--user", "--group", "--close-from", "--chdir", "--prompt", "--role",
@@ -204,6 +210,10 @@ SHELLS = {"bash", "sh", "dash", "zsh"}
 PYTHONS = {"python", "python3"}
 # ⟨TLS-251⟩ Other interpreters: their arguments are read as code.
 INTERPRETERS = {"perl", "ruby", "node", "php"}
+# Words that start a command inside a program's own arguments (code_guarded's argv).
+ARGV_STARTS = set(WRAPPERS) | SHELLS | PYTHONS | INTERPRETERS | {
+    "cargo", "aldump", "alsem", "cdo-slot", "rustup", "make", "gmake", "just", "npm", "pnpm",
+    "yarn", "cargo-nextest"}
 # ⟨TLS-256⟩ Shell builtins: never looked up on PATH.
 BUILTINS = {
     "cd", "pushd", "popd", "echo", "printf", "test", "[", "true", "false", "read", "export",
@@ -258,6 +268,7 @@ def file_unknown(code, reason):
 
 
 MAX_FOLDERS = 32  # the folders one text may visit (TLS-256 review r3); more: unknown
+MAX_WALKS = 4  # walks of one text again after its sources added to it (sol r5)
 PATH_CANDIDATES = 16  # the PATH values one text may search (review r4); more: unknown
 SCOPE_SERIALS = itertools.count()
 
@@ -289,8 +300,12 @@ class Scope:
         self.known = {}  # name -> the values the text gives it
         self.unknown_vars = set()  # names a form sets to a value the guard cannot read
         self.writes = []  # (target word, text written or None: text the guard cannot read)
+        self.write_set = set()  # the same, for add_write
+        self.sourced = set()  # the files read into this text (read_sourced)
         self.mentions_path = False  # it names PATH or sources a file (bare_may_hit)
-        self._folders = None
+        self.functions = set()  # shell functions the text defines (script_places)
+        self._folders = None  # (version, folders)
+        self._fbad = None  # a folder change folders() could not read
         self._cands = None
         self._wix = None  # write_index's
 
@@ -305,9 +320,15 @@ class Scope:
         change the guard cannot read, or one of a text that runs it."""
         for sc in self.chain():
             sc.folders()
-            if sc.cd_bad:
-                return sc.cd_bad
+            if sc.cd_bad or sc._fbad:
+                return sc.cd_bad or sc._fbad
         return None
+
+    def version(self):
+        """What the folders and values depend on (folders() recomputes when it moves:
+        a sourced file adds values after a first read; sol r5)."""
+        return (len(self.targets), sum(len(v) for v in self.known.values()), len(self.known),
+                len(self.unknown_vars))
 
     def inherited(self, name):
         """The values a variable may hold when this text starts: those of the
@@ -325,42 +346,45 @@ class Scope:
     def add_target(self, d):
         if d not in self.targets:
             self.targets.append(d)
-            self._folders = None
 
     def folders(self):
         """The folder fixed point. A target with a variable is read through its
         values (r4); one the guard cannot resolve, or a literal folder that exists
         from no folder of the set (`mkdir -p n && cd n`: what is in it is not
-        known), is a folder change it cannot read."""
-        if self._folders is None:
-            self._folders = (self.start,)  # a cycle through path_values sees the start
-            targets = []
+        known), is a folder change it cannot read (`_fbad`, recomputed with the
+        folders). A value that may be empty only where it is unset (`WT` set on the
+        line) is skipped when the folder it gives does not exist (Fable r5)."""
+        key = self.version()
+        if self._folders is None or self._folders[0] != key:
+            self._folders = (key, (self.start,))  # a cycle through path_values sees the start
+            fbad, targets = None, []
             for t in self.targets:
                 t = tilde(t)
                 if unreadable(t):
                     vals, why = path_values(t, self)
                     if why:
-                        self.cd_bad = self.cd_bad or f"`cd {t}`, whose {why}"
-                    targets += [v for v, _ in vals]
+                        fbad = fbad or f"`cd {t}`: {why}"
+                    targets += vals
                 else:
-                    targets.append(t)
+                    targets.append((t, False))
             fs, k, reached = [self.start], 0, set()
             while k < len(fs):
-                for t in targets:
+                for t, _ in targets:
                     d = os.path.normpath(os.path.join(fs[k], t))
                     if os.path.isdir(d):
                         reached.add(t)
                         if d not in fs:
                             if len(fs) >= MAX_FOLDERS:
-                                self.cd_bad = self.cd_bad or f"its `cd`s reach more than {MAX_FOLDERS} folders"
+                                fbad = fbad or f"its `cd`s reach more than {MAX_FOLDERS} folders"
                                 break
                             fs.append(d)
                 k += 1
-            for t in targets:
-                if t not in reached:
-                    self.cd_bad = self.cd_bad or f"a `cd` into {t}, a folder that does not exist (yet)"
-            self._folders = tuple(fs)
-        return self._folders
+            for t, skip in targets:
+                if t not in reached and not skip:
+                    fbad = fbad or f"a `cd` into {t}, a folder that does not exist (yet)"
+            self._fbad = fbad
+            self._folders = (key, tuple(fs))
+        return self._folders[1]
 
     def path_candidates(self):
         """⟨sol r4⟩ Every PATH the text may search: the environment's, and each value
@@ -381,7 +405,7 @@ class Scope:
                 held = re.sub(r"\$\{PATH\}|\$PATH\b", "\1", v)
                 if unreadable(held):
                     got, why = path_values(held, sc)
-                    vals += [x.replace("\1", "$PATH") for x, _ in got] + ([v] if why else [])
+                    vals += [x.replace("\1", "$PATH") for x, _ in got] + ([masked(v)] if why else [])
                 else:
                     vals.append(v)
         if any(n == "PATH" for sc in self.chain() for n in sc.unknown_vars):
@@ -396,8 +420,20 @@ class Scope:
                     if n not in cands:
                         cands.append(n)
                         if len(cands) > PATH_CANDIDATES:
-                            return None
+                            # ⟨TLS-256 r5, stock venv `activate`⟩ Too many orders: each
+                            # folder alone, beside the environment's PATH. The first hit
+                            # of any order is a hit of one of them (a superset).
+                            alone = dict.fromkeys(d or "." for v in vals for d in v.split(":")
+                                                  if not re.fullmatch(r"\$\{?PATH\}?", d))
+                            return None if len(alone) > PATH_CANDIDATES else [cands[0], *alone]
         return cands
+
+
+def masked(v):
+    """A PATH value with each folder the guard cannot read as one marker (`$__X`):
+    its variants are one candidate (Fable r5: the stock venv `activate` made 17)."""
+    return ":".join(d if re.fullmatch(r"\$\{?PATH\}?", d) or not unreadable(d) else "$__X"
+                    for d in v.split(":"))
 
 
 def tilde(word):
@@ -754,6 +790,15 @@ def lex(line, dialect="bash"):
             in_word = True
             i = j + 1
             continue
+        if (dialect == "bash" and line.startswith("(", i) and in_word
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\+?=", "".join(t for t, _ in word))):
+            # ⟨TLS-256 r5, real commands⟩ An array value (`pids+=($!)`, `a=(x y)`) is
+            # part of the word, not a subshell; a `$(...)` inside it still runs.
+            j = close_paren(line, i)
+            subs.extend(substitutions(line[i + 1 : j]))
+            word.append((line[i : j + 1], True))
+            i = j + 1
+            continue
         if line.startswith("$(", i):
             j = close_paren(line, i + 1)
             subs.append(line[i + 2 : j])
@@ -958,7 +1003,11 @@ def readings(seg, known):
     anywhere in the line (`known`: name -> values), with its whole-word `$NAME` or
     `${NAME}` replaced by that value's words. An assignment may not run (`false &&
     A=x`, `(A=x)`), so a value only ever adds a refusal, never an allowance (sol r1)."""
-    out = [seg, [w for w in seg if not only_expansions(w)]]
+    # ⟨TLS-256 r5, real commands⟩ A whole `$NAME` the line gives values to is not
+    # dropped: its values are readings of their own (dropped, `python3 $P run` read
+    # `run` as the script).
+    out = [seg, [w for w in seg if not only_expansions(w) or (
+        (m :=EXPANSION.match(w)) and any(g in known for g in m.groups() if g))]]
     # Only the variables this command expands: any other value gives `seg` again
     # (TLS-256: a script file assigns hundreds, each re-reading every command).
     names = {g for w in seg if (m := EXPANSION.match(w)) for g in m.groups() if g}
@@ -1050,6 +1099,9 @@ PROCESS_START = re.compile(
 # The words a command can start with: a scan of code starts only at one of them
 # (Fable r1: starting at every word made a long heredoc of `eval(` exceed 100 s).
 STARTS = {"cargo", "aldump", "alsem", "cdo-slot", "rustup", "source"}
+# Calls that run another file's code in this process (`runpy.run_path("scripts/x")`).
+CODE_LOADS = re.compile(r"\b(?:runpy|run_path|run_module|SourceFileLoader|spec_from_file_location"
+                        r"|load_source|import_module|__import__|require|dofile|load)\b")
 PROCESS_CODE = "code in it starts a process whose command the guard cannot read"
 NAMED_IN_CODE = "code in it names a guarded command; the guard cannot tell whether it runs it"
 CODE_WINDOW = 64  # words read after a start word (a command in code is short)
@@ -1101,15 +1153,20 @@ def code_guarded(code, line, in_file=False, lang="python", path=None, argv=None)
             # ⟨sol r4⟩ It runs words the invocation passes: each tail of the file's own
             # arguments is read as a command (`retry.py /tmp/drv`; none: it runs
             # nothing); arguments the guard cannot see (piped code): unknown.
+            # ⟨Fable r5⟩ The tail from its first argument, and each tail starting at a
+            # command word the guard knows (`retry.py timeout 60 cargo build`); not
+            # every operand (`retry.py git log -- d1/run.sh` runs no d1/run.sh).
             if argv is not None:
                 for k in range(len(argv)):
-                    out += guarded_segment(list(argv[k:]), line, [PIPE])
+                    if k == 0 or os.path.basename(argv[k]) in ARGV_STARTS:
+                        out += guarded_segment(list(argv[k:]), line, [PIPE])
             else:
                 out += line_unknown("process-code", "it runs a command from its own arguments,"
                                     " which the guard cannot see", line)
         # ⟨Fable r2⟩ A call whose program, or one of whose words, the guard cannot
         # read (`[sys.argv[1], "mcp", "--workspace", WS]`).
-        opaque = opaque or kind in ("opaque", "argv") or (kind == "words" and None in value)
+        opaque = opaque or kind == "opaque" or (kind == "argv" and argv is None) or (
+            kind == "words" and None in value)
     if opaque and risky_code(code, line, lang):
         # On the command line today's rule; read_text makes a file's unknown count (Q1).
         out += line_unknown("process-code", PROCESS_CODE, line)
@@ -1118,12 +1175,15 @@ def code_guarded(code, line, in_file=False, lang="python", path=None, argv=None)
     if in_file:
         return stdin_said(out)
     starts = PROCESS_START.search(code)
+    loads = starts or CODE_LOADS.search(code)
     words = [w for w in re.split(r"[^\w./+-]+", code) if w]
     with scoped(no_files=True, seg=None, scope=Scope(CTX.scope.start)):
         for k, w in enumerate(words):
             base = os.path.basename(w)
+            # A repo script's name counts only beside a process start or a code load
+            # (TLS-256 r5, real commands: `ast.parse(open('scripts/x').read())` runs nothing).
             if base in STARTS or base in SHELLS or base in PYTHONS or base in INTERPRETERS \
-                    or base in WRAPPERS or base in repo_script_names():
+                    or base in WRAPPERS or (loads and base in repo_script_names()):
                 hs = guarded_segment(words[k : k + CODE_WINDOW], line, [PIPE])
                 if not starts:
                     hs = [h._replace(kind="unknown", code="named-in-code", reason=NAMED_IN_CODE,
@@ -1659,6 +1719,7 @@ def guarded_segment(words, line, stdin=()):
             value_flags, positional = WRAPPERS[base]
             xargs |= base == "xargs"
             i += 1
+            i += base == "perf"  # its subcommand (`stat`, `record`), then its options
             seen_list = False
             # `env -` is an option (an empty environment), sol r10
             while i < len(words) and words[i].startswith("-") and (words[i] != "-" or base == "env"):
@@ -1824,6 +1885,10 @@ def guarded_segment(words, line, stdin=()):
         return run_file(w, rest, None, line)
     if w in BUILTINS:
         return []
+    # ⟨r5⟩ `case`'s words and patterns (`case x in`, `CYGWIN*|MSYS*)`, `esac`), which
+    # the walk sees as commands: no file a bare name runs (the stock venv `activate`).
+    if w in ("case", "esac", "in", ";;") or w.endswith(")") or re.search(r"[*?\[]", w):
+        return []
     # ⟨TLS-256 D3⟩ A bare name: read only under the narrow roots, by PATH from each
     # folder of the text (review r3).
     return run_file(w, rest, None, line, bare=True) if bare_may_hit(w) else []
@@ -1935,13 +2000,27 @@ def path_hit(name, folder, path):
     return None
 
 
+@functools.lru_cache(maxsize=1024)
+def env_outside(name):
+    """Whether the environment's PATH runs a file outside the roots for a bare name."""
+    for d in os.environ.get("PATH", "").split(":"):
+        p = os.path.join(d, name)
+        if os.path.isabs(d) and os.path.isfile(p) and os.access(p, os.X_OK):
+            return not under_roots(os.path.realpath(p))
+    return False
+
+
 def bare_hits(name, sc):
     """⟨sol r4⟩ The files a bare name may run: the first hit of each PATH the text
     may search (path_candidates), from each of its folders. None: too many PATHs."""
     cands = sc.path_candidates()
     if cands is None:
         return None
-    return list(dict.fromkeys((h, f) for c in cands if not unreadable(c) for f in sc.folders()
+    # A candidate's folders the guard can read are searched (`$__X:/x:$PATH`: /x).
+    # A candidate of unreadable folders alone searches nothing (not the current folder).
+    cands = dict.fromkeys(s for c in cands
+                          if (s := ":".join(d for d in c.split(":") if not unreadable(d))) or not c)
+    return list(dict.fromkeys((h, f) for c in cands for f in sc.folders()
                               if (h := path_hit(name, f, c))))
 
 
@@ -1988,32 +2067,72 @@ def cannot_write(words):
     if b == "sed":  # only `-i` (`-i.bak`, `-ni`, `--in-place`) writes
         return not any(a.startswith("--in-place") or (a[:1] == "-" and a[1:2] != "-" and "i" in a[1:])
                        for a in rest if a[:1] == "-")
-    if b in ("awk", "gawk", "mawk"):  # `-i inplace`, or a program that redirects or runs
+    if b in ("awk", "gawk", "mawk"):
+        # `-i inplace`, or a program that prints into a file or a command, or runs
+        # one (`print > "f"`, `| "sh"`, `system(`); a comparison (`$1 > 5`) is none.
         return not any(a.startswith("-i") for a in rest) and not any(
-            re.search(r">|\bsystem\b|\|", a) for a in rest)
+            re.search(r"\b(?:print|printf)\b[^;}]*(?:>|\|)|\|\s*\"|\bsystem\s*\(", a) for a in rest)
     if b == "sort":
         return not any(a.startswith(("-o", "--output")) for a in rest)
     if b in PYTHONS:  # `python3 -m py_compile x.py` writes only __pycache__
         return rest[:2] == ["-m", "py_compile"]
-    sub = [a for a in rest if not a.startswith("-")][:1]
-    return b == "git" and bool(sub) and sub[0] in GIT_NO_WRITE
+    return b == "git" and git_sub(rest)[1] in GIT_NO_WRITE
 
 
-def written_words(words):
-    """The words a command that may write may write into: all of them, but only the
-    last operand of `mv`/`cp`/`git mv` without `-t` (its sources are read: Fable r4)."""
+# git's options before the subcommand that take the next word (sol, Fable r5).
+GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix",
+                  "--config-env", "--exec-path"}
+
+
+def git_sub(rest):
+    """(index, subcommand) of git's words after `git`: past its global options
+    (`git -C . add f`, `-c k=v`, `--git-dir=x`). (len, None) when there is none."""
+    k = 0
+    while k < len(rest) and rest[k].startswith("-"):
+        k += 2 if rest[k] in GIT_VALUE_OPTS else 1
+    return (k, rest[k]) if k < len(rest) else (k, None)
+
+
+def copies(words, sc):
+    """⟨Fable r4, r5⟩ What `cp`/`mv`/`git mv` write: [(destination file, source word)],
+    or None for any other command. The sources are read, not written; a
+    destination that is a folder (it exists as one, ends in `/`, or there are
+    several sources, or `-t DIR`) receives each source under its own name."""
     prog = program_word(words)
     if prog is None or prog not in words:
-        return words
+        return None
     k = words.index(prog)
     rest = words[k + 1 :]
-    if os.path.basename(prog) == "git" and rest[:1] == ["mv"]:
-        k, rest = k + 1, rest[1:]
-    if os.path.basename(prog) in ("mv", "cp") or words[k] == "mv":
-        ops = [a for a in rest if not a.startswith("-")]
-        if ops and not any(a.startswith(("-t", "--target")) for a in rest):
-            return [*words[:k], ops[-1]]
-    return words
+    if os.path.basename(prog) == "git":
+        j, sub = git_sub(rest)
+        if sub != "mv":
+            return None
+        rest = rest[j + 1 :]
+    elif os.path.basename(prog) not in ("mv", "cp"):
+        return None
+    target, ops, i = None, [], 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("-t", "--target-directory"):
+            target, i = (rest[i + 1] if i + 1 < len(rest) else None), i + 2
+            continue
+        if a.startswith("--target-directory="):
+            target = a.split("=", 1)[1]
+        elif a.startswith("-t") and len(a) > 2:
+            target = a[2:]
+        elif not a.startswith("-") or a == "-":
+            ops.append(a)
+        i += 1
+    if target is None:
+        if len(ops) < 2:
+            return []
+        dest, ops = ops[-1], ops[:-1]
+        folder = len(ops) > 1 or dest.endswith("/") or dest in (".", "..") or any(
+            os.path.isdir(os.path.join(f, tilde(dest))) for f in sc.folders())
+        if not folder:
+            return [(dest, ops[0])]
+        target = dest
+    return [(os.path.join(target, os.path.basename(s.rstrip("/"))), s) for s in ops]
 
 
 def record_writes(sc, e):
@@ -2023,10 +2142,22 @@ def record_writes(sc, e):
     body (Fable r1); any other write, text the guard cannot read."""
     # `BASH_ENV=f drv` names the startup file it reads, not one it writes (sol r1);
     # another variable's value may be a file the program writes.
-    words = [w for w in written_words(e.words) if not re.match(r"(?:BASH_)?ENV=", w) and w not in e.ran]
+    # A word that names a script it runs, as written or through a value (`python3 $P`:
+    # `ran` holds P's value), is no write of it.
+    words = [w for w in e.words if not re.match(r"(?:BASH_)?ENV=", w) and w not in e.ran
+             and not (e.ran and unreadable(w) and any(v in e.ran for v, _ in path_values(w, sc)[0]))]
     prog = program_word(e.words)
     # The command past keywords (`{ cat > f <<EOF`, `f() { ...`: Fable r3).
     cmd = e.words[e.words.index(prog) :] if prog in e.words else e.words
+    if prog is not None and os.path.basename(prog) in ("awk", "gawk", "mawk"):
+        # A program's `print > "f"` writes f (the guard reads no awk beyond that).
+        words += [f for a in cmd[1:] for f in re.findall(r">>?\s*\"([^\"]+)\"", a)]
+    copied = copies(e.words, sc)
+    if copied is not None:
+        # `cp`/`mv`: each destination gets its source's text (read where it is).
+        words = []
+        for dest, src in copied:
+            add_write(sc, (dest, ("copy", src), True, e.tag))
     # A redirect target is surely written (`sure`: never a command's own operand,
     # see written_on_line); a command's word only maybe.
     for u, sure in [(t, True) for t in e.targets] + ([] if cannot_write(e.words) else
@@ -2037,7 +2168,14 @@ def record_writes(sc, e):
             body = e.stdin[0] if len(e.stdin) == 1 and e.stdin[0][:1] not in ("\0", "\1") else None
             writer = cmd == ["cat"] and e.trunc == [u] == e.targets \
                 or cmd == ["tee", u] and not e.targets
-            sc.writes.append((cand, body if writer else None, sure and cand == u, e.tag))
+            add_write(sc, (cand, body if writer else None, sure and cand == u, e.tag))
+
+
+def add_write(sc, w):
+    """A write, once (a text walked again after its sources adds the same writes)."""
+    if w not in sc.write_set:
+        sc.write_set.add(w)
+        sc.writes.append(w)
 
 
 def written_on_line(p, sc):
@@ -2056,7 +2194,7 @@ def written_on_line(p, sc):
     name = os.path.basename(p)
     for owner in sc.chain():
         for paths, reals, names, body, sure, tag in write_index(owner):
-            if not sure and tag in CTX.origins:
+            if not sure and tag in CTX.origins or written_later(tag):
                 continue
             if np in paths or (rp is not None and rp in reals) or name in names:
                 if body is None:
@@ -2064,6 +2202,17 @@ def written_on_line(p, sc):
                 elif body not in bodies:
                     bodies.append(body)
     return bodies, unknown
+
+
+def copy_sources(word, owner):
+    """The absolute paths a `cp`/`mv` source word may name, from each folder of its text."""
+    word = tilde(word)
+    got, why = path_values(word, owner) if unreadable(word) else ([(word, False)], None)
+    if why:
+        return []  # a source the guard cannot name: the copy's text is unknown
+    vals = [v for v, _ in got]
+    return list(dict.fromkeys(os.path.normpath(v if os.path.isabs(v) else os.path.join(f, v))
+                              for v in vals for f in ([None] if os.path.isabs(v) else owner.folders())))
 
 
 def write_index(owner):
@@ -2081,15 +2230,18 @@ def write_index(owner):
         cand = tilde(cand)
         lits, names = [], set()
         if unreadable(cand):
-            vals, why = path_values(cand, owner)
+            left = []
+            vals, why = path_values(cand, owner, left)
             lits = [v for v, _ in vals]
             base = os.path.basename(cand.rstrip("/"))
-            # Values the guard cannot read: by a literal last part only. A script
-            # named by such a value is itself unknown (path_values), so only a
-            # literal name of a file the line writes through an unknown value is
-            # left, which no line can know in advance (`T=$(mktemp)`).
-            if why and base and not unreadable(base):
-                names.add(base)
+            # A value the guard cannot read matches by a literal last part: the
+            # word's own (`$D/run.sh`), else the value's (`out=$(pwd)/run.sh`). What
+            # is left is a write whose name is not literal anywhere (`T=$(mktemp)`).
+            if why:
+                for b in [base] if not unreadable(base) else [
+                        os.path.basename(v.rstrip("/")) for v in left]:
+                    if b and not unreadable(b):
+                        names.add(b)
         else:
             lits = [cand]
         paths = set()
@@ -2101,6 +2253,9 @@ def write_index(owner):
                 if owner.bad():
                     names.add(os.path.basename(c.rstrip("/")))
         reals = {os.path.realpath(x) for x in paths if os.path.exists(x)}
+        if isinstance(body, tuple):  # ⟨r5⟩ `cp`/`mv`: the source file's text, where it is
+            srcs = [s for s in copy_sources(body[1], owner) if os.path.isfile(s)]
+            body = ("copy", tuple(srcs)) if srcs else None
         out.append((paths, reals, names, body, sure, tag))
     owner._wix = (key, out)
     return out
@@ -2119,6 +2274,10 @@ def run_file(word, args, how, line, bare=False, optional=False):
         here = os.path.join(CTX.scope.start, word)
         real = os.path.realpath(here) if os.path.exists(here) else repo_scripts().get(os.path.basename(word))
         return header_hazards(real, args, line) if real and repo_script(real) else []
+    m = EXPANSION.fullmatch(word)
+    if m and any(g in CTX.known and not any(g in sc.unknown_vars for sc in CTX.scope.chain())
+                 for g in m.groups() if g):
+        return []  # ⟨TLS-256 r5⟩ `python3 $P`: the readings with P's values judge it
     if name_unreadable(word):  # ⟨TLS-248⟩ `bash $S`: an unknown script
         return line_unknown("unreadable-name", UNREADABLE, " ".join([word, *args]))
     if CTX.seg is not None:
@@ -2143,7 +2302,7 @@ def source_file(word, args, line):
         return run_file(word, args, ("shell", CTX.dialect), line)
     if CTX.seg is not None:
         CTX.seg.ran.add(word)
-    state = {"read": set(), "first": True}
+    state = {"first": True}
     thunk = functools.partial(read_sourced, word, tuple(args), line, CTX.scope, CTX.depth,
                               CTX.stack, CTX.dialect, state, origins())
     return [Hazard("source", "source", None, False, False, None, thunk)]
@@ -2159,27 +2318,37 @@ def read_sourced(word, args, line, sc, depth, stack, dialect, state, orig):
         state["first"] = False
         new = False
         for r, _ in places:
-            if r in state["read"]:
+            if r in sc.sourced:  # read into this text once (a walk again re-asks)
                 continue
-            state["read"].add(r)
+            sc.sourced.add(r)
             new = True
             out += run_place(r, None, word, args, ("shell", dialect), line, sc, depth)
         return out, new
 
 
-def path_values(p, sc):
+def path_values(p, sc, left=None, depth=0):
     """⟨TLS-256 review r3, rule 2⟩ The paths a script word with variables may be:
     each combination of each variable's values (every value the text gives it,
     wherever it stands, and the inherited ones: those of the texts that run it and
     the hook's environment, which is the Bash tool's). A variable unset in all of
     them may be empty there: such a path is read where it exists (a missing one
     runs nothing). Returns (paths, each (path, whether it may be skipped when
-    missing), why unknown or None)."""
+    missing), why unknown or None). ⟨review r5⟩ A value that holds variables is read
+    through them in turn (`S=/x; out=$S/run.sh`; three levels); one still unreadable
+    goes to `left` when given (write_index matches it by its literal last part).
+    `$PWD` (and `$(pwd)`) is each folder of the text; `$OLDPWD` is unknown."""
+    p = re.sub(r"\$\(pwd\)|`pwd`", "$PWD", p)
     names = sorted({g for m in VAR_REF.finditer(p) for g in m.groups() if g})
     if not names or re.search(r"\$\(|`|\$\{[^}]*[^A-Za-z0-9_}]", p):
         return [], "an expansion the guard cannot read"
     vals, why = [], None
     for n in names:
+        if n == "PWD":  # one of them is the shell's; a missing path there runs nothing
+            fs = sc.folders()
+            vals.append([(f, len(fs) > 1) for f in fs])
+            continue
+        if n == "OLDPWD":
+            return [], "$OLDPWD, which the guard does not follow"
         given, (inherited, bad) = sc.known.get(n, []), sc.inherited(n)
         vs = [(v, False) for v in dict.fromkeys(given + (inherited or []))]
         if inherited is None and not given:
@@ -2189,10 +2358,18 @@ def path_values(p, sc):
             vs.append(("", True))  # unset where the text starts: empty there
         if n in sc.unknown_vars or bad:
             why = why or f"${n}, set to a value the guard cannot read"
-        if any(unreadable(v) for v, _ in vs):
-            why = why or f"${n}, a value of which the guard cannot read"
-            vs = [x for x in vs if not unreadable(x[0])]
-        vals.append(vs)
+        nested = []
+        for v, skip in vs:
+            if not unreadable(v):
+                nested.append((v, skip))
+                continue
+            got, w = path_values(v, sc, left, depth + 1) if depth < 3 else ([], "too deep")
+            nested += [(g, skip or s) for g, s in got]
+            if w:
+                why = why or f"${n}, a value of which the guard cannot read"
+                if left is not None:
+                    left.append(v)
+        vals.append(list(dict.fromkeys(nested)))
     if math.prod(len(v) for v in vals) > VALUE_COMBOS:
         return [], f"more than {VALUE_COMBOS} combinations of its variables' values"
     out = []
@@ -2232,7 +2409,13 @@ def script_places(word, line, sc, depth, bare, optional):
         skip = optional or may_skip
         if bare:
             hits = bare_hits(q, sc)
-            if hits is None or any(unreadable(c) for c in sc.path_candidates() or []):
+            # ⟨Fable r5⟩ A PATH the guard cannot read (`source venv/bin/activate`,
+            # `PATH="$(pwd)/bin:$PATH"`) leaves a name the environment's PATH finds
+            # outside the roots (a system tool), or a function the text defines
+            # (`deactivate`), to that tool or function; any other name is unknown. The
+            # hits it can read are read either way.
+            if hits is None or any(unreadable(c) for c in sc.path_candidates() or []) \
+                    and not env_outside(q) and q not in sc.functions:
                 out += unknown("path-expansion", f"{word} is found by a PATH the guard cannot read")
             here = hits or []
         elif os.path.isabs(q):
@@ -2261,9 +2444,14 @@ def run_place(p, cwd, word, args, how, line, sc, depth):
         return file_unknown("written-earlier", f"the script {word} is written on this line,"
                             " with text the guard cannot read")
     out = []
+    into = sc if cwd is None else None
     for body in bodies:
+        if isinstance(body, tuple):  # ⟨r5⟩ a `cp`/`mv` onto it: the source's text
+            for src in body[1]:
+                out += read_file(src, tuple(args), how, line, cwd, depth + 1, into=into)
+            continue
         # ⟨Fable r1⟩ `cat > p.py <<'EOF' ... EOF; python3 p.py`: the heredoc is a text it runs.
-        out += read_text(p, body, how, line, cwd, depth + 1, args=args, into=sc if cwd is None else None)
+        out += read_text(p, body, how, line, cwd, depth + 1, args=args, into=into)
     if os.path.exists(p) or not bodies:
         out += read_file(p, tuple(args), how, line, cwd, depth + 1, into=sc if cwd is None else None)
     return out
@@ -2476,25 +2664,38 @@ def read_text(p, text, how, line, cwd, depth, ident=None, args=(), into=None):
         else:
             hs = code_guarded(text, f"{line}\n{text}", in_file=True, lang=lang, path=p, argv=args)
         if into is None:
-            hs = expand(hs)
+            hs = expand(hs, (lambda: guarded_line(text, line, dialect)) if lang == "shell" else None)
     return [h._replace(untimed=True) if h.kind == "unknown" else h for h in hs]
 
 
-def expand(hs):
+def expand(hs, rewalk=None):
     """The pending reads done: each replaced by the file's own hazards. Sourced
-    files first, to a fixed point (they change the text's scope), then the rest."""
-    hs = list(hs)
-    sources, out = [], []
+    files first, to a fixed point (they change the text's scope), then the rest.
+    ⟨sol r5⟩ When a source added to the text, `rewalk` walks the text again, so
+    every command is judged with the sourced values and folders (`source ws.env;
+    alsem analyze "$WS"`); the first walk's pending reads give way to the new ones."""
+    hs, walks, from_sources = list(hs), 0, []
     while True:
-        sources += [h for h in hs if h.kind == "source"]
-        out += [h for h in hs if h.kind != "source"]
-        hs, moved = [], False
-        for h in sources:
-            got, new = h.thunk()
-            moved |= new
-            hs += [x._replace(in_run=x.in_run or h.in_run, where=joined(h, x)) for x in got]
-        if not moved and not hs:
-            break
+        own = [h for h in hs if h.kind != "source"]
+        sources, moved = [h for h in hs if h.kind == "source"], False
+        while True:  # every source asked again until none reads a new place
+            nxt, again = [], False
+            for h in sources:
+                got, new = h.thunk()
+                again |= new
+                for x in got:
+                    x = x._replace(in_run=x.in_run or h.in_run, where=joined(h, x))
+                    (nxt if x.kind == "source" else from_sources).append(x)
+            moved |= again
+            if not again and not nxt:
+                break
+            sources += nxt
+        if moved and rewalk is not None and walks < MAX_WALKS:
+            walks += 1
+            hs = rewalk()  # the text's own commands, judged again (the sourced files stay read)
+            continue
+        break
+    out = own + from_sources
     done = []
     for h in out:
         if h.kind != "file":
@@ -2531,6 +2732,7 @@ def program_word(words):
         if base in WRAPPERS:
             value_flags, positional = WRAPPERS[base]
             i += 1
+            i += base == "perf"  # its subcommand first
             while i < len(words) and words[i].startswith("-"):
                 opt = words[i]
                 if base == "env" and (opt.startswith("-S") or opt.startswith("--split-string")):
@@ -2608,6 +2810,8 @@ def guarded_line(text, outer="", dialect=None):
     segs = list(segments(toks, dialect))
     sc = CTX.scope
     sc.mentions_path |= "PATH" in text or bool(re.search(r"(?:^|[\s;&|(){}])(?:source|\.)\s", text))
+    sc.functions.update(re.findall(r"(?m)(?:^|[;&|{(]|\bfunction)\s*([A-Za-z_][\w.:-]*)\s*\(\)", text)
+                        + re.findall(r"\bfunction\s+([A-Za-z_][\w.:-]*)", text))
     # ⟨TLS-256 review r3, rule 2⟩ Every form that gives a variable a value, wherever
     # it stands: `D=v` (`export`, `declare`, `local`, `readonly` too), `for D in a b`,
     # `${D:=v}`, `local D`/`unset D` (empty); `read D`, `printf -v D`, `mapfile D`
@@ -2619,6 +2823,9 @@ def guarded_line(text, outer="", dialect=None):
     for name, values in known.items():
         have = sc.known.setdefault(name, [])
         have += [v for v in values if v not in have]
+    # ⟨sol r5⟩ The text's whole union (a sourced file's values, after the walk that
+    # read it: expand walks the text again) for the readings and the CDO check.
+    known = {n: list(v) for n, v in sc.known.items()}
     # ⟨TLS-251⟩ The line with each value in place of its variable, for the CDO
     # check (`W=/work/src; aldump $W/cdo-baseline/Cloud`). ⟨TLS-256⟩ Only the
     # parts of the text that hold a variable change, so only they are substituted
@@ -2664,8 +2871,10 @@ def guarded_line(text, outer="", dialect=None):
         # values and writes join it, and its scripts are read from every folder.
         for inner in subs:
             out += guarded_line(inner, line, dialect)
-        for sg in segs:
-            CTX.seg = SegInfo(sg.words, sg.targets, set(), sg.stdin, sg.trunc, next(SCOPE_SERIALS))
+        ORDER[(sc.serial, text)] = text_order(segs, text)
+        for k, sg in enumerate(segs):
+            # The tag is the same when the text is walked again (expand, sol r5).
+            CTX.seg = SegInfo(sg.words, sg.targets, set(), sg.stdin, sg.trunc, (sc.serial, text, k))
             for words in readings(sg.words, known):
                 out += located(guarded_segment(words, line, sg.stdin), sg.words)
                 # ⟨TLS-251⟩ A shell (or a script run by path) started here runs the
@@ -2686,6 +2895,38 @@ def guarded_line(text, outer="", dialect=None):
     return out
 
 
+# (scope serial, text) -> each command's group in run order, or None: not in order.
+ORDER = {}
+
+
+def text_order(segs, text):
+    """⟨TLS-256 r5, real commands⟩ The run order of a text's commands: a group per
+    pipeline (its commands run at once), in text order. None when the order is not
+    certain: a loop, a function, a `trap`, or a command left running (`&`)."""
+    if re.search(r"\(\)\s*\{|\bfunction\s+\w", text) or any(
+            sg.sep == "&" or (sg.words and sg.words[0] in ("for", "while", "until", "select", "trap"))
+            or any(os.path.basename(w) in ("setsid", "nohup", "coproc", "disown") for w in sg.words)
+            for sg in segs):
+        return None
+    groups, g = [], 0
+    for k, sg in enumerate(segs):
+        groups.append(g)
+        g += sg.sep not in ("|", "|&")
+    return groups
+
+
+def written_later(tag):
+    """Whether the command with `tag` runs after every command reading now (CTX.origins)
+    of its own text, which runs in order: its write cannot reach what they run."""
+    if not isinstance(tag, tuple):
+        return False
+    order = ORDER.get(tag[:2])
+    if order is None:
+        return False
+    mine = [o for o in CTX.origins if isinstance(o, tuple) and o[:2] == tag[:2]]
+    return bool(mine) and all(order[o[2]] < order[tag[2]] for o in mine)
+
+
 def collect_vars(words, known, sc):
     """The values one command gives variables (rule 2; see guarded_line)."""
     if not words:
@@ -2703,13 +2944,28 @@ def collect_vars(words, known, sc):
         for w in words[1:]:
             if ASSIGNMENT.match(w):
                 assign(w)
-            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w):
-                known.setdefault(w, []).append("")  # `local D`, `unset D`: empty
+            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) and head not in ("export", "readonly"):
+                known.setdefault(w, []).append("")  # `local D`, `unset D`: empty (`export D` keeps it)
         return
     for w in words:
         if ASSIGNMENT.match(w):
             assign(w)
         else:
+            break
+    # ⟨sol r5⟩ `env [opts] PATH=x VAR=y cmd`: its assignments are values too.
+    for i, w in enumerate(words):
+        if os.path.basename(w) == "env":
+            j = i + 1
+            while j < len(words):
+                if words[j] in ("-u", "--unset", "-C", "--chdir"):
+                    j += 2
+                elif words[j].startswith("-"):
+                    j += 1
+                elif ASSIGNMENT.match(words[j]):
+                    assign(words[j])
+                    j += 1
+                else:
+                    break
             break
     prog = program_word(words)
     if head in ("for", "select") and len(words) > 1:
@@ -2817,7 +3073,7 @@ def decide(data, limit, start):
             return 0
         try:
             stall("read")
-            hazards = expand(hazards)
+            hazards = expand(hazards, lambda: guarded_line(line))
         except Exception as e:
             hazards = unread(hazards, "internal", f"the guard failed reading a script ({e!r})")
     except Deadline:
@@ -3076,7 +3332,9 @@ def supervise():
         verdict += chunk
     if verdict == b"2":
         return 2  # the worker said why (and is ending: not waited for)
-    status = reaped(pid, max(end, time.monotonic() + 1))
+    # The pipe closed: the worker is ending. A 1 s grace for its status (sol r5), never
+    # what is left of the wait.
+    status = reaped(pid, time.monotonic() + 1)
     if verdict == b"0" and status is not None and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0:
         return 0
     how = ("gave no exit status in time" if status is None else

@@ -1595,7 +1595,10 @@ fn cdo_slot_guard_refuses_other_sessions_while_held() {
         "printf test | xargs --max-procs 1 cargo",
         "ruby -e 'require \"open3\"; Open3.capture3(\"cargo\",\"test\")'",
         "python3 -c 'print(\"cargo test\")'",
-        "python3 -c 'print(open(\"scripts/cdo-gate\").read())'",
+        // TLS-256 r5: a repo script named in code counts beside a load or a
+        // process start; only reading its text (`ast.parse(open(..).read())`)
+        // runs nothing and passes.
+        "python3 -c 'import runpy; runpy.run_path(\"scripts/cdo-speed\")'",
         "A=/work; false && A=/tmp; B=/tmp; B=src; alsem analyze $A/$B/cdo-baseline/Cloud",
         // Review r2 (sol): an fd-numbered redirect is not stdin; an option value
         // holding `e`; a shell started through a variable; more value
@@ -2168,6 +2171,35 @@ fn script_fixtures(t: &std::path::Path) {
          sh(args)\nsh([\"cargo\", \"test\"] + sys.argv[1:])\n",
         false,
     );
+    // Review r5: a venv's activate (a PATH the guard cannot read); a sourced file
+    // that names the workspace.
+    // Its two lines that matter: a value the guard cannot read, then PATH from it;
+    // and the stock file's `case` (its patterns are no commands).
+    write(
+        "venv/bin/activate",
+        &format!(
+            "VIRTUAL_ENV=$(realpath {td}/venv)\ncase \"$(uname)\" in\n    Linux*)\n        export X=1\n        ;;\nesac\n\
+             PATH=\"$VIRTUAL_ENV/\"bin\":$PATH\"\nexport PATH\n"
+        ),
+        false,
+    );
+    // The stock python 3.14 activate's PATH part (cygpath, no tool here, made
+    // realpath): its PATH values give more than 16 orders, and it calls its own
+    // `deactivate` function.
+    write(
+        "venv2/bin/activate",
+        &format!(
+            "deactivate () {{\n    if [ -n \"${{_OLD_VIRTUAL_PATH:-}}\" ] ; then\n        \
+             PATH=\"${{_OLD_VIRTUAL_PATH:-}}\"\n        export PATH\n        unset _OLD_VIRTUAL_PATH\n    fi\n    \
+             hash -r 2> /dev/null\n    unset VIRTUAL_ENV\n    if [ ! \"${{1:-}}\" = \"nondestructive\" ] ; then\n        \
+             unset -f deactivate\n    fi\n}}\ndeactivate nondestructive\n\
+             case \"$(uname)\" in\n    CYGWIN*|MSYS*|MINGW*)\n        VIRTUAL_ENV=$(realpath {td}/venv2)\n        \
+             export VIRTUAL_ENV\n        ;;\n    *)\n        export VIRTUAL_ENV={td}/venv2\n        ;;\nesac\n\
+             _OLD_VIRTUAL_PATH=\"$PATH\"\nPATH=\"$VIRTUAL_ENV/\"bin\":$PATH\"\nexport PATH\nhash -r 2> /dev/null\n"
+        ),
+        false,
+    );
+    write("ws.env", "WS=/work/src/cdo-baseline/Cloud\n", false);
     write(
         "pipe.pl",
         "open(my $fh, \"cargo test 2>&1 |\") or die;\n",
@@ -2527,6 +2559,84 @@ fn cdo_slot_guard_reads_scripts() {
         ("awk 1 run.sh; bash run.sh", Nothing),
         ("python3 -m py_compile say.py && python3 say.py", Nothing),
         ("sed -i s/echo/cargo/ run.sh; bash run.sh", Unknown),
+        // Review r5. A PATH the guard cannot read leaves a system tool to the
+        // environment's PATH (Fable P1-1); a name only it could find stays unknown.
+        ("source venv/bin/activate && python3 -c 'print(1)'", Nothing),
+        (
+            "source venv2/bin/activate && python3 -c 'print(1)'",
+            Nothing,
+        ),
+        ("source venv2/bin/activate && pdrv", Build),
+        ("export PATH=\"$(pwd)/bin:$PATH\"; git status", Nothing),
+        ("PATH=\"$(npm bin):$PATH\" git status", Nothing),
+        ("PATH=$X:$PATH; pdrv", Build), // a command-line unknown: refused as a build is
+        ("export PATH=\"$(pwd)/psafe:$PATH\"; pdrv", Nothing),
+        // `export PATH` keeps PATH (an empty one would search the current folder).
+        ("export PATH; x", Nothing),
+        // Folders the guard cannot read count once (else 4 values make over 16 PATHs).
+        (
+            "PATH=\"$(npm bin):$PATH\"; PATH=\"$(pwd -P)/b:$PATH\"; PATH=\"$(dirname /x/y)/bin:$PATH\"; PATH=\"$(npm root)/x:$PATH\"; git status",
+            Nothing,
+        ),
+        // A sourced file's values reach every command and folder of the text
+        // that sources it (sol P1-2).
+        ("source ./ws.env; alsem analyze \"$WS\"", Cdo),
+        ("D=safe; source setd.sh; cd \"$D\"; bash run.sh", Build),
+        // `env VAR=...` gives a value (sol P1-3).
+        ("env PATH=@T@/fx/pbuild:$PATH pdrv", Build),
+        // `cp`/`mv` write the source's text into the destination file, a
+        // folder's included (P1-4).
+        ("cp build.sh d1/; bash d1/build.sh", Build),
+        ("cp build.sh new2.sh; bash new2.sh", Build),
+        ("cp run.sh new3.sh && bash new3.sh", Nothing),
+        ("mv build.sh d1/ && bash d1/build.sh", Build),
+        // git's options before the subcommand (P1-5).
+        ("bash run.sh && git -C . add run.sh", Nothing),
+        ("git -c color.ui=never add run.sh && bash run.sh", Nothing),
+        // A value through another variable (Fable P2-1): a write elsewhere is not
+        // this script; one the guard cannot follow matches by its last part.
+        (
+            "S=@T@/fx/safe; out=$S/run.sh; echo cargo build > \"$out\"; bash run.sh",
+            Nothing,
+        ),
+        (
+            "out=$(echo .)/run.sh; echo cargo build > \"$out\"; bash run.sh",
+            Unknown,
+        ),
+        (
+            "S=@T@/fx; out=$S/run.sh; echo cargo build > \"$out\"; bash run.sh",
+            Unknown,
+        ),
+        (
+            "S=@T@/fx; out=$S/new9.sh; cat > \"$out\" <<'EOF'\necho hi\nEOF\nbash @T@/fx/new9.sh",
+            Nothing,
+        ),
+        // $PWD is each folder of the line (Fable P2-2).
+        ("cd d2 && bash $PWD/w.sh", Build),
+        // A line-set variable's empty reading is no folder change (Fable P2-3).
+        ("WT=@T@/fx; cd $WT/d2 && bash run.sh", Build),
+        // Code's own arguments: from the first, and at a command word (Fable P3).
+        ("python3 retry.py git log -- d1/run.sh", Nothing),
+        ("python3 retry.py --tries 3 cargo build", Build),
+        // An awk comparison writes nothing; a print into a file does (P2).
+        ("awk '$1 > 5' run.sh; bash run.sh", Nothing),
+        ("awk '{print > \"run.sh\"}' x; bash run.sh", Unknown),
+        // Review r5, from the lane's real commands: a `$P` the line gives a value
+        // is no word to drop (`run` is not the script); a word naming the script
+        // through a value is no write of it; perf runs its command; a write after
+        // a run, in a text that runs in order, does not reach it (with `&` it may);
+        // an array value is no subshell; a repo script named in code that starts no
+        // process runs nothing.
+        ("P=@T@/fx/say.py; python3 $P run", Nothing),
+        ("P=@T@/fx/say.py; python3 $P a; python3 $P b", Nothing),
+        ("perf stat -x, cargo build", Build),
+        ("bash run.sh; python3 say.py run.sh", Nothing),
+        ("bash run.sh & python3 say.py run.sh", Unknown),
+        ("p+=($!); echo x", Nothing),
+        (
+            "python3 -c \"import ast; ast.parse(open('scripts/cdo-speed').read())\"",
+            Nothing,
+        ),
     ];
     let cmds: Vec<&str> = rows.iter().map(|r| r.0).collect();
     let check = |state: &str, who: &str, refused: &dyn Fn(Does) -> bool| {
@@ -2609,6 +2719,67 @@ fn cdo_slot_guard_reads_scripts() {
     assert_eq!(s.guard_at("B", "bash nul.sh", &t).0, Some(2));
     let logged = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(logged.contains("reason=missing"), "{logged}");
+    timing.kill().unwrap();
+    timing.wait().unwrap();
+    assert!(s.wait_free());
+}
+
+/// ⟨TLS-256 review r5⟩ Real commands the tools lane ran (`real_commands.jsonl`: 110,
+/// curated from 5,528; repo-relative paths, run from the repository root), each
+/// with its verdict per state: false refusals are the guard's daily risk (the
+/// venv regression of r4 showed it). Free and the session's own untimed hold
+/// refuse nothing; another session's untimed hold refuses CDO and unknown; a
+/// timing refuses build, CDO and unknown.
+#[test]
+fn cdo_slot_guard_real_commands() {
+    let rows: Vec<(String, String)> = include_str!("real_commands.jsonl")
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            (
+                v["cmd"].as_str().unwrap().to_string(),
+                v["does"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(rows.len() >= 100, "{}", rows.len());
+    let s = Slot::new();
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cmds: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    let check = |state: &str, who: &str, refused: &dyn Fn(&str) -> bool| {
+        let answers = guard_many_at(&s, who, &cmds, repo);
+        let wrong: Vec<String> = rows
+            .iter()
+            .zip(answers)
+            .filter(|((_, does), (code, _))| *code != Some(if refused(does) { 2 } else { 0 }))
+            .map(|((c, does), (code, text))| format!("{c} ({does}): {code:?} {text}"))
+            .collect();
+        assert!(wrong.is_empty(), "{state}, {who}:\n{}", wrong.join("\n"));
+    };
+    check("free", "B", &|_| false);
+    let (code, text) = s.run("A", &["acquire", "orchestrator", "landing x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    check("its own untimed hold", "A", &|_| false);
+    check("another's untimed hold", "B", &|d| {
+        d == "Cdo" || d == "Unknown"
+    });
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    let mut timing = sleeper();
+    let tpid = timing.id().to_string();
+    let (code, text) = s.run(
+        "A",
+        &[
+            "acquire",
+            "orchestrator",
+            "speed",
+            "--bind",
+            &tpid,
+            "--timed",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    check("timed", "B", &|d| d != "Nothing");
     timing.kill().unwrap();
     timing.wait().unwrap();
     assert!(s.wait_free());
