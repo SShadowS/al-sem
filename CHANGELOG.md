@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
+
+- The stub `perf` that `tests/tooling/gate_scripts.rs` writes for cdo-speed waited for a SIGINT in a
+  sleep loop. When cdo-speed was killed (a stopped `ci-steps task`), no SIGINT came: on 2026-12-08 one
+  ran 2h18m, reparented to init, and held a worktree. Now a watcher thread in the stub ends it once its
+  parent is gone. It covers every place the stub waits: the loop after the `ack`, the
+  `STUB_PERF_NOACK` loop, and the open of a control FIFO nobody writes. A `STUB_PERF_NOSTOP` stub
+  still ignores SIGINT while its parent lives.
+- The fake engine children in `speed_close_does_not_wait_on_a_zombie` slept up to an hour once
+  their server was gone; a killed test left them that long. They now also end when the test process
+  that adopted them is gone.
+- The other stubs these tests write end by themselves: the fake `alsem` server ends at its stdin's
+  end (its parent's pipe), and the other stand-ins are short shell scripts or bounded sleeps.
+- New test `gate_scripts::stub_perf_ends_with_its_parent`: kills the stub's parent in each of those
+  waits and requires the stub gone within 5 s. It leaves no stub behind, pass or fail.
+
 ### Fixed (TLS-270: the CDO slot guard no longer misses a folder a nested `cd` reaches)
 
 - `scripts/claude-hooks/cdo-slot-guard` kept a relative `cd` target when it led to an existing folder

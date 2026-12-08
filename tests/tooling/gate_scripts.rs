@@ -4757,10 +4757,20 @@ if os.path.exists(me):
 /// perf's event setup does. STUB_PERF_NONE: every attach
 /// reads `<not counted>` on both. STUB_PERF_VANISH: it deletes itself after the
 /// probe, so starting it for a call fails. STUB_PERF_NOACK: it never answers
-/// `ack`.
+/// `ack`. TLS-266: it ends once its parent (cdo-speed) is gone, wherever it
+/// waits (`stub_perf_ends_with_its_parent`).
 const SPEED_PERF_STUB: &str = r#"#!/usr/bin/env python3
-import json, os, signal, sys, time
+import json, os, signal, sys, threading, time
 a = sys.argv[1:]
+# TLS-266: a watcher thread ends this stub once its parent is gone (reparented):
+# a killed cdo-speed sends no SIGINT, and the stub waited for ever in its sleep
+# loops or its FIFO open. A thread covers every wait, STUB_PERF_NOSTOP's too.
+parent = os.getppid()
+def orphan_watch():
+    while os.getppid() == parent:
+        time.sleep(0.1)
+    os._exit(0)
+threading.Thread(target=orphan_watch, daemon=True).start()
 def total(pids, kind="instr"):
     s = 0
     for p in pids:
@@ -6034,6 +6044,112 @@ fn stub_perf(dir: &std::path::Path) -> String {
     perf.to_str().unwrap().to_string()
 }
 
+/// ⟨TLS-266⟩ The stub perf ends within 5 s once its parent is killed (no
+/// SIGINT comes then), in each place it waits: its last loop after the `ack`,
+/// the STUB_PERF_NOACK loop, the open of a control FIFO nobody writes, and
+/// under STUB_PERF_NOSTOP, which first must still ignore a SIGINT while its
+/// parent lives. The parent is a Python process that starts the stub and
+/// waits on its stdin; the driver kills it with SIGKILL. A `finally` kills
+/// every stub and parent left, pass or fail, and the driver runs `owned`, so
+/// a killed test leaves none either.
+///
+/// Proof (2026-12-08): see /work/.al-sem/tools-notes/tls266/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn stub_perf_ends_with_its_parent() {
+    let bin = tempfile::tempdir().unwrap();
+    let perf = stub_perf(bin.path());
+    let py = r#"
+import os, signal, subprocess, sys, tempfile, time
+perf = sys.argv[1]
+PARENT = ("import subprocess, sys\np = subprocess.Popen(sys.argv[1:])\n"
+          "print(p.pid, flush=True)\nsys.stdin.read()\n")
+def running(pid):
+    # Alive and still the stub (not a zombie, not a reused pid).
+    try:
+        state = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
+        argv = open(f"/proc/{pid}/cmdline").read()
+    except (OSError, IndexError):
+        return False
+    return state not in ("Z", "X") and perf in argv
+procs, stubs, failed = [], [], []
+def stuck(*_):
+    raise TimeoutError("the driver waited 120 s (a FIFO open or read)")
+signal.signal(signal.SIGALRM, stuck)
+signal.alarm(120)
+def case(name, env, ctl_writer, nostop=False):
+    d = tempfile.mkdtemp()
+    ctl, ack, out = (os.path.join(d, f) for f in ("ctl", "ack", "out"))
+    os.mkfifo(ctl)
+    os.mkfifo(ack)
+    parent = subprocess.Popen(
+        [sys.executable, "-c", PARENT, perf, "stat", "-x,", "-D", "-1", "--control",
+         f"fifo:{ctl},{ack}", "-p", str(os.getpid()), "-o", out],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        env={**os.environ, "STUB_DIR": d, **env})
+    procs.append(parent)
+    stub = int(parent.stdout.readline())
+    stubs.append(stub)
+    if ctl_writer:
+        with open(ctl, "w") as c:
+            c.write("enable\n")
+        if not env.get("STUB_PERF_NOACK"):
+            with open(ack) as k:
+                assert k.read() == "ack\n", name
+    time.sleep(0.3)
+    if nostop:
+        os.kill(stub, signal.SIGINT)
+        time.sleep(0.5)
+        if not running(stub):
+            failed.append(f"{name}: a SIGINT ended the stub while its parent lived")
+            return
+    if not running(stub):
+        failed.append(f"{name}: the stub ended before its parent was killed")
+        return
+    parent.kill()
+    parent.wait()
+    end = time.monotonic() + 5
+    while running(stub) and time.monotonic() < end:
+        time.sleep(0.05)
+    if running(stub):
+        failed.append(f"{name}: the stub still runs 5 s after its parent was killed")
+try:
+    case("after the ack", {}, True)
+    case("NOSTOP", {"STUB_PERF_NOSTOP": "1"}, True, nostop=True)
+    case("NOACK", {"STUB_PERF_NOACK": "1"}, True)
+    case("FIFO open", {}, False)
+finally:
+    for p in procs:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    for s in stubs:
+        if running(s):
+            os.kill(s, signal.SIGKILL)
+    signal.alarm(0)
+end = time.monotonic() + 5
+while any(running(s) for s in stubs) and time.monotonic() < end:
+    time.sleep(0.05)
+left = [s for s in stubs if running(s)]
+print(f"stubs left: {len(left)}")
+sys.exit("\n".join(failed) if failed else 0)
+"#;
+    let out = crate::cdo_slot::owned(&mut crate::clean_env::command("python3"))
+        .arg("-c")
+        .arg(py)
+        .arg(&perf)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("spawn python3");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("stubs left: 0"), "{text}");
+}
+
 /// The verdict line (PASS, FAIL or HOST UNSTABLE) of a cdo-speed run.
 #[cfg(target_os = "linux")]
 fn speed_verdict(text: &str) -> String {
@@ -6264,7 +6380,11 @@ WAIT = ("import ctypes, os, sys, threading, time\n"
         "    def after(s):\n"
         "        while os.getppid() == ppid:\n"
         "            time.sleep(0.01)\n"
-        "        time.sleep(s)\n"
+        # TLS-266: then s seconds, but no longer than this test lives (the
+        # subreaper that adopted it): a killed test left these for an hour.
+        "        adopter, end = os.getppid(), time.monotonic() + s\n"
+        "        while os.getppid() == adopter and time.monotonic() < end:\n"
+        "            time.sleep(0.05)\n"
         "        os._exit(0)\n")
 CASES = {
     # TLS-150: the child ends at once, a zombie of the server before close()
