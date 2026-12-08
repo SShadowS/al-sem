@@ -621,7 +621,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are corrected.
 - **Release note:** on code with such a procedure, d2, d7, d12, d54 and d55 can now report on its event (as on the
   fixture), d45 counts the writers behind it, `events fanout`/`chains` list it as an event with its subscribers, and `events chains` can report a
-  cycle. No finding moves on the pinned CDO workspace (`cdo-before-after` 45f8ab048 -> ENG-494: `--scope primary`
+  cycle. No finding moves on the pinned CDO workspace (`cdo-before-after` 93520318d -> a02d2e5bc: `--scope primary`
   2138 -> 2138, `--scope all` 31216 -> 31216, no fingerprint added or removed, call graph unchanged): neither CDO
   nor DO holds a procedure that is both an event and a subscriber, in source or in its packages' symbols.
 - Tests, each with a discrimination proof (break, watch it fail, revert, watch it pass):
