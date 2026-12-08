@@ -2626,6 +2626,14 @@ fn cdo_slot_guard_reads_scripts() {
         ),
         // `${N:-w}` is N's values or w (TLS-262): a write through it is read.
         ("echo cargo build > ${OUT:-run.sh}; bash run.sh", Unknown),
+        (
+            "OUT=run.sh; echo cargo build > ${OUT:-zz.sh}; bash run.sh",
+            Unknown,
+        ),
+        // Only a write gains that reading: a script or folder through it stays
+        // unknown, as on master (Fable r2: `let` sets S=2, an empty D is `cd`).
+        ("S=1; let S=2; bash d${S:-1}/w.sh", Build),
+        ("D=; cd ${D-d1} && bash run.sh", Unknown),
         // Up: a sourced file's values and `cd`s join the text that sources it,
         // at any depth (Fable P2-4).
         ("D=d1; source setd.sh; bash $D/w.sh", Build),
