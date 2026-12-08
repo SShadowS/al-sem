@@ -728,6 +728,58 @@ Reviews (Fable r1 and r2, `/work/.al-sem/tools-notes/tls270/fable-code-r{1,2}.md
 - Added rows: `cd /abs/ga/gb && cd .. && bash only.sh` (a `..` read from a folder a
   `cd` reached) and a relative `cwd=` in code.
 
+## TLS-274 (2026-12-08): every read that depends on the folders asks whether they are known
+
+The root cause (card item 7): `bad()` (the folders are not known) was asked by one
+reader only, a relative script. Three others read from the known folders and never
+asked: a bare name found by a relative PATH folder (`bare_hits`), a module that `-c`/
+`-m` code imports from its folder, and a script path made from `$PWD`. So `PATH=bin:
+$PATH; cd "$(pwd)/n1" && tool`, `cd "$(pwd)/n1" && python3 -c 'import mod'` and
+`mkdir -p n1/n1 && cd n1 && cd n1 && bash $PWD/../x.sh` built under a timing.
+
+The rule, in one place (`script_places`): when the folders are not known, each of these
+reads adds a file unknown (`cd`; it counts under another session's untimed hold too:
+the script may be a CDO run). The reads from the known folders are still done, so a
+build or CDO run found there is still named. In detail:
+- R1. A bare name: when a PATH the text may search has a relative folder (an empty one
+  included). An absolute PATH folder finds the same file from every folder; what that
+  file does from an unknown folder is its own text's business (its scope's `bad()`
+  is the parent's, so its own relative reads ask).
+- R2. A python module: only for code with no file (`-c`, `-m`, stdin), which finds
+  modules in its folder. A file's modules are found beside the file (`optional=True`,
+  as before; reading them from the folders too stays, as on master).
+- R3. A script word that reads the shell's folder (`$PWD`, `${PWD...}`, `$OLDPWD`,
+  `$(pwd)`): when the folders are not known (a), when the guard cannot read the word
+  (b: `${PWD#x}`, `$OLDPWD`; before, a line unknown that an untimed hold let through),
+  or when the text sets PWD itself (c: `PWD=n1; bash $PWD/c2.sh` runs n1/c2.sh).
+  `$PWD`'s values are still every folder of the set (Fable's TLS-270 r2 fix: keep the
+  values, add the reason), so `declare -x PWD; bash $PWD/cdo.sh` still finds the CDO run.
+
+The folder set itself (`Scope.folders`):
+- R4. A `$PWD` in a `cd` target is each folder of the set (a marker, replaced per
+  folder), not the start folder alone: `cd "$PWD/m1" && cd "$PWD/m1"` reaches m1/m1, and
+  `D=$PWD; cd "$D/n1"` is checked from every folder as a relative `n1` is (TLS-270).
+- R5. On a text that sets PWD, a target through `$PWD` is also unknown.
+- R6. `{ local PWD=x`, `echo PWD=x`: any PWD assignment in a command marks PWD set
+  (collect_vars read only a leading `local`/`declare`).
+- R7. A target with `..` is also taken physically (`realpath`): `cd -P`, `set -P`,
+  `env -C` and code's `chdir` resolve `lk/..` to the parent of the folder `lk` links to.
+- R8. `env -iC d` (joined short options), `sudo -D d`/`--chdir=d`: their folder.
+- R9. `env -S "-C d cmd"`: the value is walked after `env`, so its options are env's.
+- R10-R12, code: a word-list call (`run(["env", "-C", d, ...])`) has its folder noted
+  as a shell line's; `os.fchdir` and Popen's 10th positional argument (cwd) are unknown.
+
+Each new piece only adds: hazards (R1-R3, R5), folders (R4, R7-R10, all through
+`add_target` or the fixed point) or `cd_bad` (R11, R12). R4 keeps master's value (the
+start folder is the marker replaced by `fs[0]`). Measured against master in-process, in
+four states (another session's timed and untimed hold, the session's own timed and
+untimed hold): see the CHANGELOG entry for the counts. Discrimination proofs, one per
+rule: `/work/.al-sem/tools-notes/tls274/proofs.md`.
+
+Still open: `nsenter --wd=`, `unshare --wd=`, `systemd-run --working-directory=` and
+`find -execdir` (the guard does not read these wrappers' commands at all: TLS-258), and
+`getattr(os, "ch" + "dir")`.
+
 ## Tests (each with a discrimination proof)
 
 Matrix rows per state; a scratch script that builds (bash, `./x` with and without `#!`,

@@ -270,6 +270,9 @@ def file_unknown(code, reason):
 MAX_FOLDERS = 32  # the folders one text may visit (TLS-256 review r3); more: unknown
 MAX_WALKS = 4  # walks of one text again after its sources added to it (sol r5)
 PATH_CANDIDATES = 16  # the PATH values one text may search (review r4); more: unknown
+PWD_MARK = "\x01PWD\x01"  # ⟨TLS-274⟩ a `$PWD` in a folder target: each folder (Scope.folders)
+# ⟨TLS-274⟩ A word that reads the shell's folder: `$PWD`, `${PWD...}`, `$OLDPWD`, `$(pwd)`.
+PWD_REF = re.compile(r"\$\{?#?(?:OLD)?PWD\b|\$\(\s*pwd\s*\)|`\s*pwd\s*`")
 SCOPE_SERIALS = itertools.count()
 
 
@@ -354,10 +357,15 @@ class Scope:
         `mkdir -p d1/d1 && cd d1 && cd d1`: what is in it is not known; the set
         has no order, so `cd d1` may run from d1), is a folder change it cannot
         read (`_fbad`, recomputed with the folders). A value that may be empty only where it is unset (`WT` set on the
-        line) is skipped when the folder it gives does not exist (Fable r5)."""
+        line) is skipped when the folder it gives does not exist (Fable r5).
+        ⟨TLS-274⟩ A `$PWD` in a target (`cd "$PWD/m1"`, `D=$(pwd); cd "$D/n1"`) is
+        each folder of the set (PWD_MARK, replaced per folder), not the start
+        folder alone; on a text that sets PWD itself it is also unknown. A target
+        with `..` is also taken physically (`cd -P`, `set -P`, `env -C`, code's
+        `chdir`: `lk/..` is the parent of the folder `lk` links to)."""
         key = self.version()
         if self._folders is None or self._folders[0] != key:
-            self._folders = (key, (self.start,))  # a cycle through path_values sees the start
+            self._folders = (key, (PWD_MARK,))  # path_values reads `$PWD` as the marker
             fbad, targets = None, []
             for t in self.targets:
                 t = tilde(t)
@@ -365,24 +373,29 @@ class Scope:
                     vals, why = path_values(t, self)
                     if why:
                         fbad = fbad or f"`cd {t}`: {why}"
+                    if pwd_set(self) and any(PWD_MARK in v for v, _ in vals):
+                        fbad = fbad or f"`cd {t}`: a $PWD the text sets itself"
                     targets += vals
                 else:
                     targets.append((t, False))
             fs, k = [self.start], 0
             while k < len(fs):
                 for t, skip in targets:
-                    d = os.path.normpath(os.path.join(fs[k], t))
-                    if os.path.isdir(d):
-                        if d not in fs:
+                    j = os.path.join(fs[k], t.replace(PWD_MARK, fs[k]))
+                    for d in dict.fromkeys([os.path.normpath(j)]
+                                           + ([os.path.realpath(j)] if ".." in t else [])):
+                        if d not in fs and os.path.isdir(d):
                             if len(fs) >= MAX_FOLDERS:
                                 fbad = fbad or f"its `cd`s reach more than {MAX_FOLDERS} folders"
                                 break
                             fs.append(d)
-                    elif not skip:
+                    d = os.path.normpath(j)
+                    if not os.path.isdir(d) and not skip:
                         # ⟨TLS-270⟩ From EVERY folder of the set, not just one: the line
                         # may create d (`mkdir -p d1/d1 && cd d1 && cd d1`), and what is
                         # in it, or beside it, is not known.
-                        fbad = fbad or f"a `cd` into {t} from {fs[k]}, a folder that does not exist (yet)"
+                        fbad = fbad or (f"a `cd` into {t.replace(PWD_MARK, '$PWD')} from {fs[k]},"
+                                        " a folder that does not exist (yet)")
                 k += 1
             self._fbad = fbad
             self._folders = (key, tuple(fs))
@@ -1296,7 +1309,8 @@ def python_imports(code, path, line, extra=()):
                 p = os.path.join(here, f)
                 if os.path.isfile(p) and os.path.abspath(p) != os.path.abspath(path):
                     out += run_file(p, [], ("python", None), line)
-            out += run_file(f, [], ("python", None), line, optional=True)
+            # ⟨TLS-274⟩ `-c`/`-m` code (no file) finds it in its folder: "cwd".
+            out += run_file(f, [], ("python", None), line, optional=True if here else "cwd")
     return out
 
 
@@ -1488,8 +1502,9 @@ def process_calls(code, lang, path):
         for m in re.finditer(r"(?<![\w.$@])(" + "|".join(map(re.escape, funcs)) + r")\s*\(", masked):
             mod, _, fn = funcs[m.group(1)].rpartition(".")
             found[m.end() - 1] = (mod, fn)
-    for m in re.finditer(r"(?<![\w$])(?:[\w.]+\s*\.\s*)?chdir\b\s*(\()?", masked):
+    for m in re.finditer(r"(?<![\w$])(?:[\w.]+\s*\.\s*)?f?chdir\b\s*(\()?", masked):
         # ⟨review r3, rule 5⟩ os.chdir / process.chdir / Dir.chdir / perl's chdir.
+        # ⟨TLS-274⟩ os.fchdir: a file descriptor, never a literal (unknown).
         arg = split_args(code, m.end() - 1)[0][:1] if m.group(1) else \
             [x.group(0) for x in [STRING.match(code, m.end())] if x]
         v = literal(arg[0], code, path) if arg else None
@@ -1527,6 +1542,9 @@ def process_calls(code, lang, path):
         # The program by keyword (`subprocess.run(args=[...])`, sol r3).
         kw = [re.sub(r"^args\s*=\s*", "", a) for a in args if re.match(r"args\s*=(?!=)", a)]
         args = [a for a in args if not re.match(r"\*|\w+\s*=(?!=)|\{", a)] or kw  # keywords, options
+        if lang == "python" and fn == "Popen" and len(args) > 9:
+            # ⟨TLS-274⟩ Popen's 10th positional argument is its cwd.
+            sc.cd_bad = sc.cd_bad or "a Popen's positional cwd, which the guard does not read"
         if lang == "python" and fn.startswith("spawn") and last != "pty":
             args = args[1:]  # os.spawn*(mode, path, ...)
         if not args:
@@ -1565,6 +1583,8 @@ def process_calls(code, lang, path):
         if not words or words[0] is None:
             calls.append(("opaque", None))
             continue
+        # ⟨TLS-274⟩ `run(["env", "-C", d, ...])`: its folder, as a shell line's.
+        note_folder([w if w is not None else "$__X" for w in words], {}, sc)
         calls.append(("words", [repo_alias(w, sc.start) if w is not None else None for w in words]))
     if lang in ("perl", "ruby", "php"):
         # Found in `masked` (not inside a string), read from `code` at the same place.
@@ -1735,7 +1755,8 @@ def guarded_segment(words, line, stdin=()):
                         value, rest = words[i].split("=", 1)[1], words[i + 1 :]
                     else:
                         value, rest = " ".join(words[i + 1 : i + 2]), words[i + 2 :]
-                    return guarded_line(" ".join([value, *rest]), line)
+                    # ⟨TLS-274⟩ After `env`: the value may hold env's options (`-C d`).
+                    return guarded_line(" ".join(["env", value, *rest]), line)
                 if flag.startswith("--"):
                     i += flag in value_flags and "=" not in words[i]
                 else:
@@ -1749,7 +1770,7 @@ def guarded_segment(words, line, stdin=()):
                             value = words[i][k + 2 :]
                             rest = words[i + 1 :] if value else words[i + 2 :]
                             value = value or " ".join(words[i + 1 : i + 2])
-                            return guarded_line(" ".join([value, *rest]), line)
+                            return guarded_line(" ".join(["env", value, *rest]), line)
                         if "-" + ch in value_flags:
                             i += not words[i][k + 2 :]
                             break
@@ -2267,7 +2288,8 @@ def run_file(word, args, how, line, bare=False, optional=False):
     """⟨TLS-256 D3⟩ A script file the command runs, by the word naming it. `how`:
     ("shell", dialect) or (language, None) when a shell or interpreter runs it, None
     when it runs by path (its `#!` decides). `bare`: a name found by PATH;
-    `optional`: read only where it exists (a python module). A pending `file`
+    `optional`: read only where it exists (a python module; "cwd": one found in the
+    folder, unknown when the folders are, TLS-274). A pending `file`
     hazard, read when its text's walk is done (the owner of the text expands it)."""
     if os.path.basename(word) == "cdo-slot":
         return slot_run(list(args), ())
@@ -2336,6 +2358,12 @@ def read_sourced(word, args, line, sc, depth, stack, dialect, state, orig):
 
 
 DEFAULT_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^$`}\\\"']*)\}")
+
+
+def pwd_set(sc):
+    """⟨TLS-274⟩ Whether a text of the chain gives PWD a value of its own (`PWD=/x`,
+    `declare PWD`, `read PWD`): its `$PWD` may then not be the shell's folder."""
+    return any("PWD" in s.known or "PWD" in s.unknown_vars for s in sc.chain())
 
 
 def path_values(p, sc, left=None, depth=0):
@@ -2428,10 +2456,22 @@ def script_places(word, line, sc, depth, bare, optional):
     def unknown(code, why):
         return line_unknown(code, why, line) if depth == 0 else file_unknown(code, why)
 
+    # ⟨TLS-274⟩ One rule for every read that depends on the text's folders: when they
+    # are not known (bad), or `$PWD` is not the shell's folder, the read is a file
+    # unknown (it counts under an untimed hold too: the script may be a CDO run). The
+    # reads from the known folders are still done.
+    fb = sc.bad()
+
+    def folder_unknown(why):
+        return file_unknown("cd", f"{why}: the folder the script {word} is read from is not known")
+
     if unreadable(p):
         paths, why = path_values(p, sc)
         if why:
             out += unknown("path-expansion", f"the path of the script {word} holds {why}")
+        if PWD_REF.search(p) and (fb or why or pwd_set(sc)):
+            # `cd n1 && cd n1 && bash $PWD/../x.sh`, `PWD=n1; bash $PWD/c2.sh`, `$OLDPWD/x`
+            out += folder_unknown(fb or why or "a $PWD the text sets itself")
     else:
         paths = [(p, False)]
     for q, may_skip in paths:
@@ -2440,6 +2480,11 @@ def script_places(word, line, sc, depth, bare, optional):
         skip = optional or may_skip
         if bare:
             hits = bare_hits(q, sc)
+            # A relative PATH folder is searched from each folder (`PATH=bin:$PATH; cd
+            # "$(pwd)/n1" && tool`): unknown when they are.
+            if fb and any(not os.path.isabs(d) for c in sc.path_candidates() or []
+                          for d in c.split(":") if not unreadable(d)):
+                out += folder_unknown(fb)
             # ⟨Fable r5⟩ A PATH the guard cannot read (`source venv/bin/activate`,
             # `PATH="$(pwd)/bin:$PATH"`) leaves a name the environment's PATH finds
             # outside the roots (a system tool), or a function the text defines
@@ -2452,9 +2497,11 @@ def script_places(word, line, sc, depth, bare, optional):
         elif os.path.isabs(q):
             here = [(q, f) for f in sc.folders()]
         else:
-            if sc.bad() and not optional:  # a module from elsewhere is TLS-258's
-                out += file_unknown("cd", f"{sc.bad()}: the folder the script {word} is read"
-                                    " from is not known")
+            # A module of a python file is found beside the file, not in its folder
+            # (optional True); one of `-c`/`-m`/stdin code in its folder ("cwd").
+            # A module from elsewhere is TLS-258's.
+            if fb and optional is not True:
+                out += folder_unknown(fb)
             # A folder where the script does not exist runs nothing there, so it
             # adds nothing while another holds the script.
             here = [(os.path.join(f, q), f) for f in sc.folders()]
@@ -2808,6 +2855,37 @@ def note_folder(words, known, sc):
                 else:
                     sc.add_target(d)
             j += 2 if o in ("-C", "--chdir", "-u", "--unset") else 1
+    # ⟨TLS-274⟩ What the loop above misses, added to it: joined short options (`env -iC
+    # d`, `sudo -nD d`) and `sudo -D`/`--chdir`. (`env -S "-C d cmd"`: guarded_segment
+    # walks its value as `env -C d cmd`.)
+    for k, w in enumerate(words):
+        base = os.path.basename(w)
+        if base not in ("env", "sudo"):
+            continue
+        flags = WRAPPERS[base][0]
+        short, cd = {o[1] for o in flags if len(o) == 2}, "C" if base == "env" else "D"
+        j = k + 1
+        while j < len(words) and words[j].startswith("-") and words[j] != "--":
+            o, step, d = words[j], 1, None
+            nxt = words[j + 1] if j + 1 < len(words) else None
+            if o.startswith("--"):
+                name, eq, v = o.partition("=")
+                if not eq and name in flags:
+                    v, step = nxt, 2
+                if name == "--chdir":
+                    d = v
+            else:
+                for i, ch in enumerate(o[1:], 1):
+                    if ch in short:
+                        v, step = (o[i + 1 :], 1) if o[i + 1 :] else (nxt, 2)
+                        d = v if ch == cd else None
+                        break
+            if d is not None:
+                if unreadable(d) or re.search(r"[~*?\[]", d):
+                    sc.cd_bad = sc.cd_bad or f"`{base} {o}`, a folder the guard cannot read"
+                else:
+                    sc.add_target(d)
+            j += step
     prog = program_word(words)
     if prog not in ("cd", "pushd", "popd"):
         return
@@ -2978,6 +3056,11 @@ def collect_vars(words, known, sc):
     if not words:
         return
     head = words[0]
+    # ⟨TLS-274⟩ A PWD set anywhere in the command (`{ local PWD=x`, `echo PWD=x` too):
+    # pwd_set then holds (path_values reads `$PWD` as the folders before unknown_vars).
+    if any(re.match(r"PWD\+?=", w) for w in words) or "PWD" in words and any(
+            w in ("export", "declare", "local", "readonly", "typeset", "unset") for w in words):
+        sc.unknown_vars.add("PWD")
 
     def assign(w):
         name, value = w.split("=", 1)
