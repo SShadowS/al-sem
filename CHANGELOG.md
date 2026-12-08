@@ -56,7 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `-c`/`-m`/stdin code's imports, standard modules too (`cd "$D" && python3 -c 'import json'`: the
   folder may hold a `json.py`); a `$PWD` or `$(pwd)` script path (`cd "$X" && bash $PWD/c2.sh`); a
   bare name when PATH has a relative folder or one made from `$PWD` (`cd "$X" && PATH=bin:$PATH
-  ls`); a `$PWD` path on a line that declares or empties PWD (`f() { local PWD; bash $PWD/x.sh; }`).
+  ls`); a `$PWD` path on a line that names PWD after a declaring word (`f() { local PWD; bash
+  $PWD/x.sh; }`, and `export PWD` or `readonly PWD` too, which keep its value: a cost only, carded as
+  a relaxation).
 
 ### Fixed (TLS-270: the CDO slot guard no longer misses a folder a nested `cd` reaches)
 

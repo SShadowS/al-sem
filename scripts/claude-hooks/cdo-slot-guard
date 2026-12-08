@@ -3081,10 +3081,11 @@ def collect_vars(words, known, sc):
         return
     head = words[0]
     # ⟨TLS-274⟩ A PWD set anywhere in the command (`{ local PWD=x`, `echo PWD=x` too),
-    # or emptied (`{ local PWD`, `unset PWD`; `export PWD` keeps it, as below): pwd_set
-    # then holds (path_values reads `$PWD` as the folders before unknown_vars).
+    # or named by a declaring word (`{ local PWD`, `unset PWD`; `export PWD` and `readonly
+    # PWD` too, which keep its value: a cost, carded): pwd_set then holds (path_values
+    # reads `$PWD` as the folders before unknown_vars).
     if any(re.match(r"PWD\+?=", w) for w in words) or "PWD" in words and any(
-            w in ("declare", "local", "typeset", "unset") for w in words):
+            w in ("export", "declare", "local", "readonly", "typeset", "unset") for w in words):
         sc.unknown_vars.add("PWD")
 
     def assign(w):

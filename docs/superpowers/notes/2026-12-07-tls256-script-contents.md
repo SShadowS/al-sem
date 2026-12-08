@@ -766,9 +766,11 @@ The folder set itself (`Scope.folders`):
   `D=$PWD; cd "$D/n1"` is checked from every folder as a relative `n1` is (TLS-270).
 - R5. On a text that sets PWD, a target through `$PWD` is also unknown.
 - R6. `{ local PWD=x`, `echo PWD=x`: any PWD assignment in a command marks PWD set
-  (collect_vars read only a leading `local`/`declare`); so does a PWD emptied behind a
-  keyword (`{ local PWD`, `unset PWD`; review r1 N3: `export PWD` and `readonly PWD`
-  keep the value, so they mark nothing).
+  (collect_vars read only a leading `local`/`declare`); so does PWD named by a
+  declaring word behind a keyword (`{ local PWD`, `unset PWD`, pinned by a row). The
+  clause marks `export PWD` and `readonly PWD` too, which keep the value: a cost only,
+  carded as a relaxation (review r2: dropping them let CDO runs through an indirect PWD
+  set pass, TLS-276 item 7).
 - R7. A target with `..` is also taken physically (`realpath`): `cd -P`, `set -P`,
   `env -C` and code's `chdir` resolve `lk/..` to the parent of the folder `lk` links to.
 - R8. `env -iC d` (joined short options), `sudo -D d`/`--chdir=d`: their folder.
