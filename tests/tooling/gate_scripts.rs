@@ -1090,7 +1090,9 @@ fn speed_warm_reads_the_gates_own_cache_entry() {
 /// nothing is cached here, so the warm builds).
 ///
 /// Proof (2026-12-08, with Edit): `warm_entry` skipped (`if False and ...`)
-/// -> red (cargo started under the timing); restored -> passed.
+/// -> red (cargo started under the timing); restored -> passed. The refusal's
+/// `return False` as `return True` -> red (the refused warm built); restored
+/// -> passed.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_warm_waits_for_a_timing_before_its_build() {
@@ -1163,6 +1165,33 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
         .output()
         .unwrap();
     assert!(take.status.success(), "{take:?}");
+    // Fable r2 N3: a check that refuses (here `enter --wait` past its 1 s
+    // deadline, exit 6) is no admission: nothing is built.
+    let refused = crate::clean_env::command("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .args(["--warm", &head])
+        .envs(slot_env)
+        .env("CDO_SLOT_ENTRY_WAIT_S", "1")
+        .env("ALSEM_SPEED_CACHE", cache.path())
+        .env("TREE_SITTER_AL_PATH", grammar.path())
+        .env("CARGO_HOME", stub.path())
+        .env("PATH", &path)
+        .env("HOME", stub.path())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(refused.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains(
+            "warm: not built: the CDO timing check refused it (scripts/cdo-slot enter, exit 6)"
+        ),
+        "{text}"
+    );
+    assert!(!builds.exists(), "a refused warm built: {text}");
     let out_path = stub.path().join("out");
     let out = std::fs::File::create(&out_path).unwrap();
     let mut warm = crate::clean_env::command("python3")

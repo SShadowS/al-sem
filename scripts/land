@@ -100,9 +100,10 @@
 #             release-failed`); the hold then ends with land, as before.
 #   timing-wait  with --push, before merge-and-push: while another owner
 #             holds the slot timed, land waits (said every 60 s, naming the
-#             timing; at most LAND_SLOT_TIMEOUT_S when set, then it stops). A
-#             `cdo-slot probe` that keeps failing for LAND_GH_ERR_S stops it
-#             too: never a blind push. merge-and-push's own builds check for a
+#             timing; at most LAND_SLOT_TIMEOUT_S of awake time when set, then
+#             it stops). A `cdo-slot probe` that keeps failing (or prints no
+#             `held=.. own=.. timed=..` first line) for LAND_GH_ERR_S of awake
+#             time stops it too: never a blind push. merge-and-push's own builds check for a
 #             timing themselves (its task gate, and `cdo-speed --warm`, which
 #             is a build entry since TLS-267).
 #   then the recheck, a gate-passed record `gh-ci ...` for the landed tree
@@ -1168,7 +1169,7 @@ if ((gh_ci)); then
                         # The keeper may still end later; the cleanup's release
                         # (this land's token only) then ends nothing of anyone else's.
                         echo "slot release-failed $(date -u +%FT%TZ)" >>"$run/verdict"
-                        echo "land: could not release the CDO slot (see $run/slot-release.log): held until land ends"
+                        echo "land: could not release the CDO slot (see $run/slot-release.log): it may still be held; if so, until land ends"
                     fi
                     local_state=done
                 fi
@@ -1316,35 +1317,44 @@ fi
 # speed-check warm-up are build entries); this courtesy wait keeps the push
 # itself out of the timing too. It never takes the slot again. A probe that
 # fails is no "not timed": retried, and after LAND_GH_ERR_S of failures the
-# landing stops (never a blind push).
+# landing stops (never a blind push). Both limits count awake time
+# (scripts/awake-clock), as the loop above: a host suspend does not stop a
+# landing that passed. Only the probe's first line decides (its later lines
+# carry a holder's own reason text).
 if ((gh_ci)); then
     start=$SECONDS
     mark timing-wait start
-    said=-60 probe_err_since=""
+    said=-60000000 probe_err_since=""
+    awake_start
     while :; do
-        if ! probe=$(bash "$slot" probe 2>&1 7>&- 8>&- 9>&-); then
-            [[ -n "$probe_err_since" ]] || probe_err_since=$SECONDS
-            if ((SECONDS - probe_err_since >= gh_err_s)); then
+        awake_read
+        [[ -z "$awake_msg" ]] || echo "land: timing-wait: $awake_msg"
+        # A probe that fails, or whose first line is not its machine line, is
+        # an error.
+        if ! probe=$(bash "$slot" probe 2>"$run/probe.err" 7>&- 8>&- 9>&-) \
+            || ! [[ "$(head -n 1 <<<"$probe")" =~ ^held=[01]\ own=[01]\ timed=[01]$ ]]; then
+            [[ -n "$probe_err_since" ]] || probe_err_since=$awake_us
+            if ((awake_us - probe_err_since >= gh_err_s * 1000000)); then
                 verdict timing-wait 1 "$start"
-                fail push "cdo-slot probe failed for $((SECONDS - probe_err_since)) s, so a CDO timing cannot be ruled out: $(tail -n 1 <<<"$probe")"
+                fail push "cdo-slot probe failed for $(((awake_us - probe_err_since) / 1000000)) s of awake time, so a CDO timing cannot be ruled out: $(tail -n 1 "$run/probe.err")"
             fi
-            sleep 2
+            awake_nap 2000000
             continue
         fi
         probe_err_since=""
-        grep -q 'timed=1' <<<"$probe" || break
-        if ((SECONDS - said >= 60)); then
-            echo "land: the CDO slot is timed by another owner; merge-and-push waits for the timing to end ($((SECONDS - start)) s so far):"
+        [[ "$(head -n 1 <<<"$probe")" == *" timed=1" ]] || break
+        if ((awake_us - said >= 60000000)); then
+            echo "land: the CDO slot is timed by another owner; merge-and-push waits for the timing to end ($((awake_us / 1000000)) s so far):"
             grep '^timed by' <<<"$probe" | sed 's/^/land:   /' || true
-            said=$SECONDS
+            said=$awake_us
         fi
-        if [[ -n "${LAND_SLOT_TIMEOUT_S:-}" ]] && ((SECONDS - start >= LAND_SLOT_TIMEOUT_S)); then
+        if [[ -n "${LAND_SLOT_TIMEOUT_S:-}" ]] && ((awake_us >= LAND_SLOT_TIMEOUT_S * 1000000)); then
             verdict timing-wait 1 "$start"
-            fail push "the CDO slot stayed timed for $LAND_SLOT_TIMEOUT_S s (LAND_SLOT_TIMEOUT_S)"
+            fail push "the CDO slot stayed timed for $LAND_SLOT_TIMEOUT_S s of awake time (LAND_SLOT_TIMEOUT_S)"
         fi
-        sleep 2
+        awake_nap 2000000
     done
-    ((said < 0)) || echo "land: the timing ended after $((SECONDS - start)) s"
+    ((said < 0)) || echo "land: the timing ended after $((awake_us / 1000000)) s of awake time"
     verdict timing-wait 0 "$start"
 fi
 
