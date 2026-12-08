@@ -139,6 +139,11 @@ fn build_indexes_keeps_every_publisher_of_a_shared_event_id() {
         .map(|(p, _)| p.as_str())
         .collect();
     assert_eq!(publishers, ["PInt", "PText"]);
+    // The shared id's subscriber is listed once, whichever arm it binds in a build.
+    assert_eq!(
+        ix.subscribers_by_event.get("E1"),
+        Some(&vec!["s1".to_string()])
+    );
 }
 
 #[test]
