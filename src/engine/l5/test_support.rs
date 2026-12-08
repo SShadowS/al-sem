@@ -507,6 +507,7 @@ pub fn empty_artifacts(
         summarize_diagnostics: Vec::new(),
         reverse_effect_index: None,
         cross_extension_subscribers: std::collections::BTreeMap::new(),
+        unknown_reach: std::sync::OnceLock::new(),
     }
 }
 

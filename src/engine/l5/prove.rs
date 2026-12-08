@@ -5231,6 +5231,7 @@ pub(crate) struct RootHeader {
 /// The root's header off the model (the routine row with that stable id).
 pub(crate) fn root_header(
     model: &crate::program::model::workspace::Model,
+    names: &crate::engine::l5::routine_rollup::RoutineNames<'_>,
     stable_id: &str,
 ) -> RootHeader {
     let row = model
@@ -5239,7 +5240,6 @@ pub(crate) fn root_header(
         .iter()
         .find(|r| r.stable_routine_id == stable_id);
     let object = row.and_then(|r| model.workspace.objects.iter().find(|o| o.id == r.object_id));
-    let names = crate::engine::l5::routine_rollup::RoutineNames::new(model, &[]);
     let object_display =
         object.map_or_else(String::new, |o| format!("{} {}", o.object_type, o.name));
     let routine_display = row.map_or_else(|| stable_id.to_string(), |r| r.name.clone());
@@ -5292,12 +5292,13 @@ pub(crate) fn callers_answer(
     // ENG-382: unknown code may commit what callers have pending (design §4.1).
     let unknown =
         (q == crate::engine::l5::callers_context::CallersQuestion::PendingWrites).then(|| {
-            crate::engine::l5::pending_writes::UnknownCode::of_model(
+            crate::engine::l5::pending_writes::UnknownCode::kept(
                 cx.view().rel().unknown_facts(),
                 model,
-                &det.reverse_call_graph,
+                det,
             )
         });
+    let names = crate::engine::l5::routine_rollup::RoutineNames::new(model, &[]);
     let ccx = CallersCx {
         model,
         g,
@@ -5307,8 +5308,9 @@ pub(crate) fn callers_answer(
         assume_no_dependents: job.assume_no_dependents,
         cancel: None,
         unknown: unknown.as_ref(),
+        names: &names,
     };
-    Ok((answer(q, &nodes, &ccx), root_header(model, root)))
+    Ok((answer(q, &nodes, &ccx), root_header(model, &names, root)))
 }
 
 /// prove's document, human text and summary for a callers' context answer.

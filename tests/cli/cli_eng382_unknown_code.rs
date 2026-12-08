@@ -792,7 +792,7 @@ codeunit 54901 "H Use"
 /// Review H: unknown code deep in dependency code (W -> D1 -> D2, D2's call not loaded) makes
 /// W's call to D1 a may-clear, though the combined graph holds workspace callers only.
 /// Since the rebase on ENG-464 the dependency half's calls come from the relation's
-/// `UnknownFacts` (`UnknownCode::of_model`), not from a model-edge loop of its own.
+/// `UnknownFacts` (`UnknownCode::kept`), not from a model-edge loop of its own.
 #[test]
 fn k_dependency_unknown_code_behind_a_dependency_call_is_a_may_clear() {
     let dir = tempfile::tempdir().unwrap();

@@ -1151,6 +1151,10 @@ pub struct DetectorArtifacts {
     /// d43, d44 AND d45 each run; built once here (same sharing pattern as
     /// `event_flow_indexes`).
     pub cross_extension_subscribers: std::collections::BTreeMap<String, Vec<String>>,
+    /// ENG-382: the routines that may reach unknown code, filled on the first pending-writes
+    /// read (`UnknownCode::kept`) and kept with this run: a refreshed revision builds a new
+    /// `DetectorArtifacts`, so the reach never outlives the model it was built over.
+    pub(crate) unknown_reach: std::sync::OnceLock<HashSet<String>>,
 }
 
 impl DetectorArtifacts {
@@ -2292,6 +2296,7 @@ pub(crate) fn harvest_detector_artifacts(
         summarize_diagnostics,
         reverse_effect_index,
         cross_extension_subscribers,
+        unknown_reach: std::sync::OnceLock::new(),
     };
     if crate::engine::census::enabled() {
         crate::census_hook::mark("census.context");

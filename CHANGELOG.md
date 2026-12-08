@@ -496,6 +496,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another job on the same workspace no longer panics ("rel cell not filled", "det cell not filled"). Both
   read the execution relation's unknown-code facts and the detector run, and now declare them, so the
   batch driver keeps them for the later job. The `explain` case after `prove` also panicked on master.
+- The set of routines that may reach unknown code, read by `prove` callers-have-pending-writes and
+  `explain --callers-context`, is built once per detector run and kept with it, instead of once per job.
+  A refreshed resident revision builds a new detector run, so the set never outlives an edit. In the same
+  questions, a callee's per-table write operations are read once per answer instead of once per witness,
+  and the routine names are built once per job instead of twice. Answers do not change.
 
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 

@@ -297,9 +297,12 @@ pub struct CallersCx<'a> {
     pub inputs: Option<&'a crate::program::inputs::WorkspaceInputs>,
     pub assume_no_dependents: bool,
     pub cancel: Option<&'a dyn Fn() -> bool>,
-    /// ENG-382: the model's unknown code ([`UnknownCode::of_model`]), read by the pending
+    /// ENG-382: the model's unknown code ([`UnknownCode::kept`]), read by the pending
     /// writes question (unknown code may commit); `None` reads none.
     pub(crate) unknown: Option<&'a UnknownCode<'a>>,
+    /// The model's routine names with no app label (`RoutineNames::new(model, &[])`), built
+    /// once by the caller and shared by every answer it asks.
+    pub names: &'a crate::engine::l5::routine_rollup::RoutineNames<'a>,
 }
 
 /// The ext bit: a write is pending on this path (pending writes).
@@ -323,12 +326,18 @@ struct Index<'a> {
     fwd_off: Vec<u32>,
     fwd_sites: Vec<u32>,
     /// The one routine display (output validation V3, §2.1, §2.2).
-    names: crate::engine::l5::routine_rollup::RoutineNames<'a>,
+    names: &'a crate::engine::l5::routine_rollup::RoutineNames<'a>,
     model: &'a Model,
     /// The model's resolved calls by caller row id, built on first use
     /// (r3 H4: a pending write's own site deeper in a callee's cone).
     calls_from: std::cell::OnceCell<HashMap<&'a str, Vec<&'a str>>>,
+    /// Per routine id, its cone's physical write ops by table
+    /// ([`ConeDerivedStore::physical_table_write_ops_of`]), built on first read for this
+    /// answer: every witness asks it again for the same callees.
+    write_ops: std::cell::RefCell<HashMap<String, std::rc::Rc<WriteOps>>>,
 }
+
+type WriteOps = std::collections::BTreeMap<String, Vec<&'static str>>;
 
 /// How many routines [`Index::deep_write_site`] visits at most.
 const DEEP_SITE_VISITS: usize = 20_000;
@@ -351,6 +360,18 @@ fn own_write_site(r: &ModelRoutine, table: &str, op: &str) -> Option<(String, u3
 }
 
 impl<'a> Index<'a> {
+    /// `id`'s cone's physical write ops by table, from this answer's memo.
+    fn write_ops(&self, cone_derived: &ConeDerivedStore, id: &str) -> std::rc::Rc<WriteOps> {
+        if let Some(m) = self.write_ops.borrow().get(id) {
+            return m.clone();
+        }
+        let m = std::rc::Rc::new(cone_derived.physical_table_write_ops_of(id));
+        self.write_ops
+            .borrow_mut()
+            .insert(id.to_string(), m.clone());
+        m
+    }
+
     /// r3 H4 (c06): where a callee's cone performs `op` on `table`: the
     /// nearest routine (breadth first over the resolved calls, `callee`
     /// itself first) whose own physical record operation it is, and that
@@ -405,8 +426,7 @@ impl<'a> Index<'a> {
         // model row, an object or a hub, is passed through).
         let g = cx.g;
         let cone_writes = |r: &ModelRoutine| {
-            cx.cone_derived
-                .physical_table_write_ops_of(&r.id)
+            self.write_ops(cx.cone_derived, &r.id)
                 .get(table)
                 .is_some_and(|ops| ops.iter().any(|o| o.eq_fold_identifier(op)))
         };
@@ -443,7 +463,11 @@ impl<'a> Index<'a> {
         }
         None
     }
-    fn new(model: &'a Model, g: &SitedGraph) -> Index<'a> {
+    fn new(
+        model: &'a Model,
+        g: &SitedGraph,
+        names: &'a crate::engine::l5::routine_rollup::RoutineNames<'a>,
+    ) -> Index<'a> {
         let mut by_stable: HashMap<&str, Vec<&ModelRoutine>> = HashMap::new();
         let mut by_id: HashMap<&str, &ModelRoutine> = HashMap::new();
         let mut seen: HashSet<&str> = HashSet::new();
@@ -487,9 +511,10 @@ impl<'a> Index<'a> {
             rows: Default::default(),
             fwd_off: count,
             fwd_sites,
-            names: crate::engine::l5::routine_rollup::RoutineNames::new(model, &[]),
+            names,
             model,
             calls_from: std::cell::OnceCell::new(),
+            write_ops: Default::default(),
         }
     }
 
@@ -593,7 +618,7 @@ fn pending_call_words(
 ) -> (String, String) {
     let display = ix.table(table);
     let name = display.strip_prefix("Table ").unwrap_or(&display);
-    let ops = cx.cone_derived.physical_table_write_ops_of(callee);
+    let ops = ix.write_ops(cx.cone_derived, callee);
     let op = ops
         .get(table)
         .and_then(|v| v.first())
@@ -2270,7 +2295,7 @@ impl Visitor<'_, '_> {
 /// `#if` arms).
 pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> CallersAnswer {
     let g = cx.g;
-    let ix = Index::new(cx.model, g);
+    let ix = Index::new(cx.model, g, cx.names);
     let unresolved_bg = unresolved_background_starts(cx.model);
     let config = config_entries(g, cx.model);
     let opts = WalkOptions {

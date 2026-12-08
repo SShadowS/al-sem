@@ -440,10 +440,15 @@ impl Job for ExplainJob<'_> {
                 Some(g) if !resolved.roots.is_empty() => {
                     let det = cx.view().det();
                     // ENG-382: once for every card (the pending writes question reads it).
-                    let unknown = crate::engine::l5::pending_writes::UnknownCode::of_model(
+                    let unknown = crate::engine::l5::pending_writes::UnknownCode::kept(
                         cx.view().rel().unknown_facts(),
                         cx.view().model(),
-                        &det.reverse_call_graph,
+                        det,
+                    );
+                    // Once for every card, too (no app label: the answers' own displays).
+                    let bare_names = crate::engine::l5::routine_rollup::RoutineNames::new(
+                        cx.view().model(),
+                        &[],
                     );
                     let ccx = crate::engine::l5::callers_context::CallersCx {
                         model: cx.view().model(),
@@ -454,6 +459,7 @@ impl Job for ExplainJob<'_> {
                         assume_no_dependents: false,
                         cancel: None,
                         unknown: Some(&unknown),
+                        names: &bare_names,
                     };
                     // §6.1: the section's follow-ups name each card's selector.
                     let apps = cx.view().target().dependencies().apps;

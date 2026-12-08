@@ -105,7 +105,31 @@ where
 /// and the routines that may reach one ([`reach_back`]).
 pub(crate) struct UnknownCode<'a> {
     pub sites: &'a HashSet<String>,
-    pub reach: HashSet<&'a str>,
+    pub reach: Reach<'a>,
+}
+
+/// The routines that may reach unknown code: built for one walk ([`UnknownCode::build`]), or
+/// the detector run's kept copy ([`UnknownCode::kept`]).
+#[derive(Debug)]
+pub(crate) enum Reach<'a> {
+    Built(HashSet<&'a str>),
+    Kept(&'a HashSet<String>),
+}
+
+impl Reach<'_> {
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        match self {
+            Reach::Built(s) => s.contains(id),
+            Reach::Kept(s) => s.contains(id),
+        }
+    }
+
+    pub(crate) fn iter(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        match self {
+            Reach::Built(s) => Box::new(s.iter().copied()),
+            Reach::Kept(s) => Box::new(s.iter().map(String::as_str)),
+        }
+    }
 }
 
 impl<'a> UnknownCode<'a> {
@@ -195,7 +219,7 @@ impl<'a> UnknownCode<'a> {
         (
             UnknownCode {
                 sites: &facts.sites,
-                reach,
+                reach: Reach::Built(reach),
             },
             work,
         )
@@ -205,24 +229,33 @@ impl<'a> UnknownCode<'a> {
     /// callers' pending writes read it as the transaction spans do). `facts` are the
     /// relation's ([`crate::engine::l4::exec_relation::ExecRelation::unknown_facts`], ENG-464):
     /// both halves of a cross-app split, so the dependency half's own calls are followed and
-    /// its sites are not read as edge-less.
-    pub(crate) fn of_model(
+    /// its sites are not read as edge-less. The reach is built on first read and kept with the
+    /// detector run (`det.unknown_reach`): `facts`, `model` and `det` are one view's, so the
+    /// copy lives exactly as long as they do (a refreshed revision builds a new `det`).
+    pub(crate) fn kept(
         facts: &'a UnknownFacts,
         model: &'a crate::program::model::workspace::Model,
-        reverse: &'a ReverseCallGraph,
+        det: &'a crate::engine::l5::detector_context::DetectorArtifacts,
     ) -> Self {
-        let routines: HashMap<&str, &ModelRoutine> = model
-            .workspace
-            .routines
-            .iter()
-            .map(|r| (r.id.as_str(), r))
-            .collect();
-        Self::build(
-            facts,
-            &forward_sites(reverse),
-            &model.workspace.routines,
-            &routines,
-        )
+        let reach = det.unknown_reach.get_or_init(|| {
+            let routines: HashMap<&str, &ModelRoutine> = model
+                .workspace
+                .routines
+                .iter()
+                .map(|r| (r.id.as_str(), r))
+                .collect();
+            let built = Self::build(
+                facts,
+                &forward_sites(&det.reverse_call_graph),
+                &model.workspace.routines,
+                &routines,
+            );
+            built.reach.iter().map(str::to_string).collect()
+        });
+        UnknownCode {
+            sites: &facts.sites,
+            reach: Reach::Kept(reach),
+        }
     }
 }
 
@@ -2107,7 +2140,7 @@ mod tests {
             .or_default()
             .push((Some("helper/cs0"), "get"));
         let u = UnknownCode::build(&facts, &fwd, &rows, &by_id);
-        let reach: BTreeSet<&str> = u.reach.iter().copied().collect();
+        let reach: BTreeSet<&str> = u.reach.iter().collect();
         assert_eq!(reach, BTreeSet::from(["helper", "root"]));
     }
 
