@@ -839,19 +839,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps `CORE_SUMMARIES`, for `fixpoint-capped`.
 - d2's own copies of the solver set (`sub_summary_uncertainties`) and the now-unused helpers in d1, d2, d46
   and d48 are removed.
-- Measured on CDO with the ENG-287 probe (3e23994cf; probe, re-measure on the final head). Finding count /
-  level moves (`likely` to `possible`) / `cappedBy` changed:
+- Measured on the pinned CDO baseline (master 14a94db41 -> e878c83e8, `analyze --detector` naming the six,
+  both scopes). Finding count / level moves (`likely` to `possible`) / `cappedBy` changed:
 
   | Detector | primary | all |
   |---|---|---|
-  | d1 | 1148 / 167 / 761 | 3122 / 417 / 1319 |
+  | d1 | 1148 / 167 / 176 | 3122 / 417 / 716 |
   | d3 | 339 / 113 / 113 | 2181 / 457 / 457 |
-  | d35 | 52 / 0 / 38 (level fixed at `possible`) | 240 / 0 / 123 |
+  | d35 | 52 / 0 / 37 (level fixed at `possible`) | 240 / 0 / 125 |
   | d46 | 1 / 1 / 1 | 1 / 1 / 1 |
-  | d48 | 94 / 10 / 91 | 94 / 10 / 91 |
+  | d48 | 94 / 10 / 16 | 94 / 10 / 16 |
 
-  d2 had no findings in this run. No level went up. The probe had no label map, so its `cappedBy` counts
-  are not final; this change keeps the `opaque-callee` labels the probe dropped.
+  No finding lost a `cappedBy` label, and no level went up (0 ups at both scopes; the closed-dispatch case
+  that may raise one did not occur). Finding ids, counts, fingerprints and everything outside `confidence`
+  are unchanged. The same check on a second real workspace gave the same result (0 labels lost, 0 ups).
+  d2 fires on neither workspace; its cover is the `ws-d2-uncertain` fixture, whose level and `cappedBy`
+  stay.
 - Tests: `confidence::tests::eng287_*`:
   - the label map, one case per reason;
   - d1 caps from a hole in a callee off the reported path;
