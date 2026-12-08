@@ -487,6 +487,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (ENG-382: an undecided call site is unknown code)
 
+- A call site whose binding the resolver cannot decide (a platform method or a user routine of the same
+  name, e.g. inside `with`) is now modelled once, where sites and edges are produced: its edge is one
+  `Unknown(BindingUndecided)` route and its code is unknown code. Every reader inherits that, so no reader
+  can take the site as a firm route, witness, frame or write. ENG-266 instead kept the site's platform
+  reading and marked the whole routine, and six review rounds found readers that read past the mark.
+  The routine mark and the per-reader checks it needed are removed. Unknown code may commit what a caller
+  has pending, so a write before it is an open candidate, never an established witness: those answers
+  move to `unknown`, each naming its cause (the `after-unknown-code` witness tier). A mark is judged only
+  on the part of the route a question covers.
 - The `binding-undecided` note (a finding's `cappedBy` and the run's coverage diagnostic, in `analyze` and
   `policy check`) now reads the undecided sites of both halves of a cross-app model. Before, it read
   `Model::calls`, which holds only the workspace callers' edges cross-app, so a finding whose path ran
@@ -501,6 +510,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A refreshed resident revision builds a new detector run, so the set never outlives an edit. In the same
   questions, a callee's per-table write operations are read once per answer instead of once per witness,
   and the routine names are built once per job instead of twice. Answers do not change.
+- Measured on the pinned CDO baseline (master 449ebcbd0 -> 54b8368f8). `analyze`: 2138 -> 2138 findings
+  at `--scope primary` and 31216 -> 31216 at `--scope all`, 0 fingerprints added or removed, no detector
+  moved; call-graph unknown 0 -> 0. A prove census of 832 questions (380 routines, 190 sampled uniformly
+  and 190 near a commit): callers-have-pending-writes moved 86 of 380 (yes -> unknown 85, no -> unknown 1)
+  and 88 of 380 with `--no-dependents` (yes -> unknown 85, no -> unknown 3), commit-between 1 of 12
+  (no -> unknown), the six other questions 0. Every move goes to `unknown` (no yes <-> no), and every one
+  names its cause (`after-unknown-code` witnesses, `effects-incomplete`). A batch of 60
+  callers-have-pending-writes jobs runs in instructions x0.70 of master's (two readings each side, within
+  0.03 %), with the same peak memory.
 
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
