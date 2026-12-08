@@ -21,8 +21,8 @@ use al_syntax::IdentifierFoldExt;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::may_load::op_never_runs;
 use crate::engine::l5::detectors::{
-    anchor_of, before_anchor, binding_source, call_site_loads, callee_loads_param,
-    receiver_name_lc, receiver_procedure, takes_by_var,
+    anchor_of, bare_call_record, before_anchor, binding_source, call_site_loads,
+    callee_loads_param, receiver_name_lc, receiver_procedure, takes_by_var,
 };
 use crate::engine::l5::finding::EvidenceStep;
 use crate::program::body::features::{PAnchor, PCallSite, PCallee};
@@ -93,7 +93,7 @@ impl RecordPersists {
                     PCallee::Member { receiver, .. } => {
                         Some(receiver.trim_matches('"').fold_identifier())
                     }
-                    PCallee::Bare { .. } => receiver_name_lc(r),
+                    PCallee::Bare { .. } => bare_call_record(r, cs),
                     _ => None,
                 };
                 let Some(c) = ctx

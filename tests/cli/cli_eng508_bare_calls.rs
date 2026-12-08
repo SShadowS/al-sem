@@ -64,8 +64,10 @@ const SOURCE: &str = r#"table 50508 "B Entry"
         LoadMe();
     end;
 
-    // Silent: the path walk reads a bare table-procedure call as run ON `Rec` (as `Rec.NoLoad()`), so it may
-    // leave `Rec` loaded; the text-order rule has the `Get`.
+    // Silent: the path walk's may-rule reads a bare table-procedure call as run ON `Rec` (as it reads
+    // `Rec.NoLoad()`), so it may leave `Rec` loaded; the text-order rule has the `Get`. This pins the walk's
+    // rule, not the ideal verdict: `NoLoad` loads nothing, so the `Modify` writes N's state (Fable r1 F4).
+    // `Rec.NoLoad()` is silent today for the same reason.
     procedure BareRunsOnRecInWalk()
     var
         N: Record "B Entry";
@@ -74,6 +76,38 @@ const SOURCE: &str = r#"table 50508 "B Entry"
         Rec := N;
         NoLoad();
         Modify();
+    end;
+
+    // Reported: a bare platform call (`Message`) is no table procedure, so the walk's may-rule does not apply
+    // (Fable r1 F2).
+    procedure BarePlatformCallInWalk()
+    var
+        N: Record "B Entry";
+    begin
+        Rec.Get(1);
+        Rec := N;
+        Message('x');
+        Modify();
+    end;
+
+    // d21: silent, the bare call loads `Rec` before the read.
+    procedure ReadAfterBareReload()
+    var
+        N: Record "B Entry";
+    begin
+        Rec := N;
+        LoadMe();
+        TestField(V);
+    end;
+
+    // d21: reported, the bare call loads nothing.
+    procedure ReadAfterBareNoLoad()
+    var
+        N: Record "B Entry";
+    begin
+        Rec := N;
+        NoLoad();
+        TestField(V);
     end;
 
     // Silent: the path walk sees the bare reload on the only path to the write.
@@ -138,7 +172,9 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// DISCRIMINATION (2026-12-08, each break restored and green): `call_site_loads` without its bare tier 3
 /// reports `ReloadByBareCall` and `BareReloadInBranch` (and ENG-499's `ReloadByCallField`, whose own helper
 /// this replaced); `call_may_load` without its bare arm reports `BareRunsOnRecInWalk`; `param_loads` without
-/// its bare callers entry reports `ViaWrapper`.
+/// its bare callers entry reports `ViaWrapper`. Fable r1 round (2026-12-08, each restored and green): the bare
+/// tier 3 off also reports d21's `ReadAfterBareReload`; `call_may_load`'s bare arm without its table-procedure
+/// check (`receiver_procedure`) drops `BarePlatformCallInWalk`.
 #[test]
 fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
     let t = tempfile::tempdir().unwrap();
@@ -152,7 +188,18 @@ fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
     std::fs::write(ws.join("src/a.al"), SOURCE).unwrap();
     let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     assert_eq!(
-        reported(t.path(), "d11-modify-without-get"),
-        set(&["BareCallAfter", "BareCallNoLoad", "ViaWrapperNoLoad"])
+        (
+            reported(t.path(), "d11-modify-without-get"),
+            reported(t.path(), "d21-read-without-load")
+        ),
+        (
+            set(&[
+                "BareCallAfter",
+                "BareCallNoLoad",
+                "BarePlatformCallInWalk",
+                "ViaWrapperNoLoad"
+            ]),
+            set(&["ReadAfterBareNoLoad"])
+        )
     );
 }

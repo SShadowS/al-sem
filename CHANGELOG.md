@@ -2496,13 +2496,19 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   - the per-run summary (`param_loads`): a table procedure that loads its `Rec` through a bare call loads
     its callers' record, so `X.Wrapper(); X.Modify();` is no longer reported. This is ENG-186 (2), a false
     finding the d11/d21 design meant to fix in step 4a. Its row in `gap_eng187_pin_today` (`ReceiverBareCall`)
-    loses its d11 marker: an intended removal of a false d11. ENG-186 keeps only its part (1);
-  - dependency code with no call edge (ENG-184 (a)): a bare call there may load the routine's own `Rec`.
-- ENG-499's `validate_writes` drops its own copy of this rule and uses `call_site_loads`.
-- `with` is left to ENG-509. A bare call inside `with Other do` runs on `Other`, but the call site does not
-  record that it sits under `with`. A census found 0 `with` statements in the CDO and DO workspace sources.
-- Tests: `tests/cli/cli_eng508_bare_calls.rs` and a unit test in `detectors::edge_unknown_tests`. Their doc
-  comments list the discrimination proofs (six breaks, each red, then restored and green).
+    loses its d11 marker: an intended removal of a false d11. ENG-186 keeps only its part (1).
+- Only a call that resolves to a table procedure counts. A bare platform call (`Message('x')`) is no load, and in
+  dependency code, where calls have no edges, no bare call counts: without an edge `Message` looks like a table
+  procedure, and counting it would silence real findings. ENG-184 (b) gives dependency calls their edges; the
+  rule then reads them with no change.
+- ENG-499's `validate_writes` drops its own copy of this rule and uses `call_site_loads` and `bare_call_record`.
+- Not covered, carded:
+  - `with` (ENG-509): a bare call inside `with Other do` runs on `Other`, but the call site does not record that
+    it sits under `with`. A census found 0 `with` statements in the CDO and DO workspace sources.
+  - pages (ENG-510): a page's bare call to a page procedure that loads the page's `Rec` is not read as a load.
+- Tests: `tests/cli/cli_eng508_bare_calls.rs` (d11 and d21 rows) and a unit test in
+  `detectors::edge_unknown_tests`. Their doc comments list the discrimination proofs (each break red, then
+  restored and green).
 
 ### Fixed (ENG-499: d11 reports an unloaded `Validate` whose validation writes the record)
 
