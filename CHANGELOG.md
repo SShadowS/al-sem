@@ -57,20 +57,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The flag also follows calls inside the dependency.** The solve sees no call
   a dependency routine makes, so with workspace `Go` -> dependency `Mid` ->
   dependency `Inner` (the ambiguous call), `Mid` and `Go` still read
-  `hasUnresolvedCalls: false`. `build_cross_app_base` now runs the solver's
-  callee-to-caller rule for this flag (no kind filter) over the Cone's edges out
-  of dependency code (`dependency_unresolved`). A dependency routine is flagged
-  when it has its own dependency-half uncertainty edge, calls a target with no
-  body or outside the model, or calls a flagged dependency routine. A flagged
-  leaf passes the flag to its workspace callers through the solve. Test
-  `eng440_the_flag_follows_calls_inside_the_dependency` pins it through
-  `build_l4` with the base's cross-app inputs (break: the walk skipped; the test
-  failed with `[Some(true), Some(false), Some(false)]` for Inner, Outer, Go,
-  then passed again after the revert).
+  `hasUnresolvedCalls: false`. `build_cross_app_base` now walks the dependency
+  code's own calls for this flag (`dependency_unresolved`), callee to caller
+  with no kind filter. It follows only the Cone's typed edges out of dependency
+  code (those with a target), not the solver's whole edge rules, so it can set
+  the flag less often than one app does; those differences are carded in
+  ENG-502. A dependency routine is flagged when it has its own dependency-half
+  uncertainty edge, calls a target with no body or outside the model, or calls
+  a flagged dependency routine. A flagged leaf passes the flag to its workspace
+  callers through the solve. The cross-app model keeps every dependency
+  routine a demanded routine calls, with its body when the app ships source
+  (`program::resolve::demand` follows every edge but a background start), so
+  the no-body rule fires only for a target that has no body in one app either.
+- **Tests, each with a discrimination proof** (break, red, revert, green):
+  - `eng440_the_flag_follows_calls_inside_the_dependency` (`Go` -> `Outer` ->
+    `Inner`, through `build_l4` with the base's cross-app inputs). Break: the
+    walk skipped; red with `[Some(true), Some(false), Some(false)]` for Inner,
+    Outer, Go.
+  - `eng440_a_call_to_a_bodyless_routine_flags_the_dependency_caller` (the
+    dependency's `Outer` calls `Ping` of a second, symbol-only app). Break: the
+    no-body seed's insert removed; red with `Outer` and `Go` false.
+  - `eng440_a_workspace_caller_inherits_a_dependency_leafs_dynamic_dispatch`
+    (the dependency's `Dyn` runs a codeunit by a run-time id). Break: the leaf
+    fold keyed on no routine; red with no `dynamic-dispatch` on `Dyn` or on its
+    workspace caller `Go` in the path walker's set.
+  - `eng440_a_dependency_leaf_keeps_its_own_ambiguous_overload` now also
+    asserts the flag on `Inner` and its workspace caller `Go`. Break: the leaf
+    flag forced false; red with both false.
 - **Output change:** a d35 finding on a subscriber in a source dependency
   (`--scope all`) whose own call is open world now has
   `confidence.cappedBy: ["dynamic-dispatch"]` (it had no cap). Its id, severity
   and fingerprint do not move (`dependency_subscriber_names_its_own_sites`).
+  At `--scope primary`, a workspace routine that calls a dependency leaf with a
+  `dynamic-dispatch` or `unresolved-call` site may now gain a confidence cap,
+  as it does in one app (none did on CDO).
 - **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after` 45f8ab048 ->
   1c7afddb6, `release-fast`, 2026-12-08). Findings: 2138 -> 2138 at
   `--scope primary` and 31216 -> 31216 at `--scope all`. No fingerprint was

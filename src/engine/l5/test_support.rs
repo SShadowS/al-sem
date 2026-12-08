@@ -530,6 +530,18 @@ pub(crate) fn write_ws_with_dep(
     methods_json: &str,
     lib_al: &str,
 ) {
+    write_ws_with_dep_manifest(ws, ws_al, methods_json, lib_al, "");
+}
+
+/// [`write_ws_with_dep`] with `manifest_extra` (raw XML, e.g. `<Dependencies>`)
+/// after `XRec`'s `<App>` element.
+fn write_ws_with_dep_manifest(
+    ws: &std::path::Path,
+    ws_al: &str,
+    methods_json: &str,
+    lib_al: &str,
+    manifest_extra: &str,
+) {
     use std::io::Write;
     std::fs::create_dir_all(ws.join("src")).unwrap();
     std::fs::write(
@@ -541,7 +553,7 @@ pub(crate) fn write_ws_with_dep(
     .unwrap();
     std::fs::write(ws.join("src/Ws.al"), ws_al).unwrap();
     let manifest = format!(
-        r#"<?xml version="1.0" encoding="utf-8"?><Package xmlns="http://schemas.microsoft.com/navx/2015/manifest"><App Id="{STEP4_DEP_GUID}" Name="XRec" Publisher="probe" Version="1.0.0.0" Runtime="13.0" /></Package>"#
+        r#"<?xml version="1.0" encoding="utf-8"?><Package xmlns="http://schemas.microsoft.com/navx/2015/manifest"><App Id="{STEP4_DEP_GUID}" Name="XRec" Publisher="probe" Version="1.0.0.0" Runtime="13.0" />{manifest_extra}</Package>"#
     );
     let symbols = format!(
         r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":18,"Name":"Customer","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}]}}],"Codeunits":[{{"Id":12,"Name":"Dep Rec Lib","Methods":{methods_json}}}],"AppId":"{STEP4_DEP_GUID}","Name":"XRec","Publisher":"probe","Version":"1.0.0.0"}}"#
@@ -964,6 +976,95 @@ pub fn write_fixture_dep_ambiguous_after(ws: &std::path::Path, lead: &str) {
 /// node of the Primary graph, a leaf with no Primary out-edge.
 pub fn write_fixture_dep_ambiguous_direct(ws: &std::path::Path) {
     write_fixture_dep_ambiguous_calling(ws, "", "Inner");
+}
+
+/// ENG-440: the workspace's `Go` calls the dependency's `Dyn`, which runs a
+/// codeunit by a run-time id (`Codeunit.Run(Id)`): a `dynamic-dispatch` site in
+/// dependency code, an uncertainty kind that passes to callers.
+pub fn write_fixture_dep_dynamic_run(ws: &std::path::Path) {
+    let lib = r#"codeunit 12 "Dep Rec Lib"
+{
+    procedure Dyn(Id: Integer)
+    begin
+        Codeunit.Run(Id);
+    end;
+}
+"#;
+    let ws_al = r#"codeunit 50181 "Ws Call"
+{
+    procedure Go()
+    var
+        Lib: Codeunit "Dep Rec Lib";
+    begin
+        Lib.Dyn(5);
+    end;
+}
+"#;
+    write_ws_with_dep(
+        ws,
+        ws_al,
+        r#"[{"Name":"Dyn","Parameters":[{"Name":"Id","TypeDefinition":{"Name":"Integer"}}]}]"#,
+        lib,
+    );
+}
+
+/// ENG-440: the workspace's `Go` calls the dependency's `Outer`, which calls
+/// `Ping` of codeunit 13 `Dep Opaque` in a second, SYMBOL-ONLY app `YSym` that
+/// `XRec` depends on, so `Ping` is a model routine with no body.
+pub fn write_fixture_dep_calls_bodyless(ws: &std::path::Path) {
+    use std::io::Write;
+    const SYM_GUID: &str = "cccc1604-0000-0000-0000-000000000440";
+    let lib = r#"codeunit 12 "Dep Rec Lib"
+{
+    procedure Outer()
+    var
+        Opq: Codeunit "Dep Opaque";
+    begin
+        Opq.Ping();
+    end;
+}
+"#;
+    let ws_al = r#"codeunit 50181 "Ws Call"
+{
+    procedure Go()
+    var
+        Lib: Codeunit "Dep Rec Lib";
+    begin
+        Lib.Outer();
+    end;
+}
+"#;
+    write_ws_with_dep_manifest(
+        ws,
+        ws_al,
+        r#"[{"Name":"Outer","Parameters":[]}]"#,
+        lib,
+        &format!(
+            r#"<Dependencies><Dependency Id="{SYM_GUID}" Name="YSym" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies>"#
+        ),
+    );
+    let manifest = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><Package xmlns="http://schemas.microsoft.com/navx/2015/manifest"><App Id="{SYM_GUID}" Name="YSym" Publisher="probe" Version="1.0.0.0" Runtime="13.0" /></Package>"#
+    );
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","Codeunits":[{{"Id":13,"Name":"Dep Opaque","Methods":[{{"Name":"Ping","Parameters":[]}}]}}],"AppId":"{SYM_GUID}","Name":"YSym","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut bytes);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, text) in [
+            ("NavxManifest.xml", &manifest),
+            ("SymbolReference.json", &symbols),
+        ] {
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    let mut out = std::fs::File::create(ws.join(".alpackages/probe_YSym_1.0.0.0.app")).unwrap();
+    out.write_all(&[0u8; 40]).unwrap();
+    out.write_all(bytes.get_ref()).unwrap();
 }
 
 fn write_fixture_dep_ambiguous_calling(ws: &std::path::Path, lead: &str, callee: &str) {

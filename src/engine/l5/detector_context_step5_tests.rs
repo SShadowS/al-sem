@@ -528,6 +528,12 @@ fn eng440_a_dependency_leaf_keeps_its_own_ambiguous_overload() {
         primary.edges_by_from.get(&inner).is_none_or(Vec::is_empty),
         "precondition: Inner has no Primary out-edge (a leaf)"
     );
+    let flags = solved_flags(&base);
+    assert_eq!(
+        [flags.get(&inner), flags.get(&go)],
+        [Some(&true); 2],
+        "Inner and its workspace caller Go are has_unresolved_calls"
+    );
 
     let d35 = registered_detectors()
         .into_iter()
@@ -580,6 +586,17 @@ fn eng440_the_flag_follows_calls_inside_the_dependency() {
                 .is_none_or(Vec::is_empty),
         "precondition: Outer calls Inner in the dependency half only"
     );
+    let flags = solved_flags(&base);
+    assert_eq!(
+        [flags.get(&inner), flags.get(&outer), flags.get(&go)],
+        [Some(&true); 3],
+        "Inner, Outer and Go are has_unresolved_calls"
+    );
+}
+
+/// Every routine's `has_unresolved_calls` from the production solve over a
+/// cross-app base (`build_l4` with the base's cross-app inputs).
+fn solved_flags(base: &R3a5CrossAppBase) -> HashMap<String, bool> {
     let (_, core) = crate::engine::l4::analysis::build_l4(
         &base.resolved,
         base.rel(),
@@ -589,11 +606,110 @@ fn eng440_the_flag_follows_calls_inside_the_dependency() {
         },
         Some(&base.cross_app_inputs()),
     );
-    let flag = |id: &str| core.0.get(id).map(|s| s.has_unresolved_calls);
+    core.0
+        .into_iter()
+        .map(|(id, s)| (id, s.has_unresolved_calls))
+        .collect()
+}
+
+/// ENG-440, the no-body seed of `dependency_unresolved`: the dependency's
+/// `Outer` (a leaf) calls `Ping`, a routine of the same app with no body (its
+/// codeunit is in the symbols only). The solve sees no call of `Outer`, so only
+/// the seed flags it, and the solve passes the flag to the workspace's `Go`, as
+/// one app's opaque callee does. Break: drop the seed's insert -> `Outer` and
+/// `Go` read false.
+#[test]
+fn eng440_a_call_to_a_bodyless_routine_flags_the_dependency_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    crate::engine::l5::test_support::write_fixture_dep_calls_bodyless(&ws);
+    let base = cross_app_base(&ws);
+    let [go, outer, ping] = ["Go", "Outer", "Ping"].map(|n| id_in(base.ws_routines(), n));
+    let body = |id: &str| {
+        base.ws_routines()
+            .iter()
+            .filter(|r| r.id == id)
+            .map(|r| r.body_available)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        [flag(&inner), flag(&outer), flag(&go)],
-        [Some(true); 3],
-        "Inner, Outer and Go are has_unresolved_calls"
+        (body(&outer), body(&ping)),
+        (vec![true], vec![false]),
+        "precondition: Outer has a body, Ping has none"
+    );
+    assert!(
+        base.leaf_summaries.contains_key(&outer)
+            && base
+                .rel()
+                .cone()
+                .iter()
+                .any(|e| e.from == outer && e.to.as_deref() == Some(ping.as_str())),
+        "precondition: Outer is a dependency leaf that calls Ping"
+    );
+    assert!(
+        base.rel().dependency_uncertainty().is_empty(),
+        "precondition: no dependency-half uncertainty edge, so only the no-body seed can flag Outer"
+    );
+    let flags = solved_flags(&base);
+    assert_eq!(
+        [flags.get(&outer), flags.get(&go)],
+        [Some(&true); 2],
+        "Outer and Go are has_unresolved_calls"
+    );
+}
+
+/// ENG-440, inheritance from a dependency leaf: the dependency's `Dyn` (a leaf)
+/// runs a codeunit by a run-time id, a `dynamic-dispatch` site in the
+/// dependency half. That kind passes to callers, so the workspace's `Go`, which
+/// calls `Dyn`, carries it in its own path-walker set (`uncertainty_view`), as
+/// in one app. Break: drop the leaf fold in `build_cross_app_base` -> `Go`
+/// carries nothing.
+#[test]
+fn eng440_a_workspace_caller_inherits_a_dependency_leafs_dynamic_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    crate::engine::l5::test_support::write_fixture_dep_dynamic_run(&ws);
+    let base = cross_app_base(&ws);
+    let [go, dyn_] = ["Go", "Dyn"].map(|n| id_in(base.ws_routines(), n));
+    let dep_kinds: Vec<(&str, &str)> = base
+        .rel()
+        .dependency_uncertainty()
+        .iter()
+        .map(|e| (e.from.as_str(), e.uncertainty.kind.as_str()))
+        .collect();
+    assert_eq!(
+        dep_kinds,
+        vec![(dyn_.as_str(), "dynamic-dispatch")],
+        "precondition: the dependency half holds Dyn's dynamic-dispatch edge only"
+    );
+    assert!(
+        base.leaf_summaries.contains_key(&dyn_)
+            && base.rel().primary().uncertainty_edges.is_empty()
+            && base.rel().primary().edges_by_from[&go]
+                .iter()
+                .any(|e| e.to == dyn_),
+        "precondition: Dyn is a leaf Go calls; the Primary half has no uncertainty edge"
+    );
+    let d35 = registered_detectors()
+        .into_iter()
+        .find(|d| d.name == crate::engine::l5::detectors::d35::DETECTOR)
+        .expect("d35 is registered");
+    let mut view = View::new(AnalysisTarget::CrossApp(Box::new(base)));
+    view.prepare(&analyze_plan(vec![d35], true));
+    let kinds = |id: &str| -> Vec<String> {
+        view.det()
+            .uncertainty_view()
+            .values_of(id)
+            .map(|u| u.kind.to_string())
+            .collect()
+    };
+    assert_eq!(
+        (kinds(&dyn_), kinds(&go)),
+        (
+            vec!["dynamic-dispatch".to_string()],
+            vec!["dynamic-dispatch".to_string()]
+        ),
+        "Dyn and its workspace caller Go carry the dynamic-dispatch"
     );
 }
 
