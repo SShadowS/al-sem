@@ -427,21 +427,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   review15: `GetRow().FindSet(true)` on a returned record read as a plain read, so d50 was clean
   where master warned). `record_ops::record_call_may_open_unmodelled_write_txn` is the one rule,
   read through `builtin_may_open_unmodelled_write_txn`: `FindSet` whose update argument is not a
-  literal `false` (Wtx02, Run03), `ReadIsolation` with a level other than the enum value
-  `IsolationLevel::ReadCommitted` / `ReadUncommitted` (Wtx12-14, Wtx19, Run14-15), and
-  `Consistent` other than a literal `true` (ENG-480). Every check judges by the engine's
-  binding, never by spelling: the method and the receiver type by the resolver's builtin id,
-  a Boolean only as the keyword literal (the IR's `Literal::Bool`), and the level only when the
-  engine's label binding (`literal_values::platform_option_member`, over `resolve_label`)
-  gives the platform `IsolationLevel` type (sol review16: a variable named `ReadCommitted`
-  holding `UpdLock`; review17: a local Option or an implicit-`Rec` Option field named
-  `IsolationLevel`, or an enum object of that name in the model, are no safe level). On top,
-  the model is checked once for any declaration named `IsolationLevel` (an object of any kind,
-  a field, a protected var, a parameter, local or global); with one, no level is safe, so no
-  name in the program can shadow the platform type, whatever scope the binding misses (sol
-  review18: a base table's `protected var` read from a table extension, which the model's
-  label scope does not hold: ENG-493). No `IsolationLevel` declaration exists in CDO's or DO's
-  sources or their dependencies' (grep, 2026-12-08), so this moves nothing there. On a
+  literal `false` (Wtx02, Run03), `ReadIsolation` that sets any level (Wtx12, Wtx19,
+  Run14-15), and `Consistent` other than a literal `true` (ENG-480). The method and the
+  receiver type come from the resolver's builtin id, and a Boolean is safe only as the keyword
+  literal (the IR's `Literal::Bool`), which no declaration can shadow (sol review16: a
+  variable named `ReadCommitted` holding `UpdLock`). A level is never safe, not even
+  `IsolationLevel::ReadCommitted` / `ReadUncommitted`, which open no transaction on BC (Wtx13,
+  Wtx14): the label can name a declaration of the program instead of the platform type (a
+  local Option, a named return value, an implicit-`Rec` field, a base table's `protected var`
+  read from an extension, an enum object: sol reviews 17-19), and the model has no one scope
+  source to tell. That is master's reading of these calls; the precision returns with ENG-493.
+  On a
   call's result and on a variable alike, when the call is a call site. `GetRow().LockTable()` is a modelled lock (a record operation minted on the
   call's result): d50 named it, and the trap search now reads it as well (it read only `lock`
   operation sites, which a call's result has none of). The direct forms that are no call site

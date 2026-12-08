@@ -1845,29 +1845,6 @@ fn convert<'a>(
         .filter(|t| t.is_temporary)
         .map(|t| t.id.as_str())
         .collect();
-    // ENG-464 (sol reviews 17-18): what binds a `ReadIsolation` argument to the platform
-    // `IsolationLevel` type: the routine's scope and the model's tables. On top, once per
-    // model: whether ANY declaration of that name exists (an object of any kind, a field, a
-    // protected var, a parameter, local or global of any routine). Then no level counts as
-    // platform-bound, whatever scope the binding misses (ENG-493: a base's protected var).
-    let tables_by_id = crate::program::model::workspace::table_by_id_preferring_real(&ws.tables);
-    let isolation_name_declared = {
-        let named = |n: &str| n.eq_fold_identifier("IsolationLevel");
-        ws.objects.iter().any(|o| named(&o.name))
-            || ws
-                .tables
-                .iter()
-                .any(|t| t.fields.iter().any(|f| named(&f.name)))
-            || ws
-                .routines
-                .iter()
-                .any(|r| r.variables.iter().any(|v| named(&v.name)))
-            || graph.objects.iter().any(|o| {
-                named(&o.name)
-                    || o.fields.iter().any(|f| named(&f.name_lc))
-                    || o.protected_vars.iter().any(|(n, _)| named(n))
-            })
-    };
     // Call sites in routine order, then the implicit-trigger edges in
     // routine/op order (the legacy resolver's order), then the dataset
     // operations' trigger and table-event edges (B6).
@@ -1976,24 +1953,10 @@ fn convert<'a>(
             }
             // ENG-464: a builtin that may open a write transaction no fact
             // stands for (unknown code in dependency code).
-            let isolation_level = |a: &crate::program::body::features::PExpressionInfo| {
-                crate::engine::l5::literal_reach::values::platform_option_member(
-                    r,
-                    &tables_by_id,
-                    a,
-                    "isolationlevel",
-                    isolation_name_declared,
-                )
-                .map(|m| m.to_string())
-            };
             if program_edge.is_some_and(|ce| {
-                ce.edge.routes.iter().any(|rt| {
-                    matches!(&rt.target, RouteTarget::Builtin(b)
-                        if crate::program::resolve::member_catalog::builtin_may_open_unmodelled_write_txn(
-                            b,
-                            &cs.argument_infos,
-                            &isolation_level,
-                        ))
+                ce.edge.routes.iter().any(|r| {
+                    matches!(&r.target, RouteTarget::Builtin(b)
+                        if crate::program::resolve::member_catalog::builtin_may_open_unmodelled_write_txn(b, &cs.argument_infos))
                 })
             }) {
                 dataset_ops.unmodelled_write_txn_sites.push((ri, ci));

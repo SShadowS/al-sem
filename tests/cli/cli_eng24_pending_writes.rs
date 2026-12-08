@@ -1112,10 +1112,8 @@ table 70984 "E464 DepLog"
 }
 "#;
 
-/// ENG-464 (sol reviews 17-18): dependency code that spells the platform level through a
-/// declaration of its own named `IsolationLevel`. Each spoof is its own workspace
-/// ([`e464_spoof_workspace`]): any such declaration in the model unbinds every level, so the
-/// plain workspace holds none (its `ViaDepCommitted` stays clean).
+/// ENG-464 (sol reviews 17-19): dependency code that spells the platform level through a
+/// declaration of its own named `IsolationLevel`, one workspace each ([`e464_workspace_with`]).
 /// A local Option (member 4 = UpdLock).
 const E464_SPOOF_LOCAL: (&str, &str) = (
     r#"codeunit 70987 "E464 DepSpoof"
@@ -1142,9 +1140,33 @@ const E464_SPOOF_LOCAL: (&str, &str) = (
 "#,
 );
 
+/// sol review19: a named return value (member 4 = UpdLock).
+const E464_SPOOF_RETURN: (&str, &str) = (
+    r#"codeunit 70991 "E464 DepSpoofRet"
+{
+    procedure UpdLockByReturn() "IsolationLevel": Option A,B,C,D,ReadCommitted
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.ReadIsolation("IsolationLevel"::ReadCommitted);
+    end;
+}
+"#,
+    r#"codeunit 50990 "E464 Spoof Callers"
+{
+    procedure ViaDepUpdLockByReturn()
+    var
+        D: Codeunit "E464 DepSpoofRet";
+    begin
+        D.UpdLockByReturn();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+"#,
+);
+
 /// An Option field of the implicit Rec. `Rec.` is written out: a bare `ReadIsolation(..)` in
-/// table code is unknown code before the level is read (ENG-492), which would make the row red
-/// with the field renamed too (checked: with `Rec.` and no such field the routine is clean).
+/// table code is unknown code before the level is read (ENG-492).
 const E464_SPOOF_FIELD: (&str, &str) = (
     r#"table 70986 "E464 DepLevels"
 {
@@ -2012,18 +2034,19 @@ fn a_workspace_wrapper_over_a_dropped_edge_keeps_its_pending_write() {
 /// `R.Consistent(false)`: this change before the fix said nothing (each a `Record` builtin
 /// read as a read or no access). `GetRow().LockTable()` is a modelled lock (a record operation
 /// minted on the call's result): d50 named it, and the trap search now reads it too (it had
-/// no operation site). Clean: `FindSet(false)`, `FindSet()`, `FindFirst` on a call's result,
-/// `ReadIsolation(ReadCommitted)` then a read. Direct `R.FindSet(true)` (a record operation, no
-/// call site) and both workspace forms are silent here and on master: ENG-61's.
-/// sol review16: the rule reads each argument's shape, not its text, so
-/// `R.ReadIsolation(ReadCommitted)` with a variable `ReadCommitted` holding `UpdLock`
-/// (`ViaDepUpdLockByName`) is unknown code.
+/// no operation site). Clean: `FindSet(false)`, `FindSet()`, `FindFirst` on a call's result.
+/// Direct `R.FindSet(true)` (a record operation, no call site) and both workspace forms are
+/// silent here and on master: ENG-61's.
+/// Any level set by `ReadIsolation` is unknown code, `R.ReadIsolation(ReadCommitted)` with a
+/// variable `ReadCommitted` holding `UpdLock` (`ViaDepUpdLockByName`, sol review16) and the
+/// platform's own `IsolationLevel::ReadCommitted` (`ViaDepCommitted`) alike: a level label can
+/// name a declaration of the program (sol reviews 17-19, rows of
+/// [`a_read_isolation_level_in_dependency_code_is_unknown_code_whatever_it_names`]), and the
+/// precision returns with ENG-493.
 /// Breaks: `record_call_may_open_unmodelled_write_txn` returns false -> `ViaDepTakeLocks` has
 /// no finding; drop the trap search's `LockTable` record-operation seeds ->
-/// `ViaDepResultLockTable`'s trap row fails; read the level from the argument's text (any
-/// shape whose text is `ReadCommitted`) -> `ViaDepUpdLockByName` has no finding.
-/// The `IsolationLevel` spoofs (sol reviews 17-18) are rows of
-/// [`a_declaration_named_isolation_level_anywhere_unbinds_the_platform_level`].
+/// `ViaDepResultLockTable`'s trap row fails; count a level spelled `ReadCommitted` as safe ->
+/// `ViaDepCommitted` has no finding.
 #[test]
 fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() {
     let t = e464_workspace();
@@ -2032,6 +2055,7 @@ fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() 
     assert_unknown_behind(&fs, "ViaDepTakeLocksVar", "TakeLocksVar");
     assert_unknown_behind(&fs, "ViaDepUpdLock", "UpdLockIsolation");
     assert_unknown_behind(&fs, "ViaDepUpdLockByName", "UpdLockByName");
+    assert_unknown_behind(&fs, "ViaDepCommitted", "CommittedIsolation");
     assert_unknown_behind(&fs, "ViaDepNotConsistent", "NotConsistent");
     let d = cause(&fs, "ViaDepResultLockTable").unwrap_or_else(|| panic!("{fs:?}"));
     assert!(d.contains("(a LockTable)"), "{d}");
@@ -2040,15 +2064,15 @@ fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() 
         "ViaDepTakeLocksVar",
         "ViaDepUpdLock",
         "ViaDepUpdLockByName",
+        "ViaDepCommitted",
         "ViaDepNotConsistent",
         "ViaDepResultLockTable",
     ] {
         assert!(e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
     }
-    for r in ["ViaDepResultReads", "ViaDepCommitted"] {
-        assert!(cause(&fs, r).is_none(), "{r}: {fs:?}");
-        assert!(!e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
-    }
+    let r = "ViaDepResultReads";
+    assert!(cause(&fs, r).is_none(), "{r}: {fs:?}");
+    assert!(!e464_run_may_meet_a_write(&t, r), "{r}: the trap search");
     // ENG-61's: silent here and on master.
     for r in [
         "ViaDepDirectFindSetTrue",
@@ -2059,28 +2083,32 @@ fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() 
     }
 }
 
-/// ENG-464 (sol reviews 17-18): a `ReadIsolation` level counts as the platform's only when the
-/// engine binds it to the platform `IsolationLevel` type AND the model declares nothing named
-/// `IsolationLevel` anywhere (an object of any kind, a field, a protected var, a parameter,
-/// local or global): no name in the program can shadow it. Rows, one workspace each:
-/// - a local Option `"IsolationLevel"` (`ViaDepUpdLockByOption`) and an implicit-`Rec` Option
-///   field (`ViaDepLevelByField`): unknown code by the binding alone;
-/// - a base table's `protected var`, read from a table extension (`ViaDepProtectedLevel`, sol
-///   review18): the model's label scope misses it (ENG-493), the model-wide refusal catches it;
-/// - an enum object named `IsolationLevel` in the workspace: a bare
-///   `IsolationLevel::ReadCommitted` may name its value.
+/// ENG-464 (sol reviews 17-19): in dependency code, a `ReadIsolation` that sets a level is
+/// unknown code whatever the level names: `IsolationLevel::ReadCommitted` can name a
+/// declaration of the program, and the model has no one scope source to tell (ENG-493). The
+/// spoofs, one workspace each, are unknown code in d50 and the trap search:
+/// - a local Option `"IsolationLevel"` (`ViaDepUpdLockByOption`);
+/// - a named return value `"IsolationLevel": Option` (`ViaDepUpdLockByReturn`, review19);
+/// - an implicit-`Rec` Option field (`ViaDepLevelByField`);
+/// - a base table's `protected var`, read from a table extension (`ViaDepProtectedLevel`,
+///   review18);
+/// - an enum object named `IsolationLevel` in the workspace (`ViaDepCommitted`).
 ///
-/// In each, `ViaDepCommitted` (clean in the plain workspace) is unknown code too.
-/// Breaks: judge the level by its spelling -> `ViaDepUpdLockByOption` and `ViaDepLevelByField`
-/// have no finding; drop the model-wide refusal (`isolation_name_declared` false) ->
-/// `ViaDepProtectedLevel` and the enum row's `ViaDepCommitted` have no finding.
+/// The break is the platform level's row in
+/// [`a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code`].
 #[test]
-fn a_declaration_named_isolation_level_anywhere_unbinds_the_platform_level() {
+fn a_read_isolation_level_in_dependency_code_is_unknown_code_whatever_it_names() {
     let base = r#",{"Id":70988,"Name":"E464 DepBase","Fields":[{"Id":1,"Name":"Id","TypeDefinition":{"Name":"Integer"}}],"Variables":[{"Name":"IsolationLevel","TypeDefinition":{"Name":"Option"},"Protected":true}]}"#;
     let ext = r#"{"Id":70989,"Name":"E464 DepBaseExt","TargetObject":"E464 DepBase","Methods":[{"Name":"ProtectedLevel","Parameters":[]}]}"#;
     let levels = r#",{"Id":70986,"Name":"E464 DepLevels","Fields":[{"Id":1,"Name":"Id","TypeDefinition":{"Name":"Integer"}},{"Id":2,"Name":"IsolationLevel","TypeDefinition":{"Name":"Option"}}],"Methods":[{"Name":"LevelByField","Parameters":[]}]}"#;
     let spoof_cu = r#",{"Id":70987,"Name":"E464 DepSpoof","Methods":[{"Name":"UpdLockByOption","Parameters":[]}]}"#;
-    let rows: [(&str, tempfile::TempDir, &str); 3] = [
+    let spoof_ret = r#",{"Id":70991,"Name":"E464 DepSpoofRet","Methods":[{"Name":"UpdLockByReturn","Parameters":[],"ReturnTypeDefinition":{"Name":"Option"}}]}"#;
+    let rows: [(&str, tempfile::TempDir, &str); 4] = [
+        (
+            "ViaDepUpdLockByReturn",
+            e464_workspace_with(E464_SPOOF_RETURN, spoof_ret, "", ""),
+            "unknown code behind D.UpdLockByReturn",
+        ),
         (
             "ViaDepProtectedLevel",
             e464_workspace_with(E464_SPOOF_PROTECTED, "", base, ext),
@@ -2105,7 +2133,6 @@ fn a_declaration_named_isolation_level_anywhere_unbinds_the_platform_level() {
             e464_run_may_meet_a_write_in(t, "E464 Spoof Callers", caller),
             "{caller}: the trap search"
         );
-        assert_unknown_behind(&fs, "ViaDepCommitted", "CommittedIsolation");
     }
     let t = e464_workspace();
     std::fs::write(

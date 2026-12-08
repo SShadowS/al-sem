@@ -313,36 +313,30 @@ pub fn record_builtin_access(method_lc: &str) -> Option<DbAccess> {
 /// `FindSet(true)` opens one even on an empty table (Wtx02; a checked run after it fails,
 /// Run03); `ReadIsolation` `UpdLock` / `RepeatableRead` open one with no read (Wtx12, Wtx19;
 /// Run14, Run15), while `ReadCommitted` / `ReadUncommitted` reads open none (Wtx13, Wtx14).
-/// `Consistent(false)` makes a checked run after it fail (ENG-480). Each argument is judged by
-/// the engine's binding, never its spelling (`args`: the call site's `argument_infos`): a
-/// Boolean is safe only as the literal keyword (`false` / `true`, the IR's `Literal::Bool`);
-/// the level only as a member `isolation_level` (the caller's binding of the argument to the
-/// platform `IsolationLevel` type, `literal_values::platform_option_member`) says is
-/// `ReadCommitted` / `ReadUncommitted`. An identifier, a call, a member, an Option member of a
-/// local of that name may hold any value (sol review16, review17). `LockTable` is
-/// [`DbAccess::Lock`], a fact of its own; a plain read opens none (Wtx01). `method_lc` is the
-/// resolved builtin's (the route's `Record::` / `RecordRef::` id), never the call's text.
+/// `Consistent(false)` makes a checked run after it fail (ENG-480). A Boolean is safe only as
+/// the literal keyword (`false` / `true`, the IR's `Literal::Bool`; `args`: the call site's
+/// `argument_infos`), which no declaration can shadow; an identifier, a call or a member may
+/// hold any value (sol review16). Any level set by `ReadIsolation` counts: a level label
+/// `IsolationLevel::ReadCommitted` can name a declaration of the program (a local, a named
+/// return, a base's protected var: sol reviews 17-19), and the model has no one scope source
+/// to tell (ENG-493 brings the safe levels back). `LockTable` is [`DbAccess::Lock`], a fact
+/// of its own; a plain read opens none (Wtx01). `method_lc` is the resolved builtin's (the
+/// route's `Record::` / `RecordRef::` id), never the call's text.
 pub fn record_call_may_open_unmodelled_write_txn(
     method_lc: &str,
     args: &[crate::program::body::features::PExpressionInfo],
-    isolation_level: &dyn Fn(&crate::program::body::features::PExpressionInfo) -> Option<String>,
 ) -> bool {
-    let literal = |want: bool| {
+    let literal = |want: &str| {
         args.first().is_some_and(|a| {
-            a.kind.as_str() == "boolean" && a.text.trim().eq_ignore_ascii_case(&want.to_string())
+            a.kind.as_str() == "boolean" && a.text.trim().eq_ignore_ascii_case(want)
         })
     };
     match method_lc {
         // `FindSet([ForUpdate [, UpdateKey]])`: no argument is `false`.
-        "findset" => !args.is_empty() && !literal(false),
+        "findset" => !args.is_empty() && !literal("false"),
         // `ReadIsolation([Level])`: no argument only reads the level.
-        "readisolation" => args.first().is_some_and(|a| {
-            !matches!(
-                isolation_level(a).as_deref(),
-                Some("readcommitted" | "readuncommitted")
-            )
-        }),
-        "consistent" => !literal(true),
+        "readisolation" => !args.is_empty(),
+        "consistent" => !literal("true"),
         _ => false,
     }
 }
