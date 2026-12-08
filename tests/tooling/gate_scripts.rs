@@ -3087,6 +3087,8 @@ esac"#,
         let _ = std::fs::remove_file(&log);
         let _ = std::fs::remove_file(&count);
         let _ = std::fs::remove_file(&cargo_args);
+        // The gate stamp: the tree-stamp stub's `--path` prints `stub`.
+        let _ = std::fs::remove_file(repo.join("stub"));
         let mut cmd = crate::clean_env::command("bash");
         crate::cdo_slot::owned(&mut cmd)
             .arg(repo.join("scripts/ci-steps"))
@@ -3130,6 +3132,12 @@ esac"#,
         assert!(args.lines().any(|l| l.starts_with(pass)), "{pass}: {args}");
     }
     assert!(text.contains("=== ci-steps: gate-inert ==="), "{text}");
+    // ⟨TLS-261⟩ The run's verdict, and the stamp only on a whole pass.
+    assert!(
+        text.lines().any(|l| l == "ci-steps: PASS (10 steps)"),
+        "{text}"
+    );
+    assert!(repo.join("stub").exists(), "{text}");
     let (code, text) = run("1");
     assert_eq!(
         code,
@@ -3137,6 +3145,12 @@ esac"#,
         "a red gate-env check must fail `all`: {text}"
     );
     assert!(text.contains("FAILED at 'gate-env'"), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l == "ci-steps: FAILED (1 of 10 steps: gate-env)"),
+        "{text}"
+    );
+    assert!(!repo.join("stub").exists(), "{text}");
     // A red gate-inert fails `all` too.
     let (code, text) = run_with("0", &[("GI_RC", "1")]);
     assert_eq!(code, Some(1), "a red gate-inert must fail `all`: {text}");
@@ -3278,6 +3292,128 @@ fn ci_steps_task_runs_the_gate_env_check() {
         assert!(text.contains("FAILED at 'gate-env'"), "{step}: {text}");
         assert!(text.contains("TLS141_UNLISTED_KNOB"), "{step}: {text}");
     }
+}
+
+/// ⟨TLS-261⟩ Every `ci-steps` run ends with its verdict, after every step's
+/// own output: a failed step (clippy-dev, ENG-490's) before a passing `test`
+/// step makes the LAST line `ci-steps: FAILED (1 of 7 steps: clippy-dev)` and
+/// the exit 1; an all-green run ends `ci-steps: PASS (7 steps)`. The gate stamp
+/// (`tree-stamp --path`) is written by a green `task` and by `test` alone, never
+/// by a `task` whose earlier step failed while its test step passed. stdout and
+/// stderr go to one pipe, so "last" is the real order. `cargo` and the helper
+/// scripts are stubbed (`cargo clippy` exits CLIPPY_RC).
+///
+/// Proofs (2026-12-08, with Edit; /work/.al-sem/tools-notes/tls261/proofs.md):
+/// - `verdict` call taken out of task's branch -> red (last line is the test
+///   step's output); restored -> green.
+/// - `failed+=("$s")` taken out of task's loop -> red (last line `PASS (7
+///   steps)` after a failed step); restored -> green.
+/// - task's steps started without `--in-run` -> red (the stamp is written
+///   after the clippy-dev failure); restored -> green.
+/// - `all`'s `test` step started without `--in-run` ->
+///   `ci_steps_all_runs_and_judges_the_gate_env_check` red (the stamp is
+///   written after the gate-env failure); restored -> green.
+#[cfg(unix)]
+#[test]
+fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, bin, grammar) = (
+        dir.path().join("repo"),
+        dir.path().join("bin"),
+        dir.path().join("grammar"),
+    );
+    let exe = |p: std::path::PathBuf, body: &str| {
+        std::fs::write(&p, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    std::fs::create_dir_all(repo.join("scripts")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(grammar.join("src")).unwrap();
+    std::fs::write(grammar.join("src/node-types.json"), "[]").unwrap();
+    for s in ["ci-steps", "build-entry"] {
+        std::fs::copy(
+            format!("{}/scripts/{s}", env!("CARGO_MANIFEST_DIR")),
+            repo.join("scripts").join(s),
+        )
+        .unwrap();
+    }
+    for s in [
+        "require-rttime",
+        "nextest-priority-check",
+        "check-parse-path-locale",
+        "gate-env",
+        "gate-inert",
+    ] {
+        exe(repo.join("scripts").join(s), "echo stub");
+    }
+    let stamp = dir.path().join("gate-stamp");
+    exe(
+        repo.join("scripts/tree-stamp"),
+        &format!(
+            r#"[ "${{1:-}}" = --path ] && echo "{}" || echo tree-1"#,
+            stamp.display()
+        ),
+    );
+    // The test step's own green summary is the last thing it prints.
+    exe(
+        bin.join("cargo"),
+        r#"[ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"; [ "$1" = nextest ] && [ "$2" = run ] && echo "Summary: 9 tests run: 9 passed"; exit 0"#,
+    );
+    crate::git::run(&repo, &["init", "-q"]);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |step: &str, clippy_rc: &str| {
+        let _ = std::fs::remove_file(&stamp);
+        let out = crate::clean_env::command("bash")
+            .args(["-c", r#"exec bash "$0" "$1" 2>&1"#])
+            .arg(repo.join("scripts/ci-steps"))
+            .arg(step)
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .env("TREE_SITTER_AL_PATH", &grammar)
+            .env("CARGO_TARGET_DIR", dir.path().join("target"))
+            .env("CDO_SLOT_DIR", "/proc/no-slot-here")
+            .env("CLIPPY_RC", clippy_rc)
+            .output()
+            .expect("spawn bash scripts/ci-steps");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let last = text.lines().last().unwrap_or_default().to_string();
+        (out.status.code(), last, stamp.exists(), text)
+    };
+    // clippy-dev fails before the green test step: the verdict names it, last.
+    let (code, last, stamped, text) = run("task", "1");
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(
+        last, "ci-steps: FAILED (1 of 7 steps: clippy-dev)",
+        "{text}"
+    );
+    assert!(text.contains("Summary: 9 tests run: 9 passed"), "{text}");
+    assert!(!stamped, "a failed task run wrote the gate stamp: {text}");
+    // All green: PASS last, and the stamp names the tree.
+    let (code, last, stamped, text) = run("task", "0");
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(last, "ci-steps: PASS (7 steps)", "{text}");
+    assert!(stamped, "{text}");
+    assert_eq!(std::fs::read_to_string(&stamp).unwrap(), "tree-1\n");
+    // task-affected: the same verdict; it runs no `test` step, so no stamp.
+    let (code, last, stamped, text) = run("task-affected", "1");
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(
+        last, "ci-steps: FAILED (1 of 7 steps: clippy-dev-all)",
+        "{text}"
+    );
+    assert!(!stamped, "{text}");
+    let (code, last, _, text) = run("task-affected", "0");
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(last, "ci-steps: PASS (7 steps)", "{text}");
+    // A single step: its own verdict; `test` alone still writes the stamp.
+    let (code, last, stamped, text) = run("test", "0");
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(last, "ci-steps: PASS (1 step)", "{text}");
+    assert!(stamped, "{text}");
+    let (code, last, _, text) = run("clippy-dev", "1");
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(last, "ci-steps: FAILED (1 of 1 step: clippy-dev)", "{text}");
 }
 
 /// TLS-144: `scripts/gate-env` on a scratch copy of `scripts/` with added
