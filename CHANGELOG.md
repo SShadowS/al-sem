@@ -2505,6 +2505,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   an intended removal of a false d11.
 - Tests: `tests/cli/cli_eng243_byvalue_recordref.rs` (d11 rows only: d21 judges `TestField` and `CalcFields`,
   which the rows do not use on a RecordRef). Its doc comment lists the discrimination proofs.
+- Measured (`scripts/cdo-before-after 52ff923da 2d42f4406`, 2026-12-08): nothing moves on CDO (2,138 primary
+  and 31,216 `--scope all` findings, 0 fingerprints added or removed) or on the DO workspace (2,187 and 31,189,
+  0 added or removed); the call graph is unchanged on both.
 
 ### Fixed (ENG-508: d11 and d21 read a bare table-procedure call as a call on the routine's own `Rec`)
 
