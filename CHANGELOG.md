@@ -14,8 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TransferFields` before its `Insert`. A `Validate` runs the field's OnValidate on the record in memory and
   does not itself write the row, so it needs no existing row. d11 now judges `Modify` only; a `Modify` after
   the `Validate` is still judged, and d37 (`Validate` never persisted) is unchanged.
-- Release note: d11 findings on a `Validate` line disappear; no other finding moves. A baseline that held one
-  keeps an unused fingerprint. d11's skip counters (`other`, `triggerRec`, `callerOwnedRec`, ...) no longer
+- Release note: d11 findings on a `Validate` line disappear; no other finding moves. On the pinned CDO workspace
+  (`cdo-before-after` 3f2116f17 -> ENG-185): `--scope primary` 2138 -> 2138, nothing moved; `--scope all`
+  31261 -> 31216, d11 46 -> 1, 45 fingerprints removed and none added, all 45 a d11 `Validate` (a record built
+  then inserted, an in-memory buffer, or a record whose later `Modify` is still reported); the one d11 left is a
+  `Modify`. A baseline that held one keeps an unused fingerprint. d11's skip counters (`other`, `triggerRec`, `callerOwnedRec`, ...) no longer
   count skipped Validates.
 - Not changed: L4 still says a `Validate` on an unloaded record parameter needs a loaded row (the design keeps
   L4's caller contract as it is), so opt-in d40 still reports build-then-insert when the `Validate` sits in a
