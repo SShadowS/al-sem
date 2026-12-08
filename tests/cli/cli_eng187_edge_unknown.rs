@@ -5,6 +5,15 @@
 //! silent today. The same shape in the workspace (`WsNoLoad`, a resolved helper that does not load)
 //! and a dependency routine with no call (`Control`) report d11, so only the dependency side differs.
 //! Step 4a keeps `NoEdge` silent (an unresolved call is unknown); this pins it until then.
+//! ENG-489: the silence is not a routine d11 never saw: the model `analyze` hands d11
+//! (`build_analysis_model`, cross-app; a second build through analyze's own entry point) holds
+//! `NoEdge` with a body, a complete parse and its `Modify`; and a second analyze (`NoEdge` without its
+//! call) reports, so d11 sees a dependency routine of this shape at `--scope all`.
+//! DISCRIMINATION (2026-12-07, ENG-489; `cargo test --test cli cli_eng187_edge_unknown::`): `NoEdge`'s
+//! `Modify` removed (call-bearing variant only) keeps the first assert green and fails the model
+//! assert; the collected findings made to drop `NoEdge`'s fail the second analyze's assert;
+//! `edge_unknown` made false fails the first (`NoEdge` reports); the `replacen` pattern made not to
+//! match fails its `assert_ne`.
 
 use al_sem::engine::gate::filter::Scope;
 use al_sem::engine::gate::run::{AnalyzeArgs, OutputFormat, run_analyze_with_exit};
@@ -68,7 +77,7 @@ const WS_SOURCE: &str = r#"codeunit 72960 "E187 Ws"
 }
 "#;
 
-fn workspace() -> tempfile::TempDir {
+fn workspace(dep_source: &str) -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     let ws = t.path();
     std::fs::create_dir_all(ws.join("src")).unwrap();
@@ -87,7 +96,7 @@ fn workspace() -> tempfile::TempDir {
         "E187Dep",
         "1.0.0.0",
         DEP_SYMBOLS,
-        &[("src/Dep.al", DEP_SOURCE)],
+        &[("src/Dep.al", dep_source)],
         "",
     );
     t
@@ -142,10 +151,61 @@ fn d11_routines(ws: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn a_dependency_call_with_no_edge_keeps_d11_silent() {
-    let t = workspace();
+    let t = workspace(DEP_SOURCE);
     assert_eq!(
         d11_routines(t.path()),
         vec!["Control".to_string(), "WsNoLoad".to_string()],
         "NoEdge (dependency, call with no edge) must stay silent; Control and WsNoLoad report"
+    );
+    // ENG-489 (sol after-review): the silence is not a routine d11 never saw. In the model `analyze`
+    // hands d11 (cross-app), `NoEdge` is there with a body, a complete parse and its `Modify`.
+    let inputs = al_sem::program::inputs::WorkspaceInputs::read(t.path(), &Default::default());
+    let d11: Vec<_> = al_sem::engine::l5::detectors::default_detectors()
+        .into_iter()
+        .filter(|d| d.name == D11)
+        .collect();
+    assert_eq!(d11.len(), 1, "d11 is a default detector");
+    let built = al_sem::engine::gate::run::build_analysis_model(&inputs, false, &d11);
+    let target = built.model.unwrap_or_else(|_| panic!("analysis model"));
+    assert!(
+        matches!(
+            target,
+            al_sem::engine::gate::run::AnalysisTarget::CrossApp(_)
+        ),
+        "analyze's default model is cross-app"
+    );
+    let no_edge: Vec<_> = target
+        .resolved()
+        .workspace
+        .routines
+        .iter()
+        .filter(|r| r.name == "NoEdge")
+        .collect();
+    assert!(
+        no_edge.len() == 1
+            && no_edge[0].body_available
+            && !no_edge[0].parse_incomplete
+            && no_edge[0]
+                .record_operations
+                .iter()
+                .any(|o| o.op == "Modify"),
+        "NoEdge must be in the cross-app model, judged, with its Modify"
+    );
+    // And without the call it reports: d11 sees a dependency routine of this shape at `--scope all`.
+    let no_call = DEP_SOURCE.replacen(
+        "        Touch(R);\n        R.Modify();",
+        "        R.Modify();",
+        1,
+    );
+    assert_ne!(no_call, DEP_SOURCE, "the call was removed");
+    let t = workspace(&no_call);
+    assert_eq!(
+        d11_routines(t.path()),
+        vec![
+            "Control".to_string(),
+            "NoEdge".to_string(),
+            "WsNoLoad".to_string()
+        ],
+        "NoEdge with no call must report"
     );
 }

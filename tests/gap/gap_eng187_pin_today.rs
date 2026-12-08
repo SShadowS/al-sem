@@ -2,7 +2,8 @@
 //! today's d11 (`Modify` without a load) and d21 (read without a load) verdict for every shape of the design's
 //! per-shape table, before steps 2-7 move any of them.
 //!
-//! Each shape is its own object (globals are object-wide, so no two rows share one). Each AL line carries
+//! A row that reads a global gets its own object (globals are object-wide, so two such rows would
+//! share state); rows on locals and parameters share objects by theme. Each AL line carries
 //! the verdict it gets TODAY as a trailing marker, `// @d11` and/or `// @d21`; an unmarked line gets none.
 //! The test runs the real d11/d21 over the whole workspace and compares the (detector, file, line) set the
 //! detectors report with the marked set. A later step moves a row by editing its marker, on purpose, with
@@ -12,7 +13,8 @@
 //! object's doc line names the step and the design row).
 //!
 //! DISCRIMINATION (2026-12-07, master 32a8e8892; each break made with Edit, run with
-//! `cargo test --test gap gap_eng187_pin_today::`, reverted, green again):
+//! `cargo test --test gap gap_eng187_pin_today::` (the last one with
+//! `cargo test --test cli cli_eng187_edge_unknown::`), reverted, green again):
 //! - `global_loads` counting a copy of a never-loaded local (`unloaded_local` made false): fails
 //!   `Pin Copy Unloaded Local` only (ENG-264 (2) guard A).
 //! - the load arm of `own_evidence_before` made false: stays GREEN. It decides no verdict today (see
@@ -130,6 +132,118 @@ fn every_design_row_holds_todays_verdict() {
         "d11/d21 moved from today's verdicts.\nreported, not marked:\n{}\nmarked, not reported:\n{}",
         show(&unexpected),
         show(&missing)
+    );
+}
+
+/// The ops a row is about: the four d11 (`Modify`, `Validate`) and d21 (`TestField`, `CalcFields`) judge,
+/// and `Rename`, which neither judges but `RenameNeverSet`'s row is made of. A hand copy of d11's and
+/// d21's op lists: a step that makes either judge another op adds it here.
+const ROW_OPS: [&str; 5] = ["Modify", "Validate", "TestField", "CalcFields", "Rename"];
+
+/// A line's code: the text before a `//` that is not inside a `'...'` string.
+fn code_of(line: &str) -> &str {
+    let mut in_string = false;
+    let bytes = line.as_bytes();
+    for i in 0..bytes.len() {
+        match bytes[i] {
+            b'\'' => in_string = !in_string,
+            b'/' if !in_string && bytes.get(i + 1) == Some(&b'/') => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// ENG-489 (gpt-6.2-sol and Fable after-reviews): no row passes by being skipped. A silent row is only
+/// evidence when d11/d21 looked at it, so (1) every routine has a body and only `Pin Broken`'s `Broken` has
+/// an incomplete parse (its parse error is that row; any other routine, a helper included, would be
+/// skipped or "load nothing"), and (2) each line holds exactly as many record operations of each `ROW_OPS`
+/// op as it has `.Op(` calls (case-insensitive, comments dropped outside strings), so no call is missing
+/// behind another on the same line. The scan reads only a call with a receiver and parentheses (the
+/// fixtures write every call so); an op the model emits under another spelling (bare `Modify();`, spaced,
+/// split over lines) fails the equality rather than passing silently. (3) `Pin Rep Loaded`'s `LoadParent`
+/// loads `Parent`, so its reads report despite another routine's load.
+/// DISCRIMINATION (2026-12-07): `Pin LoadArm`'s `Use` (a silent `TestField` row) made unparseable fails (1)
+/// while the verdict test stays green; `Broken`'s parse error removed fails (1) (and the verdict test);
+/// the collected ops made to drop `Rename` (an op missing from the model) fails (2) on `RenameNeverSet`'s
+/// line only, the verdict test green; `R.Rename ('2')` (a spelling the scan cannot read) fails (2) as
+/// "x0, ops x1"; `LoadParent`'s `FindFirst` removed, or moved to another record, fails (3), the verdict
+/// test green.
+#[test]
+fn every_row_op_is_judged() {
+    let files = workspace();
+    let resolved = assemble_and_resolve_inline_program_default(&files, APP_GUID);
+    let routines = &resolved.workspace.routines;
+    let no_body: Vec<&str> = routines
+        .iter()
+        .filter(|r| !r.body_available)
+        .map(|r| r.name.as_str())
+        .collect();
+    let incomplete: Vec<&str> = routines
+        .iter()
+        .filter(|r| r.parse_incomplete)
+        .map(|r| r.name.as_str())
+        .collect();
+    assert!(
+        no_body.is_empty() && incomplete == ["Broken"],
+        "every routine needs a body and only `Broken` an incomplete parse: no body {no_body:?}, \
+         incomplete {incomplete:?}"
+    );
+    let file_of = |unit: &str| {
+        files
+            .iter()
+            .find(|(p, _)| unit.ends_with(p.as_str()))
+            .map(|(p, _)| p.clone())
+            .unwrap_or_else(|| panic!("an operation in an unknown file: {unit}"))
+    };
+    let mut ops: std::collections::BTreeMap<(String, u32, &str), usize> = Default::default();
+    for o in routines.iter().flat_map(|r| r.record_operations.iter()) {
+        if let Some(op) = ROW_OPS.iter().find(|op| **op == o.op) {
+            let key = (
+                file_of(&o.source_anchor.source_unit_id),
+                o.source_anchor.start_line + 1,
+                *op,
+            );
+            *ops.entry(key).or_default() += 1;
+        }
+    }
+    let mut mismatched = Vec::new();
+    for (path, text) in &files {
+        for (i, line) in text.lines().enumerate() {
+            let n = i as u32 + 1;
+            let code = code_of(line).to_lowercase();
+            for op in ROW_OPS {
+                let calls = code.matches(&format!(".{}(", op.to_lowercase())).count();
+                let seen = ops.get(&(path.clone(), n, op)).copied().unwrap_or(0);
+                if calls != seen {
+                    mismatched.push(format!(
+                        "{path}:{n} {op} x{calls}, ops x{seen}  {}",
+                        line.trim()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        mismatched.is_empty(),
+        "call text and record operations disagree (a call d11/d21 never see, or an op the scan \
+         cannot spell):\n{}",
+        mismatched.join("\n")
+    );
+    // A "loaded elsewhere" row's setup: `Pin Rep Loaded`'s reads report although `LoadParent` loads.
+    let rep_loaded = resolved
+        .workspace
+        .objects
+        .iter()
+        .find(|o| o.name == "Pin Rep Loaded")
+        .expect("Pin Rep Loaded");
+    assert!(
+        routines.iter().any(|r| r.name == "LoadParent"
+            && r.object_id == rep_loaded.id
+            && r.record_operations
+                .iter()
+                .any(|o| o.op == "FindFirst" && o.record_variable_name == "Parent")),
+        "`Pin Rep Loaded`'s `LoadParent` must load the dataitem `Parent`"
     );
 }
 
@@ -732,8 +846,8 @@ codeunit 72147 "Pin NoLoad"
     end;
 }
 
-// After-review P3-1. Design 2.3 says d21 today through the load arm of `own_evidence_before`; it is
-// SILENT today, and not through that arm: the `Get` stands before in text (`loaded_textually`) and the
+// After-review P3-1. Design 2.3 first said d21 today, through the load arm of `own_evidence_before`
+// (corrected to silent at step 1); it is SILENT today, and not through that arm: the `Get` stands before in text (`loaded_textually`) and the
 // walk enters a global as "may be loaded", so `no_load_needed` answers `Loaded` before the arm is asked.
 codeunit 72148 "Pin P31"
 {
@@ -824,6 +938,24 @@ codeunit 72150 "Pin Single"
         Clear(G);
         Other.Work();
         G.TestField(V); // @d21
+    end;
+}
+
+// `ClearAll(); G.TestField(X);` (G loaded elsewhere): silent today (`loaded_elsewhere`); step 6 makes
+// `ClearAll` empty the object's records, so it moves to d21 (ENG-489, sol after-review).
+codeunit 72152 "Pin ClearAll"
+{
+    var G: Record "Pin T";
+
+    procedure Seed()
+    begin
+        G.Get('1');
+    end;
+
+    procedure Use()
+    begin
+        ClearAll();
+        G.TestField(V);
     end;
 }
 "#;
@@ -1104,15 +1236,16 @@ report 72300 "Pin Rep"
         Parent.TestField(V); // @d21
     end;
 
-    // 2.3's open cell: this pin decides it.
+    // 2.3's report-procedure cell, decided by this pin at step 1: d21.
     procedure ReadParent()
     begin
         Parent.TestField(V); // @d21
     end;
 }
 
-// 2.3's open cell, decided here: a dataitem record another routine of the report loads. A dataitem
-// name is no global for `loaded_elsewhere`, so every read still reports, the procedure's included.
+// 2.3's cell, decided by this pin at step 1: a dataitem record another routine of the report loads. A
+// dataitem name is no global for `loaded_elsewhere`, so every read still reports: the three triggers
+// (`OnPreDataItem`, `OnPostDataItem`, `OnPreReport`) and the procedure.
 report 72302 "Pin Rep Loaded"
 {
     ProcessingOnly = true;
@@ -1122,6 +1255,11 @@ report 72302 "Pin Rep Loaded"
         dataitem(Parent; "Pin T")
         {
             trigger OnPreDataItem()
+            begin
+                Parent.TestField(V); // @d21
+            end;
+
+            trigger OnPostDataItem()
             begin
                 Parent.TestField(V); // @d21
             end;
