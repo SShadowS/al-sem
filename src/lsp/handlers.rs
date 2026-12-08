@@ -1162,6 +1162,7 @@ mod tests {
             name: dep_id.name.clone(),
             publisher: dep_id.publisher.clone(),
             version: dep_id.version.clone(),
+            implied_by: None,
         }];
         let dep_unit = make_unit(&dep_id, TrustTier::EmbeddedSource, "Dep.al", dep_src);
 

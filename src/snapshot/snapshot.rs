@@ -259,11 +259,11 @@ impl SnapshotBuilder {
             .and_then(|d| serde_json::from_value(d.clone()).ok())
             .unwrap_or_default();
         // Implicit Microsoft Application-/Platform-tier deps (beyond-1B.3b Task
-        // 5.5 — THE dominant lever): real BC apps declare Base App / System App
-        // via the top-level `application`/`platform` VERSION fields, never via
-        // `dependencies[]`. Without this, Base App is systematically absent from
-        // every workspace's closure and every cross-Microsoft-layer call
-        // resolves `OutOfClosure` -> `Unknown`. See
+        // 5.5): BC apps reach the Microsoft apps through the top-level
+        // `application`/`platform` version fields, rarely `dependencies[]`.
+        // Without this, an unlisted Base App is absent from the closure and its
+        // cross-Microsoft-layer calls resolve `OutOfClosure` -> `Unknown`.
+        // Explicit rows come first, so the ledger keeps them. See
         // `crate::dependencies::append_implicit_ms_tier_deps` doc.
         crate::dependencies::append_implicit_ms_tier_deps(
             &mut ws_declared_deps,
@@ -413,10 +413,10 @@ impl SnapshotBuilder {
             // visibility into CTS-CDN's `internal` members.
             let dep_friends = rd.package.metadata.internals_visible_to.clone();
             // Implicit Microsoft Application-/Platform-tier deps for THIS dep
-            // app too (beyond-1B.3b Task 5.5) — a dependency app (e.g. a
-            // Foundation-tier app) can itself implicitly depend on Base
-            // App/System App via its own manifest `Application`/`Platform`
-            // attributes, same as the workspace.
+            // app too (beyond-1B.3b Task 5.5) — a dependency app can itself
+            // implicitly depend on the Microsoft apps via its own manifest
+            // `Application`/`Platform` attributes, same as the workspace (the
+            // rows say `implied_by` "application"/"platform" for both).
             crate::dependencies::append_implicit_ms_tier_deps(
                 &mut dep_declared,
                 &dep_id.guid,
@@ -1158,11 +1158,21 @@ mod tests {
         .build()
         .expect("snapshot build");
         let ws_unit = &snap.apps[0];
+        // ENG-241: System Application comes with `application` (the Application umbrella propagates it).
+        let rows: Vec<(&str, Option<&str>)> = ws_unit
+            .declared_deps
+            .iter()
+            .map(|d| (d.name.as_str(), d.implied_by))
+            .collect();
         assert_eq!(
-            ws_unit.declared_deps.len(),
-            3,
-            "MS_APPLICATION_TIER has 3 entries; got {:?}",
-            ws_unit.declared_deps
+            rows,
+            [
+                ("Application", Some("application")),
+                ("Base Application", Some("application")),
+                ("Business Foundation", Some("application")),
+                ("System Application", Some("application")),
+            ],
+            "MS_APPLICATION_TIER, in order"
         );
         assert!(
             ws_unit
@@ -1187,21 +1197,29 @@ mod tests {
         .build()
         .expect("snapshot build");
         let ws_unit = &snap.apps[0];
+        // ENG-241: `platform` implies the System symbols only. alc compiles an app with only `platform`
+        // and only the System package, and refuses it once it names System Application (AL1022).
+        let rows: Vec<(&str, &str, &str, Option<&str>)> = ws_unit
+            .declared_deps
+            .iter()
+            .map(|d| {
+                (
+                    d.app_id.as_str(),
+                    d.name.as_str(),
+                    d.version.as_str(),
+                    d.implied_by,
+                )
+            })
+            .collect();
         assert_eq!(
-            ws_unit.declared_deps.len(),
-            2,
-            "MS_PLATFORM_TIER has 2 entries; got {:?}",
-            ws_unit.declared_deps
-        );
-        assert!(
-            ws_unit
-                .declared_deps
-                .iter()
-                .any(|d| d.app_id == "63ca2fa4-4f03-4f2b-a480-172fef340d3f"
-                    && d.name == "System Application"
-                    && d.version == "24.0.0.0"),
-            "System App must be injected; got {:?}",
-            ws_unit.declared_deps
+            rows,
+            [(
+                "8874ed3a-0643-4247-9ced-7a7002f7135d",
+                "System",
+                "24.0.0.0",
+                Some("platform")
+            )],
+            "MS_PLATFORM_TIER is System alone"
         );
     }
 

@@ -5053,10 +5053,16 @@ impl FreshCoverage {
         };
         let mut out = Vec::new();
         for e in &self.ledger {
-            let what = format!(
-                "dependency \"{}\" ({}), declared by \"{}\" at version {}",
-                e.name, e.guid, e.declared_by, e.declared_version
-            );
+            let what = match e.implied_by {
+                Some(field) => format!(
+                    "dependency \"{}\" ({}), implied by \"{}\"'s `{field}` version {}",
+                    e.name, e.guid, e.declared_by, e.declared_version
+                ),
+                None => format!(
+                    "dependency \"{}\" ({}), declared by \"{}\" at version {}",
+                    e.name, e.guid, e.declared_by, e.declared_version
+                ),
+            };
             match (&e.found, &e.unreadable) {
                 (None, Some(err)) => out.push(warn(format!("{what}, could not be read: {err}"))),
                 (None, None) => out.push(warn(format!("{what}, is missing"))),
@@ -5099,6 +5105,9 @@ pub struct LedgerEntry {
     /// `dependencies::append_implicit_ms_tier_deps`, and may legitimately be
     /// absent (e.g. "Business Foundation" before BC 25).
     pub ms_tier: bool,
+    /// ENG-241: the field that implies this dependency (`"application"`, `"platform"`) when no
+    /// `dependencies[]` entry declares it ([`crate::dependencies::AppDependency::implied_by`]).
+    pub implied_by: Option<&'static str>,
     /// The app found in the snapshot, `None` when it is missing.
     pub found: Option<LedgerApp>,
     /// Not found because its package is on disk but could not be read (the
@@ -5634,6 +5643,7 @@ pub(crate) fn dependency_ledger(
                     name: dep.name.clone(),
                     declared_by: unit.id.name.clone(),
                     declared_version: dep.version.clone(),
+                    implied_by: dep.implied_by,
                     found,
                 },
             );

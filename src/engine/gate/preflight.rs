@@ -288,6 +288,7 @@ mod tests {
             declared_by: "Primary".to_string(),
             declared_version: "1.0.0.0".to_string(),
             ms_tier: false,
+            implied_by: None,
             found,
             unreadable: unreadable.map(str::to_string),
         }

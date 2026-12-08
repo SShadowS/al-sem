@@ -1460,6 +1460,7 @@ codeunit 50900 "Subscriber CU"
             name: dep.name.clone(),
             publisher: dep.publisher.clone(),
             version: dep.version.clone(),
+            implied_by: None,
         }];
 
         let snap = AppSetSnapshot {
@@ -1830,6 +1831,7 @@ codeunit 50900 "Subscriber CU"
                 name: d.name.clone(),
                 publisher: d.publisher.clone(),
                 version: d.version.clone(),
+                implied_by: None,
             })
             .collect();
         let snap = AppSetSnapshot {

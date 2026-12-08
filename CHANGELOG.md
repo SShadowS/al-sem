@@ -23,6 +23,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - From the gpt-6.2-sol after-review of step 1 and the gpt-6.2-sol and Fable reviews of this card; stale
   wording fixed in the pin's doc and this file.
 
+### Fixed (ENG-241: `platform` implies System alone, not System Application)
+
+- **app.json's `platform` field no longer makes the loader expect "System Application".** It implies the
+  System symbols only; System Application now comes with `application` (`dependencies::MS_APPLICATION_TIER`),
+  which the `Application` umbrella app propagates (`PropagateDependencies="True"` in BC 28.1's manifest).
+  Compiler truth (alc 18.0.41, 2026-12-08): an app with `"platform"` and only the System package compiles;
+  the same app naming System Application fails with AL1022 (package not found); with both packages present,
+  an app with only `platform` cannot name a System Application object (AL0185) until it declares it. Before,
+  a workspace with only `platform` and the System package had "a package missing", so every answer cautious
+  about one went cautious: `query touches`' field-list reading of a key became a `field-list-incomplete`
+  candidate, and ENG-163's unqualified names `namespace-not-decided`. The implied rows keep their identities
+  and order (Application, Base Application, Business Foundation, System Application, System); System
+  Application's minimum version is now the `application` string (it was `platform`'s), which a workspace
+  whose two fields differ sees in its "present only at version" warning and a missing row's JSON (a loaded
+  row shows the installed version).
+- **A dependency warning on an implied row names the field that implies it**: `dependency "System" (…),
+  implied by "<app>"'s `platform` version 28.0.0.0, is missing` (likewise "could not be read" and "present
+  only at version"), where it said "declared by" an app that declared nothing (`AppDependency::implied_by`,
+  carried into the dependency ledger; an explicit `dependencies[]` row still wins and says "declared by").
+  A dependency `.app`'s rows come from its manifest's `Application`/`Platform` attributes and use the same
+  names.
+- The guard that keeps a Microsoft app from depending on itself compares GUIDs in any case.
+- Not fixed here: the tiers do not depend on the BC version, so a release without an implied app (Business
+  Foundation before BC 25) still reads it as missing: ENG-491.
+- Output: every report of a fixture with only `platform` and no packages lists one missing dependency
+  (System) instead of two; the `cli-c-events`/`cli-c-policy` goldens and the batch `merged-streams` record
+  (re-minted, noted in its `RECORD`) moved by exactly that. Test: `cli_eng241_platform_tier`.
+
 ### Changed (ENG-488, d11/d21 design step 2: one table of what each record operation does)
 
 - **`src/engine/record_state.rs`** is now the one table L4 and the d11/d21 detectors read for what a

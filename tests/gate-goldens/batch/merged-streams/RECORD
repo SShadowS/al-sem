@@ -4,3 +4,9 @@ run from the repository root with RUST_LOG=off, stdout and stderr merged (`2>&1`
 Re-minted 2026-10-28 (continai-gaps): the analyze report gained an `encryptedPackages`
 field, which moved every summary golden; the record was rebuilt from `alsem` built at
 e4013c0d (dev profile) with the same command and merge. The record's `alsemVersion` line is normalized by the test, so only the new field moved.
+
+Re-minted 2026-12-08 (ENG-241): `platform` no longer implies System Application (alc: it implies System
+alone), and a missing implicit dependency is worded "implied by ...'s `platform`". Only
+`policy-diagnostics-out.merged.golden` moved: its two dependency warnings became the one System line, set to
+the bytes the test's own command printed from `alsem` built from the ENG-241 working tree on master 575bde136
+(dev profile, same merge; the tree's source is the ENG-241 commit's).
