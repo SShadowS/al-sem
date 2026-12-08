@@ -20,8 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads the tree before and after its tests and removes the claim when either reading is not the
   claimed tree. A judging run that does not pass (failed, stopped, VOID, or a verdict it could
   not write) removes, from its EXIT trap, the stamp and the claim that name its tree. The stamp
-  is written only by the run whose claim is still in place at its end. Each of these can only
-  cost a stamp, never add one; a single passing run still stamps. The hook is unchanged.
+  is written only by the run whose claim is still in place at its end. A missing claim only
+  costs a stamp, never adds one; a single passing run still stamps. Review r1 (Fable, B1): a
+  failing run's claim removal could fall between a passing run's claim check and its stamp
+  write. Now the passing run reads its claim again after the write and takes the stamp back
+  when the claim is gone, and the failing run drops the claim first, then the stamp, so
+  whichever comes second removes the stamp (no lock).
+- `scripts/git-hooks/pre-commit` trusts only a non-empty stamp (`-s`): ci-steps can now empty
+  a stamp, and an empty stamp must not match a `git write-tree` that failed and printed nothing
+  (review r1, M1). The hook runs from the main checkout's copy, so this takes effect only once
+  it lands there.
 - `task-affected` now drops the stamp only after a failed step: a pass, or a refusal at its
   start, judged nothing new and keeps a valid stamp (the next commit's hook no longer runs the
   goldens, with cargo, for nothing).
@@ -37,7 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stamp; no edit: stamped) and `gate_scripts::ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass`
   (two runs in one checkout, in both orders; the read-only folder; a passing or refused
   `task-affected` keeps the stamp; a run that ends with status 0 and no verdict exits 1 with the
-  "end with no verdict" line, item 8). Discrimination proofs P1-P8:
+  "end with no verdict" line, item 8; review r1: a failing run ending between a pass's claim
+  check and its write, a failing run held between its two drops while a pass runs whole, and
+  three runs where a third run's claim names the same tree). No test row for the hook's `-s`
+  (it needs a `write-tree` that fails). Discrimination proofs P1-P11:
   `/work/.al-sem/tools-notes/tls269/proofs.md`.
 - Still open (from TLS-261's last review): an immutable stamp still stops the run and stays
   (the hook would have to check it); an all-green run whose verdict cannot be written exits 0
@@ -46,7 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drops its tree's stamp (kept: the drop before anything can refuse is what covers a run killed
   with no trap); `tree-stamp` runs before the admission, beside a timing it would wait for
   (item 9); a TERM sent to the top process alone leaves the running step alive (item 10); and an
-  edit made and undone between the test step's own two readings is not seen.
+  edit made and undone between the test step's own two readings is not seen. From review r1: a
+  failing run drops the stamp and claim of the tree it STARTED on, so a run whose tree moved to
+  T and then failed on T leaves T's stamp (M2, as before TLS-269); and `task-affected` stopped
+  by a signal during a failing step keeps the stamp, since its failed step is recorded only
+  after the step returns (M3, the price of item 7), as does a failing run killed with SIGKILL
+  after a peer stamped.
 
 ### Fixed (TLS-268: prune-worktrees keeps a branch with a non-ASCII digit after its task id; a guard test row checks brace expansion)
 

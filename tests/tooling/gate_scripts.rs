@@ -3398,6 +3398,9 @@ fn ci_steps_task_runs_the_gate_env_check() {
 /// no verdict exits 1. end_drop's stamp drop, its claim drop, the claim check
 /// in write_gate_stamp, task-affected's failed-step condition, the emptying
 /// fallback and the trap's `exit 1` each removed -> red; restored -> green.
+/// Review r1: write_gate_stamp's second claim read removed -> red (row c);
+/// end_drop's two drops swapped -> red (row d); the run id dropped from both
+/// claim checks -> red (row e; from the first alone, green: the second catches it).
 /// (The test step's tree readings: `ci_steps_all_runs_and_judges_the_gate_env_check`.)
 #[cfg(unix)]
 #[test]
@@ -3437,19 +3440,23 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     let stamp = dir.path().join("gate-stamp");
     // `tree-1`, or with MOVING set a new tree on every read (an edit during the run).
     // The stamp's path: STAMP_PATH when set (TLS-269: a read-only folder).
+    // ⟨TLS-269 r1⟩ With HOLD set, once `<HOLD>.armed` exists (made by the cargo
+    // stub, below) the HOLD_AT-th `--path` call makes `<HOLD>.hit` and waits for
+    // `<HOLD>.go`: a fixed point inside write_gate_stamp or end_drop.
     exe(
         repo.join("scripts/tree-stamp"),
         &format!(
-            r#"if [ "${{1:-}}" = --path ]; then echo "${{STAMP_PATH:-{}}}"; elif [ -n "${{MOVING:-}}" ]; then n=$(( $(cat "$MOVING" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOVING"; echo "tree-$n"; else echo tree-1; fi"#,
+            r#"if [ "${{1:-}}" = --path ]; then if [ -n "${{HOLD:-}}" ] && [ -e "$HOLD.armed" ]; then n=$(( $(cat "$HOLD.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$HOLD.n"; if [ "$n" = "$HOLD_AT" ]; then touch "$HOLD.hit"; for _ in $(seq 600); do [ -e "$HOLD.go" ] && break; sleep 0.1; done; fi; fi; echo "${{STAMP_PATH:-{}}}"; elif [ -n "${{MOVING:-}}" ]; then n=$(( $(cat "$MOVING" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOVING"; echo "tree-$n"; else echo tree-1; fi"#,
             stamp.display()
         ),
     );
     // The test step's own green summary is the last thing it prints. With
     // STOP_MARK set, the test step makes the mark, and the cdo-slot stub then
     // refuses the run's fresh admission after it (build-entry: "stopping").
+    // HOLD_ARM_ON: `nextest` arms HOLD at `cargo nextest run`, `doc` at the doc-tests.
     exe(
         bin.join("cargo"),
-        r#"[ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"; if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${STOP_MARK:-}" ] || touch "$STOP_MARK"; if [ -n "${SLEEP_MARK:-}" ]; then touch "$SLEEP_MARK"; [ -z "${WAIT_FOR:-}" ] || for _ in $(seq 600); do [ -e "$WAIT_FOR" ] && break; sleep 0.1; done; sleep "${SLEEP_S:-3}"; fi; echo "Summary: 9 tests run: 9 passed"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
+        r#"[ -z "${HOLD:-}" ] || case "${HOLD_ARM_ON:-}|$*" in "nextest|nextest run "* | "doc|test "*"--doc"*) touch "$HOLD.armed" ;; esac; [ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"; if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${STOP_MARK:-}" ] || touch "$STOP_MARK"; if [ -n "${SLEEP_MARK:-}" ]; then touch "$SLEEP_MARK"; [ -z "${WAIT_FOR:-}" ] || for _ in $(seq 600); do [ -e "$WAIT_FOR" ] && break; sleep 0.1; done; sleep "${SLEEP_S:-3}"; fi; echo "Summary: 9 tests run: 9 passed"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
     );
     exe(
         repo.join("scripts/cdo-slot"),
@@ -3670,6 +3677,98 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
         !stamp.exists(),
         "a pass stamped the tree another run had failed on meanwhile: {text}"
     );
+    // `test` alone with its environment, started in the background.
+    let spawn = |extra: &[(&str, std::path::PathBuf)]| {
+        command("test", extra)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn ci-steps test")
+    };
+    let finish = |c: std::process::Child| {
+        let out = c.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out.status.code(), text)
+    };
+    let held = |n: &str| -> Vec<(&str, std::path::PathBuf)> {
+        vec![
+            ("SLEEP_MARK", mk(&format!("{n}-in"))),
+            ("WAIT_FOR", mk(&format!("{n}-go"))),
+            ("SLEEP_S", "0".into()),
+        ]
+    };
+    // ⟨TLS-269 r1, B1⟩ (c) B (red) starts and holds in its tests; A starts (its
+    // claim is the live one) and stops in write_gate_stamp after its claim check,
+    // before its write (its 3rd `--path` call after the doc-tests); B fails and
+    // ends; A writes. A's second read of its claim takes the stamp back.
+    let mut b_env = held("b4");
+    b_env.push(("NEXTEST_RC", "1".into()));
+    let b = spawn(&b_env);
+    wait_for(&mk("b4-in"));
+    let a = spawn(&[
+        ("HOLD", mk("a4")),
+        ("HOLD_ARM_ON", "doc".into()),
+        ("HOLD_AT", "3".into()),
+    ]);
+    wait_for(&mk("a4.hit"));
+    std::fs::write(mk("b4-go"), "").unwrap();
+    let (code, text) = finish(b);
+    assert_eq!(code, Some(1), "{text}");
+    std::fs::write(mk("a4.go"), "").unwrap();
+    let (code, text) = finish(a);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        !stamp.exists(),
+        "a pass that checked its claim before another run failed on the tree stamped it: {text}"
+    );
+    // (d) B (red) starts and holds; A starts and holds; B fails and stops in
+    // end_drop between its two drops (its 2nd `--path` call after its tests);
+    // A then passes whole; B goes on. end_drop drops the claim first, so A finds
+    // none and writes no stamp (stamp first: A stamps, and B's claim drop comes
+    // too late to stop it).
+    let mut b_env = held("b5");
+    b_env.extend([
+        ("NEXTEST_RC", "1".into()),
+        ("HOLD", mk("b5")),
+        ("HOLD_ARM_ON", "nextest".into()),
+        ("HOLD_AT", "2".into()),
+    ]);
+    let b = spawn(&b_env);
+    wait_for(&mk("b5-in"));
+    let a = spawn(&held("a5"));
+    wait_for(&mk("a5-in"));
+    std::fs::write(mk("b5-go"), "").unwrap();
+    wait_for(&mk("b5.hit"));
+    std::fs::write(mk("a5-go"), "").unwrap();
+    let (code, text) = finish(a);
+    assert_eq!(code, Some(0), "{text}");
+    std::fs::write(mk("b5.go"), "").unwrap();
+    let (code, btext) = finish(b);
+    assert_eq!(code, Some(1), "{btext}");
+    assert!(
+        !stamp.exists(),
+        "a pass stamped the tree a run was failing on (stamp dropped before the claim): {text}"
+    );
+    // ⟨TLS-269 r1, S1⟩ (e) Three runs on tree-1: A holds in its tests; B starts,
+    // fails and ends (A's claim, replaced by B's, is gone); C starts and holds
+    // (claim `C tree-1`); A passes: the claim names the tree but not A, so no
+    // stamp. C then passes and stamps (it started after B's failure).
+    let a = spawn(&held("a6"));
+    wait_for(&mk("a6-in"));
+    let (code, _, _, text) = run_env("test", &[("NEXTEST_RC", "1".into())], false);
+    assert_eq!(code, Some(1), "{text}");
+    let c = spawn(&held("c6"));
+    wait_for(&mk("c6-in"));
+    std::fs::write(mk("a6-go"), "").unwrap();
+    let (code, text) = finish(a);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        !stamp.exists(),
+        "A stamped on C's claim, after B failed on the tree during A's run: {text}"
+    );
+    std::fs::write(mk("c6-go"), "").unwrap();
+    let (code, text) = finish(c);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(stamp.exists(), "C's whole pass wrote no stamp: {text}");
     // ⟨TLS-269, item 3⟩ A stamp in a folder it cannot be removed from is emptied,
     // so it names no tree, and the run goes on to its own verdict.
     let ro = dir.path().join("tls269-ro");

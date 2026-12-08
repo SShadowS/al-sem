@@ -91,15 +91,19 @@ verdict() { # <steps run> [<failed step>...]
 # said nothing of an earlier failed step. ⟨TLS-269⟩ And only while this run's
 # claim is still in place (see claim_file): the tree the test step saw at its
 # start and end was <before>, and no other run in this checkout started since or
-# failed on that tree.
+# failed on that tree. The claim is read again after the write (review r1, B1):
+# a failing run that removed it between the first read and the write has its
+# stamp taken back here; one that removes it after the second read removes the
+# stamp itself (end_drop drops the claim first, then the stamp). No lock needed.
 write_gate_stamp() { # <stamp taken before the run>
-    local after file
+    local after claim file
     after="$("$(dirname "$0")/tree-stamp")" || return 0
     [[ "$1" == "$after" ]] || return 0
-    file="$(claim_file)" || return 0
-    [[ "$(cat "$file" 2>/dev/null)" == "$run_id $1" ]] || return 0
+    claim="$(claim_file)" || return 0
+    [[ "$(cat "$claim" 2>/dev/null)" == "$run_id $1" ]] || return 0
     file="$("$(dirname "$0")/tree-stamp" --path)" || return 0
     printf '%s\n' "$1" > "$file"
+    [[ "$(cat "$claim" 2>/dev/null)" == "$run_id $1" ]] || remove_or_empty "$file" || true
 }
 
 # ⟨TLS-269⟩ The run claim, `<stamp path>.run`: `<run id> <tree>`, written by a
@@ -171,8 +175,9 @@ end_drop() {
         task-affected) ((${#failed[@]} > 0)) || return 0 ;;
         *) return 0 ;;
     esac
-    drop_gate_stamp "$stamp_start" || true
+    # The claim first, then the stamp: see write_gate_stamp's second read.
     drop_claim "$stamp_start"
+    drop_gate_stamp "$stamp_start" || true
 }
 
 # ⟨TLS-261 r1, r2⟩ The EXIT trap of a top-level run: a run that ends with no

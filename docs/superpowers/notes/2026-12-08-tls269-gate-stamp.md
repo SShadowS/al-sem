@@ -26,10 +26,18 @@ One small file per checkout, `<stamp path>.run`, holding `<run id> <tree>`.
   later finds no claim.
 - The stamp is written only by the run whose claim is still there at its end, and only on a
   PASS whose verdict line was written, with the tree unchanged since the start (as before).
+- Review r1 (Fable, B1): a check-then-write race. A failing run could remove the claim and
+  look for a stamp in the gap between a passing run's claim check and its write. Closed with
+  no lock: the passing run reads its claim again after the write and takes its stamp back when
+  the claim is gone, and the failing run drops the claim first, then the stamp. Whichever
+  comes second removes the stamp.
 
-Every failure mode of the claim (no claim written, a claim replaced, a claim removed) only
-means "no stamp", so the hook runs the goldens: the safe direction. A single passing run in a
-quiet checkout still writes its stamp. The hook is unchanged: it never reads the claim.
+A missing claim (none written, replaced, or removed) only means "no stamp", so the hook runs
+the goldens: the safe direction. A single passing run in a quiet checkout still writes its
+stamp. The hook does not read the claim. Its one change: it now trusts only a non-empty stamp
+(`-s`), because ci-steps can now empty a stamp it cannot remove, and an empty stamp must not
+match a `git write-tree` that failed and printed nothing (review r1, M1). The hook runs from
+the main checkout, so that change takes effect only after this lands.
 
 Rejected: a per-checkout lock around a stamping run. It would make a second run wait for the
 first (an `all` takes many minutes), and needs `flock`, which Git Bash on Windows lacks.
@@ -39,6 +47,13 @@ first (an `all` takes many minutes), and needs `flock`, which Git Bash on Window
 - An edit made and undone entirely inside the test step's own run (between its two readings)
   is not seen. Any reading-based check has this limit; only a file watcher would close it.
 - Two passes beside each other: only the later-started one may stamp. A lost stamp only.
+- A failing run drops the stamp and claim of the tree it STARTED on (review r1, M2). A run
+  that starts on T2, has its tree moved to T, and fails on T leaves T's stamp and claim. The
+  same was true before TLS-269.
+- `task-affected` stopped by a signal during a failing step keeps the stamp: its failed step
+  is recorded only after the step returns (review r1, M3). The price of item 7; the stamp is
+  from a whole pass on that tree. Likewise a failing run killed with SIGKILL after a peer run
+  stamped leaves the peer's stamp.
 - The other residuals of TLS-261's review are listed in the CHANGELOG entry.
 
 ## Also in this change
