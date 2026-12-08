@@ -20,7 +20,8 @@
 # so the failure is this script's own message, not a `cc` build error over a
 # missing `parser.c`.
 #
-# Usage: scripts/ci-steps <step>
+# Usage: scripts/ci-steps <step> [--in-run]
+#   --in-run — internal: how a multi-step run starts each step (no verdict, no gate stamp)
 #   fmt | clippy | clippy-windows | clippy-shipped | clippy-dev | clippy-dev-all | gen-syntax | locale | test | build | perf-bounds | gate-env | gate-inert
 #   affected-filter — task-affected's path map alone: paths on stdin, the filter out (tests)
 #   task   — the per-task gate: fmt, clippy-dev, gen-syntax, locale, gate-env, gate-inert, test
@@ -31,6 +32,20 @@
 # Exit 66 (TLS-190) is VOID, not a pass and not a fail: a host suspend overlapped
 # `perf-bounds`' timing, or a failed step of `all`; the last line is then
 # `ci-steps: VOID at '<step>'`. Re-run it. A 66 without that line is a FAIL.
+#
+# ⟨TLS-261⟩ Otherwise the last line is the run's verdict, after every step's own
+# output: `ci-steps: PASS (<m> steps)` or `ci-steps: FAILED (<n> of <m> steps:
+# <names>)`. A run goes on after a failed step, so a step's green summary can
+# print below the failure (ENG-490: clippy-dev failed, the test step's green
+# summary came last and was read as a pass). A multi-step run starts each step as
+# `ci-steps <step> --in-run`: the step prints no verdict and writes no gate stamp.
+# A run that stops with no verdict of its own (refused at its start, stopped by
+# build-entry, a refused perf-bounds hold) ends `ci-steps: FAILED (stopped during
+# '<step>', exit <n>)` or `(stopped before its first step, exit <n>)`, from an
+# EXIT trap; a run ended by a signal says `(stopped during '<step>': a signal, or
+# an end with no verdict)` and exits 1. A usage error (exit 2) prints the usage
+# and no verdict. The gate stamp is dropped before anything else and written
+# only after a PASS verdict line was written (see write_gate_stamp, finish).
 set -uo pipefail
 
 # ⟨2026-11-05⟩ Drop a git hook's repository variables (`GIT_DIR`,
@@ -43,6 +58,82 @@ set -uo pipefail
 unset $(git rev-parse --local-env-vars 2>/dev/null)
 
 step="${1:-}"
+in_run="${2:-}"
+said_verdict=""
+cur_step=""
+
+# ⟨TLS-261⟩ The run's verdict line (see the header). <failed...> in step order.
+# Its status is the echo's: a verdict that could not be written writes no stamp.
+verdict() { # <steps run> [<failed step>...]
+    local m="$1" s=s names
+    said_verdict=1
+    shift
+    ((m == 1)) && s=""
+    if (($# == 0)); then
+        echo "ci-steps: PASS ($m step$s)"
+    else
+        printf -v names '%s, ' "$@"
+        echo "ci-steps: FAILED ($# of $m step$s: ${names%, })"
+    fi
+}
+
+# ⟨TLS-261⟩ The gate stamp (scripts/tree-stamp; the pre-commit hook skips its
+# golden run on that exact tree), written only when the tree did not change
+# since <before>, and only after the PASS verdict was written. `test` alone
+# writes it after a green run; `task` and `all` at their end, only when every
+# step passed: their `test` step (--in-run) writes none, since a green test step
+# said nothing of an earlier failed step. A tree changed and restored between
+# the two readings, or two runs at once in one checkout, are not caught (TLS-269).
+write_gate_stamp() { # <stamp taken before the run>
+    local after file
+    after="$("$(dirname "$0")/tree-stamp")" || return 0
+    [[ "$1" == "$after" ]] || return 0
+    file="$("$(dirname "$0")/tree-stamp" --path)" || return 0
+    printf '%s\n' "$1" > "$file"
+}
+
+# ⟨TLS-261 r1, r2⟩ The first thing a run that judges the tree does (task,
+# task-affected, all, test alone), before any check that can refuse it: a stamp
+# naming the tree about to be tested goes (any stamp, when the tree cannot be
+# read), so a run that then fails or is refused leaves no earlier pass stamp for
+# its tree (the grammar clone moved, a flaky test). 1 when it cannot be removed.
+drop_gate_stamp() { # <stamp of the tree now, or empty>
+    local file
+    file="$("$(dirname "$0")/tree-stamp" --path)" || return 1
+    [[ -e "$file" ]] || return 0
+    if [[ -z "$1" || "$(cat "$file" 2>/dev/null)" == "$1" ]]; then rm -f "$file" || return 1; fi
+}
+
+# ⟨TLS-261 r1, r2⟩ The EXIT trap of a top-level run: a run that ends with no
+# verdict (or VOID) line of its own says it stopped, and where, as its last line.
+# <status> is the run's exit when the caller had to save it first. Inside the
+# trap of a run ended by a signal `$?` is the last command's status, often 0:
+# the signal's name cannot be known here (a TERM trap would wait for the running
+# step to end), so a 0 is said as a signal or a missing verdict, and the run
+# exits 1: the line and the exit code never disagree.
+exit_verdict() { # [<status>]
+    local code="${1:-$?}" where="before its first step"
+    [[ -z "$said_verdict" && "$in_run" != --in-run ]] || return 0
+    [[ -z "$cur_step" ]] || where="during '$cur_step'"
+    if ((code == 0)); then
+        echo "ci-steps: FAILED (stopped ${where}: a signal, or an end with no verdict)"
+        exit 1
+    fi
+    echo "ci-steps: FAILED (stopped ${where}, exit $code)"
+}
+
+# ⟨TLS-261⟩ A top-level run's end: the verdict, then (task, all, test alone) the
+# pass records, only on a whole PASS whose verdict line was written.
+finish() { # <steps run> [<failed step>...]
+    verdict "$@" || return 0
+    ((rc == 0)) || return 0
+    case "$step" in
+        task | all) [[ -z "$tree_before" ]] || record_gate_pass "$step" "$tree_before" ;;
+        test) ;;
+        *) return 0 ;;
+    esac
+    [[ -z "$stamp_start" ]] || write_gate_stamp "$stamp_start"
+}
 
 # Effective grammar dir: TREE_SITTER_AL_PATH if set (CI always sets it; a
 # worktree session usually points it at the main checkout's copy), else the
@@ -202,6 +293,8 @@ run_locale() {
 #
 # The stamp is taken BEFORE the run and written only if the run is green AND the
 # tree did not change while it ran, so it always names a tree that was tested.
+# The top-level run takes and writes it (`finish`, TLS-261): `test` alone, or
+# `task` and `all` on a whole PASS.
 #
 # nextest, then the doc-tests (nextest does not run them). Measured 2026-10-18,
 # warm tree, 3430 tests on both runners: 46-50 s against 81-104 s for `cargo test`.
@@ -209,17 +302,10 @@ run_test() {
     require_grammar || return 1
     require_nextest || return 1
     require_rttime || return 1
-    local stamp_before stamp_after stamp_file
-    stamp_before="$("$(dirname "$0")/tree-stamp")" || return 1
     env -u CDO_WS -u ENFORCE_CDO_WS cargo nextest run --workspace || return 1
     # ⟨TLS-11⟩ A warning only: a long test with no nextest priority (the run's JUnit report).
     "$(dirname "$0")/nextest-priority-check" || true
     env -u CDO_WS -u ENFORCE_CDO_WS cargo test --workspace --doc || return 1
-    stamp_after="$("$(dirname "$0")/tree-stamp")" || return 0
-    if [[ "$stamp_before" == "$stamp_after" ]]; then
-        stamp_file="$("$(dirname "$0")/tree-stamp" --path)"
-        printf '%s\n' "$stamp_before" > "$stamp_file"
-    fi
 }
 
 # ⟨2026-10-20⟩ The per-TASK inner loop: the nextest filterset the changed paths can
@@ -747,66 +833,80 @@ record_gate_pass() { # <step> <tree id taken before the run>
 # scripts/build-entry. Each step (`"$0" fmt`, through `build_step`, quiet in
 # this run while it runs) checks for itself: under another lane's timing the run
 # pauses before its next step; every step, the cheap ones too, waits.
-# shellcheck source=build-entry
-source "$(dirname "$0")/build-entry" || exit 1
 # ⟨TLS-236⟩ The path map alone: paths on stdin, the nextest filter (or ALL) out.
 # For tests (gate_scripts.rs). It builds nothing, so it takes no build entry.
 if [ "$step" = affected-filter ]; then affected_filter; exit; fi
 
+# ⟨TLS-261 r1⟩ From here every top-level run ends with a verdict line (see the header).
+trap exit_verdict EXIT
+# ⟨TLS-261 r2⟩ A run that judges the tree drops its stamp first, before anything
+# can refuse it (the grammar check, the admission, the rewrite check below).
+stamp_start=""
+if [[ "$in_run" != --in-run ]]; then
+    case "$step" in
+        task | task-affected | all | test)
+            stamp_start="$("$(dirname "$0")/tree-stamp")" || stamp_start=""
+            if ! drop_gate_stamp "$stamp_start"; then
+                echo "ci-steps: the gate stamp for this tree could not be removed; stopping" >&2
+                exit 1
+            fi
+            ;;
+    esac
+fi
+# shellcheck source=build-entry
+source "$(dirname "$0")/build-entry" || exit 1
 build_entry "ci-steps${step:+ $step}" || exit 1
 # ⟨TLS-199⟩ No step runs a test that may rewrite its expected result (it
 # refuses when a Cargo or nextest config would set a switch).
 clear_rewrite_switches ci-steps || exit 1
 
+rc=0 cur_step="$step"
 case "$step" in
-    fmt)         run_fmt ;;
-    clippy)      run_clippy ;;
-    clippy-windows) run_clippy_windows ;;
-    clippy-shipped) run_clippy_shipped ;;
-    clippy-dev)  run_clippy_dev ;;
-    clippy-dev-all) run_clippy_dev_all ;;
-    gen-syntax)  run_gen_syntax ;;
-    locale)      run_locale ;;
-    test)        run_test ;;
-    build)       run_build ;;
+    fmt)         run_fmt || rc=$? ;;
+    clippy)      run_clippy || rc=$? ;;
+    clippy-windows) run_clippy_windows || rc=$? ;;
+    clippy-shipped) run_clippy_shipped || rc=$? ;;
+    clippy-dev)  run_clippy_dev || rc=$? ;;
+    clippy-dev-all) run_clippy_dev_all || rc=$? ;;
+    gen-syntax)  run_gen_syntax || rc=$? ;;
+    locale)      run_locale || rc=$? ;;
+    test)        run_test || rc=$? ;;
+    build)       run_build || rc=$? ;;
     perf-bounds)
-        prc=0
-        run_perf_bounds || prc=$?
+        run_perf_bounds || rc=$?
         # ⟨TLS-190⟩ Its own VOID only (a bare 66 of the binary was made 1).
-        ((prc != SUSPEND_VOID_EXIT)) || echo "ci-steps: VOID at 'perf-bounds'"
-        exit "$prc"
+        # Said by the top-level run only: inside `all` the parent says it (r2).
+        if ((rc == SUSPEND_VOID_EXIT)); then
+            [[ "$in_run" == --in-run ]] || echo "ci-steps: VOID at 'perf-bounds'"
+            said_verdict=1
+            exit "$rc"
+        fi
         ;;
-    gate-env)    run_gate_env ;;
-    gate-inert)  run_gate_inert ;;
+    gate-env)    run_gate_env || rc=$? ;;
+    gate-inert)  run_gate_inert || rc=$? ;;
     # The per-task gate (CLAUDE.md "Test tiers"): everything that can fail on a
     # normal change, fast. No release builds; dev-profile clippy; the whole test
     # suite once (it includes every golden target, so `check-goldens` is not a
     # separate step). Run before every commit/task.
-    task-affected-tests) run_task_affected ;;
+    task-affected-tests) run_task_affected || rc=$? ;;
     # The per-task inner loop: `task` with only the tests the
     # change can reach. The whole suite still runs in `task` and `all`.
-    task-affected)
-        rc=0
-        for s in fmt clippy-dev-all gen-syntax locale gate-env gate-inert task-affected-tests; do
-            echo "=== ci-steps: $s ==="
-            if ! build_step "$0" "$s"; then
-                echo "ci-steps: FAILED at '$s'" >&2
-                rc=1
-            fi
-        done
-        exit "$rc"
-        ;;
-    task)
-        rc=0
+    # ⟨TLS-261⟩ task-affected writes no gate stamp: it runs no `test` step.
+    task-affected | task)
+        failed=() steps=(fmt clippy-dev gen-syntax locale gate-env gate-inert test)
+        [[ "$step" == task ]] || steps=(fmt clippy-dev-all gen-syntax locale gate-env gate-inert task-affected-tests)
         tree_before="$(clean_tree_id)" || tree_before=""
-        for s in fmt clippy-dev gen-syntax locale gate-env gate-inert test; do
+        for s in "${steps[@]}"; do
+            cur_step="$s"
             echo "=== ci-steps: $s ==="
-            if ! build_step "$0" "$s"; then
+            if ! build_step "$0" "$s" --in-run; then
                 echo "ci-steps: FAILED at '$s'" >&2
+                failed+=("$s")
                 rc=1
             fi
         done
-        if [[ "$rc" -eq 0 && -n "$tree_before" ]]; then record_gate_pass task "$tree_before"; fi
+        # `${a[@]+...}`: an empty array under `set -u` on bash < 4.4.
+        finish "${#steps[@]}" ${failed[@]+"${failed[@]}"}
         exit "$rc"
         ;;
     # The same steps as CI (ci.yml). Part of the branch gate (with `scripts/cdo-gate`),
@@ -827,9 +927,10 @@ case "$step" in
     # hide behind a VOID), else 66 when a step was VOID, ending with the one line
     # `ci-steps: VOID at '<step>'` (land matches it, anchored).
     all)
-        rc=0 void_steps=()
+        void_steps=() failed=() ran=0
         # all_step <step> <window token> <its exit>: FAILED, VOID or nothing.
         all_step() {
+            ran=$((ran + 1))
             (($3 == 0)) && return 0
             local why="" src=0
             if [[ "$1" == perf-bounds ]]; then
@@ -843,57 +944,70 @@ case "$step" in
                 void_steps+=("$1")
             else
                 echo "ci-steps: FAILED at '$1'" >&2
+                failed+=("$1")
                 rc=1
             fi
         }
         tree_before="$(clean_tree_id)" || tree_before=""
         for s in fmt clippy clippy-windows gen-syntax locale gate-env gate-inert; do
+            cur_step="$s"
             echo "=== ci-steps: $s ==="
             win="$(suspend_window_start)" src=0
-            build_step "$0" "$s" || src=$?
+            build_step "$0" "$s" --in-run || src=$?
             all_step "$s" "$win" "$src"
         done
         gate_release="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/gate-release"
         build_log="$(mktemp)"
         build_win="$(suspend_window_start)"
-        CARGO_TARGET_DIR="$gate_release" "$0" build > "$build_log" 2>&1 &
+        CARGO_TARGET_DIR="$gate_release" "$0" build --in-run > "$build_log" 2>&1 &
         build_pid=$!
         # A refused fresh admission (build_step's exit 1) ends this run while
         # the build may still run: end it and its log too (review r4, Fable).
         # Only while it is still this shell's child: an unreaped child keeps
         # its PID (review r5, sol).
-        trap 'if [ "$(ps -o ppid= -p "$build_pid" 2>/dev/null | tr -d " ")" = "$$" ]; then pkill -P "$build_pid" 2>/dev/null; kill "$build_pid" 2>/dev/null; wait "$build_pid" 2>/dev/null; fi; rm -f "$build_log"' EXIT
+        # The run's exit saved first, the cleanup, then the verdict last (r2, sol).
+        trap 'st=$?; if [ "$(ps -o ppid= -p "$build_pid" 2>/dev/null | tr -d " ")" = "$$" ]; then pkill -P "$build_pid" 2>/dev/null; kill "$build_pid" 2>/dev/null; wait "$build_pid" 2>/dev/null; fi; rm -f "$build_log"; exit_verdict "$st"' EXIT
+        cur_step=test
         echo "=== ci-steps: test (release build running alongside) ==="
         win="$(suspend_window_start)" src=0
-        build_step "$0" test || src=$?
+        build_step "$0" test --in-run || src=$?
         all_step test "$win" "$src"
         build_rc=0
         # Quiet while it waits for the build too (TLS-135 review r3, sol and
         # Fable): counted here, a timing the build waits for would wait for this
         # run, which waits for the build. The trap is narrowed to the log as soon
         # as the build is reaped, before the fresh admission (review r5).
+        cur_step=build
         build_quiet_begin "the build's join"
         wait "$build_pid" || build_rc=$?
-        trap 'rm -f "$build_log"' EXIT
+        trap 'st=$?; rm -f "$build_log"; exit_verdict "$st"' EXIT
         build_quiet_end "the build's join"
         echo "=== ci-steps: build ==="
         cat "$build_log"
         rm -f "$build_log"
-        trap - EXIT
+        trap exit_verdict EXIT
         all_step build "$build_win" "$build_rc"
+        cur_step=perf-bounds
         echo "=== ci-steps: perf-bounds ==="
         src=0
-        build_step env CARGO_TARGET_DIR="$gate_release" "$0" perf-bounds || src=$?
+        build_step env CARGO_TARGET_DIR="$gate_release" "$0" perf-bounds --in-run || src=$?
         all_step perf-bounds - "$src"
         if [[ "$rc" -eq 0 && ${#void_steps[@]} -gt 0 ]]; then
             echo "ci-steps: VOID at '${void_steps[0]}'"
+            said_verdict=1
             exit "$SUSPEND_VOID_EXIT"
         fi
-        if [[ "$rc" -eq 0 && -n "$tree_before" ]]; then record_gate_pass all "$tree_before"; fi
+        finish "$ran" ${failed[@]+"${failed[@]}"}
         exit "$rc"
         ;;
     *)
-        echo "usage: scripts/ci-steps <fmt|clippy|clippy-windows|clippy-shipped|clippy-dev|clippy-dev-all|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|affected-filter|all>" >&2
+        echo "usage: scripts/ci-steps <fmt|clippy|clippy-windows|clippy-shipped|clippy-dev|clippy-dev-all|gen-syntax|locale|test|build|perf-bounds|gate-env|gate-inert|task|task-affected|affected-filter|all> [--in-run]" >&2
+        said_verdict=1
         exit 2
         ;;
 esac
+# A single step: its own verdict, unless a multi-step run started it.
+if [[ "$in_run" != --in-run ]]; then
+    if ((rc == 0)); then finish 1; else finish 1 "$step"; fi
+fi
+exit "$rc"

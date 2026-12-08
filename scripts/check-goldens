@@ -233,8 +233,9 @@ if [[ "${1:-}" == "--regen" ]]; then
     echo "check-goldens: re-running WITHOUT regen to confirm green"
 elif [[ "${CHECK_GOLDENS_FORCE:-}" != "1" ]]; then
     # ⟨2026-10-20⟩ The same skip the pre-commit hook makes: when the tracked working
-    # tree is EXACTLY a tree `scripts/ci-steps test` just passed, every target below
-    # already ran green on it (that run is the whole suite, `REGEN_TEMP_GOLDENS`
+    # tree is EXACTLY a tree a whole `scripts/ci-steps task`/`all` run, or `ci-steps
+    # test` alone, just passed (TLS-261), every target below
+    # already ran green on it (its test step is the whole suite, `REGEN_TEMP_GOLDENS`
     # unset), so a second run proves nothing. In a branch gate `ci-steps all` runs
     # first, so this saves its 25-41 s. Any edit since that run changes the stamp and
     # the targets run as before. `CHECK_GOLDENS_FORCE=1` always runs them;
