@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: build
 # kraken setup (idempotent): the sibling repos al-sem builds against, on the work volume.
 set -euo pipefail
 mkdir -p /work/src

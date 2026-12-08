@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: none
 """lsp-key-smoke: drive the LSP server through one real request (TLS-117).
 
     lsp-key-smoke <al-call-hierarchy executable> <workspace> [server argument...]

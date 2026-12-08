@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: cdo
 # Engine-switch harness (docs/superpowers/specs/2026-10-06-engine-switch-design.md, S0).
 #
 #   scripts/switch-baseline dump <label>            dump every corpus under <label>

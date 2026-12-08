@@ -113,7 +113,10 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # in, so a land's and cdo-gate's speed phase is timed), cdo-before-after for its
                                # measuring, `ci-steps perf-bounds` for its test binary (TLS-108: a land's
                                # `ci-steps all` failed its wall-time bounds beside a lane's builds); any other
-                               # timed run of yours passes it too. A timed acquire first
+                               # timed run of yours passes `--timed` too. A timing does not let its own holder
+                               # start more: under it the hook refuses the holder's builds and CDO runs as well
+                               # (TLS-256), so start the timed work inside the `run --timed --` or from the
+                               # bound process, never as a later Bash call. A timed acquire first
                                # waits for the build processes already running (cargo, cargo-nextest, rustc,
                                # rustdoc by exact name; ci-steps and check-goldens by argv and by the
                                # record `cdo-slot enter` keeps of each live entry; never a
@@ -142,10 +145,15 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # flock; a dead process drops its locks, so nothing is STALE any more, and
                                # `release` cannot end a `run`'s hold (it ends with the run).
                                # The PreToolUse hook scripts/claude-hooks/cdo-slot-guard then refuses: under
-                               # any hold, ANOTHER session's gate scripts and aldump/alsem (or cargo) naming
-                               # CDO; under a TIMED hold, also every session's cargo builds/tests, ci-steps,
-                               # and check-goldens, the holder's own included. An untimed hold
-                               # allows builds. It refuses only where it is WIRED, and until TLS-89 it was
+                               # ANOTHER session's untimed hold, its gate scripts and aldump/alsem (or cargo)
+                               # naming CDO, and a command it cannot judge (a script file it cannot read);
+                               # under a TIMING, every session's builds, tests, CDO runs and commands it
+                               # cannot judge, the timing holder's own included. An untimed hold allows
+                               # builds; the holder's own untimed hold refuses it nothing. It reads the
+                               # scripts a command runs (TLS-256): a repo script by its `# cdo-slot-guard:`
+                               # header (every file in scripts/ has one; `cdo-slot-guard --check-headers`
+                               # checks them), any other script by its text. One line per refusal goes to
+                               # $CDO_SLOT_DIR/guard-refusals.log. It refuses only where it is WIRED, and until TLS-89 it was
                                # wired in no session: per worktree, `.claude/settings.local.json`
                                # `hooks.PreToolUse` gets {"matcher": "Bash", "hooks": [{"type": "command",
                                # "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/claude-hooks/cdo-slot-guard\"",

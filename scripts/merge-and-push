@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: build cdo
 # scripts/merge-and-push — land one branch on master: merge, gate, push.
 #
 # The one command an agent session runs to land work, so the owner approves

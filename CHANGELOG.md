@@ -111,6 +111,144 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   branch; `call_loads_receiver` `call_site_loads` and `param_loads`. A new pin row,
   `GetTableByHelper`, covers `param_loads`' platform-loader seed.
 
+### Fixed (TLS-256: the CDO slot guard reads the scripts a command runs)
+
+- **`scripts/profile` passed the guard during a timing.** The guard judged a script by
+  its name, from fixed lists, and `profile` (which builds and then runs alsem or aldump)
+  was on none of them; neither was any scratch script (`bash /tmp/x.sh` that runs
+  `cargo build`). Now the guard reads the scripts a command runs. A repo script is
+  judged by a `# cdo-slot-guard:` header in its first lines (`build`, `cdo`, `none`, the
+  arguments that only print, `values=` for its options that take a value, `wrapper`
+  when its arguments name the command it runs, and `skip=` with a `reason=` for a
+  check that does not apply); every file in `scripts/` has one, and
+  `cdo-slot-guard --check-headers` checks that each header covers what the script's
+  text runs, through the scripts it calls (`bash scripts/x` and `cd scripts && bash x`).
+  Any other script is read as text, up to 4 files deep and 512 KiB each (both
+  measured: the slowest repo script reads in 0.77 s; the design's 1 MiB could pass the
+  10 s deadline). In python, perl, ruby, node and php code a command counts only at a
+  call that starts a process, read from its program argument (`subprocess.run([...])`,
+  `os.system("...")`, `sys.executable`, a path joined from literals or a repo
+  script's name; through import aliases and a call's literal `cwd=`); words in
+  prose, docstrings, comments or a `print` are no commands. A script the guard
+  cannot read (missing, a directory, too big, an unknown `#!`, written earlier on
+  the same line other than by a heredoc, after a `cd` it cannot follow, or a
+  process call whose program or a word it cannot read, in code that names the CDO
+  workspace or a guarded command at a command position) is "unknown": refused under
+  a timing and under another session's untimed hold, never with the slot free or
+  under the session's own hold. A script path made with a variable the line gives
+  (`D=/tmp/x; bash $D/run.sh`) is read with each value; one it cannot resolve keeps
+  the command line's rule.
+- **Where the shell could take either of two readings, the guard read one.** Now it
+  takes no position on the line at all and reads every reading over the whole text
+  (a command line, or one script file; its substitutions, groups, `bash -c` and
+  `eval` included). Folders: the start folder and every literal folder any `cd`,
+  `pushd`, `env -C`, `os.chdir` or a process call's `cwd=` names anywhere, and every
+  script (relative, absolute, a PATH hit, BASH_ENV) is read from each; a folder
+  change it cannot read (`cd "$X"`, `popd`, a python `**opts`) makes a relative
+  script unknown. Variables: every value any form gives (`D=`, `for D in`,
+  `${D:=}`, before or after the use) and the inherited ones; `read D` or
+  `printf -v D` is unknown. Writes: a write never replaces a file; the old text and
+  every heredoc body written to it are both read, any other write is unknown. Every
+  command substitution is read, by occurrence. In code, a string that holds call
+  text is no call, `args=` names the program, aliases are read without rewriting
+  the code (`r = subprocess.run`, multi-line `from ... import (`), and `python3 -m
+  mod` and `from pkg import mod` read the module beside the file or in the line's
+  folders. Measured cost (the r2 guard against this one): of 848 scratch scripts
+  under `/work/.al-sem`, 5 more are refused under another session's hold or a
+  timing (0.6 %: 2 call a master worktree's header-less script, gone once this
+  lands; 2 import a module with a call it cannot read; 1 runs a binary it writes);
+  of 53 ordinary command lines, 2 more (both `cd <worktree> && scripts/x` from a
+  worktree on master, again until this lands). A 435 KiB file with 5,500 strings
+  reads in 0.12-0.36 s (r2: 14-27 s).
+- **What one text knew did not reach the texts it runs.** A heredoc rewrite of
+  `run.sh` was not seen by `scripts/instr-count -- bash run.sh` or by a driver that
+  runs `run.sh`; after `cd "$DEST"` a driver run by absolute path read its relative
+  scripts from the start folder; a sourced file's `D=` and `cd` were lost. Now the
+  texts form one chain: a script's text is a child of the text that runs it, and
+  values, writes, PATHs and an unknown folder flow down to it; a sourced file is read
+  into the text that sources it, before its other scripts. PATH: each value the chain
+  gives PATH is searched on its own and the first hit of each is read (two
+  `PATH=x:$PATH` lines merged into one order found the wrong copy). HOME is an
+  ordinary variable (`HOME=/x; bash "$HOME/run.sh"` read only the hook's own HOME). A
+  `cd` or write target with a variable is read through its values; a `cd` into a
+  folder that does not exist yet is unknown. In code, a function's parameter or a
+  `for`/`as` target has no literal value, a folder made with an f-string or `+` is
+  unknown, and `subprocess.run(sys.argv[1:])` reads the arguments the invocation
+  passes (`python3 retry.py /tmp/drv` reads /tmp/drv). `D+=x` makes D unknown.
+- **Running a script and then removing it was refused.** `python3 p.py; rm p.py`,
+  `bash run.sh; mv run.sh old.sh`, `... && git add run.sh`, `sed -n 1,5p run.sh;
+  bash run.sh` read as "written on this line". `rm`, `unlink`, `rmdir`, `mkdir`,
+  `touch`, `git add|rm|status|commit|...`, the source operands of `mv`/`cp`, `sed`
+  without `-i`, `awk` without `-i` or a redirect, `sort` without `-o` and `python3 -m
+  py_compile` now write nothing a run could read, and a command's own operands are
+  not writes of the scripts that command runs. Measured cost (the r3 guard against
+  this one): of the 848 scratch scripts, none newly refused or freed; of 64 ordinary
+  command lines (11 of them new "run, then remove" and read-only lines), none newly
+  refused and 3 no longer refused. The slowest scratch script reads in 3.9 s.
+- **A wrapper's `--` read the wrapped command's data as a command.** Only a header
+  that declares `delimited` (its command follows `--`: `scripts/instr-count`) reads
+  past `--`; `peak_rss.py printf '%s\n' -- cargo build` prints. The header check
+  also counts a build runner after `if`, `then`, `do`, `time`, `{`, `!` or `sudo`.
+- **`make`, `just` and `npm|pnpm|yarn run|test|build` were not builds.** They are now,
+  by name or by path (`/usr/bin/make`). Only `--version` and `--help` (and just's
+  list and show options) are not: `make -n` still runs `+` recipe lines, and just's
+  dry run still runs its backticks. `pwsh [-File] x` reads x; `pwsh -Command` reads
+  its text. The header check counts a build runner at a command position.
+- **The guard failed open.** A `cdo-slot probe` that failed allowed the command, and
+  a bug in the hook allowed everything. Now a probe that fails refuses a guarded
+  command (the slot free included: the guard cannot tell it is free); a bug while
+  reading the line or a script is an unknown judged by the slot's state; a crash, or
+  input it cannot read, probes the slot and allows only when it is free or the
+  session's own untimed hold. The decision runs in a forked worker: a worker killed
+  by a signal (the OOM killer) or ending with no verdict refuses, and one with no
+  verdict after 18 s (stopped, stuck) is refused at once and then killed (the kill,
+  the wait and the log line can no longer delay the refusal); a pipe or
+  fork error refuses with its reason. A cargo build that
+  names CDO is both a build and a CDO run, so `cdo-slot run --` no longer queues it
+  beside another session's timing.
+- **The docs said a timing holder's own CDO runs pass.** The hook's docstring and
+  CLAUDE.md said only ANOTHER session's CDO runs are refused under any hold, so a
+  timing's own holder could start one beside its own timing. Under a timing, every
+  session's builds, CDO runs and unknown commands are refused, the holder's own
+  included; the docstring and CLAUDE.md now say so. `cdo-slot run -- <cmd>` under
+  another session's hold is judged on what the slot does with it: it queues, so only a
+  build or an unknown under a timing is refused.
+- The guard decides within one 10 s deadline (the probe gets what is left). Out of time
+  before the slot's state is known it refuses and says it could not tell whether the
+  slot is free (a failure that lasts refuses every guarded line while it lasts); after, the
+  rest counts as unknown (inside `cdo-slot run --` still queued). It writes one line
+  per refusal (time, state, kind, reason code, never the command) to
+  `$CDO_SLOT_DIR/guard-refusals.log`, only into a regular file and without blocking.
+- **False refusals of ordinary commands (review r5).** A PATH the guard cannot read
+  (a venv's `activate`, `export PATH="$(pwd)/bin:$PATH"`, `PATH="$(npm bin):$PATH" git
+  status`) no longer makes every bare name unknown: a system tool the environment's
+  PATH finds, or a function the text defines, is left to it (`PATH=$X:$PATH; driver`
+  stays unknown). Sourced files are read before any command is judged. `env VAR=...`
+  gives a value. `cp`/`mv` into a folder write `folder/name`; git's options before
+  its subcommand are skipped; nested values, `$PWD` and awk comparisons are read.
+  From a regression run of the real commands of the tools lane only (5,528; other
+  lanes' transcripts were not readable): a known `$P` script word, a script word that
+  is also a write operand, `perf stat ... cmd` (now read as a wrapper), a write after
+  the run it would reach, a bash array value, and a repo script named in code that
+  neither starts a process nor loads code. Master refused H 128 / T 2,228 of them
+  (H = another session's untimed hold, T = a timing); this guard H 320 / T 2,389. Of
+  the newly refused (H 226, T 190), about 198 / 108 name paths that no longer exist
+  and about 28 / 82 are catches the design means (unreadable process code, scripts
+  written then run). Six false-refusal classes found and fixed (before them H 234,
+  T 187). A 110-line fixture of them, `tests/tooling/real_commands.jsonl`, asserts
+  each verdict per state. Still refused, and carded: the stock python venv
+  `activate`, whose Windows-only branch runs `cygpath`, a name no PATH finds. Exempting
+  that name was tried and reverted: `PATH="$(cat /tmp/bin-dir):$PATH" cygpath -u .`
+  with a building shim then passed a timing. `venv/bin/python` works without it.
+- **Holes the r5 rules opened, closed (review r6).** A write's place in the line
+  counts only where the order is certain: never when the text holds an `&` or a loop
+  word anywhere (`{ for ...; done; }`, `( ... ) &`), and never for a read through a
+  file (a script run twice or leaving a job behind). A copy's source is read with
+  what the line writes into it. An inherited `$P` keeps `bash "$P"` unknown after
+  `false && P=x`. A source inside a sourced file is judged again with its values. A
+  copied cargo, alsem or aldump is judged by its name. The tools lane's 5,528 real
+  commands: the same verdicts as before these fixes.
+
 ### Added (ENG-187 step 1: today's d11/d21 verdicts pinned, tests only)
 
 - **`tests/gap/gap_eng187_pin_today.rs`**: the rows of the d11/d21 cluster design's per-shape table (about

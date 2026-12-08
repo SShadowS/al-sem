@@ -1,3 +1,4 @@
+# cdo-slot-guard: build cdo
 <#
 scripts/windows-ctxsrv-check.ps1 - the context server (alsem mcp / engine-host) on
 WINDOWS, end to end on the pinned CDO baseline (design

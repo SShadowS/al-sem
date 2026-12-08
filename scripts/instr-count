@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: none info-first=-h,--help wrapper delimited
 # scripts/instr-count — a command's user-mode instructions as one exact number (TLS-187)
 #
 # ⟨TLS-187⟩ On a hybrid CPU (server1) a plain `perf stat -e instructions:u` prints two rows,

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: none skip=cdo,scripts reason=names land and alsem only in branch names, paths and its doc; runs git only
 """scripts/prune-worktrees: remove finished worktrees, or reclaim a landed one's target/ (TLS-229).
 
     prune-worktrees [--apply] [--allow-ignored] [--repo DIR] [--coord DIR] [--protect DIR]...

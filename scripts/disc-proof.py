@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: build
 """Run discrimination proofs: break the code, watch the test FAIL, revert, watch it PASS.
 
 A test that has never been seen to fail is not evidence. And a proof that comes

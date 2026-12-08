@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: build cdo
 # scripts/intent-cdo-check — the two intent-evidence checks that need the pinned
 # CDO baseline (spec docs/superpowers/specs/2026-10-29-intent-evidence-design.md
 # section 6): the CDO gate, and the d65-guard-bypass triage run at both scopes.

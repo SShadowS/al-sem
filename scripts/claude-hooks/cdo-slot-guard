@@ -1,13 +1,25 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: none skip=build,cdo,scripts,dynamic reason=the hook itself: its text names every guarded command, and it runs only cdo-slot probe and git worktree list
 """scripts/claude-hooks/cdo-slot-guard: a Claude Code PreToolUse hook (Bash tool).
 
-While another live session holds the CDO slot (scripts/cdo-slot), it refuses
-this session's gates and CDO runs, naming the holder. While the hold is TIMED
-(`cdo-slot run/acquire --timed`, TLS-89: a timing runs in it) it also refuses
-builds and tests (cargo, `ci-steps`, `check-goldens`), from every
-session, the holder's own included, naming the timed run and when it started.
-An untimed hold allows builds and tests (the slot's own memory wait covers
-memory).
+What it refuses, by the slot's state (TLS-256: one matrix, one parse):
+  - the slot free, or this session's own untimed hold: nothing;
+  - a timing runs (`cdo-slot run/acquire --timed`, TLS-89), this session's own
+    included: every build, CDO run or command it cannot read, from every
+    session. The timing holder's own CDO runs and builds are refused too: a
+    timing's measured command is the one its `run --timed --` (or its bound
+    process) starts, never a later Bash call;
+  - another session's untimed hold: its CDO runs and gates (`cdo`), and what a
+    script FILE the command runs makes unknown (TLS-256, owner decision Q1);
+    builds and tests may run beside it (the slot's own memory wait covers
+    memory). An unknown on the command line itself counts there only when the
+    line names the CDO workspace.
+Inside `cdo-slot run ... -- <command>` (TLS-256 D6): under another session's
+hold the slot queues the command, so a CDO run there passes (it waits for the
+slot), and under an untimed hold an unknown passes too; a build or an unknown
+under a timing is refused (a run that shares the timing's hold starts at once).
+With the slot free but a timing running, `run` waits for the timing: all pass.
+Under this session's own hold `run` starts at once: read as a plain line.
 
 TLS-60. Wired per session in `.claude/settings.local.json` (or settings.json)
 `hooks.PreToolUse`: {"matcher": "Bash", "hooks": [{"type": "command", "command":
@@ -17,17 +29,60 @@ read the way the shell reads it (quotes, heredoc bodies and comments are not
 commands); every command in it is checked, after `cd ... &&`, `VAR=x`, shell
 keywords (`if`, `!`, `{`, `do` ...) and wrappers (`nice`, `env`, `time`,
 `timeout`, `taskset`, `stdbuf`, `xargs`, `nohup`, `setsid`, `scripts/cdo-slot run ... --`; `bash -c`/`eval`
-strings are read as command lines too). Guarded:
-  cargo build/test/check/clippy/nextest/run/bench/install/rustc/doc/llvm-cov/miri
-    (and the aliases b, t, c, r, d), after cargo's own flags and +toolchain;
-  scripts/ci-steps, cdo-gate, check-goldens, cdo-speed, land, merge-and-push,
-    intent-cdo-check, cdo-before-after, run by path (scripts/..., ./...) or
-    through bash/sh/python, except their information modes (--help, --dry-run,
-    --layout, --summary=..., --product-paths, --speed-skip, `ci-steps fmt`);
-  aldump / alsem, when the command line names the CDO workspace
-    (/work/src/cdo-baseline, $CDO_WS or its value), and cargo naming it.
-Builds and tests (the cargo subcommands, ci-steps, check-goldens)
-count only while a timing runs.
+strings are read as command lines too). The hazards:
+  build: cargo build/test/check/clippy/nextest/run/bench/install/rustc/doc/
+    llvm-cov/miri (and the aliases b, t, c, r, d), after cargo's own flags and
+    +toolchain; a repo script whose header says `build`;
+  cdo: aldump / alsem, when the command line names the CDO workspace
+    (/work/src/cdo-baseline, $CDO_WS or its value), and cargo naming it; a repo
+    script whose header says `cdo`;
+  unknown: what the guard cannot read (below).
+Repo scripts (TLS-256 D2): a file whose real path is under `<a worktree of this
+repository>/scripts/` is judged by its own header line, within its first 10
+lines: `# cdo-slot-guard: <build|cdo|none>... [info-first=a,b] [info-any=a,b]
+[info-prefix=a,b] [values=a,b] [wrapper [delimited]] [skip=build,cdo,scripts,dynamic]
+[reason=<text to the end of the line>]`. Its info modes run nothing
+(`info-first`: the first argument; `info-any`: any argument; `info-prefix`: any
+argument starting so); `values`: its options that take the next word as a value
+(`-o out`), skipped when looking for info modes and the wrapped command;
+`wrapper`: its arguments are a command it runs, read as one (from its first word
+that is no option); `delimited`: the command follows its first `--`, which is
+read as the command too (review r3: in a wrapper without it, a later `--` is the
+command's own data); `skip`: the header check's checks its `reason=` excuses (the
+check only; the guard reads the header alone). A repo script with no header, a second one or a malformed
+one is unknown. `cdo-slot` is judged here by name (its `run` reads the command it
+wraps), never by its header.
+Other script files (TLS-256 D3, D4) are read, never run: the file a shell or
+interpreter runs (`bash x.sh`, `python3 x.py`, `perl x.pl`), `source`/`.`, a path
+run directly (by its `#!`, `env` and `env -S` included; no `#!`: plain sh), a
+shell's `<` file, the BASH_ENV/ENV script, and a bare name whose PATH hit (the
+first hit of each PATH the text may search) lies under a worktree of this repository,
+/work/.al-sem or /tmp. cargo, aldump and alsem are judged by name only; a binary
+(a NUL byte in its first 4 KiB) by name; a `#!` naming another interpreter
+(`bun`, `awk`) is unknown. A shell file is read as a command line (bash and zsh
+read `[[ ]]` and `(( ))` as tests, sh and dash as plain words), every function
+and branch as if it ran; python, perl, ruby, node and php code counts only where
+it starts a process. A command name it cannot read inside a file, a file that is
+missing, unreadable, not a regular file, over 512 KiB or more than 4 files deep,
+a relative path after a folder change it cannot read, and a script the line
+writes with text it cannot read are unknown. Files are memoized by (device,
+inode, mode, cwd, the text that runs it, its arguments), and a cycle stops at
+the active stack.
+Line-wide unions (TLS-256 review r3): no position on the line is tracked. One
+text (the command line, or one script file, with its substitutions, groups,
+`bash -c`, `eval` and code's process calls) is read as a whole. Its folders:
+the hook input's `cwd` and every literal folder any `cd`, `pushd`, `env -C`,
+`os.chdir` or a call's `cwd=` names anywhere in it, to a fixed point; every
+script is read from each (CDPATH set, `cd "$X"` with an X it cannot read,
+`popd`, a folder that does not exist yet or a python `**opts`: a relative
+script is unknown). A variable's values: every one any form gives it, before
+or after, and the inherited ones (HOME, PATH and a `cd`'s folder included). A
+write never replaces a file: the old text and every heredoc body written to it
+are read (`rm`, `git add`, `mv`'s source and commands that only read write
+nothing). One chain of texts (review r4): a script's text is a child of the
+text that runs it; values, writes, PATHs and an unknown folder flow down to
+it, and a sourced file is read into the text that sources it. A make, just or npm
+"dry run" is a build (make runs `+` recipes under -n; just runs backticks).
 An expansion (TLS-248): each command is read several ways and is guarded if
 any reading is: as written; with its expansion words dropped (one may expand
 to nothing: `timeout $(true) 9 cargo test`); and once per value the line gives
@@ -35,49 +90,83 @@ a variable anywhere (`E="timeout 60"; $E cargo test`). An assignment may not
 run, so a value only ever adds a refusal. A program, script or cargo
 subcommand whose name is an expansion (`"$CARGO" build`, `$(which cargo) test`,
 `bash $S`, `cargo $SUB`) is read past (`$E cargo test` is `cargo test`); if
-nothing guarded is found, a timing refuses it anyway, saying why (fail
-closed), as does an untimed hold when the line names the CDO workspace. So
-under a timing `E=git; $E status` or `"$PY" x.py` is refused too: write the
-program's name.
+nothing guarded is found, it is unknown. So under a timing `E=git; $E status` or
+`"$PY" x.py` is refused too: write the program's name.
 Commands that exist only after a shell step (TLS-251): brace expansion is done
 (`cargo {te,tes}st` is `cargo test tesst`); a shell or python with no script
 (or `bash -s`, `python3 -`) runs its heredoc or here-string, which is read, and
-from a pipe it fails closed (`sh < scripts/cdo-gate` runs that script; the last
+from a pipe it is unknown (`sh < scripts/cdo-gate` runs that script; the last
 stdin redirect wins; `9<x` is not stdin, `<&3` is unknown); code given to python
 (`-c`, a heredoc), and every argument of perl, ruby, node or php, is read as a
-command line from each word a command can start with, and a
-guarded command named in it counts under a timing, under an untimed hold only
-when the code starts a process (a call such as `subprocess`, `system`, `Open3`);
+command line from each word a command can start with, and a guarded command
+named in it counts under a timing, under an untimed hold only when the code
+starts a process (a call such as `subprocess`, `system`, `Open3`); each call
+that starts a process is also read from its program argument (a literal, a
+variable given one, `sys.executable`, `os.path.join` of literals or a repo
+script's name), and in a script file only those calls count (TLS-256 review r1):
+outside comments and docstrings, through import aliases (`import subprocess as
+sp`), a list the code changes (`cmd.append`) unread; a call whose program or a
+word the guard cannot read counts as unknown when the file, its command line or
+a string in it names the CDO workspace or a guarded command at a command
+position (review r2); a python file's import of a module beside it reads that
+module; perl's pipe `open` and ruby/perl `system "a", "b"` are read;
+make, just and `npm|pnpm|yarn run|test|build` are builds, by name or path;
+`pwsh [-File] x` reads x, `pwsh -Command` its text;
 `trap '<cmd>' SIG`, zsh `repeat N`, `coproc NAME { ... }` and a BASH_ENV/ENV
 script (when the line starts a shell or a script) are read; a cargo subcommand
-it does not know (an alias) and `xargs cargo` with no subcommand fail closed;
+it does not know (an alias) and `xargs cargo` with no subcommand are unknown;
 the CDO check reads the line with the variables' values in place, each value
 and their combinations (`W=/work/src; aldump $W/cdo-baseline/Cloud`), and
 takes a relative path or glob that reaches the workspace (`cdo-*/Cloud`).
-Failing closed means: refused under a timing, and under an untimed hold when
-the line names the CDO workspace.
-Allowed: everything else; any command while the slot is free and no timing
-runs; under this session's own hold, all but builds and tests while a timing
-runs. It decides from `cdo-slot probe`'s first line alone, kernel lock probes
-(held, own, timed; TLS-89), never from the status text. Its limits: it sees Bash
-calls only (an `alsem_*` MCP call on CDO is not guarded), a command it cannot
-parse is read word by word, and a command it allows starts a moment later (a
-timing that begins in that moment covers it with its grace wait). A hook that
-cannot read its input, or a `cdo-slot probe` that fails, allows (and says so on
-stderr), so a hook bug never stops every session.
+How it runs (TLS-256): a 10 s deadline (setitimer) from the start; the line
+is parsed alone (no file read); with no hazard and no file to read it allows
+without asking the slot; else it runs `cdo-slot probe` (its timeout: what is
+left of the deadline); free or this session's own untimed hold: it allows, no
+file read; else it reads the files and applies the matrix once. The deadline
+before the probe answers refuses (the slot may be free: a retry is fine); after
+it, an unknown ("ran out of time") is applied to the known state. Each refusal
+appends one line (time, state, hazard, reason kind; never the command) to
+`$CDO_SLOT_DIR/guard-refusals.log` (default /work/.al-sem/cdo-slot).
+It decides from `cdo-slot probe`'s first line alone, kernel lock probes (held,
+own, timed; TLS-89), never from the status text. Its limits: it sees Bash calls
+only (an `alsem_*` MCP call on CDO is not guarded), a command it cannot parse is
+read word by word, a file another process changes between this read and the
+command's start is not seen, and a command it allows starts a moment later (a
+timing that begins in that moment covers it with its grace wait).
+It fails closed (TLS-256 review r1). A `cdo-slot probe` that fails, is killed or
+prints no state line refuses the command, the slot free included, since the
+guard cannot tell it is free (a line with nothing guarded never asks). A bug
+while reading the line or a script is an unknown applied to the slot's state.
+A crash of the hook, or input it cannot read, probes the slot: free or this
+session's own untimed hold allows (as there any command does); else, or the
+probe failing too, it refuses. So a hook bug stops commands only while the
+slot is held or timed. A probe failure refuses every line with a hazard, a
+script path included, for as long as it lasts: `scripts/cdo-slot status` tells
+whether the slot itself answers. The decision runs in a forked worker (review
+r2): a worker killed by a signal, or ending with no verdict, refuses. Claude
+Code's own 30 s hook timeout, which kills the hook itself, is out of its reach.
 Exit: 0 allow; 2 refuse (the message on stderr goes back to Claude).
 """
+# test-hooks: CDO_SLOT_GUARD_TEST_DEADLINE_S CDO_SLOT_GUARD_TEST_STALL
 
+import contextlib
 import fnmatch
+import functools
 import itertools
 import json
 import math
 import os
 import re
+import select
+import signal
+import stat
 import subprocess
 import sys
+import time
+from collections import namedtuple
 
-SLOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "cdo-slot")
+HERE = os.path.dirname(os.path.abspath(__file__))
+SLOT = os.path.join(HERE, "..", "cdo-slot")
 
 CARGO_SUBS = {
     "build", "b", "test", "t", "check", "c", "clippy", "nextest", "run", "r",
@@ -85,26 +174,6 @@ CARGO_SUBS = {
 }
 # cargo's global flags that take a value (`cargo --config x test`).
 CARGO_VALUE_FLAGS = {"--config", "-Z", "-C", "--color", "--explain"}
-SCRIPTS = {
-    "ci-steps", "cdo-gate", "check-goldens", "cdo-speed", "land", "merge-and-push",
-    "intent-cdo-check", "cdo-before-after",
-}
-# The information modes each script really has, where it reads them (review
-# r3, sol): cdo-gate and land parse every argument; ci-steps reads only its
-# first (`ci-steps build --dry-run` builds).
-INFO_ANYWHERE = {
-    "cdo-gate": {"-h", "--help", "--dry-run", "--layout", "--product-paths", "--speed-skip"},
-    "land": {"-h", "--help", "--dry-run"},
-    # argparse's own help: it exits before any build (review r4, sol).
-    "cdo-speed": {"-h", "--help"},
-    # argparse: --dry-run and --help, wherever given, build and measure nothing (TLS-61).
-    "cdo-before-after": {"-h", "--help", "--dry-run"},
-}
-INFO_FIRST = {"ci-steps": {"fmt"}}
-# ⟨TLS-89⟩ The scripts that only build and test: guarded under a timed hold only.
-BUILD_SCRIPTS = {"ci-steps", "check-goldens"}
-# Whether builds and tests count (main clears it for an untimed hold).
-BUILDS = True
 SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&", "(", ")", "\n"}
 KEYWORDS = {
     "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}",
@@ -126,6 +195,12 @@ WRAPPERS = {
     "watch": ({"-n", "-q", "--interval", "--equexit"}, 0),
     # ⟨TLS-248, Fable r4⟩ were keywords, so an option hid the command (`setsid -f cargo test`).
     "setsid": (set(), 0),
+    # ⟨TLS-256 r5, real commands⟩ `perf stat|record [opts] cmd`: its command runs (and
+    # names the script, so it is no write of it).
+    "perf": ({"-e", "--event", "-x", "--field-separator", "-o", "--output", "-p", "--pid",
+              "-t", "--tid", "-r", "--repeat", "-C", "--cpu", "-G", "--cgroup", "-I",
+              "--interval-print", "-F", "--freq", "-c", "--count", "-m", "--mmap-pages",
+              "--call-graph", "-D", "--delay", "-i", "--input", "-u", "--uid"}, 0),
     "nohup": (set(), 0),  # `nohup -- cargo test` (sol r7)
     "sudo": ({"-u", "-g", "-C", "-D", "-p", "-r", "-t", "-U", "-T", "-R",
               "--user", "--group", "--close-from", "--chdir", "--prompt", "--role",
@@ -135,11 +210,333 @@ SHELLS = {"bash", "sh", "dash", "zsh"}
 PYTHONS = {"python", "python3"}
 # ⟨TLS-251⟩ Other interpreters: their arguments are read as code.
 INTERPRETERS = {"perl", "ruby", "node", "php"}
-ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# Words that start a command inside a program's own arguments (code_guarded's argv).
+ARGV_STARTS = set(WRAPPERS) | SHELLS | PYTHONS | INTERPRETERS | {
+    "cargo", "aldump", "alsem", "cdo-slot", "rustup", "make", "gmake", "just", "npm", "pnpm",
+    "yarn", "cargo-nextest"}
+# ⟨TLS-256⟩ Shell builtins: never looked up on PATH.
+BUILTINS = {
+    "cd", "pushd", "popd", "echo", "printf", "test", "[", "true", "false", "read", "export",
+    "set", "unset", "local", "declare", "typeset", "readonly", "shift", "exit", "return",
+    "wait", "kill", "pwd", "type", "hash", "ulimit", "umask", "alias", "unalias", "getopts",
+    "let", "mapfile", "readarray", ":", "jobs", "fg", "bg", "disown", "shopt", "history",
+    "break", "continue", "trap", "source", ".",
+}
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")  # `D+=x` appends (Fable r4)
 REDIRECT_OPS = {"<", ">", ">>", "<<<", "&>", "&>>", ">&", "<&", ">|", "<>"}
+# The redirects that may write their file (TLS-256 D5: "written earlier on this line").
+WRITE_OPS = {">", ">>", "&>", "&>>", ">&", ">|", "<>"}
 # Longest first, so `&&` is not read as `&` `&`.
 OPERATORS = sorted(SEPARATORS | REDIRECT_OPS, key=len, reverse=True)
 WORD_END = " \t\r\n;&|()<>"
+
+# ⟨TLS-256⟩ The limits on reading files (measured: the note's "Limits").
+MAX_DEPTH = 4  # the command line is depth 0, a file it runs 1
+MAX_BYTES = 512 << 10  # the slowest text measured reads at ~11 us/B: 1 MiB would pass the deadline
+DEADLINE_S = 10.0
+
+# ⟨TLS-256 D1⟩ One hazard: kind build | cdo | unknown (or `file`, a script still
+# to read, only between the parse and the probe); code, the reason's kind (the
+# refusal log); reason, its text or None; untimed, whether it counts under another
+# session's untimed hold; in_run, inside `cdo-slot run --`; where, the command it
+# came from; thunk, a file's reader.
+Hazard = namedtuple("Hazard", "kind code reason untimed in_run where thunk")
+PENDING = ("file", "source")  # a read not done yet (expand does it)
+
+
+def hz(kind, code, reason=None, untimed=False):
+    return Hazard(kind, code, reason, untimed, False, None, None)
+
+
+def build_hz(code):
+    return [hz("build", code)]
+
+
+def cdo_hz(code):
+    return [hz("cdo", code, None, True)]
+
+
+def line_unknown(code, reason, line):
+    """What the command line itself does not let the guard read: under an untimed
+    hold it counts only when the line names the CDO workspace (today's rule)."""
+    return [hz("unknown", code, reason, names_cdo(line))]
+
+
+def file_unknown(code, reason):
+    """What a script file makes unknown: it counts under an untimed hold too (Q1)."""
+    return [hz("unknown", code, reason, True)]
+
+
+MAX_FOLDERS = 32  # the folders one text may visit (TLS-256 review r3); more: unknown
+MAX_WALKS = 4  # walks of one text again after its sources added to it (sol r5)
+PATH_CANDIDATES = 16  # the PATH values one text may search (review r4); more: unknown
+SCOPE_SERIALS = itertools.count()
+
+
+class Scope:
+    """⟨TLS-256 review r3⟩ One text read as a whole: the command line, or one script
+    file. No position is tracked: everything is a union over the whole text, its
+    command substitutions and the lines it runs (`bash -c`, `eval`, code's process
+    calls) included. The folders: the start folder and every literal folder any
+    `cd`/`pushd`/`env -C`/`os.chdir`/`cwd=` names, from every folder in the set, to
+    a fixed point (only folders that exist); a folder change the guard cannot read
+    sets `cd_bad`. The values of each variable: every one the text gives it. The
+    writes: every file a command may write, with the text it writes (None: text the
+    guard cannot read). Scripts are read once the whole text is walked.
+    ⟨review r4⟩ The texts form one chain: a text a script runs (a driver, a
+    wrapper's command, a PATH hit) has the text that runs it as its parent. Down
+    the chain flow its values (`inherited`), its writes (`written_on_line` walks the
+    chain), its PATH values (`path_candidates`) and an unknown folder (`bad`: the
+    child starts in a folder the guard does not know). Up the chain: a sourced file
+    runs in the same shell, so it is read into the sourcing text itself (its `cd`s,
+    values and writes join it) before any other script of that text is read."""
+
+    def __init__(self, start, parent=None):
+        self.start = start
+        self.parent = parent  # the text that runs this one
+        self.serial = next(SCOPE_SERIALS)  # a stable key (never reused, unlike id())
+        self.targets = []
+        self.cd_bad = None
+        self.known = {}  # name -> the values the text gives it
+        self.unknown_vars = set()  # names a form sets to a value the guard cannot read
+        self.writes = []  # (target word, text written or None: text the guard cannot read)
+        self.write_set = set()  # the same, for add_write
+        self.sourced = set()  # the files read into this text (read_sourced)
+        self.mentions_path = False  # it names PATH or sources a file (bare_may_hit)
+        self.functions = set()  # shell functions the text defines (script_places)
+        self._folders = None  # (version, folders)
+        self._fbad = None  # a folder change folders() could not read
+        self._cands = None
+        self._wix = None  # write_index's
+
+    def chain(self):
+        sc = self
+        while sc is not None:
+            yield sc
+            sc = sc.parent
+
+    def bad(self):
+        """Why the text's folders are not known (None: they are): its own folder
+        change the guard cannot read, or one of a text that runs it."""
+        for sc in self.chain():
+            sc.folders()
+            if sc.cd_bad or sc._fbad:
+                return sc.cd_bad or sc._fbad
+        return None
+
+    def version(self):
+        """What the folders and values depend on (folders() recomputes when it moves:
+        a sourced file adds values after a first read; sol r5)."""
+        return (len(self.targets), sum(len(v) for v in self.known.values()), len(self.known),
+                len(self.unknown_vars))
+
+    def inherited(self, name):
+        """The values a variable may hold when this text starts: those of the
+        texts that run it, and the environment's (None: unset everywhere), plus
+        whether a form set it to one the guard cannot read."""
+        vals, bad, sc = [], False, self.parent
+        while sc is not None:
+            vals += sc.known.get(name, [])
+            bad = bad or name in sc.unknown_vars
+            sc = sc.parent
+        if name in os.environ:
+            vals.append(os.environ[name])
+        return (list(dict.fromkeys(vals)) or None), bad
+
+    def add_target(self, d):
+        if d not in self.targets:
+            self.targets.append(d)
+
+    def folders(self):
+        """The folder fixed point. A target with a variable is read through its
+        values (r4); one the guard cannot resolve, or a literal folder that exists
+        from no folder of the set (`mkdir -p n && cd n`: what is in it is not
+        known), is a folder change it cannot read (`_fbad`, recomputed with the
+        folders). A value that may be empty only where it is unset (`WT` set on the
+        line) is skipped when the folder it gives does not exist (Fable r5)."""
+        key = self.version()
+        if self._folders is None or self._folders[0] != key:
+            self._folders = (key, (self.start,))  # a cycle through path_values sees the start
+            fbad, targets = None, []
+            for t in self.targets:
+                t = tilde(t)
+                if unreadable(t):
+                    vals, why = path_values(t, self)
+                    if why:
+                        fbad = fbad or f"`cd {t}`: {why}"
+                    targets += vals
+                else:
+                    targets.append((t, False))
+            fs, k, reached = [self.start], 0, set()
+            while k < len(fs):
+                for t, _ in targets:
+                    d = os.path.normpath(os.path.join(fs[k], t))
+                    if os.path.isdir(d):
+                        reached.add(t)
+                        if d not in fs:
+                            if len(fs) >= MAX_FOLDERS:
+                                fbad = fbad or f"its `cd`s reach more than {MAX_FOLDERS} folders"
+                                break
+                            fs.append(d)
+                k += 1
+            for t, skip in targets:
+                if t not in reached and not skip:
+                    fbad = fbad or f"a `cd` into {t}, a folder that does not exist (yet)"
+            self._fbad = fbad
+            self._folders = (key, tuple(fs))
+        return self._folders[1]
+
+    def path_candidates(self):
+        """⟨sol r4⟩ Every PATH the text may search: the environment's, and each value
+        any text of the chain gives PATH, with `$PATH` in it standing for each other
+        candidate (a few rounds). None: more than PATH_CANDIDATES. Kept while the
+        chain's PATH values are the same (every bare name asks)."""
+        key = tuple((tuple(sc.known.get("PATH", ())), "PATH" in sc.unknown_vars) for sc in self.chain())
+        if self._cands is None or self._cands[0] != key:
+            self._cands = (key, self._path_candidates())
+        return self._cands[1]
+
+    def _path_candidates(self):
+        vals = []
+        for sc in self.chain():
+            for v in sc.known.get("PATH", []):
+                # Other variables through their values (`$HOME/bin:$PATH`); one the
+                # guard cannot read stays in, and makes the search unknown.
+                held = re.sub(r"\$\{PATH\}|\$PATH\b", "\1", v)
+                if unreadable(held):
+                    got, why = path_values(held, sc)
+                    vals += [x.replace("\1", "$PATH") for x, _ in got] + ([masked(v)] if why else [])
+                else:
+                    vals.append(v)
+        if any(n == "PATH" for sc in self.chain() for n in sc.unknown_vars):
+            vals.append("$__X")
+        cands = [os.environ.get("PATH", "")]
+        for _ in range(3):
+            for v in vals:
+                for c in list(cands):
+                    n = re.sub(r"\$\{PATH\}|\$PATH\b", lambda _: c, v)
+                    # A folder twice searches as once (`PATH=x:$PATH` run twice).
+                    n = ":".join(dict.fromkeys(n.split(":")))
+                    if n not in cands:
+                        cands.append(n)
+                        if len(cands) > PATH_CANDIDATES:
+                            # ⟨TLS-256 r5, stock venv `activate`⟩ Too many orders: each
+                            # folder alone, beside the environment's PATH. The first hit
+                            # of any order is a hit of one of them (a superset).
+                            alone = dict.fromkeys(d or "." for v in vals for d in v.split(":")
+                                                  if not re.fullmatch(r"\$\{?PATH\}?", d))
+                            return None if len(alone) > PATH_CANDIDATES else [cands[0], *alone]
+        return cands
+
+
+def masked(v):
+    """A PATH value with each folder the guard cannot read as one marker (`$__X`):
+    its variants are one candidate (Fable r5: the stock venv `activate` made 17)."""
+    return ":".join(d if re.fullmatch(r"\$\{?PATH\}?", d) or not unreadable(d) else "$__X"
+                    for d in v.split(":"))
+
+
+def tilde(word):
+    """`~` and `~/x` are `$HOME` and `$HOME/x`: HOME's values are a variable's (sol r4)."""
+    return "$HOME" + word[1:] if word == "~" or word.startswith("~/") else word
+
+
+class Ctx:
+    """The reading's state: the text being read (scope), the file depth, the files
+    being read (stack), the shell dialect, the command being walked (seg), and the
+    line's variable values (for readings)."""
+    depth = 0
+    stack = frozenset()
+    dialect = "bash"
+    seg = None
+    # The commands that (through wrappers, drivers and code) run the text being read:
+    # a word of theirs is no write of a script they run (`retry.py /tmp/drv`).
+    origins = frozenset()
+    no_files = False  # judge scripts by name only (the command line's code word scan)
+    known = {}  # the values the command line gives its variables (readings, the CDO check)
+    scope = Scope(os.getcwd())
+
+
+CTX = Ctx()
+MEMO = {}
+# A command walked: the words of it that name a script it runs (no write of theirs).
+# tag: a serial of the command, which its writes carry (written_on_line, origins).
+SegInfo = namedtuple("SegInfo", "words targets ran stdin trunc tag")
+
+
+@contextlib.contextmanager
+def scoped(**kw):
+    old = {k: getattr(CTX, k) for k in kw}
+    for k, v in kw.items():
+        setattr(CTX, k, v)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            setattr(CTX, k, v)
+
+
+class Deadline(BaseException):
+    """⟨TLS-256⟩ The guard's own deadline passed (never caught as an Exception)."""
+
+
+def on_alarm(signum, frame):
+    raise Deadline()
+
+
+def stall(point):
+    """Test hook CDO_SLOT_GUARD_TEST_STALL=<point>:<seconds> sleeps there (the
+    deadline still ends it), `<point>:raise` fails there, as a bug would, and
+    `<point>:kill` kills the worker there (SIGKILL, as the OOM killer would),
+    `<point>:stop` stops it (SIGSTOP: it answers nothing; sol r3)."""
+    v = os.environ.get("CDO_SLOT_GUARD_TEST_STALL", "")
+    if v == point + ":raise":
+        raise RuntimeError("CDO_SLOT_GUARD_TEST_STALL")
+    if v == point + ":kill":
+        os.kill(os.getpid(), signal.SIGKILL)
+    if v == point + ":stop":
+        os.kill(os.getpid(), signal.SIGSTOP)
+    if v.startswith(point + ":"):
+        time.sleep(min(float(v.split(":", 1)[1]), DEADLINE_S))
+
+
+def unread(hazards, code, reason):
+    """The `file` hazards not read (the deadline, an internal error): each an
+    unknown in its place, keeping its `cdo-slot run --` mark (sol r1)."""
+    out = [h for h in hazards if h.kind not in PENDING]
+    for h in hazards:
+        if h.kind in PENDING:
+            out += [x._replace(in_run=h.in_run, where=h.where) for x in file_unknown(code, reason)]
+    return out
+
+
+# The probe's answer, once known (the crash fallback in __main__ reads it).
+STATE = None
+
+
+def probe(session, left):
+    """`cdo-slot probe`: ((held, own, timed, description), None), or (None, why) when
+    it fails; past `left` seconds, Deadline."""
+    env = dict(os.environ, CLAUDE_CODE_SESSION_ID=session)
+    env.pop("CDO_SLOT_TOKEN", None)
+    try:
+        p = subprocess.run(["bash", SLOT, "probe"], env=env, capture_output=True, timeout=left)
+    except subprocess.TimeoutExpired:
+        raise Deadline()
+    except Exception as e:
+        return None, f"scripts/cdo-slot probe did not run ({e})"
+    # Bytes, split on LF only: text mode would also break lines at a CR.
+    out = p.stdout.decode("utf-8", "replace")
+    lines = out.strip().split("\n")
+    # Line 1 is the decision, from kernel lock probes alone (TLS-89: only locks
+    # decide; files describe): `held=<0|1> own=<0|1> timed=<0|1>`. The lines
+    # after it only describe the hold and the timing, for the message.
+    flags = re.fullmatch(r"held=([01]) own=([01]) timed=([01])", lines[0])
+    if p.returncode != 0 or not flags:
+        err = (p.stderr.decode("utf-8", "replace") or out).strip()
+        return None, f"scripts/cdo-slot probe failed (exit {p.returncode}: {err[:200]})"
+    held, own, timed = (f == "1" for f in flags.groups())
+    return (held, own, timed, "; ".join(lines[1:])), None
 
 
 def allow(why):
@@ -324,13 +721,14 @@ def brace_expand(chars):
     return [chars]
 
 
-def lex(line):
+def lex(line, dialect="bash"):
     """The shell's reading of a command line: tokens ("word", text without its
     quotes), ("op", operator outside quotes) or ("body", a heredoc's body, right
     after its `<<` and delimiter), and the command substitutions it runs.
     Comments and backslash-newlines are gone; an unquoted heredoc's body still
     yields its substitutions. A word with an unquoted brace expansion is the
-    words it expands to (TLS-251)."""
+    words it expands to (TLS-251). In bash (and zsh) a `((...))` that starts a
+    word is arithmetic, one word (TLS-256 D4); in sh it is two subshells."""
     toks, subs, pending = [], [], []
     word, in_word = [], False  # word: (text, quoted) chunks
     i, n = 0, len(line)
@@ -381,6 +779,24 @@ def lex(line):
             subs.extend(substitutions(line[i + 3 : j]))
             word.append((line[i : j + 1], True))
             in_word = True
+            i = j + 1
+            continue
+        if (dialect == "bash" and not in_word and line.startswith("((", i)
+                and close_paren(line, i + 1) == close_paren(line, i) - 1):
+            # ⟨TLS-256 D4⟩ `(( n > 0 ))`: a test, not two subshells and a redirect.
+            j = close_paren(line, i)
+            subs.extend(substitutions(line[i + 2 : j - 1]))
+            word.append((line[i : j + 1], True))
+            in_word = True
+            i = j + 1
+            continue
+        if (dialect == "bash" and line.startswith("(", i) and in_word
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\+?=", "".join(t for t, _ in word))):
+            # ⟨TLS-256 r5, real commands⟩ An array value (`pids+=($!)`, `a=(x y)`) is
+            # part of the word, not a subshell; a `$(...)` inside it still runs.
+            j = close_paren(line, i)
+            subs.extend(substitutions(line[i + 1 : j]))
+            word.append((line[i : j + 1], True))
             i = j + 1
             continue
         if line.startswith("$(", i):
@@ -443,12 +859,20 @@ def lex(line):
     return toks, subs
 
 
-def segments(toks):
-    """The commands of a token list: (word list, stdin texts), split at
-    separators, without redirections and their targets. The stdin texts are its
-    heredoc bodies and here-strings (TLS-251: what `bash <<'EOF'` runs)."""
-    seg, stdin, i = [], [], 0
+# A command of a token list (TLS-256): its words, stdin texts, the files its
+# redirects may write, its subshell depth, the separator after it, and the files
+# its standard output replaces (`> f`: the same-line heredoc rule).
+Seg = namedtuple("Seg", "words stdin targets depth sep trunc", defaults=((),))
+
+
+def segments(toks, dialect="bash"):
+    """The commands of a token list, split at separators, without redirections
+    and their targets. The stdin texts are its heredoc bodies and here-strings
+    (TLS-251: what `bash <<'EOF'` runs). In bash a `[[ ... ]]` at a command's
+    start is one test word (TLS-256 D4: its `&&` and `"$x"` are no commands)."""
+    seg, stdin, targets, trunc, i = [], [], [], [], 0
     fd, heredoc_fds = None, []  # an explicit fd before a redirect (`9<x`, `3<<EOF`)
+    depth = seg_depth = 0
     while i < len(toks):
         kind, t = toks[i]
         if kind == "fd":
@@ -467,18 +891,35 @@ def segments(toks):
                         stdin = ["\0" + toks[i][1]]  # a file read as stdin (Fable r1, sol r3)
                     elif t == "<&" and to_stdin:
                         stdin = [PIPE]  # another descriptor: unknown, as from a pipe (sol r3)
-            elif seg:
-                yield seg, stdin
-                seg, stdin = [], [PIPE] if t in ("|", "|&") else []
+                    if t in WRITE_OPS:
+                        targets.append(toks[i][1])
+                        if (t in (">", ">|") and fd in (None, "1")) or t == "&>":
+                            trunc.append(toks[i][1])
+                        else:
+                            trunc = [x for x in trunc if x != toks[i][1]]
+            else:
+                if seg:
+                    yield Seg(seg, stdin, targets, seg_depth, t, trunc)
+                    seg, stdin, targets, trunc = [], [PIPE] if t in ("|", "|&") else [], [], []
+                depth += {"(": 1, ")": -1}.get(t, 0)
             fd = None
         elif kind == "body":
             if heredoc_fds.pop(0) if heredoc_fds else True:
                 stdin = [t]
         else:
+            if dialect == "bash" and t == "[[" and all(w in KEYWORDS for w in seg):
+                end = next((k for k in range(i + 1, len(toks)) if toks[k] == ("word", "]]")), None)
+                if end is not None:
+                    seg_depth = depth if not seg else seg_depth
+                    seg.append("[[")
+                    i = end + 1
+                    continue
+            if not seg:
+                seg_depth = depth
             seg.append(t)
         i += 1
     if seg:
-        yield seg, stdin
+        yield Seg(seg, stdin, targets, seg_depth, None, trunc)
 
 
 UNREADABLE = "a command name in it is a variable or command substitution the guard cannot read"
@@ -539,7 +980,10 @@ def expansion_spans(word):
 def only_expansions(word):
     """⟨TLS-248⟩ Whether a word is made of expansions alone, so it may expand to no
     word at all (`$X`, `${A:+x}`, `"${A[@]}"`, `$(true)`); `$S/probe.py` may not
-    (Fable r2)."""
+    (Fable r2). Nor may `${S:-x}` (TLS-256: reading `bash ${S:-x} test` as `bash
+    test` sent the guard to a script `test` that does not exist)."""
+    if re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*:[-=][^{}$`]+\}", word):
+        return False
     return bool(word) and sum(b - a + 1 for a, b in expansion_spans(word)) == len(word)
 
 
@@ -559,8 +1003,17 @@ def readings(seg, known):
     anywhere in the line (`known`: name -> values), with its whole-word `$NAME` or
     `${NAME}` replaced by that value's words. An assignment may not run (`false &&
     A=x`, `(A=x)`), so a value only ever adds a refusal, never an allowance (sol r1)."""
-    out = [seg, [w for w in seg if not only_expansions(w)]]
+    # ⟨TLS-256 r5, real commands⟩ A whole `$NAME` the line gives values to is not
+    # dropped: its values are readings of their own (dropped, `python3 $P run` read
+    # `run` as the script).
+    out = [seg, [w for w in seg if not only_expansions(w) or (
+        (m :=EXPANSION.match(w)) and any(g in known for g in m.groups() if g))]]
+    # Only the variables this command expands: any other value gives `seg` again
+    # (TLS-256: a script file assigns hundreds, each re-reading every command).
+    names = {g for w in seg if (m := EXPANSION.match(w)) for g in m.groups() if g}
     for name, values in known.items():
+        if name not in names:
+            continue
         for value in values:
             words = []
             for w in seg:
@@ -571,6 +1024,10 @@ def readings(seg, known):
 
 
 CDO_PATH = "/work/src/cdo-baseline/Cloud"
+# ⟨TLS-256⟩ A variable reference, and the run of text around one up to the
+# separators names_cdo splits words at.
+VAR_REF = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+VAR_CHUNK = re.compile(r"[^\s'\"=;&|()<>,]*\$\{?[A-Za-z_][^\s'\"=;&|()<>,]*")
 VALUE_COMBOS = 64  # variable-value combinations tried for the CDO check
 GLOB_ONLY = re.compile(r"^[*?\[\]!]*$")
 
@@ -595,7 +1052,10 @@ def path_reaches(word, path, key):
     return False
 
 
+@functools.lru_cache(maxsize=1024)
 def names_cdo(line):
+    """Whether a text names the CDO workspace. Cached (TLS-256): an unreadable
+    word re-asked it of the whole text, once per such word (18.5 s on one script)."""
     if "/work/src/cdo-baseline" in line or "$CDO_WS" in line or "${CDO_WS" in line:
         return True
     ws = os.environ.get("CDO_WS", "")
@@ -612,19 +1072,22 @@ def names_cdo(line):
 PIPE = "\1pipe"  # stdin from a pipe or another descriptor: unknown text
 
 
-def reads_stdin(stdin, line, check):
-    """⟨TLS-251⟩ A shell or python that reads its program from standard input: its
-    heredoc bodies and here-strings are read with `check`; from anywhere else (a
-    pipe) it is unknown, so a timing refuses it (fail closed), as does an untimed
-    hold when the line names the CDO workspace."""
+def reads_stdin(stdin, line, how):
+    """⟨TLS-251⟩ A shell or interpreter that reads its program from standard input:
+    its heredoc bodies and here-strings are read as `how` (("shell", dialect) or
+    (language, None)), a `<` file is read as a script; from anywhere else (a pipe)
+    it is unknown."""
     if stdin and PIPE not in stdin:
+        out = []
         for t in stdin:
-            # `sh < file` (Fable r1): the file is the script.
-            hit = script_guarded(t[1:], []) if t.startswith("\0") else check(t, line)
-            if hit:
-                return hit
-        return False
-    return (BUILDS or names_cdo(line)) and STDIN
+            if t.startswith("\0"):  # `sh < file` (Fable r1): the file is the script.
+                out += run_file(t[1:], [], how, line)
+            elif how[0] == "shell":
+                out += guarded_line(t, line, how[1])
+            else:
+                out += code_guarded(t, line, lang=how[0])
+        return out
+    return line_unknown("stdin", STDIN, line)
 
 
 # ⟨TLS-251⟩ Calls that start a process in python, perl, ruby, node or php code
@@ -636,37 +1099,554 @@ PROCESS_START = re.compile(
 # The words a command can start with: a scan of code starts only at one of them
 # (Fable r1: starting at every word made a long heredoc of `eval(` exceed 100 s).
 STARTS = {"cargo", "aldump", "alsem", "cdo-slot", "rustup", "source"}
+# Calls that run another file's code in this process (`runpy.run_path("scripts/x")`).
+CODE_LOADS = re.compile(r"\b(?:runpy|run_path|run_module|SourceFileLoader|spec_from_file_location"
+                        r"|load_source|import_module|__import__|require|dofile|load)\b")
 PROCESS_CODE = "code in it starts a process whose command the guard cannot read"
 NAMED_IN_CODE = "code in it names a guarded command; the guard cannot tell whether it runs it"
+CODE_WINDOW = 64  # words read after a start word (a command in code is short)
 
 
-def code_guarded(code, line):
-    """⟨TLS-251⟩ Interpreter code (python `-c`, perl/ruby/node `-e`, php `-r`, a
-    heredoc) that names a guarded command (`subprocess.run(["cargo", "test"])`):
-    its words are read as a command line from each word a command can start
-    with. No list of process APIs is complete (sol r1: `Open3.capture3`), so
-    under a timing a named build is refused whether or not the code visibly
-    starts a process (fail closed); under an untimed hold only code that does
-    (`PROCESS_START`), so code that reads a gate script's text passes."""
-    if not BUILDS and not PROCESS_START.search(code):
-        return False
+@functools.lru_cache(maxsize=None)
+def repo_scripts():
+    """⟨TLS-256⟩ This repository's scripts, by file name: name -> path (the hook's own
+    checkout; a name given in code without a folder is judged by its header)."""
+    found = {}
+    top = os.path.realpath(os.path.join(HERE, ".."))
+    for d, dirs, files in os.walk(top):
+        dirs[:] = [x for x in dirs if x != "__pycache__"]
+        for f in files:
+            found.setdefault(f, os.path.join(d, f))
+    return found
+
+
+def repo_script_names():
+    return frozenset(repo_scripts())
+
+
+def code_guarded(code, line, in_file=False, lang="python", path=None, argv=None):
+    """⟨TLS-251, TLS-256 review r1⟩ Interpreter code (python `-c`, perl/ruby/node
+    `-e`, php `-r`, a heredoc, a script file). A command counts where a call starts
+    a process, read from that call's own program argument (`subprocess.run(["cargo",
+    "test"])`, `os.system("cargo test")`, `spawn("cargo", ["build"])`, backticks in
+    perl, ruby and php): a literal list or string, a variable the code gives one
+    literal, `sys.executable`, a path joined from literals (`os.path.join(ROOT,
+    "scripts", "cdo-gate")`: a repo script's name is judged by its header). A call
+    whose program the guard cannot read is unknown when the code's strings name a
+    guarded command, else nothing. Words elsewhere (prose, docstrings, a `print`)
+    are no commands. On the command line only, today's word scan is kept as well
+    (TLS-251: no list of process APIs is complete): a guarded command named in the
+    code counts under a timing, and under an untimed hold where the code starts a
+    process; it judges by name only (no file is read for it)."""
+    lang = re.sub(r"[\d.]+$", "", lang or "python")
+    out = []
+    opaque = False
+    # ⟨TLS-256 review r3, rule 5⟩ The code joins its text's scope: a call's literal
+    # `cwd=`/`cwd:` and `chdir` add folders, one the guard cannot read (or `**opts`)
+    # makes a relative script unknown, and every script is read from every folder.
+    for kind, value in process_calls(code, lang, path):
+        if kind == "shell":
+            out += guarded_line(value, line)
+        elif kind == "words":
+            out += guarded_segment([w if w is not None else "$__X" for w in value], line, [PIPE])
+        elif kind == "argv":
+            # ⟨sol r4⟩ It runs words the invocation passes: each tail of the file's own
+            # arguments is read as a command (`retry.py /tmp/drv`; none: it runs
+            # nothing); arguments the guard cannot see (piped code): unknown.
+            # ⟨Fable r5⟩ The tail from its first argument, and each tail starting at a
+            # command word the guard knows (`retry.py timeout 60 cargo build`); not
+            # every operand (`retry.py git log -- d1/run.sh` runs no d1/run.sh).
+            if argv is not None:
+                for k in range(len(argv)):
+                    if k == 0 or os.path.basename(argv[k]) in ARGV_STARTS:
+                        out += guarded_segment(list(argv[k:]), line, [PIPE])
+            else:
+                out += line_unknown("process-code", "it runs a command from its own arguments,"
+                                    " which the guard cannot see", line)
+        # ⟨Fable r2⟩ A call whose program, or one of whose words, the guard cannot
+        # read (`[sys.argv[1], "mcp", "--workspace", WS]`).
+        opaque = opaque or kind == "opaque" or (kind == "argv" and argv is None) or (
+            kind == "words" and None in value)
+    if opaque and risky_code(code, line, lang):
+        # On the command line today's rule; read_text makes a file's unknown count (Q1).
+        out += line_unknown("process-code", PROCESS_CODE, line)
+    if lang == "python":
+        out += python_imports(code, path if in_file else None, line)
+    if in_file:
+        return stdin_said(out)
+    starts = PROCESS_START.search(code)
+    loads = starts or CODE_LOADS.search(code)
     words = [w for w in re.split(r"[^\w./+-]+", code) if w]
-    for k, w in enumerate(words):
-        base = os.path.basename(w)
-        if base in STARTS or base in SHELLS or base in PYTHONS or base in INTERPRETERS \
-                or base in WRAPPERS or base in SCRIPTS:
-            hit = guarded_segment(words[k:], line, [PIPE])  # its stdin is unseen
-            if hit:
-                if not PROCESS_START.search(code):
-                    return NAMED_IN_CODE
-                # A shell it starts reads no stdin we can see (Fable r1: say so).
-                return PROCESS_CODE if hit == STDIN else hit
+    with scoped(no_files=True, seg=None, scope=Scope(CTX.scope.start)):
+        for k, w in enumerate(words):
+            base = os.path.basename(w)
+            # A repo script's name counts only beside a process start or a code load
+            # (TLS-256 r5, real commands: `ast.parse(open('scripts/x').read())` runs nothing).
+            if base in STARTS or base in SHELLS or base in PYTHONS or base in INTERPRETERS \
+                    or base in WRAPPERS or (loads and base in repo_script_names()):
+                hs = guarded_segment(words[k : k + CODE_WINDOW], line, [PIPE])
+                if not starts:
+                    hs = [h._replace(kind="unknown", code="named-in-code", reason=NAMED_IN_CODE,
+                                     untimed=False) for h in hs]
+                out += hs
+    return stdin_said(out)
+
+
+def stdin_said(hs):
+    # A shell it starts reads no stdin we can see (Fable r1 of TLS-251: say so).
+    return [h._replace(code="process-code", reason=PROCESS_CODE) if h.code == "stdin" else h for h in hs]
+
+
+# ⟨TLS-256 review r1⟩ Calls that start a process, by language. A generic name
+# (`run`, `call`, `exec`) counts only beside the module that defines it.
+CALL = re.compile(
+    r"(?<![\w$@])(?:(?P<mod>[A-Za-z_][\w.]*)\s*\.\s*)?(?P<fn>run|call|check_call|check_output|Popen"
+    r"|getoutput|getstatusoutput|system|popen[23]?|spawn\w*|posix_spawnp?|exec\w*|create_subprocess_"
+    r"(?:exec|shell)|shell_exec|passthru|proc_open|capture2e?|capture3|pipeline\w*)\s*\(")
+SHELL_CALLS = {"system", "popen", "getoutput", "getstatusoutput", "create_subprocess_shell",
+               "shell_exec", "passthru", "proc_open", "execSync", "exec"}
+STRING = re.compile(r"""(?:[rRbBuUfF]{0,2})("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')""")
+
+
+def code_strings(code, lang):
+    """The code's string literals (not docstrings, not comments; a triple-quoted
+    one as one line: Fable r3), in the call scan's view (code_text)."""
+    code = code_text(code, lang)[0]
+    return [unquote_lit(m.group(0)) for m in STRING.finditer(code)]
+
+
+def unquote_lit(s):
+    prefix = re.match(r"[rRbBuUfF]*", s).group(0)
+    body = s[len(prefix) + 1 : -1]
+    if "f" in prefix.lower():
+        body = re.sub(r"\{[^}]*\}", "$__X", body)  # a placeholder: an unreadable part
+    return body if "r" in prefix.lower() else re.sub(r"\\(.)", r"\1", body)
+
+
+def risky_code(code, line, lang="python"):
+    """⟨Fable r2⟩ Whether code with a process call the guard cannot read may run a
+    guarded command: the code or its command line names the CDO workspace; a word
+    of the command line names a guarded program (`--alsem .../alsem`); or a one-line
+    string in the code, read as a command line by name (no file read), holds a
+    build or a CDO run at any command position (`sh("CARGO_BUILD_JOBS=4 cargo
+    build")`, `"cd x && cargo test"`). Else the file is plainly harmless."""
+    if names_cdo(code) or names_cdo(line):
+        return True
+    names = {"cargo", "alsem", "aldump"} | BUILD_RUNNERS | guarded_script_names()
+    # The command line's own words (a file's text is appended to it for names_cdo).
+    head = line[: -len(code) - 1] if code and line.endswith("\n" + code) else line
+    if any(os.path.basename(w) in names for w in re.split(r"[\s'\"=]+", head)):
+        return True
+    # ⟨Fable r3⟩ Linear: only a string holding a guarded name as a word can name a
+    # build or a CDO run (scripts are judged by name here), so only those are lexed.
+    named = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, sorted(names))) + r")(?![\w.-])")
+    with scoped(no_files=True, seg=None, scope=Scope(CTX.scope.start)):
+        for s in code_strings(code, lang):
+            if not named.search(s):
+                continue
+            try:
+                if any(h.kind in ("build", "cdo") for h in guarded_line(s)):
+                    return True
+                # A guarded name alone (`CARGO = "cargo"`) at a command position.
+                toks, _ = lex(s, "sh")
+                if any(os.path.basename(program_word(sg.words) or "") in names
+                       for sg in segments(toks, "sh")):
+                    return True
+            except Exception:
+                return True  # fail closed
     return False
 
 
+@functools.lru_cache(maxsize=None)
+def guarded_script_names():
+    """The repo scripts whose header names a build or a CDO run."""
+    return frozenset(n for n, p in repo_scripts().items()
+                     if not isinstance(h := header_of(os.path.realpath(p)), str) and h["kinds"] - {"none"})
+
+
+def module_files(name):
+    """The files a python module name may be: `a/b.py` and `a/b/__init__.py` (`-m`
+    runs `a/b/__main__.py` too)."""
+    base = name.lstrip(".").replace(".", "/")
+    return [base + ".py", base + "/__init__.py", base + "/__main__.py"] if base else []
+
+
+def python_imports(code, path, line, extra=()):
+    """⟨Fable r2, review r3⟩ Python's `import b`, `from b import x` (`x` may be a
+    module `b/x.py`), `from . import x` and `python3 -m b` (extra) run the module's
+    top level when it resolves beside the file (path) or in a folder of the text:
+    each such module is read as python. A module from anywhere else (site-packages,
+    PYTHONPATH) is not read (TLS-258)."""
+    _, masked = code_text(code, "python")
+    names = list(extra)
+    for m in re.finditer(r"(?m)^[ \t]*import[ \t]+([\w., \t]+)", masked):
+        names += [re.split(r"\s+as\s+", p.strip())[0] for p in m.group(1).split(",") if p.strip()]
+    for m in re.finditer(r"(?m)^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^)]*\)|[^\n]+)", masked):
+        names.append(m.group(1))
+        for part in m.group(2).strip("() \t").split(","):
+            sub = re.split(r"\s+as\s+", part.strip())[0]
+            if re.fullmatch(r"\w+", sub):
+                names.append(m.group(1).rstrip(".") + "." + sub if m.group(1).strip(".") else sub)
+    out, here = [], os.path.dirname(os.path.abspath(path)) if path else None
+    for name in dict.fromkeys(names):
+        for f in module_files(name):
+            if here:
+                p = os.path.join(here, f)
+                if os.path.isfile(p) and os.path.abspath(p) != os.path.abspath(path):
+                    out += run_file(p, [], ("python", None), line)
+            out += run_file(f, [], ("python", None), line, optional=True)
+    return out
+
+
+def split_args(code, k):
+    """code[k] == '(': the call's top-level arguments (texts) and the index after it."""
+    args, depth, start, j, n = [], 0, k + 1, k, len(code)
+    while j < n:
+        c = code[j]
+        if c in "\"'`":
+            m = STRING.match(code, j) if c != "`" else re.compile(r"`[^`]*`").match(code, j)
+            j = m.end() if m else j + 1
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                args.append(code[start:j])
+                return [a.strip() for a in args if a.strip()], j + 1
+        elif c == "," and depth == 1:
+            args.append(code[start:j])
+            start = j + 1
+        j += 1
+    return [a.strip() for a in args if a.strip()], n
+
+
+def literal(expr, code, path, seen=0):
+    """A code expression's value: a string, a list of values (None: unreadable), or
+    None (the guard cannot read it)."""
+    expr = expr.strip()
+    if re.fullmatch(STRING.pattern, expr):
+        return unquote_lit(expr)
+    if expr[:1] in "[(" and expr[-1:] in "])":
+        items, _ = split_args("(" + expr[1:-1] + ")", 0)
+        return [v if isinstance(v := literal(x, code, path, seen), str) else None for x in items]
+    if expr in ("sys.executable", "shutil.which('python3')", 'shutil.which("python3")'):
+        return "python3"
+    if expr in ("process.execPath",):
+        return "node"
+    m = re.fullmatch(r"(?:os\.path\.join|path\.join|posixpath\.join)\s*(\(.*\))", expr, re.S)
+    if m:
+        parts = [literal(x, code, path, seen) for x in split_args(m.group(1), 0)[0]]
+        if parts and all(isinstance(x, str) for x in parts):
+            return os.path.join(*parts)
+        tail = parts[-1] if parts else None
+        return repo_scripts().get(tail) if isinstance(tail, str) else None
+    if re.fullmatch(r"os\.path\.dirname\(\s*os\.path\.(?:abspath|realpath)\(\s*__file__\s*\)\s*\)", expr) \
+            and path:
+        return os.path.dirname(os.path.abspath(path))
+    if re.fullmatch(r"[A-Za-z_]\w*", expr) and seen < 3 and expr not in bound_names(code):
+        found = re.findall(r"(?m)^\s*" + expr + r"\s*=(?!=)\s*(.+?)\s*$", code)
+        # ⟨Fable r2⟩ A list the code changes (`cmd.append("build")`, `cmd += [...]`,
+        # `cmd[1] = ...`) is not the value it was given.
+        changed = re.search(r"\b" + expr + r"\s*(?:\.\s*(?:append|extend|insert)\s*\(|\+=|\[[^\]]*\]\s*=(?!=))", code)
+        if len(found) == 1 and not changed:  # given once: that value
+            return literal(found[0], code, path, seen + 1)
+    return None
+
+
+@functools.lru_cache(maxsize=64)
+def bound_names(code):
+    """⟨Fable r4, P2-1⟩ Names the code binds other than by `name = value`: a `def`,
+    `lambda` or JS function's parameters, a `for` or `as` target. Such a name has
+    no one literal value (`def sh(args): run(args)` beside `args = [...]`)."""
+    names = set()
+    lists = re.findall(r"\bdef\s+\w+\s*\(([^)]*)\)", code) + re.findall(r"\blambda\b([^:]*):", code) \
+        + re.findall(r"\bfunction\b\s*\w*\s*\(([^)]*)\)", code) + re.findall(r"\(([^()]*)\)\s*=>", code) \
+        + re.findall(r"\bfor\s+([\w\s,()]+?)\s+in\b", code) + re.findall(r"\b(\w+)\s*=>", code)
+    for part in lists:
+        for p in part.split(","):
+            m = re.match(r"\s*[*(]*\s*([A-Za-z_]\w*)", p)
+            if m:
+                names.add(m.group(1))
+    names.update(re.findall(r"\bas\s+([A-Za-z_]\w*)", code))
+    return frozenset(names)
+
+
+def repo_alias(w, cwd):
+    """A word naming a repo script without a usable path (`cdo-gate`, `scripts/land`
+    from elsewhere): the hook's own copy of it (Fable r1)."""
+    if not w or os.path.isabs(w) or os.path.exists(os.path.join(cwd, w)):
+        return w
+    name = os.path.basename(w)
+    if w in (name, "scripts/" + name, "./scripts/" + name) and name in repo_scripts():
+        return repo_scripts()[name]
+    return w
+
+
+BACKTICK = re.compile(r"`[^`]*`")
+
+
+@functools.lru_cache(maxsize=64)
+def code_text(code, lang):
+    """⟨TLS-256 review r2, r3⟩ The code as the call scan reads it, two texts of one
+    length: `src`, with comments and docstrings blanked (a python triple-quoted
+    string that is a statement of its own: at the start of its line, outside any
+    bracket), so an example in them is no call, and every other triple-quoted
+    string made a one-line string (a call's argument stays readable); and
+    `masked`, `src` with every string's contents blanked: calls are found in
+    `masked` (a string that holds call text is no call; Fable r3) and their
+    arguments read from `src` at the same place."""
+    src, mask, j, n, depth = [], [], 0, len(code), 0
+    hash_comment = lang in ("python", "perl", "ruby", "php")
+    slash_comment = lang in ("node", "php")
+
+    def put(s, blank):
+        src.append(s)
+        mask.append(s[0] + " " * (len(s) - 2) + s[-1] if blank and len(s) >= 2 else s)
+
+    while j < n:
+        c = code[j]
+        if lang == "python" and code.startswith(('"""', "'''"), j):
+            q = code[j : j + 3]
+            end = code.find(q, j + 3)
+            end = n if end < 0 else end + 3
+            line_start = code.rfind("\n", 0, j) + 1
+            if depth > 0 or code[line_start:j].strip():
+                body = code[j + 3 : end - 3]
+                put('"' + body.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "; ") + '"', True)
+            j = end
+            continue
+        if c in "\"'`":
+            m = STRING.match(code, j) if c != "`" else BACKTICK.match(code, j)
+            if m:
+                s = m.group(0)
+                k = len(s) - len(s.lstrip("rRbBuUfF"))
+                src.append(s[:k])
+                mask.append(s[:k])
+                put(s[k:], True)
+                j = m.end()
+                continue
+        if (hash_comment and c == "#") or (slash_comment and code.startswith("//", j)):
+            end = code.find("\n", j)
+            j = n if end < 0 else end
+            continue
+        if slash_comment and code.startswith("/*", j):
+            end = code.find("*/", j + 2)
+            j = n if end < 0 else end + 2
+            continue
+        depth += (c in "([{") - (c in ")]}")
+        depth = max(depth, 0)
+        put(c, False)
+        j += 1
+    return "".join(src), "".join(mask)
+
+
+def code_aliases(masked):
+    """⟨TLS-256 review r2, r3⟩ Python's names for modules and functions, read from
+    the code (never by rewriting it, so string contents stay as written): `import
+    os, subprocess as sp`, `from subprocess import (run as go, call)` over lines,
+    `r = subprocess.run`. Returns (module alias -> module, name -> module.function)."""
+    mods, funcs = {}, {}
+    for m in re.finditer(r"(?m)^[ \t]*import[ \t]+([\w., \t]+)", masked):
+        for part in m.group(1).split(","):
+            a = re.fullmatch(r"\s*([\w.]+)(?:\s+as\s+(\w+))?\s*", part)
+            if a and a.group(2):
+                mods[a.group(2)] = a.group(1)
+    for m in re.finditer(r"(?m)^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^)]*\)|[^\n]+)", masked):
+        for part in m.group(2).strip("() \t\n").split(","):
+            a = re.fullmatch(r"\s*(\w+)(?:\s+as\s+(\w+))?\s*", part)
+            if a:
+                funcs[a.group(2) or a.group(1)] = f"{m.group(1)}.{a.group(1)}"
+    for m in re.finditer(r"(?m)^[ \t]*(\w+)[ \t]*=[ \t]*([A-Za-z_][\w.]*)[ \t]*$", masked):
+        target = m.group(2)
+        head = target.split(".", 1)
+        target = ".".join([mods.get(head[0], head[0]), *head[1:]])
+        if CALL.fullmatch(target + "("):
+            funcs[m.group(1)] = target
+    return mods, {k: v for k, v in funcs.items() if CALL.fullmatch(v + "(")}
+
+
+ARGV = re.compile(r"\bsys\.argv\b|\bprocess\.argv\b|@ARGV\b|\bARGV\b|\$argv\b")
+
+
+def process_calls(code, lang, path):
+    """The commands code starts: ("shell", text), ("words", [...]) or ("opaque",
+    None); a word the guard cannot read is None. A call's literal `cwd=`/`cwd:` and a
+    literal `chdir` add folders to the text's scope; one the guard cannot read, or a
+    call's `**opts` (python) or options variable (node), may move it anywhere."""
+    calls, sc = [], CTX.scope
+    code, masked = code_text(code, lang)
+    mods, funcs = code_aliases(masked) if lang == "python" else ({}, {})
+    found = {}  # the call's `(` -> (module, function)
+    for m in CALL.finditer(masked):
+        mod = m.group("mod") or ""
+        head = mod.split(".", 1)
+        found[m.end() - 1] = (".".join([mods.get(head[0], head[0]), *head[1:]]) if mod else "", m.group("fn"))
+    if funcs:
+        for m in re.finditer(r"(?<![\w.$@])(" + "|".join(map(re.escape, funcs)) + r")\s*\(", masked):
+            mod, _, fn = funcs[m.group(1)].rpartition(".")
+            found[m.end() - 1] = (mod, fn)
+    for m in re.finditer(r"(?<![\w$])(?:[\w.]+\s*\.\s*)?chdir\b\s*(\()?", masked):
+        # ⟨review r3, rule 5⟩ os.chdir / process.chdir / Dir.chdir / perl's chdir.
+        arg = split_args(code, m.end() - 1)[0][:1] if m.group(1) else \
+            [x.group(0) for x in [STRING.match(code, m.end())] if x]
+        v = literal(arg[0], code, path) if arg else None
+        if isinstance(v, str) and not unreadable(v):
+            sc.add_target(v)
+        else:  # an f-string's `{...}` is `$__X` (Fable r4, P2-3)
+            sc.cd_bad = sc.cd_bad or "a `chdir` to a folder the guard cannot read"
+    for paren, (mod, fn) in sorted(found.items()):
+        last = mod.rsplit(".", 1)[-1]
+        if fn in ("run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput") \
+                and not (last == "subprocess" or (not mod and "subprocess" in masked)):
+            continue
+        if fn == "exec" and lang == "python":
+            continue  # python's exec runs python code
+        if fn.startswith("exec") and lang == "python" and last not in ("os", "") and not mod.endswith("os"):
+            continue
+        if fn.startswith("spawn") and lang == "python" and last not in ("os", "pty"):
+            continue
+        args, _ = split_args(code, paren)
+        # ⟨sol r2⟩ The folder it runs in: a literal `cwd=` (python) or `cwd:` (node).
+        allargs = args
+        for a in args:
+            k = re.search(r"(?:^|[\s,{])cwd\s*[=:](?!=)\s*(" + STRING.pattern + r"|[\w.]+)?", a)
+            if k:
+                # The value must be the whole expression (`cwd=ROOT + "/d1"`: Fable r4).
+                whole = re.match(r"\s*(?:[,}]|$)", a[k.end():])
+                v = literal(k.group(1), code, path) if k.group(1) and whole else None
+                if isinstance(v, str) and not unreadable(v):
+                    sc.add_target(v)
+                else:
+                    sc.cd_bad = sc.cd_bad or "a process call's cwd the guard cannot read"
+            if a.startswith("**") or re.search(r"(?:^|[{,]\s*)\.\.\.", a) or (lang == "node" and a is not args[0]
+                                                   and re.fullmatch(r"[A-Za-z_$][\w$.]*", a)):
+                sc.cd_bad = sc.cd_bad or f"a process call's options `{a}`, which may set its cwd"
+        # The program by keyword (`subprocess.run(args=[...])`, sol r3).
+        kw = [re.sub(r"^args\s*=\s*", "", a) for a in args if re.match(r"args\s*=(?!=)", a)]
+        args = [a for a in args if not re.match(r"\*|\w+\s*=(?!=)|\{", a)] or kw  # keywords, options
+        if lang == "python" and fn.startswith("spawn") and last != "pty":
+            args = args[1:]  # os.spawn*(mode, path, ...)
+        if not args:
+            calls.append(("opaque", None))  # its program the guard cannot read (sol r3)
+            continue
+        first = literal(args[0], code, path)
+        given = re.findall(r"(?m)^\s*" + re.escape(args[0]) + r"\s*=(?!=)\s*(.+)$", code) \
+            if re.fullmatch(r"[A-Za-z_]\w*", args[0]) else []
+        if first is None and any(ARGV.search(x) for x in [args[0], *given]):
+            calls.append(("argv", None))  # `subprocess.run(sys.argv[1:])` (sol r4)
+            continue
+        words = []
+        if lang == "python" and (fn.startswith("exec") or fn.startswith("spawn")) and last != "pty":
+            # os.exec*/spawn*(path, argv0, args...) or (path, [argv0, args...])
+            if isinstance(first, str):
+                rest = literal(args[1], code, path) if len(args) > 1 else []
+                if isinstance(rest, list):
+                    words = [first, *rest[1:]]
+                else:
+                    words = [first] + [v if isinstance(v, str) else None
+                                       for v in (literal(a, code, path) for a in args[2:])]
+        elif isinstance(first, str):
+            shell = len(args) == 1 or last == "subprocess" or (not mod and fn in (
+                "run", "call", "check_call", "check_output", "Popen")) or lang == "node" and fn in (
+                "exec", "execSync") or fn in SHELL_CALLS - {"system", "exec"} or any(
+                re.search(r"\bshell\s*[=:]\s*(?:True|true)\b", a) for a in allargs[1:])
+            if shell:
+                calls.append(("shell", first))
+                continue
+            words = [first]  # a program and its arguments (`system("cargo", "build")`)
+            for a in args[1:]:
+                v = literal(a, code, path)
+                words += v if isinstance(v, list) else [v if isinstance(v, str) else None]
+        elif isinstance(first, list):
+            words = first
+        if not words or words[0] is None:
+            calls.append(("opaque", None))
+            continue
+        calls.append(("words", [repo_alias(w, sc.start) if w is not None else None for w in words]))
+    if lang in ("perl", "ruby", "php"):
+        # Found in `masked` (not inside a string), read from `code` at the same place.
+        def span(m, g):
+            return code[m.start(g) : m.end(g)]
+
+        for m in re.finditer(r"`([^`]*)`|\bqx\s*([{(\[/])(.*?)[})\]/]|%x\s*([{(\[])(.*?)[})\]]", masked, re.S):
+            g = 1 if m.group(1) is not None else (3 if m.group(3) is not None else 5)
+            calls.append(("shell", span(m, g)))
+        lit = r"(?:\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*')"
+
+        def parts_of(m):
+            return [unquote_lit(code[m.start(1) + x.start() : m.start(1) + x.end()])
+                    for x in re.finditer(lit, m.group(1))]
+
+        # `system "cargo test"` runs a shell; ⟨Fable r2⟩ `system "cargo", "build"` the words.
+        for m in re.finditer(r"\b(?:system|exec)\s+(" + lit + r"(?:\s*,\s*" + lit + r")*)", masked):
+            parts = parts_of(m)
+            calls.append(("shell", parts[0]) if len(parts) == 1 else ("words", parts))
+        if lang == "perl":
+            # ⟨Fable r2⟩ A pipe open runs a shell (`open(my $fh, "cargo test 2>&1 |")`),
+            # or its words after a "-|" / "|-" mode.
+            for m in re.finditer(r"\bopen\s*\(?\s*[^,;]+,\s*(" + lit + r"(?:\s*,\s*" + lit + r")*)", masked):
+                parts = parts_of(m)
+                if parts[0].strip() in ("-|", "|-") and len(parts) > 1:
+                    calls.append(("shell", parts[1]) if len(parts) == 2 else ("words", parts[1:]))
+                elif parts[0].strip().endswith("|") or parts[0].strip().startswith("|"):
+                    calls.append(("shell", parts[0].strip().strip("|")))
+    return calls
+
+
+def or_unknown(hs, line):
+    """⟨TLS-248⟩ A command whose name is unknown: what the rest reads as, else unknown."""
+    if any(h.untimed and h.kind not in PENDING for h in hs):
+        return hs
+    return hs + line_unknown("unreadable-name", UNREADABLE, line)
+
+
+# perl/ruby/node/php: (options that are code: no script file; options that take
+# the next word). perl and ruby cluster single letters (`-ne`, `-ropen3`).
+INTERP_OPTS = {
+    "perl": ({"e", "E"}, {"I", "M", "m"}),
+    "ruby": ({"e"}, {"r", "I", "C", "E"}),
+    "node": ({"-e", "--eval", "-p", "--print"},
+             {"-r", "--require", "--import", "--loader", "--experimental-loader", "-C",
+              "--conditions", "--input-type"}),
+    "php": ({"-r", "-R", "-B", "-E", "-F"}, {"-c", "-d", "-z"}),
+}
+
+
+def interp_script(base, args):
+    """⟨TLS-256 D3⟩ The index of the script file perl, ruby, node or php runs, or None
+    (code given inline, or no file)."""
+    code, takes = INTERP_OPTS[base]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if not a.startswith("-") or a == "-":
+            break
+        if base == "php" and a == "-f":
+            return i + 1 if i + 1 < len(args) else None
+        if base in ("perl", "ruby") and not a.startswith("--"):
+            skip = 1
+            for k, ch in enumerate(a[1:]):
+                if ch in code:
+                    return None
+                if ch in takes:
+                    skip = 1 if a[k + 2 :] else 2
+                    break
+            i += skip
+            continue
+        flag = a.split("=", 1)[0]
+        if flag in code:
+            return None
+        i += 2 if flag in takes and "=" not in a else 1
+    return i if i < len(args) and args[i] != "-" else None
+
+
 def guarded_segment(words, line, stdin=()):
-    """True (or the reason, a string) when this command is one the slot guards.
-    `stdin`: its heredoc bodies and here-strings (TLS-251)."""
+    """The hazards of one command (a list). `stdin`: its heredoc bodies and
+    here-strings (TLS-251)."""
     i, xargs = 0, False
     while i < len(words):
         w = words[i]
@@ -686,7 +1666,10 @@ def guarded_segment(words, line, stdin=()):
         if w in ("source", "."):
             args = words[i + 1 :]
             args = args[args[:1] == ["--"] :]  # `source -- x` (sol r11)
-            return bool(args) and script_guarded(args[0], args[1:])  # sol r10
+            if not args:
+                return []
+            # It runs in this shell (Fable r1, r4): read into this text (source_file).
+            return source_file(args[0], args[1:], line)
         if w in ("command", "exec"):
             # ⟨TLS-248, sol r3⟩ Their options, then the command they run
             # (`command -p "$C" test`, `exec -a name "$C" test`); `command -v`
@@ -701,7 +1684,7 @@ def guarded_segment(words, line, stdin=()):
                     break
                 for k, ch in enumerate(opt[1:]):
                     if ch not in valid or ch in "vV":
-                        return False
+                        return []
                     if ch == "a":  # the name is the rest of the word, or the next word
                         take = 1 if opt[k + 2 :] else 2
                         break
@@ -714,17 +1697,19 @@ def guarded_segment(words, line, stdin=()):
             args = words[i + 1 :]
             args = args[args[:1] == ["--"] :]
             if not args or args[0].startswith("-"):
-                return False
+                return []
             return guarded_line(args[0], line)
         if w == "repeat":  # ⟨TLS-251⟩ zsh `repeat 3 cargo test`
             i += 2
             continue
-        if ASSIGNMENT.match(w) or w in KEYWORDS or w == "cd":
-            if w == "cd":
-                return False  # `cd x` runs nothing (its && neighbour is its own segment)
+        if ASSIGNMENT.match(w) or w in KEYWORDS or w in ("cd", "pushd", "popd"):
+            if w in ("cd", "pushd", "popd"):
+                return []  # it runs nothing; guarded_line follows where it moves
             if w == "eval":
                 rest = words[i + 1 :]
-                return guarded_line(" ".join(rest[rest[:1] == ["--"] :]), line)
+                text = " ".join(rest[rest[:1] == ["--"] :])
+                # It runs in this shell (Fable r1): its `cd`s join the text's folders.
+                return guarded_line(text, line)
             i += 1
             i += w == "builtin" and words[i : i + 1] == ["--"]  # sol r10
             # ⟨TLS-251, Fable r12 of TLS-248⟩ `coproc NAME { cargo test; }`: NAME is no program.
@@ -734,6 +1719,7 @@ def guarded_segment(words, line, stdin=()):
             value_flags, positional = WRAPPERS[base]
             xargs |= base == "xargs"
             i += 1
+            i += base == "perf"  # its subcommand (`stat`, `record`), then its options
             seen_list = False
             # `env -` is an option (an empty environment), sol r10
             while i < len(words) and words[i].startswith("-") and (words[i] != "-" or base == "env"):
@@ -776,42 +1762,44 @@ def guarded_segment(words, line, stdin=()):
             # Options first: a cluster may hold `c` (the command string is the
             # first operand after the options) and `o`/`O`, which take an
             # operand each (`bash -euo pipefail -c 'cargo test'`, review r3).
+            dialect = "bash" if base in ("bash", "zsh") else "sh"
             i += 1
+            out = []
             want_c = want_s = False
             while i < len(words) and words[i][:1] in "-+" and words[i] not in ("-", "--"):
                 w = words[i]
                 i += 1
                 if w in ("--rcfile", "--init-file"):
                     # The file runs when the shell starts (sol r10).
-                    if i < len(words) and script_guarded(words[i], []):
-                        return script_guarded(words[i], [])
+                    if i < len(words):
+                        out += run_file(words[i], [], ("shell", dialect), line)
                     i += 1
                     continue
                 if w in ("--version", "--help"):
-                    return False  # prints, runs nothing (TLS-251)
+                    return out  # prints, runs nothing (TLS-251)
                 if w.startswith("--"):
                     continue
                 if w[0] == "-" and "n" in w[1:]:
-                    return False  # `bash -n`: a syntax check runs nothing
+                    return out  # `bash -n`: a syntax check runs nothing
                 want_c = want_c or "c" in w[1:]
                 want_s = want_s or (w[0] == "-" and "s" in w[1:])
                 i += sum(1 for ch in w[1:] if ch in "oO")
             if i < len(words) and words[i] in ("-", "--"):  # bash reads `-` as `--`
                 i += 1
             if want_c:
-                return i < len(words) and guarded_line(words[i], line)
+                return out + (guarded_line(words[i], line, dialect) if i < len(words) else [])
             if i < len(words) and not want_s:
-                return script_guarded(words[i], words[i + 1:])
+                return out + run_file(words[i], words[i + 1 :], ("shell", dialect), line)
             # ⟨TLS-251⟩ No script (or `-s`): it reads its commands from stdin
             # (`bash <<'EOF'`, `printf 'cargo test' | bash`), or, after xargs,
             # takes its script from xargs' input.
-            return reads_stdin(stdin, line, guarded_line)
+            return out + reads_stdin(stdin, line, ("shell", dialect))
         if base in PYTHONS:
             i += 1
             while i < len(words) and words[i].startswith("-") and words[i] != "-":
                 w = words[i]
                 if w in ("--version", "--help", "-V", "-VV", "-h"):
-                    return False  # prints, runs no program (TLS-251)
+                    return []  # prints, runs no program (TLS-251)
                 if w.startswith("--"):
                     i += 2 if w == "--check-hash-based-pycs" else 1  # takes a value (sol r10)
                     continue
@@ -822,48 +1810,53 @@ def guarded_segment(words, line, stdin=()):
                 takes_next = False
                 for j, ch in enumerate(w[1:]):
                     if ch == "m":
-                        return False
+                        # ⟨review r3⟩ The module, when it is in a folder of the text.
+                        mod = w[j + 2 :] or " ".join(words[i + 1 : i + 2])
+                        return python_imports("", None, line, extra=[mod]) if mod else []
                     if ch == "c":
                         # ⟨TLS-251⟩ The code: the rest of the word, or the next word.
                         code = w[j + 2 :] or " ".join(words[i + 1 : i + 2])
-                        return code_guarded(code, line)
+                        argv = words[i + 1 :] if w[j + 2 :] else words[i + 2 :]
+                        return code_guarded(code, line, argv=tuple(argv))
                     if ch in "XW":
                         takes_next = j == len(w) - 2
                         break
                 i += 2 if takes_next else 1
             if i < len(words) and words[i] != "-":
-                return script_guarded(words[i], words[i + 1:])
+                return run_file(words[i], words[i + 1 :], ("python", None), line)
             # ⟨TLS-251⟩ `python3 - <<'EOF'`, `... | python3`: the program is stdin.
-            return reads_stdin(stdin, line, code_guarded)
+            return reads_stdin(stdin, line, ("python", None))
         if base in INTERPRETERS:
             # ⟨TLS-251⟩ perl, ruby, node, php: every argument is read as code. Their
             # option grammars differ (sol r2, r3: `ruby -ropen3 -e`, `php -n -r`,
             # `node --eval=...`, `perl -0x1e -e`), and code may sit in any of them,
-            # so no option parser decides which word is code. A script file's own
-            # text is not read here (TLS-256).
-            hit = code_guarded(" ".join(words[i + 1 :]), line)
-            if hit:
-                return hit
+            # so no option parser decides which word is code.
+            args = words[i + 1 :]
+            out = code_guarded(" ".join(args), line, lang=base)
+            # ⟨TLS-256 D3⟩ A script file it runs is read as that language; its stdin
+            # is then data, not code.
+            k = interp_script(base, args)
+            if k is not None:
+                return out + run_file(args[k], args[k + 1 :], (base, None), line)
             # Their stdin may be code (sol r4, r5: `node <<'EOF'`, `ruby -r open3
-            # <<'EOF'`, `perl -I ./lib <<'EOF'`), and no option parser decides when:
-            # their stdin is always read as code, so a heredoc is read and a pipe
-            # (`<&3`) fails closed under a timing, even one feeding a script. A lone
-            # `--version`/`--help` runs nothing.
-            if words[i + 1 :] in (["--version"], ["--help"]) or not stdin:
-                return False
-            return reads_stdin(stdin, line, code_guarded)
+            # <<'EOF'`, `perl -I ./lib <<'EOF'`): a heredoc is read and a pipe
+            # (`<&3`) is unknown. A lone `--version`/`--help` runs nothing.
+            if args in (["--version"], ["--help"]) or not stdin:
+                return out
+            return out + reads_stdin(stdin, line, (base, None))
+        if re.sub(r"\.exe$", "", base.lower()) in ("pwsh", "powershell"):
+            return pwsh(words[i + 1 :], line, stdin)
         break
     if i >= len(words):
-        return False
+        return []
     w, rest = words[i], words[i + 1:]
     base = os.path.basename(w)
     if name_unreadable(w):
         # ⟨TLS-248⟩ The program's name is unknown (`$E cargo test`, `"$CARGO"
         # build`, `$(which cargo) test`): the rest may be the command a wrapper in
-        # it runs; if not, a timing refuses it (fail closed), and so does an
-        # untimed hold when the line names the CDO workspace (an aldump or alsem
-        # run on CDO takes no slot itself; Fable r1). Other gates take the slot.
-        return guarded_segment(rest, line, stdin) or ((BUILDS or names_cdo(line)) and UNREADABLE)
+        # it runs; if not, it is unknown (an aldump or alsem run on CDO takes no
+        # slot itself; Fable r1). Other gates take the slot.
+        return or_unknown(guarded_segment(rest, line, stdin), line)
     if base == "cargo":
         j = 0
         while j < len(rest) and (rest[j].startswith("-") or rest[j].startswith("+")):
@@ -871,52 +1864,866 @@ def guarded_segment(words, line, stdin=()):
                 j += 1
             j += 1
         if j < len(rest) and unreadable(rest[j]):
-            return (BUILDS or names_cdo(line)) and UNREADABLE  # `cargo $SUB`
+            return line_unknown("cargo-subcommand", UNREADABLE, line)  # `cargo $SUB`
         if j >= len(rest):
             # ⟨TLS-251⟩ `echo build | xargs cargo`: xargs supplies the subcommand.
-            return xargs and (BUILDS or names_cdo(line)) and XARGS
+            return line_unknown("xargs", XARGS, line) if xargs else []
         if rest[j] in CARGO_SUBS:
-            return BUILDS or names_cdo(line)
+            # A build naming CDO is both (sol r1: inside `run --` the cdo alone queues).
+            return build_hz("cargo") + (cdo_hz("cargo-cdo") if names_cdo(line) else [])
         # ⟨TLS-251⟩ An alias (`cargo --config 'alias.x="test"' x`, one in a
         # .cargo/config.toml) or a subcommand it does not know may build.
-        return rest[j] not in CARGO_NO_BUILD and (BUILDS or names_cdo(line)) and UNKNOWN_SUB
+        return [] if rest[j] in CARGO_NO_BUILD else line_unknown("cargo-alias", UNKNOWN_SUB, line)
     if base in ("aldump", "alsem"):
-        return names_cdo(line)
-    # cdo-slot is also run from PATH (review r8, sol); the repo scripts by path.
-    if "/" in w or base == "cdo-slot":
-        return script_guarded(w, rest, stdin)
+        return cdo_hz("cdo-run") if names_cdo(line) else []
+    if base in BUILD_RUNNERS:
+        return runner_build(base, rest)
+    # cdo-slot is also run from PATH (review r8, sol); judged here, not by file.
+    if base == "cdo-slot":
+        return slot_run(rest, stdin)
+    if "/" in w:
+        return run_file(w, rest, None, line)
+    if w in BUILTINS:
+        return []
+    # ⟨r5⟩ `case`'s words and patterns (`case x in`, `CYGWIN*|MSYS*)`, `esac`), which
+    # the walk sees as commands: no file a bare name runs (the stock venv `activate`).
+    if w in ("case", "esac", "in", ";;") or w.endswith(")") or re.search(r"[*?\[]", w):
+        return []
+    # ⟨TLS-256 D3⟩ A bare name: read only under the narrow roots, by PATH from each
+    # folder of the text (review r3).
+    return run_file(w, rest, None, line, bare=True) if bare_may_hit(w) else []
+
+
+# ⟨TLS-256 D1⟩ Build runners, by name or path (`/usr/bin/make`): what only prints.
+# ⟨sol r2⟩ Not make's -n/-q/-t (a `+` recipe line runs under them) nor -p (it
+# prints the database and then builds); not just's --dry-run or --evaluate (they
+# run the justfile's backticks).
+MAKE_INFO = {"-v", "--version", "-h", "--help"}
+JUST_INFO = {"-l", "--list", "--summary", "--show", "-s", "--dump", "--variables", "--completions",
+             "-h", "--help", "-V", "--version"}
+NPM_BUILD = {"run", "run-script", "rum", "urn", "test", "tst", "t", "build"}
+BUILD_RUNNERS = {"make", "gmake", "just", "npm", "pnpm", "yarn"}
+NPM_VALUE_FLAGS = {"--prefix", "-C", "--dir", "--cwd", "-w", "--workspace", "--filter", "-F"}
+
+
+def runner_build(base, args):
+    """make, just, `npm|pnpm|yarn run|test|build` build (D1)."""
+    if base in ("make", "gmake"):
+        return [] if MAKE_INFO & set(args) else build_hz("make")
+    if base == "just":
+        return [] if JUST_INFO & set(args) else build_hz("just")
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        k += 2 if args[k] in NPM_VALUE_FLAGS else 1
+    return build_hz(base) if args[k : k + 1] and args[k] in NPM_BUILD else []
+
+
+PWSH_VALUE = {"-executionpolicy", "-ep", "-workingdirectory", "-wd", "-outputformat", "-of",
+              "-inputformat", "-if", "-configurationname", "-settingsfile", "-windowstyle", "-w"}
+
+
+def pwsh(args, line, stdin):
+    """⟨Fable r1⟩ `pwsh [-File] x.ps1`: a repo script by its header, any other read
+    as a command line (an approximation: what it cannot read is unknown);
+    `-Command` text as a command line; `-EncodedCommand` unknown."""
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        o = args[k].lower()
+        if o in ("-c", "-command", "-commandwithargs", "-cwa"):
+            return guarded_line(" ".join(args[k + 1 :]), line)
+        if o in ("-f", "-file"):
+            return run_file(args[k + 1], args[k + 2 :], ("shell", "sh"), line) if k + 1 < len(args) else []
+        if o in ("-e", "-ec", "-encodedcommand"):
+            return line_unknown("encoded", "an encoded PowerShell command the guard cannot read", line)
+        if o in ("-v", "-version", "-h", "-help", "-?"):
+            return []
+        k += 2 if o in PWSH_VALUE else 1
+    if k < len(args):
+        return run_file(args[k], args[k + 1 :], ("shell", "sh"), line)
+    return reads_stdin(stdin, line, ("shell", "sh")) if stdin else []
+
+
+def slot_run(args, stdin):
+    """`cdo-slot run <owner> <reason> [options] -- <command>` runs <command>: read
+    it as the command it wraps (TLS-89 review r7, sol: a build submitted through the
+    slot's own `run` during a timing passed), marked as inside `run` (TLS-256 D6).
+    Its own words first: `run <owner> <reason>`, then its options up to `--` (a
+    reason may itself be `--`: review r8, sol)."""
+    if args[:1] != ["run"]:
+        return []
+    i = 3
+    while i < len(args):
+        if args[i] == "--":
+            inner = list(args[i + 1 :])
+            return [h._replace(in_run=True) for h in guarded_segment(inner, " ".join(inner), stdin)]
+        i += 2 if args[i] in ("--timeout", "--bind") else 1
+    return []
+
+
+# --- ⟨TLS-256⟩ Script files: which are read, and how.
+
+
+@functools.lru_cache(maxsize=None)
+def worktrees():
+    """The worktrees of this repository (the hook's own common dir), real paths."""
+    try:
+        out = subprocess.run(["git", "-C", HERE, "worktree", "list", "--porcelain"],
+                             capture_output=True, text=True, timeout=5).stdout
+        found = [os.path.realpath(l[len("worktree "):]) for l in out.splitlines()
+                 if l.startswith("worktree ")]
+    except Exception:
+        found = []
+    return tuple(found) or (os.path.realpath(os.path.join(HERE, "..", "..")),)
+
+
+def repo_script(real):
+    return any(real.startswith(w + "/scripts/") for w in worktrees())
+
+
+def under_roots(real):
+    """⟨TLS-256 D3⟩ The folders whose scripts a bare name is read from: a worktree of
+    this repository, /work/.al-sem and /tmp. Never a system tool's."""
+    return real.startswith(("/work/.al-sem/", "/tmp/")) or real.startswith(
+        tuple(w + "/" for w in worktrees()))
+
+
+@functools.lru_cache(maxsize=4096)
+def path_hit(name, folder, path):
+    """The file the shell runs for a bare name with PATH `path`, when it lies under
+    the roots; else None. A relative PATH folder resolves from `folder`."""
+    for d in path.split(":"):
+        if not os.path.isabs(d or "."):
+            d = os.path.join(folder, d or ".")
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p if under_roots(os.path.realpath(p)) else None
+    return None
+
+
+@functools.lru_cache(maxsize=1024)
+def env_outside(name):
+    """Whether the environment's PATH runs a file outside the roots for a bare name."""
+    for d in os.environ.get("PATH", "").split(":"):
+        p = os.path.join(d, name)
+        if os.path.isabs(d) and os.path.isfile(p) and os.access(p, os.X_OK):
+            return not under_roots(os.path.realpath(p))
     return False
 
 
-def script_guarded(path, args, stdin=()):
-    base = os.path.basename(path)
-    if base == "cdo-slot":
-        # `cdo-slot run <owner> <reason> [options] -- <command>` runs <command>:
-        # read it as the command it wraps (TLS-89 review r7, sol: a build
-        # submitted through the slot's own `run` during a timing passed).
-        # Its own words first: `run <owner> <reason>`, then its options up to
-        # `--` (a reason may itself be `--`: review r8, sol).
-        if args[:1] != ["run"]:
-            return False
-        i = 3
-        while i < len(args):
-            if args[i] == "--":
-                inner = args[i + 1:]
-                return guarded_segment(inner, " ".join(inner), stdin)
-            i += 2 if args[i] in ("--timeout", "--bind") else 1
-        return False
-    if name_unreadable(path):  # ⟨TLS-248⟩ `bash $S`: an unknown script
-        return (BUILDS or names_cdo(" ".join([path, *args]))) and UNREADABLE
-    if base not in SCRIPTS or (base in BUILD_SCRIPTS and not BUILDS):
-        return False
-    anywhere = INFO_ANYWHERE.get(base, set())
-    if any(a in anywhere for a in args):
-        return False
-    if base == "cdo-gate" and any(a.startswith("--summary=") for a in args):
-        return False
-    if args[:1] and args[0] in INFO_FIRST.get(base, set()):
-        return False
-    return True
+def bare_hits(name, sc):
+    """⟨sol r4⟩ The files a bare name may run: the first hit of each PATH the text
+    may search (path_candidates), from each of its folders. None: too many PATHs."""
+    cands = sc.path_candidates()
+    if cands is None:
+        return None
+    # A candidate's folders the guard can read are searched (`$__X:/x:$PATH`: /x).
+    # A candidate of unreadable folders alone searches nothing (not the current folder).
+    cands = dict.fromkeys(s for c in cands
+                          if (s := ":".join(d for d in c.split(":") if not unreadable(d))) or not c)
+    return list(dict.fromkeys((h, f) for c in cands for f in sc.folders()
+                              if (h := path_hit(name, f, c))))
+
+
+def bare_may_hit(name):
+    """Whether a bare name may be a script the guard reads (checked while walking,
+    so a plain `git status` needs no probe): a hit under the roots by the
+    environment's PATH, a relative PATH folder, or a text of the chain that names
+    PATH or sources a file (its PATH values are read with the script: bare_hits)."""
+    env = os.environ.get("PATH", "")
+    return path_hit(name, CTX.scope.start, env) is not None or any(
+        not os.path.isabs(d or ".") for d in env.split(":")) or any(
+        sc.mentions_path for sc in CTX.scope.chain())
+
+
+# A command that cannot change a file it names (TLS-256 D5), unless it redirects into it.
+# ⟨Fable r4⟩ One that only removes a file writes no text a run could read (a removed
+# file runs nothing): rm, unlink, rmdir. And commands that only read.
+NO_WRITE = {
+    "chmod", "ls", "test", "[", "cat", "wc", "head", "stat", "file", "shellcheck", "echo",
+    "grep", "rg", "tail", "diff", "cmp", "sha256sum", "readlink", "realpath",
+    "rm", "unlink", "rmdir", "less", "more", "nl", "jq", "md5sum", "sha1sum", "sha512sum",
+    "cut", "tr", "basename", "dirname", "pwd", "true", "false", "du", "df", "printf",
+    "od", "column", "tree", "which", "type", "mkdir", "touch",
+}
+# git subcommands that write no working-tree file a run could read.
+GIT_NO_WRITE = {
+    "diff", "show", "log", "add", "rm", "status", "commit", "rev-parse", "ls-files", "grep",
+    "blame", "branch", "fetch", "push", "describe", "tag", "remote", "worktree", "merge-base",
+    "rev-list", "cat-file", "shortlog", "reflog",
+}
+
+
+def cannot_write(words):
+    prog = program_word(words)
+    if prog is None:  # only assignments (`S=scripts/ci-steps`) write no file
+        return bool(words) and all(ASSIGNMENT.match(w) for w in words)
+    # The program word may come from inside a word (`env -S 'bash -c :'`): no args then.
+    rest = words[words.index(prog) + 1 :] if prog in words else []
+    b = os.path.basename(prog)
+    if b in NO_WRITE:
+        return True
+    if b in SHELLS:
+        return any(a.startswith("-") and not a.startswith("--") and "n" in a[1:] for a in rest[:2])
+    if b == "sed":  # only `-i` (`-i.bak`, `-ni`, `--in-place`) writes
+        return not any(a.startswith("--in-place") or (a[:1] == "-" and a[1:2] != "-" and "i" in a[1:])
+                       for a in rest if a[:1] == "-")
+    if b in ("awk", "gawk", "mawk"):
+        # `-i inplace`, or a program that prints into a file or a command, or runs
+        # one (`print > "f"`, `| "sh"`, `system(`); a comparison (`$1 > 5`) is none.
+        return not any(a.startswith("-i") for a in rest) and not any(
+            re.search(r"\b(?:print|printf)\b[^;}]*(?:>|\|)|\|\s*\"|\bsystem\s*\(", a) for a in rest)
+    if b == "sort":
+        return not any(a.startswith(("-o", "--output")) for a in rest)
+    if b in PYTHONS:  # `python3 -m py_compile x.py` writes only __pycache__
+        return rest[:2] == ["-m", "py_compile"]
+    return b == "git" and git_sub(rest)[1] in GIT_NO_WRITE
+
+
+# git's options before the subcommand that take the next word (sol, Fable r5).
+GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix",
+                  "--config-env", "--exec-path"}
+
+
+def git_sub(rest):
+    """(index, subcommand) of git's words after `git`: past its global options
+    (`git -C . add f`, `-c k=v`, `--git-dir=x`). (len, None) when there is none."""
+    k = 0
+    while k < len(rest) and rest[k].startswith("-"):
+        k += 2 if rest[k] in GIT_VALUE_OPTS else 1
+    return (k, rest[k]) if k < len(rest) else (k, None)
+
+
+def copies(words, sc):
+    """⟨Fable r4, r5⟩ What `cp`/`mv`/`git mv` write: [(destination file, source word)],
+    or None for any other command. The sources are read, not written; a
+    destination that is a folder (it exists as one, ends in `/`, or there are
+    several sources, or `-t DIR`) receives each source under its own name."""
+    prog = program_word(words)
+    if prog is None or prog not in words:
+        return None
+    k = words.index(prog)
+    rest = words[k + 1 :]
+    if os.path.basename(prog) == "git":
+        j, sub = git_sub(rest)
+        if sub != "mv":
+            return None
+        rest = rest[j + 1 :]
+    elif os.path.basename(prog) not in ("mv", "cp"):
+        return None
+    target, ops, i = None, [], 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("-t", "--target-directory"):
+            target, i = (rest[i + 1] if i + 1 < len(rest) else None), i + 2
+            continue
+        if a.startswith("--target-directory="):
+            target = a.split("=", 1)[1]
+        elif a.startswith("-t") and len(a) > 2:
+            target = a[2:]
+        elif not a.startswith("-") or a == "-":
+            ops.append(a)
+        i += 1
+    if target is None:
+        if len(ops) < 2:
+            return []
+        dest, ops = ops[-1], ops[:-1]
+        folder = len(ops) > 1 or dest.endswith("/") or dest in (".", "..") or any(
+            os.path.isdir(os.path.join(f, tilde(dest))) for f in sc.folders())
+        if not folder:
+            return [(dest, ops[0])]
+        target = dest
+    return [(os.path.join(target, os.path.basename(s.rstrip("/"))), s) for s in ops]
+
+
+def record_writes(sc, e):
+    """⟨TLS-256 D5, review r3⟩ The files a command may write, into its text's scope:
+    its redirect targets, and every word of a command that may write (not the words
+    naming a script it runs). `cat > f <<'EOF'` and `tee f <<'EOF'` write the heredoc
+    body (Fable r1); any other write, text the guard cannot read."""
+    # `BASH_ENV=f drv` names the startup file it reads, not one it writes (sol r1);
+    # another variable's value may be a file the program writes.
+    # A word that names a script it runs, as written or through a value (`python3 $P`:
+    # `ran` holds P's value), is no write of it.
+    words = [w for w in e.words if not re.match(r"(?:BASH_)?ENV=", w) and w not in e.ran
+             and not (e.ran and unreadable(w) and any(v in e.ran for v, _ in path_values(w, sc)[0]))]
+    prog = program_word(e.words)
+    # The command past keywords (`{ cat > f <<EOF`, `f() { ...`: Fable r3).
+    cmd = e.words[e.words.index(prog) :] if prog in e.words else e.words
+    if prog is not None and os.path.basename(prog) in ("awk", "gawk", "mawk"):
+        # A program's `print > "f"` writes f (the guard reads no awk beyond that).
+        words += [f for a in cmd[1:] for f in re.findall(r">>?\s*\"([^\"]+)\"", a)]
+    copied = copies(e.words, sc)
+    if copied is not None:
+        # `cp`/`mv`: each destination gets its source's text (read where it is).
+        words = []
+        for dest, src in copied:
+            add_write(sc, (dest, ("copy", src), True, e.tag))
+    # A redirect target is surely written (`sure`: never a command's own operand,
+    # see written_on_line); a command's word only maybe.
+    for u, sure in [(t, True) for t in e.targets] + ([] if cannot_write(e.words) else
+                                                     [(w, False) for w in words]):
+        for cand in {u, u.rsplit("=", 1)[-1]}:
+            if not cand:
+                continue
+            body = e.stdin[0] if len(e.stdin) == 1 and e.stdin[0][:1] not in ("\0", "\1") else None
+            writer = cmd == ["cat"] and e.trunc == [u] == e.targets \
+                or cmd == ["tee", u] and not e.targets
+            add_write(sc, (cand, body if writer else None, sure and cand == u, e.tag))
+
+
+def add_write(sc, w):
+    """A write, once (a text walked again after its sources adds the same writes)."""
+    if w not in sc.write_set:
+        sc.write_set.add(w)
+        sc.writes.append(w)
+
+
+def written_on_line(p, sc):
+    """⟨TLS-256 review r3, rule 3⟩ What the text may write into the script at `p`:
+    (the bodies, whether a write's text cannot be read). A write never replaces the
+    file: the old file is read too. A target with an expansion matches by its last
+    part when that is literal; after a folder change the guard cannot read, by name.
+    ⟨review r4⟩ The writes of every text of the chain (a line's write reaches the
+    driver or wrapper it runs), each read with its own text's folders; a target
+    with variables through each of their values (path_values). A word of a command
+    that runs the script itself (CTX.origins: `python3 retry.py /tmp/drv`,
+    `scripts/instr-count -- bash run.sh`) is its operand, not a write before it."""
+    bodies, unknown = [], False
+    np = os.path.normpath(p)
+    rp = os.path.realpath(p) if os.path.exists(p) else None
+    name = os.path.basename(p)
+    for owner in sc.chain():
+        for paths, reals, names, body, sure, tag in write_index(owner):
+            if not sure and tag in CTX.origins or written_later(tag):
+                continue
+            if np in paths or (rp is not None and rp in reals) or name in names:
+                if body is None:
+                    unknown = True
+                elif body not in bodies:
+                    bodies.append(body)
+    return bodies, unknown
+
+
+def copy_sources(word, owner):
+    """The absolute paths a `cp`/`mv` source word may name, from each folder of its text."""
+    word = tilde(word)
+    got, why = path_values(word, owner) if unreadable(word) else ([(word, False)], None)
+    if why:
+        return []  # a source the guard cannot name: the copy's text is unknown
+    vals = [v for v, _ in got]
+    return list(dict.fromkeys(os.path.normpath(v if os.path.isabs(v) else os.path.join(f, v))
+                              for v in vals for f in ([None] if os.path.isabs(v) else owner.folders())))
+
+
+def write_index(owner):
+    """The text's writes resolved once (every script read asks): per write, the
+    paths it may be, their real paths, the names it matches by (after a folder
+    change the guard cannot read, or through a value it cannot read), its body,
+    whether it is sure, its command's tag. Rebuilt when the text changes (a
+    sourced file adds writes, values or folders)."""
+    key = (len(owner.writes), owner.folders(), owner.bad(),
+           tuple((n, len(v)) for n, v in owner.known.items()), len(owner.unknown_vars))
+    if owner._wix is not None and owner._wix[0] == key:
+        return owner._wix[1]
+    out = []
+    for cand, body, sure, tag in owner.writes:
+        cand = tilde(cand)
+        lits, names = [], set()
+        if unreadable(cand):
+            left = []
+            vals, why = path_values(cand, owner, left)
+            lits = [v for v, _ in vals]
+            base = os.path.basename(cand.rstrip("/"))
+            # A value the guard cannot read matches by a literal last part: the
+            # word's own (`$D/run.sh`), else the value's (`out=$(pwd)/run.sh`). What
+            # is left is a write whose name is not literal anywhere (`T=$(mktemp)`).
+            if why:
+                for b in [base] if not unreadable(base) else [
+                        os.path.basename(v.rstrip("/")) for v in left]:
+                    if b and not unreadable(b):
+                        names.add(b)
+        else:
+            lits = [cand]
+        paths = set()
+        for c in lits:
+            if os.path.isabs(c):
+                paths.add(os.path.normpath(c))
+            else:
+                paths.update(os.path.normpath(os.path.join(f, c)) for f in owner.folders())
+                if owner.bad():
+                    names.add(os.path.basename(c.rstrip("/")))
+        reals = {os.path.realpath(x) for x in paths if os.path.exists(x)}
+        if isinstance(body, tuple):  # ⟨r5⟩ `cp`/`mv`: the source file's text, where it is
+            srcs = [s for s in copy_sources(body[1], owner) if os.path.isfile(s)]
+            body = ("copy", tuple(srcs)) if srcs else None
+        out.append((paths, reals, names, body, sure, tag))
+    owner._wix = (key, out)
+    return out
+
+
+def run_file(word, args, how, line, bare=False, optional=False):
+    """⟨TLS-256 D3⟩ A script file the command runs, by the word naming it. `how`:
+    ("shell", dialect) or (language, None) when a shell or interpreter runs it, None
+    when it runs by path (its `#!` decides). `bare`: a name found by PATH;
+    `optional`: read only where it exists (a python module). A pending `file`
+    hazard, read when its text's walk is done (the owner of the text expands it)."""
+    if os.path.basename(word) == "cdo-slot":
+        return slot_run(list(args), ())
+    if CTX.no_files:
+        # The code word scan (today's rule): a repo script by its header, nothing read.
+        here = os.path.join(CTX.scope.start, word)
+        real = os.path.realpath(here) if os.path.exists(here) else repo_scripts().get(os.path.basename(word))
+        return header_hazards(real, args, line) if real and repo_script(real) else []
+    m = EXPANSION.fullmatch(word)
+    if m and any(g in CTX.known and not any(g in sc.unknown_vars for sc in CTX.scope.chain())
+                 and CTX.scope.inherited(g) == (None, False) for g in m.groups() if g):
+        # ⟨TLS-256 r5⟩ `python3 $P`: the readings with P's values judge it. ⟨sol r6, B3⟩
+        # Not when P is inherited (the line's value may not run: `false && P=x`).
+        return []
+    if name_unreadable(word):  # ⟨TLS-248⟩ `bash $S`: an unknown script
+        return line_unknown("unreadable-name", UNREADABLE, " ".join([word, *args]))
+    if CTX.seg is not None:
+        CTX.seg.ran.add(word)  # naming a script it runs is no write of it
+    # ⟨TLS-256 review r3⟩ Read once the whole text is walked: its folders, values and
+    # writes are then known (a pending `file` hazard; the text's owner reads it).
+    thunk = functools.partial(read_script, word, tuple(args), how, line, CTX.scope, CTX.depth,
+                              CTX.stack, bare, optional, origins())
+    return [Hazard("file", "file", None, False, False, None, thunk)]
+
+
+def origins():
+    return CTX.origins | ({CTX.seg.tag} if CTX.seg is not None else set())
+
+
+def source_file(word, args, line):
+    """⟨Fable r4, P2-4⟩ A file `source`d: it runs in this shell, so its text is read
+    into the sourcing text's own scope (its `cd`s, values and writes join it), and
+    before any other script of that text (expand reads sources first, to a fixed
+    point: a sourced `cd` may move where another sourced file is found)."""
+    if CTX.no_files or name_unreadable(word) or "\0" in word:
+        return run_file(word, args, ("shell", CTX.dialect), line)
+    if CTX.seg is not None:
+        CTX.seg.ran.add(word)
+    state = {"first": True}
+    thunk = functools.partial(read_sourced, word, tuple(args), line, CTX.scope, CTX.depth,
+                              CTX.stack, CTX.dialect, state, origins())
+    return [Hazard("source", "source", None, False, False, None, thunk)]
+
+
+def read_sourced(word, args, line, sc, depth, stack, dialect, state, orig):
+    """One pass of a sourced file's read (see source_file): (hazards, whether a new
+    place was read). Its pending scripts belong to `sc` (expand reads them)."""
+    with scoped(depth=depth, stack=stack, scope=sc, origins=orig):
+        out, places = script_places(word, line, sc, depth, False, False)
+        if not state["first"]:
+            out = []
+        state["first"] = False
+        new = False
+        for r, _ in places:
+            # ⟨sol r6, B4⟩ Read once per source command and walk (each walk makes new
+            # ones), so a command inside a sourced file is judged again with the values
+            # a later source gave; `sourced` only tells a new place (a cycle is cut by
+            # the read stack).
+            if r in state.setdefault("read", set()):
+                continue
+            state["read"].add(r)
+            new |= r not in sc.sourced
+            sc.sourced.add(r)
+            out += run_place(r, None, word, args, ("shell", dialect), line, sc, depth)
+        return out, new
+
+
+def path_values(p, sc, left=None, depth=0):
+    """⟨TLS-256 review r3, rule 2⟩ The paths a script word with variables may be:
+    each combination of each variable's values (every value the text gives it,
+    wherever it stands, and the inherited ones: those of the texts that run it and
+    the hook's environment, which is the Bash tool's). A variable unset in all of
+    them may be empty there: such a path is read where it exists (a missing one
+    runs nothing). Returns (paths, each (path, whether it may be skipped when
+    missing), why unknown or None). ⟨review r5⟩ A value that holds variables is read
+    through them in turn (`S=/x; out=$S/run.sh`; three levels); one still unreadable
+    goes to `left` when given (write_index matches it by its literal last part).
+    `$PWD` (and `$(pwd)`) is each folder of the text; `$OLDPWD` is unknown."""
+    p = re.sub(r"\$\(pwd\)|`pwd`", "$PWD", p)
+    names = sorted({g for m in VAR_REF.finditer(p) for g in m.groups() if g})
+    if not names or re.search(r"\$\(|`|\$\{[^}]*[^A-Za-z0-9_}]", p):
+        return [], "an expansion the guard cannot read"
+    vals, why = [], None
+    for n in names:
+        if n == "PWD":  # one of them is the shell's; a missing path there runs nothing
+            fs = sc.folders()
+            vals.append([(f, len(fs) > 1) for f in fs])
+            continue
+        if n == "OLDPWD":
+            return [], "$OLDPWD, which the guard does not follow"
+        given, (inherited, bad) = sc.known.get(n, []), sc.inherited(n)
+        vs = [(v, False) for v in dict.fromkeys(given + (inherited or []))]
+        if inherited is None and not given:
+            # Set nowhere the guard can see: the shell's profile may set it (TLS-248).
+            why = why or f"${n}, which nothing the guard reads sets"
+        elif inherited is None:
+            vs.append(("", True))  # unset where the text starts: empty there
+        if n in sc.unknown_vars or bad:
+            why = why or f"${n}, set to a value the guard cannot read"
+        nested = []
+        for v, skip in vs:
+            if not unreadable(v):
+                nested.append((v, skip))
+                continue
+            got, w = path_values(v, sc, left, depth + 1) if depth < 3 else ([], "too deep")
+            nested += [(g, skip or s) for g, s in got]
+            if w:
+                why = why or f"${n}, a value of which the guard cannot read"
+                if left is not None:
+                    left.append(v)
+        vals.append(list(dict.fromkeys(nested)))
+    if math.prod(len(v) for v in vals) > VALUE_COMBOS:
+        return [], f"more than {VALUE_COMBOS} combinations of its variables' values"
+    out = []
+    for c in itertools.product(*vals):
+        chosen = dict(zip(names, (v for v, _ in c)))
+        out.append((VAR_REF.sub(lambda m: chosen[m.group(1) or m.group(2)], p), any(e for _, e in c)))
+    return out, why
+
+
+def read_script(word, args, how, line, sc, depth, stack, bare, optional, orig):
+    """⟨TLS-256 D3, review r3⟩ The reads of a script word, once its text is walked:
+    with every value of its variables, from every folder of the text (an absolute
+    path too: it runs with each as its folder), a bare name by PATH in each."""
+    with scoped(depth=depth, stack=stack, scope=sc, origins=orig):
+        out, places = script_places(word, line, sc, depth, bare, optional)
+        for r, cwd in places:
+            out += run_place(r, cwd, word, args, how, line, sc, depth)
+        return out
+
+
+def script_places(word, line, sc, depth, bare, optional):
+    """(unknowns, [(the script's absolute path, the folder it runs from)])."""
+    p, out, places = tilde(word), [], []
+
+    def unknown(code, why):
+        return line_unknown(code, why, line) if depth == 0 else file_unknown(code, why)
+
+    if unreadable(p):
+        paths, why = path_values(p, sc)
+        if why:
+            out += unknown("path-expansion", f"the path of the script {word} holds {why}")
+    else:
+        paths = [(p, False)]
+    for q, may_skip in paths:
+        if q == "/dev/null":
+            continue
+        skip = optional or may_skip
+        if bare:
+            hits = bare_hits(q, sc)
+            # ⟨Fable r5⟩ A PATH the guard cannot read (`source venv/bin/activate`,
+            # `PATH="$(pwd)/bin:$PATH"`) leaves a name the environment's PATH finds
+            # outside the roots (a system tool), or a function the text defines
+            # (`deactivate`), to that tool or function; any other name is unknown. The
+            # hits it can read are read either way.
+            if hits is None or any(unreadable(c) for c in sc.path_candidates() or []) \
+                    and not env_outside(q) and q not in sc.functions:
+                out += unknown("path-expansion", f"{word} is found by a PATH the guard cannot read")
+            here = hits or []
+        elif os.path.isabs(q):
+            here = [(q, f) for f in sc.folders()]
+        else:
+            if sc.bad() and not optional:  # a module from elsewhere is TLS-258's
+                out += file_unknown("cd", f"{sc.bad()}: the folder the script {word} is read"
+                                    " from is not known")
+            # A folder where the script does not exist runs nothing there, so it
+            # adds nothing while another holds the script.
+            here = [(os.path.join(f, q), f) for f in sc.folders()]
+            found = [x for x in here if os.path.exists(x[0]) or any(written_on_line(x[0], sc))]
+            here = found or ([] if skip else here[:1])
+        if skip:
+            here = [x for x in here if os.path.exists(x[0]) or any(written_on_line(x[0], sc))]
+        places += [x for x in here if x not in places]
+    return out, places
+
+
+def run_place(p, cwd, word, args, how, line, sc, depth):
+    """read_script's read of the script at the absolute path `p`, run from `cwd`
+    (None: a sourced file, read into `sc`): the file as it is and every text the
+    line may write into it (rule 3)."""
+    bodies, unknown = written_on_line(p, sc)
+    if unknown:
+        return file_unknown("written-earlier", f"the script {word} is written on this line,"
+                            " with text the guard cannot read")
+    out = []
+    into = sc if cwd is None else None
+    for body in bodies:
+        if isinstance(body, tuple):  # ⟨r5⟩ a `cp`/`mv` onto it: the source's text
+            for src in body[1]:
+                # ⟨Fable r6, card 6⟩ A copied cargo/alsem/aldump is judged by its name
+                # (`cp .../alsem /tmp/x/before && /tmp/x/before analyze <CDO>`).
+                if os.path.basename(src) in ("cargo", "alsem", "aldump"):
+                    out += guarded_segment([os.path.basename(src), *args], line)
+                # ⟨sol r6, B2⟩ The source as the line leaves it: its file and every
+                # write into it (a copy cycle ends at the depth limit).
+                out += (file_unknown("too-deep", f"{src} is more than {MAX_DEPTH} scripts deep")
+                        if depth + 1 > MAX_DEPTH else
+                        run_place(src, cwd, word, args, how, line, sc, depth + 1))
+            continue
+        # ⟨Fable r1⟩ `cat > p.py <<'EOF' ... EOF; python3 p.py`: the heredoc is a text it runs.
+        out += read_text(p, body, how, line, cwd, depth + 1, args=args, into=into)
+    if os.path.exists(p) or not bodies:
+        out += read_file(p, tuple(args), how, line, cwd, depth + 1, into=sc if cwd is None else None)
+    return out
+
+
+HEADER = re.compile(r"^# cdo-slot-guard:(.*)$")
+HEADER_LINES = 10
+INFO_KEYS = ("info-first", "info-any", "info-prefix")
+# values=: the script's options that take the next word (never read as an info
+# argument, never the start of a wrapper's command); skip=: the header checks its
+# reason= excuses (Fable r1: a reason switched every check off).
+LIST_KEYS = INFO_KEYS + ("values", "skip")
+SKIPS = {"build", "cdo", "scripts", "dynamic"}
+
+
+def parse_header(body):
+    """⟨TLS-256 D2⟩ `<build|cdo|none>... [info-first=a,b] [info-any=a,b]
+    [info-prefix=a,b] [values=a,b] [wrapper [delimited]] [skip=build,cdo,scripts,dynamic]
+    [reason=<rest of the line>]`: a dict, or the error. skip= names the header
+    checks its reason= excuses."""
+    toks = body.split()
+    reason = None
+    for k, t in enumerate(toks):
+        if t.startswith("reason="):
+            reason = " ".join([t[len("reason="):], *toks[k + 1 :]]).strip()
+            toks = toks[:k]
+            if not reason:
+                return "an empty reason="
+            break
+    h = {"kinds": set(), "wrapper": False, "delimited": False, "reason": reason,
+         **{k: () for k in LIST_KEYS}}
+    for t in toks:
+        if t in ("build", "cdo", "none"):
+            if t in h["kinds"] or h["wrapper"] or h["delimited"] or any(h[k] for k in LIST_KEYS):
+                return f"`{t}` repeated or after an option"
+            h["kinds"].add(t)
+        elif t in ("wrapper", "delimited") and not h[t]:
+            h[t] = True
+        elif t.split("=", 1)[0] in LIST_KEYS and "=" in t and not h[t.split("=", 1)[0]]:
+            key, vals = t.split("=", 1)
+            vals = tuple(vals.split(","))
+            if not all(vals):
+                return f"an empty value in {t}"
+            if key == "skip" and not set(vals) <= SKIPS:
+                return f"skip= takes {', '.join(sorted(SKIPS))}"
+            h[key] = vals
+        else:
+            return f"`{t}` is not part of the header's grammar"
+    if not h["kinds"]:
+        return "no build, cdo or none"
+    if "none" in h["kinds"] and len(h["kinds"]) > 1:
+        return "`none` with build or cdo"
+    if h["skip"] and not reason:
+        return "skip= needs a reason= (why those checks do not apply)"
+    if h["delimited"] and not h["wrapper"]:
+        return "`delimited` without `wrapper`"
+    return h
+
+
+@functools.lru_cache(maxsize=None)
+def header_of(real):
+    """The header of a repo script: a dict, or why it has no valid one."""
+    try:
+        with open(real, "rb") as f:
+            head = f.read(8192).decode("utf-8", "replace").split("\n")[:HEADER_LINES]
+    except OSError as e:
+        return f"the repo script {real} cannot be read ({e.strerror})"
+    found = [m.group(1) for l in head if (m := HEADER.match(l))]
+    if len(found) != 1:
+        return (f"the repo script {real} has {'no' if not found else 'more than one'}"
+                f" `# cdo-slot-guard:` header in its first {HEADER_LINES} lines"
+                + (" (an older worktree? rebase it)" if not found else ""))
+    h = parse_header(found[0])
+    return f"the repo script {real}'s header: {h}" if isinstance(h, str) else h
+
+
+def own_args(args, h):
+    """A repo script's own arguments: (index, word) of each, past the values of its
+    `values=` options, up to the command it wraps (a `wrapper`: after `--`, else
+    its first word that is neither an option nor such a value). Returns the list
+    and where the wrapped command starts (None: no command)."""
+    out, k = [], 0
+    while k < len(args):
+        a = args[k]
+        if h["wrapper"] and a == "--":
+            return out, (k + 1 if k + 1 < len(args) else None)
+        if h["wrapper"] and not a.startswith("-"):
+            return out, k
+        out.append(a)
+        k += 2 if a in h["values"] else 1
+    return out, None
+
+
+def header_hazards(real, args, line):
+    h = header_of(real)
+    if isinstance(h, str):
+        return file_unknown("header", h)
+    own, start = own_args(list(args), h)
+    if (own[:1] and own[0] in h["info-first"]) or any(a in h["info-any"] for a in own) \
+            or any(a.startswith(p) for a in own for p in h["info-prefix"]):
+        return []
+    out = []
+    if "build" in h["kinds"]:
+        out += build_hz("build-script")
+    if "cdo" in h["kinds"]:
+        out += cdo_hz("cdo-script")
+    starts = {start} if start is not None else set()
+    if h["delimited"] and "--" in args and args.index("--") + 1 < len(args):
+        # ⟨Fable r2, union⟩ An option the header does not list as taking a value
+        # (`-o out -- cargo build`) hides the command from the scan; after the
+        # first `--` is a reading too (the wrapped command may hold its own `--`).
+        # Only for a wrapper that takes its command after `--` (`delimited`; sol r3:
+        # peak_rss.py's command is its first argument, a later `--` is its data).
+        starts.add(args.index("--") + 1)
+    for s in sorted(starts):
+        out += guarded_segment(list(args[s:]), " ".join([line, *args]), ())
+    return out
+
+
+def interpreter_of(text):
+    """⟨TLS-256 D3⟩ How a file run by path is read, from its `#!`: ("shell", dialect),
+    (language, None), or (None, what it names)."""
+    if not text.startswith("#!"):
+        return ("shell", "sh")
+    first = text[2:].split("\n", 1)[0].split()
+    if not first:
+        return (None, "nothing")
+    prog = os.path.basename(first[0])
+    if prog == "env":
+        names = [w for w in first[1:] if not w.startswith("-") and "=" not in w]
+        prog = os.path.basename(names[0]) if names else "env"
+    name = re.sub(r"[\d.]+$", "", prog)
+    if name in ("bash", "zsh"):
+        return ("shell", "bash")
+    if name in ("sh", "dash"):
+        return ("shell", "sh")
+    if name == "python":
+        return ("python", None)
+    if name in INTERPRETERS:
+        return (name, None)
+    return (None, prog)
+
+
+def read_file(p, args, how, line, cwd, depth, into=None):
+    """⟨TLS-256 D4⟩ The hazards of the script file at `p` (an absolute path); every
+    unknown it adds counts under another session's untimed hold too (Q1). `into`:
+    a sourced file's text joins that scope (never memoized: it changes the scope)."""
+    if depth > MAX_DEPTH:
+        return file_unknown("too-deep", f"{p} is more than {MAX_DEPTH} scripts deep")
+    try:
+        st = os.stat(p)
+    except (OSError, ValueError):  # ValueError: a NUL byte in the path (Fable r1)
+        return file_unknown("missing", f"the script {p!r} is missing or cannot be reached")
+    if stat.S_ISDIR(st.st_mode):
+        return file_unknown("not-a-file", f"{p} is a directory")
+    if not stat.S_ISREG(st.st_mode):
+        return file_unknown("not-a-file", f"{p} is not a regular file")
+    real = os.path.realpath(p)
+    if repo_script(real):
+        # A wrapper's command runs from cwd (a sourced one from the sourcing text's
+        # folders): a text of its own, whose parent is the text that runs it.
+        with scoped(scope=Scope(cwd or CTX.scope.start, CTX.scope), depth=depth, seg=None):
+            return expand(header_hazards(real, args, line))
+    ident = (st.st_dev, st.st_ino)
+    if ident in CTX.stack:
+        return []  # a cycle: the file is being read already
+    # The text that runs it is in the key (by its serial, never reused: Fable r4):
+    # its values, writes and folders reach the file. The arguments too (sys.argv).
+    key = (st.st_dev, st.st_ino, st.st_mode, cwd, how, names_cdo(line), CTX.scope.serial, args,
+           CTX.origins)
+    if into is None and key in MEMO:
+        return MEMO[key]
+    try:
+        with open(p, "rb") as f:
+            data = f.read(4096)
+            if b"\0" in data:
+                return []  # a binary (whatever its size): judged by its name
+            if st.st_size > MAX_BYTES:
+                return file_unknown("too-big", f"the script {p} is over {MAX_BYTES >> 10} KiB")
+            data += f.read(MAX_BYTES)
+    except OSError as e:
+        return file_unknown("unreadable", f"the script {p} cannot be read ({e.strerror})")
+    hs = read_text(p, data.decode("utf-8", "replace"), how, line, cwd, depth, ident, args, into)
+    # A too-deep answer depends on the depth, which is not in the key; it can only
+    # be reused on a line that has it already, since one hook call reads one line.
+    if into is None:
+        MEMO[key] = hs
+    return hs
+
+
+def read_text(p, text, how, line, cwd, depth, ident=None, args=(), into=None):
+    """A script's text, read as its `how` (else its `#!`): its hazards, every
+    unknown counted under another session's untimed hold too (Q1). `into`: a
+    sourced text, walked into that scope; its pending reads are left to the
+    scope's owner (expand)."""
+    if depth > MAX_DEPTH:
+        return file_unknown("too-deep", f"{p} is more than {MAX_DEPTH} scripts deep")
+    lang, dialect = how or interpreter_of(text)
+    if lang is None:
+        return file_unknown("interpreter", f"the script {p}'s #! names {dialect}, which the guard"
+                            " cannot read")
+    stack = CTX.stack | {ident} if ident else CTX.stack
+    # The file is a text of its own (review r3), a child of the text that runs it
+    # (review r4): its folders, values and writes are its own, and its scripts are
+    # read once it is walked.
+    with scoped(scope=into or Scope(cwd, CTX.scope), depth=depth, stack=stack, seg=None,
+                dialect=dialect or "sh", known={}):
+        if lang == "shell":
+            hs = guarded_line(text, line, dialect)
+        else:
+            hs = code_guarded(text, f"{line}\n{text}", in_file=True, lang=lang, path=p, argv=args)
+        if into is None:
+            hs = expand(hs, (lambda: guarded_line(text, line, dialect)) if lang == "shell" else None)
+    return [h._replace(untimed=True) if h.kind == "unknown" else h for h in hs]
+
+
+def expand(hs, rewalk=None):
+    """The pending reads done: each replaced by the file's own hazards. Sourced
+    files first, to a fixed point (they change the text's scope), then the rest.
+    ⟨sol r5⟩ When a source added to the text, `rewalk` walks the text again, so
+    every command is judged with the sourced values and folders (`source ws.env;
+    alsem analyze "$WS"`); the first walk's pending reads give way to the new ones."""
+    hs, walks, from_sources = list(hs), 0, []
+    while True:
+        own = [h for h in hs if h.kind != "source"]
+        sources, moved = [h for h in hs if h.kind == "source"], False
+        while True:  # every source asked again until none reads a new place
+            nxt, again = [], False
+            for h in sources:
+                got, new = h.thunk()
+                again |= new
+                for x in got:
+                    x = x._replace(in_run=x.in_run or h.in_run, where=joined(h, x))
+                    (nxt if x.kind == "source" else from_sources).append(x)
+            moved |= again
+            if not again and not nxt:
+                break
+            sources += nxt
+        if moved and rewalk is not None and walks < MAX_WALKS:
+            walks += 1
+            # The text's own commands, and the sourced files' (sol r6, B4), judged again.
+            hs, from_sources = rewalk(), []
+            continue
+        break
+    out = own + from_sources
+    done = []
+    for h in out:
+        if h.kind != "file":
+            done.append(h)
+            continue
+        for x in h.thunk():
+            done.append(x._replace(in_run=x.in_run or h.in_run, where=joined(h, x)))
+    return done
+
+
+def joined(h, x):
+    return f"{h.where} ({x.where})" if x.where and h.where else (h.where or x.where)
 
 
 def program_word(words):
@@ -941,6 +2748,7 @@ def program_word(words):
         if base in WRAPPERS:
             value_flags, positional = WRAPPERS[base]
             i += 1
+            i += base == "perf"  # its subcommand first
             while i < len(words) and words[i].startswith("-"):
                 opt = words[i]
                 if base == "env" and (opt.startswith("-S") or opt.startswith("--split-string")):
@@ -955,136 +2763,636 @@ def program_word(words):
     return None
 
 
-def guarded_line(text, outer=""):
-    """The first guarded command of a command line, or None. `outer` is the line a
-    `bash -c` / `eval` / `watch` / `env -S` string came from: whether the line
-    names the CDO workspace is read from both (TLS-248, Fable r2:
-    `CMD="alsem ... <CDO>"; bash -c "$CMD"`)."""
-    toks, subs = lex(text)
-    line = f"{outer}\n{text}" if outer else text
+def note_folder(words, known, sc):
+    """⟨TLS-256 D5, review r3, rule 1⟩ A command that changes the folder, anywhere in
+    the text (a `$(...)`, `( ... )` or `{ ... }` included): a literal `cd DIR` or
+    `pushd DIR` (CDPATH unset, in the environment and on the line), `cd` alone
+    (HOME) or `env -C DIR` adds DIR to the text's folders; any other (`cd "$D"`,
+    `cd -`, `popd`) is a folder change the guard cannot read."""
+    for k, w in enumerate(words):
+        if os.path.basename(w) != "env":
+            continue
+        j = k + 1
+        while j < len(words) and words[j].startswith("-"):
+            o = words[j]
+            d = o[len("--chdir="):] if o.startswith("--chdir=") else (
+                words[j + 1] if o in ("-C", "--chdir") and j + 1 < len(words) else (
+                    o[2:] if o.startswith("-C") and len(o) > 2 else None))
+            if d is not None:
+                if unreadable(d) or re.search(r"[~*?\[]", d):
+                    sc.cd_bad = sc.cd_bad or f"`env {o}`, a folder the guard cannot read"
+                else:
+                    sc.add_target(d)
+            j += 2 if o in ("-C", "--chdir", "-u", "--unset") else 1
+    prog = program_word(words)
+    if prog not in ("cd", "pushd", "popd"):
+        return
+    args = words[words.index(prog) + 1 :] if prog in words else ["$?"]
+    while args and args[0] in ("-L", "-P", "-e", "-@", "-n"):
+        args = args[1:]
+    args = args[args[:1] == ["--"] :]
+    if prog == "cd" and not args:
+        args = ["$HOME"]
+    args = [tilde(a) for a in args]
+    no_cdpath = not os.environ.get("CDPATH") and "CDPATH" not in known
+    # ⟨review r4⟩ A folder with variables (`cd "$D"`, `cd`, `cd ~/x`) is read through
+    # their values when the scope's folders are taken (Scope.folders).
+    if prog != "popd" and len(args) == 1 and args[0] != "-" and not args[0].startswith("+") \
+            and no_cdpath and not re.search(r"[~*?\[]", args[0]) \
+            and not (unreadable(args[0]) and re.search(r"\$\(|`", args[0])):
+        sc.add_target(args[0])
+    else:
+        sc.cd_bad = sc.cd_bad or f"`{' '.join(words)}` on this line"
+
+
+# ⟨TLS-256 review r3, rule 2⟩ Forms that set a variable to a value the guard cannot read.
+READ_VARS = {"read", "mapfile", "readarray", "getopts"}
+
+
+def guarded_line(text, outer="", dialect=None):
+    """The hazards of a command line (a list), each naming the command it came
+    from. `outer` is the line a `bash -c` / `eval` / `watch` / `env -S` string (or
+    a script file) came from: whether the line names the CDO workspace is read from
+    both (TLS-248, Fable r2: `CMD="alsem ... <CDO>"; bash -c "$CMD"`)."""
+    dialect = dialect or CTX.dialect
+    toks, subs = lex(text, dialect)
+    # names_cdo reads words and newline-free substrings, so for the outer text only
+    # its answer matters (TLS-256: copying a script's text into each of its 121
+    # substitutions took seconds).
+    line = f"{CDO_PATH}\n{text}" if outer and names_cdo(outer) else text
     # ⟨TLS-248⟩ Every value each variable is given anywhere in the line, `export`,
     # `declare` and `local` included (`E="timeout 60"; $E cargo test`).
     known = {}
-    segs = list(segments(toks))
-    for seg, _ in segs:
-        names = seg[1:] if seg[:1] in (["export"], ["declare"], ["local"]) else seg
-        for w in names:
-            if ASSIGNMENT.match(w):
-                name, value = w.split("=", 1)
-                known.setdefault(name, []).append(value)
+    segs = list(segments(toks, dialect))
+    sc = CTX.scope
+    sc.mentions_path |= "PATH" in text or bool(re.search(r"(?:^|[\s;&|(){}])(?:source|\.)\s", text))
+    sc.functions.update(re.findall(r"(?m)(?:^|[;&|{(]|\bfunction)\s*([A-Za-z_][\w.:-]*)\s*\(\)", text)
+                        + re.findall(r"\bfunction\s+([A-Za-z_][\w.:-]*)", text))
+    # ⟨TLS-256 review r3, rule 2⟩ Every form that gives a variable a value, wherever
+    # it stands: `D=v` (`export`, `declare`, `local`, `readonly` too), `for D in a b`,
+    # `${D:=v}`, `local D`/`unset D` (empty); `read D`, `printf -v D`, `mapfile D`
+    # and `getopts` give a value the guard cannot read.
+    for sg in segs:
+        collect_vars(sg.words, known, sc)
+    for m in re.finditer(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=([^}]*)\}", text):
+        known.setdefault(m.group(1), []).append(m.group(2))
+    for name, values in known.items():
+        have = sc.known.setdefault(name, [])
+        have += [v for v in values if v not in have]
+    # ⟨sol r5⟩ The text's whole union (a sourced file's values, after the walk that
+    # read it: expand walks the text again) for the readings and the CDO check.
+    known = {n: list(v) for n, v in sc.known.items()}
     # ⟨TLS-251⟩ The line with each value in place of its variable, for the CDO
-    # check (`W=/work/src; aldump $W/cdo-baseline/Cloud`).
-    def substituted(chosen):
+    # check (`W=/work/src; aldump $W/cdo-baseline/Cloud`). ⟨TLS-256⟩ Only the
+    # parts of the text that hold a variable change, so only they are substituted
+    # (names_cdo reads words; the rest of the text is in `line` already): a whole
+    # script file copied once per combination took over 20 s.
+    chunks = VAR_CHUNK.findall(text)
+
+    def substituted(chosen, parts):
         # Every variable at once, a few rounds for chains (`B=$A/x`; Fable r1:
         # `$SRC/$NAME/Cloud` needs two at once).
-        out = text
+        out = " ".join(parts)
         for _ in range(4):
-            for name, value in chosen.items():
-                out = re.sub(r"\$(?:\{" + name + r"\}|" + name + r"\b)", lambda _: value, out)
+            out = VAR_REF.sub(lambda m: chosen.get(m.group(1) or m.group(2), m.group(0)), out)
         return out
 
     # Each combination of the values the line gives its variables, since any
     # assignment may or may not run (sol r1: `A=/work; false && A=/tmp; ...`);
     # at most VALUE_COMBOS, each variable's own values always among them.
-    used = sorted(n for n in known if re.search(r"\$\{?" + n + r"\b", text))
+    used = sorted({g for c in chunks for m in VAR_REF.finditer(c) for g in m.groups() if g} & known.keys())
+    extra_lines = [line]
     for name in used:
+        parts = [c for c in chunks if name in c]  # the others are unchanged, in `line` already
         for value in known[name]:
-            line += "\n" + substituted({name: value})
+            extra_lines.append(substituted({name: value}, parts))
     for combo in itertools.islice(itertools.product(*(known[n] for n in used)), VALUE_COMBOS):
-        line += "\n" + substituted(dict(zip(used, combo)))
+        extra_lines.append(substituted(dict(zip(used, combo)), chunks))
     if math.prod(len(known[n]) for n in used) > VALUE_COMBOS:
         # Combinations left untried may name the workspace: read it as named (fail
         # closed; sol r2).
-        line += "\n" + CDO_PATH
-    for seg, stdin in segs:
-        for words in readings(seg, known):
-            hit = guarded_segment(words, line, stdin)
-            if hit:
-                return " ".join(seg) + (f" ({hit})" if isinstance(hit, str) else "")
-    # ⟨TLS-251⟩ A shell (or a script run by path) started in this line runs the
-    # script in BASH_ENV (or ENV) first (`BASH_ENV=scripts/cdo-gate bash -c :`);
-    # with no shell started it runs nothing (sol r1: `ENV=x git status`).
-    # The program word of each reading (sol r2: `S=bash; ... $S -c :` starts one,
-    # `echo bash` does not).
-    starts_shell = any(
-        (prog := program_word(words)) is not None
-        and (os.path.basename(prog) in SHELLS or "/" in prog or name_unreadable(prog))
-        for seg, _ in segs for words in readings(seg, known)
-    )
-    for name in ("BASH_ENV", "ENV") if starts_shell else ():
-        for value in known.get(name, []):
-            if script_guarded(value, []):
-                return f"{name}={value}"
-    # A command substitution runs too (`"$(cargo test)"`, `` x=`cargo t` ``,
-    # one in an unquoted heredoc body), but not one in single quotes.
-    for inner in subs:
-        hit = guarded_line(inner, line)
-        if hit:
-            return hit
-    return None
+        extra_lines.append(CDO_PATH)
+    line = "\n".join(extra_lines)
+    # ⟨TLS-256 D3, review r4⟩ PATH's values are read with each bare name's script
+    # (Scope.path_candidates): each PATH searched on its own, the hits unioned.
+
+    def located(hs, words):
+        where = " ".join(words)
+        return [h._replace(where=f"{where} ({h.where})" if h.where else where) for h in hs]
+
+    out = []
+    with scoped(dialect=dialect, seg=None, known={**CTX.known, **known}):
+        # ⟨TLS-256 review r3, rule 4⟩ Every command substitution, by occurrence (one
+        # in an unquoted heredoc body too), is part of this text: its folder changes,
+        # values and writes join it, and its scripts are read from every folder.
+        for inner in subs:
+            out += guarded_line(inner, line, dialect)
+        ORDER[(sc.serial, text)] = text_order(segs, text)
+        for k, sg in enumerate(segs):
+            # The tag is the same when the text is walked again (expand, sol r5).
+            CTX.seg = SegInfo(sg.words, sg.targets, set(), sg.stdin, sg.trunc, (sc.serial, text, k))
+            for words in readings(sg.words, known):
+                out += located(guarded_segment(words, line, sg.stdin), sg.words)
+                # ⟨TLS-251⟩ A shell (or a script run by path) started here runs the
+                # script in BASH_ENV (or ENV) first (`BASH_ENV=scripts/cdo-gate bash -c
+                # :`); with no shell started it runs nothing (sol r1: `ENV=x git
+                # status`). The program word of each reading (sol r2 of TLS-251:
+                # `S=bash; ... $S -c :` starts one). Read from every folder (r3).
+                prog = program_word(words)
+                if prog is not None and (os.path.basename(prog) in SHELLS or "/" in prog
+                                         or name_unreadable(prog) or bare_may_hit(prog)):
+                    for name in ("BASH_ENV", "ENV"):
+                        for value in known.get(name, []):
+                            how = ("shell", "bash" if name == "BASH_ENV" else "sh")
+                            out += located(run_file(value, [], how, line), [f"{name}={value}"])
+            record_writes(sc, CTX.seg)
+            CTX.seg = None
+            note_folder(sg.words, known, sc)
+    return out
+
+
+# (scope serial, text) -> each command's group in run order, or None: not in order.
+ORDER = {}
+
+
+def text_order(segs, text):
+    """⟨TLS-256 r5, real commands⟩ The run order of a text's commands: a group per
+    pipeline (its commands run at once), in text order. None when the order is not
+    certain: a loop, a function, a `trap`, or a command left running (`&`).
+    ⟨r6, sol B1 / Fable 1⟩ Looked for anywhere in the text, not per command:
+    `{ for ...` and `( ... ) &` hid it."""
+    if re.search(r"\(\)\s*\{|\bfunction\s+\w|\b(?:for|while|until|select|trap)\b"
+                 r"|(?<![&|>])&(?![&>])", text) or any(
+            sg.sep == "&"
+            or any(os.path.basename(w) in ("setsid", "nohup", "coproc", "disown") for w in sg.words)
+            for sg in segs):
+        return None
+    groups, g = [], 0
+    for k, sg in enumerate(segs):
+        groups.append(g)
+        g += sg.sep not in ("|", "|&")
+    return groups
+
+
+def written_later(tag):
+    """Whether the command with `tag` runs after every command reading now (CTX.origins)
+    of its own text, which runs in order: its write cannot reach what they run."""
+    if not isinstance(tag, tuple):
+        return False
+    order = ORDER.get(tag[:2])
+    if order is None:
+        return False
+    # ⟨r6, Fable 2⟩ Only a read started straight from this text: one through a file
+    # (run twice, from a loop, or leaving a job behind) is not ordered by it.
+    mine = [o for o in CTX.origins if isinstance(o, tuple) and o[:2] == tag[:2]]
+    return bool(mine) and len(mine) == len(CTX.origins) and all(
+        order[o[2]] < order[tag[2]] for o in mine)
+
+
+def collect_vars(words, known, sc):
+    """The values one command gives variables (rule 2; see guarded_line)."""
+    if not words:
+        return
+    head = words[0]
+
+    def assign(w):
+        name, value = w.split("=", 1)
+        if name.endswith("+"):
+            sc.unknown_vars.add(name[:-1])  # `D+=/d1`: appended to values (Fable r4)
+        else:
+            known.setdefault(name, []).append(value)
+
+    if head in ("export", "declare", "local", "readonly", "typeset", "unset"):
+        for w in words[1:]:
+            if ASSIGNMENT.match(w):
+                assign(w)
+            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) and head not in ("export", "readonly"):
+                known.setdefault(w, []).append("")  # `local D`, `unset D`: empty (`export D` keeps it)
+        return
+    for w in words:
+        if ASSIGNMENT.match(w):
+            assign(w)
+        else:
+            break
+    # ⟨sol r5⟩ `env [opts] PATH=x VAR=y cmd`: its assignments are values too.
+    for i, w in enumerate(words):
+        if os.path.basename(w) == "env":
+            j = i + 1
+            while j < len(words):
+                if words[j] in ("-u", "--unset", "-C", "--chdir"):
+                    j += 2
+                elif words[j].startswith("-"):
+                    j += 1
+                elif ASSIGNMENT.match(words[j]):
+                    assign(words[j])
+                    j += 1
+                else:
+                    break
+            break
+    prog = program_word(words)
+    if head in ("for", "select") and len(words) > 1:
+        name = words[1]
+        if words[2:3] == ["in"]:
+            for v in words[3:]:
+                if v in ("do", ";"):
+                    break
+                known.setdefault(name, []).append(v)
+        else:
+            sc.unknown_vars.add(name)  # `for D; do` / `for ((...))`: the arguments
+    elif prog in READ_VARS or (prog == "printf" and "-v" in words):
+        rest = words[words.index(prog) + 1 :] if prog in words else []
+        if prog == "printf":
+            k = rest.index("-v")
+            names = rest[k + 1 : k + 2]
+        else:
+            names = [w for w in rest if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w)]
+        sc.unknown_vars.update(names)
+
+
+def message(h):
+    return (h.where or "") + (f" ({h.reason})" if h.reason else "")
+
+
+def counts(h, held, own, timed):
+    """⟨TLS-256 D1, D6⟩ The matrix: whether hazard `h` refuses in this state."""
+    if h.in_run and not own:
+        if held:  # another session's hold: the slot queues what `run` starts
+            return timed and h.kind in ("build", "unknown")
+        if timed:  # free but timed: `run` waits for the timing
+            return False
+    if timed:
+        return True
+    return held and not own and h.untimed
+
+
+def slot_dir():
+    return os.path.realpath(os.environ.get("CDO_SLOT_DIR") or "/work/.al-sem/cdo-slot")
+
+
+def log_refusal(state, kind, code, in_run=False):
+    """⟨TLS-256⟩ One line per refusal, never the command, so Q1's cost can be counted.
+    Never blocks (sol r1): opened non-blocking, written only to a regular file (a
+    FIFO with no reader, or any other kind of file, is skipped)."""
+    text = (f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} state={state}"
+            f" hazard={kind} reason={code}{' in-run' if in_run else ''}\n")
+    try:
+        fd = os.open(os.path.join(slot_dir(), "guard-refusals.log"),
+                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, 0o644)
+    except OSError:
+        return
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            os.write(fd, text.encode())
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def undecided(limit, why=None, code="deadline"):
+    """Refused with the slot's state unknown: the deadline passed before the probe
+    answered, or the probe failed (TLS-256 review r1: fail closed, the slot free
+    included, since the guard cannot tell it is free)."""
+    log_refusal("undecided", "unknown", code)
+    why = why or (f"the slot's state and this command could not be decided within {limit:g} s"
+                  " (a loaded host?)")
+    print(f"cdo-slot-guard: {why}. Not run: the slot may be free, but the guard could not"
+          " tell. `scripts/cdo-slot status` shows whether the slot answers; while this lasts,"
+          " every command that builds or names a script is refused.", file=sys.stderr)
+    return 2
+
+
+def decide(data, limit, start):
+    line = (data.get("tool_input") or {}).get("command") or ""
+    cwd = data.get("cwd")
+    global STATE
+    state = None
+    hazards = []
+    try:
+        CTX.scope = Scope(cwd if isinstance(cwd, str) and os.path.isabs(cwd) else os.getcwd())
+        try:
+            stall("parse")
+            hazards = guarded_line(line)
+        except Exception as e:
+            # ⟨TLS-256 review r1⟩ Fail closed: an unknown, decided by the slot's state.
+            hazards = file_unknown("internal", f"the guard failed reading this command ({e!r})")
+        if not hazards:
+            return 0
+        # No session id: no hold is this session's (a timing and another's hold still count).
+        session = data.get("session_id") or ""
+        left = limit - (time.monotonic() - start)
+        if left <= 0:
+            raise Deadline()  # no probe starts after the deadline
+        state, why = probe(session, left)
+        if state is None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            return undecided(limit, why, "probe")
+        STATE = state
+        held, own, timed, _ = state
+        # Free, or this session's own untimed hold (a bound one, its land or
+        # cdo-gate, included): nothing is refused, and no file is read.
+        if not timed and (own or not held):
+            return 0
+        try:
+            stall("read")
+            hazards = expand(hazards, lambda: guarded_line(line))
+        except Exception as e:
+            hazards = unread(hazards, "internal", f"the guard failed reading a script ({e!r})")
+    except Deadline:
+        if state is None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            return undecided(limit)
+        hazards = unread(hazards, "deadline", f"the guard ran out of time ({limit:g} s) reading"
+                         " the scripts this command runs")
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    held, own, timed, said = state
+    stall("verdict")  # a test hook: a bug after the probe answered
+    refused = [h for h in hazards if counts(h, held, own, timed)]
+    if not refused:
+        return 0
+    h = refused[0]
+    log_refusal("timed" if timed else "held", h.kind, h.code, h.in_run)
+    if timed:
+        print(f"cdo-slot-guard: the CDO slot: {said}. Not run: {message(h)}", file=sys.stderr)
+        print("A timing runs: builds, tests and CDO runs wait until it ends, the timing holder's"
+              " own too (scripts/cdo-slot status).", file=sys.stderr)
+    else:
+        print(f"cdo-slot-guard: the CDO slot is {said}. Not run: {message(h)}", file=sys.stderr)
+        print("Wait until it is free (scripts/cdo-slot status), or ask its holder.", file=sys.stderr)
+    return 2
+
+
+# ⟨TLS-256 D2⟩ The header check (`--check-headers [root]`, run by the tests): what a
+# script's text names, by whole word. A command at command position or as a path's
+# last part (`alsem` inside /work/alsem-wt does not count); a repo script as a
+# path's last part or a quoted name. Whole-line `#` comments run nothing and are
+# not searched (a reason= would turn the whole check off instead).
+BUILD_WORDS, CDO_WORDS = ("cargo", "nextest"), ("aldump", "alsem")
+DYNAMIC = re.compile(r"(?:scripts|\$\(dirname \"\$0\"\)|\$\{?(?:here|HERE|SCRIPTS)\}?)/\$"
+                     r"|os\.path\.join\(\s*(?:HERE|SCRIPTS|here)\s*,\s*[A-Za-z_]")
+
+
+def command_word(w):
+    return re.compile(r"(?:^|(?<=[\s;|&(\"'`/\[,]))" + re.escape(w) + r"(?=$|[\s;|&)\"'`,\]])", re.M)
+
+
+RUNNERS = r"(?:bash|sh|dash|zsh|source|\.|exec|python3?|perl|ruby|node|env|timeout|nice|nohup)"
+
+
+def runner_word(w):
+    """A build runner at a command position: a line's start or after `;`, `&`, `|`,
+    `(`, a backtick or `$(`, past assignments, keywords that start a command (`if`,
+    `then`, `else`, `do`, `time`, `{`, `!`, `sudo`; Fable r3) and the wrappers in
+    RUNNERS, by name or as a path's last part."""
+    return re.compile(r"(?:^|[;&|(`])\s*(?:(?:\w+=\S*|if|then|else|elif|do|while|until|time|\{|!"
+                      r"|sudo|command)\s+|" + RUNNERS + r"(?:\s+-\S+)*\s+)*(?:\S*/)?"
+                      + re.escape(w) + r"(?=$|[\s;|&)])", re.M)
+
+
+def script_word(w):
+    """A repo script named as a path's last part, a quoted name, or a bare operand of
+    a runner (sol r1: `cd scripts && bash check-goldens`, options between allowed;
+    Fable r2: a shell's `-O`/`-o` takes a word, `bash -O extglob builder`)."""
+    end = r"(?=$|[\s;|&)\"'`,\]:])"
+    return re.compile(r"(?:(?<=[/\"'])|(?:^|(?<=[\s;|&(]))" + RUNNERS
+                      + r"(?:\s+(?:[-+][oO]\s+\S+|-\S+))*\s+)" + re.escape(w) + end, re.M)
+
+
+def check_headers(root):
+    """Every tracked file under scripts/ has a valid header; its text's commands
+    (cargo, nextest, aldump, alsem, and a build runner at a command position) and
+    the repo scripts it names are covered by its kinds (transitively, since every
+    named script is checked too); a dynamic repo-script call needs `wrapper`.
+    `skip=build,cdo,scripts,dynamic` turns off the named checks only, and needs a
+    `reason=` stating why its text does not count; `values=` plays no part here.
+    Returns the problems."""
+    try:
+        files = subprocess.run(["git", "-C", root, "ls-files", "-z", "scripts"], capture_output=True,
+                               check=True).stdout.decode().split("\0")
+    except (OSError, subprocess.CalledProcessError) as e:
+        return [f"git ls-files failed: {e}"]
+    problems, headers = [], {}
+    for f in filter(None, files):
+        p = os.path.join(root, f)
+        if os.path.islink(p):
+            continue  # a tracked symlink: its target is checked as itself
+        h = header_of(os.path.realpath(p))
+        if isinstance(h, str):
+            problems.append(f"{f}: {h}")
+        else:
+            headers[f] = h
+    for f, h in headers.items():
+        skip = set(h["skip"])  # the checks its reason= excuses (Fable r1), no others
+        with open(os.path.join(root, f), encoding="utf-8", errors="replace") as fh:
+            text = "\n".join("" if l.lstrip().startswith("#") else l for l in fh.read().split("\n"))
+        need = {}
+        for kind, words in (("build", BUILD_WORDS), ("cdo", CDO_WORDS)):
+            for w in words:
+                if kind not in skip and command_word(w).search(text):
+                    need.setdefault(kind, []).append(w)
+        # ⟨Fable r2⟩ The build runners (D1), at a command position only: "make" and
+        # "just" are common words in messages.
+        for w in sorted(BUILD_RUNNERS):
+            if "build" not in skip and runner_word(w).search(text):
+                need.setdefault("build", []).append(w)
+        for other, oh in headers.items():
+            name = os.path.basename(other)
+            if "scripts" not in skip and other != f and script_word(name).search(text):
+                for kind in oh["kinds"] - {"none"}:
+                    need.setdefault(kind, []).append(other)
+        for kind, why in sorted(need.items()):
+            if kind not in h["kinds"]:
+                problems.append(f"{f}: its text names {', '.join(why)}, so its header needs `{kind}`"
+                                " (or skip= with a reason=)")
+        m = DYNAMIC.search(text)
+        if m and not h["wrapper"] and "dynamic" not in skip:
+            problems.append(f"{f}: it runs a repo script named by a variable ({m.group(0)!r}):"
+                            " `wrapper` or skip=dynamic with a reason= needed")
+    return problems
 
 
 def main():
-    global BUILDS
     if sys.argv[1:2] in (["-h"], ["--help"]):
         print(__doc__)
         return 0
+    if sys.argv[1:2] == ["--check-headers"]:
+        root = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "..", "..")
+        problems = check_headers(root)
+        for p in problems:
+            print(f"cdo-slot-guard --check-headers: {p}", file=sys.stderr)
+        return 1 if problems else 0
+    global SESSION
+    start = time.monotonic()
+    # The test hook may only shorten the deadline (Fable r1: never past the 30 s hook timeout).
     try:
-        data = json.load(sys.stdin)
-    except Exception:
-        allow("unreadable input")
-    if not isinstance(data, dict) or data.get("tool_name") != "Bash":
-        return 0
-    line = (data.get("tool_input") or {}).get("command") or ""
-    hit = guarded_line(line)
-    if not hit:
-        return 0
-    session = data.get("session_id") or ""
-    if not session:
-        allow("no session_id in the hook input")
-    env = dict(os.environ, CLAUDE_CODE_SESSION_ID=session)
-    env.pop("CDO_SLOT_TOKEN", None)
+        limit = min(float(os.environ.get("CDO_SLOT_GUARD_TEST_DEADLINE_S") or DEADLINE_S), DEADLINE_S)
+    except ValueError:
+        limit = DEADLINE_S
+    limit = limit if limit > 0 else DEADLINE_S
+    signal.signal(signal.SIGALRM, on_alarm)
+    signal.setitimer(signal.ITIMER_REAL, limit)
     try:
-        p = subprocess.run(["bash", SLOT, "probe"], env=env, capture_output=True, timeout=30)
-    except Exception as e:
-        allow(f"scripts/cdo-slot probe did not run: {e}")
-    # Bytes, split on LF only: text mode would also break lines at a CR.
-    out = p.stdout.decode("utf-8", "replace")
-    lines = out.strip().split("\n")
-    # Line 1 is the decision, from kernel lock probes alone (TLS-89: only locks
-    # decide; files describe): `held=<0|1> own=<0|1> timed=<0|1>`. The lines
-    # after it only describe the hold and the timing, for the message.
-    flags = re.fullmatch(r"held=([01]) own=([01]) timed=([01])", lines[0])
-    if p.returncode != 0 or not flags:
-        allow(f"scripts/cdo-slot probe failed: {(p.stderr.decode('utf-8', 'replace') or out).strip()}")
-    held, own, timed = (f == "1" for f in flags.groups())
-    said = "; ".join(lines[1:])
-    if timed:
-        # A timing runs: nothing guarded from anyone, this session included
-        # (`hit` was found with builds and tests counted).
-        print(f"cdo-slot-guard: the CDO slot: {said}. Not run: {hit}", file=sys.stderr)
-        print("A timing runs: builds and tests wait until it ends (scripts/cdo-slot status).",
+        try:
+            data = json.load(sys.stdin)
+        except Exception as e:
+            SESSION = ""  # judged as a crash: allowed only where the slot is free
+            return crashed(RuntimeError(f"unreadable hook input ({e})"))
+        if not isinstance(data, dict) or data.get("tool_name") != "Bash":
+            return 0
+        SESSION = data.get("session_id") or ""
+        stall("input")  # a test hook: a bug before the decision
+        return decide(data, limit, start)
+    except Deadline:
+        return undecided(limit)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+SESSION = None  # the hook input's session id, once read (the crash fallback's probe)
+
+
+def crashed(e):
+    """⟨TLS-256 review r1⟩ A bug in the guard: fail closed by the slot's state. Free
+    or this session's own untimed hold: allowed, as any command is there; else (or
+    the state unknown) refused."""
+    state = STATE
+    if state is None and SESSION is not None:
+        try:
+            state, _ = probe(SESSION, 5)
+        except Deadline:
+            state = None
+    if state is not None and not state[2] and (state[1] or not state[0]):
+        print(f"cdo-slot-guard: internal error {e!r} (allowed: the slot is free or yours)",
               file=sys.stderr)
-        return 2
-    # This session's own untimed hold, a bound one (its land or cdo-gate)
-    # included: only another session's hold stops it.
-    if own or not held:
         return 0
-    # Untimed: builds and tests may run beside it.
-    BUILDS = False
-    hit = guarded_line(line)
-    if hit:
-        print(f"cdo-slot-guard: the CDO slot is {said}. Not run: {hit}", file=sys.stderr)
-        print("Wait until it is free (scripts/cdo-slot status), or ask its holder.", file=sys.stderr)
+    log_refusal("undecided", "unknown", "crash")
+    print(f"cdo-slot-guard: internal error {e!r}. Not run: the guard cannot judge this command"
+          " while the slot is held, timed or its state unknown (scripts/cdo-slot status).",
+          file=sys.stderr)
+    return 2
+
+
+def worker():
+    """The guard's whole decision; its exit code."""
+    try:
+        return main()
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 2
+    except Exception as e:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        return crashed(e)
+
+
+def supervised():
+    """⟨sol r2⟩ The decision runs in a forked worker; this parent only waits. It
+    allows a command only on the worker's own verdict of 0 (written to a pipe just
+    before it exits 0). A worker killed by a signal (the OOM killer, a stray kill)
+    or ending without a verdict refuses, with the reason. Claude Code's own hook
+    timeout (30 s), which kills this parent, is outside the guard's reach.
+    ⟨sol r3⟩ The parent bounds its own wait (WAIT_S, under that timeout): a worker
+    that does not answer by then (stopped, stuck) is killed and the command
+    refused; a pipe, fork, read or wait error refuses with its reason."""
+    try:
+        return supervise()
+    except Exception as e:
+        print(f"cdo-slot-guard: its supervisor failed ({e!r}). Not run: the guard could not judge"
+              " this command (scripts/cdo-slot status).", file=sys.stderr)
         return 2
-    return 0
+
+
+# The parent's own bound on the worker: its deadline, the crash fallback's 5 s
+# probe and a margin; under Claude Code's 30 s hook timeout. The test hook may
+# only shorten it.
+WAIT_S = DEADLINE_S + 8
+
+
+def supervise():
+    try:
+        wait_s = min(float(os.environ.get("CDO_SLOT_GUARD_TEST_WAIT_S") or WAIT_S), WAIT_S)
+    except ValueError:
+        wait_s = WAIT_S
+    wait_s = wait_s if wait_s > 0 else WAIT_S
+    end = time.monotonic() + wait_s
+    r, w = os.pipe()
+    try:
+        pid = os.fork()
+    except OSError as e:
+        print(f"cdo-slot-guard: could not start its worker ({e}). Not run: the guard could not judge"
+              " this command (scripts/cdo-slot status).", file=sys.stderr)
+        return 2
+    if pid == 0:
+        os.close(r)
+        code = None
+        try:
+            code = worker()
+        finally:
+            try:
+                sys.stderr.flush()
+                if code in (0, 2):
+                    os.write(w, str(code).encode())
+            finally:
+                os._exit(code if code in (0, 1, 2) else 2)
+    os.close(w)
+    verdict = b""
+    while True:
+        left = end - time.monotonic()
+        if left <= 0 or not select.select([r], [], [], left)[0]:
+            # ⟨sol r4⟩ The refusal first; the kill is a signal (it never waits), the
+            # worker is not reaped (this process ends now), and the log line is
+            # written by a detached child that cannot delay the exit.
+            print(f"cdo-slot-guard: its worker gave no verdict in {wait_s:g} s and was stopped. Not"
+                  " run: the guard could not judge this command (scripts/cdo-slot status).",
+                  file=sys.stderr, flush=True)
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+            detached(lambda: log_refusal("undecided", "unknown", "worker-timeout"))
+            return 2
+        chunk = os.read(r, 16)
+        if not chunk:
+            break
+        verdict += chunk
+    if verdict == b"2":
+        return 2  # the worker said why (and is ending: not waited for)
+    # The pipe closed: the worker is ending. A 1 s grace for its status (sol r5), never
+    # what is left of the wait.
+    status = reaped(pid, time.monotonic() + 1)
+    if verdict == b"0" and status is not None and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0:
+        return 0
+    how = ("gave no exit status in time" if status is None else
+           f"was killed by signal {os.WTERMSIG(status)}" if os.WIFSIGNALED(status)
+           else f"ended with code {os.waitstatus_to_exitcode(status)} and no verdict")
+    print(f"cdo-slot-guard: its worker {how}. Not run: the guard could not judge this command"
+          " (scripts/cdo-slot status).", file=sys.stderr)
+    return 2
+
+
+def reaped(pid, until):
+    """The worker's exit status, waited for until `until` (monotonic); None past it."""
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return status
+        if time.monotonic() >= until:
+            return None
+        time.sleep(0.005)
+
+
+def detached(fn):
+    """Runs `fn` in a child with no standard streams, never waited for: Claude Code
+    waits for this hook's exit and output, and neither depends on the child."""
+    with contextlib.suppress(OSError):
+        if os.fork() == 0:
+            try:
+                devnull = os.open(os.devnull, os.O_RDWR)
+                for fd in (0, 1, 2):
+                    os.dup2(devnull, fd)
+                fn()
+            finally:
+                os._exit(0)
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except SystemExit:
-        raise
-    except Exception as e:  # a hook bug must never stop every session
-        print(f"cdo-slot-guard: internal error {e!r} (allowed)", file=sys.stderr)
-        sys.exit(0)
+    if sys.argv[1:2] in (["-h"], ["--help"], ["--check-headers"]):
+        sys.exit(worker())
+    sys.exit(supervised())

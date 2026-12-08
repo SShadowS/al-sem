@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: none
 # check-ir-image <binary>: ENG-110's checks on a built engine binary (Linux ELF).
 #
 # The IR cache keys on the running image's bytes, which holds only while nothing outside the
