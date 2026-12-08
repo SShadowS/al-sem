@@ -56,7 +56,11 @@ pub fn detect_d45(
 
     // events_by_publisher keys iterate in byte order (BTreeMap) — deterministic.
     for publisher in ix.events_by_publisher.keys() {
-        let Some(pub_routine) = ctx.routine_by_id.get(publisher.as_str()).copied() else {
+        // ENG-494: the `#if` arm that declares the event, not the id's last row.
+        let Some(pub_routine) = ctx
+            .event_row(publisher.as_str())
+            .or_else(|| ctx.routine_by_id.get(publisher.as_str()).copied())
+        else {
             continue;
         };
         let Some(pub_summary) = ctx.summaries.get(&pub_routine.id) else {

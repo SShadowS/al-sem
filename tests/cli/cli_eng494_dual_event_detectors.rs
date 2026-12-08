@@ -188,6 +188,16 @@ fn d54_walks_through_a_plain_arm_and_cites_the_event_arm() {
     );
 }
 
+/// d12 cites the `#if` arm that declares the event (line 167), not the id's last row, a plain arm (180)
+/// (Fable r4).
+#[test]
+fn d12_cites_the_event_arm() {
+    assert_eq!(
+        evidence("d12-dead-integration-event", "Dual ArmsEventFirst", "OnArm"),
+        [vec!["publishes OnArm @167"]]
+    );
+}
+
 /// d54 reaches an event whose attribute is under `#if` and walks on through it: in the other build it
 /// is a plain procedure that calls `OnCondInner`. As a hop it is not labelled an event publisher.
 #[test]

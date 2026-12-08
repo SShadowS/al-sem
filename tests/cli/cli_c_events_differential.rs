@@ -819,7 +819,8 @@ fn cycle_native_oracle() {
 /// attribute orders (`OnB`: subscriber attribute first; `OnB2`: event attribute first), with
 /// its own subscriber, and two such events subscribed to each other (`OnX`, `OnY`) are a real
 /// cycle. BC 28 runs such a procedure as both (`tests/bc-probes/eng494-subscriber-event`).
-/// Before ENG-494 the model kept only the subscriber kind: 1 event (`OnA`), no cycle.
+/// Before ENG-494 the model kept only the subscriber kind: of these events only the plain ones (`OnA`, `OnGate`,
+/// `OnArmInner`, `CondPub`, `OnCondInner`) were events, and there was no cycle.
 #[test]
 fn dual_role_events_and_real_cycle() {
     let ws = corpus_dir().join("ws-event-dual-role");

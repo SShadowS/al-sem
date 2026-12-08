@@ -630,7 +630,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `tests/ids-parent-baseline/record.json` and the policy facts oracle (each re-minted to add it; every other
     entry identical), and the r0-corpus count in `capability_cone::FIXTURE_ROOTS` (223 -> 224);
   - `cli_c_events_differential::dual_role_events_and_real_cycle` pins the events, their subscriber counts and the
-    2 cycles (break: `declares_event` cut back to kind gives `[("OnA", 5), ("OnGate", 1)]`: every event that is
+    2 cycles (break: `declares_event` cut back to kind gives `[("CondPub", 0), ("OnA", 5), ("OnArmInner", 0), ("OnCondInner",
+    0), ("OnGate", 1)]`, only the plain events: every event that is
     also a subscriber is gone);
   - `cli_eng494_dual_event_detectors::dual_role_event_findings` pins d2, d7, d12, d54, d55 and d59 on the
     fixture (breaks: d2/d54/d55 back on kind remove their rows; d59 on `declares_event` adds `OnGateRelay`;

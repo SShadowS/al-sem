@@ -6,8 +6,10 @@
 //! For each [TryFunction] routine: BFS over the combined graph's CALL edges
 //! (never `event-dispatch` — the cone is the routine's own synchronous closure;
 //! never `dynamic` — unresolved). Every reachable `event-publisher` routine is
-//! one finding; the BFS parent chain is the evidence path. Publishers are not
-//! traversed THROUGH (their bodies are empty declarations).
+//! one finding; the BFS parent chain is the evidence path. An event's own body is
+//! empty (AL0286), but ENG-494: an `#if` arm or an event attribute under `#if`
+//! can make the same routine a plain procedure in another build, so the walk goes
+//! on through every reached routine.
 //!
 //! Severity: medium. Confidence: likely when the publisher is called directly
 //! from the try body (2-node chain), possible otherwise. One finding per

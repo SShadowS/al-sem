@@ -182,7 +182,10 @@ pub fn detect_d7(
         let path: Vec<EvidenceStep> = sorted_scc
             .iter()
             .map(|id| {
-                let routine = ctx.routine_by_id.get(id.as_str()).copied();
+                // ENG-494: an event's own `#if` arm, not the id's last row.
+                let routine = ctx
+                    .event_row(id.as_str())
+                    .or_else(|| ctx.routine_by_id.get(id.as_str()).copied());
                 let (anchor, note) = match routine {
                     Some(r) => (
                         routine_anchor(&r.source_anchor, r),
@@ -204,7 +207,10 @@ pub fn detect_d7(
         let Some(first_id) = sorted_scc.first() else {
             continue;
         };
-        let Some(anchor_routine) = ctx.routine_by_id.get(first_id.as_str()).copied() else {
+        let Some(anchor_routine) = ctx
+            .event_row(first_id.as_str())
+            .or_else(|| ctx.routine_by_id.get(first_id.as_str()).copied())
+        else {
             continue;
         };
 
