@@ -956,6 +956,17 @@ pub fn write_fixture_dep_ambiguous(ws: &std::path::Path) {
 /// [`write_fixture_dep_ambiguous`] with `lead` written before `Inner`'s
 /// ambiguous call (#288 P4: `"exit;"` makes it and the `Modify` dead).
 pub fn write_fixture_dep_ambiguous_after(ws: &std::path::Path, lead: &str) {
+    write_fixture_dep_ambiguous_calling(ws, lead, "Outer");
+}
+
+/// [`write_fixture_dep_ambiguous`] with `Go` calling the dependency's `Inner`
+/// directly (ENG-440): `Inner`, which owns the ambiguous call, is then a
+/// node of the Primary graph, a leaf with no Primary out-edge.
+pub fn write_fixture_dep_ambiguous_direct(ws: &std::path::Path) {
+    write_fixture_dep_ambiguous_calling(ws, "", "Inner");
+}
+
+fn write_fixture_dep_ambiguous_calling(ws: &std::path::Path, lead: &str, callee: &str) {
     const CALL: &str = "        O(L);\n";
     let lib = r#"interface "Dep ILog"
 {
@@ -995,19 +1006,21 @@ codeunit 12 "Dep Rec Lib"
     } else {
         lib.replace(CALL, &format!("        {lead}\n{CALL}"))
     };
-    let ws_al = r#"codeunit 50181 "Ws Call"
-{
+    let ws_al = format!(
+        r#"codeunit 50181 "Ws Call"
+{{
     procedure Go()
     var
         Lib: Codeunit "Dep Rec Lib";
     begin
-        Lib.Outer();
+        Lib.{callee}();
     end;
-}
-"#;
+}}
+"#
+    );
     write_ws_with_dep(
         ws,
-        ws_al,
+        &ws_al,
         r#"[{"Name":"Outer","Parameters":[]},{"Name":"Inner","Parameters":[]}]"#,
         &lib,
     );

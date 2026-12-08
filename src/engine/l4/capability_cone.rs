@@ -5722,6 +5722,13 @@ pub(crate) fn cross_app_base_of(
     // #160 step 5: the one coverage fold, both uncertainty halves.
     let uncertainty_reasons =
         coverage_hole_reasons(rel.uncertainty_all(), &DeadSites::of(&ws.routines));
+    let mut dep_uncertainty_by_from: HashMap<&str, Vec<&UncertaintyEdge>> = HashMap::new();
+    for e in rel.dependency_uncertainty() {
+        dep_uncertainty_by_from
+            .entry(e.from.as_str())
+            .or_default()
+            .push(e);
+    }
     for r in &ws.routines {
         let mut leaf = None;
         if dep_routine_ids.contains(&r.id) && r.body_available {
@@ -5733,11 +5740,21 @@ pub(crate) fn cross_app_base_of(
             if has_out_edge {
                 fixed_roles.insert(r.id.clone());
             } else {
-                leaf = Some(base_intraprocedural_summary(
-                    r,
-                    &routines_by_id,
-                    &field_index,
-                ));
+                let mut s = base_intraprocedural_summary(r, &routines_by_id, &field_index);
+                // ENG-440: the solve sees a leaf only through this summary, so it
+                // carries the leaf's own dependency-half uncertainty edges the way
+                // the solver folds a Primary routine's own edges (kept here, the
+                // flag set; callers get the flag, never a callsite-local kind).
+                if let Some(own) = dep_uncertainty_by_from.get(r.id.as_str()) {
+                    s.has_unresolved_calls = true;
+                    s.uncertainties = crate::engine::l4::summary::dedupe_uncertainties(
+                        s.uncertainties
+                            .into_iter()
+                            .chain(own.iter().map(|e| (&e.uncertainty).into()))
+                            .collect(),
+                    );
+                }
+                leaf = Some(s);
             }
         }
         leaf_per_row.push(leaf);

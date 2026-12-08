@@ -506,6 +506,48 @@ fn step5_t5_both_cross_app_producers_fold_the_same() {
     assert_eq!(sorted(&pa), sorted(pb), "P-a's map equals P-b's");
 }
 
+/// ENG-440 (GitHub #227): the workspace's `Go` calls the dependency's `Inner`
+/// directly, so `Inner` is a Primary node solved as a leaf (no Primary
+/// out-edge), and its ambiguous call is a dependency-half edge. The path
+/// walker's per-node set (`uncertainties_by_node`, read by d1/d2/d46/d48) must
+/// hold `Inner`'s `ambiguous-overload`, as it does single-app. Break: drop the
+/// leaf fold in `build_cross_app_base` -> `Inner` carries no uncertainty.
+#[test]
+fn eng440_a_dependency_leaf_keeps_its_own_ambiguous_overload() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    crate::engine::l5::test_support::write_fixture_dep_ambiguous_direct(&ws);
+    let base = cross_app_base(&ws);
+    let (go, inner) = dep_ambiguous_preconditions(&base);
+    let primary = base.rel().primary();
+    assert!(
+        primary.edges_by_from[&go].iter().any(|e| e.to == inner),
+        "precondition: Go calls Inner over a Primary edge"
+    );
+    assert!(
+        primary.edges_by_from.get(&inner).is_none_or(Vec::is_empty),
+        "precondition: Inner has no Primary out-edge (a leaf)"
+    );
+
+    let d35 = registered_detectors()
+        .into_iter()
+        .find(|d| d.name == crate::engine::l5::detectors::d35::DETECTOR)
+        .expect("d35 is registered");
+    let mut view = View::new(AnalysisTarget::CrossApp(Box::new(base)));
+    view.prepare(&analyze_plan(vec![d35], true));
+    let kinds: Vec<&str> = view
+        .det()
+        .uncertainty_view()
+        .values_of(&inner)
+        .map(|u| u.kind.as_str())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["ambiguous-overload"],
+        "Inner's path-walker set holds its own dependency-half uncertainty"
+    );
+}
+
 /// #160 step 6 T8 (I5, the materialized half) on T4's workspace: a view
 /// prepared with policy's request (`WitnessRequest::primary()`) materializes raw
 /// for no dependency routine, and `Go`'s raw (which reaches `Inner`'s write)

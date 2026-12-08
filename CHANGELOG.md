@@ -33,6 +33,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new `Modify` (`O Named Ret`), and `cli_d21_record_loaded`'s `OnNewRecord` row is now a `Modify`.
   `tests/ids-parent-baseline/record.json` re-minted (licensed): two d11 Validate fingerprints left it.
 
+### Fixed (ENG-440: a dependency routine's summary keeps its own ambiguous call)
+
+- **Cross-app, a dependency routine solved as a leaf now keeps its own
+  uncertainty edges** (GitHub #227). The L4 solve reads only the Primary half's
+  uncertainty edges, and a dependency routine with no Primary out-edge enters it
+  as a fixed leaf summary built from its body alone. So its own call-site
+  uncertainties (the dependency half) were dropped: on a workspace that calls a
+  dependency's `Inner`, which makes one ambiguous call, `aldump
+  --r3a5-cross-app-summary` showed `Inner` with `uncertainties: []` and
+  `hasUnresolvedCalls: false`, and the calling workspace routine with
+  `hasUnresolvedCalls: false`. The same code in one app gives
+  `[ambiguous-overload]` / `true` and `true`. Coverage was right
+  (`Inner` partial, the caller inherited partial); the loss was in the solver's
+  summary and in the detector context's per-routine uncertainty set, which
+  d1, d2, d46 and d48 read along a path. `build_cross_app_base` now folds a
+  leaf's own dependency-half edges into its leaf summary the way the solver
+  folds a Primary routine's own edges: the uncertainties are kept (deduped) and
+  `has_unresolved_calls` is set. After the fix both outputs match the one-app
+  run. Test `eng440_a_dependency_leaf_keeps_its_own_ambiguous_overload` pins it
+  through a prepared cross-app view (break: the fold keyed on no routine; the
+  test failed with `left: []`, then passed again after the revert).
+- **Output change:** a d35 finding on a subscriber in a source dependency
+  (`--scope all`) whose own call is open world now has
+  `confidence.cappedBy: ["dynamic-dispatch"]` (it had no cap). Its id, severity
+  and fingerprint do not move (`dependency_subscriber_names_its_own_sites`).
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
 - `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own

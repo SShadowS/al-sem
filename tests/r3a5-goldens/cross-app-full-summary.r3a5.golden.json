@@ -20,7 +20,7 @@
       "uncertainties": [],
       "parameterRoles": [],
       "inRecursiveCycle": false,
-      "hasUnresolvedCalls": false,
+      "hasUnresolvedCalls": true,
       "capabilityFactsDirect": [],
       "capabilityFactsInherited": [
         {
@@ -187,10 +187,15 @@
           "via": "direct"
         }
       ],
-      "uncertainties": [],
+      "uncertainties": [
+        {
+          "kind": "record-table-unresolved",
+          "operationId": "cccccccc-0001-0000-0000-000000000001:Codeunit:50300#d1b6bb59d5282d960d0e08b598c8bffee337f14afa790440497610a6e76267c0/op0"
+        }
+      ],
       "parameterRoles": [],
       "inRecursiveCycle": false,
-      "hasUnresolvedCalls": false,
+      "hasUnresolvedCalls": true,
       "capabilityFactsDirect": [
         {
           "op": "error-implicit",
