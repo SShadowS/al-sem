@@ -808,10 +808,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an unreadable subscriber, an unknown record table. So a finding read `likely` while a callee it can reach,
   off the reported path, held such a hole. Now it reads `possible`.
 - Only confidence moves: `level`, `cappedBy` and the evidence notes. The level moves from `likely` to
-  `possible`, with one exception: a path whose only uncertainty was a resolved, closed interface call (the
-  solver added `opaque-callee` for every such edge) can now read `likely`. A closed dispatch whose every
-  target is resolved is no hole, so the coverage record holds no reason for it. (A dynamic call is never
-  closed: it has no target.) The solver's `fixpoint-capped` (a parameter-roles fixpoint that did not
+  `possible`, with three exceptions, where a finding the solver capped can now read `likely` because the
+  coverage record holds no reason for the hole:
+  - a path whose only uncertainty was a resolved, closed interface call (the solver added `opaque-callee`
+    for every such edge). A closed dispatch whose every target is resolved is no hole. (A dynamic call is
+    never closed: it has no target.)
+  - a hole only at a call site the code proves never runs: every row holding it marks it `unreachable`,
+    which only an `Error` proven to raise on every run does. The solver did not skip such sites.
+  - a call to a cataloged platform native (today Base64Convert's `ToBase64` and `FromBase64`), whose
+    behaviour is recorded. The solver read it as a body-less `opaque-body`. An uncatalogued body-less
+    routine stays capped as `opaque-dependency`.
+
+  The solver's `fixpoint-capped` (a parameter-roles fixpoint that did not
   converge) is no coverage reason either; it is added to the read per root, so it still caps. A note
   now names a reason at the root (`interface-open-world at <loop routine>`), one per reason, instead of one
   per uncertain site on the path; d1 builds each loop routine's notes once and shares them across its
@@ -850,8 +858,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | d46 | 1 / 1 / 1 | 1 / 1 / 1 |
   | d48 | 94 / 10 / 16 | 94 / 10 / 16 |
 
-  No finding lost a `cappedBy` label, and no level went up (0 ups at both scopes; the closed-dispatch case
-  that may raise one did not occur). Finding ids, counts, fingerprints and everything outside `confidence`
+  No finding lost a `cappedBy` label, and no level went up at either scope: 0 rises from a closed
+  interface call, 0 from a dead call site and 0 from a cataloged native. Finding ids, counts, fingerprints and everything outside `confidence`
   are unchanged. The same check on a second real workspace gave the same result (0 labels lost, 0 ups).
   d2 fires on neither workspace; its cover is the `ws-d2-uncertain` fixture, whose level and `cappedBy`
   stay, and the unit tests.
