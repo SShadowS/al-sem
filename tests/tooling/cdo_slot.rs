@@ -2138,6 +2138,36 @@ fn script_fixtures(t: &std::path::Path) {
         "const {spawn} = require(\"child_process\");\nspawn(\"python3\", [\"run.py\"], {cwd: \"build\"});\n",
         false,
     );
+    // Review r4: a driver of a relative script; a sourced file's value and `cd`;
+    // two PATH folders holding one name; code whose folder, program or helper
+    // parameter the guard cannot read as a literal.
+    write("drv2.sh", "bash run.sh\n", false);
+    write("setd.sh", "D=d2\n", false);
+    write("srcdrv.sh", "source cd.sh\nbash run.sh\n", false);
+    write("psafe/pdrv", "#!/bin/bash\necho hi\n", true);
+    write("pbuild/pdrv", "#!/bin/bash\ncargo build\n", true);
+    write("lbd", "#!/bin/bash\ncargo build\n", true);
+    write(
+        "retry.py",
+        "import subprocess, sys\nsubprocess.run(sys.argv[1:])\n",
+        false,
+    );
+    write(
+        "fcwd.py",
+        "import subprocess\nwt = \".\"\nsubprocess.run([\"bash\", \"run.sh\"], cwd=f\"{wt}/d2\")\n",
+        false,
+    );
+    write(
+        "pluscwd.py",
+        "import subprocess\nROOT = \".\"\nsubprocess.run([\"bash\", \"run.sh\"], cwd=ROOT + \"/d2\")\n",
+        false,
+    );
+    write(
+        "shadow4.py",
+        "import subprocess, sys\ndef sh(args):\n    subprocess.check_call(args)\nargs = [\"git\", \"status\"]\n\
+         sh(args)\nsh([\"cargo\", \"test\"] + sys.argv[1:])\n",
+        false,
+    );
     write(
         "pipe.pl",
         "open(my $fh, \"cargo test 2>&1 |\") or die;\n",
@@ -2296,9 +2326,10 @@ fn cdo_slot_guard_reads_scripts() {
         // A `cd` that may not run: both folders, to the line's end (sol r1, r2).
         ("false && cd d2 && bash run.sh; bash run.sh", Build),
         ("cd d1 && bash run.sh; bash w.sh", Nothing),
-        // A `cd` in an eval (joins the line's folders: r3) or a sourced file (Fable r1).
+        // A `cd` in an eval (joins the line's folders: r3) or a sourced file (Fable
+        // r1; r4: the sourced text is read into the line, so its folder joins).
         ("eval 'cd d2'; bash run.sh", Build),
-        ("source cd.sh; bash run.sh", Unknown),
+        ("source cd.sh; bash run.sh", Build),
         // A write inside `bash -c` earlier on the line (Fable r1).
         ("bash -c 'echo cargo build > new.sh'; bash new.sh", Unknown),
         // A heredoc written then run on the same line: its body is read (Fable r1).
@@ -2377,8 +2408,9 @@ fn cdo_slot_guard_reads_scripts() {
             "PATH=@T@/fx/pbin:$PATH BASH_ENV=./build-env drv; cd safe && true",
             Build,
         ),
-        // An assignment that may not run: the environment's value too, a
-        // command-line unknown (refused as a build is: today's rule).
+        // An assignment that may not run: D unset in the hook's environment is
+        // also empty, and `/risky.sh` is missing, so it runs nothing (r3, rule 2):
+        // only safe/risky.sh is read.
         ("false && D=@T@/fx/safe; bash $D/risky.sh", Nothing),
         // A command substitution is read from every folder (Fable r2, r3).
         ("cd d2 && echo \"$(bash run.sh)\"", Build),
@@ -2431,6 +2463,70 @@ fn cdo_slot_guard_reads_scripts() {
         ("python3 -m pkg.mod", Build),
         ("python3 -c 'from pkg import mod'", Build),
         ("node n1.js", Build),
+        // Review r4, one chain of texts, down: a write on the line reaches a
+        // wrapper's command and a driver (Fable P1-1).
+        (
+            "cat > run.sh <<'EOF'\ncargo build\nEOF\n@REPO@/scripts/instr-count -- bash run.sh",
+            Build,
+        ),
+        (
+            "cat > run.sh <<'EOF'\ncargo build\nEOF\nbash drv2.sh",
+            Build,
+        ),
+        ("echo cargo build > run.sh; bash drv2.sh", Unknown),
+        // A folder the guard cannot read reaches an absolute driver's relative
+        // script (sol P1-2, Fable P2-2); a `cd` with a value the line gives is
+        // read through it (P3).
+        ("cd \"$X\"; bash @T@/fx/drv2.sh", Unknown),
+        ("cd \"$(pwd)/d2\" && bash @T@/fx/drv2.sh", Unknown),
+        ("X=d2; cd \"$X\"; bash @T@/fx/drv2.sh", Build),
+        ("X=d1; cd $X && bash run.sh", Nothing),
+        // A `cd` into a folder that does not exist (yet): unknown.
+        ("mkdir -p newd && cd newd && bash run.sh", Unknown),
+        // Up: a sourced file's values and `cd`s join the text that sources it,
+        // at any depth (Fable P2-4).
+        ("D=d1; source setd.sh; bash $D/w.sh", Build),
+        ("D=d1; bash $D/w.sh", Nothing),
+        ("bash srcdrv.sh", Build),
+        // PATH: each value searched on its own, the hits unioned (sol P1-1); one
+        // set inside an eval counts (P3).
+        (
+            "PATH=@T@/fx/psafe:$PATH; PATH=@T@/fx/pbuild:$PATH; pdrv",
+            Build,
+        ),
+        ("PATH=@T@/fx/psafe:$PATH; pdrv", Nothing),
+        ("eval 'PATH=@T@/fx/pbuild:$PATH'; pdrv", Build),
+        // A write target with a variable, through its values (sol P1-3).
+        (
+            "out=run.sh; printf '%s\\n' 'cargo build' > \"$out\"; bash run.sh",
+            Unknown,
+        ),
+        // `D+=` makes D unknown (a command-line unknown), not a command (P3).
+        ("D=@T@/fx/safe; D+=/x; bash $D/cdo.sh", Build),
+        // Code: an f-string or `+` folder is unknown (Fable P2-3); a helper's
+        // parameter has no literal (Fable P2-1); a call that runs the file's own
+        // arguments reads them (sol P2-1).
+        ("python3 fcwd.py", Unknown),
+        ("python3 pluscwd.py", Unknown),
+        ("python3 shadow4.py", Unknown),
+        ("python3 retry.py @T@/fx/lbd", Build),
+        (
+            "python3 - @T@/fx/lbd <<'EOF'\nimport subprocess, sys\nsubprocess.run(sys.argv[1:])\nEOF",
+            Build, // a command-line unknown: refused as a build is
+        ),
+        // Not writes (Fable P1-2): run, then remove, stage or move; read-only
+        // commands.
+        ("bash run.sh; rm run.sh", Nothing),
+        (
+            "cat > p.py <<'EOF'\nprint(1)\nEOF\npython3 p.py; rm -f p.py",
+            Nothing,
+        ),
+        ("bash run.sh && git add run.sh", Nothing),
+        ("bash run.sh; mv run.sh old.sh", Nothing),
+        ("sed -n 1,5p run.sh; bash run.sh", Nothing),
+        ("awk 1 run.sh; bash run.sh", Nothing),
+        ("python3 -m py_compile say.py && python3 say.py", Nothing),
+        ("sed -i s/echo/cargo/ run.sh; bash run.sh", Unknown),
     ];
     let cmds: Vec<&str> = rows.iter().map(|r| r.0).collect();
     let check = |state: &str, who: &str, refused: &dyn Fn(Does) -> bool| {
@@ -2485,6 +2581,25 @@ fn cdo_slot_guard_reads_scripts() {
     assert_eq!(inherited(&t.display().to_string()), Some(2), "inherited D");
     assert_eq!(
         inherited(&t.join("safe").display().to_string()),
+        Some(0),
+        "precondition"
+    );
+    // HOME is a variable like any other (sol r4, P1-4): the line's value is read
+    // beside the environment's (safe/, harmless).
+    let home = |line_home: &str| {
+        let input = serde_json::json!({
+            "tool_name": "Bash",
+            "session_id": "B",
+            "cwd": t,
+            "tool_input": { "command": format!("HOME={line_home}; bash \"$HOME/risky.sh\"") },
+        })
+        .to_string();
+        let safe = t.join("safe").display().to_string();
+        s.guard_raw_env(&input, &[("HOME", safe.as_str())]).0
+    };
+    assert_eq!(home(&t.display().to_string()), Some(2), "the line's HOME");
+    assert_eq!(
+        home(&t.join("safe").display().to_string()),
         Some(0),
         "precondition"
     );
