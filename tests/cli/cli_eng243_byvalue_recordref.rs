@@ -85,6 +85,24 @@ codeunit 50244 "R Mgt"
         RR.Modify();
     end;
 
+    // Reported: as `CalleeClears`, spelled `System.Clear(R)` (Fable r2 F1).
+    procedure CalleeSystemClears()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        SystemClearReopen(RR);
+        RR.Modify();
+    end;
+
+    // Reported: as `CalleeReopens`, with `R.Close;` written without parentheses (Fable r2 F3).
+    procedure CalleeClosesNoParens()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        ReopenNoParens(RR);
+        RR.Modify();
+    end;
+
     // Reported: a by-value `Record` is a copy; the callee's load stays in the callee.
     procedure ByValueRecordCopy()
     var R: Record "R Entry";
@@ -142,6 +160,20 @@ codeunit 50244 "R Mgt"
         R.FindFirst();
     end;
 
+    local procedure SystemClearReopen(R: RecordRef)
+    begin
+        System.Clear(R);
+        R.Open(50243);
+        R.FindFirst();
+    end;
+
+    local procedure ReopenNoParens(R: RecordRef)
+    begin
+        R.Close;
+        R.Open(50243);
+        R.FindFirst();
+    end;
+
     local procedure LoadRec(R: Record "R Entry")
     begin
         R.Get(1);
@@ -177,9 +209,10 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// `ByValueRecordRef`); `shares_argument` true for every by-value parameter drops `ByValueRecordCopy`.
 /// Fable r1 F1, `rebinds_record_ref` (BC P15f-h): always false drops `CalleeReopens` (and, once the
 /// reassigning callee loads through `R`, `CalleeReassigns`); its assignment arm off drops `CalleeReassigns`;
-/// its `Close` arm off drops `CalleeReopens`; its `Clear` arm off drops `CalleeClears`. A `Close` arm on
-/// record operations was dead (off with the call-site arm on: green; the call-site arm alone off: red) and was
-/// deleted.
+/// its `Close` arm off drops `CalleeReopens`; its `Clear` arm off drops `CalleeClears`. (The "always false" run
+/// predates `CalleeClears`.) A `Close` arm on record operations was dead (off with the call-site arm on: green;
+/// the call-site arm alone off: red) and was deleted. Fable r2: `Clear` limited to bare calls drops
+/// `CalleeSystemClears`; the `Close` arm off drops `CalleeReopens` and `CalleeClosesNoParens`.
 #[test]
 fn a_by_value_record_ref_shares_the_callers_record() {
     let t = tempfile::tempdir().unwrap();
@@ -198,8 +231,10 @@ fn a_by_value_record_ref_shares_the_callers_record() {
             "ByValueRecordCopy",
             "ByValueRecordRefNotLoaded",
             "CalleeClears",
+            "CalleeClosesNoParens",
             "CalleeReassigns",
-            "CalleeReopens"
+            "CalleeReopens",
+            "CalleeSystemClears"
         ])
     );
 }

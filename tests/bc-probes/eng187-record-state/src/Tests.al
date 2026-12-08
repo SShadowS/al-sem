@@ -534,7 +534,7 @@ codeunit 71740 "P187 Tests"
         Error('MEASURED P15c caller K=%1 V=%2', R.K, R.V);
     end;
 
-    // P15d-g (ENG-243, Fable r1 F1): the callee, not the caller, opens or replaces the by-value RecordRef.
+    // P15d-h (ENG-243, Fable r1 F1): the callee, not the caller, opens or replaces the by-value RecordRef.
     // P15d: the caller never opens RR; the callee opens and loads it. Does the caller see an open, loaded RR?
     [Test]
     procedure P15d_CalleeOpens()

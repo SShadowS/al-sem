@@ -847,8 +847,9 @@ pub(crate) fn bare_call_record(routine: &ModelRoutine, cs: &PCallSite) -> Option
 
 /// Whether call site `cs` of `routine` loads the record variable `var_lc` (lowercased): tier 1, a
 /// platform built-in loader called ON the record; tier 2, an argument into a resolved callee that
-/// shares it ([`shares_argument`]: by `var`, or a by-value RecordRef) and loads it; tier 3 (ENG-179), a resolved procedure called ON the record (a table procedure
-/// runs on the caller's record), bare or as `V.Proc()` (ENG-508), whose body loads its own `Rec`
+/// shares it ([`shares_argument`]: by `var`, or a by-value RecordRef) and loads it; tier 3
+/// (ENG-179), a resolved procedure called ON the record (a table procedure runs on the caller's
+/// record), bare or as `V.Proc()` (ENG-508), whose body loads its own `Rec`
 /// (Base App's `TransferLine.FindLinesWithItemToPlan(..)`). One call's answer, for
 /// [`record_loaded_by_call_before`] and the path walk ([`may_load`]).
 pub(crate) fn call_site_loads(
@@ -1045,8 +1046,8 @@ fn binding_source(cs: &PCallSite, i: usize) -> Option<String> {
 /// call-graph's upgraded bindings say `var` for record arguments only (a RecordRef argument stays
 /// "non-record-arg"); the callee's parameter list says it for every argument (ENG-179 (r1)).
 /// The by-value RecordRef shares only while the callee keeps the handle it was given: after
-/// `R := Other` or `R.Close()` the callee's `R` is its own (P15f, P15g), so a callee that does
-/// either anywhere shares nothing ([`rebinds_record_ref`]).
+/// `R := Other`, `R.Close()` or `Clear(R)` the callee's `R` is its own (P15f-h), so a callee that
+/// does any of them anywhere shares nothing ([`rebinds_record_ref`]).
 fn shares_argument(
     callee: &ModelRoutine,
     b: &crate::program::body::features::PCallArgumentBinding,
@@ -1065,7 +1066,10 @@ fn shares_argument(
 /// it, `Close` on it, or `Clear` of it, anywhere in the body (order ignored: the answer that keeps
 /// the caller's finding). Measured on BC 28.4: after `R := Other` (P15f), `R.Close(); R.Open(..)`
 /// (P15g) or `Clear(R); R.Open(..)` (P15h) in a callee taking `R: RecordRef` by value, the caller's
-/// RecordRef is as before the call. `R.Close()` is a call site, never a record operation.
+/// RecordRef is as before the call. `R.Close()` is a call site, never a record operation. Earlier
+/// measurements agree: `Close` and `Clear` detach only their own variable
+/// (`docs/superpowers/notes/2026-11-20-eng145-recordref-aliasing.md`,
+/// `docs/superpowers/notes/2026-11-20-eng160-recordref-table-moves.md`).
 fn rebinds_record_ref(routine: &ModelRoutine, v: &str) -> bool {
     let names = |t: &str| {
         crate::record_ops::receiver_key_text(t)
@@ -1077,22 +1081,23 @@ fn rebinds_record_ref(routine: &ModelRoutine, v: &str) -> bool {
         .var_assignments
         .iter()
         .any(|a| a.lhs_name == v && !a.lhs_is_member)
-        || routine.call_sites.iter().any(|c| match &c.callee {
-            PCallee::Member { receiver, method } => {
-                method.eq_fold_identifier("close") && names(receiver)
-            }
-            PCallee::Bare { name } => {
-                name.eq_fold_identifier("clear") && c.argument_texts.iter().any(|a| names(a))
-            }
-            _ => false,
+        || routine.call_sites.iter().any(|c| {
+            let (name, receiver) = match &c.callee {
+                PCallee::Member { receiver, method } => (method, Some(receiver)),
+                PCallee::Bare { name } => (name, None),
+                _ => return false,
+            };
+            // `Clear(R)` bare or qualified (`System.Clear(R)`, Fable r2 F1); `R.Close()`.
+            (name.eq_fold_identifier("clear") && c.argument_texts.iter().any(|a| names(a)))
+                || (name.eq_fold_identifier("close") && receiver.is_some_and(|r| names(r)))
         })
 }
 
 /// The (routine id, record variable) pairs each routine loads, built once per run: seeded by
 /// the direct loads (a recognised load op, a tier-1 loader call on it), then propagated
 /// backwards over two kinds of edge -- a resolved binding that shares the caller's record
-/// ([`shares_argument`]; the caller's variable loaded when the callee's parameter is) and a resolved procedure called ON a record (loaded
-/// when the callee loads its own `rec`). A worklist, so each pair is visited once: cycle-safe,
+/// ([`shares_argument`]; the caller's variable loaded when the callee's parameter is) and a
+/// resolved procedure called ON a record (loaded when the callee loads its own `rec`). A worklist, so each pair is visited once: cycle-safe,
 /// no depth bound. Routines without a body or with an incomplete parse load nothing.
 fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
     ctx.param_loads

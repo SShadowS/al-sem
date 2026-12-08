@@ -2496,8 +2496,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   caller's record (`takes_by_var`). The path walk already said "may load" for a RecordRef argument, so the two
   halves of the shared answer disagreed and `Load(RR); RR.Modify();` stayed a false d11.
 - The rule is now `detectors::shares_argument`: a `var` parameter, or a RecordRef parameter taken by value
-  that the callee never assigns, closes or clears (`rebinds_record_ref`; order is ignored, which keeps the
-  finding).
+  that the callee never assigns, closes or clears (`rebinds_record_ref`: `R := X`, `R.Close` with or without
+  parentheses, `Clear(R)` bare or as `System.Clear(R)`; order is ignored, which keeps the finding).
   The source-order rule and the per-run summary (`param_loads`) both read it, so a load two by-value hops deep
   counts too. ENG-499's `validate_writes` reads the same rule for its writes. No `Validate` finding can reach a
   RecordRef that way today, because d11 judges `Validate` on a `Record` only.
