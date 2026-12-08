@@ -258,10 +258,13 @@ both ways:
   `out=/tmp/job.sh; ... > "$out"`). A value the guard cannot read still matches only by
   a literal last part. A first draft made such a redirect target match every script:
   it refused 3 of the 848 scratch files (`git ls-files > "$TRACKED"`,
-  `> "$here/probes/$name.out"`) and closed nothing, because a script named by a value
-  the guard cannot read is itself unknown already; what is left is a literal script
-  name that equals an unknown value, which no line can know in advance
-  (`T=$(mktemp)`).
+  `> "$here/probes/$name.out"`) and closed little: a script named by a value the
+  guard cannot read is itself unknown already. ⟨r5, corrected⟩ What is left is a
+  script named by a literal path that equals the value at run time
+  (`T=$(mktemp); echo cargo build > "$T"; bash /tmp/tmp.Ab12`). A line can spell such
+  a path only when it can predict it (a fixed name built at run time, `out=$(pwd)/x`
+  run as `bash x`), so it is rare, but it is possible, and the guard does not see it
+  when the unknown value has no literal last part. Proposed as a card below.
 - **A command's own operands** are not writes of the scripts that command runs, through
   any depth (each command carries a tag; a read knows the commands that started it:
   `Ctx.origins`). So `scripts/instr-count -- bash run.sh` after a heredoc into run.sh
@@ -288,6 +291,79 @@ both ways:
 - Smaller: `D+=x` makes D unknown (it was read as a command named `D+=x`); the file
   memo is keyed by a serial number of the text that runs the file (never reused, unlike
   `id()`) and by the file's arguments.
+
+**Review r5.** Proofs P111-P141 in `/work/.al-sem/tools-notes/tls256/proofs.md`.
+- **An unreadable PATH** (P1-1: a venv's `activate`, `export PATH="$(pwd)/bin:$PATH"`,
+  `PATH="$(npm bin):$PATH" git status`). A bare name is unknown from an unreadable
+  PATH candidate only when the environment's PATH does not find it outside the roots
+  (a system tool), and the text does not define it as a shell function (`f() {`,
+  `function f`: the stock `deactivate`). `PATH=$X:$PATH; driver` stays unknown. The
+  hits the guard can read are read either way. An unreadable folder counts once
+  (`$__X`). `$(pwd)` is `$PWD`, and `$PWD` is the text's folders. `export PATH` keeps
+  PATH's value. `case` words and patterns are no commands. More than 16 PATH orders
+  (the stock `activate`) search each folder alone beside the environment's PATH: the
+  first hit of any order is a hit of one of them, so this reads a superset.
+- **Sources first** (P1-2). Sourced files are read to a fixed point before any
+  command is judged. When a source added a place, the text is walked again (at most 4
+  walks), and the folder cache follows the text's values (a version key).
+- **`env VAR=... cmd`** gives VAR a value (P1-3).
+- **cp/mv into a folder** (P1-4) write `folder/basename(src)`. A destination is a
+  folder when there are several sources, it ends in `/`, it is `.`/`..`, or it exists
+  as one. A copy's destination is read as its source's text; a destination that does
+  not exist yet is a write, not "missing".
+- **git's options before the subcommand** (`-C`, `-c`, `--git-dir`, ...) (P1-5).
+- P2s: a value is read through its own variables (3 levels); one still unreadable
+  matches a script by its literal last part. `$OLDPWD` is unknown. A line-set
+  variable's empty reading is no folder change (`WT=/abs; cd $WT/sub`). Code's argv
+  tails are read from argv[1] and at a known command word only. awk writes only with
+  `print > "f"`, a pipe or `system(`, not a comparison. The supervisor's exit-status
+  grace is 1 s.
+- **From the real-commands regression** (below), six false-refusal classes, fixed:
+  a whole `$P` the line gives values to is kept, and run_file leaves it to its value
+  readings (`P=x.py; python3 $P run` read `run` as the script); a word that names the
+  script it runs through a value is no write of it; `perf` is a wrapper (its command
+  is read; this also catches `perf stat cargo build`); in a text that runs in order, a
+  write after a run does not reach that run (`bash run.sh; python3 say.py run.sh`;
+  not with `&`, a loop, a function, `trap`, setsid/nohup/coproc/disown); a bash array
+  value is no subshell (`pids+=($!)`); a repo script named in code counts only beside
+  a process start or a code load (`runpy`, `SourceFileLoader`, `import_module`,
+  `require`, ...), so `ast.parse(open('scripts/cdo-speed').read())` runs nothing.
+  ⟨Deviation, stated⟩ The last one narrows a review r1 (sol) row: `python3 -c
+  'print(open("scripts/cdo-gate").read())'` was refused under a timing and now passes;
+  the test row became `runpy.run_path("scripts/cdo-speed")`, refused.
+
+**Measured, review r5** (server1, 2026-12-08; the r4 head 91cd0924c against this
+one, both in-process; scripts `/tmp/claude-1000/s/675964388041/scratchpad/r6/census6.py`
+and `.../r5/realcmds.py`):
+- The 848 scratch files: 10 newly refused, 2 no longer refused, the same in both
+  states. 7 newly refused are measurement scripts that run `$BIN`, `$exe` or `$B`
+  under `perf stat ... --`: perf is a wrapper now, and a command through a variable
+  in a file is unknown. 3 are probes that load `scripts/cdo-speed` with
+  SourceFileLoader and run `perf stat ... *args`. Both are what the design means to
+  catch. The 2 no longer refused are `corpus-grep.sh` copies (`FLAGS+=("$1")`, the
+  array fix). No exception. The whole set 9.6 s against 8.0 s; the slowest file
+  2.6 s.
+- 67 ordinary lines (r4's 64 plus a stock venv `activate`, `export
+  PATH="$(pwd)/bin:$PATH"; git status`, `PATH="$(npm bin):$PATH" git status`): 0
+  newly refused; the two PATH lines no longer refused under a timing. The stock venv
+  is still refused, in both versions (see "Proposed as cards").
+- **Real commands, tools lane only** (5,528 unique Bash commands this lane ran;
+  other lanes' transcripts were not readable). Run in-process through master's
+  guard and this one, from this worktree (repo scripts judged by this worktree's
+  headers), states H (another session's untimed hold) and T (a timing):
+  master refused H 128, T 2,228; this guard H 320, T 2,389. Newly refused: H 226,
+  T 190. Of those, 180 (H) and 108 (T) name a path that no longer exists (a
+  removed scratch file or worktree, read as missing: the recorded line cannot be
+  replayed); the rest, 46 (H) and 82 (T), are the design's catches: code that starts
+  processes the guard cannot read (probes, `measure.py` that runs alsem on CDO), a
+  `cargo test` plus `$bin` stress script, a script written by `git show` or `sed`
+  then run, a `mktemp` script, `ln -s` to bash, and `cdo-slot run --timed` timing
+  scripts under T. No longer refused: H 34, T 29: `cdo-slot run -- <CDO cmd>` (D6:
+  the slot queues it), the `ast.parse` lines, and `$S`/`$G`/`$C` drivers read through
+  their values (`bash $G --dry-run` with G=scripts/cdo-gate). Six false-refusal
+  classes were found and fixed (listed above; before them: newly refused H 234,
+  T 187). Each judgement took at most 0.053 s. 110 of these lines (repo-relative,
+  no private paths) are a test fixture, `tests/tooling/real_commands.jsonl`.
 
 **Refusal log.** One line per refusal in `$CDO_SLOT_DIR/guard-refusals.log` (default
 `/work/.al-sem/cdo-slot/guard-refusals.log`): UTC time, `state=timed|held|undecided`,
@@ -437,7 +513,8 @@ missing file where it does not.
 
 **Same line (Fable r1; r3).** A nested line's commands (a substitution, `bash -c`,
 `eval`) are part of the outer text, so a write or a `cd` in them is seen wherever it
-stands. No order is read: see "Line-wide unions".
+stands. No order is read for folders and values: see "Line-wide unions". Writes
+read order since r5 (see "Review r5").
 
 **pwsh (Fable r1).** `pwsh [-File] x` reads x (a repo script by its header, any other
 as a shell file: an approximation, what it cannot read is unknown); `-Command` reads
@@ -462,9 +539,31 @@ the header grammar gains `delimited` (after `wrapper`; `scripts/instr-count` has
 
 ## Carded separately
 
-`flock ... cmd`, `perf stat ... cmd`, `find -exec`, `git rebase --exec`, a commit's
+`flock ... cmd`, `find -exec`, `git rebase --exec`, a commit's
 pre-commit hook, Python imports from anywhere but beside the file or the text's
 folders (site-packages, PYTHONPATH), `function f { ... }`: TLS-258 (S P2-6).
+`perf stat ... cmd` left that card in r5: perf is read as a wrapper now (the
+real-commands regression).
+
+Carded in review r5 (the coordinator's list; not fixed here):
+- sed's `w file` command and `s///w file` flag (a write the guard does not see).
+- A worker stuck in uninterruptible I/O that still holds stdout/stderr.
+- A child script's write not seen by its parent or a sibling (writes flow down the
+  chain only).
+- A sourced library's `cd "$(dirname ...)"` (a folder change the guard cannot read
+  inside a sourced file).
+- `mkdir -p x && cd x && <relative script>`, refused under a hold (the new folder's
+  contents are not known).
+
+Proposed as cards (found in r5, not fixed):
+- The stock python venv `activate` is still refused under another session's hold or
+  a timing: its Windows-only branch runs `cygpath`, which no PATH finds, inside the
+  substitution that gives VIRTUAL_ENV, so it reads like `PATH=$X:$PATH; driver`. No
+  command of the tools lane's 5,528 sources a venv; the test fixture (`venv2`) is the
+  stock file with `cygpath` made `realpath`, which passes. A fix needs order: a name
+  run inside the substitution that makes a PATH value cannot be found by that value.
+- A script named by a literal path that equals an unreadable value at run time (see
+  "Write targets").
 
 Header coverage ignores
 tracked symlinks only if any exist (none today); measured size/depth limits are
@@ -498,3 +597,10 @@ heredoc written then run; `$D` from the line; pwsh; a NUL past 4 KiB; a CDO carg
 command and a harmless python driver under `cdo-slot run`; the in-run deadline; a
 FIFO log; `values=`, `skip=` and a bare operand in the header check; the outward
 symlink to a harmless target.
+
+Review r5 added: `cdo_slot_guard_real_commands`, 110 real commands of the tools lane
+(84 Nothing, 21 Build, 3 Cdo, 2 Unknown), each asserted free, under the session's
+own untimed hold, another's untimed hold and a timing, run from the repository root;
+rows for every r5 fix in `cdo_slot_guard_reads_scripts` (two venv `activate` files,
+the PATH lines, sources, `env`, cp/mv, git options, nested values, `$PWD`, argv tails,
+awk, the six regression classes).

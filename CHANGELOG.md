@@ -115,6 +115,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rest counts as unknown (inside `cdo-slot run --` still queued). It writes one line
   per refusal (time, state, kind, reason code, never the command) to
   `$CDO_SLOT_DIR/guard-refusals.log`, only into a regular file and without blocking.
+- **False refusals of ordinary commands (review r5).** A PATH the guard cannot read
+  (a venv's `activate`, `export PATH="$(pwd)/bin:$PATH"`, `PATH="$(npm bin):$PATH" git
+  status`) no longer makes every bare name unknown: a system tool the environment's
+  PATH finds, or a function the text defines, is left to it (`PATH=$X:$PATH; driver`
+  stays unknown). Sourced files are read before any command is judged. `env VAR=...`
+  gives a value. `cp`/`mv` into a folder write `folder/name`; git's options before
+  its subcommand are skipped; nested values, `$PWD` and awk comparisons are read.
+  From a regression run of the real commands of the tools lane only (5,528; other
+  lanes' transcripts were not readable): a known `$P` script word, a script word that
+  is also a write operand, `perf stat ... cmd` (now read as a wrapper), a write after
+  the run it would reach, a bash array value, and a repo script named in code that
+  neither starts a process nor loads code. Master refused H 128 / T 2,228 of them
+  (H = another session's untimed hold, T = a timing); this guard H 320 / T 2,389. Of
+  the newly refused (H 226, T 190), 180 / 108 name paths that no longer exist and 46 /
+  82 are catches the design means (unreadable process code, scripts written then
+  run). Six false-refusal classes found and fixed (before them H 234, T 187). A
+  110-line fixture of them, `tests/tooling/real_commands.jsonl`, asserts each verdict
+  per state. Still refused: the stock python venv `activate`, whose Windows branch
+  runs `cygpath` (proposed as a card; no tools-lane command sources a venv).
 
 ### Added (ENG-187 step 1: today's d11/d21 verdicts pinned, tests only)
 
