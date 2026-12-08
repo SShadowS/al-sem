@@ -2358,6 +2358,31 @@ fn script_fixtures(t: &std::path::Path) {
     }
     // Review r1 (Fable): ga/only.sh builds (`cd ga/gb && cd ..` reaches it).
     write("ga/only.sh", "cargo build\n", false);
+    // TLS-274: what a line reaches through an unknown folder. bin/tool is harmless,
+    // n1/bin/tool builds (a relative PATH folder from n1); n1/mod274.py builds and
+    // no mod274.py is in fx; n1/c274.sh runs alsem on CDO, c274.sh is harmless;
+    // m1/run.sh is harmless and m1/m1/run.sh builds; lk links to far/inner, whose
+    // physical parent far/ holds a run.sh that builds.
+    write("bin/tool", "#!/bin/bash\necho hi\n", true);
+    write("n1/bin/tool", "#!/bin/bash\ncargo build\n", true);
+    write(
+        "n1/mod274.py",
+        "import subprocess\nsubprocess.run([\"cargo\", \"build\"])\n",
+        false,
+    );
+    write("imp274.py", "import mod274\n", false);
+    write("pathdrv.sh", "PATH=bin:$PATH\ntool\n", false);
+    write(
+        "n1/c274.sh",
+        "alsem analyze /work/src/cdo-baseline/Cloud\n",
+        false,
+    );
+    write("c274.sh", "echo hi\n", false);
+    write("m1/run.sh", "echo hi\n", false);
+    write("m1/m1/run.sh", "cargo build\n", false);
+    write("far/run.sh", "cargo build\n", false);
+    std::fs::create_dir_all(t.join("far/inner")).unwrap();
+    std::os::unix::fs::symlink(t.join("far/inner"), t.join("lk")).unwrap();
     // Harmless where a rule is what makes the row unknown (the proof can fail).
     write("run.sh", "echo hi\n", false);
     write("new.sh", "echo hi\n", false);
@@ -2819,8 +2844,9 @@ fn cdo_slot_guard_reads_scripts() {
             "S=@T@/fx; out=$S/new9.sh; cat > \"$out\" <<'EOF'\necho hi\nEOF\nbash @T@/fx/new9.sh",
             Nothing,
         ),
-        // $PWD is each folder of the line (Fable P2-2).
-        ("cd d2 && bash $PWD/w.sh", Build),
+        // $PWD is each folder of the line (Fable P2-2). ⟨TLS-274⟩ Unknown: `cd d2`
+        // from d2 does not exist (TLS-270), so the folder $PWD names is not known.
+        ("cd d2 && bash $PWD/w.sh", Unknown),
         // A line-set variable's empty reading is no folder change (Fable P2-3).
         ("WT=@T@/fx; cd $WT/d2 && bash run.sh", Build),
         // Code's own arguments: from the first, and at a command word (Fable P3).
@@ -2870,6 +2896,88 @@ fn cdo_slot_guard_reads_scripts() {
         (
             "python3 -c \"import ast; ast.parse(open('scripts/cdo-speed').read())\"",
             Nothing,
+        ),
+        // TLS-274, one rule a group. R1: a bare name by a relative PATH folder is
+        // unknown when the folders are (an absolute PATH folder is not).
+        (
+            "PATH=../bin:$PATH; mkdir -p n1/n1; cd n1; cd n1; tool",
+            Unknown,
+        ),
+        ("PATH=bin:$PATH; cd \"$(pwd)/n1\" && tool", Unknown),
+        ("PATH=bin:$PATH; cd \"${D:-$PWD}/n1\" && tool", Unknown),
+        ("PATH=bin:$PATH; D=$PWD; env -C \"$D/n1\" tool", Unknown),
+        ("cd \"$(pwd)/n1\" && bash @T@/fx/pathdrv.sh", Unknown),
+        ("PATH=@T@/fx/bin:$PATH; cd \"$X\"; tool", Nothing),
+        // R1b (review r1, N1): so is a PATH folder made from $PWD, when the folders
+        // are unknown or the line sets PWD; not when they are known.
+        ("cd \"$(pwd)/n1\" && PATH=$PWD/bin:$PATH && tool", Unknown),
+        ("PWD=@T@/fx/n1; PATH=$PWD/bin:$PATH; tool", Unknown),
+        ("cd @T@/fx/n1 && PATH=$PWD/bin:$PATH && tool", Build),
+        // R2: a module `-c`/`-m` code finds in its folder; a file's is beside it.
+        ("cd \"$(pwd)/n1\" && python3 -c 'import mod274'", Unknown),
+        (
+            "D=$PWD; cd \"$D/n1\" && python3 -c 'import mod274'",
+            Unknown,
+        ),
+        ("cd \"$X\" && python3 @T@/fx/imp274.py", Nothing),
+        // R3: a script path through $PWD: unknown when the folders are (a), when
+        // the guard cannot read it (b), or when the line sets PWD (c).
+        (
+            "mkdir -p n1/n1 && cd n1 && cd n1 && bash $PWD/../x.sh",
+            Unknown,
+        ),
+        (
+            "mkdir -p n1/n1 && cd n1 && cd n1 && bash \"$(pwd)/../x.sh\"",
+            Unknown,
+        ),
+        ("bash ${PWD#x}/c274.sh", Unknown),
+        ("cd n1; cd -; bash $OLDPWD/c274.sh", Unknown),
+        ("PWD=@T@/fx/n1; bash $PWD/c274.sh", Unknown),
+        ("declare -x PWD; bash $PWD/cdo.sh", Cdo),
+        ("cd @T@/fx/n1 && bash $PWD/x.sh", Build),
+        // R3 through a variable's value (review r1, N2).
+        (
+            "mkdir -p n1/n1 && cd n1 && cd n1 && D=$PWD && bash $D/../x.sh",
+            Unknown,
+        ),
+        ("PWD=@T@/fx/n1; D=$PWD; bash $D/c274.sh", Unknown),
+        // R4: a `$PWD` in a `cd` target is each folder, not the start folder alone.
+        ("cd \"$PWD/m1\" && cd \"$PWD/m1\" && bash run.sh", Unknown),
+        // R5: ... and unknown when the line sets PWD.
+        ("PWD=@T@/fx/d2; cd \"$PWD\"; bash run.sh", Unknown),
+        // R6: a PWD set behind a keyword (`{ local PWD=...`).
+        (
+            "f() { local PWD=@T@/fx/n1; bash $PWD/c274.sh; }; f",
+            Unknown,
+        ),
+        // ... and a PWD emptied there (review r1, N3: `$PWD/c274.sh` is `/c274.sh`).
+        ("f() { unset PWD; bash $PWD/c274.sh; }; f", Unknown),
+        // R7: `..` taken physically too (lk/.. is far/).
+        ("env -C lk/.. bash run.sh", Build),
+        ("cd @T@/fx/lk && cd -P .. && bash run.sh", Build),
+        (
+            "python3 -c 'import os, subprocess; os.chdir(\"@T@/fx/lk\"); os.chdir(\"..\"); subprocess.run([\"bash\", \"run.sh\"])'",
+            Build,
+        ),
+        // R8: joined short options and sudo's folder.
+        ("env -iC @T@/fx/d2 bash run.sh", Build),
+        ("sudo -D @T@/fx/d2 bash run.sh", Build),
+        ("sudo --chdir=@T@/fx/d2 bash run.sh", Build),
+        // R9: `env -S`'s value holds env's options.
+        ("env -S\"-C @T@/fx/d2 bash run.sh\"", Build),
+        ("env --split-string=\"-C @T@/fx/d2 bash run.sh\"", Build),
+        // R10-R12, code: a word-list `env -C`, os.fchdir, Popen's positional cwd.
+        (
+            "python3 -c 'import subprocess; subprocess.run([\"env\", \"-C\", \"@T@/fx/d2\", \"bash\", \"run.sh\"])'",
+            Build,
+        ),
+        (
+            "python3 -c 'import os, subprocess; os.fchdir(3); subprocess.run([\"bash\", \"run.sh\"])'",
+            Unknown,
+        ),
+        (
+            "python3 -c 'import subprocess; subprocess.Popen([\"bash\", \"run.sh\"], -1, None, None, None, None, None, True, False, \"@T@/fx/d2\")'",
+            Unknown,
         ),
     ];
     let cmds: Vec<&str> = rows.iter().map(|r| r.0).collect();
