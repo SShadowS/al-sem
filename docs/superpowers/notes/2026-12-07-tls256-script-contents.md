@@ -629,10 +629,16 @@ recorded here before tests pin them.
 
 ## TLS-262 (2026-12-08): `${N:-w}` read; the four carded false refusals reverted
 
-What stays: `path_values` reads `${N:-w}` and `${N-w}` (w plain text) as N's values
-or w. That closes a master hole: `echo cargo build > ${OUT:-run.sh}; bash run.sh` was
-allowed under a timing and is refused now. It is skipped (the word stays unknown, as
-on master) when w holds a `~` (bash expands it) or a glob, or when a value of N holds
+What stays: `path_values` gives `${N:-w}` and `${N-w}` (w plain text) N's values and
+w, and still calls the word unknown. So a write through it is matched by those values
+(it closes a master hole: `echo cargo build > ${OUT:-run.sh}; bash run.sh` and
+`OUT=run.sh; ... > ${OUT:-zz.sh}; bash run.sh` were allowed under a timing and are
+refused now), while a script word, a `cd` folder or a PATH value through it stays
+unknown as on master. Review r2 (Fable) showed why the read side must not use the
+values: `local`, `((...))` and `let` are not read as assignments, a quoted
+`'${S:-d1}'` loses its quotes, and `${D-d1}` with D empty is a bare `cd` (so `S=1;
+let S=2; bash d${S:-1}/w.sh` and `D=; cd ${D-d1} && bash run.sh` build). The values
+are not given at all when w holds a `~` (bash expands it) or a glob, or when a value of N holds
 a `$` or a backtick: the guard's values lose their quotes, so `S='$PATH'` (plain text
 `$PATH`) looks like `S="$PATH"` (sol r1, 7).
 
@@ -669,7 +675,7 @@ carded TLS-271:
 Regression (the tools lane's 5,528 real commands, master 45f8ab048 against the
 branch, in-process, states H and T): every verdict and reason the same; newly
 refused 0, no longer refused 0 (the kept `${N:-w}` reading un-refuses none of them).
-Slowest judgement 0.25 s (master's 0.35 s; a loaded host, both sides in one run).
+Slowest judgement 0.032 s (master's 0.039 s), rerun after the r2 fix.
 
 Found on the way, master the same (for TLS-271): `cygpath() {...}; ...; env cygpath
 b` passes the function exemption though `env` skips functions (Fable P2-2); a bare
