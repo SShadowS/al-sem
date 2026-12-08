@@ -718,23 +718,15 @@ absolute target, `.` or a lone `..` passes. So `cd /abs/d1 && cd ../d2 && bash r
 is refused too (`../d2` from the start folder is missing). The same holds in code (a
 relative `cwd=`/`chdir`), which shares the target list.
 
-Review r1 (Fable, `/work/.al-sem/tools-notes/tls270/fable-code-r1.md`): `$PWD` had the same
-hole, and master has it too.
-- A script path through `$PWD` or `$(pwd)` became absolute (each folder of the set),
-  and the absolute branch never asked whether the folders are known. So `cd n1 && cd
-  n1 && bash $PWD/../x.sh` passed. Now `path_values` notes a `$PWD` read, and
-  `script_places` adds the same `cd` file unknown as for a relative script when the
-  folders are unknown.
-- A `cd "$PWD/m1"` target read `$PWD` while the set was still being made, so it gave
-  only the start folder. Now a leading `$PWD` in a target is replaced by `.`, so the
-  target is the relative `m1` and the every-folder rule applies. A `$PWD` anywhere
-  else in a target is unknown.
-- A line that sets PWD itself makes every `$PWD` unknown.
-- When the folders are known, `$PWD` stays each folder of the set: `cd /abs/d1 &&
-  bash $PWD/w.sh` keeps its verdict.
+Reviews (Fable r1 and r2, `/work/.al-sem/tools-notes/tls270/fable-code-r{1,2}.md`):
+- Still open, as on master: the `$PWD` form of the repro (`bash $PWD/../x.sh` after
+  nested `cd`s) is allowed. TLS-274 carries it: r1 tried a fix, and r2 found that it
+  loosened two families, so it was taken back out.
 - Carded by the coordinator, not fixed here: a relative PATH folder searched from the
-  known folders when the folders are unknown (P2-3), and the physical `..` and `env`
-  forms (P3-3).
+  known folders when the folders are unknown (r1 P2-3), and the physical `..` and
+  `env` forms (r1 P3-3).
+- Added rows: `cd /abs/ga/gb && cd .. && bash only.sh` (a `..` read from a folder a
+  `cd` reached) and a relative `cwd=` in code.
 
 ## Tests (each with a discrimination proof)
 

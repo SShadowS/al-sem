@@ -17,12 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing) through. Now a relative target must be an existing folder from EVERY folder of the set, or
   the line's folders are unknown: a relative script is refused under a timing and under another
   session's untimed hold. This only tightens the rule. It covers code too (a relative `cwd=` or `chdir`).
-- `$PWD` and `$(pwd)` (review r1): a script path through them (`bash $PWD/../x.sh`, `. $PWD/../x.sh`)
-  is now unknown when the line's folders are, as a relative script is; before, it was read from the
-  known folders and the line was allowed. A `cd` target with a leading `$PWD` (`cd "$PWD/m1"`) is read as
-  the relative rest (`m1`); before, `$PWD` there was only the start folder, so `cd "$PWD/m1" && cd
-  "$PWD/m1" && bash run.sh` read neither `m1/m1` nor its `run.sh`. A `$PWD` elsewhere in a target, or
-  any `$PWD` on a line that sets PWD itself, is unknown.
+- Still open, as on master: the `$PWD` form of the repro (`bash $PWD/../x.sh` after nested `cd`s) is
+  allowed; TLS-274 carries it.
 - The cost: the guard keeps no order between `cd`s, so every `cd <folder> && <relative script>` whose
   relative target is not an existing folder from every folder of the line is refused. This includes
   `cd d1 && bash run.sh` (no `d1/d1`), `cd a && cd b && bash run.sh` (no `./b`), and an absolute folder

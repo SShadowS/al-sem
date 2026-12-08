@@ -306,8 +306,6 @@ class Scope:
         self.functions = set()  # shell functions the text defines (script_places)
         self._folders = None  # (version, folders)
         self._fbad = None  # a folder change folders() could not read
-        self._in_folders = False  # folders() is reading a target (a `$PWD` there is unknown)
-        self._pwd_read = False  # path_values read `$PWD` (script_places)
         self._cands = None
         self._wix = None  # write_index's
 
@@ -355,25 +353,16 @@ class Scope:
         exist from EVERY folder of the set (`mkdir -p n && cd n`, TLS-270's
         `mkdir -p d1/d1 && cd d1 && cd d1`: what is in it is not known; the set
         has no order, so `cd d1` may run from d1), is a folder change it cannot
-        read (`_fbad`, recomputed with the folders). A value that may be empty
-        only where it is unset (`WT` set on the line) is skipped when the folder
-        it gives does not exist (Fable r5). ⟨TLS-270 r1⟩ A leading `$PWD` is the
-        folder the `cd` runs from, so `cd "$PWD/m1"` is the relative `m1`; a `$PWD`
-        anywhere else in a target is unknown (path_values)."""
+        read (`_fbad`, recomputed with the folders). A value that may be empty only where it is unset (`WT` set on the
+        line) is skipped when the folder it gives does not exist (Fable r5)."""
         key = self.version()
         if self._folders is None or self._folders[0] != key:
             self._folders = (key, (self.start,))  # a cycle through path_values sees the start
             fbad, targets = None, []
             for t in self.targets:
                 t = tilde(t)
-                if not pwd_set(self):
-                    t = re.sub(r"^(\$PWD|\$\{PWD\})(?=/|$)", ".", t)
                 if unreadable(t):
-                    self._in_folders = True
-                    try:
-                        vals, why = path_values(t, self)
-                    finally:
-                        self._in_folders = False
+                    vals, why = path_values(t, self)
                     if why:
                         fbad = fbad or f"`cd {t}`: {why}"
                     targets += vals
@@ -2349,11 +2338,6 @@ def read_sourced(word, args, line, sc, depth, stack, dialect, state, orig):
 DEFAULT_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^$`}\\\"']*)\}")
 
 
-def pwd_set(sc):
-    """Whether a text of the chain gives PWD a value of its own (`PWD=/x`)."""
-    return any("PWD" in s.known or "PWD" in s.unknown_vars for s in sc.chain())
-
-
 def path_values(p, sc, left=None, depth=0):
     """⟨TLS-256 review r3, rule 2⟩ The paths a script word with variables may be:
     each combination of each variable's values (every value the text gives it,
@@ -2391,11 +2375,6 @@ def path_values(p, sc, left=None, depth=0):
     vals, why = [], None
     for n in names:
         if n == "PWD":  # one of them is the shell's; a missing path there runs nothing
-            # ⟨TLS-270 r1⟩ Not inside a `cd` target (folders() is still being made: it
-            # would read only the start folder), nor when the line sets PWD itself.
-            if sc._in_folders or pwd_set(sc):
-                return [], "$PWD in a folder change, or a PWD the line sets"
-            sc._pwd_read = True  # script_places: unknown when the folders are
             fs = sc.folders()
             vals.append([(f, len(fs) > 1) for f in fs])
             continue
@@ -2450,15 +2429,9 @@ def script_places(word, line, sc, depth, bare, optional):
         return line_unknown(code, why, line) if depth == 0 else file_unknown(code, why)
 
     if unreadable(p):
-        sc._pwd_read = False
         paths, why = path_values(p, sc)
         if why:
             out += unknown("path-expansion", f"the path of the script {word} holds {why}")
-        # ⟨TLS-270 r1⟩ `$PWD/../x.sh` is relative to a folder: unknown as a relative
-        # script is when the folders are (`cd n1 && cd n1 && bash $PWD/../x.sh`).
-        if sc._pwd_read and sc.bad() and not optional:
-            out += file_unknown("cd", f"{sc.bad()}: the folder $PWD names in the script {word}"
-                                " is not known")
     else:
         paths = [(p, False)]
     for q, may_skip in paths:
