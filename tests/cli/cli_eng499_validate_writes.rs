@@ -189,9 +189,63 @@ codeunit 50992 "V Mgt"
 }
 "#;
 
+const DEP_GUID: &str = "e499e499-0000-4000-8000-0000000004d1";
+
+/// A dependency table whose field's OnValidate modifies the record, shipped with its source.
+const DEP_SOURCE: &str = r#"table 50995 "Dep V Entry"
+{
+    fields
+    {
+        field(1; K; Integer) { }
+        field(2; Direct; Integer)
+        {
+            trigger OnValidate()
+            begin
+                Modify();
+            end;
+        }
+        field(3; AssignsOnly; Integer)
+        {
+            trigger OnValidate()
+            begin
+                K := 2;
+            end;
+        }
+    }
+    keys { key(PK; K) { } }
+}
+"#;
+
+const DEP_SYMBOLS: &str = r#"{"RuntimeVersion":"15.0","Tables":[{"Id":50995,"Name":"Dep V Entry","Fields":[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}},{"Id":2,"Name":"Direct","TypeDefinition":{"Name":"Integer"}},{"Id":3,"Name":"AssignsOnly","TypeDefinition":{"Name":"Integer"}}]}]}"#;
+
+const WS_ON_DEP: &str = r#"codeunit 50996 "Dep V Mgt"
+{
+    // Reported (cross-app): the dependency field's OnValidate modifies the record.
+    procedure DepDirect()
+    var A: Record "Dep V Entry";
+    begin
+        A.K := 1;
+        A.Validate(Direct, 5);
+    end;
+
+    // Silent: that OnValidate only assigns.
+    procedure DepAssignsOnly()
+    var A: Record "Dep V Entry";
+    begin
+        A.K := 1;
+        A.Validate(AssignsOnly, 5);
+    end;
+}
+"#;
+
 fn reported(dir: &Path) -> BTreeSet<String> {
+    reported_with(dir, &["--single-app"])
+}
+
+fn reported_with(dir: &Path, extra: &[&str]) -> BTreeSet<String> {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
-        .args(["analyze", "ws", "--single-app", "--format", "json"])
+        .args(["analyze", "ws", "--format", "json"])
+        .args(extra)
         .current_dir(dir)
         .env("RUST_LOG", "off")
         .output()
@@ -239,4 +293,39 @@ fn a_validate_whose_validation_writes_an_unloaded_record_is_reported() {
     .map(|s| s.to_string())
     .collect();
     assert_eq!(got, want);
+}
+
+/// The validated table is a dependency's, shipped with source: in the default (cross-app) mode its OnValidate is
+/// a model routine with its edge, so the write is seen; `--single-app` has no dependency body and stays silent.
+/// Discrimination (2026-12-08): `validate_write_path` skipping routes to dependency routines drops `DepDirect`
+/// (red); restored, green. CDO and DO have 0 such sites (before-after 371418897 -> 65657306e), so this test is
+/// the only proof the rule reaches dependency tables.
+#[test]
+fn a_dependency_fields_validation_that_writes_is_seen_cross_app() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"e499e499-0000-4000-8000-000000000498","name":"E499X","publisher":"t","version":"1.0.0.0","runtime":"15.0",
+            "dependencies":[{{"id":"{DEP_GUID}","name":"Dep499","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/a.al"), WS_ON_DEP).unwrap();
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_Dep499_1.0.0.0.app"),
+        DEP_GUID,
+        "Dep499",
+        "1.0.0.0",
+        DEP_SYMBOLS,
+        &[("src/DepVEntry.Table.al", DEP_SOURCE)],
+        "",
+    );
+    assert_eq!(
+        reported_with(t.path(), &[]),
+        BTreeSet::from(["DepDirect".to_string()])
+    );
+    assert_eq!(reported(t.path()), BTreeSet::new());
 }

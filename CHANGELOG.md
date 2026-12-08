@@ -1037,6 +1037,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   jobs ran in instructions x0.70 of master's (measured on the earlier head 54b8368f8 against 449ebcbd0,
   two readings each side, within 0.03 %), with the same peak memory.
 
+### Fixed (ENG-499: d11 reports an unloaded `Validate` whose validation writes the record)
+
+- ENG-185 stopped d11 reporting `Validate`, because a `Validate` writes no row itself. But the field's
+  `OnValidate` runs on the caller's record in memory and can write it. If that record was never loaded, the
+  write saves a row built from defaults. d11 exempts the implicit `Rec` inside the trigger, so nobody reported
+  this case.
+- d11 now reports such a `Validate`, at the call site, when one of these may write the record (`Modify`,
+  `Insert` or `Rename`):
+  - the field's `OnValidate` (in the table or a table extension);
+  - a helper that the `OnValidate` hands `Rec` to by `var`;
+  - a table procedure that the `OnValidate` calls on `Rec`;
+  - an `OnBeforeValidateEvent` or `OnAfterValidateEvent` subscriber, through its `var Rec`.
+- The evidence path follows each step down to the write.
+- d11 keeps its usual exemptions for these findings (a parameter, a platform-loaded record, a load that reaches
+  the call, a record the caller owns).
+- These cases count as no write, so they give no finding:
+  - a write after the routine reloaded that record (`if Rec.Find() then Rec.Modify()`);
+  - a by-value argument;
+  - an unresolved call.
+- New module: `src/engine/l5/detectors/validate_writes.rs`. It works out "may this routine persist this record
+  variable" for every routine at once, the way `record_loaded::param_loads` does for loads.
+- Measured with `cdo-before-after` from 371418897 to 65657306e: 0 findings added or removed on CDO (2138 primary,
+  31216 all) and on DO (2187 primary, 31189 all). No detector moved, and the call graph did not change.
+- Neither workspace has this pattern, and ENG-185's triage of its 45 unloaded `Validate`s on CDO agrees. So the
+  tests in `tests/cli/cli_eng499_validate_writes.rs` are the only proof that the rule fires. They cover the
+  single-app shapes and a dependency table shipped with source (cross-app); each guard has a discrimination
+  proof.
+- No fingerprint changed. The new findings get new ids (`d11/<routine>/<Validate op>`).
+
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
 - `scripts/claude-hooks/cdo-slot-guard` now matches a write through `${N:-w}` or `${N-w}` (w plain text) by
