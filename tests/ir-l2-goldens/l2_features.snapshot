@@ -576,6 +576,15 @@ ws-event-dual-role/src/Dual.al::9::Loop	0c53287b5e0b4a33
 ws-event-dual-role/src/Dual.al::9::TryIt	51f78811b01f247e
 ws-event-dual-role/src/Dual.al::9::OnL	b0178ce3541a2a5e
 ws-event-dual-role/src/Dual.al::10::HL	ce1d0a3fef291de9
+ws-event-dual-role/src/Dual.al::11::LoopA	2b4dabc272c05ef3
+ws-event-dual-role/src/Dual.al::12::ArmLoop	83d74f0da40071bb
+ws-event-dual-role/src/Dual.al::12::ArmTry	e420fe24a8dbe55b
+ws-event-dual-role/src/Dual.al::12::OnArm	9b0d2a6b463d037c
+ws-event-dual-role/src/Dual.al::12::OnArm	036b0a7f0e0458d2
+ws-event-dual-role/src/Dual.al::13::ArmLoop	088d62b9f92eb0f4
+ws-event-dual-role/src/Dual.al::13::ArmTry	79fd0f3159d77053
+ws-event-dual-role/src/Dual.al::13::OnArm	362c658fbd444360
+ws-event-dual-role/src/Dual.al::13::OnArm	46fdc027c2b90eb4
 ws-event-fanout/src/Pub.al::0::Fire	ef9f8a21dbe2c14d
 ws-event-fanout/src/Pub.al::0::OnE	1ca32d6449c9c89b
 ws-event-fanout/src/Sub1.al::0::H1	2c2aa307528527c6

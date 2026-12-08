@@ -14,9 +14,9 @@
     "mode": "crossApp"
   },
   "summary": {
-    "totalPublishers": 8,
-    "totalEvents": 8,
-    "zeroSubscriberEvents": 1,
+    "totalPublishers": 10,
+    "totalEvents": 10,
+    "zeroSubscriberEvents": 3,
     "hotEvents": 0,
     "coveragePartialEvents": 0
   },
@@ -32,6 +32,32 @@
         "dispatchEdges": "complete",
         "subscriberDiscovery": "complete",
         "capabilityComposition": "complete"
+      }
+    },
+    {
+      "publisher": "3fa09653aa8fd25c/168962991b00f5e947e60168fc5b27e4b1073646c7147802d20c070efab0091f",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50012#f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50012/event/onarm",
+      "eventName": "OnArm",
+      "eventKind": "integration",
+      "directSubscriberCount": 0,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "unknown"
+      }
+    },
+    {
+      "publisher": "3fa09653aa8fd25c/1895e62a11f0e1dad05ac47d30cda39d8d56b11d6727244d3224c06f07cc60af",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50013#f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50013/event/onarm",
+      "eventName": "OnArm",
+      "eventKind": "integration",
+      "directSubscriberCount": 0,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "unknown"
       }
     },
     {
@@ -66,7 +92,7 @@
       "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50000/event/ona",
       "eventName": "OnA",
       "eventKind": "integration",
-      "directSubscriberCount": 3,
+      "directSubscriberCount": 5,
       "coverage": {
         "dispatchEdges": "complete",
         "subscriberDiscovery": "complete",

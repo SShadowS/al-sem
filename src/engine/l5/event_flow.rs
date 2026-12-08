@@ -852,6 +852,12 @@ pub fn collect_relay_subscribers(
                 if depth + 1 > max_depth {
                     continue;
                 }
+                // ENG-494: a subscriber that is itself an event raises it each time it runs (BC 28,
+                // tests/bc-probes/eng494-subscriber-event), so its own subscribers are the next hop.
+                if ix.events_by_publisher.contains_key(sub) && !visited_pubs.contains(sub) {
+                    visited_pubs.insert(sub.clone());
+                    queue.push_back((sub.clone(), depth + 1));
+                }
                 // Follow call-graph edges from this subscriber to event-publisher callees.
                 if let Some(call_edges) = edges_by_from.get(sub) {
                     for edge in call_edges {

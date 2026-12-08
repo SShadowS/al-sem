@@ -362,7 +362,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             };
 
             // Subscriber edges: event-dispatch edges from the publisher for THIS event.
-            let sub_edges: Vec<&CombinedEdge> = ctx
+            let mut sub_edges: Vec<&CombinedEdge> = ctx
                 .graph
                 .edges_by_from
                 .get(&edge.to)
@@ -376,6 +376,21 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                         .collect()
                 })
                 .unwrap_or_default();
+            // ENG-494: a subscriber that is itself an event raises it each time it runs (BC 28,
+            // tests/bc-probes/eng494-subscriber-event), so its own subscribers run on every
+            // iteration too: add their dispatch edges, once per relay (a cycle stops there).
+            let mut relays: HashSet<&str> = HashSet::from([edge.to.as_str()]);
+            let mut i = 0;
+            while i < sub_edges.len() {
+                let sub = sub_edges[i].to.as_str();
+                i += 1;
+                if !publisher_routine_ids.contains(sub) || !relays.insert(sub) {
+                    continue;
+                }
+                if let Some(edges) = ctx.graph.edges_by_from.get(sub) {
+                    sub_edges.extend(edges.iter().filter(|e| e.kind == "event-dispatch"));
+                }
+            }
 
             let event_name = event_name_by_id
                 .get(event_id.as_str())

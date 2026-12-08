@@ -127,6 +127,34 @@
         }
       ],
       "publisherRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50009#880f7842971ca44c889c6f989440949e60aad5317fc8f958cb8309ad0433379a"
+    },
+    {
+      "id": "49449449-4494-4494-4494-494494494494:Codeunit:50012::OnArm::f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2",
+      "publisherObjectId": "49449449-4494-4494-4494-494494494494:Codeunit:50012",
+      "eventName": "OnArm",
+      "eventKind": "integration",
+      "signatureHash": "f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2",
+      "parameters": [],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "publisherRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50012#f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2"
+    },
+    {
+      "id": "49449449-4494-4494-4494-494494494494:Codeunit:50013::OnArm::f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2",
+      "publisherObjectId": "49449449-4494-4494-4494-494494494494:Codeunit:50013",
+      "eventName": "OnArm",
+      "eventKind": "integration",
+      "signatureHash": "f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2",
+      "parameters": [],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "publisherRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50013#f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2"
     }
   ],
   "edges": [
@@ -155,6 +183,28 @@
     {
       "eventId": "49449449-4494-4494-4494-494494494494:Codeunit:50000::OnA::8c4b7025f4e73b832b8a89cb3a77c97a7cab8eaf987070a2bb93106a2d25154e",
       "subscriberRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50009#880f7842971ca44c889c6f989440949e60aad5317fc8f958cb8309ad0433379a",
+      "subscriberAppId": "49449449-4494-4494-4494-494494494494",
+      "resolution": "resolved",
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ]
+    },
+    {
+      "eventId": "49449449-4494-4494-4494-494494494494:Codeunit:50000::OnA::8c4b7025f4e73b832b8a89cb3a77c97a7cab8eaf987070a2bb93106a2d25154e",
+      "subscriberRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50012#f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2",
+      "subscriberAppId": "49449449-4494-4494-4494-494494494494",
+      "resolution": "resolved",
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ]
+    },
+    {
+      "eventId": "49449449-4494-4494-4494-494494494494:Codeunit:50000::OnA::8c4b7025f4e73b832b8a89cb3a77c97a7cab8eaf987070a2bb93106a2d25154e",
+      "subscriberRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50013#f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2",
       "subscriberAppId": "49449449-4494-4494-4494-494494494494",
       "resolution": "resolved",
       "provenance": [

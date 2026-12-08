@@ -68,7 +68,7 @@ pub fn detect_d55(
             let Some(callee) = ctx.routine_by_id.get(to) else {
                 continue;
             };
-            if !callee.declares_event() {
+            if !ctx.id_declares_event(&callee.id) {
                 continue;
             }
             candidates_considered += 1;

@@ -129,3 +129,79 @@ codeunit 50010 "Dual LoopSub"
         Log.Insert();
     end;
 }
+
+// d2 through a relay: OnA's subscriber OnL is an event, raised each time OnA is, and OnL's subscriber HL writes.
+codeunit 50011 "Dual RelayLoop"
+{
+    procedure LoopA()
+    var
+        Pub: Codeunit "Dual Pub";
+        i: Integer;
+    begin
+        for i := 1 to 3 do
+            Pub.OnA();
+    end;
+}
+
+// Two #if arms that subscribe alike share one routine id; only one arm is also an event (d54, d55).
+// Here the event arm is the first row.
+codeunit 50012 "Dual ArmsEventFirst"
+{
+    procedure ArmLoop()
+    var
+        i: Integer;
+    begin
+        for i := 1 to 3 do
+            OnArm();
+    end;
+
+    [TryFunction]
+    procedure ArmTry()
+    begin
+        OnArm();
+    end;
+
+#if ENG494ARM
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Dual Pub", 'OnA', '', false, false)]
+    [IntegrationEvent(false, false)]
+    local procedure OnArm()
+    begin
+    end;
+#else
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Dual Pub", 'OnA', '', false, false)]
+    local procedure OnArm()
+    begin
+    end;
+#endif
+}
+
+// The same with the arms the other way round: the event arm is the last row.
+codeunit 50013 "Dual ArmsEventLast"
+{
+    procedure ArmLoop()
+    var
+        i: Integer;
+    begin
+        for i := 1 to 3 do
+            OnArm();
+    end;
+
+    [TryFunction]
+    procedure ArmTry()
+    begin
+        OnArm();
+    end;
+
+#if ENG494ARM
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Dual Pub", 'OnA', '', false, false)]
+    local procedure OnArm()
+    begin
+    end;
+#else
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Dual Pub", 'OnA', '', false, false)]
+    [IntegrationEvent(false, false)]
+    local procedure OnArm()
+    begin
+    end;
+#endif
+}

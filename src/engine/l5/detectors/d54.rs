@@ -74,7 +74,7 @@ pub fn detect_d54(
                 let Some(target) = ctx.routine_by_id.get(e.to.as_str()) else {
                     continue;
                 };
-                if target.declares_event() {
+                if ctx.id_declares_event(&target.id) {
                     reached.push(target); // do not traverse THROUGH a publisher
                 } else {
                     queue.push_back(e.to.as_str());
@@ -115,7 +115,7 @@ pub fn detect_d54(
                     callsite_id: None,
                     loop_id: None,
                     source_anchor: anchor_of(&r.source_anchor, r),
-                    note: if r.declares_event() {
+                    note: if ctx.id_declares_event(&r.id) {
                         format!("event publisher {}", r.name)
                     } else if has_attribute(&r.attributes_parsed, "TryFunction") {
                         format!("[TryFunction] {}", r.name)

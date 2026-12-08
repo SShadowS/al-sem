@@ -48,8 +48,8 @@
     },
     {
       "fixtureName": "ws-event-dual-role",
-      "fanoutEntryCount": 8,
-      "chainCount": 8,
+      "fanoutEntryCount": 10,
+      "chainCount": 10,
       "cyclesDetected": 2,
       "depthTruncatedNodes": 0
     },

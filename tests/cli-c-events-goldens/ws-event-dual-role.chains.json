@@ -14,8 +14,8 @@
     "mode": "crossApp"
   },
   "summary": {
-    "totalRoots": 8,
-    "rootsWithEvents": 8,
+    "totalRoots": 10,
+    "rootsWithEvents": 10,
     "maxChainDepth": 4,
     "cyclesDetected": 2,
     "depthTruncatedNodes": 0,
@@ -37,6 +37,30 @@
               "children": []
             }
           ]
+        }
+      ]
+    },
+    {
+      "kind": "root",
+      "routineId": "3fa09653aa8fd25c/168962991b00f5e947e60168fc5b27e4b1073646c7147802d20c070efab0091f",
+      "children": [
+        {
+          "kind": "event-dispatch",
+          "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50012/event/onarm",
+          "eventName": "OnArm",
+          "children": []
+        }
+      ]
+    },
+    {
+      "kind": "root",
+      "routineId": "3fa09653aa8fd25c/1895e62a11f0e1dad05ac47d30cda39d8d56b11d6727244d3224c06f07cc60af",
+      "children": [
+        {
+          "kind": "event-dispatch",
+          "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50013/event/onarm",
+          "eventName": "OnArm",
+          "children": []
         }
       ]
     },
@@ -114,6 +138,30 @@
                       "children": []
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "kind": "subscriber",
+              "routineId": "3fa09653aa8fd25c/168962991b00f5e947e60168fc5b27e4b1073646c7147802d20c070efab0091f",
+              "children": [
+                {
+                  "kind": "event-dispatch",
+                  "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50012/event/onarm",
+                  "eventName": "OnArm",
+                  "children": []
+                }
+              ]
+            },
+            {
+              "kind": "subscriber",
+              "routineId": "3fa09653aa8fd25c/1895e62a11f0e1dad05ac47d30cda39d8d56b11d6727244d3224c06f07cc60af",
+              "children": [
+                {
+                  "kind": "event-dispatch",
+                  "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50013/event/onarm",
+                  "eventName": "OnArm",
+                  "children": []
                 }
               ]
             },
