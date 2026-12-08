@@ -37,9 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   end (its parent's pipe), and the other stand-ins are short shell scripts or bounded sleeps.
 - New test `gate_scripts::stub_perf_ends_with_its_parent`: kills the stub's parent in each of those
   waits, and also starts a stub whose parent is gone at once (the driver is a subreaper, so only
-  the attached pid's end can stop that stub). It requires the stub gone within 5 s,
-  with `perf-orphaned` written. It also kills the zombie test's driver while the server lives and
-  requires the child gone. It leaves no process behind, pass or fail.
+  the attached pid's end can stop that stub). It requires the stub gone within 30 s (a stub's
+  Python start alone has passed 5 s on a loaded host), with `perf-orphaned` written. It also kills
+  the zombie test's driver while the server lives and requires the child gone. It leaves no
+  process behind, pass or fail.
+- The stub ends even when it cannot write `perf-orphaned` (its folder gone, a full disk): the
+  write sits in a `try`, with the exit in its `finally` (review r2).
 
 ### Fixed (TLS-270: the CDO slot guard no longer misses a folder a nested `cd` reaches)
 

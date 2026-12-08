@@ -4785,9 +4785,11 @@ def orphan_watch(pids):
         why = ("parent gone" if os.getppid() != parent
                else "attached pids gone" if all(gone(p) for p in pids) else None)
         if why:
-            with open(os.path.join(os.environ["STUB_DIR"], "perf-orphaned"), "a") as f:
-                f.write(f"{os.getpid()} {why}\n")
-            os._exit(0)
+            try:  # a failed write (STUB_DIR gone, disk full) must not keep the stub alive
+                with open(os.path.join(os.environ["STUB_DIR"], "perf-orphaned"), "a") as f:
+                    f.write(f"{os.getpid()} {why}\n")
+            finally:
+                os._exit(0)
         time.sleep(0.1)
 def total(pids, kind="instr"):
     s = 0
@@ -6070,7 +6072,7 @@ fn stub_perf(dir: &std::path::Path) -> String {
     perf.to_str().unwrap().to_string()
 }
 
-/// ⟨TLS-266⟩ The stub perf ends within 5 s once its parent is killed (no
+/// ⟨TLS-266⟩ The stub perf ends within 30 s once its parent is killed (no
 /// SIGINT comes then), in each place it waits: its last loop after the `ack`,
 /// the STUB_PERF_NOACK loop, the open of a control FIFO nobody writes, and
 /// under STUB_PERF_NOSTOP, which first must still ignore a SIGINT while its
@@ -6087,7 +6089,8 @@ fn stub_perf(dir: &std::path::Path) -> String {
 /// fail; the driver runs `owned`, so a killed test leaves none either.
 ///
 /// Proofs (2026-12-08): the watcher thread not started -> all five stub cases
-/// "still runs 5 s after its parent was killed" (red); the attached-pids check
+/// "still runs 5 s after its parent was killed" (red; the limit was 5 s then,
+/// 30 s since review r2); the attached-pids check
 /// dropped -> "dead at start" alone (red); NOSTOP's SIGINT not ignored -> "a
 /// SIGINT ended the stub while its parent lived" (red); ZOMBIE_WAIT_CHILD's
 /// loop back on the parent it was adopted by -> "zombie child" (red). Each
@@ -6129,14 +6132,14 @@ def running(pid, needle):
     return state not in ("Z", "X") and needle in argv
 procs, ours, failed = [], [], []
 def stuck(*_):
-    raise TimeoutError("the driver waited 120 s (a FIFO open or read, a file)")
+    raise TimeoutError("the driver waited 300 s (a FIFO open or read, a file)")
 signal.signal(signal.SIGALRM, stuck)
-signal.alarm(120)
+signal.alarm(300)
 def wait_for(path):
     while not (os.path.exists(path) and open(path).read()):
         time.sleep(0.02)
 def ends(name, pid, needle, what):
-    end = time.monotonic() + 5
+    end = time.monotonic() + 30  # a stub's Python start alone has passed 5 s under load
     while running(pid, needle) and time.monotonic() < end:
         time.sleep(0.05)
     if running(pid, needle):
@@ -6177,7 +6180,7 @@ def case(name, env, ctl_writer, nostop=False):
             return
         parent.kill()
     parent.wait()
-    if ends(name, stub, perf, "the stub still runs 5 s after its parent was killed") \
+    if ends(name, stub, perf, "the stub still runs 30 s after its parent was killed") \
             and not os.path.exists(os.path.join(d, "perf-orphaned")):
         failed.append(f"{name}: the stub ended without saying so in perf-orphaned")
 def zombie_child():
@@ -6194,7 +6197,7 @@ def zombie_child():
     drv.kill()
     drv.wait()
     ends("zombie child", child, "after(3600)",
-         "the child still runs 5 s after the driver was killed (its server alive then)")
+         "the child still runs 30 s after the driver was killed (its server alive then)")
 try:
     case("after the ack", {}, True)
     case("NOSTOP", {"STUB_PERF_NOSTOP": "1"}, True, nostop=True)
