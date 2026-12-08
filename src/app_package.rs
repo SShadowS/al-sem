@@ -397,6 +397,7 @@ fn parse_manifest_xml(content: &str) -> Result<AppMetadata> {
             name: d.attribute("Name").unwrap_or_default().to_string(),
             publisher: d.attribute("Publisher").unwrap_or_default().to_string(),
             version: d.attribute("MinVersion").unwrap_or_default().to_string(),
+            implied_by: None,
         })
         .collect();
 

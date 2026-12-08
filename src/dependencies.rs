@@ -21,6 +21,11 @@ pub struct AppDependency {
     #[serde(default)]
     pub publisher: String,
     pub version: String,
+    /// The app.json field (or manifest attribute) that implies this dependency, `"application"` or
+    /// `"platform"` ([`append_implicit_ms_tier_deps`]); `None` for one `dependencies[]` lists or a
+    /// manifest declares. ENG-241: a missing implicit one is named as implied, not as declared.
+    #[serde(skip)]
+    pub implied_by: Option<&'static str>,
 }
 
 /// Parsed app.json structure (only the fields we care about)
@@ -236,15 +241,19 @@ pub fn parse_app_json(path: &Path) -> Result<Vec<AppDependency>> {
     Ok(app_json.dependencies)
 }
 
-/// Well-known Microsoft Application-tier app identities. BC apps never list these in
-/// `dependencies[]` — they are implicit, declared via the `application` field in
-/// app.json. Mirrors al-sem `MS_APPLICATION_TIER` in `workspace-dependencies.ts`
-/// (same GUIDs, names, publisher, ORDER).
+/// Well-known Microsoft Application-tier app identities, implied by app.json's `application` field
+/// (BC apps rarely list them in `dependencies[]`). The `Application` umbrella app depends on the other
+/// three with `PropagateDependencies="True"` (BC 28.1's manifest), so System Application is in this tier.
+/// ENG-241: it was in [`MS_PLATFORM_TIER`] (a copy of al-sem's tiers), so `platform` alone made the
+/// loader expect it. alc 18.0.41 (2026-12-08, probes in `/work/.al-sem/engine-notes/eng241/alc-probe/`):
+/// an app with only `platform` and only the System package compiles; the same app naming System
+/// Application as a dependency is refused (AL1022, package not found); with both packages present, an app
+/// with only `platform` cannot name a System Application object (AL0185) until it declares it.
+/// shortcut: the tiers do not depend on the BC version (no `Application` umbrella or Business Foundation in
+/// older releases), so such a workspace still reads them as missing; card ENG-491.
 ///
-/// The single source of truth for the tier data (moved here from
-/// `engine::deps::cross_app_l3` in engine-switch S1, so the loader no longer
-/// imports the legacy engine): [`append_implicit_ms_tier_deps`] and the legacy
-/// cross-app builder both read it.
+/// The single source of truth for the tier data: [`append_implicit_ms_tier_deps`] and the dependency
+/// ledger read it. The order is the rows' order in `declared_deps`.
 pub(crate) const MS_APPLICATION_TIER: &[(&str, &str)] = &[
     ("c1335042-3002-4257-bf8a-75c898ccb1b8", "Application"),
     ("437dbf0e-84ff-417a-965d-ed2bb9650972", "Base Application"),
@@ -252,44 +261,31 @@ pub(crate) const MS_APPLICATION_TIER: &[(&str, &str)] = &[
         "f3552374-a1f2-4356-848e-196002525837",
         "Business Foundation",
     ),
+    ("63ca2fa4-4f03-4f2b-a480-172fef340d3f", "System Application"),
 ];
 
-/// Well-known Microsoft Platform-tier app identities. BC apps never list these in
-/// `dependencies[]` — they are implicit, declared via the `platform` field in
-/// app.json. Mirrors al-sem `MS_PLATFORM_TIER` in `workspace-dependencies.ts`
-/// (same GUIDs, names, publisher, ORDER). See [`MS_APPLICATION_TIER`].
-pub(crate) const MS_PLATFORM_TIER: &[(&str, &str)] = &[
-    ("63ca2fa4-4f03-4f2b-a480-172fef340d3f", "System Application"),
-    ("8874ed3a-0643-4247-9ced-7a7002f7135d", "System"),
-];
+/// The Microsoft Platform-tier app, implied by app.json's `platform` field: the System symbols only.
+/// See [`MS_APPLICATION_TIER`].
+pub(crate) const MS_PLATFORM_TIER: &[(&str, &str)] =
+    &[("8874ed3a-0643-4247-9ced-7a7002f7135d", "System")];
 
 /// Append IMPLICIT Microsoft Application-/Platform-tier dependency rows to an
 /// app's `declared_deps` (beyond-1B.3b Task 5.5 — THE dominant lever for the
 /// real-`unknown` burndown).
 ///
-/// Real BC apps declare Base App / System App via the top-level `application`/
-/// `platform` VERSION STRING fields in app.json (or the NavxManifest
-/// `App@Application`/`App@Platform` attributes for a dependency `.app`) — NEVER
-/// via `dependencies[]`. Before this, `src/program`'s closure builder read only
-/// the explicit `dependencies[]` array, so Base App/System App were
-/// systematically absent from every app's dependency closure and every
-/// cross-Microsoft-layer call resolved `OutOfClosure` → `Unknown`.
+/// BC apps reach the Microsoft apps through app.json's top-level `application`/`platform` version
+/// fields (or the NavxManifest `App@Application`/`App@Platform` attributes of a dependency `.app`),
+/// rarely through `dependencies[]`. Before this, `src/program`'s closure builder read only the explicit
+/// `dependencies[]` array, so the Microsoft apps an app did not list explicitly were absent from its
+/// dependency closure and its cross-Microsoft-layer calls resolved `OutOfClosure` → `Unknown`.
 ///
-/// Mirrors al-sem `parseWorkspaceDependencies` (the template was
-/// `engine::deps::cross_app_l3::read_workspace_declared_dependencies`, deleted with
-/// L3 in engine-switch S9.6):
-/// a non-empty `application` appends [`MS_APPLICATION_TIER`]
-/// (using the `application` string as each row's `version`); a non-empty
-/// `platform` appends [`MS_PLATFORM_TIER`]
-/// likewise. An empty/absent field injects NOTHING — fixtures with a minimal
-/// app.json (no `application`/`platform`) stay unaffected (low ripple).
+/// A non-empty `application` appends [`MS_APPLICATION_TIER`] (the `application` string as each row's
+/// `version`, `implied_by: "application"`); a non-empty `platform` appends [`MS_PLATFORM_TIER`] likewise
+/// (`"platform"`; a manifest's attributes use the same names). An empty/absent field injects nothing.
 ///
-/// `own_guid` guards against self-referential injection: an app never
-/// implicitly depends on itself (e.g. if Base App's own manifest carried a
-/// non-empty `application`, it must not gain itself as a "dependency" — the
-/// `DependencyGraph::closure` DFS is cycle-safe regardless, but a self-edge is
-/// still meaningless topology noise). Tier entries whose GUID matches
-/// `own_guid` are skipped.
+/// `own_guid` guards against self-referential injection: an app never implicitly depends on itself (if a
+/// tier app's own manifest carried `Application`; BC 28.1's carry `Platform` only). Tier entries whose GUID
+/// matches `own_guid`, in any case, are skipped.
 pub fn append_implicit_ms_tier_deps(
     declared: &mut Vec<AppDependency>,
     own_guid: &str,
@@ -298,7 +294,7 @@ pub fn append_implicit_ms_tier_deps(
 ) {
     if let Some(app_ver) = application.filter(|s| !s.is_empty()) {
         for (guid, name) in MS_APPLICATION_TIER {
-            if *guid == own_guid {
+            if guid.eq_ignore_ascii_case(own_guid) {
                 continue;
             }
             declared.push(AppDependency {
@@ -306,13 +302,14 @@ pub fn append_implicit_ms_tier_deps(
                 name: name.to_string(),
                 publisher: "Microsoft".to_string(),
                 version: app_ver.to_string(),
+                implied_by: Some("application"),
             });
         }
     }
 
     if let Some(plat_ver) = platform.filter(|s| !s.is_empty()) {
         for (guid, name) in MS_PLATFORM_TIER {
-            if *guid == own_guid {
+            if guid.eq_ignore_ascii_case(own_guid) {
                 continue;
             }
             declared.push(AppDependency {
@@ -320,6 +317,7 @@ pub fn append_implicit_ms_tier_deps(
                 name: name.to_string(),
                 publisher: "Microsoft".to_string(),
                 version: plat_ver.to_string(),
+                implied_by: Some("platform"),
             });
         }
     }
@@ -778,6 +776,7 @@ pub fn load_all_apps_from(
                             name: candidate.meta.name.clone(),
                             publisher: candidate.meta.publisher.clone(),
                             version: candidate.meta.version.clone(),
+                            implied_by: None,
                         },
                         app_path: candidate.app_path.clone(),
                         package,
@@ -1045,25 +1044,26 @@ mod tests {
             &mut declared,
             "aaaa0000-0000-0000-0000-000000000000",
             Some("24.0.0.0"),
-            Some("24.0.0.0"),
+            Some("25.0.0.0"),
         );
-        // 3 MS_APPLICATION_TIER rows + 2 MS_PLATFORM_TIER rows.
-        assert_eq!(declared.len(), 5, "got {declared:?}");
-        assert!(
-            declared
-                .iter()
-                .any(|d| d.app_id == "437dbf0e-84ff-417a-965d-ed2bb9650972"
-                    && d.name == "Base Application"
-                    && d.version == "24.0.0.0"),
-            "Base App must be injected from `application`; got {declared:?}"
-        );
-        assert!(
-            declared
-                .iter()
-                .any(|d| d.app_id == "63ca2fa4-4f03-4f2b-a480-172fef340d3f"
-                    && d.name == "System Application"
-                    && d.version == "24.0.0.0"),
-            "System App must be injected from `platform`; got {declared:?}"
+        // 4 MS_APPLICATION_TIER rows + 1 MS_PLATFORM_TIER row, in this order (ENG-241 moved System
+        // Application to the application tier at its end, so the order of the five did not change). The
+        // two fields differ, so each row's minimum shows its field: System Application's is now the
+        // `application` version (it was `platform`'s).
+        let rows: Vec<(&str, &str, Option<&str>)> = declared
+            .iter()
+            .map(|d| (d.name.as_str(), d.version.as_str(), d.implied_by))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Application", "24.0.0.0", Some("application")),
+                ("Base Application", "24.0.0.0", Some("application")),
+                ("Business Foundation", "24.0.0.0", Some("application")),
+                ("System Application", "24.0.0.0", Some("application")),
+                ("System", "25.0.0.0", Some("platform")),
+            ],
+            "got {declared:?}"
         );
     }
 
@@ -1108,14 +1108,14 @@ mod tests {
         );
         assert_eq!(
             declared.len(),
-            3,
+            4,
             "only MS_APPLICATION_TIER; got {declared:?}"
         );
         assert!(
             declared
                 .iter()
-                .all(|d| d.app_id != "63ca2fa4-4f03-4f2b-a480-172fef340d3f"),
-            "System App must NOT be injected when `platform` is absent; got {declared:?}"
+                .all(|d| d.app_id != "8874ed3a-0643-4247-9ced-7a7002f7135d"),
+            "System must NOT be injected when `platform` is absent; got {declared:?}"
         );
     }
 
@@ -1132,7 +1132,7 @@ mod tests {
         );
         assert_eq!(
             declared.len(),
-            2,
+            3,
             "Base App entry self-skipped; got {declared:?}"
         );
         assert!(
@@ -1140,6 +1140,31 @@ mod tests {
                 .iter()
                 .all(|d| d.app_id != "437dbf0e-84ff-417a-965d-ed2bb9650972"),
             "must not inject Base App as its own dependency; got {declared:?}"
+        );
+    }
+
+    /// ENG-241 (sol review): a manifest may spell its own GUID in capitals; the guard still skips it.
+    /// DISCRIMINATION (2026-12-08): the guard's `eq_ignore_ascii_case` made `==` fails here (System
+    /// Application gains itself); reverted, passes.
+    #[test]
+    fn implicit_deps_self_guard_ignores_guid_case() {
+        let mut declared: Vec<AppDependency> = Vec::new();
+        append_implicit_ms_tier_deps(
+            &mut declared,
+            "63CA2FA4-4F03-4F2B-A480-172FEF340D3F", // System Application's own guid, capitals
+            Some("28.0.0.0"),
+            Some("28.0.0.0"),
+        );
+        let names: Vec<&str> = declared.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Application",
+                "Base Application",
+                "Business Foundation",
+                "System"
+            ],
+            "System Application must not depend on itself"
         );
     }
 
@@ -1640,6 +1665,7 @@ mod tests {
             name: "Continia Core".to_string(),
             publisher: "Continia Software".to_string(),
             version: "29.0.0.0".to_string(),
+            implied_by: None,
         };
 
         let result = find_matching_app(alpackages, &dep);
@@ -1668,6 +1694,7 @@ mod tests {
             name: "NonExistent App".to_string(),
             publisher: "Nobody".to_string(),
             version: "1.0.0.0".to_string(),
+            implied_by: None,
         };
 
         let result = find_matching_app(alpackages, &dep);

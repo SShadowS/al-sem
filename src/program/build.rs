@@ -1623,6 +1623,7 @@ codeunit 60000 "Dep Cu"
             name: dep_id.name.clone(),
             publisher: dep_id.publisher.clone(),
             version: dep_id.version.clone(),
+            implied_by: None,
         }];
         ws_unit_snap.internals_visible_to = vec![crate::app_package::FriendApp {
             app_id: dep_id.guid.clone(),
