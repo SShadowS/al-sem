@@ -67,6 +67,7 @@ impl ExecRelation {
             &model.calls.edges,
             &[],
             &model.events.graph,
+            Arc::clone(&model.calls.platform_sites),
         );
         rel.emit_census();
         rel
@@ -81,21 +82,25 @@ impl ExecRelation {
     /// and its uncertainty edges (kept apart) survive. Counts one
     /// `build.combined_graph`, however many halves it assembles. `primary_app`: the model's
     /// primary app guid, for the role rule of the unknown-code facts (`Model::primary_app`).
+    /// `platform`: the resolution's platform-method sites, both halves
+    /// (`ResolvedCalls::platform_sites`, ENG-137), shared into the unknown-code facts.
     pub fn new(
         ws: &ModelEntities,
         primary_app: Option<&str>,
         primary: &[CallEdge],
         dependency: &[CallEdge],
         events: &EventGraph,
+        platform: Arc<crate::program::model::calls::PlatformSites>,
     ) -> ExecRelation {
         pt::counter_delta("build.combined_graph", 1);
         let _s = pt::span("rel", "rel.build");
-        let unknown_facts = crate::engine::l5::pending_writes::UnknownFacts::of(
+        let mut unknown_facts = crate::engine::l5::pending_writes::UnknownFacts::of(
             &ws.routines,
             primary_app,
             primary,
             dependency,
         );
+        unknown_facts.platform = platform;
         let graph = assemble(ws, primary, events);
         let (primary, mut typed) = (graph.primary, graph.typed_edges);
         let mut dependency_uncertainty = Vec::new();
@@ -240,6 +245,7 @@ mod tests {
             external_targets: all_calls.external_targets.clone(),
             background_starts: all_calls.background_starts.clone(),
             loaded_only_tables: all_calls.loaded_only_tables.clone(),
+            platform_sites: all_calls.platform_sites.clone(),
         };
         let mut graph = build_combined_graph(ws, &calls, events);
         let scc = crate::engine::l4::analysis::graph_scc(&graph);
@@ -255,6 +261,7 @@ mod tests {
             external_targets: all_calls.external_targets.clone(),
             background_starts: all_calls.background_starts.clone(),
             loaded_only_tables: all_calls.loaded_only_tables.clone(),
+            platform_sites: all_calls.platform_sites.clone(),
         };
         let no_events = EventGraph {
             events: Vec::new(),
@@ -326,7 +333,14 @@ mod tests {
         if !lunc.is_empty() {
             stats.dep_uncertainty += 1;
         }
-        let rel = ExecRelation::new(ws, None, &primary, &dependency, events);
+        let rel = ExecRelation::new(
+            ws,
+            None,
+            &primary,
+            &dependency,
+            events,
+            Arc::clone(&calls.platform_sites),
+        );
         let g = &*rel.primary;
         let mut diffs: Vec<String> = Vec::new();
         diffs.extend(diff_vec("nodes", &g.nodes, &lg.nodes));

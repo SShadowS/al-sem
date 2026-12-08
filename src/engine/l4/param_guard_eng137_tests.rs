@@ -114,6 +114,86 @@ codeunit 50904 "SC Work"
         if B then
             Error('Boom');
     end;
+
+    // The builtin shapes of the spans' two frame sites and the cross-call rules: Message
+    // takes B by value, so the caller's `false` still prunes.
+    procedure RootSB()
+    begin
+        MidSB(false);
+    end;
+
+    local procedure MidSB(B: Boolean)
+    begin
+        Message('%1', B);
+        if B then
+            Commit();
+    end;
+
+    procedure TopSB()
+    begin
+        OuterSB(false);
+    end;
+
+    local procedure OuterSB(B: Boolean)
+    begin
+        Message('%1', B);
+        SeedSB(B);
+    end;
+
+    local procedure SeedSB(X: Boolean)
+    begin
+        if X then
+            Commit();
+    end;
+
+    procedure RootRB()
+    begin
+        CheckRB(false);
+    end;
+
+    local procedure CheckRB(B: Boolean)
+    begin
+        Message('%1', B);
+        if B then
+            Error('Boom');
+    end;
+
+    // Cross-call rules, a Variant parameter's type test: passed to a target-less `GetTable`
+    // (an interface method) it may be rebound, so the caller's Boolean does not decide it.
+    procedure RootV(G: Interface "SC Getter")
+    var
+        Flag: Boolean;
+    begin
+        CheckV(Flag, G);
+    end;
+
+    local procedure CheckV(V: Variant; G: Interface "SC Getter")
+    begin
+        G.GetTable(V);
+        if V.IsRecord() then
+            Error('Rec');
+    end;
+
+    // The builtin shape: RecordRef.GetTable keeps V.
+    procedure RootVB()
+    var
+        Flag: Boolean;
+    begin
+        CheckVB(Flag);
+    end;
+
+    local procedure CheckVB(V: Variant)
+    var
+        RecRef: RecordRef;
+    begin
+        RecRef.GetTable(V);
+        if V.IsRecord() then
+            Error('Rec');
+    end;
+}
+interface "SC Getter"
+{
+    procedure GetTable(var V: Variant);
 }
 "#;
 
@@ -242,6 +322,10 @@ fn spans_seed_frame_reads_a_targetless_site_as_unknown() {
     let m = model();
     assert_preconditions(&m);
     assert!(span_has(&m, "MidS", "RootS"), "RootS is in MidS's span");
+    assert!(
+        !span_has(&m, "MidSB", "RootSB"),
+        "builtin shape keeps its guard: RootSB's false keeps it out of MidSB's span"
+    );
 }
 
 /// The spans' caller frame (`transaction_spans::backward_cone`): OuterS forwards B to SeedS
@@ -251,32 +335,102 @@ fn spans_caller_frame_reads_a_targetless_site_as_unknown() {
     let m = model();
     assert_preconditions(&m);
     assert!(span_has(&m, "SeedS", "TopS"), "TopS is in SeedS's span");
+    assert!(
+        span_has(&m, "SeedSB", "OuterSB"),
+        "precondition: OuterSB is in SeedSB's span"
+    );
+    assert!(
+        !span_has(&m, "SeedSB", "TopSB"),
+        "builtin shape keeps its guard: TopSB's false keeps it out of SeedSB's span"
+    );
 }
 
-/// The cross-call rules (`cross_rules::CrossRules::usable`): CheckR's `if B then Error` may
-/// fire through RootR's `CheckR(D, false)`, so RootR runs it.
-#[test]
-fn cross_rules_read_a_targetless_site_as_unknown() {
-    let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_with(
+fn rules_model() -> Model {
+    crate::program::model::program_calls::assemble_and_resolve_inline_program_with(
         &[("src/Work.al".to_string(), SOURCE.to_string())],
         GUID,
         crate::program::model::workspace::AssemblyNeeds::RULES,
+    )
+}
+
+/// Whether `root` runs a rule `check` owns, with the precondition that `check` has one.
+fn runs_rule_of(m: &Model, root: &str, check: &str) -> bool {
+    let ix = CrossRulesIndex::new(m);
+    let rules = CrossRules::over(m, &ix);
+    let (root, owner) = (
+        rules.row_of(&routine_id(m, root)).unwrap(),
+        rules.row_of(&routine_id(m, check)).unwrap(),
     );
+    assert!(
+        rules.rules_run_by(owner).iter().any(|i| i.owner == owner),
+        "precondition: {check} has its own rule"
+    );
+    rules.rules_run_by(root).iter().any(|i| i.owner == owner)
+}
+
+/// The cross-call rules (`cross_rules::CrossRules::usable`): CheckR's `if B then Error` may
+/// fire through RootR's `CheckR(D, false)`, so RootR runs it; CheckRB's cannot fire through
+/// RootRB's `false` (Message takes B by value).
+#[test]
+fn cross_rules_read_a_targetless_site_as_unknown() {
+    let m = rules_model();
     assert_preconditions(&m);
-    let ix = CrossRulesIndex::new(&m);
-    let rules = CrossRules::over(&m, &ix);
-    let (root, check) = (
-        rules.row_of(&routine_id(&m, "RootR")).unwrap(),
-        rules.row_of(&routine_id(&m, "CheckR")).unwrap(),
+    assert!(
+        runs_rule_of(&m, "RootR", "CheckR"),
+        "RootR runs CheckR's rule"
     );
     assert!(
-        rules.rules_run_by(check).iter().any(|i| i.owner == check),
-        "precondition: CheckR has its own rule"
+        !runs_rule_of(&m, "RootRB", "CheckRB"),
+        "builtin shape keeps its guard: RootRB's false drops CheckRB's rule"
+    );
+}
+
+/// The cross-call rules' Variant type test (`cross_rules::CrossRules::variant_usable`): a
+/// Variant passed to a target-less `GetTable` (an interface method) may be rebound, so RootV's
+/// Boolean does not decide `V.IsRecord()` and RootV runs CheckV's rule; passed to the
+/// platform's `RecordRef.GetTable` it is kept, and RootVB's Boolean drops CheckVB's rule.
+#[test]
+fn cross_rules_variant_reads_a_targetless_gettable_as_unknown() {
+    use crate::program::model::taxonomy::Resolution;
+    let m = rules_model();
+    let edges_at = |routine: &str| {
+        let r = m
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == routine)
+            .unwrap();
+        let site = &r
+            .call_sites
+            .iter()
+            .find(|c| c.callee_text.ends_with("GetTable"))
+            .unwrap_or_else(|| panic!("{routine}'s GetTable call"))
+            .id;
+        m.calls
+            .edges
+            .iter()
+            .filter(|e| &e.callsite_id == site)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        edges_at("CheckV")
+            .iter()
+            .all(|e| e.to.is_none() && e.resolution != Resolution::Builtin),
+        "precondition: CheckV's G.GetTable has no target and no builtin edge"
     );
     assert!(
-        rules.rules_run_by(root).iter().any(|i| i.owner == check),
-        "RootR runs CheckR's rule: {:?}",
-        rules.rules_run_by(root)
+        edges_at("CheckVB")
+            .iter()
+            .any(|e| e.resolution == Resolution::Builtin),
+        "precondition: CheckVB's RecRef.GetTable has a builtin edge"
+    );
+    assert!(
+        runs_rule_of(&m, "RootV", "CheckV"),
+        "interface GetTable: RootV runs CheckV's rule"
+    );
+    assert!(
+        !runs_rule_of(&m, "RootVB", "CheckVB"),
+        "platform GetTable keeps V: RootVB's Boolean drops CheckVB's rule"
     );
 }
 
@@ -347,4 +501,133 @@ fn site_callees_platform_only_by_the_resolver() {
         SiteCallees::of(vec![], false),
         SiteCallees::Unknown
     ));
+}
+
+/// `PlatformSites::of`: a site with a `Builtin` edge AND an edge with a target is not a
+/// platform method (the targeted routine may run). Hand-stated: no resolver shape emits both
+/// today (ENG-173's table procedure beside a platform op puts its `Maybe` trigger edge on the
+/// op's id, not the call's), so the pair is built by assignment from MidB's real edge.
+#[test]
+fn platform_sites_drop_a_site_that_also_has_a_target() {
+    use crate::program::model::calls::PlatformSites;
+    use crate::program::model::taxonomy::Resolution;
+    let m = model();
+    assert_preconditions(&m);
+    let builtin = m
+        .calls
+        .edges
+        .iter()
+        .find(|e| e.resolution == Resolution::Builtin)
+        .expect("precondition: a builtin edge")
+        .clone();
+    let mut targeted = builtin.clone();
+    targeted.to = Some(routine_id(&m, "MidB"));
+    targeted.resolution = Resolution::Maybe;
+    assert!(
+        PlatformSites::of([&builtin]).contains(&builtin.callsite_id),
+        "a builtin edge alone is a platform site"
+    );
+    assert!(
+        !PlatformSites::of([&builtin, &targeted]).contains(&builtin.callsite_id),
+        "a builtin edge beside a targeted one is not"
+    );
+}
+
+/// Cross-app: a DEPENDENCY routine's frame. `Check` (dependency source) passes its guard to
+/// Message, then writes Customer and errors behind `if B`; the workspace's `Go` calls it with
+/// `false`. A cross-app model's calls keep only the workspace callers' edges, so Check's
+/// Message site is a platform method only if the platform set keeps the dependency half: the
+/// cone (Go writes no Customer) and the cross-call rules (Go does not run Check's rule) both
+/// read it.
+#[test]
+fn cross_app_dependency_frame_keeps_its_builtin_guard() {
+    use crate::program::model::taxonomy::Resolution;
+    let dir = tempfile::tempdir().unwrap();
+    let lib = r#"codeunit 12 "Dep Rec Lib"
+{
+    procedure Check(B: Boolean)
+    var
+        C: Record Customer;
+    begin
+        Message('%1', B);
+        if B then
+            C.Insert();
+        if B then
+            Error('Boom');
+    end;
+}
+"#;
+    let ws_al = r#"codeunit 50181 "Ws Call"
+{
+    procedure Go()
+    var
+        Lib: Codeunit "Dep Rec Lib";
+    begin
+        Lib.Check(false);
+    end;
+}
+"#;
+    crate::engine::l5::test_support::write_ws_with_dep(
+        dir.path(),
+        ws_al,
+        r#"[{"Name":"Check","Parameters":[{"Name":"B","TypeDefinition":{"Name":"Boolean"}}]}]"#,
+        lib,
+    );
+    let inputs = crate::program::inputs::WorkspaceInputs::read(dir.path(), &Default::default());
+    let base = crate::engine::l4::capability_cone::build_cross_app_base_from(
+        crate::program::resolved::ResolvedProgram::build(
+            &inputs,
+            crate::program::resolved::ProgramScope::CrossApp,
+        ),
+        &inputs,
+        false,
+        crate::program::model::workspace::AssemblyNeeds::RULES,
+    )
+    .unwrap_or_else(|_| panic!("cross-app base"));
+    let m = &base.resolved;
+    let check = m
+        .workspace
+        .routines
+        .iter()
+        .find(|r| r.name == "Check")
+        .expect("precondition: the dependency's Check is in the model");
+    let message = &check
+        .call_sites
+        .iter()
+        .find(|c| c.callee_text.eq_fold_identifier("Message"))
+        .expect("precondition: Check's Message call")
+        .id;
+    assert!(
+        !m.calls.edges.iter().any(|e| &e.callsite_id == message),
+        "precondition: the cut model's edges hold none of Check's sites"
+    );
+    assert!(
+        base.dependency_calls_or_empty()
+            .iter()
+            .any(|e| &e.callsite_id == message && e.resolution == Resolution::Builtin),
+        "precondition: Check's Message has a builtin edge in the dependency half"
+    );
+    let owned = crate::engine::l5::detector_context::build_detector_context_with(
+        m,
+        substrate::SUMMARIES,
+        Some(&base),
+    );
+    let ctx = owned.ctx();
+    let customer = table_id(m, "Customer");
+    assert!(
+        ctx.cone_derived
+            .writes_tables_of(&check.id)
+            .contains(&customer),
+        "precondition: Check itself writes Customer"
+    );
+    assert!(
+        !ctx.cone_derived
+            .writes_tables_of(&routine_id(m, "Go"))
+            .contains(&customer),
+        "cone: Go's false prunes Check's Customer insert"
+    );
+    assert!(
+        !runs_rule_of(m, "Go", "Check"),
+        "cross-call rules: Go's false drops Check's rule"
+    );
 }

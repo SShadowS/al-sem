@@ -186,31 +186,9 @@ impl<'a> SiteCallees<'a> {
     }
 }
 
-/// ENG-137: the call sites the resolver classified as platform methods (a
-/// `Resolution::Builtin` edge). The one source of [`SiteCallees::Platform`]: a site is a
-/// platform method only when the resolver said so, never by its name. A resolution, so it lives
-/// beside the calls, never on the per-file body rows.
-#[derive(Debug, Default)]
-pub(crate) struct PlatformSites(crate::fxhash::FxHashSet<Box<str>>);
-
-impl PlatformSites {
-    /// The builtin sites among `edges`.
-    pub(crate) fn of<'e>(
-        edges: impl IntoIterator<Item = &'e crate::program::model::calls::CallEdge>,
-    ) -> Self {
-        Self(
-            edges
-                .into_iter()
-                .filter(|e| e.resolution == crate::program::model::taxonomy::Resolution::Builtin)
-                .map(|e| Box::from(e.callsite_id.as_str()))
-                .collect(),
-        )
-    }
-
-    pub(crate) fn contains(&self, site: &str) -> bool {
-        self.0.contains(site)
-    }
-}
+/// ENG-137: the one source of [`SiteCallees::Platform`], kept with the calls
+/// ([`crate::program::model::calls::ResolvedCalls::platform_sites`]).
+pub(crate) use crate::program::model::calls::PlatformSites;
 
 /// [`frame_guards`] over a call graph: `callees_at(callsite_id)` says what a call site reaches
 /// ([`SiteCallees`]). A parameter passed to a call stays usable when every reached callee takes

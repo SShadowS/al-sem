@@ -939,7 +939,7 @@ pub(crate) fn compute_transaction_spans(
         arms: &arms,
         fwd: &fwd,
         pending: &pending,
-        platform: unknown_facts.map_or(&no_platform, |f| &f.platform),
+        platform: unknown_facts.map_or(&no_platform, |f| &*f.platform),
     };
     // The seed routine's own pending part, up to ONE Commit (or checked run),
     // joined with the template's, and the span's coverage.

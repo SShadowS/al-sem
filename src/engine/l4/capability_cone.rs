@@ -5830,6 +5830,7 @@ pub(crate) fn cross_app_base_of(
         external_targets,
         background_starts,
         loaded_only_tables,
+        platform_sites,
     } = std::sync::Arc::try_unwrap(std::mem::take(&mut x.resolved.calls))
         .unwrap_or_else(|shared| (*shared).clone());
     let (dependency_calls, primary_calls): (
@@ -5845,7 +5846,9 @@ pub(crate) fn cross_app_base_of(
         &primary_calls,
         &dependency_calls,
         &x.resolved.events.graph,
+        std::sync::Arc::clone(&platform_sites),
     );
+    // ENG-137: the platform sites stay whole (both halves) across the split.
     let calls = crate::program::model::calls::ResolvedCalls {
         edges: primary_calls,
         upgraded_bindings,
@@ -5853,6 +5856,7 @@ pub(crate) fn cross_app_base_of(
         external_targets,
         background_starts,
         loaded_only_tables,
+        platform_sites,
     };
 
     let _s_index = crate::engine::perf_trace::span("crossapp", "crossapp.field_index");
@@ -6436,12 +6440,7 @@ pub fn project_r3a3(resolved: &Model) -> R3a3Projection {
     let unions = crate::program::model::projection::merged_site_rows(&ws.routines);
     let routines_by_id =
         crate::program::model::projection::by_id_with_site_unions(&ws.routines, &unions);
-    let frames = guard_frames(
-        &g,
-        &ws.routines,
-        &routines_by_id,
-        &PlatformSites::of(&calls.edges),
-    );
+    let frames = guard_frames(&g, &ws.routines, &routines_by_id, &calls.platform_sites);
     let ComposedCones {
         coverage: cone_coverage,
         raw: cone_raw,
@@ -6681,8 +6680,8 @@ pub fn build_r3a3_source_only_base_over(resolved: &Model, graph: CombinedGraph) 
         ..
     } = compose_cone_over_graph(
         &graph.typed_edges,
-        // The same calls the graph is built over.
-        &PlatformSites::of(&calls.edges),
+        // The resolution's whole set (both halves, cross-app).
+        &calls.platform_sites,
         &nodes,
         &direct_full,
         &direct_coverage,

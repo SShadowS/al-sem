@@ -130,7 +130,7 @@ use std::rc::Rc;
 use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l4::combined_graph::TriggerFires;
-use crate::engine::l4::param_guard::{PlatformSites, SiteCallees, frame_guards_over};
+use crate::engine::l4::param_guard::{SiteCallees, frame_guards_over};
 use crate::engine::l5::conditionality::{UNCONDITIONAL, context_to_conditionality};
 use crate::program::body::features::{
     FieldAccessKind, PAnchor, PCallSite, known_temp_suppresses, temp_state_suppresses,
@@ -274,10 +274,6 @@ pub struct CrossRulesIndex {
     callers: HashMap<usize, Vec<(usize, SiteIx)>>,
     /// Object id -> its rows.
     rows_of_object: HashMap<String, Vec<usize>>,
-    /// ENG-137: the sites the resolver classified as platform methods, for the guard frames.
-    /// From the model's calls, as `site_targets`: the walk never follows a call a dependency
-    /// routine makes, so it reads no frame site those calls would classify.
-    platform: PlatformSites,
 }
 
 /// Cross-call rules over one model: one walk, over a [`CrossRulesIndex`].
@@ -600,7 +596,6 @@ impl CrossRulesIndex {
             may_write,
             callers,
             rows_of_object: owned(rows_of_object),
-            platform: PlatformSites::of(&model.calls.edges),
         }
     }
 }
@@ -712,7 +707,8 @@ impl<'m> CrossRules<'m> {
                     .and_then(|m| m.get(cs))
                     .map(|tos| tos.iter().map(|&t| routines[t].id.as_str()).collect())
                     .unwrap_or_default(),
-                self.ix.platform.contains(cs),
+                // Both halves: a cross-app model's calls keep the whole set.
+                self.model.calls.platform_sites.contains(cs),
             )
         };
         let u = frame_guards_over(r, callees_at, &by_id)
@@ -824,8 +820,11 @@ impl<'m> CrossRules<'m> {
                         .is_some_and(|q| !q.is_var)
                 }),
                 _ => match &cs.callee {
+                    // ENG-137: only the platform's `GetTable` (the resolver's class), never a
+                    // target-less call of that name (an interface method, an unresolved one).
                     crate::program::body::features::PCallee::Member { method, .. } => {
                         method.eq_fold_identifier("gettable")
+                            && self.model.calls.platform_sites.contains(&cs.id)
                     }
                     // ENG-266: not an own `Format` procedure. ENG-382: nor an undecided one
                     // (no value passes through it: it needs the firm reading).

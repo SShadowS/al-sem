@@ -817,14 +817,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code after the call that does run. This was a soundness bug: a wrong "no".
 - **The fix.** The lookup every frame reader passes now answers one of three things
   (`SiteCallees`): the routines the site reaches, a platform method, or unknown. A site counts as
-  a platform method only when the resolver gave it a `Builtin` edge (`PlatformSites`). Only then
-  is the name table read. Any other site with no target may write every argument, so a
-  parameter passed there is not usable as a guard.
-- **One source per reader.** The cone and the transaction spans read the relation's builtin
-  sites, from both halves of the call split (`UnknownFacts::platform`). The cross-call rules
-  read the model's calls, the same calls their walk follows. Literal pruning reads the builtin
-  sites E1 and E2 already used. The class is kept beside the calls, never on the per-file
-  body rows, because it is a resolution result.
+  a platform method only when the resolver gave it a `Builtin` edge and no edge with a target
+  (`PlatformSites`). Only then is the name table read. Any other site with no target may write
+  every argument, so a parameter passed there is not usable as a guard.
+- **One set, built once.** The resolution builds the platform sites over every edge
+  (`ResolvedCalls::platform_sites`), before a cross-app model splits its calls. The split
+  keeps the whole set on the cut model's calls and shares it into the relation
+  (`UnknownFacts::platform`), so a dependency routine's frame still sees its own builtin
+  calls: the cone, the transaction spans and the cross-call rules all read it. Literal pruning
+  reads the builtin sites E1 and E2 already used. The class is kept beside the calls, never on
+  the per-file body rows, because it is a resolution result.
+- **The cross-call rules' Variant test** kept a `Variant` passed to any call named `GetTable`
+  with no target. It now keeps it only for the platform's `GetTable` (a platform site), so an
+  interface's `GetTable(var V: Variant)` no longer decides the caller's type test.
+- **Checked: one site with both a builtin edge and a target.** No resolver shape emits it
+  today: ENG-173's table procedure beside a platform record operation puts its `Maybe`
+  trigger edge on the operation's id, not the call's. `PlatformSites` drops such a site
+  anyway, so a future shape cannot make a user routine's call a platform method.
 - **Not done: an interface member's own signature.** For an interface call with no implementer,
   the member's declared `var`-ness would be exact. The call edge carries only the interface
   name, not the member, so finding the member would mean matching by name and argument count
