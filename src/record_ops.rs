@@ -203,6 +203,10 @@ pub fn record_op_type(method_lc: &str) -> Option<&'static str> {
 /// writes.
 pub const RECORD_LINK_TABLE_NUMBER: i64 = 2_000_000_068;
 
+/// The Tenant Media system table (2000000184): where a Media / MediaSet import
+/// writes (ENG-464, `member_catalog::builtin_imports_media`).
+pub const TENANT_MEDIA_TABLE_NUMBER: i64 = 2_000_000_184;
+
 /// ENG-479: a record operation (as [`record_op_type`] spells it) that writes the
 /// Record Link table instead of the receiver's own table.
 pub fn writes_record_link(op: &str) -> bool {
@@ -300,6 +304,41 @@ pub fn record_builtin_access(method_lc: &str) -> Option<DbAccess> {
         | "tablecaption" | "tablename" | "testfield" | "transferfields" => NoAccess,
         _ => return Option::None,
     })
+}
+
+/// ENG-464 (sol review15): whether a call of `Record` / `RecordRef` builtin `method_lc` with
+/// `args` (as written) may open a write transaction that neither [`record_builtin_access`]'s
+/// class nor a record operation or lock fact stands for: by its arguments, the class says a
+/// read or no access. Measured on BC 28.4 (`tests/bc-probes/eng232-p1`, RESULTS.tsv):
+/// `FindSet(true)` opens one even on an empty table (Wtx02; a checked run after it fails,
+/// Run03); `ReadIsolation` `UpdLock` / `RepeatableRead` open one with no read (Wtx12, Wtx19;
+/// Run14, Run15), while `ReadCommitted` / `ReadUncommitted` reads open none (Wtx13, Wtx14).
+/// `Consistent(false)` makes a checked run after it fail (ENG-480). A Boolean is safe only as
+/// the literal keyword (`false` / `true`, the IR's `Literal::Bool`; `args`: the call site's
+/// `argument_infos`), which no declaration can shadow; an identifier, a call or a member may
+/// hold any value (sol review16). Any level set by `ReadIsolation` counts: a level label
+/// `IsolationLevel::ReadCommitted` can name a declaration of the program (a local, a named
+/// return, a base's protected var: sol reviews 17-19), and the model has no one scope source
+/// to tell (ENG-493 brings the safe levels back). `LockTable` is [`DbAccess::Lock`], a fact
+/// of its own; a plain read opens none (Wtx01). `method_lc` is the resolved builtin's (the
+/// route's `Record::` / `RecordRef::` id), never the call's text.
+pub fn record_call_may_open_unmodelled_write_txn(
+    method_lc: &str,
+    args: &[crate::program::body::features::PExpressionInfo],
+) -> bool {
+    let literal = |want: &str| {
+        args.first().is_some_and(|a| {
+            a.kind.as_str() == "boolean" && a.text.trim().eq_ignore_ascii_case(want)
+        })
+    };
+    match method_lc {
+        // `FindSet([ForUpdate [, UpdateKey]])`: no argument is `false`.
+        "findset" => !args.is_empty() && !literal("false"),
+        // `ReadIsolation([Level])`: no argument only reads the level.
+        "readisolation" => !args.is_empty(),
+        "consistent" => !literal("true"),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

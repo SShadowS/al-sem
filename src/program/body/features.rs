@@ -36,6 +36,7 @@
 //!   - `PCallSite.write_txn_query`
 //!   - `PCallSite.try_call`
 //!   - `PCallSite.runs_own_procedure`
+//!   - `PCallSite.unmodelled_write_txn`
 //!   - `PCallSite.platform`
 //!   - `PRecordOperation.in_until_condition`
 //!   - `PRecordOperation.in_statement_position`
@@ -470,6 +471,15 @@ pub struct PCallSite {
     /// `in_statement_position`; deserialized rows default it to `false`.
     #[serde(skip)]
     pub runs_own_procedure: bool,
+    /// ENG-464: the resolver bound this call to a builtin that may open a write transaction
+    /// no fact stands for (`member_catalog::builtin_write_txn_class`: `Unmodelled`, or no
+    /// class); in dependency code it is
+    /// unknown code. Set by `program_calls` after resolution, never by the body walk.
+    ///
+    /// INTERNAL-ONLY (`serde(skip)`, excluded from PartialEq), as
+    /// `in_statement_position`; deserialized rows default it to `false`.
+    #[serde(skip)]
+    pub unmodelled_write_txn: bool,
     /// ENG-266: the resolver's binding of a call whose spelling names a platform call some
     /// reader asks about (`FileBindings::bare` / `FileBindings::member`), copied by the body
     /// walk. `NotAsked` for every other call, and for every call of a walk with no resolution
@@ -1773,7 +1783,7 @@ mod tests {
                 pending = false;
             }
         }
-        assert_eq!(actual.len(), 30, "scanner found {actual:?}");
+        assert_eq!(actual.len(), 31, "scanner found {actual:?}");
         assert_eq!(documented, actual);
     }
 

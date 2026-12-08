@@ -820,14 +820,14 @@ fn span_template<'c>(
 /// `cone_derived` — ⟨C1 Task 2⟩ the folded cone substrate the span's
 /// `writes_tables` / `publishes_events` unions read; must be the store built
 /// from the SAME cone walk that produced `summaries`.
-pub fn compute_transaction_spans(
+pub(crate) fn compute_transaction_spans(
     routines: &[ModelRoutine],
     dep_routine_ids: &BTreeSet<String>,
     reverse: &ReverseCallGraph,
     summaries: &HashMap<String, FullRoutineSummary>,
     cone_derived: &ConeDerivedStore,
     typed: &[crate::engine::l4::combined_graph::TypedEdge],
-    unknown_sites: Option<&HashSet<&str>>,
+    unknown_facts: Option<&crate::engine::l5::pending_writes::UnknownFacts>,
 ) -> Vec<TransactionSpan> {
     let mut spans: Vec<TransactionSpan> = Vec::new();
 
@@ -902,7 +902,9 @@ pub fn compute_transaction_spans(
     let arms = ArmRows::build(routines);
     let fwd = forward_sites(reverse);
     let clean = RunCleanCones::build(&fwd, &routine_by_id, summaries, &collided, typed);
-    let unknown = unknown_sites.map(|s| UnknownCode::build(s.clone(), &fwd, &routine_by_id));
+    // ENG-464: the reach follows dependency code's own calls too, read from the edges the
+    // sites were read from.
+    let unknown = unknown_facts.map(|f| UnknownCode::build(f, &fwd, routines, &routine_by_id));
     let mut out_edges: HashMap<&str, Vec<&CombinedEdge>> = HashMap::new();
     for e in reverse.values().flatten() {
         out_edges.entry(e.from.as_str()).or_default().push(e);
@@ -1434,7 +1436,7 @@ mod tests {
             "rootg".to_string(),
             summary("rootg", vec![], vec![], Some(coverage("complete"))),
         );
-        let unknown: HashSet<&str> = HashSet::new();
+        let unknown = crate::engine::l5::pending_writes::UnknownFacts::default();
         let spans = compute_transaction_spans(
             &routines,
             &BTreeSet::new(),
@@ -1481,7 +1483,7 @@ mod tests {
             "rootr".to_string(),
             summary("rootr", vec![], vec![], Some(coverage("complete"))),
         );
-        let unknown: HashSet<&str> = HashSet::new();
+        let unknown = crate::engine::l5::pending_writes::UnknownFacts::default();
         let spans = compute_transaction_spans(
             &routines,
             &BTreeSet::new(),

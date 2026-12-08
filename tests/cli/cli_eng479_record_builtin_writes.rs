@@ -419,6 +419,13 @@ fn the_trap_search_sees_the_link_write() {
         verdicts("Codeunit \"E479 Ops\"::ReadsThenRun").is_empty(),
         "reads leave nothing pending"
     );
+    // ENG-464: a write on a call's result sits at its call site for the trap
+    // search too. Break: insert the operation's own id in `build_pending_writes`'
+    // write sites (not its call site's) -> no verdict.
+    assert_eq!(
+        verdicts("Codeunit \"E479 Ops\"::CallResultAddLinkThenRun"),
+        ["escapes-if-write-pending"]
+    );
 }
 
 /// With the `System` symbols loaded, `R.AddLink()` and `RL.Insert()` on a

@@ -2081,6 +2081,8 @@ mod tests {
             pd_solution: Default::default(),
             boundary: None,
             commit_scopes: Default::default(),
+            extra_builtin_sites: Default::default(),
+            unknown_code: Default::default(),
         }
     }
 

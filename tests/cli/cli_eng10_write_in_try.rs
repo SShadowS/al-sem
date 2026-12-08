@@ -739,3 +739,169 @@ fn a_try_function_with_no_loaded_caller_states_the_assumption() {
     let r = ask(ws, "WL Lib::TryPost", &[]);
     assert_eq!(r["obligations"]["assumesStatementCallsOnly"], true, "{r}");
 }
+
+const OPEN_DEP_GUID: &str = "e10e10e0-0000-4000-8000-0000000000df";
+
+/// ENG-464 (the orchestrator's option 1): a try call whose dependency code reaches an
+/// open-world interface call may be refused. `ZDep Client.Post` sends through an interface a
+/// caller can set (`Initialize(Handler)`, as System Application's `Rest Client` does with
+/// `Http Client Handler`); only a default implementation is loaded, so an implementation in
+/// another app may write. The refusal of `TryPost` therefore stays an error the try call raises
+/// (`escapes-if-write-refused`), never "not raised". Break: the try-refusal reader ignores the
+/// shared unknown-code sites -> "not raised".
+///
+/// The open-world implementation may also make a try call of its own that writes; its refusal
+/// leaves `TryPost` (T14). So the group of errors beyond the call into `ZDep Client.Post` (its
+/// `R.Get(1)`) ESCAPES the try call (`nested`), never caught by it. Break: `nested` ignores the
+/// sites the reader counts as may-write -> the group is caught (not listed).
+#[test]
+fn a_try_call_into_an_open_world_interface_may_be_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path();
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"e10e10e0-0000-4000-8000-0000000000ae","name":"ENG10O","publisher":"t","version":"1.0.0.0",
+            "dependencies":[{{"id":"{OPEN_DEP_GUID}","name":"ZDep","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("src/c.al"),
+        "codeunit 52460 \"WO Caller\"\n{\n    procedure UseTry()\n    var\n        Ok: Boolean;\n    begin\n        Ok := TryPost();\n    end;\n\n    [TryFunction]\n    local procedure TryPost()\n    var\n        C: Codeunit \"ZDep Client\";\n    begin\n        C.Post();\n    end;\n}\n",
+    )
+    .unwrap();
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_ZDep_1.0.0.0.app"),
+        OPEN_DEP_GUID,
+        "ZDep",
+        "1.0.0.0",
+        &format!(
+            r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":52463,"Name":"ZDep Row","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}],"Codeunits":[{{"Id":52461,"Name":"ZDep Default Handler","Methods":[{{"Name":"Send","Parameters":[]}}]}},{{"Id":52462,"Name":"ZDep Client","Methods":[{{"Name":"Initialize","Parameters":[]}},{{"Name":"Post","Parameters":[]}}]}}],"Interfaces":[{{"Name":"ZDep Handler","Methods":[{{"Name":"Send","Parameters":[]}}]}}],"AppId":"{OPEN_DEP_GUID}","Name":"ZDep","Publisher":"probe","Version":"1.0.0.0"}}"#
+        ),
+        &[
+            (
+                "src/Handler.al",
+                "interface \"ZDep Handler\"\n{\n    procedure Send(): Boolean;\n}\n",
+            ),
+            (
+                "src/Row.al",
+                "table 52463 \"ZDep Row\"\n{\n    fields\n    {\n        field(1; K; Integer)\n        {\n        }\n    }\n}\n",
+            ),
+            (
+                "src/Default.al",
+                "codeunit 52461 \"ZDep Default Handler\" implements \"ZDep Handler\"\n{\n    procedure Send(): Boolean\n    begin\n        exit(true);\n    end;\n}\n",
+            ),
+            (
+                "src/Client.al",
+                "codeunit 52462 \"ZDep Client\"\n{\n    var\n        Handler: Interface \"ZDep Handler\";\n        Default: Codeunit \"ZDep Default Handler\";\n        Ready: Boolean;\n\n    procedure Initialize()\n    begin\n        Handler := Default;\n        Ready := true;\n    end;\n\n    procedure Initialize(H: Interface \"ZDep Handler\")\n    begin\n        Handler := H;\n        Ready := true;\n    end;\n\n    procedure Post(): Boolean\n    var\n        R: Record \"ZDep Row\";\n    begin\n        if not Ready then\n            Initialize();\n        R.Get(1);\n        exit(Handler.Send());\n    end;\n}\n",
+            ),
+        ],
+        "",
+    );
+    let r = ask(ws.to_str().unwrap(), "WO Caller::UseTry", &[]);
+    assert!(
+        refusals(&r)
+            .iter()
+            .any(|(l, v, _)| *l == 7 && v == "escapes-if-write-refused"),
+        "{:?} {r}",
+        refusals(&r)
+    );
+    assert_eq!(r["answer"], "yes", "{r}");
+    // The group beyond the call into `ZDep Client.Post` escapes the try call.
+    let group = r["evidence"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| {
+            e["detail"]["boundary"] == "Codeunit ZDep Client::Post" && e["type"] == "ERROR_IMPLICIT"
+        })
+        .cloned()
+        .unwrap_or_else(|| panic!("the group beyond Post escapes: {r}"));
+    assert_eq!(
+        group["trap"]["verdict"], "escapes-if-write-refused",
+        "{group}"
+    );
+    assert_eq!(group["trap"]["kind"], "try-write-refused", "{group}");
+}
+
+/// A workspace `WX Caller` whose `UseTry` makes the try call `Ok := TryPost();` (line 7) and
+/// whose `[TryFunction] TryPost` calls `L.Post()` of the source dependency `XDepLib` with
+/// `lib` as that codeunit's source (`table`: an extra object in it). The prove answer of
+/// `UseTry`.
+fn try_over_dependency(guid: &str, app: &str, lib: &str) -> Value {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path();
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"e10e10e0-0000-4000-8000-0000000000af","name":"ENG10X","publisher":"t","version":"1.0.0.0",
+            "dependencies":[{{"id":"{guid}","name":"{app}","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("src/c.al"),
+        "codeunit 52470 \"WX Caller\"\n{\n    procedure UseTry()\n    var\n        Ok: Boolean;\n    begin\n        Ok := TryPost();\n    end;\n\n    [TryFunction]\n    local procedure TryPost()\n    var\n        L: Codeunit \"XDep Lib\";\n    begin\n        L.Post();\n    end;\n}\n",
+    )
+    .unwrap();
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_XDep_1.0.0.0.app"),
+        guid,
+        app,
+        "1.0.0.0",
+        &format!(
+            r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":52473,"Name":"XDep Row","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}],"Codeunits":[{{"Id":52472,"Name":"XDep Lib","Methods":[{{"Name":"Post","Parameters":[]}}]}}],"AppId":"{guid}","Name":"{app}","Publisher":"probe","Version":"1.0.0.0"}}"#
+        ),
+        &[
+            (
+                "src/Row.al",
+                "table 52473 \"XDep Row\"\n{\n    fields\n    {\n        field(1; K; Integer)\n        {\n        }\n    }\n}\n",
+            ),
+            ("src/Lib.al", lib),
+        ],
+        "",
+    );
+    ask(ws.to_str().unwrap(), "WX Caller::UseTry", &[])
+}
+
+/// ENG-464 (sol review8, item 2): unknown code under `asserterror` cannot leave a try call
+/// around it (the asserterror catches its refusal), so it puts no routine in `nested`: the
+/// group of errors beyond the call into `XDep Lib.Post` (its `R.Get(1)`) stays CAUGHT by the
+/// try call (not listed). Break: the `nested` read counts sites under asserterror -> the group
+/// escapes.
+#[test]
+fn unknown_code_under_asserterror_keeps_the_group_caught() {
+    let r = try_over_dependency(
+        "e10e10e0-0000-4000-8000-0000000000e2",
+        "XDepA",
+        "codeunit 52472 \"XDep Lib\"\n{\n    procedure Post()\n    var\n        R: Record \"XDep Row\";\n        Missing: Codeunit \"XDep Not Loaded\";\n    begin\n        asserterror Missing.DoIt();\n        R.Get(1);\n    end;\n}\n",
+    );
+    let group = r["evidence"].as_array().into_iter().flatten().find(|e| {
+        e["detail"]["boundary"] == "Codeunit XDep Lib::Post" && e["type"] == "ERROR_IMPLICIT"
+    });
+    assert!(group.is_none(), "the group stays caught: {group:?} {r}");
+}
+
+/// ENG-464 (sol review9): a dependency `AddLink` is a write (ENG-479 classes it: it writes a
+/// Record Link row), so a try call over dependency code that runs one may be refused: its
+/// refusal is raised, as before ENG-464. It holds through the write fact, not through
+/// ENG-464's unclassified-builtin guard (checked in review9: with that guard returning false
+/// the row still passes). Break: drop `addlink` from `record_op_type` -> "not raised".
+#[test]
+fn a_try_call_over_a_dependency_add_link_may_be_refused() {
+    let r = try_over_dependency(
+        "e10e10e0-0000-4000-8000-0000000000e3",
+        "XDepL",
+        "codeunit 52472 \"XDep Lib\"\n{\n    procedure Post()\n    var\n        R: Record \"XDep Row\";\n    begin\n        R.Get(1);\n        R.AddLink('https://example.test/');\n    end;\n}\n",
+    );
+    assert!(
+        refusals(&r)
+            .iter()
+            .any(|(l, v, _)| *l == 7 && v == "escapes-if-write-refused"),
+        "{:?} {r}",
+        refusals(&r)
+    );
+}

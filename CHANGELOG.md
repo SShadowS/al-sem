@@ -463,6 +463,311 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its 11 packages (source and symbols), the 11 of the BC 28.0 package set, or DO's 814 files: the
   only one found, `ß`, sits in four string literals. No id, fingerprint or golden moves.
 
+### Fixed (ENG-464: calls into dependency code counted as unknown code)
+
+- **What was wrong.** A cross-app model keeps only the workspace callers' calls in `Model::calls`:
+  `build_cross_app_base` splits the dependency code's own calls off before the execution relation
+  is built. Two readers judged dependency code from that workspace half:
+  - The transaction spans' rule for "unknown code" (ENG-24: a call with no resolved edge, which
+    may write). Every call inside a dependency body counted as unknown code: a `Dictionary.Add`,
+    a `Session.LogMessage`, a DotNet call, a call to the next dependency routine. Every workspace
+    call into dependency code then left an "unknown code behind ..." write pending at a later
+    checked `Codeunit.Run` (d50). The reach also could not follow dependency code's own calls;
+    the over-counting hid that.
+  - The snapshot trap search and value reach (`LiteralReach`, behind `prove`, `digest` and the
+    commit-between answers) and its RecordRef flow (`RecRefFlow`) took the platform-method call
+    sites from `Model::calls`. A platform call in dependency code read as unknown code (a write
+    may be pending behind it) and as a call that may change its arguments.
+  - The other direction (ENG-466, folded in): the rule seeded as unknown code only a callee with
+    NO row. A symbol-only routine has a row with no body, so a call into one counted as known
+    code, from the workspace (always) and, once the over-count above is gone, from dependency
+    code too. The snapshot already treated those rows as code nobody read.
+  - A site counted as known when ANY of its edges had a target or was a platform method, so a
+    known alternative hid an unknown one (an interface call with a loaded implementation and one
+    outside the model). A body the parser did not read whole counted as known too.
+  - The trap search (`LiteralReach`) decided unknown code with its own test, over its typed
+    edges only, and its own seeds (rows with no body read as known).
+  - d50's reach looked for unknown sites only in the LAST row of a routine id, so unknown code
+    in another conditional-build (`#if`) alternative was missed (ENG-473, folded in). Once the
+    dependency over-count was gone, that turned a warning master gave into a clean ruling.
+- **The fix.**
+  - The execution relation reads the unknown-code facts once, from one edge set: both halves of
+    the split (`ExecRelation::unknown_facts`, `UnknownFacts`). They hold the unknown-code sites
+    and the dependency half's calls (caller and callee rows, checked runs left out). The
+    transaction spans' reach follows exactly those calls, so a site that counts as resolved is
+    always followed: a dependency call is unknown code only when its cone reaches some (an
+    unchecked dynamic run, a callee with no row, a call no edge resolves).
+  - `LiteralReach` and `RecRefFlow` add the snapshot's platform-method sites
+    (`CapabilitySnapshot::builtin_callsites`): every call site with a builtin edge, read per
+    edge from the snapshot's call ledger (both halves), the same test the rule uses. The
+    call-site resolution rows alone were not enough: a row's status is its first edge's.
+  - ONE classification decides unknown code (`pending_writes::unknown_code_sites`): a call site
+    is unknown code when some alternative of it is unknown (no edge; an edge with no target that
+    is not a platform method; dispatch metadata naming an implementation that did not resolve),
+    whatever known target or platform edge sits beside it. A checked run is its only exception.
+    d50's facts derive it over both halves, and the snapshot derives the same set over its
+    ledger's both halves (`CapabilitySnapshot::unknown_code`). The any-alternative rule is a
+    behaviour change for workspace sites too, not only dependency code.
+  - The trap search reads the UNION of that set and its own typed-edge test (a site with no
+    typed edge that is neither a platform method nor a checked run), so it never calls a site
+    known that it called unknown before. Its reach follows only typed edges, and a `Maybe`
+    method edge (a table's own `Get(RecordRef)` beside the platform's) has none: such a site
+    stays unknown code there, as before (ENG-468 stays open for that).
+  - Every reader seeds a routine from an unknown site in ANY of its rows (each `#if`
+    alternative owns its sites), and tells a checked run from the site's own row (ENG-473,
+    folded in).
+  - A guard for targeted edges the typed cone does not carry (`combined_graph::typed_cone_carries`,
+    now the one gate of `build_typed_edges`' targeted branch): a `Maybe` method edge into a
+    table procedure that shadows a platform method (`T.Get(RecordRef)`). No typed cone carries
+    the procedure's writes, and the pending effects read a callee's writes from its cone. The
+    narrowest rule that answers "unknown" where the writes would otherwise be lost:
+    - In dependency code (the owner's scope, sol review5) the call SITE is unknown code: d50
+      would have read the run after it as clean, where master read every dependency call site
+      as unknown code.
+    - In workspace code (sol review6) the site keeps master's reading; the ROUTINE holding it is
+      seeded as unknown code (`UnknownFacts::cone_gaps`), so its callers read "unknown code
+      behind ...". A workspace wrapper (`Root` calls `Helper`, which calls `T.Get(RR)`) hid the
+      write, because the effects at `Root`'s call read `Helper`'s cone; master warned there only
+      through the false dependency flag on `Helper`'s other dependency call. Making the workspace
+      site itself unknown would have added a label where the write is already named.
+    - A write right before the run is still named, from the combined graph: the test's
+      workspace twin names `E464 Log2` with no unknown-code label, on master and on this change
+      alike (an earlier note here said master was silent at workspace sites, which was wrong).
+    The root fix, carrying those writes in the cone, is ENG-468, which deletes this guard.
+  - One test decides "code nobody read" (`pending_writes::unread_row`): a body parsed
+    incompletely, or a dependency routine whose code is not loaded
+    (`platform_natives::unfetched_dependency`: no body, not a cataloged platform native such as
+    `Base64 Convert.ToBase64`; the snapshot's unfetched callees use it too). d50's facts
+    (`UnknownFacts::unread`) and the trap search's seeds both call it, for workspace and
+    dependency callers alike.
+  - The dependency pass and the reach's workspace pass index each caller's call sites once
+    (both scanned them per edge to tell a checked run).
+  - Left for cards: a `Maybe` method edge has no typed edge, so the trap search and d50 (the
+    guard) read such a site as unknown code rather than naming the callee's writes (ENG-468,
+    open);
+    the try-refusal readers still judge knownness from typed edges (ENG-471); a routine that is
+    itself unread is not judged in its own frame, only as a callee (ENG-472); `RecRefFlow`'s new
+    input has no test (ENG-470).
+- **What moves.** Cross-app `alsem analyze`, both ways: d50 findings (opt-in) that rested only on
+  a false label go, and a call into a symbol-only routine before a checked run now gives a d50
+  finding ("unknown code behind ..."), from workspace and dependency code. Cross-app
+  `prove throws-error` (and the other `LiteralReach` answers): a checked run after a call into
+  dependency code that runs only platform methods no longer reads as meeting a pending write,
+  and one after a call into a routine with no body now does. Both modes: a call site with a known
+  and an unknown alternative, a call into a body parsed incompletely, or unknown code in any
+  `#if` alternative of a callee is now unknown code (d50 and the trap search). For d50 (the
+  guard), a `Maybe` method call in dependency code is unknown code, and a call into a workspace
+  routine holding one reads "unknown code behind ..." at its callers. d8 and d9 gate on physical
+  tables and do not move.
+- **The try-refusal reader** (ENG-10's refusal of a write inside a try call, behind `prove`,
+  `explain` and `digest`) changes twice:
+  - It reads the platform-call sites from both halves, so a try call whose dependency code runs
+    only platform methods no longer reads as one that may write.
+  - It also reads as may-write a site the shared classification calls unknown code, or an
+    open-world interface call (the tree's `open_world` flag: an implementation outside the model
+    may run). The routine holding such a site counts as one that may run a try call of its own
+    that writes (`nested`), so errors beyond a call into it escape a try call around it. Without
+    this, the first change made `Rest Client.Post` (System Application) read as write-free,
+    though it sends through three open-world interface calls a caller can set
+    (`HttpAuthentication.IsAuthenticationRequired`, `HttpClientHandler.Send`,
+    `HttpAuthentication.GetAuthorizationHeaders`, RestClientImpl.Codeunit.al:290, 293, 319).
+  - A routine nobody read whole (the shared `unread_row`: a body parsed incompletely, whose own
+    facts are dropped, or a dependency routine whose code is not loaded) counts as one that may
+    write, as d50 reads it. Before, such a body was refused only through a platform call read as
+    unknown code (the false flag).
+  - A site under `asserterror` puts no routine in `nested`: the `asserterror` catches the refusal
+    of anything it runs, as the seeds already skip such a site.
+- **Unclassified Record builtins in dependency code are unknown code.** A Record or RecordRef
+  platform method that ENG-479's classification (`record_ops::record_builtin_access`) does not
+  class counts as unknown code in dependency code, in the shared classification, so d50 and the
+  trap search both read it so. Why: a try call over dependency code that runs `R.AddLink(..)`
+  answered `throws-error: no` before ENG-479 (sol review9). ENG-479 classes every such builtin
+  (its contract test holds the classification total), so the rule now fires only on a builtin
+  added to the member catalog unclassed: `AddLink` keeps the try call's refusal through its own
+  write fact, and `RecRef.Open` / `RecRef.ReadPermission` (read by the license cone into
+  Continia Core's `CSC Permission Mgt.ReadAccessToTable`) are reads. Workspace code keeps
+  reading such a call as a platform call.
+- **An IsolatedStorage write leaves a write pending** (sol review10), in workspace and dependency
+  code, for d50 (label "an IsolatedStorage write") and the trap search alike: one rule,
+  `cone_derived::store_op_may_leave_write_pending` (`Set`, `SetEncrypted`, `Delete`; the fold's
+  new `MAY_PENDING_STORE_WRITE` bit). Measured on BC 28.4 (`tests/bc-probes/eng232-p1`:
+  `IsolatedStorage.Set` opens a write transaction, Wtx06, and a checked `Codeunit.Run` after it
+  fails, Run07; `Delete` was not measured on its own). Why: once platform calls in dependency
+  code read as known code, a dependency `IsolatedStorage.Set` before a checked run gave a clean
+  run, where master warned only by accident ("unknown code behind ..."); master missed the
+  workspace form outright. `Session.LogMessage`, the other non-table capability the probes
+  measured, opens no write transaction (Wtx07, Run08) and stays out.
+- **A Media import is a write to the Tenant Media table.** `ImportStream` and `ImportFile` on a
+  `Media` or `MediaSet` value (`member_catalog::builtin_imports_media`, the catalog's own
+  members) add an `Insert` on Tenant Media (2000000184) at the call site
+  (`program_calls::media_import_operation`, id `{call site}/media`), as the link family writes
+  Record Link (ENG-479). Every reader of record operations sees it: d50 and the trap search (a
+  run after it may meet a pending write), and the other write readers alike (d1 in a loop,
+  required permissions). Measured on BC 28.4 (`tests/bc-probes/eng232-p1`: `Media.ImportStream`
+  opens a write transaction, Wtx08, and a checked run after it fails, Run12; the same Blob work
+  without the import opens none, Wtx09). `ImportFile` and the `MediaSet` imports write the same
+  table and were not measured on their own. Why: a dependency import before a checked run gave
+  a clean run (master warned only by accident); master missed the workspace form outright.
+  The minted `Insert` has no "ok" result of its own (the import returns a Guid or nothing and
+  writes a fresh media id), so a bare import statement is no G20 implicit error. Before that
+  fix, CDO's IssueReminder and RunReportID explains gained a false `ERROR_IMPLICIT` beyond
+  four Email Account / Email Scenario entries (System Application's `ImportLogo`), and the
+  IssueReminder digest core passed its budget.
+- **In dependency code, a builtin stays unknown code unless its write-transaction class is
+  known** (master's reading; sol review11 found `DataTransfer.CopyFields`, the third family
+  after IsolatedStorage and Media, so the exception list gave way to a default).
+  `member_catalog::builtin_write_txn_class` gives every catalog builtin an explicit class:
+  no AL code and no database (value types, pure functions, the client, the network,
+  telemetry), a Record class (ENG-479's `record_builtin_access`), a modelled write
+  (IsolatedStorage writes, Media imports, `Commit`) or unmodelled (everything else:
+  `DataTransfer`, `MediaSet.Insert` / `Remove`, object runs, `FieldRef.Validate`,
+  `TaskScheduler`, `NumberSequence` changes, …). A builtin that makes the platform raise an
+  event runs its subscribers' AL, so it is unmodelled (sol review12), listed with its event in
+  one place, `member_catalog::BUILTINS_RAISING_PLATFORM_EVENTS` (sourced from the System
+  Application's `... Triggers` codeunits; the engine's `global_triggers` covers only the record
+  writes' `Global Triggers`): `CaptionClassTranslate`
+  (`UI Helper Triggers.CaptionClassTranslate`), `Round` (`GetDefaultRoundingPrecision`), and,
+  as doubtful, `GlobalLanguage` / `WindowsLanguage` (`GetApplicationLanguage`),
+  `FieldRef.SetFilter` and `FilterPageBuilder.RunModal` (`Filter Helper Triggers`), the
+  report layout members (`Reporting Triggers`); so are `Page` / `RequestPage` `Close` /
+  `Activate` and `Query` `Open` / `SaveAs*`, which run the object's triggers, and
+  `Page.SetBackgroundTaskResult`. A builtin a test handler intercepts runs the handler's AL in a
+  test run, so it is unmodelled too (sol review13): `Confirm`, `Message`, `StrMenu`,
+  `Hyperlink`, `HttpClient.Send` / `Get` / `Post` / `Put` / `Delete` / `Patch`, the page,
+  report, request page, notification, session settings and filter page runs. The handler kinds
+  have one home, `member_catalog::TEST_HANDLERS` (each attribute with the builtins it
+  intercepts), which `analysis::is_framework_invocation_attribute` reads as well, so an
+  `[HttpClientHandler]` procedure is no longer reported unused.
+  A bare global builtin takes the class of its bare-callable kind (`System`, `Dialog`,
+  `Database`, `Text`, `Session`), else unmodelled. A contract test fails for a catalog entry
+  with no class. The class is set on the call site by `program_calls`
+  (`PCallSite::unmodelled_write_txn`) and read by the shared classification
+  (`unknown_code_sites`), so d50 and the trap search agree; it replaces the Record-only guard
+  of review9. Workspace code reads builtins as master did.
+- **A dependency `Record` call that takes locks by its arguments stays unknown code** (sol
+  review15: `GetRow().FindSet(true)` on a returned record read as a plain read, so d50 was clean
+  where master warned). `record_ops::record_call_may_open_unmodelled_write_txn` is the one rule,
+  read through `builtin_may_open_unmodelled_write_txn`: `FindSet` whose update argument is not a
+  literal `false` (Wtx02, Run03), `ReadIsolation` that sets any level (Wtx12, Wtx19,
+  Run14-15), and `Consistent` other than a literal `true` (ENG-480). The method and the
+  receiver type come from the resolver's builtin id, and a Boolean is safe only as the keyword
+  literal (the IR's `Literal::Bool`), which no declaration can shadow (sol review16: a
+  variable named `ReadCommitted` holding `UpdLock`). A level is never safe, not even
+  `IsolationLevel::ReadCommitted` / `ReadUncommitted`, which open no transaction on BC (Wtx13,
+  Wtx14): the label can name a declaration of the program instead of the platform type (a
+  local Option, a named return value, an implicit-`Rec` field, a base table's `protected var`
+  read from an extension, an enum object: sol reviews 17-19), and the model has no one scope
+  source to tell. That is master's reading of these calls; the precision returns with ENG-493.
+  On a call's result and on a variable alike, when the call is a call site.
+  `GetRow().LockTable()` is a modelled lock (a record operation minted on the call's result): d50 named it, and the trap search now reads it as well (it read only `lock`
+  operation sites, which a call's result has none of). The direct forms that are no call site
+  (`R.FindSet(true)`, `R.ReadIsolation := ...`) and every workspace form are silent here and on
+  master alike: ENG-61's.
+- **The trap search reads an operation minted on a call site at that call site** (a write on a
+  call's result, ENG-479's `GetRow().AddLink(..)`, and a Media import): before, such a write
+  never sat before the run in the routine's own walk, so `prove throws-error` gave
+  `CallResultAddLinkThenRun` no `escapes-if-write-pending` verdict where d50 had a finding.
+- **`explain` and `digest` on CDO**, for `CDO Issue Document::IssueReminder` and
+  `CDO E-Mail Handler::RunReportID` (head against master, rendered on CDO): one try call moves.
+  - `CDOTemplateVariantMgt.Codeunit.al:154` (`TryEvaluateChain`): its write refusal is now raised.
+    Stricter than before: its only call goes through the public, settable interface
+    `CDO IField Chain Evaluator` (open world), which the reader now counts as may-write. Errors
+    291 -> 292 (IssueReminder) and 290 -> 291 (RunReportID); "not raised" 12 -> 11 try calls;
+    the digest's per-file error map no longer marks line 154 "caught".
+  - `CDOPaymentLinkHandler.Codeunit.al:86` (`Image Handler Management.GetImageSizeBlob`) reads as
+    on master: its refusal is raised, because the DotNet `ImageHandler` calls in `GetImageSize`
+    are `Unmodelled` (a DotNet call may run code no fact stands for), so unknown code in
+    dependency code again.
+  - `CDOUniversigneSealService.Codeunit.al:135` (`TrySendRequest` over `RestClient.Post`):
+    unchanged. Its own refusal is still raised, and the errors beyond `Rest Client.Post` still
+    escape it (now through the open-world calls).
+  The `output_cdo` rendering goldens move for that one try call only (`IssueReminder` and
+  `RunReportID` explain and digest-summary: the errors count and "not raised"). The digest also
+  shows the Tenant Media write of System Application's `Email Account Impl.ImportLogo`
+  (`Logo.ImportStream`): the physical insert at the Email Connector Logo site
+  (`IsAnyAccountRegistered`) gains its second resource (`resourcesOriginalCount` 1 -> 2).
+- **Tests** (each with a discrimination proof):
+  - `cli_eng24_pending_writes` (a source dependency):
+    `dependency_calls_are_unknown_code_only_when_their_cone_reaches_some` (platform calls only:
+    no d50 finding; unknown code two dependency calls down: still a finding),
+    `a_dependency_checked_run_ends_the_unknown_code_behind_it`,
+    `a_call_into_a_routine_with_no_body_is_unknown_code` (workspace and dependency callers), and
+    `the_snapshot_trap_search_reads_dependency_platform_calls`,
+    `the_snapshot_trap_search_reads_a_routine_with_no_body_as_unknown_code` and
+    `the_trap_search_keeps_a_site_with_no_typed_edge_unknown` (`prove throws-error`), and
+    `a_dependency_call_the_typed_cone_drops_is_unknown_code` (the guard in dependency code,
+    with the workspace twin), and `a_workspace_wrapper_over_a_dropped_edge_keeps_its_pending_write`
+    (sol's wrapper input: red with the dependency-only guard), and
+    `an_isolated_storage_write_is_a_pending_write` (dependency and workspace forms, with
+    `Session.LogMessage` as the clean control), and `a_media_import_is_a_pending_write`
+    (dependency and workspace forms, `Media` and `MediaSet`, with `HasValue` as the control),
+    and `a_dependency_builtin_with_an_unmodelled_write_transaction_is_unknown_code`
+    (`MediaSet.Insert` / `Remove`, `DataTransfer.CopyFields`, `LockTable`, with
+    `FindSet(false)` and pure builtins as the controls); in `member_catalog`,
+    `builtin_write_txn_class_is_total`;
+    `cli_eng479_record_builtin_writes::the_trap_search_sees_the_link_write` gains
+    `CallResultAddLinkThenRun`; `member_catalog::tests::the_media_importers_are_catalog_members`.
+  - `pending_writes::tests` (stated by hand):
+    `the_reach_follows_every_dependency_edge_that_makes_a_site_sited` (a maybe-method edge,
+    which has no cone edge, is followed), `of_collects_a_dependency_target_with_no_row`,
+    `a_row_with_no_body_is_unknown_code_unless_a_platform_native` (and a body parsed
+    incompletely), `one_unknown_alternative_makes_the_site_unknown_code`,
+    `a_checked_run_of_unknown_code_is_not_unknown_code`,
+    `the_dependency_pass_is_linear_in_a_routines_calls` and
+    `the_fwd_pass_is_linear_in_a_routines_calls` (work counters, N = 200),
+    `an_unknown_site_in_any_if_alternative_seeds_the_routine`,
+    `an_edge_the_typed_cone_drops_is_unknown_code_or_a_cone_gap` and
+    `a_cone_gap_seeds_its_row_for_its_callers`.
+  - `snapshot::builtin_site_tests::a_site_with_any_builtin_edge_is_builtin`,
+    `literal_reach_reads_the_tree_unknown_code_sites` and
+    `a_try_call_over_an_unread_body_may_be_refused` (stated by hand).
+  - `cli_eng10_write_in_try::a_try_call_into_an_open_world_interface_may_be_refused` (the try
+    call's own refusal and the group beyond the dependency call both escape) and
+    `unknown_code_under_asserterror_keeps_the_group_caught` and
+    `a_try_call_over_a_dependency_add_link_may_be_refused` (`AddLink`, a write since ENG-479:
+    it passes with the unclassified-builtin rule switched off, and fails with `addlink` dropped
+    from `record_op_type`).
+- **d44 no longer pairs two Media imports.** A Media import's Tenant Media row takes a key the
+  platform generates fresh (a new media id each time), so two imports never collide. The record
+  operation carries the one marker (`workspace::op_inserts_fresh_platform_key`, its `/media`
+  id). The capability fold gives such an insert its own op bit (`cone_derived::OP_INSERT_FRESH`,
+  decoded as `insert` for every other reader), and d44 skips a write/write group only when every
+  writer in it writes the table by such inserts alone. The facts keep one key per (table, op) as
+  before: a merged fact is a fresh-key insert only when every fact merged into it is (each
+  representative choice prefers another witness, and the fold clears the bit beside an ordinary
+  insert), so the raw output keeps one fact where it had one, and the derived rows still equal
+  the raw fold's (`a_fresh_key_insert_merges_as_an_and_on_both_paths`,
+  `a_fresh_key_insert_bit_holds_only_when_every_insert_is_fresh`; the row comparator now checks
+  the bit too). Everything else still pairs with an import: a reader of Tenant Media (a `Count`
+  or an unfiltered `FindFirst` sees the new row, and d44's folded reads carry no op kind that
+  would tell a keyed `Get` apart), a `DeleteAll` on it, a subscriber whose cone also inserts
+  into Tenant Media the ordinary way, and two subscribers that insert and modify one ordinary
+  table (`cli_eng24_pending_writes::d44_leaves_out_a_media_imports_fresh_key_insert`).
+  One witness choice: where a cone reaches both a Media import and an ordinary Tenant Media
+  insert, the ordinary insert is the witness (policy evidence, explain `via`, query
+  `literalRoute`), the one master showed, since master had no Media import operation.
+- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after 575bde136 -> 8d883ae36`, release-fast,
+  2026-12-08):
+  - `--scope primary`: 2138 -> 2138 findings, 0 added, 0 removed, no detector moved.
+  - `--scope all`: 31248 -> 31261 findings: d43 +12, d44 +1, 0 removed.
+  - Unknown call-graph edges: 0 -> 0 (whole program and primary-scoped).
+  - d50 (opt-in, measured on `575bde136 -> d013f0d68`; later commits touch only d44 and the
+    cone fold, not d50's inputs): 2 -> 2, 0 moved. Both rest on "unknown code behind
+    LicenseManagement.GetHasAccessToDOInCompany": the Continia license path into CTS-SYS Http,
+    an interface dispatch and `HttpClient.Send`, which are now unmodelled builtins in dependency
+    code (master's reading).
+  - Fingerprints, release note: d43 +12 at `--scope all`, all on Tenant Media (2000000184) from
+    the Media import write: callers that guard a Media import on `IsHandled` with a subscriber
+    that sets it and does not import. Real by d43's contract; new fingerprints, none removed.
+  - d44, release note: +1 at `--scope all` only (writer and pairing are dependency-side for
+    `--scope primary`), on `OnBeforePostSalesDoc`. Base App's
+    `Sales Alloc. Acc. Mgt.`.`HandlePostDocument` imports media, and CDO's `CDO
+    Subscribers`.`OnBeforeSalesPost` reaches a Tenant Media read. CDO's own read of it
+    (`CDO Table Field Array Mgt.`.`GetBlobOrMedia`) is a keyed `Get` plus `CalcFields`, which
+    d44 cannot yet tell from a scan (ENG-496). The two write/write findings the Media import
+    first added, on the subscribers of `OnRegisterManualSetup` (6) and
+    `OnRegisterAssistedSetup` (4) that all import media, are gone by the fresh-key skip.
+
 ### Fixed (ENG-479: the Record and RecordRef builtins that write were not seen as writes)
 
 - **What was wrong.** `R.AddLink(...)` adds a row to the Record Link table, but the record

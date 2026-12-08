@@ -371,10 +371,13 @@ pub(crate) enum KeptElsewhere {
 impl<'a> RecRefFlow<'a> {
     /// `kept`: which RecordRefs and Variants code the routine cannot see may hold a record of
     /// (ENG-159). Production passes [`KeptElsewhere::AnyExternal`] (the sound rule); ENG-161's
-    /// escape facts will compute it.
+    /// escape facts will compute it. `builtin`: every caller's builtin call sites
+    /// ([`crate::engine::l5::snapshot::CapabilitySnapshot::builtin_callsites`]; ENG-464:
+    /// `model.calls` holds the workspace callers' only).
     pub(crate) fn new(
         model: &'a Model,
         edges: &'a [SnapshotGraphEdge],
+        builtin: impl IntoIterator<Item = &'a str>,
         kept: KeptElsewhere,
     ) -> Self {
         let routines = model.workspace.routines.as_slice();
@@ -460,6 +463,8 @@ impl<'a> RecRefFlow<'a> {
                 }
             }
         }
+        // ENG-464: a platform method in dependency code keeps its arguments too.
+        builtin_sites.extend(builtin);
         // B6: a report save/print or query save is an object run now (its
         // triggers, or no target for a dynamic id), but it is still the
         // platform method it was: it cannot rebind a RecordRef or Variant

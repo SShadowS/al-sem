@@ -718,22 +718,9 @@ pub(crate) fn for_each_subexpr(ir: &ir::Ir, eid: ExprId, f: &mut dyn FnMut(ExprI
 /// must not be reported as unused. AL attribute names are case-insensitive.
 /// Event publishers/subscribers are handled separately and are not listed here.
 pub(crate) fn is_framework_invocation_attribute(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "test"
-            | "confirmhandler"
-            | "messagehandler"
-            | "pagehandler"
-            | "modalpagehandler"
-            | "reporthandler"
-            | "requestpagehandler"
-            | "sendnotificationhandler"
-            | "recallnotificationhandler"
-            | "sessionsettingshandler"
-            | "strmenuhandler"
-            | "filterpagehandler"
-            | "hyperlinkhandler"
-    )
+    let name = name.to_ascii_lowercase();
+    // The handler kinds' one home (ENG-464): `member_catalog::TEST_HANDLERS`.
+    name == "test" || crate::program::resolve::member_catalog::is_test_handler_attribute(&name)
 }
 
 /// Render a procedure/trigger header as raw source text: everything from

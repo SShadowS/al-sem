@@ -214,6 +214,7 @@ pub fn object_run_call_site(id: &str, object_kind: &str, return_used: Option<boo
         write_txn_query: false,
         try_call: false,
         runs_own_procedure: false,
+        unmodelled_write_txn: false,
         platform: Default::default(),
     }
 }
@@ -311,6 +312,7 @@ pub fn call_site(id: &str, callee_name: &str, loop_stack: Vec<String>) -> PCallS
         write_txn_query: false,
         try_call: false,
         runs_own_procedure: false,
+        unmodelled_write_txn: false,
         platform: Default::default(),
     }
 }
