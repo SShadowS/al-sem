@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
+
+- `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own
+  record) in `OnPreDataItem` and `OnPostDataItem`: d21 reports each today, as it does the reads by name.
+  alc 18.0.41 refuses a bare read in `OnPreReport` or a report procedure (AL0118), and the engine makes no
+  operation for one, so those have no row. `every_row_op_is_judged` now counts bare calls too, and skips op
+  words inside strings, so a counted bare call the model drops fails it; the one line it skips (a page
+  extension's layout `modify(V)` keyword) is asserted to be the only one. A call in a spelling the scan cannot
+  read (spaced, split over lines) that the model also drops still passes unseen.
+
 ### Added (ENG-489: ENG-187 step 1's pin closed against skipped rows, tests only)
 
 - **`gap_eng187_pin_today` no longer passes a row d11/d21 skipped**: `every_row_op_is_judged` asserts every
