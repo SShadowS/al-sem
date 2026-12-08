@@ -124,8 +124,9 @@ codeunit 50501 "E Mgt"
         C.Modify();
     end;
 
-    // Silent (CDO triage): `Clear` leaves a well-defined state, as `Init` (the build-then-insert
-    // pattern `Clear(R); R.TransferFields(Src); R.Validate(..); R.Insert()`).
+    // Silent (CDO triage): the build-then-insert pattern `Clear(R); R.TransferFields(Src); R.Validate(..);
+    // R.Insert()`. Since ENG-185 d11 judges no Validate, so this row decides nothing about `Clear` (the design
+    // reports `Clear(R); R.Modify()`; `gap_eng187_pin_today` pins both).
     procedure ClearBuilds()
     var A: Record "E Entry";
     begin
@@ -664,8 +665,8 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// round instead of the fixed point fails `LoopThirdPass` and `LoopLaterLoad`. Round 3 (Fable
 /// r2): any method called on the record loading it fails `PlatformMethodKeepsKill`; a terminating
 /// `Error` call site left unseen fails `ErrorArgKeepsKill`; unreachable code not marked seen fails
-/// `DeadLoadKeepsKill`. Each restored, passes. `ClearBuilds` guards the design (a `Clear` that unloaded, as the first draft did,
-/// reported it), not a line. sol r1 and r2 (red proofs run 2026-11-27, each restored and green):
+/// `DeadLoadKeepsKill`. Each restored, passes. `ClearBuilds` guarded the design (a `Clear` that unloaded, as the first draft
+/// did, reported it) only through its Validate, which d11 no longer judges (ENG-185). sol r1 and r2 (red proofs run 2026-11-27, each restored and green):
 /// `may_load` reading the other branch's `missed_on` fails `TestedGetExit`, `TestedFindExit`,
 /// `OrTestedExit` and `NotTestedGetExit`; `ir_walk::tested_ops`'s `and` passing a false value to its
 /// operands fails `AndTestedExit`, its `or` passing none fails `OrTestedExit`, and `not` not

@@ -95,15 +95,15 @@ fn owned_rows() -> Vec<String> {
 #[test]
 fn table_receiver_rec_is_caller_owned() {
     let mut expected = vec![
-        "d11 | O Cust | ProcLocal | L67",
+        // ENG-185: d11 no longer judges Validate (L67, L61, L55, L234 left); the named-return guard's d11
+        // row is `O Named Ret`'s Modify. DISCRIMINATION (2026-12-08): `is_table_receiver_rec` true for any
+        // variable spelled `Rec` drops L296 (and L56, L75); reverted, green.
         "d11 | O Cust | ProcLocal | L68",
-        "d11 | O Cust | ProcNamedReturn | L61",
-        "d11 | O Cust | ProcShadow | L55",
+        "d11 | O Named Ret | ProcNamedReturnModify | L296",
         "d11 | O Cust | ProcShadow | L56",
         "d11 | O Cust | ProcShadowRecRef | L75",
         "d11 | O D11 Controls | D11LocalByValue | L275",
         "d11 | O D11 Controls | D11LocalOrder | L283",
-        "d11 | O H | LocalControl | L234",
         "d11 | O H | LocalControl | L235",
         "d11 | O Repl | ProcAssignThenModify | L248",
         "d37 | O Card | D37ByValue | L150",

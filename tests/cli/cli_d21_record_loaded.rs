@@ -103,10 +103,11 @@ page 50521 "R Card"
         exit(E.Total);
     end;
 
-    // Silent for d11: the platform hands `OnNewRecord` a new, initialised record (ENG-179 (iii)).
+    // Silent for d11: the platform hands `OnNewRecord` a new, initialised record (ENG-179 (iii)). A Modify, since
+    // d11 judges no Validate (ENG-185; re-proved 2026-12-08: `is_new_record_rec` off reports it).
     trigger OnNewRecord(BelowxRec: Boolean)
     begin
-        Validate(V, 1);
+        Modify();
     end;
 
     // Reported: a page trigger that runs before any record is loaded is not covered.

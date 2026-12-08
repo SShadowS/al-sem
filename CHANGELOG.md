@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-185: d11 no longer reports `Validate`; d11/d21 design step 3)
+
+- **d11 (`Modify` without a load) reported a `Validate` on a record that was never loaded**, such as the
+  build-then-insert pattern `R."No." := X; R.Validate(Name, Y); R.Insert();` or a record filled by
+  `TransferFields` before its `Insert`. A `Validate` runs the field's OnValidate on the record in memory and
+  writes no row, so it needs no load. d11 now judges `Modify` only; a `Modify` after the `Validate` is still
+  reported, and d37 (`Validate` never persisted) is unchanged.
+- Release note: d11 findings on a `Validate` line disappear; no other finding moves. A baseline that held one
+  keeps an unused fingerprint. d11's skip counters (`parameter`, `triggerRec`, `callerOwnedRec`, ...) no longer
+  count skipped Validates.
+- Not changed: L4 still says a `Validate` on an unloaded record parameter needs a loaded row (the design keeps
+  L4's caller contract as it is), so opt-in d40 still reports build-then-insert when the `Validate` sits in a
+  helper: ENG-497.
+- Tests: `gap_eng187_pin_today` moves exactly the design's three Validate rows. `cli_caller_owned_rec` and
+  `cli_eng246_framework_names` lose their d11 Validate rows; the named-return guard keeps a d11 row through a
+  new `Modify` (`O Named Ret`), and `cli_d21_record_loaded`'s `OnNewRecord` row is now a `Modify`.
+  `tests/ids-parent-baseline/record.json` re-minted (licensed): two d11 Validate fingerprints left it.
+
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
 - `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own
