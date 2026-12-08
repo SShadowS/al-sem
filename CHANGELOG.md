@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps an unused fingerprint. d11's skip counters (`other`, `triggerRec`, `callerOwnedRec`, ...) no longer count
   skipped Validates.
 - Not caught by anyone now: a `Validate` on an unloaded record whose field's OnValidate itself writes the record
-  (none of the removals above reaches one): ENG-499.
+  (no direct write in such an OnValidate was found at the removed sites; writes through a helper or subscriber
+  were not followed): ENG-499.
 - Not changed: L4 still says a `Validate` on an unloaded record parameter needs a loaded row (the design keeps
   L4's caller contract as it is), so opt-in d40 still reports build-then-insert when the `Validate` sits in a
   helper: ENG-497.
