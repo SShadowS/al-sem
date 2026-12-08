@@ -2,7 +2,8 @@
 # cdo-slot-guard: none
 # scripts/tree-stamp — print the git tree hash of what a test run is about to see.
 #
-# Used by `scripts/ci-steps test` (writes the stamp after a green run) and by
+# Used by `scripts/ci-steps` (`test` alone writes the stamp after a green run;
+# `task` and `all` at their end, only when every step passed: TLS-261) and by
 # `scripts/git-hooks/pre-commit` (skips re-running the golden targets when the
 # commit's tree is IDENTICAL to a tree that just passed). The stamp is the tree
 # the TRACKED files would form if every working-tree change were staged: the

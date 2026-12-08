@@ -33,6 +33,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new `Modify` (`O Named Ret`), and `cli_d21_record_loaded`'s `OnNewRecord` row is now a `Modify`.
   `tests/ids-parent-baseline/record.json` re-minted (licensed): two d11 Validate fingerprints left it.
 
+### Fixed (TLS-261: `ci-steps` ends with the run's verdict, and only a whole pass writes the gate stamp)
+
+- ENG-490's task gate failed at `clippy-dev` (a lint error), but `ci-steps` runs on after a
+  failed step, so the `test` step's green summary printed last. It was read as a pass, the
+  branch was committed, and the landing failed at GitHub's Lint job.
+- Now the very last line of every `ci-steps` run is its verdict, after every step's own output:
+  `ci-steps: PASS (<m> steps)` or `ci-steps: FAILED (<n> of <m> steps: <names>)`. This holds for
+  `task`, `task-affected`, `all` and a single step run alone (`ci-steps test`: `PASS (1 step)`).
+  `all`'s VOID line (TLS-190) stays its last line when a suspend voided a step and none failed.
+  A run that stops before its own verdict (refused at its start, a refused rewrite-switch check,
+  build-entry's "stopping" exits, a refused perf-bounds hold) now ends, from an EXIT trap,
+  `ci-steps: FAILED (stopped during '<step>', exit <n>)` (or `stopped before its first step`).
+  A run ended by a signal (its trap sees status 0; naming the signal would need a TERM trap,
+  which bash runs only after the running step ends) says `ci-steps: FAILED (stopped during
+  '<step>': a signal, or an end with no verdict)` and exits 1, so the line and the exit code
+  never disagree. The verdict or VOID line is the run's only verdict line: inside `all` the
+  `perf-bounds` step no longer prints its own VOID line (the parent says it), and `all`'s cleanup
+  runs before the stopped line. When a step's process outlives a killed run, its output can
+  still follow. A usage error (exit 2) prints the usage and no verdict. The exit code is
+  otherwise unchanged.
+- The gate stamp (`scripts/tree-stamp`; with it the pre-commit hook skips its golden run on that
+  exact tree) was written by the green `test` step even when an earlier step of the same `task`
+  or `all` run had failed: ENG-490's tree got a stamp. Design decision: the stamp is written only
+  when the whole run passed. `task` and `all` take the tree stamp at their start and write it at
+  their end, on PASS only and only when the tree did not change during the run; their steps now
+  run as `ci-steps <step> --in-run` (listed in the usage), which prints no verdict and writes no
+  stamp. `ci-steps test` run alone writes it as before. The stamp is written only after the PASS
+  verdict line was written (a verdict that cannot be written, a full disk say, or a run stopped
+  before its end, leaves none). `task`, `task-affected`, `all` and `test` alone first of all,
+  before the grammar check, the admission and the rewrite check, remove a stamp that names the
+  tree they test (any stamp when the tree cannot be read), so a failed or refused run never
+  leaves an older pass stamp for its tree; when it cannot be removed the run stops, FAILED.
+  Not covered, carded as TLS-269: a tree changed and changed back between the two readings
+  that bracket the run, and two runs at once in one checkout (the later failure can leave the
+  earlier pass's stamp). The pre-commit hook's behaviour is unchanged (comments updated).
+- The empty failed-steps list is expanded so `set -u` accepts it on bash before 4.4.
+- CLAUDE.md (Test tiers, goldens, the `| tail` paragraph: read the verdict line), and the
+  comments in `tree-stamp`, the pre-commit hook, `check-goldens` and `cdo-slot-guard` now say
+  this.
+- Test: `gate_scripts::ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass` (a failing
+  `clippy-dev` before a green `test` step: the last line names it, exit 1, no stamp; a tree that
+  moved during the run: PASS, no stamp; a failed run removes its tree's old stamp; a run stopped
+  after its green test step ends with the `stopped` line; a run refused at its start leaves no
+  stamp, for `task`, `task-affected` and `test`; a failed lone `test` and `task-affected` drop it;
+  a PASS written to `/dev/full` writes no stamp; a `task` killed by TERM during its test step
+  says `a signal`), and `ci_steps_all_runs_and_judges_the_gate_env_check` checks `all`'s verdict
+  as its last and only verdict line (the VOID cases too), its stamp, and the old-stamp removal;
+  `perf_bounds_is_void_on_a_suspend_in_its_window` checks the lone VOID line is the only one.
+
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
 - `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own
