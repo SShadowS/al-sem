@@ -18,11 +18,16 @@ use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::anchor_of;
 use crate::engine::l5::detectors::record_loaded::{NoLoadNeeded, no_load_needed};
+use crate::engine::l5::detectors::validate_writes::{
+    RecordPersists, routes_by_op, validate_write_path,
+};
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, id_list,
 };
+use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::program::model::workspace::Model;
+use crate::program::model::workspace::{Model, ModelRecordOperation, ModelRoutine};
+use std::collections::HashSet;
 pub(crate) const DETECTOR: &str = "d11-modify-without-get";
 
 /// ENG-185 (design step 3): not `Validate`. It runs the field's OnValidate on the record in memory and writes no
@@ -43,6 +48,7 @@ pub fn detect_d11(
     let mut skipped_trigger_rec = 0u64;
     let mut skipped_caller_owned_rec = 0u64;
     let mut skipped_global_loaded_elsewhere = 0u64;
+    let mut validates: Vec<(&ModelRoutine, &ModelRecordOperation)> = Vec::new();
 
     for routine in &ws.routines {
         // roleOf(routine) !== "primary" → skip. Source-only: every routine is
@@ -57,6 +63,15 @@ pub fn detect_d11(
         candidates_considered += 1;
 
         for op in &routine.record_operations {
+            // ENG-499: a `Validate` on a record d11 would report for a `Modify` is reported when its
+            // field's OnValidate (or a validate-event subscriber) may write the record; decided below,
+            // once every candidate is known.
+            if op.op == "Validate" {
+                if no_load_needed(routine, ctx, op).is_none() {
+                    validates.push((routine, op));
+                }
+                continue;
+            }
             if !MUTATING_OPS.contains(&op.op.as_str()) {
                 continue;
             }
@@ -84,67 +99,49 @@ pub fn detect_d11(
                 None => {}
             }
 
-            let path = vec![EvidenceStep {
-                routine_id: routine.id.clone(),
-                operation_id: Some(op.id.clone()),
-                callsite_id: None,
-                loop_id: None,
-                source_anchor: anchor_of(&op.source_anchor, routine),
-                note: format!(
+            let path = vec![first_step(
+                routine,
+                op,
+                format!(
                     "{} on {} with no prior Get/Find in this routine",
                     op.op, op.record_variable_name
                 ),
-            }];
-
-            let id = format!("d11/{}/{}", routine.id, op.id);
-            let root_cause_key = id.clone();
-
-            let affected_objects = vec![routine.object_id.clone()];
-            let affected_tables: Vec<String> = match &op.table_id {
-                Some(t) => vec![t.clone()],
-                None => Vec::new(),
-            };
-
-            let confidence: FindingConfidence = to_confidence(&[], "likely");
-
+            )];
             let root_cause = format!(
                 "{} calls {} on {} but never loaded it — the record's state may be stale or partial.",
                 routine.name, op.op, op.record_variable_name
             );
+            findings.push(finding(routine, op, path, root_cause, fp_index));
+        }
+    }
 
-            let mut finding = Finding {
-                id,
-                root_cause_key,
-                detector: DETECTOR.to_string(),
-                title: "Modify without Get".into(),
-                root_cause,
-                severity: "medium".to_string(),
-                confidence,
-                primary_location: anchor_of(&op.source_anchor, routine),
-                evidence_path: path,
-                additional_paths: None,
-                affected_objects: id_list(affected_objects),
-                affected_tables: id_list(affected_tables),
-                fix_options: vec![FixOption {
-                    description:
-                        "Load the record with Get / FindFirst before mutating, or pass it in \
-                         as a var parameter from a caller that loaded it."
-                            .into(),
-                    safety: "high".into(),
-                }],
-                provenance: vec![Evidence {
-                    source: "tree-sitter",
-                    note: None,
-                }],
-                actionable_anchor: None,
-                fingerprint: None,
-                event_kind: None,
-                cross_extension_subscribers: None,
-                cohort_contexts: None,
-                loose_subject: None,
+    // ENG-499: the `Validate`s whose field trigger or validate subscriber may write the record.
+    let wanted: HashSet<&str> = validates.iter().map(|(_, op)| op.id.as_str()).collect();
+    let routes = routes_by_op(resolved, &wanted);
+    if !routes.is_empty() {
+        let persists = RecordPersists::build(ctx);
+        for (routine, op) in validates {
+            let Some(r) = routes.get(op.id.as_str()) else {
+                continue;
             };
-            finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
-            findings.push(finding);
+            let Some(rest) = validate_write_path(ctx, &persists, r) else {
+                continue;
+            };
+            let mut path = vec![first_step(
+                routine,
+                op,
+                format!(
+                    "Validate on {} with no prior Get/Find in this routine runs code that writes the record",
+                    op.record_variable_name
+                ),
+            )];
+            path.extend(rest);
+            let root_cause = format!(
+                "{} validates a field of {}, which it never loaded, and the field's validation writes the \
+                 record — the row is saved from a partial or default record.",
+                routine.name, op.record_variable_name
+            );
+            findings.push(finding(routine, op, path, root_cause, fp_index));
         }
     }
 
@@ -163,4 +160,59 @@ pub fn detect_d11(
         diagnostics: vec![],
         d1_cohort_index: None,
     })
+}
+
+fn first_step(routine: &ModelRoutine, op: &ModelRecordOperation, note: String) -> EvidenceStep {
+    EvidenceStep {
+        routine_id: routine.id.clone(),
+        operation_id: Some(op.id.clone()),
+        callsite_id: None,
+        loop_id: None,
+        source_anchor: anchor_of(&op.source_anchor, routine),
+        note,
+    }
+}
+
+fn finding(
+    routine: &ModelRoutine,
+    op: &ModelRecordOperation,
+    path: Vec<EvidenceStep>,
+    root_cause: String,
+    fp_index: &FingerprintIndex,
+) -> Finding {
+    let id = format!("d11/{}/{}", routine.id, op.id);
+    let affected_tables: Vec<String> = op.table_id.iter().cloned().collect();
+    let confidence: FindingConfidence = to_confidence(&[], "likely");
+    let mut finding = Finding {
+        root_cause_key: id.clone(),
+        id,
+        detector: DETECTOR.to_string(),
+        title: "Modify without Get".into(),
+        root_cause,
+        severity: "medium".to_string(),
+        confidence,
+        primary_location: anchor_of(&op.source_anchor, routine),
+        evidence_path: path,
+        additional_paths: None,
+        affected_objects: id_list(vec![routine.object_id.clone()]),
+        affected_tables: id_list(affected_tables),
+        fix_options: vec![FixOption {
+            description: "Load the record with Get / FindFirst before mutating, or pass it in \
+                 as a var parameter from a caller that loaded it."
+                .into(),
+            safety: "high".into(),
+        }],
+        provenance: vec![Evidence {
+            source: "tree-sitter",
+            note: None,
+        }],
+        actionable_anchor: None,
+        fingerprint: None,
+        event_kind: None,
+        cross_extension_subscribers: None,
+        cohort_contexts: None,
+        loose_subject: None,
+    };
+    finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
+    finding
 }

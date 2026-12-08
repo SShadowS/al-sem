@@ -69,6 +69,7 @@ pub mod d8;
 pub mod d9;
 pub(crate) mod may_load;
 pub(crate) mod record_loaded;
+mod validate_writes;
 
 use std::collections::{HashMap, HashSet};
 
