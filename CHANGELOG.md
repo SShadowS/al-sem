@@ -427,10 +427,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   review15: `GetRow().FindSet(true)` on a returned record read as a plain read, so d50 was clean
   where master warned). `record_ops::record_call_may_open_unmodelled_write_txn` is the one rule,
   read through `builtin_may_open_unmodelled_write_txn`: `FindSet` whose update argument is not a
-  literal `false` (Wtx02, Run03), `ReadIsolation` with a level other than a literal
-  `ReadCommitted` / `ReadUncommitted` (Wtx12-14, Wtx19, Run14-15), and `Consistent` other than
-  a literal `true` (ENG-480). On a call's result and on a variable alike, when the call is a
-  call site. `GetRow().LockTable()` is a modelled lock (a record operation minted on the
+  literal `false` (Wtx02, Run03), `ReadIsolation` with a level other than the enum value
+  `IsolationLevel::ReadCommitted` / `ReadUncommitted` (Wtx12-14, Wtx19, Run14-15), and
+  `Consistent` other than a literal `true` (ENG-480). It reads each argument's expression shape
+  (the call site's `argument_infos`), never its text (sol review16: a variable named
+  `ReadCommitted` holding `UpdLock` is no safe level). On a call's result and on a variable
+  alike, when the call is a call site. `GetRow().LockTable()` is a modelled lock (a record operation minted on the
   call's result): d50 named it, and the trap search now reads it as well (it read only `lock`
   operation sites, which a call's result has none of). The direct forms that are no call site
   (`R.FindSet(true)`, `R.ReadIsolation := ...`) and every workspace form are silent here and on

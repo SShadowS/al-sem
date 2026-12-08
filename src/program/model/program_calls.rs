@@ -1956,7 +1956,7 @@ fn convert<'a>(
             if program_edge.is_some_and(|ce| {
                 ce.edge.routes.iter().any(|r| {
                     matches!(&r.target, RouteTarget::Builtin(b)
-                        if crate::program::resolve::member_catalog::builtin_may_open_unmodelled_write_txn(b, &cs.argument_texts))
+                        if crate::program::resolve::member_catalog::builtin_may_open_unmodelled_write_txn(b, &cs.argument_infos))
                 })
             }) {
                 dataset_ops.unmodelled_write_txn_sites.push((ri, ci));

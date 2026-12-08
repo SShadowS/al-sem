@@ -313,22 +313,35 @@ pub fn record_builtin_access(method_lc: &str) -> Option<DbAccess> {
 /// `FindSet(true)` opens one even on an empty table (Wtx02; a checked run after it fails,
 /// Run03); `ReadIsolation` `UpdLock` / `RepeatableRead` open one with no read (Wtx12, Wtx19;
 /// Run14, Run15), while `ReadCommitted` / `ReadUncommitted` reads open none (Wtx13, Wtx14).
-/// `Consistent(false)` makes a checked run after it fail (ENG-480). An argument that is no such
-/// literal may be either. `LockTable` is [`DbAccess::Lock`], a fact of its own; a plain read
-/// opens none (Wtx01).
-pub fn record_call_may_open_unmodelled_write_txn(method_lc: &str, args: &[String]) -> bool {
-    let arg = |i: usize| args.get(i).map(|a| a.trim().to_ascii_lowercase());
+/// `Consistent(false)` makes a checked run after it fail (ENG-480). Decided by each argument's
+/// expression SHAPE (`args`: the call site's `argument_infos`), never its text: only the
+/// literal keyword (`false` / `true`) or the enum value `IsolationLevel::ReadCommitted` /
+/// `ReadUncommitted` is known safe; an identifier, a call or a member may hold either value
+/// (sol review16: a variable named `ReadCommitted` holding `UpdLock`). `LockTable` is
+/// [`DbAccess::Lock`], a fact of its own; a plain read opens none (Wtx01).
+pub fn record_call_may_open_unmodelled_write_txn(
+    method_lc: &str,
+    args: &[crate::program::body::features::PExpressionInfo],
+) -> bool {
+    let literal = |want: &str| {
+        args.first().is_some_and(|a| {
+            a.kind.as_str() == "boolean" && a.text.trim().eq_ignore_ascii_case(want)
+        })
+    };
     match method_lc {
         // `FindSet([ForUpdate [, UpdateKey]])`: no argument is `false`.
-        "findset" => arg(0).is_some_and(|a| a != "false"),
+        "findset" => !args.is_empty() && !literal("false"),
         // `ReadIsolation([Level])`: no argument only reads the level.
-        "readisolation" => arg(0).is_some_and(|a| {
-            !matches!(
-                a.strip_prefix("isolationlevel::").unwrap_or(&a),
-                "readcommitted" | "readuncommitted"
-            )
+        "readisolation" => args.first().is_some_and(|a| {
+            let unquote = |s: &str| s.trim().trim_matches('"').to_ascii_lowercase();
+            !(a.kind.as_str() == "qualified_enum_value"
+                && a.qualifier.as_deref().map(unquote).as_deref() == Some("isolationlevel")
+                && matches!(
+                    a.member.as_deref().map(unquote).as_deref(),
+                    Some("readcommitted" | "readuncommitted")
+                ))
         }),
-        "consistent" => arg(0).is_none_or(|a| a != "true"),
+        "consistent" => !literal("true"),
         _ => false,
     }
 }
