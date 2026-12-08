@@ -2264,10 +2264,20 @@ fn script_fixtures(t: &std::path::Path) {
     );
     // The stock python 3.14 `activate`, unmodified but for its folder (review r6):
     // its PATH values give more than 16 orders, it calls its own `deactivate`, and
-    // its Windows branch runs `cygpath`, which no PATH finds here.
+    // its Windows branch runs `cygpath`, which no PATH finds here (the carded false
+    // refusal: a name exemption let `PATH="$(cat f):$PATH" cygpath` pass, sol r6).
     write(
         "venv2/bin/activate",
         &STOCK_ACTIVATE.replace("@VENV@", &format!("{td}/venv2")),
+        false,
+    );
+    // The same file with `cygpath` made `realpath` (installed): the 16-order fallback
+    // and the `deactivate` function rule are what make it pass (P140, P141).
+    write(
+        "venv3/bin/activate",
+        &STOCK_ACTIVATE
+            .replace("@VENV@", &format!("{td}/venv3"))
+            .replace("cygpath", "realpath"),
         false,
     );
     // Review r6: a file run twice; one that leaves a job behind; copy sources; an
@@ -2650,11 +2660,16 @@ fn cdo_slot_guard_reads_scripts() {
         // Review r5. A PATH the guard cannot read leaves a system tool to the
         // environment's PATH (Fable P1-1); a name only it could find stays unknown.
         ("source venv/bin/activate && python3 -c 'print(1)'", Nothing),
+        // The stock activate: a KNOWN FALSE REFUSAL, carded (its `cygpath`).
         (
             "source venv2/bin/activate && python3 -c 'print(1)'",
+            Unknown,
+        ),
+        (
+            "source venv3/bin/activate && python3 -c 'print(1)'",
             Nothing,
         ),
-        ("source venv2/bin/activate && pdrv", Build),
+        ("source venv3/bin/activate && pdrv", Build),
         ("export PATH=\"$(pwd)/bin:$PATH\"; git status", Nothing),
         ("PATH=\"$(npm bin):$PATH\" git status", Nothing),
         ("PATH=$X:$PATH; pdrv", Build), // a command-line unknown: refused as a build is

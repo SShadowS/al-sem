@@ -132,8 +132,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and about 28 / 82 are catches the design means (unreadable process code, scripts
   written then run). Six false-refusal classes found and fixed (before them H 234,
   T 187). A 110-line fixture of them, `tests/tooling/real_commands.jsonl`, asserts
-  each verdict per state. The stock python venv `activate` passes too (its
-  Windows-only `cygpath` is not made unknown).
+  each verdict per state. Still refused, and carded: the stock python venv
+  `activate`, whose Windows-only branch runs `cygpath`, a name no PATH finds. Exempting
+  that name was tried and reverted: `PATH="$(cat /tmp/bin-dir):$PATH" cygpath -u .`
+  with a building shim then passed a timing. `venv/bin/python` works without it.
 - **Holes the r5 rules opened, closed (review r6).** A write's place in the line
   counts only where the order is certain: never when the text holds an `&` or a loop
   word anywhere (`{ for ...; done; }`, `( ... ) &`), and never for a read through a

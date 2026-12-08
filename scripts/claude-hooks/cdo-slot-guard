@@ -2420,10 +2420,9 @@ def script_places(word, line, sc, depth, bare, optional):
             # `PATH="$(pwd)/bin:$PATH"`) leaves a name the environment's PATH finds
             # outside the roots (a system tool), or a function the text defines
             # (`deactivate`), to that tool or function; any other name is unknown. The
-            # hits it can read are read either way. ⟨r6⟩ `cygpath` is the stock venv
-            # activate's Windows-only call (Fable's one-line fix).
+            # hits it can read are read either way.
             if hits is None or any(unreadable(c) for c in sc.path_candidates() or []) \
-                    and not env_outside(q) and q not in sc.functions and q != "cygpath":
+                    and not env_outside(q) and q not in sc.functions:
                 out += unknown("path-expansion", f"{word} is found by a PATH the guard cannot read")
             here = hits or []
         elif os.path.isabs(q):
