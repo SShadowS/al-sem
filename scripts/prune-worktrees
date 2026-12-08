@@ -102,8 +102,9 @@ KNOWN_OUTPUT_DIRS = ("__pycache__/", ".pytest_cache/")  # at any depth
 # ⟨TLS-268⟩ `(?a)` would also narrow `\d`, so the id's digits are `[0-9]`, and a
 # digit of any script right after them makes the branch unclear (task_ids).
 TASK_BRANCH = re.compile(r"(?ai)^[^/]+/(tls|eng|grm|doc)((?:-[0-9]+)+)(?=-|$)")
-# No `(?a)` here on purpose: Unicode `\d` and case folding find MORE tokens,
-# and a token found makes the branch unclear, so it is kept.
+# No `(?a)` here on purpose: Unicode `\d` and case folding (the `(?<![a-z])`
+# lookbehind folds too) change which tokens are found, and a token found only
+# ever makes the branch unclear, so it is kept.
 TASK_TOKEN = re.compile(r"(?i)(?<![a-z])(tls|eng|grm|doc)[-_]?\d")
 FURTHER_ID = re.compile(r"-\d")  # Unicode `\d`: `tls-14-١٥` may name TLS-١٥ too
 # Read-only git calls never take an optional lock (a lane's `git add` must not race them).

@@ -175,9 +175,11 @@ fi
 # tracked working tree at that run (see `scripts/tree-stamp`); `git write-tree`
 # here is the tree this commit records. Any difference — partial staging, an
 # edit after the run, a newly added file — and the goldens run as before. The
-# fmt step above and the coverage check never skip.
+# fmt step above and the coverage check never skip. ⟨TLS-269⟩ `-s`: ci-steps
+# empties a stamp it cannot remove, and an empty stamp must never match a
+# `write-tree` that failed and printed nothing.
 stamp_file="$(git rev-parse --git-path gate-stamp)"
-if [ -f "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$(git write-tree)" ]; then
+if [ -s "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$(git write-tree)" ]; then
     echo "pre-commit: this exact tree passed 'scripts/ci-steps test' — goldens already verified"
     exit "$fmt_rc"
 fi
