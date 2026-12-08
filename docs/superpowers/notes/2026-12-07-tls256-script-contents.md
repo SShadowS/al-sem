@@ -194,13 +194,17 @@ calls included.
   `pushd DIR`, bare `cd` (HOME), `env -C DIR`/`--chdir`, python `os.chdir("x")`, node
   `process.chdir`, or a process call's literal `cwd=`/`cwd:` names anywhere in the
   text, before or after the script, joined to every folder already in the set, to a
-  fixed point (only folders that exist; more than 32 is unknown). Every script
+  fixed point (more than 32 is unknown). Every script
   (relative, absolute, a bare name by PATH from each folder, BASH_ENV/ENV) is read
   with every folder as its working folder. A relative script is read where it exists
   (a folder without it runs nothing there). Any folder change the guard cannot read
-  (`cd "$X"`, `cd -`, `popd`, CDPATH set, a `cd` in a sourced file, a non-literal
-  `chdir` or `cwd=`, a python `**opts` or node options variable that may carry `cwd`)
-  makes every relative script of that text unknown.
+  (`cd "$X"` with an X it cannot resolve, `cd "$(...)"`, `cd -`, `popd`, CDPATH set,
+  a non-literal `chdir` or `cwd=` (an f-string or `ROOT + "/x"` too: r4), a python
+  `**opts` or node options variable that may carry `cwd`) makes every relative script
+  of that text unknown. ⟨r4⟩ A `cd` whose folder holds variables is read through
+  their values (`X=d1; cd $X`; a bare `cd` and `cd ~/x` through HOME's). A `cd` into a
+  folder that exists from no folder of the set (`mkdir -p n && cd n`) is unknown too:
+  what is in it is not known.
 - **Variables.** A variable's values are every value any form in the text gives it,
   before or after its use: `D=v` (also after `export`, `declare`, `local`,
   `readonly`, `typeset`), `for D in a b`, `${D:=v}` and `${D=v}`, `local D`/`unset D`
@@ -225,6 +229,65 @@ calls included.
   after the first `--` is read as the command too (`scripts/x -j 4 -- cargo build` with
   no `values=-j`). Without `delimited` the command is its first word that is no option
   (sol r3: `peak_rss.py printf '%s\n' -- cargo build` prints; its `--` is data).
+
+**One chain of texts (review r4).** r3 read each text as a whole, but every r4 finding
+sat at the border between two texts: the line and a driver it runs, a wrapper's
+command, a sourced file, a PATH hit. So the texts now form one chain. A text a script
+runs has the text that runs it as its parent (`Scope.parent`), and the chain is walked
+both ways:
+- **Down** (a child sees everything its parents know): their variable values (as in
+  r3); their writes (`written_on_line` walks the chain, each write read with its own
+  text's folders: `cat > run.sh <<EOF ...; scripts/instr-count -- bash run.sh` and
+  `...; bash drv.sh` where drv.sh runs run.sh read the body); their PATH values; and
+  an unknown folder (`Scope.bad` walks the chain: after `cd "$DEST"`, a driver run by
+  absolute path starts in a folder the guard does not know, so its relative scripts
+  are unknown).
+- **Up**: a sourced file runs in the same shell, so its text is read INTO the
+  sourcing text (its `cd`s, values and writes join that text), at any depth. Sourced
+  files are read before any other script of the text, to a fixed point (a sourced
+  `cd` may move where another sourced file is found). This replaces r3's regex check
+  for a `cd` in a sourced file.
+- **PATH** (sol r4): each PATH the chain may give (the environment's, and each
+  assigned value with `$PATH` standing for each other candidate; other variables
+  through their values) is searched on its own, and the first hit of each is read.
+  More than 16 candidates, or one the guard cannot read, is unknown. PATH set inside
+  an `eval` or a sourced file counts.
+- **HOME** is an ordinary variable (sol r4): `~` is `$HOME`, and the line's own
+  `HOME=` joins the environment's value.
+- **Write targets** go through their variables' values as script words do (sol r4:
+  `out=/tmp/job.sh; ... > "$out"`). A value the guard cannot read still matches only by
+  a literal last part. A first draft made such a redirect target match every script:
+  it refused 3 of the 848 scratch files (`git ls-files > "$TRACKED"`,
+  `> "$here/probes/$name.out"`) and closed nothing, because a script named by a value
+  the guard cannot read is itself unknown already; what is left is a literal script
+  name that equals an unknown value, which no line can know in advance
+  (`T=$(mktemp)`).
+- **A command's own operands** are not writes of the scripts that command runs, through
+  any depth (each command carries a tag; a read knows the commands that started it:
+  `Ctx.origins`). So `scripts/instr-count -- bash run.sh` after a heredoc into run.sh
+  reads the body, and `python3 retry.py /tmp/drv` reads /tmp/drv instead of calling it
+  "written on this line". A redirect is never such an operand.
+- **Not writes** (Fable r4): `rm`, `unlink`, `rmdir`, `mkdir`, `touch` (an empty or
+  removed file runs nothing), `git add|rm|status|commit|...`, the source operands of
+  `mv`/`cp`/`git mv` (only the last operand is written, unless `-t`), and commands that
+  only read: `sed` without `-i`, `awk` without `-i` whose program neither redirects nor
+  calls `system`, `sort` without `-o`, `python3 -m py_compile`, `less`, `nl`, `jq`,
+  `md5sum` and the like.
+- **Code.** A name the code binds as a `def`/`lambda`/JS function parameter or a
+  `for`/`as` target has no literal value (Fable r4: `def sh(args)` beside `args = [...]`).
+  A process call whose program is the code's own arguments (`subprocess.run(sys.argv[1:])`,
+  directly or through one assignment) reads each tail of the arguments the invocation
+  passes as a command (`python3 retry.py /tmp/drv` reads /tmp/drv; with no arguments
+  it runs nothing). Where the arguments cannot be seen (code read from stdin) it is
+  unknown. The call also stays "opaque", so a guarded name in the code's strings
+  still makes it unknown (`["cargo"] + sys.argv[1:]`).
+- **Supervisor** (sol r4): on overrun the refusal is printed first; the kill is a
+  signal, the worker is not waited for, and the log line is written by a detached child
+  with no standard streams. A worker that answers but gives no exit status within a
+  second is refused too.
+- Smaller: `D+=x` makes D unknown (it was read as a command named `D+=x`); the file
+  memo is keyed by a serial number of the text that runs the file (never reused, unlike
+  `id()`) and by the file's arguments.
 
 **Refusal log.** One line per refusal in `$CDO_SLOT_DIR/guard-refusals.log` (default
 `/work/.al-sem/cdo-slot/guard-refusals.log`): UTC time, `state=timed|held|undecided`,
@@ -287,6 +350,24 @@ under `/work/.al-sem`):
     (where the text sets it) removed them; a variable nothing sets stays unknown.
   - Fable's 435 KiB big.py (5,500 strings): r2 14-27 s in-process (on a loaded
     host), r3 0.12-0.36 s; the whole hook under a timing 1.1 s.
+- **Measured, review r4** (server1, 2026-12-08; the r3 head 8b3bfcbc0 against this
+  one, both in-process and both given this worktree's repository; script
+  `/tmp/claude-1000/s/675964388041/scratchpad/r5/census5.py`):
+  - The 848 scratch files: 0 newly refused, 0 no longer refused, in both states; no
+    class moved. No exception. The whole set 21.3 s against r3's 25.3 s; the slowest
+    file 3.9 s (`land-grammar/validate-grammar.sh`; r3 1.3 s), under the 10 s
+    deadline. The first r4 draft took 17-23 s on it: every script read re-resolved
+    every write of the chain; the writes are now resolved once per text
+    (`write_index`).
+  - 64 ordinary command lines (r3's 53, plus 11 new: write a scratch script, run
+    it, then `rm`, `mv` or `git add` it; `sed -n`, `awk`, `py_compile` before a run;
+    `export PATH="$HOME/.cargo/bin:$PATH"; git status`; `mkdir -p x && cd x && ls`;
+    `source scripts/awake-clock; git log`): 0 newly refused; 3 no longer refused
+    (the run-then-`rm`/`mv` lines, which r3 refused as "written on this line").
+  - A harness note: run outside a worktree, the r3 copy read every repo script of
+    a lane's worktree as text and took minutes on one file (`e159-chain2.sh`); the
+    census gives both copies this worktree's repository so both judge repo scripts
+    by their headers, as the installed hook does.
 
 **Read as built, stated:** cargo, aldump and alsem are judged by name and never read
 (so `target/cdo/aldump` missing in a worktree is not `unknown`). make/gmake, just and

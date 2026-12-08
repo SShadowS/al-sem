@@ -56,6 +56,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of 53 ordinary command lines, 2 more (both `cd <worktree> && scripts/x` from a
   worktree on master, again until this lands). A 435 KiB file with 5,500 strings
   reads in 0.12-0.36 s (r2: 14-27 s).
+- **What one text knew did not reach the texts it runs.** A heredoc rewrite of
+  `run.sh` was not seen by `scripts/instr-count -- bash run.sh` or by a driver that
+  runs `run.sh`; after `cd "$DEST"` a driver run by absolute path read its relative
+  scripts from the start folder; a sourced file's `D=` and `cd` were lost. Now the
+  texts form one chain: a script's text is a child of the text that runs it, and
+  values, writes, PATHs and an unknown folder flow down to it; a sourced file is read
+  into the text that sources it, before its other scripts. PATH: each value the chain
+  gives PATH is searched on its own and the first hit of each is read (two
+  `PATH=x:$PATH` lines merged into one order found the wrong copy). HOME is an
+  ordinary variable (`HOME=/x; bash "$HOME/run.sh"` read only the hook's own HOME). A
+  `cd` or write target with a variable is read through its values; a `cd` into a
+  folder that does not exist yet is unknown. In code, a function's parameter or a
+  `for`/`as` target has no literal value, a folder made with an f-string or `+` is
+  unknown, and `subprocess.run(sys.argv[1:])` reads the arguments the invocation
+  passes (`python3 retry.py /tmp/drv` reads /tmp/drv). `D+=x` makes D unknown.
+- **Running a script and then removing it was refused.** `python3 p.py; rm p.py`,
+  `bash run.sh; mv run.sh old.sh`, `... && git add run.sh`, `sed -n 1,5p run.sh;
+  bash run.sh` read as "written on this line". `rm`, `unlink`, `rmdir`, `mkdir`,
+  `touch`, `git add|rm|status|commit|...`, the source operands of `mv`/`cp`, `sed`
+  without `-i`, `awk` without `-i` or a redirect, `sort` without `-o` and `python3 -m
+  py_compile` now write nothing a run could read, and a command's own operands are
+  not writes of the scripts that command runs. Measured cost (the r3 guard against
+  this one): of the 848 scratch scripts, none newly refused or freed; of 64 ordinary
+  command lines (11 of them new "run, then remove" and read-only lines), none newly
+  refused and 3 no longer refused. The slowest scratch script reads in 3.9 s.
 - **A wrapper's `--` read the wrapped command's data as a command.** Only a header
   that declares `delimited` (its command follows `--`: `scripts/instr-count`) reads
   past `--`; `peak_rss.py printf '%s\n' -- cargo build` prints. The header check
@@ -72,7 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   input it cannot read, probes the slot and allows only when it is free or the
   session's own untimed hold. The decision runs in a forked worker: a worker killed
   by a signal (the OOM killer) or ending with no verdict refuses, and one with no
-  verdict after 18 s (stopped, stuck) is killed and the command refused; a pipe or
+  verdict after 18 s (stopped, stuck) is refused at once and then killed (the kill,
+  the wait and the log line can no longer delay the refusal); a pipe or
   fork error refuses with its reason. A cargo build that
   names CDO is both a build and a CDO run, so `cdo-slot run --` no longer queues it
   beside another session's timing.
