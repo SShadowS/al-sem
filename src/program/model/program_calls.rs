@@ -1845,13 +1845,29 @@ fn convert<'a>(
         .filter(|t| t.is_temporary)
         .map(|t| t.id.as_str())
         .collect();
-    // ENG-464 (sol review17): what binds a `ReadIsolation` argument to the platform
-    // `IsolationLevel` type: the routine's scope and the model's tables, and whether an enum
-    // object of that name exists (then a bare `IsolationLevel::M` may name it).
+    // ENG-464 (sol reviews 17-18): what binds a `ReadIsolation` argument to the platform
+    // `IsolationLevel` type: the routine's scope and the model's tables. On top, once per
+    // model: whether ANY declaration of that name exists (an object of any kind, a field, a
+    // protected var, a parameter, local or global of any routine). Then no level counts as
+    // platform-bound, whatever scope the binding misses (ENG-493: a base's protected var).
     let tables_by_id = crate::program::model::workspace::table_by_id_preferring_real(&ws.tables);
-    let isolation_enum_object = ws.objects.iter().any(|o| {
-        o.object_type.eq_fold_identifier("enum") && o.name.eq_fold_identifier("IsolationLevel")
-    });
+    let isolation_name_declared = {
+        let named = |n: &str| n.eq_fold_identifier("IsolationLevel");
+        ws.objects.iter().any(|o| named(&o.name))
+            || ws
+                .tables
+                .iter()
+                .any(|t| t.fields.iter().any(|f| named(&f.name)))
+            || ws
+                .routines
+                .iter()
+                .any(|r| r.variables.iter().any(|v| named(&v.name)))
+            || graph.objects.iter().any(|o| {
+                named(&o.name)
+                    || o.fields.iter().any(|f| named(&f.name_lc))
+                    || o.protected_vars.iter().any(|(n, _)| named(n))
+            })
+    };
     // Call sites in routine order, then the implicit-trigger edges in
     // routine/op order (the legacy resolver's order), then the dataset
     // operations' trigger and table-event edges (B6).
@@ -1966,7 +1982,7 @@ fn convert<'a>(
                     &tables_by_id,
                     a,
                     "isolationlevel",
-                    isolation_enum_object,
+                    isolation_name_declared,
                 )
                 .map(|m| m.to_string())
             };

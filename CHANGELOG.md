@@ -435,7 +435,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engine's label binding (`literal_values::platform_option_member`, over `resolve_label`)
   gives the platform `IsolationLevel` type (sol review16: a variable named `ReadCommitted`
   holding `UpdLock`; review17: a local Option or an implicit-`Rec` Option field named
-  `IsolationLevel`, or an enum object of that name in the model, are no safe level). On a
+  `IsolationLevel`, or an enum object of that name in the model, are no safe level). On top,
+  the model is checked once for any declaration named `IsolationLevel` (an object of any kind,
+  a field, a protected var, a parameter, local or global); with one, no level is safe, so no
+  name in the program can shadow the platform type, whatever scope the binding misses (sol
+  review18: a base table's `protected var` read from a table extension, which the model's
+  label scope does not hold: ENG-493). No `IsolationLevel` declaration exists in CDO's or DO's
+  sources or their dependencies' (grep, 2026-12-08), so this moves nothing there. On a
   call's result and on a variable alike, when the call is a call site. `GetRow().LockTable()` is a modelled lock (a record operation minted on the
   call's result): d50 named it, and the trap search now reads it as well (it read only `lock`
   operation sites, which a call's result has none of). The direct forms that are no call site

@@ -987,15 +987,6 @@ codeunit 70980 "E464 Dep"
         R.ReadIsolation(ReadCommitted);
     end;
 
-    // sol review17: a local Option spelled like the platform type (member 4 = UpdLock).
-    procedure UpdLockByOption()
-    var
-        R: Record "E464 DepLog";
-        "IsolationLevel": Option A,B,C,D,ReadCommitted;
-    begin
-        R.ReadIsolation("IsolationLevel"::ReadCommitted);
-    end;
-
     procedure CommittedIsolation()
     var
         R: Record "E464 DepLog";
@@ -1119,12 +1110,43 @@ table 70984 "E464 DepLog"
         key(PK; Id) { }
     }
 }
+"#;
 
-// sol review17: an Option field of the implicit Rec spelled like the platform type. `Rec.` is
-// written out: a bare `ReadIsolation(..)` here is unknown code before the level is read, so
-// the row would be red with the field renamed too (checked: with `Rec.` and no such field the
-// routine is clean).
-table 70986 "E464 DepLevels"
+/// ENG-464 (sol reviews 17-18): dependency code that spells the platform level through a
+/// declaration of its own named `IsolationLevel`. Each spoof is its own workspace
+/// ([`e464_spoof_workspace`]): any such declaration in the model unbinds every level, so the
+/// plain workspace holds none (its `ViaDepCommitted` stays clean).
+/// A local Option (member 4 = UpdLock).
+const E464_SPOOF_LOCAL: (&str, &str) = (
+    r#"codeunit 70987 "E464 DepSpoof"
+{
+    procedure UpdLockByOption()
+    var
+        R: Record "E464 DepLog";
+        "IsolationLevel": Option A,B,C,D,ReadCommitted;
+    begin
+        R.ReadIsolation("IsolationLevel"::ReadCommitted);
+    end;
+}
+"#,
+    r#"codeunit 50990 "E464 Spoof Callers"
+{
+    procedure ViaDepUpdLockByOption()
+    var
+        D: Codeunit "E464 DepSpoof";
+    begin
+        D.UpdLockByOption();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+"#,
+);
+
+/// An Option field of the implicit Rec. `Rec.` is written out: a bare `ReadIsolation(..)` in
+/// table code is unknown code before the level is read (ENG-492), which would make the row red
+/// with the field renamed too (checked: with `Rec.` and no such field the routine is clean).
+const E464_SPOOF_FIELD: (&str, &str) = (
+    r#"table 70986 "E464 DepLevels"
 {
     fields
     {
@@ -1141,7 +1163,60 @@ table 70986 "E464 DepLevels"
         Rec.ReadIsolation(IsolationLevel::ReadCommitted);
     end;
 }
-"#;
+"#,
+    r#"codeunit 50990 "E464 Spoof Callers"
+{
+    procedure ViaDepLevelByField()
+    var
+        L: Record "E464 DepLevels";
+    begin
+        L.LevelByField();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+"#,
+);
+
+/// sol review18: a base table's `protected var`, read from a table extension. The model's
+/// label scope does not hold a base object's protected vars (ENG-493).
+const E464_SPOOF_PROTECTED: (&str, &str) = (
+    r#"table 70988 "E464 DepBase"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
+
+    protected var
+        "IsolationLevel": Option A,B,C,D,ReadCommitted;
+}
+
+tableextension 70989 "E464 DepBaseExt" extends "E464 DepBase"
+{
+    procedure ProtectedLevel()
+    var
+        R: Record "E464 DepLog";
+    begin
+        R.ReadIsolation("IsolationLevel"::ReadCommitted);
+    end;
+}
+"#,
+    r#"codeunit 50990 "E464 Spoof Callers"
+{
+    procedure ViaDepProtectedLevel()
+    var
+        B: Record "E464 DepBase";
+    begin
+        B.ProtectedLevel();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+"#,
+);
 
 const E464_WS: &str = r#"codeunit 50980 "E464 Worker"
 {
@@ -1408,22 +1483,6 @@ codeunit 50981 "E464 Ops"
         if Codeunit.Run(Codeunit::"E464 Worker") then;
     end;
 
-    procedure ViaDepUpdLockByOption()
-    var
-        D: Codeunit "E464 Dep";
-    begin
-        D.UpdLockByOption();
-        if Codeunit.Run(Codeunit::"E464 Worker") then;
-    end;
-
-    procedure ViaDepLevelByField()
-    var
-        L: Record "E464 DepLevels";
-    begin
-        L.LevelByField();
-        if Codeunit.Run(Codeunit::"E464 Worker") then;
-    end;
-
     procedure ViaDepCommitted()
     var
         D: Codeunit "E464 Dep";
@@ -1594,6 +1653,18 @@ table 50982 "E464 T"
 /// ENG-464: a workspace with `E464_WS`, `E464_DEP` as a source dependency, and the
 /// symbol-only app `E464 Sym` both depend on (its routine `Listed` is a row with no body).
 fn e464_workspace() -> tempfile::TempDir {
+    e464_workspace_with(("", ""), "", "", "")
+}
+
+/// The ENG-464 workspace plus one spoof ([`E464_SPOOF_LOCAL`] and the others): its dependency
+/// source, its workspace callers, and its symbols (`codeunits`, `tables`: JSON objects, each
+/// with a leading comma, after the plain ones; `table_exts`: the `TableExtensions` entries).
+fn e464_workspace_with(
+    (dep_extra, ws_extra): (&str, &str),
+    codeunits: &str,
+    tables: &str,
+    table_exts: &str,
+) -> tempfile::TempDir {
     let guid = "46400000-0000-4000-8000-000000000001";
     let sym = "46400000-0000-4000-8000-000000000002";
     let t = tempfile::tempdir().unwrap();
@@ -1615,8 +1686,11 @@ fn e464_workspace() -> tempfile::TempDir {
     )
     .unwrap();
     std::fs::write(t.path().join("src/a.al"), E464_WS).unwrap();
+    if !ws_extra.is_empty() {
+        std::fs::write(t.path().join("src/spoof.al"), ws_extra).unwrap();
+    }
     let symbols = format!(
-        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}},{{"Name":"CopyRowFields","Parameters":[]}},{{"Name":"PureWork","Parameters":[]}},{{"Name":"TranslateCaption","Parameters":[],"ReturnTypeDefinition":{{"Name":"Text"}}}},{{"Name":"AskFirst","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"SendRequest","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"TakeLocks","Parameters":[]}},{{"Name":"TakeLocksVar","Parameters":[{{"Name":"ForUpdate","TypeDefinition":{{"Name":"Boolean"}}}}]}},{{"Name":"ResultLockTable","Parameters":[]}},{{"Name":"ResultReads","Parameters":[]}},{{"Name":"DirectFindSetTrue","Parameters":[]}},{{"Name":"UpdLockIsolation","Parameters":[]}},{{"Name":"UpdLockByName","Parameters":[]}},{{"Name":"UpdLockByOption","Parameters":[]}},{{"Name":"CommittedIsolation","Parameters":[]}},{{"Name":"NotConsistent","Parameters":[]}}]}}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}},{{"Id":70986,"Name":"E464 DepLevels","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"IsolationLevel","TypeDefinition":{{"Name":"Option"}}}}],"Methods":[{{"Name":"LevelByField","Parameters":[]}}]}}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70980,"Name":"E464 Dep","Methods":[{{"Name":"Builtins","Parameters":[]}},{{"Name":"D1","Parameters":[]}},{{"Name":"RunsChecked","Parameters":[]}},{{"Name":"CallsSymbolOnly","Parameters":[]}},{{"Name":"F","Parameters":[]}},{{"Name":"SaveStore","Parameters":[]}},{{"Name":"ImportPic","Parameters":[]}},{{"Name":"ReadRows","Parameters":[]}},{{"Name":"LockTableRows","Parameters":[]}},{{"Name":"MediaSetInsert","Parameters":[]}},{{"Name":"MediaSetRemove","Parameters":[]}},{{"Name":"CopyRowFields","Parameters":[]}},{{"Name":"PureWork","Parameters":[]}},{{"Name":"TranslateCaption","Parameters":[],"ReturnTypeDefinition":{{"Name":"Text"}}}},{{"Name":"AskFirst","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"SendRequest","Parameters":[],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"TakeLocks","Parameters":[]}},{{"Name":"TakeLocksVar","Parameters":[{{"Name":"ForUpdate","TypeDefinition":{{"Name":"Boolean"}}}}]}},{{"Name":"ResultLockTable","Parameters":[]}},{{"Name":"ResultReads","Parameters":[]}},{{"Name":"DirectFindSetTrue","Parameters":[]}},{{"Name":"UpdLockIsolation","Parameters":[]}},{{"Name":"UpdLockByName","Parameters":[]}},{{"Name":"CommittedIsolation","Parameters":[]}},{{"Name":"NotConsistent","Parameters":[]}}]}}{codeunits}],"TableExtensions":[{table_exts}],"Tables":[{{"Id":70985,"Name":"E464 DepPics","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}},{{"Id":2,"Name":"Pic","TypeDefinition":{{"Name":"Media"}}}},{{"Id":3,"Name":"Pics","TypeDefinition":{{"Name":"MediaSet"}}}}]}},{{"Id":70983,"Name":"E464 DepT","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"Get","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}],"ReturnTypeDefinition":{{"Name":"Boolean"}}}},{{"Name":"LoadGet","Parameters":[{{"Name":"X","TypeDefinition":{{"Name":"RecordRef"}}}}]}}]}},{{"Id":70984,"Name":"E464 DepLog","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}{tables}],"AppId":"{guid}","Name":"E464 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &t.path().join(".alpackages/t_E464 Dep_1.0.0.0.app"),
@@ -1624,7 +1698,7 @@ fn e464_workspace() -> tempfile::TempDir {
         "E464 Dep",
         "1.0.0.0",
         &symbols,
-        &[("src/Dep.al", E464_DEP)],
+        &[("src/Dep.al", E464_DEP), ("src/Spoof.al", dep_extra)],
         &format!(
             r#"<Dependencies><Dependency Id="{sym}" Name="E464 Sym" Publisher="t" MinVersion="1.0.0.0" /></Dependencies>"#
         ),
@@ -1664,9 +1738,14 @@ fn e464_d50(t: &tempfile::TempDir) -> Vec<(String, String)> {
 /// Whether `prove throws-error` on `E464 Ops::<routine>` says a checked run there may meet a
 /// pending write (the snapshot trap search, `LiteralReach`).
 fn e464_run_may_meet_a_write(t: &tempfile::TempDir, routine: &str) -> bool {
+    e464_run_may_meet_a_write_in(t, "E464 Ops", routine)
+}
+
+/// [`e464_run_may_meet_a_write`] for a routine of codeunit `object`.
+fn e464_run_may_meet_a_write_in(t: &tempfile::TempDir, object: &str, routine: &str) -> bool {
     let p = run_json(
         t.path(),
-        &["prove", &format!("E464 Ops::{routine}"), "throws-error"],
+        &["prove", &format!("{object}::{routine}"), "throws-error"],
     );
     let r = &p["payload"]["result"];
     assert!(r["answer"].is_string(), "{routine}: {p}");
@@ -1943,11 +2022,8 @@ fn a_workspace_wrapper_over_a_dropped_edge_keeps_its_pending_write() {
 /// no finding; drop the trap search's `LockTable` record-operation seeds ->
 /// `ViaDepResultLockTable`'s trap row fails; read the level from the argument's text (any
 /// shape whose text is `ReadCommitted`) -> `ViaDepUpdLockByName` has no finding.
-/// sol review17: the level is safe only when the engine binds the argument to the platform
-/// `IsolationLevel` type (`literal_values::platform_option_member`): a local Option named
-/// `"IsolationLevel"` (`ViaDepUpdLockByOption`) and an implicit-`Rec` Option field of that
-/// name in table code (`ViaDepLevelByField`) are unknown code. Break: judge the level by its
-/// spelling (qualifier `IsolationLevel`, member `ReadCommitted`) -> both have no finding.
+/// The `IsolationLevel` spoofs (sol reviews 17-18) are rows of
+/// [`a_declaration_named_isolation_level_anywhere_unbinds_the_platform_level`].
 #[test]
 fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() {
     let t = e464_workspace();
@@ -1956,11 +2032,6 @@ fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() 
     assert_unknown_behind(&fs, "ViaDepTakeLocksVar", "TakeLocksVar");
     assert_unknown_behind(&fs, "ViaDepUpdLock", "UpdLockIsolation");
     assert_unknown_behind(&fs, "ViaDepUpdLockByName", "UpdLockByName");
-    // LevelByField before ByOption: the spelling break's first red is the field spoof
-    // (the ByOption red was recorded with the order reversed).
-    let d = cause(&fs, "ViaDepLevelByField").unwrap_or_else(|| panic!("{fs:?}"));
-    assert!(d.contains("unknown code behind L.LevelByField"), "{d}");
-    assert_unknown_behind(&fs, "ViaDepUpdLockByOption", "UpdLockByOption");
     assert_unknown_behind(&fs, "ViaDepNotConsistent", "NotConsistent");
     let d = cause(&fs, "ViaDepResultLockTable").unwrap_or_else(|| panic!("{fs:?}"));
     assert!(d.contains("(a LockTable)"), "{d}");
@@ -1969,8 +2040,6 @@ fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() 
         "ViaDepTakeLocksVar",
         "ViaDepUpdLock",
         "ViaDepUpdLockByName",
-        "ViaDepUpdLockByOption",
-        "ViaDepLevelByField",
         "ViaDepNotConsistent",
         "ViaDepResultLockTable",
     ] {
@@ -1990,12 +2059,54 @@ fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() 
     }
 }
 
-/// ENG-464 (sol review17): with an enum object named `IsolationLevel` in the model, a bare
-/// `IsolationLevel::ReadCommitted` may name that enum's value, so it binds no platform level:
-/// `ViaDepCommitted` (clean in the plain workspace) becomes unknown code. Break: ignore the
-/// enum object (`isolation_enum_object` false) -> `ViaDepCommitted` stays clean.
+/// ENG-464 (sol reviews 17-18): a `ReadIsolation` level counts as the platform's only when the
+/// engine binds it to the platform `IsolationLevel` type AND the model declares nothing named
+/// `IsolationLevel` anywhere (an object of any kind, a field, a protected var, a parameter,
+/// local or global): no name in the program can shadow it. Rows, one workspace each:
+/// - a local Option `"IsolationLevel"` (`ViaDepUpdLockByOption`) and an implicit-`Rec` Option
+///   field (`ViaDepLevelByField`): unknown code by the binding alone;
+/// - a base table's `protected var`, read from a table extension (`ViaDepProtectedLevel`, sol
+///   review18): the model's label scope misses it (ENG-493), the model-wide refusal catches it;
+/// - an enum object named `IsolationLevel` in the workspace: a bare
+///   `IsolationLevel::ReadCommitted` may name its value.
+///
+/// In each, `ViaDepCommitted` (clean in the plain workspace) is unknown code too.
+/// Breaks: judge the level by its spelling -> `ViaDepUpdLockByOption` and `ViaDepLevelByField`
+/// have no finding; drop the model-wide refusal (`isolation_name_declared` false) ->
+/// `ViaDepProtectedLevel` and the enum row's `ViaDepCommitted` have no finding.
 #[test]
-fn an_enum_object_named_isolation_level_unbinds_the_platform_level() {
+fn a_declaration_named_isolation_level_anywhere_unbinds_the_platform_level() {
+    let base = r#",{"Id":70988,"Name":"E464 DepBase","Fields":[{"Id":1,"Name":"Id","TypeDefinition":{"Name":"Integer"}}],"Variables":[{"Name":"IsolationLevel","TypeDefinition":{"Name":"Option"},"Protected":true}]}"#;
+    let ext = r#"{"Id":70989,"Name":"E464 DepBaseExt","TargetObject":"E464 DepBase","Methods":[{"Name":"ProtectedLevel","Parameters":[]}]}"#;
+    let levels = r#",{"Id":70986,"Name":"E464 DepLevels","Fields":[{"Id":1,"Name":"Id","TypeDefinition":{"Name":"Integer"}},{"Id":2,"Name":"IsolationLevel","TypeDefinition":{"Name":"Option"}}],"Methods":[{"Name":"LevelByField","Parameters":[]}]}"#;
+    let spoof_cu = r#",{"Id":70987,"Name":"E464 DepSpoof","Methods":[{"Name":"UpdLockByOption","Parameters":[]}]}"#;
+    let rows: [(&str, tempfile::TempDir, &str); 3] = [
+        (
+            "ViaDepProtectedLevel",
+            e464_workspace_with(E464_SPOOF_PROTECTED, "", base, ext),
+            "unknown code behind B.ProtectedLevel",
+        ),
+        (
+            "ViaDepUpdLockByOption",
+            e464_workspace_with(E464_SPOOF_LOCAL, spoof_cu, "", ""),
+            "unknown code behind D.UpdLockByOption",
+        ),
+        (
+            "ViaDepLevelByField",
+            e464_workspace_with(E464_SPOOF_FIELD, "", levels, ""),
+            "unknown code behind L.LevelByField",
+        ),
+    ];
+    for (caller, t, want) in &rows {
+        let fs = e464_d50(t);
+        let d = cause(&fs, caller).unwrap_or_else(|| panic!("{caller}: {fs:?}"));
+        assert!(d.contains(want), "{caller}: {d}");
+        assert!(
+            e464_run_may_meet_a_write_in(t, "E464 Spoof Callers", caller),
+            "{caller}: the trap search"
+        );
+        assert_unknown_behind(&fs, "ViaDepCommitted", "CommittedIsolation");
+    }
     let t = e464_workspace();
     std::fs::write(
         t.path().join("src/iso.al"),
