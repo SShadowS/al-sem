@@ -605,12 +605,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `events chains` now reaches `cycleDetected: true` from real AL (two such events subscribed to each other), and
   d7 reports it. The events manifest's `cycleNote` and the gate's cycle-oracle doc said that was impossible; both
   are corrected.
-- **Release note:** DETECTOR MOVES TBD (cdo-before-after on CDO).
+- **Release note:** on code with such a procedure, d2, d7, d12, d54 and d55 can now report on its event (as on the
+  fixture), `events fanout`/`chains` list it as an event with its subscribers, and `events chains` can report a
+  cycle. No finding moves on the pinned CDO workspace (`cdo-before-after` 45f8ab048 -> ENG-494: `--scope primary`
+  2138 -> 2138, `--scope all` 31216 -> 31216, no fingerprint added or removed, call graph unchanged): neither CDO
+  nor DO holds a procedure that is both an event and a subscriber, in source or in its packages' symbols.
 - Tests, each with a discrimination proof (break, watch it fail, revert, watch it pass):
   - new fixture `tests/r0-corpus/ws-event-dual-role` (both attribute orders, the real cycle, a relayed `var
     Boolean` guard, a relay raised in a loop and in a TryFunction), with its events, r2c, l2 and r4f
     whole-corpus goldens (only lines for the new fixture; no existing golden moved), and its entry in
-    `tests/ids-parent-baseline/record.json` (re-minted to add it; every other entry byte-identical);
+    `tests/ids-parent-baseline/record.json` and the policy facts oracle (each re-minted to add it; every other
+    entry identical), and the r0-corpus count in `capability_cone::FIXTURE_ROOTS` (223 -> 224);
   - `cli_c_events_differential::dual_role_events_and_real_cycle` pins the events, their subscriber counts and the
     2 cycles (break: `declares_event` cut back to kind gives `[("OnA", 2)]`, the pre-ENG-494 graph);
   - `cli_eng494_dual_event_detectors::dual_role_event_findings` pins d2, d7, d12, d54, d55 and d59 on the
