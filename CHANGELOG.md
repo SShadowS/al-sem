@@ -787,10 +787,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     that sets it and does not import. Real by d43's contract; new fingerprints, none removed.
   - d44, release note: +1 at `--scope all` only (writer and pairing are dependency-side for
     `--scope primary`), on `OnBeforePostSalesDoc`. Base App's
-    `Sales Alloc. Acc. Mgt.`.`HandlePostDocument` imports media, and CDO's `CDO
-    Subscribers`.`OnBeforeSalesPost` reaches a Tenant Media read. CDO's own read of it
-    (`CDO Table Field Array Mgt.`.`GetBlobOrMedia`) is a keyed `Get` plus `CalcFields`, which
-    d44 cannot yet tell from a scan (ENG-496). The two write/write findings the Media import
+    `Sales Alloc. Acc. Mgt.`.`HandlePostDocument` reaches a Media import (deep in
+    `SalesLine.Insert(true)`'s cone), and CDO's `CDO Subscribers`.`OnBeforeSalesPost` reaches a
+    Tenant Media read: a keyed `Get` plus `CalcFields` in `CDO Table Field Array
+    Mgt.`.`GetBlobOrMedia`. It is not provable either way: the `Get` may read exactly the row the
+    import wrote if the id reaches the reader, and the engine does not track where an imported
+    Media id goes (ENG-496 measured this and closed; the tracking is ENG-500). The two
+    write/write findings the Media import
     first added, on the subscribers of `OnRegisterManualSetup` (6) and
     `OnRegisterAssistedSetup` (4) that all import media, are gone by the fresh-key skip.
 
