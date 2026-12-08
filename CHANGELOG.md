@@ -578,6 +578,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and ENG-502 (uncertainty kinds that pass to callers do not yet travel along
   calls inside the dependency; only the flag does).
 
+### Fixed (ENG-494: a procedure that is both an event subscriber and an event keeps its event)
+
+- **A procedure with both `[EventSubscriber(...)]` and `[IntegrationEvent]`/`[BusinessEvent]`/`[InternalEvent]`
+  was only a subscriber.** Its event, the event's subscribers and every chain through it were missing from
+  `events fanout`/`chains`, and d2/d54/d55 did not see a call of it as raising an event. alc 18.0.41 compiles such
+  a procedure (with no body: AL0286) and writes both attributes into `SymbolReference.json`. BC 28.4 raises its
+  event when it is called directly, and when it runs as a subscriber, with the outer event's arguments, in either
+  attribute order (measured: `tests/bc-probes/eng494-subscriber-event`).
+- `ModelRoutine::declares_event()` says whether a routine declares an event: kind `event-publisher`, or an
+  `event-subscriber` that also carries an event attribute. The routine keeps the subscriber kind, so no routine id
+  moves. The event inventory (`program::model::events`: `events fanout`/`chains` and every reader of the event
+  graph, such as d7, d12, d43, d44, d45) and d2, d54 and d55 read it.
+- Kept on `kind`, on purpose: d19 (such a routine is skipped either way: its signature is fixed by the event it
+  subscribes to, and an event has no body); d59 (that signature is not its own to make non-var, and the event it
+  subscribes to carries the finding when it is a workspace event; a relayed DEPENDENCY event's guard is reported by
+  nobody: ENG-498); `event_param_temp` (its proof needs a `local` event raised only from its own object, and the
+  platform raises this one each time the outer event is raised). d3, d61, `literal_reach`, `raise_sites` and the
+  impact keys also stay on `kind` for now, and are wrong for a direct call of such an event (a subscriber can
+  change the caller's `var` argument, measured): card ENG-498.
+- A symbol-only dependency's routine with `[IntegrationEvent] [EventSubscriber]` in that order lost its event: the
+  symbol reader keeps the last attribute as the kind. `abi_ingest` now gives it its publisher kind (its routine key
+  is unchanged), so a workspace subscriber to it binds instead of being orphaned. Its own subscription is still
+  not read from symbols (no symbol-only routine's is), so the dependency's outer event does not reach that
+  subscriber through it: ENG-498.
+- `events chains` now reaches `cycleDetected: true` from real AL (two such events subscribed to each other), and
+  d7 reports it. The events manifest's `cycleNote` and the gate's cycle-oracle doc said that was impossible; both
+  are corrected.
+- **Release note:** DETECTOR MOVES TBD (cdo-before-after on CDO).
+- Tests, each with a discrimination proof (break, watch it fail, revert, watch it pass):
+  - new fixture `tests/r0-corpus/ws-event-dual-role` (both attribute orders, the real cycle, a relayed `var
+    Boolean` guard, a relay raised in a loop and in a TryFunction), with its events, r2c, l2 and r4f
+    whole-corpus goldens (only lines for the new fixture; no existing golden moved), and its entry in
+    `tests/ids-parent-baseline/record.json` (re-minted to add it; every other entry byte-identical);
+  - `cli_c_events_differential::dual_role_events_and_real_cycle` pins the events, their subscriber counts and the
+    2 cycles (break: `declares_event` cut back to kind gives `[("OnA", 2)]`, the pre-ENG-494 graph);
+  - `cli_eng494_dual_event_detectors::dual_role_event_findings` pins d2, d7, d12, d54, d55 and d59 on the
+    fixture (breaks: d2/d54/d55 back on kind remove their rows; d59 on `declares_event` adds `OnGateRelay`);
+  - `cli_c_events_differential::symbol_only_dependency_event_that_is_also_a_subscriber` (break: no publisher kind
+    for a subscriber in `abi_ingest` leaves OnB2 with 0 subscribers, coverage partial);
+  - `detector_context::tests_11b::event_param_temp_refuses_an_event_that_is_also_a_subscriber` (break:
+    `declares_event` there proves `Handle`'s parameter temporary).
+
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
 - `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own

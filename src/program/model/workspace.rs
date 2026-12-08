@@ -1211,6 +1211,24 @@ pub fn marked_routine_ids(routines: &[ModelRoutine]) -> std::collections::HashSe
 }
 
 impl ModelRoutine {
+    /// ENG-494: the routine declares an event: kind `event-publisher`, or an `event-subscriber` that also carries
+    /// `[IntegrationEvent]`/`[BusinessEvent]`/`[InternalEvent]`. Such a routine keeps the subscriber kind (its id
+    /// carries it) and is still an event: BC 28 raises its subscribers when it runs as one
+    /// (`tests/bc-probes/eng494-subscriber-event`). Read this, not `kind == "event-publisher"`, to ask "is this an event".
+    /// Some readers keep `kind` on purpose (d19, d59, `event_param_temp`: each says why) or until ENG-498 decides
+    /// them (d3, d61, `literal_reach`, `raise_sites`, the impact keys).
+    #[must_use]
+    pub fn declares_event(&self) -> bool {
+        self.kind == "event-publisher"
+            || (self.kind == "event-subscriber"
+                && self.attributes_parsed.iter().any(|a| {
+                    matches!(
+                        a.name.fold_identifier().as_str(),
+                        "integrationevent" | "businessevent" | "internalevent"
+                    )
+                }))
+    }
+
     /// ENG-266: a call in this row names a platform call the resolver could not bind
     /// (`PFeatures::binding_undecided`). Readers that hold an id use [`Model::marked`].
     #[must_use]

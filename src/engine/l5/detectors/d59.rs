@@ -58,6 +58,8 @@ pub fn detect_d59(
     let mut skipped_non_guard_name = 0u64;
 
     for routine in &ws.routines {
+        // `kind`, not `declares_event()` (ENG-494): an event that is also a subscriber takes its signature from
+        // the event it subscribes to, so it cannot make the guard non-var; that event carries the finding.
         if routine.kind != "event-publisher" {
             continue;
         }

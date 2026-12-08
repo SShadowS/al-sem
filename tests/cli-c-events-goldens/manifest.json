@@ -6,7 +6,7 @@
   "scopeVariantFixture": "ws-event-fanout",
   "depthTruncationFixture": "ws-event-d45-deep",
   "depthTruncationMaxDepth": 1,
-  "cycleNote": "cycleDetected:true fires in walkEventChain when a subscriber routineId == a publisher routineId on the active path. In the current engine this requires the same AL procedure to have both [IntegrationEvent] (kind=event-publisher) and appear as subscriberRoutineId in an event edge. The routine-indexer assigns a single kind= (first-match wins), so this is not expressible via real AL source — it is only exercised in unit tests with mocked EventGraph data (test/engine/event-flow.test.ts). ws-event-pub-cycle documents the nearest real-AL structure (mutual subscriptions) but produces cyclesDetected=0.",
+  "cycleNote": "cycleDetected:true fires in walkEventChain when a subscriber routineId == a publisher routineId on the active path: one AL procedure that is both an [IntegrationEvent] and a subscriber in an event edge. alc compiles such a procedure and BC 28 runs it as both (ENG-494, tests/bc-probes/eng494-subscriber-event); the engine keeps it an event (ModelRoutine::declares_event). ws-event-dual-role holds the real-AL cycle (two such events subscribed to each other). ws-event-pub-cycle and ws-event-cycle are mutual subscriptions through ordinary procedures and produce cyclesDetected=0.",
   "alSemGitSha": "3ac48435b87439526e876122d22034b7678312c0",
   "fixtureCount": 12,
   "totalGoldens": 54,
@@ -44,6 +44,13 @@
       "fanoutEntryCount": 2,
       "chainCount": 2,
       "cyclesDetected": 0,
+      "depthTruncatedNodes": 0
+    },
+    {
+      "fixtureName": "ws-event-dual-role",
+      "fanoutEntryCount": 8,
+      "chainCount": 8,
+      "cyclesDetected": 2,
       "depthTruncatedNodes": 0
     },
     {

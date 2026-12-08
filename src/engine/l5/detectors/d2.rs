@@ -262,7 +262,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     let publisher_routine_ids: HashSet<&str> = ws
         .routines
         .iter()
-        .filter(|r| r.kind == "event-publisher")
+        .filter(|r| r.declares_event())
         .map(|r| r.id.as_str())
         .collect();
 

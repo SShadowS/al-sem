@@ -836,9 +836,10 @@ mod tests {
     }
 
     /// NATIVE ORACLE: cycle path — a subscriber (S1) that also publishes back to the
-    /// root publisher (P). In real AL this requires the same routine to be both
-    /// [IntegrationEvent] publisher AND a subscriber (not expressible via real AL
-    /// source — see manifest.json cycleNote). Here we build the EventGraph directly.
+    /// root publisher (P). In real AL this is one routine that is both an
+    /// [IntegrationEvent] AND a subscriber, which alc compiles and BC runs as both
+    /// (ENG-494; the real-source cycle is `tests/r0-corpus/ws-event-dual-role`).
+    /// Here the EventGraph is built directly.
     ///
     /// Graph: P publishes E1 → S1 subscribes. S1 publishes E2 → P subscribes.
     /// Walking from P: root(P) → event-dispatch(E1) → subscriber(S1) → event-dispatch(E2)

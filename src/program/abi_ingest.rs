@@ -352,7 +352,18 @@ fn abi_routine_kind_from_str(
             };
             (AbiRoutineKind::EventPublisher, abi_ek, pk)
         }
-        "event-subscriber" => (AbiRoutineKind::EventSubscriber, AbiEventKind::None, None),
+        // ENG-494: `parse_method` keeps the LAST of `[IntegrationEvent] [EventSubscriber]`, but alc writes
+        // both attributes into SymbolReference.json and BC raises the event, so the routine still publishes. The
+        // key pair stays the subscriber's (`abi_check::map_kind`); only the publisher kind is filled.
+        "event-subscriber" => {
+            let pk = match &routine.event_kind {
+                SrAbiEventKind::Integration => Some(PublisherKind::Integration),
+                SrAbiEventKind::Business => Some(PublisherKind::Business),
+                SrAbiEventKind::Internal => Some(PublisherKind::Internal),
+                SrAbiEventKind::Unknown => None,
+            };
+            (AbiRoutineKind::EventSubscriber, AbiEventKind::None, pk)
+        }
         _ => (AbiRoutineKind::Procedure, AbiEventKind::None, None),
     }
 }

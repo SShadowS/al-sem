@@ -1,0 +1,129 @@
+{
+  "al_sem_version": "cli-c-v1",
+  "generated_at": "0",
+  "kind": "events.fanout",
+  "dependencies": {
+    "apps": [
+      {
+        "appId": "8874ed3a-0643-4247-9ced-7a7002f7135d",
+        "name": "System",
+        "source": "missing",
+        "version": "26.0.0.0"
+      }
+    ],
+    "mode": "crossApp"
+  },
+  "summary": {
+    "totalPublishers": 8,
+    "totalEvents": 8,
+    "zeroSubscriberEvents": 1,
+    "hotEvents": 0,
+    "coveragePartialEvents": 0
+  },
+  "entries": [
+    {
+      "publisher": "3fa09653aa8fd25c/13a36ff3d75da460c612c8ab8fd5d0bd77b40fc4fa7167ff82dbd5e81ff40221",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50009#880f7842971ca44c889c6f989440949e60aad5317fc8f958cb8309ad0433379a",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50009/event/onl",
+      "eventName": "OnL",
+      "eventKind": "integration",
+      "directSubscriberCount": 1,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "complete"
+      }
+    },
+    {
+      "publisher": "3fa09653aa8fd25c/20127fb22e785b326771789b510a6a729792be06e41fbb8c4225d18228994888",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50004#a70e31040c0a2b75a7b81800335045b5d2de6b5e407346652aa0900d8214a09e",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50004/event/onx",
+      "eventName": "OnX",
+      "eventKind": "integration",
+      "directSubscriberCount": 1,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "complete"
+      }
+    },
+    {
+      "publisher": "3fa09653aa8fd25c/64998fd1d8adfb8e28b24a16b85f0fcd01247b02ae18505650cb27227a24c2b3",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50002#9148f4ae58124ac5d19711d7df7d289ec3f687f276261ceddb9b1456f6ce068d",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50002/event/onb2",
+      "eventName": "OnB2",
+      "eventKind": "integration",
+      "directSubscriberCount": 1,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "complete"
+      }
+    },
+    {
+      "publisher": "3fa09653aa8fd25c/65fe64f345a4fe9ca3a19126dbea934f79716c0e09cf07d88561355a36800ddc",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50000#8c4b7025f4e73b832b8a89cb3a77c97a7cab8eaf987070a2bb93106a2d25154e",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50000/event/ona",
+      "eventName": "OnA",
+      "eventKind": "integration",
+      "directSubscriberCount": 3,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "complete"
+      }
+    },
+    {
+      "publisher": "3fa09653aa8fd25c/b0603dbccf902c0127cd5cd709036b7bf5226fba24d2c505c260f28f797e759a",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50006#3d17a9f969211c53d9c8410891f5fe3f1806d97e1369e03ce378c31278b28dfe",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50006/event/ongate",
+      "eventName": "OnGate",
+      "eventKind": "integration",
+      "directSubscriberCount": 1,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "complete"
+      }
+    },
+    {
+      "publisher": "3fa09653aa8fd25c/c15d6eea090abbb790d86a04a09fc8cd5c49c706e1f74ca7dab6b75fa1018b5f",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50001#c20b962c170f5f2341d4bd8a092c2f45f560251730f811fe1c3c61570a71d064",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50001/event/onb",
+      "eventName": "OnB",
+      "eventKind": "integration",
+      "directSubscriberCount": 1,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "complete"
+      }
+    },
+    {
+      "publisher": "3fa09653aa8fd25c/e4cb2ae4e1c030f9036cb5594967deb4f4a28a84d668f12d53fd74ed38eff4ea",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50007#2a2173b07cdcf6e73309535942dc66eaa60c4f691d34d9965b1b0ca8300d6788",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50007/event/ongaterelay",
+      "eventName": "OnGateRelay",
+      "eventKind": "integration",
+      "directSubscriberCount": 0,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "unknown"
+      }
+    },
+    {
+      "publisher": "3fa09653aa8fd25c/e73840407e8977197968aaeb6817d77a930c395301f6918e39e11e8a9dcd464e",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50005#56162f7bec797e258eebbff8026f5e8444352cf4dccb2c688e18a687a1c019ef",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50005/event/ony",
+      "eventName": "OnY",
+      "eventKind": "integration",
+      "directSubscriberCount": 1,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "complete"
+      }
+    }
+  ]
+}

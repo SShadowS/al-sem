@@ -1498,6 +1498,20 @@
       "routines": 5,
       "sha256": "f66fc998290dfd138dad492330410c2b4ae6b18e371da4259a9af8cdead00f7e"
     },
+    "r0/ws-event-dual-role cross": {
+      "any": 54,
+      "direct": 19,
+      "inherited": 35,
+      "routines": 15,
+      "sha256": "1e76be593594e1805db6e3b239de3458bd369ccb4ccb571b6c4d4ded1bc3ac2e"
+    },
+    "r0/ws-event-dual-role single": {
+      "any": 54,
+      "direct": 19,
+      "inherited": 35,
+      "routines": 15,
+      "sha256": "1e76be593594e1805db6e3b239de3458bd369ccb4ccb571b6c4d4ded1bc3ac2e"
+    },
     "r0/ws-event-fanout cross": {
       "any": 10,
       "direct": 7,
