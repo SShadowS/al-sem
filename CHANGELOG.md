@@ -842,7 +842,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   since removed): the fix makes 11 guard parameters in 10 routines unusable in literal
   pruning's view (10 call sites), and 1 in the cone's view. Usable guard parameters before:
   3215.
-- CDO counts: to be measured.
+- **Measured on the pinned CDO baseline** (master 6e663e3b4 -> dc9d5ca4b). `analyze` moves no
+  finding: 2138 -> 2138 at `--scope primary` and 31216 -> 31216 at `--scope all`, 0 fingerprints
+  added or removed. The call graph's unknown counts do not move. `aldump --literal-pruning-stats`:
+  usable guard parameters 3215 -> 3204 (routines with a guard frame 2481 -> 2471), call sites
+  binding a value 7450 -> 7405. The sites the guard frames prove dead stay at 982: the parameters
+  lost were not proving any site dead on CDO.
 
 ### Fixed (TLS-270: the CDO slot guard no longer misses a folder a nested `cd` reaches)
 
