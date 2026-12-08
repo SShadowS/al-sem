@@ -82,6 +82,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as its last and only verdict line (the VOID cases too), its stamp, and the old-stamp removal;
   `perf_bounds_is_void_on_a_suspend_in_its_window` checks the lone VOID line is the only one.
 
+### Fixed (ENG-440: a dependency routine's summary keeps its own ambiguous call)
+
+- **Cross-app, a dependency routine solved as a leaf now keeps its own
+  uncertainty edges** (GitHub #227). The L4 solve reads only the Primary half's
+  uncertainty edges, and a dependency routine with no Primary out-edge enters it
+  as a fixed leaf summary built from its body alone. So its own call-site
+  uncertainties (the dependency half) were dropped: on a workspace that calls a
+  dependency's `Inner`, which makes one ambiguous call, `aldump
+  --r3a5-cross-app-summary` showed `Inner` with `uncertainties: []` and
+  `hasUnresolvedCalls: false`, and the calling workspace routine with
+  `hasUnresolvedCalls: false`. The same code in one app gives
+  `[ambiguous-overload]` / `true` and `true`. Coverage was right
+  (`Inner` partial, the caller inherited partial); the loss was in the solver's
+  summary and in the detector context's per-routine uncertainty set, which
+  d1, d2, d46 and d48 read along a path. `build_cross_app_base` now folds a
+  leaf's own dependency-half edges into its leaf summary the way the solver
+  folds a Primary routine's own edges: the uncertainties are kept (deduped) and
+  `has_unresolved_calls` is set. After the fix both outputs match the one-app
+  run. Test `eng440_a_dependency_leaf_keeps_its_own_ambiguous_overload` pins it
+  through a prepared cross-app view (break: the fold keyed on no routine; the
+  test failed with `left: []`, then passed again after the revert).
+- **The flag also follows calls inside the dependency.** The solve sees no call
+  a dependency routine makes, so with workspace `Go` -> dependency `Mid` ->
+  dependency `Inner` (the ambiguous call), `Mid` and `Go` still read
+  `hasUnresolvedCalls: false`. `build_cross_app_base` now walks the dependency
+  code's own calls for this flag (`dependency_unresolved`), callee to caller
+  with no kind filter. It follows only the Cone's typed edges out of dependency
+  code (those with a target), not the solver's whole edge rules, so it can set
+  the flag less often than one app does; those differences are carded in
+  ENG-502. A dependency routine is flagged when it has its own dependency-half
+  uncertainty edge, calls a target with no body or outside the model, or calls
+  a flagged dependency routine. A flagged leaf passes the flag to its workspace
+  callers through the solve. The cross-app model keeps every dependency
+  routine a demanded routine calls, with its body when the app ships source
+  (`program::resolve::demand` follows every edge but a background start), so
+  the no-body rule fires only for a target that has no body in one app either.
+- **Tests, each with a discrimination proof** (break, red, revert, green):
+  - `eng440_the_flag_follows_calls_inside_the_dependency` (`Go` -> `Outer` ->
+    `Inner`, through `build_l4` with the base's cross-app inputs). Break: the
+    walk skipped; red with `[Some(true), Some(false), Some(false)]` for Inner,
+    Outer, Go.
+  - `eng440_a_call_to_a_bodyless_routine_flags_the_dependency_caller` (the
+    dependency's `Outer` calls `Ping` of a second, symbol-only app). Break: the
+    no-body seed's insert removed; red with `Outer` and `Go` false.
+  - `eng440_a_workspace_caller_inherits_a_dependency_leafs_dynamic_dispatch`
+    (the dependency's `Dyn` runs a codeunit by a run-time id). Break: the leaf
+    fold keyed on no routine; red with no `dynamic-dispatch` on `Dyn` or on its
+    workspace caller `Go` in the path walker's set.
+  - `eng440_a_dependency_leaf_keeps_its_own_ambiguous_overload` now also
+    asserts the flag on `Inner` and its workspace caller `Go`. Break: the leaf
+    flag forced false; red with both false.
+- **Output change:** a d35 finding on a subscriber in a source dependency
+  (`--scope all`) whose own call is open world now has
+  `confidence.cappedBy: ["dynamic-dispatch"]` (it had no cap). Its id, severity
+  and fingerprint do not move (`dependency_subscriber_names_its_own_sites`).
+  At `--scope primary`, a workspace routine that calls a dependency leaf with a
+  `dynamic-dispatch` or `unresolved-call` site may now gain a confidence cap,
+  as it does in one app (none did on CDO).
+- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after` 45f8ab048 ->
+  1c7afddb6, `release-fast`, 2026-12-08). Findings: 2138 -> 2138 at
+  `--scope primary` and 31216 -> 31216 at `--scope all`. No fingerprint was
+  added or removed, no detector's count moved, and the unknown call-graph edges
+  stay 0. No finding's content changed at `--scope primary`. At `--scope all`
+  three did, all d35 on dependency price subscribers
+  (`OnAfterApplyPricePurchHandler`, `OnAfterApplyPriceSalesHandler`,
+  `OnAfterApplyDiscountSalesHandler`): the confidence stays `possible` and gains
+  `cappedBy: ["dynamic-dispatch"]`, with the same fingerprints. No d1 witness or
+  cohort moved.
+- Two related gaps have their own cards: ENG-501 (a dependency event publisher
+  is solved, not a leaf, so its own dependency-half edges still miss the solve)
+  and ENG-502 (uncertainty kinds that pass to callers do not yet travel along
+  calls inside the dependency; only the flag does).
+
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
 - `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own
@@ -836,10 +909,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     that sets it and does not import. Real by d43's contract; new fingerprints, none removed.
   - d44, release note: +1 at `--scope all` only (writer and pairing are dependency-side for
     `--scope primary`), on `OnBeforePostSalesDoc`. Base App's
-    `Sales Alloc. Acc. Mgt.`.`HandlePostDocument` imports media, and CDO's `CDO
-    Subscribers`.`OnBeforeSalesPost` reaches a Tenant Media read. CDO's own read of it
-    (`CDO Table Field Array Mgt.`.`GetBlobOrMedia`) is a keyed `Get` plus `CalcFields`, which
-    d44 cannot yet tell from a scan (ENG-496). The two write/write findings the Media import
+    `Sales Alloc. Acc. Mgt.`.`HandlePostDocument` reaches a Media import (deep in
+    `SalesLine.Insert(true)`'s cone), and CDO's `CDO Subscribers`.`OnBeforeSalesPost` reaches a
+    Tenant Media read: a keyed `Get` plus `CalcFields` in `CDO Table Field Array
+    Mgt.`.`GetBlobOrMedia`. It is not provable either way: the `Get` may read exactly the row the
+    import wrote if the id reaches the reader, and the engine does not track where an imported
+    Media id goes (ENG-496 measured this and closed; the tracking is ENG-500). The two
+    write/write findings the Media import
     first added, on the subscribers of `OnRegisterManualSetup` (6) and
     `OnRegisterAssistedSetup` (4) that all import media, are gone by the fresh-key skip.
 
