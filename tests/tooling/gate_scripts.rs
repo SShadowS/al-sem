@@ -3558,7 +3558,7 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let killed = std::process::Command::new("kill")
+    let killed = crate::clean_env::command("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()
         .unwrap();
