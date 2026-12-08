@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-262: four false refusals of the CDO slot guard)
+
+- `scripts/claude-hooks/cdo-slot-guard` refused four kinds of ordinary command under another session's hold
+  and under a timing, though they build nothing and run nothing on CDO. Each is allowed now, and the
+  neighbouring command that must stay refused still is:
+  - **The stock python venv `activate`** (`source venv/bin/activate && ...`). Its Windows-only branch sets
+    `VIRTUAL_ENV=$(cygpath ...)`, and PATH is built from that value, so the guard thought `cygpath` might be
+    found through a PATH it cannot read. It cannot: a name that runs alone inside the substitution making the
+    value prints nothing while no PATH finds it, so the value is then empty, on every run. The guard now reads
+    the value as empty for that name, but only when no PATH finds the name at all.
+    `PATH="$(cat f):$PATH" cygpath` (sol's case from TLS-256) is still refused under a timing. A saved PATH
+    (`_OLD=$PATH; PATH="${_OLD:-}"`) now reads as a PATH, and `${N:-w}` / `${N-w}` as N's values or w.
+  - **`mkdir -p x && cd x && ...`**: a folder that does not exist yet holds only what the line writes into it.
+    A command that may write files the guard cannot name (`git clone u x`, `bash setup.sh`), run before the
+    script, still makes the script unknown. A `..` path on such a line is unknown too, since the guard
+    follows a new folder one level deep only. A script that exists in no folder stays unknown, as before.
+  - **`for s in a.sh b.sh; do bash $s; done`**: the words of a `for`, `select` or `case` head were read as
+    writes of those files. A head writes nothing; a write in the loop body still counts.
+  - **A file's `cd "$(dirname "${BASH_SOURCE[0]}")"`** (common in sourced libraries): the guard now goes
+    to that file's own folder. When the line or the environment gives BASH_SOURCE a value (sh takes it from
+    the environment), the folder is still unknown.
+- Measured on the tools lane's 5,528 real commands against master's guard: no command is newly refused. 21
+  are no longer refused (21 under another session's hold, 2 of them under a timing too). Each one `cd`s into
+  a lane worktree that has since been removed (`/work/alsem-wt/lane-tools-92` and three others), so the
+  folder holds nothing today: genuine false refusals. The slowest judgement took 0.034 s.
+- Tests: `cdo_slot_guard_reads_scripts` flips the venv2 and new-folder rows and adds 13 rows, each fix with
+  the counter-row that must stay refused. Discrimination proofs: `/work/.al-sem/tools-notes/tls262/proofs.md`.
+
 ### Fixed (ENG-185: d11 no longer reports `Validate`; d11/d21 design step 3)
 
 - **d11 (`Modify` without a load) reported a `Validate` on a record that was never loaded**, such as the
