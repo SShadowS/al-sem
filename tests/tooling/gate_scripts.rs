@@ -5049,10 +5049,40 @@ if os.path.exists(me):
 /// perf's event setup does. STUB_PERF_NONE: every attach
 /// reads `<not counted>` on both. STUB_PERF_VANISH: it deletes itself after the
 /// probe, so starting it for a call fails. STUB_PERF_NOACK: it never answers
-/// `ack`.
+/// `ack`. TLS-266: attached, it ends by itself once its parent (cdo-speed) is
+/// gone or every attached pid is gone, wherever it waits, and says so in
+/// `$STUB_DIR/perf-orphaned` (`stub_perf_ends_with_its_parent`;
+/// `speed_with_stub` requires no such file: cdo-speed stops every perf it starts).
 const SPEED_PERF_STUB: &str = r#"#!/usr/bin/env python3
-import json, os, signal, sys, time
+import json, os, signal, sys, threading, time
+# TLS-266: read first, to keep short the window in which the parent can die unseen.
+parent = os.getppid()
 a = sys.argv[1:]
+def gone(pid):
+    # Gone, or a zombie (its end not yet reaped).
+    try:
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] in ("Z", "X")
+    except (OSError, IndexError):
+        return True
+def orphan_watch(pids):
+    # TLS-266: a killed cdo-speed sends no SIGINT, and the stub waited for ever
+    # in its sleep loops or its FIFO open (one ran 2h18m). This thread covers
+    # every wait, STUB_PERF_NOSTOP's too: it ends the stub once its parent is
+    # gone, or every attached pid. Real `perf stat -p` ends then too, and the
+    # servers end with cdo-speed, so this also ends a stub whose parent died
+    # before `parent` was read (then `parent` is its adopter: init or a
+    # subreaper, which /proc cannot tell from a real parent).
+    # The file it writes fails speed_with_stub: cdo-speed must stop its perfs.
+    while True:
+        why = ("parent gone" if os.getppid() != parent
+               else "attached pids gone" if all(gone(p) for p in pids) else None)
+        if why:
+            try:  # a failed write (STUB_DIR gone, disk full) must not keep the stub alive
+                with open(os.path.join(os.environ["STUB_DIR"], "perf-orphaned"), "a") as f:
+                    f.write(f"{os.getpid()} {why}\n")
+            finally:
+                os._exit(0)
+        time.sleep(0.1)
 def total(pids, kind="instr"):
     s = 0
     for p in pids:
@@ -5118,6 +5148,7 @@ if "--" in a:
     sys.exit(0)
 out = a[a.index("-o") + 1]
 pids = a[a.index("-p") + 1].split(",")
+threading.Thread(target=orphan_watch, args=(pids,), daemon=True).start()
 with open(os.path.join(os.environ["STUB_DIR"], "perf-attaches"), "a") as f:
     f.write(pids[0] + "\n")  # the server's pid (cdo-speed lists it first)
 with open(os.path.join(os.environ["STUB_DIR"], "perf-attaches")) as f:
@@ -5328,6 +5359,13 @@ fn speed_with_stub(
     // TLS-126 sol r1: every orphan of the run (the stub's IR report children)
     // was reaped; none is left a zombie.
     assert!(text.contains(" orphan(s), 0 left"), "{text}");
+    // TLS-266: no stub perf outlived cdo-speed or its servers (it ends itself
+    // then, so the reaper's count no longer shows a perf cdo-speed left).
+    let orphaned = std::fs::read_to_string(state.join("perf-orphaned")).unwrap_or_default();
+    assert!(
+        orphaned.is_empty(),
+        "a stub perf was left running: {orphaned}\n{text}"
+    );
     (out.status.code(), text)
 }
 
@@ -6326,6 +6364,172 @@ fn stub_perf(dir: &std::path::Path) -> String {
     perf.to_str().unwrap().to_string()
 }
 
+/// ⟨TLS-266⟩ The stub perf ends within 30 s once its parent is killed (no
+/// SIGINT comes then), in each place it waits: its last loop after the `ack`,
+/// the STUB_PERF_NOACK loop, the open of a control FIFO nobody writes, and
+/// under STUB_PERF_NOSTOP, which first must still ignore a SIGINT while its
+/// parent lives. Each case waits for the stub's `perfpid.<pid>` file (it has
+/// read its parent by then), never a fixed sleep. "dead at start": the parent
+/// exits right after starting the stub, before the stub can read its parent;
+/// the attached pid is the parent's own, as cdo-speed's servers end with it.
+/// The driver is a subreaper (as speed_with_stub's reaper), so that stub reads
+/// a live adopter as its parent: only its attached pid being gone ends it.
+/// Each stub that ends says why in `perf-orphaned`. "zombie child":
+/// `ZOMBIE_WAIT_CHILD` (speed_close_does_not_wait_on_a_zombie's fake engine
+/// child) ends once the subreaper driver that should adopt it is killed while
+/// its server still lives. A `finally` kills every process left, pass or
+/// fail; the driver runs `owned`, so a killed test leaves none either.
+///
+/// Proofs (2026-12-08): the watcher thread not started -> all five stub cases
+/// "still runs 5 s after its parent was killed" (red; the limit was 5 s then,
+/// 30 s since review r2); the attached-pids check
+/// dropped -> "dead at start" alone (red); NOSTOP's SIGINT not ignored -> "a
+/// SIGINT ended the stub while its parent lived" (red); ZOMBIE_WAIT_CHILD's
+/// loop back on the parent it was adopted by -> "zombie child" (red). Each
+/// restored, green; "stubs left: 0" in every run. `perf-orphaned` (the
+/// assert in speed_with_stub): `instr_start`'s `perf.kill()` deleted from
+/// scripts/cdo-speed -> speed_reports_instructions_and_their_limit_is_advisory
+/// red (its STUB_PERF_NOACK run); restored, green.
+#[cfg(target_os = "linux")]
+#[test]
+fn stub_perf_ends_with_its_parent() {
+    let bin = tempfile::tempdir().unwrap();
+    let perf = stub_perf(bin.path());
+    let py = r#"
+import ctypes, os, signal, subprocess, sys, tempfile, time
+perf, wait_child = sys.argv[1], sys.argv[2]
+# A subreaper, as speed_with_stub's stub reaper: an orphaned stub comes here, so
+# "dead at start" reads this live process as its parent (only its attached pid
+# being gone can end it), and the stubs' zombies are this process's to reap.
+if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+    sys.exit(f"prctl: errno {ctypes.get_errno()}")
+# Starts the stub, `@SELF@` replaced by its own pid; waits on stdin, or exits at
+# once with DEAD_AT_START.
+PARENT = ("import os, subprocess, sys\n"
+          "p = subprocess.Popen([x.replace('@SELF@', str(os.getpid())) for x in sys.argv[1:]])\n"
+          "print(p.pid, flush=True)\n"
+          "if os.environ.get('DEAD_AT_START'):\n    os._exit(0)\nsys.stdin.read()\n")
+# A subreaper (as that test's driver) starting a server that forks the child.
+ZDRIVER = ("import ctypes, os, subprocess, sys\nctypes.CDLL(None).prctl(36, 1, 0, 0, 0)\n"
+           "code = sys.argv[1].replace('@DRIVER@', str(os.getpid()))\n"
+           "p = subprocess.Popen([sys.executable, '-c', code], stdin=subprocess.PIPE)\n"
+           "print(p.pid, flush=True)\nsys.stdin.read()\n")
+def running(pid, needle):
+    # Alive and still ours (not a zombie, not a reused pid).
+    try:
+        state = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
+        argv = open(f"/proc/{pid}/cmdline").read()
+    except (OSError, IndexError):
+        return False
+    return state not in ("Z", "X") and needle in argv
+procs, ours, failed = [], [], []
+def stuck(*_):
+    raise TimeoutError("the driver waited 300 s (a FIFO open or read, a file)")
+signal.signal(signal.SIGALRM, stuck)
+signal.alarm(300)
+def wait_for(path):
+    while not (os.path.exists(path) and open(path).read()):
+        time.sleep(0.02)
+def ends(name, pid, needle, what):
+    end = time.monotonic() + 30  # a stub's Python start alone has passed 5 s under load
+    while running(pid, needle) and time.monotonic() < end:
+        time.sleep(0.05)
+    if running(pid, needle):
+        failed.append(f"{name}: {what}")
+        return False
+    return True
+def case(name, env, ctl_writer, nostop=False):
+    d = tempfile.mkdtemp()
+    ctl, ack, out = (os.path.join(d, f) for f in ("ctl", "ack", "out"))
+    os.mkfifo(ctl)
+    os.mkfifo(ack)
+    dead = "DEAD_AT_START" in env
+    attached = "@SELF@" if dead else str(os.getpid())
+    parent = subprocess.Popen(
+        [sys.executable, "-c", PARENT, perf, "stat", "-x,", "-D", "-1", "--control",
+         f"fifo:{ctl},{ack}", "-p", attached, "-o", out],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        env={**os.environ, "STUB_DIR": d, **env})
+    procs.append(parent)
+    stub = int(parent.stdout.readline())
+    ours.append((stub, perf))
+    if not dead:
+        wait_for(os.path.join(d, f"perfpid.{os.getpid()}"))
+        if ctl_writer:
+            with open(ctl, "w") as c:
+                c.write("enable\n")
+            if not env.get("STUB_PERF_NOACK"):
+                with open(ack) as k:
+                    assert k.read() == "ack\n", name
+        if nostop:
+            os.kill(stub, signal.SIGINT)
+            time.sleep(0.5)
+            if not running(stub, perf):
+                failed.append(f"{name}: a SIGINT ended the stub while its parent lived")
+                return
+        if not running(stub, perf):
+            failed.append(f"{name}: the stub ended before its parent was killed")
+            return
+        parent.kill()
+    parent.wait()
+    if ends(name, stub, perf, "the stub still runs 30 s after its parent was killed") \
+            and not os.path.exists(os.path.join(d, "perf-orphaned")):
+        failed.append(f"{name}: the stub ended without saying so in perf-orphaned")
+def zombie_child():
+    d = tempfile.mkdtemp()
+    pidf = os.path.join(d, "child")
+    code = wait_child + f"    open({pidf!r}, 'w').write(str(os.getpid()))\n    after(3600)\nsys.stdin.read()"
+    drv = subprocess.Popen([sys.executable, "-c", ZDRIVER, code], stdin=subprocess.PIPE,
+                           stdout=subprocess.PIPE, text=True)
+    procs.append(drv)
+    ours.append((int(drv.stdout.readline()), "after(3600)"))  # the server
+    wait_for(pidf)
+    child = int(open(pidf).read())
+    ours.append((child, "after(3600)"))
+    drv.kill()
+    drv.wait()
+    ends("zombie child", child, "after(3600)",
+         "the child still runs 30 s after the driver was killed (its server alive then)")
+try:
+    case("after the ack", {}, True)
+    case("NOSTOP", {"STUB_PERF_NOSTOP": "1"}, True, nostop=True)
+    case("NOACK", {"STUB_PERF_NOACK": "1"}, True)
+    case("FIFO open", {}, False)
+    case("dead at start", {"DEAD_AT_START": "1"}, False)
+    zombie_child()
+finally:
+    for p in procs:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    for pid, needle in ours:
+        if running(pid, needle):
+            os.kill(pid, signal.SIGKILL)
+    signal.alarm(0)
+end = time.monotonic() + 5
+while any(running(*o) for o in ours) and time.monotonic() < end:
+    time.sleep(0.05)
+left = [o for o in ours if running(*o)]
+print(f"stubs left: {len(left)}")
+sys.exit("\n".join(failed) if failed else 0)
+"#;
+    let out = crate::cdo_slot::owned(&mut crate::clean_env::command("python3"))
+        .arg("-c")
+        .arg(py)
+        .arg(&perf)
+        .arg(ZOMBIE_WAIT_CHILD)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("spawn python3");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("stubs left: 0"), "{text}");
+}
+
 /// The verdict line (PASS, FAIL or HOST UNSTABLE) of a cdo-speed run.
 #[cfg(target_os = "linux")]
 fn speed_verdict(text: &str) -> String {
@@ -6471,6 +6675,26 @@ fn speed_counts_cycles_and_labels_clock_and_cpi() {
     assert!(!v.contains(" CLOCK:"), "{text}");
 }
 
+/// ⟨TLS-266⟩ The fake engine child of `speed_close_does_not_wait_on_a_zombie`
+/// (a server's code starts with it; `after(s)` follows): it forks a child that
+/// waits until the server is gone, then lives s seconds more, but only while
+/// its parent is the driver (`@DRIVER@`, the subreaper the driver replaces it
+/// with): a killed driver once left these sleeping an hour.
+/// `stub_perf_ends_with_its_parent` kills the driver while the server lives.
+#[cfg(target_os = "linux")]
+const ZOMBIE_WAIT_CHILD: &str = r#"import ctypes, os, sys, threading, time
+if os.fork() == 0:
+    sys.stdin.close()
+    ppid = os.getppid()
+    def after(s):
+        while os.getppid() == ppid:
+            time.sleep(0.01)
+        end = time.monotonic() + s
+        while os.getppid() == @DRIVER@ and time.monotonic() < end:
+            time.sleep(0.05)
+        os._exit(0)
+"#;
+
 /// ⟨TLS-126 review r2, r3⟩ `Server.close()` waits for the server's live
 /// descendants, but not for a finished zombie: on a host whose init does not
 /// reap, an orphaned engine child stays a zombie (/proc/<pid> exists) and
@@ -6548,16 +6772,9 @@ if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
 def shape(pid):
     f = m.proc_stat(pid)
     return f[0], f[17]  # state, threads
-# The child: wait until the server (its parent) is gone, then live on a moment.
-WAIT = ("import ctypes, os, sys, threading, time\n"
-        "if os.fork() == 0:\n"
-        "    sys.stdin.close()\n"
-        "    ppid = os.getppid()\n"
-        "    def after(s):\n"
-        "        while os.getppid() == ppid:\n"
-        "            time.sleep(0.01)\n"
-        "        time.sleep(s)\n"
-        "        os._exit(0)\n")
+# The child (ZOMBIE_WAIT_CHILD): wait until the server is gone, then live on a
+# moment while this process lives.
+WAIT = sys.argv[2].replace("@DRIVER@", str(os.getpid()))
 CASES = {
     # TLS-150: the child ends at once, a zombie of the server before close()
     # starts; the server's end makes it an orphan zombie. Waiting for the child
@@ -6718,6 +6935,7 @@ print("ok")
         let out = cmd
             .args(["-c", py])
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+            .arg(ZOMBIE_WAIT_CHILD)
             .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache")
             .output()
             .unwrap();
