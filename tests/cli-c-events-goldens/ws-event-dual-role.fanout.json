@@ -14,9 +14,9 @@
     "mode": "crossApp"
   },
   "summary": {
-    "totalPublishers": 11,
-    "totalEvents": 11,
-    "zeroSubscriberEvents": 4,
+    "totalPublishers": 13,
+    "totalEvents": 13,
+    "zeroSubscriberEvents": 6,
     "hotEvents": 0,
     "coveragePartialEvents": 0
   },
@@ -74,6 +74,19 @@
       }
     },
     {
+      "publisher": "3fa09653aa8fd25c/5328b98e1dec31f38f79442cb11ac336490878e5f173b0df80f51c1f0521be01",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50014#7e598575f9d666d69edd35aaba3378b6899dc6cf5966a1c1c389bc9d31aaddab",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50014/event/oncondinner",
+      "eventName": "OnCondInner",
+      "eventKind": "integration",
+      "directSubscriberCount": 0,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "unknown"
+      }
+    },
+    {
       "publisher": "3fa09653aa8fd25c/64998fd1d8adfb8e28b24a16b85f0fcd01247b02ae18505650cb27227a24c2b3",
       "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50002#9148f4ae58124ac5d19711d7df7d289ec3f687f276261ceddb9b1456f6ce068d",
       "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50002/event/onb2",
@@ -117,6 +130,19 @@
       "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50012#04cd6499dcdfb80af629cdf432fcfdd8290b5e3ed8d4c5dfca390819578f6af3",
       "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50012/event/onarminner",
       "eventName": "OnArmInner",
+      "eventKind": "integration",
+      "directSubscriberCount": 0,
+      "coverage": {
+        "dispatchEdges": "complete",
+        "subscriberDiscovery": "complete",
+        "capabilityComposition": "unknown"
+      }
+    },
+    {
+      "publisher": "3fa09653aa8fd25c/b7aef409bcd025b01b6b37663dbdd23438d67c94d793c0a3dda01135c6f174d9",
+      "publisherStableRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50014#a9415f3c23435535e4042480a8c495a753399c6005439ac78768ec73b4530816",
+      "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50014/event/condpub",
+      "eventName": "CondPub",
       "eventKind": "integration",
       "directSubscriberCount": 0,
       "coverage": {

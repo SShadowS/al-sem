@@ -167,12 +167,18 @@ codeunit 50012 "Dual ArmsEventFirst"
     local procedure OnArm()
     begin
     end;
-#else
+#elif ENG494ARM2
     // This arm is a plain subscriber with a body: d54 walks on through it to OnArmInner.
     [EventSubscriber(ObjectType::Codeunit, Codeunit::"Dual Pub", 'OnA', '', false, false)]
     local procedure OnArm()
     begin
         OnArmInner();
+    end;
+#else
+    // A last plain arm without that call: d54's evidence cites the arm above, which makes it.
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Dual Pub", 'OnA', '', false, false)]
+    local procedure OnArm()
+    begin
     end;
 #endif
 
@@ -211,4 +217,30 @@ codeunit 50013 "Dual ArmsEventLast"
     begin
     end;
 #endif
+}
+
+// One declaration whose event attribute is conditional: under ENG494EV CondPub is an event (empty body);
+// otherwise it is a plain procedure that calls OnCondInner. d54 reports both events.
+codeunit 50014 "Dual CondAttr"
+{
+    [TryFunction]
+    procedure CondTry()
+    begin
+        CondPub();
+    end;
+
+#if ENG494EV
+    [IntegrationEvent(false, false)]
+#endif
+    local procedure CondPub()
+    begin
+#if not ENG494EV
+        OnCondInner();
+#endif
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnCondInner()
+    begin
+    end;
 }

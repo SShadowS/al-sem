@@ -47,7 +47,8 @@ pub fn detect_d54(
         }
         candidates_considered += 1;
 
-        let mut parent: HashMap<&str, &str> = HashMap::new();
+        // Each reached id's caller and the call site it was reached through.
+        let mut parent: HashMap<&str, (&str, Option<&str>)> = HashMap::new();
         let mut seen: HashSet<&str> = HashSet::new();
         let mut queue: VecDeque<&str> = VecDeque::new();
         seen.insert(routine.id.as_str());
@@ -70,18 +71,17 @@ pub fn detect_d54(
                     continue;
                 }
                 seen.insert(e.to.as_str());
-                parent.insert(e.to.as_str(), cur);
+                parent.insert(e.to.as_str(), (cur, e.callsite_id.as_deref()));
                 let Some(target) = ctx.routine_by_id.get(e.to.as_str()) else {
                     continue;
                 };
-                // Do not traverse THROUGH a publisher: its body is empty. ENG-494: an id whose `#if`
-                // arms are an event and a plain procedure is both reached and traversed.
+                // ENG-494: an event is reached; its id is traversed too, since an `#if` arm or a
+                // conditional event attribute can make it a plain procedure in another build. An event's
+                // body is empty (AL0286), so only that build's calls are followed (subscriber edges never).
                 if let Some(event) = ctx.event_row(&target.id) {
                     reached.push(event);
                 }
-                if ctx.id_has_non_event_row(&target.id) {
-                    queue.push_back(e.to.as_str());
-                }
+                queue.push_back(e.to.as_str());
             }
         }
 
@@ -92,10 +92,11 @@ pub fn detect_d54(
 
         for publisher in reached {
             // Chain: try routine -> ... -> publisher (via BFS parents).
-            let mut chain: Vec<&str> = vec![publisher.id.as_str()];
+            // Each step with the call site that leaves it (none for the publisher).
+            let mut chain: Vec<(&str, Option<&str>)> = vec![(publisher.id.as_str(), None)];
             let mut cur = publisher.id.as_str();
-            while let Some(&p) = parent.get(cur) {
-                chain.push(p);
+            while let Some(&(p, site)) = parent.get(cur) {
+                chain.push((p, site));
                 cur = p;
             }
             chain.reverse();
@@ -105,20 +106,17 @@ pub fn detect_d54(
             // several `#if` arms has one id and one row per arm (sol r1).
             let path: Vec<EvidenceStep> = chain
                 .iter()
-                .filter_map(|rid| {
-                    if *rid == routine.id {
+                .filter_map(|&(rid, site)| {
+                    if rid == routine.id {
                         Some(routine)
-                    } else if *rid == publisher.id {
+                    } else if rid == publisher.id {
                         // ENG-494: the arm that declares the event.
                         Some(publisher)
+                    } else if let Some(site) = site {
+                        // ENG-494: a hop is the arm whose body makes the next call.
+                        ctx.routine_for_site(rid, site)
                     } else {
-                        // ENG-494: a hop runs a body, so the arm that is not an event.
-                        let row = ctx.routine_by_id.get(rid).copied()?;
-                        ctx.arm_rows
-                            .rows_or(rid, row)
-                            .into_iter()
-                            .rev()
-                            .find(|r| !r.declares_event())
+                        ctx.routine_by_id.get(rid).copied()
                     }
                 })
                 .map(|r| EvidenceStep {
@@ -127,7 +125,8 @@ pub fn detect_d54(
                     callsite_id: None,
                     loop_id: None,
                     source_anchor: anchor_of(&r.source_anchor, r),
-                    note: if r.declares_event() {
+                    // The last step only: a hop that is also an event in another build runs as a procedure here.
+                    note: if std::ptr::eq(r, publisher) {
                         format!("event publisher {}", r.name)
                     } else if has_attribute(&r.attributes_parsed, "TryFunction") {
                         format!("[TryFunction] {}", r.name)

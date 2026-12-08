@@ -84,12 +84,16 @@ fn dual_role_event_findings() {
             "d12 | Dual ArmsEventFirst | OnArm",
             "d12 | Dual ArmsEventFirst | OnArmInner",
             "d12 | Dual ArmsEventLast | OnArm",
+            "d12 | Dual CondAttr | CondPub",
+            "d12 | Dual CondAttr | OnCondInner",
             "d12 | Dual GateRelay | OnGateRelay",
             "d2 | Dual Loop | Loop",
             "d2 | Dual RelayLoop | LoopA",
             "d54 | Dual ArmsEventFirst | ArmTry",
             "d54 | Dual ArmsEventFirst | ArmTry",
             "d54 | Dual ArmsEventLast | ArmTry",
+            "d54 | Dual CondAttr | CondTry",
+            "d54 | Dual CondAttr | CondTry",
             "d54 | Dual Loop | TryIt",
             "d55 | Dual ArmsEventFirst | ArmLoop",
             "d55 | Dual ArmsEventLast | ArmLoop",
@@ -163,7 +167,8 @@ fn evidence(detector: &str, object: &str, routine: &str) -> Vec<Vec<String>> {
 }
 
 /// d54 walks on through the `#if` arm that is a plain subscriber (its body calls `OnArmInner`) and
-/// cites the event arm (line 167), not the plain one (173), for `OnArm` itself.
+/// cites the event arm (line 167) for `OnArm` itself, and the arm that makes the call (173) for the
+/// hop, not the last plain arm (180).
 #[test]
 fn d54_walks_through_a_plain_arm_and_cites_the_event_arm() {
     assert_eq!(
@@ -176,9 +181,30 @@ fn d54_walks_through_a_plain_arm_and_cites_the_event_arm() {
             vec![
                 "[TryFunction] ArmTry @159",
                 "OnArm @173",
-                "event publisher OnArmInner @180"
+                "event publisher OnArmInner @186"
             ],
             vec!["[TryFunction] ArmTry @159", "event publisher OnArm @167"],
+        ]
+    );
+}
+
+/// d54 reaches an event whose attribute is under `#if` and walks on through it: in the other build it
+/// is a plain procedure that calls `OnCondInner`. As a hop it is not labelled an event publisher.
+#[test]
+fn d54_walks_through_a_conditional_event() {
+    assert_eq!(
+        evidence(
+            "d54-publish-in-tryfunction-cone",
+            "Dual CondAttr",
+            "CondTry"
+        ),
+        [
+            vec![
+                "[TryFunction] CondTry @227",
+                "CondPub @235",
+                "event publisher OnCondInner @243"
+            ],
+            vec!["[TryFunction] CondTry @227", "event publisher CondPub @235"],
         ]
     );
 }

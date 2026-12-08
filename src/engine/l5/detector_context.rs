@@ -1322,18 +1322,6 @@ impl<'v> DetectorContext<'v> {
         self.event_row(id).is_some()
     }
 
-    /// ENG-494: whether some row of routine `id` is not an event, so it has a body whose calls run
-    /// (an event's body is empty by definition: alc refuses one, AL0286).
-    #[must_use]
-    pub fn id_has_non_event_row(&self, id: &str) -> bool {
-        self.routine_by_id.get(id).is_some_and(|row| {
-            self.arm_rows
-                .rows_or(id, row)
-                .iter()
-                .any(|r| !r.declares_event())
-        })
-    }
-
     /// The L4.5 ordering facts, keyed by `StableRoutineId`. d47/d49/d51 look up
     /// their reportable routine's facts here exactly as al-sem's
     /// `ctx.getOrderingFacts()`. The slot is filled before the detectors run;

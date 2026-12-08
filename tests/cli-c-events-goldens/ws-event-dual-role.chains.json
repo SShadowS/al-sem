@@ -14,8 +14,8 @@
     "mode": "crossApp"
   },
   "summary": {
-    "totalRoots": 11,
-    "rootsWithEvents": 11,
+    "totalRoots": 13,
+    "rootsWithEvents": 13,
     "maxChainDepth": 4,
     "cyclesDetected": 2,
     "depthTruncatedNodes": 0,
@@ -93,6 +93,18 @@
               ]
             }
           ]
+        }
+      ]
+    },
+    {
+      "kind": "root",
+      "routineId": "3fa09653aa8fd25c/5328b98e1dec31f38f79442cb11ac336490878e5f173b0df80f51c1f0521be01",
+      "children": [
+        {
+          "kind": "event-dispatch",
+          "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50014/event/oncondinner",
+          "eventName": "OnCondInner",
+          "children": []
         }
       ]
     },
@@ -238,6 +250,18 @@
           "kind": "event-dispatch",
           "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50012/event/onarminner",
           "eventName": "OnArmInner",
+          "children": []
+        }
+      ]
+    },
+    {
+      "kind": "root",
+      "routineId": "3fa09653aa8fd25c/b7aef409bcd025b01b6b37663dbdd23438d67c94d793c0a3dda01135c6f174d9",
+      "children": [
+        {
+          "kind": "event-dispatch",
+          "eventId": "49449449-4494-4494-4494-494494494494/Codeunit/50014/event/condpub",
+          "eventName": "CondPub",
           "children": []
         }
       ]

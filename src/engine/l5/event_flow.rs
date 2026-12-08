@@ -861,8 +861,9 @@ pub fn collect_relay_subscribers(
                 // Follow call-graph edges from this subscriber to event-publisher callees.
                 if let Some(call_edges) = edges_by_from.get(sub) {
                     for edge in call_edges {
-                        // ENG-494: a relay's own dispatch edges are the hop above, one depth further.
-                        if edge.kind == "event-dispatch" {
+                        // ENG-494: dispatch edges are not calls. A relay's own are the hop above, one
+                        // depth further; table-event dispatch is outside this walk.
+                        if crate::engine::l4::combined_graph::is_subscriber_edge(&edge.kind) {
                             continue;
                         }
                         let callee = &edge.to;

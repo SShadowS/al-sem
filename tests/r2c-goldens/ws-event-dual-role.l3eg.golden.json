@@ -169,6 +169,34 @@
         }
       ],
       "publisherRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50013#f8097c72c0f7eaa453061821c0df1e231a69053ec983fe65932e02077119eca2"
+    },
+    {
+      "id": "49449449-4494-4494-4494-494494494494:Codeunit:50014::CondPub::a9415f3c23435535e4042480a8c495a753399c6005439ac78768ec73b4530816",
+      "publisherObjectId": "49449449-4494-4494-4494-494494494494:Codeunit:50014",
+      "eventName": "CondPub",
+      "eventKind": "integration",
+      "signatureHash": "a9415f3c23435535e4042480a8c495a753399c6005439ac78768ec73b4530816",
+      "parameters": [],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "publisherRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50014#a9415f3c23435535e4042480a8c495a753399c6005439ac78768ec73b4530816"
+    },
+    {
+      "id": "49449449-4494-4494-4494-494494494494:Codeunit:50014::OnCondInner::7e598575f9d666d69edd35aaba3378b6899dc6cf5966a1c1c389bc9d31aaddab",
+      "publisherObjectId": "49449449-4494-4494-4494-494494494494:Codeunit:50014",
+      "eventName": "OnCondInner",
+      "eventKind": "integration",
+      "signatureHash": "7e598575f9d666d69edd35aaba3378b6899dc6cf5966a1c1c389bc9d31aaddab",
+      "parameters": [],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "publisherRoutineId": "49449449-4494-4494-4494-494494494494:Codeunit:50014#7e598575f9d666d69edd35aaba3378b6899dc6cf5966a1c1c389bc9d31aaddab"
     }
   ],
   "edges": [

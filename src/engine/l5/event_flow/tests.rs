@@ -835,6 +835,38 @@ fn collect_relay_subscribers_consecutive_relays_keep_their_depth() {
     );
 }
 
+/// ENG-494: a table-event dispatch edge is not a call either. B (subscriber of A's event) writes a record
+/// whose trigger event R subscribes to; R is also an event with subscriber W. This walk does not follow
+/// table events, so neither R nor W is placed (R would otherwise be skipped and W put one hop too high).
+#[test]
+fn collect_relay_subscribers_does_not_follow_table_event_edges() {
+    let g = EventGraph {
+        events: vec![
+            ev("EA", Some("A"), "OnA", "integration"),
+            ev("ER", Some("R"), "OnR", "integration"),
+        ],
+        edges: vec![edge("EA", "B", "resolved"), edge("ER", "W", "resolved")],
+    };
+    let rs = vec![
+        routine("A", "event-publisher"),
+        routine("B", "event-subscriber"),
+        routine("R", "event-subscriber"),
+        routine("W", "event-subscriber"),
+    ];
+    let ix = build_event_flow_indexes(&g, &rs, &no_deps());
+    let edges: HashMap<String, Vec<CombinedEdge>> = HashMap::from([(
+        "B".to_string(),
+        vec![CombinedEdge {
+            kind: "table-event".to_string(),
+            ..call_edge("B", "R")
+        }],
+    )]);
+
+    let result = collect_relay_subscribers("A", &ix, &edges, &RelayWalkOptions::default());
+    let got: Vec<(&str, usize)> = result.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    assert_eq!(got, [("B", 1)]);
+}
+
 #[test]
 fn compute_chain_report_primary_scope_filters() {
     // P primary, dep1 a dependency publisher with a dep-only subtree. scope=Primary

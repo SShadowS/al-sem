@@ -115,7 +115,7 @@
 //! byte-identical (compared with the pre-mint copy in `/work/.al-sem/engine-notes/eng185/`).
 //!
 //! Re-minted 2026-12-08 (ENG-494) at `45f8ab048+ENG-494` to add one fixture, `r0-corpus/ws-event-dual-role`
-//! (events that are also subscribers: 18 findings and 32 stable ids). Every other fixture's record is
+//! (events that are also subscribers: 22 findings and 35 stable ids). Every other fixture's record is
 //! byte-identical (compared with the pre-mint copy in `/work/.al-sem/engine-notes/eng494/`, `mintedAt` aside).
 //!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the

@@ -850,12 +850,14 @@ fn dual_role_events_and_real_cycle() {
     // OnA's 5: OnB, OnB2, OnL and the two `Dual Arms*` OnArm. OnGateRelay and each OnArm (one event per
     // codeunit, from its event arm) have none (d12's cases in cli_eng494_dual_event_detectors).
     let want: Vec<(String, u64)> = [
+        ("CondPub", 0),
         ("OnA", 5),
         ("OnArm", 0),
         ("OnArm", 0),
         ("OnArmInner", 0),
         ("OnB", 1),
         ("OnB2", 1),
+        ("OnCondInner", 0),
         ("OnGate", 1),
         ("OnGateRelay", 0),
         ("OnL", 1),
