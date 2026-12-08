@@ -732,6 +732,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `detector_context::tests_11b::event_param_temp_refuses_an_event_that_is_also_a_subscriber` (break:
     `declares_event` there proves `Handle`'s parameter temporary).
 
+### Fixed (ENG-491: Business Foundation is implied from BC 24 only)
+
+- **A workspace on BC 23 read Business Foundation as a missing package.** `application` implied Application,
+  Base Application, Business Foundation and System Application for every version, but BC 23 has no Business
+  Foundation. Measured on Microsoft's own symbol packages (BC 23.5, 24.5, 25.5; alc 18.0.41): BC 23's Application
+  depends on System Application and Base Application only, and an app on `application` 23.0.0.0 compiles without
+  Business Foundation; from BC 24 the Application and Base Application depend on it, and alc refuses an app on
+  `application` 24.0.0.0 without it (AL1022). `MS_APPLICATION_TIER_SINCE` now gives each implied app its first
+  release (Business Foundation 24, the others every release); an unreadable `application` version still implies
+  all four. On BC 23 there is no "dependency ... is missing" warning for it now, and the answers cautious about a
+  missing package (`query touches`' `field-list-incomplete`, ENG-163's `namespace-not-decided`) are no longer
+  cautious because of it.
+- The `Application` umbrella app is in every release from BC 15 (the first built from AL apps) to 25, by each
+  release's own manifests, with the same dependencies up to BC 23; alc refuses an app on `application` 18.0.0.0
+  without it (AL1022).
+- Tests: `cli_eng491_application_tier` (BC 23 without Business Foundation: nothing missing; BC 24 without it: one
+  warning naming it). Discrimination: Business Foundation's first release set back to 0 fails BC 23 with
+  `[("Ref", "field-list-incomplete")]`.
+
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
 - `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own
@@ -810,7 +829,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names.
 - The guard that keeps a Microsoft app from depending on itself compares GUIDs in any case.
 - Not fixed here: the tiers do not depend on the BC version, so a release without an implied app (Business
-  Foundation before BC 25) still reads it as missing: ENG-491.
+  Foundation before BC 24) still reads it as missing: ENG-491.
 - Output: every report of a fixture with only `platform` and no packages lists one missing dependency
   (System) instead of two; the `cli-c-events`/`cli-c-policy` goldens and the batch `merged-streams` record
   (re-minted, noted in its `RECORD`) moved by exactly that. Test: `cli_eng241_platform_tier`.
