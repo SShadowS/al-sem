@@ -700,26 +700,25 @@ fn chain_stats(node: &ChainNode, depth: usize, acc: &mut ChainStatsAcc) {
     }
 }
 
-/// Does a primary routine take part in `root`'s whole event chain (root or any subscriber reached through
-/// events)? Read on the event graph itself, not the walked tree, so a cap that cut the walk cannot hide the
-/// routine that keeps it (ENG-257). Without a cut it reaches what the walk shows.
-fn chain_touches_primary(root: &str, ix: &EventFlowIndexes) -> bool {
+/// The routines whose whole event chain a primary routine takes part in (itself, or any subscriber reached
+/// through events): one backward pass from the primary routines over `publishers_by_subscriber`, the walker's
+/// own edges reversed. Read on the event graph, not the walked tree, so a cap that cut the walk cannot hide
+/// the routine that keeps a root (ENG-257); without a cut it is what the walk shows.
+fn routines_reaching_primary(ix: &EventFlowIndexes) -> BTreeSet<&str> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
-    let mut todo = vec![root];
+    let mut todo: Vec<&str> = ix.primary_routines.iter().map(String::as_str).collect();
     while let Some(r) = todo.pop() {
-        if !seen.insert(r) {
-            continue;
-        }
-        if ix.primary_routines.contains(r) {
-            return true;
-        }
-        for ev in ix.events_by_publisher.get(r).into_iter().flatten() {
-            for sub in ix.subscribers_by_event.get(ev).into_iter().flatten() {
-                todo.push(sub);
-            }
+        if seen.insert(r) {
+            todo.extend(
+                ix.publishers_by_subscriber
+                    .get(r)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            );
         }
     }
-    false
+    seen
 }
 
 /// Compute the chain report over every publisher root (sorted by id). `scope =
@@ -739,8 +738,12 @@ pub fn compute_chain_report(
         depth_truncated: 0,
         node_truncated: 0,
     };
+    let in_scope = (scope == Scope::Primary).then(|| routines_reaching_primary(ix));
     for root in &roots {
-        if scope == Scope::Primary && !chain_touches_primary(root, ix) {
+        if in_scope
+            .as_ref()
+            .is_some_and(|s| !s.contains(root.as_str()))
+        {
             continue;
         }
         let tree = walk_event_chain(root, ix, opts);

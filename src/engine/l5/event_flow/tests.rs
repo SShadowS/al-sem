@@ -431,7 +431,8 @@ fn walk_event_chain_node_budget_bounds() {
 /// each mark's assignment in `walk_event_chain` made `false`/`Cut::None` fails its assert: `node_trunc` on
 /// the event-dispatch node ("E1's subscriber loop was cut"), `cut = Cut::Nodes` in the event loop ("E2 was
 /// cut"), the early `Cut::Nodes` return ("s1's E2 was cut", and `walk_event_chain_node_budget_bounds`'s
-/// root); reverted, green.
+/// root); reverted, green. A dispatch marked whenever its loop ends on an empty budget (`node_trunc ||
+/// (!subs.is_empty() && self.node_budget <= 0)`) fails "E1's subscribers were all walked"; reverted, green.
 #[test]
 fn walk_event_chain_node_cap_cuts_are_marked() {
     // P --E1--> {s1, s2, s3}; s1 publishes nothing. max_nodes = 3: root, E1, s1; s2 and s3 are cut.
@@ -514,6 +515,11 @@ fn walk_event_chain_node_cap_cuts_are_marked() {
     assert!(
         s1.children.is_empty() && s1.node_truncated,
         "s1's E2 was cut"
+    );
+    // s1, E1's last subscriber, took the budget's last slot: E1 left nothing out.
+    assert!(
+        !tree.children[0].node_truncated,
+        "E1's subscribers were all walked"
     );
 }
 
@@ -809,21 +815,34 @@ fn compute_chain_report_primary_scope_filters() {
 
 /// ENG-257 (Fable and gpt-6.2-sol review): a dependency root whose only workspace subscriber the node cap cut
 /// stays in `scope = Primary`, marked, instead of vanishing with its cut. DISCRIMINATION (2026-12-08): the
-/// scope read back on the walked tree (master's `tree_touches_primary`) fails `total_roots` (0); reverted,
-/// green.
+/// scope read back on the walked tree (master's `tree_touches_primary`) fails `total_roots` (1: only dep3);
+/// `routines_reaching_primary` stopped after one step back (no `todo.extend` past the primary routines'
+/// direct publishers) fails it too; reverted, green.
 #[test]
 fn compute_chain_report_primary_scope_keeps_a_cut_tree() {
-    // dep1 --E1--> {dep2, p1}; only p1 is primary. max_nodes = 3: root, E1, dep2; p1 is cut.
+    // dep1 --E1--> {dep2, dep3}, dep3 --E2--> p1; only p1 is primary, two steps from dep1. max_nodes = 3:
+    // dep1's walk is root, E1, dep2, and dep3 is cut; dep3's own root walks whole.
     let g = EventGraph {
-        events: vec![ev("E1", Some("dep1"), "OnFoo", "integration")],
-        edges: vec![edge("E1", "dep2", "resolved"), edge("E1", "p1", "resolved")],
+        events: vec![
+            ev("E1", Some("dep1"), "OnFoo", "integration"),
+            ev("E2", Some("dep3"), "OnBar", "integration"),
+        ],
+        edges: vec![
+            edge("E1", "dep2", "resolved"),
+            edge("E1", "dep3", "resolved"),
+            edge("E2", "p1", "resolved"),
+        ],
     };
     let rs = vec![
         routine("dep1", "event-publisher"),
         routine("dep2", "event-subscriber"),
+        routine("dep3", "event-publisher"),
         routine("p1", "event-subscriber"),
     ];
-    let deps: BTreeSet<String> = ["dep1", "dep2"].iter().map(|s| s.to_string()).collect();
+    let deps: BTreeSet<String> = ["dep1", "dep2", "dep3"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     let ix = build_event_flow_indexes(&g, &rs, &deps);
     let rep = compute_chain_report(
         &ix,
@@ -833,7 +852,8 @@ fn compute_chain_report_primary_scope_keeps_a_cut_tree() {
         },
         Scope::Primary,
     );
-    assert_eq!(rep.total_roots, 1, "the cut tree must stay");
+    assert_eq!(rep.total_roots, 2, "the cut tree must stay");
+    assert_eq!(rep.chains[0].routine_id.as_deref(), Some("dep1"));
     assert_eq!(rep.node_truncated_nodes, 1);
     assert!(rep.chains[0].children[0].node_truncated);
 }

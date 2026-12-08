@@ -20,8 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(depth truncated)`), and only when it publishes an event; a root cut by `--max-depth 0` likewise.
 - **`--scope primary` (the default) dropped a cut tree whole**: a dependency publisher whose only workspace
   subscriber lay past the cap vanished with no root, mark or count. Whether a root belongs to the primary scope
-  is now read on its whole event chain, not on the walked tree, so the cut tree stays and is marked. Without a
-  cut the answer is as before.
+  is now read on its whole event chain (one backward pass from the workspace routines, not one search per
+  root), not on the walked tree, so the cut tree stays and is marked. Without a cut, root selection is
+  unchanged.
 - **A false depth mark is gone**: at the depth cap, an event with no subscriber was marked `depthTruncated`
   though nothing was left out.
 - Output shape (`events.chains`): `nodeTruncated` on root, event-dispatch and subscriber nodes and
