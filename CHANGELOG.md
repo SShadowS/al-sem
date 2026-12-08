@@ -16,11 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mod'`, `mkdir -p n1/n1 && cd n1 && cd n1 && bash $PWD/../x.sh`, `PATH=bin:$PATH; cd "${D:-$PWD}/n1"
   && tool`. Now each of these reads is unknown when the folders are (refused under a timing and under
   another session's untimed hold), and is still read from the known folders. One rule in one place
-  (card items 1, 6, 7, 8).
+  (card items 1, 6, 7, 8). Review r1 (Fable): a script path that reaches `$PWD` through a variable
+  (`D=$PWD; bash $D/../x.sh`) and a PATH folder made from `$PWD` (`cd "$(pwd)/n1" &&
+  PATH=$PWD/bin:$PATH && tool`) ask too; the guard now follows `$PWD` through a word's values.
 - A script path through `$PWD` is also unknown when the line sets PWD itself (`PWD=n1; bash
-  $PWD/c2.sh`, `local PWD=` inside a function too) or when the guard cannot read it (`$OLDPWD`,
-  `${PWD#x}`; before, an untimed hold let these through). `$PWD`'s values are still every folder, so
-  `declare -x PWD; bash $PWD/cdo.sh` still finds the CDO run (TLS-270 r2's B2). (Items 9, 10.)
+  $PWD/c2.sh`, `local PWD=` or `unset PWD` inside a function too, `PWD=n1; PATH=$PWD/bin:$PATH;
+  tool`) or when the guard cannot read it (`$OLDPWD`, `${PWD#x}`; before, an untimed hold let these
+  through). `$PWD`'s values are still every folder, so `declare -x PWD; bash $PWD/cdo.sh` still finds
+  the CDO run (TLS-270 r2's B2). (Items 9, 10.)
 - A `$PWD` in a `cd` target is each folder of the line, not the start folder alone (`cd "$PWD/m1" && cd
   "$PWD/m1" && bash run.sh` reached m1/m1; `D=$PWD; cd "$D/n1"` keeps its folder: TLS-270 r2's B1), and
   is unknown on a line that sets PWD. (Item 11.)
@@ -29,19 +32,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--chdir=d`, a word-list call `run(["env", "-C", d, ...])`; `os.fchdir` and Popen's positional
   `cwd` are folder changes the guard cannot read. (Items 2, 3, 4, part of 5.)
 - Still open: `nsenter --wd=`, `unshare --wd=`, `systemd-run --working-directory=` and `find
-  -execdir` (the guard reads none of these wrappers' commands: TLS-258), and `getattr(os, "ch" +
-  "dir")`.
+  -execdir` (the guard reads none of these wrappers' commands: TLS-258), `getattr(os, "ch" +
+  "dir")`, and a PATH folder through an expansion the guard cannot read (`PATH=${PWD#x}/bin`: a line
+  unknown, as before). Fable's other master holes in this family (`sudo -h host`, a positional `cwd`
+  through `subprocess.run`, `python3 < file.py` and other interpreters' folder reads from an unknown
+  folder, `os.chroot`, `$(pwd -P)`, PWD set by name, ...): see TLS-276.
+- Accepted on purpose (the orchestrator, after Fable's review): a relative script that is not in the
+  start folder but is in a folder the line now reaches (`env -iC d`, `sudo -D d`, `sudo --chdir=d`, a
+  word-list `env -C`, a physical `..`) is read there, so master's "missing" refusal goes. The guard
+  then judges what actually runs, its normal rule, applied where master misread the folder: a build
+  found there is refused under a timing and allowed under another session's untimed hold, as any
+  build is; a harmless script is allowed under a timing too; every CDO variant stays refused; a
+  missing, dangling or unknown folder stays unknown.
 - Checked against master in-process, in four states (another session's timed and untimed hold, the
   session's own timed and untimed hold). No longer refused: 0 over the 5,528 real commands, 0 over
-  Fable's TLS-270 probe kits (537 lines) and 0 over every test row in the fixtures' folder. Newly
-  refused: 48 real commands, each a `python3 -c`/`-m` import after a `cd` into a folder that is
-  unknown (46 of them are worktrees deleted since, which the live hook would find); 27 test rows (the
-  new ones, and `cd d2 && bash $PWD/w.sh`, now unknown). The same rows run from the repository folder
-  instead (no `run.sh` there): 4 rows (`env -iC d2 bash run.sh`, `sudo -D d2 ...`, `sudo --chdir=d2
-  ...`, the word-list `env -C`) were refused by master only as a missing `run.sh`; now `d2/run.sh` is
-  read, a build, which another session's untimed hold allows by design; a timing still refuses them.
-- The cost: `-c`/`-m` code's imports after a `cd` the guard cannot read are refused, standard modules
-  too (`cd "$D" && python3 -c 'import json'`): the folder may hold a `json.py`.
+  Fable's TLS-270 probe kits (537 lines), 0 over Fable's TLS-274 r1 kit (587 lines) outside the
+  accepted class above (15 lines in it), and 0 over every test row in the fixtures' folder. Run from the repository folder instead
+  (no `run.sh` there), 4 test rows fall in the accepted class. Newly refused: 48 real commands, each
+  a `python3` import from `-c`, `-m` or stdin code (6 are stdin) after a `cd` into a folder that is
+  unknown (46 of them are worktrees deleted since, which the live hook would find); 32 test
+  rows (the new ones, and `cd d2 && bash $PWD/w.sh`, now unknown).
+- The cost, newly refused after a `cd` the guard cannot read (or on a line that sets or empties PWD):
+  `-c`/`-m`/stdin code's imports, standard modules too (`cd "$D" && python3 -c 'import json'`: the
+  folder may hold a `json.py`); a `$PWD` or `$(pwd)` script path (`cd "$X" && bash $PWD/c2.sh`); a
+  bare name when PATH has a relative folder or one made from `$PWD` (`cd "$X" && PATH=bin:$PATH
+  ls`); a `$PWD` path on a line that declares or empties PWD (`f() { local PWD; bash $PWD/x.sh; }`).
 
 ### Fixed (TLS-270: the CDO slot guard no longer misses a folder a nested `cd` reaches)
 

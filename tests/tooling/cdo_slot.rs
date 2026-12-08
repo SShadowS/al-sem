@@ -2908,6 +2908,11 @@ fn cdo_slot_guard_reads_scripts() {
         ("PATH=bin:$PATH; D=$PWD; env -C \"$D/n1\" tool", Unknown),
         ("cd \"$(pwd)/n1\" && bash @T@/fx/pathdrv.sh", Unknown),
         ("PATH=@T@/fx/bin:$PATH; cd \"$X\"; tool", Nothing),
+        // R1b (review r1, N1): so is a PATH folder made from $PWD, when the folders
+        // are unknown or the line sets PWD; not when they are known.
+        ("cd \"$(pwd)/n1\" && PATH=$PWD/bin:$PATH && tool", Unknown),
+        ("PWD=@T@/fx/n1; PATH=$PWD/bin:$PATH; tool", Unknown),
+        ("cd @T@/fx/n1 && PATH=$PWD/bin:$PATH && tool", Build),
         // R2: a module `-c`/`-m` code finds in its folder; a file's is beside it.
         ("cd \"$(pwd)/n1\" && python3 -c 'import mod274'", Unknown),
         (
@@ -2930,6 +2935,12 @@ fn cdo_slot_guard_reads_scripts() {
         ("PWD=@T@/fx/n1; bash $PWD/c274.sh", Unknown),
         ("declare -x PWD; bash $PWD/cdo.sh", Cdo),
         ("cd @T@/fx/n1 && bash $PWD/x.sh", Build),
+        // R3 through a variable's value (review r1, N2).
+        (
+            "mkdir -p n1/n1 && cd n1 && cd n1 && D=$PWD && bash $D/../x.sh",
+            Unknown,
+        ),
+        ("PWD=@T@/fx/n1; D=$PWD; bash $D/c274.sh", Unknown),
         // R4: a `$PWD` in a `cd` target is each folder, not the start folder alone.
         ("cd \"$PWD/m1\" && cd \"$PWD/m1\" && bash run.sh", Unknown),
         // R5: ... and unknown when the line sets PWD.
@@ -2939,6 +2950,8 @@ fn cdo_slot_guard_reads_scripts() {
             "f() { local PWD=@T@/fx/n1; bash $PWD/c274.sh; }; f",
             Unknown,
         ),
+        // ... and a PWD emptied there (review r1, N3: `$PWD/c274.sh` is `/c274.sh`).
+        ("f() { unset PWD; bash $PWD/c274.sh; }; f", Unknown),
         // R7: `..` taken physically too (lk/.. is far/).
         ("env -C lk/.. bash run.sh", Build),
         ("cd @T@/fx/lk && cd -P .. && bash run.sh", Build),

@@ -309,6 +309,7 @@ class Scope:
         self.functions = set()  # shell functions the text defines (script_places)
         self._folders = None  # (version, folders)
         self._fbad = None  # a folder change folders() could not read
+        self._pwd_read = False  # ⟨TLS-274 r1⟩ path_values read the shell's folder (reads_pwd)
         self._cands = None
         self._wix = None  # write_index's
 
@@ -2366,6 +2367,18 @@ def pwd_set(sc):
     return any("PWD" in s.known or "PWD" in s.unknown_vars for s in sc.chain())
 
 
+def reads_pwd(p, sc):
+    """⟨TLS-274 r1, N1/N2⟩ Whether a word reads the shell's folder (`$PWD`, `$OLDPWD`,
+    `$(pwd)`), itself or through a variable's values (`D=$PWD; bash $D/x.sh`)."""
+    if PWD_REF.search(p):
+        return True
+    if not unreadable(p):
+        return False
+    sc._pwd_read = False
+    path_values(p, sc)
+    return sc._pwd_read
+
+
 def path_values(p, sc, left=None, depth=0):
     """⟨TLS-256 review r3, rule 2⟩ The paths a script word with variables may be:
     each combination of each variable's values (every value the text gives it,
@@ -2382,6 +2395,8 @@ def path_values(p, sc, left=None, depth=0):
     a `~` (bash expands it) or a glob, nor when a value of N holds a `$` or a
     backtick (`S='$PATH'` keeps it literal; the guard's values lose the quotes)."""
     p = re.sub(r"\$\(pwd\)|`pwd`", "$PWD", p)
+    # ⟨TLS-274 r1, N2⟩ It reads the shell's folder: itself or through a value (reads_pwd).
+    sc._pwd_read |= bool(PWD_REF.search(p))
     m = DEFAULT_REF.search(p)
     if m:
         n, w = m.group(1), m.group(2)
@@ -2466,10 +2481,13 @@ def script_places(word, line, sc, depth, bare, optional):
         return file_unknown("cd", f"{why}: the folder the script {word} is read from is not known")
 
     if unreadable(p):
+        sc._pwd_read = False
         paths, why = path_values(p, sc)
         if why:
             out += unknown("path-expansion", f"the path of the script {word} holds {why}")
-        if PWD_REF.search(p) and (fb or why or pwd_set(sc)):
+        # The word reads the shell's folder, itself or through a value (r1, N2: `D=$PWD;
+        # bash $D/x.sh`).
+        if (PWD_REF.search(p) or sc._pwd_read) and (fb or why or pwd_set(sc)):
             # `cd n1 && cd n1 && bash $PWD/../x.sh`, `PWD=n1; bash $PWD/c2.sh`, `$OLDPWD/x`
             out += folder_unknown(fb or why or "a $PWD the text sets itself")
     else:
@@ -2485,6 +2503,12 @@ def script_places(word, line, sc, depth, bare, optional):
             if fb and any(not os.path.isabs(d) for c in sc.path_candidates() or []
                           for d in c.split(":") if not unreadable(d)):
                 out += folder_unknown(fb)
+            # ⟨r1, N1⟩ So is a PATH folder made from the shell's folder (`PATH=$PWD/bin`),
+            # and when the text sets PWD itself.
+            elif (fb or pwd_set(sc)) and any(
+                    reads_pwd(re.sub(r"\$\{PATH\}|\$PATH\b", "", v), s)
+                    for s in sc.chain() for v in s.known.get("PATH", [])):
+                out += folder_unknown(fb or "a $PWD the text sets itself")
             # ⟨Fable r5⟩ A PATH the guard cannot read (`source venv/bin/activate`,
             # `PATH="$(pwd)/bin:$PATH"`) leaves a name the environment's PATH finds
             # outside the roots (a system tool), or a function the text defines
@@ -3056,10 +3080,11 @@ def collect_vars(words, known, sc):
     if not words:
         return
     head = words[0]
-    # ⟨TLS-274⟩ A PWD set anywhere in the command (`{ local PWD=x`, `echo PWD=x` too):
-    # pwd_set then holds (path_values reads `$PWD` as the folders before unknown_vars).
+    # ⟨TLS-274⟩ A PWD set anywhere in the command (`{ local PWD=x`, `echo PWD=x` too),
+    # or emptied (`{ local PWD`, `unset PWD`; `export PWD` keeps it, as below): pwd_set
+    # then holds (path_values reads `$PWD` as the folders before unknown_vars).
     if any(re.match(r"PWD\+?=", w) for w in words) or "PWD" in words and any(
-            w in ("export", "declare", "local", "readonly", "typeset", "unset") for w in words):
+            w in ("declare", "local", "typeset", "unset") for w in words):
         sc.unknown_vars.add("PWD")
 
     def assign(w):
