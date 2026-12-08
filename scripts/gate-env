@@ -182,6 +182,8 @@ COMPUTED_READS = {
                 "into the record's key. Neither changes what a phase runs",
     "claude-hooks/cdo-slot-guard": "TLS-256 review r3: the inherited value of a variable a script "
                                    "path names (`bash $D/run.sh`), only to read the script it may run; "
+                                   "and (TLS-262) whether any value holds `..`, only to refuse a "
+                                   "line that enters a new folder; "
                                    "it changes what the guard reads, never a gate's result",
 }
 

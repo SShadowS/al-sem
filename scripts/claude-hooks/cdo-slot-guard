@@ -2909,9 +2909,11 @@ def note_folder(words, known, sc):
     # ⟨TLS-262⟩ A file's `cd "$(dirname "${BASH_SOURCE[0]}")[/x]"`: the folder of
     # the file being read. Bash sets it (an inherited or assigned one is ignored); sh
     # and zsh have none: empty, `cd .`, in the set already. But they take one from
-    # the environment (`env BASH_SOURCE=x sh f`): then a folder change it cannot read.
+    # the environment, which bash never exports (`export BASH_SOURCE=x` and a prefix
+    # assignment pass nothing): only `env BASH_SOURCE=x sh f` gives one, a value of
+    # the chain, and then the `cd` is a folder change it cannot read.
     m = BASH_SOURCE_DIR.fullmatch(args[0]) if len(args) == 1 and prog == "cd" else None
-    if m and CTX.file and "BASH_SOURCE" not in os.environ and not any(
+    if m and CTX.file and not any(
             "BASH_SOURCE" in s.known or "BASH_SOURCE" in s.unknown_vars for s in sc.chain()):
         sc.add_target(os.path.dirname(CTX.file) + m.group(1))
         return
