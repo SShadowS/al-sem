@@ -95,8 +95,6 @@ fn build_indexes_publisher_and_events_by_publisher() {
     let rs = vec![routine("P", "event-publisher")];
     let ix = build_event_flow_indexes(&g, &rs, &no_deps());
 
-    assert_eq!(ix.publisher_by_event.get("E1"), Some(&"P".to_string()));
-    assert_eq!(ix.publisher_by_event.get("E2"), Some(&"P".to_string()));
     // events_by_publisher sorted: E1, E2.
     assert_eq!(
         ix.events_by_publisher.get("P"),
@@ -121,22 +119,26 @@ fn build_indexes_subscribers_sorted_and_unresolved_excluded() {
     assert_eq!(ix.subscribers_by_event.get("E2"), None);
 }
 
+/// ENG-495: one event id with two publishers (`#if` arms with different signatures; alc compiles each build,
+/// /work/.al-sem/engine-notes/eng495/probe-if, and the model lists both, as `events fanout` shows) keeps both in
+/// `events_by_publisher`.
 #[test]
-fn build_indexes_publishers_by_subscriber_unresolved_excluded() {
-    let g = synthetic_graph();
-    let rs = vec![routine("P", "event-publisher")];
-    let ix = build_event_flow_indexes(&g, &rs, &no_deps());
-
-    assert_eq!(
-        ix.publishers_by_subscriber.get("s1"),
-        Some(&vec!["P".to_string()])
-    );
-    assert_eq!(
-        ix.publishers_by_subscriber.get("s2"),
-        Some(&vec!["P".to_string()])
-    );
-    // s3's edge was unresolved → no publisher mapping.
-    assert_eq!(ix.publishers_by_subscriber.get("s3"), None);
+fn build_indexes_keeps_every_publisher_of_a_shared_event_id() {
+    let g = EventGraph {
+        events: vec![
+            ev("E1", Some("PInt"), "OnIf", "integration"),
+            ev("E1", Some("PText"), "OnIf", "integration"),
+        ],
+        edges: vec![edge("E1", "s1", "resolved")],
+    };
+    let ix = build_event_flow_indexes(&g, &[], &no_deps());
+    let publishers: Vec<&str> = ix
+        .events_by_publisher
+        .iter()
+        .filter(|(_, evs)| evs.iter().any(|e| e == "E1"))
+        .map(|(p, _)| p.as_str())
+        .collect();
+    assert_eq!(publishers, ["PInt", "PText"]);
 }
 
 #[test]
@@ -187,25 +189,16 @@ fn get_subscribers_of_publisher_unions_sorted() {
 }
 
 #[test]
-fn get_publishers_for_subscriber_and_of_event() {
+fn get_subscribers_of_event_sorted_and_unresolved_excluded() {
     let g = synthetic_graph();
     let rs = vec![routine("P", "event-publisher")];
     let ix = build_event_flow_indexes(&g, &rs, &no_deps());
-
-    assert_eq!(
-        get_publishers_for_subscriber("s1", &ix),
-        vec!["P".to_string()]
-    );
-    assert!(get_publishers_for_subscriber("s3", &ix).is_empty());
 
     assert_eq!(
         get_subscribers_of_event("E1", &ix),
         vec!["s1".to_string(), "s2".to_string()]
     );
     assert!(get_subscribers_of_event("E2", &ix).is_empty());
-
-    assert_eq!(get_publisher_of_event("E1", &ix), Some("P".to_string()));
-    assert_eq!(get_publisher_of_event("missing", &ix), None);
 }
 
 // ---------------------------------------------------------------------------
@@ -967,10 +960,11 @@ fn compute_chain_report_primary_scope_keeps_a_cut_tree() {
     assert!(rep.chains[0].children[0].node_truncated);
 }
 
-/// ENG-257 (gpt-6.2-sol r3): two publishers of one event id (overloads share it) both stay in `scope =
+/// ENG-257 (gpt-6.2-sol r3): two publishers of one event id (`#if` arms with different signatures share it;
+/// alc refuses overloaded events, AL0155, ENG-495) both stay in `scope =
 /// Primary`, as on master, with no cap. DISCRIMINATION (2026-12-08): the backward pass over
-/// `publishers_by_subscriber` (one publisher per event id) keeps only depB and fails `total_roots` (1);
-/// reverted, green.
+/// `publishers_by_subscriber` (one publisher per event id; the map ENG-495 removed) kept only depB and failed
+/// `total_roots` (1); reverted, green.
 #[test]
 fn compute_chain_report_primary_scope_keeps_every_publisher_of_a_shared_event() {
     let g = EventGraph {

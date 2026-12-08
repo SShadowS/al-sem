@@ -2550,6 +2550,23 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   - The `Resolved` filter and the body checks have no proof of their own.
 - No fingerprint changed. The new findings get new ids (`d11/<routine>/<Validate op>`).
 
+### Removed (ENG-495: the event-flow maps that kept one publisher per event id)
+
+- `EventFlowIndexes.publisher_by_event` and `publishers_by_subscriber` (built from it), with their getters
+  `get_publisher_of_event` and `get_publishers_for_subscriber`, are gone. They kept the last publisher of an event
+  id only, and one id can have two publishers: two `#if` arms that declare the same event with different
+  parameters (alc 18.0.41 compiles each build; the model lists both publishers under one id, as `events fanout`
+  shows). Overloaded events in one build are not the cause: alc refuses them (AL0155), while plain overloads
+  compile (probes under `/work/.al-sem/engine-notes/eng495/`, kept in the container). Outside tests only the
+  memory tally read the maps, and the getters had no caller, so no answer changes; the next reader cannot pick
+  them up by mistake. The publishers of an event are the keys of `events_by_publisher` that list it (ENG-257's
+  scope pass already reads it that way). Nothing can move on CDO or DO (no reader).
+- Tests: `event_flow::tests::build_indexes_keeps_every_publisher_of_a_shared_event_id` pins both publishers of
+  one id in `events_by_publisher` (break: the builder keeping one publisher per event id fails it with
+  `["PInt"]`, and ENG-257's `compute_chain_report_primary_scope_keeps_every_publisher_of_a_shared_event` with
+  `[Some("depA")]`; reverted, green). The two tests of the removed maps and getters went with them; the getter
+  test keeps its `get_subscribers_of_event` half.
+
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
 - `scripts/claude-hooks/cdo-slot-guard` now matches a write through `${N:-w}` or `${N-w}` (w plain text) by

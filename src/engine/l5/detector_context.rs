@@ -2373,17 +2373,11 @@ fn census_context(c: &DetectorArtifacts) {
     );
     let f = &c.event_flow_indexes;
     let mut flow = Tally::default();
-    flow.buf::<(String, String)>(f.publisher_by_event.len())
-        .strs(f.publisher_by_event.iter().flat_map(|(k, v)| [k, v]))
-        .buf::<(String, String)>(f.event_name_by_event.len())
+    flow.buf::<(String, String)>(f.event_name_by_event.len())
         .strs(f.event_name_by_event.iter().flat_map(|(k, v)| [k, v]))
         .buf::<String>(f.primary_routines.len())
         .strs(&f.primary_routines);
-    for m in [
-        &f.events_by_publisher,
-        &f.subscribers_by_event,
-        &f.publishers_by_subscriber,
-    ] {
+    for m in [&f.events_by_publisher, &f.subscribers_by_event] {
         flow.buf::<(String, Vec<String>)>(m.len())
             .strs(m.keys())
             .bufs(m.values())
