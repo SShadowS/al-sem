@@ -3087,12 +3087,17 @@ esac"#,
         let _ = std::fs::remove_file(&log);
         let _ = std::fs::remove_file(&count);
         let _ = std::fs::remove_file(&cargo_args);
-        // The gate stamp: the tree-stamp stub's `--path` prints `stub`.
+        // The gate stamp: the tree-stamp stub's `--path` prints `stub`, and so
+        // does its tree; SEED_STAMP leaves a pass stamp for that tree first.
         let _ = std::fs::remove_file(repo.join("stub"));
+        if extra.iter().any(|(k, _)| *k == "SEED_STAMP") {
+            std::fs::write(repo.join("stub"), "stub\n").unwrap();
+        }
         let mut cmd = crate::clean_env::command("bash");
+        // ⟨TLS-261⟩ One pipe, so the last line is the real last line.
         crate::cdo_slot::owned(&mut cmd)
+            .args(["-c", r#"exec bash "$0" all 2>&1"#])
             .arg(repo.join("scripts/ci-steps"))
-            .arg("all")
             .current_dir(&repo)
             .env("PATH", &path)
             .env("HOME", dir.path())
@@ -3109,13 +3114,10 @@ esac"#,
             cmd.env(k, v);
         }
         let out = cmd.output().expect("spawn bash scripts/ci-steps all");
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
         (out.status.code(), text)
     };
+    let last = |text: &str| text.lines().last().unwrap_or_default().to_string();
     let run = |rc: &str| run_with(rc, &[]);
     let (code, text) = run("0");
     assert_eq!(code, Some(0), "{text}");
@@ -3133,21 +3135,19 @@ esac"#,
     }
     assert!(text.contains("=== ci-steps: gate-inert ==="), "{text}");
     // ⟨TLS-261⟩ The run's verdict, and the stamp only on a whole pass.
-    assert!(
-        text.lines().any(|l| l == "ci-steps: PASS (10 steps)"),
-        "{text}"
-    );
+    assert_eq!(last(&text), "ci-steps: PASS (10 steps)", "{text}");
     assert!(repo.join("stub").exists(), "{text}");
-    let (code, text) = run("1");
+    // A failed run: its verdict last, no stamp, and its tree's old one gone.
+    let (code, text) = run_with("1", &[("SEED_STAMP", "1")]);
     assert_eq!(
         code,
         Some(1),
         "a red gate-env check must fail `all`: {text}"
     );
     assert!(text.contains("FAILED at 'gate-env'"), "{text}");
-    assert!(
-        text.lines()
-            .any(|l| l == "ci-steps: FAILED (1 of 10 steps: gate-env)"),
+    assert_eq!(
+        last(&text),
+        "ci-steps: FAILED (1 of 10 steps: gate-env)",
         "{text}"
     );
     assert!(!repo.join("stub").exists(), "{text}");
@@ -3313,6 +3313,18 @@ fn ci_steps_task_runs_the_gate_env_check() {
 /// - `all`'s `test` step started without `--in-run` ->
 ///   `ci_steps_all_runs_and_judges_the_gate_env_check` red (the stamp is
 ///   written after the gate-env failure); restored -> green.
+///
+/// Review r1: a tree that moved during the run (the stub's MOVING) passes and
+/// is not stamped; a failed run removes an older stamp for its own tree; a run
+/// stopped after its green test step (the fresh admission refused by a
+/// `cdo-slot` stub) ends `ci-steps: FAILED (stopped during 'test', exit 1)`.
+/// Proofs (2026-12-08, with Edit): `write_gate_stamp`'s before/after check
+/// removed -> red ("a moved tree was stamped"); the `trap exit_verdict EXIT`
+/// install removed -> red (last line build-entry's "stopping"); task's
+/// `drop_gate_stamp` removed -> red ("kept its tree's old stamp"); `all`'s
+/// `failed+=` and its `verdict` call each removed -> the `all` test red (last
+/// line PASS after a failure; the trap's "stopped" line instead of PASS);
+/// each restored -> green.
 #[cfg(unix)]
 #[test]
 fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
@@ -3348,38 +3360,52 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
         exe(repo.join("scripts").join(s), "echo stub");
     }
     let stamp = dir.path().join("gate-stamp");
+    // `tree-1`, or with MOVING set a new tree on every read (an edit during the run).
     exe(
         repo.join("scripts/tree-stamp"),
         &format!(
-            r#"[ "${{1:-}}" = --path ] && echo "{}" || echo tree-1"#,
+            r#"if [ "${{1:-}}" = --path ]; then echo "{}"; elif [ -n "${{MOVING:-}}" ]; then n=$(( $(cat "$MOVING" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOVING"; echo "tree-$n"; else echo tree-1; fi"#,
             stamp.display()
         ),
     );
-    // The test step's own green summary is the last thing it prints.
+    // The test step's own green summary is the last thing it prints. With
+    // STOP_MARK set, the test step makes the mark, and the cdo-slot stub then
+    // refuses the run's fresh admission after it (build-entry: "stopping").
     exe(
         bin.join("cargo"),
-        r#"[ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"; [ "$1" = nextest ] && [ "$2" = run ] && echo "Summary: 9 tests run: 9 passed"; exit 0"#,
+        r#"[ "$1" = clippy ] && exit "${CLIPPY_RC:-0}"; if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${STOP_MARK:-}" ] || touch "$STOP_MARK"; echo "Summary: 9 tests run: 9 passed"; fi; exit 0"#,
+    );
+    exe(
+        repo.join("scripts/cdo-slot"),
+        r#"[ "$1" = enter ] && [ -n "${STOP_MARK:-}" ] && [ -e "$STOP_MARK" ] && exit 6; exit 0"#,
     );
     crate::git::run(&repo, &["init", "-q"]);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let run = |step: &str, clippy_rc: &str| {
+    // <step>, its environment, and whether a stamp for `tree-1` is there before.
+    let run_env = |step: &str, extra: &[(&str, std::path::PathBuf)], seeded: bool| {
         let _ = std::fs::remove_file(&stamp);
-        let out = crate::clean_env::command("bash")
-            .args(["-c", r#"exec bash "$0" "$1" 2>&1"#])
+        if seeded {
+            std::fs::write(&stamp, "tree-1\n").unwrap();
+        }
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.args(["-c", r#"exec bash "$0" "$1" 2>&1"#])
             .arg(repo.join("scripts/ci-steps"))
             .arg(step)
             .current_dir(&repo)
             .env("PATH", &path)
             .env("TREE_SITTER_AL_PATH", &grammar)
             .env("CARGO_TARGET_DIR", dir.path().join("target"))
-            .env("CDO_SLOT_DIR", "/proc/no-slot-here")
-            .env("CLIPPY_RC", clippy_rc)
-            .output()
-            .expect("spawn bash scripts/ci-steps");
+            .env("CDO_SLOT_DIR", "/proc/no-slot-here");
+        for (k, v) in extra {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("spawn bash scripts/ci-steps");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let last = text.lines().last().unwrap_or_default().to_string();
         (out.status.code(), last, stamp.exists(), text)
     };
+    let run =
+        |step: &str, clippy_rc: &str| run_env(step, &[("CLIPPY_RC", clippy_rc.into())], false);
     // clippy-dev fails before the green test step: the verdict names it, last.
     let (code, last, stamped, text) = run("task", "1");
     assert_eq!(code, Some(1), "{text}");
@@ -3414,6 +3440,35 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     let (code, last, _, text) = run("clippy-dev", "1");
     assert_eq!(code, Some(1), "{text}");
     assert_eq!(last, "ci-steps: FAILED (1 of 1 step: clippy-dev)", "{text}");
+    // ⟨r1 P2-1⟩ The tree moved during the run: PASS, but no stamp (task, test alone).
+    for step in ["task", "test"] {
+        let moving = dir.path().join(format!("moving-{step}"));
+        let (code, last, stamped, text) = run_env(step, &[("MOVING", moving)], false);
+        assert_eq!(code, Some(0), "{step}: {text}");
+        assert!(last.starts_with("ci-steps: PASS ("), "{step}: {text}");
+        assert!(!stamped, "{step}: a moved tree was stamped: {text}");
+    }
+    // ⟨r1 P3-3⟩ A pass stamp for this very tree goes when a run of it fails.
+    let (code, _, stamped, text) = run_env("task", &[("CLIPPY_RC", "1".into())], true);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(!stamped, "a failed run kept its tree's old stamp: {text}");
+    // ⟨r1 P3-1⟩ Stopped after a green test step (the fresh admission refused):
+    // the last line still says FAILED and where.
+    let slot = dir.path().join("slot");
+    let mark = dir.path().join("stop-mark");
+    let (code, last, stamped, text) = run_env(
+        "task",
+        &[("CDO_SLOT_DIR", slot), ("STOP_MARK", mark)],
+        false,
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("Summary: 9 tests run: 9 passed"), "{text}");
+    assert!(text.contains("stopping"), "{text}");
+    assert_eq!(
+        last, "ci-steps: FAILED (stopped during 'test', exit 1)",
+        "{text}"
+    );
+    assert!(!stamped, "{text}");
 }
 
 /// TLS-144: `scripts/gate-env` on a scratch copy of `scripts/` with added
