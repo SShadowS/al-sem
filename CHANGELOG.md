@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed (TLS-259: the tracked agentflow leftovers under `.agent/issue-*`)
+
+- The 134 files the retired issue flow (agentflow, retired in TLS-230) kept per issue are gone: each `.agent/issue-<n>/` held a `findings.json` and a `ledger.md`. Nothing reads them; `.agent/` holds only lane notes now. Their untracked state was archived on 2026-12-07 (`/work/.al-sem/archive/agentflow-leftovers-2026-12-07.tar.gz`).
+- About a dozen source and test comments still cite a ledger as the design of their tests (for example `.agent/issue-254/ledger.md`). Those ledgers remain in git history: read one with `git show 93520318d:.agent/issue-254/ledger.md` (93520318d is the last master commit that holds them).
+
 ### Fixed (ENG-185: d11 no longer reports `Validate`; d11/d21 design step 3)
 
 - **d11 (`Modify` without a load) reported a `Validate` on a record that was never loaded**, such as the
