@@ -795,6 +795,47 @@ start folder but is in a folder the line now reaches is read there, and master's
 "missing" refusal goes. The guard judges what runs: a harmless script is allowed under a
 timing too, a build as any build, and every CDO variant stays refused.
 
+## TLS-276 (2026-12-08): the first command of a group, sudo, and more folder and value forms
+
+Item 10's root cause: `segments` keeps the reserved words a command follows (`{`, `do`,
+`then`, `if`, `else`, `elif`, `while`, `until`, `!`, `time`; `f() {` gives `{`;
+`function f {` gives `function f {`) as the segment's first words. `program_word` and
+`guarded_segment` skip them, but `collect_vars` took `words[0]` as the command: the
+assignment loop stopped at `{`, and `export`/`declare`/`for` heads were not seen. So
+`{ PATH=...; tool; }` gave PATH no value while `{ :; PATH=...; }` did (there the
+assignment starts its own segment). Fixed once, in `collect_vars`: skip `RESERVED` (and
+`function NAME`) first. Checked the other readers of the same shape: `note_folder` (`cd`)
+goes through `program_word`; the TLS-274 PWD clause looks at every word and still runs
+on the whole segment (before the skip, so `function PWD {` keeps its old reading).
+
+The rest, each only adding a hazard, a value or `cd_bad`:
+- S1. `sudo_options`/`sudo_readings`: sudo's `-h`/`--host` take the next word when it is
+  no option (sudo's rule; help otherwise). Each `-h` is rewritten both ways (dropped, or
+  `--host=HOST`), and `guarded_segment` and `note_folder` judge every reading.
+- S2. `sudo_shell`: `-s`/`-i`/`--shell`/`--login` run the words joined as a command line
+  (sudo quotes them; read as written, fail closed), or stdin with none.
+- S3. `sudo -R`/`--chroot`/`-i`/`--login`: `cd_bad`.
+- C1. A process call's positional cwd (`run`/`call`/`check_*` too) or `*a`: `cd_bad`.
+- C2. `python3 < f.py` (`how = ("python", "stdin")`) and a relative `PYTHONPATH` read a
+  file's imports with `optional="cwd"` (unknown when the folders are).
+- C3. `LOADS_BY_NAME` in code: a pending check (`needs_folders`), a file unknown when the
+  folders are not known, asked once the text is walked.
+- C4. `chroot` anywhere in code, or a `chdir` seen in a string only: `cd_bad`.
+- V1. `PWD_REF` also matches `$(pwd -P)`, `$(realpath ..)`, `$(readlink ..)`, `$(dirs ..)`
+  and `${DIRSTACK...}`.
+- V2. A declaring word with a name the guard cannot read, or a bare nameref: `"*"` in
+  `unknown_vars` (`Scope.unknown(name)` answers for every name); a nameref with a target:
+  the target.
+- V3. `D+=v` also gives D the value `${D}v` (it stays in `unknown_vars`).
+- V4. `run_file` keeps the line unknown of an unreadable script name and also reads the
+  word through its values.
+- V5. In `path_values` "set to a value the guard cannot read" is said before "nothing sets
+  it", and `script_places` makes that reason, and "too deep", a file unknown; so is a bare
+  name's PATH unknown when the text sets PATH unreadably.
+
+Not done: item 8 (per-command folders; see the CHANGELOG), items 9 and 14 (relaxations).
+Proofs: `/work/.al-sem/tools-notes/tls276/proofs.md`.
+
 ## Tests (each with a discrimination proof)
 
 Matrix rows per state; a scratch script that builds (bash, `./x` with and without `#!`,

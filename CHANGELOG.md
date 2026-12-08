@@ -44,6 +44,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The stub ends even when it cannot write `perf-orphaned` (its folder gone, a full disk): the
   write sits in a `try`, with the exit in its `finally` (review r2).
 
+### Fixed (TLS-276: the CDO slot guard reads the first command of a group, sudo's `-h`/`-s`/`-i`, and more folder and value forms)
+
+- `scripts/claude-hooks/cdo-slot-guard` gathered a command's values from its first word, but a
+  segment keeps the reserved words in front of it (`{`, `do`, `then`, `if`, `!`, `time`, a function
+  body). So an assignment that was the first command of a group was never read: `{
+  PATH=dc/bin:$PATH; tool; }`, `f() { PATH=...; tool; }; f`, `for X in 1; do export PATH=...; tool;
+  done` and `for PWD in dc; do PATH=$PWD/bin:$PATH; tool; done` ran a CDO tool under another
+  session's timed or untimed hold, and a build under a timing. The guard now skips those words before
+  it reads the command, as `program_word` already did (card item 10, P2). The `cd` reader and the PWD
+  clause did not have the fault: `program_word` skips the words, and the clause looks at every word.
+- sudo: `-h HOST` and `--host HOST` take the next word when it is not an option (sudo's own rule),
+  else they print help. Both readings are now judged, so `sudo -h host bash cdo.sh` is a CDO run
+  (before, `host` was read as the command). `-hHOST` names a host too. `sudo -s`/`-i` (`--shell`,
+  `--login`) run their words as one command line (`sudo -s 'bash cdo.sh'`), or stdin when no
+  command is given. `sudo -R`/`--chroot` and `sudo -i` run in a folder the guard does not follow
+  (item 1, P2).
+- P3 tightenings, each only refusing more:
+  - `subprocess.run`/`call`/`check_call`/`check_output` with a 10th positional argument (the cwd),
+    and any of them or `Popen` with `*a`, are folder changes the guard cannot read (item 2).
+  - `python3 < file.py` and a relative `PYTHONPATH` (`PYTHONPATH=. python3 f.py`) find modules in
+    the folder, so after an unknown `cd` they are unknown (item 3).
+  - Code that loads a file by name (`require`, ruby `load "x"`, perl `do "x"`, `__import__`,
+    `exec(open(...))`, runpy) is unknown after an unknown `cd` (item 4).
+  - `chroot` anywhere in code (`os.chroot`), and a `chdir` named in a string (`getattr(os,
+    "fchdir")`), are folder changes the guard cannot read (item 5).
+  - `$(pwd -P)`, `$(realpath .)`, `$(readlink -f .)`, `$(dirs)` and `${DIRSTACK[0]}` read the
+    shell's folder, like `$PWD`: such a script path is a file unknown now (item 6).
+  - A variable set by a name the guard cannot read (`A=PWD; declare $A=x`, `export $A=x`) makes
+    every variable unknown; a nameref (`declare -n R=PWD`) makes its target unknown (item 7).
+  - `PATH+=:d/bin` gives PATH the appended values too, so the tool it finds is read (item 11).
+  - A script path with a variable in its file name (`bash $D/$S`) is read through the values, beside
+    its line unknown. A script path or PATH whose value the line itself sets in a way the guard
+    cannot read (`read D`, `printf -v D`, `D+=`, more than three variable levels) is a file unknown,
+    so another session's untimed hold refuses it too (item 12).
+  - Rows for TLS-274's unpinned rules: N1 through a variable, and `local`, `declare`, `typeset` as
+    words that empty PWD (item 13). Three existing rows move from Build to Unknown (`read D; bash
+    $D/run.sh`, `printf -v D %s x; ...`, `D=.../safe; D+=/x; ...`): item 12 refuses them under an
+    untimed hold too.
+- Checked against the base (TLS-274's head 5e99976d3) in-process, in four states (another session's
+  timed and untimed hold, the session's own timed and untimed hold). No longer refused: 0 over the
+  5,528 real commands, 0 over every test row (301, from the fixtures' folder and from the repository
+  folder), 0 over Fable's TLS-274 r1 and r2 kits and the TLS-274 implementer kits (1,539 lines), 0
+  over this task's probes (148 lines). Newly refused: 8 real commands (all under an untimed hold: 7
+  run `$p.py` probe files that start processes, 1 reads a `$p/...` path that is missing), 33 test
+  rows from the fixtures' folder (the new ones and the three moved), 77 kit lines and 92 probe lines.
+- Still open: item 8 (a folder change on another command drops "missing": `sudo -D d true; bash
+  only.sh`; `$PWD/x.sh` with more than one folder skips a missing script; a word-list `["cd", d]`
+  read as a folder change). Fixing the first two would refuse every `cd sub && bash x.sh` under an
+  untimed hold, and the third is a relaxation; they need a design (per-command folders). Items 9 and
+  14 are relaxations and wait for both reviewers. Also `printf -v "$A"` and `read "$A"` (a name the
+  guard cannot read, outside the declaring words).
+- Cost (newly refused, harmless): `sudo -s` alone or with stdin under a timing; `sudo -i` and
+  `sudo -R` with a relative script under an untimed hold; a string `chdir` or any `chroot` in code
+  with a relative script; `bash $D/$S` where `$S` may be empty and `$D` is a folder (read as a
+  directory). Item 11's values only name the run: with them removed, the `PATH+=` row is still
+  refused through item 12's file unknown (PATH stays a variable the line sets unreadably).
+
 ### Fixed (TLS-274: the CDO slot guard asks whether the line's folders are known for every read that depends on them)
 
 - `scripts/claude-hooks/cdo-slot-guard` asked "are the line's folders known?" for a relative script

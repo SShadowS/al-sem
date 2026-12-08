@@ -179,6 +179,8 @@ KEYWORDS = {
     "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}",
     "exec", "command", "builtin", "eval", "coproc", "noglob", "nocorrect",
 }
+# ⟨TLS-276⟩ The reserved words a command may follow in its segment (`{ D=x`, `do D=x`).
+RESERVED = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"}
 # wrapper -> (flags that take a value, positional arguments before the command)
 WRAPPERS = {
     "env": ({"-u", "-C", "-S", "-a", "--unset", "--chdir", "--argv0"}, 0),
@@ -272,7 +274,10 @@ MAX_WALKS = 4  # walks of one text again after its sources added to it (sol r5)
 PATH_CANDIDATES = 16  # the PATH values one text may search (review r4); more: unknown
 PWD_MARK = "\x01PWD\x01"  # ⟨TLS-274⟩ a `$PWD` in a folder target: each folder (Scope.folders)
 # ⟨TLS-274⟩ A word that reads the shell's folder: `$PWD`, `${PWD...}`, `$OLDPWD`, `$(pwd)`.
-PWD_REF = re.compile(r"\$\{?#?(?:OLD)?PWD\b|\$\(\s*pwd\s*\)|`\s*pwd\s*`")
+# ⟨TLS-276 item 6⟩ Also `$(pwd -P)`, `$(realpath .)`, `$(readlink -f x)`, `$(dirs)` and
+# `${DIRSTACK[0]}`: each reads the shell's folder.
+PWD_REF = re.compile(r"\$\{?#?(?:OLD)?PWD\b|\$\{#?DIRSTACK\b"
+                     r"|\$\(\s*(?:pwd|realpath|readlink|dirs)\b[^)]*\)|`\s*(?:pwd|realpath|readlink|dirs)\b[^`]*`")
 SCOPE_SERIALS = itertools.count()
 
 
@@ -334,6 +339,11 @@ class Scope:
         return (len(self.targets), sum(len(v) for v in self.known.values()), len(self.known),
                 len(self.unknown_vars))
 
+    def unknown(self, name):
+        """Whether the text sets `name` to a value the guard cannot read (or sets a
+        variable it cannot name: "*", TLS-276 item 7)."""
+        return name in self.unknown_vars or "*" in self.unknown_vars
+
     def inherited(self, name):
         """The values a variable may hold when this text starts: those of the
         texts that run it, and the environment's (None: unset everywhere), plus
@@ -341,7 +351,7 @@ class Scope:
         vals, bad, sc = [], False, self.parent
         while sc is not None:
             vals += sc.known.get(name, [])
-            bad = bad or name in sc.unknown_vars
+            bad = bad or sc.unknown(name)
             sc = sc.parent
         if name in os.environ:
             vals.append(os.environ[name])
@@ -407,7 +417,7 @@ class Scope:
         any text of the chain gives PATH, with `$PATH` in it standing for each other
         candidate (a few rounds). None: more than PATH_CANDIDATES. Kept while the
         chain's PATH values are the same (every bare name asks)."""
-        key = tuple((tuple(sc.known.get("PATH", ())), "PATH" in sc.unknown_vars) for sc in self.chain())
+        key = tuple((tuple(sc.known.get("PATH", ())), sc.unknown("PATH")) for sc in self.chain())
         if self._cands is None or self._cands[0] != key:
             self._cands = (key, self._path_candidates())
         return self._cands[1]
@@ -424,7 +434,7 @@ class Scope:
                     vals += [x.replace("\1", "$PATH") for x, _ in got] + ([masked(v)] if why else [])
                 else:
                     vals.append(v)
-        if any(n == "PATH" for sc in self.chain() for n in sc.unknown_vars):
+        if any(sc.unknown("PATH") for sc in self.chain()):
             vals.append("$__X")
         cands = [os.environ.get("PATH", "")]
         for _ in range(3):
@@ -1097,7 +1107,7 @@ def reads_stdin(stdin, line, how):
         out = []
         for t in stdin:
             if t.startswith("\0"):  # `sh < file` (Fable r1): the file is the script.
-                out += run_file(t[1:], [], how, line)
+                out += run_file(t[1:], [], ("python", "stdin") if how[0] == "python" else how, line)
             elif how[0] == "shell":
                 out += guarded_line(t, line, how[1])
             else:
@@ -1140,7 +1150,7 @@ def repo_script_names():
     return frozenset(repo_scripts())
 
 
-def code_guarded(code, line, in_file=False, lang="python", path=None, argv=None):
+def code_guarded(code, line, in_file=False, lang="python", path=None, argv=None, cwd_imports=False):
     """⟨TLS-251, TLS-256 review r1⟩ Interpreter code (python `-c`, perl/ruby/node
     `-e`, php `-r`, a heredoc, a script file). A command counts where a call starts
     a process, read from that call's own program argument (`subprocess.run(["cargo",
@@ -1187,7 +1197,9 @@ def code_guarded(code, line, in_file=False, lang="python", path=None, argv=None)
         # On the command line today's rule; read_text makes a file's unknown count (Q1).
         out += line_unknown("process-code", PROCESS_CODE, line)
     if lang == "python":
-        out += python_imports(code, path if in_file else None, line)
+        out += python_imports(code, path if in_file else None, line, cwd_too=cwd_imports)
+    if LOADS_BY_NAME.search(code_text(code, lang)[1]):
+        out += needs_folders("code in it loads a file by name")
     if in_file:
         return stdin_said(out)
     starts = PROCESS_START.search(code)
@@ -1287,12 +1299,16 @@ def module_files(name):
     return [base + ".py", base + "/__init__.py", base + "/__main__.py"] if base else []
 
 
-def python_imports(code, path, line, extra=()):
+def python_imports(code, path, line, extra=(), cwd_too=False):
     """⟨Fable r2, review r3⟩ Python's `import b`, `from b import x` (`x` may be a
     module `b/x.py`), `from . import x` and `python3 -m b` (extra) run the module's
     top level when it resolves beside the file (path) or in a folder of the text:
     each such module is read as python. A module from anywhere else (site-packages,
-    PYTHONPATH) is not read (TLS-258)."""
+    PYTHONPATH) is not read (TLS-258). ⟨TLS-276 item 3⟩ A file's code finds it in
+    its folder too (`cwd_too`: `python3 < file.py`, whose code is stdin), or when a
+    PYTHONPATH of the chain has a folder that is not absolute (`PYTHONPATH=.`)."""
+    cwd_too = cwd_too or any(not os.path.isabs(d) for s in CTX.scope.chain()
+                             for v in s.known.get("PYTHONPATH", []) for d in v.split(":"))
     _, masked = code_text(code, "python")
     names = list(extra)
     for m in re.finditer(r"(?m)^[ \t]*import[ \t]+([\w., \t]+)", masked):
@@ -1311,7 +1327,7 @@ def python_imports(code, path, line, extra=()):
                 if os.path.isfile(p) and os.path.abspath(p) != os.path.abspath(path):
                     out += run_file(p, [], ("python", None), line)
             # ⟨TLS-274⟩ `-c`/`-m` code (no file) finds it in its folder: "cwd".
-            out += run_file(f, [], ("python", None), line, optional=True if here else "cwd")
+            out += run_file(f, [], ("python", None), line, optional=True if here and not cwd_too else "cwd")
     return out
 
 
@@ -1513,6 +1529,11 @@ def process_calls(code, lang, path):
             sc.add_target(v)
         else:  # an f-string's `{...}` is `$__X` (Fable r4, P2-3)
             sc.cd_bad = sc.cd_bad or "a `chdir` to a folder the guard cannot read"
+    # ⟨TLS-276 item 5⟩ A chroot (`os.chroot`, perl's, `Dir.chroot`), or a chdir named in
+    # a string (`getattr(os, "fchdir")`): a folder the guard does not follow.
+    if re.search(r"\bchroot\b", code) or len(re.findall(r"\bf?chdir\b", code)) > len(
+            re.findall(r"\bf?chdir\b", masked)):
+        sc.cd_bad = sc.cd_bad or "a chroot, or a chdir reached by name, which the guard does not follow"
     for paren, (mod, fn) in sorted(found.items()):
         last = mod.rsplit(".", 1)[-1]
         if fn in ("run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput") \
@@ -1543,9 +1564,11 @@ def process_calls(code, lang, path):
         # The program by keyword (`subprocess.run(args=[...])`, sol r3).
         kw = [re.sub(r"^args\s*=\s*", "", a) for a in args if re.match(r"args\s*=(?!=)", a)]
         args = [a for a in args if not re.match(r"\*|\w+\s*=(?!=)|\{", a)] or kw  # keywords, options
-        if lang == "python" and fn == "Popen" and len(args) > 9:
-            # ⟨TLS-274⟩ Popen's 10th positional argument is its cwd.
-            sc.cd_bad = sc.cd_bad or "a Popen's positional cwd, which the guard does not read"
+        if lang == "python" and fn in ("Popen", "run", "call", "check_call", "check_output") and (
+                len(args) > 9 or any(re.match(r"\*(?!\*)", a) for a in allargs[1:])):
+            # ⟨TLS-274⟩ Popen's 10th positional argument is its cwd. ⟨TLS-276 item 2⟩ The
+            # others pass theirs on to Popen; `*a` may hold it.
+            sc.cd_bad = sc.cd_bad or "a process call's positional cwd, which the guard does not read"
         if lang == "python" and fn.startswith("spawn") and last != "pty":
             args = args[1:]  # os.spawn*(mode, path, ...)
         if not args:
@@ -1667,9 +1690,16 @@ def interp_script(base, args):
     return i if i < len(args) and args[i] != "-" else None
 
 
-def guarded_segment(words, line, stdin=()):
+def guarded_segment(words, line, stdin=(), sudo=True):
     """The hazards of one command (a list). `stdin`: its heredoc bodies and
-    here-strings (TLS-251)."""
+    here-strings (TLS-251). `sudo`: read sudo's `-h` and `-s`/`-i` first (TLS-276)."""
+    if sudo and any(os.path.basename(w) == "sudo" for w in words):
+        alts = sudo_readings(words)
+        if alts != [words]:
+            return [h for a in alts for h in guarded_segment(a, line, stdin)]
+        pre = sudo_shell(words, line, stdin)
+        if pre:
+            return pre + guarded_segment(words, line, stdin, sudo=False)
     i, xargs = 0, False
     while i < len(words):
         w = words[i]
@@ -2300,20 +2330,21 @@ def run_file(word, args, how, line, bare=False, optional=False):
         real = os.path.realpath(here) if os.path.exists(here) else repo_scripts().get(os.path.basename(word))
         return header_hazards(real, args, line) if real and repo_script(real) else []
     m = EXPANSION.fullmatch(word)
-    if m and any(g in CTX.known and not any(g in sc.unknown_vars for sc in CTX.scope.chain())
+    if m and any(g in CTX.known and not any(sc.unknown(g) for sc in CTX.scope.chain())
                  and CTX.scope.inherited(g) == (None, False) for g in m.groups() if g):
         # ⟨TLS-256 r5⟩ `python3 $P`: the readings with P's values judge it. ⟨sol r6, B3⟩
         # Not when P is inherited (the line's value may not run: `false && P=x`).
         return []
-    if name_unreadable(word):  # ⟨TLS-248⟩ `bash $S`: an unknown script
-        return line_unknown("unreadable-name", UNREADABLE, " ".join([word, *args]))
+    # ⟨TLS-248⟩ `bash $S`: an unknown script. ⟨TLS-276 item 12⟩ Read through its values
+    # too (`D=d; S=c2.sh; bash $D/$S`): what they reach counts as any script's.
+    unk = line_unknown("unreadable-name", UNREADABLE, " ".join([word, *args])) if name_unreadable(word) else []
     if CTX.seg is not None:
         CTX.seg.ran.add(word)  # naming a script it runs is no write of it
     # ⟨TLS-256 review r3⟩ Read once the whole text is walked: its folders, values and
     # writes are then known (a pending `file` hazard; the text's owner reads it).
     thunk = functools.partial(read_script, word, tuple(args), how, line, CTX.scope, CTX.depth,
                               CTX.stack, bare, optional, origins())
-    return [Hazard("file", "file", None, False, False, None, thunk)]
+    return unk + [Hazard("file", "file", None, False, False, None, thunk)]
 
 
 def origins():
@@ -2364,7 +2395,29 @@ DEFAULT_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^$`}\\\"']*)\}")
 def pwd_set(sc):
     """⟨TLS-274⟩ Whether a text of the chain gives PWD a value of its own (`PWD=/x`,
     `declare PWD`, `read PWD`): its `$PWD` may then not be the shell's folder."""
-    return any("PWD" in s.known or "PWD" in s.unknown_vars for s in sc.chain())
+    return any("PWD" in s.known or s.unknown("PWD") for s in sc.chain())
+
+
+def needs_folders(what):
+    """⟨TLS-276 items 3, 4⟩ A read that depends on the text's folders, asked once the
+    text is walked (a pending read, as a script's): a file unknown when they are not
+    known (script_places' rule)."""
+    sc = CTX.scope
+
+    def ask():
+        fb = sc.bad()
+        return file_unknown("cd", f"{fb}: {what}, from a folder that is not known") if fb else []
+
+    return [Hazard("file", "file", None, False, False, None, ask)]
+
+
+# ⟨TLS-276 item 4⟩ Code that loads another file of code by name, found from its folder
+# (node's `require` and node_modules, ruby's `load "x"`, perl's `do "x"`, python's
+# `__import__`, `exec(open(...))`, runpy).
+LOADS_BY_NAME = re.compile(
+    r"\b(?:__import__|import_module|run_path|run_module|SourceFileLoader|spec_from_file_location"
+    r"|load_source|require(?:_relative)?|dofile|execfile)\b|\bexec\s*\(\s*(?:open|compile)\b"
+    r"|\b(?:do|load)\s*\(?\s*[\"']")
 
 
 def reads_pwd(p, sc):
@@ -2425,13 +2478,15 @@ def path_values(p, sc, left=None, depth=0):
             return [], "$OLDPWD, which the guard does not follow"
         given, (inherited, bad) = sc.known.get(n, []), sc.inherited(n)
         vs = [(v, False) for v in dict.fromkeys(given + (inherited or []))]
+        # ⟨TLS-276 item 12⟩ Said first: script_places counts it under an untimed hold
+        # (`read D <<< x` gives D no value the guard sees either).
+        if sc.unknown(n) or bad:
+            why = why or f"${n}, set to a value the guard cannot read"
         if inherited is None and not given:
             # Set nowhere the guard can see: the shell's profile may set it (TLS-248).
             why = why or f"${n}, which nothing the guard reads sets"
         elif inherited is None:
             vs.append(("", True))  # unset where the text starts: empty there
-        if n in sc.unknown_vars or bad:
-            why = why or f"${n}, set to a value the guard cannot read"
         nested = []
         for v, skip in vs:
             if not unreadable(v):
@@ -2440,7 +2495,7 @@ def path_values(p, sc, left=None, depth=0):
             got, w = path_values(v, sc, left, depth + 1) if depth < 3 else ([], "too deep")
             nested += [(g, skip or s) for g, s in got]
             if w:
-                why = why or f"${n}, a value of which the guard cannot read"
+                why = why or f"${n}, a value of which the guard cannot read ({w})"
                 if left is not None:
                     left.append(v)
         vals.append(list(dict.fromkeys(nested)))
@@ -2484,7 +2539,11 @@ def script_places(word, line, sc, depth, bare, optional):
         sc._pwd_read = False
         paths, why = path_values(p, sc)
         if why:
-            out += unknown("path-expansion", f"the path of the script {word} holds {why}")
+            # ⟨TLS-276 item 12⟩ A value the text itself gives that the guard cannot read
+            # (`read D <<< x`), or one too deep to follow: a file unknown (the script may
+            # be a CDO run), not a line unknown.
+            own = re.search(r"set to a value the guard cannot read|too deep", why)
+            out += (file_unknown if own else unknown)("path-expansion", f"the path of the script {word} holds {why}")
         # The word reads the shell's folder, itself or through a value (r1, N2: `D=$PWD;
         # bash $D/x.sh`).
         if (PWD_REF.search(p) or sc._pwd_read) and (fb or why or pwd_set(sc)):
@@ -2516,7 +2575,11 @@ def script_places(word, line, sc, depth, bare, optional):
             # hits it can read are read either way.
             if hits is None or any(unreadable(c) for c in sc.path_candidates() or []) \
                     and not env_outside(q) and q not in sc.functions:
-                out += unknown("path-expansion", f"{word} is found by a PATH the guard cannot read")
+                # ⟨TLS-276 items 7, 12⟩ A file unknown when the text itself gives PATH a
+                # value the guard cannot read (`A=PATH; declare $A=d`, `read PATH`).
+                own = any(s.unknown("PATH") for s in sc.chain())
+                out += (file_unknown if own else unknown)(
+                    "path-expansion", f"{word} is found by a PATH the guard cannot read")
             here = hits or []
         elif os.path.isabs(q):
             here = [(q, f) for f in sc.folders()]
@@ -2760,6 +2823,8 @@ def read_text(p, text, how, line, cwd, depth, ident=None, args=(), into=None):
     if depth > MAX_DEPTH:
         return file_unknown("too-deep", f"{p} is more than {MAX_DEPTH} scripts deep")
     lang, dialect = how or interpreter_of(text)
+    # ⟨TLS-276 item 3⟩ python code read from stdin (`python3 < f.py`) finds modules in its folder.
+    cwd_imports, dialect = dialect == "stdin", None if dialect == "stdin" else dialect
     if lang is None:
         return file_unknown("interpreter", f"the script {p}'s #! names {dialect}, which the guard"
                             " cannot read")
@@ -2772,7 +2837,8 @@ def read_text(p, text, how, line, cwd, depth, ident=None, args=(), into=None):
         if lang == "shell":
             hs = guarded_line(text, line, dialect)
         else:
-            hs = code_guarded(text, f"{line}\n{text}", in_file=True, lang=lang, path=p, argv=args)
+            hs = code_guarded(text, f"{line}\n{text}", in_file=True, lang=lang, path=p, argv=args,
+                              cwd_imports=cwd_imports)
         if into is None:
             hs = expand(hs, (lambda: guarded_line(text, line, dialect)) if lang == "shell" else None)
     return [h._replace(untimed=True) if h.kind == "unknown" else h for h in hs]
@@ -2858,6 +2924,70 @@ def program_word(words):
     return None
 
 
+def sudo_options(words, k):
+    """⟨TLS-276 item 1⟩ sudo's options after words[k]: ("host", the words with its
+    first `-h` read each way it may be), or ("end", the command's index, the options
+    seen). `-hHOST` and `--host=HOST` name a host; `-h` and `--host` take the next
+    word when it is no option (sudo's own rule) and print help otherwise: both
+    readings (fail closed; `-h` was read as taking nothing, so `sudo -h host bash
+    cdo.sh` ran `host`)."""
+    flags, j, seen = WRAPPERS["sudo"][0], k + 1, set()
+    while j < len(words) and words[j].startswith("-") and words[j] != "-":
+        o, at = words[j], j
+        if o == "--":
+            return "end", j + 1, seen
+        pre = host = None
+        if o.startswith("--"):
+            seen.add(o.split("=", 1)[0])
+            if o == "--host":
+                pre, host = [], ""
+            j += 2 if o in flags else 1
+        else:
+            for m, ch in enumerate(o[1:], 1):
+                if ch == "h":
+                    pre, host = [o[:m]] if m > 1 else [], o[m + 1 :]
+                    break
+                seen.add(ch)
+                if "-" + ch in flags:
+                    j += 0 if o[m + 1 :] else 1
+                    break
+            j += 1
+        if pre is not None:
+            head, nxt = words[:at] + pre, words[at + 1 : at + 2]
+            if host:
+                return "host", [head + [f"--host={host}"] + words[at + 1 :]]
+            alts = [head + words[at + 1 :]]  # help: nothing runs; read on anyway
+            if nxt and not nxt[0].startswith("-"):
+                alts.append(head + [f"--host={nxt[0]}"] + words[at + 2 :])
+            return "host", alts
+    return "end", j, seen
+
+
+def sudo_readings(words):
+    """The readings of a command with every sudo `-h` resolved (sudo_options)."""
+    for k, w in enumerate(words):
+        if os.path.basename(w) == "sudo":
+            r = sudo_options(words, k)
+            if r[0] == "host":
+                return [x for a in r[1] for x in sudo_readings(a)]
+    return [words]
+
+
+def sudo_shell(words, line, stdin):
+    """⟨TLS-276 item 1⟩ `sudo -s`/`-i` (`--shell`, `--login`) runs its words through a
+    shell as one command line (`sudo -s 'bash cdo.sh'`; sudo quotes them, read as
+    written: fail closed); with none, the shell reads stdin. The words are still read
+    as a command too (guarded_segment)."""
+    out = []
+    for k, w in enumerate(words):
+        if os.path.basename(w) == "sudo":
+            _, j, seen = sudo_options(words, k)
+            if seen & {"s", "i", "--shell", "--login"}:
+                rest = words[j:]
+                out += guarded_line(" ".join(rest), line) if rest else reads_stdin(stdin, line, ("shell", "bash"))
+    return out
+
+
 def note_folder(words, known, sc):
     """⟨TLS-256 D5, review r3, rule 1⟩ A command that changes the folder, anywhere in
     the text (a `$(...)`, `( ... )` or `{ ... }` included): a literal `cd DIR` or
@@ -2881,25 +3011,31 @@ def note_folder(words, known, sc):
             j += 2 if o in ("-C", "--chdir", "-u", "--unset") else 1
     # ⟨TLS-274⟩ What the loop above misses, added to it: joined short options (`env -iC
     # d`, `sudo -nD d`) and `sudo -D`/`--chdir`. (`env -S "-C d cmd"`: guarded_segment
-    # walks its value as `env -C d cmd`.)
-    for k, w in enumerate(words):
+    # walks its value as `env -C d cmd`.) ⟨TLS-276 item 1⟩ Each reading of sudo's `-h`;
+    # `sudo -R`/`--chroot` and `-i`/`--login` (the target user's home) run the command
+    # in a folder the guard does not follow.
+    for ws, k, w in [(ws, k, w) for ws in sudo_readings(words) for k, w in enumerate(ws)]:
         base = os.path.basename(w)
         if base not in ("env", "sudo"):
             continue
         flags = WRAPPERS[base][0]
         short, cd = {o[1] for o in flags if len(o) == 2}, "C" if base == "env" else "D"
         j = k + 1
-        while j < len(words) and words[j].startswith("-") and words[j] != "--":
-            o, step, d = words[j], 1, None
-            nxt = words[j + 1] if j + 1 < len(words) else None
+        while j < len(ws) and ws[j].startswith("-") and ws[j] != "--":
+            o, step, d = ws[j], 1, None
+            nxt = ws[j + 1] if j + 1 < len(ws) else None
             if o.startswith("--"):
                 name, eq, v = o.partition("=")
                 if not eq and name in flags:
                     v, step = nxt, 2
                 if name == "--chdir":
                     d = v
+                if base == "sudo" and name in ("--chroot", "--login"):
+                    sc.cd_bad = sc.cd_bad or f"`sudo {o}`, a folder the guard does not follow"
             else:
                 for i, ch in enumerate(o[1:], 1):
+                    if base == "sudo" and ch in "Ri":
+                        sc.cd_bad = sc.cd_bad or f"`sudo {o}`, a folder the guard does not follow"
                     if ch in short:
                         v, step = (o[i + 1 :], 1) if o[i + 1 :] else (nxt, 2)
                         d = v if ch == cd else None
@@ -3077,9 +3213,10 @@ def written_later(tag):
 
 def collect_vars(words, known, sc):
     """The values one command gives variables (rule 2; see guarded_line)."""
-    if not words:
-        return
-    head = words[0]
+    # ⟨TLS-276 item 10⟩ The command starts past the reserved words a segment keeps in
+    # front (`{ PATH=x; tool; }`, `do D=x`, `then`, `if`, `!`, `time`, a function body
+    # `f() { ...`, `function f { ...`), as program_word reads it: read from words[0],
+    # the assignments and `export`/`for` there were missed.
     # ⟨TLS-274⟩ A PWD set anywhere in the command (`{ local PWD=x`, `echo PWD=x` too),
     # or named by a declaring word (`{ local PWD`, `unset PWD`; `export PWD` and `readonly
     # PWD` too, which keep its value: a cost, carded): pwd_set then holds (path_values
@@ -3087,20 +3224,41 @@ def collect_vars(words, known, sc):
     if any(re.match(r"PWD\+?=", w) for w in words) or "PWD" in words and any(
             w in ("export", "declare", "local", "readonly", "typeset", "unset") for w in words):
         sc.unknown_vars.add("PWD")
+    k = 0
+    while k < len(words) and words[k] in RESERVED | {"function"}:
+        k += 2 if words[k] == "function" else 1
+    words = words[k:]
+    if not words:
+        return
+    head = words[0]
 
     def assign(w):
         name, value = w.split("=", 1)
         if name.endswith("+"):
             sc.unknown_vars.add(name[:-1])  # `D+=/d1`: appended to values (Fable r4)
+            # ⟨TLS-276 item 11⟩ Its values with the text appended, read too (`PATH+=:d/bin`).
+            known.setdefault(name[:-1], []).append("${" + name[:-1] + "}" + value)
         else:
             known.setdefault(name, []).append(value)
 
     if head in ("export", "declare", "local", "readonly", "typeset", "unset"):
+        # ⟨TLS-276 item 7⟩ A name the guard cannot read (`declare $A=x`, `export "$@"`), or
+        # a nameref (`declare -n R=PWD`: a value given to R goes to PWD; `-n R` alone may
+        # name any variable later): its variable is not known, or none is ("*").
+        nameref = any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) for w in words[1:])
         for w in words[1:]:
             if ASSIGNMENT.match(w):
                 assign(w)
-            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) and head not in ("export", "readonly"):
-                known.setdefault(w, []).append("")  # `local D`, `unset D`: empty (`export D` keeps it)
+                if nameref:
+                    target = w.split("=", 1)[1]
+                    sc.unknown_vars.add(target if re.fullmatch(r"[A-Za-z_]\w*", target) else "*")
+            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w):
+                if head not in ("export", "readonly"):
+                    known.setdefault(w, []).append("")  # `local D`, `unset D`: empty (`export D` keeps it)
+                if nameref:
+                    sc.unknown_vars.add("*")
+            elif not w.startswith("-") and unreadable(w.split("=", 1)[0]):
+                sc.unknown_vars.add("*")
         return
     for w in words:
         if ASSIGNMENT.match(w):
