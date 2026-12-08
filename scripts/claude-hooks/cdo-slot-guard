@@ -74,11 +74,8 @@ text (the command line, or one script file, with its substitutions, groups,
 the hook input's `cwd` and every literal folder any `cd`, `pushd`, `env -C`,
 `os.chdir` or a call's `cwd=` names anywhere in it, to a fixed point; every
 script is read from each (CDPATH set, `cd "$X"` with an X it cannot read,
-`popd` or a python `**opts`: a relative script is unknown). A folder that does
-not exist yet (`mkdir -p x && cd x`, TLS-262) holds what the line writes there;
-a command run before that may write files it does not name (`git clone u x`)
-makes a script there unknown, and so does a `..` on such a line. A file's
-`cd "$(dirname "${BASH_SOURCE[0]}")"` is its own folder. A variable's values: every one any form gives it, before
+`popd`, a folder that does not exist yet or a python `**opts`: a relative
+script is unknown). A variable's values: every one any form gives it, before
 or after, and the inherited ones (HOME, PATH and a `cd`'s folder included). A
 write never replaces a file: the old text and every heredoc body written to it
 are read (`rm`, `git add`, `mv`'s source and commands that only read write
@@ -307,12 +304,9 @@ class Scope:
         self.sourced = set()  # the files read into this text (read_sourced)
         self.mentions_path = False  # it names PATH or sources a file (bare_may_hit)
         self.functions = set()  # shell functions the text defines (script_places)
-        self.opaque = []  # ⟨TLS-262⟩ tags of commands that may write files the guard cannot name
-        self.dotdot = False  # ⟨TLS-262⟩ a `..` in its text, a folder or a script path
         self._folders = None  # (version, folders)
         self._fbad = None  # a folder change folders() could not read
-        self._new = ()  # ⟨TLS-262⟩ folders a `cd` may enter that do not exist yet
-        self._cands = {}  # own name (or None) -> (key, candidates)
+        self._cands = None
         self._wix = None  # write_index's
 
     def chain(self):
@@ -328,23 +322,7 @@ class Scope:
             sc.folders()
             if sc.cd_bad or sc._fbad:
                 return sc.cd_bad or sc._fbad
-        # ⟨TLS-262⟩ New folders are one level deep (`cd a; cd b` may be in a/b, which
-        # folders() does not list): a `..` from there may climb anywhere.
-        if self.has_new() and (any(sc.dotdot for sc in self.chain()) or any(
-                ".." in v for sc in self.chain() for vs in sc.known.values() for v in vs)
-                or any(".." in v for v in os.environ.values())):
-            return "a `cd` into a folder that does not exist yet, on a line with a `..` path"
         return None
-
-    def has_new(self):
-        """⟨TLS-262⟩ Whether a text of the chain may `cd` into a folder that does not
-        exist yet (its start included: a script run from such a folder)."""
-        return any(sc.folders() and sc._new or not os.path.isdir(sc.start) for sc in self.chain())
-
-    def in_new(self, p):
-        """⟨TLS-262⟩ Whether the path lies in a folder the chain creates (see has_new)."""
-        return any(p.startswith(n + "/") for sc in self.chain()
-                   for n in (*sc._new, *(() if os.path.isdir(sc.start) else (sc.start,))))
 
     def version(self):
         """What the folders and values depend on (folders() recomputes when it moves:
@@ -366,16 +344,15 @@ class Scope:
         return (list(dict.fromkeys(vals)) or None), bad
 
     def add_target(self, d):
-        self.dotdot |= ".." in d  # a code's `os.chdir("..")` (its text is not scanned)
         if d not in self.targets:
             self.targets.append(d)
 
     def folders(self):
         """The folder fixed point. A target with a variable is read through its
-        values (r4); one the guard cannot resolve is a folder change it cannot read
-        (`_fbad`, recomputed with the folders). A folder that exists from no folder
-        of the set (`mkdir -p n && cd n`) is a new folder (`_new`, TLS-262). A
-        value that may be empty only where it is unset (`WT` set on the
+        values (r4); one the guard cannot resolve, or a literal folder that exists
+        from no folder of the set (`mkdir -p n && cd n`: what is in it is not
+        known), is a folder change it cannot read (`_fbad`, recomputed with the
+        folders). A value that may be empty only where it is unset (`WT` set on the
         line) is skipped when the folder it gives does not exist (Fable r5)."""
         key = self.version()
         if self._folders is None or self._folders[0] != key:
@@ -402,67 +379,32 @@ class Scope:
                                 break
                             fs.append(d)
                 k += 1
-            # ⟨TLS-262⟩ A folder that exists from no folder of the set may be made on
-            # the line (`mkdir -p n && cd n`): it holds only what the line writes into
-            # it (written_on_line; a command that may write files it cannot name
-            # makes them unknown). One level: from each folder that exists.
-            new, old = [], list(fs)
             for t, skip in targets:
-                if t in reached or skip:
-                    continue
-                for f in old:
-                    d = os.path.normpath(os.path.join(f, t))
-                    if d in fs or d in new:
-                        continue
-                    if len(fs) + len(new) >= MAX_FOLDERS:
-                        fbad = fbad or f"its `cd`s reach more than {MAX_FOLDERS} folders"
-                        break
-                    new.append(d)
+                if t not in reached and not skip:
+                    fbad = fbad or f"a `cd` into {t}, a folder that does not exist (yet)"
             self._fbad = fbad
-            self._new = tuple(new)
-            self._folders = (key, tuple(fs + new))
+            self._folders = (key, tuple(fs))
         return self._folders[1]
 
-    def path_candidates(self, own=None):
+    def path_candidates(self):
         """⟨sol r4⟩ Every PATH the text may search: the environment's, and each value
         any text of the chain gives PATH, with `$PATH` in it standing for each other
         candidate (a few rounds). None: more than PATH_CANDIDATES. Kept while the
-        chain's PATH values are the same (every bare name asks).
-        ⟨TLS-262⟩ `own`: the PATHs that search for that name. A substitution that
-        runs it alone (`V=$(cygpath x)`, then `PATH=$V/bin:$PATH`) prints nothing
-        while no PATH finds it, so its value is then read as empty: the first run
-        cannot find the name through the value it makes, nor so any later run. If
-        any of those PATHs finds the name (a file, a line's write, a function or a
-        builtin), the PATHs are the plain ones."""
-        key = (tuple((tuple(sc.known.get("PATH", ())), "PATH" in sc.unknown_vars) for sc in self.chain()),
-               tuple((*sc.version(), len(sc.writes)) for sc in self.chain()) if own else ())
-        if own not in self._cands or self._cands[own][0] != key:
-            cands = None
-            if own is not None and own not in BUILTINS and own not in self.functions:
-                blank = re.compile(r"\$\(\s*" + re.escape(own) + r"(?:\s[^()<>|;&`$\\]*)?\)")
-                cands = self._path_candidates(blank)
-                if cands is None or found_anywhere(own, cands, self):
-                    cands = None
-            if cands is None:
-                cands = self._path_candidates() if own is None else self.path_candidates()
-            self._cands[own] = (key, cands)
-        return self._cands[own][1]
+        chain's PATH values are the same (every bare name asks)."""
+        key = tuple((tuple(sc.known.get("PATH", ())), "PATH" in sc.unknown_vars) for sc in self.chain())
+        if self._cands is None or self._cands[0] != key:
+            self._cands = (key, self._path_candidates())
+        return self._cands[1]
 
-    def _path_candidates(self, blank=None):
-        def fix(v):
-            # ⟨TLS-262⟩ A value that holds `$PATH` (`_OLD=$PATH; PATH=$_OLD`) holds a
-            # candidate, as PATH's own values do; `blank`: see path_candidates.
-            return re.sub(r"\$\{PATH\}|\$PATH\b", "\1", blank.sub("", v) if blank else v)
-
+    def _path_candidates(self):
         vals = []
         for sc in self.chain():
             for v in sc.known.get("PATH", []):
-                v = blank.sub("", v) if blank else v
                 # Other variables through their values (`$HOME/bin:$PATH`); one the
                 # guard cannot read stays in, and makes the search unknown.
-                held = fix(v)
+                held = re.sub(r"\$\{PATH\}|\$PATH\b", "\1", v)
                 if unreadable(held):
-                    got, why = path_values(held, sc, fix=fix)
+                    got, why = path_values(held, sc)
                     vals += [x.replace("\1", "$PATH") for x, _ in got] + ([masked(v)] if why else [])
                 else:
                     vals.append(v)
@@ -511,7 +453,6 @@ class Ctx:
     # a word of theirs is no write of a script they run (`retry.py /tmp/drv`).
     origins = frozenset()
     no_files = False  # judge scripts by name only (the command line's code word scan)
-    file = None  # ⟨TLS-262⟩ the path of the shell file being read (its BASH_SOURCE)
     known = {}  # the values the command line gives its variables (readings, the CDO check)
     scope = Scope(os.getcwd())
 
@@ -2069,24 +2010,10 @@ def env_outside(name):
     return False
 
 
-def found_anywhere(name, cands, sc):
-    """⟨TLS-262⟩ Whether a PATH of `cands` may find the name at all: a file in any
-    folder it can read (under the roots or not), or a script the line writes."""
-    for c in cands:
-        for d in c.split(":"):
-            if unreadable(d):
-                continue
-            for f in sc.folders():
-                p = os.path.join(d if os.path.isabs(d) else os.path.join(f, d or "."), name)
-                if os.path.isfile(p) and os.access(p, os.X_OK) or any(written_on_line(p, sc)):
-                    return True
-    return False
-
-
-def bare_hits(name, sc, cands=None):
+def bare_hits(name, sc):
     """⟨sol r4⟩ The files a bare name may run: the first hit of each PATH the text
     may search (path_candidates), from each of its folders. None: too many PATHs."""
-    cands = sc.path_candidates() if cands is None else cands
+    cands = sc.path_candidates()
     if cands is None:
         return None
     # A candidate's folders the guard can read are searched (`$__X:/x:$PATH`: /x).
@@ -2118,13 +2045,6 @@ NO_WRITE = {
     "cut", "tr", "basename", "dirname", "pwd", "true", "false", "du", "df", "printf",
     "od", "column", "tree", "which", "type", "mkdir", "touch",
 }
-# ⟨TLS-262⟩ Builtins that write no file (a redirect still does): no `opaque` command.
-QUIET = {
-    "cd", "pushd", "popd", "export", "local", "declare", "typeset", "readonly", "unset", "set",
-    "shift", "exit", "return", "wait", "hash", "shopt", "umask", "ulimit", "alias", "unalias",
-    "let", "break", "continue", "jobs", "read", "getopts", "mapfile", "readarray", "history",
-    ":", "kill",
-}
 # git subcommands that write no working-tree file a run could read.
 GIT_NO_WRITE = {
     "diff", "show", "log", "add", "rm", "status", "commit", "rev-parse", "ls-files", "grep",
@@ -2140,8 +2060,7 @@ def cannot_write(words):
     # The program word may come from inside a word (`env -S 'bash -c :'`): no args then.
     rest = words[words.index(prog) + 1 :] if prog in words else []
     b = os.path.basename(prog)
-    # ⟨TLS-262⟩ A `for`/`select`/`case` head gives values; its words are no files.
-    if b in NO_WRITE or prog in ("for", "select", "case"):
+    if b in NO_WRITE:
         return True
     if b in SHELLS:
         return any(a.startswith("-") and not a.startswith("--") and "n" in a[1:] for a in rest[:2])
@@ -2230,9 +2149,6 @@ def record_writes(sc, e):
     prog = program_word(e.words)
     # The command past keywords (`{ cat > f <<EOF`, `f() { ...`: Fable r3).
     cmd = e.words[e.words.index(prog) :] if prog in e.words else e.words
-    if prog is not None and not cannot_write(e.words) and os.path.basename(prog) not in QUIET \
-            and e.tag not in sc.opaque:
-        sc.opaque.append(e.tag)  # ⟨TLS-262⟩ see written_on_line
     if prog is not None and os.path.basename(prog) in ("awk", "gawk", "mawk"):
         # A program's `print > "f"` writes f (the guard reads no awk beyond that).
         words += [f for a in cmd[1:] for f in re.findall(r">>?\s*\"([^\"]+)\"", a)]
@@ -2276,12 +2192,6 @@ def written_on_line(p, sc):
     np = os.path.normpath(p)
     rp = os.path.realpath(p) if os.path.exists(p) else None
     name = os.path.basename(p)
-    # ⟨TLS-262⟩ A folder made on the line holds what it writes there: a command that
-    # may write files it does not name (`git clone x n`, `bash setup.sh`), run before
-    # the script, makes the script's text unknown.
-    if sc.in_new(np) and any(t not in CTX.origins and not written_later(t)
-                             for owner in sc.chain() for t in owner.opaque):
-        unknown = True
     for owner in sc.chain():
         for paths, reals, names, body, sure, tag in write_index(owner):
             if not sure and tag in CTX.origins or written_later(tag):
@@ -2426,7 +2336,7 @@ def read_sourced(word, args, line, sc, depth, stack, dialect, state, orig):
 DEFAULT_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^$`}\\\"']*)\}")
 
 
-def path_values(p, sc, left=None, depth=0, fix=None):
+def path_values(p, sc, left=None, depth=0):
     """⟨TLS-256 review r3, rule 2⟩ The paths a script word with variables may be:
     each combination of each variable's values (every value the text gives it,
     wherever it stands, and the inherited ones: those of the texts that run it and
@@ -2437,16 +2347,22 @@ def path_values(p, sc, left=None, depth=0, fix=None):
     through them in turn (`S=/x; out=$S/run.sh`; three levels); one still unreadable
     goes to `left` when given (write_index matches it by its literal last part).
     `$PWD` (and `$(pwd)`) is each folder of the text; `$OLDPWD` is unknown.
-    ⟨TLS-262⟩ `${N:-w}` and `${N-w}` (w literal) are N's values or w."""
+    ⟨TLS-262⟩ `${N:-w}` and `${N-w}` (w literal) are N's values or w. Not when w has
+    a `~` (bash expands it) or a glob, nor when a value of N holds a `$` or a
+    backtick (`S='$PATH'` keeps it literal; the guard's values lose the quotes)."""
     p = re.sub(r"\$\(pwd\)|`pwd`", "$PWD", p)
     m = DEFAULT_REF.search(p)
     if m:
+        n, w = m.group(1), m.group(2)
+        if re.search(r"[~*?\[]", w) or any(
+                re.search(r"[$`]", v) for v in sc.known.get(n, []) + (sc.inherited(n)[0] or [])):
+            return [], "a `${N:-w}` the guard does not read (a `~`, a glob, or a value with `$`)"
         out, why = [], None
-        for alt in ("${" + m.group(1) + "}", m.group(2)):
+        for alt in ("${" + n + "}", w):
             q = p[: m.start()] + alt + p[m.end() :]
-            got, w = path_values(q, sc, left, depth, fix) if unreadable(q) else ([(q, False)], None)
+            got, bad = path_values(q, sc, left, depth) if unreadable(q) else ([(q, False)], None)
             out += got
-            why = why or w
+            why = why or bad
         return list(dict.fromkeys(out)), why
     names = sorted({g for m in VAR_REF.finditer(p) for g in m.groups() if g})
     if not names or re.search(r"\$\(|`|\$\{[^}]*[^A-Za-z0-9_}]", p):
@@ -2460,11 +2376,7 @@ def path_values(p, sc, left=None, depth=0, fix=None):
         if n == "OLDPWD":
             return [], "$OLDPWD, which the guard does not follow"
         given, (inherited, bad) = sc.known.get(n, []), sc.inherited(n)
-        # ⟨TLS-262⟩ `fix`: _path_candidates' reading of a value the text gives; never
-        # of the environment's, which is text, not a command.
-        vs = [(fix(v) if fix and v != os.environ.get(n) else v, False)
-              for v in dict.fromkeys(given + (inherited or []))]
-        vs = list(dict.fromkeys(vs))
+        vs = [(v, False) for v in dict.fromkeys(given + (inherited or []))]
         if inherited is None and not given:
             # Set nowhere the guard can see: the shell's profile may set it (TLS-248).
             why = why or f"${n}, which nothing the guard reads sets"
@@ -2477,7 +2389,7 @@ def path_values(p, sc, left=None, depth=0, fix=None):
             if not unreadable(v):
                 nested.append((v, skip))
                 continue
-            got, w = path_values(v, sc, left, depth + 1, fix) if depth < 3 else ([], "too deep")
+            got, w = path_values(v, sc, left, depth + 1) if depth < 3 else ([], "too deep")
             nested += [(g, skip or s) for g, s in got]
             if w:
                 why = why or f"${n}, a value of which the guard cannot read"
@@ -2522,21 +2434,19 @@ def script_places(word, line, sc, depth, bare, optional):
             continue
         skip = optional or may_skip
         if bare:
-            cands = sc.path_candidates(q)  # ⟨TLS-262⟩ for q: see Scope.path_candidates
-            hits = bare_hits(q, sc, cands)
+            hits = bare_hits(q, sc)
             # ⟨Fable r5⟩ A PATH the guard cannot read (`source venv/bin/activate`,
             # `PATH="$(pwd)/bin:$PATH"`) leaves a name the environment's PATH finds
             # outside the roots (a system tool), or a function the text defines
             # (`deactivate`), to that tool or function; any other name is unknown. The
             # hits it can read are read either way.
-            if hits is None or any(unreadable(c) for c in cands or []) \
+            if hits is None or any(unreadable(c) for c in sc.path_candidates() or []) \
                     and not env_outside(q) and q not in sc.functions:
                 out += unknown("path-expansion", f"{word} is found by a PATH the guard cannot read")
             here = hits or []
         elif os.path.isabs(q):
             here = [(q, f) for f in sc.folders()]
         else:
-            sc.dotdot |= ".." in q  # ⟨TLS-262⟩ a value's `..` (`bash $D/x.sh`): see Scope.bad
             if sc.bad() and not optional:  # a module from elsewhere is TLS-258's
                 out += file_unknown("cd", f"{sc.bad()}: the folder the script {word} is read"
                                     " from is not known")
@@ -2545,8 +2455,6 @@ def script_places(word, line, sc, depth, bare, optional):
             here = [(os.path.join(f, q), f) for f in sc.folders()]
             found = [x for x in here if os.path.exists(x[0]) or any(written_on_line(x[0], sc))]
             here = found or ([] if skip else here[:1])
-        if optional:  # ⟨TLS-262⟩ a module in a new folder: as master, not read (TLS-258's)
-            here = [x for x in here if not sc.in_new(os.path.normpath(x[0]))]
         if skip:
             here = [x for x in here if os.path.exists(x[0]) or any(written_on_line(x[0], sc))]
         places += [x for x in here if x not in places]
@@ -2746,9 +2654,8 @@ def read_file(p, args, how, line, cwd, depth, into=None):
         return []  # a cycle: the file is being read already
     # The text that runs it is in the key (by its serial, never reused: Fable r4):
     # its values, writes and folders reach the file. The arguments too (sys.argv).
-    # ⟨TLS-262⟩ And its path: a `cd` to its BASH_SOURCE's folder differs per link.
     key = (st.st_dev, st.st_ino, st.st_mode, cwd, how, names_cdo(line), CTX.scope.serial, args,
-           CTX.origins, p)
+           CTX.origins)
     if into is None and key in MEMO:
         return MEMO[key]
     try:
@@ -2785,7 +2692,7 @@ def read_text(p, text, how, line, cwd, depth, ident=None, args=(), into=None):
     # (review r4): its folders, values and writes are its own, and its scripts are
     # read once it is walked.
     with scoped(scope=into or Scope(cwd, CTX.scope), depth=depth, stack=stack, seg=None,
-                dialect=dialect or "sh", known={}, file=p):
+                dialect=dialect or "sh", known={}):
         if lang == "shell":
             hs = guarded_line(text, line, dialect)
         else:
@@ -2906,17 +2813,6 @@ def note_folder(words, known, sc):
     if prog == "cd" and not args:
         args = ["$HOME"]
     args = [tilde(a) for a in args]
-    # ⟨TLS-262⟩ A file's `cd "$(dirname "${BASH_SOURCE[0]}")[/x]"`: the folder of
-    # the file being read. Bash sets it (an inherited or assigned one is ignored); sh
-    # and zsh have none: empty, `cd .`, in the set already. But they take one from
-    # the environment, which bash never exports (`export BASH_SOURCE=x` and a prefix
-    # assignment pass nothing): only `env BASH_SOURCE=x sh f` gives one, a value of
-    # the chain, and then the `cd` is a folder change it cannot read.
-    m = BASH_SOURCE_DIR.fullmatch(args[0]) if len(args) == 1 and prog == "cd" else None
-    if m and CTX.file and not any(
-            "BASH_SOURCE" in s.known or "BASH_SOURCE" in s.unknown_vars for s in sc.chain()):
-        sc.add_target(os.path.dirname(CTX.file) + m.group(1))
-        return
     no_cdpath = not os.environ.get("CDPATH") and "CDPATH" not in known
     # ⟨review r4⟩ A folder with variables (`cd "$D"`, `cd`, `cd ~/x`) is read through
     # their values when the scope's folders are taken (Scope.folders).
@@ -2928,8 +2824,6 @@ def note_folder(words, known, sc):
         sc.cd_bad = sc.cd_bad or f"`{' '.join(words)}` on this line"
 
 
-BASH_SOURCE_DIR = re.compile(
-    r'\$\(dirname\s+"?(?:\$\{BASH_SOURCE(?:\[0\])?\}|\$BASH_SOURCE)"?\)((?:/[^$`*?\[~\\]*)?)')
 # ⟨TLS-256 review r3, rule 2⟩ Forms that set a variable to a value the guard cannot read.
 READ_VARS = {"read", "mapfile", "readarray", "getopts"}
 
@@ -2950,7 +2844,6 @@ def guarded_line(text, outer="", dialect=None):
     known = {}
     segs = list(segments(toks, dialect))
     sc = CTX.scope
-    sc.dotdot |= ".." in text
     sc.mentions_path |= "PATH" in text or bool(re.search(r"(?:^|[\s;&|(){}])(?:source|\.)\s", text))
     sc.functions.update(re.findall(r"(?m)(?:^|[;&|{(]|\bfunction)\s*([A-Za-z_][\w.:-]*)\s*\(\)", text)
                         + re.findall(r"\bfunction\s+([A-Za-z_][\w.:-]*)", text))

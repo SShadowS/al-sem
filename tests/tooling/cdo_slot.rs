@@ -2264,9 +2264,8 @@ fn script_fixtures(t: &std::path::Path) {
     );
     // The stock python 3.14 `activate`, unmodified but for its folder (review r6):
     // its PATH values give more than 16 orders, it calls its own `deactivate`, and
-    // its Windows branch runs `cygpath`, which no PATH finds here, inside the
-    // substitution that makes the PATH value (TLS-262; a name exemption let
-    // `PATH="$(cat f):$PATH" cygpath` pass, sol r6).
+    // its Windows branch runs `cygpath`, which no PATH finds here (the carded false
+    // refusal: a name exemption let `PATH="$(cat f):$PATH" cygpath` pass, sol r6).
     write(
         "venv2/bin/activate",
         &STOCK_ACTIVATE.replace("@VENV@", &format!("{td}/venv2")),
@@ -2321,33 +2320,8 @@ fn script_fixtures(t: &std::path::Path) {
     write("d1/run.sh", "bash ./w.sh\n", false);
     write("d1/w.sh", "echo hi\n", false);
     write("d2/w.sh", "cargo build\n", false);
-    // TLS-262: a `cygpath` some PATH finds (it prints a folder); a w.sh that runs
-    // from e1/e2/a/b/../.. and a harmless one the guard would read instead (from
-    // e1/e2/../..); files that `cd` to their own folder (sourced; run by sh; one
-    // inode in two folders).
-    write("psafe/cygpath", "#!/bin/bash\necho /tmp\n", true);
-    write("w.sh", "echo hi\n", false);
-    write("e1/e2/w.sh", "cargo build\n", false);
-    write(
-        "slib/lib.sh",
-        "cd \"$(dirname \"${BASH_SOURCE[0]}\")\"\n",
-        false,
-    );
-    write("slib/lb.sh", "cargo build\n", false);
-    write(
-        "slib/s.sh",
-        "cd \"$(dirname \"$BASH_SOURCE\")\"\nbash w.sh\n",
-        false,
-    );
-    write("slib/w.sh", "echo hi\n", false);
-    write(
-        "slib/x.sh",
-        "cd \"$(dirname \"${BASH_SOURCE[0]}\")\"\nbash w2.sh\n",
-        false,
-    );
-    write("slib/w2.sh", "echo hi\n", false);
-    write("slib2/w2.sh", "cargo build\n", false);
-    std::fs::hard_link(t.join("slib/x.sh"), t.join("slib2/x.sh")).unwrap();
+    // TLS-262: a folder literally named `$HOME` (`S='$HOME'; PATH="${S:-x}:$PATH"`).
+    write("$HOME/slotprobe262", "#!/bin/bash\ncargo build\n", true);
     // Harmless where a rule is what makes the row unknown (the proof can fail).
     write("run.sh", "echo hi\n", false);
     write("new.sh", "echo hi\n", false);
@@ -2639,35 +2613,19 @@ fn cdo_slot_guard_reads_scripts() {
         ("cd \"$(pwd)/d2\" && bash @T@/fx/drv2.sh", Unknown),
         ("X=d2; cd \"$X\"; bash @T@/fx/drv2.sh", Build),
         ("X=d1; cd $X && bash run.sh", Nothing),
-        // A `cd` into a folder that does not exist yet (TLS-262): it holds what the
-        // line writes there, unless a command that may write files the guard cannot
-        // name runs first; one level deep, so a `..` from it is unknown.
-        ("mkdir -p newd && cd newd && bash run.sh", Nothing),
+        // A `cd` into a folder that does not exist (yet): unknown. A KNOWN FALSE
+        // REFUSAL when the line makes it, carded TLS-271 (as are a `for` head read
+        // as writes and a sourced `cd "$(dirname "${BASH_SOURCE[0]}")"`).
+        ("mkdir -p newd && cd newd && bash run.sh", Unknown),
+        // A `for` head's words are maybe-writes: a body that writes `$s` in a form
+        // the guard cannot read (sed's `w`) is caught by them (TLS-262 review r1).
+        ("for s in run.sh new.sh; do bash $s; done", Unknown),
         (
-            "mkdir -p newd && cd newd && cat > s.sh <<'EOF'\necho hi\nEOF\nbash s.sh",
-            Nothing,
-        ),
-        (
-            "mkdir -p newd && cd newd && cat > s.sh <<'EOF'\ncargo build\nEOF\nbash s.sh",
-            Build,
-        ),
-        ("git clone x newd && cd newd && bash run.sh", Unknown),
-        (
-            "cd e1/e2 && mkdir -p a/b && cd a && cd b && bash ../../w.sh",
+            "for s in run.sh; do sed -n \"w $s\" @T@/fx/build.sh; bash $s; done",
             Unknown,
         ),
-        // A `for` head writes nothing (TLS-262); a write in its body still counts.
-        ("for s in run.sh new.sh; do bash $s; done", Nothing),
-        (
-            "for s in run.sh new.sh; do echo cargo build > $s; bash $s; done",
-            Unknown,
-        ),
-        // A file's `cd "$(dirname "${BASH_SOURCE[0]}")"` is its own folder (TLS-262),
-        // sourced or run; sh takes BASH_SOURCE from the environment: unknown.
-        ("source slib/lib.sh; bash run.sh", Nothing),
-        ("source slib/lib.sh; bash lb.sh", Build),
-        ("for d in slib slib2; do bash $d/x.sh; done", Build),
-        ("env BASH_SOURCE=d2/w.sh sh slib/s.sh", Unknown),
+        // `${N:-w}` is N's values or w (TLS-262): a write through it is read.
+        ("echo cargo build > ${OUT:-run.sh}; bash run.sh", Unknown),
         // Up: a sourced file's values and `cd`s join the text that sources it,
         // at any depth (Fable P2-4).
         ("D=d1; source setd.sh; bash $D/w.sh", Build),
@@ -2715,20 +2673,21 @@ fn cdo_slot_guard_reads_scripts() {
         // Review r5. A PATH the guard cannot read leaves a system tool to the
         // environment's PATH (Fable P1-1); a name only it could find stays unknown.
         ("source venv/bin/activate && python3 -c 'print(1)'", Nothing),
-        // The stock activate (TLS-262): its `cygpath` runs inside the substitution
-        // that makes the PATH value, so it cannot be found through that value while
-        // no PATH finds it; `${_OLD_VIRTUAL_PATH:-}` is a saved PATH or empty.
+        // The stock activate: a KNOWN FALSE REFUSAL, carded TLS-271 (its `cygpath`).
         (
             "source venv2/bin/activate && python3 -c 'print(1)'",
-            Nothing,
+            Unknown,
         ),
-        ("PATH=\"$(cygpath a):$PATH\"; cygpath b", Nothing),
-        // A name run outside that substitution (sol r6), or one some PATH finds (its
-        // output may be a folder holding it), still searches a PATH the guard cannot
-        // read: command-line unknowns, refused as a build is.
-        ("PATH=\"$(cat @T@/fx/bindir):$PATH\" cygpath -u .", Build),
+        // `${N:-w}` is not read when N's value may be a literal `$...` or w has a
+        // `~` (TLS-262 review r1, sol 7): command-line unknowns, refused as a build is.
         (
-            "PATH=@T@/fx/psafe:$PATH; X=$(cygpath a); PATH=\"$X:$PATH\"; cygpath b",
+            "S='$PATH'; PATH=\"${S:-/usr/bin}:$PATH\"; slotprobe262",
+            Build,
+        ),
+        ("N=; PATH=${N:-~/bin}:$PATH; slotprobe262", Build),
+        // Bash searches the folder literally named `$HOME`, which builds.
+        (
+            "S='$HOME'; PATH=\"${S:-/usr/bin}:$PATH\"; slotprobe262",
             Build,
         ),
         (
