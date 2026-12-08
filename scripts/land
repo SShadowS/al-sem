@@ -94,9 +94,17 @@
 #             cdo-gate. ⟨TLS-267⟩ A passing cdo-gate lets the CDO slot go
 #             at once (after any leftover process of it ended; logged with
 #             its time, and `slot released <time>` in the verdict): GitHub
-#             is waited for without it, under the land lock only. Before
-#             merge-and-push (which builds) land waits while another owner
-#             holds the slot timed (at most LAND_SLOT_TIMEOUT_S when set).
+#             is waited for without it, under the land lock only. The release
+#             (and the cleanup's) uses this land's token only, never its
+#             Claude session. A release that fails is logged (`slot
+#             release-failed`); the hold then ends with land, as before.
+#   timing-wait  with --push, before merge-and-push: while another owner
+#             holds the slot timed, land waits (said every 60 s, naming the
+#             timing; at most LAND_SLOT_TIMEOUT_S when set, then it stops). A
+#             `cdo-slot probe` that keeps failing for LAND_GH_ERR_S stops it
+#             too: never a blind push. merge-and-push's own builds check for a
+#             timing themselves (its task gate, and `cdo-speed --warm`, which
+#             is a build entry since TLS-267).
 #   then the recheck, a gate-passed record `gh-ci ...` for the landed tree
 #             (GitHub's jobs are `ci-steps all`), and push as on
 #             the local path.
@@ -353,13 +361,18 @@ if ((!dry_run)); then
         flock ${LAND_SLOT_TIMEOUT_S:+-w "$LAND_SLOT_TIMEOUT_S"} 9 \
             || die "the land lock $lock was not taken: another land still runs"
     fi
-    # ⟨TLS-60⟩ The CDO slot (scripts/cdo-slot), from here to the end: no second
-    # land and no lane's gate or CDO run (the cdo-slot-guard hook) can run under
-    # this landing's gates; lanes' builds and tests stop only while cdo-speed's
-    # timing marks the hold timed (TLS-89). The token lets the cdo-gate it runs share the hold;
-    # bound to this process, so even a killed run frees it.
+    # ⟨TLS-60⟩ The CDO slot (scripts/cdo-slot): on the local path from here to
+    # the end, on the GitHub path (TLS-228) from the step `slot` until cdo-gate
+    # passed (TLS-267). No second land and no lane's gate or CDO run (the
+    # cdo-slot-guard hook) can run under this landing's gates; lanes' builds and
+    # tests stop only while cdo-speed's timing marks the hold timed (TLS-89).
+    # The token lets the cdo-gate it runs share the hold; bound to this process,
+    # so even a killed run frees it.
     export CDO_SLOT_TOKEN=${CDO_SLOT_TOKEN:-$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')}
     slot="$(dirname "$0")/cdo-slot"
+    # ⟨TLS-267⟩ cdo-slot as this land's token only: `release` also ends a hold of
+    # the caller's Claude session, which may be someone else's by then.
+    slot_tok() { CLAUDE_CODE_SESSION_ID= bash "$slot" "$@" 7>&- 8>&- 9>&-; }
     slot_args=(acquire "${CDO_SLOT_OWNER:-land}" "landing ${branches[*]}" --wait --bind "$$")
     [[ -z "${LAND_SLOT_TIMEOUT_S:-}" ]] || slot_args+=(--timeout "$LAND_SLOT_TIMEOUT_S")
     # ⟨TLS-228⟩ The GitHub path takes the slot later, while GitHub runs (step
@@ -1021,7 +1034,7 @@ if ((gh_ci)); then
         fi
         ((!dispatch_called || gh_green)) || gh_cancel
         ((!push_called || keep_remote)) || remote_delete
-        ((!slot_taken)) || bash "$slot" release >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+        ((!slot_taken)) || slot_tok release >/dev/null 2>&1 || true
         exit "$rc"
     }
     # fail <step> <why>: the stop line (in the verdict too); gh_cleanup undoes.
@@ -1147,11 +1160,14 @@ if ((gh_ci)); then
                     # let it go now, not after GitHub's run. Every process of
                     # cdo-gate ends first; the land lock stays.
                     [[ -z "$(tree_pids "$cdo_sid")" ]] || stop_tree "$cdo_sid" "$cdo_stop_s" "cdo-gate's leftovers"
-                    if bash "$slot" release >>"$run/slot-release.log" 2>&1 7>&- 8>&- 9>&-; then
+                    if slot_tok release >>"$run/slot-release.log" 2>&1; then
                         slot_taken=0
                         echo "slot released $(date -u +%FT%TZ)" >>"$run/verdict"
                         echo "land: released the CDO slot at $(date -u +%TZ) (cdo-gate passed; the land lock stays)"
                     else
+                        # The keeper may still end later; the cleanup's release
+                        # (this land's token only) then ends nothing of anyone else's.
+                        echo "slot release-failed $(date -u +%FT%TZ)" >>"$run/verdict"
                         echo "land: could not release the CDO slot (see $run/slot-release.log): held until land ends"
                     fi
                     local_state=done
@@ -1295,24 +1311,41 @@ if ((!push)); then
     exit 0
 fi
 
-# ⟨TLS-267⟩ After the release another owner may hold the slot TIMED: merge-and-push
-# builds (its task gate without a record, its speed-check warm-up always), so it
-# waits for the timing to end. It does not take the slot again.
-if ((gh_ci)) && ((!slot_taken)); then
-    said=0 t0=$SECONDS
+# ⟨TLS-267⟩ timing-wait: after the release another owner may hold the slot
+# TIMED. merge-and-push's builds check for themselves (its task gate and the
+# speed-check warm-up are build entries); this courtesy wait keeps the push
+# itself out of the timing too. It never takes the slot again. A probe that
+# fails is no "not timed": retried, and after LAND_GH_ERR_S of failures the
+# landing stops (never a blind push).
+if ((gh_ci)); then
+    start=$SECONDS
+    mark timing-wait start
+    said=-60 probe_err_since=""
     while :; do
-        probe=$(bash "$slot" probe 2>/dev/null 7>&- 8>&- 9>&-) || probe=""
-        grep -q 'timed=1' <<<"$probe" || break
-        if ((!said)); then
-            echo "land: the CDO slot is timed by another owner; merge-and-push waits for the timing to end:"
-            grep '^timed by' <<<"$probe" | sed 's/^/land:   /' || true
-            said=1
+        if ! probe=$(bash "$slot" probe 2>&1 7>&- 8>&- 9>&-); then
+            [[ -n "$probe_err_since" ]] || probe_err_since=$SECONDS
+            if ((SECONDS - probe_err_since >= gh_err_s)); then
+                verdict timing-wait 1 "$start"
+                fail push "cdo-slot probe failed for $((SECONDS - probe_err_since)) s, so a CDO timing cannot be ruled out: $(tail -n 1 <<<"$probe")"
+            fi
+            sleep 2
+            continue
         fi
-        [[ -z "${LAND_SLOT_TIMEOUT_S:-}" ]] || ((SECONDS - t0 < LAND_SLOT_TIMEOUT_S)) \
-            || die "FAIL at push: the CDO slot stayed timed for $LAND_SLOT_TIMEOUT_S s (LAND_SLOT_TIMEOUT_S); nothing pushed to master"
+        probe_err_since=""
+        grep -q 'timed=1' <<<"$probe" || break
+        if ((SECONDS - said >= 60)); then
+            echo "land: the CDO slot is timed by another owner; merge-and-push waits for the timing to end ($((SECONDS - start)) s so far):"
+            grep '^timed by' <<<"$probe" | sed 's/^/land:   /' || true
+            said=$SECONDS
+        fi
+        if [[ -n "${LAND_SLOT_TIMEOUT_S:-}" ]] && ((SECONDS - start >= LAND_SLOT_TIMEOUT_S)); then
+            verdict timing-wait 1 "$start"
+            fail push "the CDO slot stayed timed for $LAND_SLOT_TIMEOUT_S s (LAND_SLOT_TIMEOUT_S)"
+        fi
         sleep 2
     done
-    ((!said)) || echo "land: the timing ended after $((SECONDS - t0)) s"
+    ((said < 0)) || echo "land: the timing ended after $((SECONDS - start)) s"
+    verdict timing-wait 0 "$start"
 fi
 
 # push

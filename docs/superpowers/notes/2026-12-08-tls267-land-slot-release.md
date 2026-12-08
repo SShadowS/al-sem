@@ -18,8 +18,14 @@ minutes while lanes' CDO runs and the next landing's pre-submit queued behind it
 - `gh_cleanup` (the EXIT trap) calls `cdo-slot release` when `slot_taken` is 1.
 - `cdo-slot release` with the token ends the keeper, so the flock goes: another
   owner's `acquire` then succeeds. It refuses (exit 1) only when the keeper does
-  not end; land then keeps `slot_taken=1` and says so, and the hold ends with land
-  as before (the keeper is bound to land's PID).
+  not end; land then keeps `slot_taken=1`, says so (`slot release-failed` in the
+  verdict), and the hold ends with land as before (the keeper is bound to land's
+  PID).
+- `release` accepts the caller's token OR the caller's Claude session. So land
+  calls it with `CLAUDE_CODE_SESSION_ID` cleared (`slot_tok`), at the release and
+  in the cleanup: only land's own token matches, and a hold that someone in the
+  same session took meanwhile (after a release that reported failure but whose
+  keeper ended a moment later) is never ended by land.
 
 ## The steps between cdo-gate's PASS and the push, and whether each needs the slot
 
@@ -33,7 +39,7 @@ minutes while lanes' CDO runs and the next landing's pre-submit queued behind it
 | the `gh-ci` gate-passed record | no | A file in the git common dir, keyed by the tree; written after the recheck. |
 | flow-timings and verdict lines | no | land's own files. |
 | the gate worktree and `$LAND_GRAMMAR` staying untouched | no | The slot never guarded them: the cdo-slot-guard hook refuses gate scripts and CDO runs, not writes to a folder. They are guarded by the land lock (only land writes them, one land at a time) and by `recheck "the gates"` just before the record and the push (worktree on the landing commit and clean, `landing/<name>` unmoved, master unmoved, grammar checkout clean on the grammar commit), and merge-and-push refuses a moved master (`MERGE_EXPECT_MASTER`). No new guard is needed there. |
-| merge-and-push (`--push`) | no, but it must not start a build under someone's TIMED hold | It builds: its task gate when there is no gate-passed record, and always its detached `cdo-speed --warm`. Before, the hold kept any timing out until land ended (and a timed acquire waits for builds already running). Now another owner can take a timed hold while GitHub runs. So land waits, before merge-and-push, while `cdo-slot probe` says `timed=1` (at most `LAND_SLOT_TIMEOUT_S` when set). It does not take the slot again. |
+| merge-and-push (`--push`) | no, but its builds must not start under someone's TIMED hold | It builds: its task gate when there is no gate-passed record, and always its detached `cdo-speed --warm`. Before, the hold kept any timing out until land ended (and a timed acquire waits for builds already running). Now another owner can take a timed hold while GitHub runs, or during merge-and-push itself (its fetch, push or task gate), after any one look land takes. So each build checks for itself, at its start, as a build entry (`scripts/build-entry`, `cdo-slot enter`): the task gate already did (`ci-steps`), and `cdo-speed --warm` does since TLS-267 (`warm_entry`: it records itself, and waits with `enter --wait` while another timing runs). On top, a courtesy step `timing-wait` before merge-and-push keeps the push itself out of a timing: it waits while `cdo-slot probe` says `timed=1` (said every 60 s, naming the timing; at most `LAND_SLOT_TIMEOUT_S` when set, then `fail push`), and a probe that keeps failing for `LAND_GH_ERR_S` stops the landing (never a blind push). It is a flow-timings phase and a verdict row. Land never takes the slot again. |
 | reclaim (`prune-worktrees`) | no | git and `rm` of target/ folders. |
 
 The release happens in the loop's `cdo` state, right after a passing cdo-gate,
@@ -43,11 +49,14 @@ and in the verdict as `slot released <UTC time>`.
 ## Nothing takes it again
 
 - `slot_taken` goes back to 0 at the release, so the cleanup never calls
-  `release` again (it could not end someone else's hold anyway: release checks
-  the token).
+  `release` again. When it does call it (after a release that reported failure),
+  it goes by land's token only (above), so it ends nothing but land's own hold.
 - The only other acquires with land's token are cdo-gate's (done by then) and
   cdo-speed's timed acquire inside cdo-gate (done). merge-and-push and its
-  `cdo-speed --warm` take no slot.
+  `cdo-speed --warm` take no slot (an `enter` records a build; it holds nothing).
+- A lane's CDO run can now run beside merge-and-push's task gate and warm-up
+  build. The rules already allow builds under an untimed hold; until now a
+  landing's push never overlapped a CDO run.
 
 ## When GitHub then fails, or land is killed after the release
 

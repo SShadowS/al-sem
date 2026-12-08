@@ -2902,6 +2902,185 @@ fn land_local_holds_the_slot_through_the_push() {
     assert!(!r.verdict().contains("slot released"), "{}", r.verdict());
 }
 
+/// ⟨TLS-267⟩ A land whose `cdo-slot` is a wrapper: `<root>/wbin` links every
+/// real script but cdo-slot, which runs `body` (shell; `$real` is the real
+/// cdo-slot, `$W` the folder) and then the real one. Returns `wbin/land`.
+fn wrapped_land(r: &Repo, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let w = r.root.join("wbin");
+    std::fs::create_dir_all(&w).unwrap();
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    for e in std::fs::read_dir(&real).unwrap() {
+        let e = e.unwrap();
+        if e.file_name() != "cdo-slot" {
+            std::os::unix::fs::symlink(e.path(), w.join(e.file_name())).unwrap();
+        }
+    }
+    let slot = w.join("cdo-slot");
+    std::fs::write(
+        &slot,
+        format!(
+            "#!/bin/bash\nreal='{}'\nW='{}'\n{body}\nexec bash \"$real\" \"$@\"\n",
+            real.join("cdo-slot").display(),
+            w.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o755)).unwrap();
+    w.join("land")
+}
+
+/// [`spawn_gh_land`] with the land script `land`.
+fn spawn_gh_land_at(
+    r: &Repo,
+    land: &Path,
+    args: &[&str],
+    extra: &[(&str, &str)],
+) -> std::process::Child {
+    let env = r.gh_env(extra);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut all = vec!["--gh-ci"];
+    all.extend_from_slice(args);
+    let out = std::fs::File::create(r.root.join("out")).unwrap();
+    r.land_cmd(land, &all, &env)
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap()
+}
+
+/// ⟨TLS-267, Fable r1 P3-1⟩ A `cdo-slot probe` that keeps failing is no "not
+/// timed": the timing-wait retries, then stops the landing after
+/// LAND_GH_ERR_S; merge-and-push never runs (never a blind push).
+///
+/// Proof (2026-12-08, with Edit): a `break` on a failed probe (the r0 reading:
+/// no timing) -> red (exit 0, pushed); removed -> passed.
+#[test]
+fn land_gh_ci_a_failing_probe_stops_the_push() {
+    let r = repo();
+    let land = wrapped_land(
+        &r,
+        "[ \"$1\" = probe ] && { echo 'stub: probe broken' >&2; exit 1; }",
+    );
+    r.gh_answers(GH_LIST, &[GH_GREEN]);
+    let mut child = spawn_gh_land_at(
+        &r,
+        &land,
+        &["--push", "tools/tls-58-x"],
+        &[("LAND_GH_ERR_S", "3")],
+    );
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("FAIL at push: cdo-slot probe failed for ")
+            && out.contains("stub: probe broken"),
+        "{out}"
+    );
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "{:?}",
+        r.calls()
+    );
+    assert!(r.verdict().contains("\ntiming-wait 1 "), "{}", r.verdict());
+    assert!(r.remote_branches().is_empty(), "{out}");
+}
+
+/// ⟨TLS-267, Fable r1 P3-3/P3-4⟩ A timing that outlasts LAND_SLOT_TIMEOUT_S
+/// stops the landing at push, with a verdict line; merge-and-push never runs.
+///
+/// Proof (2026-12-08, with Edit): a `break` in place of the timeout's stop ->
+/// red (exit 0, pushed); removed -> passed.
+#[test]
+fn land_gh_ci_timing_wait_stops_at_its_timeout() {
+    struct Owned(std::process::Child);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let r = repo();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(
+        &r,
+        &["--push", "tools/tls-58-x"],
+        &[("LAND_SLOT_TIMEOUT_S", "3")],
+    );
+    wait_for_out(&r, "land: released the CDO slot at ");
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("600");
+    let timer = Owned(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    let tpid = timer.0.id().to_string();
+    let (code, text) = r.slot(
+        "other",
+        &["acquire", "lane", "a timing", "--bind", &tpid, "--timed"],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("FAIL at push: the CDO slot stayed timed for 3 s"),
+        "{out}"
+    );
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "{:?}",
+        r.calls()
+    );
+    let v = r.verdict();
+    assert!(
+        v.contains("\ntiming-wait 1 ") && v.contains("\nfail push: "),
+        "{v}"
+    );
+    let (code, text) = r.slot("other", &["release"]);
+    assert_eq!(code, Some(0), "{text}");
+    drop(timer);
+}
+
+/// ⟨TLS-267, Fable r1 P3-2/P3-4⟩ A release that reports failure (here: the
+/// keeper ended after all) is logged, and the landing goes on. Another hold
+/// taken meanwhile from land's own Claude session survives land's end: the
+/// cleanup's release goes by land's token only.
+///
+/// Proof (2026-12-08, with Edit): the cleanup's `slot_tok release` as a plain
+/// `bash "$slot" release` (session included) -> red (the hold was ended:
+/// `free`); restored -> passed.
+#[test]
+fn land_gh_ci_failed_release_never_ends_a_session_hold() {
+    let r = repo();
+    let land = wrapped_land(
+        &r,
+        "if [ \"$1\" = release ] && [ ! -e \"$W/failed-once\" ]; then\n\
+         touch \"$W/failed-once\"; bash \"$real\" release >/dev/null 2>&1\n\
+         echo 'stub: release reported failure' >&2; exit 1; fi",
+    );
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land_at(&r, &land, &["--push", "tools/tls-58-x"], &[]);
+    let out = wait_for_out(&r, "land: could not release the CDO slot");
+    // land's own Claude session (land_cmd's CLAUDE_CODE_SESSION_ID), no token.
+    let (code, text) = r.slot("land-test", &["acquire", "lane", "same session"]);
+    assert_eq!(code, Some(0), "the slot is free after all: {text}\n{out}");
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(0), "{out}");
+    assert!(
+        r.verdict().contains("\nslot release-failed "),
+        "{}",
+        r.verdict()
+    );
+    let (_, text) = r.slot("other", &["status"]);
+    assert!(
+        text.starts_with("held by lane (same session)"),
+        "land's cleanup ended its session's other hold: {text}"
+    );
+    let (code, text) = r.slot("land-test", &["release"]);
+    assert_eq!(code, Some(0), "{text}");
+}
+
 /// ⟨TLS-228⟩ The remote branch: kept when someone moved it (the lease refuses
 /// the delete; the landing still passes, master is pushed).
 ///
