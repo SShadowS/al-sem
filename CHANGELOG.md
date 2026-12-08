@@ -14,12 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TransferFields` before its `Insert`. A `Validate` runs the field's OnValidate on the record in memory and
   does not itself write the row, so it needs no existing row. d11 now judges `Modify` only; a `Modify` after
   the `Validate` is still judged, and d37 (`Validate` never persisted) is unchanged.
-- Release note: d11 findings on a `Validate` line disappear; no other finding moves. On the pinned CDO workspace
-  (`cdo-before-after` 3f2116f17 -> ENG-185): `--scope primary` 2138 -> 2138, nothing moved; `--scope all`
-  31261 -> 31216, d11 46 -> 1, 45 fingerprints removed and none added, all 45 a d11 `Validate` (a record built
-  then inserted, an in-memory buffer, or a record whose later `Modify` is still reported); the one d11 left is a
-  `Modify`. A baseline that held one keeps an unused fingerprint. d11's skip counters (`other`, `triggerRec`, `callerOwnedRec`, ...) no longer
-  count skipped Validates.
+- Release note: d11 findings on a `Validate` line disappear. Measured with `cdo-before-after` (3f2116f17 ->
+  ENG-185), where no other finding moved and none was added:
+  - pinned CDO: `--scope primary` 2138 -> 2138; `--scope all` 31261 -> 31216, d11 46 -> 1 (45 removed);
+  - DO: `--scope primary` 2188 -> 2187, d11 1 -> 0; `--scope all` 31235 -> 31189, d11 47 -> 1 (46 removed).
+  Every removal was read: each is a d11 `Validate` on a record built and then inserted, an in-memory buffer, or a
+  record whose later `Modify` is still reported. The one d11 left in each is a `Modify`. A baseline that held one
+  keeps an unused fingerprint. d11's skip counters (`other`, `triggerRec`, `callerOwnedRec`, ...) no longer count
+  skipped Validates.
+- Not caught by anyone now: a `Validate` on an unloaded record whose field's OnValidate itself writes the record
+  (none of the removals above reaches one): ENG-499.
 - Not changed: L4 still says a `Validate` on an unloaded record parameter needs a loaded row (the design keeps
   L4's caller contract as it is), so opt-in d40 still reports build-then-insert when the `Validate` sits in a
   helper: ENG-497.
