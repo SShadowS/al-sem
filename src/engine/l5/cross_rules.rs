@@ -130,7 +130,7 @@ use std::rc::Rc;
 use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l4::combined_graph::TriggerFires;
-use crate::engine::l4::param_guard::frame_guards_over;
+use crate::engine::l4::param_guard::{PlatformSites, SiteCallees, frame_guards_over};
 use crate::engine::l5::conditionality::{UNCONDITIONAL, context_to_conditionality};
 use crate::program::body::features::{
     FieldAccessKind, PAnchor, PCallSite, known_temp_suppresses, temp_state_suppresses,
@@ -274,6 +274,10 @@ pub struct CrossRulesIndex {
     callers: HashMap<usize, Vec<(usize, SiteIx)>>,
     /// Object id -> its rows.
     rows_of_object: HashMap<String, Vec<usize>>,
+    /// ENG-137: the sites the resolver classified as platform methods, for the guard frames.
+    /// From the model's calls, as `site_targets`: the walk never follows a call a dependency
+    /// routine makes, so it reads no frame site those calls would classify.
+    platform: PlatformSites,
 }
 
 /// Cross-call rules over one model: one walk, over a [`CrossRulesIndex`].
@@ -596,6 +600,7 @@ impl CrossRulesIndex {
             may_write,
             callers,
             rows_of_object: owned(rows_of_object),
+            platform: PlatformSites::of(&model.calls.edges),
         }
     }
 }
@@ -701,11 +706,14 @@ impl<'m> CrossRules<'m> {
             .flatten()
             .map(|&t| (routines[t].id.as_str(), &routines[t]))
             .collect();
-        let callees_at = |cs: &str| -> Vec<&str> {
-            targets
-                .and_then(|m| m.get(cs))
-                .map(|tos| tos.iter().map(|&t| routines[t].id.as_str()).collect())
-                .unwrap_or_default()
+        let callees_at = |cs: &str| {
+            SiteCallees::of(
+                targets
+                    .and_then(|m| m.get(cs))
+                    .map(|tos| tos.iter().map(|&t| routines[t].id.as_str()).collect())
+                    .unwrap_or_default(),
+                self.ix.platform.contains(cs),
+            )
         };
         let u = frame_guards_over(r, callees_at, &by_id)
             .map(|f| f.usable)

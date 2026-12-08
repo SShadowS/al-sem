@@ -52,7 +52,7 @@
 //!
 //! [`param_guard`]: crate::engine::l4::param_guard
 
-use crate::engine::l4::param_guard::{FrameGuards, Req, frame_guards_over};
+use crate::engine::l4::param_guard::{FrameGuards, Req, SiteCallees, frame_guards_over};
 use crate::engine::l5::commit_scope::CbGraph;
 use crate::engine::l5::digest::{Crossing, CrossingSite, DigestEffectResult};
 pub(crate) use crate::engine::l5::recref_flow::KeptElsewhere;
@@ -2321,8 +2321,13 @@ impl<'a> LiteralReach<'a> {
                     site_rows.insert(o.id.as_str(), r);
                 }
             }
-            let callees_at =
-                |cs: &str| -> Vec<&str> { callees.get(cs).cloned().unwrap_or_default() };
+            // ENG-137: the platform class from the same builtin sites E1/E2 read.
+            let callees_at = |cs: &str| {
+                SiteCallees::of(
+                    callees.get(cs).cloned().unwrap_or_default(),
+                    builtin_sites.contains(cs),
+                )
+            };
             // A routine's frames take the parameters usable in EVERY row: a row with none
             // usable (no frame) merges as an empty frame, not as no row at all, or a
             // parameter another row writes would stay bound (sol, ENG-135). Frames left with

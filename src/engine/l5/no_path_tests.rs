@@ -21,7 +21,7 @@ fn tree_over(ws: &Path, scope: WitnessScope) -> (R3a5CrossAppBase, CapabilitySna
     let rel = base.rel();
     let (mut caps, raw) = compose_capabilities(
         model,
-        rel.cone(),
+        rel,
         det_cone_inputs(model, rel),
         ConeScope {
             derived: false,

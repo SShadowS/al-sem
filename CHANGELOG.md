@@ -806,6 +806,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   $PWD/x.sh; }`, and `export PWD` or `readonly PWD` too, which keep its value: a cost only, carded as
   a relaxation).
 
+### Fixed (ENG-137: a guard frame asks the resolver, not the name, whether a call is a platform method)
+
+- **What was wrong.** A guard frame decides whether a by-value `Boolean` parameter keeps the
+  caller's value for the whole body. When a call site had no target, `param_guard` assumed a
+  platform method and looked the callee's NAME up in the compiler's var-ness table. That table
+  lists common names (`Update`, `Insert`, `Modify`, `Validate`, `Find`, `Next`, ...) as writing
+  nothing. So a user routine `Update(var Done: Boolean)` behind an interface with no loaded
+  implementer, or an unresolved `Update(B)`, left `B` usable. A caller's `false` then pruned
+  code after the call that does run. This was a soundness bug: a wrong "no".
+- **The fix.** The lookup every frame reader passes now answers one of three things
+  (`SiteCallees`): the routines the site reaches, a platform method, or unknown. A site counts as
+  a platform method only when the resolver gave it a `Builtin` edge (`PlatformSites`). Only then
+  is the name table read. Any other site with no target may write every argument, so a
+  parameter passed there is not usable as a guard.
+- **One source per reader.** The cone and the transaction spans read the relation's builtin
+  sites, from both halves of the call split (`UnknownFacts::platform`). The cross-call rules
+  read the model's calls, the same calls their walk follows. Literal pruning reads the builtin
+  sites E1 and E2 already used. The class is kept beside the calls, never on the per-file
+  body rows, because it is a resolution result.
+- **Not done: an interface member's own signature.** For an interface call with no implementer,
+  the member's declared `var`-ness would be exact. The call edge carries only the interface
+  name, not the member, so finding the member would mean matching by name and argument count
+  (overloads make that inexact). Those sites stay unknown.
+- **Measured before the fix** (CDO, `aldump --literal-pruning-stats` with a temporary probe,
+  since removed): the fix makes 11 guard parameters in 10 routines unusable in literal
+  pruning's view (10 call sites), and 1 in the cone's view. Usable guard parameters before:
+  3215.
+- CDO counts: to be measured.
+
 ### Fixed (TLS-270: the CDO slot guard no longer misses a folder a nested `cd` reaches)
 
 - `scripts/claude-hooks/cdo-slot-guard` kept a relative `cd` target when it led to an existing folder

@@ -1820,6 +1820,7 @@ mod tests {
 
         let out = compose_cone_over_graph(
             &graph.typed_edges,
+            &Default::default(),
             &nodes,
             &direct_in,
             &coverage_in,
@@ -1935,6 +1936,7 @@ mod tests {
 
         let out = compose_cone_over_graph(
             &graph.typed_edges,
+            &Default::default(),
             &nodes,
             &direct_in,
             &coverage_in,
@@ -2000,6 +2002,7 @@ mod tests {
 
         let out = compose_cone_over_graph(
             &graph.typed_edges,
+            &Default::default(),
             &nodes,
             &direct_in,
             &coverage_in,
@@ -2065,6 +2068,7 @@ mod tests {
 
         let out = compose_cone_over_graph(
             &graph.typed_edges,
+            &Default::default(),
             &nodes,
             &direct_in,
             &coverage_in,
@@ -2106,6 +2110,7 @@ mod tests {
 
         let out = compose_cone_over_graph(
             &graph.typed_edges,
+            &Default::default(),
             &nodes,
             &direct_in,
             &coverage_in,
@@ -2213,6 +2218,7 @@ mod tests {
 
         let both = compose_cone_over_graph(
             &graph.typed_edges,
+            &Default::default(),
             &nodes,
             &direct_in,
             &coverage_in,
@@ -2221,6 +2227,7 @@ mod tests {
         );
         let derived_only = compose_cone_over_graph(
             &graph.typed_edges,
+            &Default::default(),
             &nodes,
             &direct_in,
             &coverage_in,
@@ -2229,6 +2236,7 @@ mod tests {
         );
         let raw_only = compose_cone_over_graph(
             &graph.typed_edges,
+            &Default::default(),
             &nodes,
             &direct_in,
             &coverage_in,
@@ -2321,6 +2329,7 @@ mod tests {
 
         let out = compose_cone_over_graph(
             &graph.typed_edges,
+            &Default::default(),
             &nodes,
             &direct_in,
             &coverage_in,
@@ -2400,6 +2409,7 @@ mod tests {
 
         let out = compose_cone_over_graph(
             &graph.typed_edges,
+            &Default::default(),
             &nodes,
             &direct_in,
             &coverage_in,

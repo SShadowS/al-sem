@@ -353,6 +353,10 @@ pub(crate) struct UnknownFacts {
     /// by the operation, so [`unknown_code_sites`] (call sites only) never lists them. Read
     /// only by [`UnknownCode::kept`] (the callers' pending writes).
     pub open_ops: HashSet<String>,
+    /// ENG-137: every caller's platform-method sites (a `Builtin` edge, both halves): the guard
+    /// frames' [`crate::engine::l4::param_guard::SiteCallees::Platform`] for the cone and the
+    /// transaction spans.
+    pub platform: crate::engine::l4::param_guard::PlatformSites,
 }
 
 impl UnknownFacts {
@@ -412,6 +416,9 @@ impl UnknownFacts {
             unread,
             cone_gaps,
             open_ops,
+            platform: crate::engine::l4::param_guard::PlatformSites::of(
+                primary.iter().chain(dependency),
+            ),
             ..Default::default()
         };
         let mut work = 0u64;
