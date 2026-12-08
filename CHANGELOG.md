@@ -7,13 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed (TLS-262: the CDO slot guard reads `${N:-w}`; its four carded false refusals stay, carded TLS-271)
+### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
-- `scripts/claude-hooks/cdo-slot-guard` now reads `${N:-w}` and `${N-w}` (w plain text) as "N's values, or w".
-  Before, a write through it was missed: `echo cargo build > ${OUT:-run.sh}; bash run.sh` was allowed under
-  a timing, though it builds. It is refused now. The reading is skipped (the word stays unknown, as before)
-  when w holds a `~` or a glob, or when a value of N holds a `$` or a backtick: `S='$PATH'` keeps the
-  `$PATH` as plain text, and the guard cannot tell that from `S="$PATH"`.
+- `scripts/claude-hooks/cdo-slot-guard` now matches a write through `${N:-w}` or `${N-w}` (w plain text) by
+  "N's values, or w". Before, such a write was missed: `echo cargo build > ${OUT:-run.sh}; bash run.sh` and
+  `OUT=run.sh; echo cargo build > ${OUT:-zz.sh}; bash run.sh` were allowed under a timing, though they build.
+  Both are refused now. Only writes gain the reading: a script word, a `cd` folder or a PATH value through
+  `${N:-w}` stays unknown, as on master (review r2 showed real lines where reading them would let a build
+  through: `S=1; let S=2; bash d${S:-1}/w.sh`, `D=; cd ${D-d1}`). The values are not read at all when w
+  holds a `~` or a glob, or when a value of N holds a `$` or a backtick: `S='$PATH'` keeps the `$PATH` as
+  plain text, and the guard cannot tell that from `S="$PATH"`.
 - TLS-262 first tried to remove four false refusals: the stock python venv `activate` (its `cygpath`),
   `mkdir -p x && cd x && <script>`, a `for` head read as writes, and a sourced file's
   `cd "$(dirname "${BASH_SOURCE[0]}")"`. Review found new ways past the guard in all four (each line
@@ -28,9 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - BASH_SOURCE: bash keeps the file's name as written, so after another `cd` the folder differs; a copied
     file kept the original's folder.
 - Measured on the tools lane's 5,528 real commands against master's guard: every verdict and every reason is
-  the same (none newly refused, none no longer refused). The slowest judgement took 0.25 s (master's
-  0.35 s on the same busy host).
-- Tests: `cdo_slot_guard_reads_scripts` adds 6 rows (the `${OUT:-run.sh}` write; the skipped forms
+  the same (none newly refused, none no longer refused). The slowest judgement took 0.032 s (master's
+  0.039 s).
+- Tests: `cdo_slot_guard_reads_scripts` adds 9 rows (the two writes through `${OUT:-...}`; the `let` and
+  empty-`D` lines that must stay refused; the skipped forms
   `${N:-~/bin}`, `S='$PATH'` and `S='$HOME'`, with a folder literally named `$HOME` that builds; the `for`
   head with sed's `w`; a `for` over two scripts) and marks the venv and new-folder rows as carded
   TLS-271. Discrimination proofs: `/work/.al-sem/tools-notes/tls262/proofs.md`.
