@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: none skip=cdo reason=reads an alsem trace file; runs nothing
 """Summarize an alsem Chrome-trace: SELF time first, inclusive second.
 
 SELF time (a span's duration minus its nested children on the same tid) is the

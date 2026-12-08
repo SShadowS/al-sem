@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: build
 """scripts/nextest-priority-check: name the long tests no nextest priority starts early.
 
 Usage:

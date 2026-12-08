@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: build info-first=fmt skip=cdo reason=alsem and aldump are build targets and binaries check-ir-image reads, never run on a workspace
 # scripts/ci-steps — the EXACT commands CI runs, in one place.
 #
 # `.github/workflows/ci.yml` calls this script rather than inlining command

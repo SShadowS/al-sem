@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: build info-any=-h,--help,--dry-run values=-o wrapper skip=cdo reason=it runs the alsem or aldump its arguments name, which `wrapper` reads as the command
 # scripts/profile — record a CPU profile of `alsem` or `aldump` with samply (TLS-77).
 #
 #   scripts/profile [-o <out.json.gz>] [--dry-run] <alsem|aldump> [args...]

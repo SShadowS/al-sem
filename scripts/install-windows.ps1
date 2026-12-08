@@ -1,3 +1,4 @@
+# cdo-slot-guard: build skip=cdo reason=installs the alsem and aldump it builds; runs neither on a workspace
 # install-windows.ps1 - build, stamp and install al-sem's Windows binaries (TLS-117).
 #
 # The IR cache (ENG-110) has a key on Windows only for a STAMPED binary: `alsem-stamp` writes the

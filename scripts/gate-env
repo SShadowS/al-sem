@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: none skip=build,cdo,scripts reason=reads the scripts' text to check their environment variables; runs none of them
 """scripts/gate-env: every environment variable a script reads is classified (TLS-141).
 
     gate-env               check scripts/ (exit 0 clean, 1 with the unclassified names)
@@ -156,8 +157,9 @@ GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR",
                   "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR", "RUSTDOCFLAGS",
                   "SWITCH_BASELINES", "TREE_SITTER_AL_PATH") + script_tuple("cdo-speed", "BUILD_ENV_EXACT")
 # Read by the scripts, but they say who runs them, not how a gate decides: kept.
-GATE_ENV_KEPT = ("CARGO_HOME", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CLAUDE_PID",
-                 "CLAUDE_PROJECT_DIR", "HOME", "USERPROFILE")
+# CDPATH and PATH (TLS-256): the guard reads them to follow a `cd` and find a script by name.
+GATE_ENV_KEPT = ("CARGO_HOME", "CDPATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CLAUDE_PID",
+                 "CLAUDE_PROJECT_DIR", "HOME", "PATH", "USERPROFILE")
 
 # Every file that reads the environment by computed key, and what it reads.
 COMPUTED_READS = {
@@ -178,6 +180,9 @@ COMPUTED_READS = {
                 "(engine switches and seams, build overrides), only to write no record and skip "
                 "nothing; with `${!v}` the values of pass_keyed_env, LC_* and CLICOLOR*, only "
                 "into the record's key. Neither changes what a phase runs",
+    "claude-hooks/cdo-slot-guard": "TLS-256 review r3: the inherited value of a variable a script "
+                                   "path names (`bash $D/run.sh`), only to read the script it may run; "
+                                   "it changes what the guard reads, never a gate's result",
 }
 
 N = r"([A-Z][A-Z0-9_]*)"

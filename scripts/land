@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: build cdo info-any=-h,--help,--dry-run values=--name,--worktree
 # scripts/land — build a landing branch from one or more lane branches, gate it,
 # and (only with --push) land it on master through scripts/merge-and-push.
 #

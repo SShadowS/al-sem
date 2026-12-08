@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cdo-slot-guard: cdo info-any=-h,--help values=--out,--a,--b,--rounds,--cmd skip=build reason=names cargo only in its doc (no build may run beside it); it runs the two binaries its arguments name
 """A/B bench of two alsem (or aldump) binaries in interleaved rounds.
 
 Run:     scripts/bench_ab.py run --out DIR --a NAME=EXE --b NAME=EXE --rounds N

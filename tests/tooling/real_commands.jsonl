@@ -1,0 +1,110 @@
+{"cmd": "bash scripts/profile -o; echo rc=$?; bash -n scripts/profile && echo ok", "does": "Build"}
+{"cmd": "bash scripts/perf-probe; echo rc=$?; echo ----; PERF_PROBE_PAGES=8192 bash scripts/perf-probe; echo rc=$?; PERF_PROBE_PAGES=x bash scripts/perf-probe; echo rc=$?", "does": "Nothing"}
+{"cmd": "bash -n scripts/cdo-gate && echo syntax-ok && (source <(sed -n '/^gate_tree_rss()/,/^}/p' scripts/cdo-gate); sleep 30 & sleep 31 & gate_tree_rss $$; wait)", "does": "Nothing"}
+{"cmd": "cargo metadata --offline --format-version 1 > /dev/null && git diff --stat && git diff Cargo.lock", "does": "Nothing"}
+{"cmd": "git show --stat --format= HEAD; grep -n '^version' Cargo.toml", "does": "Nothing"}
+{"cmd": "git branch --show-current && grep -n \"^const CHUNKS: usize = 2;\" src/engine/impact/up.rs", "does": "Nothing"}
+{"cmd": "git show eac4aa42 -- scripts/ci-steps .cargo/config.toml CHANGELOG.md", "does": "Nothing"}
+{"cmd": "git status --short", "does": "Nothing"}
+{"cmd": "git diff --stat; rustfmt --edition 2024 src/engine/resident/revision_tests.rs; sed -n 840,870p scripts/cdo-gate", "does": "Nothing"}
+{"cmd": "git diff --stat -- src/program/impact_graph/reverse.rs; echo \"(empty = reverted)\"", "does": "Nothing"}
+{"cmd": "git fetch -q origin && git merge-base --is-ancestor a90d8bb5 origin/master && echo \"a90d8bb5 in master\"; git merge --ff-only origin/master && git log --oneline -2; git status --short", "does": "Nothing"}
+{"cmd": "git merge-base --is-ancestor da748487 master && git branch -D docs/doc-01-owner-asks && git branch --show-current && git status --short", "does": "Nothing"}
+{"cmd": "git diff --stat; ", "does": "Nothing"}
+{"cmd": "git status --short && git diff --stat", "does": "Nothing"}
+{"cmd": "grep -n 'f\"{first}{p + 1}-again\"' scripts/cdo-speed", "does": "Nothing"}
+{"cmd": "grep -n \"^TEST_HOOKS\" -A6 scripts/cdo-speed; grep -n '\"perf\", \"stat\"' scripts/cdo-speed", "does": "Nothing"}
+{"cmd": "grep -n '^repo=' scripts/cdo-gate; grep -n '^if \\[\\[ \"\\$speed\" -eq 0 \\]\\]; then' -A2 scripts/cdo-gate", "does": "Nothing"}
+{"cmd": "grep -n \"Threads: 4 when it runs alone; 2 or 1\" scripts/cdo-gate", "does": "Nothing"}
+{"cmd": "grep -n 'eprintln!(\"nodes' crates/al-syntax/src/raw/node.rs; scripts/cdo-slot status", "does": "Nothing"}
+{"cmd": "grep -n \"(epoch seconds,$\" -A1 scripts/cdo-gate", "does": "Nothing"}
+{"cmd": "grep -n \"instr_summary\" scripts/cdo-speed", "does": "Nothing"}
+{"cmd": "grep -n 'cur = (f\"warm-up {p + 1}\", Stalls())' scripts/cdo-speed", "does": "Nothing"}
+{"cmd": "! grep -n '^<<<<<<<\\|^=======\\|^>>>>>>>' CHANGELOG.md && git add CHANGELOG.md && GIT_EDITOR=true git -c core.commentChar=';' rebase --continue 2>&1 | tail -1; git log --oneline -3; git status --short", "does": "Nothing"}
+{"cmd": "grep -c '^<<<<<<<\\|^=======\\|^>>>>>>>' CHANGELOG.md; grep -n \"^## \\[\\|^### \" CHANGELOG.md | head -6; git add CHANGELOG.md && GIT_EDITOR=true git -c core.commentChar=';' rebase --continue 2>&1 | tail -n 1; git log --oneline -3; git show --stat --format= HEAD", "does": "Nothing"}
+{"cmd": "cat .config/nextest.toml; cargo nextest --version", "does": "Build"}
+{"cmd": "chmod +x scripts/profile && bash scripts/profile --dry-run alsem fingerprint /work/src/cdo-baseline/Cloud; bash scripts/profile; echo rc=$?", "does": "Build"}
+{"cmd": "sed -n 30,77p scripts/ci-steps; sed -n 108,140p scripts/ci-steps; sed -n 200,250p scripts/ci-steps; sed -n 318,360p scripts/ci-steps", "does": "Nothing"}
+{"cmd": "timeout 1800 bash -c 'while pgrep -x cargo >/dev/null; do sleep 15; done'; echo waited; date -u +%T", "does": "Nothing"}
+{"cmd": "sed -n 877,925p scripts/cdo-speed; sed -n 1090,1200p scripts/cdo-speed", "does": "Nothing"}
+{"cmd": "sed -n 1,40p scripts/sweep-builds", "does": "Nothing"}
+{"cmd": "chmod +x scripts/nextest-priority-check && python3 -c \"import ast,sys;ast.parse(open('scripts/nextest-priority-check').read())\" && echo syntax-ok; sed -n 124,137p scripts/ci-steps", "does": "Nothing"}
+{"cmd": "sed -n 930,1010p scripts/cdo-speed; sed -n 495,530p scripts/cdo-before-after", "does": "Nothing"}
+{"cmd": "sed -n 150,154p scripts/cdo-gate; sed -n 8,30p CHANGELOG.md", "does": "Nothing"}
+{"cmd": "which taskset; nproc; taskset -c 0-3 nproc; taskset -c 0-3 python3 -c \"import os; print(len(os.sched_getaffinity(0)))\"", "does": "Nothing"}
+{"cmd": "sed -n 138,180p scripts/ci-steps", "does": "Nothing"}
+{"cmd": "pgrep -a -x cargo; pgrep -a -x cargo-nextest; true", "does": "Nothing"}
+{"cmd": "sed -n 60,71p scripts/merge-and-push", "does": "Nothing"}
+{"cmd": "until scripts/cdo-slot status >/dev/null 2>&1; do sleep 20; done; date -u", "does": "Nothing"}
+{"cmd": "export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al; scripts/cdo-slot status && nice -n 10 bash scripts/ci-steps task > ../tls74-task3.log 2>&1; echo task rc=$?; grep -E 'FAILED|Summary' ../tls74-task3.log | head -5", "does": "Build"}
+{"cmd": "git diff --stat; export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al; scripts/cdo-slot status && nice -n 10 bash scripts/ci-steps task > ../tls79-task.log 2>&1; echo task rc=$?; grep -E 'FAILED|Summary|^error' ../tls79-task.log | head -3", "does": "Build"}
+{"cmd": "export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al; nice -n 10 bash scripts/ci-steps task > ../tls35-task2.log 2>&1; echo task rc=$?; grep -E 'FAILED|Summary' ../tls35-task2.log | head -5", "does": "Build"}
+{"cmd": "rustfmt --edition 2021 src/engine/test_select/select.rs && export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al && nice -n 10 cargo build -q --lib > ../tls67-b.log 2>&1; echo rc=$?; grep -E '^(error|warning)' -A6 ../tls67-b.log | head -30", "does": "Build"}
+{"cmd": "export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al && grep -c \"skip(1)\" src/engine/l5/fingerprint_query.rs; scripts/cdo-slot status && cargo test -q -p al-sem --lib -- fingerprint_query digest_rule_b 2>&1 | grep -E \"^error|test result|panicked\" | head -5", "does": "Build"}
+{"cmd": "export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al && scripts/cdo-slot status && cargo build -q -p al-sem --lib 2>&1 | grep -E \"^(error|warning)\" -A12 | head -80", "does": "Build"}
+{"cmd": "rustfmt --edition 2024 src/engine/impact/up.rs && scripts/cdo-slot status && export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al && cargo check -p al-sem --lib 2>&1 | grep -E \"^(error|warning)\" -A6 | head -20", "does": "Build"}
+{"cmd": "grep -n \"nextest run\\|cargo build\\|--no-run\\|CARGO_TARGET_DIR\" scripts/ci-steps | head -20", "does": "Nothing"}
+{"cmd": "grep -n \"^class Server\" -A60 scripts/cdo-speed | grep -n \"def \\|pid\\|Popen\\|cpu\\|children\\|proc\" | head -40", "does": "Nothing"}
+{"cmd": "grep -rn \"pub const WITNESS_MEMO_MAX_ROOTS\" src/; grep -n \"CALL_TIMEOUT =\\|^def child_env\" -A8 scripts/cdo-speed | head -14; ls docs/superpowers/notes/crate-split-phase0/timeit.py && sed -n 1,30p docs/superpowers/notes/crate-split-phase0/timeit.py", "does": "Nothing"}
+{"cmd": "scripts/cdo-slot status; pgrep -a -f \"[p]inning.py\" | head", "does": "Nothing"}
+{"cmd": "grep -n 'loud_no_speed\\|speed=0\\|--summary=\\*\\|summary_dir\\|if \\[\\[ \"\\$speed\" -eq 0 \\]\\]; then' scripts/cdo-gate | head -20; sed -n 62,72p scripts/cdo-gate", "does": "Nothing"}
+{"cmd": "git log --format='%H %s' -1 && git show --stat HEAD | head -20", "does": "Nothing"}
+{"cmd": "sed -n 1,60p scripts/cdo-speed | head -80; grep -n \"def \\|low.mem\\|alsem_impact\\|\\\"impact\\\"\" scripts/cdo-speed | head -40", "does": "Nothing"}
+{"cmd": "pgrep -a -x cargo | head; pgrep -a cargo-nextest | head -3; ps -eo pid,args | grep '[l]ane-tools-116' | head -5", "does": "Nothing"}
+{"cmd": "date; pgrep -af 'scripts/cdo-gate' | grep -v pgrep | head -2 | cut -c1-80", "does": "Nothing"}
+{"cmd": "git diff --stat; grep -n 'A8c\\|no root' docs/superpowers/specs/2026-11-10-issue-363-absolute-paths.md | head", "does": "Nothing"}
+{"cmd": "grep -n \"self.name\\b\\|self.name =\" scripts/cdo-speed | head -3; sed -n 640,650p scripts/cdo-speed", "does": "Nothing"}
+{"cmd": "git checkout --ours docs/superpowers/notes/2026-11-17-eng125-shared-walk.md && git add docs/superpowers/notes/2026-11-17-eng125-shared-walk.md && GIT_EDITOR=true git -c core.commentChar=';' rebase --continue 2>&1 | tail -4", "does": "Nothing"}
+{"cmd": "git show --stat HEAD | tail -12; git show HEAD -- docs/ | grep \"^[-+]\" | grep -v \"^+++\\|^---\" | wc -l; git -c core.commentChar=';' rebase f1e9d618 2>&1 | tail -1; git log --oneline -8", "does": "Nothing"}
+{"cmd": "grep -n \"^use std\\|fn lock\\b\\|fn lock<\" src/engine/l5/recref_flow.rs | head; git grep -n \"pub(crate) fn lock<\\|pub fn lock<\" -- src | head -3", "does": "Nothing"}
+{"cmd": "python3 --version; python3 -Xfrozen_modules=off -c 'print(\"ok\")'", "does": "Nothing"}
+{"cmd": "rustfmt --edition 2024 src/engine/l5/digest.rs; echo fmt=$?; scripts/cdo-slot status", "does": "Nothing"}
+{"cmd": "rustfmt --edition 2024 src/engine/l5/digest.rs; grep -n \"sort_candidates\" src/engine/l5/digest.rs; git diff --stat; scripts/cdo-slot status", "does": "Nothing"}
+{"cmd": "rustfmt tests/cli/engine_host.rs && git diff --stat", "does": "Nothing"}
+{"cmd": "rustfmt --edition 2024 src/engine/l5/digest.rs; scripts/cdo-slot status", "does": "Nothing"}
+{"cmd": "scripts/cdo-slot status; git log --oneline -1", "does": "Nothing"}
+{"cmd": "scripts/cdo-slot status", "does": "Nothing"}
+{"cmd": "scripts/cdo-slot status; date -u +%H:%M", "does": "Nothing"}
+{"cmd": "scripts/cdo-slot status; git log --oneline -1 master", "does": "Nothing"}
+{"cmd": "for f in scripts/gate-env scripts/land; do echo \"######## $f\"; awk '/^<<<<<<< /{p=1} p{print NR\": \"$0} /^>>>>>>> /{p=0; print \"----\"}' $f | cut -c1-230; done", "does": "Nothing"}
+{"cmd": "git -c core.commentChar=';' rebase cb46eff4 2>&1 | grep -E \"Could not apply|Successfully\"; git status --short | grep \"^UU\"; grep -n \"^<<<<<<<\\|^=======\\|^>>>>>>>\" CHANGELOG.md | head", "does": "Nothing"}
+{"cmd": "grep -c \"^<<<<<<<\\|^=======\\|^>>>>>>>\" tests/cli/gate_scripts.rs; git add tests/cli/gate_scripts.rs && GIT_EDITOR=true git -c core.commentChar=';' rebase --continue 2>&1 | tail -2; git status --short | grep -v '^??'; git log --oneline -4", "does": "Nothing"}
+{"cmd": "grep -c '^<<<<<<<\\|^>>>>>>>\\|^=======$' CHANGELOG.md; git diff 569d730e -- CHANGELOG.md | grep '^[-+]' | grep -v '^+++\\|^---' | grep '^-' | head; git add CHANGELOG.md && GIT_EDITOR=true git -c core.commentChar=';' rebase --continue; git log --oneline -2", "does": "Nothing"}
+{"cmd": "grep -c \"^<<<<<<<\\|^>>>>>>>\\|^=======\" CHANGELOG.md; git add CHANGELOG.md && GIT_EDITOR=true git -c core.commentChar=';' rebase --continue 2>&1 | grep -E \"Could not apply|Successfully\"; git status --short | grep \"^UU\"; grep -n \"^<<<<<<<\\|^=======\\|^>>>>>>>\" CHANGELOG.md | head", "does": "Nothing"}
+{"cmd": "grep -c \"^<<<<<<<\\|^>>>>>>>\\|^=======\" CHANGELOG.md; git add CHANGELOG.md && GIT_EDITOR=true git -c core.commentChar=';' rebase --continue 2>&1 | grep -E \"Could not apply|Successfully\"; git status --short | grep \"^UU\"; grep -n \"^<<<<<<<\\|^=======\\|^>>>>>>>\" CHANGELOG.md | head -3", "does": "Nothing"}
+{"cmd": "grep -c \"^<<<<<<<\\|^>>>>>>>\\|^=======\" CHANGELOG.md; git add CHANGELOG.md && GIT_EDITOR=true git -c core.commentChar=';' rebase --continue 2>&1 | grep -E \"Could not apply|Successfully\"; git status --short | grep \"^UU\"; git log --oneline -1", "does": "Nothing"}
+{"cmd": "git switch -q tools/tls-47-dead-links-abi-errors && git -c core.commentChar=';' rebase 4c284dc7 2>&1 | grep -E \"Could not apply|Successfully\"; git status --short | grep \"^UU\"; grep -n \"^<<<<<<<\\|^=======\\|^>>>>>>>\" CHANGELOG.md docs/*.md docs/superpowers/notes/*.md 2>/dev/null | head", "does": "Nothing"}
+{"cmd": "grep -n '^run_test\\b\\|^run_test()' -A25 scripts/ci-steps | head -40; grep -n 'cli-b-goldens\\|tests/\\*' scripts/ci-steps | head; bash scripts/ci-steps affected-filter <<<\"tests/cli-b-goldens/split/full-snapshot.dd.cross-app.json\"; echo; grep -n \"CHECK_GOLDENS_\\|^targets\\|--test cli\" scripts/check-goldens | head", "does": "Build"}
+{"cmd": "grep -c \"^<<<<<<<\\|^=======\\|^>>>>>>>\" CHANGELOG.md; git add CHANGELOG.md tests/cli/gate_scripts.rs && GIT_EDITOR=true git -c core.commentChar=';' rebase --continue 2>&1 | tail -3; git log --oneline -4; git status --short | grep -v '^??'", "does": "Nothing"}
+{"cmd": "export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al; rustfmt --edition 2024 src/engine/test_select/select.rs src/engine/test_select/render.rs; nice -n 10 cargo check -p al-sem --lib --tests 2>&1 | grep -E \"^(error|warning)\" -A6 | grep -E \"^(error|warning)|-->\" | head", "does": "Build"}
+{"cmd": "rustfmt --edition 2024 src/engine/resident/manifest.rs src/source_text.rs src/program/source_deps.rs; grep -n \"path_text(\" src/engine/resident/manifest.rs; TREE_SITTER_AL_PATH=/work/src/tree-sitter-al CARGO_TARGET_DIR=target2 cargo check -q -p al-sem --lib --tests 2>&1 | grep -E \"^(error|warning)\" -A8 | grep -E \"^(error|warning)|-->\" | head", "does": "Build"}
+{"cmd": "cargo check -p al-sem --lib --tests 2>&1 | grep -E '^(error|warning)' -A10 | head -20; sed -n 1255,1300p src/program/build.rs | grep -n 'HashMap\\|HashSet'; grep -n 'HashMap\\|HashSet' src/program/model/events.rs | head", "does": "Build"}
+{"cmd": "env | grep -E \"^CARGO|^RUSTC|TREE_SITTER\" ; cat .cargo/config.toml 2>/dev/null | head -20; ls /usr/bin/time", "does": "Nothing"}
+{"cmd": "cargo check -p al-sem --lib 2>&1 | grep -E '^(error|warning)' -A6 | head -40", "does": "Build"}
+{"cmd": "export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al; nice -n 10 cargo check -p al-sem --lib --tests 2>&1 | grep -E \"^(error|warning)\" -A6 | grep -E \"^(error|warning)|-->\" | head -20", "does": "Build"}
+{"cmd": "TREE_SITTER_AL_PATH=/work/src/tree-sitter-al CARGO_TARGET_DIR=target2 cargo check -q -p al-sem --lib 2>&1 | grep -E \"^error\" -A12 | head -50", "does": "Build"}
+{"cmd": "cargo check -p al-sem --lib --tests 2>&1 | grep -E '^(error|warning)' -A10 | head -20; sed -n 3225,3240p src/program/resolve/full.rs; grep -n 'HashMap\\|HashSet' src/program/registry.rs | head", "does": "Build"}
+{"cmd": "export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al; nice -n 10 cargo check -p al-sem --lib 2>&1 | grep -E \"^(error|warning)\" -A8 | grep -E \"^(error|warning)|-->|= note\" | head -12", "does": "Build"}
+{"cmd": "cargo check -p al-sem --lib --tests 2>&1 | grep -E '^(error|warning)' -A10 | head -20", "does": "Build"}
+{"cmd": "rustfmt tests/cli/gate_scripts.rs; python3 -c \"import ast; ast.parse(open('scripts/cdo-speed').read())\" && echo ok; sed -n 10,50p CHANGELOG.md", "does": "Nothing"}
+{"cmd": "python3 -c 'import ast,sys; ast.parse(open(\"scripts/cdo-speed\").read())' && echo py-ok; bash -n scripts/cdo-before-after && echo ba-ok; grep -n \"^### Fixed (TLS-198\" CHANGELOG.md; awk 'NR>325 && /^### /{print NR; exit}' CHANGELOG.md", "does": "Nothing"}
+{"cmd": "git switch -q tools/tls-50-runtrigger-measure && git log --oneline -1; python3 -c \"import uuid;print(uuid.uuid4())\"", "does": "Nothing"}
+{"cmd": "python3 scripts/cdo-before-after --help 2>&1 | head -40", "does": "Nothing"}
+{"cmd": "python3 -c \"import ast; ast.parse(open('scripts/cdo-speed').read())\" && echo parses; grep -n 'assert!(!t.build_keeps(&cache(\"cflags\")' tests/cli/gate_scripts.rs; sed -n 296,302p scripts/cdo-speed", "does": "Nothing"}
+{"cmd": "grep -n '\"python3 -X dev scripts/cdo-before-after master\",' tests/cli/cdo_slot.rs", "does": "Nothing"}
+{"cmd": "cat /proc/loadavg; scripts/cdo-slot status; python3 scripts/cdo-speed --help 2>&1 | grep -n 'no-build\\|--out\\|--head\\|--base' | head", "does": "Nothing"}
+{"cmd": "git status --short; git diff --stat | tail -1; git log --oneline -1", "does": "Nothing"}
+{"cmd": "N89=$(git rev-parse tools/tls-89-timed); echo $N89; git -c core.commentChar=';' rebase --onto $N89 d0c3b54e tools/tls-87-presubmit 2>&1 | tail -3; git log --oneline -6", "does": "Nothing"}
+{"cmd": "git grep -n 'outputCapped' master -- src/engine/l5/detectors/d44.rs src/engine/l5/detectors/d45.rs | head -4; git log --oneline -1 a30ca087 2>/dev/null | cat", "does": "Nothing"}
+{"cmd": "grep -n \"build_working_tree\\|build_only\\|build-only\\|head-alsem\\|def main\" scripts/cdo-speed | head -20; sed -n 149,210p tests/cli/gate_scripts.rs", "does": "Nothing"}
+{"cmd": "bash scripts/changelog-merge --self-test | tail -1; git diff --stat; git status --short | grep -v '^??'", "does": "Nothing"}
+{"cmd": "awk 'NR>=120 && NR<=184' scripts/gate-env | grep -n '^    \"[a-z.-]*\":' ", "does": "Nothing"}
+{"cmd": "git ls-files 'tests/*.md' | wc -l; git ls-files 'tests/gate-goldens/*.md' | wc -l; grep -n \"^#   fmt |\" scripts/ci-steps; grep -n 'echo \"usage: scripts/ci-steps' scripts/ci-steps", "does": "Nothing"}
+{"cmd": "git log --oneline -1; git status --short | wc -l", "does": "Nothing"}
+{"cmd": "bash scripts/cdo-gate --only harness,l4,output /work/src/cdo-baseline/Cloud", "does": "Cdo"}
+{"cmd": "CARGO_BUILD_JOBS=6 TREE_SITTER_AL_PATH=/work/src/tree-sitter-al bash scripts/cdo-gate --only harness,l4,output /work/src/cdo-baseline/Cloud", "does": "Cdo"}
+{"cmd": "bash scripts/profile alsem fingerprint /work/src/cdo-baseline/Cloud", "does": "Cdo"}
+{"cmd": "scripts/cdo-slot run tools probe -- bash scripts/cdo-gate /work/src/cdo-baseline/Cloud", "does": "Build"}
+{"cmd": "bash scripts/cdo-gate --dry-run --only harness,l4,lib,output /work/src/cdo-baseline/Cloud 2>&1 | head -20", "does": "Nothing"}
+{"cmd": "d=$(mktemp -d); git show master:scripts/perf-probe > $d/perf-probe; bash $d/perf-probe; echo rc=$?; rm -rf $d", "does": "Unknown"}
+{"cmd": "sed 's#bash $R/x#$R/x#' scripts/perf-probe > target/tmp/probe-py.sh; bash target/tmp/probe-py.sh 2>&1 | grep -c want", "does": "Unknown"}

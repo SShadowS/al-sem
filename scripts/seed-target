@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: none
 # scripts/seed-target — start a new worktree's build folder as a copy-on-write
 # copy of a warm one, so its first build does not rebuild every dependency.
 #

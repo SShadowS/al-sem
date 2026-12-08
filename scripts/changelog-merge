@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cdo-slot-guard: none
 # scripts/changelog-merge — merge three versions of CHANGELOG.md the way the
 # lanes always resolved it by hand: keep both sides' new entries.
 #
