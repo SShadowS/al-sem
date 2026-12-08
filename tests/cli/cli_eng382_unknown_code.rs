@@ -791,10 +791,8 @@ codeunit 54901 "H Use"
 
 /// Review H: unknown code deep in dependency code (W -> D1 -> D2, D2's call not loaded) makes
 /// W's call to D1 a may-clear, though the combined graph holds workspace callers only.
-/// LIMIT (proof 2026-12-04): this row does not pin the model-edge loop in
-/// `UnknownCode::of_model`. With the loop dropped it still passes, and so it does with D2's
-/// unknown call removed: the call to D1 is a may-clear already (D1 is seeded as code with no
-/// model row). Carded for the lane.
+/// Since the rebase on ENG-464 the dependency half's calls come from the relation's
+/// `UnknownFacts` (`UnknownCode::of_model`), not from a model-edge loop of its own.
 #[test]
 fn k_dependency_unknown_code_behind_a_dependency_call_is_a_may_clear() {
     let dir = tempfile::tempdir().unwrap();
@@ -924,6 +922,132 @@ fn shape3_a_dependency_witness_prints_its_guard_from_the_terminal_route() {
             text.contains("GuiAllowed(): must be true, not evaluated (D1 line 13)"),
             "{pre:?}: {text}\n{err}"
         );
+    }
+}
+
+const H4_DEP_GUID: &str = "38200000-0000-4000-8000-000000000008";
+
+/// The coverage note's dependency: `D4` reads the table (W's loop calls it: a d1 finding in W
+/// whose evidence path crosses `D4`); `PRE` is `with L do ` for the undecided form (an
+/// undecided `Commit`) and empty for its twin.
+const H4_DEP: &str = r#"table 50870 "H4 T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 50871 "H4 Dep"
+{
+    procedure D4()
+    var
+        L: Record "H4 T";
+    begin
+        if L.FindFirst() then;
+        PRECommit();
+    end;
+}
+"#;
+
+const H4_WS: &str = r#"codeunit 54920 "H4 Use"
+{
+    procedure W()
+    var
+        D: Codeunit "H4 Dep";
+        I: Integer;
+    begin
+        for I := 1 to 2 do
+            D.D4();
+    end;
+}
+"#;
+
+/// Review (12-08): the coverage note reads the undecided sites of BOTH halves of a cross-app
+/// split. Cross-app, `Model::calls` holds only the workspace callers' edges, so a dependency
+/// routine's undecided site lived only in the relation's dependency half. `analyze --scope all`
+/// (cross-app) reports d1 for `W`'s loop, its path ending in the dependency routine `D4` (the
+/// anchor): with `D4`'s undecided `Commit` the finding carries `cappedBy: binding-undecided` and
+/// the run's coverage note counts `D4`; its twin (no `with`) has neither.
+/// DISCRIMINATION: in `registry::uncertainty_of`, drop the `.chain(&art.
+/// dependency_uncertainty_edges_by_from)` (the primary half only) → no cap, no note; this fails.
+#[test]
+fn coverage_note_a_dependency_routine_with_an_undecided_site_caps_its_finding() {
+    for pre in ["with L do ", ""] {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(
+            ws.join("app.json"),
+            format!(
+                r#"{{"id":"{GUID}","name":"H4","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{{"from":50000,"to":59999}}],"dependencies":[{{"id":"{H4_DEP_GUID}","name":"H4Dep","publisher":"t","version":"1.0.0.0"}}]}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(ws.join("src").join("h.al"), H4_WS).unwrap();
+        let symbols = format!(
+            r#"{{"RuntimeVersion":"15.0","Tables":[{{"Id":50870,"Name":"H4 T","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}],"Codeunits":[{{"Id":50871,"Name":"H4 Dep","Methods":[{{"Name":"D4","Parameters":[]}}]}}],"AppId":"{H4_DEP_GUID}","Name":"H4Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        );
+        assert_eq!(H4_DEP.matches("PRE").count(), 1);
+        let dep = H4_DEP.replace("PRE", pre);
+        crate::symbol_app::write_source_app(
+            &ws.join(".alpackages/t_H4Dep_1.0.0.0.app"),
+            H4_DEP_GUID,
+            "H4Dep",
+            "1.0.0.0",
+            &symbols,
+            &[("src/Dep.al", dep.as_str())],
+            "",
+        );
+        let (raw, err) = run(&[
+            "analyze".to_string(),
+            ws.to_str().unwrap().to_string(),
+            "--scope".to_string(),
+            "all".to_string(),
+            "--format".to_string(),
+            "json".to_string(),
+            "--detector".to_string(),
+            "d1-db-op-in-loop".to_string(),
+        ]);
+        let v: Value = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("{e}: {raw}\n{err}"));
+        let f: Vec<&Value> = v["payload"]["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["detector"] == "d1-db-op-in-loop")
+            .collect();
+        assert_eq!(
+            f.len(),
+            1,
+            "{pre:?}: precondition: W's loop gives one d1: {raw}"
+        );
+        // Precondition: the path from W's loop ends in the dependency routine D4, where the
+        // finding is anchored (the JSON prints no evidence path; the anchor is its last step).
+        assert!(
+            f[0]["primaryLocation"]["routineName"] == "D4"
+                && f[0]["primaryLocation"]["file"]
+                    .as_str()
+                    .is_some_and(|p| p.starts_with(&format!("dep:{H4_DEP_GUID}:")))
+                && f[0]["rootCause"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("loop in W")),
+            "{pre:?}: precondition: W's loop reaches D4 in the dependency: {raw}"
+        );
+        let capped = f[0]["confidence"]["cappedBy"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|c| c == "binding-undecided"));
+        let notes: Vec<&str> = v["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d["message"].as_str())
+            .filter(|m| m.contains("binding-undecided"))
+            .collect();
+        if pre.is_empty() {
+            assert!(!capped && notes.is_empty(), "twin: no cap, no note: {raw}");
+        } else {
+            assert!(capped, "undecided: D4's finding is capped: {raw}");
+            assert_eq!(notes.len(), 1, "one coverage note: {raw}");
+            assert!(notes[0].starts_with("1 routine(s)"), "{}", notes[0]);
+        }
     }
 }
 

@@ -1440,7 +1440,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
         // ENG-382 (design §4.1): the sites that may run unknown code (it may commit) are
         // may-clears: what ran before one is open, a candidate only.
         let mut may = unknown_at(r, &pcx);
-        may.extend(facts.open.iter().map(|(_, id, _)| id.clone()));
+        // ENG-479: an operation on a call's result or a FieldRef runs at its call site, the
+        // statement site the walk meets (as `unknown_at` maps its own).
+        may.extend(facts.open.iter().map(|(_, id, _)| {
+            crate::program::model::workspace::field_ref_op_call_site(id)
+                .unwrap_or(id.as_str())
+                .to_string()
+        }));
         let may_ids: BTreeSet<&str> = may.iter().map(String::as_str).collect();
         let rep: Before = sites_before_may(r, &[target.as_str()], false, true, &may_ids);
         if rep.all {

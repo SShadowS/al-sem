@@ -485,6 +485,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it checked only the refusal, and the unexpanded word, an unknown cargo subcommand, is refused under a
   timing too, so a broken brace expansion went unseen.
 
+### Fixed (ENG-382: an undecided call site is unknown code)
+
+- The `binding-undecided` note (a finding's `cappedBy` and the run's coverage diagnostic, in `analyze` and
+  `policy check`) now reads the undecided sites of both halves of a cross-app model. Before, it read
+  `Model::calls`, which holds only the workspace callers' edges cross-app, so a finding whose path ran
+  through a dependency routine with an undecided site lost the note, and the coverage diagnostic did not
+  count that routine.
+
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
 - `scripts/claude-hooks/cdo-slot-guard` now matches a write through `${N:-w}` or `${N-w}` (w plain text) by
