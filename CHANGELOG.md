@@ -81,6 +81,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `too-deep`: a `cur=$M; for ...; do ... cur=$(git commit-tree ...); done` loop), 33 test rows, 22
   TLS-274 kit lines, 111 TLS-276 kit lines, 317 TLS-277 kit lines and 146 probe lines (31 of them
   m10's, outside the TLS-274 kits).
+- The tooling tests' `sleeper()`, a stand-in for a process a hold is bound to, sleeps 3600 s (was
+  600). With this task's rows, `cdo_slot_guard_reads_scripts` ran 609 s under load in the task
+  gate; its bound process ended, the timed hold lifted, and the last check saw every row allowed.
+  The test kills the sleeper when it ends. Proof: a 20 s sleeper turns that test red.
 
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 

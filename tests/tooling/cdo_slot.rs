@@ -639,10 +639,12 @@ fn guard_many_at<S: AsRef<str> + Sync>(
     })
 }
 
-/// A process that sleeps 600 s: a stand-in for a bound process.
+/// A process that sleeps 3600 s: a stand-in for a bound process. Reap ends it at
+/// the test's end. TLS-277: 600 s was too short; cdo_slot_guard_reads_scripts ran
+/// 609 s under load, its bound process ended, and the timed hold lifted mid-test.
 fn sleeper() -> Reap {
     Reap(
-        owned(std::process::Command::new("sleep").arg("600"))
+        owned(std::process::Command::new("sleep").arg("3600"))
             .spawn()
             .unwrap(),
     )
