@@ -3349,9 +3349,10 @@ def collect_vars(words, known, sc, cond=False):
         name, value = w.split("=", 1)
         self_only = only_expansions(value) and {g for r in VAR_REF.finditer(value)
                                                 for g in r.groups() if g} == {name.rstrip("+")}
-        # ⟨TLS-277, Fable r2, R2-1⟩ A group-first `X=$X` is not read, as on master: read,
-        # may_be_empty asked the environment about X and lost master's dropped reading.
-        if self_only and grouped and not name.endswith("+"):
+        # ⟨TLS-277, Fable r2, R2-1⟩ A group-first `X=$X` (or `X+=$X`) is not read, as on
+        # master: read, may_be_empty asked the environment about X and lost master's
+        # dropped reading.
+        if self_only and grouped:
             return
         # `A=$A` keeps A as it was, unset included (may_be_empty): not set for certain.
         if not self_only:

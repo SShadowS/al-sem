@@ -3175,6 +3175,7 @@ fn cdo_slot_guard_reads_scripts() {
         ("A=$A; bash $A cdo.sh", Cdo),
         // ... a group-first `HOME=$HOME` is not read, as on master (r2, Fable R2-1).
         ("{ HOME=$HOME; }; timeout $HOME 9 cargo build", Build),
+        ("{ HOME+=$HOME; }; timeout $HOME 9 cargo build", Build),
         // ... or a variable set nowhere (master: allowed under an untimed hold).
         ("B=$X; bash $B cdo.sh", Cdo),
         ("A=-n; A=$A; bash $A cdo.sh", Nothing),
@@ -3318,6 +3319,7 @@ fn cdo_slot_guard_reads_scripts() {
         "if c; then TO=${TO}; fi; timeout $TO 9 cargo build",
         "f() { TO=\"$TO\"; }; timeout $TO 9 cargo build",
         "{ TO=$TO$TO; }; timeout $TO 9 cargo build",
+        "{ TO+=$TO; }; timeout $TO 9 cargo build",
     ] {
         assert_eq!(env_to(line), Some(2), "{line}, TO=-v");
     }

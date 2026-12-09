@@ -35,7 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A self-assignment first in a group or block (`{ X=$X; }`, `then X=${X}`, `f() { X="$X"; }`,
   `{ X=$X$X; }`) is not read, as on master (Fable r2, R2-1: read, the environment was asked about
   X and the reading with `$X` dropped was lost, so `{ TO=$TO; }; timeout $TO 9 cargo build` with
-  `TO=-v` exported, which runs `timeout -v 9 cargo build`, was allowed under a timing).
+  `TO=-v` exported, which runs `timeout -v 9 cargo build`, was allowed under a timing). In r2 this
+  skip left out `X+=$X`, so `{ HOME+=$HOME; }; timeout $HOME 9 cargo build` was still allowed under
+  a timing (master refuses it); that exception is removed, and a group-first `X+=$X` is not read
+  either, as on master.
 - A `$A` that arrives inside another variable's value is read in turn, three levels deep (Fable r1,
   B1: `if c; then A=-n; fi; B="$A cdo.sh"; bash $B` was allowed under a timing). This also closes a
   master fail-open: `A=cdo.sh; B="$A arg"; bash $B` was allowed under another session's timed and
@@ -65,10 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Checked in-process in four states (another session's timed and untimed hold, the session's own
   timed and untimed hold) against master c6015bdad (its guard is TLS-276's dc4ec8961) and against
   TLS-274's master ee6263943. No longer refused against c6015bdad: 0 over the 5,528 real commands;
-  0 over every test row (351, from the fixtures' folder and the repository folder); 0 over the
+  0 over every test row (352, from the fixtures' folder and the repository folder); 0 over the
   TLS-274 kits (1,539 lines); 0 over Fable's TLS-276 kits (p1-p4, q1, q2: 670 lines) and r1fix (21);
-  0 over Fable's TLS-277 kits s1, s2, s4-s9 and r2 (694 lines, with `EV=` empty, `WS` blank,
-  `OPT=-R`, s6 with a CDO tool on PATH, s9 with `TO=-v`; s2 and s4 from three folders); 0 over this
+  0 over Fable's TLS-277 kits s1, s2, s4-s10 and r2 (740 lines, with `EV=` empty, `WS` blank,
+  `OPT=-R`, s6 with a CDO tool on PATH, s9 and s10 with `TO=-v`; s2 and s4 from three folders); 0 over this
   task's probes (a0-a3, m1, m10, mp3, r1fix2, r2-1: 404 lines) but the accepted s3 line above, which
   is also the one line of Fable's s3 (86 lines, three folders). Against ee6263943 (measured in
   round 1, before the r1 fixes) the only line was TLS-276's accepted `function f { cat > run.sh
@@ -76,7 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Newly refused against c6015bdad: 2 real commands (one under an untimed hold: a `case "$c" in
   $p|$p/*)` pattern is split as a pipeline, and p is set in a loop body; one under a timing as
   `too-deep`: a `cur=$M; for ...; do ... cur=$(git commit-tree ...); done` loop), 33 test rows, 22
-  TLS-274 kit lines, 111 TLS-276 kit lines, 311 TLS-277 kit lines and 146 probe lines (31 of them
+  TLS-274 kit lines, 111 TLS-276 kit lines, 317 TLS-277 kit lines and 146 probe lines (31 of them
   m10's, outside the TLS-274 kits).
 
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
