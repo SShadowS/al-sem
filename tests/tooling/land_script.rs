@@ -3241,44 +3241,110 @@ fn land_gh_ci_rechecks_after_the_timing_wait() {
     assert!(r.remote_branches().is_empty(), "{out}");
 }
 
-/// ⟨TLS-267, sol r1⟩ A release that hangs is bounded (LAND_GH_CALL_S): it
-/// counts as a failed release, GitHub's polling goes on, and the landing
-/// passes; the cleanup's (bounded) release then frees the slot.
+/// The PIDs of the hold keepers (`cdo-slot _keep hold`) of `r`'s own slot
+/// (as cdo_slot.rs's `keepers`: the keeper itself, not its `$(...)` forks).
+fn slot_keepers(r: &Repo) -> Vec<i32> {
+    let want = format!("CDO_SLOT_DIR={}", r.root.join("slot").display());
+    let is_keeper = |p: i32| {
+        let cmd = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
+        let env = std::fs::read(format!("/proc/{p}/environ")).unwrap_or_default();
+        cmd.ends_with(b"_keep\0hold\0") && env.split(|b| *b == 0).any(|v| v == want.as_bytes())
+    };
+    let parent = |p: i32| -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?;
+        stat.rsplit_once(") ")?.1.split(' ').nth(1)?.parse().ok()
+    };
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_string_lossy().parse::<i32>().ok())
+        .filter(|&p| is_keeper(p) && !parent(p).is_some_and(is_keeper))
+        .collect()
+}
+
+/// ⟨TLS-267, sol r2⟩ A STOPPED keeper (it cannot see land end) is still
+/// ended by land's release: the release is not cut short (no LAND_GH_CALL_S
+/// bound), so cdo-slot's escalation reaches its KILL: the slot is free right
+/// after the release, while GitHub still runs, and at land's end.
+/// LAND_GH_CALL_S is 4 s here, below that escalation's 5 s.
 ///
-/// Proof (2026-12-09, with Edit): `timeout -k 5 "$call_s"` dropped from
-/// `slot_tok` -> red; restored -> passed (proofs.md).
+/// Proof (2026-12-09, with Edit): `timeout -k 5 "$call_s"` back on the
+/// release (`slot_tok`) -> red; removed -> passed (proofs.md).
 #[test]
-fn land_gh_ci_a_hung_release_is_bounded() {
+fn land_gh_ci_release_ends_a_stopped_keeper() {
+    let r = repo();
+    let go = r.root.join("go");
+    let hook = format!("while [ ! -e '{}' ]; do sleep 0.1; done", go.display());
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(
+        &r,
+        &["--push", "tools/tls-58-x"],
+        &[("STUB_CDO_GATE_HOOK", &hook), ("LAND_GH_CALL_S", "4")],
+    );
+    wait_for_call(&r, "cdo-gate --skip-proven /cdo-ws");
+    let k = slot_keepers(&r);
+    assert_eq!(k.len(), 1, "precondition: land's one hold keeper: {k:?}");
+    // SAFETY: SIGSTOP to the keeper of this test's own slot.
+    unsafe { libc::kill(k[0], libc::SIGSTOP) };
+    std::fs::write(&go, "").unwrap();
+    // The release's outcome, with GitHub still running (land still alive).
+    let t0 = std::time::Instant::now();
+    let out = loop {
+        let out = std::fs::read_to_string(r.root.join("out")).unwrap_or_default();
+        if out.contains("land: released the CDO slot at ")
+            || out.contains("land: could not release the CDO slot")
+        {
+            break out;
+        }
+        assert!(t0.elapsed().as_secs() < 60, "no release in 60 s: {out}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let (_, held) = r.slot("other", &["status"]);
+    let alive = !gone(k[0]);
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    let status = wait_at_most(&mut child, 90);
+    let end = std::fs::read_to_string(r.root.join("out")).unwrap();
+    if !gone(k[0]) {
+        // SAFETY: as above; a red case can leave it stopped.
+        unsafe { libc::kill(k[0], libc::SIGKILL) };
+    }
+    assert_eq!(
+        held.trim(),
+        "free",
+        "the slot was still held after the release: {out}"
+    );
+    assert!(!alive, "the stopped keeper outlived the release: {out}");
+    assert!(out.contains("land: released the CDO slot at "), "{out}");
+    assert_eq!(status.code(), Some(0), "{end}");
+    let (_, text) = r.slot("other", &["status"]);
+    assert_eq!(text.trim(), "free", "{end}");
+}
+
+/// ⟨TLS-267, sol r2⟩ A cleanup release that fails is said, on land's output
+/// and in the verdict, with cdo-slot's holder line.
+#[test]
+fn land_gh_ci_says_an_unconfirmed_cleanup_release() {
     let r = repo();
     let land = wrapped_land(
         &r,
-        "if [ \"$1\" = release ] && [ ! -e \"$W/hung-once\" ]; then\n\
-         touch \"$W/hung-once\"; exec sleep 120; fi",
+        "[ \"$1\" = release ] && { echo 'stub: release refused' >&2; exit 1; }",
     );
-    r.gh_answers(GH_LIST, &[GH_PENDING]);
-    let mut child = spawn_gh_land_at(
-        &r,
-        &land,
-        &["--push", "tools/tls-58-x"],
-        &[("LAND_GH_CALL_S", "30")],
-    );
-    // At most 60 s: a 30 s bound passes, the stub's 120 s hang does not.
-    wait_for_out(&r, "land: could not release the CDO slot");
-    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
-    let status = wait_at_most(&mut child, 60);
+    r.gh_answers(GH_LIST, &[GH_GREEN]);
+    let mut child = spawn_gh_land_at(&r, &land, &["--push", "tools/tls-58-x"], &[]);
+    let status = wait_at_most(&mut child, 90);
     let out = std::fs::read_to_string(r.root.join("out")).unwrap();
     assert_eq!(status.code(), Some(0), "{out}");
     assert!(
-        r.verdict().contains("\nslot release-failed "),
-        "{}",
-        r.verdict()
+        out.contains("land: could not release the CDO slot at the end")
+            && out.contains("it may still be held: held by land"),
+        "{out}"
     );
+    let v = r.verdict();
     assert!(
-        r.calls()
-            .contains(&"merge-and-push landing/tls58".to_string())
+        v.contains("\nslot cleanup-release-failed ")
+            && v.contains("it may still be held: held by land"),
+        "{v}"
     );
-    let (_, text) = r.slot("other", &["status"]);
-    assert_eq!(text.trim(), "free", "{out}");
 }
 
 /// ⟨TLS-267, sol r1⟩ A probe that hangs is bounded (LAND_GH_CALL_S) and

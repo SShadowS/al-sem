@@ -377,10 +377,11 @@ if ((!dry_run)); then
     export CDO_SLOT_TOKEN=$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')
     slot="$(dirname "$0")/cdo-slot"
     # ⟨TLS-267⟩ cdo-slot as this land's token only: `release` also ends a hold of
-    # the caller's Claude session, which may be someone else's by then. Bounded
-    # (sol r1): a wedged call must not stop GitHub's polling or the cleanup; a
-    # timed-out release counts as a failed one.
-    slot_tok() { CLAUDE_CODE_SESSION_ID= timeout -k 5 "$call_s" bash "$slot" "$@" 7>&- 8>&- 9>&-; }
+    # the caller's Claude session, which may be someone else's by then. Not
+    # bounded (sol r2): a release cut off before cdo-slot's own escalation
+    # (TERM, then KILL after 5 s: a STOPPED keeper ends only by KILL) would
+    # leave a keeper that holds the slot past land's end.
+    slot_tok() { CLAUDE_CODE_SESSION_ID= bash "$slot" "$@" 7>&- 8>&- 9>&-; }
     slot_args=(acquire "${CDO_SLOT_OWNER:-land}" "landing ${branches[*]}" --wait --bind "$$")
     [[ -z "${LAND_SLOT_TIMEOUT_S:-}" ]] || slot_args+=(--timeout "$LAND_SLOT_TIMEOUT_S")
     # ⟨TLS-228⟩ The GitHub path takes the slot later, while GitHub runs (step
@@ -1047,7 +1048,14 @@ if ((gh_ci)); then
         fi
         ((!dispatch_called || gh_green)) || gh_cancel
         ((!push_called || keep_remote)) || remote_delete
-        ((!slot_taken)) || slot_tok release >/dev/null 2>&1 || true
+        # ⟨TLS-267, sol r2⟩ An unconfirmed release is said, with the holder.
+        if ((slot_taken)) && ! slot_tok release >>"$run/slot-release.log" 2>&1; then
+            local held
+            held=$(CLAUDE_CODE_SESSION_ID= timeout -k 5 "$call_s" bash "$slot" status 2>/dev/null 7>&- 8>&- 9>&-)
+            held=$(head -n 1 <<<"$held")
+            echo "slot cleanup-release-failed $(date -u +%FT%TZ): it may still be held: ${held:-status unread}" >>"$run/verdict"
+            echo "land: could not release the CDO slot at the end (see $run/slot-release.log); it may still be held: ${held:-status unread}"
+        fi
         exit "$rc"
     }
     # fail <step> <why>: the stop line (in the verdict too); gh_cleanup undoes.
