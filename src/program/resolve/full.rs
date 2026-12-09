@@ -5603,8 +5603,9 @@ pub(crate) fn dependency_ledger(
         .collect();
     let ms_tier: HashSet<String> = crate::dependencies::MS_APPLICATION_TIER
         .iter()
-        .chain(crate::dependencies::MS_PLATFORM_TIER)
-        .map(|(g, _)| g.to_ascii_lowercase())
+        .map(|(g, _, _)| g)
+        .chain(crate::dependencies::MS_PLATFORM_TIER.iter().map(|(g, _)| g))
+        .map(|g| g.to_ascii_lowercase())
         .collect();
     let primary_guid = snap.workspace_app.guid.to_ascii_lowercase();
     let mut entries: HashMap<String, LedgerEntry> = HashMap::new();

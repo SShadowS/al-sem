@@ -648,7 +648,11 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
                     snap.apps
                         .iter()
                         .zip(app_refs.iter())
-                        .find(|(u, _)| !u.id.guid.is_empty() && u.id.guid == dep.app_id)
+                        // GUIDs compare without case: a manifest may spell a dependency's GUID in
+                        // another case than the package's own (ENG-491, sol r1 #1).
+                        .find(|(u, _)| {
+                            !u.id.guid.is_empty() && u.id.guid.eq_ignore_ascii_case(&dep.app_id)
+                        })
                         .map(|(_, r)| *r)
                 })
                 .flatten();

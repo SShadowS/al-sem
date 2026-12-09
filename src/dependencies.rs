@@ -249,42 +249,39 @@ pub fn parse_app_json(path: &Path) -> Result<Vec<AppDependency>> {
 /// an app with only `platform` and only the System package compiles; the same app naming System
 /// Application as a dependency is refused (AL1022, package not found); with both packages present, an app
 /// with only `platform` cannot name a System Application object (AL0185) until it declares it.
-/// ENG-491: a row is implied only from the release that ships it ([`MS_APPLICATION_TIER_SINCE`]).
 ///
 /// The single source of truth for the tier data: [`append_implicit_ms_tier_deps`] and the dependency
-/// ledger read it. The order is the rows' order in `declared_deps`.
-pub(crate) const MS_APPLICATION_TIER: &[(&str, &str)] = &[
-    ("c1335042-3002-4257-bf8a-75c898ccb1b8", "Application"),
-    ("437dbf0e-84ff-417a-965d-ed2bb9650972", "Base Application"),
-    (
-        "f3552374-a1f2-4356-848e-196002525837",
-        "Business Foundation",
-    ),
-    ("63ca2fa4-4f03-4f2b-a480-172fef340d3f", "System Application"),
-];
-
-/// ENG-491: the first BC major release that ships each [`MS_APPLICATION_TIER`] app (by guid); an `application`
-/// version below it does not imply that app, so a workspace on an older release does not read it as missing.
-/// Measured on Microsoft's own packages for BC 15 to 25 (manifests; alc 18.0.41 from BC 18): up to BC 23 the Application
+/// ledger read it. The order is the rows' order in `declared_deps`. Each row is (guid, name, first release).
+///
+/// ENG-491: the third field is the first BC major release that ships the app; an `application` version below
+/// it does not imply that app, so a workspace on an older release does not read it as missing. Measured on Microsoft's own packages for BC 15 to 25 (manifests; alc 18.0.41 from BC 18): up to BC 23 the Application
 /// depends on System Application and Base Application only, and an app on `application` 23.0.0.0 compiles with no
 /// Business Foundation package; from BC 24 the Application and Base Application depend on Business Foundation, and
 /// alc refuses an app on `application` 24.0.0.0 without it (AL1022). The other three are in every release measured,
 /// and alc refuses an app on `application` 18.0.0.0 without the Application package: 0, implied by every
 /// `application` version, as before ENG-491.
-pub(crate) const MS_APPLICATION_TIER_SINCE: &[(&str, u32)] = &[
-    ("c1335042-3002-4257-bf8a-75c898ccb1b8", 0), // Application (umbrella)
-    ("437dbf0e-84ff-417a-965d-ed2bb9650972", 0), // Base Application
-    ("f3552374-a1f2-4356-848e-196002525837", 24), // Business Foundation
-    ("63ca2fa4-4f03-4f2b-a480-172fef340d3f", 0), // System Application
+pub(crate) const MS_APPLICATION_TIER: &[(&str, &str, u32)] = &[
+    ("c1335042-3002-4257-bf8a-75c898ccb1b8", "Application", 0),
+    (
+        "437dbf0e-84ff-417a-965d-ed2bb9650972",
+        "Base Application",
+        0,
+    ),
+    (
+        "f3552374-a1f2-4356-848e-196002525837",
+        "Business Foundation",
+        24,
+    ),
+    (
+        "63ca2fa4-4f03-4f2b-a480-172fef340d3f",
+        "System Application",
+        0,
+    ),
 ];
 
-/// Whether an `application` version implies the tier app `guid`: its major is at least the app's first release
-/// ([`MS_APPLICATION_TIER_SINCE`]). A version whose major cannot be read implies every app (as before ENG-491).
-fn implied_by_application(guid: &str, application: &str) -> bool {
-    let since = MS_APPLICATION_TIER_SINCE
-        .iter()
-        .find(|(g, _)| g.eq_ignore_ascii_case(guid))
-        .map_or(0, |(_, s)| *s);
+/// Whether an `application` version implies a tier app first shipped in release `since`: its major is at
+/// least `since`. A version whose major cannot be read implies every app (as before ENG-491).
+fn implied_by_application(since: u32, application: &str) -> bool {
     let major = application
         .split('.')
         .next()
@@ -307,8 +304,9 @@ pub(crate) const MS_PLATFORM_TIER: &[(&str, &str)] =
 /// `dependencies[]` array, so the Microsoft apps an app did not list explicitly were absent from its
 /// dependency closure and its cross-Microsoft-layer calls resolved `OutOfClosure` → `Unknown`.
 ///
-/// A non-empty `application` appends [`MS_APPLICATION_TIER`] (the `application` string as each row's
-/// `version`, `implied_by: "application"`); a non-empty `platform` appends [`MS_PLATFORM_TIER`] likewise
+/// A non-empty `application` appends the [`MS_APPLICATION_TIER`] rows its release ships (a row's first
+/// release at or below the `application` major; a major that cannot be read appends every row), with the
+/// `application` string as each row's `version` and `implied_by: "application"`; a non-empty `platform` appends [`MS_PLATFORM_TIER`] likewise
 /// (`"platform"`; a manifest's attributes use the same names). An empty/absent field injects nothing.
 ///
 /// `own_guid` guards against self-referential injection: an app never implicitly depends on itself (if a
@@ -321,8 +319,8 @@ pub fn append_implicit_ms_tier_deps(
     platform: Option<&str>,
 ) {
     if let Some(app_ver) = application.filter(|s| !s.is_empty()) {
-        for (guid, name) in MS_APPLICATION_TIER {
-            if guid.eq_ignore_ascii_case(own_guid) || !implied_by_application(guid, app_ver) {
+        for &(guid, name, since) in MS_APPLICATION_TIER {
+            if guid.eq_ignore_ascii_case(own_guid) || !implied_by_application(since, app_ver) {
                 continue;
             }
             declared.push(AppDependency {

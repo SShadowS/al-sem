@@ -6,7 +6,7 @@
 //! package became so: here `query touches`'s field-list reading (`cli_eng241_platform_tier`'s fixture).
 //!
 //! DISCRIMINATION (2026-12-08, `cargo test --test cli cli_eng491_application_tier::`): Business Foundation's
-//! `MS_APPLICATION_TIER_SINCE` back at 0 (implied by every release, the old rule) fails "BC 23: nothing missing"
+//! first release in `MS_APPLICATION_TIER` back at 0 (implied by every release, the old rule) fails "BC 23: nothing missing"
 //! with `[("Ref", "field-list-incomplete")]`.
 
 use std::path::Path;
@@ -59,13 +59,18 @@ fn ws_on(major: u32, application: &str) -> tempfile::TempDir {
 
 /// `query touches --table "MI Key" --field K`: each row's holder and candidate reason.
 fn reasons(ws: &Path) -> Vec<(String, String)> {
+    reasons_of(ws, "MI Key")
+}
+
+/// [`reasons`] for `table`'s field K.
+fn reasons_of(ws: &Path, table: &str) -> Vec<(String, String)> {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args([
             "query",
             "touches",
             ws.to_str().unwrap(),
             "--table",
-            "MI Key",
+            table,
             "--field",
             "K",
             "--format",
@@ -132,6 +137,67 @@ fn business_foundation_is_implied_from_bc24() {
             "dependency \"Business Foundation\" ({BF}), implied by \"MI\"'s `application` version 24.0.0.0, is missing"
         )],
         "one warning, naming Business Foundation"
+    );
+}
+
+/// Sol r1 / Fable r1 #4 on ENG-491: `application` 23 with BC 24.5 packages reaches Business Foundation through the
+/// Application package's own dependency, not an implied row. That manifest spells Business Foundation's GUID in upper
+/// case and the package its own in lower case, at a newer version than the manifest's minimum (so the name and
+/// exact-version fallback does not bind it either); the dependency still binds, so the workspace's call into a Business
+/// Foundation codeunit resolves. Break: compare GUIDs with case in `program::build`'s dependency topology.
+#[test]
+fn business_foundation_through_the_application_package_binds_in_any_case() {
+    let ws = ws_on(24, "23.0.0.0");
+    let version = "24.5.0.0";
+    let app = "c1335042-3002-4257-bf8a-75c898ccb1b8";
+    crate::symbol_app::write_source_app(
+        &ws.path()
+            .join(format!(".alpackages/Microsoft_Application_{version}.app")),
+        app,
+        "Application",
+        version,
+        &format!(
+            r#"{{"RuntimeVersion":"12.0","AppId":"{app}","Name":"Application","Publisher":"Microsoft","Version":"{version}"}}"#
+        ),
+        &[],
+        &format!(
+            r#"<Dependencies><Dependency Id="{}" Name="Business Foundation" Publisher="Microsoft" MinVersion="24.0.0.0" /></Dependencies>"#,
+            BF.to_ascii_uppercase()
+        ),
+    );
+    crate::symbol_app::write_symbol_app(
+        &ws.path().join(format!(
+            ".alpackages/Microsoft_Business Foundation_{version}.app"
+        )),
+        BF,
+        "Business Foundation",
+        version,
+        &format!(
+            r#"{{"RuntimeVersion":"12.0","AppId":"{BF}","Name":"Business Foundation","Publisher":"Microsoft","Version":"{version}","Codeunits":[{{"Id":2000001,"Name":"BF Lib","Methods":[{{"Name":"Work","Parameters":[]}}]}}]}}"#
+        ),
+    );
+    std::fs::write(
+        ws.path().join("src/Call.al"),
+        "codeunit 50293 \"MI Call\"\n{\n    procedure Go()\n    var\n        Lib: Codeunit \"BF Lib\";\n    begin\n        Lib.Work();\n    end;\n}\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_aldump"))
+        .arg("--program-call-graph-stats")
+        .arg(ws.path())
+        .env("RUST_LOG", "off")
+        .output()
+        .expect("spawn aldump");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("stats JSON");
+    let s = &v["primaryScoped"];
+    assert_eq!(
+        (s["resolvedAbiExternal"].as_u64(), s["unknown"].as_u64()),
+        (Some(1), Some(0)),
+        "the call into Business Foundation resolves: {s}"
     );
 }
 

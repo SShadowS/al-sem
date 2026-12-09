@@ -739,14 +739,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Foundation. Measured on Microsoft's own symbol packages (BC 23.5, 24.5, 25.5; alc 18.0.41): BC 23's Application
   depends on System Application and Base Application only, and an app on `application` 23.0.0.0 compiles without
   Business Foundation; from BC 24 the Application and Base Application depend on it, and alc refuses an app on
-  `application` 24.0.0.0 without it (AL1022). `MS_APPLICATION_TIER_SINCE` now gives each implied app its first
-  release (Business Foundation 24, the others every release); an unreadable `application` version still implies
-  all four. On BC 23 there is no "dependency ... is missing" warning for it now, and the answers cautious about a
+  `application` 24.0.0.0 without it (AL1022). Each `MS_APPLICATION_TIER` row now carries its app's first release
+  (Business Foundation 24, the others every release); an unreadable `application` version still implies all four. On BC 23 there is no "dependency ... is missing" warning for it now, and the answers cautious about a
   missing package (`query touches`' `field-list-incomplete`, ENG-163's `namespace-not-decided`) are no longer
   cautious because of it. d17 (declared minimum version drift) reads implied rows too: a workspace on `application`
   23 or lower with BC 24+ packages that calls Business Foundation no longer gets a `d17/f3552374-...` finding (and
-  fingerprint), since it never declared Business Foundation (it reaches it through the Application package). The
-  pinned CDO workspace is on `application` 28: nothing moves there.
+  fingerprint), since it never declared Business Foundation (it reaches it through the Application package); a
+  compatibility check for calls reached that way is ENG-527. The pinned CDO workspace is on `application` 28:
+  nothing moves there.
+- **A dependency named by GUID in another case than the package's own did not bind** (`program::build`'s
+  dependency topology compared GUIDs with case; sol r1 on ENG-491). With Business Foundation now reached through
+  the Application package on BC 23 with BC 24+ packages, a manifest spelling its GUID in upper case would have
+  hidden it from the resolver while the dependency ledger, which folds case, called it present. GUIDs now compare
+  without case.
 - The `Application` umbrella app is in every release from BC 15 (the first built from AL apps) to 25, by each
   release's own manifests, with the same dependencies up to BC 23; alc refuses an app on `application` 18.0.0.0
   without it (AL1022).
@@ -754,7 +759,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warning naming it; an unreadable `application` version: Business Foundation still implied). Discrimination:
   Business Foundation's first release set back to 0 fails BC 23 with `[("Ref", "field-list-incomplete")]`; an
   unreadable version implying nothing (`is_some_and`) fails `an_unreadable_application_version_implies_business_foundation`
-  with no warning.
+  with no warning. `business_foundation_through_the_application_package_binds_in_any_case` (`application` 23, BC
+  24.5 packages, the Application manifest naming Business Foundation's GUID in upper case at minimum 24.0.0.0): a
+  workspace call into a Business Foundation codeunit resolves; break: GUIDs compared with case leave it `unknown`.
 
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
