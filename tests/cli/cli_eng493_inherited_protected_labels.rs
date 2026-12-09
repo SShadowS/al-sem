@@ -105,6 +105,12 @@ tableextension 52962 "P493 Ext Ret" extends "P493 Base2"
         RetOnInt(Status::Open);
     end;
 
+    // Fable r2 P3-1: a sibling with no named return still sees the base var (Open = 2).
+    procedure Other()
+    begin
+        RetOnInt(Status::Open);
+    end;
+
     local procedure RetOnInt(P: Integer)
     var
         A: Record "P493 Arg Lo";
@@ -309,5 +315,7 @@ fn a_named_return_of_the_same_name_hides_the_inherited_var() {
     expect(&[
         ("RetF", "P493 Arg Lo", "yes"),
         ("RetF", "P493 Arg Hi", "yes"),
+        ("Other", "P493 Arg Lo", "no"),
+        ("Other", "P493 Arg Hi", "yes"),
     ]);
 }
