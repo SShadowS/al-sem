@@ -3340,16 +3340,21 @@ def collect_vars(words, known, sc, cond=False):
     k = 0
     while k < len(words) and words[k] in RESERVED | {"function"}:
         k += 2 if words[k] == "function" else 1
-    words = words[k:]
+    words, grouped = words[k:], k > 0
     if not words:
         return
     head = words[0]
 
     def assign(w, c=cond):
         name, value = w.split("=", 1)
+        self_only = only_expansions(value) and {g for r in VAR_REF.finditer(value)
+                                                for g in r.groups() if g} == {name.rstrip("+")}
+        # ⟨TLS-277, Fable r2, R2-1⟩ A group-first `X=$X` is not read, as on master: read,
+        # may_be_empty asked the environment about X and lost master's dropped reading.
+        if self_only and grouped and not name.endswith("+"):
+            return
         # `A=$A` keeps A as it was, unset included (may_be_empty): not set for certain.
-        if not (only_expansions(value) and {g for r in VAR_REF.finditer(value)
-                                             for g in r.groups() if g} == {name.rstrip("+")}):
+        if not self_only:
             (sc.cond if c else sc.sure).add(name.rstrip("+"))
         if name.endswith("+"):
             sc.unknown_vars.add(name[:-1])  # `D+=/d1`: appended to values (Fable r4)

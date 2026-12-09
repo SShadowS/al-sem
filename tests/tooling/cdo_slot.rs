@@ -3173,6 +3173,8 @@ fn cdo_slot_guard_reads_scripts() {
         // itself included (`A=$A`), unless something sets it for certain.
         ("if c; then A=-n; fi; B=$A; bash $B cdo.sh", Cdo),
         ("A=$A; bash $A cdo.sh", Cdo),
+        // ... a group-first `HOME=$HOME` is not read, as on master (r2, Fable R2-1).
+        ("{ HOME=$HOME; }; timeout $HOME 9 cargo build", Build),
         // ... or a variable set nowhere (master: allowed under an untimed hold).
         ("B=$X; bash $B cdo.sh", Cdo),
         ("A=-n; A=$A; bash $A cdo.sh", Nothing),
@@ -3299,6 +3301,26 @@ fn cdo_slot_guard_reads_scripts() {
         Some(2),
         "B=$EV$EV, EV blank"
     );
+    // TLS-277 r2 (Fable, R2-1): a group-first `X=$X` is not read, as on master; with an
+    // option word in the environment (`TO=-v`), `timeout $TO 9 cargo build` builds.
+    let env_to = |line: &str| {
+        let input = serde_json::json!({
+            "tool_name": "Bash",
+            "session_id": "B",
+            "cwd": t,
+            "tool_input": { "command": line },
+        })
+        .to_string();
+        s.guard_raw_env(&input, &[("TO", "-v")]).0
+    };
+    for line in [
+        "{ TO=$TO; }; timeout $TO 9 cargo build",
+        "if c; then TO=${TO}; fi; timeout $TO 9 cargo build",
+        "f() { TO=\"$TO\"; }; timeout $TO 9 cargo build",
+        "{ TO=$TO$TO; }; timeout $TO 9 cargo build",
+    ] {
+        assert_eq!(env_to(line), Some(2), "{line}, TO=-v");
+    }
     // HOME is a variable like any other (sol r4, P1-4): the line's value is read
     // beside the environment's (safe/, harmless).
     let home = |line_home: &str| {

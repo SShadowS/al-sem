@@ -879,6 +879,10 @@ assignments and the environment does not set it.
   three, in this re-read or in `may_be_empty`, the segment gets a line unknown
   `too-deep` (refused under a timing; orchestrator ruling) and the value may be empty.
   `A=$A` (a reading that equals the segment) is not re-read.
+- `collect_vars` (Fable r2, R2-1): a group-first self-assignment (`{ X=$X; }`, `then
+  X=${X}`, `X=$X$X`) is not read, as on master; read, `may_be_empty` asked the environment
+  about X and lost the reading with `$X` dropped (`TO=-v`: `timeout -v 9 cargo build`).
+  The root (the environment asked about X in `X=$X`) is on the card.
 - Accepted: `if c; then A=-n; fi; B="$A $A"; bash $B fx/safe/cdo.sh` is allowed in every
   state (master: unknown under a timing); every reading names the harmless script.
 - `run_file`'s `python3 $P` carve-out is unchanged (see the CHANGELOG for the
