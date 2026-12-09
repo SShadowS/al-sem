@@ -182,6 +182,8 @@ pub fn detect_d7(
         let path: Vec<EvidenceStep> = sorted_scc
             .iter()
             .map(|id| {
+                // The id's last row, as on master. Preferring an event's own `#if` arm could cite an
+                // arm that is not in the cycle (sol r4 #3; the arm-aware citation is ENG-525).
                 let routine = ctx.routine_by_id.get(id.as_str()).copied();
                 let (anchor, note) = match routine {
                     Some(r) => (

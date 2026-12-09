@@ -1303,6 +1303,25 @@ impl<'v> DetectorContext<'v> {
         Some(self.arm_rows.row_for(id, site, row))
     }
 
+    /// ENG-494: the last row of routine `id` that declares an event ([`ModelRoutine::declares_event`]).
+    /// Two `#if` arms that subscribe alike share one id even when only one of them is also an event,
+    /// and `routine_by_id` holds the LAST row only.
+    #[must_use]
+    pub fn event_row(&self, id: &str) -> Option<&'v ModelRoutine> {
+        let row = *self.routine_by_id.get(id)?;
+        self.arm_rows
+            .rows_or(id, row)
+            .into_iter()
+            .rev()
+            .find(|r| r.declares_event())
+    }
+
+    /// ENG-494: whether any row of routine `id` declares an event ([`DetectorContext::event_row`]).
+    #[must_use]
+    pub fn id_declares_event(&self, id: &str) -> bool {
+        self.event_row(id).is_some()
+    }
+
     /// The L4.5 ordering facts, keyed by `StableRoutineId`. d47/d49/d51 look up
     /// their reportable routine's facts here exactly as al-sem's
     /// `ctx.getOrderingFacts()`. The slot is filled before the detectors run;

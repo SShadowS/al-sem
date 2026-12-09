@@ -10,17 +10,19 @@
 //! with `REGEN_TEMP_GOLDENS=1 cargo test --test cli cli_c_events_differential::`.
 //!
 //! ## Coverage
-//!   - 13 fixtures × 4 files = 52 base goldens (fanout.human + fanout.json +
-//!     chains.human + chains.json) — includes ws-event-partial-coverage
+//!   - 14 fixtures × 4 files = 56 base goldens (fanout.human + fanout.json +
+//!     chains.human + chains.json) — includes ws-event-partial-coverage and
+//!     ws-event-dual-role (ENG-494)
 //!   - 1 depth-truncation fixture × 2 files (chains.human + chains.json) = 2
 //!   - 1 scope-all fixture × 4 files = 4
 //!   - ws-event-partial-coverage --coverage-policy {warn,strict,ignore}
 //!     × {human, json, stderr, exitcode} = 12 policy goldens
-//!   - Total: 70 golden files
+//!   - Total: 74 golden files
 //!
 //! ## Cycle native oracle
 //!   - A mocked `EventGraph` with a mutual-publish cycle exercises `cycleDetected: true`
-//!     rendering — unreachable via real AL source (see manifest.json cycleNote).
+//!     rendering. Real AL reaches it too since ENG-494 (`dual_role_events_and_real_cycle`,
+//!     see manifest.json cycleNote).
 
 use std::path::PathBuf;
 
@@ -206,7 +208,7 @@ macro_rules! events_differential {
     };
 }
 
-// ── 12 base fixtures (scope=primary) ────────────────────────────────────────
+// ── 13 base fixtures (scope=primary) ────────────────────────────────────────
 
 events_differential!(events_ws_events, "ws-events", Scope::Primary);
 events_differential!(events_ws_event_fanout, "ws-event-fanout", Scope::Primary);
@@ -217,6 +219,12 @@ events_differential!(
     Scope::Primary
 );
 events_differential!(events_ws_event_cycle, "ws-event-cycle", Scope::Primary);
+// ENG-494: procedures that are both a subscriber and an event (both attribute orders), and the real-AL cycle.
+events_differential!(
+    events_ws_event_dual_role,
+    "ws-event-dual-role",
+    Scope::Primary
+);
 events_differential!(
     events_ws_event_ishandled,
     "ws-event-ishandled",
@@ -804,5 +812,134 @@ fn cycle_native_oracle() {
     assert!(
         json.contains("\"cyclesDetected\":"),
         "json summary must contain 'cyclesDetected'"
+    );
+}
+
+/// ENG-494: a procedure that is both a subscriber and an event stays an event, in both
+/// attribute orders (`OnB`: subscriber attribute first; `OnB2`: event attribute first), with
+/// its own subscriber, and two such events subscribed to each other (`OnX`, `OnY`) are a real
+/// cycle. BC 28 runs such a procedure as both (`tests/bc-probes/eng494-subscriber-event`).
+/// Before ENG-494 the model kept only the subscriber kind: of these events only the plain ones (`OnA`, `OnGate`,
+/// `OnArmInner`, `CondPub`, `OnCondInner`) were events, and there was no cycle.
+#[test]
+fn dual_role_events_and_real_cycle() {
+    let ws = corpus_dir().join("ws-event-dual-role");
+    let inputs = al_sem::program::inputs::WorkspaceInputs::read(&ws, &Default::default());
+    let fanout = run_events_fanout(&EventsFanoutOptions {
+        inputs: &inputs,
+        format: "json",
+        scope: Scope::Primary,
+        coverage_policy: "warn",
+        driver_version: "cli-c-v1",
+        deterministic: true,
+        strict: false,
+        single_app: false,
+    });
+    let doc: serde_json::Value = serde_json::from_str(&fanout.text).expect("fanout JSON");
+    let mut events: Vec<(String, u64)> = doc["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(|e| {
+            (
+                e["eventName"].as_str().unwrap().to_string(),
+                e["directSubscriberCount"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    events.sort();
+    // OnA's 5: OnB, OnB2, OnL and the two `Dual Arms*` OnArm. OnGateRelay and each OnArm (one event per
+    // codeunit, from its event arm) have none (d12's cases in cli_eng494_dual_event_detectors).
+    let want: Vec<(String, u64)> = [
+        ("CondPub", 0),
+        ("OnA", 5),
+        ("OnArm", 0),
+        ("OnArm", 0),
+        ("OnArmInner", 0),
+        ("OnB", 1),
+        ("OnB2", 1),
+        ("OnCondInner", 0),
+        ("OnGate", 1),
+        ("OnGateRelay", 0),
+        ("OnL", 1),
+        ("OnX", 1),
+        ("OnY", 1),
+    ]
+    .iter()
+    .map(|(n, c)| (n.to_string(), *c))
+    .collect();
+    assert_eq!(events, want, "events and their subscriber counts");
+
+    let chains = run_events_chains(&EventsChainsOptions {
+        inputs: &inputs,
+        format: "json",
+        scope: Scope::Primary,
+        max_depth: None,
+        max_nodes: None,
+        coverage_policy: "warn",
+        driver_version: "cli-c-v1",
+        deterministic: true,
+        strict: false,
+        single_app: false,
+    });
+    let doc: serde_json::Value = serde_json::from_str(&chains.text).expect("chains JSON");
+    assert_eq!(doc["summary"]["cyclesDetected"], 2, "OnX <-> OnY");
+}
+
+/// ENG-494: a SYMBOL-ONLY dependency's routine that is both an event and a subscriber, with the
+/// event attribute first: alc writes `[IntegrationEvent] [EventSubscriber]` into
+/// `SymbolReference.json` in source order (measured on `ws-event-dual-role`'s package), and
+/// the symbol reader keeps the last as the kind. A workspace subscriber to it must still bind
+/// to the event. Break: `abi_ingest::abi_routine_kind_from_str` gives a subscriber no
+/// publisher kind (the subscription is then orphaned).
+#[test]
+fn symbol_only_dependency_event_that_is_also_a_subscriber() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"49449449-0000-0000-0000-000000000002","name":"WSDualDepUser","publisher":"Test","version":"1.0.0.0","platform":"26.0.0.0","runtime":"13.0",
+ "dependencies":[{"id":"49449449-4494-4494-4494-494494494494","name":"WSEventDualRole","publisher":"Test","version":"1.0.0.0"}]}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("src/S.al"),
+        "codeunit 50100 \"User Sub\"\n{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"Dual Both2\", 'OnB2', '', false, false)]\n    local procedure H2()\n    begin\n    end;\n}\n",
+    )
+    .unwrap();
+    crate::symbol_app::write_symbol_app(
+        &ws.join(".alpackages/Test_WSEventDualRole_1.0.0.0.app"),
+        "49449449-4494-4494-4494-494494494494",
+        "WSEventDualRole",
+        "1.0.0.0",
+        r#"{"RuntimeVersion":"13.0","AppId":"49449449-4494-4494-4494-494494494494","Name":"WSEventDualRole","Publisher":"Test","Version":"1.0.0.0",
+ "Codeunits":[
+  {"Id":50000,"Name":"Dual Pub","Methods":[{"Name":"OnA","Id":1,"Attributes":[{"Name":"IntegrationEvent","Arguments":[{"Value":"False"},{"Value":"False"}]}]}]},
+  {"Id":50002,"Name":"Dual Both2","Methods":[{"Name":"OnB2","Id":2,"Attributes":[{"Name":"IntegrationEvent","Arguments":[{"Value":"False"},{"Value":"False"}]},{"Name":"EventSubscriber","Arguments":[{"Value":"Codeunit"},{"Value":"50000"},{"Value":"OnA"},{"Value":""},{"Value":"False"},{"Value":"False"}]}]}]}
+ ]}"#,
+    );
+    let inputs = al_sem::program::inputs::WorkspaceInputs::read(ws, &Default::default());
+    let fanout = run_events_fanout(&EventsFanoutOptions {
+        inputs: &inputs,
+        format: "json",
+        scope: Scope::All,
+        coverage_policy: "warn",
+        driver_version: "cli-c-v1",
+        deterministic: true,
+        strict: false,
+        single_app: false,
+    });
+    let doc: serde_json::Value = serde_json::from_str(&fanout.text).expect("fanout JSON");
+    let onb2 = doc["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|e| e["eventName"] == "OnB2")
+        .unwrap_or_else(|| panic!("OnB2 is an event: {}", fanout.text));
+    assert_eq!(onb2["directSubscriberCount"], 1, "H2 binds to OnB2: {onb2}");
+    assert_eq!(
+        onb2["coverage"]["dispatchEdges"], "complete",
+        "a bound edge, not an orphan: {onb2}"
     );
 }

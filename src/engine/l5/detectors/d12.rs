@@ -73,10 +73,27 @@ pub fn detect_d12(
         let Some(pub_routine_id) = &ev.publisher_routine_id else {
             continue;
         };
-        let Some(pub_routine) = ctx.routine_by_id.get(pub_routine_id.as_str()) else {
+        // ENG-494: the `#if` arm that declares the integration event (sol r4 #5: not a
+        // BusinessEvent arm of the same id), else the id's last row.
+        let Some(pub_routine) = ctx
+            .routine_by_id
+            .get(pub_routine_id.as_str())
+            .and_then(|r| {
+                ctx.arm_rows
+                    .rows_or(pub_routine_id.as_str(), r)
+                    .into_iter()
+                    .rev()
+                    .find(|q| {
+                        q.declares_event()
+                            && q.attributes_parsed
+                                .iter()
+                                .any(|a| a.name.fold_identifier() == "integrationevent")
+                    })
+            })
+            .or_else(|| ctx.routine_by_id.get(pub_routine_id.as_str()).copied())
+        else {
             continue;
         };
-        let pub_routine: &crate::program::model::workspace::ModelRoutine = pub_routine;
         // roleOf(routine) !== "primary" → skip (al-sem d12 primary gate). A
         // dependency app's dead integration event is NOT the user's to fix (its
         // source isn't in the workspace), and a workspace subscriber to it would

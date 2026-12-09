@@ -6,8 +6,10 @@
 //! For each [TryFunction] routine: BFS over the combined graph's CALL edges
 //! (never `event-dispatch` — the cone is the routine's own synchronous closure;
 //! never `dynamic` — unresolved). Every reachable `event-publisher` routine is
-//! one finding; the BFS parent chain is the evidence path. Publishers are not
-//! traversed THROUGH (their bodies are empty declarations).
+//! one finding; the BFS parent chain is the evidence path. An event's own body is
+//! empty (AL0286), but ENG-494: an `#if` arm or an event attribute under `#if`
+//! can make the same routine a plain procedure in another build, so the walk goes
+//! on through every reached routine.
 //!
 //! Severity: medium. Confidence: likely when the publisher is called directly
 //! from the try body (2-node chain), possible otherwise. One finding per
@@ -47,7 +49,8 @@ pub fn detect_d54(
         }
         candidates_considered += 1;
 
-        let mut parent: HashMap<&str, &str> = HashMap::new();
+        // Each reached id's caller and the call site it was reached through.
+        let mut parent: HashMap<&str, (&str, Option<&str>)> = HashMap::new();
         let mut seen: HashSet<&str> = HashSet::new();
         let mut queue: VecDeque<&str> = VecDeque::new();
         seen.insert(routine.id.as_str());
@@ -70,13 +73,20 @@ pub fn detect_d54(
                     continue;
                 }
                 seen.insert(e.to.as_str());
-                parent.insert(e.to.as_str(), cur);
+                parent.insert(e.to.as_str(), (cur, e.callsite_id.as_deref()));
                 let Some(target) = ctx.routine_by_id.get(e.to.as_str()) else {
                     continue;
                 };
-                if target.kind == "event-publisher" {
-                    reached.push(target); // do not traverse THROUGH a publisher
-                } else {
+                // ENG-494: an event is reached when any row of the id declares one (a dual-role
+                // subscriber, an `#if` arm). The walk goes on through the id only as master's did:
+                // when its row is not an event publisher. Walking through an event that is a plain
+                // procedure in another build joined hops from builds that exclude each other (sol r4
+                // #2: a call guarded by `#if X` into a routine whose own call is under `#if not X`);
+                // the `#if`-aware walk is ENG-525.
+                if let Some(event) = ctx.event_row(&target.id) {
+                    reached.push(event);
+                }
+                if target.kind != "event-publisher" {
                     queue.push_back(e.to.as_str());
                 }
             }
@@ -89,10 +99,11 @@ pub fn detect_d54(
 
         for publisher in reached {
             // Chain: try routine -> ... -> publisher (via BFS parents).
-            let mut chain: Vec<&str> = vec![publisher.id.as_str()];
+            // Each step with the call site that leaves it (none for the publisher).
+            let mut chain: Vec<(&str, Option<&str>)> = vec![(publisher.id.as_str(), None)];
             let mut cur = publisher.id.as_str();
-            while let Some(&p) = parent.get(cur) {
-                chain.push(p);
+            while let Some(&(p, site)) = parent.get(cur) {
+                chain.push((p, site));
                 cur = p;
             }
             chain.reverse();
@@ -102,9 +113,15 @@ pub fn detect_d54(
             // several `#if` arms has one id and one row per arm (sol r1).
             let path: Vec<EvidenceStep> = chain
                 .iter()
-                .filter_map(|rid| {
-                    if *rid == routine.id {
+                .filter_map(|&(rid, site)| {
+                    if rid == routine.id {
                         Some(routine)
+                    } else if rid == publisher.id {
+                        // ENG-494: the arm that declares the event.
+                        Some(publisher)
+                    } else if let Some(site) = site {
+                        // ENG-494: a hop is the arm whose body makes the next call.
+                        ctx.routine_for_site(rid, site)
                     } else {
                         ctx.routine_by_id.get(rid).copied()
                     }
@@ -115,7 +132,8 @@ pub fn detect_d54(
                     callsite_id: None,
                     loop_id: None,
                     source_anchor: anchor_of(&r.source_anchor, r),
-                    note: if r.kind == "event-publisher" {
+                    // The last step only: a hop that is also an event in another build runs as a procedure here.
+                    note: if std::ptr::eq(r, publisher) {
                         format!("event publisher {}", r.name)
                     } else if has_attribute(&r.attributes_parsed, "TryFunction") {
                         format!("[TryFunction] {}", r.name)

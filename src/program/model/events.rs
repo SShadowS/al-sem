@@ -377,7 +377,7 @@ impl ProgramEvents {
 pub fn isolated_event_ids(routines: &[ModelRoutine]) -> std::collections::HashSet<String> {
     let mut ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for routine in routines {
-        if routine.kind != "event-publisher" {
+        if !routine.declares_event() {
             continue;
         }
         let symbol = build_event_symbol(routine);
@@ -403,7 +403,7 @@ pub fn isolated_in_some_builds_only(
     // Per event id: (isolated in some build, isolated in every build).
     let mut by_id: std::collections::HashMap<String, (bool, bool)> =
         std::collections::HashMap::new();
-    for routine in routines.iter().filter(|r| r.kind == "event-publisher") {
+    for routine in routines.iter().filter(|r| r.declares_event()) {
         let symbol = build_event_symbol(routine);
         let any = symbol.isolated == Some(true);
         let definite: Vec<AttributeInfo> = routine
@@ -500,7 +500,7 @@ pub fn program_event_graph(
     // full-value union of its rows', at its first row's place (#160 step 11b
     // §4.6, R4b: equal arms make one symbol; `event_ix` names the last).
     let rows = super::projection::RowsOfId::build(&ws.routines);
-    let is_publisher = |r: &&ModelRoutine| r.kind == "event-publisher";
+    let is_publisher = |r: &&ModelRoutine| r.declares_event();
     let mut merged: HashSet<&str> = HashSet::new();
     for r in ws.routines.iter().filter(is_publisher) {
         let syms = if rows.is_collided(&r.id) {

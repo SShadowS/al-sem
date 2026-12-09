@@ -1,0 +1,9 @@
+{
+	"id": "49449449-4494-4494-4494-494494494494",
+	"name": "WSEventDualRole",
+	"publisher": "Test",
+	"version": "1.0.0.0",
+	"platform": "26.0.0.0",
+	"runtime": "13.0",
+	"dependencies": []
+}

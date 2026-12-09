@@ -578,6 +578,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and ENG-502 (uncertainty kinds that pass to callers do not yet travel along
   calls inside the dependency; only the flag does).
 
+### Fixed (ENG-494: a procedure that is both an event subscriber and an event keeps its event)
+
+- **A procedure with both `[EventSubscriber(...)]` and `[IntegrationEvent]`/`[BusinessEvent]`/`[InternalEvent]`
+  was only a subscriber.** Its event, the event's subscribers and every chain through it were missing from
+  `events fanout`/`chains`, and d2/d54/d55 did not see a call of it as raising an event. alc 18.0.41 compiles such
+  a procedure (with no body: AL0286) and writes both attributes into `SymbolReference.json`. BC 28.4 raises its
+  event when it is called directly, and when it runs as a subscriber, with the outer event's arguments, in either
+  attribute order (measured: `tests/bc-probes/eng494-subscriber-event`).
+- `ModelRoutine::declares_event()` says whether a routine declares an event: kind `event-publisher`, or an
+  `event-subscriber` that also carries an event attribute. The routine keeps the subscriber kind, so no routine id
+  moves. The event inventory (`program::model::events`: `events fanout`/`chains` and every reader of the event
+  graph, such as d7, d12, d43, d44, d45) and d2, d54 and d55 read it. d54 and d55 ask it of every `#if` arm of the
+  callee (`DetectorContext::id_declares_event`): two arms that subscribe alike share one routine id even when only
+  one is also an event. d54 reports the event arm (its evidence cites that declaration) and walks on through a
+  routine whose `#if` arm is a plain procedure (its body runs), but stops at an event, as master does: walking on
+  through an event whose attribute is under `#if` joined hops from builds that exclude each other (sol r4 #2; the
+  `#if`-aware walk is ENG-525). Each step of its evidence cites the arm that makes the next call. d45 cites an
+  event's own arm too (`DetectorContext::event_row`), not the id's last row; d12 cites the arm that declares the
+  INTEGRATION event (not a BusinessEvent arm of the same id, sol r4 #5). d7 keeps master's last row: an event's
+  own arm could be one that is not in the cycle (sol r4 #3; ENG-525).
+- **A relay is followed**: such a procedure raises its event each time it runs as a subscriber, so its own
+  subscribers run too. d45's chain walk (`event_flow::collect_relay_subscribers`) now takes that hop, one depth
+  further each time (dispatch edges, table-event ones included, are not calls), as `events chains` already did; d2
+  counts the relay's subscribers among the raised event's (a loop raising `OnA`, whose subscriber `OnL` is an event
+  with a writing subscriber, is a d2 finding), and its evidence names each relay on the way. d2 does not follow a
+  relay reached by a subscription that may be skipped (an unbound manual subscriber), as on master (sol r4 #1); a
+  direct subscriber of that kind still counts, and lowering such findings in general is ENG-503; nor does it count
+  a skippable subscription of a relay's own event (Fable on the r4 fixes). d45's 16-per-publisher cap ranks a table
+  only a relay reaches after the rest (sol r4 #4): such a relay has no body (AL0286), so on master, where it was not
+  an event, nothing it reached was reported, and its tables must not push out one master did. Not covered yet
+  (ENG-526): a table reached through the cone of a routine that CALLS such an event (a different 16 of 17+ true
+  writes can be shown than on master), and a relay filling the walk's 256-node cap first. CDO and DO have no such
+  event.
+- Kept on `kind`, on purpose: d19 (such a routine is skipped either way: its signature is fixed by the event it
+  subscribes to, and an event has no body); d59 (that signature is not its own to make non-var, and the event it
+  subscribes to carries the finding when it is a workspace event; a relayed DEPENDENCY event's guard is reported by
+  nobody: ENG-498); `event_param_temp` (its proof needs a `local` event raised only from its own object, and the
+  platform raises this one each time the outer event is raised). d3, d61, `literal_reach` and the impact keys also
+  stay on `kind` for now, and are wrong for a direct call of such an event (a subscriber can change the caller's
+  `var` argument, measured); `raise_sites` finds a direct call of it (it reads the event graph) but not the raise a
+  relay makes when it runs, and d43 does not follow a relay to the subscriber that sets `IsHandled`: card ENG-498.
+- A symbol-only dependency's routine with `[IntegrationEvent] [EventSubscriber]` in that order lost its event: the
+  symbol reader keeps the last attribute as the kind. `abi_ingest` now gives it its publisher kind (its routine key
+  is unchanged), so a workspace subscriber to it binds instead of being orphaned. Its own subscription is still
+  not read from symbols (no symbol-only routine's is), so the dependency's outer event does not reach that
+  subscriber through it: ENG-498.
+- `events chains` now reaches `cycleDetected: true` from real AL (two such events subscribed to each other), and
+  d7 reports it. The events manifest's `cycleNote` and the gate's cycle-oracle doc said that was impossible; both
+  are corrected.
+- **Release note:** on code with such a procedure, d2, d7, d12, d54 and d55 can now report on its event (as on the
+  fixture), d45 counts the writers behind it, `events fanout`/`chains` list it as an event with its subscribers, and `events chains` can report a
+  cycle. No finding moves on the pinned CDO workspace or on DO (`cdo-before-after` 246e9b0fb -> 6534bb26f, the
+  final code: CDO `--scope primary` 2138 -> 2138, `--scope all` 31216 -> 31216; DO 2187 -> 2187 and 31189 ->
+  31189; no fingerprint added or removed, no detector moved, call graph unchanged on both): neither CDO nor DO
+  holds a procedure that is both an event and a subscriber, in source or in its packages' symbols.
+- Speed (`cdo-speed` 246e9b0fb -> 6534bb26f): PASS; instructions x1.0027 on the model build (a CLOCK row, judged
+  on instructions) and x1.0006 on the round total; peak memory x0.970.
+- Tests, each with a discrimination proof (break, watch it fail, revert, watch it pass):
+  - new fixture `tests/r0-corpus/ws-event-dual-role` (both attribute orders, the real cycle, a relayed `var
+    Boolean` guard, a relay raised in a loop and in a TryFunction, a loop raising an event through a relay, and
+    `#if` arms where only one is an event, both ways round, and an event attribute under `#if`), with its events, r2c, l2 and r4f
+    whole-corpus goldens (only lines for the new fixture; no existing golden moved), and its entry in
+    `tests/ids-parent-baseline/record.json` and the policy facts oracle (each re-minted to add it; every other
+    entry identical), and the r0-corpus count in `capability_cone::FIXTURE_ROOTS` (223 -> 224);
+  - `cli_c_events_differential::dual_role_events_and_real_cycle` pins the events, their subscriber counts and the
+    2 cycles (break: `declares_event` cut back to kind gives `[("CondPub", 0), ("OnA", 5), ("OnArmInner", 0), ("OnCondInner",
+    0), ("OnGate", 1)]`, only the plain events: every event that is
+    also a subscriber is gone);
+  - `cli_eng494_dual_event_detectors::dual_role_event_findings` pins d2, d7, d12, d54, d55 and d59 on the
+    fixture (breaks: d2/d54/d55 back on kind remove their rows; d59 on `declares_event` adds `OnGateRelay`;
+    `id_declares_event` on the last row only removes d54/d55 on `Dual ArmsEventFirst`; no relay hop in d2 removes
+    d2 on `LoopA`), and `d45_counts_the_writer_behind_a_relay` pins `OnA`'s two writers (break: no own-event hop
+    in the d45 walk counts 1); `d54_walks_through_a_plain_arm_and_cites_the_event_arm` (breaks: no walk through a
+    plain arm loses `OnArmInner`; the last row as the publisher cites the plain arm's line; the last row as a hop
+    cites the empty arm, line 180, not the calling one, 173), `d54_stops_at_a_conditional_event` (break: walk on
+    through every reached event and `CondPub @235 -> OnCondInner @243` comes back), `d2_evidence_names_the_relay`
+    (break: no relay steps drops `OnL`), `d2_does_not_follow_a_skippable_relay` (breaks: follow it and `LoopManual`
+    is reported; count a relay's skippable subscriber and `LoopLeaf` is), `d45_cap_keeps_what_master_reported`
+    (two relays in a row; breaks: rank by id alone, or read the first relay's dispatch edges as calls in master's
+    walk, and the relay's table pushes out one of the 16 direct ones), `d12_cites_the_event_arm` (break: the id's last row cites `OnArm @180`, not 167) and
+    `d12_cites_the_integration_arm` (break: the last event arm cites the BusinessEvent arm, line 10, not 5);
+  - `event_flow::tests::collect_relay_subscribers_consecutive_relays_keep_their_depth` (break: a relay's dispatch
+    edges read as calls put the writer at depth 2, not 3) and `..._does_not_follow_table_event_edges` (break: a
+    table-event edge read as a call places `W` at depth 2);
+  - `cli_c_events_differential::symbol_only_dependency_event_that_is_also_a_subscriber` (break: no publisher kind
+    for a subscriber in `abi_ingest` leaves OnB2 with 0 subscribers, coverage partial);
+  - `detector_context::tests_11b::event_param_temp_refuses_an_event_that_is_also_a_subscriber` (break:
+    `declares_event` there proves `Handle`'s parameter temporary).
+
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
 - `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own
@@ -611,9 +700,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after `depthTruncatedNodes`, and `depthTruncatedNodes` (and the header's depth count) now also counts root
   and subscriber nodes; the human header's new `N node-truncated` count. Every existing chains golden's header
   and summary moved by that count (0); a new `--max-nodes 4` golden shows a cut.
-- Not reachable from real source today: a subscriber that publishes its own event (alc compiles a procedure
-  carrying both `[EventSubscriber]` and `[IntegrationEvent]`, but the engine drops that event: ENG-494), so the
-  subscriber depth cut is tested on a hand-built event graph.
+- Not reachable from real source when this landed: a subscriber that publishes its own event (alc compiles a
+  procedure carrying both `[EventSubscriber]` and `[IntegrationEvent]`, but the engine dropped that event until
+  ENG-494, whose `ws-event-dual-role` holds one), so the subscriber depth cut is tested on a hand-built event graph.
 - Not here: the MCP `alsem_events` summary (TLS-156, unlanded) is to count these marks as partial coverage of
   a root; the per-root answer is the root's tree (any mark in it) and the summary counts.
 

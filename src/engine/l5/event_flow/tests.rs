@@ -713,6 +713,7 @@ fn collect_relay_subscribers_max_depth_truncates() {
     let opts = RelayWalkOptions {
         max_depth: 4,
         max_nodes: 256,
+        follow_relays: true,
     };
     let result = collect_relay_subscribers("P", &ix, &edges, &opts);
 
@@ -777,6 +778,95 @@ fn collect_relay_subscribers_records_min_depth() {
     );
     // RelaySub1 is at depth 1 too.
     assert_eq!(result.get("RelaySub1"), Some(&1), "RelaySub1 at depth 1");
+}
+
+/// ENG-494: consecutive relays. B and C are each a subscriber that is also an event: A --EA--> B,
+/// B raises EB each time it runs --EB--> C, C raises EC --EC--> W. The combined graph carries each
+/// publisher's dispatch edges in `edges_by_from`; they are not calls, so C lands one hop below B and
+/// W one below C.
+#[test]
+fn collect_relay_subscribers_consecutive_relays_keep_their_depth() {
+    let g = EventGraph {
+        events: vec![
+            ev("EA", Some("A"), "OnA", "integration"),
+            ev("EB", Some("B"), "OnB", "integration"),
+            ev("EC", Some("C"), "OnC", "integration"),
+        ],
+        edges: vec![
+            edge("EA", "B", "resolved"),
+            edge("EB", "C", "resolved"),
+            edge("EC", "W", "resolved"),
+        ],
+    };
+    let rs = vec![
+        routine("A", "event-publisher"),
+        routine("B", "event-subscriber"),
+        routine("C", "event-subscriber"),
+        routine("W", "event-subscriber"),
+    ];
+    let ix = build_event_flow_indexes(&g, &rs, &no_deps());
+    let mut edges: HashMap<String, Vec<CombinedEdge>> = HashMap::new();
+    for (from, to, event) in [("A", "B", "EA"), ("B", "C", "EB"), ("C", "W", "EC")] {
+        edges
+            .entry(from.to_string())
+            .or_default()
+            .push(CombinedEdge {
+                kind: "event-dispatch".to_string(),
+                event_id: Some(event.to_string()),
+                ..call_edge(from, to)
+            });
+    }
+
+    let result = collect_relay_subscribers("A", &ix, &edges, &RelayWalkOptions::default());
+    let got: Vec<(&str, usize)> = result.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    assert_eq!(got, [("B", 1), ("C", 2), ("W", 3)]);
+
+    let capped = collect_relay_subscribers(
+        "A",
+        &ix,
+        &edges,
+        &RelayWalkOptions {
+            max_depth: 2,
+            max_nodes: 256,
+            follow_relays: true,
+        },
+    );
+    assert!(
+        !capped.contains_key("W"),
+        "W is three hops down: {capped:?}"
+    );
+}
+
+/// ENG-494: a table-event dispatch edge is not a call either. B (subscriber of A's event) writes a record
+/// whose trigger event R subscribes to; R is also an event with subscriber W. This walk does not follow
+/// table events, so neither R nor W is placed (R would otherwise be skipped and W put one hop too high).
+#[test]
+fn collect_relay_subscribers_does_not_follow_table_event_edges() {
+    let g = EventGraph {
+        events: vec![
+            ev("EA", Some("A"), "OnA", "integration"),
+            ev("ER", Some("R"), "OnR", "integration"),
+        ],
+        edges: vec![edge("EA", "B", "resolved"), edge("ER", "W", "resolved")],
+    };
+    let rs = vec![
+        routine("A", "event-publisher"),
+        routine("B", "event-subscriber"),
+        routine("R", "event-subscriber"),
+        routine("W", "event-subscriber"),
+    ];
+    let ix = build_event_flow_indexes(&g, &rs, &no_deps());
+    let edges: HashMap<String, Vec<CombinedEdge>> = HashMap::from([(
+        "B".to_string(),
+        vec![CombinedEdge {
+            kind: "table-event".to_string(),
+            ..call_edge("B", "R")
+        }],
+    )]);
+
+    let result = collect_relay_subscribers("A", &ix, &edges, &RelayWalkOptions::default());
+    let got: Vec<(&str, usize)> = result.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    assert_eq!(got, [("B", 1)]);
 }
 
 #[test]
