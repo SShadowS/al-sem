@@ -3260,8 +3260,9 @@ fn land_gh_ci_a_hung_release_is_bounded() {
         &r,
         &land,
         &["--push", "tools/tls-58-x"],
-        &[("LAND_GH_CALL_S", "5")],
+        &[("LAND_GH_CALL_S", "30")],
     );
+    // At most 60 s: a 30 s bound passes, the stub's 120 s hang does not.
     wait_for_out(&r, "land: could not release the CDO slot");
     std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
     let status = wait_at_most(&mut child, 60);
@@ -3295,14 +3296,16 @@ fn land_gh_ci_a_hung_probe_stops_the_push() {
         &r,
         &land,
         &["--push", "tools/tls-58-x"],
-        &[("LAND_GH_CALL_S", "5"), ("LAND_GH_ERR_S", "3")],
+        &[("LAND_GH_CALL_S", "30"), ("LAND_GH_ERR_S", "3")],
     );
-    let status = wait_at_most(&mut child, 60);
+    // Two probes of 30 s each (the first starts the error time); the stub
+    // hangs 120 s, so an unbounded probe passes this limit.
+    let status = wait_at_most(&mut child, 110);
     let out = std::fs::read_to_string(r.root.join("out")).unwrap();
     assert_eq!(status.code(), Some(1), "{out}");
     assert!(
         out.contains("FAIL at push: cdo-slot probe failed for ")
-            && out.contains("cdo-slot probe timed out after 5 s"),
+            && out.contains("cdo-slot probe timed out after 30 s"),
         "{out}"
     );
     assert!(
