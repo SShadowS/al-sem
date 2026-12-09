@@ -114,7 +114,7 @@ if [ "$publish" = true ]; then
     done=$(jq -r --arg sha "$sha" '
         (["al-call-hierarchy", "alsem", "aldump"] | [.[] + "-linux-x64", .[] + "-windows-x64.exe"]
             | sort) as $six
-        | if . != null and .draft == false and .prerelease == true then
+        | if type == "object" and .draft == false and .prerelease == true then
             (.body // "" | capture("<!-- nightly-published: (?<s>[0-9a-f]{40})(?<d>( [^ =]+=sha256:[0-9a-f]{64})+) -->\\s*\\z")) as $m
             | ($m.d | ltrimstr(" ") | split(" ") | map(split("=") | {name: .[0], state: "uploaded", digest: .[1]})
                | sort_by(.name)) as $want

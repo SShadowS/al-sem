@@ -328,7 +328,8 @@ fn skips(rel: &serde_json::Value) -> String {
 #[test]
 fn skip_only_while_the_recorded_assets_are_live() {
     assert_eq!(skips(&release(Some('a'), true)), "true");
-    let broken: [(&str, fn(&mut Vec<serde_json::Value>)); 5] = [
+    type Break = fn(&mut Vec<serde_json::Value>);
+    let broken: [(&str, Break); 5] = [
         ("no assets", |a| a.clear()),
         ("one missing", |a| {
             a.remove(2);
