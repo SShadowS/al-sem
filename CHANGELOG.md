@@ -388,6 +388,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The 134 files the retired issue flow (agentflow, retired in TLS-230) kept per issue are gone: each `.agent/issue-<n>/` held a `findings.json` and a `ledger.md`. Nothing reads them; `.agent/` holds only lane notes now. Their untracked state was archived on 2026-12-07 (`/work/.al-sem/archive/agentflow-leftovers-2026-12-07.tar.gz`).
 - About a dozen source and test comments still cite a ledger as the design of their tests (for example `.agent/issue-254/ledger.md`). Those ledgers remain in git history: read one with `git show 93520318d:.agent/issue-254/ledger.md` (93520318d is the last master commit that holds them).
 
+### Changed (TLS-267: `scripts/land --gh-ci` lets the CDO slot go once cdo-gate passed)
+
+- **`scripts/land --gh-ci` no longer holds the CDO slot while it waits for GitHub.** GitHub's run takes
+  1,300-3,300 s and the CDO part 750-2,200 s, so the slot often sat idle for many minutes while lanes' CDO
+  runs and the next landing's pre-submit waited. Now land lets the slot go as soon as cdo-gate passed (after
+  any process cdo-gate left behind has ended), says so with the time on its output, and writes
+  `slot released <time>` to the verdict. Another owner can then take the slot.
+- It keeps the land lock, so still only one land runs at a time, and the recheck before the push (the gate
+  worktree, `landing/<name>`, master and land's grammar checkout have not moved) is unchanged. None of the
+  steps after cdo-gate needs the slot; the note `docs/superpowers/notes/2026-12-08-tls267-land-slot-release.md`
+  goes through each one.
+- With the slot free, another owner can start a CDO timing while land still has builds ahead (merge-and-push's
+  task gate and its detached speed-check warm-up). Each of those builds now checks for a timing itself, at its
+  start: the task gate already did, and **`cdo-speed --warm` is now a build entry** too (like `ci-steps`: it
+  records itself with `cdo-slot enter` and waits while another owner's timing runs).
+- On top, a new step `timing-wait` before `merge-and-push` waits while another owner holds the slot timed (said
+  every 60 s, naming the timing; a verdict row and a flow-timings phase). Only the probe's first line
+  (`held=.. own=.. timed=..`) decides, never a holder's reason text. `LAND_SLOT_TIMEOUT_S`, when set, limits it,
+  and then the landing stops (`fail push`). A `cdo-slot probe` that keeps failing (or prints no such first line)
+  for `LAND_GH_ERR_S` stops it too: land never pushes without knowing; a short spell of failures is retried. Both
+  limits count awake time, so a host suspend does not stop a landing. Land never takes the slot again.
+  A probe that hangs counts as a failed one after `LAND_GH_CALL_S`.
+- The recheck (the gate worktree, `landing/<name>`, master and land's grammar checkout) now runs after the
+  `timing-wait`, as the last step before the push: master moving while land waits out a timing stops the
+  landing.
+- land's release of the slot, and its cleanup's, now go by land's own token only, never its Claude session, so
+  land cannot end a hold someone else in the same session took. A release that fails is logged (`slot
+  release-failed` in the verdict); the slot may then still be held, and if so until land ends, as before. The
+  release has no time limit, as on master: cut short, it could stop before cdo-slot's escalation ends a
+  stopped keeper with KILL, and that keeper would then hold the slot past land's end (a bounded release budget
+  is a separate card). If the cleanup's release at land's end fails too, land says so on its output and in the
+  verdict (`slot cleanup-release-failed`), with cdo-slot's holder line.
+- **land now refuses to start with `CDO_SLOT_TOKEN` set** and makes a token of its own: an inherited token can
+  be shared with another process, whose hold land's release by token would end. Run land outside any CDO slot
+  hold (inside one it was refused already, as a shared hold).
+- A signal during the `timing-wait` closes the phase, in the flow timings and in the verdict, with the signal
+  as its reason.
+- A lane's CDO run can now overlap a landing's push and its warm-up build (builds were already allowed under an
+  untimed hold).
+- The local path (without `--gh-ci`) is unchanged: it holds the slot from start to end.
+
 ### Fixed (ENG-185: d11 no longer reports `Validate`; d11/d21 design step 3)
 
 - **d11 (`Modify` without a load) reported a `Validate` on a record that was never loaded**, such as the
