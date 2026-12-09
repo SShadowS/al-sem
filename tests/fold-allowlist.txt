@@ -96,7 +96,7 @@
 1 src/program/ir_cache/mod.rs
 2 src/program/model/events.rs
 2 src/program/model/platform_natives.rs
-8 src/program/model/program_calls.rs
+9 src/program/model/program_calls.rs
 3 src/program/model/program_calls_adapter_tests.rs
 3 src/program/model/projection.rs
 1 src/program/model/record_types.rs

@@ -1295,21 +1295,39 @@ fn cross_app_program_census(
         .iter()
         .find(|u| u.id == snap.workspace_app)
         .map(|u| {
-            u.declared_deps
-                .iter()
-                .filter(|d| !d.app_id.is_empty())
-                .map(
-                    |d| crate::program::model::workspace::DeclaredDependencyDecl {
-                        app_guid: d.app_id.clone(),
-                        name: d.name.clone(),
-                        min_version: if d.version.is_empty() {
-                            "0.0.0.0".to_string()
-                        } else {
-                            d.version.clone()
-                        },
+            let decl = |guid: &str, name: &str, version: &str| {
+                crate::program::model::workspace::DeclaredDependencyDecl {
+                    app_guid: guid.to_string(),
+                    name: name.to_string(),
+                    min_version: if version.is_empty() {
+                        "0.0.0.0".to_string()
+                    } else {
+                        version.to_string()
                     },
-                )
-                .collect()
+                }
+            };
+            // d17 (the only reader) keeps master's input: every application-tier row
+            // `application` implied before ENG-491, in master's order, though the
+            // resolver and the missing-package warning now imply a row only from the
+            // release that ships it (ENG-491 orchestrator decision: d17's finding for a
+            // BC 23 workspace calling Business Foundation stays as on master).
+            let mut out = Vec::new();
+            let mut tier_done = false;
+            for d in u.declared_deps.iter().filter(|d| !d.app_id.is_empty()) {
+                if d.implied_by == Some("application") {
+                    if !tier_done {
+                        tier_done = true;
+                        for &(guid, name, _) in crate::dependencies::MS_APPLICATION_TIER {
+                            if !guid.eq_ignore_ascii_case(&u.id.guid) {
+                                out.push(decl(guid, name, &d.version));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                out.push(decl(&d.app_id, &d.name, &d.version));
+            }
+            out
         })
         .unwrap_or_default();
     let mut deps: Vec<&crate::snapshot::AppUnit> = snap

@@ -199,6 +199,20 @@ fn business_foundation_through_the_application_package_binds_in_any_case() {
         (Some(1), Some(0)),
         "the call into Business Foundation resolves: {s}"
     );
+    // d17 keeps master's input (orchestrator decision on sol r1 #2): the Business Foundation row
+    // `application` 23 implied before ENG-491, so the workspace calling it at 24.5 is still a d17
+    // finding, as on master. Break: build d17's list from `declared_deps` alone and it is gone.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["analyze", ws.path().to_str().unwrap()])
+        .args(["--detector", "d17-min-version-drift", "--format", "json"])
+        .arg("--deterministic")
+        .output()
+        .expect("spawn alsem");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains(&format!("\"d17/{BF}\"")),
+        "d17 reports the Business Foundation call, as on master: {text}"
+    );
 }
 
 /// An `application` version whose major cannot be read implies every application-tier app, as before ENG-491

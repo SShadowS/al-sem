@@ -742,11 +742,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `application` 24.0.0.0 without it (AL1022). Each `MS_APPLICATION_TIER` row now carries its app's first release
   (Business Foundation 24, the others every release); an unreadable `application` version still implies all four. On BC 23 there is no "dependency ... is missing" warning for it now, and the answers cautious about a
   missing package (`query touches`' `field-list-incomplete`, ENG-163's `namespace-not-decided`) are no longer
-  cautious because of it. d17 (declared minimum version drift) reads implied rows too: a workspace on `application`
-  23 or lower with BC 24+ packages that calls Business Foundation no longer gets a `d17/f3552374-...` finding (and
-  fingerprint), since it never declared Business Foundation (it reaches it through the Application package); a
-  compatibility check for calls reached that way is ENG-527. The pinned CDO workspace is on `application` 28:
-  nothing moves there.
+  cautious because of it. d17 (declared minimum version drift) keeps master's input: every application-tier row
+  `application` implied before ENG-491, in master's order (`program_calls`, its only reader), so a workspace on
+  `application` 23 or lower with BC 24+ packages that calls Business Foundation keeps its `d17/f3552374-...`
+  finding and fingerprint, as on master. A compatibility check for calls reached only through another package is
+  ENG-527. The pinned CDO workspace is on `application` 28: nothing moves there.
 - **A dependency named by GUID in another case than the package's own did not bind** (`program::build`'s
   dependency topology compared GUIDs with case; sol r1 on ENG-491). With Business Foundation now reached through
   the Application package on BC 23 with BC 24+ packages, a manifest spelling its GUID in upper case would have
@@ -762,6 +762,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no warning. `business_foundation_through_the_application_package_binds_in_any_case` (`application` 23, BC
   24.5 packages, the Application manifest naming Business Foundation's GUID in upper case at minimum 24.0.0.0): a
   workspace call into a Business Foundation codeunit resolves; break: GUIDs compared with case leave it `unknown`.
+  The same test pins d17's finding on that call (break: d17's list built from `declared_deps` alone drops it).
 
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
