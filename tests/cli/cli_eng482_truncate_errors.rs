@@ -301,39 +301,15 @@ const LIB_WS: &str = r#"codeunit 54828 "E482 Lib Caller"
 /// of it (no `resources`); the ordinary implicit error (`Get`) behind the same
 /// crossing is another group with no marker and no resource (cone key
 /// `ERROR_IMPLICIT|`, as before ENG-482). prove names the Truncate group's error.
+/// Fable r2 P2-1: the Truncate group's witness ends at the Truncate (line 18
+/// of Lib.al), not at the `Get` (line 17) the plain error group ends at.
 #[test]
 fn a_truncate_inside_a_dependency_is_a_group_of_its_own() {
-    let t = tempfile::tempdir().unwrap();
+    let t = lib_workspace(LIB_SOURCE);
     let ws = t.path();
-    std::fs::create_dir_all(ws.join("src")).unwrap();
-    std::fs::write(
-        ws.join("app.json"),
-        format!(
-            r#"{{"id":"e482e482-0000-4000-8000-0000000004ab","name":"E482LWs","publisher":"t","version":"1.0.0.0","dependencies":[{{"id":"{LIB_GUID}","name":"E482Lib","publisher":"probe","version":"1.0.0.0"}}]}}"#
-        ),
-    )
-    .unwrap();
-    std::fs::write(ws.join("src/a.al"), LIB_WS).unwrap();
-    crate::symbol_app::write_source_app(
-        &ws.join(".alpackages/probe_E482Lib_1.0.0.0.app"),
-        LIB_GUID,
-        "E482Lib",
-        "1.0.0.0",
-        LIB_SYMBOLS,
-        &[("src/Lib.al", LIB_SOURCE)],
-        "",
-    );
     let r = prove_json(ws, "E482 Lib Caller::CallWipe");
     assert_eq!(r["answer"], "yes", "{r}");
-    let groups: Vec<serde_json::Value> = r["evidence"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|e| {
-            e["type"] == "ERROR_IMPLICIT" && e["detail"]["boundary"] == "Codeunit E482L Lib::Wipe"
-        })
-        .cloned()
-        .collect();
+    let groups = wipe_groups(&r);
     let (truncate, plain): (Vec<_>, Vec<_>) = groups
         .iter()
         .partition(|e| e["detail"]["resourceId"] == "truncate-subscribed");
@@ -354,6 +330,12 @@ fn a_truncate_inside_a_dependency_is_a_group_of_its_own() {
         "{}",
         plain[0]
     );
+    assert_eq!(
+        witness_line(truncate[0]),
+        Some(18),
+        "the Truncate: {}",
+        truncate[0]
+    );
     let human = prove_human(ws, "E482 Lib Caller::CallWipe");
     assert!(
         human.contains(
@@ -361,4 +343,73 @@ fn a_truncate_inside_a_dependency_is_a_group_of_its_own() {
         ),
         "{human}"
     );
+}
+
+/// Fable r2 P2-1, input B: `Wipe` holds only the subscribed `Truncate` (line
+/// 17 once the `Get` is gone), so no plain implicit error is live behind the
+/// crossing: the Truncate group still has a witness, ending at it.
+#[test]
+fn a_lone_truncate_inside_a_dependency_has_a_witness() {
+    let get = "        R.Get(1);\n";
+    assert_eq!(LIB_SOURCE.matches(get).count(), 1, "the Get line");
+    let t = lib_workspace(&LIB_SOURCE.replace(get, ""));
+    let r = prove_json(t.path(), "E482 Lib Caller::CallWipe");
+    assert_eq!(r["answer"], "yes", "{r}");
+    let groups = wipe_groups(&r);
+    assert_eq!(groups.len(), 1, "the Truncate group only: {r}");
+    let g = &groups[0];
+    assert_eq!(g["detail"]["resourceId"], "truncate-subscribed", "{g}");
+    assert!(g.get("groupPathUnavailable").is_none(), "{g}");
+    assert!(g.get("pathUnavailable").is_none(), "{g}");
+    assert_eq!(witness_line(g), Some(17), "the Truncate: {g}");
+}
+
+/// The ERROR_IMPLICIT groups behind the crossing into `E482L Lib::Wipe`.
+fn wipe_groups(r: &serde_json::Value) -> Vec<serde_json::Value> {
+    r["evidence"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            e["type"] == "ERROR_IMPLICIT" && e["detail"]["boundary"] == "Codeunit E482L Lib::Wipe"
+        })
+        .cloned()
+        .collect()
+}
+
+/// The line in the dependency's Lib.al a group's witness ends at.
+fn witness_line(g: &serde_json::Value) -> Option<u64> {
+    let t = &g["groupWitness"]["terminal"];
+    assert!(
+        t["file"]
+            .as_str()
+            .is_some_and(|f| f.ends_with("src/Lib.al")),
+        "{g}"
+    );
+    t["line"].as_u64()
+}
+
+/// A workspace calling `E482L Lib::Wipe` of the source dependency `lib`.
+fn lib_workspace(lib: &str) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path();
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"e482e482-0000-4000-8000-0000000004ab","name":"E482LWs","publisher":"t","version":"1.0.0.0","dependencies":[{{"id":"{LIB_GUID}","name":"E482Lib","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/a.al"), LIB_WS).unwrap();
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_E482Lib_1.0.0.0.app"),
+        LIB_GUID,
+        "E482Lib",
+        "1.0.0.0",
+        LIB_SYMBOLS,
+        &[("src/Lib.al", lib)],
+        "",
+    );
+    t
 }
