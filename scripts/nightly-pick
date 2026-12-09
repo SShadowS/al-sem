@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: none
+# cdo-slot-guard: none skip=cdo reason=names alsem and aldump only as release asset names; runs gh and jq
 # nightly-pick: which commit the nightly pre-release builds, and whether it publishes (TLS-279).
 #
 #   nightly-pick --repo OWNER/REPO --event EVENT --ref REF [--publish true|false]
