@@ -1083,6 +1083,165 @@ fn speed_warm_reads_the_gates_own_cache_entry() {
     );
 }
 
+/// ⟨TLS-267, Fable r1 P2-1⟩ `cdo-speed --warm` (started detached by
+/// merge-and-push, maybe after `land --gh-ci` let the slot go) is a build
+/// entry: while another owner's CDO timing runs, its cargo does not start; it
+/// starts once the timing ends. A stub `cargo` logs every build (and fails it:
+/// nothing is cached here, so the warm builds).
+///
+/// Proof (2026-12-08, with Edit): `warm_entry` skipped (`if False and ...`)
+/// -> red (cargo started under the timing); restored -> passed. The refusal's
+/// `return False` as `return True` -> red (the refused warm built); restored
+/// -> passed.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_warm_waits_for_a_timing_before_its_build() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = env!("CARGO_MANIFEST_DIR");
+    let head = String::from_utf8(
+        crate::git::reader(std::path::Path::new(repo))
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("git rev-parse")
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    let cache = tempfile::tempdir().unwrap();
+    let grammar = tempfile::tempdir().unwrap();
+    std::fs::write(grammar.path().join("a.txt"), "one\n").unwrap();
+    crate::git::run(grammar.path(), &["init", "-q"]);
+    crate::git::run(grammar.path(), &["add", "-A"]);
+    crate::git::run(grammar.path(), &["commit", "-q", "-m", "c"]);
+    let stub = tempfile::tempdir().unwrap();
+    let builds = stub.path().join("builds");
+    for (tool, script) in [
+        (
+            "cargo",
+            format!(
+                "#!/bin/sh\n{CARGO_V}echo \"$*\" >> '{}'\nexit 1\n",
+                builds.display()
+            ),
+        ),
+        (
+            "rustc",
+            "#!/bin/sh\nprintf 'rustc 1.96.0 (stub)\\n'\n".to_string(),
+        ),
+        ("cc", "#!/bin/sh\nprintf 'cc (stub) 14\\n'\n".to_string()),
+        ("rustup", "#!/bin/sh\necho 'no overrides'\n".to_string()),
+    ] {
+        let p = stub.path().join(tool);
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        stub.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let slot_dir = stub.path().join("slot");
+    let slot = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-slot");
+    let slot_env = [
+        ("CDO_SLOT_DIR", slot_dir.to_str().unwrap()),
+        ("CDO_SLOT_MEM_MIN_GB", "0"),
+        ("CDO_SLOT_POLL_S", "1"),
+        ("CDO_SLOT_TIMED_GRACE_S", "0"),
+        ("CDO_SLOT_BUILD_NAMES", "tls89-none"),
+        ("CDO_SLOT_BUILD_SCRIPTS", "tls89-none"),
+    ];
+    // Another owner's timing, bound to a sleeper.
+    let mut timer = crate::cdo_slot::owned(&mut std::process::Command::new("sleep"))
+        .arg("600")
+        .spawn()
+        .unwrap();
+    let tpid = timer.id().to_string();
+    let take = crate::clean_env::command("bash")
+        .args([
+            slot, "acquire", "lane", "a timing", "--bind", &tpid, "--timed",
+        ])
+        .envs(slot_env)
+        .env("CLAUDE_CODE_SESSION_ID", "timer")
+        .output()
+        .unwrap();
+    assert!(take.status.success(), "{take:?}");
+    // Fable r2 N3: a check that refuses (here `enter --wait` past its 1 s
+    // deadline, exit 6) is no admission: nothing is built.
+    let refused = crate::clean_env::command("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .args(["--warm", &head])
+        .envs(slot_env)
+        .env("CDO_SLOT_ENTRY_WAIT_S", "1")
+        .env("ALSEM_SPEED_CACHE", cache.path())
+        .env("TREE_SITTER_AL_PATH", grammar.path())
+        .env("CARGO_HOME", stub.path())
+        .env("PATH", &path)
+        .env("HOME", stub.path())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(refused.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains(
+            "warm: not built: the CDO timing check refused it (scripts/cdo-slot enter, exit 6)"
+        ),
+        "{text}"
+    );
+    assert!(!builds.exists(), "a refused warm built: {text}");
+    let out_path = stub.path().join("out");
+    let out = std::fs::File::create(&out_path).unwrap();
+    let mut warm = crate::clean_env::command("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .args(["--warm", &head])
+        .envs(slot_env)
+        .env("ALSEM_SPEED_CACHE", cache.path())
+        .env("TREE_SITTER_AL_PATH", grammar.path())
+        .env("CARGO_HOME", stub.path())
+        .env("PATH", &path)
+        .env("HOME", stub.path())
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    while !std::fs::read_to_string(&out_path)
+        .unwrap_or_default()
+        .contains("waiting for the CDO timing to end")
+    {
+        assert!(
+            !builds.exists(),
+            "cargo started under the timing: {}",
+            std::fs::read_to_string(&out_path).unwrap_or_default()
+        );
+        assert!(
+            t0.elapsed().as_secs() < 60,
+            "the warm never waited: {}",
+            std::fs::read_to_string(&out_path).unwrap_or_default()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(
+        !builds.exists(),
+        "cargo started under the timing: {}",
+        std::fs::read_to_string(&builds).unwrap_or_default()
+    );
+    let _ = timer.kill();
+    let _ = timer.wait();
+    let status = warm.wait().unwrap();
+    let text = std::fs::read_to_string(&out_path).unwrap();
+    assert_ne!(status.code(), Some(0), "the stub build fails: {text}");
+    let b = std::fs::read_to_string(&builds).unwrap_or_default();
+    assert!(
+        b.contains("build --profile release-fast"),
+        "the build after the timing: {b}\n{text}"
+    );
+}
+
 /// TLS-33: the speed check builds the working tree in ci-steps' optimized
 /// build folder (`<target>/gate-release`), where `ci-steps all` already built
 /// the same tree, not in the main target folder (where it rebuilt al-sem). A
@@ -1706,7 +1865,15 @@ impl Throwaway {
         }
         std::fs::create_dir_all(t.path("repo/scripts")).unwrap();
         // TLS-190: cdo-speed imports the suspend reader from its own folder.
-        for f in ["cdo-speed", "suspend_log.py"] {
+        // ⟨TLS-267⟩ `--warm` asks the cdo-slot beside it (`enter`; clean_env's
+        // throwaway slot folder).
+        for f in [
+            "cdo-speed",
+            "suspend_log.py",
+            "cdo-slot",
+            "awake-clock",
+            "host-suspended",
+        ] {
             std::fs::copy(
                 format!("{}/scripts/{f}", env!("CARGO_MANIFEST_DIR")),
                 t.path(&format!("repo/scripts/{f}")),

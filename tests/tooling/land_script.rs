@@ -225,6 +225,10 @@ impl Repo {
         let out = crate::cdo_slot::owned(&mut cmd)
             .env("CDO_SLOT_DIR", self.root.join("slot"))
             .env("CDO_SLOT_MEM_MIN_GB", "0")
+            // A timed acquire waits for no build of this host (TLS-267's tests).
+            .env("CDO_SLOT_TIMED_GRACE_S", "0")
+            .env("CDO_SLOT_BUILD_NAMES", "tls89-none")
+            .env("CDO_SLOT_BUILD_SCRIPTS", "tls89-none")
             .env("CLAUDE_CODE_SESSION_ID", session)
             .output()
             .unwrap();
@@ -2737,6 +2741,766 @@ fn land_gh_ci_takes_the_slot_only_for_cdo() {
     assert_eq!(calls[0], "free", "{calls:?}");
     assert_eq!(calls[1], "cdo-gate --skip-proven /cdo-ws");
     assert!(calls[2].starts_with("held by land"), "{calls:?}");
+}
+
+/// Waits (at most 60 s) until a background land's output (`<root>/out`) holds `what`.
+fn wait_for_out(r: &Repo, what: &str) -> String {
+    let t0 = std::time::Instant::now();
+    loop {
+        let out = std::fs::read_to_string(r.root.join("out")).unwrap_or_default();
+        if out.contains(what) {
+            return out;
+        }
+        assert!(
+            t0.elapsed().as_secs() < 60,
+            "no {what:?} in land's output: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Gone, or a zombie nobody reaped yet.
+fn gone(pid: i32) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    stat.is_empty() || stat.split(") ").nth(1).is_some_and(|s| s.starts_with('Z'))
+}
+
+/// ⟨TLS-267⟩ A GitHub run that outlasts cdo-gate: once cdo-gate passed, land
+/// lets the CDO slot go (logged, and in the verdict) and waits for GitHub
+/// without it: the slot reads free, another owner's acquire succeeds, and the
+/// landing still completes once the run is green. A process cdo-gate left
+/// behind has ended before the release (the slot outlives all of cdo-gate).
+///
+/// Proof (2026-12-08, with Edit): the release skipped (`if false && ...`) -> red
+/// (no release line); the leftover stop skipped -> red (the leftover outlived
+/// the release); each restored -> passed.
+#[test]
+fn land_gh_ci_lets_the_slot_go_once_cdo_passed() {
+    let r = repo();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let pidfile = r.root.join("leftover.pid");
+    let hook = format!(
+        "sleep 300 >/dev/null 2>&1 & echo $! > '{}'",
+        pidfile.display()
+    );
+    let mut child = spawn_gh_land(
+        &r,
+        &["--push", "tools/tls-58-x"],
+        &[("STUB_CDO_GATE_HOOK", &hook)],
+    );
+    let out = wait_for_out(&r, "land: released the CDO slot at ");
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(gone(pid), "cdo-gate's leftover outlived the release: {out}");
+    let (code, text) = r.slot("other", &["status"]);
+    assert_eq!((code, text.trim()), (Some(0), "free"), "{out}");
+    let (code, text) = r.slot("other", &["acquire", "lane", "after the land's cdo"]);
+    assert_eq!(code, Some(0), "another owner takes the slot: {text}");
+    let (code, text) = r.slot("other", &["release"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "GitHub was still running: {:?}",
+        r.calls()
+    );
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("land: PASS: landing/tls58 landed on master"),
+        "{out}"
+    );
+    assert!(
+        r.calls()
+            .contains(&"merge-and-push landing/tls58".to_string())
+    );
+    assert!(r.verdict().contains("\nslot released "), "{}", r.verdict());
+}
+
+/// ⟨TLS-267⟩ After the release another owner may hold the slot TIMED while
+/// GitHub runs: merge-and-push (which builds) waits for that timing to end,
+/// and land never takes the slot again.
+///
+/// Proof (2026-12-08, with Edit): the wait skipped (`if false && ...`) -> red
+/// (no wait; land went on to merge-and-push); restored -> passed.
+#[test]
+fn land_gh_ci_push_waits_for_a_timing() {
+    struct Owned(std::process::Child);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let r = repo();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(&r, &["--push", "tools/tls-58-x"], &[]);
+    wait_for_out(&r, "land: released the CDO slot at ");
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("600");
+    let timer = Owned(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    let tpid = timer.0.id().to_string();
+    let (code, text) = r.slot(
+        "other",
+        &["acquire", "lane", "a timing", "--bind", &tpid, "--timed"],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    let out = wait_for_out(&r, "merge-and-push waits for the timing to end");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "merge-and-push ran under another owner's timing: {out}"
+    );
+    let (code, text) = r.slot("other", &["probe"]);
+    assert!(
+        code == Some(0) && text.contains("held by lane (a timing)") && text.contains("timed=1"),
+        "land took nothing back: {text}"
+    );
+    let (code, text) = r.slot("other", &["release"]);
+    assert_eq!(code, Some(0), "{text}");
+    // The timing ends with the process it is bound to.
+    drop(timer);
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(0), "{out}");
+    assert!(out.contains("land: the timing ended after "), "{out}");
+    assert!(
+        r.calls()
+            .contains(&"merge-and-push landing/tls58".to_string())
+    );
+}
+
+/// ⟨TLS-267⟩ The local path is unchanged: land holds the slot through
+/// merge-and-push.
+///
+/// Proof (2026-12-08, with Edit): a `cdo-slot release` before the push step ->
+/// red (merge-and-push saw `free`); removed -> passed.
+#[test]
+fn land_local_holds_the_slot_through_the_push() {
+    let r = repo();
+    let status = format!(
+        "CLAUDE_CODE_SESSION_ID=other CDO_SLOT_TOKEN= CDO_SLOT_DIR='{}' bash '{}/scripts/cdo-slot' status >> \"$STUB_LOG\" 2>&1",
+        r.root.join("slot").display(),
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let (code, text) = r.land(
+        &["--push", "tools/tls-58-x"],
+        &[("STUB_MERGE_AND_PUSH_HOOK", &status)],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let calls = r.calls();
+    let push = calls
+        .iter()
+        .position(|c| c == "merge-and-push landing/tls58")
+        .unwrap();
+    assert!(calls[push + 1].starts_with("held by land"), "{calls:?}");
+    assert!(!r.verdict().contains("slot released"), "{}", r.verdict());
+}
+
+/// ⟨TLS-267⟩ A land whose `cdo-slot` is a wrapper: `<root>/wbin` links every
+/// real script but cdo-slot, which runs `body` (shell; `$real` is the real
+/// cdo-slot, `$W` the folder) and then the real one. Returns `wbin/land`.
+/// A file the test wrote into `wbin` first (a stand-in) is kept.
+fn wrapped_land(r: &Repo, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let w = r.root.join("wbin");
+    std::fs::create_dir_all(&w).unwrap();
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    for e in std::fs::read_dir(&real).unwrap() {
+        let e = e.unwrap();
+        if e.file_name() != "cdo-slot" && !w.join(e.file_name()).exists() {
+            std::os::unix::fs::symlink(e.path(), w.join(e.file_name())).unwrap();
+        }
+    }
+    let slot = w.join("cdo-slot");
+    std::fs::write(
+        &slot,
+        format!(
+            "#!/bin/bash\nreal='{}'\nW='{}'\n{body}\nexec bash \"$real\" \"$@\"\n",
+            real.join("cdo-slot").display(),
+            w.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o755)).unwrap();
+    w.join("land")
+}
+
+/// [`spawn_gh_land`] with the land script `land`.
+fn spawn_gh_land_at(
+    r: &Repo,
+    land: &Path,
+    args: &[&str],
+    extra: &[(&str, &str)],
+) -> std::process::Child {
+    let env = r.gh_env(extra);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut all = vec!["--gh-ci"];
+    all.extend_from_slice(args);
+    let out = std::fs::File::create(r.root.join("out")).unwrap();
+    r.land_cmd(land, &all, &env)
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap()
+}
+
+/// ⟨TLS-267, Fable r1 P3-1⟩ A `cdo-slot probe` that keeps failing is no "not
+/// timed": the timing-wait retries, then stops the landing after
+/// LAND_GH_ERR_S; merge-and-push never runs (never a blind push).
+///
+/// Proof (2026-12-08, with Edit): a `break` on a failed probe (the r0 reading:
+/// no timing) -> red (exit 0, pushed); removed -> passed.
+#[test]
+fn land_gh_ci_a_failing_probe_stops_the_push() {
+    let r = repo();
+    let land = wrapped_land(
+        &r,
+        "[ \"$1\" = probe ] && { echo 'stub: probe broken' >&2; exit 1; }",
+    );
+    r.gh_answers(GH_LIST, &[GH_GREEN]);
+    let mut child = spawn_gh_land_at(
+        &r,
+        &land,
+        &["--push", "tools/tls-58-x"],
+        &[("LAND_GH_ERR_S", "3")],
+    );
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("FAIL at push: cdo-slot probe failed for ")
+            && out.contains("stub: probe broken"),
+        "{out}"
+    );
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "{:?}",
+        r.calls()
+    );
+    assert!(r.verdict().contains("\ntiming-wait 1 "), "{}", r.verdict());
+    assert!(r.remote_branches().is_empty(), "{out}");
+}
+
+/// ⟨TLS-267, Fable r2 N3⟩ A short spell of failing probes is survived: the
+/// timing-wait retries, and the landing passes once the probe answers.
+///
+/// Proof (2026-12-08, with Edit): the error-time check as `if true` (stop at
+/// the first failure) -> red (FAIL at push); restored -> passed.
+#[test]
+fn land_gh_ci_survives_a_short_spell_of_probe_errors() {
+    let r = repo();
+    let land = wrapped_land(
+        &r,
+        "if [ \"$1\" = probe ]; then n=$(cat \"$W/fails\" 2>/dev/null || echo 0)\n\
+         if [ \"$n\" -lt 2 ]; then echo $((n + 1)) > \"$W/fails\"\n\
+         echo 'stub: probe broken' >&2; exit 1; fi; fi",
+    );
+    r.gh_answers(GH_LIST, &[GH_GREEN]);
+    let mut child = spawn_gh_land_at(&r, &land, &["--push", "tools/tls-58-x"], &[]);
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(0), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(r.root.join("wbin/fails"))
+            .unwrap()
+            .trim(),
+        "2",
+        "{out}"
+    );
+    assert!(
+        r.calls()
+            .contains(&"merge-and-push landing/tls58".to_string())
+    );
+}
+
+/// ⟨TLS-267, Fable r2 N1⟩ Only the probe's machine line decides: an untimed
+/// hold whose reason reads "timed=1" is no timing, and land does not wait.
+///
+/// Proof (2026-12-08, with Edit): the r1 match (`grep -q 'timed=1'` over the
+/// whole probe text) -> red (land waited, then stopped at its 4 s timeout);
+/// restored -> passed.
+#[test]
+fn land_gh_ci_a_reason_text_is_no_timing() {
+    let r = repo();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(
+        &r,
+        &["--push", "tools/tls-58-x"],
+        &[("LAND_SLOT_TIMEOUT_S", "4")],
+    );
+    wait_for_out(&r, "land: released the CDO slot at ");
+    let (code, text) = r.slot("other", &["acquire", "lane", "why probe says timed=1"]);
+    assert_eq!(code, Some(0), "{text}");
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(0), "{out}");
+    assert!(!out.contains("merge-and-push waits"), "{out}");
+    let (code, text) = r.slot("other", &["release"]);
+    assert_eq!(code, Some(0), "{text}");
+}
+
+/// ⟨TLS-267, Fable r1 P3-3/P3-4⟩ A timing that outlasts LAND_SLOT_TIMEOUT_S
+/// stops the landing at push, with a verdict line; merge-and-push never runs.
+///
+/// Proof (2026-12-08, with Edit): a `break` in place of the timeout's stop ->
+/// red (exit 0, pushed); removed -> passed.
+#[test]
+fn land_gh_ci_timing_wait_stops_at_its_timeout() {
+    struct Owned(std::process::Child);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let r = repo();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(
+        &r,
+        &["--push", "tools/tls-58-x"],
+        &[("LAND_SLOT_TIMEOUT_S", "3")],
+    );
+    wait_for_out(&r, "land: released the CDO slot at ");
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("600");
+    let timer = Owned(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    let tpid = timer.0.id().to_string();
+    let (code, text) = r.slot(
+        "other",
+        &["acquire", "lane", "a timing", "--bind", &tpid, "--timed"],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("FAIL at push: the CDO slot stayed timed for 3 s"),
+        "{out}"
+    );
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "{:?}",
+        r.calls()
+    );
+    let v = r.verdict();
+    assert!(
+        v.contains("\ntiming-wait 1 ") && v.contains("\nfail push: "),
+        "{v}"
+    );
+    let (code, text) = r.slot("other", &["release"]);
+    assert_eq!(code, Some(0), "{text}");
+    drop(timer);
+}
+
+/// ⟨TLS-267, Fable r1 P3-2/P3-4⟩ A release that reports failure (here: the
+/// keeper ended after all) is logged, and the landing goes on. Another hold
+/// taken meanwhile from land's own Claude session survives land's end: the
+/// cleanup's release goes by land's token only. With land still counting the
+/// slot as its own (`slot_taken` 1), a timing on that hold is still waited for
+/// before merge-and-push (Fable r2 N3).
+///
+/// Proof (2026-12-08, with Edit): the cleanup's `slot_tok release` as a plain
+/// `bash "$slot" release` (session included) -> red (the hold was ended:
+/// `free`); restored -> passed. `&& ((!slot_taken))` added back to the
+/// timing-wait's condition -> red (no wait); removed -> passed.
+#[test]
+fn land_gh_ci_failed_release_never_ends_a_session_hold() {
+    struct Owned(std::process::Child);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let r = repo();
+    let land = wrapped_land(
+        &r,
+        "if [ \"$1\" = release ] && [ ! -e \"$W/failed-once\" ]; then\n\
+         touch \"$W/failed-once\"; bash \"$real\" release >/dev/null 2>&1\n\
+         echo 'stub: release reported failure' >&2; exit 1; fi",
+    );
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land_at(&r, &land, &["--push", "tools/tls-58-x"], &[]);
+    let out = wait_for_out(&r, "land: could not release the CDO slot");
+    // land's own Claude session (land_cmd's CLAUDE_CODE_SESSION_ID), no token.
+    let (code, text) = r.slot("land-test", &["acquire", "lane", "same session"]);
+    assert_eq!(code, Some(0), "the slot is free after all: {text}\n{out}");
+    // That hold timed (shared, exit 4), the timing bound to a sleeper.
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("600");
+    let timer = Owned(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    let tpid = timer.0.id().to_string();
+    let (code, text) = r.slot(
+        "land-test",
+        &["acquire", "lane", "a timing", "--bind", &tpid, "--timed"],
+    );
+    assert_eq!(code, Some(4), "{text}");
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    let out = wait_for_out(&r, "merge-and-push waits for the timing to end");
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "merge-and-push ran under the timing: {out}"
+    );
+    drop(timer);
+    let status = child.wait().unwrap();
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(0), "{out}");
+    assert!(
+        r.verdict().contains("\nslot release-failed "),
+        "{}",
+        r.verdict()
+    );
+    let (_, text) = r.slot("other", &["status"]);
+    assert!(
+        text.starts_with("held by lane (same session)"),
+        "land's cleanup ended its session's other hold: {text}"
+    );
+    let (code, text) = r.slot("land-test", &["release"]);
+    assert_eq!(code, Some(0), "{text}");
+}
+
+/// A process killed (and reaped) when dropped.
+struct Owned(std::process::Child);
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Another owner's TIMED hold, bound to a sleeper that ends when dropped.
+fn other_timed_hold(r: &Repo) -> Owned {
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("600");
+    let timer = Owned(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    let tpid = timer.0.id().to_string();
+    let (code, text) = r.slot(
+        "other",
+        &["acquire", "lane", "a timing", "--bind", &tpid, "--timed"],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    timer
+}
+
+/// Waits at most `secs` for `child` (KILLed and a panic after that).
+fn wait_at_most(child: &mut std::process::Child, secs: u64) -> std::process::ExitStatus {
+    let t0 = std::time::Instant::now();
+    loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            return s;
+        }
+        if t0.elapsed().as_secs() >= secs {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("land still ran after {secs} s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// ⟨TLS-267, sol r1⟩ The recheck is the last step before the push, after the
+/// timing-wait: master moving while land waits out another owner's timing
+/// stops the landing; merge-and-push never runs.
+///
+/// Proof (2026-12-09, with Edit): `recheck "the gates"` back above the
+/// timing-wait -> red; restored -> passed (proofs.md).
+#[test]
+fn land_gh_ci_rechecks_after_the_timing_wait() {
+    let r = repo();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(&r, &["--push", "tools/tls-58-x"], &[]);
+    wait_for_out(&r, "land: released the CDO slot at ");
+    let timer = other_timed_hold(&r);
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    wait_for_out(&r, "merge-and-push waits for the timing to end");
+    // A side merge while land waits.
+    git::run(&r.main, &["commit", "-q", "--allow-empty", "-m", "side"]);
+    let (code, text) = r.slot("other", &["release"]);
+    assert_eq!(code, Some(0), "{text}");
+    drop(timer);
+    let status = wait_at_most(&mut child, 60);
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("FAIL after the gates: master moved during the gates"),
+        "{out}"
+    );
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "{:?}",
+        r.calls()
+    );
+    assert!(r.remote_branches().is_empty(), "{out}");
+}
+
+/// The PIDs of the hold keepers (`cdo-slot _keep hold`) of `r`'s own slot
+/// (as cdo_slot.rs's `keepers`: the keeper itself, not its `$(...)` forks).
+fn slot_keepers(r: &Repo) -> Vec<i32> {
+    let want = format!("CDO_SLOT_DIR={}", r.root.join("slot").display());
+    let is_keeper = |p: i32| {
+        let cmd = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
+        let env = std::fs::read(format!("/proc/{p}/environ")).unwrap_or_default();
+        cmd.ends_with(b"_keep\0hold\0") && env.split(|b| *b == 0).any(|v| v == want.as_bytes())
+    };
+    let parent = |p: i32| -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?;
+        stat.rsplit_once(") ")?.1.split(' ').nth(1)?.parse().ok()
+    };
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_string_lossy().parse::<i32>().ok())
+        .filter(|&p| is_keeper(p) && !parent(p).is_some_and(is_keeper))
+        .collect()
+}
+
+/// ⟨TLS-267, sol r2⟩ A STOPPED keeper (it cannot see land end) is still
+/// ended by land's release: the release is not cut short (no LAND_GH_CALL_S
+/// bound), so cdo-slot's escalation reaches its KILL: the slot is free right
+/// after the release, while GitHub still runs, and at land's end.
+/// LAND_GH_CALL_S is 4 s here, below that escalation's 5 s.
+///
+/// Proof (2026-12-09, with Edit): `timeout -k 5 "$call_s"` back on the
+/// release (`slot_tok`) -> red; removed -> passed (proofs.md).
+#[test]
+fn land_gh_ci_release_ends_a_stopped_keeper() {
+    let r = repo();
+    let go = r.root.join("go");
+    let hook = format!(
+        "timeout 120 sh -c 'while [ ! -e \"$0\" ]; do sleep 0.1; done' '{}'",
+        go.display()
+    );
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(
+        &r,
+        &["--push", "tools/tls-58-x"],
+        &[("STUB_CDO_GATE_HOOK", &hook), ("LAND_GH_CALL_S", "4")],
+    );
+    wait_for_call(&r, "cdo-gate --skip-proven /cdo-ws");
+    let k = slot_keepers(&r);
+    assert_eq!(k.len(), 1, "precondition: land's one hold keeper: {k:?}");
+    // SAFETY: SIGSTOP to the keeper of this test's own slot.
+    unsafe { libc::kill(k[0], libc::SIGSTOP) };
+    std::fs::write(&go, "").unwrap();
+    // The release's outcome, with GitHub still running (land still alive).
+    let t0 = std::time::Instant::now();
+    let out = loop {
+        let out = std::fs::read_to_string(r.root.join("out")).unwrap_or_default();
+        if out.contains("land: released the CDO slot at ")
+            || out.contains("land: could not release the CDO slot")
+        {
+            break out;
+        }
+        assert!(t0.elapsed().as_secs() < 60, "no release in 60 s: {out}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let (_, held) = r.slot("other", &["status"]);
+    let alive = !gone(k[0]);
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    let status = wait_at_most(&mut child, 90);
+    let end = std::fs::read_to_string(r.root.join("out")).unwrap();
+    if !gone(k[0]) {
+        // SAFETY: as above; a red case can leave it stopped.
+        unsafe { libc::kill(k[0], libc::SIGKILL) };
+    }
+    assert_eq!(
+        held.trim(),
+        "free",
+        "the slot was still held after the release: {out}"
+    );
+    assert!(!alive, "the stopped keeper outlived the release: {out}");
+    assert!(out.contains("land: released the CDO slot at "), "{out}");
+    assert_eq!(status.code(), Some(0), "{end}");
+    let (_, text) = r.slot("other", &["status"]);
+    assert_eq!(text.trim(), "free", "{end}");
+}
+
+/// ⟨TLS-267, sol r2⟩ A cleanup release that fails is said, on land's output
+/// and in the verdict, with cdo-slot's holder line.
+#[test]
+fn land_gh_ci_says_an_unconfirmed_cleanup_release() {
+    let r = repo();
+    let land = wrapped_land(
+        &r,
+        "[ \"$1\" = release ] && { echo 'stub: release refused' >&2; exit 1; }",
+    );
+    r.gh_answers(GH_LIST, &[GH_GREEN]);
+    let mut child = spawn_gh_land_at(&r, &land, &["--push", "tools/tls-58-x"], &[]);
+    let status = wait_at_most(&mut child, 90);
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("land: could not release the CDO slot at the end")
+            && out.contains("it may still be held: held by land"),
+        "{out}"
+    );
+    let v = r.verdict();
+    assert!(
+        v.contains("\nslot cleanup-release-failed ")
+            && v.contains("it may still be held: held by land"),
+        "{v}"
+    );
+}
+
+/// ⟨TLS-267, sol r1⟩ A probe that hangs is bounded (LAND_GH_CALL_S) and
+/// counts as a failed probe: after LAND_GH_ERR_S of them the landing stops,
+/// never a blind push.
+///
+/// Proof (2026-12-09, with Edit): the probe's `timeout -k 5 "$call_s"`
+/// dropped -> red; restored -> passed (proofs.md).
+#[test]
+fn land_gh_ci_a_hung_probe_stops_the_push() {
+    let r = repo();
+    let land = wrapped_land(&r, "[ \"$1\" = probe ] && exec sleep 120");
+    r.gh_answers(GH_LIST, &[GH_GREEN]);
+    let mut child = spawn_gh_land_at(
+        &r,
+        &land,
+        &["--push", "tools/tls-58-x"],
+        &[("LAND_GH_CALL_S", "30"), ("LAND_GH_ERR_S", "3")],
+    );
+    // Two probes of 30 s each (the first starts the error time); the stub
+    // hangs 120 s, so an unbounded probe passes this limit.
+    let status = wait_at_most(&mut child, 110);
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("FAIL at push: cdo-slot probe failed for ")
+            && out.contains("cdo-slot probe timed out after 30 s"),
+        "{out}"
+    );
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "{:?}",
+        r.calls()
+    );
+    assert!(r.verdict().contains("\ntiming-wait 1 "), "{}", r.verdict());
+}
+
+/// ⟨TLS-267, sol r1⟩ land's slot token is its own: an inherited
+/// CDO_SLOT_TOKEN (which a sibling may share, and whose hold land's release
+/// would then end) is refused before anything is done.
+///
+/// Proof (2026-12-09, with Edit): the refusal removed -> red (land ran);
+/// restored -> passed (proofs.md).
+#[test]
+fn land_refuses_an_inherited_slot_token() {
+    let r = repo();
+    let (code, text) = r.land(&["tools/tls-58-x"], &[("CDO_SLOT_TOKEN", "inherited")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("CDO_SLOT_TOKEN is set"), "{text}");
+    assert!(r.calls().is_empty(), "{:?}", r.calls());
+    assert!(r.landing_branches().is_empty(), "{text}");
+    assert_eq!(r.slot("x", &["status"]).1.trim(), "free");
+}
+
+/// ⟨TLS-267, sol r1⟩ A TERM during the timing-wait: the phase is closed
+/// (flow-timings and verdict) with the signal as its reason.
+///
+/// Proof (2026-12-09, with Edit): the cleanup's timing-wait block removed ->
+/// red; restored -> passed (proofs.md).
+#[test]
+fn land_gh_ci_term_during_the_timing_wait_closes_it() {
+    let r = repo();
+    r.gh_answers(GH_LIST, &[GH_PENDING]);
+    let mut child = spawn_gh_land(&r, &["--push", "tools/tls-58-x"], &[]);
+    wait_for_out(&r, "land: released the CDO slot at ");
+    let timer = other_timed_hold(&r);
+    std::fs::write(r.gh_dir().join("views"), format!("{GH_GREEN}\n")).unwrap();
+    wait_for_out(&r, "merge-and-push waits for the timing to end");
+    // SAFETY: TERM to the land process this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let status = wait_at_most(&mut child, 60);
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(143), "{out}");
+    assert!(
+        r.verdict().contains("\ntiming-wait 143 ")
+            && r.verdict().contains(" - stopped:land got TERM"),
+        "{}",
+        r.verdict()
+    );
+    let ends = flow_ends(&r, "timing-wait");
+    assert!(
+        ends.iter()
+            .any(|e| e.contains("\"stopped\":\"land got TERM\"")),
+        "{ends:?}"
+    );
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "{:?}",
+        r.calls()
+    );
+    let (code, text) = r.slot("other", &["release"]);
+    assert_eq!(code, Some(0), "{text}");
+    drop(timer);
+}
+
+/// ⟨TLS-267, sol r1⟩ The timing-wait's two limits count awake time: with the
+/// host "asleep" the whole time (a stand-in `host-suspended` whose monotonic
+/// clock stands still while its suspended seconds rise), 5 s of failing
+/// probes (LAND_GH_ERR_S 3) and then 5 s of another owner's timing
+/// (LAND_SLOT_TIMEOUT_S 3) stop nothing: the landing passes.
+///
+/// Proof (2026-12-09, with Edit): each limit on wall time (`SECONDS`) -> red;
+/// restored -> passed (proofs.md).
+#[test]
+fn land_gh_ci_timing_wait_counts_awake_time() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repo();
+    let w = r.root.join("wbin");
+    std::fs::create_dir_all(&w).unwrap();
+    let t0 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let hs = w.join("host-suspended");
+    std::fs::write(
+        &hs,
+        format!(
+            "#!/bin/sh\ns=$(($(date +%s) - {t0}))\n\
+             if [ \"${{1:-}}\" = --clocks ]; then echo \"$s $((1000 + s)) 1000000000\"; \
+             else echo \"$s\"; fi\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let land = wrapped_land(
+        &r,
+        "if [ \"$1\" = probe ]; then\n\
+         [ -e \"$W/p0\" ] || date +%s > \"$W/p0\"\n\
+         e=$(($(date +%s) - $(cat \"$W/p0\")))\n\
+         if [ $e -lt 5 ]; then echo 'stub: probe broken' >&2; exit 1; fi\n\
+         if [ $e -lt 10 ]; then echo 'held=1 own=0 timed=1'; echo 'timed by stub'; exit 0; fi\n\
+         fi",
+    );
+    r.gh_answers(GH_LIST, &[GH_GREEN]);
+    let mut child = spawn_gh_land_at(
+        &r,
+        &land,
+        &["--push", "tools/tls-58-x"],
+        &[("LAND_GH_ERR_S", "3"), ("LAND_SLOT_TIMEOUT_S", "3")],
+    );
+    let status = wait_at_most(&mut child, 60);
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("merge-and-push waits for the timing to end"),
+        "{out}"
+    );
+    assert!(
+        r.calls()
+            .contains(&"merge-and-push landing/tls58".to_string()),
+        "{out}"
+    );
+    assert!(r.verdict().contains("\ntiming-wait 0 "), "{}", r.verdict());
 }
 
 /// ⟨TLS-228⟩ The remote branch: kept when someone moved it (the lease refuses

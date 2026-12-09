@@ -792,6 +792,30 @@ def git(repo, *args):
                           text=True).stdout.strip()
 
 
+def warm_entry(repo):
+    """⟨TLS-267⟩ `--warm` as a build entry (scripts/build-entry's `build_entry`, in
+    Python: `cdo-slot enter` records its caller, and this process lives for the whole
+    build): no cargo starts while another owner's CDO timing runs; it waits for it
+    (`enter --wait`). Where no slot can be held (a GitHub runner, no flock, no slot
+    folder) nothing is checked; where one can, a check that fails is no admission.
+    True: build."""
+    slot_dir = os.environ.get("CDO_SLOT_DIR", "/work/.al-sem/cdo-slot")
+    if os.environ.get("GITHUB_ACTIONS") == "true" or shutil.which("flock") is None:
+        return True
+    try:
+        os.makedirs(slot_dir, exist_ok=True)
+    except OSError:
+        return True
+    slot = os.path.join(repo, "scripts", "cdo-slot")
+    rc = subprocess.run(["bash", slot, "enter", "cdo-speed-warm"]).returncode
+    if rc == 3:
+        rc = subprocess.run(["bash", slot, "enter", "--wait", "cdo-speed-warm"]).returncode
+    if rc != 0:
+        log(f"warm: not built: the CDO timing check refused it (scripts/cdo-slot enter, exit {rc})")
+        return False
+    return True
+
+
 def timed_hold(repo):
     """⟨TLS-89⟩ Mark the CDO slot's hold timed for the rest of this run (after its
     builds, before the first timed call), so no build runs beside the timing: the
@@ -2519,6 +2543,10 @@ def main():
                 "grammar and compilers (build overrides, a Cargo config, a rustup directory "
                 "override, a modified grammar clone); a gate with them builds its own base")
             return 0
+        # ⟨TLS-267⟩ Started detached after a landing, when the landing may no longer
+        # hold the CDO slot: it builds only when no timing runs, as a build entry.
+        if not warm_entry(repo):
+            return 1
         os.makedirs(cache_root(), exist_ok=True)
         with open(os.path.join(cache_root(), "warm.log"), "a") as logf:
             exe, sha = cached_binary(repo, args.warm, logf)
