@@ -607,8 +607,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   direct subscriber of that kind still counts, and lowering such findings in general is ENG-503; nor does it count
   a skippable subscription of a relay's own event (Fable on the r4 fixes). d45's 16-per-publisher cap ranks a table
   only a relay reaches after the rest (sol r4 #4): such a relay has no body (AL0286), so on master, where it was not
-  an event, nothing it reached was reported, and its tables must not push out one master did. A relay filling the
-  walk's 256-node cap first is ENG-526.
+  an event, nothing it reached was reported, and its tables must not push out one master did. Not covered yet
+  (ENG-526): a table reached through the cone of a routine that CALLS such an event (a different 16 of 17+ true
+  writes can be shown than on master), and a relay filling the walk's 256-node cap first. CDO and DO have no such
+  event.
 - Kept on `kind`, on purpose: d19 (such a routine is skipped either way: its signature is fixed by the event it
   subscribes to, and an event has no body); d59 (that signature is not its own to make non-var, and the event it
   subscribes to carries the finding when it is a workspace event; a relayed DEPENDENCY event's guard is reported by
