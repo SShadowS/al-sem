@@ -3274,7 +3274,10 @@ fn slot_keepers(r: &Repo) -> Vec<i32> {
 fn land_gh_ci_release_ends_a_stopped_keeper() {
     let r = repo();
     let go = r.root.join("go");
-    let hook = format!("while [ ! -e '{}' ]; do sleep 0.1; done", go.display());
+    let hook = format!(
+        "timeout 120 sh -c 'while [ ! -e \"$0\" ]; do sleep 0.1; done' '{}'",
+        go.display()
+    );
     r.gh_answers(GH_LIST, &[GH_PENDING]);
     let mut child = spawn_gh_land(
         &r,
