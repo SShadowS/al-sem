@@ -1,0 +1,4 @@
+codeunit	method	status	message
+71765	T01_RaiseA	failed	MEASURED hits=H;H2;A;
+71765	T02_CallDirect	failed	MEASURED hits=Q7; x=99
+71765	T03_PassThrough	failed	MEASURED hits=Q5; x=99

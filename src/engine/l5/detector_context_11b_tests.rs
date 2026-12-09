@@ -1134,6 +1134,72 @@ fn event_param_temp_mixed_raise_is_not_proven() {
     );
 }
 
+/// ENG-494: a `local` event that is also a subscriber (`OnB`, subscribed to `OnA`) is raised by
+/// the platform from outside its object whenever `OnA` is, here with a PHYSICAL record, so its
+/// only direct raise passing a temporary record proves nothing for `Handle`. Break: let
+/// `event_param_temp` take every `declares_event()` publisher.
+#[test]
+fn event_param_temp_refuses_an_event_that_is_also_a_subscriber() {
+    let src = r#"
+table 50878 "ED T"
+{
+    fields { field(1; "No."; Code[20]) { } }
+    keys { key(PK; "No.") { } }
+}
+
+codeunit 50878 "ED Outer"
+{
+    procedure RaiseA()
+    var
+        Rec: Record "ED T";
+    begin
+        OnA(Rec);
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnA(var Rec: Record "ED T")
+    begin
+    end;
+}
+
+codeunit 50879 "ED Both"
+{
+    procedure Fire()
+    var
+        Rec: Record "ED T" temporary;
+    begin
+        OnB(Rec);
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"ED Outer", 'OnA', '', false, false)]
+    [IntegrationEvent(false, false)]
+    local procedure OnB(var Rec: Record "ED T")
+    begin
+    end;
+}
+
+codeunit 50880 "ED Sub"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"ED Both", 'OnB', '', false, false)]
+    local procedure Handle(var Rec: Record "ED T")
+    begin
+        Rec.Modify();
+    end;
+}
+"#;
+    let m = build(src, "22222222-0000-0000-0000-000000494001");
+    assert!(
+        m.events.graph.events.iter().any(|e| e.event_name == "OnB"),
+        "precondition: OnB is an event (ENG-494)"
+    );
+    let got = handle_param_temp(&m);
+    assert!(!got.is_empty(), "precondition: Handle exists");
+    assert!(
+        got.iter().all(|&(_, t)| !t),
+        "OnB is also raised as OnA's subscriber with a physical record: {got:?}"
+    );
+}
+
 /// T1h (§5.3): an `OnRun` trigger declared in two arms. Root classification
 /// gives one classification per distinct value (today one per row), and a
 /// roots config naming the id resolves it (`resolved`, not `ambiguous`).

@@ -262,7 +262,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     let publisher_routine_ids: HashSet<&str> = ws
         .routines
         .iter()
-        .filter(|r| r.kind == "event-publisher")
+        .filter(|r| r.declares_event())
         .map(|r| r.id.as_str())
         .collect();
 
@@ -362,7 +362,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             };
 
             // Subscriber edges: event-dispatch edges from the publisher for THIS event.
-            let sub_edges: Vec<&CombinedEdge> = ctx
+            let mut sub_edges: Vec<&CombinedEdge> = ctx
                 .graph
                 .edges_by_from
                 .get(&edge.to)
@@ -376,6 +376,38 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                         .collect()
                 })
                 .unwrap_or_default();
+            // ENG-494: a subscriber that is itself an event raises it each time it runs (BC 28,
+            // tests/bc-probes/eng494-subscriber-event), so its own subscribers run on every
+            // iteration too: add their dispatch edges, once per relay (a cycle stops there).
+            // `relay_from`: each relay's own raiser, so the evidence can show the hops to a subscriber.
+            // A relay reached by a subscription that may be skipped (`dispatch.conditional`: an
+            // unbound manual subscription) is not followed: it may never run, so "every iteration"
+            // would be false (sol r3 #3 / r4 #1). That keeps master's behaviour for the shape;
+            // ENG-503 has the general case (d2 ignores `conditional` for direct subscribers too).
+            let mut relays: HashSet<&str> = HashSet::from([edge.to.as_str()]);
+            let mut relay_from: HashMap<&str, &str> = HashMap::new();
+            let mut i = 0;
+            while i < sub_edges.len() {
+                let sub = sub_edges[i].to.as_str();
+                let from = sub_edges[i].from.as_str();
+                let skippable = sub_edges[i]
+                    .dispatch
+                    .as_ref()
+                    .is_some_and(|d| d.conditional);
+                i += 1;
+                if skippable || !publisher_routine_ids.contains(sub) || !relays.insert(sub) {
+                    continue;
+                }
+                relay_from.insert(sub, from);
+                // Nor is a skippable subscription of the relay's own event counted (Fable fix-r4
+                // #2): master never saw it. A direct one of the raised event still is (ENG-503).
+                if let Some(edges) = ctx.graph.edges_by_from.get(sub) {
+                    sub_edges.extend(edges.iter().filter(|e| {
+                        e.kind == "event-dispatch"
+                            && !e.dispatch.as_ref().is_some_and(|d| d.conditional)
+                    }));
+                }
+            }
 
             let event_name = event_name_by_id
                 .get(event_id.as_str())
@@ -471,6 +503,28 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                     .map(|o| o.name.clone())
                     .unwrap_or_else(|| sub_routine.object_id.clone());
                 let sub_app_id = sub_edge.subscriber_app_id.clone().unwrap_or_default();
+                // ENG-494: the relays between the raised event and this subscriber, outermost first.
+                let mut relay_chain: Vec<&str> = Vec::new();
+                let mut at = sub_edge.from.as_str();
+                while at != edge.to.as_str() && !relay_chain.contains(&at) {
+                    relay_chain.push(at);
+                    match relay_from.get(at) {
+                        Some(up) => at = up,
+                        None => break,
+                    }
+                }
+                for relay in relay_chain.iter().rev() {
+                    if let Some(r) = ctx.event_row(relay) {
+                        subscriber_steps.push(EvidenceStep {
+                            routine_id: r.id.clone(),
+                            operation_id: None,
+                            callsite_id: None,
+                            loop_id: None,
+                            source_anchor: anchor_of(&r.source_anchor, r),
+                            note: format!("subscriber {} raises its own event {}", r.name, r.name),
+                        });
+                    }
+                }
                 subscriber_steps.push(EvidenceStep {
                     routine_id: sub_routine.id.clone(),
                     operation_id: None,

@@ -123,6 +123,10 @@
 //! `direct`/`any` 3 -> 1; `ws-rules` `direct` 43 -> 41, `any` 44 -> 42, `inherited` unchanged.
 //! In `ws-rules` the `TestField` fact after that call keeps its anchor; its operation index
 //! moves `op1` -> `op0`, since the declared call makes no operation site.
+//!
+//! Re-recorded (2026-12-08, ENG-494: new fixture `r0-corpus/ws-event-dual-role`) with
+//! `REMINT_POLICY_FACTS_ORACLE=1`: only its two cases were added (single and cross: routines
+//! 26, `direct` 26, `inherited` 65, `any` 91); every other case is identical.
 
 use super::*;
 use crate::engine::gate::policy::policy_loader::{LoadResult, load_policy_from_string};

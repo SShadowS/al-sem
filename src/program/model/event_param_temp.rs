@@ -131,6 +131,8 @@ pub fn prove_event_param_temps(resolved: &mut Model) {
             let Some(p) = ev.publisher_routine_id.as_deref().and_then(routine) else {
                 continue;
             };
+            // `kind`, not `declares_event()` (ENG-494): an event that is also a subscriber is raised by the
+            // platform each time the event it subscribes to is, from outside its object, so rule 1 fails for it.
             if p.kind != "event-publisher"
                 || p.access_modifier.as_deref() != Some("local")
                 || !complete(p)

@@ -174,6 +174,9 @@ pub fn detect_d19(
         // The guard that actually matters is `ir_routine_kind`'s branch order, and
         // `gap_d19_event_publisher_skip::dual_attribute_routine_books_the_subscriber_counter`
         // is what pins it (inverting that branch order fails the test).
+        // ENG-494: `kind`, not `declares_event()`, on purpose. Such a routine is skipped either way, and each
+        // reason suffices alone: its signature is fixed by the event it subscribes to, and its body is an event's
+        // (empty by definition). Only the counter that books it is at stake, and the subscriber one is right.
         if routine.kind == "event-publisher" {
             skipped_event_publisher += 1;
             continue;
