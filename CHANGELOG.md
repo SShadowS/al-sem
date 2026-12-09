@@ -409,9 +409,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and then the landing stops (`fail push`). A `cdo-slot probe` that keeps failing (or prints no such first line)
   for `LAND_GH_ERR_S` stops it too: land never pushes without knowing; a short spell of failures is retried. Both
   limits count awake time, so a host suspend does not stop a landing. Land never takes the slot again.
+  A probe that hangs counts as a failed one after `LAND_GH_CALL_S`.
+- The recheck (the gate worktree, `landing/<name>`, master and land's grammar checkout) now runs after the
+  `timing-wait`, as the last step before the push: master moving while land waits out a timing stops the
+  landing.
 - land's release of the slot, and its cleanup's, now go by land's own token only, never its Claude session, so
-  land cannot end a hold someone else in the same session took. A release that fails is logged (`slot
-  release-failed` in the verdict); the slot may then still be held, and if so until land ends, as before.
+  land cannot end a hold someone else in the same session took. A release that fails, or hangs past
+  `LAND_GH_CALL_S`, is logged (`slot release-failed` in the verdict); the slot may then still be held, and if so
+  until land ends, as before.
+- **land now refuses to start with `CDO_SLOT_TOKEN` set** and makes a token of its own: an inherited token can
+  be shared with another process, whose hold land's release by token would end. Run land outside any CDO slot
+  hold (inside one it was refused already, as a shared hold).
+- A signal during the `timing-wait` closes the phase, in the flow timings and in the verdict, with the signal
+  as its reason.
 - A lane's CDO run can now overlap a landing's push and its warm-up build (builds were already allowed under an
   untimed hold).
 - The local path (without `--gh-ci`) is unchanged: it holds the slot from start to end.
