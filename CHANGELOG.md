@@ -90,7 +90,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review r1 (Fable):
   - `function NAME { cmd; }`: the body's first command was never read (`function f { bash cdo.sh;
     }; f` ran in every state, on master too). `program_word` and `guarded_segment` now skip
-    `function NAME` before a `{` (C1).
+    `function NAME` before a `{` (C1). A script the body writes is then read as written:
+    `function f { cat > run.sh <<'EOF' ... cargo build ... EOF }; f; bash run.sh` is judged as
+    `cargo build` typed directly (refused under a timing, allowed under another session's untimed
+    hold), where master refused it under both as a script written earlier. This is TLS-274's
+    accepted class (the hook judges what the script does), accepted by the orchestrator; the CDO
+    form (`... bash .../cdo.sh ...`) is refused under both. "No longer refused: 0" below holds apart
+    from this one line.
   - `${D:-w}` where a value of D holds a `$` gave no path, only a line unknown, so another session's
     untimed hold let `D=$X; bash ${D:-fx}/cdo.sh` run fx/cdo.sh (master too), and item 11 made
     more forms reach it (`D+=x; ...`). The `w` alternative is now read, with the same reason (B1).

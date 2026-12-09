@@ -3072,6 +3072,16 @@ fn cdo_slot_guard_reads_scripts() {
         // r1, C1: the first command of a `function NAME {` body.
         ("function f { bash cdo.sh; }; f", Cdo),
         ("function f { cargo build; }; f", Build),
+        // ... so a script it writes is read as written (r2, accepted class: judged
+        // as the command typed directly; master: a script written earlier).
+        (
+            "function f { cat > run.sh <<'EOF'\nbash @T@/fx/cdo.sh\nEOF\n}; f; bash run.sh",
+            Cdo,
+        ),
+        (
+            "function f { cat > run.sh <<'EOF'\ncargo build\nEOF\n}; f; bash run.sh",
+            Build,
+        ),
     ];
     let cmds: Vec<&str> = rows.iter().map(|r| r.0).collect();
     let check = |state: &str, who: &str, refused: &dyn Fn(Does) -> bool| {
