@@ -2381,6 +2381,17 @@ fn script_fixtures(t: &std::path::Path) {
     write("m1/run.sh", "echo hi\n", false);
     write("m1/m1/run.sh", "cargo build\n", false);
     write("far/run.sh", "cargo build\n", false);
+    // TLS-276: dc/ holds CDO runs (a PATH tool and a script) no other folder has.
+    write(
+        "dc/bin/tool",
+        "#!/bin/bash\nalsem analyze /work/src/cdo-baseline/Cloud\n",
+        true,
+    );
+    write(
+        "dc/c276.sh",
+        "alsem analyze /work/src/cdo-baseline/Cloud\n",
+        false,
+    );
     std::fs::create_dir_all(t.join("far/inner")).unwrap();
     std::os::unix::fs::symlink(t.join("far/inner"), t.join("lk")).unwrap();
     // Harmless where a rule is what makes the row unknown (the proof can fail).
@@ -2548,10 +2559,10 @@ fn cdo_slot_guard_reads_scripts() {
         ("for D in @T@/fx/safe @T@/fx; do bash $D/cdo.sh; done", Cdo),
         ("echo ${D:=@T@/fx}; bash $D/cdo.sh", Cdo),
         ("bash \"$D/risky.sh\"; D=@T@/fx/safe", Nothing),
-        // A value the guard cannot read: a command-line unknown (refused as a
-        // build is, today's rule).
-        ("read D; bash $D/run.sh", Build),
-        ("printf -v D %s x; bash $D/run.sh", Build),
+        // A value the guard cannot read, given by the line itself: ⟨TLS-276 item
+        // 12⟩ a file unknown (it may name a CDO script), no longer a line unknown.
+        ("read D; bash $D/run.sh", Unknown),
+        ("printf -v D %s x; bash $D/run.sh", Unknown),
         // pwsh reads the file it is given (Fable r1).
         ("pwsh -File ok.ps1", Nothing),
         ("pwsh -NoProfile build.sh", Build),
@@ -2746,8 +2757,8 @@ fn cdo_slot_guard_reads_scripts() {
             "out=run.sh; printf '%s\\n' 'cargo build' > \"$out\"; bash run.sh",
             Unknown,
         ),
-        // `D+=` makes D unknown (a command-line unknown), not a command (P3).
-        ("D=@T@/fx/safe; D+=/x; bash $D/cdo.sh", Build),
+        // `D+=` makes D unknown, not a command (P3); ⟨TLS-276 item 12⟩ a file unknown.
+        ("D=@T@/fx/safe; D+=/x; bash $D/cdo.sh", Unknown),
         // Code: an f-string or `+` folder is unknown (Fable P2-3); a helper's
         // parameter has no literal (Fable P2-1); a call that runs the file's own
         // arguments reads them (sol P2-1).
@@ -2979,6 +2990,98 @@ fn cdo_slot_guard_reads_scripts() {
             "python3 -c 'import subprocess; subprocess.Popen([\"bash\", \"run.sh\"], -1, None, None, None, None, None, True, False, \"@T@/fx/d2\")'",
             Unknown,
         ),
+        // TLS-276, one rule a group (item 10 moved to TLS-277). Item 1a: sudo's `-h HOST` / `--host HOST` read both ways.
+        ("sudo -h host bash cdo.sh", Cdo),
+        ("sudo --host h bash cdo.sh", Cdo),
+        ("sudo -hhost bash cdo.sh", Cdo),
+        ("sudo -h cargo build", Build),
+        // Item 1b: `sudo -s`/`-i` run their words as a command line, or stdin.
+        ("sudo -s 'bash cdo.sh'", Cdo),
+        ("sudo --shell 'cargo build'", Build),
+        ("sudo -s <<'EOF'\ncargo build\nEOF", Build),
+        // Item 1c: `sudo -R` and `sudo -i` run in a folder the guard does not follow.
+        ("sudo -R /x bash run.sh", Unknown),
+        ("sudo -i bash run.sh", Unknown),
+        // Item 2: a positional cwd of run/call/check_*, or `*a`.
+        (
+            "python3 -c 'import subprocess; subprocess.check_call([\"bash\", \"run.sh\"], -1, None, None, None, None, None, True, False, \"@T@/fx/d2\")'",
+            Unknown,
+        ),
+        (
+            "python3 -c 'import subprocess; subprocess.run([\"bash\", \"run.sh\"], *a)'",
+            Unknown,
+        ),
+        // Item 3: python finds modules in its folder for stdin code and a
+        // relative PYTHONPATH.
+        ("cd \"$X\" && python3 < @T@/fx/imp274.py", Unknown),
+        (
+            "cd \"$X\" && PYTHONPATH=. python3 @T@/fx/imp274.py",
+            Unknown,
+        ),
+        // Item 4: code that loads a file by name, from an unknown folder.
+        ("cd \"$X\" && node -e 'require(\"./x\")'", Unknown),
+        (
+            "cd \"$X\" && python3 -c 'exec(open(\"x.py\").read())'",
+            Unknown,
+        ),
+        // Item 5: a chroot, a chdir reached by name.
+        (
+            "python3 -c 'import os, subprocess; os.chroot(\"/x\"); subprocess.run([\"bash\", \"c274.sh\"])'",
+            Unknown,
+        ),
+        (
+            "python3 -c 'import os, subprocess; getattr(os, \"fchdir\")(3); subprocess.run([\"bash\", \"c274.sh\"])'",
+            Unknown,
+        ),
+        // Item 6: other reads of the shell's folder.
+        ("cd n1 && bash $(pwd -P)/c274.sh", Unknown),
+        ("cd n1 && bash ${DIRSTACK[0]}/c274.sh", Unknown),
+        // Item 7: a variable set by a name the guard cannot read, or a nameref.
+        ("A=PWD; declare $A=@T@/fx/n1; bash $PWD/c274.sh", Unknown),
+        ("declare -n R=PWD; R=@T@/fx/n1; bash $PWD/c274.sh", Unknown),
+        ("A=PATH; declare $A=@T@/fx/dc/bin:$PATH; tool", Unknown),
+        // Item 11: `PATH+=` gives its appended values.
+        ("PATH+=:@T@/fx/dc/bin; tool", Cdo),
+        // Item 12: a script path through two variables is read; a value the
+        // line gives unreadably, or too deep, is a file unknown.
+        ("D=@T@/fx/n1; S=c274.sh; bash $D/$S", Cdo),
+        ("read D <<< \"@T@/fx/n1\"; bash $D/c274.sh", Unknown),
+        (
+            "A=@T@/fx/n1; B=$A; C=$B; D=$C; E=$D; bash $E/c274.sh",
+            Unknown,
+        ),
+        // Item 13: TLS-274's rules without a row. N1 through a variable; the
+        // emptying words besides `unset`.
+        ("cd \"$X\" && D=$PWD && PATH=$D/bin:$PATH && tool", Unknown),
+        ("f() { local PWD; bash $PWD/c274.sh; }; f", Unknown),
+        ("f() { declare PWD; bash $PWD/c274.sh; }; f", Unknown),
+        ("f() { typeset PWD; bash $PWD/c274.sh; }; f", Unknown),
+        // ... the same behind `builtin`.
+        ("f() { builtin local PWD; bash $PWD/c274.sh; }; f", Unknown),
+        (
+            "f() { builtin declare PWD; bash $PWD/c274.sh; }; f",
+            Unknown,
+        ),
+        (
+            "f() { builtin typeset PWD; bash $PWD/c274.sh; }; f",
+            Unknown,
+        ),
+        // r1, B1: a value of D the guard cannot read: `${D:-w}` is still read
+        // through `w` (D empty runs fx/cdo.sh).
+        ("D=$X; bash ${D:-@T@/fx}/cdo.sh", Cdo),
+        // r1, C1: the first command of a `function NAME {` body.
+        ("function f { bash cdo.sh; }; f", Cdo),
+        ("function f { cargo build; }; f", Build),
+        // ... so a script it writes is read as written (r2, accepted class: judged
+        // as the command typed directly; master: a script written earlier).
+        (
+            "function f { cat > run.sh <<'EOF'\nbash @T@/fx/cdo.sh\nEOF\n}; f; bash run.sh",
+            Cdo,
+        ),
+        (
+            "function f { cat > run.sh <<'EOF'\ncargo build\nEOF\n}; f; bash run.sh",
+            Build,
+        ),
     ];
     let cmds: Vec<&str> = rows.iter().map(|r| r.0).collect();
     let check = |state: &str, who: &str, refused: &dyn Fn(Does) -> bool| {
@@ -2999,6 +3102,20 @@ fn cdo_slot_guard_reads_scripts() {
     check("another's untimed hold", "B", &|d| {
         matches!(d, Cdo | Unknown)
     });
+    // TLS-276 item 11 (r1): `PATH+=` is read through its values, so the refusal is
+    // the CDO run, not only the unknown that the `+=` makes (the rows cannot tell
+    // the two apart). The log line read is this call's own.
+    let log_path = s.dir().join("guard-refusals.log");
+    let before = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let line = format!("P={}/dc; PATH+=:$P/bin; tool", t.display());
+    let (code, text) = guard_many_at(&s, "B", &[line.as_str()], &t).remove(0);
+    assert_eq!(code, Some(2), "{text}");
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    let new = log
+        .strip_prefix(before.as_str())
+        .expect("the log only grows");
+    assert_eq!(new.lines().count(), 1, "{new}");
+    assert!(new.contains(" hazard=cdo "), "{new}");
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
     let mut timing = sleeper();
     let tpid = timing.id().to_string();
