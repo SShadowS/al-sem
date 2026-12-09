@@ -82,7 +82,7 @@ for c in $(jq -r '.[].sha' "$dir/commits.json"); do
     pick=$(jq -c --arg c "$c" --slurpfile commits "$dir/commits.json" '
         [(.workflow_runs // [])[] | select(.head_sha == $c and .event == "push"
             and .head_branch == "master" and .conclusion == "success")] | first
-        | select(. != null)
+        | values
         | {sha: $c, date: ($commits[0][] | select(.sha == $c) | .commit.committer.date),
            run_url: (.html_url | gsub("[[:cntrl:]]"; " ")),
            run_name: (.name | gsub("[[:cntrl:]]"; " "))}' "$dir/runs/$c.json")
