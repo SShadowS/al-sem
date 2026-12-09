@@ -44,6 +44,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The stub ends even when it cannot write `perf-orphaned` (its folder gone, a full disk): the
   write sits in a `try`, with the exit in its `finally` (review r2).
 
+### Fixed (TLS-276: the CDO slot guard reads sudo's `-h`/`-s`/`-i`, `function NAME {`, and more folder and value forms)
+
+- Item 10 (P2: an assignment that is the first command of a group, `{ PATH=dc/bin:$PATH; tool;
+  }`, `then D=x`, gives no value, so `scripts/claude-hooks/cdo-slot-guard` lets a CDO tool through
+  it) is moved to TLS-277. Reading those assignments let through lines master refuses: Fable's
+  review r2 found `if [ -n "$DRY" ]; then A=-n; fi; bash $A cdo.sh` allowed under another
+  session's timed and untimed hold (R2-B1: a value for A stops the reading with `$A` dropped), and
+  the r1 rule built to judge them (an assignment that may not run, B2) had gaps of its own. Both are
+  reverted to master's behaviour, with their rows.
+- sudo: `-h HOST` and `--host HOST` take the next word when it is not an option (sudo's own rule),
+  else they print help. Both readings are now judged, so `sudo -h host bash cdo.sh` is a CDO run
+  (before, `host` was read as the command). `-hHOST` names a host too. `sudo -s`/`-i` (`--shell`,
+  `--login`) run their words as one command line (`sudo -s 'bash cdo.sh'`), or stdin when no
+  command is given. `sudo -R`/`--chroot` and `sudo -i` run in a folder the guard does not follow
+  (item 1, P2).
+- P3 tightenings, each only refusing more:
+  - `subprocess.run`/`call`/`check_call`/`check_output` with a 10th positional argument (the cwd),
+    and any of them or `Popen` with `*a`, are folder changes the guard cannot read (item 2).
+  - `python3 < file.py` and a relative `PYTHONPATH` (`PYTHONPATH=. python3 f.py`) find modules in
+    the folder, so after an unknown `cd` they are unknown (item 3).
+  - Code that loads a file by name (`require`, ruby `load "x"`, perl `do "x"`, `__import__`,
+    `exec(open(...))`, runpy) is a file unknown when the folder is unknown (after an unknown
+    `cd`). The loaded file itself is not read: from a known folder it is allowed as before
+    (item 4).
+  - `chroot` anywhere in code (`os.chroot`), and a `chdir` named in a string (`getattr(os,
+    "fchdir")`), are folder changes the guard cannot read (item 5).
+  - `$(pwd -P)`, `$(realpath .)`, `$(readlink -f .)`, `$(dirs)` and `${DIRSTACK[0]}` read the
+    shell's folder, like `$PWD`: such a script path is a file unknown now (item 6).
+  - A declaring word (`declare`, `export`, `local`, `readonly`, `typeset`, `unset`) at the head of a
+    command that names a variable the guard cannot read (`A=PWD; declare $A=x`, `export $A=x`) makes
+    every variable unknown to the readers that ask (script paths, PATH, folders); a nameref
+    (`declare -n R=PWD`) makes its target unknown (item 7).
+  - `PATH+=:d/bin` gives PATH the appended values too, so the tool it finds is read (item 11). A
+    refusal now says and logs the first known hazard (a CDO run, a build) before an unknown one, so
+    the `PATH+=` row's log line says `hazard=cdo` through these values (r1, P11).
+  - A script path with a variable in its file name (`bash $D/$S`) is read through the values, beside
+    its line unknown. A script path or PATH whose value the line itself sets in a way the guard
+    cannot read (`read D`, `printf -v D`, `D+=`, more than three variable levels) is a file unknown,
+    so another session's untimed hold refuses it too (item 12).
+  - Rows for TLS-274's unpinned rules: N1 through a variable, and `local`, `declare`, `typeset` as
+    words that empty PWD (item 13). Three existing rows move from Build to Unknown (`read D; bash
+    $D/run.sh`, `printf -v D %s x; ...`, `D=.../safe; D+=/x; ...`): item 12 refuses them under an
+    untimed hold too.
+- Review r1 (Fable):
+  - `function NAME { cmd; }`: the body's first command was never read (`function f { bash cdo.sh;
+    }; f` ran in every state, on master too). `program_word` and `guarded_segment` now skip
+    `function NAME` before a `{` (C1). A script the body writes is then read as written:
+    `function f { cat > run.sh <<'EOF' ... cargo build ... EOF }; f; bash run.sh` is judged as
+    `cargo build` typed directly (refused under a timing, allowed under another session's untimed
+    hold), where master refused it under both as a script written earlier. This is TLS-274's
+    accepted class (the hook judges what the script does), accepted by the orchestrator; the CDO
+    form (`... bash .../cdo.sh ...`) is refused under both. "No longer refused: 0" below holds apart
+    from this one line.
+  - `${D:-w}` where a value of D holds a `$` gave no path, only a line unknown, so another session's
+    untimed hold let `D=$X; bash ${D:-fx}/cdo.sh` run fx/cdo.sh (master too), and item 11 made
+    more forms reach it (`D+=x; ...`). The `w` alternative is now read, with the same reason (B1).
+  - Also read now (a gain of item 12): `bash ${S:-cdo.sh}` with S set nowhere was a line unknown, so
+    an untimed hold allowed it; it is a CDO run now (C9).
+- Checked against master ee6263943 (its guard is TLS-274's head 5e99976d3, byte for byte)
+  in-process, in four states (another session's timed and untimed hold, the session's own timed and
+  untimed hold). No longer refused: 0 over the 5,528 real commands, 0 over every test row (299, from
+  the fixtures' folder and from the repository folder), 0 over Fable's TLS-274 r1 and r2 kits and
+  the TLS-274 implementer kits (1,539 lines), 0 over Fable's TLS-276 r1 kit (471 lines), 0 over this
+  task's probes (169 lines); 1 of Fable's TLS-276 r2 probes (199 lines): `function f { cat > run.sh
+  <<'EOF' ... cargo build ... EOF }; f; bash run.sh`, which master refused under an untimed hold as
+  a script written earlier, is now read through C1 as the build it is, which an untimed hold allows
+  by design (still refused under a timing). Newly refused: 7 real commands (all under an untimed
+  hold: they run `$p.py` probe files that start processes), 31 test rows from the fixtures' folder,
+  56 TLS-274 kit lines, 128 TLS-276 r1 kit lines, 21 r2 probe lines and 66 probe lines.
+- Still open: item 8 (a folder change on another command drops "missing": `sudo -D d true; bash
+  only.sh`; `$PWD/x.sh` with more than one folder skips a missing script; a word-list `["cd", d]`
+  read as a folder change). Fixing the first two would refuse every `cd sub && bash x.sh` under an
+  untimed hold, and the third is a relaxation; they need a design (per-command folders). Items 9 and
+  14 are relaxations and wait for both reviewers. Item 10 is moved to TLS-277 (above). Also `printf -v "$A"` and `read "$A"` (a name the
+  guard cannot read, outside the declaring words), `A=BASH_ENV; export $A=f` (BASH_ENV is read
+  elsewhere), a command word set by such a name (`declare $A=bash; $W cdo.sh`), and `builtin
+  declare $A=..`/`builtin declare -n` (a declaring word behind `builtin`). Fable's r1 card list
+  (C2-C8) goes to TLS-277.
+- Cost (newly refused, harmless): `sudo -s` alone or with stdin under a timing; `sudo -i` and
+  `sudo -R` with a relative script under an untimed hold; a string `chdir` or any `chroot` in code
+  with a relative script; `bash $D/$S` where `$S` may be empty and `$D` is a folder (read as a
+  directory).
+
 ### Fixed (TLS-274: the CDO slot guard asks whether the line's folders are known for every read that depends on them)
 
 - `scripts/claude-hooks/cdo-slot-guard` asked "are the line's folders known?" for a relative script
