@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: none skip=cdo reason=names alsem and aldump only as release asset names; runs gh, jq and od
+# cdo-slot-guard: none skip=cdo reason=names alsem and aldump only as release asset names; runs gh, jq, od and sha256sum
 # nightly-publish: the nightly pre-release's writes (TLS-279), run by nightly.yml's publish job.
 #
 #   nightly-publish --repo OWNER/REPO --sha SHA --assets DIR --notes FILE
@@ -16,20 +16,25 @@
 #     lock, at the point of upload.)
 #  2. Read the release (GET releases/tags/nightly; a 404 = none; any other failure: exit 1,
 #     nothing written) and check the tag moves forward only (below).
-#  3. Assets: no release -> `gh release create nightly <assets> --target SHA --prerelease
-#     --latest=false` (gh makes a draft, uploads, then publishes; the tag is created at SHA
-#     only then, when it is missing). A release -> `gh release upload nightly <assets>
-#     --clobber`: one asset at a time, so while it runs each name is briefly missing or still
-#     the old build. There is no atomic swap of a release's assets.
-#  4. Verify: the release, read again, is published and holds exactly the six names, each
-#     `uploaded` with the local file's size.
-#  5. Notes, prerelease, not latest; the notes end with the completion line
-#     `<!-- nightly-published: SHA -->` (what nightly-pick's skip reads).
-#  6. The tag, last, after the forward check once more: PATCH refs/tags/nightly (force) when
-#     it exists, POST it otherwise.
+#  3. Assets: no release -> POST releases a DRAFT (tag_name nightly, target_commitish SHA),
+#     check the tag did not move, and upload the six into it by its id (the draft is
+#     invisible: no published release, and GitHub makes a missing tag only on publish). A
+#     release -> first replace its notes (PATCH releases/<id>), so no completion line
+#     survives a failure from here on; then `gh release upload nightly <assets> --clobber`:
+#     one asset at a time, so while it runs each name is missing or still the old build, and
+#     a failed run can leave it so until the next run. No atomic swap of a release's assets.
+#  4. Verify the release by id: exactly the six names, each `uploaded` with the local file's
+#     size and sha256 (the API's `digest`).
+#  5. PATCH releases/<id>: published, prerelease, not latest, notes ending with the completion
+#     line `<!-- nightly-published: SHA <name>=sha256:<hex>... -->` (what nightly-pick's skip
+#     reads, with the live assets). Publishing the draft makes a missing tag at SHA.
+#  6. The tag, last, after the forward check once more: PATCH refs/tags/nightly with
+#     force=false (GitHub refuses unless it is a fast-forward, so an outside move in between
+#     is never overwritten) when it exists at another commit, POST it when missing.
 # Forward only: when the tag exists at another commit, GET compare/<tag>...<SHA> must say
-# `ahead` (SHA descends from it); `behind`, `diverged`, a 404 or a failed call: exit 1. A re-run
-# of an old run's publish job therefore never moves the tag back.
+# `ahead` (SHA descends from it); `behind`, `diverged`, a 404 or a failed call: exit 1, before
+# any write (the early refusal; step 6's force=false is the atomic one). A re-run of an old
+# run's publish job therefore never moves the tag back.
 set -euo pipefail
 
 die() { echo "nightly-publish: $2" >&2; exit "$1"; }
@@ -110,31 +115,54 @@ now=$(tag_sha)
 forward "$now"
 get "releases/tags/nightly" "$tmp/release.json"
 
+pending="Publishing ${sha:0:12}; not complete yet."
 if [ "$(cat "$tmp/release.json")" = null ]; then
-    gh release create nightly "${files[@]}" --repo "$repo" --target "$sha" --title nightly \
-        --prerelease --latest=false --notes "Publishing ${sha:0:12}; not complete yet."
+    gh api -X POST "repos/$repo/releases" -f tag_name=nightly -f target_commitish="$sha" \
+        -f name=nightly -f body="$pending" -F draft=true -F prerelease=true -f make_latest=false \
+        > "$tmp/draft.json"
+    id=$(jq -r .id "$tmp/draft.json")
+    [[ "$id" =~ ^[0-9]+$ ]] || die 1 "the draft's id is '$id'"
+    # upload_url is `https://uploads.github.com/repos/<repo>/releases/<id>/assets{?name,label}`.
+    up=$(jq -r '.upload_url | sub("\\{[^}]*\\}$"; "")' "$tmp/draft.json")
+    [ "$up" = "https://uploads.github.com/repos/$repo/releases/$id/assets" ] || die 1 "the draft's upload url is '$up'"
+    [ "$(tag_sha)" = "$now" ] || die 1 "creating the draft moved the tag: stopping before any upload"
+    for n in "${names[@]}"; do
+        gh api -X POST "$up?name=$n" -H 'Content-Type: application/octet-stream' --input "$assets/$n" > /dev/null
+    done
 else
+    id=$(jq -r .id "$tmp/release.json")
+    [[ "$id" =~ ^[0-9]+$ ]] || die 1 "the release's id is '$id'"
+    # The old completion line goes before the first asset changes.
+    gh api -X PATCH "repos/$repo/releases/$id" -f body="$pending" > /dev/null
     gh release upload nightly "${files[@]}" --repo "$repo" --clobber
 fi
 
-# Every asset in place, before the completion line and the tag.
-get "releases/tags/nightly" "$tmp/release.json"
-want=$(for n in "${names[@]}"; do printf '%s\t%s\n' "$n" "$(wc -c < "$assets/$n" | tr -d ' ')"; done | sort)
-have=$(jq -r 'if . == null or .draft then empty else .assets[] | select(.state == "uploaded")
-    | "\(.name)\t\(.size)" end' "$tmp/release.json" | sort)
+# Every asset in place (names, sizes, sha256), read by id, before the completion line and tag.
+get "releases/$id" "$tmp/release.json"
+marker="<!-- nightly-published: $sha" want=''
+for n in "${names[@]}"; do
+    d=sha256:$(sha256sum < "$assets/$n" | cut -d' ' -f1)
+    marker+=" $n=$d"
+    want+=$(printf '%s\tuploaded\t%s\t%s' "$n" "$(wc -c < "$assets/$n" | tr -d ' ')" "$d")$'\n'
+done
+marker+=" -->"
+want=$(sort <<< "${want%$'\n'}")
+have=$(jq -r 'if . == null then empty else .assets[] | "\(.name)\t\(.state)\t\(.size)\t\(.digest)" end' \
+    "$tmp/release.json" | sort)
 [ "$have" = "$want" ] || die 1 "the release's assets are not the six just uploaded:
 $have"
 
 cp "$notes" "$tmp/notes.md"
-printf '\n<!-- nightly-published: %s -->\n' "$sha" >> "$tmp/notes.md"
-gh release edit nightly --repo "$repo" --title nightly --prerelease --latest=false --notes-file "$tmp/notes.md"
+printf '\n%s\n' "$marker" >> "$tmp/notes.md"
+gh api -X PATCH "repos/$repo/releases/$id" -F draft=false -F prerelease=true -f make_latest=false \
+    -f name=nightly -F body=@"$tmp/notes.md" > /dev/null
 
-# The tag, last.
+# The tag, last. force=false: GitHub moves it only by a fast-forward.
 now=$(tag_sha)
 forward "$now"
 if [ -z "$now" ]; then
     gh api -X POST "repos/$repo/git/refs" -f ref=refs/tags/nightly -f sha="$sha" > /dev/null
 elif [ "$now" != "$sha" ]; then
-    gh api -X PATCH "repos/$repo/git/refs/tags/nightly" -f sha="$sha" -F force=true > /dev/null
+    gh api -X PATCH "repos/$repo/git/refs/tags/nightly" -f sha="$sha" -F force=false > /dev/null
 fi
 echo "nightly-publish: nightly is ${sha:0:12}"

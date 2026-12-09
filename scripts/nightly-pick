@@ -15,10 +15,13 @@
 # refs/heads/master; --publish true from any other ref: exit 2. Every other run is a dry run.
 # Skip: a publishing run whose commit the last publish COMPLETED: the `nightly` tag at it
 # (GET git/matching-refs/tags/nightly) and the release (GET releases/tags/nightly) published,
-# a prerelease, with the completion line scripts/nightly-publish writes after every asset is
-# verified (`<!-- nightly-published: <sha> -->`) naming it. A half-done publish (tag moved,
-# release missing or its line stale) is redone, never skipped. A dry run never skips.
-# A lookup that fails other than with a 404: exit 1 (a 404 means "none").
+# a prerelease, whose notes END with the completion line scripts/nightly-publish writes after
+# every asset is verified (`<!-- nightly-published: <sha> <name>=sha256:<hex>... -->`) naming
+# it, and whose live assets are exactly those six names, each `uploaded` with the recorded
+# digest. A half-done publish (tag moved, release missing, its line stale or removed, an asset
+# missing or changed) is redone, never skipped. A dry run never skips.
+# A lookup that fails: exit 1. A 404 means "none" only for the tag and the release; the commit
+# list and the CI run lists must be real answers (a 404 there is a failure, not "no runs").
 # --decide reads DIR/commits.json, DIR/runs/<sha>.json (each commit it looks at; missing:
 # exit 2), DIR/tag-refs.json and DIR/release.json (`null` = a 404) instead of asking GitHub;
 # the live mode fetches exactly those and decides the same way.
@@ -53,12 +56,13 @@ if [ "$event" = schedule ] || { [ "$event" = workflow_dispatch ] && [ "$publish_
     publish=true
 fi
 
-# get PATH FILE: GET repos/<repo>/PATH into FILE (live mode only); a 404 writes `null`, any
-# other failure exits 1.
+# get PATH FILE [404]: GET repos/<repo>/PATH into FILE (live mode only); with `404`, a 404
+# writes `null` (absence expected: the tag, the release); any other failure exits 1. The
+# commit list and a commit's CI runs never take a 404 as "none" (review r2).
 get() {
     [ -n "$repo" ] || return 0
     if gh api "repos/$repo/$1" > "$2" 2> "$dir/.err"; then return 0; fi
-    grep -q '(HTTP 404)' "$dir/.err" && { echo null > "$2"; return 0; }
+    [ "${3:-}" = 404 ] && grep -q '(HTTP 404)' "$dir/.err" && { echo null > "$2"; return 0; }
     cat "$dir/.err" >&2
     die 1 "GET $1 failed"
 }
@@ -71,16 +75,20 @@ if [ -n "$repo" ]; then
 fi
 get "commits?sha=master&per_page=100" "$dir/commits.json"
 need "$dir/commits.json"
+jq -e 'type == "array"' "$dir/commits.json" > /dev/null || die 1 "master's commit list is not a list"
 
-# The newest commit with a green master-push ci.yml run on its exact sha.
+# The newest commit with a green master-push ci.yml run on its exact sha. Only a run list
+# GitHub actually returned can say "no green run here"; anything else stops the pick.
 pick=''
 for c in $(jq -r '.[].sha' "$dir/commits.json"); do
     [[ "$c" =~ ^[0-9a-f]{40}$ ]] || die 1 "master lists '$c', not a full commit sha"
     get "actions/workflows/ci.yml/runs?branch=master&event=push&status=success&head_sha=$c&per_page=100" \
         "$dir/runs/$c.json"
     need "$dir/runs/$c.json"
+    jq -e '.workflow_runs | type == "array"' "$dir/runs/$c.json" > /dev/null \
+        || die 1 "the ci.yml run list for $c is not a run list"
     pick=$(jq -c --arg c "$c" --slurpfile commits "$dir/commits.json" '
-        [(.workflow_runs // [])[] | select(.head_sha == $c and .event == "push"
+        [.workflow_runs[] | select(.head_sha == $c and .event == "push"
             and .head_branch == "master" and .conclusion == "success")] | first
         | values
         | {sha: $c, date: ($commits[0][] | select(.sha == $c) | .commit.committer.date),
@@ -96,15 +104,24 @@ date=$(jq -r '.date[0:10]' <<< "$pick")
 
 skip=false
 if [ "$publish" = true ]; then
-    get "git/matching-refs/tags/nightly" "$dir/tag-refs.json"
-    get "releases/tags/nightly" "$dir/release.json"
+    get "git/matching-refs/tags/nightly" "$dir/tag-refs.json" 404
+    get "releases/tags/nightly" "$dir/release.json" 404
     need "$dir/tag-refs.json"
     need "$dir/release.json"
     tag_sha=$(jq -r '[(. // [])[] | select(.ref == "refs/tags/nightly")][0].object.sha // ""' "$dir/tag-refs.json")
-    done_sha=$(jq -r 'if . != null and .draft == false and .prerelease == true
-        then (.body // "" | capture("<!-- nightly-published: (?<s>[0-9a-f]{40}) -->").s // "")
-        else "" end' "$dir/release.json")
-    if [ "$sha" = "$tag_sha" ] && [ "$sha" = "$done_sha" ]; then
+    # Done: the completion line at the END of the notes names the pick, and the live assets
+    # are exactly the six it records, each `uploaded` with the recorded sha256 digest.
+    done=$(jq -r --arg sha "$sha" '
+        (["al-call-hierarchy", "alsem", "aldump"] | [.[] + "-linux-x64", .[] + "-windows-x64.exe"]
+            | sort) as $six
+        | if . != null and .draft == false and .prerelease == true then
+            (.body // "" | capture("<!-- nightly-published: (?<s>[0-9a-f]{40})(?<d>( [^ =]+=sha256:[0-9a-f]{64})+) -->\\s*\\z")) as $m
+            | ($m.d | ltrimstr(" ") | split(" ") | map(split("=") | {name: .[0], state: "uploaded", digest: .[1]})
+               | sort_by(.name)) as $want
+            | $m.s == $sha and ([$want[].name] == $six)
+              and ([(.assets // [])[] | {name, state, digest}] | sort_by(.name)) == $want
+          else false end' "$dir/release.json")
+    if [ "$sha" = "$tag_sha" ] && [ "$done" = true ]; then
         skip=true
     fi
 fi

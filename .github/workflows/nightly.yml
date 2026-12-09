@@ -138,7 +138,7 @@ jobs:
           - Built, signed (Windows) and checked by: $THIS_RUN
           - \`alsem --version\` prints \`al-sem <version>+$VERSION_BUILD\`.
 
-          Stable download URLs: \`https://github.com/$GH_REPO/releases/download/nightly/<asset>\`, for example \`alsem-linux-x64\` or \`alsem-windows-x64.exe\`. Each publishing run with a newer green master commit replaces these assets one at a time, so for a few seconds per asset a download can fail or get the previous build.
+          Stable download URLs: \`https://github.com/$GH_REPO/releases/download/nightly/<asset>\`, for example \`alsem-linux-x64\` or \`alsem-windows-x64.exe\`. Each publishing run with a newer green master commit replaces these assets one at a time, so for a few seconds per asset a download can fail or get the previous build, and a run that fails part way can leave mixed or missing assets until the next run.
           EOF
           scripts/nightly-publish --repo "$GH_REPO" --sha "$SHA" --assets assets --notes "$RUNNER_TEMP/notes.md"
           gh release view nightly

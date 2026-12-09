@@ -41,15 +41,38 @@ fn tag(name: &str, c: char) -> String {
     )
 }
 
-/// A published nightly release whose completion line names `done` (None: no line).
-fn release(done: Option<char>, prerelease: bool) -> String {
-    let body = done.map_or(String::new(), |c| {
-        format!("notes\n<!-- nightly-published: {} -->\n", sha(c))
+pub(crate) const NAMES: [&str; 6] = [
+    "al-call-hierarchy-linux-x64",
+    "al-call-hierarchy-windows-x64.exe",
+    "alsem-linux-x64",
+    "alsem-windows-x64.exe",
+    "aldump-linux-x64",
+    "aldump-windows-x64.exe",
+];
+
+/// A sha256 digest stand-in for build `c` (a hex digit).
+fn digest(c: char) -> String {
+    format!("sha256:{}", c.to_string().repeat(64))
+}
+
+/// The completion line nightly-publish writes for commit `c` with the assets of build `c`.
+fn completion_line(c: char) -> String {
+    let d: Vec<String> = NAMES.iter().map(|n| format!("{n}={}", digest(c))).collect();
+    format!("<!-- nightly-published: {} {} -->", sha(c), d.join(" "))
+}
+
+/// A published nightly release (id 1) holding the six assets of build `done` (or `a`), each
+/// `uploaded`; its notes END with the completion line for `done` (None: no line).
+pub(crate) fn release(done: Option<char>, prerelease: bool) -> serde_json::Value {
+    let build = done.unwrap_or('a');
+    let assets: Vec<serde_json::Value> = NAMES
+        .iter()
+        .map(|n| serde_json::json!({"name": n, "size": 1, "state": "uploaded", "digest": digest(build)}))
+        .collect();
+    let body = done.map_or("notes\n".to_string(), |c| {
+        format!("notes\n{}\n", completion_line(c))
     });
-    format!(
-        r#"{{"draft":false,"prerelease":{prerelease},"body":{},"assets":[]}}"#,
-        serde_json::Value::String(body)
-    )
+    serde_json::json!({"id": 1, "draft": false, "prerelease": prerelease, "body": body, "assets": assets})
 }
 
 /// Write master's commits into `dir`, and for each listed commit its ci.yml runs (the answer
@@ -245,15 +268,20 @@ fn publish_only_on_master() {
 /// `nightly` counts (matching-refs also lists `nightly-old`). A dry run never skips.
 #[test]
 fn skip_only_a_completed_publish_of_the_pick() {
+    let s = |v: serde_json::Value| v.to_string();
     let cases = [
-        (tag("nightly", 'a'), release(Some('a'), true), "true"),
-        (tag("nightly", 'f'), release(Some('a'), true), "false"),
-        (String::new(), release(Some('a'), true), "false"),
+        (tag("nightly", 'a'), s(release(Some('a'), true)), "true"),
+        (tag("nightly", 'f'), s(release(Some('a'), true)), "false"),
+        (String::new(), s(release(Some('a'), true)), "false"),
         (tag("nightly", 'a'), "null".to_string(), "false"),
-        (tag("nightly", 'a'), release(Some('f'), true), "false"),
-        (tag("nightly", 'a'), release(None, true), "false"),
-        (tag("nightly", 'a'), release(Some('a'), false), "false"),
-        (tag("nightly-old", 'a'), release(Some('a'), true), "false"),
+        (tag("nightly", 'a'), s(release(Some('f'), true)), "false"),
+        (tag("nightly", 'a'), s(release(None, true)), "false"),
+        (tag("nightly", 'a'), s(release(Some('a'), false)), "false"),
+        (
+            tag("nightly-old", 'a'),
+            s(release(Some('a'), true)),
+            "false",
+        ),
     ];
     for (tags, rel, want) in cases {
         let d = answers(
@@ -273,5 +301,145 @@ fn skip_only_a_completed_publish_of_the_pick() {
     );
     let (code, out, err) = pick(d.path(), "workflow_dispatch", MASTER, "false");
     assert_eq!(code, Some(0), "{err}");
+    assert_eq!(value(&out, "skip"), "false");
+}
+
+/// The skip for a publish of `a` (tag at `a`) on this release.
+fn skips(rel: &serde_json::Value) -> String {
+    let d = answers(
+        &[commit('a', "2026-12-07")],
+        &[('a', vec![run('a', "success")])],
+    );
+    std::fs::write(
+        d.path().join("tag-refs.json"),
+        format!("[{}]", tag("nightly", 'a')),
+    )
+    .unwrap();
+    std::fs::write(d.path().join("release.json"), rel.to_string()).unwrap();
+    let (code, out, err) = pick(d.path(), "schedule", MASTER, "false");
+    assert_eq!(code, Some(0), "{err}");
+    value(&out, "skip").to_string()
+}
+
+/// The completion line counts only with the live assets it records: exactly the six names,
+/// each `uploaded` with the recorded digest. No assets (sol r2: the old fixture skipped with
+/// `assets: []`), one missing (a failed clobber), one changed, one not uploaded, or a seventh:
+/// redone (review r2, sol blocker 1 and Fable m2).
+#[test]
+fn skip_only_while_the_recorded_assets_are_live() {
+    assert_eq!(skips(&release(Some('a'), true)), "true");
+    let broken: [(&str, fn(&mut Vec<serde_json::Value>)); 5] = [
+        ("no assets", |a| a.clear()),
+        ("one missing", |a| {
+            a.remove(2);
+        }),
+        ("one changed", |a| a[1]["digest"] = digest('f').into()),
+        ("one not uploaded", |a| a[0]["state"] = "open".into()),
+        ("a seventh", |a| {
+            a.push(serde_json::json!({"name": "x", "size": 1, "state": "uploaded", "digest": digest('a')}))
+        }),
+    ];
+    for (what, f) in broken {
+        let mut rel = release(Some('a'), true);
+        f(rel["assets"].as_array_mut().unwrap());
+        assert_eq!(skips(&rel), "false", "{what}");
+    }
+}
+
+/// Only the completion line at the END of the notes counts: one earlier in the body (say, in
+/// a CI run's name quoted in the notes) followed by a stale line is not read (Fable r2, m1).
+#[test]
+fn only_the_last_line_of_the_notes_is_the_completion_line() {
+    let mut rel = release(Some('f'), true);
+    for a in rel["assets"].as_array_mut().unwrap() {
+        a["digest"] = digest('a').into();
+    }
+    rel["body"] = format!(
+        "Gated on: [CI {}]\n{}\n",
+        completion_line('a'),
+        completion_line('f')
+    )
+    .into();
+    assert_eq!(skips(&rel), "false");
+}
+
+/// The stub `gh` for the live mode: answers from the same files `--decide` reads; a missing
+/// file is an HTTP 404.
+const PICK_GH: &str = r#"#!/bin/bash
+d=${STUB_GH_DIR:?}
+[ "$1" = api ] || exit 9
+case "$2" in
+    "repos/o/r/commits?"*) f=$d/commits.json ;;
+    "repos/o/r/actions/workflows/ci.yml/runs?"*) s=${2#*head_sha=}; f=$d/runs/${s%%&*}.json ;;
+    repos/o/r/git/matching-refs/tags/nightly) f=$d/tag-refs.json ;;
+    repos/o/r/releases/tags/nightly) f=$d/release.json ;;
+    *) echo "stub gh: unknown call $2" >&2; exit 9 ;;
+esac
+[ -f "$f" ] || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+cat "$f"
+"#;
+
+/// Live mode: a CI run lookup that fails with a 404 stops the pick (exit 1, no output) and
+/// never reads as "no green run" that lets an older commit win (review r2, sol important). A
+/// missing release is still "none" (a first publish).
+#[test]
+fn a_failed_ci_lookup_stops_the_live_pick() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let bin = d.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("gh"), PICK_GH).unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let state = d.path().join("gh");
+    let live = |publish: &str| {
+        let out = crate::clean_env::command("bash")
+            .arg(SCRIPT)
+            .args([
+                "--repo",
+                "o/r",
+                "--event",
+                "workflow_dispatch",
+                "--ref",
+                MASTER,
+            ])
+            .args(["--publish", publish])
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("STUB_GH_DIR", &state)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    // c's run list 404s, b has a green run.
+    write_answers(
+        &state,
+        &[commit('c', "2026-12-09"), commit('b', "2026-12-08")],
+        &[('b', vec![run('b', "success")])],
+    );
+    let (code, out, err) = live("false");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        err.contains("ci.yml/runs") && err.contains("HTTP 404"),
+        "{err}"
+    );
+    // With c's runs answered, the live pick works; no release yet (a 404) is "none".
+    write_answers(
+        &state,
+        &[commit('c', "2026-12-09"), commit('b', "2026-12-08")],
+        &[
+            ('c', vec![run('c', "success")]),
+            ('b', vec![run('b', "success")]),
+        ],
+    );
+    let (code, out, err) = live("true");
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(value(&out, "sha"), sha('c'));
     assert_eq!(value(&out, "skip"), "false");
 }
