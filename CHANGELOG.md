@@ -510,6 +510,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A refreshed resident revision builds a new detector run, so the set never outlives an edit. In the same
   questions, a callee's per-table write operations are read once per answer instead of once per witness,
   and the routine names are built once per job instead of twice. Answers do not change.
+- `prove` callers-have-pending-writes and `explain --callers-context`, three holes in that rule (review of
+  the rebased branch): a `while` or `repeat` condition that runs unknown code reruns after the earlier
+  pass, so it may commit that pass's write (`while Missing.KeepGoing() do begin Target(); R.Insert(); end;`
+  was a firm `yes`, now `unknown`); a record operation whose trigger code nobody read (a `Validate` on a
+  symbol-only dependency table) is unknown code, in its own routine and for that routine's callers (a
+  caller's write before `Side()` was a firm `yes`, now `unknown`); and a candidate write in one arm of a
+  middle frame no longer stops the search for a firm write above it when the frames above stay firm on
+  some path (`A.Insert(); Middle(Flag);` over `if Flag then begin B.Insert(); Missing.DoIt(); end;` is a
+  firm `yes` again, as on master). A candidate still never searches past a `Commit()` or a may-clear on
+  every path. Not yet measured on CDO.
 - Measured on the pinned CDO baseline (master 449ebcbd0 -> 54b8368f8). `analyze`: 2138 -> 2138 findings
   at `--scope primary` and 31216 -> 31216 at `--scope all`, 0 fingerprints added or removed, no detector
   moved; call-graph unknown 0 -> 0. A prove census of 832 questions (380 routines, 190 sampled uniformly

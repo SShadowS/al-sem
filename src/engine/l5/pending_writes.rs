@@ -106,6 +106,10 @@ where
 pub(crate) struct UnknownCode<'a> {
     pub sites: &'a HashSet<String>,
     pub reach: Reach<'a>,
+    /// ENG-382 (sol rebase review P1b): the record operations that run code nobody read
+    /// ([`UnknownFacts::open_ops`]), may-clears of their own; `None` where the reader does not
+    /// take them ([`UnknownCode::build`], the transaction spans).
+    pub open_ops: Option<&'a HashSet<String>>,
 }
 
 /// The routines that may reach unknown code: built for one walk ([`UnknownCode::build`]), or
@@ -142,16 +146,18 @@ impl<'a> UnknownCode<'a> {
         rows: &'a [ModelRoutine],
         routines: &HashMap<&'a str, &'a ModelRoutine>,
     ) -> Self {
-        Self::build_counted(facts, fwd, rows, routines).0
+        Self::build_counted(facts, fwd, rows, routines, false).0
     }
 
     /// [`Self::build`], with the work its `fwd` pass did (call sites indexed plus edges looked
-    /// up; sol r3 S3: linear, each caller's sites indexed once, not scanned per edge).
+    /// up; sol r3 S3: linear, each caller's sites indexed once, not scanned per edge). With
+    /// `open_ops`, a row holding one of [`UnknownFacts::open_ops`] is unknown code too.
     fn build_counted(
         facts: &'a UnknownFacts,
         fwd: &ForwardSites<'a>,
         rows: &'a [ModelRoutine],
         routines: &HashMap<&'a str, &'a ModelRoutine>,
+        open_ops: bool,
     ) -> (Self, u64) {
         let mut seeds: HashSet<&'a str> = HashSet::new();
         let mut callers: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
@@ -211,6 +217,10 @@ impl<'a> UnknownCode<'a> {
             if r.call_sites
                 .iter()
                 .any(|c| facts.sites.contains(c.id.as_str()))
+                || (open_ops
+                    && r.record_operations
+                        .iter()
+                        .any(|o| facts.open_ops.contains(o.id.as_str())))
             {
                 seeds.insert(r.id.as_str());
             }
@@ -220,6 +230,7 @@ impl<'a> UnknownCode<'a> {
             UnknownCode {
                 sites: &facts.sites,
                 reach: Reach::Built(reach),
+                open_ops: open_ops.then_some(&facts.open_ops),
             },
             work,
         )
@@ -232,6 +243,8 @@ impl<'a> UnknownCode<'a> {
     /// its sites are not read as edge-less. The reach is built on first read and kept with the
     /// detector run (`det.unknown_reach`): `facts`, `model` and `det` are one view's, so the
     /// copy lives exactly as long as they do (a refreshed revision builds a new `det`).
+    /// It takes [`UnknownFacts::open_ops`] too (sol rebase review P1b): a trigger nobody read
+    /// may commit, so its operation is a may-clear and its row unknown code.
     pub(crate) fn kept(
         facts: &'a UnknownFacts,
         model: &'a crate::program::model::workspace::Model,
@@ -244,17 +257,20 @@ impl<'a> UnknownCode<'a> {
                 .iter()
                 .map(|r| (r.id.as_str(), r))
                 .collect();
-            let built = Self::build(
+            let built = Self::build_counted(
                 facts,
                 &forward_sites(&det.reverse_call_graph),
                 &model.workspace.routines,
                 &routines,
-            );
+                true,
+            )
+            .0;
             built.reach.iter().map(str::to_string).collect()
         });
         UnknownCode {
             sites: &facts.sites,
             reach: Reach::Kept(reach),
+            open_ops: Some(&facts.open_ops),
         }
     }
 }
@@ -272,6 +288,20 @@ pub(crate) fn unknown_at(r: &ModelRoutine, cx: &PendingCtx<'_>) -> BTreeSet<Stri
         .filter(|c| u.sites.contains(c.id.as_str()))
         .map(|c| c.id.clone())
         .collect();
+    // Its own record operations whose trigger code nobody read (sol rebase review P1b), at the
+    // statement site the walk meets (ENG-479).
+    if let Some(ops) = u.open_ops {
+        out.extend(
+            r.record_operations
+                .iter()
+                .filter(|o| ops.contains(o.id.as_str()))
+                .map(|o| {
+                    crate::program::model::workspace::field_ref_op_call_site(&o.id)
+                        .unwrap_or(&o.id)
+                        .to_string()
+                }),
+        );
+    }
     for &(site, to) in cx.fwd.get(r.id.as_str()).map_or(&[][..], Vec::as_slice) {
         let Some(site) = site.filter(|_| u.reach.contains(to)) else {
             continue;
@@ -317,6 +347,12 @@ pub(crate) struct UnknownFacts {
     /// the row would see none of them (sol review6, a workspace wrapper). The site itself keeps
     /// master's reading. The narrowest answer until ENG-468 carries those writes.
     pub cone_gaps: Vec<u32>,
+    /// ENG-382 (sol rebase review P1b): the sites of the open trigger edges (an implicit
+    /// trigger that is an unknown alternative: a trigger-firing operation on a table whose
+    /// code is not loaded or not known, the adapter's `open_record_edge`), both halves. Keyed
+    /// by the operation, so [`unknown_code_sites`] (call sites only) never lists them. Read
+    /// only by [`UnknownCode::kept`] (the callers' pending writes).
+    pub open_ops: HashSet<String>,
 }
 
 impl UnknownFacts {
@@ -362,10 +398,20 @@ impl UnknownFacts {
             .collect();
         cone_gaps.sort_unstable();
         cone_gaps.dedup();
+        let open_ops = primary
+            .iter()
+            .chain(dependency)
+            .filter(|e| {
+                e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::ImplicitTrigger
+                    && is_unknown_alternative(e)
+            })
+            .map(|e| e.callsite_id.clone())
+            .collect();
         let mut out = UnknownFacts {
             sites,
             unread,
             cone_gaps,
+            open_ops,
             ..Default::default()
         };
         let mut work = 0u64;
@@ -1595,6 +1641,14 @@ fn walk_node(
             for c in kids(&n.children).iter().chain(kids(&n.else_children)) {
                 may.add(c, out);
             }
+            // ENG-382 (sol rebase review P1a): a `while` or `repeat` condition runs again
+            // after that pass, before this one, so a may-clear there opens the pass's writes.
+            // (With no may-clear its sites are already in `out`: no change.)
+            if matches!(n.kind.as_str(), "while" | "repeat") {
+                for l in leaves {
+                    may.add(l, out);
+                }
+            }
             if !walk_list(kids(&n.children), t, commits, out, cleared, may) {
                 walk_list(kids(&n.else_children), t, commits, out, cleared, may);
             }
@@ -1764,6 +1818,27 @@ mod tests {
             before_may(&b(vec![op("w"), op("U"), op("C"), op("T")]), "T"),
             (vec![], false)
         );
+    }
+
+    /// ENG-382 (sol rebase review P1a): `while U do (T; w)` and `repeat (T; w) until U`: the
+    /// earlier pass's `w` ran before the condition that leads to this pass, so it is open.
+    /// DISCRIMINATION: drop the condition's second `may.add` in `walk_node`'s loop arm → `w`
+    /// stays firm; this fails.
+    #[test]
+    fn a_loop_condition_after_the_earlier_pass_opens_its_writes() {
+        for kind in ["while", "repeat"] {
+            let mut l = with(
+                kind,
+                vec![with("block", vec![op("T"), op("w")], None)],
+                None,
+            );
+            l.condition_leaves = Some(vec![op("U")]);
+            let (open, cleared) = before_may(&with("block", vec![l], None), "T");
+            assert!(
+                cleared && open.contains(&"w".to_string()),
+                "{kind}: {open:?}"
+            );
+        }
     }
 
     /// ENG-382 review A, C, D: a may-clear inside a container that always runs (`with` /
@@ -2246,7 +2321,7 @@ mod tests {
             .or_default()
             .extend(ids.iter().map(|s| (Some(s.as_str()), "t")));
         let facts = UnknownFacts::default();
-        let (_, work) = UnknownCode::build_counted(&facts, &fwd, &rows, &by_id);
+        let (_, work) = UnknownCode::build_counted(&facts, &fwd, &rows, &by_id, false);
         assert!(work >= N as u64, "precondition: every edge looked up");
         assert!(work <= 3 * N as u64, "work {work} for {N} calls");
     }

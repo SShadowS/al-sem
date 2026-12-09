@@ -1337,3 +1337,372 @@ fn batch_a_later_pending_writes_demand_keeps_the_relation() {
         assert_each_standalone(&batch(&jobs), &jobs, None);
     }
 }
+
+const S_DEP_GUID: &str = "38200000-0000-4000-8000-000000000009";
+
+/// sol's review of the rebased branch (`review-rebase/sol.md`), its exact inputs, each with a
+/// decided twin. P1a: a loop condition that runs unknown code reruns after the earlier pass's
+/// insert. P1b: a side call whose only effect is a `Validate` on a symbol-only dependency table
+/// (its trigger code nobody read). P2: a candidate write in one arm of the middle frame must
+/// not stop the search for the outer frame's firm write.
+const S_SRC: &str = r#"table 54960 "S T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 54961 "S Loop"
+{
+    procedure Main()
+    var
+        R: Record "S T";
+        Missing: Codeunit "S Not Loaded";
+    begin
+        while Missing.KeepGoing() do begin Target(); R.Insert(); end;
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54962 "S Loop Twin"
+{
+    procedure Main()
+    var
+        R: Record "S T";
+    begin
+        while Gate() do begin Target(); R.Insert(); end;
+    end;
+
+    local procedure Gate(): Boolean
+    begin
+        exit(true);
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54963 "S Side"
+{
+    procedure Main()
+    var
+        R: Record "S T";
+    begin
+        R.Insert(); Side(); Target();
+    end;
+
+    local procedure Side()
+    var
+        D: Record "S Dep T";
+    begin
+        D.Validate(Amount, 1);
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54964 "S Side Twin"
+{
+    procedure Main()
+    var
+        R: Record "S T";
+    begin
+        R.Insert(); Side(); Target();
+    end;
+
+    local procedure Side()
+    var
+        D: Record "S T";
+    begin
+        D.Validate(K, 1);
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54965 "S Own Op"
+{
+    procedure Main()
+    var
+        R: Record "S T";
+        D: Record "S Dep T";
+    begin
+        R.Insert(); D.Validate(Amount, 1); Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54966 "S Mid"
+{
+    procedure Outer(Flag: Boolean)
+    var
+        A: Record "S T";
+    begin
+        A.Insert(); Middle(Flag);
+    end;
+
+    local procedure Middle(Flag: Boolean)
+    var
+        B: Record "S T";
+        Missing: Codeunit "S Not Loaded";
+    begin
+        if Flag then begin B.Insert(); Missing.DoIt(); end; Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54967 "S Mid Twin"
+{
+    procedure Outer(Flag: Boolean)
+    begin
+        Middle(Flag);
+    end;
+
+    local procedure Middle(Flag: Boolean)
+    var
+        B: Record "S T";
+        Missing: Codeunit "S Not Loaded";
+    begin
+        if Flag then begin B.Insert(); Missing.DoIt(); end; Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54968 "S Mid All"
+{
+    procedure Outer()
+    var
+        A: Record "S T";
+    begin
+        A.Insert(); Middle();
+    end;
+
+    local procedure Middle()
+    var
+        B: Record "S T";
+        Missing: Codeunit "S Not Loaded";
+    begin
+        B.Insert(); Missing.DoIt(); Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54969 "S Mid Commit"
+{
+    trigger OnRun()
+    var
+        A: Record "S T";
+    begin
+        A.Insert(); Middle(true);
+    end;
+
+    procedure Middle(Flag: Boolean)
+    var
+        B: Record "S T";
+        Missing: Codeunit "S Not Loaded";
+    begin
+        Commit(); if Flag then begin B.Insert(); Missing.DoIt(); end; Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54971 "S Run Cand"
+{
+    trigger OnRun()
+    begin
+        Middle(true);
+    end;
+
+    local procedure Middle(Flag: Boolean)
+    var
+        B: Record "S T";
+        Missing: Codeunit "S Not Loaded";
+    begin
+        if Flag then begin B.Insert(); Missing.DoIt(); end; Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54970 "S Top"
+{
+    trigger OnRun()
+    var
+        A: Record "S T";
+    begin
+        A.Insert(); Upper(true);
+    end;
+
+    procedure Upper(Flag: Boolean)
+    begin
+        Commit(); Middle(Flag);
+    end;
+
+    procedure Middle(Flag: Boolean)
+    var
+        B: Record "S T";
+        Missing: Codeunit "S Not Loaded";
+    begin
+        if Flag then begin B.Insert(); Missing.DoIt(); end; Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+"#;
+
+/// Fixture S: the workspace, and a symbol-only dependency declaring table `S Dep T`.
+fn s_fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"{GUID}","name":"S382","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{{"from":50000,"to":59999}}],"dependencies":[{{"id":"{S_DEP_GUID}","name":"SDep","publisher":"t","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(ws.join("src").join("s.al"), S_SRC).unwrap();
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"15.0","AppId":"{S_DEP_GUID}","Name":"SDep","Publisher":"t","Version":"1.0.0.0","Tables":[{{"Id":70970,"Name":"S Dep T","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}},{{"Id":2,"Name":"Amount","TypeDefinition":{{"Name":"Decimal"}}}}]}}]}}"#
+    );
+    crate::symbol_app::write_symbol_app(
+        &ws.join(".alpackages/t_SDep_1.0.0.0.app"),
+        S_DEP_GUID,
+        "SDep",
+        "1.0.0.0",
+        &symbols,
+    );
+    Fixture { _dir: dir, ws }
+}
+
+/// Callers' pending writes of `Target` in codeunit `object`, with no dependent app.
+fn s_pending(f: &Fixture, object: &str) -> Proved {
+    prove(
+        &f.ws,
+        &format!("{object}::Target"),
+        "callers-have-pending-writes",
+        &["--no-dependents".to_string()],
+    )
+}
+
+/// sol P1a: `while Missing.KeepGoing() do begin Target(); R.Insert(); end;`: the condition
+/// reruns after the earlier pass's insert and may commit it: no firm witness. The twin (a
+/// decided condition) keeps the firm `yes`.
+/// DISCRIMINATION: drop the condition's second `may.add` in `pending_writes::walk_node`'s loop
+/// arm → `S Loop` answers a firm `yes`; this fails.
+#[test]
+fn s_loop_a_condition_after_the_earlier_pass_may_commit_its_write() {
+    let f = s_fixture();
+    assert_uncertain(&s_pending(&f, "S Loop"), "S-Loop");
+    let p = s_pending(&f, "S Loop Twin");
+    assert_eq!(p.answer(), "yes", "S-Loop-Twin: {}", p.raw);
+}
+
+/// sol P1b: `R.Insert(); Side(); Target();` where `Side` only validates a field of a
+/// symbol-only dependency table: its trigger code nobody read may commit the insert. The twin
+/// (a workspace table, its triggers loaded) keeps the firm `yes`. The own-frame shape (the
+/// `Validate` in the caller itself) is a may-clear too.
+/// DISCRIMINATION: drop the `open_ops` seed in `UnknownCode::build_counted` → `S Side` answers
+/// a firm `yes`; this fails. Drop the `open_ops` extend in `unknown_at` → `S Own Op` answers a
+/// firm `yes` (no other path opens it); this fails. Drop the `open_ops` collection in
+/// `UnknownFacts::of_counted` → `S Side` answers `yes`; this fails.
+#[test]
+fn s_side_a_trigger_nobody_read_may_commit_the_write_before_it() {
+    let f = s_fixture();
+    assert_uncertain(&s_pending(&f, "S Side"), "S-Side");
+    assert_uncertain(&s_pending(&f, "S Own Op"), "S-Own-Op");
+    let p = s_pending(&f, "S Side Twin");
+    assert_eq!(p.answer(), "yes", "S-Side-Twin: {}", p.raw);
+}
+
+/// sol P2: `Outer: A.Insert(); Middle(Flag);` / `Middle: if Flag then begin B.Insert();
+/// Missing.DoIt(); end; Target();`. When `Flag` is false `A.Insert()` is pending at `Target`
+/// and nothing may have committed it: a firm `yes` (master's answer), beside `B.Insert()`'s
+/// candidate. The twin without `A.Insert()` stays `unknown` on the candidate alone.
+/// DISCRIMINATION: set the candidate's bits back to `PENDING | UNCERTAIN` in
+/// `callers_context::eval_pending` (no `CANDIDATE`) → `S Mid` answers `unknown`; this fails.
+#[test]
+fn s_mid_a_candidate_in_one_arm_keeps_the_search_for_a_firm_write_above() {
+    let f = s_fixture();
+    let p = s_pending(&f, "S Mid");
+    assert_eq!(p.answer(), "yes", "S-Mid: {}", p.raw);
+    let (firm, cand) = witnesses(&p);
+    assert!(
+        firm >= 1 && cand >= 1,
+        "S-Mid: A firm, B a candidate: {}",
+        p.raw
+    );
+    assert_uncertain(&s_pending(&f, "S Mid Twin"), "S-Mid-Twin");
+}
+
+/// The candidate keeps searching only while the frames above stay firm on some path. A
+/// may-clear on every path in the middle frame (`B.Insert(); Missing.DoIt(); Target();`) may
+/// commit `A.Insert()` above too: `unknown`, no firm witness. The candidate is settled there
+/// (no frame above is evaluated, as before the fix), so `B.Insert()` is the one candidate.
+/// DISCRIMINATION: drop `|| rep.may_cleared` from the settled-candidate test in
+/// `callers_context::eval_pending` → the answer stays `unknown` (the `may_cleared` bit below
+/// makes `A.Insert()` uncertain too), but the walk searches above and lists `A.Insert()` as a
+/// second candidate; this fails on the count.
+#[test]
+fn s_mid_all_a_may_clear_on_every_path_settles_the_candidate() {
+    let p = s_pending(&s_fixture(), "S Mid All");
+    assert_uncertain(&p, "S-Mid-All");
+    assert_eq!(witnesses(&p), (0, 1), "S-Mid-All: B only: {}", p.raw);
+}
+
+/// A candidate after a `Commit()` in its own frame (`S Mid Commit`), or below a frame that
+/// commits before its call (`S Top`): the write before the Commit is no witness, and the
+/// candidate stays pending past it, so its entry (the codeunit's `OnRun`) is counted, as master
+/// counts it for the then-firm write.
+/// DISCRIMINATION: (1) drop `|| rep.committed` from the settled-candidate test → `S Mid Commit`
+/// stops at its own Commit and counts no entry; (2) in `step`, follow a candidate past a stop
+/// with `from.ext | e.bits` → `S Top` reads `A.Insert()` above the Commit as firm, a `yes`;
+/// (3) return `None` there instead → `S Top` counts no entry; each fails this. `S Run Cand`:
+/// an entry reached with the candidate only (no stop on the way) is counted too.
+/// DISCRIMINATION: (4) `entry` reads `s.ext & PENDING != 0` instead of `pending_any` →
+/// `S Run Cand` counts no entry; this fails.
+#[test]
+fn s_commit_a_candidate_never_searches_past_a_commit_and_keeps_its_entries() {
+    let f = s_fixture();
+    for (object, what) in [
+        ("S Mid Commit", "S-Mid-Commit"),
+        ("S Top", "S-Top"),
+        ("S Run Cand", "S-Run-Cand"),
+    ] {
+        let p = s_pending(&f, object);
+        assert_uncertain(&p, what);
+        assert_eq!(
+            p.v["payload"]["result"]["entries"]["onrun-codeunit"].as_u64(),
+            Some(1),
+            "{what}: the candidate's entry is counted: {}",
+            p.raw
+        );
+    }
+}

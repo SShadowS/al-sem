@@ -311,6 +311,15 @@ const PENDING: u8 = 1;
 /// its caller frames, so it may have ended the transaction they opened: a write found above
 /// is a candidate, never a firm witness.
 const UNCERTAIN: u8 = 2;
+/// The ext bit (pending writes, sol rebase review P2): a write found on this path is only a
+/// candidate (unknown code after it may have ended it), while the frames above are still firm
+/// on some path (no may-clear on every path, no Commit): the walk keeps looking above for a
+/// firm write. Its entries count as candidates ([`pending_any`]).
+const CANDIDATE: u8 = 4;
+/// Whether a write, firm or candidate, is pending on a path with `ext`.
+fn pending_any(ext: u8) -> bool {
+    ext & (PENDING | CANDIDATE) != 0
+}
 /// The ext bit: the path passed an unrecognized GuiAllowed guard.
 const UNRECOGNIZED: u8 = 1;
 
@@ -1637,13 +1646,17 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 false,
                 uncertain,
             );
-            // An inside-write witness above is firm unless unknown code is below.
-            bits = PENDING
-                | if uncertain && (u_in || bits == 0) {
-                    UNCERTAIN
-                } else {
-                    0
-                };
+            // An inside-write witness above is firm unless unknown code is below. A candidate
+            // write leaves the frames above firm on some path when no unknown code is below,
+            // no may-clear runs on every path and no Commit: keep looking above for a firm
+            // write (sol rebase review P2), else every write above is a candidate too.
+            bits = if !uncertain || (bits != 0 && !u_in) {
+                PENDING
+            } else if u_in || rep.committed || rep.may_cleared {
+                PENDING | UNCERTAIN
+            } else {
+                CANDIDATE
+            };
         } else if bits & PENDING != 0 && u_in {
             bits |= UNCERTAIN;
         }
@@ -2044,10 +2057,12 @@ impl ConeVisitor for Visitor<'_, '_> {
 
     fn entry(&mut self, _root: u32, n: NodeIx, kinds: &[EntryKind], s: WalkState, hops: u32) {
         use crate::engine::vocab;
-        let pending = s.ext & PENDING != 0;
-        // ENG-382: reached with a write unknown code may have ended: a candidate entry.
+        let pending = pending_any(s.ext);
+        // ENG-382: reached with a write unknown code may have ended: a candidate entry (also
+        // one reached with a candidate write only, sol rebase review P2).
         let open = s.tier == Tier::OnlyOpen
-            || (self.q == CallersQuestion::PendingWrites && s.ext & UNCERTAIN != 0);
+            || (self.q == CallersQuestion::PendingWrites
+                && (s.ext & UNCERTAIN != 0 || s.ext & PENDING == 0));
         // TLS-55: the entry's own kind word (`vocab::entry_word`), for a
         // witness line that names the entry by its context key.
         let word = vocab::entry_word(kinds.iter().copied());
@@ -2136,6 +2151,10 @@ impl ConeVisitor for Visitor<'_, '_> {
             // count the entries it reaches.
             return Some(from.ext);
         }
+        // sol rebase review P2: with only a candidate pending ([`CANDIDATE`]) the sites above
+        // are evaluated for a firm write; past a stop none can be, and the candidate stays
+        // pending there, so the path goes on as a settled candidate (its entries only).
+        let candidate = self.q == CallersQuestion::PendingWrites && from.ext & CANDIDATE != 0;
         let key = (site, from.ext & UNCERTAIN != 0);
         let e = match self.evals.get(&key) {
             Some(e) => e.clone(),
@@ -2149,7 +2168,7 @@ impl ConeVisitor for Visitor<'_, '_> {
             }
         };
         if e.stop.is_some() {
-            return None;
+            return candidate.then_some(from.ext | PENDING | UNCERTAIN);
         }
         Some(from.ext | e.bits)
     }
@@ -2178,7 +2197,7 @@ impl Visitor<'_, '_> {
         }
         if g.is_action_run(site) {
             let counts = match self.q {
-                CallersQuestion::PendingWrites => from.ext & PENDING != 0,
+                CallersQuestion::PendingWrites => pending_any(from.ext),
                 CallersQuestion::InterceptErrors => true,
                 CallersQuestion::NonInteractive => false,
             };
@@ -2191,7 +2210,7 @@ impl Visitor<'_, '_> {
                     .entry((
                         from.tier == Tier::OnlyOpen
                             || (self.q == CallersQuestion::PendingWrites
-                                && from.ext & UNCERTAIN != 0),
+                                && (from.ext & UNCERTAIN != 0 || from.ext & PENDING == 0)),
                         "page action",
                     ))
                     .or_default()
