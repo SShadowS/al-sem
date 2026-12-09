@@ -117,6 +117,9 @@
 //! Re-minted 2026-12-08 (ENG-494) at `45f8ab048+ENG-494` to add one fixture, `r0-corpus/ws-event-dual-role`
 //! (events that are also subscribers: 22 findings and 35 stable ids). Every other fixture's record is
 //! byte-identical (compared with the pre-mint copy in `/work/.al-sem/engine-notes/eng494/`, `mintedAt` aside).
+//! Re-minted again 2026-12-09 for sol r4 #2: d54 stops at an event, as master does, so the fixture's
+//! `CondTry -> CondPub -> OnCondInner` finding (`6aa6890212d1e0c6`) is gone (21 findings); every other
+//! fixture's record is identical (compared with that entry left out).
 //!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other

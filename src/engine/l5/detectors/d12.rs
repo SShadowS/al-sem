@@ -73,9 +73,23 @@ pub fn detect_d12(
         let Some(pub_routine_id) = &ev.publisher_routine_id else {
             continue;
         };
-        // ENG-494: the `#if` arm that declares the event, not the id's last row.
+        // ENG-494: the `#if` arm that declares the integration event (sol r4 #5: not a
+        // BusinessEvent arm of the same id), else the id's last row.
         let Some(pub_routine) = ctx
-            .event_row(pub_routine_id.as_str())
+            .routine_by_id
+            .get(pub_routine_id.as_str())
+            .and_then(|r| {
+                ctx.arm_rows
+                    .rows_or(pub_routine_id.as_str(), r)
+                    .into_iter()
+                    .rev()
+                    .find(|q| {
+                        q.declares_event()
+                            && q.attributes_parsed
+                                .iter()
+                                .any(|a| a.name.fold_identifier() == "integrationevent")
+                    })
+            })
             .or_else(|| ctx.routine_by_id.get(pub_routine_id.as_str()).copied())
         else {
             continue;

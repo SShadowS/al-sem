@@ -26,6 +26,16 @@ use al_sem::engine::gate::run::{AnalyzeArgs, OutputFormat, run_analyze_with_exit
 /// The analyze findings, default (cross-app) mode, sorted by `rows`' key.
 fn findings(scope: Scope, detector: Option<&str>, with_evidence: bool) -> Vec<serde_json::Value> {
     let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/r0-corpus/ws-event-dual-role");
+    findings_in(&ws, scope, detector, with_evidence)
+}
+
+/// [`findings`] on workspace `ws`.
+fn findings_in(
+    ws: &Path,
+    scope: Scope,
+    detector: Option<&str>,
+    with_evidence: bool,
+) -> Vec<serde_json::Value> {
     let args = AnalyzeArgs {
         workspace: ws.to_string_lossy().to_string(),
         min_severity: None,
@@ -92,7 +102,6 @@ fn dual_role_event_findings() {
             "d54 | Dual ArmsEventFirst | ArmTry",
             "d54 | Dual ArmsEventFirst | ArmTry",
             "d54 | Dual ArmsEventLast | ArmTry",
-            "d54 | Dual CondAttr | CondTry",
             "d54 | Dual CondAttr | CondTry",
             "d54 | Dual Loop | TryIt",
             "d55 | Dual ArmsEventFirst | ArmLoop",
@@ -198,25 +207,186 @@ fn d12_cites_the_event_arm() {
     );
 }
 
-/// d54 reaches an event whose attribute is under `#if` and walks on through it: in the other build it
-/// is a plain procedure that calls `OnCondInner`. As a hop it is not labelled an event publisher.
+/// d54 reaches an event whose attribute is under `#if` and stops there, as master does: walking on
+/// through it (in the other build a plain procedure calling `OnCondInner`) joined hops from builds
+/// that exclude each other (sol r4 #2; the `#if`-aware walk is ENG-525). Break: walk on through every
+/// reached event in `d54.rs` and `CondPub @235 -> OnCondInner @243` comes back.
 #[test]
-fn d54_walks_through_a_conditional_event() {
+fn d54_stops_at_a_conditional_event() {
     assert_eq!(
         evidence(
             "d54-publish-in-tryfunction-cone",
             "Dual CondAttr",
             "CondTry"
         ),
-        [
-            vec![
-                "[TryFunction] CondTry @227",
-                "CondPub @235",
-                "event publisher OnCondInner @243"
-            ],
-            vec!["[TryFunction] CondTry @227", "event publisher CondPub @235"],
-        ]
+        [vec![
+            "[TryFunction] CondTry @227",
+            "event publisher CondPub @235"
+        ]]
     );
+}
+
+/// Sol r4 #5: an event whose `#if` arms are an IntegrationEvent (line 5) and a BusinessEvent (line 10)
+/// is a dead integration event; d12 cites the IntegrationEvent arm, not the last event arm.
+/// Break: cite `ctx.event_row` in `d12.rs` and the anchor moves to line 10.
+#[test]
+fn d12_cites_the_integration_arm() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"id": "49449449-4494-4494-4494-494494494496", "name": "WSMixedArms", "publisher": "Test",
+            "version": "1.0.0.0", "platform": "26.0.0.0", "runtime": "13.0", "dependencies": []}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("Mix.al"),
+        r#"codeunit 50100 "Mix Pub"
+{
+#if ENG494MIX
+    [IntegrationEvent(false, false)]
+    procedure OnMix()
+    begin
+    end;
+#else
+    [BusinessEvent(false)]
+    procedure OnMix()
+    begin
+    end;
+#endif
+
+    procedure Fire()
+    begin
+        OnMix();
+    end;
+}
+"#,
+    )
+    .unwrap();
+    let lines: Vec<u64> = findings_in(
+        dir.path(),
+        Scope::Primary,
+        Some("d12-dead-integration-event"),
+        false,
+    )
+    .iter()
+    .map(|f| f["primaryLocation"]["line"].as_u64().unwrap())
+    .collect();
+    assert_eq!(lines, [5]);
+}
+
+/// Sol r3 #3 / r4 #1: a relay reached by a subscription that may be skipped (an unbound manual
+/// subscriber) may never run, so d2 does not follow it to its subscribers: `LoopManual` is silent,
+/// as on master. `LoopAuto`, the same shape with an automatic relay, is reported (control).
+/// Break: drop `skippable` from d2's relay loop and `LoopManual` is reported.
+#[test]
+fn d2_does_not_follow_a_skippable_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"id": "49449449-4494-4494-4494-494494494495", "name": "WSRelaySkip", "publisher": "Test",
+            "version": "1.0.0.0", "platform": "26.0.0.0", "runtime": "13.0", "dependencies": []}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("Relay.al"),
+        r#"table 50090 "Skip Log"
+{
+    fields { field(1; "No."; Integer) { } }
+    keys { key(PK; "No.") { } }
+}
+
+codeunit 50091 "Skip Pub"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnAuto()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnManual()
+    begin
+    end;
+}
+
+codeunit 50092 "Skip Loops"
+{
+    procedure LoopAuto()
+    var
+        Pub: Codeunit "Skip Pub";
+        i: Integer;
+    begin
+        for i := 1 to 3 do
+            Pub.OnAuto();
+    end;
+
+    procedure LoopManual()
+    var
+        Pub: Codeunit "Skip Pub";
+        i: Integer;
+    begin
+        for i := 1 to 3 do
+            Pub.OnManual();
+    end;
+}
+
+codeunit 50093 "Skip RelayAuto"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Skip Pub", 'OnAuto', '', false, false)]
+    [IntegrationEvent(false, false)]
+    local procedure RelayAuto()
+    begin
+    end;
+}
+
+codeunit 50094 "Skip RelayManual"
+{
+    EventSubscriberInstance = Manual;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Skip Pub", 'OnManual', '', false, false)]
+    [IntegrationEvent(false, false)]
+    local procedure RelayManual()
+    begin
+    end;
+}
+
+codeunit 50095 "Skip Writers"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Skip RelayAuto", 'RelayAuto', '', false, false)]
+    local procedure WriteAuto()
+    var
+        Log: Record "Skip Log";
+    begin
+        Log."No." := 1;
+        Log.Insert();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Skip RelayManual", 'RelayManual', '', false, false)]
+    local procedure WriteManual()
+    var
+        Log: Record "Skip Log";
+    begin
+        Log."No." := 2;
+        Log.Insert();
+    end;
+}
+"#,
+    )
+    .unwrap();
+    let loops: Vec<String> = findings_in(
+        dir.path(),
+        Scope::All,
+        Some("d2-event-fanout-in-loop"),
+        false,
+    )
+    .iter()
+    .map(|f| {
+        f["primaryLocation"]["routineName"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    })
+    .collect();
+    assert_eq!(loops, ["LoopAuto"]);
 }
 
 /// d2's evidence names the relay between the raised event and the writing subscriber.

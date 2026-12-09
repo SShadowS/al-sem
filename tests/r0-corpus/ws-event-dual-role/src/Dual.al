@@ -220,7 +220,7 @@ codeunit 50013 "Dual ArmsEventLast"
 }
 
 // One declaration whose event attribute is conditional: under ENG494EV CondPub is an event (empty body);
-// otherwise it is a plain procedure that calls OnCondInner. d54 reports both events.
+// otherwise it is a plain procedure that calls OnCondInner. d54 stops at CondPub (master's rule).
 codeunit 50014 "Dual CondAttr"
 {
     [TryFunction]

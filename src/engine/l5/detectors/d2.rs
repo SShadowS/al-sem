@@ -380,14 +380,22 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             // tests/bc-probes/eng494-subscriber-event), so its own subscribers run on every
             // iteration too: add their dispatch edges, once per relay (a cycle stops there).
             // `relay_from`: each relay's own raiser, so the evidence can show the hops to a subscriber.
+            // A relay reached by a subscription that may be skipped (`dispatch.conditional`: an
+            // unbound manual subscription) is not followed: it may never run, so "every iteration"
+            // would be false (sol r3 #3 / r4 #1). That keeps master's behaviour for the shape;
+            // ENG-503 has the general case (d2 ignores `conditional` for direct subscribers too).
             let mut relays: HashSet<&str> = HashSet::from([edge.to.as_str()]);
             let mut relay_from: HashMap<&str, &str> = HashMap::new();
             let mut i = 0;
             while i < sub_edges.len() {
                 let sub = sub_edges[i].to.as_str();
                 let from = sub_edges[i].from.as_str();
+                let skippable = sub_edges[i]
+                    .dispatch
+                    .as_ref()
+                    .is_some_and(|d| d.conditional);
                 i += 1;
-                if !publisher_routine_ids.contains(sub) || !relays.insert(sub) {
+                if skippable || !publisher_routine_ids.contains(sub) || !relays.insert(sub) {
                     continue;
                 }
                 relay_from.insert(sub, from);

@@ -182,10 +182,9 @@ pub fn detect_d7(
         let path: Vec<EvidenceStep> = sorted_scc
             .iter()
             .map(|id| {
-                // ENG-494: an event's own `#if` arm, not the id's last row.
-                let routine = ctx
-                    .event_row(id.as_str())
-                    .or_else(|| ctx.routine_by_id.get(id.as_str()).copied());
+                // The id's last row, as on master. Preferring an event's own `#if` arm could cite an
+                // arm that is not in the cycle (sol r4 #3; the arm-aware citation is ENG-525).
+                let routine = ctx.routine_by_id.get(id.as_str()).copied();
                 let (anchor, note) = match routine {
                     Some(r) => (
                         routine_anchor(&r.source_anchor, r),
@@ -207,10 +206,7 @@ pub fn detect_d7(
         let Some(first_id) = sorted_scc.first() else {
             continue;
         };
-        let Some(anchor_routine) = ctx
-            .event_row(first_id.as_str())
-            .or_else(|| ctx.routine_by_id.get(first_id.as_str()).copied())
-        else {
+        let Some(anchor_routine) = ctx.routine_by_id.get(first_id.as_str()).copied() else {
             continue;
         };
 

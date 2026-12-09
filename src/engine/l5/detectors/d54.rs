@@ -77,13 +77,18 @@ pub fn detect_d54(
                 let Some(target) = ctx.routine_by_id.get(e.to.as_str()) else {
                     continue;
                 };
-                // ENG-494: an event is reached; its id is traversed too, since an `#if` arm or a
-                // conditional event attribute can make it a plain procedure in another build. An event's
-                // body is empty (AL0286), so only that build's calls are followed (subscriber edges never).
+                // ENG-494: an event is reached when any row of the id declares one (a dual-role
+                // subscriber, an `#if` arm). The walk goes on through the id only as master's did:
+                // when its row is not an event publisher. Walking through an event that is a plain
+                // procedure in another build joined hops from builds that exclude each other (sol r4
+                // #2: a call guarded by `#if X` into a routine whose own call is under `#if not X`);
+                // the `#if`-aware walk is ENG-525.
                 if let Some(event) = ctx.event_row(&target.id) {
                     reached.push(event);
                 }
-                queue.push_back(e.to.as_str());
+                if target.kind != "event-publisher" {
+                    queue.push_back(e.to.as_str());
+                }
             }
         }
 

@@ -591,18 +591,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   moves. The event inventory (`program::model::events`: `events fanout`/`chains` and every reader of the event
   graph, such as d7, d12, d43, d44, d45) and d2, d54 and d55 read it. d54 and d55 ask it of every `#if` arm of the
   callee (`DetectorContext::id_declares_event`): two arms that subscribe alike share one routine id even when only
-  one is also an event. d54 reports the event arm (its evidence cites that declaration) and walks on through every
-  reached routine, events included: an `#if` arm or an event attribute under `#if` can make it a plain procedure in
-  another build, whose body runs (an event's own body is empty, AL0286). Each step of its evidence cites the arm
-  that makes the next call. d12, d45 and d7 cite an event's own arm too (`DetectorContext::event_row`), not the id's
-  last row (d12 is pinned on the fixture; d45 and d7 share the lookup, with no fixture shape that tells the arms
-  apart there).
+  one is also an event. d54 reports the event arm (its evidence cites that declaration) and walks on through a
+  routine whose `#if` arm is a plain procedure (its body runs), but stops at an event, as master does: walking on
+  through an event whose attribute is under `#if` joined hops from builds that exclude each other (sol r4 #2; the
+  `#if`-aware walk is ENG-525). Each step of its evidence cites the arm that makes the next call. d45 cites an
+  event's own arm too (`DetectorContext::event_row`), not the id's last row; d12 cites the arm that declares the
+  INTEGRATION event (not a BusinessEvent arm of the same id, sol r4 #5). d7 keeps master's last row: an event's
+  own arm could be one that is not in the cycle (sol r4 #3; ENG-525).
 - **A relay is followed**: such a procedure raises its event each time it runs as a subscriber, so its own
   subscribers run too. d45's chain walk (`event_flow::collect_relay_subscribers`) now takes that hop, one depth
   further each time (dispatch edges, table-event ones included, are not calls), as `events chains` already did; d2
   counts the relay's subscribers among the raised event's (a loop raising `OnA`, whose subscriber `OnL` is an event
-  with a writing subscriber, is a d2 finding), and its evidence names each relay on the way. d2 does not yet lower a
-  finding whose subscription may be skipped (a manual binding), for a direct subscriber or a relay alike: ENG-503.
+  with a writing subscriber, is a d2 finding), and its evidence names each relay on the way. d2 does not follow a
+  relay reached by a subscription that may be skipped (an unbound manual subscriber), as on master (sol r4 #1); a
+  direct subscriber of that kind still counts, and lowering such findings in general is ENG-503. The relay adds no
+  d45 table master did not report (the relay's own cone already writes it), so it cannot push a finding out of the
+  16-per-publisher cap; a relay filling the walk's 256-node cap first is ENG-526.
 - Kept on `kind`, on purpose: d19 (such a routine is skipped either way: its signature is fixed by the event it
   subscribes to, and an event has no body); d59 (that signature is not its own to make non-var, and the event it
   subscribes to carries the finding when it is a workspace event; a relayed DEPENDENCY event's guard is reported by
@@ -641,9 +645,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     d2 on `LoopA`), and `d45_counts_the_writer_behind_a_relay` pins `OnA`'s two writers (break: no own-event hop
     in the d45 walk counts 1); `d54_walks_through_a_plain_arm_and_cites_the_event_arm` (breaks: no walk through a
     plain arm loses `OnArmInner`; the last row as the publisher cites the plain arm's line; the last row as a hop
-    cites the empty arm, line 180, not the calling one, 173), `d54_walks_through_a_conditional_event` (break: no walk
-    through a routine whose row is an event loses `OnCondInner`), `d2_evidence_names_the_relay` (break: no relay
-    steps drops `OnL`) and `d12_cites_the_event_arm` (break: the id's last row cites `OnArm @180`, not 167);
+    cites the empty arm, line 180, not the calling one, 173), `d54_stops_at_a_conditional_event` (break: walk on
+    through every reached event and `CondPub @235 -> OnCondInner @243` comes back), `d2_evidence_names_the_relay`
+    (break: no relay steps drops `OnL`), `d2_does_not_follow_a_skippable_relay` (break: follow it and `LoopManual`
+    is reported), `d12_cites_the_event_arm` (break: the id's last row cites `OnArm @180`, not 167) and
+    `d12_cites_the_integration_arm` (break: the last event arm cites the BusinessEvent arm, line 10, not 5);
   - `event_flow::tests::collect_relay_subscribers_consecutive_relays_keep_their_depth` (break: a relay's dispatch
     edges read as calls put the writer at depth 2, not 3) and `..._does_not_follow_table_event_edges` (break: a
     table-event edge read as a call places `W` at depth 2);
