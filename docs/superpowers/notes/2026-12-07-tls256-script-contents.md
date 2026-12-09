@@ -807,6 +807,31 @@ assignment starts its own segment). Fixed once, in `collect_vars`: skip `RESERVE
 `function NAME`) first. Checked the other readers of the same shape: `note_folder` (`cd`)
 goes through `program_word`; the TLS-274 PWD clause looks at every word and still runs
 on the whole segment (before the skip, so `function PWD {` keeps its old reading).
+Correction (r1, Fable C1): `program_word` and `guarded_segment` did NOT skip `function
+NAME`: `function f { bash cdo.sh; }` read `function` as the program and ran nothing, in
+every state, on master too. Both now skip `function NAME` when a `{` follows.
+
+r1, B2 (the orchestrator's ruling): reading an assignment inside a block made master's
+"a value the line gives is trusted" rule trust values that may never be given (`if
+false; then D=x; fi; bash $D/risky.sh` read only x). Master had the same fault at
+`false && D=x`. `may_not_run` (a walk over the segments, keeping the open blocks)
+marks an assignment that may not run: after `&&`/`||`, in a pipeline, a subshell or
+`&`, inside `if`/`while`/`until`/`case`, a function body, a `for`/`select` body (not
+its own `for D in a b`), and a `{ }` group (it always runs, but master never read its
+assignments, so counting it keeps every such line refused as on master). A variable
+whose every assignment may not run (`Scope.sure`/`Scope.cond`, `maybe_unset`) is read
+through its values and as unset: `path_values` adds the empty value and the reason
+"which nothing the guard reads sets for certain", a line unknown (a timing refuses it;
+an untimed hold refuses what the values or `cd` to `$HOME` would reach, as before), and
+`run_file`'s "the readings judge it" shortcut is off for it.
+
+r1, B1: `${N:-w}` with a value of N holding a `$` gave no path at all, only a line
+unknown, so an untimed hold let `bash ${D:-fx}/cdo.sh` through (master too, for `D=$X;
+...`). The `w` alternative is now read, with the same reason.
+
+r1, P11: the refused hazard said and logged is the first known one (cdo, build) before
+an unknown, so the log of `PATH+=:d/bin; tool` says `hazard=cdo` only through item 11's
+value (a row reads the log, as TLS-268's `cargo {te,tes}st` row does).
 
 The rest, each only adding a hazard, a value or `cd_bad`:
 - S1. `sudo_options`/`sudo_readings`: sudo's `-h`/`--host` take the next word when it is

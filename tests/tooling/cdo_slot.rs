@@ -2617,10 +2617,10 @@ fn cdo_slot_guard_reads_scripts() {
             "PATH=@T@/fx/pbin:$PATH BASH_ENV=./build-env drv; cd @T@/fx/safe && true",
             Build,
         ),
-        // An assignment that may not run: D unset in the hook's environment is
-        // also empty, and `/risky.sh` is missing, so it runs nothing (r3, rule 2):
-        // only safe/risky.sh is read.
-        ("false && D=@T@/fx/safe; bash $D/risky.sh", Nothing),
+        // An assignment that may not run leaves D as it was: unset here, which the
+        // shell's profile may set, so a timing refuses it (TLS-276 r1, B2; it was
+        // Nothing, read through safe/ only).
+        ("false && D=@T@/fx/safe; bash $D/risky.sh", Build),
         // A command substitution is read from every folder (Fable r2, r3).
         ("cd @T@/fx/d2 && echo \"$(bash run.sh)\"", Build),
         ("cd @T@/fx/d2 && out=`bash run.sh`", Build),
@@ -3080,6 +3080,46 @@ fn cdo_slot_guard_reads_scripts() {
             "f() { builtin typeset PWD; bash $PWD/c274.sh; }; f",
             Unknown,
         ),
+        // r1, B1: a value of D the guard cannot read: `${D:-w}` is still read
+        // through `w` (D empty runs fx/cdo.sh), whichever form gave D its value.
+        (
+            "if [ -n \"$1\" ]; then D=$1; fi; bash ${D:-@T@/fx}/cdo.sh",
+            Cdo,
+        ),
+        ("{ D=$X; }; bash ${D:-@T@/fx}/cdo.sh", Cdo),
+        ("f() { D=$1; }; f; bash ${D:-@T@/fx}/cdo.sh", Cdo),
+        (
+            "if [ -n \"$X\" ]; then D+=/dc; fi; bash ${D:-@T@/fx}/cdo.sh",
+            Cdo,
+        ),
+        ("D=$X; bash ${D:-@T@/fx}/cdo.sh", Cdo),
+        // r1, B2: an assignment that may not run (in an `if`/`while`/`for` body, a
+        // function, after `&&`) leaves D as it was, unset included: both are read,
+        // and an unset D is unknown under a timing. One that always runs is enough.
+        ("if false; then D=@T@/fx/safe; fi; bash $D/risky.sh", Build),
+        (
+            "if false; then D=@T@/fx/n1; fi; cd $D && bash build.sh",
+            Unknown,
+        ),
+        // (split: slot_tests_own_their_spawns_and_bound_their_polls reads the source)
+        (
+            concat!("whi", "le false; do D=@T@/fx/safe; done; bash $D/risky.sh"),
+            Build,
+        ),
+        ("f() { D=@T@/fx/safe; }; f; bash $D/risky.sh", Build),
+        (
+            "D=@T@/fx/safe; if false; then D=@T@/fx; fi; bash $D/risky.sh",
+            Build,
+        ),
+        (
+            "if true; then D=@T@/fx/safe; else D=@T@/fx; fi; bash $D/risky.sh",
+            Build,
+        ),
+        ("D=@T@/fx/safe; bash $D/risky.sh", Nothing),
+        ("for D in @T@/fx/safe; do bash $D/risky.sh; done", Nothing),
+        // r1, C1: the first command of a `function NAME {` body.
+        ("function f { bash cdo.sh; }; f", Cdo),
+        ("function f { cargo build; }; f", Build),
     ];
     let cmds: Vec<&str> = rows.iter().map(|r| r.0).collect();
     let check = |state: &str, who: &str, refused: &dyn Fn(Does) -> bool| {
@@ -3100,6 +3140,20 @@ fn cdo_slot_guard_reads_scripts() {
     check("another's untimed hold", "B", &|d| {
         matches!(d, Cdo | Unknown)
     });
+    // TLS-276 item 11 (r1): `PATH+=` is read through its values, so the refusal is
+    // the CDO run, not only the unknown that the `+=` makes (the rows cannot tell
+    // the two apart). The log line read is this call's own.
+    let log_path = s.dir().join("guard-refusals.log");
+    let before = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let line = format!("P={}/dc; PATH+=:$P/bin; tool", t.display());
+    let (code, text) = guard_many_at(&s, "B", &[line.as_str()], &t).remove(0);
+    assert_eq!(code, Some(2), "{text}");
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    let new = log
+        .strip_prefix(before.as_str())
+        .expect("the log only grows");
+    assert_eq!(new.lines().count(), 1, "{new}");
+    assert!(new.contains(" hazard=cdo "), "{new}");
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
     let mut timing = sleeper();
     let tpid = timing.id().to_string();

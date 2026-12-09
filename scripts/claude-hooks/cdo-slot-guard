@@ -307,6 +307,8 @@ class Scope:
         self.cd_bad = None
         self.known = {}  # name -> the values the text gives it
         self.unknown_vars = set()  # names a form sets to a value the guard cannot read
+        # ⟨TLS-276 r1, B2⟩ names an assignment sets for certain / only where it may not run
+        self.sure, self.cond = set(), set()
         self.writes = []  # (target word, text written or None: text the guard cannot read)
         self.write_set = set()  # the same, for add_write
         self.sourced = set()  # the files read into this text (read_sourced)
@@ -1755,6 +1757,10 @@ def guarded_segment(words, line, stdin=(), sudo=True):
         if w == "repeat":  # ⟨TLS-251⟩ zsh `repeat 3 cargo test`
             i += 2
             continue
+        if w == "function" and words[i + 2 : i + 3] == ["{"]:
+            # ⟨TLS-276 r1, Fable C1⟩ `function f { cmd; }`: the body's first command.
+            i += 2
+            continue
         if ASSIGNMENT.match(w) or w in KEYWORDS or w in ("cd", "pushd", "popd"):
             if w in ("cd", "pushd", "popd"):
                 return []  # it runs nothing; guarded_line follows where it moves
@@ -2398,6 +2404,13 @@ def pwd_set(sc):
     return any("PWD" in s.known or s.unknown("PWD") for s in sc.chain())
 
 
+def maybe_unset(sc, n):
+    """⟨TLS-276 r1, B2⟩ Whether every assignment of `n` in the chain may not run
+    (may_not_run) and the environment does not set it: it may still be unset."""
+    return n not in os.environ and any(n in s.cond for s in sc.chain()) and not any(
+        n in s.sure for s in sc.chain())
+
+
 def needs_folders(what):
     """⟨TLS-276 items 3, 4⟩ A read that depends on the text's folders, asked once the
     text is walked (a pending read, as a script's): a file unknown when they are not
@@ -2445,17 +2458,23 @@ def path_values(p, sc, left=None, depth=0):
     `$PWD` (and `$(pwd)`) is each folder of the text; `$OLDPWD` is unknown.
     ⟨TLS-262⟩ `${N:-w}` and `${N-w}` (w literal) may be N's values or w, and stay
     unknown (only a write gains the values). Not read at all when w has
-    a `~` (bash expands it) or a glob, nor when a value of N holds a `$` or a
-    backtick (`S='$PATH'` keeps it literal; the guard's values lose the quotes)."""
+    a `~` (bash expands it) or a glob. When a value of N holds a `$` or a
+    backtick (`S='$PATH'` keeps it literal; the guard's values lose the quotes), only
+    `w` is read (TLS-276 r1, B1)."""
     p = re.sub(r"\$\(pwd\)|`pwd`", "$PWD", p)
     # ⟨TLS-274 r1, N2⟩ It reads the shell's folder: itself or through a value (reads_pwd).
     sc._pwd_read |= bool(PWD_REF.search(p))
     m = DEFAULT_REF.search(p)
     if m:
         n, w = m.group(1), m.group(2)
-        if re.search(r"[~*?\[]", w) or any(
-                re.search(r"[$`]", v) for v in sc.known.get(n, []) + (sc.inherited(n)[0] or [])):
+        if re.search(r"[~*?\[]", w):
             return [], "a `${N:-w}` the guard does not read (a `~`, a glob, or a value with `$`)"
+        if any(re.search(r"[$`]", v) for v in sc.known.get(n, []) + (sc.inherited(n)[0] or [])):
+            # ⟨TLS-276 r1, Fable B1⟩ N's values are not read, but `w` still is (`if ...; then
+            # D=$1; fi; bash ${D:-fx}/cdo.sh` runs fx/cdo.sh when $1 is empty).
+            q = p[: m.start()] + w + p[m.end() :]
+            got = path_values(q, sc, left, depth)[0] if unreadable(q) else [(q, False)]
+            return got, "a `${N:-w}` the guard does not read (a `~`, a glob, or a value with `$`)"
         out, why = [], None
         for alt in ("${" + n + "}", w):
             q = p[: m.start()] + alt + p[m.end() :]
@@ -2487,6 +2506,11 @@ def path_values(p, sc, left=None, depth=0):
             why = why or f"${n}, which nothing the guard reads sets"
         elif inherited is None:
             vs.append(("", True))  # unset where the text starts: empty there
+        if maybe_unset(sc, n):
+            # ⟨TLS-276 r1, B2⟩ Every assignment of it may not run: as unset, and its values.
+            why = why or f"${n}, which nothing the guard reads sets for certain"
+            if inherited is not None:
+                vs.append(("", True))
         nested = []
         for v, skip in vs:
             if not unreadable(v):
@@ -2903,6 +2927,9 @@ def program_word(words):
                 i += 2 if words[i] in ("-a", "-la", "-ca", "-cla", "-lca") else 1
             i += words[i : i + 1] == ["--"]
             continue
+        if w == "function" and words[i + 2 : i + 3] == ["{"]:  # ⟨TLS-276 r1, C1⟩
+            i += 2
+            continue
         if ASSIGNMENT.match(w) or w in KEYWORDS:
             i += 1
             continue
@@ -3094,8 +3121,10 @@ def guarded_line(text, outer="", dialect=None):
     # it stands: `D=v` (`export`, `declare`, `local`, `readonly` too), `for D in a b`,
     # `${D:=v}`, `local D`/`unset D` (empty); `read D`, `printf -v D`, `mapfile D`
     # and `getopts` give a value the guard cannot read.
+    blocks, prev = [], None
     for sg in segs:
-        collect_vars(sg.words, known, sc)
+        collect_vars(sg.words, known, sc, may_not_run(sg, blocks, prev))
+        prev = sg.sep
     for m in re.finditer(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=([^}]*)\}", text):
         known.setdefault(m.group(1), []).append(m.group(2))
     for name, values in known.items():
@@ -3211,8 +3240,38 @@ def written_later(tag):
         order[o[2]] < order[tag[2]] for o in mine)
 
 
-def collect_vars(words, known, sc):
-    """The values one command gives variables (rule 2; see guarded_line)."""
+def may_not_run(sg, blocks, prev):
+    """⟨TLS-276 r1, B2⟩ Whether command `sg` may not run, or runs in a subshell, so its
+    assignments may leave a variable as it was (unset included): after `&&`/`||`, in a
+    pipeline or a subshell, left running (`&`), or inside an `if`/`while`/`until`/`for`/
+    `case`/`select` or a function body. `blocks` (the open blocks, in text order) and
+    `prev` (the separator before it) are the caller's walk state. A `{ }` group always
+    runs, but counts too: master never read its assignments, so a variable set only
+    there stays unknown under a timing as on master (TLS-276 r1: 0 lines loosened)."""
+    k, words, n0 = 0, sg.words, len(blocks)
+    while k < len(words):
+        w = words[k]
+        if w in ("if", "while", "until", "case"):
+            blocks.append("cond")
+        elif w in ("for", "select"):
+            blocks.append("loop")  # its own `for D in a b` sets D (a literal list)
+        elif w == "{":  # a group or a function body (`f() {`, `function f {`)
+            blocks.append("group")
+        elif w in ("fi", "done", "esac", "}"):
+            if blocks:
+                blocks.pop()
+        elif w == "function":
+            k += 1  # its name
+        elif w not in RESERVED:
+            break
+        k += 1
+    return (prev in ("&&", "||", "|", "|&") or sg.sep in ("|", "|&", "&") or sg.depth > 0
+            or any(not (b == "loop" and j >= n0) for j, b in enumerate(blocks)))
+
+
+def collect_vars(words, known, sc, cond=False):
+    """The values one command gives variables (rule 2; see guarded_line). `cond`: the
+    command may not run (may_not_run)."""
     # ⟨TLS-276 item 10⟩ The command starts past the reserved words a segment keeps in
     # front (`{ PATH=x; tool; }`, `do D=x`, `then`, `if`, `!`, `time`, a function body
     # `f() { ...`, `function f { ...`), as program_word reads it: read from words[0],
@@ -3234,6 +3293,7 @@ def collect_vars(words, known, sc):
 
     def assign(w):
         name, value = w.split("=", 1)
+        (sc.cond if cond else sc.sure).add(name.rstrip("+"))
         if name.endswith("+"):
             sc.unknown_vars.add(name[:-1])  # `D+=/d1`: appended to values (Fable r4)
             # ⟨TLS-276 item 11⟩ Its values with the text appended, read too (`PATH+=:d/bin`).
@@ -3284,6 +3344,7 @@ def collect_vars(words, known, sc):
     if head in ("for", "select") and len(words) > 1:
         name = words[1]
         if words[2:3] == ["in"]:
+            (sc.cond if cond else sc.sure).add(name)
             for v in words[3:]:
                 if v in ("do", ";"):
                     break
@@ -3401,7 +3462,9 @@ def decide(data, limit, start):
     refused = [h for h in hazards if counts(h, held, own, timed)]
     if not refused:
         return 0
-    h = refused[0]
+    # ⟨TLS-276 r1⟩ A known hazard before an unknown one: the reason said and logged is
+    # what the command does, where the guard knows it.
+    h = next((x for x in refused if x.kind != "unknown"), refused[0])
     log_refusal("timed" if timed else "held", h.kind, h.code, h.in_run)
     if timed:
         print(f"cdo-slot-guard: the CDO slot: {said}. Not run: {message(h)}", file=sys.stderr)

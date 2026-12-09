@@ -66,14 +66,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `python3 < file.py` and a relative `PYTHONPATH` (`PYTHONPATH=. python3 f.py`) find modules in
     the folder, so after an unknown `cd` they are unknown (item 3).
   - Code that loads a file by name (`require`, ruby `load "x"`, perl `do "x"`, `__import__`,
-    `exec(open(...))`, runpy) is unknown after an unknown `cd` (item 4).
+    `exec(open(...))`, runpy) is a file unknown when the folder is unknown (after an unknown
+    `cd`). The loaded file itself is not read: from a known folder it is allowed as before
+    (item 4).
   - `chroot` anywhere in code (`os.chroot`), and a `chdir` named in a string (`getattr(os,
     "fchdir")`), are folder changes the guard cannot read (item 5).
   - `$(pwd -P)`, `$(realpath .)`, `$(readlink -f .)`, `$(dirs)` and `${DIRSTACK[0]}` read the
     shell's folder, like `$PWD`: such a script path is a file unknown now (item 6).
-  - A variable set by a name the guard cannot read (`A=PWD; declare $A=x`, `export $A=x`) makes
-    every variable unknown; a nameref (`declare -n R=PWD`) makes its target unknown (item 7).
-  - `PATH+=:d/bin` gives PATH the appended values too, so the tool it finds is read (item 11).
+  - A declaring word (`declare`, `export`, `local`, `readonly`, `typeset`, `unset`) at the head of a
+    command that names a variable the guard cannot read (`A=PWD; declare $A=x`, `export $A=x`) makes
+    every variable unknown to the readers that ask (script paths, PATH, folders); a nameref
+    (`declare -n R=PWD`) makes its target unknown (item 7).
+  - `PATH+=:d/bin` gives PATH the appended values too, so the tool it finds is read (item 11). A
+    refusal now says and logs the first known hazard (a CDO run, a build) before an unknown one, so
+    the `PATH+=` row's log line says `hazard=cdo` through these values (r1, P11).
   - A script path with a variable in its file name (`bash $D/$S`) is read through the values, beside
     its line unknown. A script path or PATH whose value the line itself sets in a way the guard
     cannot read (`read D`, `printf -v D`, `D+=`, more than three variable levels) is a file unknown,
@@ -82,24 +88,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     words that empty PWD (item 13). Three existing rows move from Build to Unknown (`read D; bash
     $D/run.sh`, `printf -v D %s x; ...`, `D=.../safe; D+=/x; ...`): item 12 refuses them under an
     untimed hold too.
-- Checked against the base (TLS-274's head 5e99976d3) in-process, in four states (another session's
-  timed and untimed hold, the session's own timed and untimed hold). No longer refused: 0 over the
-  5,528 real commands, 0 over every test row (301, from the fixtures' folder and from the repository
-  folder), 0 over Fable's TLS-274 r1 and r2 kits and the TLS-274 implementer kits (1,539 lines), 0
-  over this task's probes (148 lines). Newly refused: 8 real commands (all under an untimed hold: 7
-  run `$p.py` probe files that start processes, 1 reads a `$p/...` path that is missing), 33 test
-  rows from the fixtures' folder (the new ones and the three moved), 77 kit lines and 92 probe lines.
+- Review r1 (Fable):
+  - `function NAME { cmd; }`: the body's first command was never read (`function f { bash cdo.sh;
+    }; f` ran in every state, on master too). `program_word` and `guarded_segment` now skip
+    `function NAME` before a `{` (C1).
+  - `${D:-w}` where a value of D holds a `$` gave no path, only a line unknown, so another session's
+    untimed hold let `D=$X; bash ${D:-fx}/cdo.sh` run fx/cdo.sh (master too), and item 10 and 11
+    made more forms reach it (`if [ -n "$1" ]; then D=$1; fi; ...`, `D+=x; ...`). The `w`
+    alternative is now read, with the same reason (B1).
+  - An assignment that may not run (after `&&`/`||`, in a pipeline, subshell or `&`, inside
+    `if`/`while`/`until`/`case`, a `for` body, a function body, or a `{ }` group) was trusted as the
+    variable's value: `false && D=x; bash $D/risky.sh` read only x, and item 10 extended that to
+    `if false; then D=x; fi; ...`. Now a variable whose every assignment may not run is read through
+    its values and as unset, which a timing refuses (unknown, as with nothing setting it); an
+    assignment that always runs is enough to know it (B2). A tightening of master: the row `false &&
+    D=.../safe; bash $D/risky.sh` moves from Nothing to Build. A `{ }` group always runs, but counts
+    here so that every line master refused stays refused (master never read its assignments).
+  - Also read now (a gain of item 12): `bash ${S:-cdo.sh}` with S set nowhere was a line unknown, so
+    an untimed hold allowed it; it is a CDO run now (C9).
+- Checked against master ee6263943 (its guard is TLS-274's head 5e99976d3, byte for byte)
+  in-process, in four states (another session's timed and untimed hold, the session's own timed and
+  untimed hold). No longer refused: 0 over the 5,528 real commands, 0 over every test row (315, from
+  the fixtures' folder and from the repository folder; the one `concat!` row checked apart), 0 over
+  Fable's TLS-274 r1 and r2 kits and the TLS-274 implementer kits (1,539 lines), 0 over Fable's
+  TLS-276 r1 kit (471 lines), 0 over this task's probes (169 lines). Newly refused: 10 real commands
+  (8 under an untimed hold: 7 run `$p.py` probe files that start processes, 1 reads a `$p/...` path
+  that is missing; 2 under a timing only: `cd X && R=...; python3 $R/x.py`, B2), 38 test rows from
+  the fixtures' folder, 78 TLS-274 kit lines, 197 TLS-276 r1 kit lines and 100 probe lines.
 - Still open: item 8 (a folder change on another command drops "missing": `sudo -D d true; bash
   only.sh`; `$PWD/x.sh` with more than one folder skips a missing script; a word-list `["cd", d]`
   read as a folder change). Fixing the first two would refuse every `cd sub && bash x.sh` under an
   untimed hold, and the third is a relaxation; they need a design (per-command folders). Items 9 and
   14 are relaxations and wait for both reviewers. Also `printf -v "$A"` and `read "$A"` (a name the
-  guard cannot read, outside the declaring words).
+  guard cannot read, outside the declaring words), `A=BASH_ENV; export $A=f` (BASH_ENV is read
+  elsewhere), a command word set by such a name (`declare $A=bash; $W cdo.sh`), and `builtin
+  declare $A=..`/`builtin declare -n` (a declaring word behind `builtin`). Fable's r1 card list
+  (C2-C8) goes to TLS-277.
 - Cost (newly refused, harmless): `sudo -s` alone or with stdin under a timing; `sudo -i` and
   `sudo -R` with a relative script under an untimed hold; a string `chdir` or any `chroot` in code
   with a relative script; `bash $D/$S` where `$S` may be empty and `$D` is a folder (read as a
-  directory). Item 11's values only name the run: with them removed, the `PATH+=` row is still
-  refused through item 12's file unknown (PATH stays a variable the line sets unreadably).
+  directory). B2 refuses, under a timing, a variable set only conditionally or in a group and then
+  used in a script path or `cd` (`cd x && D=y; bash $D/s.sh`, `{ D=y; }; bash $D/s.sh`).
 
 ### Fixed (TLS-274: the CDO slot guard asks whether the line's folders are known for every read that depends on them)
 
