@@ -15,6 +15,12 @@
 //! - `resolve_file_obligations` not handing over the base's list: the same six rows fail;
 //! - `RoutineVariables::find` reading the inherited vars first: the shadow test fails
 //!   (`TArgShadow` reaches `P493 Arg Lo`, not `P493 Arg Hi`).
+//!
+//! Round 2 (2026-12-09), same command:
+//! - `project_ir` keeping the base var a named return shadows (`if false && …` on the filter):
+//!   the named-return test fails (`RetF` drops `P493 Arg Lo`: the label took the base's `Open`);
+//! - `RoutineVariables::find` reading own, then inherited, then globals: the own-global test
+//!   fails (`GlobArg` drops `P493 Arg Lo` and reaches `P493 Arg Hi`).
 
 use std::path::Path;
 use std::process::Command;
@@ -70,6 +76,61 @@ tableextension 52960 "P493 Ext" extends "P493 Base"
     end;
 
     local procedure TOnInt(P: Integer)
+    var
+        A: Record "P493 Arg Lo";
+        B: Record "P493 Arg Hi";
+    begin
+        case P of
+            0:
+                A.Insert();
+            2:
+                B.Insert();
+        end;
+    end;
+}
+table 52956 "P493 Base2"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    protected var
+        Status: Option A,B,Open;
+}
+// Fable r1 P3-1: a named return value of the base var's name shadows it. AL binds
+// `Status::Open` to the return value (0); the model has no named returns yet (ENG-529), so
+// the label stays unresolved, as on master, and never takes the base var's Open (2).
+tableextension 52962 "P493 Ext Ret" extends "P493 Base2"
+{
+    procedure RetF() Status: Option Open,Closed
+    begin
+        RetOnInt(Status::Open);
+    end;
+
+    local procedure RetOnInt(P: Integer)
+    var
+        A: Record "P493 Arg Lo";
+        B: Record "P493 Arg Hi";
+    begin
+        case P of
+            0:
+                A.Insert();
+            2:
+                B.Insert();
+        end;
+    end;
+}
+// P3-4: an extension's own global of the base var's name comes first (alc 18.0.41 accepts the
+// declaration and binds the label to the own global: engine-notes/eng493/alc-p34*). Own Open is 0.
+tableextension 52963 "P493 Ext Glob" extends "P493 Base2"
+{
+    var
+        Status: Option Open,Closed;
+
+    procedure GlobArg()
+    begin
+        GlobOnInt(Status::Open);
+    end;
+
+    local procedure GlobOnInt(P: Integer)
     var
         A: Record "P493 Arg Lo";
         B: Record "P493 Arg Hi";
@@ -227,5 +288,26 @@ fn a_local_of_the_same_name_comes_before_the_inherited_var() {
     expect(&[
         ("TArgShadow", "P493 Arg Lo", "no"),
         ("TArgShadow", "P493 Arg Hi", "yes"),
+    ]);
+}
+
+/// The extension's own global of the base var's name comes before the base var (alc 18.0.41:
+/// the label binds to the own global): its `Open` is 0.
+#[test]
+fn an_own_global_of_the_same_name_comes_before_the_inherited_var() {
+    expect(&[
+        ("GlobArg", "P493 Arg Lo", "yes"),
+        ("GlobArg", "P493 Arg Hi", "no"),
+    ]);
+}
+
+/// A named return value of the base var's name shadows it: the label is never the base var's
+/// `Open` (2). The model has no named returns yet (ENG-529), so both arms stay live, as on
+/// master.
+#[test]
+fn a_named_return_of_the_same_name_hides_the_inherited_var() {
+    expect(&[
+        ("RetF", "P493 Arg Lo", "yes"),
+        ("RetF", "P493 Arg Hi", "yes"),
     ]);
 }

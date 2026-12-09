@@ -423,8 +423,9 @@ fn typed_label(type_text: &str, member: &str) -> Option<Val> {
 ///   converted per domain by [`in_domain`]);
 /// - `Enum::"X"::M` is enum `X`'s value `M`;
 /// - `V::M`, `V` an Option- or Enum-typed parameter, local or global of `r`
-///   (or, in an extension, a `protected var` of its base), is `M`'s ordinal (blank members counted) or the enum value; with no
-///   variable `V`, a field `V` of the implicit `Rec`, as below;
+///   (or, in an extension, a `protected var` of its base), is `M`'s ordinal
+///   (blank members counted) or the enum value; with no variable `V`, a field
+///   `V` of the implicit `Rec`, as below;
 /// - `R.F::M`, `R` a record variable of known table whose field `F` is an
 ///   Enum (or an Option whose members the model knows), likewise.
 ///

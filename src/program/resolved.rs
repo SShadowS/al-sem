@@ -530,6 +530,12 @@ impl ResolvedProgram {
                 al_syntax::ir::ExprId,
                 crate::program::resolve::full::PlatformVerdict,
             )>(ids.member.len());
+            r.buf::<(al_syntax::ir::ExprId, bool)>(ids.table_procedure.len());
+            // ENG-493: the extensions' inherited protected vars (names and types are pooled).
+            r.buf::<(usize, crate::program::resolve::full::ProtectedVars)>(
+                ids.inherited_protected.len(),
+            )
+            .bufs(ids.inherited_protected.values());
         }
         r
     }

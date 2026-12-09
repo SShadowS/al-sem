@@ -842,9 +842,11 @@ impl RoutineVariables {
         self
     }
 
-    /// ENG-493: the first variable `is_name` accepts in the routine's scope, in AL's order: a
-    /// parameter or local, then an object global, then a base object's `protected var`
-    /// (receiver Step 2 before Step 2c in the resolver).
+    /// ENG-493: the first variable `is_name` accepts in the routine's scope: a parameter or
+    /// local, then an object global, then a base object's `protected var` (the resolver's
+    /// receiver Step 2 before Step 2c). alc 18.0.41 accepts an extension global named like a
+    /// base protected var and binds the label to the extension's own global (probe:
+    /// engine-notes/eng493/alc-p34*), so the own global comes first.
     pub fn find(&self, is_name: impl Fn(&ModelVariable) -> bool) -> Option<&ModelVariable> {
         self.iter()
             .chain(self.inherited.iter())
@@ -2711,8 +2713,21 @@ fn project_ir(
             } else {
                 Arc::clone(&object_globals)
             };
+            // ENG-493 (Fable r1 P3-1): a named return value shadows a base protected var of its
+            // name. The model's scope has no named returns yet (ENG-529), so that var is left
+            // out: its label stays unresolved, as before ENG-493, never the base var's value.
+            let routine_inherited = match ir_routine.return_name().map(|n| n.fold_identifier()) {
+                Some(ret) if inherited.iter().any(|v| v.name == ret) => Arc::from(
+                    inherited
+                        .iter()
+                        .filter(|v| v.name != ret)
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                ),
+                _ => Arc::clone(&inherited),
+            };
             let variables = RoutineVariables::new(own_variables, routine_globals)
-                .with_inherited(Arc::clone(&inherited));
+                .with_inherited(routine_inherited);
             // The round trip that makes this a representation change and nothing more:
             // the shared form must re-yield the L2 list element-for-element, in order.
             // (`initializer` is excluded only because it is `None` for every global and

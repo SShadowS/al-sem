@@ -678,8 +678,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could take that type's member instead.
 - Now the label binds to the member's ordinal. The base's protected vars come from the resolver's
   own read of them (`ObjectNode::protected_vars`, through `FileBindings::inherited_protected`), so
-  the resolver and the model read one list. The order is AL's: a parameter or local first, then
-  the object's globals, then the base's protected vars.
+  the resolver and the model read one list. The order is the resolver's: a parameter or local
+  first, then the object's globals, then the base's protected vars. The compiler agrees where it
+  was probed: alc 18.0.41 accepts an extension global with the name of a base protected var, and
+  the label then binds to the extension's own global (table and page extension alike).
+- A named return value with the name of a base protected var hides that var. The model does not
+  hold named return values yet (ENG-529), so such a label stays unresolved, as before this change,
+  and never takes the base var's value.
 - Every reader of the label binding gets it: the value frames behind `prove`, `digest` and
   `explain` (`case` arms, `if` tests), the value flow, literal arguments into a callee, and guard
   conditions.
