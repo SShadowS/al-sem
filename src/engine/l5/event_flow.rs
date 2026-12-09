@@ -784,6 +784,9 @@ pub struct RelayWalkOptions {
     pub max_depth: usize,
     /// Max total subscribers discovered. Default 256.
     pub max_nodes: usize,
+    /// ENG-494: take the hop from a subscriber that is itself an event to its own subscribers.
+    /// `false` walks as master did (d45 uses it to rank what only that hop reaches, sol r4 #4).
+    pub follow_relays: bool,
 }
 
 impl Default for RelayWalkOptions {
@@ -791,6 +794,7 @@ impl Default for RelayWalkOptions {
         RelayWalkOptions {
             max_depth: 4,
             max_nodes: 256,
+            follow_relays: true,
         }
     }
 }
@@ -854,7 +858,10 @@ pub fn collect_relay_subscribers(
                 }
                 // ENG-494: a subscriber that is itself an event raises it each time it runs (BC 28,
                 // tests/bc-probes/eng494-subscriber-event), so its own subscribers are the next hop.
-                if ix.events_by_publisher.contains_key(sub) && !visited_pubs.contains(sub) {
+                if opts.follow_relays
+                    && ix.events_by_publisher.contains_key(sub)
+                    && !visited_pubs.contains(sub)
+                {
                     visited_pubs.insert(sub.clone());
                     queue.push_back((sub.clone(), depth + 1));
                 }
@@ -863,7 +870,9 @@ pub fn collect_relay_subscribers(
                     for edge in call_edges {
                         // ENG-494: dispatch edges are not calls. A relay's own are the hop above, one
                         // depth further; table-event dispatch is outside this walk.
-                        if crate::engine::l4::combined_graph::is_subscriber_edge(&edge.kind) {
+                        if opts.follow_relays
+                            && crate::engine::l4::combined_graph::is_subscriber_edge(&edge.kind)
+                        {
                             continue;
                         }
                         let callee = &edge.to;

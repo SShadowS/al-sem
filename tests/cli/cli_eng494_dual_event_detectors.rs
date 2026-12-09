@@ -226,6 +226,85 @@ fn d54_stops_at_a_conditional_event() {
     );
 }
 
+/// Sol r4 #4 / Fable fix-r4 #1: d45's per-publisher cap (16) ranks a table only an ENG-494 relay
+/// reaches after the rest. `OnE`'s direct subscriber writes 16 tables; its subscriber `RelayE` is
+/// also an event (no body), whose subscriber writes `A Relay`, whose id sorts first. Master saw no
+/// such relay and reported the 16 direct tables; they are kept. Break: rank by id alone in `d45.rs`
+/// and `A Relay` displaces `Z Direct 16`.
+#[test]
+fn d45_cap_keeps_what_master_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"id": "49449449-4494-4494-4494-494494494497", "name": "WSRelayCap", "publisher": "Test",
+            "version": "1.0.0.0", "platform": "26.0.0.0", "runtime": "13.0", "dependencies": []}"#,
+    )
+    .unwrap();
+    let mut al = String::from(
+        "table 50100 \"A Relay\"\n{\n    fields { field(1; K; Integer) { } }\n    keys { key(PK; K) { } }\n}\n",
+    );
+    let mut writes = String::new();
+    let mut vars = String::new();
+    for n in 1..=16 {
+        al += &format!(
+            "table {} \"Z Direct {n:02}\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n",
+            50100 + n
+        );
+        vars += &format!("        T{n}: Record \"Z Direct {n:02}\";\n");
+        writes += &format!("        T{n}.K := 1;\n        T{n}.Insert();\n");
+    }
+    al += r#"codeunit 50120 "Cap Pub"
+{
+    procedure Fire()
+    begin
+        OnE();
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnE()
+    begin
+    end;
+}
+
+codeunit 50121 "Cap Relay"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Cap Pub", 'OnE', '', false, false)]
+    [IntegrationEvent(false, false)]
+    local procedure RelayE()
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Cap Relay", 'RelayE', '', false, false)]
+    local procedure WriteRelay()
+    var
+        A: Record "A Relay";
+    begin
+        A.K := 1;
+        A.Insert();
+    end;
+}
+"#;
+    al += &format!(
+        "codeunit 50122 \"Cap Direct\"\n{{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"Cap Pub\", 'OnE', '', false, false)]\n    local procedure WriteDirect()\n    var\n{vars}    begin\n{writes}    end;\n}}\n"
+    );
+    std::fs::write(dir.path().join("Cap.al"), al).unwrap();
+    let tables: Vec<String> = findings_in(
+        dir.path(),
+        Scope::All,
+        Some("d45-event-transitive-table-exposure"),
+        false,
+    )
+    .iter()
+    .filter(|f| f["primaryLocation"]["routineName"] == "OnE")
+    .map(|f| f["affectedTables"][0].as_str().unwrap_or("?").to_string())
+    .collect();
+    assert_eq!(tables.len(), 16, "{tables:?}");
+    assert!(
+        !tables.iter().any(|t| t.ends_with("/table/50100")),
+        "OnE keeps the 16 tables master reported: {tables:?}"
+    );
+}
+
 /// Sol r4 #5: an event whose `#if` arms are an IntegrationEvent (line 5) and a BusinessEvent (line 10)
 /// is a dead integration event; d12 cites the IntegrationEvent arm, not the last event arm.
 /// Break: cite `ctx.event_row` in `d12.rs` and the anchor moves to line 10.
@@ -277,7 +356,10 @@ fn d12_cites_the_integration_arm() {
 /// Sol r3 #3 / r4 #1: a relay reached by a subscription that may be skipped (an unbound manual
 /// subscriber) may never run, so d2 does not follow it to its subscribers: `LoopManual` is silent,
 /// as on master. `LoopAuto`, the same shape with an automatic relay, is reported (control).
-/// Break: drop `skippable` from d2's relay loop and `LoopManual` is reported.
+/// Fable fix-r4 #2: `LoopLeaf`'s relay is automatic, but the relay's only writing subscriber is an
+/// unbound manual one: not counted, so `LoopLeaf` is silent, as on master.
+/// Breaks: drop `skippable` from d2's relay loop and `LoopManual` is reported; drop the
+/// `conditional` filter on the relay's own dispatch edges and `LoopLeaf` is reported.
 #[test]
 fn d2_does_not_follow_a_skippable_relay() {
     let dir = tempfile::tempdir().unwrap();
@@ -306,6 +388,11 @@ codeunit 50091 "Skip Pub"
     procedure OnManual()
     begin
     end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnLeaf()
+    begin
+    end;
 }
 
 codeunit 50092 "Skip Loops"
@@ -326,6 +413,38 @@ codeunit 50092 "Skip Loops"
     begin
         for i := 1 to 3 do
             Pub.OnManual();
+    end;
+
+    procedure LoopLeaf()
+    var
+        Pub: Codeunit "Skip Pub";
+        i: Integer;
+    begin
+        for i := 1 to 3 do
+            Pub.OnLeaf();
+    end;
+}
+
+codeunit 50096 "Skip RelayLeaf"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Skip Pub", 'OnLeaf', '', false, false)]
+    [IntegrationEvent(false, false)]
+    local procedure RelayLeaf()
+    begin
+    end;
+}
+
+codeunit 50097 "Skip ManualLeaf"
+{
+    EventSubscriberInstance = Manual;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Skip RelayLeaf", 'RelayLeaf', '', false, false)]
+    local procedure WriteLeaf()
+    var
+        Log: Record "Skip Log";
+    begin
+        Log."No." := 3;
+        Log.Insert();
     end;
 }
 

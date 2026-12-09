@@ -15,7 +15,7 @@
 //! (`D45_MAX_PER_PUBLISHER = 16`) via `group_and_cap`, then sorted by
 //! `compareStrings(id)`. Fingerprint computed PER-FINDING (BEFORE the cap).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::engine::l5::capability_query::reachable_coverage;
 use crate::engine::l5::detector_context::DetectorContext;
@@ -26,7 +26,7 @@ use crate::engine::l5::finding::{
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::model::workspace::Model;
 
-use super::{anchor_of, group_and_cap};
+use super::anchor_of;
 
 pub(crate) const DETECTOR: &str = "d45-event-transitive-table-exposure";
 const D45_MAX_DEPTH: usize = 4;
@@ -41,6 +41,9 @@ pub fn detect_d45(
     let ix = &ctx.event_flow_indexes;
 
     let mut findings: Vec<Finding> = Vec::new();
+    // Sol r4 #4: findings whose table only ENG-494's relays reach. The per-publisher cap ranks
+    // them after the rest, so they never push out a finding master reported.
+    let mut relay_only: HashSet<String> = HashSet::new();
     let mut candidates = 0usize;
     // Relay walks that may have stopped at `D45_MAX_NODES` (TLS-106: an
     // internal incompleteness signal; a walk that fills the cap exactly counts).
@@ -82,11 +85,34 @@ pub fn detect_d45(
             &RelayWalkOptions {
                 max_depth: D45_MAX_DEPTH,
                 max_nodes: D45_MAX_NODES,
+                follow_relays: true,
             },
         );
         if subscribers_by_depth.len() >= D45_MAX_NODES {
             relay_caps += 1;
         }
+        // Sol r4 #4: master's walk (no ENG-494 relay hop). A table only ENG-494 reaches is one no
+        // writer here writes but a routine every row of which is an event: such a routine has no
+        // body (AL0286), so on master, where it was not an event, its cone wrote nothing.
+        let master_walk = collect_relay_subscribers(
+            publisher,
+            ix,
+            &ctx.graph.edges_by_from,
+            &RelayWalkOptions {
+                max_depth: D45_MAX_DEPTH,
+                max_nodes: D45_MAX_NODES,
+                follow_relays: false,
+            },
+        );
+        let writes_on_master = |w: &str| {
+            master_walk.contains_key(w)
+                && ctx.routine_by_id.get(w).is_some_and(|r| {
+                    !ctx.arm_rows
+                        .rows_or(w, r)
+                        .iter()
+                        .all(|q| q.kind == "event-subscriber" && q.declares_event())
+                })
+        };
 
         // A dependency publisher is a root only when a PRIMARY routine is in its
         // subscriber chain (engine-switch S8.4, owner decision 2026-10-06): the
@@ -181,6 +207,9 @@ pub fn detect_d45(
                 continue;
             }
             candidates += 1;
+            let reached_by_relay_only = !writer_set.iter().any(|w| {
+                writes_on_master(w) && (primary_anchor.is_none() || ix.primary_routines.contains(w))
+            });
             let publisher_also_writes = if pub_writes.contains(table) {
                 "yes"
             } else if pub_cov == "complete" {
@@ -264,25 +293,38 @@ pub fn detect_d45(
                 loose_subject: Some(loose_subject.clone()),
             };
             finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
+            if reached_by_relay_only {
+                relay_only.insert(finding.id.clone());
+            }
             findings.push(finding);
         }
     }
 
-    // Apply the per-publisher cap.
-    let (kept, truncated) = group_and_cap(
-        findings,
-        |f| {
-            // ^d45\/([^|]+)
-            let rest = f.root_cause_key.strip_prefix("d45/");
-            match rest {
-                Some(r) => r.split('|').next().unwrap_or(&f.root_cause_key).to_string(),
-                None => f.root_cause_key.clone(),
-            }
-        },
-        D45_MAX_PER_PUBLISHER,
-    );
-
-    let mut kept = kept;
+    // Apply the per-publisher cap: `group_and_cap`'s rule (per `^d45/([^|]+)` key, the first
+    // `D45_MAX_PER_PUBLISHER` by id), except that a relay-only finding ranks last (sol r4 #4).
+    let mut groups: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
+    for f in findings {
+        let key = match f.root_cause_key.strip_prefix("d45/") {
+            Some(r) => r.split('|').next().unwrap_or(&f.root_cause_key).to_string(),
+            None => f.root_cause_key.clone(),
+        };
+        groups.entry(key).or_default().push(f);
+    }
+    let mut kept: Vec<Finding> = Vec::new();
+    let mut truncated = 0usize;
+    for (_, mut bag) in groups {
+        bag.sort_by(|a, b| {
+            relay_only
+                .contains(&a.id)
+                .cmp(&relay_only.contains(&b.id))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        if bag.len() > D45_MAX_PER_PUBLISHER {
+            truncated += bag.len() - D45_MAX_PER_PUBLISHER;
+            bag.truncate(D45_MAX_PER_PUBLISHER);
+        }
+        kept.extend(bag);
+    }
     kept.sort_by(|a, b| a.id.cmp(&b.id));
     let emitted = kept.len();
     let mut stats = DetectorStats::new(DETECTOR, candidates, emitted);

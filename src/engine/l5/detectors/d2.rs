@@ -399,8 +399,13 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                     continue;
                 }
                 relay_from.insert(sub, from);
+                // Nor is a skippable subscription of the relay's own event counted (Fable fix-r4
+                // #2): master never saw it. A direct one of the raised event still is (ENG-503).
                 if let Some(edges) = ctx.graph.edges_by_from.get(sub) {
-                    sub_edges.extend(edges.iter().filter(|e| e.kind == "event-dispatch"));
+                    sub_edges.extend(edges.iter().filter(|e| {
+                        e.kind == "event-dispatch"
+                            && !e.dispatch.as_ref().is_some_and(|d| d.conditional)
+                    }));
                 }
             }
 

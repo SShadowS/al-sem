@@ -713,6 +713,7 @@ fn collect_relay_subscribers_max_depth_truncates() {
     let opts = RelayWalkOptions {
         max_depth: 4,
         max_nodes: 256,
+        follow_relays: true,
     };
     let result = collect_relay_subscribers("P", &ix, &edges, &opts);
 
@@ -827,6 +828,7 @@ fn collect_relay_subscribers_consecutive_relays_keep_their_depth() {
         &RelayWalkOptions {
             max_depth: 2,
             max_nodes: 256,
+            follow_relays: true,
         },
     );
     assert!(

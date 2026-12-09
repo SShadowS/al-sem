@@ -604,9 +604,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts the relay's subscribers among the raised event's (a loop raising `OnA`, whose subscriber `OnL` is an event
   with a writing subscriber, is a d2 finding), and its evidence names each relay on the way. d2 does not follow a
   relay reached by a subscription that may be skipped (an unbound manual subscriber), as on master (sol r4 #1); a
-  direct subscriber of that kind still counts, and lowering such findings in general is ENG-503. The relay adds no
-  d45 table master did not report (the relay's own cone already writes it), so it cannot push a finding out of the
-  16-per-publisher cap; a relay filling the walk's 256-node cap first is ENG-526.
+  direct subscriber of that kind still counts, and lowering such findings in general is ENG-503; nor does it count
+  a skippable subscription of a relay's own event (Fable on the r4 fixes). d45's 16-per-publisher cap ranks a table
+  only a relay reaches after the rest (sol r4 #4): such a relay has no body (AL0286), so on master, where it was not
+  an event, nothing it reached was reported, and its tables must not push out one master did. A relay filling the
+  walk's 256-node cap first is ENG-526.
 - Kept on `kind`, on purpose: d19 (such a routine is skipped either way: its signature is fixed by the event it
   subscribes to, and an event has no body); d59 (that signature is not its own to make non-var, and the event it
   subscribes to carries the finding when it is a workspace event; a relayed DEPENDENCY event's guard is reported by
@@ -647,8 +649,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     plain arm loses `OnArmInner`; the last row as the publisher cites the plain arm's line; the last row as a hop
     cites the empty arm, line 180, not the calling one, 173), `d54_stops_at_a_conditional_event` (break: walk on
     through every reached event and `CondPub @235 -> OnCondInner @243` comes back), `d2_evidence_names_the_relay`
-    (break: no relay steps drops `OnL`), `d2_does_not_follow_a_skippable_relay` (break: follow it and `LoopManual`
-    is reported), `d12_cites_the_event_arm` (break: the id's last row cites `OnArm @180`, not 167) and
+    (break: no relay steps drops `OnL`), `d2_does_not_follow_a_skippable_relay` (breaks: follow it and `LoopManual`
+    is reported; count a relay's skippable subscriber and `LoopLeaf` is), `d45_cap_keeps_what_master_reported`
+    (break: rank by id alone and the relay's table pushes out one of the 16 direct ones), `d12_cites_the_event_arm` (break: the id's last row cites `OnArm @180`, not 167) and
     `d12_cites_the_integration_arm` (break: the last event arm cites the BusinessEvent arm, line 10, not 5);
   - `event_flow::tests::collect_relay_subscribers_consecutive_relays_keep_their_depth` (break: a relay's dispatch
     edges read as calls put the writer at depth 2, not 3) and `..._does_not_follow_table_event_edges` (break: a
