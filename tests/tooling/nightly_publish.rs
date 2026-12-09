@@ -373,6 +373,31 @@ fn the_tag_never_moves_back() {
     }
 }
 
+/// The release must hold exactly the six assets just uploaded before the completion line and
+/// the tag are written: a stray seventh asset stops the publish with the tag unmoved.
+#[test]
+fn the_asset_set_is_verified_before_the_tag() {
+    let s = Stub::new();
+    s.state(Some('a'), Some('a'));
+    s.compare('a', 'b', "ahead");
+    let mut rel = s.release();
+    rel["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "stray", "size": 1, "state": "uploaded"}));
+    std::fs::write(s.gh().join("release.json"), rel.to_string()).unwrap();
+    let (code, err) = s.publish('b', &s.assets('b', None));
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("not the six just uploaded"), "{err}");
+    assert_eq!(s.tag(), sha('a'));
+    let w = s.writes();
+    assert!(
+        !w.iter()
+            .any(|c| c.starts_with("gh release edit") || c.starts_with("gh api -X")),
+        "{w:?}"
+    );
+}
+
 /// Signed or nothing: a Windows asset with no Authenticode certificate table stops the
 /// publish before any gh call.
 #[test]
