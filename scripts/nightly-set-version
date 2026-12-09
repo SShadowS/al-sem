@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: none
+# nightly-set-version: append Cargo build metadata to [package]'s version (TLS-279). Run on
+# the CI runner by build-binaries.yml for a nightly only; never committed.
+#
+#   nightly-set-version META [CARGO_TOML]     (default ./Cargo.toml)
+#
+# `version = "3.1.0"` (or a pre-release, `3.2.0-rc.1`) in the [package] table becomes
+# `version = "3.1.0+META"`. Every other table (dependencies, [workspace.package], ...) is left
+# alone. Refuses: META outside SemVer's build-metadata grammar, a [package] table without
+# exactly one `version` line, a version already carrying metadata, or anything but
+# X.Y.Z[-pre]. A CRLF line ending is kept.
+set -euo pipefail
+
+die() { echo "nightly-set-version: $1" >&2; exit 1; }
+
+meta=${1:?usage: nightly-set-version META [CARGO_TOML]}
+toml=${2:-Cargo.toml}
+[[ "$meta" =~ ^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$ ]] || die "bad build metadata '$meta'"
+[ -r "$toml" ] || die "$toml is missing"
+
+awk -v meta="$meta" '
+    { line = $0; cr = sub(/\r$/, "", line) }
+    line ~ /^[ \t]*\[/ { sec = line; gsub(/[ \t]/, "", sec); sub(/\].*$/, "]", sec) }
+    sec == "[package]" && line ~ /^version[ \t]*=/ {
+        n++
+        if (line !~ /^version[ \t]*=[ \t]*"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?"[ \t]*(#.*)?$/) bad = 1
+        else { match(line, /^version[ \t]*=[ \t]*"[^"]*/); line = substr(line, 1, RLENGTH) "+" meta substr(line, RLENGTH + 1) }
+    }
+    { printf "%s%s\n", line, (cr ? "\r" : "") }
+    END { if (n != 1 || bad) exit 3 }
+' "$toml" > "$toml.nightly" || { rm -f "$toml.nightly"; die "$toml: [package] needs exactly one version = \"X.Y.Z[-pre]\" line"; }
+mv "$toml.nightly" "$toml"
+grep -nF "+$meta\"" "$toml"

@@ -2,11 +2,14 @@
 # Called by release.yml (a `v*` tag: inputs empty, so the tag's own commit and Cargo.toml's
 # version) and nightly.yml (the picked master commit, version `X.Y.Z+nightly.<date>.<sha12>`).
 # These jobs were release.yml's own until TLS-279 and moved here unchanged, except: the
-# commit input, the nightly version steps, and aldump also signed, checked and uploaded.
+# commit input and steps that run only with `nightly: true` (a tag release runs none of
+# them, so it gains no failure condition): the version, signing REQUIRED and verified, aldump
+# signed, held to the glibc floor and uploaded.
 # Outputs: the artifacts `al-call-hierarchy-windows-x64` and `al-call-hierarchy-linux-x64`
-# (al-call-hierarchy, alsem, aldump), which the caller's publish job downloads.
+# (al-call-hierarchy, alsem), plus `aldump-windows-x64` and `aldump-linux-x64` on a nightly;
+# the caller's publish job downloads them.
 # The caller grants `contents: read` and `id-token: write` (a called workflow can only lower
-# them) and passes `secrets: inherit` (the signing secrets).
+# them; only build-windows keeps id-token) and passes `secrets: inherit` (the signing secrets).
 name: Build release binaries
 
 on:
@@ -16,10 +19,18 @@ on:
         description: Commit to build; empty = the caller's own commit (a tag release)
         type: string
         default: ''
+      nightly:
+        description: A nightly build (version metadata, signing required and verified, aldump shipped)
+        type: boolean
+        default: false
       version_build:
-        description: Cargo build metadata appended to the package version (nightly.YYYYMMDD.<sha12>); empty = none
+        description: With nightly, Cargo build metadata appended to the package version (nightly.YYYYMMDD.<sha12>)
         type: string
         default: ''
+
+# Every job but build-windows (its own block) gets this; no job here writes.
+permissions:
+  contents: read
 
 # A caller's workflow-level `env` does not reach a called workflow.
 env:
@@ -103,19 +114,13 @@ jobs:
       # TLS-279: a nightly's `--version` (and every other CARGO_PKG_VERSION reader: the LSP and
       # MCP serverInfo, SARIF driver.version, cache keys) names its commit, as Cargo build
       # metadata on [package]'s version, set on the runner only (never committed). Bash also
-      # on Windows (Git Bash); the pattern ignores a CRLF checkout's trailing CR.
+      # on Windows (Git Bash); the script keeps a CRLF checkout's line endings.
       - name: Set the nightly version
-        if: inputs.version_build != ''
+        if: inputs.nightly
         shell: bash
         env:
           BUILD_META: ${{ inputs.version_build }}
-        run: |
-          set -euo pipefail
-          [[ "$BUILD_META" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::bad build metadata '$BUILD_META'"; exit 1; }
-          pat='^version = "[0-9]+\.[0-9]+\.[0-9]+"'
-          [ "$(grep -cE "$pat" Cargo.toml)" = 1 ] || { echo "::error::Cargo.toml has no single plain package version line"; exit 1; }
-          sed -E -i "s/^(version = \"[0-9]+\.[0-9]+\.[0-9]+)\"/\1+$BUILD_META\"/" Cargo.toml
-          grep -nE '^version = ' Cargo.toml
+        run: bash scripts/nightly-set-version "$BUILD_META"
 
       - name: Build
         env:
@@ -132,7 +137,7 @@ jobs:
         run: cargo build --profile release-ship --no-default-features --bin alsem
 
       - name: Check the nightly version
-        if: inputs.version_build != ''
+        if: inputs.nightly
         shell: bash
         env:
           BUILD_META: ${{ inputs.version_build }}
@@ -145,6 +150,26 @@ jobs:
             echo "$v"
             [[ "$v" == *"+$BUILD_META" ]] || { echo "::error::$b --version does not end in +$BUILD_META"; exit 1; }
           done
+
+      # TLS-279: a nightly is signed or not built. The signing steps below skip when this
+      # configuration is missing (a tag release's policy, unchanged); a nightly fails here.
+      - name: Require the signing configuration (nightly)
+        if: inputs.nightly
+        shell: bash
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          missing=0
+          for v in AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE \
+                   AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_SUBSCRIPTION_ID; do
+            [ -n "${!v}" ] || { echo "::error::$v is not set: a nightly must be signed"; missing=1; }
+          done
+          exit "$missing"
 
       # TLS-117: write the IR cache's data-digest slot into the three binaries that install the
       # cache (an unstamped Windows binary gets no key: the cache is off for it), then verify
@@ -186,10 +211,36 @@ jobs:
           files: |
             ${{ github.workspace }}\target\release-ship\al-call-hierarchy.exe
             ${{ github.workspace }}\target\release-ship\alsem.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      # TLS-279: aldump ships only in a nightly, so only a nightly signs it.
+      - name: Sign aldump (nightly)
+        if: inputs.nightly
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: |
             ${{ github.workspace }}\target\release-ship\aldump.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+
+      # TLS-279: signed or nothing. Every exe a nightly ships carries a signature Windows
+      # verifies as Valid (chain, digest, timestamp); anything else fails the job before the
+      # artifacts are uploaded. scripts/nightly-publish checks again at upload time.
+      - name: Require valid Authenticode signatures (nightly)
+        if: inputs.nightly
+        shell: pwsh
+        run: |
+          foreach ($b in 'alsem', 'aldump', 'al-call-hierarchy') {
+            $s = Get-AuthenticodeSignature -LiteralPath "target\release-ship\$b.exe"
+            Write-Output "$b.exe: $($s.Status) $($s.SignerCertificate.Subject)"
+            if ($s.Status -ne 'Valid') { throw "$b.exe is not validly signed ($($s.Status)): $($s.StatusMessage)" }
+          }
 
       # TLS-117 (sol r1 P1-3): the binaries as shipped (signed, when signing is configured)
       # still verify, and the shipped alsem.exe makes an IR cache key at run time: one analyze
@@ -314,7 +365,13 @@ jobs:
           path: |
             target/release-ship/al-call-hierarchy.exe
             target/release-ship/alsem.exe
-            target/release-ship/aldump.exe
+
+      - name: Upload aldump (nightly)
+        if: inputs.nightly
+        uses: actions/upload-artifact@v4
+        with:
+          name: aldump-windows-x64
+          path: target/release-ship/aldump.exe
 
   build-linux:
     needs: test
@@ -335,22 +392,12 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      # TLS-279: a nightly's `--version` (and every other CARGO_PKG_VERSION reader: the LSP and
-      # MCP serverInfo, SARIF driver.version, cache keys) names its commit, as Cargo build
-      # metadata on [package]'s version, set on the runner only (never committed). Bash also
-      # on Windows (Git Bash); the pattern ignores a CRLF checkout's trailing CR.
+      # TLS-279: the nightly version (see build-windows).
       - name: Set the nightly version
-        if: inputs.version_build != ''
-        shell: bash
+        if: inputs.nightly
         env:
           BUILD_META: ${{ inputs.version_build }}
-        run: |
-          set -euo pipefail
-          [[ "$BUILD_META" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::bad build metadata '$BUILD_META'"; exit 1; }
-          pat='^version = "[0-9]+\.[0-9]+\.[0-9]+"'
-          [ "$(grep -cE "$pat" Cargo.toml)" = 1 ] || { echo "::error::Cargo.toml has no single plain package version line"; exit 1; }
-          sed -E -i "s/^(version = \"[0-9]+\.[0-9]+\.[0-9]+)\"/\1+$BUILD_META\"/" Cargo.toml
-          grep -nE '^version = ' Cargo.toml
+        run: bash scripts/nightly-set-version "$BUILD_META"
 
       - name: Build
         env:
@@ -364,7 +411,7 @@ jobs:
         run: cargo build --profile release-ship --no-default-features --bin alsem
 
       - name: Check the nightly version
-        if: inputs.version_build != ''
+        if: inputs.nightly
         shell: bash
         env:
           BUILD_META: ${{ inputs.version_build }}
@@ -387,11 +434,16 @@ jobs:
             scripts/check-ir-image "target/release-ship/$b"
           done
 
-      # Same glibc 2.34 floor as build-and-deploy.yml (e.g. Ubuntu 22.04).
+      # Same glibc 2.34 floor as build-and-deploy.yml (e.g. Ubuntu 22.04). aldump ships only in
+      # a nightly, so only a nightly holds it to the floor (TLS-279).
       - name: Check glibc floor
+        env:
+          NIGHTLY: ${{ inputs.nightly }}
         run: |
           set -euo pipefail
-          for b in target/release-ship/al-call-hierarchy target/release-ship/alsem target/release-ship/aldump; do
+          bins=(target/release-ship/al-call-hierarchy target/release-ship/alsem)
+          [ "$NIGHTLY" != true ] || bins+=(target/release-ship/aldump)
+          for b in "${bins[@]}"; do
             v=$(objdump -T "$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
             echo "$b needs glibc $v"
             if [ "$(printf '%s\n2.34\n' "$v" | sort -V | tail -1)" != "2.34" ]; then
@@ -406,4 +458,10 @@ jobs:
           path: |
             target/release-ship/al-call-hierarchy
             target/release-ship/alsem
-            target/release-ship/aldump
+
+      - name: Upload aldump (nightly)
+        if: inputs.nightly
+        uses: actions/upload-artifact@v4
+        with:
+          name: aldump-linux-x64
+          path: target/release-ship/aldump
