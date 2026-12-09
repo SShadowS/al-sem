@@ -715,6 +715,13 @@ pub struct ModelRecordOperation {
     /// variable is none; it is added after resolution, at the end of the
     /// routine's list. `None` for every operation written in code.
     pub dataset_reason: Option<String>,
+    /// ENG-482: a `Truncate` whose table has a loaded `OnBeforeDeleteEvent` /
+    /// `OnAfterDeleteEvent` subscriber (a platform publisher in the program
+    /// graph, `build::inject_platform_event_publishers`): BC refuses it with an
+    /// error (measured on BC 28.4). Written at attach
+    /// (`program_calls::mark_delete_events_subscribed`); `false` for every
+    /// other operation. Never serialized.
+    pub delete_events_subscribed: bool,
 }
 
 impl ModelRecordOperation {
@@ -2549,6 +2556,7 @@ fn project_ir(
                     receiver_is_record_ref: op.receiver_is_record_ref,
                     flow_field_reads: Vec::new(),
                     dataset_reason: None,
+                    delete_events_subscribed: false,
                 })
                 .collect();
             let field_accesses = std::mem::take(&mut features.field_accesses);
@@ -3684,6 +3692,7 @@ fn record_operation_ids(o: &mut ModelRecordOperation, f: &dyn Fn(&str) -> String
         receiver_is_record_ref: _,
         flow_field_reads: _,
         dataset_reason: _,
+        delete_events_subscribed: _,
     } = o;
     if let Some(rv) = record_variable_id {
         *rv = f(rv);

@@ -35,6 +35,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nightly.yml and build-binaries.yml that every `scripts/nightly-*` call in a job on the picked
   tree goes through the workflow-commit checkout.
 
+### Fixed (ENG-482: `Truncate` can raise an error, and the engine now says so)
+
+- BC refuses a `Truncate` with a runtime error in two cases, measured on BC 28.4 (ENG-479's
+  probe, `RESULTS-r1.md`): the table has a loaded `OnBeforeDeleteEvent` or `OnAfterDeleteEvent`
+  subscriber ("Truncate is not supported when the OnBeforeDelete and/or OnAfterDelete event is
+  subscribed"; no row deletes, no event), and the record is temporary ("Temporary tables does
+  not support truncation", checked first). The engine modelled neither (P2, a missed error), so
+  `prove … throws-error` answered `no` and explain listed no error there.
+- Now a `Truncate` is an implicit error with a marker of its own (like the checked run's and
+  the try call's errors): `truncate-temporary` for a record known temporary (a `temporary`
+  variable, a `TableType = Temporary` table, a `SourceTableTemporary` page's `Rec`),
+  `truncate-subscribed` when a loaded app subscribes the table's delete events (the same
+  "loaded subscriber" `Delete`'s table events read), and `truncate-may-be-temporary` when the
+  record's temporary state is not known there (a `var` parameter, a call's result, any receiver
+  the engine cannot bind). Explain and prove name each in words; the impact diff keys each as
+  its cone row. Behind a dependency crossing each marker's errors are a group of their own
+  (its own id, the marker in the group's `resourceId`, no `resources`), apart from the plain
+  implicit errors behind the same crossing, which keep their group and cone key. A record
+  known not temporary on a table with no loaded delete-event subscriber is unchanged.
+- CDO counts: to be measured.
+
 ### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)
 
 - `scripts/claude-hooks/cdo-slot-guard` read a command's values from its first word, but a

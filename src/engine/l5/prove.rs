@@ -3317,6 +3317,12 @@ pub fn format_prove_human(
             if crate::engine::l5::digest_cli::is_try_refusal_row(&eff.effect_type, &eff.detail) {
                 return crate::engine::l5::digest_cli::TRY_REFUSAL_LABEL.to_string();
             }
+            // ENG-482: the error BC raises at a `Truncate`.
+            if let Some(l) =
+                crate::engine::l5::digest_cli::truncate_error_label(&eff.effect_type, &eff.detail)
+            {
+                return l.to_string();
+            }
             match (eff.effect_type.as_str(), paths) {
                 ("ERROR_IMPLICIT", Some(p)) => {
                     let terminal = terminal_of(eff)
