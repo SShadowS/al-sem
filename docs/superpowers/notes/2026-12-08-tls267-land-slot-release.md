@@ -23,9 +23,11 @@ minutes while lanes' CDO runs and the next landing's pre-submit queued behind it
   PID).
 - The token is this land run's own: land refuses to start with `CDO_SLOT_TOKEN`
   already set (sol r1: an inherited token may be a sibling's, whose hold a
-  release by token would end). On the GitHub path the release, the cleanup's
-  release and the timing-wait's probe are bounded by `LAND_GH_CALL_S`; a release that times out counts as failed, a probe that
-  times out as a probe error.
+  release by token would end). The timing-wait's probe is bounded by
+  `LAND_GH_CALL_S` (a timeout is a probe error). The release and the cleanup's
+  release are not (sol r2): cut short, a release can stop before cdo-slot's
+  escalation KILLs a stopped keeper, which then holds the slot past land's end.
+  A cleanup release that fails is said, in the verdict too, with the holder line.
 - `release` accepts the caller's token OR the caller's Claude session. So land
   calls it with `CLAUDE_CODE_SESSION_ID` cleared (`slot_tok`), at the release and
   in the cleanup: only land's own token matches, and a hold that someone in the

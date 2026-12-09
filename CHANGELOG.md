@@ -414,9 +414,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `timing-wait`, as the last step before the push: master moving while land waits out a timing stops the
   landing.
 - land's release of the slot, and its cleanup's, now go by land's own token only, never its Claude session, so
-  land cannot end a hold someone else in the same session took. A release that fails, or hangs past
-  `LAND_GH_CALL_S`, is logged (`slot release-failed` in the verdict); the slot may then still be held, and if so
-  until land ends, as before.
+  land cannot end a hold someone else in the same session took. A release that fails is logged (`slot
+  release-failed` in the verdict); the slot may then still be held, and if so until land ends, as before. The
+  release has no time limit, as on master: cut short, it could stop before cdo-slot's escalation ends a
+  stopped keeper with KILL, and that keeper would then hold the slot past land's end (a bounded release budget
+  is a separate card). If the cleanup's release at land's end fails too, land says so on its output and in the
+  verdict (`slot cleanup-release-failed`), with cdo-slot's holder line.
 - **land now refuses to start with `CDO_SLOT_TOKEN` set** and makes a token of its own: an inherited token can
   be shared with another process, whose hold land's release by token would end. Run land outside any CDO slot
   hold (inside one it was refused already, as a shared hold).
