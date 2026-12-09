@@ -138,11 +138,13 @@ jobs:
           BUILD_META: ${{ inputs.version_build }}
         run: |
           set -euo pipefail
-          bin=target/release-ship/alsem
-          [ -f "$bin" ] || bin=$bin.exe
-          v=$("$bin" --version)
-          echo "$v"
-          [[ "$v" == *"+$BUILD_META" ]] || { echo "::error::alsem --version does not end in +$BUILD_META"; exit 1; }
+          for b in alsem al-call-hierarchy aldump; do
+            bin=target/release-ship/$b
+            [ -f "$bin" ] || bin=$bin.exe
+            v=$("$bin" --version)
+            echo "$v"
+            [[ "$v" == *"+$BUILD_META" ]] || { echo "::error::$b --version does not end in +$BUILD_META"; exit 1; }
+          done
 
       # TLS-117: write the IR cache's data-digest slot into the three binaries that install the
       # cache (an unstamped Windows binary gets no key: the cache is off for it), then verify
@@ -368,11 +370,13 @@ jobs:
           BUILD_META: ${{ inputs.version_build }}
         run: |
           set -euo pipefail
-          bin=target/release-ship/alsem
-          [ -f "$bin" ] || bin=$bin.exe
-          v=$("$bin" --version)
-          echo "$v"
-          [[ "$v" == *"+$BUILD_META" ]] || { echo "::error::alsem --version does not end in +$BUILD_META"; exit 1; }
+          for b in alsem al-call-hierarchy aldump; do
+            bin=target/release-ship/$b
+            [ -f "$bin" ] || bin=$bin.exe
+            v=$("$bin" --version)
+            echo "$v"
+            [[ "$v" == *"+$BUILD_META" ]] || { echo "::error::$b --version does not end in +$BUILD_META"; exit 1; }
+          done
 
       # ENG-110: the IR cache keys on the running image; every shipped binary that uses it
       # must carry the image marker and need only libc and libgcc_s, with no locale symbols.

@@ -7,15 +7,19 @@
 # version `X.Y.Z+nightly.YYYYMMDD.<sha12>`. `publish` replaces the assets of the one
 # pre-release `nightly` and moves the tag `nightly` to the commit.
 #
-# Only the 02:00 UTC schedule, or a dispatch on master with `publish: true`, publishes; any
-# other run (a dispatch with the default `publish: false`) is a dry run: build, sign and
-# verify, no tag move, no release write. nightly-pick refuses `publish: true` off master.
-# A publishing run whose commit already is the tag's skips (nothing to build).
+# Only a dispatch on master with `publish: true` publishes (later also the 02:00 UTC
+# schedule, below). Any other run (a dispatch with the default `publish: false`) is a dry run:
+# build, sign and verify, no tag move, no release write. nightly-pick refuses
+# `publish: true` off master. A publishing run whose commit already is the tag's skips
+# (nothing to build).
 name: Nightly
 
 on:
-  schedule:
-    - cron: '0 2 * * *'
+  # The schedule stays OFF until the user confirms the first real publish (a dispatch with
+  # `publish: true`); a small follow-up commit then turns these two lines on. nightly-pick
+  # already treats a `schedule` run as publishing, on master only.
+  # schedule:
+  #   - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
       publish:

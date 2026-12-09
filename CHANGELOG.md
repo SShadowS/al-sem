@@ -88,7 +88,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (TLS-279: a rolling `nightly` pre-release)
 
-- `.github/workflows/nightly.yml` runs at 02:00 UTC and on `workflow_dispatch`. It builds master's
+- `.github/workflows/nightly.yml` runs on `workflow_dispatch` for now. Its 02:00 UTC `schedule:`
+  stays commented out until the user confirms the first real publish, and a small follow-up commit
+  then turns it on. The first dry runs come after landing: `gh workflow run nightly.yml --ref
+  master` (publish false) and `gh workflow run release.yml --ref master`. It builds master's
   newest commit that has a green `ci.yml` or `build-and-deploy.yml` run, and publishes it as the one
   pre-release `nightly`. That pre-release is never marked "latest". Its six assets have fixed names,
   so `https://github.com/SShadowS/al-sem/releases/download/nightly/alsem-linux-x64` always works.
@@ -100,10 +103,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has `contents: write`, no checkout, and names only the literal `nightly` in every write.
 - `scripts/nightly-pick` makes the commit, publish and skip decisions from four GET calls (`--decide
   DIR` reads the same answers from files). It is tested in `tests/tooling/nightly_pick.rs`.
-- `alsem --version` of a nightly shows `X.Y.Z+nightly.YYYYMMDD.<sha12>`: Cargo build metadata set on
-  the runner only, checked after the build. The LSP and MCP `serverInfo`, SARIF `driver.version`
-  and the cache keys carry it too. `al-call-hierarchy` and `aldump` still have no `--version`
-  flag; adding one is a product change, so it is proposed as a separate card.
+- A nightly's version is `X.Y.Z+nightly.YYYYMMDD.<sha12>`. It is Cargo build metadata set on the
+  runner only, and after the build `--version` of all three binaries must end in it. The LSP and
+  MCP `serverInfo`, SARIF `driver.version` and the cache keys carry it too.
+- `al-call-hierarchy --version` (clap `version`) and `aldump --version` / `-V` are new. Like
+  `alsem --version`, each prints `<name> <package version>` (`tests/cli/cli_version.rs`).
 - What a nightly guarantees: green GitHub CI on that exact commit, not a cdo-gate pass (README,
   CLAUDE.md "Releases"). Design: `docs/superpowers/notes/2026-12-09-tls279-nightly.md`.
 
