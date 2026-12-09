@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)
+
+- `scripts/claude-hooks/cdo-slot-guard` read a command's values from its first word, but a
+  segment keeps the reserved words in front of it, so `{ PATH=dc/bin:$PATH; tool; }`, `f() {
+  PATH=...; tool; }; f`, `for PWD in d; do PATH=$PWD/bin:$PATH; tool; done`, and the same after
+  `then`, `else`, `elif`, `do`, `if`, `while`, `!` and `time` gave no value: a CDO tool ran under
+  another session's timed and untimed hold (P2, TLS-276 item 10). The reserved words (and
+  `function NAME`) are now skipped first. A CDO tool there is refused under both holds, a build
+  under a timing.
+- An assignment that may not run leaves its variable as it was, unset included (TLS-276 r1's B2
+  rule): after `&&`/`||`, in a pipeline, subshell or `&`, in an `if`/`while`/`until`/`for`/`case`/
+  `select` body or a function body (`f() {`, `f() for`, `function f`), first after a reserved word
+  (`{ D=x`, `! D=x`, `time D=x`, so these keep master's outcome), as a prefix (`D=x cmd`, `env D=x
+  cmd`), and a `for` whose list may be empty (`for D in;`, `for D in "$@"`) or a `select`. Such a
+  variable is read through its values and as unset, and an unset one is unknown under a timing. An
+  assignment right after a `cd`/`pushd` that runs (`cd d && D=x`) counts as running, as the guard
+  reads every folder change as one that succeeds.
+- `$A` that may expand to nothing is also read dropped: when every assignment of A may not run, or
+  its value is only a variable that may (`B=$A`, `A=$A`). `if [ -n "$DRY" ]; then A=-n; fi; bash $A
+  cdo.sh` runs `bash cdo.sh` when `$DRY` is empty (Fable's R2-B1 on TLS-276); it is refused, as on
+  master. Master's own `false && A=-n; bash $A cdo.sh`, which it allowed in every state, is refused
+  too.
+- The block walk skips a `case` subject and a `for`/`select` name (`case fi in` popped a block), and
+  `coproc NAME`/`coproc if` open their block (`if A; then coproc if c; then :; fi; D=x; fi` read
+  `D=x` as sure).
+- Tightened rows: `false && D=fx/safe; bash $D/risky.sh` moves from Nothing to Build (D may be
+  unset, which the shell's profile may set; a timing refuses it).
+- Kept as it is: `python3 $P` with P set only where it may not run is read through its values and the
+  line's readings. Refusing it as an unknown script costs 0 of the 5,528 real commands, but refuses
+  build lines under an untimed hold through option words (`bash -n`), which that hold allows by
+  design, and closes nothing the dropped reading does not.
+- Checked in-process in four states (another session's timed and untimed hold, the session's own
+  timed and untimed hold) against master @MASTER@ (its guard is TLS-276's dc4ec8961) and against
+  TLS-274's master ee6263943. No longer refused: @LOOSE@. Newly refused: @NEWLY@.
+
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
 - The stub `perf` that `tests/tooling/gate_scripts.rs` writes for cdo-speed waited for a SIGINT in a

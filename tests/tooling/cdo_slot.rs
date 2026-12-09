@@ -2617,10 +2617,10 @@ fn cdo_slot_guard_reads_scripts() {
             "PATH=@T@/fx/pbin:$PATH BASH_ENV=./build-env drv; cd @T@/fx/safe && true",
             Build,
         ),
-        // An assignment that may not run: D unset in the hook's environment is
-        // also empty, and `/risky.sh` is missing, so it runs nothing (r3, rule 2):
-        // only safe/risky.sh is read.
-        ("false && D=@T@/fx/safe; bash $D/risky.sh", Nothing),
+        // An assignment that may not run leaves D as it was: unset here, which the
+        // shell's profile may set, so a timing refuses it (TLS-277, the B2 rule of
+        // TLS-276 r1; it was Nothing, read through safe/ only).
+        ("false && D=@T@/fx/safe; bash $D/risky.sh", Build),
         // A command substitution is read from every folder (Fable r2, r3).
         ("cd @T@/fx/d2 && echo \"$(bash run.sh)\"", Build),
         ("cd @T@/fx/d2 && out=`bash run.sh`", Build),
@@ -3056,7 +3056,8 @@ fn cdo_slot_guard_reads_scripts() {
         ("f() { local PWD; bash $PWD/c274.sh; }; f", Unknown),
         ("f() { declare PWD; bash $PWD/c274.sh; }; f", Unknown),
         ("f() { typeset PWD; bash $PWD/c274.sh; }; f", Unknown),
-        // ... the same behind `builtin`.
+        // ... the same behind `builtin`, where only the declaring word marks PWD
+        // (TLS-277 reads a leading `local` itself).
         ("f() { builtin local PWD; bash $PWD/c274.sh; }; f", Unknown),
         (
             "f() { builtin declare PWD; bash $PWD/c274.sh; }; f",
@@ -3082,6 +3083,105 @@ fn cdo_slot_guard_reads_scripts() {
             "function f { cat > run.sh <<'EOF'\ncargo build\nEOF\n}; f; bash run.sh",
             Build,
         ),
+        // TLS-277 item 0: a command after a reserved word (`{`, `do`, `then`, a
+        // function body) gives its values too.
+        ("{ PATH=@T@/fx/dc/bin:$PATH; tool; }", Cdo),
+        ("f() { PATH=@T@/fx/n1/bin:$PATH; tool; }; f", Build),
+        ("f() { PATH=@T@/fx/dc/bin:$PATH; }; f; tool", Cdo),
+        (
+            "for PWD in @T@/fx/dc; do PATH=$PWD/bin:$PATH; tool; done",
+            Unknown,
+        ),
+        (
+            "if false; then :; else export PATH=@T@/fx/dc/bin:$PATH; tool; fi",
+            Cdo,
+        ),
+        ("{ { PATH=@T@/fx/n1/bin:$PATH; tool; }; }", Build),
+        ("{ D=@T@/fx/dc; bash $D/c276.sh; }", Cdo),
+        // ... and such an assignment may not run (TLS-276 r1, B2): in an `if`/`while`
+        // body, a function, after `&&`, the variable is read through its values and as
+        // unset, and an unset D is unknown under a timing. One that always runs is enough.
+        ("if false; then D=@T@/fx/safe; fi; bash $D/risky.sh", Build),
+        (
+            "if false; then D=@T@/fx/n1; fi; cd $D && bash build.sh",
+            Unknown,
+        ),
+        // (split: slot_tests_own_their_spawns_and_bound_their_polls reads the source)
+        (
+            concat!("whi", "le false; do D=@T@/fx/safe; done; bash $D/risky.sh"),
+            Build,
+        ),
+        ("f() { D=@T@/fx/safe; }; f; bash $D/risky.sh", Build),
+        (
+            "D=@T@/fx/safe; if false; then D=@T@/fx; fi; bash $D/risky.sh",
+            Build,
+        ),
+        (
+            "if true; then D=@T@/fx/safe; else D=@T@/fx; fi; bash $D/risky.sh",
+            Build,
+        ),
+        (
+            "if false; then :; D=@T@/fx/safe; fi; bash $D/risky.sh",
+            Build,
+        ),
+        ("(A=-n); bash $A cdo.sh", Cdo),
+        ("A=-n | true; bash $A cdo.sh", Cdo),
+        ("D=@T@/fx/safe; bash $D/risky.sh", Nothing),
+        ("for D in @T@/fx/safe; do bash $D/risky.sh; done", Nothing),
+        // ... a prefix or `env` assignment sets it for that command only.
+        ("D=@T@/fx/safe true; bash $D/risky.sh", Build),
+        // ... a word that may expand to nothing is also read dropped, when every
+        // assignment of it may not run (Fable r2 on TLS-276, R2-B1: `$DRY` empty runs
+        // `bash cdo.sh`; master's `false && A=-n` form too).
+        ("if [ -n \"$DRY\" ]; then A=-n; fi; bash $A cdo.sh", Cdo),
+        ("{ A=-n; }; bash $A cdo.sh", Cdo),
+        ("f() { A=-n; }; bash $A cdo.sh", Cdo),
+        ("if false; then A=--version; fi; bash $A cdo.sh", Cdo),
+        ("if false; then A=--help; fi; python3 $A exe.py", Build),
+        ("false && A=-n; bash $A cdo.sh", Cdo),
+        // ... a command first after a reserved word may not run, as on master
+        // (R2-2, R2-3: `!`, `time`, an `else` the walk may not see).
+        ("! D=@T@/fx/safe; bash $D/risky.sh", Build),
+        ("time D=@T@/fx/safe; bash $D/risky.sh", Build),
+        ("! D=@T@/fx/n1; cd $D && bash build.sh", Unknown),
+        (
+            "if A; then coproc if c; then :; fi; else D=@T@/fx/safe; fi; bash $D/risky.sh",
+            Build,
+        ),
+        // ... `coproc NAME {`/`coproc if` opens its block (master: Nothing).
+        (
+            "if A; then coproc N { :; }; D=@T@/fx/safe; fi; bash $D/risky.sh",
+            Build,
+        ),
+        (
+            "if A; then coproc if c; then :; fi; D=@T@/fx/safe; fi; bash $D/risky.sh",
+            Build,
+        ),
+        // ... a `for` list that may be empty may leave D as it was (R2-4), and a
+        // `select` ends at the end of stdin with its variable unset.
+        (
+            "if c; then D=@T@/fx/safe; fi; for D in; do :; done; bash $D/risky.sh",
+            Build,
+        ),
+        ("for A in \"$@\"; do :; done; bash $A cdo.sh", Cdo),
+        ("select A in -n; do break; done; bash $A cdo.sh", Cdo),
+        // ... the walk skips a `case` subject (`case fi in`), and reads the body of
+        // `f()` without braces as a function body.
+        ("case fi in x) A=-n;; esac; bash $A cdo.sh", Cdo),
+        ("f() for A in -n; do :; done; bash $A cdo.sh", Cdo),
+        // ... a value that is only a variable that may be empty may be empty too,
+        // itself included (`A=$A`), unless something sets it for certain.
+        ("if c; then A=-n; fi; B=$A; bash $B cdo.sh", Cdo),
+        ("A=$A; bash $A cdo.sh", Cdo),
+        // ... or a variable set nowhere (master: allowed under an untimed hold).
+        ("B=$X; bash $B cdo.sh", Cdo),
+        ("A=-n; A=$A; bash $A cdo.sh", Nothing),
+        // ... `env A=x` sets it for env's command only.
+        ("env A=-n true; bash $A cdo.sh", Cdo),
+        // ... an assignment after a `cd` that runs is read as running, as the guard
+        // reads every folder change (one after `true &&` may not run).
+        ("cd @T@/fx && D=@T@/fx/safe; bash $D/risky.sh", Nothing),
+        ("true && D=@T@/fx/safe; bash $D/risky.sh", Build),
     ];
     let cmds: Vec<&str> = rows.iter().map(|r| r.0).collect();
     let check = |state: &str, who: &str, refused: &dyn Fn(Does) -> bool| {
