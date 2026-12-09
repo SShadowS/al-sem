@@ -73,7 +73,8 @@ https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>
 `--version` names the commit, for example `al-sem 3.1.0+nightly.20261209.c6015bdad9e9` (the
 same on `al-call-hierarchy` and `aldump`).
 The release notes link the commit and its CI run. A rebuild replaces the assets one at a time,
-so for a few seconds per asset a download can fail or still get the previous build.
+so for a few seconds per asset a download can fail or still get the previous build, and a
+rebuild that fails part way can leave mixed or missing assets until the next run redoes it.
 
 What a nightly guarantees: green master CI on that exact commit (GitHub's CI run for the push
 of that commit to master), plus the release build's own checks (tests, signing, version and

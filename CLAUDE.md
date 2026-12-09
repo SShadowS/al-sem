@@ -208,10 +208,13 @@ scripts/prune-worktrees [--apply]  # Remove worktrees whose coord task is accept
   master's newest commit whose `ci.yml` run for the push to master is green on that exact sha
   (`scripts/nightly-pick`; not a PR or landing run, not build-and-deploy.yml). A nightly fails
   unless signing is configured and all three exes verify `Valid` (Get-AuthenticodeSignature).
-  `scripts/nightly-publish` uploads and verifies the six assets (one at a time: a short window
-  per asset), writes a completion line in the notes, then moves the tag, last and only forward
-  (the new commit must descend from the tag's). A run skips only when the tag AND the
-  completion line name its commit, so a half-done publish is redone. The download URL (live
+  `scripts/nightly-publish` drops the old completion line, uploads and verifies the six assets
+  (a first publish into a draft, verified by id before it is published; an update one at a
+  time: a short window per asset, longer if a run fails part way), writes a completion line
+  with the asset digests, then moves the tag, last and only forward (the new commit must
+  descend from the tag's; the ref PATCH uses `force: false`). A run skips only when the tag AND
+  the completion line at the end of the notes name its commit and the live assets match the
+  line's digests, so a half-done publish is redone. The download URL (live
   after the first publish) is `https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>`.
   `--version` shows `X.Y.Z+nightly.YYYYMMDD.<sha12>` on all three binaries. It guarantees green
   master CI plus the release build's checks, **not** a cdo-gate pass. Only the literal tag
