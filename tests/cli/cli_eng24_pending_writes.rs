@@ -1165,8 +1165,8 @@ const E464_SPOOF_RETURN: (&str, &str) = (
 "#,
 );
 
-/// An Option field of the implicit Rec. `Rec.` is written out: a bare `ReadIsolation(..)` in
-/// table code is unknown code before the level is read (ENG-492).
+/// An Option field of the implicit Rec. A bare `ReadIsolation(..)` reads the same since ENG-492
+/// ([`a_bare_record_call_in_dependency_table_code_reads_as_its_rec_form`]).
 const E464_SPOOF_FIELD: (&str, &str) = (
     r#"table 70986 "E464 DepLevels"
 {
@@ -2142,6 +2142,230 @@ fn a_read_isolation_level_in_dependency_code_is_unknown_code_whatever_it_names()
     .unwrap();
     let fs = e464_d50(&t);
     assert_unknown_behind(&fs, "ViaDepCommitted", "CommittedIsolation");
+}
+
+/// ENG-492: a dependency table's record calls, each written bare (implicit Rec) and as
+/// `Rec.<call>`, one procedure per form, each called from the workspace before a checked run.
+const E492_ROWS: (&str, &str) = (
+    r#"table 70992 "E492 DepRows"
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+    }
+    keys
+    {
+        key(PK; Id) { }
+    }
+
+    procedure BareGetter()
+    var
+        Level: IsolationLevel;
+    begin
+        Level := ReadIsolation();
+    end;
+
+    procedure RecGetter()
+    var
+        Level: IsolationLevel;
+    begin
+        Level := Rec.ReadIsolation();
+    end;
+
+    procedure BareConsistent()
+    begin
+        Consistent(true);
+    end;
+
+    procedure RecConsistent()
+    begin
+        Rec.Consistent(true);
+    end;
+
+    procedure BareCommitted()
+    begin
+        ReadIsolation(IsolationLevel::ReadCommitted);
+    end;
+
+    procedure RecCommitted()
+    begin
+        Rec.ReadIsolation(IsolationLevel::ReadCommitted);
+    end;
+
+    procedure BareUpdLock()
+    begin
+        ReadIsolation(IsolationLevel::UpdLock);
+    end;
+
+    procedure RecUpdLock()
+    begin
+        Rec.ReadIsolation(IsolationLevel::UpdLock);
+    end;
+
+    procedure BareFindSetTrue()
+    begin
+        if FindSet(true) then;
+    end;
+
+    procedure RecFindSetTrue()
+    begin
+        if Rec.FindSet(true) then;
+    end;
+
+    procedure BareLockTable()
+    begin
+        LockTable();
+    end;
+
+    procedure RecLockTable()
+    begin
+        Rec.LockTable();
+    end;
+}
+"#,
+    r#"codeunit 50990 "E492 Callers"
+{
+    procedure ViaBareGetter()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.BareGetter();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaRecGetter()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.RecGetter();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaBareConsistent()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.BareConsistent();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaRecConsistent()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.RecConsistent();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaBareCommitted()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.BareCommitted();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaRecCommitted()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.RecCommitted();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaBareUpdLock()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.BareUpdLock();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaRecUpdLock()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.RecUpdLock();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaBareFindSetTrue()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.BareFindSetTrue();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaRecFindSetTrue()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.RecFindSetTrue();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaBareLockTable()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.BareLockTable();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+
+    procedure ViaRecLockTable()
+    var
+        L: Record "E492 DepRows";
+    begin
+        L.RecLockTable();
+        if Codeunit.Run(Codeunit::"E464 Worker") then;
+    end;
+}
+"#,
+);
+
+/// ENG-492: in dependency table code, a bare implicit-`Rec` record call reads exactly as its
+/// `Rec.` form, in d50 and the trap search. The bare `ReadIsolation` / `Consistent` bound to
+/// a kindless global builtin (`readisolation`), which `builtin_write_txn_class` classed as
+/// unmodelled whatever its argument, so the getter and `Consistent(true)` were unknown code
+/// beside clean `Rec.` forms. Each pair (`D` the d50 cause, `T` the trap search):
+/// - `ReadIsolation()` (getter) and `Consistent(true)`: clean;
+/// - `ReadIsolation(ReadCommitted)` and `(UpdLock)`: unknown code (any level, ENG-464 r22);
+/// - `FindSet(true)`: silent (ENG-61's, as `ViaDepDirectFindSetTrue`); both forms are record
+///   operations, never a call edge;
+/// - `LockTable()`: a pending LockTable.
+#[test]
+fn a_bare_record_call_in_dependency_table_code_reads_as_its_rec_form() {
+    let rows = r#",{"Id":70992,"Name":"E492 DepRows","Fields":[{"Id":1,"Name":"Id","TypeDefinition":{"Name":"Integer"}}],"Methods":[{"Name":"BareGetter","Parameters":[]},{"Name":"RecGetter","Parameters":[]},{"Name":"BareConsistent","Parameters":[]},{"Name":"RecConsistent","Parameters":[]},{"Name":"BareCommitted","Parameters":[]},{"Name":"RecCommitted","Parameters":[]},{"Name":"BareUpdLock","Parameters":[]},{"Name":"RecUpdLock","Parameters":[]},{"Name":"BareFindSetTrue","Parameters":[]},{"Name":"RecFindSetTrue","Parameters":[]},{"Name":"BareLockTable","Parameters":[]},{"Name":"RecLockTable","Parameters":[]}]}"#;
+    let t = e464_workspace_with(E492_ROWS, "", rows, "");
+    let fs = e464_d50(&t);
+    // (call, d50 cause contains, the trap search meets a write); `None`: no finding.
+    let want: [(&str, Option<&str>, bool); 6] = [
+        ("Getter", None, false),
+        ("Consistent", None, false),
+        ("Committed", Some("unknown code behind L."), true),
+        ("UpdLock", Some("unknown code behind L."), true),
+        ("FindSetTrue", None, false),
+        ("LockTable", Some("(a LockTable)"), true),
+    ];
+    for (call, cause_has, trap) in want {
+        for form in ["Bare", "Rec"] {
+            let caller = format!("Via{form}{call}");
+            let d = cause(&fs, &caller);
+            match cause_has {
+                None => assert!(d.is_none(), "{caller}: {d:?}"),
+                Some(s) => {
+                    let d = d.unwrap_or_else(|| panic!("{caller}: no finding in {fs:?}"));
+                    assert!(d.contains(s), "{caller}: {d}");
+                }
+            }
+            assert_eq!(
+                e464_run_may_meet_a_write_in(&t, "E492 Callers", &caller),
+                trap,
+                "{caller}: the trap search"
+            );
+        }
+    }
 }
 
 const E464_D44_SOURCE: &str = r#"

@@ -24,7 +24,8 @@
 //!    are exactly this proven-never-bare case: real AL methods, but on
 //!    Page/Codeunit/Report/… INSTANCES, always reached through an explicit
 //!    receiver (`CurrPage.Update()`, `MyCodeunit.Run()`) — never a bare
-//!    unqualified call.
+//!    unqualified call. When no table procedure takes the name, a platform
+//!    Record method binds to the implicit Rec (`Record::<name>`, ENG-492).
 //! 4. **Global builtin** — `is_global_builtin(name_lc)` → `Catalog` route,
 //!    UNLESS `name_lc` is in [`INSTANCE_ONLY_NEVER_BARE`] (same grounding as
 //!    step 3 — a name with no bare form anywhere skips the catalog on this
@@ -1737,7 +1738,7 @@ pub(crate) fn implicit_rec_table_id(
 /// trigger/action/procedure, pageextension, table/tableextension, report/
 /// reportextension, XmlPort, codeunit `OnRun`) and an MS Learn citation —
 /// never a guess by naming-convention resemblance.
-static INSTANCE_ONLY_NEVER_BARE: phf::Set<&'static str> = phf_set! {
+pub(crate) static INSTANCE_ONLY_NEVER_BARE: phf::Set<&'static str> = phf_set! {
     "activate", "cancelbackgroundtask", "caption", "close", "editable",
     "enqueuebackgroundtask", "getbackgroundparameters", "getrecord",
     "lookupmode", "objectid", "promptmode", "run", "runmodal", "saverecord",
@@ -1789,7 +1790,7 @@ pub(crate) fn page_has_no_source_table(
 ///
 /// Unlike [`INSTANCE_ONLY_NEVER_BARE`], none of these is a page-instance
 /// method, so Step 4a never binds them either. Add a name only with a probe.
-static NO_BARE_GLOBAL_FORM: phf::Set<&'static str> = phf_set! {
+pub(crate) static NO_BARE_GLOBAL_FORM: phf::Set<&'static str> = phf_set! {
     "createtask",
 };
 
@@ -2122,7 +2123,7 @@ pub(crate) fn resolve_bare_with_args(
             } else {
                 implicit_rec_table_id(from_object, graph, index)
             };
-            if let Some(table_id) = table_id {
+            let has_implicit_rec = if let Some(table_id) = table_id {
                 // ENG-266: a symbol-only table (or extension of it) counts as searched;
                 // its symbols omit only `local` procedures, which never take this call.
                 // (3) Visibility-scoped table ∪ extensions search (Task 2):
@@ -2175,6 +2176,7 @@ pub(crate) fn resolve_bare_with_args(
                         }
                     }
                 }
+                true
             } else if implicit_with != ImplicitWith::Off
                 && !page_has_no_source_table(from_object, graph, index)
             {
@@ -2184,6 +2186,25 @@ pub(crate) fn resolve_bare_with_args(
                 // keeps `MemberNotFound` and reaches Step 4a (S9.0e).
                 reason = UnknownReason::ReceiverOutOfClosure;
                 *scope_complete = false;
+                true
+            } else {
+                false
+            };
+            // ENG-492: no table procedure took the name, so a platform Record method binds
+            // to the implicit Rec, as `Rec.<name>` does (`resolve_member`'s Record arm, the
+            // table known or not). Step 4's global catalog is the union of every type's
+            // methods, so it gave a kindless id (`readisolation`) that the Record readers
+            // (`member_catalog::builtin_write_txn_class`) never see. No Record method
+            // shares a name with a bare-callable kind or `PageInstance` (Step 4a), so no
+            // other binding moves. A record operation (`Modify`, `FindSet`, ...) keeps
+            // master's path: one that reaches here was not put on a receiver by the
+            // extractor (a reportextension `modify(<DataItem>)` trigger, ENG-520), and
+            // `Record::modify` would read its write as one the record op stands for.
+            if has_implicit_rec
+                && crate::record_ops::record_op_type(name_lc).is_none()
+                && let Some(bid) = member_builtin_id(MemberCatalogKind::Record, name_lc)
+            {
+                return member_catalog_route(bid);
             }
         } else {
             // Lexically inside a `with` block (or with-freedom unproven).

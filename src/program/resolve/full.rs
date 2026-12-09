@@ -7936,6 +7936,159 @@ codeunit 50003 \"Check Dimensions\"
         assert_eq!(got, vec!["Text::toupper", "flag", "flag"]);
     }
 
+    /// ENG-492: a bare platform Record method in a table, a table extension, a page or page
+    /// extension over a source table (in closure or not) or a report data item trigger binds
+    /// to the implicit Rec (`Record::<name>`), the id `Rec.<name>` gets; the global catalog
+    /// gave a kindless id the Record readers never see. A table procedure of the name still
+    /// takes the call; a codeunit and a page with no `SourceTable` have no implicit Rec.
+    /// A bare record operation that reaches the resolver keeps the global catalog's id: in a
+    /// report extension's `modify(<DataItem>)` trigger the resolver knows the implicit Rec
+    /// (`Consistent` binds) but the extractor does not (ENG-520), so `Modify()` is a bare
+    /// call there; as `Record::modify` its write would read as one the record op stands for.
+    #[test]
+    fn a_bare_record_method_binds_to_the_implicit_rec() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_minimal_workspace(dir.path());
+        std::fs::write(
+            dir.path().join("C.al"),
+            "table 50001 T
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+    }
+    procedure P()
+    begin
+        ReadIsolation(IsolationLevel::ReadCommitted);
+        Rec.ReadIsolation(IsolationLevel::ReadCommitted);
+        Consistent(true);
+        Rec.Consistent(true);
+        Mine();
+    end;
+
+    procedure Mine()
+    begin
+    end;
+}
+tableextension 50003 TX extends T
+{
+    procedure X()
+    begin
+        ReadIsolation();
+    end;
+}
+page 50002 Pg
+{
+    SourceTable = T;
+    trigger OnOpenPage()
+    begin
+        ReadIsolation(IsolationLevel::ReadCommitted);
+    end;
+}
+codeunit 50004 Cu
+{
+    procedure C()
+    begin
+        ReadIsolation();
+    end;
+}
+pageextension 50005 PX extends Pg
+{
+    procedure Y()
+    begin
+        Consistent(true);
+    end;
+}
+page 50006 Out
+{
+    SourceTable = \"Not In Closure\";
+    procedure O()
+    begin
+        Consistent(true);
+    end;
+}
+page 50007 NoSrc
+{
+    procedure N()
+    begin
+        ReadIsolation();
+    end;
+}
+report 50008 R
+{
+    dataset
+    {
+        dataitem(D; T)
+        {
+            trigger OnAfterGetRecord()
+            begin
+                Consistent(true);
+            end;
+        }
+    }
+}
+reportextension 50009 RX extends R
+{
+    dataset
+    {
+        modify(D)
+        {
+            trigger OnAfterAfterGetRecord()
+            begin
+                Consistent(true);
+                Modify();
+            end;
+        }
+    }
+}
+",
+        )
+        .expect("write C.al");
+        let report = resolve_full_program(dir.path()).expect("resolve_full_program");
+        let mut got: Vec<(String, u32, String)> = report
+            .edges
+            .iter()
+            .flat_map(|ce| {
+                ce.edge.routes.iter().map(move |r| {
+                    let to = match &r.target {
+                        RouteTarget::Routine(id) => id.name_lc.to_string(),
+                        RouteTarget::Builtin(b) => b.0.clone(),
+                        _ => format!("{:?}", r.evidence.kind()),
+                    };
+                    (
+                        ce.edge.from.name_lc.to_string(),
+                        ce.edge.site.span.start.line,
+                        to,
+                    )
+                })
+            })
+            .collect();
+        got.sort();
+        let got: Vec<(&str, &str)> = got
+            .iter()
+            .map(|(f, _, t)| (f.as_str(), t.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("c", "readisolation"),
+                ("n", "readisolation"),
+                ("o", "Record::consistent"),
+                ("onafteraftergetrecord", "Record::consistent"),
+                ("onafteraftergetrecord", "modify"),
+                ("onaftergetrecord", "Record::consistent"),
+                ("onopenpage", "Record::readisolation"),
+                ("p", "Record::readisolation"),
+                ("p", "Record::readisolation"),
+                ("p", "Record::consistent"),
+                ("p", "Record::consistent"),
+                ("p", "mine"),
+                ("x", "Record::readisolation"),
+                ("y", "Record::consistent"),
+            ],
+        );
+    }
+
     /// S9.0e: an extension reads its base object's `protected var` globals
     /// (untrackedReceiver before; e.g. Base Application's
     /// `AsmRequisitionLine.TableExt.al` on `Requisition Line`'s `Item`). A plain
