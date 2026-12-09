@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: none
+# cdo-slot-guard: none skip=cdo reason=names alsem and aldump only as release asset names; runs gh, jq and od
 # nightly-publish: the nightly pre-release's writes (TLS-279), run by nightly.yml's publish job.
 #
 #   nightly-publish --repo OWNER/REPO --sha SHA --assets DIR --notes FILE
