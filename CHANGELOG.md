@@ -139,10 +139,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (TLS-279: release.yml publishes only on a pushed `v*` tag)
 
-- The `release` job ran for any `refs/tags/` ref, so a `workflow_dispatch` on a tag (the
-  `nightly` tag included) could make a regular, latest-eligible release. It now needs
-  `github.event_name == 'push'` and a `refs/tags/v` ref, as the workflow's comment always said
-  (sol r1).
+- On master, the `release` job's `if: startsWith(github.ref, 'refs/tags/')` let a manual
+  `workflow_dispatch` on ANY tag publish (the `nightly` tag included, as a regular,
+  latest-eligible release), against the workflow's own comment that a manual run publishes
+  nothing. Now only a push of a `v*` tag publishes: `github.event_name == 'push' &&
+  startsWith(github.ref, 'refs/tags/v')` (sol r1).
 
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
