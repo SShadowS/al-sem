@@ -86,6 +86,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gate; its bound process ended, the timed hold lifted, and the last check saw every row allowed.
   The test kills the sleeper when it ends. Proof: a 20 s sleeper turns that test red.
 
+### Added (TLS-279: a rolling `nightly` pre-release)
+
+- `.github/workflows/nightly.yml` runs at 02:00 UTC and on `workflow_dispatch`. It builds master's
+  newest commit that has a green `ci.yml` or `build-and-deploy.yml` run, and publishes it as the one
+  pre-release `nightly`. That pre-release is never marked "latest". Its six assets have fixed names,
+  so `https://github.com/SShadowS/al-sem/releases/download/nightly/alsem-linux-x64` always works.
+  Each asset is replaced in place (`--clobber`), the notes follow (sha, commit date, the gating CI
+  run), and then the `nightly` tag moves. A run skips when the tag already points at the picked
+  commit.
+- A dispatch publishes only with the input `publish: true`, which is refused off master. Every
+  other run is a dry run: it builds, signs and verifies, then publishes nothing. The publish job
+  has `contents: write`, no checkout, and names only the literal `nightly` in every write.
+- `scripts/nightly-pick` makes the commit, publish and skip decisions from four GET calls (`--decide
+  DIR` reads the same answers from files). It is tested in `tests/tooling/nightly_pick.rs`.
+- `alsem --version` of a nightly shows `X.Y.Z+nightly.YYYYMMDD.<sha12>`: Cargo build metadata set on
+  the runner only, checked after the build. The LSP and MCP `serverInfo`, SARIF `driver.version`
+  and the cache keys carry it too. `al-call-hierarchy` and `aldump` still have no `--version`
+  flag; adding one is a product change, so it is proposed as a separate card.
+- What a nightly guarantees: green GitHub CI on that exact commit, not a cdo-gate pass (README,
+  CLAUDE.md "Releases"). Design: `docs/superpowers/notes/2026-12-09-tls279-nightly.md`.
+
+### Changed (TLS-279: release.yml's build jobs moved into a reusable workflow)
+
+- `test`, `build-windows` and `build-linux` moved, unchanged, from release.yml into
+  `.github/workflows/build-binaries.yml` (`workflow_call`). release.yml and nightly.yml both call
+  it, so the nightly builds, stamps (`alsem-stamp`), signs and checks exactly as a tag release does.
+  release.yml's triggers and `release` job are unchanged (`needs: build`), and a tag still publishes
+  the same four assets.
+- What the moved jobs gained: a `ref` input for the checkout (empty for a tag), the two nightly
+  version steps (skipped for a tag), and `aldump` signed, checked against the glibc floor, and
+  uploaded with the other binaries. A tag release's build now signs `aldump.exe` too, but still does
+  not publish it.
+
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
 - The stub `perf` that `tests/tooling/gate_scripts.rs` writes for cdo-speed waited for a SIGINT in a

@@ -197,6 +197,25 @@ scripts/prune-worktrees [--apply]  # Remove worktrees whose coord task is accept
 `.pdb` files that had grown to 19 GB. For a debugger session that needs local variables:
 `CARGO_PROFILE_DEV_DEBUG=full cargo test …`.
 
+### Releases
+
+- **`build-binaries.yml`** is the one place that builds, tests, stamps, signs and checks the
+  shipped `release-ship` binaries. It is a reusable workflow (`workflow_call`). Its callers:
+- **`release.yml`**, at a `v*` tag: a GitHub release with four assets.
+- **`nightly.yml`** (TLS-279, 02:00 UTC): the rolling pre-release `nightly`, never "latest".
+  It builds master's newest commit with a green `ci.yml` or `build-and-deploy.yml` run
+  (`scripts/nightly-pick`), skips when the `nightly` tag already points there, replaces six
+  assets in place, then moves the tag. The download URL is
+  `https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>`. `--version` shows
+  `X.Y.Z+nightly.YYYYMMDD.<sha12>`. It guarantees green GitHub CI on that commit only, **not**
+  a cdo-gate pass. The job writes only the literal tag `nightly` and its release; never master,
+  never a `v*` tag.
+- **Dry run:** `gh workflow run nightly.yml --ref <ref>` (the input `publish` defaults to false)
+  builds, signs and verifies but publishes nothing. `publish: true` is refused off master.
+  The user gave a standing yes for the scheduled publish (2026-12-09). A dispatch with
+  `publish: true` is still a user's or the orchestrator's call. Design:
+  `docs/superpowers/notes/2026-12-09-tls279-nightly.md`.
+
 ### Test tiers
 
 Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.

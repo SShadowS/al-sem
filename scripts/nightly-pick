@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: none
+# nightly-pick: which commit the nightly pre-release builds, and whether it publishes (TLS-279).
+#
+#   nightly-pick --repo OWNER/REPO --event EVENT --ref REF [--publish true|false]
+#   nightly-pick --decide DIR --event EVENT --ref REF [--publish true|false]
+#
+# The commit: master's newest commit (GET commits?sha=master) with a SUCCESSFUL run of ci.yml or
+# build-and-deploy.yml on that exact sha (GET actions/workflows/<file>/runs?status=success; the
+# conclusion is checked again here). None among the newest 100 commits: exit 1.
+# Publish: only a `schedule` run, or a `workflow_dispatch` with --publish true, and only on
+# refs/heads/master; --publish true from any other ref: exit 2. Every other run is a dry run.
+# Skip: a publishing run whose commit already is the `nightly` tag's commit (GET
+# git/matching-refs/tags/nightly). A dry run never skips: it exists to build.
+# --decide reads DIR/{commits,ci-runs,deploy-runs,tag-refs}.json (the API's answers) instead of
+# asking GitHub; the live mode fetches exactly those four and decides the same way.
+# Prints key=value lines for $GITHUB_OUTPUT: sha, date (YYYY-MM-DD, committer date), run_url,
+# run_name, version_build (Cargo build metadata: nightly.YYYYMMDD.<sha12>), publish, skip.
+set -euo pipefail
+
+die() { echo "nightly-pick: $2" >&2; exit "$1"; }
+
+repo='' dir='' event='' ref='' publish_in=false
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --repo) repo=${2:?}; shift 2 ;;
+        --decide) dir=${2:?}; shift 2 ;;
+        --event) event=${2:?}; shift 2 ;;
+        --ref) ref=${2:?}; shift 2 ;;
+        --publish) publish_in=${2:?}; shift 2 ;;
+        *) die 2 "unknown argument '$1'" ;;
+    esac
+done
+[ -n "$event" ] && [ -n "$ref" ] || die 2 "--event and --ref are required"
+if { [ -n "$repo" ] && [ -n "$dir" ]; } || { [ -z "$repo" ] && [ -z "$dir" ]; }; then
+    die 2 "give exactly one of --repo and --decide"
+fi
+case "$publish_in" in true|false) ;; *) die 2 "--publish takes true or false" ;; esac
+
+# Publish or dry run.
+publish=false
+if [ "$event" = schedule ] || { [ "$event" = workflow_dispatch ] && [ "$publish_in" = true ]; }; then
+    [ "$ref" = refs/heads/master ] || die 2 "publishing runs only on refs/heads/master, not $ref"
+    publish=true
+fi
+
+if [ -n "$repo" ]; then
+    dir=$(mktemp -d)
+    trap 'rm -rf "$dir"' EXIT
+    gh api "repos/$repo/commits?sha=master&per_page=100" > "$dir/commits.json"
+    gh api "repos/$repo/actions/workflows/ci.yml/runs?status=success&per_page=100" > "$dir/ci-runs.json"
+    gh api "repos/$repo/actions/workflows/build-and-deploy.yml/runs?status=success&per_page=100" \
+        > "$dir/deploy-runs.json"
+    gh api "repos/$repo/git/matching-refs/tags/nightly" > "$dir/tag-refs.json"
+fi
+for f in commits ci-runs deploy-runs tag-refs; do
+    [ -r "$dir/$f.json" ] || die 2 "$dir/$f.json is missing"
+done
+
+# The newest commit (in the API's order) with a successful run on its exact sha.
+pick=$(jq -c -n \
+    --slurpfile commits "$dir/commits.json" \
+    --slurpfile ci "$dir/ci-runs.json" \
+    --slurpfile deploy "$dir/deploy-runs.json" '
+    [($ci[0].workflow_runs + $deploy[0].workflow_runs)[] | select(.conclusion == "success")] as $green
+    | first($commits[0][] as $c
+        | ($green | map(select(.head_sha == $c.sha)) | first) as $run
+        | select($run != null)
+        | {sha: $c.sha, date: $c.commit.committer.date, run_url: $run.html_url, run_name: $run.name})
+    // empty')
+[ -n "$pick" ] || die 1 "no commit among master's newest $(jq length "$dir/commits.json") has a green ci.yml or build-and-deploy.yml run"
+
+sha=$(jq -r .sha <<< "$pick")
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die 1 "the picked sha '$sha' is not a full commit sha"
+date=$(jq -r '.date[0:10]' <<< "$pick")
+[[ "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die 1 "the picked commit's date '$date' is not YYYY-MM-DD"
+
+tag_sha=$(jq -r '[.[] | select(.ref == "refs/tags/nightly")][0].object.sha // ""' "$dir/tag-refs.json")
+skip=false
+if [ "$publish" = true ] && [ "$sha" = "$tag_sha" ]; then
+    skip=true
+fi
+
+echo "sha=$sha"
+echo "date=$date"
+echo "run_url=$(jq -r .run_url <<< "$pick")"
+echo "run_name=$(jq -r .run_name <<< "$pick")"
+echo "version_build=nightly.${date//-/}.${sha:0:12}"
+echo "publish=$publish"
+echo "skip=$skip"

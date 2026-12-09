@@ -1,0 +1,153 @@
+# TLS-279: a rolling `nightly` pre-release of master (design:
+# docs/superpowers/notes/2026-12-09-tls279-nightly.md).
+#
+# `pick` (scripts/nightly-pick) takes master's newest commit with a green ci.yml or
+# build-and-deploy.yml run. `build` is build-binaries.yml, the same jobs a `v*` release runs
+# (test gate, release-ship builds, Windows stamp + signing + checks), on that commit, with the
+# version `X.Y.Z+nightly.YYYYMMDD.<sha12>`. `publish` replaces the assets of the one
+# pre-release `nightly` and moves the tag `nightly` to the commit.
+#
+# Only the 02:00 UTC schedule, or a dispatch on master with `publish: true`, publishes; any
+# other run (a dispatch with the default `publish: false`) is a dry run: build, sign and
+# verify, no tag move, no release write. nightly-pick refuses `publish: true` off master.
+# A publishing run whose commit already is the tag's skips (nothing to build).
+name: Nightly
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish (replace the nightly release's assets, move the nightly tag). Master only.
+        type: boolean
+        default: false
+
+# Each job states its own; nothing by default.
+permissions: {}
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+      date: ${{ steps.pick.outputs.date }}
+      run_url: ${{ steps.pick.outputs.run_url }}
+      run_name: ${{ steps.pick.outputs.run_name }}
+      version_build: ${{ steps.pick.outputs.version_build }}
+      publish: ${{ steps.pick.outputs.publish }}
+      skip: ${{ steps.pick.outputs.skip }}
+    steps:
+      - name: Checkout (the picking script, at this workflow's own commit)
+        uses: actions/checkout@v4
+
+      - name: Pick the commit
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_IN: ${{ inputs.publish && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          scripts/nightly-pick --repo "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" --publish "$PUBLISH_IN" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: pick
+    if: needs.pick.outputs.skip != 'true'
+    uses: ./.github/workflows/build-binaries.yml
+    permissions:
+      contents: read
+      id-token: write  # OIDC for azure/login (signing), in build-windows
+    secrets: inherit
+    with:
+      ref: ${{ needs.pick.outputs.sha }}
+      version_build: ${{ needs.pick.outputs.version_build }}
+
+  # Writes exactly two things, both named by the literal `nightly`: the tag refs/tags/nightly
+  # and the release on it. No checkout (no repo credentials on disk), no other ref named.
+  publish:
+    needs: [pick, build]
+    if: needs.pick.outputs.publish == 'true' && needs.pick.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: al-call-hierarchy-windows-x64
+          path: windows
+
+      - name: Download Linux binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: al-call-hierarchy-linux-x64
+          path: linux
+
+      # The same names as a `v*` release's assets (plus aldump), so
+      # .../releases/download/nightly/<name> is stable.
+      - name: Rename binaries
+        run: |
+          set -euo pipefail
+          for b in al-call-hierarchy alsem aldump; do
+            mv "windows/$b.exe" "$b-windows-x64.exe"
+            mv "linux/$b" "$b-linux-x64"
+            chmod +x "$b-linux-x64"
+          done
+
+      - name: Publish the nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.pick.outputs.sha }}
+          DATE: ${{ needs.pick.outputs.date }}
+          RUN_URL: ${{ needs.pick.outputs.run_url }}
+          RUN_NAME: ${{ needs.pick.outputs.run_name }}
+          VERSION_BUILD: ${{ needs.pick.outputs.version_build }}
+          THIS_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a commit sha: '$SHA'"; exit 1; }
+          files=(al-call-hierarchy-linux-x64 al-call-hierarchy-windows-x64.exe
+                 alsem-linux-x64 alsem-windows-x64.exe aldump-linux-x64 aldump-windows-x64.exe)
+          cat > notes.md <<EOF
+          Nightly build of master at [\`${SHA:0:12}\`](https://github.com/$GH_REPO/commit/$SHA), committed $DATE.
+
+          - Gated on: [$RUN_NAME]($RUN_URL), green on this exact commit. That GitHub CI run is the only check a nightly guarantees: it is NOT a CDO gate (\`scripts/cdo-gate\`) pass, which runs off GitHub and leaves nothing this workflow can check.
+          - Built, signed (Windows) and checked by: $THIS_RUN
+          - \`alsem --version\` prints \`al-sem <version>+$VERSION_BUILD\`.
+
+          Stable download URLs: \`https://github.com/$GH_REPO/releases/download/nightly/<asset>\`, for example \`alsem-linux-x64\` or \`alsem-windows-x64.exe\`. This release and its tag are replaced every night master has a new green commit.
+          EOF
+          # refs/tags/nightly to $SHA: moved when it exists, created otherwise.
+          tag_exists() {
+            gh api "repos/$GH_REPO/git/matching-refs/tags/nightly" \
+              --jq '[.[] | select(.ref == "refs/tags/nightly")] | length' | grep -qx 1
+          }
+          move_tag() {
+            if tag_exists; then
+              gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$SHA" -F force=true > /dev/null
+            else
+              gh api -X POST "repos/$GH_REPO/git/refs" -f ref=refs/tags/nightly -f sha="$SHA" > /dev/null
+            fi
+          }
+          if gh release view nightly > /dev/null 2>&1; then
+            # Replace each asset in place (--clobber deletes then uploads that one name: a few
+            # seconds per asset, never a release without assets), then the notes, then the tag.
+            gh release upload nightly "${files[@]}" --clobber
+            gh release edit nightly --title nightly --prerelease --latest=false --notes-file notes.md
+            move_tag
+          else
+            # The first publish: the tag, then the release with its assets.
+            move_tag
+            gh release create nightly "${files[@]}" --verify-tag --title nightly \
+              --prerelease --latest=false --notes-file notes.md
+          fi
+          gh release view nightly

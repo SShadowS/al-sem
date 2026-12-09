@@ -56,6 +56,25 @@ attached to each [GitHub release](https://github.com/SShadowS/al-sem/releases). 
 are named per platform (for example `alsem-linux-x64`): rename the one you need to `alsem`
 (or `alsem.exe`), make it executable on Linux, and put it on your `PATH`.
 
+### Nightly build
+
+A pre-release named `nightly` carries a build of a recent master commit (Linux x64 and
+Windows x64, with Windows binaries signed). It is rebuilt every night that master has a new
+commit with green CI. The download URLs never change:
+
+```
+https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>
+```
+
+`<asset>` is one of `alsem-linux-x64`, `alsem-windows-x64.exe`, `al-call-hierarchy-linux-x64`,
+`al-call-hierarchy-windows-x64.exe`, `aldump-linux-x64` or `aldump-windows-x64.exe`.
+`alsem --version` names the commit, for example `al-sem 3.1.0+nightly.20261209.c6015bdad9e9`.
+The release notes link the commit and its CI run.
+
+What a nightly guarantees: the GitHub CI suite passed on that exact commit. Nothing else is
+checked. The larger checks on real Business Central workspaces run outside GitHub, and the
+nightly neither runs them nor waits for them. A numbered release is a commit chosen by hand.
+
 ### Build from source
 
 You need:
