@@ -846,6 +846,56 @@ Not done: item 8 (per-command folders; see the CHANGELOG), items 9 and 14 (relax
 item 10 (moved to TLS-277, above).
 Proofs: `/work/.al-sem/tools-notes/tls276/proofs.md`.
 
+## TLS-277 (2026-12-09): item 10, with the "may not run" rule
+
+`collect_vars` skips the reserved words (`RESERVED`) and `function NAME` before the
+command, so a group-first assignment gives its value. Reading it must not let through
+what master refuses, so each assignment is marked set for certain (`Scope.sure`) or only
+where it may not run (`Scope.cond`); `maybe_unset(sc, n)` holds when n has only `cond`
+assignments and the environment does not set it.
+
+- `may_not_run(sg, blocks, prev, prev_cd)` walks each segment's leading reserved words
+  with a block stack. `cond`: after `&&` (unless the command before is a `cd`/`pushd`
+  that runs: the guard reads every folder change as one that succeeds), `||`, `|`, `|&`;
+  before `|`, `&`; in a subshell; in an `if`/`while`/`until`/`case` block, or a group;
+  in a `for`/`select` block opened by an earlier segment; after `f()` or `function f`;
+  first after any reserved word (Fable's R2-2/R2-3 line: `! D=x` and `time D=x` always
+  run, but master never read them, so they stay unknown under a timing). `case`, `for`
+  and `select` skip their next word (`case fi in`); `coproc NAME` skips its name before a
+  compound command.
+- `collect_vars`: a prefix (`D=x cmd`) or an `env D=x` assignment is `cond`; `A=$A`
+  marks nothing; a `for D in` list that is empty marks nothing, one of expansions only
+  (`"$@"`) or a `select` is `cond`.
+- `path_values`: a `maybe_unset` variable is read as unset too, with the reason
+  "nothing the guard reads sets for certain" (a line unknown: refused under a timing).
+- `readings`: the reading with `$A` dropped is kept when `may_be_empty(A)`: A has only
+  `cond` assignments (the environment is not asked about A itself: Fable r1, B2, an
+  exported `EV=`), or a value that is only expansions of a variable that may be empty (a
+  variable the line does not set and the environment holds empty, blank or not at all, a
+  `may_be_empty` one, or A itself when nothing sets A for certain).
+- `readings` (Fable r1, B1): a substituted reading whose value holds a whole-word
+  expansion is read again (`if c; then A=-n; fi; B="$A cdo.sh"; bash $B`; master's own
+  `A=cdo.sh; B="$A arg"; bash $B`, allowed in both holds), three levels deep. Past
+  three, in this re-read or in `may_be_empty`, the segment gets a line unknown
+  `too-deep` (refused under a timing; orchestrator ruling) and the value may be empty.
+  `A=$A` (a reading that equals the segment) is not re-read.
+- `collect_vars` (Fable r2, R2-1): a group-first self-assignment (`{ X=$X; }`, `then
+  X=${X}`, `X=$X$X`) is not read, as on master; read, `may_be_empty` asked the environment
+  about X and lost the reading with `$X` dropped (`TO=-v`: `timeout -v 9 cargo build`).
+  The root (the environment asked about X in `X=$X`) is on the card.
+- Accepted: `if c; then A=-n; fi; B="$A $A"; bash $B fx/safe/cdo.sh` is allowed in every
+  state (master: unknown under a timing); every reading names the harmless script.
+- `run_file`'s `python3 $P` carve-out is unchanged (see the CHANGELOG for the
+  measurement).
+
+Not done: TLS-277 items 1-9, and `cd nonexist && A=-n; bash $A cdo.sh` (allowed under
+both holds: an assignment after a `cd` counts as running). A `case` pattern with `|`
+(`case "$c" in $p|$p/*)`) is still split as a pipeline: one real command is newly
+refused under an untimed hold through it (`$p/*` read as a command, p set in a loop
+body). A second is newly refused under a timing as `too-deep` (`cur=$M`, then
+`cur=$(...)` in a loop). Proofs:
+`/work/.al-sem/tools-notes/tls277/proofs.md`.
+
 ## Tests (each with a discrimination proof)
 
 Matrix rows per state; a scratch script that builds (bash, `./x` with and without `#!`,
