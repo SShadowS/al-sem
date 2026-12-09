@@ -59,9 +59,10 @@ are named per platform (for example `alsem-linux-x64`): rename the one you need 
 ### Nightly build
 
 A pre-release named `nightly` carries a build of a recent master commit (Linux x64 and
-Windows x64, with Windows binaries signed). It is rebuilt from the newest master commit with
-green CI. For now a maintainer starts each rebuild; a nightly schedule comes later. The
-download URLs never change:
+Windows x64; a Windows binary is published only when it is validly signed). It is rebuilt from
+the newest master commit with green CI. For now a maintainer starts each rebuild; a nightly
+schedule comes later. The download URLs stay the same from one build to the next (they work
+once the first nightly has been published):
 
 ```
 https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>
@@ -71,11 +72,14 @@ https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>
 `al-call-hierarchy-windows-x64.exe`, `aldump-linux-x64` or `aldump-windows-x64.exe`.
 `--version` names the commit, for example `al-sem 3.1.0+nightly.20261209.c6015bdad9e9` (the
 same on `al-call-hierarchy` and `aldump`).
-The release notes link the commit and its CI run.
+The release notes link the commit and its CI run. A rebuild replaces the assets one at a time,
+so for a few seconds per asset a download can fail or still get the previous build.
 
-What a nightly guarantees: the GitHub CI suite passed on that exact commit. Nothing else is
-checked. The larger checks on real Business Central workspaces run outside GitHub, and the
-nightly neither runs them nor waits for them. A numbered release is a commit chosen by hand.
+What a nightly guarantees: green master CI on that exact commit (GitHub's CI run for the push
+of that commit to master), plus the release build's own checks (tests, signing, version and
+binary checks). It is NOT a CDO gate: the larger checks on real Business Central workspaces
+run outside GitHub, and the nightly neither runs them nor waits for them. A numbered release
+is a commit chosen by hand.
 
 ### Build from source
 

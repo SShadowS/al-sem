@@ -204,13 +204,19 @@ scripts/prune-worktrees [--apply]  # Remove worktrees whose coord task is accept
 - **`release.yml`**, at a `v*` tag: a GitHub release with four assets.
 - **`nightly.yml`** (TLS-279): the rolling pre-release `nightly`, never "latest". For now it
   runs only on `workflow_dispatch`. Its 02:00 UTC `schedule:` lines are commented out until the
-  user confirms the first real publish; a small follow-up commit then turns them on. It builds master's newest commit with a green `ci.yml` or `build-and-deploy.yml` run
-  (`scripts/nightly-pick`), skips when the `nightly` tag already points there, replaces six
-  assets in place, then moves the tag. The download URL is
-  `https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>`. `--version` shows
-  `X.Y.Z+nightly.YYYYMMDD.<sha12>` on all three binaries. It guarantees green GitHub CI on that commit only, **not**
-  a cdo-gate pass. The job writes only the literal tag `nightly` and its release; never master,
-  never a `v*` tag.
+  user confirms the first real publish; a small follow-up commit then turns them on. It builds
+  master's newest commit whose `ci.yml` run for the push to master is green on that exact sha
+  (`scripts/nightly-pick`; not a PR or landing run, not build-and-deploy.yml). A nightly fails
+  unless signing is configured and all three exes verify `Valid` (Get-AuthenticodeSignature).
+  `scripts/nightly-publish` uploads and verifies the six assets (one at a time: a short window
+  per asset), writes a completion line in the notes, then moves the tag, last and only forward
+  (the new commit must descend from the tag's). A run skips only when the tag AND the
+  completion line name its commit, so a half-done publish is redone. The download URL (live
+  after the first publish) is `https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>`.
+  `--version` shows `X.Y.Z+nightly.YYYYMMDD.<sha12>` on all three binaries. It guarantees green
+  master CI plus the release build's checks, **not** a cdo-gate pass. Only the literal tag
+  `nightly` and its release are written; never master, never a `v*` tag. release.yml's
+  `release` job publishes only on a pushed `v*` tag.
 - **Dry run:** `gh workflow run nightly.yml --ref master` (the input `publish` defaults to
   false) builds, signs and verifies but publishes nothing. `gh workflow run release.yml --ref
   master` does the same for the tag path, and its `release` job skips. `publish: true` is
