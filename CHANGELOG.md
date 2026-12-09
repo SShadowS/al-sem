@@ -28,7 +28,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its value is only a variable that may (`B=$A`, `A=$A`). `if [ -n "$DRY" ]; then A=-n; fi; bash $A
   cdo.sh` runs `bash cdo.sh` when `$DRY` is empty (Fable's R2-B1 on TLS-276); it is refused, as on
   master. Master's own `false && A=-n; bash $A cdo.sh`, which it allowed in every state, is refused
-  too.
+  too. The environment is not asked about A itself (Fable r1, B2: `if false; then EV=5; fi;
+  timeout $EV 9 cargo build` runs `timeout 9 cargo build` with `EV=` exported), and a variable the
+  environment holds blank counts as empty.
+- A `$A` that arrives inside another variable's value is read in turn, three levels deep (Fable r1,
+  B1: `if c; then A=-n; fi; B="$A cdo.sh"; bash $B` was allowed under a timing). This also closes a
+  master fail-open: `A=cdo.sh; B="$A arg"; bash $B` was allowed under another session's timed and
+  untimed hold, and runs `bash cdo.sh arg`. A value nested deeper than three levels, in this re-read
+  and in the "may be empty" test (a long chain, a cycle `A=$B; B=$A`), is a line unknown
+  (`unknown/too-deep`, refused under a timing) and may be empty.
+- Accepted (orchestrator): `if c; then A=-n; fi; B="$A $A"; bash $B fx/safe/cdo.sh`, which master
+  refused under a timing as an unknown script, is now read through every reading, each of which
+  names a harmless script, and allowed in every state (TLS-274/276's class).
 - The block walk skips a `case` subject and a `for`/`select` name (`case fi in` popped a block), and
   `coproc NAME`/`coproc if` open their block (`if A; then coproc if c; then :; fi; D=x; fi` read
   `D=x` as sure).
@@ -37,17 +48,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kept as it is: `python3 $P` with P set only where it may not run is read through its values and the
   line's readings. Refusing it as an unknown script costs 0 of the 5,528 real commands, but refuses
   build lines under an untimed hold through option words (`bash -n`), which that hold allows by
-  design, and closes nothing the dropped reading does not.
+  design. The carve-out skips a known `$A` and leaves it to the readings, which is what opened
+  Fable's r1 B1 until the readings read a value's own `$A` in turn (above).
+- Still open: `cd nonexist && A=-n; bash $A cdo.sh` (and `cd "$X" && ...`, `pushd nonexist && ...`)
+  is allowed under both holds: an assignment after a `cd` counts as running. Also TLS-277 items
+  1-9, among them `time -p PATH=..; tool` and `coproc { PATH=..; tool; }` (item 4).
 - Checked in-process in four states (another session's timed and untimed hold, the session's own
   timed and untimed hold) against master c6015bdad (its guard is TLS-276's dc4ec8961) and against
-  TLS-274's master ee6263943. No longer refused against c6015bdad: 0 over the 5,528 real commands,
-  0 over every test row (348, from the fixtures' folder and the repository folder), 0 over the
-  TLS-274 kits (1,539 lines), 0 over Fable's TLS-276 kits (p1-p4, q1, q2: 670 lines) and r1fix (21),
-  0 over this task's probes (194 lines, from three folders). Against ee6263943 the only line is
-  TLS-276's accepted `function f { cat > run.sh <<'EOF' ... cargo build ... EOF }; f; bash run.sh`.
-  Newly refused against c6015bdad: 1 real command (under an untimed hold: a `case "$c" in
-  $p|$p/*)` pattern is split as a pipeline, and p is set in a loop body), 26 test rows, 53 TLS-274
-  kit lines, 111 TLS-276 kit lines and 83 probe lines.
+  TLS-274's master ee6263943. No longer refused against c6015bdad: 0 over the 5,528 real commands;
+  0 over every test row (350, from the fixtures' folder and the repository folder); 0 over the
+  TLS-274 kits (1,539 lines); 0 over Fable's TLS-276 kits (p1-p4, q1, q2: 670 lines) and r1fix (21);
+  0 over Fable's TLS-277 kits s1, s2, s4-s7 and r2 (605 lines, with `EV=` empty, `WS` blank,
+  `OPT=-R`, s6 with a CDO tool on PATH; s2 and s4 from three folders); 0 over this task's probes
+  (a0-a3, m1, m10, mp3, r1fix2: 394 lines) but the accepted s3 line above, which is also the one
+  line of Fable's s3 (86 lines, three folders). Against ee6263943 (measured in round 1, before the r1 fixes)
+  the only line was TLS-276's accepted `function f { cat > run.sh <<'EOF' ... cargo build ... EOF }; f; bash run.sh`.
+  Newly refused against c6015bdad: 2 real commands (one under an untimed hold: a `case "$c" in
+  $p|$p/*)` pattern is split as a pipeline, and p is set in a loop body; one under a timing as
+  `too-deep`: a `cur=$M; for ...; do ... cur=$(git commit-tree ...); done` loop), 33 test rows, 22
+  TLS-274 kit lines, 111 TLS-276 kit lines, 266 TLS-277 kit lines and 145 probe lines (31 of them
+  m10's, outside the TLS-274 kits).
 
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 

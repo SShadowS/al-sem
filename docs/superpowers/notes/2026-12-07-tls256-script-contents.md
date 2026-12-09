@@ -868,16 +868,28 @@ assignments and the environment does not set it.
   (`"$@"`) or a `select` is `cond`.
 - `path_values`: a `maybe_unset` variable is read as unset too, with the reason
   "nothing the guard reads sets for certain" (a line unknown: refused under a timing).
-- `readings`: the reading with `$A` dropped is kept when `may_be_empty(A)`:
-  `maybe_unset`, or a value that is only expansions of a variable that may be empty (a
-  variable the line does not set and the environment lacks, a `may_be_empty` one, or A
-  itself when nothing sets A for certain). Three levels.
+- `readings`: the reading with `$A` dropped is kept when `may_be_empty(A)`: A has only
+  `cond` assignments (the environment is not asked about A itself: Fable r1, B2, an
+  exported `EV=`), or a value that is only expansions of a variable that may be empty (a
+  variable the line does not set and the environment holds empty, blank or not at all, a
+  `may_be_empty` one, or A itself when nothing sets A for certain).
+- `readings` (Fable r1, B1): a substituted reading whose value holds a whole-word
+  expansion is read again (`if c; then A=-n; fi; B="$A cdo.sh"; bash $B`; master's own
+  `A=cdo.sh; B="$A arg"; bash $B`, allowed in both holds), three levels deep. Past
+  three, in this re-read or in `may_be_empty`, the segment gets a line unknown
+  `too-deep` (refused under a timing; orchestrator ruling) and the value may be empty.
+  `A=$A` (a reading that equals the segment) is not re-read.
+- Accepted: `if c; then A=-n; fi; B="$A $A"; bash $B fx/safe/cdo.sh` is allowed in every
+  state (master: unknown under a timing); every reading names the harmless script.
 - `run_file`'s `python3 $P` carve-out is unchanged (see the CHANGELOG for the
   measurement).
 
-Not done: TLS-277 items 1-9. A `case` pattern with `|` (`case "$c" in $p|$p/*)`) is
-still split as a pipeline: one real command is newly refused under an untimed hold
-through it (`$p/*` read as a command, p set in a loop body). Proofs:
+Not done: TLS-277 items 1-9, and `cd nonexist && A=-n; bash $A cdo.sh` (allowed under
+both holds: an assignment after a `cd` counts as running). A `case` pattern with `|`
+(`case "$c" in $p|$p/*)`) is still split as a pipeline: one real command is newly
+refused under an untimed hold through it (`$p/*` read as a command, p set in a loop
+body). A second is newly refused under a timing as `too-deep` (`cur=$M`, then
+`cur=$(...)` in a loop). Proofs:
 `/work/.al-sem/tools-notes/tls277/proofs.md`.
 
 ## Tests (each with a discrimination proof)

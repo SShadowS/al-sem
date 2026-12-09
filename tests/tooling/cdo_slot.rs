@@ -3176,6 +3176,29 @@ fn cdo_slot_guard_reads_scripts() {
         // ... or a variable set nowhere (master: allowed under an untimed hold).
         ("B=$X; bash $B cdo.sh", Cdo),
         ("A=-n; A=$A; bash $A cdo.sh", Nothing),
+        // ... past three levels a value is unknown, and may be empty.
+        (
+            "if c; then A=-n; fi; B=$A; C=$B; E=$C; F=$E; bash $F cdo.sh",
+            Cdo,
+        ),
+        // ... and past three in may_be_empty alone (no whole-word `$X` to read again;
+        // master allowed it under a timing).
+        (
+            "if c; then A=-n; fi; B=$A$A; C=$B$B; E=$C$C; F=$E$E; timeout $F 9 cargo build",
+            Build,
+        ),
+        // ... a `$A` that arrives in another value is read in turn (r1, Fable B1;
+        // master allowed its own `A=cdo.sh` form in every state), three levels deep;
+        // one deeper is unknown.
+        ("if c; then A=-n; fi; B=\"$A cdo.sh\"; bash $B", Cdo),
+        ("A=cdo.sh; B=\"$A arg\"; bash $B", Cdo),
+        (
+            "if c; then A=-n; fi; B=\"$A x\"; C=\"$B\"; D=\"$C\"; E=\"$D\"; bash $E cdo.sh",
+            Build,
+        ),
+        // ... a command left running, or piped with `|&`, may not run here.
+        ("A=-n & bash $A cdo.sh", Cdo),
+        ("A=-n |& true; bash $A cdo.sh", Cdo),
         // ... `env A=x` sets it for env's command only.
         ("env A=-n true; bash $A cdo.sh", Cdo),
         // ... an assignment after a `cd` that runs is read as running, as the guard
@@ -3252,6 +3275,29 @@ fn cdo_slot_guard_reads_scripts() {
         inherited(&t.join("safe").display().to_string()),
         Some(0),
         "precondition"
+    );
+    // TLS-277 r1 (Fable, B2): a name the environment holds empty or blank, set on the
+    // line only where it may not run, may still expand to nothing, and `timeout 9
+    // cargo build` runs.
+    let env_ev = |v: &str, line: &str| {
+        let input = serde_json::json!({
+            "tool_name": "Bash",
+            "session_id": "B",
+            "cwd": t,
+            "tool_input": { "command": line },
+        })
+        .to_string();
+        s.guard_raw_env(&input, &[("EV", v)]).0
+    };
+    let ev_line = "if false; then EV=5; fi; timeout $EV 9 cargo build";
+    assert_eq!(env_ev("", ev_line), Some(2), "EV empty");
+    assert_eq!(env_ev("  ", ev_line), Some(2), "EV blank");
+    // ... and through another value: `B=$EV$EV` with EV blank may be empty too (no
+    // whole-word `$EV` to read again; master allowed it under a timing).
+    assert_eq!(
+        env_ev("  ", "B=$EV$EV; timeout $B 9 cargo build"),
+        Some(2),
+        "B=$EV$EV, EV blank"
     );
     // HOME is a variable like any other (sol r4, P1-4): the line's value is read
     // beside the environment's (safe/, harmless).

@@ -1024,7 +1024,7 @@ def name_unreadable(word):
     return any(a <= slash <= b for a, b in expansion_spans(word)) or unreadable(word[slash + 1:])
 
 
-def readings(seg, known):
+def readings(seg, known, depth=0, deep=None):
     """⟨TLS-248⟩ The ways `seg` may run; it is guarded if any of them is. As written;
     with every word holding an expansion dropped (it may expand to no word:
     `timeout $(true) 9 cargo test`; only a word of expansions alone); and, for each value a variable was given
@@ -1036,7 +1036,7 @@ def readings(seg, known):
     # `run` as the script). ⟨TLS-277, Fable r2 on TLS-276⟩ Dropped when it may still
     # expand to nothing (may_be_empty: `if c; then A=-n; fi; bash $A cdo.sh`).
     out = [seg, [w for w in seg if not only_expansions(w) or (
-        (m :=EXPANSION.match(w)) and any(g in known and not may_be_empty(g, known)
+        (m :=EXPANSION.match(w)) and any(g in known and not may_be_empty(g, known, 0, deep)
                                          for g in m.groups() if g))]]
     # Only the variables this command expands: any other value gives `seg` again
     # (TLS-256: a script file assigns hundreds, each re-reading every command).
@@ -1050,18 +1050,38 @@ def readings(seg, known):
                 m = EXPANSION.match(w)
                 words.extend(value.split() if m and name in m.groups() else [w])
             out.append(words)
+            # ⟨TLS-277, Fable r1, B1⟩ A value's own whole-word expansions are read in turn
+            # (`if c; then A=-n; fi; B="$A cdo.sh"; bash $B`; master's `A=cdo.sh; B="$A
+            # arg"; bash $B`): run_file leaves a known `$A` to the readings. Three levels;
+            # one deeper goes to `deep` (a line unknown, never read as resolved).
+            if words != seg and any(EXPANSION.match(v) for v in value.split()):  # `A=$A`: no change
+                if depth < 3:
+                    out += readings(words, known, depth + 1, deep)[1:]
+                elif deep is not None:
+                    deep.append(name)
     return out
 
 
-def may_be_empty(n, known, depth=0):
+def may_be_empty(n, known, depth=0, deep=None):
     """⟨TLS-277⟩ Whether `$n` may expand to no word although the line gives it values:
     every assignment of it may not run (maybe_unset), or a value of it is itself only
     expansions of a variable that may (`if c; then A=-n; fi; B=$A; bash $B cdo.sh`), or
-    of itself where nothing sets it for certain (`A=$A`: its value before)."""
-    self_empty = not any(n in s.sure for s in CTX.scope.chain())
-    return maybe_unset(CTX.scope, n) or depth < 3 and any(
-        only_expansions(v) and any(g not in os.environ and ((g == n and self_empty) or (g != n and g not in known)
-                                                           or may_be_empty(g, known, depth + 1))
+    of itself where nothing sets it for certain (`A=$A`: its value before). The
+    environment is not asked about n (Fable r1, B2: `if false; then EV=5; fi; timeout $EV 9
+    cargo build` with `EV=` exported), and a blank one counts as empty. A value nested
+    past three levels (a long chain, a cycle `A=$B; B=$A`) goes to `deep` (a line unknown,
+    readings' caller) and may be empty."""
+    ch = list(CTX.scope.chain())
+    self_empty = not any(n in s.sure for s in ch)
+    if self_empty and any(n in s.cond for s in ch):
+        return True
+    if depth >= 3 and any(only_expansions(v) for v in known.get(n, [])):
+        if deep is not None:
+            deep.append(n)
+        return True
+    return any(
+        only_expansions(v) and any(not os.environ.get(g, "").strip() and (
+            (g == n and self_empty) or g != n and (g not in known or may_be_empty(g, known, depth + 1, deep)))
                                    for r in VAR_REF.finditer(v) for g in r.groups() if g)
         for v in known.get(n, []))
 
@@ -3198,7 +3218,8 @@ def guarded_line(text, outer="", dialect=None):
         for k, sg in enumerate(segs):
             # The tag is the same when the text is walked again (expand, sol r5).
             CTX.seg = SegInfo(sg.words, sg.targets, set(), sg.stdin, sg.trunc, (sc.serial, text, k))
-            for words in readings(sg.words, known):
+            deep = []
+            for words in readings(sg.words, known, 0, deep):
                 out += located(guarded_segment(words, line, sg.stdin), sg.words)
                 # ⟨TLS-251⟩ A shell (or a script run by path) started here runs the
                 # script in BASH_ENV (or ENV) first (`BASH_ENV=scripts/cdo-gate bash -c
@@ -3212,6 +3233,10 @@ def guarded_line(text, outer="", dialect=None):
                         for value in known.get(name, []):
                             how = ("shell", "bash" if name == "BASH_ENV" else "sh")
                             out += located(run_file(value, [], how, line), [f"{name}={value}"])
+            if deep:
+                # ⟨TLS-277⟩ A value nested past readings' three levels is not read.
+                out += located(line_unknown("too-deep", f"${deep[0]}, a value nested more than three "
+                                            "levels deep", line), sg.words)
             record_writes(sc, CTX.seg)
             CTX.seg = None
             note_folder(sg.words, known, sc)
