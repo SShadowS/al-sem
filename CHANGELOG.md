@@ -44,16 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The stub ends even when it cannot write `perf-orphaned` (its folder gone, a full disk): the
   write sits in a `try`, with the exit in its `finally` (review r2).
 
-### Fixed (TLS-276: the CDO slot guard reads the first command of a group, sudo's `-h`/`-s`/`-i`, and more folder and value forms)
+### Fixed (TLS-276: the CDO slot guard reads sudo's `-h`/`-s`/`-i`, `function NAME {`, and more folder and value forms)
 
-- `scripts/claude-hooks/cdo-slot-guard` gathered a command's values from its first word, but a
-  segment keeps the reserved words in front of it (`{`, `do`, `then`, `if`, `!`, `time`, a function
-  body). So an assignment that was the first command of a group was never read: `{
-  PATH=dc/bin:$PATH; tool; }`, `f() { PATH=...; tool; }; f`, `for X in 1; do export PATH=...; tool;
-  done` and `for PWD in dc; do PATH=$PWD/bin:$PATH; tool; done` ran a CDO tool under another
-  session's timed or untimed hold, and a build under a timing. The guard now skips those words before
-  it reads the command, as `program_word` already did (card item 10, P2). The `cd` reader and the PWD
-  clause did not have the fault: `program_word` skips the words, and the clause looks at every word.
+- Item 10 (P2: an assignment that is the first command of a group, `{ PATH=dc/bin:$PATH; tool;
+  }`, `then D=x`, gives no value, so `scripts/claude-hooks/cdo-slot-guard` lets a CDO tool through
+  it) is moved to TLS-277. Reading those assignments let through lines master refuses: Fable's
+  review r2 found `if [ -n "$DRY" ]; then A=-n; fi; bash $A cdo.sh` allowed under another
+  session's timed and untimed hold (R2-B1: a value for A stops the reading with `$A` dropped), and
+  the r1 rule built to judge them (an assignment that may not run, B2) had gaps of its own. Both are
+  reverted to master's behaviour, with their rows.
 - sudo: `-h HOST` and `--host HOST` take the next word when it is not an option (sudo's own rule),
   else they print help. Both readings are now judged, so `sudo -h host bash cdo.sh` is a CDO run
   (before, `host` was read as the command). `-hHOST` names a host too. `sudo -s`/`-i` (`--shell`,
@@ -93,33 +92,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     }; f` ran in every state, on master too). `program_word` and `guarded_segment` now skip
     `function NAME` before a `{` (C1).
   - `${D:-w}` where a value of D holds a `$` gave no path, only a line unknown, so another session's
-    untimed hold let `D=$X; bash ${D:-fx}/cdo.sh` run fx/cdo.sh (master too), and item 10 and 11
-    made more forms reach it (`if [ -n "$1" ]; then D=$1; fi; ...`, `D+=x; ...`). The `w`
-    alternative is now read, with the same reason (B1).
-  - An assignment that may not run (after `&&`/`||`, in a pipeline, subshell or `&`, inside
-    `if`/`while`/`until`/`case`, a `for` body, a function body, or a `{ }` group) was trusted as the
-    variable's value: `false && D=x; bash $D/risky.sh` read only x, and item 10 extended that to
-    `if false; then D=x; fi; ...`. Now a variable whose every assignment may not run is read through
-    its values and as unset, which a timing refuses (unknown, as with nothing setting it); an
-    assignment that always runs is enough to know it (B2). A tightening of master: the row `false &&
-    D=.../safe; bash $D/risky.sh` moves from Nothing to Build. A `{ }` group always runs, but counts
-    here so that every line master refused stays refused (master never read its assignments).
+    untimed hold let `D=$X; bash ${D:-fx}/cdo.sh` run fx/cdo.sh (master too), and item 11 made
+    more forms reach it (`D+=x; ...`). The `w` alternative is now read, with the same reason (B1).
   - Also read now (a gain of item 12): `bash ${S:-cdo.sh}` with S set nowhere was a line unknown, so
     an untimed hold allowed it; it is a CDO run now (C9).
 - Checked against master ee6263943 (its guard is TLS-274's head 5e99976d3, byte for byte)
   in-process, in four states (another session's timed and untimed hold, the session's own timed and
-  untimed hold). No longer refused: 0 over the 5,528 real commands, 0 over every test row (315, from
-  the fixtures' folder and from the repository folder; the one `concat!` row checked apart), 0 over
-  Fable's TLS-274 r1 and r2 kits and the TLS-274 implementer kits (1,539 lines), 0 over Fable's
-  TLS-276 r1 kit (471 lines), 0 over this task's probes (169 lines). Newly refused: 10 real commands
-  (8 under an untimed hold: 7 run `$p.py` probe files that start processes, 1 reads a `$p/...` path
-  that is missing; 2 under a timing only: `cd X && R=...; python3 $R/x.py`, B2), 38 test rows from
-  the fixtures' folder, 78 TLS-274 kit lines, 197 TLS-276 r1 kit lines and 100 probe lines.
+  untimed hold). No longer refused: 0 over the 5,528 real commands, 0 over every test row (299, from
+  the fixtures' folder and from the repository folder), 0 over Fable's TLS-274 r1 and r2 kits and
+  the TLS-274 implementer kits (1,539 lines), 0 over Fable's TLS-276 r1 kit (471 lines), 0 over this
+  task's probes (169 lines); 1 of Fable's TLS-276 r2 probes (199 lines): `function f { cat > run.sh
+  <<'EOF' ... cargo build ... EOF }; f; bash run.sh`, which master refused under an untimed hold as
+  a script written earlier, is now read through C1 as the build it is, which an untimed hold allows
+  by design (still refused under a timing). Newly refused: 7 real commands (all under an untimed
+  hold: they run `$p.py` probe files that start processes), 31 test rows from the fixtures' folder,
+  56 TLS-274 kit lines, 128 TLS-276 r1 kit lines, 21 r2 probe lines and 66 probe lines.
 - Still open: item 8 (a folder change on another command drops "missing": `sudo -D d true; bash
   only.sh`; `$PWD/x.sh` with more than one folder skips a missing script; a word-list `["cd", d]`
   read as a folder change). Fixing the first two would refuse every `cd sub && bash x.sh` under an
   untimed hold, and the third is a relaxation; they need a design (per-command folders). Items 9 and
-  14 are relaxations and wait for both reviewers. Also `printf -v "$A"` and `read "$A"` (a name the
+  14 are relaxations and wait for both reviewers. Item 10 is moved to TLS-277 (above). Also `printf -v "$A"` and `read "$A"` (a name the
   guard cannot read, outside the declaring words), `A=BASH_ENV; export $A=f` (BASH_ENV is read
   elsewhere), a command word set by such a name (`declare $A=bash; $W cdo.sh`), and `builtin
   declare $A=..`/`builtin declare -n` (a declaring word behind `builtin`). Fable's r1 card list
@@ -127,8 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cost (newly refused, harmless): `sudo -s` alone or with stdin under a timing; `sudo -i` and
   `sudo -R` with a relative script under an untimed hold; a string `chdir` or any `chroot` in code
   with a relative script; `bash $D/$S` where `$S` may be empty and `$D` is a folder (read as a
-  directory). B2 refuses, under a timing, a variable set only conditionally or in a group and then
-  used in a script path or `cd` (`cd x && D=y; bash $D/s.sh`, `{ D=y; }; bash $D/s.sh`).
+  directory).
 
 ### Fixed (TLS-274: the CDO slot guard asks whether the line's folders are known for every read that depends on them)
 

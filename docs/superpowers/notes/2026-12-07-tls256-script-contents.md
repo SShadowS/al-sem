@@ -795,39 +795,23 @@ start folder but is in a folder the line now reaches is read there, and master's
 "missing" refusal goes. The guard judges what runs: a harmless script is allowed under a
 timing too, a build as any build, and every CDO variant stays refused.
 
-## TLS-276 (2026-12-08): the first command of a group, sudo, and more folder and value forms
+## TLS-276 (2026-12-08): sudo, `function NAME {`, and more folder and value forms
 
-Item 10's root cause: `segments` keeps the reserved words a command follows (`{`, `do`,
-`then`, `if`, `else`, `elif`, `while`, `until`, `!`, `time`; `f() {` gives `{`;
-`function f {` gives `function f {`) as the segment's first words. `program_word` and
-`guarded_segment` skip them, but `collect_vars` took `words[0]` as the command: the
-assignment loop stopped at `{`, and `export`/`declare`/`for` heads were not seen. So
-`{ PATH=...; tool; }` gave PATH no value while `{ :; PATH=...; }` did (there the
-assignment starts its own segment). Fixed once, in `collect_vars`: skip `RESERVED` (and
-`function NAME`) first. Checked the other readers of the same shape: `note_folder` (`cd`)
-goes through `program_word`; the TLS-274 PWD clause looks at every word and still runs
-on the whole segment (before the skip, so `function PWD {` keeps its old reading).
-Correction (r1, Fable C1): `program_word` and `guarded_segment` did NOT skip `function
-NAME`: `function f { bash cdo.sh; }` read `function` as the program and ran nothing, in
-every state, on master too. Both now skip `function NAME` when a `{` follows.
+Item 10 (`collect_vars` reads a command from `words[0]`, so an assignment that is the
+first command of a group, `{ PATH=...; tool; }`, `then D=x`, gives no value) is moved to
+TLS-277. Reading those assignments, and the r1 "may not run" rule built to judge them
+(B2), let through lines master refuses: Fable r2 found `if [ -n "$DRY" ]; then A=-n;
+fi; bash $A cdo.sh`, where a value for A stops `readings` from making the reading with
+`$A` dropped (R2-B1), and more. Both were reverted to master's behaviour (orchestrator,
+r2 cap); `collect_vars` is master's but for items 7 and 11.
 
-r1, B2 (the orchestrator's ruling): reading an assignment inside a block made master's
-"a value the line gives is trusted" rule trust values that may never be given (`if
-false; then D=x; fi; bash $D/risky.sh` read only x). Master had the same fault at
-`false && D=x`. `may_not_run` (a walk over the segments, keeping the open blocks)
-marks an assignment that may not run: after `&&`/`||`, in a pipeline, a subshell or
-`&`, inside `if`/`while`/`until`/`case`, a function body, a `for`/`select` body (not
-its own `for D in a b`), and a `{ }` group (it always runs, but master never read its
-assignments, so counting it keeps every such line refused as on master). A variable
-whose every assignment may not run (`Scope.sure`/`Scope.cond`, `maybe_unset`) is read
-through its values and as unset: `path_values` adds the empty value and the reason
-"which nothing the guard reads sets for certain", a line unknown (a timing refuses it;
-an untimed hold refuses what the values or `cd` to `$HOME` would reach, as before), and
-`run_file`'s "the readings judge it" shortcut is off for it.
+C1 (r1, Fable): `program_word` and `guarded_segment` did not skip `function NAME`:
+`function f { bash cdo.sh; }` read `function` as the program and ran nothing, in every
+state, on master too. Both now skip `function NAME` when a `{` follows.
 
 r1, B1: `${N:-w}` with a value of N holding a `$` gave no path at all, only a line
-unknown, so an untimed hold let `bash ${D:-fx}/cdo.sh` through (master too, for `D=$X;
-...`). The `w` alternative is now read, with the same reason.
+unknown, so an untimed hold let `D=$X; bash ${D:-fx}/cdo.sh` through (master too). The
+`w` alternative is now read, with the same reason.
 
 r1, P11: the refused hazard said and logged is the first known one (cdo, build) before
 an unknown, so the log of `PATH+=:d/bin; tool` says `hazard=cdo` only through item 11's
@@ -858,7 +842,8 @@ The rest, each only adding a hazard, a value or `cd_bad`:
   it", and `script_places` makes that reason, and "too deep", a file unknown; so is a bare
   name's PATH unknown when the text sets PATH unreadably.
 
-Not done: item 8 (per-command folders; see the CHANGELOG), items 9 and 14 (relaxations).
+Not done: item 8 (per-command folders; see the CHANGELOG), items 9 and 14 (relaxations),
+item 10 (moved to TLS-277, above).
 Proofs: `/work/.al-sem/tools-notes/tls276/proofs.md`.
 
 ## Tests (each with a discrimination proof)

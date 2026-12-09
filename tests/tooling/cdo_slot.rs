@@ -2617,10 +2617,10 @@ fn cdo_slot_guard_reads_scripts() {
             "PATH=@T@/fx/pbin:$PATH BASH_ENV=./build-env drv; cd @T@/fx/safe && true",
             Build,
         ),
-        // An assignment that may not run leaves D as it was: unset here, which the
-        // shell's profile may set, so a timing refuses it (TLS-276 r1, B2; it was
-        // Nothing, read through safe/ only).
-        ("false && D=@T@/fx/safe; bash $D/risky.sh", Build),
+        // An assignment that may not run: D unset in the hook's environment is
+        // also empty, and `/risky.sh` is missing, so it runs nothing (r3, rule 2):
+        // only safe/risky.sh is read.
+        ("false && D=@T@/fx/safe; bash $D/risky.sh", Nothing),
         // A command substitution is read from every folder (Fable r2, r3).
         ("cd @T@/fx/d2 && echo \"$(bash run.sh)\"", Build),
         ("cd @T@/fx/d2 && out=`bash run.sh`", Build),
@@ -2990,20 +2990,7 @@ fn cdo_slot_guard_reads_scripts() {
             "python3 -c 'import subprocess; subprocess.Popen([\"bash\", \"run.sh\"], -1, None, None, None, None, None, True, False, \"@T@/fx/d2\")'",
             Unknown,
         ),
-        // TLS-276, one rule a group. Item 10: a command after a reserved word
-        // (`{`, `do`, `then`, a function body) gives its values too.
-        ("{ PATH=@T@/fx/dc/bin:$PATH; tool; }", Cdo),
-        ("f() { PATH=@T@/fx/n1/bin:$PATH; tool; }; f", Build),
-        (
-            "for PWD in @T@/fx/dc; do PATH=$PWD/bin:$PATH; tool; done",
-            Unknown,
-        ),
-        (
-            "if true; then export PATH=@T@/fx/dc/bin:$PATH; tool; fi",
-            Cdo,
-        ),
-        ("{ D=@T@/fx/dc; bash $D/c276.sh; }", Cdo),
-        // Item 1a: sudo's `-h HOST` / `--host HOST` read both ways.
+        // TLS-276, one rule a group (item 10 moved to TLS-277). Item 1a: sudo's `-h HOST` / `--host HOST` read both ways.
         ("sudo -h host bash cdo.sh", Cdo),
         ("sudo --host h bash cdo.sh", Cdo),
         ("sudo -hhost bash cdo.sh", Cdo),
@@ -3069,8 +3056,7 @@ fn cdo_slot_guard_reads_scripts() {
         ("f() { local PWD; bash $PWD/c274.sh; }; f", Unknown),
         ("f() { declare PWD; bash $PWD/c274.sh; }; f", Unknown),
         ("f() { typeset PWD; bash $PWD/c274.sh; }; f", Unknown),
-        // ... the same behind `builtin`, where only the declaring word marks PWD
-        // (item 10 reads a leading `local` itself).
+        // ... the same behind `builtin`.
         ("f() { builtin local PWD; bash $PWD/c274.sh; }; f", Unknown),
         (
             "f() { builtin declare PWD; bash $PWD/c274.sh; }; f",
@@ -3081,42 +3067,8 @@ fn cdo_slot_guard_reads_scripts() {
             Unknown,
         ),
         // r1, B1: a value of D the guard cannot read: `${D:-w}` is still read
-        // through `w` (D empty runs fx/cdo.sh), whichever form gave D its value.
-        (
-            "if [ -n \"$1\" ]; then D=$1; fi; bash ${D:-@T@/fx}/cdo.sh",
-            Cdo,
-        ),
-        ("{ D=$X; }; bash ${D:-@T@/fx}/cdo.sh", Cdo),
-        ("f() { D=$1; }; f; bash ${D:-@T@/fx}/cdo.sh", Cdo),
-        (
-            "if [ -n \"$X\" ]; then D+=/dc; fi; bash ${D:-@T@/fx}/cdo.sh",
-            Cdo,
-        ),
+        // through `w` (D empty runs fx/cdo.sh).
         ("D=$X; bash ${D:-@T@/fx}/cdo.sh", Cdo),
-        // r1, B2: an assignment that may not run (in an `if`/`while`/`for` body, a
-        // function, after `&&`) leaves D as it was, unset included: both are read,
-        // and an unset D is unknown under a timing. One that always runs is enough.
-        ("if false; then D=@T@/fx/safe; fi; bash $D/risky.sh", Build),
-        (
-            "if false; then D=@T@/fx/n1; fi; cd $D && bash build.sh",
-            Unknown,
-        ),
-        // (split: slot_tests_own_their_spawns_and_bound_their_polls reads the source)
-        (
-            concat!("whi", "le false; do D=@T@/fx/safe; done; bash $D/risky.sh"),
-            Build,
-        ),
-        ("f() { D=@T@/fx/safe; }; f; bash $D/risky.sh", Build),
-        (
-            "D=@T@/fx/safe; if false; then D=@T@/fx; fi; bash $D/risky.sh",
-            Build,
-        ),
-        (
-            "if true; then D=@T@/fx/safe; else D=@T@/fx; fi; bash $D/risky.sh",
-            Build,
-        ),
-        ("D=@T@/fx/safe; bash $D/risky.sh", Nothing),
-        ("for D in @T@/fx/safe; do bash $D/risky.sh; done", Nothing),
         // r1, C1: the first command of a `function NAME {` body.
         ("function f { bash cdo.sh; }; f", Cdo),
         ("function f { cargo build; }; f", Build),
