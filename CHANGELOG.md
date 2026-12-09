@@ -426,8 +426,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bare calls was unknown code whatever its arguments, and is now judged as its `Rec.` form. Tested:
   the getter `ReadIsolation()` and `Consistent(true)` no longer give a d50 "unknown code behind ..."
   (the `Rec.` forms never did); `ReadIsolation(<level>)` stays unknown code in both forms (ENG-464).
-  On CDO, d50 "unknown code" findings and their fingerprints may be removed. CDO counts: to be
-  measured.
+  No CDO/DO output changes (measured 2026-12-09, c6015bdad -> 5738772c4): d50
+  (`--detector d50-checked-run-implicit-commit`) counts equal, CDO 2 = 2 and DO 6 = 6 at both
+  scopes, with byte-identical findings; default analyze CDO 2138 = 2138 / 31216 = 31216 and DO
+  equal; routine fingerprints and `alsem graph` output byte-identical; call graph unchanged. The fix
+  shows in the fixture rows only.
 - `aldump` graphify builtin node ids of these bare calls change, e.g. `al:builtin:getfilter` to
   `al:builtin:Record::getfilter`.
 
