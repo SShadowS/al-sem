@@ -228,9 +228,11 @@ fn d54_stops_at_a_conditional_event() {
 
 /// Sol r4 #4 / Fable fix-r4 #1: d45's per-publisher cap (16) ranks a table only an ENG-494 relay
 /// reaches after the rest. `OnE`'s direct subscriber writes 16 tables; its subscriber `RelayE` is
-/// also an event (no body), whose subscriber writes `A Relay`, whose id sorts first. Master saw no
-/// such relay and reported the 16 direct tables; they are kept. Break: rank by id alone in `d45.rs`
-/// and `A Relay` displaces `Z Direct 16`.
+/// also an event (no body), and so is `RelayE`'s subscriber `RelayF`, whose subscriber writes
+/// `A Relay`, whose id sorts first. Master saw no such relay and reported the 16 direct tables; they
+/// are kept. Breaks: rank by id alone in `d45.rs`, or read `RelayE`'s dispatch edges as calls in
+/// master's walk (`event_flow.rs`, Fable fix-r4b: two relays in a row), and `A Relay` displaces
+/// `Z Direct 16`.
 #[test]
 fn d45_cap_keeps_what_master_reported() {
     let dir = tempfile::tempdir().unwrap();
@@ -275,6 +277,12 @@ codeunit 50121 "Cap Relay"
     end;
 
     [EventSubscriber(ObjectType::Codeunit, Codeunit::"Cap Relay", 'RelayE', '', false, false)]
+    [IntegrationEvent(false, false)]
+    local procedure RelayF()
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Cap Relay", 'RelayF', '', false, false)]
     local procedure WriteRelay()
     var
         A: Record "A Relay";

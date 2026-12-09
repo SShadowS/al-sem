@@ -870,8 +870,11 @@ pub fn collect_relay_subscribers(
                     for edge in call_edges {
                         // ENG-494: dispatch edges are not calls. A relay's own are the hop above, one
                         // depth further; table-event dispatch is outside this walk.
-                        if opts.follow_relays
-                            && crate::engine::l4::combined_graph::is_subscriber_edge(&edge.kind)
+                        // Master's walk (`!follow_relays`) skips them only from a subscriber that is
+                        // itself an event: on master it was not one, so it had no dispatch edges
+                        // (Fable fix-r4b: two relays in a row leaked into that walk).
+                        if crate::engine::l4::combined_graph::is_subscriber_edge(&edge.kind)
+                            && (opts.follow_relays || ix.events_by_publisher.contains_key(sub))
                         {
                             continue;
                         }

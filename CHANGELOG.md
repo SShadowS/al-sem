@@ -651,7 +651,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     through every reached event and `CondPub @235 -> OnCondInner @243` comes back), `d2_evidence_names_the_relay`
     (break: no relay steps drops `OnL`), `d2_does_not_follow_a_skippable_relay` (breaks: follow it and `LoopManual`
     is reported; count a relay's skippable subscriber and `LoopLeaf` is), `d45_cap_keeps_what_master_reported`
-    (break: rank by id alone and the relay's table pushes out one of the 16 direct ones), `d12_cites_the_event_arm` (break: the id's last row cites `OnArm @180`, not 167) and
+    (two relays in a row; breaks: rank by id alone, or read the first relay's dispatch edges as calls in master's
+    walk, and the relay's table pushes out one of the 16 direct ones), `d12_cites_the_event_arm` (break: the id's last row cites `OnArm @180`, not 167) and
     `d12_cites_the_integration_arm` (break: the last event arm cites the BusinessEvent arm, line 10, not 5);
   - `event_flow::tests::collect_relay_subscribers_consecutive_relays_keep_their_depth` (break: a relay's dispatch
     edges read as calls put the writer at depth 2, not 3) and `..._does_not_follow_table_event_edges` (break: a
