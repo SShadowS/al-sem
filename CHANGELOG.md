@@ -39,8 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build lines under an untimed hold through option words (`bash -n`), which that hold allows by
   design, and closes nothing the dropped reading does not.
 - Checked in-process in four states (another session's timed and untimed hold, the session's own
-  timed and untimed hold) against master @MASTER@ (its guard is TLS-276's dc4ec8961) and against
-  TLS-274's master ee6263943. No longer refused: @LOOSE@. Newly refused: @NEWLY@.
+  timed and untimed hold) against master c6015bdad (its guard is TLS-276's dc4ec8961) and against
+  TLS-274's master ee6263943. No longer refused against c6015bdad: 0 over the 5,528 real commands,
+  0 over every test row (348, from the fixtures' folder and the repository folder), 0 over the
+  TLS-274 kits (1,539 lines), 0 over Fable's TLS-276 kits (p1-p4, q1, q2: 670 lines) and r1fix (21),
+  0 over this task's probes (194 lines, from three folders). Against ee6263943 the only line is
+  TLS-276's accepted `function f { cat > run.sh <<'EOF' ... cargo build ... EOF }; f; bash run.sh`.
+  Newly refused against c6015bdad: 1 real command (under an untimed hold: a `case "$c" in
+  $p|$p/*)` pattern is split as a pipeline, and p is set in a loop body), 26 test rows, 53 TLS-274
+  kit lines, 111 TLS-276 kit lines and 83 probe lines.
 
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
