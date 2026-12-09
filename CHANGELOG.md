@@ -668,6 +668,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aldump` graphify builtin node ids of these bare calls change, e.g. `al:builtin:getfilter` to
   `al:builtin:Record::getfilter`.
 
+### Fixed (ENG-493: a label in a table or page extension sees the base object's `protected var`s)
+
+- In a table or page extension, a label such as `"MyOpt"::Member`, where `MyOpt` is a
+  `protected var` Option of the base object, did not bind to that variable. The model's label
+  scope (`literal_values::resolve_label`) held only the routine's own variables and its object's
+  globals. So the label fell through to "an enum named `MyOpt`": with an Integer or Option value it
+  stayed unresolved (every `case` arm kept live), and where a platform type has the same name it
+  could take that type's member instead.
+- Now the label binds to the member's ordinal. The base's protected vars come from the resolver's
+  own read of them (`ObjectNode::protected_vars`, through `FileBindings::inherited_protected`), so
+  the resolver and the model read one list. The order is AL's: a parameter or local first, then
+  the object's globals, then the base's protected vars.
+- Every reader of the label binding gets it: the value frames behind `prove`, `digest` and
+  `explain` (`case` arms, `if` tests), the value flow, literal arguments into a callee, and guard
+  conditions.
+- CDO counts: to be measured.
+
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
 - The stub `perf` that `tests/tooling/gate_scripts.rs` writes for cdo-speed waited for a SIGINT in a

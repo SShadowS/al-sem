@@ -297,7 +297,16 @@ pub(crate) struct FileResolution {
     /// ([`RareSiteFacts::table_procedure`]), with whether only it runs
     /// ([`RareSiteFacts::platform_cannot`]).
     pub table_procedure: Vec<(al_syntax::ir::ExprId, bool)>,
+    /// ENG-493: per extension object of the file (its index in the file), the `protected var`s
+    /// of the base object it extends, as this resolution read them.
+    pub inherited_protected: Vec<(usize, ProtectedVars)>,
 }
+
+/// An object's `protected var`s, `(name folded, type text)`: [`ObjectNode::protected_vars`].
+pub type ProtectedVars = Vec<(
+    crate::program::str_pool::SharedStr,
+    crate::program::str_pool::SharedStr,
+)>;
 
 /// What the resolver decided about one file's call sites that its body walk reads,
 /// by expression: the parens-less value reads (`X.M` / `M` without `()`) it kept as
@@ -318,6 +327,10 @@ pub struct FileBindings {
     /// site (and, when only the procedure runs, no record operation), so every reader of call
     /// sites reads it: bindings, the statement tree, the operation order.
     pub table_procedure: HashMap<al_syntax::ir::ExprId, bool>,
+    /// ENG-493: by object index in the file, the base object's `protected var`s an extension
+    /// sees (`(name folded, type text)`): the list the resolver's own scope read. The model's
+    /// label scope takes them from here, so both read one source.
+    pub inherited_protected: HashMap<usize, ProtectedVars>,
     /// ENG-266: the resolver built these bindings. A listed site with no verdict then reads
     /// [`PlatformVerdict::Undecided`]. `false` for [`FileBindings::default`] (a walk with no
     /// resolution: lib tests, `aldump --l2`'s fallback), where every listed site reads as it
@@ -334,6 +347,7 @@ impl FileBindings {
             && self.bare.is_empty()
             && self.member.is_empty()
             && self.table_procedure.is_empty()
+            && self.inherited_protected.is_empty()
     }
 
     /// ENG-266: the verdict of a listed bare site (or a `Commit`) at `call`.
@@ -2793,6 +2807,7 @@ pub(crate) fn resolve_file_obligations(
     let mut bare_verdicts: Vec<(al_syntax::ir::ExprId, PlatformVerdict)> = Vec::new();
     let mut member_verdicts: Vec<(al_syntax::ir::ExprId, PlatformVerdict)> = Vec::new();
     let mut table_procedure: Vec<(al_syntax::ir::ExprId, bool)> = Vec::new();
+    let mut inherited_protected: Vec<(usize, ProtectedVars)> = Vec::new();
     // Each declaration's own node (a split subscriber's declarations have
     // one each, `program::split_decls`).
     let decl_nodes = crate::program::split_decls::file_declaration_nodes(
@@ -2859,6 +2874,10 @@ pub(crate) fn resolve_file_obligations(
         // ENG-26 (review): the object extends a base that has protected
         // vars, which a `with` frame here may name (see `with_inherited`).
         let base_has_protected = base_object.is_some_and(|base| !base.protected_vars.is_empty());
+        // ENG-493: the same list, for the model's label scope.
+        if let Some(base) = base_object.filter(|_| base_has_protected) {
+            inherited_protected.push((obj_idx, base.protected_vars.clone()));
+        }
 
         for (routine_idx, routine) in obj.routines.iter().enumerate() {
             let caller = decl_nodes[obj_idx][routine_idx].clone();
@@ -3392,6 +3411,7 @@ pub(crate) fn resolve_file_obligations(
         bare_verdicts,
         member_verdicts,
         table_procedure,
+        inherited_protected,
     }
 }
 
@@ -3912,6 +3932,7 @@ fn resolve_full_program_from_parts(
             bare: file_res.bare_verdicts.into_iter().collect(),
             member: file_res.member_verdicts.into_iter().collect(),
             table_procedure: file_res.table_procedure.into_iter().collect(),
+            inherited_protected: file_res.inherited_protected.into_iter().collect(),
             resolved: true,
         };
         // ENG-266: every resolved file keeps its entry (`is_empty` is false once resolved).
@@ -4523,6 +4544,7 @@ impl ProgramContext {
                 bare: r.bare_verdicts.into_iter().collect(),
                 member: r.member_verdicts.into_iter().collect(),
                 table_procedure: r.table_procedure.into_iter().collect(),
+                inherited_protected: r.inherited_protected.into_iter().collect(),
                 resolved: true,
             };
             if !bindings.is_empty() {
