@@ -629,9 +629,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are corrected.
 - **Release note:** on code with such a procedure, d2, d7, d12, d54 and d55 can now report on its event (as on the
   fixture), d45 counts the writers behind it, `events fanout`/`chains` list it as an event with its subscribers, and `events chains` can report a
-  cycle. No finding moves on the pinned CDO workspace (`cdo-before-after` 93520318d -> a02d2e5bc: `--scope primary`
-  2138 -> 2138, `--scope all` 31216 -> 31216, no fingerprint added or removed, call graph unchanged): neither CDO
-  nor DO holds a procedure that is both an event and a subscriber, in source or in its packages' symbols.
+  cycle. No finding moves on the pinned CDO workspace or on DO (`cdo-before-after` 246e9b0fb -> 6534bb26f, the
+  final code: CDO `--scope primary` 2138 -> 2138, `--scope all` 31216 -> 31216; DO 2187 -> 2187 and 31189 ->
+  31189; no fingerprint added or removed, no detector moved, call graph unchanged on both): neither CDO nor DO
+  holds a procedure that is both an event and a subscriber, in source or in its packages' symbols.
+- Speed (`cdo-speed` 246e9b0fb -> 6534bb26f): PASS; instructions x1.0027 on the model build (a CLOCK row, judged
+  on instructions) and x1.0006 on the round total; peak memory x0.970.
 - Tests, each with a discrimination proof (break, watch it fail, revert, watch it pass):
   - new fixture `tests/r0-corpus/ws-event-dual-role` (both attribute orders, the real cycle, a relayed `var
     Boolean` guard, a relay raised in a loop and in a TryFunction, a loop raising an event through a relay, and
