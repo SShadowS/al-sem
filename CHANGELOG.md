@@ -59,6 +59,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   implicit errors behind the same crossing, which keep their group and cone key. A record
   declared physical (or known not temporary) on a table with no loaded delete-event subscriber
   is unchanged.
+- sol r2: a physical declaration holds in a routine that uses `with` (a `with` record cannot
+  shadow a Record variable; only a temporary one is then not known), and a name declared
+  temporary in one `#if` arm and physical in another counts as physical (a subscribed table's
+  error only). A global's declaration is now read by its name too (the body walk leaves its
+  record variable unbound), so a physical global raises nothing, as before ENG-482, and a
+  temporary one `truncate-temporary`; a quoted receiver (`"My R".Truncate()`) is read by its
+  logical name. The lib test `an_opaque_routine_knows_no_declaration_eng482` pinned a physical
+  record in a `with` routine as "may", the rule sol's review called wrong; it is now
+  `an_opaque_routine_knows_no_temporary_declaration_eng482` (a temporary one stays "may").
 - CDO counts: to be measured.
 
 ### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)

@@ -1522,21 +1522,31 @@ pub(crate) fn declaration_start_line(r: &al_syntax::ir::RoutineDecl) -> u32 {
 }
 
 /// ENG-482 (sol r1): [`ModelRecordOperation::declared_temporary`] of a `Truncate` on
-/// the record variable `rv_id` of `routine`, from its declaration alone (`rvars`: the
-/// routine's rows, the object's promoted globals included). `record_types` adds the
-/// table's `TableType` and a `SourceTableTemporary` page's implicit `Rec`.
+/// the record variable `rv_id` (or, for a global or quoted receiver the body walk left
+/// unbound, the receiver text `rv_name`) of `routine`, from its declaration alone (`rvars`:
+/// the routine's rows, the object's promoted globals included, name-unique). `record_types`
+/// adds the table's `TableType` and a `SourceTableTemporary` page's implicit `Rec`.
 fn truncate_declared_temporary(
     routine: &al_syntax::ir::RoutineDecl,
+    globals: &[al_syntax::ir::VarDecl],
     rvars: &[std::sync::Arc<ModelRecordVariable>],
     rv_id: Option<&str>,
+    rv_name: &str,
 ) -> Option<bool> {
-    let rv = rvars.iter().find(|v| Some(v.id.as_str()) == rv_id)?;
+    // The receiver text logical, as `HolderScope::text` reads it (rows keep logical names);
+    // an indexed `X[1]` keeps its index and matches no row.
+    let logical = crate::program::body::scope::unescape_al_identifier(
+        crate::program::body::node_util::strip_quotes(rv_name),
+    );
+    let rv = rvars
+        .iter()
+        .find(|v| Some(v.id.as_str()) == rv_id)
+        .or_else(|| rvars.iter().find(|v| v.name.eq_fold_identifier(&logical)))?;
     if rv.is_implicit_rec {
         return None;
     }
     if rv.scope == Some(VarScope::Global) {
-        // The global's own row: its declaration's `temporary` flag, nothing more yet.
-        return rv.temp_state_known_value();
+        return declared_in_every_arm(globals, &rv.name);
     }
     if rv.is_parameter {
         let p = routine
@@ -1555,11 +1565,19 @@ fn truncate_declared_temporary(
     {
         return Some(declares_temporary(ty));
     }
-    routine
-        .locals
+    declared_in_every_arm(&routine.locals, &rv.name)
+}
+
+/// sol r2 W2: the `temporary` flag of `name`'s declarations (`#if` arms each keep
+/// one); arms that disagree are physical in one build, so no proof of temporary:
+/// `Some(false)`, which raises only a subscribed table's error.
+fn declared_in_every_arm(decls: &[al_syntax::ir::VarDecl], name: &str) -> Option<bool> {
+    let mut flags = decls
         .iter()
-        .find(|v| v.name.eq_fold_identifier(&rv.name))
-        .map(|v| v.temporary)
+        .filter(|v| v.name.eq_fold_identifier(name))
+        .map(|v| v.temporary);
+    let first = flags.next()?;
+    Some(first && flags.all(|t| t))
 }
 
 /// A `temporary` modifier closing a record type text (`Record "T" temporary`): the
@@ -2633,8 +2651,10 @@ fn project_ir(
                         .then(|| {
                             truncate_declared_temporary(
                                 ir_routine,
+                                &o.globals,
                                 &record_variables,
                                 op.record_variable_id.as_deref(),
+                                &op.record_variable_name,
                             )
                         })
                         .flatten(),

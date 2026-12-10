@@ -233,8 +233,11 @@ pub(crate) fn truncate_error(
     // sol r1: "temporary" by declaration only. The temp state also takes a table's
     // trigger guard and a routine's entry guard, which prove no record temporary;
     // a declared physical record is one. In a routine opaque to names a name may
-    // be a `with` record's: not known.
-    let declared = op.declared_temporary.filter(|_| !routine.names_opaque);
+    // be a `with` record's, so a temporary declaration is not known; a physical
+    // one holds (sol r2 W1: a `with` record cannot shadow a Record variable).
+    let declared = op
+        .declared_temporary
+        .filter(|&d| !d || !routine.names_opaque);
     if declared == Some(true) {
         Some(TRUNCATE_TEMPORARY)
     } else if op.delete_events_subscribed {
@@ -11152,6 +11155,70 @@ codeunit 50489 "T482 Decl"
             Error('temporary only');
         R.Truncate();
     end;
+
+    procedure WithTruncate()
+    var
+        R: Record "T482 Plain";
+        S: Record "T482 Plain";
+    begin
+        with S do begin
+            K := 1;
+        end;
+        R.Truncate();
+    end;
+
+    procedure WithQuotedTruncate()
+    var
+        "My R": Record "T482 Plain";
+        S: Record "T482 Plain";
+    begin
+        with S do begin
+            K := 1;
+        end;
+        "My R".Truncate();
+    end;
+}
+codeunit 50492 "T482 IfQuoted"
+{
+    var
+#if TEMP
+        "G X": Record "T482 Plain" temporary;
+#else
+        "G X": Record "T482 Plain";
+#endif
+
+#if not TEMP
+    procedure WipeQuoted()
+    begin
+        "G X".Truncate();
+    end;
+#endif
+}
+codeunit 50493 "T482 TempGlobal"
+{
+    var
+        G: Record "T482 Plain" temporary;
+
+    procedure WipeTemp()
+    begin
+        G.Truncate();
+    end;
+}
+codeunit 50491 "T482 IfGlobal"
+{
+    var
+#if TEMP
+        G: Record "T482 Plain" temporary;
+#else
+        G: Record "T482 Plain";
+#endif
+
+#if not TEMP
+    procedure Wipe()
+    begin
+        G.Truncate();
+    end;
+#endif
 }
 "#;
 
@@ -11176,6 +11243,19 @@ codeunit 50489 "T482 Decl"
                 (r.name.clone(), errs)
             })
             .collect()
+    }
+
+    fn routine(name: &str) -> ModelRoutine {
+        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &[("src/a.al".to_string(), SRC.to_string())],
+            "48200000-0000-4000-8000-000000000482",
+        );
+        m.workspace
+            .routines
+            .iter()
+            .find(|r| r.name == name)
+            .expect(name)
+            .clone()
     }
 
     fn one(errs: &Errors, r: &str) -> String {
@@ -11231,28 +11311,81 @@ codeunit 50489 "T482 Decl"
         );
     }
 
-    /// A routine opaque to names (a `with` record may own a name) knows no
-    /// declaration: `PlainTruncate`'s physical local becomes a may. Hand-stated:
-    /// the row cloned with `names_opaque` set.
+    /// sol r2 P2 W1: an unrelated `with` (the routine is opaque to names) cannot
+    /// shadow a Record variable, so `R`'s physical declaration holds -> nothing.
     #[test]
-    fn an_opaque_routine_knows_no_declaration_eng482() {
-        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
-            &[("src/a.al".to_string(), SRC.to_string())],
-            "48200000-0000-4000-8000-000000000482",
-        );
-        let mut r = m
-            .workspace
-            .routines
-            .iter()
-            .find(|r| r.name == "PlainTruncate")
-            .expect("PlainTruncate")
-            .clone();
+    fn a_with_keeps_a_physical_declaration_eng482() {
+        assert!(routine("WithTruncate").names_opaque, "precondition");
+        let e = errors();
+        assert!(e["WithTruncate"].is_empty(), "{:?}", e["WithTruncate"]);
+    }
+
+    /// sol r2 P2 W2: a global declared `temporary` in one `#if` arm and physical in
+    /// the other is no proof of temporary -> nothing on an unsubscribed table.
+    #[test]
+    fn an_if_arm_declaration_disagreement_is_no_proof_eng482() {
+        // Precondition: the first-wins global row says temporary.
+        let r = routine("Wipe");
         let op = r
             .record_operations
             .iter()
             .find(|o| o.op == "Truncate")
             .expect("the Truncate");
-        assert_eq!(op.declared_temporary, Some(false), "precondition");
+        assert!(!op.delete_events_subscribed, "precondition");
+        assert_eq!(
+            op.temp_state
+                .get(&r)
+                .and_then(crate::program::body::features::PTempState::known_value),
+            Some(true),
+            "precondition"
+        );
+        let e = errors();
+        assert!(e["Wipe"].is_empty(), "{:?}", e["Wipe"]);
+    }
+
+    /// Fable r2fix P2-1: W1 and W2 with QUOTED receivers (`"My R"`, `"G X"`): the
+    /// op keeps the raw text, quotes included; the declaration is still found.
+    #[test]
+    fn quoted_receivers_keep_their_declaration_eng482() {
+        assert!(routine("WithQuotedTruncate").names_opaque, "precondition");
+        let r = routine("WipeQuoted");
+        let op = r
+            .record_operations
+            .iter()
+            .find(|o| o.op == "Truncate")
+            .expect("the Truncate");
+        assert_eq!(op.record_variable_name, "\"G X\"", "precondition");
+        assert!(!op.delete_events_subscribed, "precondition");
+        let e = errors();
+        assert!(
+            e["WithQuotedTruncate"].is_empty(),
+            "{:?}",
+            e["WithQuotedTruncate"]
+        );
+        assert!(e["WipeQuoted"].is_empty(), "{:?}", e["WipeQuoted"]);
+    }
+
+    /// Fable r2fix P3-1: a plain global declared `temporary` (no `#if`) on an
+    /// unsubscribed table -> temporary.
+    #[test]
+    fn a_temporary_global_is_temporary_eng482() {
+        assert_eq!(one(&errors(), "WipeTemp"), TRUNCATE_TEMPORARY);
+    }
+
+    /// A routine opaque to names (a `with` record may own a name) knows no
+    /// temporary declaration: `TempTruncate`'s temporary local becomes a may
+    /// (sol r2 W1: a physical one still holds, `a_with_keeps_...`). Hand-stated:
+    /// the row cloned with `names_opaque` set.
+    #[test]
+    fn an_opaque_routine_knows_no_temporary_declaration_eng482() {
+        let mut r = routine("TempTruncate");
+        let op = r
+            .record_operations
+            .iter()
+            .find(|o| o.op == "Truncate")
+            .expect("the Truncate");
+        assert_eq!(op.declared_temporary, Some(true), "precondition");
+        assert!(!op.delete_events_subscribed, "precondition");
         r.names_opaque = true;
         let (facts, _, _) = direct_facts_for_routine(&r, &[]);
         let errs: Vec<Option<&str>> = facts
