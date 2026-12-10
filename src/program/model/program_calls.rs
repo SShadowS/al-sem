@@ -440,6 +440,7 @@ fn media_import_operation(cs: &PCallSite) -> ModelRecordOperation {
             cs.callee_text
         )),
         delete_events_subscribed: false,
+        declared_temporary: None,
     }
 }
 
@@ -3356,6 +3357,7 @@ impl<'a> Converter<'a> {
                 flow_field_reads: Vec::new(),
                 dataset_reason: Some(reason),
                 delete_events_subscribed: false,
+                declared_temporary: None,
             };
             edges.extend(self.trigger_edges(ix, r, &op, &e.triggers, c));
             edges.extend(self.table_event_edges(
@@ -3444,6 +3446,7 @@ impl<'a> Converter<'a> {
             flow_field_reads: Vec::new(),
             dataset_reason: None,
             delete_events_subscribed: false,
+            declared_temporary: None,
         };
         let edges = match frv {
             FieldRefValidate::Decided {
@@ -3553,6 +3556,7 @@ impl<'a> Converter<'a> {
             flow_field_reads: Vec::new(),
             dataset_reason: None,
             delete_events_subscribed: false,
+            declared_temporary: None,
         };
         let mut edges = self.trigger_edges(ix, r, &op, &cr.triggers, c);
         edges.extend(self.table_event_edges(

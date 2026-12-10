@@ -945,6 +945,7 @@ fn field_ref_operations(routine: &ModelRoutine, tables: &Tables<'_>) -> Vec<Mode
             flow_field_reads: reads,
             dataset_reason: None,
             delete_events_subscribed: false,
+            declared_temporary: None,
         });
     }
     out
@@ -1241,6 +1242,7 @@ codeunit 50102 "C"
                 .collect(),
             keys: Vec::new(),
             is_temporary: false,
+            table_type_temporary: false,
             is_extension_stub: false,
             extends_table_id: None,
         }

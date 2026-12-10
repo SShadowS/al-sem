@@ -839,10 +839,14 @@ pub fn resolve_routine_record_types(
     // property, so the upgrade is sound.
     for op in routine.record_operations.iter_mut() {
         let Some(tid) = &op.table_id else { continue };
-        let is_temp = symbols.table_by_id(tid).map(|t| t.is_temporary) == Some(true);
-        if is_temp {
+        let table = symbols.table_by_id(tid);
+        if table.is_some_and(|t| t.is_temporary) {
             op.temp_state
                 .set(Some(crate::program::body::scope::ts_known(true)));
+        }
+        // ENG-482 (sol r1): an error claim takes the declaration only, not the guard.
+        if op.op == "Truncate" && table.is_some_and(|t| t.table_type_temporary) {
+            op.declared_temporary = Some(true);
         }
     }
     for variable in routine.record_variables.iter_mut() {
@@ -937,6 +941,9 @@ pub fn resolve_routine_record_types(
             {
                 op.temp_state
                     .set(Some(crate::program::body::scope::ts_known(true)));
+                if op.op == "Truncate" {
+                    op.declared_temporary = Some(true);
+                }
             }
         }
         // The implicit Rec record VARIABLE (d22 FN registration) must agree —
@@ -1074,6 +1081,7 @@ mod tests {
             flow_field_reads: Vec::new(),
             dataset_reason: None,
             delete_events_subscribed: false,
+            declared_temporary: None,
         };
         let temp = Some(ts_known(true));
         // (is_implicit_rec, expected: Rec row temp, Rec op temp, xRec op temp)

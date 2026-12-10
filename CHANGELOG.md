@@ -44,16 +44,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not support truncation", checked first). The engine modelled neither (P2, a missed error), so
   `prove … throws-error` answered `no` and explain listed no error there.
 - Now a `Truncate` is an implicit error with a marker of its own (like the checked run's and
-  the try call's errors): `truncate-temporary` for a record known temporary (a `temporary`
-  variable, a `TableType = Temporary` table, a `SourceTableTemporary` page's `Rec`),
+  the try call's errors): `truncate-temporary` for a record DECLARED temporary (the
+  `temporary` modifier word on the variable, parameter or return value, a `TableType =
+  Temporary` table, a `SourceTableTemporary` page's `Rec`; not a table's trigger guard
+  `if not Rec.IsTemporary() then Error(..)`, a routine's entry guard, or "temporary" inside a
+  table's name, which the temporary-record state also counts),
   `truncate-subscribed` when a loaded app subscribes the table's delete events (the same
   "loaded subscriber" `Delete`'s table events read), and `truncate-may-be-temporary` when the
   record's temporary state is not known there (a `var` parameter, a call's result, any receiver
-  the engine cannot bind). Explain and prove name each in words; the impact diff keys each as
-  its cone row. Behind a dependency crossing each marker's errors are a group of their own
+  the engine cannot bind, a `var` parameter only a guard calls temporary). Explain and prove
+  name each in words; the impact diff keys each as its cone row (summary schema 21, so a base
+  cached before is not reused). Behind a dependency crossing each marker's errors are a group of their own
   (its own id, the marker in the group's `resourceId`, no `resources`), apart from the plain
   implicit errors behind the same crossing, which keep their group and cone key. A record
-  known not temporary on a table with no loaded delete-event subscriber is unchanged.
+  declared physical (or known not temporary) on a table with no loaded delete-event subscriber
+  is unchanged.
 - CDO counts: to be measured.
 
 ### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)

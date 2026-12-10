@@ -434,7 +434,13 @@ pub struct ModelTable {
     /// True when the table is declared with `TableType = Temporary`. Additive —
     /// ModelTable is NOT Serialize-derived into any gate surface, so this never
     /// touches a golden. Populated by later tasks (Task 4).
+    /// A source table's trigger contract guard (`if not Rec.IsTemporary() then
+    /// Error(..)`) sets it too; [`Self::table_type_temporary`] is the declaration alone.
     pub is_temporary: bool,
+    /// ENG-482 (sol r1): `TableType = Temporary` in every build, without the trigger
+    /// guard `is_temporary` also counts: a proof that every record of the table is
+    /// temporary, which an error claim may rest on. Never serialized.
+    pub table_type_temporary: bool,
     /// G-5 (docs/engine-gaps.md): true when this entry was indexed from a
     /// `tableextension` declaration (a pseudo-table stub kept so
     /// `merge_extension_fields` can find the extension's own fields). Its `id`
@@ -722,6 +728,18 @@ pub struct ModelRecordOperation {
     /// (`program_calls::mark_delete_events_subscribed`); `false` for every
     /// other operation. Never serialized.
     pub delete_events_subscribed: bool,
+    /// ENG-482 (sol r1): a `Truncate` receiver's temporariness by declaration alone,
+    /// the proof its `truncate-temporary` error rests on: `Some(true)` for a
+    /// `temporary` modifier token on the variable, parameter or return value, a
+    /// `TableType = Temporary` table ([`ModelTable::table_type_temporary`]) or a
+    /// `SourceTableTemporary` page's implicit `Rec`/`xRec`; `Some(false)` for a local,
+    /// global, by-value parameter or return value declared without the token;
+    /// `None` otherwise (a `var` parameter, an implicit `Rec`, a call result, a
+    /// `RecordRef`) and for every other operation. Unlike `temp_state` it never
+    /// takes a trigger guard, an entry guard or a substring of a table name.
+    /// Written by `workspace::truncate_declared_temporary` and `record_types`.
+    /// Never serialized.
+    pub declared_temporary: Option<bool>,
 }
 
 impl ModelRecordOperation {
@@ -1472,12 +1490,13 @@ fn index_table_ir(
         .collect();
     // Engine limits B2: only a `TableType = Temporary` every build has makes
     // the table temporary; an `#if`-only one leaves `Normal` possible.
-    let is_temporary = o
+    let table_type_temporary = o
         .properties
         .iter()
         .find(|p| p.name == "tabletype")
         .map(|p| !p.conditional && p.value.trim().fold_identifier() == "temporary")
-        .unwrap_or(false)
+        .unwrap_or(false);
+    let is_temporary = table_type_temporary
         || crate::program::body::ir_walk::ir_table_has_temp_contract_guard(ir_file, o);
     ModelTable {
         id: table_id,
@@ -1487,6 +1506,7 @@ fn index_table_ir(
         fields,
         keys,
         is_temporary,
+        table_type_temporary,
         is_extension_stub,
         extends_table_id: None,
     }
@@ -1499,6 +1519,58 @@ pub(crate) fn declaration_start_line(r: &al_syntax::ir::RoutineDecl) -> u32 {
         .iter()
         .map(|a| a.origin.start.row)
         .fold(r.origin.start.row, u32::min)
+}
+
+/// ENG-482 (sol r1): [`ModelRecordOperation::declared_temporary`] of a `Truncate` on
+/// the record variable `rv_id` of `routine`, from its declaration alone (`rvars`: the
+/// routine's rows, the object's promoted globals included). `record_types` adds the
+/// table's `TableType` and a `SourceTableTemporary` page's implicit `Rec`.
+fn truncate_declared_temporary(
+    routine: &al_syntax::ir::RoutineDecl,
+    rvars: &[std::sync::Arc<ModelRecordVariable>],
+    rv_id: Option<&str>,
+) -> Option<bool> {
+    let rv = rvars.iter().find(|v| Some(v.id.as_str()) == rv_id)?;
+    if rv.is_implicit_rec {
+        return None;
+    }
+    if rv.scope == Some(VarScope::Global) {
+        // The global's own row: its declaration's `temporary` flag, nothing more yet.
+        return rv.temp_state_known_value();
+    }
+    if rv.is_parameter {
+        let p = routine
+            .params
+            .get(usize::try_from(rv.parameter_index?).ok()?)?;
+        return if declares_temporary(p.ty.as_deref()?) {
+            Some(true)
+        } else if p.by_ref {
+            None
+        } else {
+            Some(false)
+        };
+    }
+    if let Some((name, ty)) = crate::program::body::ir_walk::named_return_var(routine)
+        && rv.name.eq_fold_identifier(name)
+    {
+        return Some(declares_temporary(ty));
+    }
+    routine
+        .locals
+        .iter()
+        .find(|v| v.name.eq_fold_identifier(&rv.name))
+        .map(|v| v.temporary)
+}
+
+/// A `temporary` modifier closing a record type text (`Record "T" temporary`): the
+/// last word, after the table, never a word of the table's name (`Record "Temporary
+/// Orders"`, `Record Temporary`).
+fn declares_temporary(ty: &str) -> bool {
+    ty.trim_end()
+        .rsplit_once(char::is_whitespace)
+        .is_some_and(|(head, w)| {
+            w.eq_fold_identifier("temporary") && !head.trim().eq_fold_identifier("record")
+        })
 }
 
 /// The second half of the rules (intent-evidence spec §4.2): turn every row's
@@ -2557,6 +2629,15 @@ fn project_ir(
                     flow_field_reads: Vec::new(),
                     dataset_reason: None,
                     delete_events_subscribed: false,
+                    declared_temporary: (op.op == "Truncate" && !op.receiver_is_record_ref)
+                        .then(|| {
+                            truncate_declared_temporary(
+                                ir_routine,
+                                &record_variables,
+                                op.record_variable_id.as_deref(),
+                            )
+                        })
+                        .flatten(),
                 })
                 .collect();
             let field_accesses = std::mem::take(&mut features.field_accesses);
@@ -3268,22 +3349,24 @@ fn adopt_declaration_ids(r: &mut ModelRoutine, suffix: &str) {
 /// every declaration is (`TableType = Temporary` in one file alone left the
 /// table's database writes out in every build).
 fn join_table_declarations(tables: &mut [ModelTable]) {
-    let mut by_id: HashMap<&str, (usize, bool)> = HashMap::new();
+    // (declarations, every one temporary, every one `TableType = Temporary`)
+    let mut by_id: HashMap<&str, (usize, bool, bool)> = HashMap::new();
     for t in tables.iter().filter(|t| !t.is_extension_stub) {
-        let e = by_id.entry(t.id.as_str()).or_insert((0, true));
+        let e = by_id.entry(t.id.as_str()).or_insert((0, true, true));
         e.0 += 1;
         e.1 &= t.is_temporary;
+        e.2 &= t.table_type_temporary;
     }
-    let not_every: std::collections::HashSet<String> = by_id
+    let joined: HashMap<String, (bool, bool)> = by_id
         .into_iter()
-        .filter(|(_, (n, every))| *n >= 2 && !every)
-        .map(|(id, _)| id.to_string())
+        .filter(|(_, (n, _, _))| *n >= 2)
+        .map(|(id, (_, temp, table_type))| (id.to_string(), (temp, table_type)))
         .collect();
-    for t in tables
-        .iter_mut()
-        .filter(|t| !t.is_extension_stub && not_every.contains(&t.id))
-    {
-        t.is_temporary = false;
+    for t in tables.iter_mut().filter(|t| !t.is_extension_stub) {
+        if let Some(&(temp, table_type)) = joined.get(&t.id) {
+            t.is_temporary &= temp;
+            t.table_type_temporary &= table_type;
+        }
     }
 }
 
@@ -3693,6 +3776,7 @@ fn record_operation_ids(o: &mut ModelRecordOperation, f: &dyn Fn(&str) -> String
         flow_field_reads: _,
         dataset_reason: _,
         delete_events_subscribed: _,
+        declared_temporary: _,
     } = o;
     if let Some(rv) = record_variable_id {
         *rv = f(rv);

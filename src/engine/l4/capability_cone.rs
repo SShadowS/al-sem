@@ -188,15 +188,19 @@ pub(crate) const WRITE_IN_TRY: &str = "write-in-try";
 
 /// ENG-482: the resources of the errors BC raises at a `Truncate` (measured on
 /// BC 28.4, ENG-479 probe r1), on an `error-implicit` fact witnessed by the
-/// operation. Markers, not table ids. A temporary record: "Temporary tables does
-/// not support truncation" (checked before the subscribers).
+/// operation. Markers, not table ids. A record declared temporary
+/// ([`ModelRecordOperation::declared_temporary`]): "Temporary tables does not
+/// support truncation" (checked before the subscribers).
+///
+/// [`ModelRecordOperation::declared_temporary`]: crate::program::model::workspace::ModelRecordOperation::declared_temporary
 pub(crate) const TRUNCATE_TEMPORARY: &str = "truncate-temporary";
 /// A table with a loaded `OnBeforeDeleteEvent` / `OnAfterDeleteEvent`
 /// subscriber: "Truncate is not supported when the OnBeforeDelete and/or
 /// OnAfterDelete event is subscribed" (no fallback to row deletes).
 pub(crate) const TRUNCATE_SUBSCRIBED: &str = "truncate-subscribed";
 /// A record whose temporary state is not known here (a `var` parameter, a
-/// call's result): it raises the first error when it is temporary.
+/// call's result, one only a guard says is temporary): it raises the first
+/// error when it is temporary.
 pub(crate) const TRUNCATE_MAY_BE_TEMPORARY: &str = "truncate-may-be-temporary";
 
 /// ENG-482: whether `rid` is one of the `Truncate` error markers (a marker, no
@@ -211,8 +215,8 @@ pub(crate) fn is_truncate_error(rid: &str) -> bool {
 /// ENG-482: the error a record operation of `routine` raises as a `Truncate`
 /// ([`TRUNCATE_TEMPORARY`], [`TRUNCATE_SUBSCRIBED`],
 /// [`TRUNCATE_MAY_BE_TEMPORARY`]); `None` for any other operation and for a
-/// `Truncate` of a record known not temporary on a table no loaded app
-/// subscribes the delete events of.
+/// `Truncate` of a record declared physical, or known not temporary, on a table
+/// no loaded app subscribes the delete events of.
 pub(crate) fn truncate_error(
     op: &crate::program::model::workspace::ModelRecordOperation,
     routine: &ModelRoutine,
@@ -226,10 +230,17 @@ pub(crate) fn truncate_error(
         .temp_state
         .get(routine)
         .and_then(crate::program::body::features::PTempState::known_value);
-    if temp == Some(true) {
+    // sol r1: "temporary" by declaration only. The temp state also takes a table's
+    // trigger guard and a routine's entry guard, which prove no record temporary;
+    // a declared physical record is one. In a routine opaque to names a name may
+    // be a `with` record's: not known.
+    let declared = op.declared_temporary.filter(|_| !routine.names_opaque);
+    if declared == Some(true) {
         Some(TRUNCATE_TEMPORARY)
     } else if op.delete_events_subscribed {
         Some(TRUNCATE_SUBSCRIBED)
+    } else if declared == Some(false) {
+        None
     } else if temp != Some(false) {
         Some(TRUNCATE_MAY_BE_TEMPORARY)
     } else {
@@ -11051,6 +11062,97 @@ codeunit 50484 "T482 Ops"
     begin
     end;
 }
+table 50485 "T482 Guard"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    trigger OnInsert()
+    begin
+        if not Rec.IsTemporary() then
+            Error('temporary only');
+    end;
+}
+table 50486 "Temporary Orders"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+table 50487 "T482 TT"
+{
+    TableType = Temporary;
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+#if ALT
+table 50490 "T482 Alt"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+#else
+table 50490 "T482 Alt"
+{
+    TableType = Temporary;
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+#endif
+page 50488 "T482 Page"
+{
+    SourceTable = "T482 Plain";
+    SourceTableTemporary = true;
+    trigger OnOpenPage()
+    begin
+        Rec.Truncate();
+    end;
+}
+codeunit 50489 "T482 Decl"
+{
+    procedure GuardTruncate()
+    var
+        R: Record "T482 Guard";
+    begin
+        R.Truncate();
+    end;
+
+    procedure GuardParamTruncate(var R: Record "T482 Guard")
+    begin
+        R.Truncate();
+    end;
+
+    procedure NameTruncate(R: Record "Temporary Orders")
+    begin
+        R.Truncate();
+    end;
+
+    procedure NameTokenTruncate(R: Record "Temporary Orders" temporary)
+    begin
+        R.Truncate();
+    end;
+
+    procedure TableTypeTruncate()
+    var
+        R: Record "T482 TT";
+    begin
+        R.Truncate();
+    end;
+
+    procedure AltTruncate()
+    var
+        R: Record "T482 Alt";
+    begin
+        R.Truncate();
+    end;
+
+    procedure EntryGuardTruncate()
+    var
+        R: Record "T482 Plain";
+    begin
+        if not R.IsTemporary() then
+            Error('temporary only');
+        R.Truncate();
+    end;
+}
 "#;
 
     /// Routine name -> its `error-implicit` facts: (resource, witness operation).
@@ -11101,6 +11203,66 @@ codeunit 50484 "T482 Ops"
         assert!(e["PlainTruncate"].is_empty(), "{:?}", e["PlainTruncate"]);
     }
 
+    /// sol r1 P2 1+2: "temporary" for the error only by declaration. Hand-stated
+    /// rows (no subscriber on any of these tables): a physical local of a table
+    /// whose `OnInsert` guards `IsTemporary` -> nothing (the guard proves no
+    /// record temporary; the temp state says Known(true)); a `var` parameter of
+    /// it -> may; a by-value parameter of a table NAMED "Temporary Orders" ->
+    /// nothing, with the modifier token -> temporary; a `TableType = Temporary`
+    /// table's physical-looking local -> temporary; a `SourceTableTemporary`
+    /// page's `Rec` -> temporary; a physical local behind an entry guard ->
+    /// nothing (the guard raises first); a table `TableType = Temporary` in
+    /// one `#if` build only -> nothing (as its temp state).
+    #[test]
+    fn declared_temporariness_eng482() {
+        let e = errors();
+        assert!(e["GuardTruncate"].is_empty(), "{:?}", e["GuardTruncate"]);
+        assert_eq!(one(&e, "GuardParamTruncate"), TRUNCATE_MAY_BE_TEMPORARY);
+        assert!(e["NameTruncate"].is_empty(), "{:?}", e["NameTruncate"]);
+        assert_eq!(one(&e, "NameTokenTruncate"), TRUNCATE_TEMPORARY);
+        assert_eq!(one(&e, "TableTypeTruncate"), TRUNCATE_TEMPORARY);
+        assert_eq!(one(&e, "OnOpenPage"), TRUNCATE_TEMPORARY);
+        // `TableType = Temporary` in one `#if` build only: not a proof.
+        assert!(e["AltTruncate"].is_empty(), "{:?}", e["AltTruncate"]);
+        assert!(
+            e["EntryGuardTruncate"].is_empty(),
+            "{:?}",
+            e["EntryGuardTruncate"]
+        );
+    }
+
+    /// A routine opaque to names (a `with` record may own a name) knows no
+    /// declaration: `PlainTruncate`'s physical local becomes a may. Hand-stated:
+    /// the row cloned with `names_opaque` set.
+    #[test]
+    fn an_opaque_routine_knows_no_declaration_eng482() {
+        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &[("src/a.al".to_string(), SRC.to_string())],
+            "48200000-0000-4000-8000-000000000482",
+        );
+        let mut r = m
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == "PlainTruncate")
+            .expect("PlainTruncate")
+            .clone();
+        let op = r
+            .record_operations
+            .iter()
+            .find(|o| o.op == "Truncate")
+            .expect("the Truncate");
+        assert_eq!(op.declared_temporary, Some(false), "precondition");
+        r.names_opaque = true;
+        let (facts, _, _) = direct_facts_for_routine(&r, &[]);
+        let errs: Vec<Option<&str>> = facts
+            .iter()
+            .filter(|f| f.op == "error-implicit")
+            .map(|f| f.resource_id.as_deref())
+            .collect();
+        assert_eq!(errs, vec![Some(TRUNCATE_MAY_BE_TEMPORARY)]);
+    }
+
     /// Fable r1 P3-1: an ABSENT temp state is not known, so a `Truncate` on a
     /// table with no delete-event subscriber may raise (no production path
     /// makes one today; the row states it by hand: `OpTemp::new(None)` on
@@ -11126,6 +11288,8 @@ codeunit 50484 "T482 Ops"
             .expect("the Truncate");
         assert!(!op.delete_events_subscribed);
         op.temp_state = crate::program::model::workspace::OpTemp::new(None);
+        // sol r1: and no declaration (as a call result's operation).
+        op.declared_temporary = None;
         let (facts, _, _) = direct_facts_for_routine(&r, &[]);
         let errs: Vec<Option<&str>> = facts
             .iter()

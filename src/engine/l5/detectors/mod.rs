@@ -2613,6 +2613,7 @@ mod issue21_predicate_tests {
             receiver_is_record_ref: false,
             dataset_reason: None,
             delete_events_subscribed: false,
+            declared_temporary: None,
         }
     }
 

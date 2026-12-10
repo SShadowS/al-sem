@@ -99,7 +99,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 20 (ENG-246): in a routine whose declared `Rec` shadows the implicit record, a bare record operation is the
 /// implicit record's, under a reserved name (`Rec (implicit)`), so its site ident moves (`insert/rec/0` to
 /// `insert/rec (implicit)/0`) and its table and table events may change.
-pub const SUMMARY_SCHEMA: u32 = 20;
+/// 21 (ENG-482): a `Truncate` raises an error on a temporary record or a table
+/// with a loaded delete-event subscriber (own key `error|error-implicit|truncate-…`).
+pub const SUMMARY_SCHEMA: u32 = 21;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

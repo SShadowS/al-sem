@@ -364,6 +364,123 @@ fn a_lone_truncate_inside_a_dependency_has_a_witness() {
     assert_eq!(witness_line(g), Some(17), "the Truncate: {g}");
 }
 
+/// sol r1 P2 3+4: the dependency's routines hold a temporary local's
+/// `Truncate` (`TempWipe`, `TempWipeIf`) or, its sibling as master models it,
+/// an unguarded `Get` (`GetWipe`, `GetWipeIf`): same shape, other error.
+const TRAP_LIB_SOURCE: &str = r#"table 70484 "E482L Row"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+codeunit 70485 "E482L Lib"
+{
+    procedure TempWipe()
+    var
+        T: Record "E482L Row" temporary;
+    begin
+        T.Truncate();
+    end;
+
+    procedure GetWipe()
+    var
+        R: Record "E482L Row";
+    begin
+        R.Get(1);
+    end;
+
+    procedure TempWipeIf(DoIt: Boolean)
+    var
+        T: Record "E482L Row" temporary;
+    begin
+        if DoIt then
+            T.Truncate();
+    end;
+
+    procedure GetWipeIf(DoIt: Boolean)
+    var
+        R: Record "E482L Row";
+    begin
+        if DoIt then
+            R.Get(1);
+    end;
+}
+"#;
+
+const TRAP_LIB_SYMBOLS: &str = r#"{"RuntimeVersion":"13.0","Tables":[{"Id":70484,"Name":"E482L Row","Fields":[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]}],"Codeunits":[{"Id":70485,"Name":"E482L Lib","Methods":[{"Name":"TempWipe","Parameters":[]},{"Name":"GetWipe","Parameters":[]},{"Name":"TempWipeIf","Parameters":[{"Name":"DoIt","TypeDefinition":{"Name":"Boolean"}}]},{"Name":"GetWipeIf","Parameters":[{"Name":"DoIt","TypeDefinition":{"Name":"Boolean"}}]}]}],"AppId":"e482e482-0000-4000-8000-0000000004d1","Name":"E482Lib","Publisher":"probe","Version":"1.0.0.0"}"#;
+
+/// The workspace: each crossing plain (the precondition), inside `asserterror`
+/// (sol P2 3) and with a literal `false` (sol P2 4).
+const TRAP_WS: &str = r#"codeunit 54829 "E482 Trap"
+{
+    Subtype = Test;
+
+    procedure CallTemp()
+    var
+        L: Codeunit "E482L Lib";
+    begin
+        L.TempWipe();
+    end;
+
+    procedure CallGet()
+    var
+        L: Codeunit "E482L Lib";
+    begin
+        L.GetWipe();
+    end;
+
+    [Test]
+    procedure TrapTemp()
+    var
+        L: Codeunit "E482L Lib";
+    begin
+        asserterror L.TempWipe();
+    end;
+
+    [Test]
+    procedure TrapGet()
+    var
+        L: Codeunit "E482L Lib";
+    begin
+        asserterror L.GetWipe();
+    end;
+
+    procedure DeadTemp()
+    var
+        L: Codeunit "E482L Lib";
+    begin
+        L.TempWipeIf(false);
+    end;
+
+    procedure DeadGet()
+    var
+        L: Codeunit "E482L Lib";
+    begin
+        L.GetWipeIf(false);
+    end;
+}
+"#;
+
+/// sol r1 P2 3+4: a Truncate group behind a crossing is trapped and ruled as
+/// master rules its sibling, an unguarded `Get`'s group, in the same shape: an
+/// `asserterror` around the crossing, and a crossing whose literal argument
+/// leaves the error dead inside the dependency. The sibling's answer is the
+/// reference (printed; master's gap, if any, is carded on its own).
+#[test]
+fn a_truncate_group_is_ruled_as_its_sibling() {
+    let t = lib_workspace_with(TRAP_LIB_SYMBOLS, TRAP_LIB_SOURCE, TRAP_WS);
+    let ws = t.path();
+    assert_eq!(throws(ws, "E482 Trap::CallTemp"), "yes", "precondition");
+    assert_eq!(throws(ws, "E482 Trap::CallGet"), "yes", "precondition");
+    for (temp, get) in [("TrapTemp", "TrapGet"), ("DeadTemp", "DeadGet")] {
+        let (a, b) = (
+            prove_json(ws, &format!("E482 Trap::{temp}")),
+            prove_json(ws, &format!("E482 Trap::{get}")),
+        );
+        eprintln!("{temp}: {a}\n{get}: {b}");
+        assert_eq!(a["answer"], b["answer"], "{temp} vs {get}");
+    }
+}
+
 /// The ERROR_IMPLICIT groups behind the crossing into `E482L Lib::Wipe`.
 fn wipe_groups(r: &serde_json::Value) -> Vec<serde_json::Value> {
     r["evidence"]
@@ -391,6 +508,11 @@ fn witness_line(g: &serde_json::Value) -> Option<u64> {
 
 /// A workspace calling `E482L Lib::Wipe` of the source dependency `lib`.
 fn lib_workspace(lib: &str) -> tempfile::TempDir {
+    lib_workspace_with(LIB_SYMBOLS, lib, LIB_WS)
+}
+
+/// [`lib_workspace`] with the dependency's symbols and the workspace's source.
+fn lib_workspace_with(symbols: &str, lib: &str, ws_source: &str) -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     let ws = t.path();
     std::fs::create_dir_all(ws.join("src")).unwrap();
@@ -401,13 +523,13 @@ fn lib_workspace(lib: &str) -> tempfile::TempDir {
         ),
     )
     .unwrap();
-    std::fs::write(ws.join("src/a.al"), LIB_WS).unwrap();
+    std::fs::write(ws.join("src/a.al"), ws_source).unwrap();
     crate::symbol_app::write_source_app(
         &ws.join(".alpackages/probe_E482Lib_1.0.0.0.app"),
         LIB_GUID,
         "E482Lib",
         "1.0.0.0",
-        LIB_SYMBOLS,
+        symbols,
         &[("src/Lib.al", lib)],
         "",
     );

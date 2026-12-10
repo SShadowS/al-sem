@@ -86,6 +86,7 @@ mod tests {
             fields: vec![],
             keys: vec![],
             is_temporary: false,
+            table_type_temporary: false,
             is_extension_stub: false,
             extends_table_id: None,
         }
