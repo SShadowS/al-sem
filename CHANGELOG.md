@@ -208,8 +208,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   D.NotConsistent", and a dependency routine that clears its own mark leaves nothing pending.
 - **Not reported yet: a `Commit()` while a table is marked.** BC raises the same consistency error at the
   commit itself (probe row E); the engine still reads that commit as ending what is pending. ENG-524.
-- Measured on CDO and DO with `cdo-before-after`: to be measured. Speed (`cdo-speed`, the `u16` flag field):
-  to be measured.
+- Measured on CDO and DO with `cdo-before-after` (97cb0c0f7 -> 5a14aea7f): nothing moved. Fingerprints 0 added
+  and 0 removed on both (CDO 2,138 primary and 31,216 all kept, DO 2,187 and 31,189), no detector moved,
+  unknown calls 0 -> 0. d50, measured opt-in on its own: 0 moves on CDO and DO, both scopes (output
+  byte-identical to master; CDO 2 findings, DO 6). The caller-side mark's reader: `explain --callers-context`
+  over 21 CDO routines (19 on that route, from the trace) byte-identical, and `prove` (callers-have-pending-writes,
+  may-commit) on 5 equal but for its timestamp. Speed (`cdo-speed`, the `u16` flag field): PASS; instructions
+  x1.0015 build, x1.0024 rounds. Follow-ups: ENG-558, ENG-562 (row I), ENG-563 (a manual or conditional
+  subscriber's writes read as definite; found here, not on row I's traced chains), ENG-564.
 - The callers' context report (`pending_before`, shown by digest and explain) can name the new condition for
   a routine that holds a mark; no fingerprint reads it.
 - Tests: new `cli_eng480_consistent` (the probe's rows A, B, C, G, H, K, M, N, a loop, a clear in a branch, and a
