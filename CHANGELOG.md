@@ -13,10 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and read its output. But a perf already exiting on its own is not reapable until its last thread
   is gone, so `poll()` says alive, the SIGINT finds it in its exit and changes nothing, and its
   output counts only part of the call. Under load this counted one call in a STUB_PERF_EARLY run
-  ("1 of 40 calls counted", TLS-275 item 11). A call is now counted only when perf died by our
-  SIGINT, as `perf stat` does when stopped (it re-raises the signal; measured with perf 7.0.14:
-  SIGINT -> killed by SIGINT, attached process ended -> exit 0). Any other end is "perf ended
-  before the call did; call not counted". The stub perf now dies by SIGINT like the real one, and
+  ("1 of 40 calls counted", TLS-275 item 11). A call is now counted only when perf was alive at
+  the stop AND died by our SIGINT, as `perf stat` does when stopped (it re-raises the signal;
+  measured with perf 7.0.14: SIGINT -> killed by SIGINT, attached process ended -> exit 0), so a
+  perf a foreign SIGINT ended mid-call is not counted either. Any other end is "perf ended before
+  the call did; call not counted (exit N)". The stub perf now dies by SIGINT like the real one, and
   its STUB_PERF_EARLY server waits for the stub's own end-of-counting marker, not for its leader's
   `Z` state (a leader shows `Z` while a second thread still runs: probed, `poll()` None).
 

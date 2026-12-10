@@ -5188,12 +5188,37 @@ for line in sys.stdin:
             # TLS-171: a wait limit, 300 s (was 10): past it the server answered
             # with perf still counting (no count either way since TLS-286).
             end = time.monotonic() + 300
-            while time.monotonic() < end and not os.path.exists(mark):
+            try:
+                stub = int(open(attached).read())
+            except (OSError, ValueError):
+                stub = None
+            # Also leave once the stub perf is GONE (no /proc entry; a Z still
+            # exits): one killed before it wrote its marker must not cost 300 s.
+            while time.monotonic() < end and not os.path.exists(mark) \
+                    and (stub is None or os.path.exists(f"/proc/{stub}")):
                 time.sleep(0.01)
             # Consumed: the next call's perf, if any, writes its own.
             for f in (attached, mark):
                 if os.path.exists(f):
                     os.remove(f)
+        # STUB_PERF_FOREIGN_INT (TLS-286): a SIGINT not cdo-speed's ends the stub perf
+        # mid-call (it dies by SIGINT, as our stop's would). Answer only once it is
+        # reapable, a Z leader with no thread left in /proc/<pid>/task (or gone), so
+        # cdo-speed's poll() at the stop always finds it ended: deterministic.
+        if os.environ.get("STUB_PERF_FOREIGN_INT") and os.path.exists(attached):
+            import signal
+            stub = int(open(attached).read())
+            os.remove(attached)
+            os.kill(stub, signal.SIGINT)
+            end = time.monotonic() + 300
+            while time.monotonic() < end:
+                try:
+                    state = open(f"/proc/{stub}/stat").read().rsplit(")", 1)[1].split()[0]
+                    if state in ("Z", "X") and os.listdir(f"/proc/{stub}/task") == [str(stub)]:
+                        break
+                except (OSError, IndexError):
+                    break  # gone: reaped
+                time.sleep(0.01)
         code = 3 if fail_call and str(calls) == fail_call else 0
         result = {"structuredContent": {"exitCode": code, "stdoutText": "ok", "stubSleptS": slept,
                                         "stubUserS": declared_user, "stubSysS": declared_sys,
@@ -6376,7 +6401,12 @@ fn speed_refusals(text: &str) -> Vec<&str> {
 /// call's side's server with perf's rows, and the verdict's "N of M calls
 /// counted" matches speed.json. The other silent paths (perf ending early, an
 /// unreadable output, no instruction at all) print a refusal too; perf ending
-/// early is checked here as well (STUB_PERF_EARLY: every call).
+/// early is checked here as well (STUB_PERF_EARLY: every call), and so is a
+/// perf a foreign SIGINT ended mid-call (STUB_PERF_FOREIGN_INT, TLS-286).
+///
+/// TLS-286 proof (2026-12-10): `not sent or` dropped from `instr_stop` (a perf
+/// dead at the stop with exit -2 counted) -> "a perf a foreign SIGINT ended
+/// mid-call was counted" (red); restored, green.
 ///
 /// Mutations (2026-11-25): the "perf output not taken as a count" print
 /// dropped -> "one refusal line for the one uncounted call" (red); the
@@ -6509,6 +6539,22 @@ fn speed_prints_each_uncounted_calls_refusal() {
             .count()
             >= 2,
         "an early-ended call without its refusal: {text}"
+    );
+
+    // TLS-286 (Fable): a perf that a FOREIGN SIGINT ended mid-call exits as our stop
+    // would (-2), but was not alive at the stop: no call is counted.
+    let (dir, code, text) = run(&[("STUB_PERF_FOREIGN_INT", "1")]);
+    assert_eq!(code, Some(0), "{text}");
+    let counted: Vec<_> = speed_json(dir.path())["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| !r["instr"].is_null() || !r["counts"].is_null())
+        .map(|r| format!("{} {} r{}", r["call"], r["side"], r["round"]))
+        .collect();
+    assert!(
+        counted.is_empty() && text.contains("call not counted (exit -2)"),
+        "a perf a foreign SIGINT ended mid-call was counted: {counted:?}\n{text}"
     );
 
     // Review r1: cpu_core's pinned group got no counters (`<not counted>` at
