@@ -253,6 +253,20 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   "laptop unavailable" (255) and starts a full local run. Stays on server1: `land` and
   `merge-and-push` (both unset the switch), `cdo-gate`, every speed and timing step,
   anything that needs the CDO workspace.
+- **`ci-steps untimed` is `all` for the arm64 laptop (TLS-294).** It runs `all`'s steps
+  without its timed one (`perf-bounds`) and its x86 Windows cross-lint (`clippy-windows`):
+  `fmt clippy gen-syntax locale gate-env gate-inert`, then `test` with `build` beside it.
+  Its verdict names it: `ci-steps: PASS (untimed, 8 steps)`, `ci-steps: FAILED (untimed,
+  ...)`, `ci-steps: VOID at '<step>' (untimed)`. With `ALSEM_REMOTE_GATE=1` (or as
+  `scripts/remote-gate untimed`) the laptop runs it whole (`run-task untimed <sha>
+  <grammar sha>`), with the `test` step's TESTED line and fallback rules; a fallback runs
+  every step here. **The rule: an `untimed` pass is never an `all` pass.** It writes no
+  `gate-passed` record, so merge-and-push never skips its task gate on it, and it counts
+  toward a branch gate only together with passes of `perf-bounds` and `clippy-windows` on
+  the SAME tree, on server1 or in GitHub's x86 CI. The rule exists because of its coverage:
+  on arm64, `clippy` and `build` compile and lint only the aarch64 cfg paths, so x86-only
+  and Windows-only code (`#[cfg(windows)]`, `target_arch = "x86_64"`) is checked only by
+  those x86 parts.
 - **The debug suites never run the CDO tests.** `ci-steps test`, `check-goldens` and
   the pre-commit hook unset `CDO_WS`, so the CDO-gated tests skip there whatever your
   environment says. In a debug build they cost ~5 minutes per run

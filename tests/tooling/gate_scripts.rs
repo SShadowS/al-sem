@@ -3084,12 +3084,13 @@ fn ci_yml_runs_every_step_of_ci_steps_all() {
             .collect()
     };
     let test_runs = runs("test");
-    // `all`'s loop is the first `for s in fmt` after its `all)` label (task modes have their own).
+    // `all`'s loop list is the first `pre=(fmt ...)` after its `all | untimed)` label
+    // (task modes have their own; TLS-294: `untimed` then takes a shorter list).
     let list = steps
         .lines()
-        .skip_while(|l| l.trim() != "all)")
-        .find_map(|l| l.trim().strip_prefix("for s in fmt "))
-        .and_then(|l| l.strip_suffix("; do"))
+        .skip_while(|l| l.trim() != "all | untimed)")
+        .find_map(|l| l.trim().strip_prefix("pre=(fmt "))
+        .and_then(|l| l.strip_suffix(")"))
         .expect("all's step loop");
     // The run block holding `scripts/ci-steps <step>` as a command line, if any.
     let block = |runs: &[Vec<String>], step: &str| -> Option<Vec<String>> {
@@ -12548,4 +12549,61 @@ fn cdo_gate_runs_no_phase_under_a_rewrite_switch() {
             .any(|c| c.starts_with("test --profile cdo --test program_resolve_harness ")),
         "the phase ran: {calls:?}"
     );
+}
+
+/// ⟨TLS-294⟩ `check-parse-path-locale` allows libgcc's outlined atomics
+/// (`__aarch64_ldadd4_acq_rel`, ...) by exact name, and only for an aarch64 target:
+/// a made-up `__aarch64_foo`, a family name with a suffix added, and a family name
+/// on an x86 target are still refused, as is `towlower` on aarch64. The call graph
+/// is hand-written (`--check-ci <target> <file.ci>`), so no arm64 build is needed.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls294/proofs.md.
+#[cfg(unix)]
+#[test]
+fn locale_check_allows_outlined_atomics_on_aarch64_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |target: &str, callee: &str| {
+        let ci = dir.path().join("t.ci");
+        let root = "tree_sitter_al_external_scanner_create";
+        std::fs::write(
+            &ci,
+            format!(
+                "node: {{ title: \"{root}\" label: \"r\" }}\n\
+                 edge: {{ sourcename: \"{root}\" targetname: \"{callee}\" }}\n"
+            ),
+        )
+        .unwrap();
+        let out = crate::clean_env::command("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/scripts/check-parse-path-locale"
+            ))
+            .args(["--check-ci", target])
+            .arg(&ci)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out.status.code(), text)
+    };
+    for callee in [
+        "__aarch64_ldadd4_acq_rel",
+        "__aarch64_cas16_sync",
+        "__aarch64_swp1_relax",
+    ] {
+        let (code, text) = check("aarch64-linux-gnu", callee);
+        assert_eq!(code, Some(0), "{callee}: {text}");
+    }
+    for (target, callee) in [
+        ("aarch64-linux-gnu", "__aarch64_foo"),
+        ("aarch64-linux-gnu", "__aarch64_ldadd4_acq_relx"),
+        ("aarch64-linux-gnu", "towlower"),
+        ("x86_64-linux-gnu", "__aarch64_ldadd4_acq_rel"),
+    ] {
+        let (code, text) = check(target, callee);
+        assert_eq!(code, Some(1), "{target} {callee}: {text}");
+        assert!(
+            text.contains(&format!("NOT ALLOWED {callee}: from")),
+            "{target} {callee}: {text}"
+        );
+    }
 }

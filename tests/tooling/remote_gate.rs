@@ -6,7 +6,8 @@
 //! stubs (the stub's `cargo nextest run` is "the local suite" and logs that it
 //! ran). `ssh` is a stub first on PATH (remote-gate has no ssh, host or port
 //! override): for git's push it runs `git receive-pack` on a scratch bare repo,
-//! and for `run-test <sha> <grammar>` it answers as `gate-cmd` does in the mode
+//! and for `run-test <sha> <grammar>` (and TLS-294's `run-task untimed <sha>
+//! <grammar>`) it answers as `gate-cmd` does in the mode
 //! MODE names (64 when the commit was never pushed), ending with `TESTED <sha>
 //! <tree>` read from the bare repo. `tee` and `mktemp` are pass-through stubs
 //! that fail on request (TEE_FAIL, MKTEMP_FAIL).
@@ -30,8 +31,9 @@ git-receive-pack*)
     if [ -n "${PUSH_GARBAGE:-}" ]; then echo "not a pack line"; exit 0; fi
     if [ -n "${PUSH_HANG:-}" ]; then exec sleep 30; fi
     exec git receive-pack "$BARE" ;;
-run-test\ *)
+run-test\ *|run-task\ untimed\ *)
     set -- $cmd
+    [ "$1" = run-task ] && shift
     sha=$2
     git -C "$BARE" rev-parse -q --verify "refs/gate/$sha" >/dev/null || { echo "gate-cmd: $sha is not in the gate repo"; exit 64; }
     tree=$(git -C "$BARE" rev-parse "$sha^{tree}")
@@ -104,6 +106,8 @@ impl Fixture {
             "check-parse-path-locale",
             "gate-env",
             "gate-inert",
+            // TLS-294: `untimed`'s build step checks the binaries it built.
+            "check-ir-image",
         ] {
             exe(&repo.join("scripts").join(s), "echo stub");
         }
@@ -734,5 +738,155 @@ fn merge_and_push_never_passes_the_remote_switch_on() {
         std::fs::read_to_string(&log).unwrap_or_default(),
         "task remote=unset\n",
         "{all}"
+    );
+}
+
+/// ⟨TLS-294⟩ `ci-steps untimed`: `all` without clippy-windows and perf-bounds. Its
+/// verdict names it (`PASS (untimed, 8 steps)`, `FAILED (untimed, ...)`), it stamps
+/// the tested tree as `test` does, and it never writes the gate-passed record: the
+/// real merge-and-push then runs its task gate on that tree, where a `task` pass on
+/// its own tree is accepted (the control). Under ALSEM_REMOTE_GATE=1 the laptop runs
+/// it whole (`run-task untimed <sha> <grammar>`), with `test`'s TESTED line and
+/// fallback rules; the fallback runs every step here, the test step too.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls294/proofs.md.
+#[test]
+fn untimed_is_never_an_all_pass_and_runs_whole_on_the_laptop() {
+    let f = Fixture::new();
+    let steps = [
+        "=== ci-steps: fmt ===",
+        "=== ci-steps: clippy ===",
+        "=== ci-steps: gen-syntax ===",
+        "=== ci-steps: locale ===",
+        "=== ci-steps: gate-env ===",
+        "=== ci-steps: gate-inert ===",
+        "=== ci-steps: test (release build running alongside) ===",
+        "=== ci-steps: build ===",
+    ];
+    let headers = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| l.starts_with("=== ci-steps: "))
+            .map(String::from)
+            .collect()
+    };
+    let passed_dir = f.repo.join(".git/gate-passed");
+    let records = || std::fs::read_dir(&passed_dir).map_or(0, |d| d.count());
+
+    // Local: the 8 steps in order, PASS (untimed), a stamp, no gate-passed record.
+    let r = f.run(&["ci-steps", "untimed"], &[]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(headers(&r.text), steps, "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (untimed, 8 steps)",
+        "{}",
+        r.text
+    );
+    assert!(r.local && r.ssh.is_empty(), "{}", r.text);
+    assert!(r.stamp.is_some(), "a green untimed stamps: {}", r.text);
+    assert_eq!(records(), 0, "untimed wrote gate-passed: {}", r.text);
+
+    // A failed step: FAILED (untimed, ...), no stamp, no record.
+    let r = f.run(&["ci-steps", "untimed"], &[("NEXTEST_RC", "1")]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: FAILED (untimed, 1 of 8 steps: test)",
+        "{}",
+        r.text
+    );
+    assert_eq!(r.stamp, None, "{}", r.text);
+    assert_eq!(records(), 0, "{}", r.text);
+
+    // Remote green: one `run-task untimed`, nothing run here, PASS (untimed), stamp.
+    let sha = f.git(&["rev-parse", "HEAD"]);
+    let grammar_sha = text(crate::git::run(
+        &f.root.join("grammar"),
+        &["rev-parse", "HEAD"],
+    ));
+    let r = f.run(&["remote-gate", "untimed"], &[]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        r.ssh
+            .contains(&format!("-n {HOST} run-task untimed {sha} {grammar_sha}")),
+        "{}",
+        r.ssh
+    );
+    assert!(!r.ssh.contains("run-test"), "{}", r.ssh);
+    assert!(!r.local, "a remote green ran the local suite: {}", r.text);
+    assert!(headers(&r.text).len() == 1, "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (untimed, 8 steps)",
+        "{}",
+        r.text
+    );
+    assert!(r.stamp.is_some(), "{}", r.text);
+    assert_eq!(records(), 0, "{}", r.text);
+
+    // 75: the reason, then every step here (no second laptop request).
+    let r = f.run(&["ci-steps", "untimed"], &[REMOTE, ("MODE", "busy")]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(r.text.contains("remote-gate: laptop unavailable (rc 75) (gate-cmd: no image for rust-toolchain channel 1.97.0), running locally"), "{}", r.text);
+    assert_eq!(headers(&r.text)[1..], steps, "{}", r.text);
+    let requests = r.ssh.lines().filter(|l| l.starts_with("run-")).count();
+    assert!(r.local && requests == 1, "{}", r.ssh);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (untimed, 8 steps)",
+        "{}",
+        r.text
+    );
+
+    // A failure on the laptop, and a green without its TESTED line: no fallback,
+    // no stamp, the verdict names untimed.
+    for (mode, code) in [("fail", 1), ("notlast", 1)] {
+        let r = f.run(&["ci-steps", "untimed"], &[REMOTE, ("MODE", mode)]);
+        assert_eq!(r.code, Some(code), "{mode}: {}", r.text);
+        assert!(!r.local, "{mode}: fell back: {}", r.text);
+        assert_eq!(r.stamp, None, "{mode}: {}", r.text);
+        assert_eq!(
+            last_line(&r.text),
+            format!("ci-steps: FAILED (untimed, on the laptop: exit {code})"),
+            "{mode}: {}",
+            r.text
+        );
+    }
+
+    // merge-and-push (the real one) does not take an untimed pass for its task
+    // gate; a `task` pass on its own tree it does take.
+    let origin = f.root.join("origin.git");
+    crate::git::run(&f.root, &["init", "-q", "--bare", "origin.git"]);
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/merge-and-push"),
+        f.repo.join("scripts/merge-and-push"),
+    )
+    .unwrap();
+    // merge-and-push starts `python3 scripts/cdo-speed --warm` in the background.
+    std::fs::write(f.repo.join("scripts/cdo-speed"), "pass\n").unwrap();
+    f.git(&["add", "scripts"]);
+    f.git(&["commit", "-qm", "merge-and-push"]);
+    f.git(&["branch", "master"]);
+    f.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+    f.git(&["push", "-q", "origin", "master"]);
+    let tmp = f.root.to_str().unwrap().to_string();
+    let gated = |branch: &str, gate: &str| {
+        f.git(&["switch", "-q", "-c", branch]);
+        std::fs::write(f.repo.join(format!("{branch}.txt")), "x\n").unwrap();
+        f.git(&["add", "."]);
+        f.git(&["commit", "-qm", branch]);
+        let r = f.run(&["ci-steps", gate], &[]);
+        assert_eq!(r.code, Some(0), "{gate}: {}", r.text);
+        let r = f.run(&["merge-and-push", branch], &[("TMPDIR", &tmp)]);
+        assert_eq!(r.code, Some(0), "{branch}: {}", r.text);
+        r.text
+    };
+    let text = gated("feat-untimed", "untimed");
+    assert!(text.contains("running the task gate"), "{text}");
+    assert!(!text.contains("already passed"), "{text}");
+    let text = gated("feat-task", "task");
+    assert!(
+        text.contains("already passed 'ci-steps task'"),
+        "the control: {text}"
     );
 }
