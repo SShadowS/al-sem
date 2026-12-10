@@ -49,6 +49,8 @@ run-test\ *|run-task\ untimed\ *)
         refused) echo "gate-cmd: refused"; exit 64 ;;
         drop) echo "Timeout, server stub not responding." >&2; exit 255 ;;
         hang) exec sleep 30 ;;
+        # TLS-291 item 5: queued behind another run (it waits up to 20 min); its pid kept.
+        queue) echo "gate-cmd: waiting for the run ahead"; echo $$ >> "$QUEUE_PIDS"; exec sleep 300 ;;
         tree) echo "TESTED $sha $other" ;;
         commit) echo "TESTED $other $tree" ;;
         missing) ;;
@@ -172,6 +174,18 @@ impl Fixture {
     /// the exit, the text, the stamp (if any), the ssh stub's log, and whether
     /// the local suite ran. The stamp, the logs and the local mark start empty.
     fn run(&self, argv: &[&str], env: &[(&str, &str)]) -> Run {
+        let out = self.command(argv, env).output().expect("spawn bash");
+        Run {
+            code: out.status.code(),
+            text: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stamp: std::fs::read_to_string(self.stamp_file()).ok(),
+            ssh: std::fs::read_to_string(self.root.join("ssh.log")).unwrap_or_default(),
+            local: self.root.join("local.log").exists(),
+        }
+    }
+
+    /// `run`'s command, not started (the logs and the stamp already removed).
+    fn command(&self, argv: &[&str], env: &[(&str, &str)]) -> std::process::Command {
         let (ssh_log, local_log) = (self.root.join("ssh.log"), self.root.join("local.log"));
         for f in [&ssh_log, &local_log, &self.stamp_file()] {
             let _ = std::fs::remove_file(f);
@@ -197,14 +211,7 @@ impl Fixture {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let out = cmd.output().expect("spawn bash");
-        Run {
-            code: out.status.code(),
-            text: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stamp: std::fs::read_to_string(self.stamp_file()).ok(),
-            ssh: std::fs::read_to_string(&ssh_log).unwrap_or_default(),
-            local: local_log.exists(),
-        }
+        cmd
     }
 }
 
@@ -1062,5 +1069,102 @@ exit 0"#,
         );
         assert!(text.contains("running the task gate"), "{record:?}: {text}");
         assert!(!text.contains("already passed"), "{record:?}: {text}");
+    }
+}
+
+/// ⟨TLS-291 item 5, in TLS-294⟩ A gate queued at gate-cmd ("waiting for the run
+/// ahead", up to 20 min) stays killable: a TERM to the ci-steps process group, as
+/// CLAUDE.md says to stop one, leaves no process of the run (none in the group, none
+/// naming the scratch folder, not the queued stub) and starts no local run, for
+/// `test` and `untimed` alike.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls294/proofs.md.
+#[test]
+fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+    let f = Fixture::new();
+    let pids = f.root.join("queue.pids");
+    // Every live process of the run: in group <pgid>, working in or naming the scratch
+    // folder (every process of the run works in its repo), or one the queued stub left
+    // in <pids>.
+    let leftovers = |pgid: u32| -> Vec<String> {
+        let kept = std::fs::read_to_string(&pids).unwrap_or_default();
+        let root = f.root.to_string_lossy().into_owned();
+        let mut left = Vec::new();
+        for e in std::fs::read_dir("/proc").unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else {
+                continue;
+            };
+            // Fields after the `(comm)`: state, ppid, pgrp.
+            let after: Vec<&str> = stat
+                .rsplit_once(')')
+                .map(|(_, a)| a.split_whitespace().collect())
+                .unwrap_or_default();
+            if after.first() == Some(&"Z") {
+                continue;
+            }
+            let cmdline = std::fs::read(e.path().join("cmdline"))
+                .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
+                .unwrap_or_default();
+            let cwd = std::fs::read_link(e.path().join("cwd")).unwrap_or_default();
+            if after.get(2) == Some(&pgid.to_string().as_str())
+                || cwd.starts_with(&f.root)
+                || cmdline.contains(&root)
+                || kept.lines().any(|p| p == name)
+            {
+                left.push(format!("{name}: {cmdline}"));
+            }
+        }
+        left
+    };
+    for step in ["test", "untimed"] {
+        let _ = std::fs::remove_file(&pids);
+        let mut child = f
+            .command(&["ci-steps", step], &[REMOTE, ("MODE", "queue")])
+            .env("QUEUE_PIDS", &pids)
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pgid = child.id();
+        let start = Instant::now();
+        while !std::fs::read_to_string(&pids).is_ok_and(|p| !p.is_empty()) {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "{step}: never queued"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let killed = crate::clean_env::command("kill")
+            .args(["-TERM", "--", &format!("-{pgid}")])
+            .status()
+            .unwrap();
+        assert!(killed.success(), "{step}");
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            text.contains("gate-cmd: waiting for the run ahead"),
+            "{step}: {text}"
+        );
+        let start = Instant::now();
+        let mut left = leftovers(pgid);
+        while !left.is_empty() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(100));
+            left = leftovers(pgid);
+        }
+        assert!(left.is_empty(), "{step}: left running: {left:#?}\n{text}");
+        // A fallback would start at once; give it a moment to show.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            !f.root.join("local.log").exists(),
+            "{step}: a local run started: {text}"
+        );
+        assert!(!text.contains("running locally"), "{step}: {text}");
+        assert!(!text.contains("ci-steps: PASS"), "{step}: {text}");
     }
 }

@@ -244,13 +244,18 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   test`): it pushes the tree the run claims (HEAD, or a `git commit-tree` of a staged tree on
   HEAD) to `refs/gate/<sha>` on the laptop and runs the suite there. It is green only when
   the run's last line is exactly `TESTED <sha> <claimed tree>`; it then writes the same
-  tested-tree stamp a local run writes. On 75 (laptop busy, no image for the toolchain,
-  Docker down, the 3600 s cap) or 255 (laptop unreachable, a dropped session) it says
-  `remote-gate: laptop unavailable (rc N), running locally` and runs the suite here; a test
-  failure or a 64 (refused request) never falls back. A run with the switch on writes no
+  tested-tree stamp a local run writes. A laptop busy with another run is no 75: gate-cmd
+  queues the request, printing `gate-cmd: waiting for the run ahead`, for up to 20 min
+  (TLS-291 item 5), all inside remote-gate's 3600 s cap. 20 min plus `untimed`'s ~13 min
+  on the laptop (`test` alone ~7 min) fits; a run that does not end within the cap falls
+  back to a local run like any other 75. On 75 (gate-cmd's queue wait ran out, no image for
+  the toolchain, Docker down, the 3600 s cap) or 255 (laptop unreachable, a dropped session)
+  it says `remote-gate: laptop unavailable (rc N), running locally` and runs the suite here;
+  a test failure or a 64 (refused request) never falls back. A run with the switch on writes no
   `gate-passed` record (merge-and-push then runs its own local task gate). **To stop such a
   run, kill the ci-steps process group, never only its `ssh` PID:** a lone ssh kill reads as
-  "laptop unavailable" (255) and starts a full local run. Stays on server1: `land` and
+  "laptop unavailable" (255) and starts a full local run. A group kill, queued at gate-cmd or
+  running, leaves no ssh or remote-gate behind and starts no local run (a tooling test). Stays on server1: `land` and
   `merge-and-push` (both unset the switch), `cdo-gate`, every speed and timing step,
   anything that needs the CDO workspace.
 - **`ci-steps untimed`: the arm64 laptop's untimed subset of `all` (TLS-294).** It runs
@@ -262,10 +267,8 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   laptop runs it whole (`run-task untimed <sha> <grammar sha>`), with the `test` step's
   TESTED line and fallback rules, and the line before TESTED must be the laptop's own
   `ci-steps: PASS (untimed, <m> steps)` with `<m>` equal to server1's own count (else
-  FAILED); a fallback runs every step here. **Until kraken's
-  gate-cmd has `run-task`, it refuses the request: `ALSEM_REMOTE_GATE=1 ci-steps untimed`
-  then ends `ci-steps: FAILED (untimed, on the laptop: exit 64)`, with no local fallback;
-  run `ci-steps untimed` without the switch.** **The rule: an `untimed` pass is never an
+  FAILED); a fallback runs every step here. gate-cmd accepts exactly that request (since
+  2026-12-10); any other it refuses with 64, which never falls back. **The rule: an `untimed` pass is never an
   `all` pass.** It writes no `gate-passed` record, and merge-and-push trusts only a `task`,
   `all` or `gh-ci` record that is one whole line, so it never skips its task gate on it; it counts
   toward a branch gate only together with passes of `perf-bounds` and `clippy-windows` on

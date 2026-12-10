@@ -29,11 +29,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   75 or 255 every step runs here. A green also needs the line before TESTED to be the
   laptop's own `ci-steps: PASS (untimed, <m> steps)` (a green of another command is not
   one), with `<m>` equal to this run's own step count (else `FAILED`). A failure there ends `ci-steps: FAILED
-  (untimed, on the laptop: exit N)`. **Until kraken's `gate-cmd` has `run-task`, it refuses
-  the request with 64: `ALSEM_REMOTE_GATE=1 ci-steps untimed` then ends `FAILED (untimed, on
-  the laptop: exit 64)` with no local fallback; run `ci-steps untimed` without the switch.**
-  Proven with tooling tests and a stub `gate-cmd`; the live laptop run is a follow-up
-  (TLS-295) that kraken's `gate-cmd` change (the `run-task` request) triggers.
+  (untimed, on the laptop: exit N)`. kraken's `gate-cmd` accepts exactly this request
+  since 2026-12-10 (any other list it refuses with 64, which never falls back). Proven with
+  tooling tests against a stub `gate-cmd`, and by the live laptop run before landing.
+- (TLS-291 item 5) A laptop busy with another run no longer answers 75 at once: `gate-cmd`
+  queues the request (`gate-cmd: waiting for the run ahead`) for up to 20 min, inside
+  remote-gate's 3600 s cap. 20 min plus `untimed`'s ~13 min on the laptop fits; a run that
+  does not end within the cap is ended and falls back to a local run (75), as before. A
+  gate queued there stops with its ci-steps process group: a tooling test kills the group
+  while the stub laptop waits and finds no ssh or remote-gate left and no local run started.
 - `scripts/check-parse-path-locale` (the `locale` step) allows libgcc's outlined atomics in
   AArch64 objects: on the laptop it failed with `NOT ALLOWED __aarch64_ldadd4_acq_rel: from
   atomic_dec, atomic_inc` (gcc's default `-moutline-atomics` on tree-sitter's refcounts).

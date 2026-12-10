@@ -35,13 +35,21 @@
 #      exactly `TESTED <sha> <tree>` (no blank line or CR after it).
 #   Anything that keeps the laptop from testing <tree> (the tree moved, no tree, a
 #   grammar clone that is not its own repo or has changes, no temp folder, the
-#   time cap, ssh's 255, gate-cmd's 75) exits 75 with one line saying why
+#   time cap, ssh's 255, gate-cmd's 75: no image, Docker down, its queue wait ran
+#   out) exits 75 with one line saying why
 #   (`remote-gate: laptop unavailable (rc N) (<reason>), running locally` for the
 #   laptop's own): ci-steps then runs the suite locally. Any other exit (a test
 #   failure, 64 for a refused request, a green without its TESTED line) is passed
 #   through with one line and no fallback.
 #   Accepted (owner): a run that fails on the laptop and then loses its session
 #   ends with 255 and runs again locally; the local verdict then stands.
+#   ⟨TLS-291 item 5, in TLS-294⟩ A laptop busy with another run is no 75: gate-cmd
+#   queues the request ("gate-cmd: waiting for the run ahead") for up to 20 min, inside
+#   the cap. 20 min plus `untimed`'s ~13 min there (steps.md's laptop times; `test`
+#   ~7 min) fits 3600 s; a run that does not end within it is ended and falls back to a
+#   local run (75). A queued or running gate is stopped by killing the ci-steps process
+#   group: ssh, timeout and this script are in it, so nothing is left and no fallback
+#   starts.
 #
 # The laptop side (`gate-cmd`) is kraken's (images/laptop-gate/gate-cmd.sh). There is
 # no host, port or ssh override: tests put a stub `ssh` first on PATH.
@@ -147,6 +155,8 @@ fi
 left=$((deadline - SECONDS))
 ((left > 0)) || unavailable 75 "no end within $cap s (the push)"
 say "testing $sha (tree $claim, grammar $gsha) on $host: $request"
+# --foreground keeps timeout and ssh in ci-steps' process group: a group kill (queued
+# at gate-cmd or running) reaches them. Without it timeout makes its own group.
 timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" -n "$host" "$request $sha $gsha" 2>&1 | tee "$tmp/out"
 st=("${PIPESTATUS[@]}")
 rc=${st[0]}
