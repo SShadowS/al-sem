@@ -16,6 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const SSH_STUB: &str = r#"
+echo "ARGV $*" >> "$SSH_LOG"
 while [ $# -gt 0 ]; do case "$1" in -i|-o|-p) shift 2 ;; -n) shift ;; *) break ;; esac; done
 shift
 cmd="$*"
@@ -23,6 +24,7 @@ echo "$cmd" >> "$SSH_LOG"
 case "$cmd" in
 git-receive-pack*)
     if [ "${PUSH_RC:-0}" != 0 ]; then echo "ssh: connect to host stub port 22: Connection refused" >&2; exit "$PUSH_RC"; fi
+    if [ -n "${PUSH_GARBAGE:-}" ]; then echo "not a pack line"; exit 0; fi
     exec git receive-pack "$BARE" ;;
 run-test\ *)
     set -- $cmd
@@ -204,6 +206,25 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
         "{}",
         r.ssh
     );
+    // The card's ssh options, exactly, on both calls (the push's after git's own -o).
+    let opts = "-i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes \
+                -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts \
+                -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o BatchMode=yes \
+                -o ServerAliveInterval=30 -o ServerAliveCountMax=4";
+    assert!(
+        r.ssh.contains(&format!(
+            "ARGV {opts} -n gate@stub run-test {sha} {grammar_sha}"
+        )),
+        "{}",
+        r.ssh
+    );
+    assert!(
+        r.ssh
+            .lines()
+            .any(|l| l.starts_with(&format!("ARGV {opts} ")) && l.contains("git-receive-pack")),
+        "{}",
+        r.ssh
+    );
     assert_eq!(r.stamp.as_deref(), Some(local_stamp.as_str()), "{}", r.text);
     let pushed = crate::git::run(&f.bare, &["rev-parse", &format!("refs/gate/{sha}")]);
     assert_eq!(String::from_utf8_lossy(&pushed.stdout).trim(), sha);
@@ -246,6 +267,16 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
     let r = f.run(&["ci-steps", "test"], &[remote[0], ("PUSH_RC", "255")]);
     assert!(r.text.contains("laptop unavailable (rc 255) (ssh: connect to host stub port 22: Connection refused), running locally"), "{}", r.text);
     assert!(r.local && !r.ssh.contains("run-test"), "{}", r.text);
+
+    // A push the laptop refuses (64), and one git fails while its ssh exits 0:
+    // no run-test, no fallback, no stamp, never a 0.
+    for (k, v) in [("PUSH_RC", "64"), ("PUSH_GARBAGE", "1")] {
+        let r = f.run(&["ci-steps", "test"], &[remote[0], (k, v)]);
+        assert!(r.code.is_some_and(|c| c != 0), "{k}: {}", r.text);
+        assert!(!r.local && !r.ssh.contains("run-test"), "{k}: {}", r.text);
+        assert!(!r.text.contains("laptop unavailable"), "{k}: {}", r.text);
+        assert_eq!(r.stamp, None, "{k}: stamped: {}", r.text);
+    }
 
     // A test failure and a 64: passed through, no fallback, no stamp.
     for (mode, code) in [("fail", 1), ("refused", 64)] {

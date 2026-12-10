@@ -87,15 +87,18 @@ unavailable() { # <rc> <the reason: the output line that gives it, or empty>
     exit "$1"
 }
 
-GIT_SSH_COMMAND="$(printf '%q --ssh-rc %q' "$0" "$tmp/push-rc")" \
+# Absolute: git may run the ssh command from the checkout's top, not from here.
+GIT_SSH_COMMAND="$(printf '%q --ssh-rc %q' "$(realpath "$0")" "$tmp/push-rc")" \
     git push --quiet "$host:/srv/alsem-gate/alsem.git" "$sha:refs/gate/$sha" 2>&1 | tee "$tmp/push"
 prc=${PIPESTATUS[0]}
 if ((prc != 0)); then
     src="$(cat "$tmp/push-rc" 2>/dev/null)" || src=""
     # ssh's own line comes first; git's "fatal: Could not read ..." after it.
-    [[ "$src" != 255 ]] || unavailable 255 "$(grep -m 1 -v '^[[:space:]]*$' "$tmp/push" | tr -d '\r')"
+    [[ "$src" != 75 && "$src" != 255 ]] || unavailable "$src" "$(grep -m 1 -v '^[[:space:]]*$' "$tmp/push" | tr -d '\r')"
     say "push of $sha failed (git exit $prc, ssh exit ${src:-none}); no fallback"
-    exit "${src:-$prc}"
+    # Never 0 (ssh can exit 0 while git's push fails) and never 75/255 (no fallback).
+    [[ "$src" =~ ^[1-9][0-9]*$ ]] && exit "$src"
+    exit "$prc"
 fi
 
 say "testing $sha (tree $tree, grammar $gsha) on $host"

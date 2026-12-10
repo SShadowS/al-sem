@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming this commit and its local `<sha>^{tree}` (TLS-269's rule). On 75 or 255 (the push's
   ssh included, and a session dropped mid-run, which the ServerAlive options end with 255) it
   prints `remote-gate: laptop unavailable (rc N) (<the laptop's reason>), running locally` and
-  runs the suite here; a test failure or a 64 never falls back. A tree with uncommitted
+  runs the suite here; a test failure or a 64 never falls back, and a failed push never
+  counts as green (its ssh can exit 0 while git fails). A tree with uncommitted
   changes and a `landing/*` branch run here, said why.
 - `ci-steps task`, `all` and `test` take their test step there when `ALSEM_REMOTE_GATE=1`
   (added to `scripts/gate-env`'s gate settings). A remote green writes the tested-tree stamp
