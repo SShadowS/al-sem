@@ -135,11 +135,14 @@ impl Fixture {
             exe(&repo.join("scripts").join(s), "echo stub");
         }
         // TLS-297: EDIT_B_ON / EDIT_A_ON (an argument of a cargo call) write B / the
-        // committed text to EDIT_FILE during that call: a tree switch mid-run.
+        // committed text to EDIT_FILE during that call: a tree switch mid-run. r2:
+        // UNHIDE_FILE (a path in the checkout) has its assume-unchanged flag cleared and
+        // HEAD's copy restored during the test step's `nextest run`.
         exe(
             &bin.join("cargo"),
             r#"[ -n "${EDIT_B_ON:-}" ] && [[ " $* " == *" $EDIT_B_ON "* ]] && printf 'B\n' > "$EDIT_FILE"
 [ -n "${EDIT_A_ON:-}" ] && [[ " $* " == *" $EDIT_A_ON "* ]] && printf 'one\n' > "$EDIT_FILE"
+[ -n "${UNHIDE_FILE:-}" ] && [ "$1 $2" = "nextest run" ] && git update-index --no-assume-unchanged "$UNHIDE_FILE" && git checkout -q -- "$UNHIDE_FILE"
 if [ "$1" = nextest ] && [ "$2" = run ]; then echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
         );
         // TLS-297: clippy-windows' tool checks, and a perf_bounds stand-in that
@@ -1099,10 +1102,6 @@ exit 0"#,
     const WHOLE: &str = "is not '<step> <date>[ <where>]' as its writer writes it: not trusted";
     for (n, (record, already)) in [
         (format!("all {when}\n"), "already passed 'ci-steps all'"),
-        (
-            format!("gh-ci {when}\n"),
-            "already passed GitHub CI (land --gh-ci)",
-        ),
         // ⟨TLS-297 r1⟩ The writers' whole forms: where it ran, land's gh-ci details.
         (
             format!("task {when} laptop\n"),
@@ -1144,6 +1143,16 @@ exit 0"#,
         (format!("task {when} elsewhere\n"), WHOLE),
         (format!("all {when} laptop\n"), WHOLE),
         ("task yesterday\n".to_string(), WHOLE),
+        // ⟨r2⟩ land always writes gh-ci's details; a valid line with more after it.
+        (format!("gh-ci {when}\n"), WHOLE),
+        (
+            format!("task {when}\nanything\n"),
+            "holds more than its one line: not trusted",
+        ),
+        (
+            format!("task {when}\n\n"),
+            "holds more than its one line: not trusted",
+        ),
     ]
     .iter()
     .enumerate()
@@ -1675,7 +1684,9 @@ fn a_claim_dropped_before_publication_records_nothing() {
     exe(
         &stubs.join("date"),
         &format!(
-            r#"[ -z "${{DROP_CLAIM:-}}" ] || rm -f "$DROP_CLAIM"; exec {:?} "$@""#,
+            // ⟨r2⟩ Only on record_gate_pass's own call (`date -Iseconds`): a `date`
+            // call added earlier in ci-steps cannot drop it before the first read.
+            r#"[ -z "${{DROP_CLAIM:-}}" ] || [ "$*" != -Iseconds ] || rm -f "$DROP_CLAIM"; exec {:?} "$@""#,
             real("date")
         ),
     );
@@ -1694,4 +1705,54 @@ fn a_claim_dropped_before_publication_records_nothing() {
     let r = f.run(&["ci-steps", "task"], &[("PATH", &path)]);
     assert_eq!(r.code, Some(0), "{}", r.text);
     assert!(f.record(&tree).is_some(), "the control: {}", r.text);
+}
+
+/// ⟨TLS-297 r2⟩ A hidden entry seen at any claim reading drops the claim: the test
+/// step's cargo stub clears the assume-unchanged flag and restores HEAD's copy during
+/// `nextest run`, so at the end nothing is hidden and the tree is clean. The run's
+/// tests saw the edited copy, so no record and no stamp, on the fallback and on a plain
+/// local run alike.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
+#[test]
+fn a_hidden_entry_cleared_mid_run_records_nothing() {
+    for remote in [true, false] {
+        let f = Fixture::new();
+        let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+        let file = f.repo.join("file.txt");
+        f.git(&["update-index", "--assume-unchanged", "file.txt"]);
+        std::fs::write(&file, "edited on disk\n").unwrap();
+        let unhide = ("UNHIDE_FILE", file.to_str().unwrap());
+        let env: &[(&str, &str)] = if remote { &[REMOTE, unhide] } else { &[unhide] };
+        let r = f.run(&["ci-steps", "task"], env);
+        let case = format!("remote={remote}");
+        assert_eq!(r.code, Some(0), "{case}: {}", r.text);
+        assert_eq!(last_line(&r.text), "ci-steps: PASS (7 steps)", "{case}");
+        assert_eq!(
+            f.git(&["ls-files", "-v", "file.txt"]),
+            "H file.txt",
+            "{case}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n", "{case}");
+        assert_eq!(f.record(&tree), None, "{case}: {}", r.text);
+        assert_eq!(r.stamp, None, "{case}: {}", r.text);
+    }
+}
+
+/// ⟨TLS-297 r2⟩ A run that fails on a tree removes that tree's gate-passed record too,
+/// as it removes the stamp: a pass that published after the failing run's claim drop
+/// (its second claim read came first) leaves no record. Here the pass simply comes first.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
+#[test]
+fn a_failing_run_removes_its_trees_record() {
+    let f = Fixture::new();
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let r = f.run(&["ci-steps", "task"], &[]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(f.record(&tree).is_some(), "the control: {}", r.text);
+    let r = f.run(&["ci-steps", "task"], &[("NEXTEST_RC", "1")]);
+    assert_ne!(r.code, Some(0), "{}", r.text);
+    assert_eq!(f.record(&tree), None, "{}", r.text);
+    assert_eq!(r.stamp, None, "{}", r.text);
 }

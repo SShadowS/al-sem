@@ -26,9 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one tree. A run here still writes `task <date>` / `all <date>`. A run with the switch on
   wrote none before. `merge-and-push` trusts the same three records as before (`task`,
   `all`, `gh-ci`), names where one ran, and its header names the steps each one proves.
-- `merge-and-push` trusts a record only whole, in its writer's form: `task <date>[ laptop]`,
-  `all <date>[ laptop+x86]`, land's `gh-ci <date>[ run=N attempt=N sha=<sha> grammar=<x>]`.
-  A file holding only `task` no longer skips the task gate.
+- `merge-and-push` trusts a record only whole, in its writer's form, as the file's one line:
+  `task <date>[ laptop]`, `all <date>[ laptop+x86]`, land's `gh-ci <date> run=N attempt=N
+  sha=<sha> grammar=<x>` (land always writes the details; a bare `gh-ci <date>` is refused).
+  A file holding only `task`, or a valid line with more after it, no longer skips the task
+  gate. All 678 records in the shared folder on 2026-12-10 match.
 - A 64 from gate-cmd (a request or commit it refuses) now also says what to do: check that
   gate-cmd takes the request, or unset `ALSEM_REMOTE_GATE`. It still fails with no fallback.
   Kraken's gate-cmd takes `run-task task` since 2026-12-10.
@@ -40,12 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its end (A-B-A) passed both clean-tree readings and recorded A, which merge-and-push trusts;
   it now records nothing. The record is written under a temporary name and moved into place
   only after the claim is read again, so no reader sees a record whose claim went meanwhile.
+  A run that fails on a tree now removes that tree's record as it removes the stamp, which
+  closes the window after that second read (a peer failing between it and the move).
 - `ci-steps` runs the laptop's part locally, saying why, when the checkout (scanned from its
   top, not the current folder) or the grammar clone has an assume-unchanged or skip-worktree
   entry (`git ls-files -v`: a lowercase tag or `S`): git cannot see such a file's edits, so the
   laptop could pass a tree that is not on disk. A pass with such an entry, local or remote,
   writes no `gate-passed` record and no tree stamp: the files tested on disk may not be the
-  tree git status and tree-stamp name.
+  tree git status and tree-stamp name. Every claim reading (the test step's two, each x86
+  step's) drops the claim when it sees such an entry, so clearing the flag and restoring the
+  file before the run ends still records nothing.
 
 ### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 laptop)
 

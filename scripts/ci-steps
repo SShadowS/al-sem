@@ -163,13 +163,16 @@ drop_claim() { # <tree, or empty>
 
 # ⟨TLS-269⟩ In the test step, before its tests and after them: a claim naming
 # another tree than the one this step is testing goes. (No claim: not a stamping
-# run, nothing to do.)
+# run, nothing to do.) ⟨TLS-297 r2⟩ So does one read while a hidden entry
+# (hidden_flags) is present: the tree these tests see may not be the one git names,
+# and clearing the flag later must not bring the record back (finish reads it at the
+# end only).
 check_tested_tree() {
     local f c t
     f="$(claim_file)" || return 0
     c="$(cat "$f" 2>/dev/null)" || return 0
     t="$("$(dirname "$0")/tree-stamp")" || t=""
-    [[ -n "$t" && "${c#* }" == "$t" ]] || remove_or_empty "$f" || true
+    [[ -n "$t" && "${c#* }" == "$t" && -z "$(hidden_flags)" ]] || remove_or_empty "$f" || true
 }
 
 # ⟨TLS-261 r1, r2⟩ The first thing a run that judges the tree does (task, all,
@@ -200,6 +203,14 @@ end_drop() {
     # The claim first, then the stamp: see write_gate_stamp's second read.
     drop_claim "$stamp_start"
     drop_gate_stamp "$stamp_start" || true
+    # ⟨TLS-297 r2⟩ And the gate-passed record of the tree it failed on, as the stamp:
+    # a run that passed beside it and published after its second claim read (the claim
+    # went only after it) loses the record here. A record names a clean tree, whose
+    # tree-stamp is that tree (stamp_start); any worktree's record of it goes.
+    local common
+    [[ -n "$stamp_start" ]] && common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+        && rm -f "$common/gate-passed/$stamp_start"
+    return 0
 }
 
 # ⟨TLS-261 r1, r2⟩ The EXIT trap of a top-level run: a run that ends with no

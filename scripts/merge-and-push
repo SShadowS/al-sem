@@ -26,7 +26,8 @@
 #       gh-ci  GitHub CI's jobs (`ci-steps all`'s steps, TLS-230), from land --gh-ci
 #     Nothing weaker: an `untimed` pass, a `test` pass or a part of `all` writes none.
 #     A record is trusted only whole: `task <date>[ laptop]`, `all <date>[ laptop+x86]`
-#     (the third word: where it ran) or land's `gh-ci <date>[ run=... grammar=...]`.
+#     (the third word: where it ran) or land's `gh-ci <date> run=N attempt=N sha=<sha>
+#     grammar=<x>`, as the file's one line.
 # Then `git push origin master` (a plain fast-forward; never --force).
 #
 # It merges the branch's commit (refs/heads/<branch>, read once: a tag of the
@@ -126,10 +127,16 @@ iso='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}
 case "$pass_step" in
     task) form="^task $iso( laptop)?\$" ;;
     all) form="^all $iso( laptop\\+x86)?\$" ;;
-    gh-ci) form="^gh-ci $iso( run=[0-9]+ attempt=[0-9]+ sha=[0-9a-f]{40} grammar=[^ ]+)?\$" ;;
+    # ⟨r2⟩ land always writes the details.
+    gh-ci) form="^gh-ci $iso run=[0-9]+ attempt=[0-9]+ sha=[0-9a-f]{40} grammar=[^ ]+\$" ;;
 esac
 if [ -n "$pass_step" ] && [[ ! "$pass_line" =~ $form ]]; then
     echo "merge-and-push: the gate-passed record for ${tree:0:8} is not '<step> <date>[ <where>]' as its writer writes it: not trusted"
+    pass_step=""
+fi
+# ⟨TLS-297 r2⟩ And that line is the whole file: no writer adds a second line.
+if [ -n "$pass_step" ] && [[ "$(cat "$pass"; echo .)" != "$pass_line"$'\n.' ]]; then
+    echo "merge-and-push: the gate-passed record for ${tree:0:8} holds more than its one line: not trusted"
     pass_step=""
 fi
 if [ -n "$pass_step" ]; then
