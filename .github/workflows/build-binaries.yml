@@ -111,16 +111,35 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      # TLS-285: the nightly helpers come from THIS workflow file's commit, never from the
+      # picked tree checked out above, which may predate them (the first dry run picked a
+      # commit without scripts/nightly-set-version: exit 127). In a called workflow the github
+      # context is the caller's, and `github.workflow_sha` is the caller's workflow file
+      # commit; a `./` call runs this file from that same commit (docs.github.com, "Reuse
+      # workflows" and the contexts reference). (`job.workflow_sha`, this file's own, is newer
+      # than actionlint 1.7.12.) Only the helper files, into their own folder, after the root
+      # checkout (whose clean would remove them).
+      - name: Checkout the nightly helpers (this workflow's own commit)
+        if: inputs.nightly
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: nightly-tools
+          persist-credentials: false
+          sparse-checkout: /scripts/nightly-*
+          sparse-checkout-cone-mode: false
+
       # TLS-279: a nightly's `--version` (and every other CARGO_PKG_VERSION reader: the LSP and
       # MCP serverInfo, SARIF driver.version, cache keys) names its commit, as Cargo build
       # metadata on [package]'s version, set on the runner only (never committed). Bash also
-      # on Windows (Git Bash); the script keeps a CRLF checkout's line endings.
+      # on Windows (Git Bash); the script keeps a CRLF checkout's line endings. The helper
+      # (workflow's commit) edits the PICKED tree's Cargo.toml, named explicitly (TLS-285).
       - name: Set the nightly version
         if: inputs.nightly
         shell: bash
         env:
           BUILD_META: ${{ inputs.version_build }}
-        run: bash scripts/nightly-set-version "$BUILD_META"
+        run: bash nightly-tools/scripts/nightly-set-version "$BUILD_META" Cargo.toml
 
       - name: Build
         env:
@@ -392,12 +411,23 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      # TLS-285: the nightly helpers at this workflow's own commit (see build-windows).
+      - name: Checkout the nightly helpers (this workflow's own commit)
+        if: inputs.nightly
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: nightly-tools
+          persist-credentials: false
+          sparse-checkout: /scripts/nightly-*
+          sparse-checkout-cone-mode: false
+
       # TLS-279: the nightly version (see build-windows).
       - name: Set the nightly version
         if: inputs.nightly
         env:
           BUILD_META: ${{ inputs.version_build }}
-        run: bash scripts/nightly-set-version "$BUILD_META"
+        run: bash nightly-tools/scripts/nightly-set-version "$BUILD_META" Cargo.toml
 
       - name: Build
         env:

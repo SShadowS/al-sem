@@ -530,9 +530,12 @@ fn the_nightly_version_edits_only_the_package_version() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("Cargo.toml");
         std::fs::write(&f, toml).unwrap();
+        // In the temp folder: a broken helper that ignores its argument must never edit the
+        // repo's own Cargo.toml (a TLS-285 proof did, from the crate root).
         let out = crate::clean_env::command("bash")
             .args([SET, "nightly.20261209.abc"])
             .arg(&f)
+            .current_dir(d.path())
             .output()
             .unwrap();
         (out.status.code(), std::fs::read_to_string(&f).unwrap())
@@ -555,4 +558,155 @@ fn the_nightly_version_edits_only_the_package_version() {
         assert_eq!(code, Some(1), "{bad}");
         assert_eq!(got, bad, "a refused edit leaves the file alone");
     }
+}
+
+/// Every file under `dir`, as (path relative to it, contents), sorted.
+fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                out.push((
+                    p.strip_prefix(dir).unwrap().to_path_buf(),
+                    std::fs::read(&p).unwrap(),
+                ));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// ⟨TLS-285⟩ The helper runs from the workflow's commit against an OLDER picked tree (both at
+/// or after the floor): `nightly-set-version`, copied into its own folder, edits only the
+/// Cargo.toml it is given, from the picked tree's root (as build-binaries.yml runs it) and
+/// from an unrelated directory (an absolute path), and reads nothing by its own relative
+/// paths: the old tree has no scripts/ at all, and nothing else in either tree changes.
+#[test]
+fn the_nightly_version_helper_works_on_an_older_tree() {
+    const SET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/nightly-set-version");
+    let d = tempfile::tempdir().unwrap();
+    let tools = d.path().join("nightly-tools/scripts");
+    std::fs::create_dir_all(&tools).unwrap();
+    let helper = tools.join("nightly-set-version");
+    std::fs::copy(SET, &helper).unwrap();
+    let old = "[package]\nname = \"al-sem\"\nversion = \"3.0.0\"\n\n[workspace]\nmembers = [\"crates/al-syntax\"]\n";
+    let new = "[package]\nname = \"al-sem\"\nversion = \"3.0.0+nightly.20261210.abc\"\n\n[workspace]\nmembers = [\"crates/al-syntax\"]\n";
+    let elsewhere = d.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    for from_root in [true, false] {
+        let picked = d.path().join(format!("picked-{from_root}"));
+        std::fs::create_dir_all(picked.join("crates/al-syntax/src")).unwrap();
+        std::fs::write(picked.join("Cargo.toml"), old).unwrap();
+        std::fs::write(picked.join("crates/al-syntax/src/lib.rs"), "").unwrap();
+        let before = tree(&picked);
+        let tools_before = tree(&tools);
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.arg(&helper).arg("nightly.20261210.abc");
+        if from_root {
+            cmd.arg("Cargo.toml").current_dir(&picked);
+        } else {
+            cmd.arg(picked.join("Cargo.toml")).current_dir(&elsewhere);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{from_root}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut want = before.clone();
+        want.iter_mut()
+            .find(|(p, _)| p == Path::new("Cargo.toml"))
+            .unwrap()
+            .1 = new.into();
+        assert_eq!(tree(&picked), want, "{from_root}");
+        assert_eq!(tree(&tools), tools_before, "{from_root}");
+        assert_eq!(tree(&elsewhere), vec![], "{from_root}");
+    }
+}
+
+/// ⟨TLS-285⟩ The workflow-revision rule: in nightly.yml and build-binaries.yml, a job whose
+/// root checkout is the PICKED tree (`ref:` set) runs every `scripts/nightly-*` helper from
+/// `nightly-tools/`, checked out at `${{ github.workflow_sha }}` (the workflow's own commit)
+/// before that step and under the same condition, and names the picked tree's Cargo.toml.
+/// A job whose root checkout has no `ref:` (pick, publish) is on the workflow's own commit.
+/// The first dry run (48447699296) ran the picked tree's scripts/nightly-set-version, which
+/// that commit did not have.
+#[test]
+fn nightly_helpers_come_from_the_workflow_revision() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let mut checked = 0;
+    for file in ["nightly.yml", "build-binaries.yml"] {
+        let wf: serde_yaml::Value = serde_yaml::from_str(
+            &std::fs::read_to_string(format!("{root}/.github/workflows/{file}")).unwrap(),
+        )
+        .unwrap();
+        for (job, spec) in wf["jobs"].as_mapping().unwrap() {
+            let job = job.as_str().unwrap();
+            let Some(steps) = spec["steps"].as_sequence() else {
+                continue;
+            };
+            let is_checkout = |s: &serde_yaml::Value| {
+                s["uses"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("actions/checkout@"))
+            };
+            let picked = steps
+                .iter()
+                .filter(|s| is_checkout(s) && s["with"]["path"].as_str().is_none())
+                .any(|s| s["with"]["ref"].as_str().is_some_and(|r| !r.is_empty()));
+            for (i, s) in steps.iter().enumerate() {
+                let Some(run) = s["run"].as_str() else {
+                    continue;
+                };
+                let lines: Vec<&str> = run
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.starts_with('#'))
+                    .collect();
+                let all = lines
+                    .iter()
+                    .map(|l| l.matches("scripts/nightly-").count())
+                    .sum::<usize>();
+                if all == 0 || !picked {
+                    continue;
+                }
+                let via = lines
+                    .iter()
+                    .map(|l| l.matches("nightly-tools/scripts/nightly-").count())
+                    .sum::<usize>();
+                assert_eq!(
+                    via, all,
+                    "{file} {job} step {i}: a helper from the picked tree: {run}"
+                );
+                let helpers = steps[..i]
+                    .iter()
+                    .filter(|c| {
+                        is_checkout(c)
+                            && c["with"]["path"].as_str() == Some("nightly-tools")
+                            && c["with"]["ref"].as_str() == Some("${{ github.workflow_sha }}")
+                            && c["if"] == s["if"]
+                    })
+                    .count();
+                assert_eq!(
+                    helpers, 1,
+                    "{file} {job} step {i}: no helper checkout before it"
+                );
+                if run.contains("nightly-set-version") {
+                    assert!(
+                        run.contains(r#"nightly-set-version "$BUILD_META" Cargo.toml"#),
+                        "{file} {job}: the picked tree's Cargo.toml is not named: {run}"
+                    );
+                }
+                checked += 1;
+            }
+        }
+    }
+    // build-windows and build-linux each set the version.
+    assert_eq!(checked, 2, "the rule checked no helper step");
 }
