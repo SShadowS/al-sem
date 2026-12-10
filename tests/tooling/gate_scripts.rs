@@ -2013,12 +2013,11 @@ impl Throwaway {
         self.run(cmd, cache, ok, extra)
     }
 
-    /// `python3` with the host's suspend log kept out (sleep_log_isolation's
-    /// tripwire reads each function alone); `run` clears and sets the rest.
+    /// `python3` with the host's suspend log and slot kept out
+    /// (sleep_log_isolation's tripwire reads each function alone); `run` sets
+    /// the rest.
     fn python3() -> std::process::Command {
-        let mut cmd = std::process::Command::new("python3");
-        cmd.env("CDO_SLEEP_LOG", crate::clean_env::NO_HOST_SLEEP_LOG);
-        cmd
+        crate::clean_env::command("python3")
     }
 
     /// ⟨TLS-198⟩ `cached_binary(<repo>, "HEAD", extra=("aldump",))` called from
@@ -2058,12 +2057,18 @@ impl Throwaway {
         // A clean environment: an inherited build override (RUSTFLAGS, a
         // profile override, CFLAGS) would make every key `None` (review r2, sol).
         // Stricter than `crate::clean_env` (its own HOME, no toolchain homes).
+        // ⟨TLS-289⟩ Through clean_env, not a bare `env_clear()`: that one left no
+        // CDO_SLOT_DIR, so `--warm`'s `cdo-slot enter --wait` read the host's
+        // real slot and waited 16 min on the host's timing, which in turn
+        // waited on this test's `ci-steps test`.
+        crate::clean_env::clean_env(&mut cmd)
+            .env_remove("RUSTUP_HOME")
+            .env_remove("CARGO_HOME")
+            .env_remove("TMPDIR");
         cmd
             // From the throwaway folder: a relative `TREE_SITTER_AL_PATH` of
             // `grammar` then names a real clone for git (not for the build).
             .current_dir(self.dir.path())
-            .env_clear()
-            .env("CDO_SLEEP_LOG", crate::clean_env::NO_HOST_SLEEP_LOG)
             .env("HOME", self.path("home"))
             .env("ALSEM_SPEED_CACHE", cache)
             .env("CARGO_TARGET_DIR", self.path("target"))
@@ -2649,6 +2654,91 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
         text.contains("head binary: gate-release (not built by this run)"),
         "{text}"
     );
+}
+
+/// ⟨TLS-289⟩ A tooling test never meets the host's CDO timing. On 2026-12-10
+/// the test above, run by a `ci-steps test`, waited 16 min in `cdo-slot enter
+/// --wait` on the host's real timing (`Throwaway::run` cleared the slot folder
+/// away, so cdo-slot took its default), while that timing waited on the
+/// `ci-steps test` as a build. Here a "host" slot folder stands in for the
+/// default: a live, final timing holds it, and this test binary runs that test
+/// again with the host folder as its own `CDO_SLOT_DIR` (what a runner's
+/// environment could hand down), under `timeout 120`. It must pass, and the
+/// host timing must still run, final, after it. A test that reached the host
+/// folder would wait for the timing and be killed at 120 s (red). That a test
+/// with a cleared environment cannot reach the real default folder is the
+/// source tripwire's (`sleep_log_isolation`): no test can show it without
+/// entering the real slot.
+///
+/// Proof (2026-12-10, with Edit): clean_env passing the caller's
+/// `CDO_SLOT_DIR` through (read from its own environment, the throwaway only
+/// when unset) -> red at 120 s ("the test met the host's timing"); restored,
+/// green.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_tests_see_no_host_timing() {
+    let host = tempfile::tempdir().unwrap();
+    let host_slot = host.path().join("slot");
+    let slot = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-slot");
+    let host_env = [
+        ("CDO_SLOT_DIR", host_slot.to_str().unwrap()),
+        ("CDO_SLOT_POLL_S", "1"),
+        ("CDO_SLOT_TIMED_GRACE_S", "0"),
+    ];
+    let timer = crate::cdo_slot::Reap(
+        crate::cdo_slot::owned(&mut std::process::Command::new("sleep"))
+            .arg("600")
+            .spawn()
+            .unwrap(),
+    );
+    let tpid = timer.0.id().to_string();
+    let take = crate::clean_env::command("bash")
+        .args([
+            slot,
+            "acquire",
+            "host",
+            "a host timing",
+            "--bind",
+            &tpid,
+            "--timed",
+        ])
+        .envs(host_env)
+        .env("CLAUDE_CODE_SESSION_ID", "host")
+        .output()
+        .unwrap();
+    assert!(take.status.success(), "{take:?}");
+    let timed = || {
+        let out = crate::clean_env::command("bash")
+            .args([slot, "status"])
+            .envs(host_env)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains("timed by host since")
+    };
+    assert!(timed(), "precondition: the host timing runs");
+
+    let start = std::time::Instant::now();
+    let test = "gate_scripts::speed_warm_seeds_a_commit_from_its_trees_gate_binary";
+    // A test that met the host timing would wait for it (up to an hour).
+    let out = crate::clean_env::command("timeout")
+        .arg("120")
+        .arg(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--test-threads=1", "--nocapture"])
+        .envs(host_env)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success() && text.contains("test result: ok. 1 passed"),
+        "the test met the host's timing ({:?}): {text}",
+        start.elapsed()
+    );
+    assert!(timed(), "the host timing ended under the test");
+    drop(timer);
 }
 
 /// TLS-198: the base binary cache (`bin/`) is keyed by the commit AND every other

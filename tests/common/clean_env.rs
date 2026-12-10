@@ -55,6 +55,12 @@ pub fn clean_env(cmd: &mut Command) -> &mut Command {
     // test's own CDO_SLOT_DIR or CDO_SLOT_MEM_MIN_GB, set after this, wins.
     cmd.env("CDO_SLOT_DIR", throwaway_slot())
         .env("CDO_SLOT_MEM_MIN_GB", "0")
+        // ⟨TLS-289⟩ Nor the host's builds: a timed drain of a test counts only
+        // the build names or scripts the test gives (none of the host's cargo,
+        // nextest or ci-steps). The slot folder above holds every other piece
+        // of slot state (holds, timings, entries, the timing gate).
+        .env("CDO_SLOT_BUILD_NAMES", "tls89-none")
+        .env("CDO_SLOT_BUILD_SCRIPTS", "tls89-none")
         // ⟨TLS-237⟩ Never the host's real suspend log (/coord/host/sleep.jsonl):
         // a real suspend there made a gate script's verdict VOID and failed a
         // task gate. A test that writes its own log sets its own path after this.

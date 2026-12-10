@@ -41,6 +41,18 @@
 //!   first try showed `j` alone could not tell (its script is also a bound
 //!   script variable), and `n` itself first passed for the wrong reason (no
 //!   `scripts/` in its file made it an engine-binary file); both fixed.
+//!
+//! ⟨TLS-289⟩ The same tripwire keeps the host's real CDO slot out (cdo-slot's
+//! default folder, /work/.al-sem/cdo-slot: its timings, holds and entries).
+//! `clean_env` gives every script a private `CDO_SLOT_DIR`; a spawn that sets
+//! its own log instead of going through `clean_env` must set its own slot
+//! folder too, and so must a fn that clears the environment. On 2026-12-10
+//! `Throwaway::run` cleared it and set only the log: `cdo-speed --warm` waited
+//! 16 min in `cdo-slot enter --wait` on the host's timing, which waited on the
+//! `ci-steps test` that ran the test. No variable can mark "a test" to the
+//! scripts instead: a cleared environment drops it, which is the very hole.
+//! Proof (2026-12-10): `Throwaway::run` back to its bare clear with the log
+//! alone -> `fn run` named (red); restored, green.
 
 use std::path::Path;
 
@@ -48,7 +60,9 @@ use std::path::Path;
 const RAW_NEW: &str = concat!("Command", "::new(");
 const CLEAR: &str = concat!(".env", "_clear()");
 const SET_LOG: &str = concat!(".env(\"CDO_", "SLEEP_LOG\"");
+const SET_SLOT: &str = concat!(".env(\"CDO_", "SLOT_DIR\"");
 const REMOVE_LOG: &str = concat!("env_remove(\"CDO_", "SLEEP_LOG\")");
+const REMOVE_SLOT: &str = concat!("env_remove(\"CDO_", "SLOT_DIR\")");
 const LINK_SCRIPTS: &str = concat!("link_", "scripts(");
 
 /// A spawn statement naming one of these starts a script: a shell or
@@ -67,8 +81,13 @@ const SCRIPT_STARTS: [&str; 9] = [
 ];
 
 /// A command is isolated when it goes through `clean_env` (`scrubbed(` calls
-/// it) or gets a log of its own.
-const ISOLATED: [&str; 3] = ["clean_env", "scrubbed(", SET_LOG];
+/// it) or gets a log and a slot folder of its own (TLS-289: the log alone left
+/// the host's slot in reach).
+fn isolates(t: &str) -> bool {
+    t.contains("clean_env")
+        || t.contains("scrubbed(")
+        || (t.contains(SET_LOG) && t.contains(SET_SLOT))
+}
 
 /// Naming one of these, a `fn` starts the test binary or an engine binary, not
 /// a script.
@@ -130,12 +149,13 @@ fn code_only(src: &str) -> String {
 ///   [`BINARIES`], or the `fn` bound that variable to such an expression), in a
 ///   file that is not an engine-binary test (one naming `CARGO_BIN_EXE` and no
 ///   `scripts/`; there a helper takes the binary as a parameter);
-/// - such a spawn is isolated only by its own command: its statement names an
-///   [`ISOLATED`] entry, or it binds `let [mut] x = ...` and a later statement
-///   of the `fn` names both `x` and an [`ISOLATED`] entry.
+/// - such a spawn is isolated only by its own command: its statement
+///   [`isolates`] it, or it binds `let [mut] x = ...` and a later statement of
+///   the `fn` names `x` and isolates it.
 ///
-/// Also: `.env_clear()` with no `CDO_SLEEP_LOG` set after it in its `fn`, and a
-/// removed log outside [`MAY_REMOVE`].
+/// Also: `.env_clear()` with no `CDO_SLEEP_LOG` or no `CDO_SLOT_DIR` set after
+/// it in its `fn`, a removed log outside [`MAY_REMOVE`], and a removed slot
+/// folder anywhere (TLS-289).
 fn unisolated_spawns(src: &str) -> Vec<String> {
     let code = code_only(src);
     let engine_file = code.contains(BINARIES[0]) && !code.contains("scripts/");
@@ -185,14 +205,11 @@ fn unisolated_spawns(src: &str) -> Vec<String> {
             let script = SCRIPT_STARTS.iter().any(|s| spawn.contains(s))
                 || script_var
                 || (ident && !engine_file && !binary);
-            if !script || ISOLATED.iter().any(|x| stmt.contains(x)) {
+            if !script || isolates(stmt) {
                 continue;
             }
-            let later = let_name(stmt).is_some_and(|v| {
-                body[e..]
-                    .split(';')
-                    .any(|t| has_word(t, &v) && ISOLATED.iter().any(|x| t.contains(x)))
-            });
+            let later = let_name(stmt)
+                .is_some_and(|v| body[e..].split(';').any(|t| has_word(t, &v) && isolates(t)));
             if !later {
                 let what: String = body[j..e].chars().take(60).collect();
                 bad.push(format!("fn {name}: {}", what.replace('\n', " ")));
@@ -202,9 +219,17 @@ fn unisolated_spawns(src: &str) -> Vec<String> {
             if !body[j..].contains(SET_LOG) {
                 bad.push(format!("fn {name}: clears the environment, sets no log"));
             }
+            if !body[j..].contains(SET_SLOT) {
+                bad.push(format!(
+                    "fn {name}: clears the environment, sets no slot folder"
+                ));
+            }
         }
         if body.contains(REMOVE_LOG) && name != MAY_REMOVE {
             bad.push(format!("fn {name}: removes the log"));
+        }
+        if body.contains(REMOVE_SLOT) {
+            bad.push(format!("fn {name}: removes the slot folder"));
         }
     }
     bad
@@ -303,7 +328,21 @@ fn the_sleep_log_tripwire_tells_good_from_bad() {
         ),
         concat!(
             "fn g() {\n    clean_env::command(\"bash\").env",
-            "_clear().output();\n}\n"
+            "_clear().env(\"CDO_SLOT_DIR\", d).output();\n}\n"
+        ),
+        // ⟨TLS-289⟩ A clear that sets the log alone: the host's slot.
+        concat!(
+            "fn o() {\n    cmd.env",
+            "_clear().env(\"CDO_SLEEP_LOG\", p);\n}\n"
+        ),
+        // ⟨TLS-289⟩ A raw spawn with a log of its own and no slot folder.
+        concat!(
+            "fn p() {\n    Command",
+            "::new(\"bash\").arg(GATE).env(\"CDO_SLEEP_LOG\", l).output();\n}\n"
+        ),
+        concat!(
+            "fn q() {\n    clean_env::command(\"bash\").env_remove(\"CDO_",
+            "SLOT_DIR\").output();\n}\n"
         ),
         concat!(
             "fn h() {\n    clean_env::command(\"bash\").env_remove(\"CDO_",
@@ -377,7 +416,11 @@ fn the_sleep_log_tripwire_tells_good_from_bad() {
         ),
         concat!(
             "fn f() {\n    cmd.env",
-            "_clear().env(\"CDO_SLEEP_LOG\", p);\n}\n"
+            "_clear().env(\"CDO_SLEEP_LOG\", p).env(\"CDO_SLOT_DIR\", d);\n}\n"
+        ),
+        concat!(
+            "fn g() {\n    Command",
+            "::new(\"bash\").arg(GATE).env(\"CDO_SLEEP_LOG\", l).env(\"CDO_SLOT_DIR\", d).output();\n}\n"
         ),
         concat!(
             "fn land_cmd() {\n    clean_env::command(\"bash\").env_remove(\"CDO_",
@@ -419,8 +462,9 @@ fn no_test_starts_a_script_past_the_sleep_log_isolation() {
     }
     assert!(
         bad.is_empty(),
-        "a test starts a script that may read the host's real suspend log (start it \
-         through crate::clean_env, or set CDO_SLEEP_LOG on that command): {bad:#?}"
+        "a test starts a script that may read the host's real suspend log or CDO slot \
+         (start it through crate::clean_env, or set CDO_SLEEP_LOG and CDO_SLOT_DIR on \
+         that command): {bad:#?}"
     );
     let land = std::fs::read_to_string(root.join("tests/tooling/land_script.rs")).unwrap();
     assert_eq!(
