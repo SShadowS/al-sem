@@ -25,9 +25,10 @@ fi
 
 tmp_index="$(mktemp)"
 trap 'rm -f "$tmp_index"' EXIT
-# -p (TLS-290): the copy keeps the index's mtime, which git's racy-entry check needs;
-# a plain copy is newer than every file, so a same-size edit in the second of the
-# last index write looked unchanged and the stamp named the old tree.
-cp -p "$(git rev-parse --git-path index)" "$tmp_index"
+# (TLS-290) The copy keeps the index's mtime, which git's racy-entry check needs; a
+# plain copy is newer than every file, so a same-size edit in the second of the last
+# index write looked unchanged and the stamp named the old tree. Timestamps only:
+# the copy keeps mktemp's private mode (r2: `-p` copied the index's permissions too).
+cp --preserve=timestamps "$(git rev-parse --git-path index)" "$tmp_index"
 GIT_INDEX_FILE="$tmp_index" git add -u
 GIT_INDEX_FILE="$tmp_index" git write-tree

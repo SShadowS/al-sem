@@ -39,11 +39,13 @@
 set -uo pipefail
 
 # The card's options, exactly (ServerAlive: a laptop that sleeps or drops off
-# mid-run ends with 255 in about 2 min, not hours later).
-ssh_cmd=(ssh -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes
+# mid-run ends with 255 in about 2 min, not hours later), after `-F /dev/null`
+# (r2: no ~/.ssh/config HostName, HostKeyAlias or Port can move the destination).
+ssh_cmd=(ssh -F /dev/null -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes
     -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts -o StrictHostKeyChecking=yes
     -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 host=gate@192.168.2.164
+url="$host:/srv/alsem-gate/alsem.git"
 cap="${ALSEM_REMOTE_GATE_TIMEOUT_S:-3600}"
 
 usage() {
@@ -95,21 +97,29 @@ gtop="$(git -C "$grammar" rev-parse --show-toplevel 2>/dev/null)" || gtop=""
 gsha="$(git -C "$grammar" rev-parse --verify HEAD)" || local_run "cannot read the grammar's commit in $grammar"
 gst="$(git -C "$grammar" status --porcelain --untracked-files=no)" || local_run "git status failed in $grammar"
 [[ -z "$gst" ]] || local_run "the grammar clone $grammar has uncommitted changes"
+# r2: no git URL rewrite (insteadOf, pushInsteadOf) may send the push elsewhere.
+while read -r key val; do
+    [[ "$url" != "$val"* ]] || local_run "git config rewrites the laptop's URL ($key $val)"
+done < <(git config --get-regexp '^url\..*\.(push)?insteadof$' 2>/dev/null)
 
 tmp="$(mktemp -d)" || local_run "no temp folder (mktemp -d failed)"
 trap 'rm -rf "$tmp"' EXIT
-start=$SECONDS
-# <rc> of a command run under `timeout`: true when the time cap ended it.
-capped() { (($1 == 124 || $1 == 137)) && ((SECONDS - start >= cap)); }
+# One deadline for the push and the run together.
+deadline=$((SECONDS + cap))
+# <rc> of a command run under `timeout`: true when the deadline ended it.
+capped() { (($1 == 124 || $1 == 137)) && ((SECONDS >= deadline)); }
 
-# The one ref, never a tag (push.followTags off); absolute: git may run the ssh
-# command from the checkout's top, not from here.
+# The one ref, never a tag (push.followTags off), no hook (a pre-push hook could
+# hold the lane). No pipe and no --foreground: on the deadline `timeout` ends its
+# whole process group (git, its ssh), and nothing waits on a pipe they hold.
+# Absolute: git may run the ssh command from the checkout's top, not from here.
 GIT_SSH_COMMAND="$(printf '%q --ssh-rc %q' "$(realpath "$0")" "$tmp/push-rc")" \
-    timeout --foreground -k 10 "$cap" git -c push.followTags=false push --no-follow-tags --quiet \
-    "$host:/srv/alsem-gate/alsem.git" "$sha:refs/gate/$sha" 2>&1 | tee "$tmp/push"
-prc=${PIPESTATUS[0]}
+    timeout -k 10 "$cap" git -c core.hooksPath=/dev/null -c push.followTags=false \
+    push --no-follow-tags --quiet "$url" "$sha:refs/gate/$sha" >"$tmp/push" 2>&1
+prc=$?
+cat "$tmp/push" >&2
 if ((prc != 0)); then
-    ! capped "$prc" || unavailable 75 "the push took over $cap s"
+    ! capped "$prc" || unavailable 75 "no end within $cap s (the push)"
     src="$(cat "$tmp/push-rc" 2>/dev/null)" || src=""
     # ssh's own line comes first; git's "fatal: Could not read ..." after it.
     [[ "$src" != 75 && "$src" != 255 ]] || unavailable "$src" "$(grep -m 1 -v '^[[:space:]]*$' "$tmp/push" | tr -d '\r')"
@@ -119,8 +129,10 @@ if ((prc != 0)); then
     exit "$prc"
 fi
 
+left=$((deadline - SECONDS))
+((left > 0)) || unavailable 75 "no end within $cap s (the push)"
 say "testing $sha (tree $claim, grammar $gsha) on $host"
-timeout --foreground -k 10 "$cap" "${ssh_cmd[@]}" -n "$host" "run-test $sha $gsha" 2>&1 | tee "$tmp/out"
+timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" -n "$host" "run-test $sha $gsha" 2>&1 | tee "$tmp/out"
 st=("${PIPESTATUS[@]}")
 rc=${st[0]}
 ! capped "$rc" || unavailable 75 "no end within $cap s"

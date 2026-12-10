@@ -209,7 +209,10 @@ finish() { # <steps run> [<failed step>...]
     ((rc == 0)) || return 0
     passed=1
     case "$step" in
-        task | all) [[ -z "$tree_before" ]] || record_gate_pass "$step" "$tree_before" ;;
+        # ⟨TLS-290 r2⟩ No gate-passed record (merge-and-push trusts it) from a run
+        # whose test step may have run on the laptop: a landing's chain then tests on
+        # server1. The tested-tree stamp below is still written.
+        task | all) [[ -z "$tree_before" || "${ALSEM_REMOTE_GATE:-}" == 1 ]] || record_gate_pass "$step" "$tree_before" ;;
         test) ;;
         *) return 0 ;;
     esac

@@ -20,7 +20,7 @@ const HOST: &str = "gate@192.168.2.164";
 
 const SSH_STUB: &str = r#"
 echo "ARGV $*" >> "$SSH_LOG"
-while [ $# -gt 0 ]; do case "$1" in -i|-o|-p) shift 2 ;; -n) shift ;; *) break ;; esac; done
+while [ $# -gt 0 ]; do case "$1" in -F|-i|-o|-p) shift 2 ;; -n) shift ;; *) break ;; esac; done
 shift
 cmd="$*"
 echo "$cmd" >> "$SSH_LOG"
@@ -28,6 +28,7 @@ case "$cmd" in
 git-receive-pack*)
     if [ "${PUSH_RC:-0}" != 0 ]; then echo "ssh: connect to host stub port 22: Connection refused" >&2; exit "$PUSH_RC"; fi
     if [ -n "${PUSH_GARBAGE:-}" ]; then echo "not a pack line"; exit 0; fi
+    if [ -n "${PUSH_HANG:-}" ]; then exec sleep 30; fi
     exec git receive-pack "$BARE" ;;
 run-test\ *)
     set -- $cmd
@@ -286,8 +287,9 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
         &f.root.join("grammar"),
         &["rev-parse", "HEAD"],
     ));
-    // The card's ssh options, exactly, on both calls (the push's before git's own).
-    let opts = "-i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes \
+    // The card's ssh options, exactly, after `-F /dev/null`, on both calls (the
+    // push's before git's own).
+    let opts = "-F /dev/null -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes \
                 -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts \
                 -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o BatchMode=yes \
                 -o ServerAliveInterval=30 -o ServerAliveCountMax=4";
@@ -311,12 +313,23 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
     assert_eq!(r.stamp.as_deref(), Some(local_stamp.as_str()), "{}", r.text);
     assert_eq!(f.bare_refs(), format!("{sha} refs/gate/{sha}"));
 
-    // `ci-steps task` takes its test step there too.
+    // `ci-steps task` takes its test step there too: the stamp yes, but no
+    // gate-passed record (merge-and-push trusts it; r2). A local task writes one.
+    let passed = f.repo.join(".git/gate-passed").join(&tree);
+    let r = f.run(&["ci-steps", "task"], &[]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(passed.exists(), "a local task records its pass: {}", r.text);
+    std::fs::remove_file(&passed).unwrap();
     let r = f.run(&["ci-steps", "task"], &[REMOTE]);
     assert_eq!(r.code, Some(0), "{}", r.text);
     assert_eq!(last_line(&r.text), "ci-steps: PASS (7 steps)", "{}", r.text);
     assert!(!r.local && r.ssh.contains("run-test "), "{}", r.text);
     assert_eq!(r.stamp.as_deref(), Some(local_stamp.as_str()), "{}", r.text);
+    assert!(
+        !passed.exists(),
+        "a remote task wrote gate-passed: {}",
+        r.text
+    );
 
     // 75 (no image for the toolchain): one line with the reason, then the local run.
     let r = f.run(&["ci-steps", "test"], &[REMOTE, ("MODE", "busy")]);
@@ -509,17 +522,49 @@ fn remote_gate_honours_no_host_or_ssh_override() {
     assert!(r.ssh.contains(&format!("-n {HOST} run-test ")), "{}", r.ssh);
 }
 
-/// ⟨r1 item 6⟩ The push sends the one `refs/gate/<sha>` ref: not a tag at HEAD,
-/// even with `push.followTags` on in the repo's config.
+/// ⟨r1 item 6, r2 item 1⟩ The push sends the one `refs/gate/<sha>` ref: not a tag at
+/// HEAD, even with `push.followTags` on in the repo's config; and it runs no git hook
+/// (a pre-push hook that would refuse, and mark that it ran, is not run).
 #[test]
 fn remote_gate_pushes_one_ref_only() {
     let f = Fixture::new();
     let sha = f.git(&["rev-parse", "HEAD"]);
     f.git(&["config", "push.followTags", "true"]);
     f.git(&["tag", "-a", "-m", "t", "v-local"]);
+    let (hooks, marker) = (f.root.join("hooks"), f.root.join("hook-ran"));
+    std::fs::create_dir_all(&hooks).unwrap();
+    exe(
+        &hooks.join("pre-push"),
+        &format!("touch {:?}; exit 1", marker),
+    );
+    f.git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
     let r = f.run(&["ci-steps", "test"], &[REMOTE]);
     assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(!marker.exists(), "the pre-push hook ran: {}", r.text);
     assert_eq!(f.bare_refs(), format!("{sha} refs/gate/{sha}"));
+}
+
+/// ⟨r2 item 2⟩ The destination is pinned: a git URL rewrite (`insteadOf`,
+/// `pushInsteadOf`) of the laptop's URL runs the suite locally, said why, and
+/// pushes nothing.
+#[test]
+fn remote_gate_refuses_a_rewritten_url() {
+    for key in ["insteadOf", "pushInsteadOf"] {
+        let f = Fixture::new();
+        f.git(&["config", &format!("url.evil@example:.{key}"), HOST]);
+        let r = f.run(&["ci-steps", "test"], &[REMOTE]);
+        assert!(
+            r.text.contains("git config rewrites the laptop's URL"),
+            "{key}: {}",
+            r.text
+        );
+        assert!(
+            r.local && r.code == Some(0) && r.ssh.is_empty(),
+            "{key}: {}",
+            r.text
+        );
+        assert!(f.bare_refs().is_empty(), "{key}");
+    }
 }
 
 /// ⟨r1 item 8⟩ A run with no end within ALSEM_REMOTE_GATE_TIMEOUT_S is the laptop
@@ -545,6 +590,31 @@ fn remote_gate_time_cap_falls_back() {
         r.text
     );
     assert!(r.local && r.code == Some(0), "{}", r.text);
+
+    // ⟨r2 item 1⟩ The same deadline bounds the push: an ssh that hangs during it
+    // ends within the cap plus the kill grace, then the local run.
+    let t = std::time::Instant::now();
+    let r = f.run(
+        &["ci-steps", "test"],
+        &[
+            REMOTE,
+            ("PUSH_HANG", "1"),
+            ("ALSEM_REMOTE_GATE_TIMEOUT_S", "2"),
+        ],
+    );
+    assert!(t.elapsed().as_secs() < 20, "{:?}: {}", t.elapsed(), r.text);
+    assert!(
+        r.text.contains(
+            "remote-gate: laptop unavailable (rc 75) (no end within 2 s (the push)), running locally"
+        ),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.local && r.code == Some(0) && !r.ssh.contains("run-test"),
+        "{}",
+        r.text
+    );
 }
 
 /// ⟨r1 item 9⟩ What keeps the laptop from testing the claimed tree runs locally,

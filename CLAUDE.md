@@ -247,7 +247,10 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   tested-tree stamp a local run writes. On 75 (laptop busy, no image for the toolchain,
   Docker down, the 3600 s cap) or 255 (laptop unreachable, a dropped session) it says
   `remote-gate: laptop unavailable (rc N), running locally` and runs the suite here; a test
-  failure or a 64 (refused request) never falls back. Stays on server1: `land` and
+  failure or a 64 (refused request) never falls back. A run with the switch on writes no
+  `gate-passed` record (merge-and-push then runs its own local task gate). **To stop such a
+  run, kill the ci-steps process group, never only its `ssh` PID:** a lone ssh kill reads as
+  "laptop unavailable" (255) and starts a full local run. Stays on server1: `land` and
   `merge-and-push` (both unset the switch), `cdo-gate`, every speed and timing step,
   anything that needs the CDO workspace.
 - **The debug suites never run the CDO tests.** `ci-steps test`, `check-goldens` and
