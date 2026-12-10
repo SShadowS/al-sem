@@ -76,7 +76,8 @@ pub(crate) fn release(done: Option<char>, prerelease: bool) -> serde_json::Value
 }
 
 /// Write master's commits into `dir`, and for each listed commit its ci.yml runs (the answer
-/// to `runs?...&head_sha=<sha>`).
+/// to `runs?...&head_sha=<sha>`) and its place against the nightly floor (the answer to
+/// `compare/<floor>...<sha>`): `ahead`, so at or after the floor, unless `floor` changes it.
 pub(crate) fn write_answers(dir: &Path, commits: &[String], runs: &[(char, Vec<String>)]) {
     std::fs::create_dir_all(dir.join("runs")).unwrap();
     std::fs::write(dir.join("commits.json"), format!("[{}]", commits.join(","))).unwrap();
@@ -86,6 +87,19 @@ pub(crate) fn write_answers(dir: &Path, commits: &[String], runs: &[(char, Vec<S
             format!(r#"{{"workflow_runs":[{}]}}"#, list.join(",")),
         )
         .unwrap();
+        floor(dir, *c, Some("ahead"));
+    }
+}
+
+/// Commit `c`'s compare answer against the floor: `{"status": <status>}`, or none (None).
+fn floor(dir: &Path, c: char, status: Option<&str>) {
+    let f = dir.join("compare").join(format!("{}.json", sha(c)));
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    match status {
+        Some(s) => std::fs::write(f, format!(r#"{{"status":"{s}"}}"#)).unwrap(),
+        None => {
+            let _ = std::fs::remove_file(f);
+        }
     }
 }
 
@@ -210,6 +224,63 @@ fn no_green_commit_fails() {
     assert_eq!(code, Some(1), "{out}");
     assert!(err.contains("no commit among master's newest 1"), "{err}");
     assert!(!out.contains("sha="), "{out}");
+}
+
+/// ⟨TLS-285⟩ The floor: a green commit that is not the first commit with nightly support or a
+/// descendant of it (compare `behind` or `diverged`) is skipped with a message, and an older
+/// green commit at or after the floor wins; with none, exit 1. A compare answer that is not
+/// one of GitHub's four statuses stops the pick (fail closed). The first dry run picked
+/// 4af59fa51, which predates TLS-279, and both builds exited 127.
+#[test]
+fn the_floor_skips_a_green_commit_without_nightly_support() {
+    let commits = [
+        commit('c', "2026-12-09"),
+        commit('b', "2026-12-08"),
+        commit('a', "2026-12-07"),
+    ];
+    let runs = [
+        ('c', vec![run('c', "success")]),
+        ('b', vec![run('b', "success")]),
+        ('a', vec![run('a', "success")]),
+    ];
+    for (c_status, b_status, want) in [
+        ("behind", "ahead", 'b'),
+        ("diverged", "identical", 'b'),
+        ("behind", "behind", 'a'),
+    ] {
+        let d = answers(&commits, &runs);
+        floor(d.path(), 'c', Some(c_status));
+        floor(d.path(), 'b', Some(b_status));
+        let (code, out, err) = pick(d.path(), "workflow_dispatch", MASTER, "false");
+        assert_eq!(code, Some(0), "{c_status} {b_status}: {err}");
+        assert_eq!(value(&out, "sha"), sha(want), "{c_status} {b_status}");
+        assert!(
+            err.contains(&format!("skipping {}", sha('c'))) && err.contains("no nightly support"),
+            "{err}"
+        );
+    }
+    // No green commit at or after the floor: exit 1, nothing to build.
+    let d = answers(&commits, &runs);
+    for c in ['c', 'b', 'a'] {
+        floor(d.path(), c, Some("behind"));
+    }
+    let (code, out, err) = pick(d.path(), "workflow_dispatch", MASTER, "false");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(!out.contains("sha="), "{out}");
+    assert!(err.contains("nightly support (at or after"), "{err}");
+    // An answer without a known status fails closed; it never falls through to b.
+    for bad in [r#"{"status":"weird"}"#, r#"{"message":"x"}"#, "[]"] {
+        let d = answers(&commits, &runs);
+        std::fs::write(
+            d.path().join("compare").join(format!("{}.json", sha('c'))),
+            bad,
+        )
+        .unwrap();
+        let (code, out, err) = pick(d.path(), "workflow_dispatch", MASTER, "false");
+        assert_eq!(code, Some(1), "{bad}: {out}");
+        assert!(out.is_empty(), "{out}");
+        assert!(err.contains("not ahead/identical/behind/diverged"), "{err}");
+    }
 }
 
 /// A run's name with a newline cannot add a line to $GITHUB_OUTPUT (review r1, M1).
@@ -372,6 +443,7 @@ d=${STUB_GH_DIR:?}
 case "$2" in
     "repos/o/r/commits?"*) f=$d/commits.json ;;
     "repos/o/r/actions/workflows/ci.yml/runs?"*) s=${2#*head_sha=}; f=$d/runs/${s%%&*}.json ;;
+    repos/o/r/compare/419fecdb112bb7590f449620577f6251ae13305a...*) f=$d/compare/${2##*...}.json ;;
     repos/o/r/git/matching-refs/tags/nightly) f=$d/tag-refs.json ;;
     repos/o/r/releases/tags/nightly) f=$d/release.json ;;
     *) echo "stub gh: unknown call $2" >&2; exit 9 ;;
@@ -443,4 +515,14 @@ fn a_failed_ci_lookup_stops_the_live_pick() {
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(value(&out, "sha"), sha('c'));
     assert_eq!(value(&out, "skip"), "false");
+    // ⟨TLS-285⟩ The floor lookup for the green c fails (a 404): the pick stops, fail closed;
+    // it neither takes c nor falls through to b.
+    floor(&state, 'c', None);
+    let (code, out, err) = live("false");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        err.contains("compare/") && err.contains("HTTP 404"),
+        "{err}"
+    );
 }
