@@ -56,6 +56,32 @@ attached to each [GitHub release](https://github.com/SShadowS/al-sem/releases). 
 are named per platform (for example `alsem-linux-x64`): rename the one you need to `alsem`
 (or `alsem.exe`), make it executable on Linux, and put it on your `PATH`.
 
+### Nightly build
+
+A pre-release named `nightly` carries a build of a recent master commit (Linux x64 and
+Windows x64; a Windows binary is published only when it is validly signed). It is rebuilt from
+the newest master commit with green CI. For now a maintainer starts each rebuild; a nightly
+schedule comes later. The download URLs stay the same from one build to the next (they work
+once the first nightly has been published):
+
+```
+https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>
+```
+
+`<asset>` is one of `alsem-linux-x64`, `alsem-windows-x64.exe`, `al-call-hierarchy-linux-x64`,
+`al-call-hierarchy-windows-x64.exe`, `aldump-linux-x64` or `aldump-windows-x64.exe`.
+`--version` names the commit, for example `al-sem 3.1.0+nightly.20261209.c6015bdad9e9` (the
+same on `al-call-hierarchy` and `aldump`).
+The release notes link the commit and its CI run. A rebuild replaces the assets one at a time,
+so for a few seconds per asset a download can fail or still get the previous build, and a
+rebuild that fails part way can leave mixed or missing assets until the next run redoes it.
+
+What a nightly guarantees: green master CI on that exact commit (GitHub's CI run for the push
+of that commit to master), plus the release build's own checks (tests, signing, version and
+binary checks). It is NOT a CDO gate: the larger checks on real Business Central workspaces
+run outside GitHub, and the nightly neither runs them nor waits for them. A numbered release
+is a commit chosen by hand.
+
 ### Build from source
 
 You need:

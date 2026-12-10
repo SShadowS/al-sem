@@ -86,6 +86,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gate; its bound process ended, the timed hold lifted, and the last check saw every row allowed.
   The test kills the sleeper when it ends. Proof: a 20 s sleeper turns that test red.
 
+### Added (TLS-279: a rolling `nightly` pre-release)
+
+- `.github/workflows/nightly.yml` runs on `workflow_dispatch` for now. Its 02:00 UTC `schedule:`
+  stays commented out until the user confirms the first real publish, and a small follow-up commit
+  then turns it on. The first dry runs come after landing: `gh workflow run nightly.yml --ref
+  master` (publish false) and `gh workflow run release.yml --ref master`. It builds master's
+  newest commit whose `ci.yml` run for the push to master is green on that exact sha, and
+  publishes it as the one pre-release `nightly`. That pre-release is never marked "latest". Its six
+  assets have fixed names, so `https://github.com/SShadowS/al-sem/releases/download/nightly/alsem-linux-x64`
+  works from the first publish on.
+- Signed or nothing: a nightly fails unless the signing configuration is present and all three
+  Windows exes verify `Valid` (`Get-AuthenticodeSignature`) before upload; `scripts/nightly-publish`
+  refuses again any exe without an Authenticode certificate table.
+- `scripts/nightly-publish` writes in a redo-safe order: an existing release first loses its
+  completion line, then the assets (a first publish: a draft created by the REST API and the six
+  uploaded into it by id, so nothing is visible and no tag exists before the check; an update:
+  `upload --clobber`, one asset at a time, so each asset has a short window, longer if a run
+  fails part way), then a check by release id that it holds exactly the six with their sizes and
+  sha256 digests, then one PATCH that publishes the release with the notes (sha, commit date, the
+  gating CI run) and a completion line recording the digests, and the `nightly` tag LAST, only
+  forward (the new commit must descend from the tag's, by the compare API, and the ref PATCH
+  sends `force: false`, so GitHub refuses a non-fast-forward if someone moved the tag
+  meanwhile). A release lookup that fails other than with a 404 writes nothing.
+- A dispatch publishes only with the input `publish: true`, which is refused off master. Every
+  other run is a dry run: it builds, signs and verifies, then publishes nothing. The publish job
+  has `contents: write`, a credential-less checkout of its scripts, and names only the literal
+  `nightly` in every write.
+- `scripts/nightly-pick` makes the commit, publish and skip decisions (`--decide DIR` reads the
+  same API answers from files). It asks about each of master's newest 100 commits in turn, so
+  the search is complete; a CI run list that fails to load (a 404 included) stops the pick
+  rather than count as "no green run". It skips only a publish that completed (the tag and the
+  completion line at the end of the notes both name the pick, and the live assets are the six
+  that line records, uploaded, with its digests), so a half-done publish is redone. API text cannot add a `$GITHUB_OUTPUT`
+  line. Tests: `tests/tooling/nightly_pick.rs`, and `tests/tooling/nightly_publish.rs` against a
+  stub `gh`.
+- A nightly's version is `X.Y.Z+nightly.YYYYMMDD.<sha12>`: Cargo build metadata that
+  `scripts/nightly-set-version` sets on [package]'s version only (a pre-release such as
+  `3.2.0-rc.1` too), on the runner only. After the build `--version` of all three binaries must
+  end in it. The LSP and MCP `serverInfo`, SARIF `driver.version` and the cache keys carry it too.
+- `al-call-hierarchy --version` (clap `version`) and `aldump --version` / `-V` are new. Like
+  `alsem --version`, each prints `<name> <package version>` (`tests/cli/cli_version.rs`).
+- What a nightly guarantees: green master CI on that exact commit plus the release build's
+  checks, not a cdo-gate pass (README, CLAUDE.md "Releases"). Design:
+  `docs/superpowers/notes/2026-12-09-tls279-nightly.md`.
+
+### Changed (TLS-279: release.yml's build jobs moved into a reusable workflow)
+
+- `test`, `build-windows` and `build-linux` moved, unchanged, from release.yml into
+  `.github/workflows/build-binaries.yml` (`workflow_call`). release.yml and nightly.yml both call
+  it, so the nightly builds, stamps (`alsem-stamp`), signs and checks exactly as a tag release does.
+  release.yml's triggers are unchanged and a pushed `v*` tag still publishes the same four assets.
+- What the moved jobs gained: a `ref` input for the checkout (empty for a tag), and steps that
+  run only with the input `nightly: true`: the version steps, the signing requirement and
+  Authenticode check, and aldump's signing, glibc-floor check and upload (its own artifacts). A
+  tag release runs none of them, so it gains no failure condition. Every job but `build-windows`
+  now runs with `contents: read` only (it used to inherit the caller's `id-token: write`).
+
+### Fixed (TLS-279: release.yml publishes only on a pushed `v*` tag)
+
+- On master, the `release` job's `if: startsWith(github.ref, 'refs/tags/')` let a manual
+  `workflow_dispatch` on ANY tag publish (the `nightly` tag included, as a regular,
+  latest-eligible release), against the workflow's own comment that a manual run publishes
+  nothing. Now only a push of a `v*` tag publishes: `github.event_name == 'push' &&
+  startsWith(github.ref, 'refs/tags/v')` (sol r1).
+
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
 - The stub `perf` that `tests/tooling/gate_scripts.rs` writes for cdo-speed waited for a SIGINT in a

@@ -31,7 +31,7 @@ enum OutputFormat {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "al-call-hierarchy")]
+#[command(name = "al-call-hierarchy", version)]
 #[command(about = "Blazing-fast call hierarchy server for AL (Business Central)")]
 struct Args {
     /// Path to the AL project root (CLI mode - index and report stats)
