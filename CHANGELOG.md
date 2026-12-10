@@ -223,6 +223,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Authenticode Valid and stamp verified). A scheduled run publishes, on master only, the
   same way a `publish: true` dispatch does; nightly-pick's logic is unchanged.
 
+### Fixed (TLS-289: tooling tests never meet the host's CDO timing, and a timing refuses a build that waits for it)
+
+- On 2026-12-10 `gate_scripts::speed_warm_seeds_a_commit_from_its_trees_gate_binary`, run by a
+  `ci-steps test`, waited 16+ min in `cdo-slot enter --wait` on the host's real CDO timing (a
+  cdo-before-after), while that timing waited on the same `ci-steps test` as a running build. The
+  timing gave up after its 1800 s (exit 6); the test would have waited up to 3600 s.
+- Test isolation: the test's helper (`Throwaway::run`) cleared the environment and set only the
+  suspend log, so cdo-speed's `cdo-slot` took its default folder, the host's real slot. It now
+  starts from `clean_env`, which gives every script a private slot folder. `clean_env` also sets
+  `CDO_SLOT_BUILD_NAMES` and `CDO_SLOT_BUILD_SCRIPTS` to a name no process has, so a test's timed
+  drain never counts the host's cargo or gates (a test that tests the drain gives its own names).
+  Every other piece of slot state (holds, timings, entries, the timing gate) lives in the slot
+  folder. The source tripwire (`sleep_log_isolation`) now also flags a test that clears the
+  environment without setting `CDO_SLOT_DIR`, a spawn that sets its own log but no slot folder,
+  and a removed `CDO_SLOT_DIR`. A runtime marker that makes cdo-slot refuse its default folder
+  under a test was not added: the hole was a cleared environment, which would drop the marker too.
+- The mutual wait: a timed drain counted a build (here `cargo-nextest`) whose descendant waited
+  behind that same timing (`enter --wait`, or a queued `acquire --wait`), and the two waited on
+  each other until the timing's 1800 s. The drain now refuses such a timing at once (exit 6),
+  naming the build and the waiting descendant ("build processes and this timing wait on each
+  other: PID ... whose descendant PID ... waits in this slot"); the waiter then goes on. The
+  build is not simply left out of the drain: a `cargo nextest` with one test parked still runs
+  the others.
+- New tests: `gate_scripts::speed_tests_see_no_host_timing` (a "host" slot folder with a live,
+  final timing standing in for the default one; the incident's test runs again with that folder
+  handed down and passes, and the host timing stays final) and
+  `cdo_slot::cdo_slot_timed_refuses_a_build_that_waits_for_it`.
+
 ### Fixed (TLS-284: the CDO slot tests' watchdog ends a hang, not a slow table)
 
 - `cdo_slot::cdo_slot_guard_reads_scripts` failed a loaded task gate (4-core pin, two long speed

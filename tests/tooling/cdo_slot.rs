@@ -7317,6 +7317,80 @@ fn cdo_slot_gate_entry_and_a_timing_never_miss_each_other() {
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
 }
 
+/// ⟨TLS-289⟩ A build whose descendant waits behind a timing, and that timing's
+/// drain, wait on each other: the build cannot end before its descendant is let
+/// in, which waits for the timing to end. On 2026-12-10 a timed acquire waited
+/// its whole 1800 s for a `ci-steps test` (its `cargo-nextest`) one of whose
+/// tests sat in `cdo-slot enter --wait`. The drain now refuses such a timing at
+/// once (exit 6), naming the build and the waiter, and the waiter goes on. The
+/// build still counts as a build (a `cargo nextest` with one test parked runs
+/// others), so the timing never starts beside it.
+///
+/// Here the stand-in build (bash under the name `t289c<pid>`) runs `enter
+/// --wait` once the timing is published, then stays.
+///
+/// Proof (2026-12-10, with Edit): the drain's cycle refusal removed -> red (the
+/// timing waited its 60 s and refused as "still running"); restored, green.
+#[test]
+fn cdo_slot_timed_refuses_a_build_that_waits_for_it() {
+    let s = Slot::new();
+    let t = s.0.path();
+    let fake_name = format!("t289c{}", std::process::id());
+    let fake = t.join(&fake_name);
+    std::os::unix::fs::symlink("/bin/bash", &fake).unwrap();
+    let (go, admitted, enter_log) = (t.join("go"), t.join("admitted"), t.join("enter.log"));
+    let body = format!(
+        "{w}; CDO_SLOT_POLL_S=1 bash '{SLOT}' enter --wait t289 >'{log}' 2>&1 && touch '{adm}'; sleep 600; true",
+        w = wait_for(&go.display().to_string()),
+        log = enter_log.display(),
+        adm = admitted.display(),
+    );
+    let build = stand_in(&s, &fake, &["-c".as_ref(), body.as_ref()]);
+    let bpid = build.0.id();
+    let t1 = sleeper();
+    let t1pid = t1.id().to_string();
+    let log = t.join("timing.log");
+    let out = log_file(&log);
+    let start = std::time::Instant::now();
+    let mut timing = Reap(
+        s.cmd(
+            "A",
+            &["acquire", "lane", "first", "--bind", &t1pid, "--timed"],
+            &[
+                ("CDO_SLOT_BUILD_NAMES", fake_name.as_str()),
+                ("CDO_SLOT_TIMED_WAIT_S", "60"),
+            ],
+        )
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap(),
+    );
+    until("the timing is published", &|| {
+        s.run("probe", &["status"], &[]).1.contains("(first)")
+    });
+    std::fs::write(&go, "").unwrap();
+    let code = timing.0.wait().unwrap().code();
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(code, Some(6), "{text}");
+    assert!(
+        text.contains("build processes and this timing wait on each other")
+            && text.contains(&format!("PID {bpid} ({fake_name}), whose descendant PID ")),
+        "the drain did not name the cycle after {:?}: {text}",
+        start.elapsed()
+    );
+    until("the waiter is let in once the timing is refused", &|| {
+        admitted.exists()
+    });
+    let entered = std::fs::read_to_string(&enter_log).unwrap_or_default();
+    assert!(
+        entered.contains("waiting for the CDO timing to end"),
+        "{entered}"
+    );
+    drop(build);
+    drop(t1);
+}
+
 /// ⟨TLS-135, the orchestrator's review of the first design⟩ A finished gate
 /// that left a child behind (an orphan with the gate's environment and open
 /// descriptors) holds no timing up: only the live entry process counts. The
