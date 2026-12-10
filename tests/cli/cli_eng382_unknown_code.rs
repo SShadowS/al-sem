@@ -1695,6 +1695,80 @@ codeunit 54978 "S Sib Both Subs"
         Missing.DoIt();
     end;
 }
+
+codeunit 54979 "S Sib Below"
+{
+    trigger OnRun()
+    var
+        A: Record "S T";
+    begin
+        A.Insert(); OnSib();
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnSib()
+    begin
+    end;
+}
+
+codeunit 54980 "S Sib Below Subs"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib Below", 'OnSib', '', false, false)]
+    local procedure Sub()
+    var
+        Missing: Codeunit "S Not Loaded";
+    begin
+        Missing.DoIt(); Target();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib Below", 'OnSib', '', false, false)]
+    local procedure SibRunner()
+    var
+        Missing: Codeunit "S Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+
+    procedure Target()
+    begin
+    end;
+}
+
+codeunit 54981 "S Sib Below Bare"
+{
+    trigger OnRun()
+    begin
+        OnSib();
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnSib()
+    begin
+    end;
+}
+
+codeunit 54982 "S Sib Below Bare Subs"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib Below Bare", 'OnSib', '', false, false)]
+    local procedure Sub()
+    var
+        Missing: Codeunit "S Not Loaded";
+    begin
+        Missing.DoIt(); Target();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib Below Bare", 'OnSib', '', false, false)]
+    local procedure SibRunner()
+    var
+        Missing: Codeunit "S Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+
+    procedure Target()
+    begin
+    end;
+}
 "#;
 
 /// Fixture S: the workspace, and a symbol-only dependency declaring table `S Dep T`.
@@ -1860,16 +1934,51 @@ fn s_sib_a_sibling_candidate_keeps_the_search_above_the_publisher() {
 /// Fable r2fix P3: the same with a sibling that writes nothing and only runs unknown code,
 /// alone (`S Sib Run`) or beside the writing one (`S Sib Both`): `Target` may run first with
 /// `A.Insert()` pending: a firm `yes` (master's answer).
+/// S-Sib-Both also keeps the writing sibling as a candidate beside `A`'s firm witness. Every
+/// row is checked before the test fails, so a proof shows each row's answer.
 /// DISCRIMINATION: the write-less sibling sets `UNCERTAIN` again whatever `u_in` →
 /// `unknown`; this fails.
 #[test]
 fn s_sib_run_a_sibling_running_unknown_code_keeps_the_search_above_the_publisher() {
     let f = s_fixture();
-    for (object, what) in [
-        ("S Sib Run Subs", "S-Sib-Run"),
-        ("S Sib Both Subs", "S-Sib-Both"),
+    let mut failed = Vec::new();
+    for (object, what, want_cand) in [
+        ("S Sib Run Subs", "S-Sib-Run", false),
+        ("S Sib Both Subs", "S-Sib-Both", true),
     ] {
         let p = s_pending(&f, object);
-        assert_eq!(p.answer(), "yes", "{what}: {}", p.raw);
+        let (firm, cand) = witnesses(&p);
+        if p.answer() != "yes" || firm < 1 || (want_cand && cand < 1) {
+            failed.push(format!(
+                "{what}: answer {}, firm {firm}, candidate {cand}: {}",
+                p.answer(),
+                p.raw
+            ));
+        }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Fable r2fix P3 #2: unknown code BELOW the target (`Sub: Missing.DoIt(); Target();`) beside a
+/// write-less sibling that runs unknown code. `A.Insert()` above the publisher may have been
+/// committed: `unknown`, `A` an uncertain witness. With no write above (`S Sib Below Bare`) the
+/// path has no candidate, so it counts no entry.
+/// DISCRIMINATION: the write-less sibling sets `CANDIDATE` whatever `u_in` (the `u_in` arm in
+/// `callers_context`'s publisher block) → `S Sib Below Bare` counts its `OnRun` as an entry;
+/// this fails.
+#[test]
+fn s_sib_below_unknown_code_below_the_target_keeps_the_sibling_uncertain() {
+    let f = s_fixture();
+    let p = s_pending(&f, "S Sib Below Subs");
+    assert_uncertain(&p, "S-Sib-Below");
+    let bare = s_pending(&f, "S Sib Below Bare Subs");
+    assert_eq!(bare.answer(), "unknown", "S-Sib-Below-Bare: {}", bare.raw);
+    assert_eq!(
+        bare.v["payload"]["result"]["entries"]["onrun-codeunit"]
+            .as_u64()
+            .unwrap_or(0),
+        0,
+        "S-Sib-Below-Bare: no candidate entry: {}",
+        bare.raw
+    );
 }
