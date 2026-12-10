@@ -197,6 +197,36 @@ scripts/prune-worktrees [--apply]  # Remove worktrees whose coord task is accept
 `.pdb` files that had grown to 19 GB. For a debugger session that needs local variables:
 `CARGO_PROFILE_DEV_DEBUG=full cargo test …`.
 
+### Releases
+
+- **`build-binaries.yml`** is the one place that builds, tests, stamps, signs and checks the
+  shipped `release-ship` binaries. It is a reusable workflow (`workflow_call`). Its callers:
+- **`release.yml`**, at a `v*` tag: a GitHub release with four assets.
+- **`nightly.yml`** (TLS-279): the rolling pre-release `nightly`, never "latest". For now it
+  runs only on `workflow_dispatch`. Its 02:00 UTC `schedule:` lines are commented out until the
+  user confirms the first real publish; a small follow-up commit then turns them on. It builds
+  master's newest commit whose `ci.yml` run for the push to master is green on that exact sha
+  (`scripts/nightly-pick`; not a PR or landing run, not build-and-deploy.yml). A nightly fails
+  unless signing is configured and all three exes verify `Valid` (Get-AuthenticodeSignature).
+  `scripts/nightly-publish` drops the old completion line, uploads and verifies the six assets
+  (a first publish into a draft, verified by id before it is published; an update one at a
+  time: a short window per asset, longer if a run fails part way), writes a completion line
+  with the asset digests, then moves the tag, last and only forward (the new commit must
+  descend from the tag's; the ref PATCH uses `force: false`). A run skips only when the tag AND
+  the completion line at the end of the notes name its commit and the live assets match the
+  line's digests, so a half-done publish is redone. The download URL (live
+  after the first publish) is `https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>`.
+  `--version` shows `X.Y.Z+nightly.YYYYMMDD.<sha12>` on all three binaries. It guarantees green
+  master CI plus the release build's checks, **not** a cdo-gate pass. Only the literal tag
+  `nightly` and its release are written; never master, never a `v*` tag. release.yml's
+  `release` job publishes only on a pushed `v*` tag.
+- **Dry run:** `gh workflow run nightly.yml --ref master` (the input `publish` defaults to
+  false) builds, signs and verifies but publishes nothing. `gh workflow run release.yml --ref
+  master` does the same for the tag path, and its `release` job skips. `publish: true` is
+  refused off master. A dispatch with `-f publish=true` is a user's or the orchestrator's call.
+  The user gave a standing yes (2026-12-09) for the scheduled publish once it is on. Design:
+  `docs/superpowers/notes/2026-12-09-tls279-nightly.md`.
+
 ### Test tiers
 
 Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.

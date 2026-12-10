@@ -1,0 +1,467 @@
+# TLS-279: the release binaries' test gate, build, stamp, sign and checks, in one place.
+# Called by release.yml (a `v*` tag: inputs empty, so the tag's own commit and Cargo.toml's
+# version) and nightly.yml (the picked master commit, version `X.Y.Z+nightly.<date>.<sha12>`).
+# These jobs were release.yml's own until TLS-279 and moved here unchanged, except: the
+# commit input and steps that run only with `nightly: true` (a tag release runs none of
+# them, so it gains no failure condition): the version, signing REQUIRED and verified, aldump
+# signed, held to the glibc floor and uploaded.
+# Outputs: the artifacts `al-call-hierarchy-windows-x64` and `al-call-hierarchy-linux-x64`
+# (al-call-hierarchy, alsem), plus `aldump-windows-x64` and `aldump-linux-x64` on a nightly;
+# the caller's publish job downloads them.
+# The caller grants `contents: read` and `id-token: write` (a called workflow can only lower
+# them; only build-windows keeps id-token) and passes `secrets: inherit` (the signing secrets).
+name: Build release binaries
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build; empty = the caller's own commit (a tag release)
+        type: string
+        default: ''
+      nightly:
+        description: A nightly build (version metadata, signing required and verified, aldump shipped)
+        type: boolean
+        default: false
+      version_build:
+        description: With nightly, Cargo build metadata appended to the package version (nightly.YYYYMMDD.<sha12>)
+        type: string
+        default: ''
+
+# Every job but build-windows (its own block) gets this; no job here writes.
+permissions:
+  contents: read
+
+# A caller's workflow-level `env` does not reach a called workflow.
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Gate: the release must not proceed if the test suite fails against the
+  # tree-sitter-al grammar it is built with. Both build jobs depend on this, so
+  # no binary is produced (and no release created) unless tests pass.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout al-call-hierarchy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-nextest
+        # v2.87.23, pinned by commit; `ci-steps test` refuses to run without it
+        uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
+        with:
+          tool: cargo-nextest
+
+      - name: Test
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        # Debug build: validates the same logic against the grammar far faster
+        # than --release. The shipped binaries are still built in release by the
+        # build jobs below; this gate only needs the tests to pass.
+        #
+        # `scripts/ci-steps test` (the whole workspace on nextest), NOT
+        # `cargo test --all-targets`. `--all-targets` selects BENCH targets
+        # explicitly, which overrides the `test = false` on
+        # `benches/dep_pack_roundtrip` — that bench is a plain `fn main` and exits
+        # 2 when `PACK_BENCH_WS` is unset, deliberately, so a missing workspace can
+        # never read as a passing gate. CI never has that variable, so
+        # `--all-targets` failed this job on every push. Routing through ci-steps
+        # also keeps one source of truth for the command and gets the
+        # grammar-checkout guard for free.
+        run: scripts/ci-steps test
+
+  build-windows:
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write  # OIDC for azure/login (signing)
+    # Federated credential matches subject repo:...:environment:release
+    environment: release
+    # TLS-117 (note section 4.3): every link writes a map file next to its output (lld-link
+    # /MAP: deps\<name>.map, an MSVC bin having no hash suffix); /MAP only writes that file,
+    # the image is unchanged.
+    # The per-target variable is MERGED with .cargo/config.toml's target rustflags
+    # (+crt-static stays); a plain RUSTFLAGS would replace them.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C link-arg=/MAP"
+    steps:
+      - name: Checkout al-call-hierarchy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # TLS-279: a nightly's `--version` (and every other CARGO_PKG_VERSION reader: the LSP and
+      # MCP serverInfo, SARIF driver.version, cache keys) names its commit, as Cargo build
+      # metadata on [package]'s version, set on the runner only (never committed). Bash also
+      # on Windows (Git Bash); the script keeps a CRLF checkout's line endings.
+      - name: Set the nightly version
+        if: inputs.nightly
+        shell: bash
+        env:
+          BUILD_META: ${{ inputs.version_build }}
+        run: bash scripts/nightly-set-version "$BUILD_META"
+
+      - name: Build
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: cargo build --profile release-ship
+
+      # Standalone `alsem` release asset, built WITHOUT the default `telemetry`
+      # feature: consumers such as bc-dev-mcp download and run it unattended, so
+      # it must not phone home. Overwrites the default-feature `alsem` from the
+      # step above; `al-call-hierarchy.exe` is untouched.
+      - name: Build alsem (no telemetry)
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: cargo build --profile release-ship --no-default-features --bin alsem
+
+      - name: Check the nightly version
+        if: inputs.nightly
+        shell: bash
+        env:
+          BUILD_META: ${{ inputs.version_build }}
+        run: |
+          set -euo pipefail
+          for b in alsem al-call-hierarchy aldump; do
+            bin=target/release-ship/$b
+            [ -f "$bin" ] || bin=$bin.exe
+            v=$("$bin" --version)
+            echo "$v"
+            [[ "$v" == *"+$BUILD_META" ]] || { echo "::error::$b --version does not end in +$BUILD_META"; exit 1; }
+          done
+
+      # TLS-279: a nightly is signed or not built. The signing steps below skip when this
+      # configuration is missing (a tag release's policy, unchanged); a nightly fails here.
+      - name: Require the signing configuration (nightly)
+        if: inputs.nightly
+        shell: bash
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          missing=0
+          for v in AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE \
+                   AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_SUBSCRIPTION_ID; do
+            [ -n "${!v}" ] || { echo "::error::$v is not set: a nightly must be signed"; missing=1; }
+          done
+          exit "$missing"
+
+      # TLS-117: write the IR cache's data-digest slot into the three binaries that install the
+      # cache (an unstamped Windows binary gets no key: the cache is off for it), then verify
+      # each. After the last build of each binary and before signing (signing changes no
+      # section); a failure fails the job.
+      - name: Stamp Windows binaries (IR cache data-digest slot)
+        shell: pwsh
+        run: |
+          foreach ($b in 'alsem', 'aldump', 'al-call-hierarchy') {
+            & target\release-ship\alsem-stamp.exe stamp "target\release-ship\$b.exe"
+            if ($LASTEXITCODE -ne 0) { throw "stamping $b.exe failed" }
+            & target\release-ship\alsem-stamp.exe verify "target\release-ship\$b.exe"
+            if ($LASTEXITCODE -ne 0) { throw "verifying $b.exe failed" }
+          }
+
+      # Authenticode-sign via Azure Artifact Signing (Trusted Signing).
+      # Steps SKIP cleanly until configured: repo vars AZURE_SIGNING_ENDPOINT /
+      # AZURE_SIGNING_ACCOUNT / AZURE_SIGNING_PROFILE, secrets AZURE_TENANT_ID /
+      # AZURE_CLIENT_ID / AZURE_SUBSCRIPTION_ID (OIDC federated credential).
+      # Signing upstream here means every downstream consumer (al-lsp-for-agents
+      # release zips, .vsix bundles, committed plugin binaries via
+      # build-and-deploy.yml) ships a signed al-call-hierarchy.exe.
+      - name: Azure login
+        if: vars.AZURE_SIGNING_ACCOUNT != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign Windows binary
+        if: vars.AZURE_SIGNING_ACCOUNT != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          # The action requires rooted (absolute) paths
+          files: |
+            ${{ github.workspace }}\target\release-ship\al-call-hierarchy.exe
+            ${{ github.workspace }}\target\release-ship\alsem.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      # TLS-279: aldump ships only in a nightly, so only a nightly signs it.
+      - name: Sign aldump (nightly)
+        if: inputs.nightly
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: |
+            ${{ github.workspace }}\target\release-ship\aldump.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      # TLS-279: signed or nothing. Every exe a nightly ships carries a signature Windows
+      # verifies as Valid (chain, digest, timestamp); anything else fails the job before the
+      # artifacts are uploaded. scripts/nightly-publish checks again at upload time.
+      - name: Require valid Authenticode signatures (nightly)
+        if: inputs.nightly
+        shell: pwsh
+        run: |
+          foreach ($b in 'alsem', 'aldump', 'al-call-hierarchy') {
+            $s = Get-AuthenticodeSignature -LiteralPath "target\release-ship\$b.exe"
+            Write-Output "$b.exe: $($s.Status) $($s.SignerCertificate.Subject)"
+            if ($s.Status -ne 'Valid') { throw "$b.exe is not validly signed ($($s.Status)): $($s.StatusMessage)" }
+          }
+
+      # TLS-117 (sol r1 P1-3): the binaries as shipped (signed, when signing is configured)
+      # still verify, and the shipped alsem.exe makes an IR cache key at run time: one analyze
+      # of a tiny committed workspace with the cache on, judged by `--require-key` (an
+      # `unstamped`, `unsupported` or `no key` line fails the job).
+      - name: Check the shipped binaries' IR cache key
+        shell: pwsh
+        run: |
+          foreach ($b in 'alsem', 'aldump', 'al-call-hierarchy') {
+            & target\release-ship\alsem-stamp.exe verify "target\release-ship\$b.exe"
+            if ($LASTEXITCODE -ne 0) { throw "verifying the shipped $b.exe failed" }
+          }
+          # The Windows default is on (TLS-117 rev 12): no ALSEM_IR_CACHE here, so every run
+          # below also checks the default; the off switch is checked last.
+          Remove-Item Env:ALSEM_IR_CACHE -ErrorAction SilentlyContinue
+          # Off D: entirely: on windows-2025 runners D: is ReFS, and the key needs the running
+          # image on local NTFS, the cache folder too (D:\a\_temp also hands BUILTIN\Users
+          # add-file/add-folder ACEs to new folders, which the private walk refuses). The runner's
+          # LOCALAPPDATA (C:, NTFS, SYSTEM/Administrators/runner only) is what users get. The
+          # binaries run from a copy there, the same signed and verified bytes.
+          $env:ALSEM_IR_CACHE_DIR = Join-Path $env:LOCALAPPDATA 'alsem-ci-ir-root'
+          $bin = Join-Path $env:LOCALAPPDATA 'alsem-ci-bin'
+          New-Item -ItemType Directory -Force $bin | Out-Null
+          foreach ($b in 'alsem', 'aldump', 'al-call-hierarchy') { Copy-Item "target\release-ship\$b.exe" $bin }
+          # judge(<report>, <rule>): the report must carry a key (`--require-key`) and pass <rule>
+          function judge($rep, $rule) {
+            python scripts/ir-cache-report-check --require-key --rule $rule $rep
+            if ($LASTEXITCODE -ne 0) { throw "IR cache check failed: $rep ($rule)" }
+          }
+          $ws = 'tests\fixtures\tls117\ws'
+          # cold: a fresh root; alsem.exe publishes
+          $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-cold.jsonl'
+          & $bin\alsem.exe analyze $ws --format json | Out-Null
+          if ($LASTEXITCODE -notin 0, 1) { throw "alsem analyze failed (exit $LASTEXITCODE)" }
+          judge $env:ALSEM_IR_CACHE_REPORT output
+          # warm: a second process hits what the first published
+          $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-warm.jsonl'
+          & $bin\alsem.exe analyze $ws --format json | Out-Null
+          if ($LASTEXITCODE -notin 0, 1) { throw "alsem analyze (warm) failed (exit $LASTEXITCODE)" }
+          judge $env:ALSEM_IR_CACHE_REPORT warm-build
+          # impact with every hit parsed again and compared (sol r-final: VERIFY on the
+          # shipped artifacts): disk hits, all verified
+          $env:ALSEM_IR_CACHE_VERIFY = '1'
+          $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-impact.jsonl'
+          & $bin\alsem.exe impact $ws --routine 'Ws Cu::Run' --format json | Out-Null
+          if ($LASTEXITCODE -notin 0, 1) { throw "alsem impact failed (exit $LASTEXITCODE)" }
+          Remove-Item Env:ALSEM_IR_CACHE_VERIFY
+          judge $env:ALSEM_IR_CACHE_REPORT impact
+          # aldump.exe has its own key (its own bytes): it publishes into its own key folder
+          $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-aldump.jsonl'
+          & $bin\aldump.exe --program-call-graph-stats $ws | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "aldump failed (exit $LASTEXITCODE)" }
+          judge $env:ALSEM_IR_CACHE_REPORT output
+          # the shipped LSP server at runtime (sol r-final): one real LSP request on stdio (a
+          # didOpen alone builds nothing), then shutdown; its own key, publishing into its folder
+          $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-lsp.jsonl'
+          python scripts/lsp-key-smoke $bin\al-call-hierarchy.exe $ws --no-telemetry
+          if ($LASTEXITCODE -ne 0) { throw "the LSP smoke run failed (exit $LASTEXITCODE)" }
+          judge $env:ALSEM_IR_CACHE_REPORT output
+          # the off switch: ALSEM_IR_CACHE=off makes no key, so --require-key must refuse
+          $env:ALSEM_IR_CACHE = 'off'
+          $env:ALSEM_IR_CACHE_REPORT = Join-Path $env:RUNNER_TEMP 'ir-off.jsonl'
+          & $bin\alsem.exe analyze $ws --format json | Out-Null
+          if ($LASTEXITCODE -notin 0, 1) { throw "alsem analyze (off) failed (exit $LASTEXITCODE)" }
+          python scripts/ir-cache-report-check --require-key $env:ALSEM_IR_CACHE_REPORT
+          if ($LASTEXITCODE -eq 0) { throw 'ALSEM_IR_CACHE=off still made a key' }
+          # sol final: and the report must exist with a start line saying `"enabled": false` and
+          # `"key": null` (a missing report also fails --require-key, so that alone proves nothing)
+          $off = @(Get-Content -LiteralPath $env:ALSEM_IR_CACHE_REPORT -ErrorAction Stop |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.event -eq 'start' -and $_.enabled -eq $false -and
+              $_.PSObject.Properties.Name -contains 'key' -and $null -eq $_.key })
+          if ($off.Count -lt 1) { throw 'the off run wrote no start line with enabled false and key null' }
+          Remove-Item Env:ALSEM_IR_CACHE
+          # the expected refusal left LASTEXITCODE at 1; the step ends with it otherwise
+          $global:LASTEXITCODE = 0
+
+      # TLS-117 (Fable N5): the shipped alsem.exe links the C runtime statically
+      # (`+crt-static`, .cargo/config.toml). The job's map rustflags must merge with it, not
+      # replace it: a dynamic CRT import fails the job.
+      - name: Check the static C runtime
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' |
+            Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe not found (vswhere)' }
+          foreach ($b in 'alsem', 'aldump', 'al-call-hierarchy') {
+            $deps = & $dumpbin /nologo /dependents "target\release-ship\$b.exe" | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $b.exe" }
+            Write-Output "== $b.exe"; Write-Output $deps
+            if ($deps -match '(?i)vcruntime\d+\.dll|msvcp\d+\.dll|api-ms-win-crt-') {
+              throw "$b.exe imports the dynamic C runtime: +crt-static was lost"
+            }
+          }
+
+      # TLS-117 (note section 4.3): list every locale deny symbol each shipped binary's map
+      # names, for a human to check against section 4.1 (expected: the static UCRT's own
+      # copies, and tree-sitter's query parser if the link keeps it). A map says what was
+      # linked, not what is reachable, so this never fails the job; a missing map warns.
+      # No leading word boundary: `__acrt_LCMapStringW`, `_o_towlower`, `__imp_...` match.
+      - name: List locale symbols in the link maps (for a human)
+        shell: pwsh
+        run: |
+          $deny = '(setlocale|_create_locale|localeconv|isw[a-z_]*|iswctype|isprint|tow[a-z_]*|GetLocaleInfo\w*|LCMapString\w*|CompareStringEx|CompareStringW|GetStringType\w*|FoldString\w*)\b'
+          foreach ($b in 'alsem', 'aldump', 'al_call_hierarchy') {
+            # MSVC bins have no hash suffix in deps\ (`alsem.map`); keep `<name>-<hash>` too,
+            # and never take `alsem_stamp`'s map for alsem's.
+            $map = Get-ChildItem 'target\release-ship\deps' -Filter '*.map' -ErrorAction SilentlyContinue |
+              Where-Object { $_.BaseName -eq $b -or $_.BaseName -like "$b-*" } |
+              Sort-Object LastWriteTime | Select-Object -Last 1
+            if (-not $map) { Write-Output "::warning::no link map for $b (lld-link /MAP)"; continue }
+            $hits = @(Select-String -Path $map.FullName -Pattern $deny)
+            Write-Output "== $b ($($map.Name)): $($hits.Count) deny-listed symbol lines"
+            $hits | Select-Object -First 200 | ForEach-Object { $_.Line.Trim() }
+          }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: al-call-hierarchy-windows-x64
+          path: |
+            target/release-ship/al-call-hierarchy.exe
+            target/release-ship/alsem.exe
+
+      - name: Upload aldump (nightly)
+        if: inputs.nightly
+        uses: actions/upload-artifact@v4
+        with:
+          name: aldump-windows-x64
+          path: target/release-ship/aldump.exe
+
+  build-linux:
+    needs: test
+    # glibc 2.35: std's process spawn links pidfd_spawnp at GLIBC_2.39 when built on newer glibc.
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout al-call-hierarchy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # TLS-279: the nightly version (see build-windows).
+      - name: Set the nightly version
+        if: inputs.nightly
+        env:
+          BUILD_META: ${{ inputs.version_build }}
+        run: bash scripts/nightly-set-version "$BUILD_META"
+
+      - name: Build
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: cargo build --profile release-ship
+
+      # Standalone `alsem` release asset, no telemetry (see build-windows).
+      - name: Build alsem (no telemetry)
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: cargo build --profile release-ship --no-default-features --bin alsem
+
+      - name: Check the nightly version
+        if: inputs.nightly
+        shell: bash
+        env:
+          BUILD_META: ${{ inputs.version_build }}
+        run: |
+          set -euo pipefail
+          for b in alsem al-call-hierarchy aldump; do
+            bin=target/release-ship/$b
+            [ -f "$bin" ] || bin=$bin.exe
+            v=$("$bin" --version)
+            echo "$v"
+            [[ "$v" == *"+$BUILD_META" ]] || { echo "::error::$b --version does not end in +$BUILD_META"; exit 1; }
+          done
+
+      # ENG-110: the IR cache keys on the running image; every shipped binary that uses it
+      # must carry the image marker and need only libc and libgcc_s, with no locale symbols.
+      - name: Check IR cache image
+        run: |
+          set -euo pipefail
+          for b in alsem aldump al-call-hierarchy; do
+            scripts/check-ir-image "target/release-ship/$b"
+          done
+
+      # Same glibc 2.34 floor as build-and-deploy.yml (e.g. Ubuntu 22.04). aldump ships only in
+      # a nightly, so only a nightly holds it to the floor (TLS-279).
+      - name: Check glibc floor
+        env:
+          NIGHTLY: ${{ inputs.nightly }}
+        run: |
+          set -euo pipefail
+          bins=(target/release-ship/al-call-hierarchy target/release-ship/alsem)
+          [ "$NIGHTLY" != true ] || bins+=(target/release-ship/aldump)
+          for b in "${bins[@]}"; do
+            v=$(objdump -T "$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+            echo "$b needs glibc $v"
+            if [ "$(printf '%s\n2.34\n' "$v" | sort -V | tail -1)" != "2.34" ]; then
+              echo "::error::$b needs glibc $v (> 2.34)"; exit 1
+            fi
+          done
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: al-call-hierarchy-linux-x64
+          path: |
+            target/release-ship/al-call-hierarchy
+            target/release-ship/alsem
+
+      - name: Upload aldump (nightly)
+        if: inputs.nightly
+        uses: actions/upload-artifact@v4
+        with:
+          name: aldump-linux-x64
+          path: target/release-ship/aldump

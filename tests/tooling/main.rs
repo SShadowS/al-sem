@@ -34,6 +34,8 @@ mod ir_cache_report_check;
 #[cfg(unix)]
 mod land_script;
 mod nextest_groups;
+mod nightly_pick;
+mod nightly_publish;
 mod perf_probe;
 #[cfg(target_os = "linux")]
 mod prune_worktrees;

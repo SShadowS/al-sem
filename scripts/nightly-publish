@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: none skip=cdo reason=names alsem and aldump only as release asset names; runs gh, jq, od and sha256sum
+# nightly-publish: the nightly pre-release's writes (TLS-279), run by nightly.yml's publish job.
+#
+#   nightly-publish --repo OWNER/REPO --sha SHA --assets DIR --notes FILE
+#
+# DIR holds exactly the six assets ({al-call-hierarchy,alsem,aldump}-{linux-x64,windows-x64.exe}).
+# Every write names the literal `nightly` (the tag refs/tags/nightly and its release); SHA must
+# be a full commit sha. The order makes every failure safe to redo: the tag moves LAST, so a
+# run that stops anywhere leaves the tag where it was (or, on a first publish, at SHA without
+# the completion line), and nightly-pick skips only a publish that finished.
+#
+#  1. Refuse, before any write, a Windows asset without an Authenticode certificate table
+#     (PE data directory 4 empty): a nightly is signed or not published. (build-binaries.yml
+#     has already required Get-AuthenticodeSignature `Valid` on Windows; this is the second
+#     lock, at the point of upload.)
+#  2. Read the release (GET releases/tags/nightly; a 404 = none; any other failure: exit 1,
+#     nothing written) and check the tag moves forward only (below).
+#  3. Assets: no release -> POST releases a DRAFT (tag_name nightly, target_commitish SHA),
+#     check the tag did not move, and upload the six into it by its id (the draft is
+#     invisible: no published release, and GitHub makes a missing tag only on publish). A
+#     release -> first replace its notes (PATCH releases/<id>), so no completion line
+#     survives a failure from here on; then `gh release upload nightly <assets> --clobber`:
+#     one asset at a time, so while it runs each name is missing or still the old build, and
+#     a failed run can leave it so until the next run. No atomic swap of a release's assets.
+#  4. Verify the release by id: exactly the six names, each `uploaded` with the local file's
+#     size and sha256 (the API's `digest`).
+#  5. PATCH releases/<id>: published, prerelease, not latest, notes ending with the completion
+#     line `<!-- nightly-published: SHA <name>=sha256:<hex>... -->` (what nightly-pick's skip
+#     reads, with the live assets). Publishing the draft makes a missing tag at SHA.
+#  6. The tag, last, after the forward check once more: PATCH refs/tags/nightly with
+#     force=false (GitHub refuses unless it is a fast-forward, so an outside move in between
+#     is never overwritten) when it exists at another commit, POST it when missing.
+# Forward only: when the tag exists at another commit, GET compare/<tag>...<SHA> must say
+# `ahead` (SHA descends from it); `behind`, `diverged`, a 404 or a failed call: exit 1, before
+# any write (the early refusal; step 6's force=false is the atomic one). A re-run of an old
+# run's publish job therefore never moves the tag back.
+set -euo pipefail
+
+die() { echo "nightly-publish: $2" >&2; exit "$1"; }
+
+repo='' sha='' assets='' notes=''
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --repo) repo=${2:?}; shift 2 ;;
+        --sha) sha=${2:?}; shift 2 ;;
+        --assets) assets=${2:?}; shift 2 ;;
+        --notes) notes=${2:?}; shift 2 ;;
+        *) die 2 "unknown argument '$1'" ;;
+    esac
+done
+[ -n "$repo" ] && [ -n "$assets" ] && [ -n "$notes" ] || die 2 "--repo, --sha, --assets and --notes are required"
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die 2 "not a commit sha: '$sha'"
+[ -r "$notes" ] || die 2 "$notes is missing"
+
+names=()
+for b in al-call-hierarchy alsem aldump; do names+=("$b-linux-x64" "$b-windows-x64.exe"); done
+files=()
+for n in "${names[@]}"; do
+    [ -s "$assets/$n" ] || die 2 "$assets/$n is missing or empty"
+    files+=("$assets/$n")
+done
+[ "$(find "$assets" -mindepth 1 -maxdepth 1 | wc -l)" = "${#names[@]}" ] \
+    || die 2 "$assets holds more than the six assets"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# le FILE OFFSET BYTES: the little-endian unsigned integer at OFFSET.
+le() {
+    local v=0 m=1 b
+    for b in $(od -An -v -t u1 -j "$2" -N "$3" "$1"); do v=$((v + b * m)); m=$((m * 256)); done
+    echo "$v"
+}
+# signed FILE: a PE32+ image whose certificate table (data directory 4) is non-empty and
+# inside the file. Presence only; validity is Get-AuthenticodeSignature's, in the build.
+signed() {
+    local f=$1 size pe opt off len
+    size=$(wc -c < "$f")
+    [ "$size" -ge 64 ] && [ "$(le "$f" 0 2)" = 23117 ] || return 1                 # "MZ"
+    pe=$(le "$f" 60 4)
+    [ $((pe + 24 + 152)) -le "$size" ] && [ "$(le "$f" "$pe" 4)" = 17744 ] || return 1  # "PE\0\0"
+    opt=$((pe + 24))
+    [ "$(le "$f" "$opt" 2)" = 523 ] || return 1                                     # PE32+
+    off=$(le "$f" $((opt + 144)) 4)
+    len=$(le "$f" $((opt + 148)) 4)
+    [ "$len" -gt 0 ] && [ "$off" -gt 0 ] && [ $((off + len)) -le "$size" ]
+}
+for n in "${names[@]}"; do
+    case "$n" in *.exe) signed "$assets/$n" || die 1 "$n carries no Authenticode signature: not publishing" ;; esac
+done
+
+# get PATH FILE: GET repos/<repo>/PATH into FILE; a 404 writes `null`, any other failure exits 1.
+get() {
+    if gh api "repos/$repo/$1" > "$2" 2> "$tmp/err"; then return 0; fi
+    grep -q '(HTTP 404)' "$tmp/err" && { echo null > "$2"; return 0; }
+    cat "$tmp/err" >&2
+    die 1 "GET $1 failed; nothing more written"
+}
+# tag_sha: the commit refs/tags/nightly points at now, or empty.
+tag_sha() {
+    get "git/matching-refs/tags/nightly" "$tmp/tag.json"
+    jq -r '[(. // [])[] | select(.ref == "refs/tags/nightly")][0].object.sha // ""' "$tmp/tag.json"
+}
+# forward TAG_SHA: refuse unless the tag is absent, at SHA, or SHA descends from it.
+forward() {
+    [ -z "$1" ] || [ "$1" = "$sha" ] && return 0
+    get "compare/$1...$sha" "$tmp/compare.json"
+    status=$(jq -r '.status // "unknown"' "$tmp/compare.json")
+    [ "$status" = ahead ] || die 1 "the tag is at $1 and $sha is '$status' of it, not ahead: refusing to move it"
+}
+
+# An assignment, so a failed lookup inside tag_sha's subshell stops the script (set -e).
+now=$(tag_sha)
+forward "$now"
+get "releases/tags/nightly" "$tmp/release.json"
+
+pending="Publishing ${sha:0:12}; not complete yet."
+if [ "$(cat "$tmp/release.json")" = null ]; then
+    gh api -X POST "repos/$repo/releases" -f tag_name=nightly -f target_commitish="$sha" \
+        -f name=nightly -f body="$pending" -F draft=true -F prerelease=true -f make_latest=false \
+        > "$tmp/draft.json"
+    id=$(jq -r .id "$tmp/draft.json")
+    [[ "$id" =~ ^[0-9]+$ ]] || die 1 "the draft's id is '$id'"
+    # upload_url is `https://uploads.github.com/repos/<repo>/releases/<id>/assets{?name,label}`.
+    up=$(jq -r '.upload_url | sub("\\{[^}]*\\}$"; "")' "$tmp/draft.json")
+    [ "$up" = "https://uploads.github.com/repos/$repo/releases/$id/assets" ] || die 1 "the draft's upload url is '$up'"
+    [ "$(tag_sha)" = "$now" ] || die 1 "creating the draft moved the tag: stopping before any upload"
+    for n in "${names[@]}"; do
+        gh api -X POST "$up?name=$n" -H 'Content-Type: application/octet-stream' --input "$assets/$n" > /dev/null
+    done
+else
+    id=$(jq -r .id "$tmp/release.json")
+    [[ "$id" =~ ^[0-9]+$ ]] || die 1 "the release's id is '$id'"
+    # The old completion line goes before the first asset changes.
+    gh api -X PATCH "repos/$repo/releases/$id" -f body="$pending" > /dev/null
+    gh release upload nightly "${files[@]}" --repo "$repo" --clobber
+fi
+
+# Every asset in place (names, sizes, sha256), read by id, before the completion line and tag.
+get "releases/$id" "$tmp/release.json"
+marker="<!-- nightly-published: $sha" want=''
+for n in "${names[@]}"; do
+    d=sha256:$(sha256sum < "$assets/$n" | cut -d' ' -f1)
+    marker+=" $n=$d"
+    want+=$(printf '%s\tuploaded\t%s\t%s' "$n" "$(wc -c < "$assets/$n" | tr -d ' ')" "$d")$'\n'
+done
+marker+=" -->"
+want=$(sort <<< "${want%$'\n'}")
+have=$(jq -r 'if . == null then empty else .assets[] | "\(.name)\t\(.state)\t\(.size)\t\(.digest)" end' \
+    "$tmp/release.json" | sort)
+[ "$have" = "$want" ] || die 1 "the release's assets are not the six just uploaded:
+$have"
+
+cp "$notes" "$tmp/notes.md"
+printf '\n%s\n' "$marker" >> "$tmp/notes.md"
+gh api -X PATCH "repos/$repo/releases/$id" -F draft=false -F prerelease=true -f make_latest=false \
+    -f name=nightly -F body=@"$tmp/notes.md" > /dev/null
+
+# The tag, last. force=false: GitHub moves it only by a fast-forward.
+now=$(tag_sha)
+forward "$now"
+if [ -z "$now" ]; then
+    gh api -X POST "repos/$repo/git/refs" -f ref=refs/tags/nightly -f sha="$sha" > /dev/null
+elif [ "$now" != "$sha" ]; then
+    gh api -X PATCH "repos/$repo/git/refs/tags/nightly" -f sha="$sha" -F force=false > /dev/null
+fi
+echo "nightly-publish: nightly is ${sha:0:12}"

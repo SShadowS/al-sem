@@ -1,0 +1,144 @@
+# TLS-279: a rolling `nightly` pre-release of master (design:
+# docs/superpowers/notes/2026-12-09-tls279-nightly.md).
+#
+# `pick` (scripts/nightly-pick) takes master's newest commit with a green ci.yml run started
+# by a push to master on that exact commit. `build` is build-binaries.yml, the same jobs a `v*`
+# release runs (test gate, release-ship builds, Windows stamp + signing + checks), on that
+# commit, with `nightly: true`: the version `X.Y.Z+nightly.YYYYMMDD.<sha12>`, signing required
+# and verified, aldump shipped. `publish` (scripts/nightly-publish) uploads and verifies the
+# assets of the one pre-release `nightly`, then moves the tag `nightly` to the commit, last and
+# forward only.
+#
+# Only a dispatch on master with `publish: true` publishes (later also the 02:00 UTC
+# schedule, below). Any other run (a dispatch with the default `publish: false`) is a dry run:
+# build, sign and verify, no tag move, no release write. nightly-pick refuses
+# `publish: true` off master. A publishing run whose commit the last publish completed skips
+# (nothing to build); a half-done publish is redone.
+name: Nightly
+
+on:
+  # The schedule stays OFF until the user confirms the first real publish (a dispatch with
+  # `publish: true`); a small follow-up commit then turns these two lines on. nightly-pick
+  # already treats a `schedule` run as publishing, on master only.
+  # schedule:
+  #   - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish (replace the nightly release's assets, move the nightly tag). Master only.
+        type: boolean
+        default: false
+
+# Each job states its own; nothing by default.
+permissions: {}
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+      date: ${{ steps.pick.outputs.date }}
+      run_url: ${{ steps.pick.outputs.run_url }}
+      run_name: ${{ steps.pick.outputs.run_name }}
+      version_build: ${{ steps.pick.outputs.version_build }}
+      publish: ${{ steps.pick.outputs.publish }}
+      skip: ${{ steps.pick.outputs.skip }}
+    steps:
+      - name: Checkout (the picking script, at this workflow's own commit)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Pick the commit
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_IN: ${{ inputs.publish && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          scripts/nightly-pick --repo "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" --publish "$PUBLISH_IN" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: pick
+    if: needs.pick.outputs.skip != 'true'
+    uses: ./.github/workflows/build-binaries.yml
+    # The most any called job needs; build-binaries.yml lowers it to contents: read for every
+    # job but build-windows.
+    permissions:
+      contents: read
+      id-token: write  # OIDC for azure/login (signing), in build-windows
+    secrets: inherit
+    with:
+      ref: ${{ needs.pick.outputs.sha }}
+      nightly: true
+      version_build: ${{ needs.pick.outputs.version_build }}
+
+  # Writes exactly two things, both named by the literal `nightly` in scripts/nightly-publish:
+  # the tag refs/tags/nightly and the release on it. The checkout is this workflow's own
+  # commit (the script), without stored credentials.
+  publish:
+    needs: [pick, build]
+    if: needs.pick.outputs.publish == 'true' && needs.pick.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout (the publishing script, at this workflow's own commit)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download the binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dl
+          # al-call-hierarchy-{windows,linux}-x64 and aldump-{windows,linux}-x64 (build-binaries
+          # uploads no other), each in its own folder under dl/
+          pattern: '*-x64'
+
+      # The same names as a `v*` release's assets (plus aldump), so
+      # .../releases/download/nightly/<name> is stable.
+      - name: Name the assets
+        run: |
+          set -euo pipefail
+          mkdir assets
+          for b in al-call-hierarchy alsem; do
+            mv "dl/al-call-hierarchy-windows-x64/$b.exe" "assets/$b-windows-x64.exe"
+            mv "dl/al-call-hierarchy-linux-x64/$b" "assets/$b-linux-x64"
+          done
+          mv dl/aldump-windows-x64/aldump.exe assets/aldump-windows-x64.exe
+          mv dl/aldump-linux-x64/aldump assets/aldump-linux-x64
+          chmod +x assets/*-linux-x64
+          ls -l assets
+
+      - name: Publish the nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.pick.outputs.sha }}
+          DATE: ${{ needs.pick.outputs.date }}
+          RUN_URL: ${{ needs.pick.outputs.run_url }}
+          RUN_NAME: ${{ needs.pick.outputs.run_name }}
+          VERSION_BUILD: ${{ needs.pick.outputs.version_build }}
+          THIS_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Nightly build of master at [\`${SHA:0:12}\`](https://github.com/$GH_REPO/commit/$SHA), committed $DATE.
+
+          - Gated on: [$RUN_NAME]($RUN_URL), master's GitHub CI (ci.yml) run for the push of this exact commit, green. That and the release build's own checks (tests, signing, version and binary checks) are all a nightly guarantees: it is NOT a CDO gate (\`scripts/cdo-gate\`) pass, which runs off GitHub and leaves nothing this workflow can check.
+          - Built, signed (Windows) and checked by: $THIS_RUN
+          - \`alsem --version\` prints \`al-sem <version>+$VERSION_BUILD\`.
+
+          Stable download URLs: \`https://github.com/$GH_REPO/releases/download/nightly/<asset>\`, for example \`alsem-linux-x64\` or \`alsem-windows-x64.exe\`. Each publishing run with a newer green master commit replaces these assets one at a time, so for a few seconds per asset a download can fail or get the previous build, and a run that fails part way can leave mixed or missing assets until the next run.
+          EOF
+          scripts/nightly-publish --repo "$GH_REPO" --sha "$SHA" --assets assets --notes "$RUNNER_TEMP/notes.md"
+          gh release view nightly

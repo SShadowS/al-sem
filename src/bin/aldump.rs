@@ -1531,6 +1531,11 @@ fn run_main() -> ExitCode {
     // Engine-switch harness (`engine::switch_dump`): own argument shapes.
     let raw: Vec<String> = std::env::args().skip(1).collect();
     match raw.first().map(String::as_str) {
+        // TLS-279: the package version, which a nightly build extends with its commit.
+        Some("--version" | "-V") => {
+            println!("aldump {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         Some("--switch-dump") => return switch_dump_cmd(&raw[1..]),
         Some("--dump-dependency-source") => return dump_dependency_source_cmd(&raw[1..]),
         Some("--switch-compare") => return switch_compare_cmd(&raw[1..]),
