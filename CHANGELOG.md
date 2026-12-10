@@ -55,6 +55,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ALSEM_REMOTE_GATE=1` the laptop would have tested a tree that was not on disk. New test
   `remote_gate::tree_stamp_sees_a_same_second_same_size_edit`.
 
+### Changed (TLS-279 follow-up: the nightly runs every night)
+
+- `.github/workflows/nightly.yml`'s `schedule:` (02:00 UTC) is on. The user confirmed the
+  first real publish on 2026-12-10 (tag `nightly` = ca89a8c1b, 6 assets, the 3 exes
+  Authenticode Valid and stamp verified). A scheduled run publishes, on master only, the
+  same way a `publish: true` dispatch does; nightly-pick's logic is unchanged.
+
 ### Fixed (TLS-284: the CDO slot tests' watchdog ends a hang, not a slow table)
 
 - `cdo_slot::cdo_slot_guard_reads_scripts` failed a loaded task gate (4-core pin, two long speed
