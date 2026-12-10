@@ -1,11 +1,21 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: build reason=it runs ci-steps test, and runs that step's suite locally when the laptop is unavailable
+# cdo-slot-guard: build reason=it runs ci-steps test or untimed, and runs that step's suite locally when the laptop is unavailable
 # scripts/remote-gate — run `ci-steps test` on the owner's arm64 laptop (TLS-290),
 # and fall back to a local run when the laptop is unavailable.
 #
 #   scripts/remote-gate                 the same as `ALSEM_REMOTE_GATE=1 scripts/ci-steps test`:
 #                                       its verdict line, and the tested-tree stamp on a PASS
-#   scripts/remote-gate --in-run <tree> what ci-steps' test step runs under ALSEM_REMOTE_GATE=1
+#   scripts/remote-gate untimed         the same as `ALSEM_REMOTE_GATE=1 scripts/ci-steps untimed`
+#   scripts/remote-gate --in-run <tree> [untimed <count file>]   (the count file is required)
+#                                       what ci-steps' test step (or its `untimed` run) runs
+#                                       under ALSEM_REMOTE_GATE=1
+#
+# ⟨TLS-294⟩ `untimed` sends `run-task untimed <sha> <grammar sha>` instead of `run-test
+# <sha> <grammar sha>`: gate-cmd runs `scripts/ci-steps untimed` on that commit. Every
+# other rule (the push, the TESTED line, the time cap, 75/255 falls back, nothing else
+# does) is the same, and one more (review r1): the line before TESTED must be exactly
+# `ci-steps: PASS (untimed, <m> steps)`, so a green of another command is no untimed
+# green; <m> goes to <count file> for ci-steps' own verdict.
 #
 # `ci-steps task`, `all` and `test` take their test step here when ALSEM_REMOTE_GATE=1;
 # the stamp and its run claim (TLS-261, TLS-269) stay ci-steps' own, so a green remote
@@ -25,13 +35,21 @@
 #      exactly `TESTED <sha> <tree>` (no blank line or CR after it).
 #   Anything that keeps the laptop from testing <tree> (the tree moved, no tree, a
 #   grammar clone that is not its own repo or has changes, no temp folder, the
-#   time cap, ssh's 255, gate-cmd's 75) exits 75 with one line saying why
+#   time cap, ssh's 255, gate-cmd's 75: no image, Docker down, its queue wait ran
+#   out) exits 75 with one line saying why
 #   (`remote-gate: laptop unavailable (rc N) (<reason>), running locally` for the
 #   laptop's own): ci-steps then runs the suite locally. Any other exit (a test
 #   failure, 64 for a refused request, a green without its TESTED line) is passed
 #   through with one line and no fallback.
 #   Accepted (owner): a run that fails on the laptop and then loses its session
 #   ends with 255 and runs again locally; the local verdict then stands.
+#   ⟨TLS-291 item 5, in TLS-294⟩ A laptop busy with another run is no 75: gate-cmd
+#   queues the request ("gate-cmd: waiting for the run ahead") for up to 20 min, inside
+#   the cap. 20 min plus `untimed`'s ~13 min there (steps.md's laptop times; `test`
+#   ~7 min) fits 3600 s; a run that does not end within it is ended and falls back to a
+#   local run (75). A queued or running gate is stopped by killing the ci-steps process
+#   group: ssh, timeout and this script are in it, so nothing is left and no fallback
+#   starts.
 #
 # The laptop side (`gate-cmd`) is kraken's (images/laptop-gate/gate-cmd.sh). There is
 # no host, port or ssh override: tests put a stub `ssh` first on PATH.
@@ -49,7 +67,7 @@ url="$host:/srv/alsem-gate/alsem.git"
 cap="${ALSEM_REMOTE_GATE_TIMEOUT_S:-3600}"
 
 usage() {
-    echo "usage: scripts/remote-gate   (ALSEM_REMOTE_GATE=1 scripts/ci-steps test)" >&2
+    echo "usage: scripts/remote-gate [untimed]   (ALSEM_REMOTE_GATE=1 scripts/ci-steps test|untimed)" >&2
     exit 2
 }
 
@@ -63,11 +81,16 @@ if [[ "${1:-}" == --ssh-rc && $# -ge 2 ]]; then
     echo "$rc" >"$rc_file"
     exit "$rc"
 fi
-case "$#:${1:-}" in
-    0:) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" test ;;
-    2:--in-run) claim=$2 ;;
+request=run-test count_file=""
+case "$#:${1:-}:${3:-}" in
+    0::) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" test ;;
+    1:untimed:) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" untimed ;;
+    2:--in-run:) claim=$2 ;;
+    4:--in-run:untimed) claim=$2 request="run-task untimed" count_file=$4 ;;
     *) usage ;;
 esac
+# ⟨r2⟩ untimed's PASS-line check needs somewhere to put the count: none is a usage error.
+[[ "$request" != "run-task untimed" || -n "$count_file" ]] || usage
 [[ "$cap" =~ ^[1-9][0-9]*$ ]] || usage
 
 say() { echo "remote-gate: $*" >&2; }
@@ -131,8 +154,10 @@ fi
 
 left=$((deadline - SECONDS))
 ((left > 0)) || unavailable 75 "no end within $cap s (the push)"
-say "testing $sha (tree $claim, grammar $gsha) on $host"
-timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" -n "$host" "run-test $sha $gsha" 2>&1 | tee "$tmp/out"
+say "testing $sha (tree $claim, grammar $gsha) on $host: $request"
+# --foreground keeps timeout and ssh in ci-steps' process group: a group kill (queued
+# at gate-cmd or running) reaches them. Without it timeout makes its own group.
+timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" -n "$host" "$request $sha $gsha" 2>&1 | tee "$tmp/out"
 st=("${PIPESTATUS[@]}")
 rc=${st[0]}
 ! capped "$rc" || unavailable 75 "no end within $cap s"
@@ -150,5 +175,13 @@ last="$(tail -n 1 "$tmp/out")"
 if [[ "$last" != "TESTED $sha $claim" ]]; then
     say "the run passed, but its last line is not 'TESTED $sha $claim' (it is '${last//$'\r'/\\r}'): not green"
     exit 1
+fi
+if [[ "$request" == "run-task untimed" ]]; then
+    verdict="$(tail -n 2 "$tmp/out" | head -n 1)"
+    if [[ ! "$verdict" =~ ^ci-steps:\ PASS\ \(untimed,\ ([1-9][0-9]*)\ steps\)$ ]]; then
+        say "the run passed, but the line before TESTED is not 'ci-steps: PASS (untimed, <m> steps)' (it is '${verdict//$'\r'/\\r}'): not green"
+        exit 1
+    fi
+    printf '%s\n' "${BASH_REMATCH[1]}" >"$count_file" || { say "cannot write the step count to $count_file: not green"; exit 1; }
 fi
 say "PASS on the laptop: $last"

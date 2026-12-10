@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 laptop)
+
+- `scripts/ci-steps untimed`, the arm64 laptop's untimed subset of `all`: `all`'s step list
+  less `perf-bounds` (wall-time bounds that depend on the host) and `clippy-windows` (an
+  `x86_64-pc-windows-gnu` cross-lint), so `fmt clippy gen-syntax locale gate-env gate-inert`,
+  then `test` with `build` beside it, as in `all`. The list is derived from `all`'s, so a step
+  added there reaches it. Its verdict names it, `--in-run` included: `ci-steps: PASS
+  (untimed, 8 steps)`, `FAILED (untimed, ...)`, `VOID at '<step>' (untimed)`, so neither a
+  reader nor `land`'s anchored VOID match can take it for `all`. It stamps the tested tree as
+  `test` does. **An `untimed` pass is never an `all` pass:** it never writes the
+  `gate-passed` record, and `merge-and-push` now trusts only a `task`, `all` or `gh-ci`
+  record (any other step name runs its task gate, said in one line), and it counts toward a
+  branch gate only together with passes of
+  `perf-bounds` and `clippy-windows` on the same tree, on server1 or in GitHub's x86 CI. On
+  arm64 its `clippy` and `build` see only the aarch64 cfg paths; x86- and Windows-only code
+  is checked only by those x86 parts.
+- `scripts/remote-gate untimed` (or `ALSEM_REMOTE_GATE=1 ci-steps untimed`) runs the whole
+  `untimed` run on the laptop: it sends `run-task untimed <sha> <grammar sha>` in place of
+  `run-test`, with the same push, `TESTED <sha> <tree>` line, time cap and fallback rules; on
+  75 or 255 every step runs here. A green also needs the line before TESTED to be the
+  laptop's own `ci-steps: PASS (untimed, <m> steps)` (a green of another command is not
+  one), with `<m>` equal to this run's own step count (else `FAILED`). A failure there ends `ci-steps: FAILED
+  (untimed, on the laptop: exit N)`. kraken's `gate-cmd` accepts exactly this request
+  since 2026-12-10 (any other list it refuses with 64, which never falls back). Proven with
+  tooling tests against a stub `gate-cmd`, and by the live laptop run before landing.
+- (TLS-291 item 5) A laptop busy with another run no longer answers 75 at once: `gate-cmd`
+  queues the request (`gate-cmd: waiting for the run ahead`) for up to 20 min, inside
+  remote-gate's 3600 s cap. 20 min plus `untimed`'s ~13 min on the laptop fits; a run that
+  does not end within the cap is ended and falls back to a local run (75), as before. A
+  gate queued there stops with its ci-steps process group: a tooling test kills the group
+  while the stub laptop waits and finds no ssh or remote-gate left and no local run started.
+- `scripts/check-parse-path-locale` (the `locale` step) allows libgcc's outlined atomics in
+  AArch64 objects: on the laptop it failed with `NOT ALLOWED __aarch64_ldadd4_acq_rel: from
+  atomic_dec, atomic_inc` (gcc's default `-moutline-atomics` on tree-sitter's refcounts).
+  Exact names only (`__aarch64_(cas|swp|ldadd|ldclr|ldeor|ldset)(1|2|4|8|16)_(relax|acq|rel|
+  acq_rel|sync)`, matched whole), and only when every checked object's own ELF header says
+  AArch64 (e_machine 183; a mix, or a header that is unreadable or shorter than its class's
+  52 or 64 bytes, allows none); on x86 nothing changes.
+  The run now names the objects' target, and a third self-test injects an
+  `__aarch64_ldadd4_acq_rel` call that must be refused in non-AArch64 objects and allowed in
+  AArch64 ones. A test hook, `--check-ci <x.ci>...` (each read with its `<x>.o`), runs the
+  check alone, so the aarch64 rule is tested on x86.
+
 ### Added (TLS-290: `scripts/remote-gate`, the test step on the owner's arm64 laptop)
 
 - `scripts/remote-gate` runs `ci-steps test` on the owner's laptop over its locked-down ssh
