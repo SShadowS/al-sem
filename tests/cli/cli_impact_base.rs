@@ -1204,6 +1204,53 @@ fn untracked_names_with_lf_and_tab_resolve_to_their_routines() {
     assert!(files.contains(&"src/c\td.Codeunit.al"), "{files:?}");
 }
 
+/// ENG-482 (Fable r1 P3-5): a new `Truncate` of a table with a delete-event
+/// subscriber is one change: its own key (`error|error-implicit|truncate-subscribed`)
+/// explains its cone row (`ERROR_IMPLICIT|truncate-subscribed`, `delta::cone_twin`),
+/// so the cone row is not listed again.
+#[test]
+fn eng482_a_new_truncate_error_is_one_change() {
+    const BASE: &str = r#"codeunit 50840 "FX Truncate"
+{
+    [EventSubscriber(ObjectType::Table, Database::"FX One", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure AfterDelete(var Rec: Record "FX One"; RunTrigger: Boolean)
+    begin
+    end;
+
+    procedure Wipe()
+    var
+        R: Record "FX One";
+    begin
+    end;
+}
+"#;
+    let empty = "    begin\n    end;\n}\n";
+    assert_eq!(BASE.matches(empty).count(), 1, "Wipe's body only");
+    let r = repo(BASE);
+    r.write(
+        "src/Core.al",
+        &BASE.replace(empty, "    begin\n        R.Truncate();\n    end;\n}\n"),
+    );
+    let v = impact(&r, &[]);
+    let wipe = root(&v, "Wipe");
+    let keys = |side: &str| -> Vec<String> {
+        wipe["delta"][side]
+            .as_array()
+            .unwrap_or_else(|| panic!("no delta {side}: {wipe:#}"))
+            .iter()
+            .filter_map(|c| c["key"].as_str().map(str::to_string))
+            .collect()
+    };
+    assert!(
+        keys("own").contains(&"error|error-implicit|truncate-subscribed".to_string()),
+        "{wipe:#}"
+    );
+    assert!(
+        !keys("cone").contains(&"ERROR_IMPLICIT|truncate-subscribed".to_string()),
+        "the own key explains its cone row: {wipe:#}"
+    );
+}
+
 /// B2's CDO acceptance (`scripts/cdo-gate`, via `output_cdo`): `--base
 /// bc3ccb18~5` on the pinned baseline (git is only read; the base copy and
 /// the cache go to a temporary folder). Hand-checked against both commits'

@@ -1398,6 +1398,33 @@ pub(crate) fn is_try_refusal_row(effect_type: &str, detail: &[(String, String)])
         })
 }
 
+/// ENG-482: the name of the error BC raises at a `Truncate` (resource
+/// `capability_cone::truncate_error` on an implicit error); `None` for any
+/// other row.
+pub(crate) fn truncate_error_label(
+    effect_type: &str,
+    detail: &[(String, String)],
+) -> Option<&'static str> {
+    use crate::engine::l4::capability_cone::{
+        TRUNCATE_MAY_BE_TEMPORARY, TRUNCATE_SUBSCRIBED, TRUNCATE_TEMPORARY,
+    };
+    if effect_type != "ERROR_IMPLICIT" {
+        return None;
+    }
+    let (_, rid) = detail.iter().find(|(k, _)| k == "resourceId")?;
+    Some(match rid.as_str() {
+        TRUNCATE_TEMPORARY => "ERROR (Truncate on a temporary record: BC refuses it)",
+        TRUNCATE_SUBSCRIBED => {
+            "ERROR (Truncate on a table with an OnBeforeDelete/OnAfterDelete event subscriber: \
+             BC refuses it)"
+        }
+        TRUNCATE_MAY_BE_TEMPORARY => {
+            "ERROR (Truncate on a record that may be temporary: BC refuses a temporary one)"
+        }
+        _ => return None,
+    })
+}
+
 pub(crate) fn is_run_commit_row(e: &DigestEffectFull) -> bool {
     e.effect_type == "COMMIT"
         && e.detail
@@ -2880,9 +2907,21 @@ fn literal_reach_entries<'t>(
                     // ENG-09: a group of checked runs' commits ends on one;
                     // ENG-22 review: so does a group of their own errors.
                     let run = crate::engine::l4::capability_cone::RUN_COMMIT;
+                    // ENG-482: a group of `Truncate` errors ends on one (its
+                    // marker is the group's `resourceId`, its facts' key).
                     let marker = (matches!(ty, "COMMIT" | "ERROR_IMPLICIT")
                         && e.detail.iter().any(|(k, v)| k == "resourceId" && v == run))
-                    .then_some(run);
+                    .then_some(run)
+                    .or_else(|| {
+                        e.detail
+                            .iter()
+                            .find(|(k, v)| {
+                                ty == "ERROR_IMPLICIT"
+                                    && k == "resourceId"
+                                    && crate::engine::l4::capability_cone::is_truncate_error(v)
+                            })
+                            .map(|(_, v)| v.as_str())
+                    });
                     let ops = vec![(String::new(), reach.terminal_ops((ty, marker)))];
                     e.group_terminal_path = group_paths
                         .paths(reach, tree, entries, e, &ops, suffixes, &never)

@@ -292,6 +292,7 @@ mod cli_eng26_protected_var_record_ops;
 mod cli_eng27_d56_d14_arms;
 mod cli_eng28_stable_site_key;
 mod cli_eng479_record_builtin_writes;
+mod cli_eng482_truncate_errors;
 mod cli_eng491_application_tier;
 mod cli_eng494_dual_event_detectors;
 mod cli_eng80_error_scope;

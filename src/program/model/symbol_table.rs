@@ -568,6 +568,7 @@ pub(crate) mod tests {
             fields: Vec::new(),
             keys: Vec::new(),
             is_temporary: false,
+            table_type_temporary: false,
             is_extension_stub: stub,
             extends_table_id: None,
         }

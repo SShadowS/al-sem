@@ -39,7 +39,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::l4::capability_cone::{CapabilityExtra, direct_facts_for_routine};
+use crate::engine::l4::capability_cone::{
+    CapabilityExtra, direct_facts_for_routine, is_truncate_error,
+};
 use crate::engine::l5::digest_cli::{DigestEntryFull, SITES_PARTIAL};
 use crate::engine::l5::routine_rollup::{RollupCx, RollupTotals};
 use crate::program::body::features::PCallee;
@@ -97,7 +99,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 20 (ENG-246): in a routine whose declared `Rec` shadows the implicit record, a bare record operation is the
 /// implicit record's, under a reserved name (`Rec (implicit)`), so its site ident moves (`insert/rec/0` to
 /// `insert/rec (implicit)/0`) and its table and table events may change.
-pub const SUMMARY_SCHEMA: u32 = 20;
+/// 21 (ENG-482): a `Truncate` raises an error on a temporary record or a table
+/// with a loaded delete-event subscriber (own key `error|error-implicit|truncate-…`).
+pub const SUMMARY_SCHEMA: u32 = 21;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,6 +553,10 @@ fn own_keys(
                     // ENG-10: a try call's refusal keys as its cone row does
                     // (`ERROR_IMPLICIT|write-in-try`).
                     crate::engine::l4::capability_cone::WRITE_IN_TRY.to_string()
+                } else if let Some(r) = f.resource_id.as_deref().filter(|r| is_truncate_error(r)) {
+                    // ENG-482: a `Truncate`'s error keys as its cone row does
+                    // (`ERROR_IMPLICIT|truncate-…`).
+                    r.to_string()
                 } else {
                     String::new()
                 };
@@ -559,6 +567,7 @@ fn own_keys(
                     None if msg == crate::engine::l4::capability_cone::WRITE_IN_TRY => {
                         " (try call; raised if a database write inside it is refused)".to_string()
                     }
+                    None if is_truncate_error(&msg) => format!(" ({msg})"),
                     Some(("label", n)) => format!(" (label {n})"),
                     Some(("text", h)) => format!(" (text #{})", &h[..8.min(h.len())]),
                     Some(("expr", h)) => format!(" (expression #{})", &h[..8.min(h.len())]),

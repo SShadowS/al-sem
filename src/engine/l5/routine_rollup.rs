@@ -2823,6 +2823,11 @@ impl Place {
             crate::engine::l5::digest_cli::RUN_ERROR_LABEL.to_string()
         } else if crate::engine::l5::digest_cli::is_try_refusal_row(&e.effect_type, &e.detail) {
             crate::engine::l5::digest_cli::TRY_REFUSAL_LABEL.to_string()
+        } else if let Some(l) =
+            crate::engine::l5::digest_cli::truncate_error_label(&e.effect_type, &e.detail)
+        {
+            // ENG-482: so does the error BC raises at a `Truncate`.
+            l.to_string()
         } else {
             e.effect_type.clone()
         };

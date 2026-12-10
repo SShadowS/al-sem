@@ -1398,6 +1398,8 @@ mod fixtures {
             receiver_is_record_ref: false,
             flow_field_reads: Vec::new(),
             dataset_reason: None,
+            delete_events_subscribed: false,
+            declared_temporary: None,
         }
     }
 

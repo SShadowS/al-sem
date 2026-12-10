@@ -7590,6 +7590,7 @@ tableextension 50101 \"Cust Ext\" extends Cust
             fields: Vec::new(),
             keys: Vec::new(),
             is_temporary: false,
+            table_type_temporary: false,
             is_extension_stub: stub,
             extends_table_id: None,
         }
