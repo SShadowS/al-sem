@@ -122,11 +122,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lane runs cdo-speed on its final head, and a landing of exactly that tree then builds no
   head (it took 574-606 s per landing). The TLS-34 rules hold: a dirty tree or a missing key
   means no reuse, the copy is taken under the cache lock, and the key read after the copy
-  must equal the key before it. `--build-only` writes `head-cached.json` in `--out`, and the
-  `--no-build` run after it (cdo-gate's two speed phases) times that copy only while the key
-  is unchanged; otherwise it stops with exit 2. Nothing that judges speed changed. The log,
-  a `head binary:` line before the verdict and `speed.json`'s new `head_binary` field say
-  which binary the head used (`cache` with its path and key, `built`, `commit` or `given`).
+  must equal the key before it. `--build-only` writes `head-cached.json` in `--out`
+  (atomically, with the sha256 of the bytes it copied), and the `--no-build` run after it
+  (cdo-gate's two speed phases) times that copy only while the key and the copy's sha256 are
+  unchanged; otherwise, or with a damaged marker, it stops with exit 2. Every run other than
+  `--no-build` first removes a marker an earlier run left in its `--out`. A cache hit also
+  marks `gate-release` as not holding the head (`.cdo-speed-head-cached`, removed by any
+  cdo-speed build there), so a `--no-build` given another `--out` refuses (exit 2) instead of
+  timing an older build. Review r1 (sol): a tree with an assume-unchanged or skip-worktree
+  entry (both hide edits from `git status`) now has no key, so its binary is neither kept nor
+  reused, for the head and for TLS-34's base seed alike. Nothing that judges speed changed.
+  The log, a `head binary:` line before the verdict and `speed.json`'s new `head_binary`
+  field say which binary the head used (`cache` with its path, key and sha256, `built`,
+  `gate-release (not built by this run)`, `commit` or `given`). A wrongly kept `trees/`
+  entry (TLS-34's stated limits, unchanged) can now judge the landed head too, not only a
+  base.
   No inert path is dropped from the key: a CHANGELOG commit after the lane's speed run still
   makes the landing build. The base already cost nothing on a landing after another: ENG-382's
   landing (10:03Z 12-10) logged base 17d655059 = "cached binary", 0 s, and ENG-487's landing

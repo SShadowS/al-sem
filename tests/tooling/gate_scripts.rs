@@ -2349,18 +2349,29 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
 
 /// TLS-293: the working tree's head takes the binary a run kept for its exact
 /// key (`trees/<key>/alsem`) and builds nothing; another key, or no key (a
-/// dirty tree), builds. The stub cargo fails here after the first build, so a
-/// run that builds exits non-zero. `--build-only` leaves `head-cached.json`;
-/// the `--no-build` run after it (cdo-gate's two speed phases) times that copy
-/// only while the key is unchanged.
+/// dirty tree, an assume-unchanged or skip-worktree entry), builds. The stub
+/// cargo fails here after the first build, so a run that builds exits
+/// non-zero. `--build-only` leaves `head-cached.json` (key, sha256); the
+/// `--no-build` run after it, run as cdo-gate runs it (`--no-build --out X`,
+/// timing a stub base), executes exactly the kept bytes, and refuses (exit 2)
+/// a swapped copy, a damaged marker, a moved tree, or another `--out` while
+/// gate-release does not hold the head (review r1, sol and Fable). The kept
+/// binary, the stub cargo's build and gate-release's binary have distinct
+/// bytes; the kept and gate-release ones are scripts that say they ran.
 ///
 /// Discrimination proofs: /work/.al-sem/tools-notes/tls293/proofs.md.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_head_reuses_the_binary_kept_for_its_key() {
+    use std::os::unix::fs::PermissionsExt;
     let t = Throwaway::new();
     let cache = t.path("cache");
-    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let (ws, base, out, other) = (
+        t.path("ws"),
+        t.path("base-alsem"),
+        t.path("out"),
+        t.path("out-other"),
+    );
     let head_build = |more: &[&str]| {
         let mut args = vec![
             ws.to_str().unwrap(),
@@ -2378,6 +2389,67 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
         "precondition: a run kept its binary"
     );
     let kept = cache.join("trees").join(t.key()).join("alsem");
+    let gate = t.path("target/gate-release/release-fast/alsem");
+    let which = t.path("which");
+    let script = |name: &str| format!("#!/bin/sh\necho {name} >> '{}'\nexit 1\n", which.display());
+    for (path, name) in [(&kept, "kept"), (&gate, "gate")] {
+        std::fs::write(path, script(name)).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // The base: a stub server, so the head's server is started after it.
+    std::fs::write(t.path("stub-base"), SPEED_STUB).unwrap();
+    std::fs::set_permissions(t.path("stub-base"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(t.path("stub-state")).unwrap();
+    std::fs::write(
+        t.path("pressure"),
+        "some avg10=1.00 avg60=1.00 avg300=1.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+    )
+    .unwrap();
+    std::fs::write(t.path("loadavg"), "0.1").unwrap();
+    std::fs::write(t.path("suspended"), "0").unwrap();
+    let s = |p: &str| t.path(p).to_str().unwrap().to_string();
+    let timed_env: Vec<(&str, String)> = vec![
+        // Never the real CDO slot: a throwaway one, ended with this test.
+        ("CDO_SLOT_DIR", s("slot")),
+        ("CDO_SLOT_MEM_MIN_GB", "0".into()),
+        ("CDO_SLOT_POLL_S", "1".into()),
+        ("CDO_SLOT_BUILD_NAMES", "tls89-none".into()),
+        ("CDO_SLOT_BUILD_SCRIPTS", "tls89-none".into()),
+        (
+            "CDO_SLOT_TEST_KEEPER_OWNER",
+            crate::clean_env::test_process_mark().into(),
+        ),
+        ("CDO_SPEED_INSTR", "0".into()),
+        ("STUB_DIR", s("stub-state")),
+        ("STUB_BUILD_S", "0.1".into()),
+        ("CDO_SPEED_LOADAVG_FILE", s("loadavg")),
+        ("CDO_SPEED_PRESSURE_FILE", s("pressure")),
+        ("CDO_SPEED_HOST_PRESSURE_FILE", s("pressure")),
+        ("CDO_SPEED_CALM_PRESSURE", "25".into()),
+        ("CDO_HOST_SUSPENDED_FILE", s("suspended")),
+    ];
+    let timed_env: Vec<(&str, &str)> = timed_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    // `--no-build --out <dir>`, as cdo-gate's speed phase runs it.
+    let no_build = |dir: &std::path::Path| {
+        let stub = t.path("stub-base");
+        t.speed(
+            &[
+                ws.to_str().unwrap(),
+                "--no-build",
+                "--base-exe",
+                stub.to_str().unwrap(),
+                "--rounds",
+                "1",
+                "--warm-samples",
+                "1",
+                "--out",
+                dir.to_str().unwrap(),
+            ],
+            &cache,
+            false,
+            &timed_env,
+        )
+    };
     let marker = out.join("head-cached.json");
     // 1. The same key: no build (the failing cargo is never run).
     let (code, text) = head_build(&[]);
@@ -2391,19 +2463,56 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
         "{text}"
     );
     assert!(!text.contains("building the working tree"), "{text}");
-    assert_eq!(std::fs::read(out.join("head-alsem")).unwrap(), b"built");
+    assert_eq!(
+        std::fs::read(out.join("head-alsem")).unwrap(),
+        script("kept").as_bytes()
+    );
     assert!(marker.exists(), "{text}");
-    // The `--no-build` run after it takes that copy ...
-    let (code, text) = head_build(&["--no-build"]);
-    assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains("from the cache"), "{text}");
-    // ... but not once the tree moved since.
+    // The `--no-build` run after it executes exactly the kept bytes.
+    let (_, text) = no_build(&out);
+    assert!(
+        text.contains(&format!(
+            "head binary: cache, {} (key {})",
+            kept.display(),
+            t.key()
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&which).unwrap_or_default(),
+        "kept\n",
+        "the timed head was not the kept binary: {text}"
+    );
+    // A swapped copy in `--out`: refused.
+    std::fs::write(out.join("head-alsem"), script("swapped")).unwrap();
+    let (code, text) = no_build(&out);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("sha256 differs"), "{text}");
+    // A damaged marker: refused with exit 2, not a traceback's 1.
+    assert_eq!(head_build(&[]).0, Some(0));
+    std::fs::write(&marker, "{").unwrap();
+    let (code, text) = no_build(&out);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("cannot be read"), "{text}");
+    // Another `--out` (no marker there) while gate-release lacks the head.
+    assert_eq!(head_build(&[]).0, Some(0));
+    let (code, text) = no_build(&other);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("does not hold the head"), "{text}");
+    // The tree moved since the `--build-only`.
     std::fs::write(t.path("repo/a.txt"), "two\n").unwrap();
-    let (code, text) = head_build(&["--no-build"]);
+    let (code, text) = no_build(&out);
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("changed since --build-only"), "{text}");
     t.git("repo", &["checkout", "-q", "--", "a.txt"]);
-    // 3. No key: an untracked file, on the very tree whose binary is kept.
+    assert_eq!(
+        std::fs::read_to_string(&which).unwrap_or_default(),
+        "kept\n",
+        "a refused run executed a head: {text}"
+    );
+    // 3. No key: an untracked file, on the very tree whose binary is kept. The
+    // marker of the hit before is removed first (an earlier run's).
+    assert!(marker.exists(), "precondition: a marker from the hit");
     std::fs::write(t.path("repo/new.txt"), "x\n").unwrap();
     let (code, text) = head_build(&[]);
     assert_ne!(code, Some(0), "a dirty tree took the cached binary: {text}");
@@ -2413,6 +2522,26 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
         "a stale head-cached.json was left: {text}"
     );
     std::fs::remove_file(t.path("repo/new.txt")).unwrap();
+    // No key: an assume-unchanged or a skip-worktree entry hides an edit from
+    // `git status` (review r1, sol): neither reused nor kept.
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        t.git("repo", &["update-index", flag, "a.txt"]);
+        std::fs::write(t.path("repo/a.txt"), "hidden\n").unwrap();
+        assert_eq!(
+            t.git("repo", &["status", "--porcelain"]),
+            "",
+            "precondition: {flag} hides the edit"
+        );
+        let (code, text) = head_build(&[]);
+        assert_ne!(code, Some(0), "{flag}: took the cached binary: {text}");
+        assert!(text.contains("building the working tree"), "{text}");
+        let fresh = t.path(&format!("cache-{flag}"));
+        t.stamp();
+        assert!(!t.build_keeps(&fresh, &[]), "{flag}: kept a binary");
+        let undo = flag.replace("--", "--no-");
+        t.git("repo", &["update-index", &undo, "a.txt"]);
+        t.git("repo", &["checkout", "-q", "--", "a.txt"]);
+    }
     // 2. Another key (a new commit), the old tree's binary still kept: built.
     std::fs::write(t.path("repo/a.txt"), "next\n").unwrap();
     t.commit("repo");
