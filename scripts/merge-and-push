@@ -29,6 +29,8 @@
 # Usage: scripts/merge-and-push <branch>
 # Exit: 0 pushed; 1 refused or failed (the message says which step).
 set -uo pipefail
+# ⟨TLS-290⟩ The task gate below runs on server1, never on the laptop (scripts/remote-gate).
+unset ALSEM_REMOTE_GATE
 
 die() {
     echo "merge-and-push: $*" >&2

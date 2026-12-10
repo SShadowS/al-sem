@@ -10,22 +10,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added (TLS-290: `scripts/remote-gate`, the test step on the owner's arm64 laptop)
 
 - `scripts/remote-gate` runs `ci-steps test` on the owner's laptop over its locked-down ssh
-  forced command (`gate-cmd`): it pushes HEAD to `refs/gate/<sha>` in the laptop's bare repo
-  (the repo's commit only; no CDO or DO data), runs `run-test <sha> <grammar sha>` and streams
-  the output. A run is green only when ssh exits 0 AND its last line is `TESTED <sha> <tree>`
-  naming this commit and its local `<sha>^{tree}` (TLS-269's rule). On 75 or 255 (the push's
-  ssh included, and a session dropped mid-run, which the ServerAlive options end with 255) it
-  prints `remote-gate: laptop unavailable (rc N) (<the laptop's reason>), running locally` and
-  runs the suite here; a test failure or a 64 never falls back, and a failed push never
-  counts as green (its ssh can exit 0 while git fails). A session dropped mid-run is proven
-  against a stub ssh only (one that exits 255 mid-stream), not with a real frozen session:
-  the 30 s x 4 ServerAlive timeout itself is unchecked here. A tree with uncommitted
-  changes and a `landing/*` branch run here, said why.
+  forced command (`gate-cmd`), with the card's ssh options and no host, port or ssh
+  override. It tests the tree ci-steps claims (the one a pass stamps; tracked files with
+  every change staged, untracked files left out, as the stamp always did): HEAD when that is
+  HEAD's tree, else a commit of the tree on HEAD (`git commit-tree`), so a staged change is
+  tested there too. It pushes that commit to `refs/gate/<its sha>` in the laptop's bare repo
+  (that one ref, never a tag; the repo's tree only, no CDO or DO data), runs `run-test <sha>
+  <grammar sha>` and streams the output, all within 3600 s. A run is green only when ssh
+  exits 0, the output was saved whole, and its last line is exactly `TESTED <sha> <claimed
+  tree>` (no blank line or CR after it); the stamp names the tree, as a local green's does.
+  On 75 or 255 (the push's ssh included, a session dropped mid-run, which the ServerAlive
+  options end with 255, and the time cap) it prints `remote-gate: laptop unavailable (rc N)
+  (<the reason>), running locally` and runs the suite here; so it does, said why, when the
+  tree moved off the claim, the grammar clone has changes or is not its own repo, or there
+  is no temp folder. A test failure or a 64 never falls back (one `remote-gate:` line says
+  so), and a failed push never counts as green (its ssh can exit 0 while git fails).
+  Accepted as designed: a run that fails on the laptop and then loses its session ends with
+  255 and runs again locally, and the local verdict stands (a local green is a true green).
+  A session dropped mid-run is proven against a stub ssh only (one that exits 255
+  mid-stream), not with a real frozen session: the 30 s x 4 ServerAlive timeout itself is
+  unchecked here.
 - `ci-steps task`, `all` and `test` take their test step there when `ALSEM_REMOTE_GATE=1`
   (added to `scripts/gate-env`'s gate settings). A remote green writes the tested-tree stamp
   through ci-steps' own path (the same claim and checks as a local run), so the pre-commit
-  hook and land see it unchanged. Land's test, `cdo-gate` and every timing stay on server1.
-  New test `remote_gate::remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green`.
+  hook and land see it unchanged. `land` and `merge-and-push` unset `ALSEM_REMOTE_GATE`, so a
+  landing's tests stay on server1; so do `cdo-gate` and every timing. `cdo-gate` treats the
+  switch as harmless: a run with it set still records passes and `--skip-proven` still
+  skips. New tests `remote_gate::*`, `land_script::land_never_passes_the_remote_switch_on`,
+  `skip_proven::remote_gate_switch_keeps_records_and_skips`.
 
 ### Fixed (TLS-284: the CDO slot tests' watchdog ends a hang, not a slow table)
 

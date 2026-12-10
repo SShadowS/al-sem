@@ -439,16 +439,17 @@ pass_scripts_none=(scripts/cdo-speed)
 pass_phases=(program_resolve_harness lsp l4_summary_differential lib_cdo output_cdo output_cdo_impact)
 # An inherited name matching this: no record and no skip (section 4): the
 # engine's own switches and test seams, and the build overrides (land's list
-# joined with cdo-speed's BUILD_ENV_*). CARGO_BUILD_JOBS is harmless.
+# joined with cdo-speed's BUILD_ENV_*). Harmless: CARGO_BUILD_JOBS, and
+# ALSEM_REMOTE_GATE (TLS-290: read only by ci-steps' test step, which no phase runs).
 pass_refused_re='^(ALSEM_|AL_SEM_|ALCH_|AL_CH_|REGEN_|REMINT_|L4_|R[0-9][A-Z]*_|PREPROC_|TRANSPILED_|TLS[0-9]+_|XDG_CACHE_HOME$|XDG_CONFIG_HOME$|CDO_APP$|DO_WS$|GITHUB_ACTIONS$)|^(CARGO_PROFILE_|CARGO_BUILD_|CARGO_TARGET_|CFLAGS_|CXXFLAGS_|CC_|CXX_|AR_|CARGO_ENCODED_RUSTFLAGS)|^(RUSTFLAGS|RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|AR|HOST_CC|HOST_CXX|HOST_CFLAGS|HOST_CXXFLAGS|HOST_AR|TARGET_CC|TARGET_CXX|TARGET_CFLAGS|TARGET_CXXFLAGS|TARGET_AR|CRATE_CC_NO_DEFAULTS|RUSTUP_TOOLCHAIN|CARGO_INCREMENTAL)$'
-pass_harmless=CARGO_BUILD_JOBS
+pass_harmless_re='^(CARGO_BUILD_JOBS|ALSEM_REMOTE_GATE)$'
 # Keyed by value (unset is a value), with every LC_* and CLICOLOR* name. The
 # three GIT_CONFIG_* survive git's --local-env-vars unset and change what
 # `git status` calls clean or ignored (Fable r6 P3-1).
 pass_keyed_env=(RAYON_NUM_THREADS RUST_TEST_THREADS RUST_MIN_STACK TZ LANG TERM NO_COLOR FORCE_COLOR COLUMNS TMPDIR GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM)
 # `<name>`: refused, keyed or other (the env guard test asks).
 pass_env_class() {
-    if [[ "$1" != "$pass_harmless" && "$1" =~ $pass_refused_re ]]; then
+    if [[ ! "$1" =~ $pass_harmless_re && "$1" =~ $pass_refused_re ]]; then
         echo refused
     elif [[ " ${pass_keyed_env[*]} " == *" $1 "* || "$1" == LC_* || "$1" == CLICOLOR* ]]; then
         echo keyed
@@ -1222,7 +1223,7 @@ fi
 
 # ⟨TLS-232⟩ The inherited environment, before this script exports anything:
 # a refused name means no pass record and no skip (section 4).
-pass_env_refused=$(compgen -e | grep -E "$pass_refused_re" | grep -vxF "$pass_harmless" | paste -sd ' ' -)
+pass_env_refused=$(compgen -e | grep -E "$pass_refused_re" | grep -vE "$pass_harmless_re" | paste -sd ' ' -)
 [[ -z "$pass_env_refused" ]] || pass_off="the environment sets $pass_env_refused"
 
 export CDO_WS="$ws"

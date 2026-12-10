@@ -141,7 +141,7 @@ def declared_test_hooks() -> tuple[str, ...]:
 # The gate settings (above), and the build inputs cdo-speed reads by computed key
 # (its BUILD_ENV_* tuples, read from the script).
 # ALSEM_IR_CACHE (ENG-110): the IR cache switch, folder, report and VERIFY a gate sets.
-# ALSEM_REMOTE_GATE (TLS-290): ci-steps' test step on the laptop (=1), and remote-gate's host, port and ssh.
+# ALSEM_REMOTE_GATE (TLS-290): ci-steps' test step on the laptop (=1), and remote-gate's time cap (a test hook).
 # PRUNE_WORKTREES_ (TLS-229): prune-worktrees' declared test hooks (a stand-in /proc, a step between
 # its listing and its removals); land refuses to start with one set.
 # REGEN_, REMINT_ (TLS-199): the rewrite switches; every verification entry point clears them.

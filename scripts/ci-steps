@@ -383,12 +383,19 @@ run_locale() {
 run_test() {
     require_grammar || return 1
     # ⟨TLS-290⟩ On the owner's arm64 laptop (scripts/remote-gate) when asked; on its
-    # 75 or 255 (laptop unavailable, a dirty tree, a landing branch: it says which)
-    # the suite runs here. Its green is this step's: the stamp is written as above.
+    # 75 or 255 (the laptop unavailable, or the claimed tree not testable there: it
+    # says which) the suite runs here. Its green is this step's: the stamp is written
+    # as above. ⟨r1⟩ The laptop must attest the claimed tree (the one a pass stamps),
+    # else the tree now when there is no claim (then nothing is stamped).
     if [[ "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
-        local r=0
+        local r=0 f c=""
         check_tested_tree
-        "$(dirname "$0")/remote-gate" --in-run || r=$?
+        if f="$(claim_file)" && c="$(cat "$f" 2>/dev/null)"; then
+            c="${c#* }"
+        else
+            c="$("$(dirname "$0")/tree-stamp")" || c=""
+        fi
+        "$(dirname "$0")/remote-gate" --in-run "$c" || r=$?
         ((r == 75 || r == 255)) || { check_tested_tree; return "$r"; }
     fi
     require_nextest || return 1

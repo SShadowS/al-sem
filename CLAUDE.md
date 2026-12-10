@@ -241,14 +241,15 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 - **The test step can run on the owner's arm64 laptop (TLS-290).** With
   `ALSEM_REMOTE_GATE=1` (the lanes set it), the `test` step of `ci-steps task`, `all` and
   `test` goes through `scripts/remote-gate` (run alone, it is `ALSEM_REMOTE_GATE=1 ci-steps
-  test`): it pushes HEAD to `refs/gate/<sha>` on the laptop and runs the suite there. It is
-  green only when the run's last line is `TESTED <sha> <tree>` naming this commit and its
-  tree; it then writes the same tested-tree stamp a local run writes. On 75 (laptop busy, no
-  image for the toolchain, Docker down) or 255 (laptop unreachable, a dropped session) it
-  says `remote-gate: laptop unavailable (rc N), running locally` and runs the suite here; a
-  test failure or a 64 (refused request) never falls back. A tree with uncommitted changes
-  and a `landing/*` branch always run here. Stays on server1: land's test, `cdo-gate`, every
-  speed and timing step, anything that needs the CDO workspace.
+  test`): it pushes the tree the run claims (HEAD, or a `git commit-tree` of a staged tree on
+  HEAD) to `refs/gate/<sha>` on the laptop and runs the suite there. It is green only when
+  the run's last line is exactly `TESTED <sha> <claimed tree>`; it then writes the same
+  tested-tree stamp a local run writes. On 75 (laptop busy, no image for the toolchain,
+  Docker down, the 3600 s cap) or 255 (laptop unreachable, a dropped session) it says
+  `remote-gate: laptop unavailable (rc N), running locally` and runs the suite here; a test
+  failure or a 64 (refused request) never falls back. Stays on server1: `land` and
+  `merge-and-push` (both unset the switch), `cdo-gate`, every speed and timing step,
+  anything that needs the CDO workspace.
 - **The debug suites never run the CDO tests.** `ci-steps test`, `check-goldens` and
   the pre-commit hook unset `CDO_WS`, so the CDO-gated tests skip there whatever your
   environment says. In a debug build they cost ~5 minutes per run

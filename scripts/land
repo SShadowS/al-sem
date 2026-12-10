@@ -194,6 +194,9 @@ unset $(git rev-parse --local-env-vars)
 # (one setting CDO_GATE_NO_SPEED, or exiting 0, would change a verdict after
 # every check here; review r1, sol). land's own bash has run it already.
 unset BASH_ENV ENV
+# ⟨TLS-290⟩ A landing's tests run on server1, never on the laptop (scripts/remote-gate),
+# whatever the lane's environment says: its ci-steps and merge-and-push's included.
+unset ALSEM_REMOTE_GATE
 
 push=0 dry_run=0 name="" no_speed="" no_speed_given=0 gh_ci=0 full_cdo=0
 worktree="${LAND_WORKTREE:-/work/alsem-wt/orchestrator-gate}"

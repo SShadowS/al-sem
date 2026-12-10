@@ -438,6 +438,32 @@ fn land_quotes_a_failed_perf_bounds_verdict() {
     );
 }
 
+/// ⟨TLS-290⟩ A landing's tests stay on server1 by rule: land unsets
+/// ALSEM_REMOTE_GATE, so its ci-steps (stubbed here, logging the switch) never
+/// sees it, inherited or not. Proof in /work/.al-sem/tools-notes/tls290/proofs.md.
+#[test]
+fn land_never_passes_the_remote_switch_on() {
+    let r = repo();
+    let hook = "echo \"remote=${ALSEM_REMOTE_GATE-unset}\" >> \"$STUB_LOG\"";
+    let (_, text) = r.land(
+        &["tools/tls-58-x"],
+        &[("ALSEM_REMOTE_GATE", "1"), ("STUB_CI_STEPS_HOOK", hook)],
+    );
+    let calls = r.calls();
+    assert!(
+        calls.iter().any(|c| c.starts_with("ci-steps ")),
+        "{calls:?}: {text}"
+    );
+    assert!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("remote="))
+            .all(|c| c == "remote=unset")
+            && calls.iter().any(|c| c == "remote=unset"),
+        "{calls:?}: {text}"
+    );
+}
+
 /// ⟨TLS-190⟩ A step's VOID (exit 66 AND that script's own line: `ci-steps:
 /// VOID at '<step>'`, `cdo-gate: VOID`) stops land with VOID, exit 66, `ci 66`
 /// in the run's verdict, and never pushes, `--push` or not. A 66 without the
