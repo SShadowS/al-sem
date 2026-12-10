@@ -224,6 +224,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before its clear, a wrapper run, an `asserterror` wrapper and a target that marks then errors read as on
   master; a non-literal argument in workspace and dependency code equals master's output, captured from master),
   and `a_consistency_mark_reaches_and_leaves_reused_rows` (resident cone store: the bit on rows the fold reuses).
+- The cone's raw-fold oracle (`derived_only_matches_raw_fold_on_cdo` and its fixture twin) compared the new bit
+  against a store the fold builds, which never sets it, so the first landing failed `lib_cdo`. The oracle now
+  takes the bit from its own breadth-first reach over the raw typed edges, its edge rules (dead sites, checked
+  runs, unresolved runs) written out apart from production's; `mark_reach_through_a_cycle_hand_stated` pins
+  both through a cycle, an unchecked run (reached) and a checked one (not).
 
 ### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)
 
