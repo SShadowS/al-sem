@@ -29,6 +29,12 @@
 //!   drops both arms: the comment's comma makes `Open` 3);
 //! - `same_type_text` comparing the raw texts: the two-spellings test fails (`ModeArg` keeps
 //!   `P493 Arg Lo`: one type read as two).
+//!
+//! Fable r3 (2026-12-10), same command:
+//! - `node_extract` grouping the arms by the raw name: the unsure test fails (`KindArg` drops
+//!   `P493 Arg Hi`: `Kind`'s first arm binds, `Open` 0);
+//! - `same_type_text` reading a quoted comma as a separator: the unsure test fails (`PairArg`
+//!   drops `P493 Arg Hi`: `"A,B",Open` read as `A,B,Open`, the first arm binds, `Open` 1).
 
 use std::path::Path;
 use std::process::Command;
@@ -226,6 +232,74 @@ tableextension 52966 "P493 Ext Mode" extends "P493 Base5"
         end;
     end;
 }
+// Fable r3 P2-1: the name's case differs between the arms (one variable to AL), the members
+// differ. Which arm a build sees is unknown: no ordinal.
+table 52967 "P493 Base6"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+#if LEGACY
+    protected var
+        Kind: Option Open,A,B;
+#else
+    protected var
+        KIND: Option A,B,Open;
+#endif
+}
+tableextension 52968 "P493 Ext Kind" extends "P493 Base6"
+{
+    procedure KindArg()
+    begin
+        KindOnInt(Kind::Open);
+    end;
+
+    local procedure KindOnInt(P: Integer)
+    var
+        A: Record "P493 Arg Lo";
+        B: Record "P493 Arg Hi";
+    begin
+        case P of
+            0:
+                A.Insert();
+            2:
+                B.Insert();
+        end;
+    end;
+}
+// Fable r3 P2-2: a quoted member with a comma (`"A,B"` is one member: Open is 1) against three
+// plain members (Open is 2). Two types, not one: no ordinal.
+table 52969 "P493 Base7"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+#if LEGACY
+    protected var
+        Pair: Option "A,B",Open;
+#else
+    protected var
+        Pair: Option A,B,Open;
+#endif
+}
+tableextension 52972 "P493 Ext Pair" extends "P493 Base7"
+{
+    procedure PairArg()
+    begin
+        PairOnInt(Pair::Open);
+    end;
+
+    local procedure PairOnInt(P: Integer)
+    var
+        A: Record "P493 Arg Lo";
+        B: Record "P493 Arg Hi";
+    begin
+        case P of
+            1:
+                A.Insert();
+            2:
+                B.Insert();
+        end;
+    end;
+}
 // sol r1 P2-2: a comment with a comma among the members. AL's `Open` is 2; counting the comment's
 // comma gives 3. The binding refuses a type text with a comment: both arms stay live.
 table 52958 "P493 Base4"
@@ -415,6 +489,8 @@ fn an_own_global_of_the_same_name_comes_before_the_inherited_var() {
 
 /// sol r1: no member ordinal is proven from a base var declared in two `#if` arms with other
 /// members (`CondArg`), nor from a type text with a comment in it (`NoteArg`): both arms live.
+/// Fable r3: nor when the arms spell the name in another case (`KindArg`), nor when a quoted
+/// member holds a comma (`PairArg`: `"A,B",Open` against `A,B,Open`).
 #[test]
 fn an_unsure_inherited_type_proves_no_ordinal() {
     expect(&[
@@ -422,6 +498,10 @@ fn an_unsure_inherited_type_proves_no_ordinal() {
         ("CondArg", "P493 Arg Hi", "yes"),
         ("NoteArg", "P493 Arg Lo", "yes"),
         ("NoteArg", "P493 Arg Hi", "yes"),
+        ("KindArg", "P493 Arg Lo", "yes"),
+        ("KindArg", "P493 Arg Hi", "yes"),
+        ("PairArg", "P493 Arg Lo", "yes"),
+        ("PairArg", "P493 Arg Hi", "yes"),
     ]);
 }
 

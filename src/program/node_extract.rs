@@ -172,18 +172,38 @@ pub enum DatasetItemKind {
     QueryDataitem,
 }
 
-/// Whether two declared type texts name the same type as AL reads them: case folded,
-/// quotes dropped, whitespace outside quotes ignored (`Record Customer` = `record "Customer"`).
+/// Whether two declared type texts name the same type as AL reads them: case folded, quotes
+/// dropped (`Record Customer` = `record "Customer"`), whitespace outside quotes ignored except
+/// between two words (`Record Atemporary` is not `Record A temporary`), and a comma inside quotes
+/// kept apart from a separator (`Option "A,B",M` is not `Option A,B,M`; Fable r3 on ENG-493).
 fn same_type_text(a: &str, b: &str) -> bool {
+    /// A quoted comma: no AL type text holds this character.
+    const QUOTED_COMMA: char = '\u{1}';
     fn canon(s: &str) -> String {
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == QUOTED_COMMA;
         let mut out = String::with_capacity(s.len());
-        let mut in_quotes = false;
+        let (mut in_quotes, mut space, mut prev_word) = (false, false, false);
         for c in s.chars() {
-            match c {
-                '"' => in_quotes = !in_quotes,
-                c if c.is_whitespace() && !in_quotes => {}
-                c => out.push(c),
+            if c == '"' {
+                in_quotes = !in_quotes;
+                continue;
             }
+            if !in_quotes && c.is_whitespace() {
+                space = true;
+                continue;
+            }
+            let c = if in_quotes && c == ',' {
+                QUOTED_COMMA
+            } else {
+                c
+            };
+            // A quoted name is one word, whatever it holds.
+            let is_word = in_quotes || word(c);
+            if space && is_word && prev_word {
+                out.push(' ');
+            }
+            (space, prev_word) = (false, is_word);
+            out.push(c);
         }
         out.fold_identifier()
     }
@@ -1276,6 +1296,7 @@ pub fn extract_nodes(
 
         let parse_incomplete = file.parse_status != ParseStatus::Clean;
         let (closed_enum, enum_impls) = enum_closure(obj, parse_incomplete);
+        let mut seen_protected = std::collections::HashSet::new();
         objects.push(ObjectNode {
             id: obj_id.clone(),
             name: obj.name.as_str().into(),
@@ -1310,7 +1331,16 @@ pub fn extract_nodes(
                 .protected_globals
                 .iter()
                 .filter_map(|name| {
-                    let mut same = obj.globals.iter().filter(|g| g.name == *name);
+                    // One entry per name as AL reads it: `Status` in one `#if` arm and `STATUS`
+                    // in the other are one variable (Fable r3 on ENG-493).
+                    let key = name.fold_identifier();
+                    if !seen_protected.insert(key.clone()) {
+                        return None;
+                    }
+                    let mut same = obj
+                        .globals
+                        .iter()
+                        .filter(|g| g.name.fold_identifier() == key);
                     let ty = same.next()?.ty.as_deref()?;
                     // Declared again in another `#if` arm with another type: which one a build
                     // sees is unknown, so no type (every reader then refuses; sol r1 on ENG-493).
@@ -1320,7 +1350,7 @@ pub fn extract_nodes(
                     } else {
                         ""
                     };
-                    Some((name.fold_identifier().into(), ty.into()))
+                    Some((key.into(), ty.into()))
                 })
                 .collect(),
             parse_incomplete,
@@ -1551,6 +1581,32 @@ mod tests {
     use super::*;
     use crate::program::node::{AppRef, ObjKey};
     use crate::snapshot::TrustTier;
+
+    /// ENG-493: one type as AL reads it, spelled two ways, is one type; two types are never one.
+    /// Proofs (2026-12-10, `cargo test -p al-sem --lib same_type_text`), each red, then reverted
+    /// and green: a quoted comma read as a separator (the `"A,B"` row); whitespace dropped
+    /// between two words (the `Atemporary` row).
+    #[test]
+    fn same_type_text_reads_types_as_al_does() {
+        for (a, b) in [
+            ("Record Customer", "record \"Customer\""),
+            ("Option A,B,Open", "option a, b, OPEN"),
+            (
+                "Record \"Sales Header\" temporary",
+                "Record \"sales header\"  Temporary",
+            ),
+        ] {
+            assert!(same_type_text(a, b), "{a} = {b}");
+        }
+        for (a, b) in [
+            ("Option \"A,B\",Open", "Option A,B,Open"),
+            ("Record Atemporary", "Record A temporary"),
+            ("Option A,B", "Option AB"),
+            ("Record \"A B\"", "Record AB"),
+        ] {
+            assert!(!same_type_text(a, b), "{a} != {b}");
+        }
+    }
 
     #[test]
     fn routine_node_survives_a_json_round_trip_with_every_field_populated() {
