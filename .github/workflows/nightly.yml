@@ -2,9 +2,10 @@
 # docs/superpowers/notes/2026-12-09-tls279-nightly.md).
 #
 # `pick` (scripts/nightly-pick) takes master's newest commit with a green ci.yml run started
-# by a push to master on that exact commit. `build` is build-binaries.yml, the same jobs a `v*`
-# release runs (test gate, release-ship builds, Windows stamp + signing + checks), on that
-# commit, with `nightly: true`: the version `X.Y.Z+nightly.YYYYMMDD.<sha12>`, signing required
+# by a push to master on that exact commit, at or after the first commit with nightly support
+# (TLS-285's floor). `build` is build-binaries.yml, the same jobs a `v*` release runs (test
+# gate, release-ship builds, Windows stamp + signing + checks), on that commit (its nightly
+# helpers from this workflow's own commit, TLS-285), with `nightly: true`: the version `X.Y.Z+nightly.YYYYMMDD.<sha12>`, signing required
 # and verified, aldump shipped. `publish` (scripts/nightly-publish) uploads and verifies the
 # assets of the one pre-release `nightly`, then moves the tag `nightly` to the commit, last and
 # forward only.

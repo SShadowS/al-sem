@@ -11,6 +11,12 @@
 # event, branch, sha and conclusion are checked again here). Not a pull_request run (it tests
 # a merge ref, not the sha), not a landing/* dispatch, not build-and-deploy.yml. One query per
 # commit, newest first, so the search over the 100 is complete; none green: exit 1.
+# The floor (TLS-285): a green commit counts only if it is FLOOR or descends from it (GET
+# compare/FLOOR...<sha>: status `ahead` or `identical`), FLOOR being the first master commit
+# with nightly support (TLS-279's landing): the build checks the `--version` stamp, which an
+# older tree cannot give. An older green commit is skipped with a message on stderr; a
+# compare lookup that fails, or any other status than ahead/identical/behind/diverged, exits
+# 1 (fail closed). One compare per green candidate.
 # Publish: only a `schedule` run, or a `workflow_dispatch` with --publish true, and only on
 # refs/heads/master; --publish true from any other ref: exit 2. Every other run is a dry run.
 # Skip: a publishing run whose commit the last publish COMPLETED: the `nightly` tag at it
@@ -23,7 +29,7 @@
 # A lookup that fails: exit 1. A 404 means "none" only for the tag and the release; the commit
 # list and the CI run lists must be real answers (a 404 there is a failure, not "no runs").
 # --decide reads DIR/commits.json, DIR/runs/<sha>.json (each commit it looks at; missing:
-# exit 2), DIR/tag-refs.json and DIR/release.json (`null` = a 404) instead of asking GitHub;
+# exit 2), DIR/compare/<sha>.json (each green commit; missing: exit 2), DIR/tag-refs.json and DIR/release.json (`null` = a 404) instead of asking GitHub;
 # the live mode fetches exactly those and decides the same way.
 # Prints key=value lines for $GITHUB_OUTPUT: sha, date (YYYY-MM-DD, committer date), run_url,
 # run_name, version_build (Cargo build metadata: nightly.YYYYMMDD.<sha12>), publish, skip.
@@ -31,6 +37,12 @@
 set -euo pipefail
 
 die() { echo "nightly-pick: $2" >&2; exit "$1"; }
+
+# The first master commit with nightly support (TLS-279 landed: 419fecdb1). Move it up in the
+# SAME change as any nightly-only step that needs newer source in the picked tree. The other
+# scripts the build runs from the picked tree (check-ir-image, ir-cache-report-check,
+# lsp-key-smoke) are tag-release scripts that every tree at or after the floor has.
+floor=419fecdb112bb7590f449620577f6251ae13305a
 
 repo='' dir='' event='' ref='' publish_in=false
 while [ $# -gt 0 ]; do
@@ -71,7 +83,7 @@ need() { [ -r "$1" ] || die 2 "$1 is missing"; }
 if [ -n "$repo" ]; then
     dir=$(mktemp -d)
     trap 'rm -rf "$dir"' EXIT
-    mkdir "$dir/runs"
+    mkdir "$dir/runs" "$dir/compare"
 fi
 get "commits?sha=master&per_page=100" "$dir/commits.json"
 need "$dir/commits.json"
@@ -94,9 +106,19 @@ for c in $(jq -r '.[].sha' "$dir/commits.json"); do
         | {sha: $c, date: ($commits[0][] | select(.sha == $c) | .commit.committer.date),
            run_url: (.html_url | gsub("[[:cntrl:]]"; " ")),
            run_name: (.name | gsub("[[:cntrl:]]"; " "))}' "$dir/runs/$c.json")
-    [ -z "$pick" ] || break
+    [ -n "$pick" ] || continue
+    get "compare/$floor...$c" "$dir/compare/$c.json"
+    need "$dir/compare/$c.json"
+    status=$(jq -r 'if type == "object" then .status // "" else "" end' "$dir/compare/$c.json")
+    case "$status" in
+        ahead|identical) break ;;
+        behind|diverged)
+            echo "nightly-pick: skipping $c: green, but not $floor or a descendant of it (compare: $status), so it has no nightly support" >&2
+            pick='' ;;
+        *) die 1 "compare $floor...$c gave status '${status//[[:cntrl:]]/ }', not ahead/identical/behind/diverged" ;;
+    esac
 done
-[ -n "$pick" ] || die 1 "no commit among master's newest $(jq length "$dir/commits.json") has a green ci.yml run from a push to master"
+[ -n "$pick" ] || die 1 "no commit among master's newest $(jq length "$dir/commits.json") has a green ci.yml run from a push to master and nightly support (at or after $floor)"
 
 sha=$(jq -r .sha <<< "$pick")
 date=$(jq -r '.date[0:10]' <<< "$pick")

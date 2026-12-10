@@ -17,6 +17,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kraken section says to lint a workflow with it. The image change takes effect at the next kraken
   redeploy.
 
+### Fixed (TLS-285: the nightly runs its helpers from its own commit and never picks a commit without nightly support)
+
+- nightly.yml's first dry run (48447699296) picked `4af59fa51`, the newest green master commit
+  at the time but older than TLS-279. build-binaries.yml ran `scripts/nightly-set-version` from
+  that picked tree, which did not have it, and both builds exited 127. The helpers now come from
+  the workflow's own commit: a nightly-only step checks out `scripts/nightly-*` at
+  `${{ github.workflow_sha }}` (in a called workflow, the caller's workflow commit, which a `./`
+  call also runs build-binaries.yml from) into `nightly-tools/`, and the version step runs
+  `nightly-tools/scripts/nightly-set-version` on the picked tree's `Cargo.toml`, named
+  explicitly. The build stays on the picked tree. A tag release runs neither step.
+- `scripts/nightly-pick` has a floor: a green commit counts only if it is `419fecdb1` (TLS-279's
+  landing) or descends from it (`compare/419fecdb1...<sha>` answers `ahead` or `identical`). An
+  older green commit is skipped with a message; a failed lookup or an unknown answer exits 1.
+- Tests (`tests/tooling`): the floor (an older green commit is not picked, a lookup failure
+  stops the pick), the helper run against an older tree from another folder, and a check over
+  nightly.yml and build-binaries.yml that every `scripts/nightly-*` call in a job on the picked
+  tree goes through the workflow-commit checkout.
+
 ### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)
 
 - `scripts/claude-hooks/cdo-slot-guard` read a command's values from its first word, but a
