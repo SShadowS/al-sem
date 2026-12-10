@@ -99,10 +99,33 @@ codeunit 54808 "E480 AssertWrap"
     end;
 }
 
+codeunit 54809 "E480 ExprMarker"
+{
+    trigger OnRun()
+    var
+        R: Record "E480 Row";
+    begin
+        R.Consistent(R.Id = 0);
+    end;
+}
+
 codeunit 54803 "E480 Ops"
 {
     var
         G: Record "E480 Row";
+
+    procedure RowExprI()
+    begin
+        if Codeunit.Run(Codeunit::"E480 ExprMarker") then;
+    end;
+
+    procedure RowExprPending()
+    var
+        R: Record "E480 Row";
+    begin
+        R.Consistent(R.Id = 0);
+        if Codeunit.Run(Codeunit::"E480 Worker") then;
+    end;
 
     procedure RowGuardCallee()
     begin
@@ -334,6 +357,14 @@ codeunit 54803 "E480 Ops"
         if Codeunit.Run(Codeunit::"E480 Worker") then;
     end;
 
+    procedure ViaDepExpr()
+    var
+        D: Codeunit "E480 Dep";
+    begin
+        D.MarkExpr();
+        if Codeunit.Run(Codeunit::"E480 Worker") then;
+    end;
+
     procedure ViaDepCleared()
     var
         D: Codeunit "E480 Dep";
@@ -369,6 +400,13 @@ codeunit 70480 "E480 Dep"
         R.Consistent(false);
         R.Consistent(true);
     end;
+
+    procedure MarkExpr()
+    var
+        R: Record "E480 DepRow";
+    begin
+        R.Consistent(R.Id = 0);
+    end;
 }
 "#;
 
@@ -386,7 +424,7 @@ fn workspace() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(t.path().join("src/a.al"), WS).unwrap();
     let symbols = format!(
-        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70480,"Name":"E480 Dep","Methods":[{{"Name":"Mark","Parameters":[]}},{{"Name":"MarkClear","Parameters":[]}}]}}],"Tables":[{{"Id":70481,"Name":"E480 DepRow","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E480 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"15.0","Codeunits":[{{"Id":70480,"Name":"E480 Dep","Methods":[{{"Name":"Mark","Parameters":[]}},{{"Name":"MarkClear","Parameters":[]}},{{"Name":"MarkExpr","Parameters":[]}}]}}],"Tables":[{{"Id":70481,"Name":"E480 DepRow","Fields":[{{"Id":1,"Name":"Id","TypeDefinition":{{"Name":"Integer"}}}}]}}],"AppId":"{guid}","Name":"E480 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &t.path().join(".alpackages/t_E480 Dep_1.0.0.0.app"),
@@ -607,75 +645,87 @@ fn d50_counts_each_span_once() {
     );
 }
 
-/// Row I: a checked run of a codeunit that ends with a table marked raises at the run, a
-/// finding of its own id form; row J (the codeunit clears its mark) is silent. Neither has a
-/// `pending-write` finding (nothing is pending before the run).
-/// Row Exit: a target that may `exit` before its `Consistent(true)` may end marked, so its
-/// checked run is reported too (orchestrator 2026-12-09: an early exit keeps the mark open).
-/// Proofs: `target_inconsistent_finding` returns `None` (rule 6) -> RowI has no finding;
-/// `mark_open_at` ignores `may_exit` at a routine's end -> RowExit has no finding.
+/// Row I (a checked run of a codeunit that may END with a table marked raises at the run,
+/// measured on BC 28.4) is NOT reported: it reads as on master (orchestrator 2026-12-10). The
+/// mark's reach does not follow an argument's value into the callee's branch (ENG-564: Sequence
+/// No. Mgt.'s `SetPreviewMode(PreviewMode)`), which gave false findings on CDO and DO; row I comes
+/// back on top of that fix (ENG-562). So neither
+/// d50 nor the trap search says anything of these runs, whose targets end marked (RowI, RowExit,
+/// RowMarkErr), clear (RowJ) or only checked-run the marker (RowWrap, RowAssertWrap): master
+/// reads a workspace `Consistent(false)` as nothing. RowMarkErr's inner error stays caught, as
+/// RowErrOnly's (the control).
 #[test]
-fn a_checked_run_of_a_target_that_ends_marked_raises() {
+fn a_target_that_ends_marked_reads_as_on_master() {
     let t = workspace();
     let fs = d50(&t);
+    for r in [
+        "RowI",
+        "RowJ",
+        "RowExit",
+        "RowWrap",
+        "RowAssertWrap",
+        "RowMarkErr",
+    ] {
+        assert!(fs.iter().all(|(_, f, _)| f != r), "{r}: {fs:?}");
+        assert!(no_run_raises(&t, r), "{r}: the trap search");
+    }
     assert!(
         fs.iter()
-            .any(|(id, r, _)| r == "RowExit" && id.starts_with("d50/target-inconsistent/")),
-        "RowExit: {fs:?}"
-    );
-    let ids: Vec<&str> = fs
-        .iter()
-        .filter(|(_, r, _)| r == "RowI")
-        .map(|(id, _, _)| id.as_str())
-        .collect();
-    assert_eq!(ids.len(), 1, "{fs:?}");
-    assert!(ids[0].starts_with("d50/target-inconsistent/"), "{ids:?}");
-    let (_, _, cause) = fs.iter().find(|(_, r, _)| r == "RowI").unwrap();
-    assert!(
-        cause.contains("E480 Marker") || cause.contains("OnRun"),
-        "{cause}"
-    );
-    assert!(fs.iter().all(|(_, r, _)| r != "RowJ"), "RowJ: {fs:?}");
-    assert!(run_may_raise(&t, "RowI"), "RowI: the trap search");
-    assert!(no_run_raises(&t, "RowJ"), "RowJ: the trap search");
-    // Row Wrap (Fable r1 P2-1): a checked run of a codeunit that only checked-runs the marker.
-    // The inner run ends the marker's transaction, so the wrapper does not end marked.
-    // Proof: the reach pass follows checked-run edges again -> RowWrap is reported.
-    assert!(fs.iter().all(|(_, r, _)| r != "RowWrap"), "RowWrap: {fs:?}");
-    assert!(no_run_raises(&t, "RowWrap"), "RowWrap: the trap search");
-    // RowAssertWrap (sol r1 P2): the same, the inner run under `asserterror`, which the trap
-    // kind reports first. Proof 15: LiteralReach's mark closure cut by the trap kind again ->
-    // RowAssertWrap's run raises in the trap search (the cone says it does not).
-    assert!(
-        fs.iter().all(|(_, r, _)| r != "RowAssertWrap"),
-        "RowAssertWrap: {fs:?}"
-    );
-    assert!(
-        no_run_raises(&t, "RowAssertWrap"),
-        "RowAssertWrap: the trap search"
-    );
-}
-
-/// sol r1 P1-3b: a target that may end marked raises at the end of its checked run (row I), but
-/// the run still catches what the target raises before (an ordinary caught error), as for a
-/// target with no mark (RowErrOnly, the control). Only the run's own error escapes RowMarkErr.
-/// Proof 16: rule 6's runs put in `soft` again -> RowMarkErr has a second evidence row.
-#[test]
-fn a_target_that_ends_marked_still_traps_its_own_errors() {
-    let t = workspace();
-    let fs = d50(&t);
-    assert!(
-        fs.iter()
-            .any(|(id, r, _)| r == "RowMarkErr" && id.starts_with("d50/target-inconsistent/")),
-        "RowMarkErr: {fs:?}"
+            .all(|(id, _, _)| !id.starts_with("d50/target-inconsistent/")),
+        "{fs:?}"
     );
     assert!(prove_evidence(&t, "RowErrOnly").is_empty());
-    let ev = prove_evidence(&t, "RowMarkErr");
-    assert!(run_may_raise(&t, "RowMarkErr"), "{ev:?}");
-    assert!(
-        ev.iter()
-            .all(|e| e["trap"]["kind"] == "checked-run-pending-write"),
-        "an inner error escapes: {ev:?}"
+    assert!(prove_evidence(&t, "RowMarkErr").is_empty());
+}
+
+/// d50's findings of `E480 Ops::<routine>`, whole.
+fn d50_of(v: &serde_json::Value, routine: &str) -> Vec<serde_json::Value> {
+    v["payload"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{v}"))
+        .iter()
+        .filter(|f| f["primaryLocation"]["routineName"] == routine)
+        .cloned()
+        .collect()
+}
+
+/// master (`ca89a8c1b`)'s d50 findings of ViaDepExpr and RowExprPending (in that order) on this
+/// workspace, from its `alsem analyze --detector d50-checked-run-implicit-commit --deterministic
+/// --scope all --format json` (whole findings, so a line moved in `WS` above needs a new capture).
+const MASTER_EXPR: &str = r#"[{"affectedObjects":["48000000-0000-4000-8000-0000000000aa/Codeunit/54803"],"affectedTables":[],"confidence":{"level":"possible"},"detector":"d50-checked-run-implicit-commit","fingerprint":"d0d7b6a491a9100d","fixHint":{"description":"Commit() before the checked run when the writes before it may be committed, or move the writes after the run.","safety":"low"},"id":"d50/pending-write/f0151e72e9e4bee1/d6f03c5fc06c90289e35bc0a16326aa22d9197b5bf6c4734003708922c1e6bd4/cs1","looseFingerprint":"31934142bacb95df","pathCount":1,"primaryLocation":{"column":12,"file":"ws:src/a.al","line":353,"objectId":"48000000-0000-4000-8000-0000000000aa/Codeunit/54803","objectName":"E480 Ops","routineId":"f0151e72e9e4bee1/d6f03c5fc06c90289e35bc0a16326aa22d9197b5bf6c4734003708922c1e6bd4","routineName":"ViaDepExpr"},"rootCause":"A Codeunit.Run whose Boolean result is used in ViaDepExpr runs while a database write may be pending (unknown code behind D.MarkExpr). A checked run needs a clean transaction: with a write pending, BC raises \"An error occurred and the transaction is stopped.\" at the run itself, the checked form does not catch it (the run does not return false), and nothing of the caller's is committed (measured on BC 28). Routine-level approximation: the writes may be pending on some callers' routes only.","severity":"medium","title":"Checked Codeunit.Run with a write pending raises an error"}]"#;
+
+/// ENG-480 (orchestrator 2026-12-10): only a LITERAL `Consistent(false)` is a mark. A
+/// `Consistent(<expr>)` may well clear (Gen. Jnl.-Post Line's `Consistent(IsTransactionConsistent)`
+/// is true whenever posting balances), so it reads exactly as on master: "unknown code" in
+/// dependency code (ENG-464), nothing in workspace code, never a mark. The runs after one give
+/// master's d50 output exactly (ViaDepExpr: master's unknown-code finding; RowExprPending: none),
+/// and so does a run of a target that ends after one (RowExprI: none). A labelled "may end
+/// marked" class is ENG-561.
+/// Proofs: 22: a non-literal argument read as a mark -> RowExprPending gets a mark finding, unlike
+/// master; 23: master's `"consistent"` arm dropped from
+/// `record_call_may_open_unmodelled_write_txn` -> ViaDepExpr differs from master.
+#[test]
+fn a_non_literal_consistent_reads_as_on_master() {
+    let t = workspace();
+    let v = run_json(
+        t.path(),
+        &[
+            "analyze",
+            "--detector",
+            D50,
+            "--deterministic",
+            "--scope",
+            "all",
+        ],
+    );
+    assert!(d50_of(&v, "RowExprI").is_empty(), "RowExprI: {v}");
+    let master: serde_json::Value = serde_json::from_str(MASTER_EXPR).unwrap();
+    let mut head = d50_of(&v, "ViaDepExpr");
+    head.extend(d50_of(&v, "RowExprPending"));
+    assert_eq!(
+        serde_json::Value::Array(head),
+        master,
+        "ViaDepExpr, RowExprPending against master"
     );
 }
 

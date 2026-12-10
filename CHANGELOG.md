@@ -153,7 +153,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed (ENG-480: a table marked inconsistent by `Consistent(false)` makes a checked `Codeunit.Run` fail)
 
 - **A checked `Codeunit.Run` after `Rec.Consistent(false)` was ruled clean** in workspace code. Measured on
-  BC 28.4 (handler-free probe, 14 tests): `Consistent(x)` with `x` not the literal `true` marks the record's
+  BC 28.4 (handler-free probe, 14 tests): `Consistent(false)` marks the record's
   table inconsistent in the transaction (a temporary record too); it writes nothing and
   `IsInWriteTransaction()` stays false. While a table is marked, a checked run raises "The transaction cannot
   be completed because it will cause inconsistencies in the <T> table." at the run, and the checked form does
@@ -161,8 +161,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table does not, and nothing can once the variable is gone). An unchecked run is not refused. d50 and the
   trap search (`prove … throws-error`) said nothing.
 - A `Consistent` call the resolver binds to the platform's `Record.Consistent` is now a mark or a clear
-  (`record_ops::record_consistent_site`). Only the bare literal `true` is a clear: `Consistent((true))` or a
-  variable holding `true` counts as a mark (the literal rule of ENG-464). `this.G` and `G` are one variable
+  (`record_ops::record_consistent_site`): the bare literal `false` marks, the bare literal `true` clears (the
+  literal rule of ENG-464). Any other argument (`Consistent((true))`, a variable, an expression) may hold either
+  value and reads exactly as on master: a possible write transaction, which is "unknown code" in dependency
+  code and nothing in workspace code; never a mark nor a clear. A labelled "may end marked" class for it is
+  ENG-561. `this.G` and `G` are one variable
   where no record variable of the routine shadows the global `G`; otherwise `this.G` is kept apart, so neither a
   shadowing local `G` nor a local named `"this.G"` clears the global's mark. Array elements are keyed by their
   text, as record operations are (ENG-555). A record passed to a `var` parameter is the same variable for
@@ -188,15 +191,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   see a `LockTable`. The cone's flag field widens from `u8` to `u16` (bits 0-7 were full); a row stays 36
   bytes. The flag is set after the fold over the cone's own edges, as no capability fact stands for a mark
   (no new fact kind: L4 summaries, explain and digest do not move).
-- **New d50 finding form, `d50/target-inconsistent/<run site>`**: a checked run whose target may END with a
-  table marked raises at the run, whatever was pending before it (the probe's row I). No existing d50 id
-  changes; the trap search rules that run's error the same way. Such a run still catches what its target raises
-  before its end, as any checked run does: only the run's own error escapes. A span this rule reports is no
-  longer counted as a clean skip in d50's stats.
+- **Not reported yet: a checked run whose target may END with a table marked** (the probe's row I; BC raises
+  at the run). It reads as on master. A rule for it gave 6 false findings on real code (CDO 2, DO 4). An
+  engine trace put every one at Base App Sequence No. Mgt.'s `StartPreviewMode` (`Consistent(false)`), reached
+  through Purch.-Post's `SequenceNoMgt.SetPreviewMode(PreviewMode)`, which marks only when `PreviewMode` is
+  true; normal posting passes false and clears, and a preview always ends in an error. The mark's reach does
+  not follow an argument's value into the callee's branch (ENG-564), nor see that a preview always raises
+  (ENG-560); ENG-562 brings row I back on top of them. The same over-reach reaches the caller-side mark above;
+  there it adds no finding master lacks (CDO and DO: d50's findings equal master's), as such a route also
+  writes.
 - A d50 finding with only a mark pending quotes the consistency error and suggests clearing the mark
   (`Consistent(true)` on the same variable), not a `Commit()`, which raises too (row E). Its id and
   fingerprint are unchanged.
-- Dependency code: `Consistent(<not true>)` was "unknown code" there (ENG-464's rule); it is now a mark like
+- Dependency code: `Consistent(false)` was "unknown code" there (ENG-464's rule); it is now a mark like
   any other, so `cli_eng24`'s `ViaDepNotConsistent` names the mark instead of "unknown code behind
   D.NotConsistent", and a dependency routine that clears its own mark leaves nothing pending.
 - **Not reported yet: a `Commit()` while a table is marked.** BC raises the same consistency error at the
@@ -205,11 +212,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to be measured.
 - The callers' context report (`pending_before`, shown by digest and explain) can name the new condition for
   a routine that holds a mark; no fingerprint reads it.
-- Tests: new `cli_eng480_consistent` (the probe's rows A, B, C, G, H, I, J, K, M, N, a loop, a clear in a
-  branch, a target that may exit before its clear, and a dependency row; from the reviews a wrapper run, the
-  `this.` shapes, a commit before the run, a callee's mark behind a guarded commit, a clear in a plain block, a
-  target that marks then errors, an `asserterror` wrapper, the mark-only wording and d50's stats), and
-  `a_consistency_mark_reaches_and_leaves_reused_rows` (resident cone store: the bit on rows the fold reuses).
+- Tests: new `cli_eng480_consistent` (the probe's rows A, B, C, G, H, K, M, N, a loop, a clear in a branch, and a
+  dependency row; from the reviews the `this.` shapes, a commit before the run, a callee's mark behind a guarded
+  commit, a clear in a plain block, the mark-only wording and d50's stats; rows I and J, a target that may exit
+  before its clear, a wrapper run, an `asserterror` wrapper and a target that marks then errors read as on
+  master; a non-literal argument in workspace and dependency code equals master's output, captured from master),
+  and `a_consistency_mark_reaches_and_leaves_reused_rows` (resident cone store: the bit on rows the fold reuses).
 
 ### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)
 

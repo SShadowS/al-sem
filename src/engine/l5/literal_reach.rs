@@ -1929,10 +1929,6 @@ pub(crate) struct RunPoints<'a> {
     soft: HashSet<(&'a str, Option<&'a str>)>,
     /// Those clean only because a `Commit()` before them ends the write.
     by_commit: HashSet<(&'a str, Option<&'a str>)>,
-    /// ENG-480: those whose target may return with a table marked inconsistent (probe row I).
-    /// The run raises its own error at the end, but still catches what the target raises before
-    /// (sol r1 P1-3b), so they are not `soft`.
-    ends_marked: HashSet<(&'a str, Option<&'a str>)>,
     /// ENG-480 (sol r2): those at which a table may be marked inconsistent on some route from
     /// the root. BC refuses the run before its target starts: the run's own error escapes, and
     /// the target's errors never run, so they are not `soft` (which stays master's, writes only).
@@ -4235,21 +4231,6 @@ impl<'a> LiteralReach<'a> {
         v
     }
 
-    /// ENG-480 (probe row I): whether the checked run at site `s` of `f` runs a target that may
-    /// return with a table marked inconsistent ([`PendingWrites::may_mark`]): BC then raises
-    /// the consistency error at the run, whatever was pending before it.
-    fn run_target_may_mark(&self, f: &'a str, s: Option<&'a str>, w: &PendingWrites<'a>) -> bool {
-        s.is_some()
-            && self
-                .out
-                .get(f)
-                .into_iter()
-                .flatten()
-                .any(|&(to, site, _, _)| {
-                    site.and_then(EdgeSite::guarded) == s && w.may_mark.contains(to)
-                })
-    }
-
     /// The guarded site of out-edge `j` of `f` (`None` for an event edge).
     fn edge_site(&self, f: &str, j: u32) -> Option<&'a str> {
         self.out[f][j as usize].1.and_then(EdgeSite::guarded)
@@ -4370,10 +4351,7 @@ impl<'a> LiteralReach<'a> {
         else {
             return RunPending::Unknown;
         };
-        if points.soft.contains(&(f, s))
-            || points.ends_marked.contains(&(f, s))
-            || points.marked_at.contains(&(f, s))
-        {
+        if points.soft.contains(&(f, s)) || points.marked_at.contains(&(f, s)) {
             RunPending::MayBePending
         } else {
             RunPending::Clean {
@@ -4429,7 +4407,6 @@ impl<'a> LiteralReach<'a> {
             all: checked.iter().copied().collect(),
             soft: HashSet::new(),
             by_commit: HashSet::new(),
-            ends_marked: HashSet::new(),
             marked_at: HashSet::new(),
         };
         if checked.is_empty() {
@@ -4513,11 +4490,6 @@ impl<'a> LiteralReach<'a> {
             points.marked_at = soft_under(Commits::End, true).0;
         }
         points.soft = soft;
-        points.ends_marked = checked
-            .iter()
-            .copied()
-            .filter(|&(f, s)| self.run_target_may_mark(f, s, w))
-            .collect();
         Some(points)
     }
 

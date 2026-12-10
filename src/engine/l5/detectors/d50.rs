@@ -26,12 +26,12 @@
 //! (`LiteralReach::run_error_verdict`).
 //!
 //! **ENG-480.** A table marked inconsistent by `Consistent(false)` and not cleared is pending
-//! too (`pending_writes::PENDING_INCONSISTENT`, in `pending_other`), and a checked run whose
-//! target may END with a table marked gets a finding of its own,
-//! `d50/target-inconsistent/<run site>` ([`target_inconsistent_finding`]). A `Commit()` while a
-//! table is marked raises the same error; that is not reported yet (ENG-524).
+//! too (`pending_writes::PENDING_INCONSISTENT`, in `pending_other`). A checked run whose target
+//! may END with a table marked raises too (probe row I); not reported yet (ENG-562: the mark's
+//! reach is argument-insensitive, ENG-564). A `Commit()` while a table is marked raises the
+//! same error; that is not reported yet (ENG-524).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
@@ -76,144 +76,6 @@ fn run_anchor(
         )
 }
 
-/// The callees of each checked-run seed site of the spans (over the reverse call graph).
-fn run_targets<'c>(ctx: &'c DetectorContext) -> HashMap<&'c str, Vec<&'c str>> {
-    let sites: HashSet<&str> = ctx
-        .transaction_spans
-        .iter()
-        .filter(|s| s.seed_kind == SeedKind::CheckedRunImplicit)
-        .filter_map(|s| s.seed_callsite_id.as_deref())
-        .collect();
-    let mut out: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (to, edges) in &ctx.reverse_call_graph {
-        for e in edges {
-            if let Some(cs) = e.callsite_id.as_deref().filter(|c| sites.contains(c)) {
-                out.entry(cs).or_default().push(to.as_str());
-            }
-        }
-    }
-    out
-}
-
-/// ENG-480 (probe row I): the routines a checked run at `site` runs whose cone may return
-/// with a table marked inconsistent (`cone_derived::MAY_PENDING_INCONSISTENT`), sorted.
-fn inconsistent_targets<'c>(
-    ctx: &'c DetectorContext,
-    targets: &HashMap<&'c str, Vec<&'c str>>,
-    site: &str,
-) -> Vec<&'c str> {
-    let mut out: Vec<&str> = targets
-        .get(site)
-        .into_iter()
-        .flatten()
-        .copied()
-        .filter(|to| {
-            let id = ctx
-                .summaries
-                .get(*to)
-                .map_or(*to, |s| s.routine_id.as_str());
-            ctx.cone_derived.flags_of(id)
-                & crate::engine::l4::cone_derived::MAY_PENDING_INCONSISTENT
-                != 0
-        })
-        .collect();
-    out.sort_unstable();
-    out.dedup();
-    out
-}
-
-/// ENG-480 rule 6: a checked run whose target may END with a table marked inconsistent raises
-/// "The transaction cannot be completed because it will cause inconsistencies in the <T>
-/// table." at the run (measured on BC 28.4, probe row I), whatever is pending before it. Its
-/// own id form (`d50/target-inconsistent/<run site>`), so no `pending-write` id moves.
-fn target_inconsistent_finding<'c>(
-    ctx: &'c DetectorContext,
-    run_targets: &HashMap<&'c str, Vec<&'c str>>,
-    span: &TransactionSpan,
-    seed_routine: &ModelRoutine,
-) -> Option<Finding> {
-    let targets = inconsistent_targets(ctx, run_targets, span.seed_callsite_id.as_deref()?);
-    let target = ctx.routine_by_id.get(*targets.first()?).copied();
-    let callsite_anchor = run_anchor(ctx, span, seed_routine);
-    let target_name = target.map_or(targets[0], |t| t.name.as_str());
-    let mut evidence_path = Vec::new();
-    if let Some(t) = target {
-        evidence_path.push(EvidenceStep {
-            routine_id: t.id.clone(),
-            operation_id: None,
-            callsite_id: None,
-            loop_id: None,
-            source_anchor: routine_anchor(t),
-            note: format!(
-                "{} may return with a table marked inconsistent by Consistent(false)",
-                t.name
-            ),
-        });
-    }
-    evidence_path.push(EvidenceStep {
-        routine_id: seed_routine.id.clone(),
-        operation_id: None,
-        callsite_id: span.seed_callsite_id.clone(),
-        loop_id: None,
-        source_anchor: callsite_anchor.clone(),
-        note: format!(
-            "checked Codeunit.Run in {} of {target_name}: BC raises an error at the run",
-            seed_routine.name
-        ),
-    });
-    let root_cause = format!(
-        "A Codeunit.Run whose Boolean result is used in {} runs {target_name}, which may end with \
-         a table marked inconsistent by Consistent(false) (no Consistent(true) on the same record \
-         variable clears it). BC then raises \"The transaction cannot be completed because it \
-         will cause inconsistencies in the <table> table.\" at the run itself; the checked form \
-         does not catch it (the run does not return false; measured on BC 28).",
-        seed_routine.name
-    );
-    let mut affected_objects = vec![seed_routine.object_id.clone()];
-    affected_objects.extend(target.map(|t| t.object_id.clone()));
-    affected_objects.sort();
-    affected_objects.dedup();
-    let id = format!("d50/target-inconsistent/{}", span.commit_operation_id);
-    let mut finding = Finding {
-        id: id.clone(),
-        root_cause_key: id,
-        detector: DETECTOR.to_string(),
-        title: "Checked Codeunit.Run of a codeunit that may end with a table marked inconsistent \
-                raises an error"
-            .into(),
-        root_cause,
-        severity: "medium".into(),
-        confidence: to_confidence(&[], "possible"),
-        primary_location: callsite_anchor,
-        evidence_path,
-        additional_paths: None,
-        affected_objects: id_list(affected_objects),
-        affected_tables: Vec::new(),
-        fix_options: vec![FixOption {
-            description: "Call Consistent(true) on the same record variable before the codeunit \
-                          ends."
-                .into(),
-            safety: "low".into(),
-        }],
-        provenance: vec![Evidence {
-            source: "tree-sitter",
-            note: None,
-        }],
-        actionable_anchor: None,
-        fingerprint: None,
-        event_kind: None,
-        cross_extension_subscribers: None,
-        cohort_contexts: None,
-        loose_subject: Some(crate::engine::l5::finding::LooseSubject {
-            object_id: None,
-            key: "d50/target-inconsistent".to_string(),
-            own_table: false,
-        }),
-    };
-    finding.fingerprint = Some(ctx.fingerprint_index.fingerprint_of(&finding));
-    Some(finding)
-}
-
 pub fn detect_d50(
     _resolved: &Model,
     ctx: &DetectorContext,
@@ -222,7 +84,6 @@ pub fn detect_d50(
     let mut findings: Vec<Finding> = Vec::new();
     let mut candidates_considered = 0usize;
     let mut skipped_clean = 0u64;
-    let run_targets = run_targets(ctx);
 
     for span in &ctx.transaction_spans {
         if span.seed_kind != SeedKind::CheckedRunImplicit {
@@ -232,18 +93,10 @@ pub fn detect_d50(
             continue;
         };
         candidates_considered += 1;
-        // ENG-480 rule 6: a checked run whose target may end with a table marked
-        // inconsistent, whatever is pending before it (counted here, so a span it reports
-        // is not a clean skip: id-shape audit).
-        let target = target_inconsistent_finding(ctx, &run_targets, span, seed_routine);
-        let target_reported = target.is_some();
-        findings.extend(target);
         // ENG-24: a write with no physical table to name (a LockTable, a write
         // whose table does not resolve) is pending too.
         if span.pending_physical_tables.is_empty() && span.pending_other.is_empty() {
-            if !target_reported {
-                skipped_clean += 1;
-            }
+            skipped_clean += 1;
             continue;
         }
 

@@ -1661,7 +1661,7 @@ fn is_guarded_commit(n: &PCFNNode, commits: &BTreeSet<&str>) -> bool {
     matches!(then, [stmt] if stmt.operation_id.as_deref().is_some_and(|id| commits.contains(id)))
 }
 
-/// ENG-480: whether `r` makes a `Consistent(<not true>)` call (a mark site,
+/// ENG-480: whether `r` makes a literal `Consistent(false)` call (a mark site,
 /// [`crate::record_ops::record_consistent_site`]).
 pub(crate) fn has_mark_site(r: &ModelRoutine) -> bool {
     r.call_sites
