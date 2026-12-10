@@ -41,10 +41,10 @@
 #       moment before starts a moment later). A build still seen at
 #       CDO_SLOT_TIMED_WAIT_S (1800) s, or the hold gone by then: exit 6, no
 #       timing (and the hold released, when this acquire took it); never a
-#       silent start beside a build. A build that is an ancestor of a waiter
-#       parked in this slot (`enter --wait`, `acquire --wait`) refuses the
-#       timing at once, exit 6, naming both PIDs: the two would wait on each
-#       other (TLS-289).
+#       silent start beside a build. An ancestor build of a waiter blocked on
+#       this slot (`enter --wait`, `acquire --wait`; its same ticket seen on two
+#       polls in a row) refuses the timing there, exit 6, naming both PIDs: the
+#       two would wait on each other (TLS-289).
 #       One timing per slot at a time (TLS-135,
 #       replacing TLS-89's shared timings): every timed start is checked and
 #       published under one gate (`timing-gate.lock`), and is refused at once
@@ -1126,10 +1126,12 @@ script_builds() {
 # (TLS-108, review Fable and sol); and (TLS-135) every live recorded build
 # entry (`entries/`, "PID entry") that is not quiet (`quiet/`: it waits for a
 # step that counts by itself); "PID name" lines.
-# ⟨TLS-289⟩ A counted build that is an ancestor of a parked or queued waiter
-# cannot end before that waiter is let in, and the waiter waits for this very
-# timing: "PID name <waiter PID>" (a third field), a cycle the drain refuses at
-# once. It still counts (a `cargo nextest` with one test parked runs others).
+# ⟨TLS-289⟩ A counted build that is an ancestor of a parked or queued waiter:
+# "PID name <waiter PID> <its start time> <its ticket>" (three more fields).
+# The drain refuses it as a cycle once the same ticket of the same waiter is
+# seen on two polls in a row: an ancestor build of a waiter blocked on this
+# slot (a ticket seen once may be a waiter about to get in or leave). It still
+# counts as a build (a `cargo nextest` with one test parked runs others).
 foreign_builds() {
     local root=$1 line=" " parked=" " q s p name t w
     local -A waiter_of=()
@@ -1152,7 +1154,7 @@ foreign_builds() {
             [[ "$t" != "$parked_dir"/* ]] || rm -f "$t"
             continue
         fi
-        w=$q
+        w="$q $s ${t##*/}"
         while [[ "$q" =~ ^[1-9][0-9]*$ && "$q" != 1 ]]; do
             parked+="$q "
             waiter_of[$q]=$w
@@ -1794,7 +1796,7 @@ timed_start_now() {
     # chance to start (review r2, sol). So the wait and the grace run on AWAKE
     # time (scripts/awake-clock, shared since TLS-105). Each new sleep is said
     # once. With the clocks unreadable, the wall clock (as before).
-    local now last=-60 b list left_us nap_us quiet=""
+    local now last=-60 b list left_us nap_us quiet="" cyc seen prev_cyc=""
     awake_start
     local wait_us=$((timed_wait * 1000000)) grace_us=$((timed_grace * 1000000))
     while :; do
@@ -1807,9 +1809,15 @@ timed_start_now() {
         now=$awake_us
         if [[ -n "$b" ]]; then
             quiet=""
-            # ⟨TLS-289⟩ A build whose descendant waits for this timing: the two
-            # would wait on each other until CDO_SLOT_TIMED_WAIT_S.
-            list=$(awk 'NF >= 3 { printf "%sPID %s (%s), whose descendant PID %s waits in this slot (enter --wait or acquire --wait)", (n++ ? ", " : ""), $1, $2, $3 }' <<<"$b")
+            # ⟨TLS-289⟩ An ancestor build of a waiter blocked on this slot (the
+            # same ticket of the same waiter on this poll and the last): the two
+            # would wait on each other until CDO_SLOT_TIMED_WAIT_S. One sighting
+            # is no wait: the waiter may be about to get in or leave (review r1).
+            cyc=$(awk 'NF >= 5' <<<"$b")
+            seen=""
+            [[ -z "$cyc" || -z "$prev_cyc" ]] || seen=$(grep -Fx -f <(printf '%s\n' "$prev_cyc") <<<"$cyc" || true)
+            prev_cyc=$cyc
+            list=$(awk 'NF >= 5 { printf "%sPID %s (%s), whose descendant PID %s waits in this slot (enter --wait or acquire --wait)", (n++ ? ", " : ""), $1, $2, $3 }' <<<"$seen")
             [[ -z "$list" ]] || { refuse "build processes and this timing wait on each other: $list"; return; }
             list=$(awk '{ printf "%sPID %s (%s)", (NR > 1 ? ", " : ""), $1, $2 }' <<<"$b")
             left_us=$((wait_us - now))
@@ -1822,6 +1830,7 @@ timed_start_now() {
             fi
             nap_us=$((left_us < poll * 1000000 ? left_us : poll * 1000000))
         else
+            prev_cyc=""
             # None seen: start (or go on) counting the grace (a command the
             # guard allowed just before the timing lock was taken may start now).
             if [[ -z "$quiet" ]]; then

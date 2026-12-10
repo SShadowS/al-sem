@@ -80,13 +80,51 @@ const SCRIPT_STARTS: [&str; 9] = [
     "host-suspended",
 ];
 
-/// A command is isolated when it goes through `clean_env` (`scrubbed(` calls
-/// it) or gets a log and a slot folder of its own (TLS-289: the log alone left
-/// the host's slot in reach).
+/// A command is isolated when it goes through a call of `clean_env` (`scrubbed(`
+/// calls it) or gets a log and a slot folder of its own (TLS-289: the log alone
+/// left the host's slot in reach). A call, not the word: naming
+/// `clean_env::NO_HOST_SLEEP_LOG` isolates nothing (review r1, Fable).
 fn isolates(t: &str) -> bool {
-    t.contains("clean_env")
-        || t.contains("scrubbed(")
+    ["clean_env(", "clean_env::command(", "scrubbed("]
+        .iter()
+        .any(|c| t.contains(c))
         || (t.contains(SET_LOG) && t.contains(SET_SLOT))
+}
+
+/// The programs a quoted absolute path may name and still start a script (a
+/// shell or interpreter: `"/bin/bash"`, `"/usr/bin/env"`; review r1, sol).
+const INTERPRETERS: [&str; 4] = ["bash", "sh", "python3", "env"];
+
+/// Whether `arg` (a `Command::new(` argument) is a quoted path to an
+/// [`INTERPRETERS`] program.
+fn quoted_interpreter(arg: &str) -> bool {
+    arg.strip_prefix('"')
+        .and_then(|r| r.split('"').next())
+        .is_some_and(|p| {
+            INTERPRETERS
+                .iter()
+                .any(|i| p.rsplit('/').next() == Some(*i))
+        })
+}
+
+/// The names of `code`'s `const`s and `static`s whose value names a script
+/// ([`SCRIPT_STARTS`]): a spawn naming one starts a script (`SLOT`; review r1, sol).
+fn script_consts(code: &str) -> Vec<String> {
+    code.split([';', '{', '}'])
+        .filter_map(|t| {
+            let r = t.trim_start();
+            let r = r.strip_prefix("pub(crate) ").unwrap_or(r);
+            let r = r.strip_prefix("pub ").unwrap_or(r);
+            let r = r
+                .strip_prefix("const ")
+                .or_else(|| r.strip_prefix("static "))?;
+            let v: String = r
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            (!v.is_empty() && SCRIPT_STARTS.iter().any(|s| t.contains(s))).then_some(v)
+        })
+        .collect()
 }
 
 /// Naming one of these, a `fn` starts the test binary or an engine binary, not
@@ -144,7 +182,9 @@ fn code_only(src: &str) -> String {
 /// as "fn <name>: <what>". Each raw `Command::new` is judged on its own:
 /// - it starts a script when its statement names a [`SCRIPT_STARTS`] entry, or
 ///   passes a variable the `fn` bound to one (a wrapper such as `timeout` given
-///   `&script`), or its program is an identifier (a variable, constant or call)
+///   `&script`), or a file constant that names one ([`script_consts`]), or its
+///   program is a quoted interpreter path ([`quoted_interpreter`]), or its
+///   program is an identifier (a variable, constant or call)
 ///   that is not a binary by the command itself (its argument names one of
 ///   [`BINARIES`], or the `fn` bound that variable to such an expression), in a
 ///   file that is not an engine-binary test (one naming `CARGO_BIN_EXE` and no
@@ -159,6 +199,7 @@ fn code_only(src: &str) -> String {
 fn unisolated_spawns(src: &str) -> Vec<String> {
     let code = code_only(src);
     let engine_file = code.contains(BINARIES[0]) && !code.contains("scripts/");
+    let consts = script_consts(&code);
     let b = code.as_bytes();
     let starts: Vec<usize> = code
         .match_indices("fn ")
@@ -204,6 +245,8 @@ fn unisolated_spawns(src: &str) -> Vec<String> {
                 .any(|(v, t)| has_word(spawn, v) && SCRIPT_STARTS.iter().any(|s| t.contains(s)));
             let script = SCRIPT_STARTS.iter().any(|s| spawn.contains(s))
                 || script_var
+                || quoted_interpreter(arg)
+                || consts.iter().any(|c| has_word(spawn, c))
                 || (ident && !engine_file && !binary);
             if !script || isolates(stmt) {
                 continue;
@@ -335,10 +378,28 @@ fn the_sleep_log_tripwire_tells_good_from_bad() {
             "fn o() {\n    cmd.env",
             "_clear().env(\"CDO_SLEEP_LOG\", p);\n}\n"
         ),
-        // ⟨TLS-289⟩ A raw spawn with a log of its own and no slot folder.
+        // ⟨TLS-289⟩ A raw spawn with a log of its own and no slot folder (the
+        // log named through clean_env's constant, which isolates nothing).
         concat!(
             "fn p() {\n    Command",
-            "::new(\"bash\").arg(GATE).env(\"CDO_SLEEP_LOG\", l).output();\n}\n"
+            "::new(\"bash\").arg(GATE).env(\"CDO_SLEEP_LOG\", crate::clean_env::NO_HOST_SLEEP_LOG).output();\n}\n"
+        ),
+        // ⟨TLS-289 r1, Fable⟩ The old `Throwaway::python3()`: a later statement
+        // names `clean_env`'s constant, not a call.
+        concat!(
+            "fn r() {\n    let mut cmd = std::process::Command",
+            "::new(\"python3\");\n    cmd.env(\"CDO_SLEEP_LOG\", crate::clean_env::NO_HOST_SLEEP_LOG);\n    cmd\n}\n"
+        ),
+        // ⟨TLS-289 r1, sol⟩ An absolute interpreter, and a script named
+        // through a file constant.
+        concat!(
+            "fn s() {\n    Command",
+            "::new(\"/bin/bash\").args([x, \"status\"]).output();\n}\n"
+        ),
+        concat!(
+            "const SLOT: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/scripts/cdo-slot\");\n",
+            "fn u() {\n    Command",
+            "::new(\"timeout\").args([\"5\", SLOT]).output();\n}\n"
         ),
         concat!(
             "fn q() {\n    clean_env::command(\"bash\").env_remove(\"CDO_",
@@ -404,6 +465,11 @@ fn the_sleep_log_tripwire_tells_good_from_bad() {
         concat!(
             "fn c() {\n    Command",
             "::new(\"flock\").args([\"-n\", lock, \"true\"]).status();\n}\n"
+        ),
+        // An absolute path to a program that is no interpreter.
+        concat!(
+            "fn c2() {\n    Command",
+            "::new(\"/usr/bin/flock\").args([\"-n\", lock, \"true\"]).status();\n}\n"
         ),
         concat!(
             "fn d() {\n    Command",
