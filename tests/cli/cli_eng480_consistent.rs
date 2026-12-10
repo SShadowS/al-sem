@@ -607,9 +607,8 @@ fn a_mark_only_finding_names_the_consistency_error() {
 }
 
 /// sol r1 P3 (and the id-shape audit): every checked-run span d50 considers is either reported
-/// or skipped as clean, never both; rule 6's spans (nothing pending before them) are reported,
-/// not clean skips. No span of this fixture reports both a pending write and a target mark.
-/// Proof 14: count a rule-6 span as a clean skip again -> the sum is off.
+/// or skipped as clean, never both, with marks pending as with writes. (Proof 14 counted row I's
+/// spans; row I was reverted to master, ENG-562.)
 #[test]
 fn d50_counts_each_span_once() {
     let t = workspace();
