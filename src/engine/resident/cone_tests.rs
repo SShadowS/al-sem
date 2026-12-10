@@ -971,3 +971,81 @@ fn a_source_table_field_flips_the_pages_isolated_storage() {
         "        field(1; Id; Integer)\n        {\n        }\n        field(2; IsolatedStorage; Text[30])\n        {\n        }\n",
     );
 }
+
+const MARK_LEAF: &str = r#"codeunit 50110 "Mark Leaf"
+{
+    procedure MarkIt()
+    var
+        R: Record "T Log";
+    begin
+        R.Insert();
+        R.Consistent(false);
+        R.Consistent(true);
+    end;
+}
+"#;
+
+const MARK_TOP: &str = r#"codeunit 50111 "Mark Top"
+{
+    procedure Go()
+    var
+        L: Codeunit "Mark Leaf";
+    begin
+        L.MarkIt();
+    end;
+}
+"#;
+
+/// The derived rows of a fold text whose flags carry ENG-480's mark bit.
+fn marked_rows(fold: &str) -> Vec<&str> {
+    let bit = crate::engine::l4::cone_derived::MAY_PENDING_INCONSISTENT;
+    fold.lines()
+        .filter(|l| l.starts_with("derived "))
+        .filter(|l| {
+            l.split(" flags=")
+                .nth(1)
+                .and_then(|r| r.split(' ').next())
+                .and_then(|f| f.parse::<u16>().ok())
+                .is_some_and(|f| f & bit != 0)
+        })
+        .collect()
+}
+
+/// ENG-480 (sol r1 P3): the mark bit is no fact, so a body edit that only turns `MarkIt`'s
+/// clear into a mark leaves every product equal: `MarkIt` re-folds to equal products and cuts
+/// off, and `Go`'s row is reused, yet both must now carry the bit (the pass after the fold sets
+/// it over every row, copied ones too); the edit back must clear it on the reused rows again.
+/// Each step's fold equals a cold composition (`step`), the bit included.
+/// Proof 17: `set_reach_flag` only sets the bit, never clears it -> "back: the fold equals a cold
+/// composition" fails (the reused rows keep the bit).
+#[test]
+fn a_consistency_mark_reaches_and_leaves_reused_rows() {
+    let (dir, s) = session(&[
+        ("src/Tables.al", TABLES),
+        ("src/Leaf.al", MARK_LEAF),
+        ("src/Top.al", MARK_TOP),
+        ("src/Aside.al", ASIDE),
+    ]);
+    let ws = dir.path();
+    let (_, cold, _) = step("cold", &s, ws, &["Go"]);
+    assert!(marked_rows(&cold).is_empty(), "{cold}");
+    edit(
+        ws,
+        "src/Leaf.al",
+        "R.Consistent(true);",
+        "R.Consistent(false);",
+    );
+    let (_, warm, r) = step("mark", &s, ws, &["Go"]);
+    assert_partial("mark", &r);
+    assert!(r.cut_off >= 1, "precondition: MarkIt cuts off ({r:?})");
+    assert_eq!(marked_rows(&warm).len(), 2, "MarkIt and Go: {warm}");
+    edit(
+        ws,
+        "src/Leaf.al",
+        "R.Consistent(false);\n        R.Consistent(false);",
+        "R.Consistent(false);\n        R.Consistent(true);",
+    );
+    let (_, back, r) = step("back", &s, ws, &["Go"]);
+    assert_partial("back", &r);
+    assert!(marked_rows(&back).is_empty(), "{back}");
+}

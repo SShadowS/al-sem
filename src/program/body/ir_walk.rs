@@ -1893,6 +1893,7 @@ impl<'a> SpineCtx<'a> {
                         Box::new(crate::program::body::features::PCallSiteRare {
                             implicit_receiver,
                             ternary_holders,
+                            consistent: None,
                         })
                     });
                 self.site_exprs.calls.push(expr_ix);

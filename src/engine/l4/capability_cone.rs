@@ -4902,7 +4902,7 @@ pub fn compose_cone_over_graph_retained(
     let ComposedCones {
         coverage,
         raw,
-        derived,
+        mut derived,
         arena: pd_solution,
         stats: _stats,
         pd_report,
@@ -4923,6 +4923,52 @@ pub fn compose_cone_over_graph_retained(
         keep,
         workers,
     );
+    // ENG-480: the routines that may return with a table marked inconsistent, and every
+    // routine whose cone (these edges) reaches one: no fact stands for a mark, so the fold
+    // cannot carry it. A checked run is no path (Fable r1 P2-1): it runs its target in its
+    // own transaction, which the run ends, so a mark set there does not reach the caller (the
+    // pending readers skip it the same way, `pending_writes::is_checked_run`).
+    if !derived.is_empty() {
+        let seeds: Vec<&str> = routines
+            .iter()
+            .filter(|r| crate::engine::l5::pending_writes::mark_open_at(r, None, true))
+            .map(|r| r.id.as_str())
+            .collect();
+        let mut reach: std::collections::HashSet<&str> = seeds.iter().copied().collect();
+        if !seeds.is_empty() {
+            let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+            for (from, list) in &g.outgoing {
+                let sites = routines_by_id.get(from.as_str()).map(|r| &r.call_sites);
+                for e in list {
+                    let run = e
+                        .callsite
+                        .as_deref()
+                        .and_then(|s| sites.and_then(|cs| cs.iter().find(|c| c.id == s)))
+                        .is_some_and(|cs| {
+                            crate::engine::l5::pending_writes::is_checked_run(
+                                cs,
+                                routines_by_id.get(e.to.as_str()).copied(),
+                            )
+                        });
+                    if !run {
+                        callers
+                            .entry(e.to.as_str())
+                            .or_default()
+                            .push(from.as_str());
+                    }
+                }
+            }
+            let mut q = seeds;
+            while let Some(x) = q.pop() {
+                for &c in callers.get(x).map_or(&[][..], Vec::as_slice) {
+                    if reach.insert(c) {
+                        q.push(c);
+                    }
+                }
+            }
+        }
+        derived.set_reach_flag(super::cone_derived::MAY_PENDING_INCONSISTENT, &reach);
+    }
     // Plan 2026-11-03 L6: a kept store also keeps what a subject's raw
     // emission reads, the graph, its SCCs and the frames among them (their
     // last use was the walk).
@@ -8788,7 +8834,7 @@ mod scc_set_tests {
         fact(subject, "insert", "table", Some(t))
     }
 
-    const TABLE_FLAGS: u8 = TOUCHES_TABLE | TOUCHES_PHYSICAL_TABLE;
+    const TABLE_FLAGS: u16 = TOUCHES_TABLE | TOUCHES_PHYSICAL_TABLE;
 
     /// T1's graph: A <-> B (one SCC), B -> C; A writes `t/A`, B publishes
     /// `e/B`, C writes `t/C`.

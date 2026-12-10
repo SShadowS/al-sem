@@ -115,28 +115,33 @@ use crate::engine::l4::capability_cone::{CapabilityExtra, CapabilityFact};
 
 /// Any reachable fact with `resource_kind == "table"` (regardless of op) — backs
 /// `touches_db_of`.
-pub const TOUCHES_TABLE: u8 = 1 << 0;
+pub const TOUCHES_TABLE: u16 = 1 << 0;
 /// `op == "commit" && resource_kind == "transaction"`, a checked run's own
 /// commit (`RUN_COMMIT`) left out — backs `may_commit` (d34, d35).
-pub const MAY_COMMIT: u8 = 1 << 1;
+pub const MAY_COMMIT: u16 = 1 << 1;
 /// `resource_kind == "http"` — half of d48's `routine_touches_external_io`.
-pub const TOUCHES_HTTP: u8 = 1 << 2;
+pub const TOUCHES_HTTP: u16 = 1 << 2;
 /// `resource_kind == "file"` — the other half. `{http, file}` is the COMPLETE IO
 /// vocabulary — see [`io_kind_bit`], the ONE definition; `d48::is_io_resource_kind`
 /// routes through it too.
-pub const TOUCHES_FILE: u8 = 1 << 3;
+pub const TOUCHES_FILE: u16 = 1 << 3;
 /// ⟨issue 100⟩ A reachable `table` fact that may touch a PHYSICAL table — set
 /// when [`fact_sets_physical_table_bit`] holds. d2's own pruning bit; d1 keeps
 /// [`TOUCHES_TABLE`] (its temporary terminals are deliberate).
-pub const TOUCHES_PHYSICAL_TABLE: u8 = 1 << 4;
+pub const TOUCHES_PHYSICAL_TABLE: u16 = 1 << 4;
 /// ENG-24: a reachable `LockTable` ([`op_may_leave_write_pending`]).
-pub const MAY_PENDING_LOCK: u8 = 1 << 5;
+pub const MAY_PENDING_LOCK: u16 = 1 << 5;
 /// ENG-24: a reachable write, not known temporary, whose table does not
 /// resolve ([`op_may_leave_write_pending`]).
-pub const MAY_PENDING_UNRESOLVED_WRITE: u8 = 1 << 6;
+pub const MAY_PENDING_UNRESOLVED_WRITE: u16 = 1 << 6;
 /// ENG-464 (sol review10): a reachable IsolatedStorage write
 /// ([`store_op_may_leave_write_pending`]).
-pub const MAY_PENDING_STORE_WRITE: u8 = 1 << 7;
+pub const MAY_PENDING_STORE_WRITE: u16 = 1 << 7;
+/// ENG-480: a reachable routine that may return with a table marked inconsistent
+/// (`pending_writes::mark_open_at`). Not a fact: no capability fact stands for a mark, so
+/// the fold never sets it; [`ConeDerivedStore::set_reach_flag`] sets it after the fold,
+/// over the cone's own edges (`capability_cone::compose_cone_over_graph_retained`).
+pub const MAY_PENDING_INCONSISTENT: u16 = 1 << 8;
 
 /// `op == "insert"`.
 pub const OP_INSERT: u8 = 1 << 0;
@@ -197,7 +202,7 @@ pub fn write_op_bit(op: &str) -> Option<u8> {
 /// two-kind set independently; a fourth IO kind added to only one of them would
 /// silently desync the pruning gate from the terminal producer. Both now route
 /// through this function.
-pub fn io_kind_bit(kind: &str) -> Option<u8> {
+pub fn io_kind_bit(kind: &str) -> Option<u16> {
     match kind {
         "http" => Some(TOUCHES_HTTP),
         "file" => Some(TOUCHES_FILE),
@@ -512,8 +517,9 @@ impl ResInterner {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConeDerivedRow {
     /// OR-merged presence bits ([`TOUCHES_TABLE`] / [`MAY_COMMIT`] /
-    /// [`TOUCHES_HTTP`] / [`TOUCHES_FILE`]).
-    pub flags: u8,
+    /// [`TOUCHES_HTTP`] / [`TOUCHES_FILE`] / ...). ENG-480: a `u16`, as bits 0-7 were full;
+    /// the row stays 36 bytes (four `Range<u32>` set its alignment).
+    pub flags: u16,
     /// Window into `writes_all_pool` — sorted, deduped [`ResId`]s.
     pub table_writes_all: Range<u32>,
     /// Window into `phys_writes_pool` — sorted, deduped `(ResId, op-mask)`.
@@ -795,8 +801,22 @@ impl ConeDerivedStore {
     // (16.7 %). See `.superpowers/sdd/scope-routine-id-collision.md`.
 
     /// This routine's presence flags.
-    pub fn flags_of(&self, routine_id: &str) -> u8 {
+    pub fn flags_of(&self, routine_id: &str) -> u16 {
         self.row(routine_id).flags
+    }
+
+    /// ENG-480: set `bit` on every row of `reach` and clear it on every other row (a resident
+    /// fold copies rows with their old bits, so the bit is recomputed whole). For a presence bit
+    /// no capability fact stands for ([`MAY_PENDING_INCONSISTENT`]), set after the fold over the
+    /// cone's own edges. A routine with no row stays without one.
+    pub(crate) fn set_reach_flag(&mut self, bit: u16, reach: &std::collections::HashSet<&str>) {
+        for (id, row) in &mut self.rows {
+            if reach.contains(id.as_str()) {
+                row.flags |= bit;
+            } else {
+                row.flags &= !bit;
+            }
+        }
     }
 
     /// Any reachable `resource_kind == "table"` fact (the Yes arm of
@@ -1085,7 +1105,7 @@ pub(crate) trait DerivedFold {
 /// Unfrozen fold output: presence flags plus the four id buffers.
 #[derive(Debug, Default)]
 struct Scratch {
-    flags: u8,
+    flags: u16,
     writes_all: Vec<ResId>,
     phys_writes: Vec<(ResId, u8)>,
     phys_reads: Vec<ResId>,
@@ -1278,7 +1298,7 @@ impl DerivedFold for ConeDerivedBuilder {
 /// builder's `ResId`s; meaningless with any other builder.
 #[derive(Debug)]
 pub(crate) struct FoldedRow {
-    flags: u8,
+    flags: u16,
     writes_all: Box<[ResId]>,
     phys_writes: Box<[(ResId, u8)]>,
     phys_reads: Box<[ResId]>,

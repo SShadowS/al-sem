@@ -2028,11 +2028,12 @@ fn a_workspace_wrapper_over_a_dropped_edge_keeps_its_pending_write() {
 /// ENG-464 (sol review15): a dependency `Record` call that opens a write transaction by its
 /// arguments, on a call's result or a record variable (measured on BC 28.4,
 /// `tests/bc-probes/eng232-p1`: `FindSet(true)` Wtx02 / Run03; `ReadIsolation(UpdLock)` Wtx12 /
-/// Run14; `Consistent(false)` ENG-480), stays unknown code, as master read every dependency call
-/// site: `record_ops::record_call_may_open_unmodelled_write_txn`. `GetRow().FindSet(true)`,
-/// `GetRow().FindSet(ForUpdate)` (no literal), `R.ReadIsolation(IsolationLevel::UpdLock)` and
-/// `R.Consistent(false)`: this change before the fix said nothing (each a `Record` builtin
-/// read as a read or no access). `GetRow().LockTable()` is a modelled lock (a record operation
+/// Run14), stays unknown code, as master read every dependency call site:
+/// `record_ops::record_call_may_open_unmodelled_write_txn`. `GetRow().FindSet(true)`,
+/// `GetRow().FindSet(ForUpdate)` (no literal) and `R.ReadIsolation(IsolationLevel::UpdLock)`:
+/// this change before the fix said nothing (each a `Record` builtin read as a read or no
+/// access). ENG-480: `R.Consistent(false)` is modelled on its own now (a consistency mark the
+/// routine leaves open), so `ViaDepNotConsistent` names the mark, not unknown code. `GetRow().LockTable()` is a modelled lock (a record operation
 /// minted on the call's result): d50 named it, and the trap search now reads it too (it had
 /// no operation site). Clean: `FindSet(false)`, `FindSet()`, `FindFirst` on a call's result.
 /// Direct `R.FindSet(true)` (a record operation, no call site) and both workspace forms are
@@ -2056,7 +2057,11 @@ fn a_dependency_record_call_that_takes_locks_by_its_arguments_is_unknown_code() 
     assert_unknown_behind(&fs, "ViaDepUpdLock", "UpdLockIsolation");
     assert_unknown_behind(&fs, "ViaDepUpdLockByName", "UpdLockByName");
     assert_unknown_behind(&fs, "ViaDepCommitted", "CommittedIsolation");
-    assert_unknown_behind(&fs, "ViaDepNotConsistent", "NotConsistent");
+    let d = cause(&fs, "ViaDepNotConsistent").unwrap_or_else(|| panic!("{fs:?}"));
+    assert!(
+        d.contains("(a table marked inconsistent by Consistent(false))"),
+        "{d}"
+    );
     let d = cause(&fs, "ViaDepResultLockTable").unwrap_or_else(|| panic!("{fs:?}"));
     assert!(d.contains("(a LockTable)"), "{d}");
     for r in [

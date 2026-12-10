@@ -399,7 +399,7 @@ pub struct PCallSite {
     pub receiver_temp_state: Option<PTempState>,
     /// The facts almost no call has ([`PCallSiteRare`]), boxed so the rest pay one pointer
     /// (ENG-96: a byte here is 0.7 MiB on CDO; ENG-175 shares this box). Read them through
-    /// [`Self::implicit_receiver`] and [`Self::ternary_holders`].
+    /// [`Self::implicit_receiver`], [`Self::ternary_holders`] and [`Self::consistent`].
     ///
     /// INTERNAL-ONLY (`serde(skip)`, excluded from PartialEq), as
     /// `in_statement_position`; deserialized rows default it to `None`.
@@ -548,6 +548,12 @@ pub struct PCallSiteRare {
     /// or as the receiver of a method that binds it (`recref_bind`). BC 28.4: the value is the
     /// chosen branch's handle, so the call may rebind or keep any of them.
     pub ternary_holders: Vec<String>,
+    /// ENG-480: the resolver bound this call to the platform's `Record.Consistent`: whether it
+    /// marks the table inconsistent or clears the mark
+    /// ([`crate::record_ops::record_consistent_site`]). Set by `program_calls` after
+    /// resolution, never by the body walk. Here, not on [`PCallSite`], because such calls are
+    /// rare and a byte there is 0.7 MiB on CDO (`row_sizes_stay_put`).
+    pub consistent: Option<crate::record_ops::ConsistentSite>,
 }
 
 /// The parameter index a table method's implicit `Rec` depends on: `Rec` is the
@@ -620,6 +626,12 @@ impl PCallSite {
         self.rare
             .as_deref()
             .map_or(&[], |r| r.ternary_holders.as_slice())
+    }
+
+    /// [`PCallSiteRare::consistent`].
+    #[must_use]
+    pub fn consistent(&self) -> Option<crate::record_ops::ConsistentSite> {
+        self.rare.as_deref()?.consistent
     }
 
     /// ENG-266: the resolver's binding of this call's platform spelling ([`Self::platform`]).
