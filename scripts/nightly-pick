@@ -38,7 +38,10 @@ set -euo pipefail
 
 die() { echo "nightly-pick: $2" >&2; exit "$1"; }
 
-# The first master commit with nightly support (TLS-279 landed: 419fecdb1).
+# The first master commit with nightly support (TLS-279 landed: 419fecdb1). Move it up in the
+# SAME change as any nightly-only step that needs newer source in the picked tree. The other
+# scripts the build runs from the picked tree (check-ir-image, ir-cache-report-check,
+# lsp-key-smoke) are tag-release scripts that every tree at or after the floor has.
 floor=419fecdb112bb7590f449620577f6251ae13305a
 
 repo='' dir='' event='' ref='' publish_in=false

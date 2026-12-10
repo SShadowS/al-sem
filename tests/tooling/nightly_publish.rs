@@ -633,7 +633,8 @@ fn the_nightly_version_helper_works_on_an_older_tree() {
 /// ⟨TLS-285⟩ The workflow-revision rule: in nightly.yml and build-binaries.yml, a job whose
 /// root checkout is the PICKED tree (`ref:` set) runs every `scripts/nightly-*` helper from
 /// `nightly-tools/`, checked out at `${{ github.workflow_sha }}` (the workflow's own commit)
-/// before that step and under the same condition, and names the picked tree's Cargo.toml.
+/// before that step and under the same condition (without stored credentials, only
+/// `/scripts/nightly-*`, no other repository), and names the picked tree's Cargo.toml.
 /// A job whose root checkout has no `ref:` (pick, publish) is on the workflow's own commit.
 /// The first dry run (48447699296) ran the picked tree's scripts/nightly-set-version, which
 /// that commit did not have.
@@ -691,6 +692,11 @@ fn nightly_helpers_come_from_the_workflow_revision() {
                             && c["with"]["path"].as_str() == Some("nightly-tools")
                             && c["with"]["ref"].as_str() == Some("${{ github.workflow_sha }}")
                             && c["if"] == s["if"]
+                            // No stored token, only the helpers, this repository (Fable r1).
+                            && c["with"]["persist-credentials"].as_bool() == Some(false)
+                            && c["with"]["sparse-checkout"].as_str() == Some("/scripts/nightly-*")
+                            && c["with"]["sparse-checkout-cone-mode"].as_bool() == Some(false)
+                            && c["with"]["repository"].is_null()
                     })
                     .count();
                 assert_eq!(
