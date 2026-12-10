@@ -550,6 +550,9 @@ with the IR cache off.
     `perf_event_mlock_kb`, it resets on a server1 reboot: ask the owner (`--kind config`) when it
     reads 1 again.
   - The process stops while gdb reads it. Never take a snapshot during someone's timed run.
+- **Lint a GitHub workflow** with `actionlint <file>.yml` before committing it. actionlint 1.7.12
+  and shellcheck 0.11.0 are in the image since TLS-282 (pinned, checksum-checked), and actionlint
+  runs shellcheck on every `run:` block. CI does not run it.
 
 ## Architecture
 

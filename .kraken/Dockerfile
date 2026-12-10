@@ -70,6 +70,21 @@ RUN CARGO_HOME=/opt/cargo cargo install cargo-sweep --version 0.8.0 --locked \
 ARG TREE_SITTER_VERSION=0.27.0
 RUN curl -fsSL https://github.com/tree-sitter/tree-sitter/releases/download/v$TREE_SITTER_VERSION/tree-sitter-linux-x64.gz \
       | gunzip > /usr/local/bin/tree-sitter && chmod +x /usr/local/bin/tree-sitter && tree-sitter --version
+# actionlint + shellcheck: lint the GitHub workflows; actionlint runs shellcheck on every `run:` block
+# (TLS-282; installed live 2026-12-09 for TLS-279's nightly workflows). Pinned release archives, each
+# checked against its sha256 (actionlint's from its published checksums file; shellcheck publishes none,
+# so the GitHub release asset digest), so a changed download fails the build.
+ARG ACTIONLINT_VERSION=1.7.12
+ARG ACTIONLINT_SHA256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+ARG SHELLCHECK_VERSION=0.11.0
+ARG SHELLCHECK_SHA256=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
+RUN curl -fsSL -o /tmp/actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz \
+    && echo "$ACTIONLINT_SHA256  /tmp/actionlint.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint && rm /tmp/actionlint.tar.gz \
+    && curl -fsSL -o /tmp/shellcheck.tar.gz https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.gz \
+    && echo "$SHELLCHECK_SHA256  /tmp/shellcheck.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/shellcheck.tar.gz -C /usr/local/bin --strip-components=1 shellcheck-v$SHELLCHECK_VERSION/shellcheck \
+    && rm /tmp/shellcheck.tar.gz && actionlint --version && shellcheck --version
 # perf: `perf stat -e instructions:u` counts retired instructions, which resolve a 0.1 % change where
 # server1's CPU seconds swing ±10 % (TLS-91; ENG-121's measurement). Counting needs perf_event_open,
 # as samply does (CAP_PERFMON, perf_event_paranoid <= 1; scripts/perf-probe). The package is
