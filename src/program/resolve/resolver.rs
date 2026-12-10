@@ -15920,7 +15920,7 @@ tableextension 50104 "LX" extends "T"
         assert_eq!(bare(&graph, "getfilters", 0), "Record::getfilters");
         assert_eq!(bare(&graph, "getfilters", 1), "getfilters");
         for o in graph.objects.iter_mut() {
-            if o.name.eq_ignore_ascii_case("ux") {
+            if al_syntax::eq_fold_identifier(&o.name, "ux") {
                 o.extends_target = None;
             }
         }
