@@ -15,16 +15,15 @@ const GUARD: &str = concat!(
 
 /// A slot folder. When it drops, every process whose environment names it
 /// (holders, keepers, waiters) is killed. Its watchdog does the same after
-/// WATCHDOG, so a hung test fails instead of holding the CDO slot for hours
-/// (TLS-89: one did, 2h43m).
-struct Slot(
-    tempfile::TempDir,
-    // Never read: held for its Drop, which stops the watchdog.
-    #[allow(dead_code)] Watchdog,
-);
+/// WATCHDOG with no progress, so a hung test fails instead of holding the CDO
+/// slot for hours (TLS-89: one did, 2h43m).
+struct Slot(tempfile::TempDir, Watchdog);
 
 // 600 s: it catches hangs, and a landing's load stretched the slowest test past
 // 300 s twice in TLS-102's stress run (that test now runs its calls 8 at once).
+// ⟨TLS-284⟩ Counted from the test's last finished guard call, not its start: the
+// guard table makes ~1,700 calls, each bounded by the guard's own 10 s deadline,
+// and a loaded 4-core run took past 600 s in all while every call ended.
 const WATCHDOG: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// `cmd` without any slot, Claude or other setting this test process inherited
@@ -292,26 +291,75 @@ fn kill_with_env_kills_only_the_marked() {
     );
 }
 
+/// ⟨TLS-284⟩ The watchdog ends a test that makes no progress, never one whose
+/// guard calls keep ending: under a 3 s watchdog, five guard calls of ~1 s each
+/// all answer (none is killed: a killed guard reads `None`, as the guard table
+/// did at 600 s under a loaded 4-core pin); with no call, a stand-in process of
+/// the slot is killed within the limit, as before.
+///
+/// Proof (2026-12-10): the limit counted from the start again (`progress`
+/// a no-op) -> "a guard call was killed while calls kept ending" (red);
+/// restored, green.
+#[test]
+fn cdo_slot_watchdog_counts_from_the_last_progress() {
+    let s = Slot::with_watchdog(
+        std::path::Path::new("/tmp"),
+        std::time::Duration::from_secs(3),
+    );
+    let input = serde_json::json!({
+        "tool_name": "Bash",
+        "session_id": "B",
+        "cwd": "/",
+        "tool_input": { "command": "true" },
+    })
+    .to_string();
+    for _ in 0..5 {
+        let (code, text) = s.guard_raw_env(&input, &[("CDO_SLOT_GUARD_TEST_STALL", "parse:1")]);
+        assert_eq!(
+            code,
+            Some(0),
+            "a guard call was killed while calls kept ending: {text}"
+        );
+    }
+    let mut idle = stand_in(&s, "sleep", &["60".as_ref()]);
+    let start = std::time::Instant::now();
+    let status = idle.wait().unwrap();
+    assert!(
+        status.code().is_none() && start.elapsed() < std::time::Duration::from_secs(30),
+        "no progress, yet the watchdog did not end the test's process: {status:?} after {:?}",
+        start.elapsed()
+    );
+}
+
 struct Watchdog {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// When the test last made progress (a guard call ended).
+    last: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
 }
 
 impl Watchdog {
-    fn new(dir: std::path::PathBuf) -> Self {
+    fn new(dir: std::path::PathBuf, limit: std::time::Duration) -> Self {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = std::sync::Arc::clone(&stop);
+        let last = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+        let (flag, seen) = (std::sync::Arc::clone(&stop), std::sync::Arc::clone(&last));
         std::thread::spawn(move || {
-            let until = std::time::Instant::now() + WATCHDOG;
-            while std::time::Instant::now() < until {
+            while std::time::Instant::now() < *seen.lock().unwrap() + limit {
                 if flag.load(std::sync::atomic::Ordering::Relaxed) {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
             let killed = kill_users(&dir);
-            eprintln!("cdo_slot watchdog: the test hung for {WATCHDOG:?}; killed {killed:?}");
+            eprintln!(
+                "cdo_slot watchdog: the test made no progress for {limit:?}; killed {killed:?}"
+            );
         });
-        Watchdog { stop }
+        Watchdog { stop, last }
+    }
+    /// ⟨TLS-284⟩ Progress: the limit runs again from now. Only a guard call says
+    /// so (bounded by the guard's own deadline); a test's wait loops do not.
+    fn progress(&self) {
+        *self.last.lock().unwrap() = std::time::Instant::now();
     }
 }
 
@@ -346,8 +394,12 @@ impl Slot {
         Self::new_in(&base)
     }
     fn new_in(base: &std::path::Path) -> Self {
+        Self::with_watchdog(base, WATCHDOG)
+    }
+    /// [`Slot::new_in`] with a watchdog of `limit`.
+    fn with_watchdog(base: &std::path::Path, limit: std::time::Duration) -> Self {
         let tmp = tempfile::tempdir_in(base).unwrap();
-        let dog = Watchdog::new(tmp.path().join("slot"));
+        let dog = Watchdog::new(tmp.path().join("slot"), limit);
         Slot(tmp, dog)
     }
     fn dir(&self) -> std::path::PathBuf {
@@ -480,6 +532,7 @@ impl Slot {
             .write_all(input.as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
+        self.1.progress();
         (
             out.status.code(),
             String::from_utf8_lossy(&out.stderr).into_owned(),
