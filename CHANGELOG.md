@@ -29,9 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so), and a failed push never counts as green (its ssh can exit 0 while git fails).
   Accepted as designed: a run that fails on the laptop and then loses its session ends with
   255 and runs again locally, and the local verdict stands (a local green is a true green).
-  A session dropped mid-run is proven against a stub ssh only (one that exits 255
-  mid-stream), not with a real frozen session: the 30 s x 4 ServerAlive timeout itself is
-  unchecked here.
+  A session dropped mid-run is proven live (2026-12-10: kraken killed the run's sshd session
+  on the laptop 69 s in; ssh ended with 255 at once, remote-gate printed the one line and the
+  local run started). That drop closed the connection; a frozen link with no close, which
+  only the 30 s x 4 ServerAlive timeout ends, is proven against a stub ssh only (TLS-291).
 - `ci-steps task`, `all` and `test` take their test step there when `ALSEM_REMOTE_GATE=1`
   (added to `scripts/gate-env`'s gate settings). A remote green writes the tested-tree stamp
   through ci-steps' own path (the same claim and checks as a local run), so the pre-commit
