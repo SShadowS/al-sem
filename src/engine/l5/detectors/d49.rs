@@ -1467,6 +1467,69 @@ codeunit 50000 "D49 RP Sender"
         );
     }
 
+    /// ENG-382: a `Page`/`Report` keyword window site the resolver leaves UNDECIDED
+    /// (it may be a user procedure) is not firm, so `window_call` reads no window, as
+    /// the cone does, and d49 gives master's finding. Built by hand: the real sites of
+    /// PageRunModalAfter (`Page.RunModal`) and RunTrue (`Report.Run(.., true)`),
+    /// whose firm reading has the new wording, set `Undecided` by assignment.
+    #[test]
+    fn d49_undecided_keyword_window_site_gets_masters_finding() {
+        use crate::engine::l5::ui_call::{RequestPage, WindowCall, window_call};
+        use crate::program::body::features::PlatformBinding;
+        let m = model();
+        let facts = crate::engine::l5::ordering_facts::compute_ordering_facts(&m);
+        let fp = crate::engine::l5::fingerprint::FingerprintIndex::build(
+            &m.workspace.routines,
+            &m.workspace.objects,
+        );
+        for (name, firm) in [
+            ("PageRunModalAfter", WindowCall::PageRunModal),
+            ("RunTrue", WindowCall::Report(RequestPage::Shown)),
+        ] {
+            let r = routine(&m, name);
+            let of = facts.get(&r.stable_routine_id).expect("ordering facts");
+            let fact = of
+                .facts
+                .iter()
+                .find(|f| {
+                    f.guarantee.label == "WRITE_PENDING_AT_UI" && f.io_type == "UI_WINDOW_OPEN"
+                })
+                .unwrap_or_else(|| panic!("{name}: a window fact"));
+            let id = fact.io_callsite_id.as_deref().expect("a call site id");
+            // Precondition: the site is firm and reads as `firm` (the new wording).
+            let site = r.call_sites.iter().find(|c| c.id == id).expect("the site");
+            assert!(site.platform_firm(), "{name}: firm");
+            assert_eq!(window_call(site, r), Some(firm), "{name}");
+            let mut ws = m.workspace.clone();
+            let row = ws
+                .routines
+                .iter_mut()
+                .find(|x| x.id == r.id)
+                .expect("the row");
+            let cs = row
+                .call_sites
+                .iter_mut()
+                .find(|c| c.id == id)
+                .expect("the site");
+            cs.platform = PlatformBinding::Undecided;
+            assert!(!cs.platform_firm(), "{name}: undecided is not firm");
+            let row = ws.routines.iter().find(|x| x.id == r.id).expect("the row");
+            let cs = row
+                .call_sites
+                .iter()
+                .find(|c| c.id == id)
+                .expect("the site");
+            assert_eq!(window_call(cs, row), None, "{name}: no window");
+            let built =
+                super::build_d49_finding(&fp, row, of, fact, super::sink_call(&ws, fact), "high");
+            assert_eq!(
+                built,
+                master_d49_finding(&fp, r, of, fact, "high"),
+                "{name}"
+            );
+        }
+    }
+
     /// A window sink whose call site is not in the model may be a provably-off
     /// report run: it keeps master's finding, whole.
     #[test]
