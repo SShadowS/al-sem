@@ -1618,7 +1618,6 @@ fn record_arg_facts(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> Vec<crate::program::resolve::platform_record_fit::ArgFacts> {
-    use crate::program::resolve::arg_dispatch::CanonicalArgType;
     use crate::program::resolve::platform_record_fit::{ArgClass, ArgFacts};
     use al_syntax::ir::ExprKind;
     call_args
@@ -1649,44 +1648,7 @@ fn record_arg_facts(
                 | ExprKind::QualifiedEnum { .. } => Some(false),
                 _ => None,
             };
-            let info = args_info.get(k);
-            let class = match info.and_then(|i| i.canonical.as_ref()) {
-                Some(CanonicalArgType::Base(b)) if b == "recordref" => ArgClass::RecordRef,
-                Some(CanonicalArgType::Base(b))
-                    if matches!(
-                        b.as_str(),
-                        "integer"
-                            | "biginteger"
-                            | "decimal"
-                            | "text"
-                            | "code"
-                            | "boolean"
-                            | "date"
-                            | "time"
-                            | "datetime"
-                            | "guid"
-                            | "option"
-                            | "char"
-                            | "byte"
-                            | "duration"
-                            | "label"
-                            | "textconst"
-                    ) =>
-                {
-                    ArgClass::Scalar
-                }
-                Some(CanonicalArgType::Object(id)) if id.kind == ObjectKind::Table => {
-                    ArgClass::Record
-                }
-                // An enum value may go to an `AnyEnum` or a `Joker` parameter (sol on ENG-173):
-                // never a certain clash.
-                Some(CanonicalArgType::Object(id)) if id.kind == ObjectKind::Enum => {
-                    ArgClass::Unknown
-                }
-                Some(CanonicalArgType::Object(_)) => ArgClass::Object,
-                _ if info.is_some_and(|i| i.literal_kind.is_some()) => ArgClass::Scalar,
-                _ => ArgClass::Unknown,
-            };
+            let class = ArgClass::of(args_info.get(k));
             ArgFacts { field, class }
         })
         .collect()
@@ -7934,6 +7896,322 @@ codeunit 50003 \"Check Dimensions\"
             .collect();
         got.sort();
         assert_eq!(got, vec!["Text::toupper", "flag", "flag"]);
+    }
+
+    /// ENG-492: a bare platform Record method in a table, a table extension, a page or page
+    /// extension over a source table in the closure, or a report data item trigger binds
+    /// to the implicit Rec (`Record::<name>`), the id `Rec.<name>` gets; the global catalog
+    /// gave a kindless id the Record readers never see. A table procedure of the name still
+    /// takes the call; a codeunit and a page with no `SourceTable` have no implicit Rec.
+    /// Master's kindless id stays where the bind is not certain (sol r1): a source table out
+    /// of the closure (`O`: its procedures were not searched), and arguments the platform
+    /// method cannot take (`F`: `GetFilters()` takes none, so `GetFilters(42)` is no platform
+    /// call). The collision control (`G`, sol r1 P3): over a table declaring
+    /// `GetFilters(N: Integer)`, bare `GetFilters(42)` finds the table procedure first and
+    /// reads `BuiltinPrecedenceCollision` (`Unknown`), as on master; a bind before the table
+    /// search would read `Record::getfilters`. `GetFilters()` there binds the platform method.
+    /// A bare record operation that reaches the resolver keeps the global catalog's id: in a
+    /// report extension's `modify(<DataItem>)` trigger the resolver knows the implicit Rec
+    /// (`Consistent` binds) but the extractor does not (ENG-520), so `Modify()` is a bare
+    /// call there; as `Record::modify` its write would read as one the record op stands for.
+    #[test]
+    fn a_bare_record_method_binds_to_the_implicit_rec() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_minimal_workspace(dir.path());
+        std::fs::write(
+            dir.path().join("C.al"),
+            "table 50001 T
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+    }
+    procedure P()
+    begin
+        ReadIsolation(IsolationLevel::ReadCommitted);
+        Rec.ReadIsolation(IsolationLevel::ReadCommitted);
+        Consistent(true);
+        Rec.Consistent(true);
+        Mine();
+    end;
+
+    procedure Mine()
+    begin
+    end;
+}
+tableextension 50003 TX extends T
+{
+    procedure X()
+    begin
+        ReadIsolation();
+    end;
+}
+page 50002 Pg
+{
+    SourceTable = T;
+    trigger OnOpenPage()
+    begin
+        ReadIsolation(IsolationLevel::ReadCommitted);
+    end;
+}
+codeunit 50004 Cu
+{
+    procedure C()
+    begin
+        ReadIsolation();
+    end;
+}
+pageextension 50005 PX extends Pg
+{
+    procedure Y()
+    begin
+        Consistent(true);
+    end;
+}
+page 50006 Out
+{
+    SourceTable = \"Not In Closure\";
+    procedure O()
+    begin
+        Consistent(true);
+    end;
+}
+page 50007 NoSrc
+{
+    procedure N()
+    begin
+        ReadIsolation();
+    end;
+}
+report 50008 R
+{
+    dataset
+    {
+        dataitem(D; T)
+        {
+            trigger OnAfterGetRecord()
+            begin
+                Consistent(true);
+            end;
+        }
+    }
+}
+reportextension 50009 RX extends R
+{
+    dataset
+    {
+        modify(D)
+        {
+            trigger OnAfterAfterGetRecord()
+            begin
+                Consistent(true);
+                Modify();
+            end;
+        }
+    }
+}
+table 50010 GF
+{
+    fields
+    {
+        field(1; Id; Integer) { }
+    }
+    procedure GetFilters(N: Integer): Text
+    begin
+    end;
+}
+page 50011 OverGF
+{
+    SourceTable = GF;
+    procedure G()
+    begin
+        GetFilters(42);
+        GetFilters();
+    end;
+}
+page 50012 Fit
+{
+    SourceTable = T;
+    procedure F()
+    begin
+        GetFilters(42);
+    end;
+}
+",
+        )
+        .expect("write C.al");
+        let report = resolve_full_program(dir.path()).expect("resolve_full_program");
+        let mut got: Vec<(String, u32, String)> = report
+            .edges
+            .iter()
+            .flat_map(|ce| {
+                ce.edge.routes.iter().map(move |r| {
+                    let to = match &r.target {
+                        RouteTarget::Routine(id) => id.name_lc.to_string(),
+                        RouteTarget::Builtin(b) => b.0.clone(),
+                        _ => format!("{:?}", r.evidence.kind()),
+                    };
+                    (
+                        ce.edge.from.name_lc.to_string(),
+                        ce.edge.site.span.start.line,
+                        to,
+                    )
+                })
+            })
+            .collect();
+        got.sort();
+        let got: Vec<(&str, &str)> = got
+            .iter()
+            .map(|(f, _, t)| (f.as_str(), t.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("c", "readisolation"),
+                ("f", "getfilters"),
+                ("g", "Unknown"),
+                ("g", "Record::getfilters"),
+                ("n", "readisolation"),
+                ("o", "consistent"),
+                ("onafteraftergetrecord", "Record::consistent"),
+                ("onafteraftergetrecord", "modify"),
+                ("onaftergetrecord", "Record::consistent"),
+                ("onopenpage", "Record::readisolation"),
+                ("p", "Record::readisolation"),
+                ("p", "Record::readisolation"),
+                ("p", "Record::consistent"),
+                ("p", "Record::consistent"),
+                ("p", "mine"),
+                ("x", "Record::readisolation"),
+                ("y", "Record::consistent"),
+            ],
+        );
+    }
+
+    /// ENG-492 (sol r1 P2): an app whose declared dependency is not loaded may get a table
+    /// extension from it with a procedure of the name, so a bare Record method there keeps
+    /// master's kindless id (`build::wire_dependency_topology` marks the app). The control
+    /// is the same source with the dependency left out of app.json.
+    #[test]
+    fn a_bare_record_method_keeps_the_catalog_id_when_a_dependency_is_not_loaded() {
+        let route = |app_json: &str| -> Vec<String> {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(dir.path().join("app.json"), app_json).expect("write app.json");
+            std::fs::write(
+                dir.path().join("C.al"),
+                "table 50001 T
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+    }
+}
+page 50002 Pg
+{
+    SourceTable = T;
+    trigger OnOpenPage()
+    begin
+        ReadIsolation();
+    end;
+}
+",
+            )
+            .expect("write C.al");
+            let report = resolve_full_program(dir.path()).expect("resolve_full_program");
+            report
+                .edges
+                .iter()
+                .flat_map(|ce| ce.edge.routes.iter())
+                .map(|r| match &r.target {
+                    RouteTarget::Builtin(b) => b.0.clone(),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        };
+        let base = r#""id": "22222222-0000-0000-0000-000000000002", "name": "E492 Open", "publisher": "probe", "version": "1.0.0.0""#;
+        assert_eq!(
+            route(&format!("{{{base}}}")),
+            vec!["Record::readisolation"],
+            "control: every dependency loaded"
+        );
+        assert_eq!(
+            route(&format!(
+                r#"{{{base}, "dependencies": [{{"id": "49200000-0000-4000-8000-000000000001", "name": "E492 Missing", "publisher": "probe", "version": "1.0.0.0"}}]}}"#
+            )),
+            vec!["readisolation"],
+            "a declared dependency the snapshot does not hold"
+        );
+    }
+
+    /// ENG-492 sol r2: a loaded dependency below the declared MinVersion keeps its edge but
+    /// leaves the closure incomplete (the required version may extend the table), so bare
+    /// `ReadIsolation()` keeps the kindless id. Versions compare as four numbers. Production
+    /// wiring: a source dependency (`al-sem.dependencies.json`) and the workspace's app.json.
+    #[test]
+    fn a_bare_record_method_keeps_the_catalog_id_below_a_dependency_min_version() {
+        let route = |have: &str, min: &str| -> Vec<String> {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path();
+            let write = |rel: &str, text: &str| {
+                let p = root.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            };
+            let dep = "49200000-0000-4000-8000-0000000000d2";
+            write(
+                "d/app.json",
+                &format!(r#"{{"id":"{dep}","name":"D","publisher":"P","version":"{have}"}}"#),
+            );
+            write(
+                "d/src/X.Codeunit.al",
+                "codeunit 50100 \"X\"\n{\n    procedure P()\n    begin\n    end;\n}\n",
+            );
+            write(
+                "ws/app.json",
+                &format!(
+                    r#"{{"id":"49200000-0000-4000-8000-0000000000a2","name":"Ws","publisher":"P","version":"1.0.0.0","dependencies":[{{"id":"{dep}","name":"D","publisher":"P","version":"{min}"}}]}}"#
+                ),
+            );
+            write("ws/al-sem.dependencies.json", r#"{"sources":["../d"]}"#);
+            write(
+                "ws/C.al",
+                "table 50001 T
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+    }
+}
+page 50002 Pg
+{
+    SourceTable = T;
+    trigger OnOpenPage()
+    begin
+        ReadIsolation();
+    end;
+}
+",
+            );
+            let report = resolve_full_program(&root.join("ws")).expect("resolve_full_program");
+            report
+                .edges
+                .iter()
+                .flat_map(|ce| ce.edge.routes.iter())
+                .map(|r| match &r.target {
+                    RouteTarget::Builtin(b) => b.0.clone(),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        };
+        let bound = vec!["Record::readisolation".to_string()];
+        let kindless = vec!["readisolation".to_string()];
+        assert_eq!(route("1.0.0.0", "2.0.0.0"), kindless, "below MinVersion");
+        assert_eq!(route("2.0.0.0", "2.0.0.0"), bound, "equal");
+        assert_eq!(route("3.0.0.0", "2.0.0.0"), bound, "higher");
+        assert_eq!(route("9.0.0.0", "10.0.0.0"), kindless, "9.0 below 10.0");
+        assert_eq!(route("10.0.0.0", "9.0.0.0"), bound, "10.0 above 9.0");
+        assert_eq!(route("1.0.0.0", ""), bound, "empty MinVersion");
+        assert_eq!(route("1.0.0.0", "0.0.0.0"), bound, "0.0.0.0 MinVersion");
     }
 
     /// S9.0e: an extension reads its base object's `protected var` globals

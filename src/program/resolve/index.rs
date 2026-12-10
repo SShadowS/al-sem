@@ -231,6 +231,10 @@ pub struct ResolveIndex {
     /// `table_extensions` lists them under no table although they extend one.
     /// "May exist" queries count them for every table.
     untargeted_table_extensions: Vec<ObjectNodeId>,
+    /// `TableExtension`s whose `extends_target` is GUID-qualified (`#<guid>#T`, a
+    /// symbol-only extension): `table_extensions` keys them by that raw string, so a
+    /// lookup by `T`'s name misses them (ENG-492 sol r2).
+    guid_targeted_table_extensions: Vec<ObjectNodeId>,
     /// Lowercased `extends_target` of a `PageExtension` → all extension ids
     /// (pageext-merge-and-final-residual plan, Task 1 — the `Page` analog of
     /// `table_extensions`, needed to close the engine gap: a `PageExtension`'s
@@ -608,6 +612,7 @@ impl ResolveIndex {
         let mut objects_by_name: HashMap<(ObjectKind, String), Vec<ObjectNodeId>> = HashMap::new();
         let mut table_extensions: HashMap<String, Vec<ObjectNodeId>> = HashMap::new();
         let mut untargeted_table_extensions: Vec<ObjectNodeId> = Vec::new();
+        let mut guid_targeted_table_extensions: Vec<ObjectNodeId> = Vec::new();
         let mut page_extensions: HashMap<String, Vec<ObjectNodeId>> = HashMap::new();
         let mut report_extensions: HashMap<String, Vec<ObjectNodeId>> = HashMap::new();
 
@@ -630,10 +635,15 @@ impl ResolveIndex {
             // TableExtension → base table name (lowercased).
             if obj.id.kind == ObjectKind::TableExtension {
                 match obj.extends_target {
-                    Some(ref target) => table_extensions
-                        .entry(target.fold_identifier())
-                        .or_default()
-                        .push(obj.id.clone()),
+                    Some(ref target) => {
+                        if target.starts_with('#') {
+                            guid_targeted_table_extensions.push(obj.id.clone());
+                        }
+                        table_extensions
+                            .entry(target.fold_identifier())
+                            .or_default()
+                            .push(obj.id.clone())
+                    }
                     None => untargeted_table_extensions.push(obj.id.clone()),
                 }
             }
@@ -698,6 +708,7 @@ impl ResolveIndex {
             objects_by_name,
             table_extensions,
             untargeted_table_extensions,
+            guid_targeted_table_extensions,
             page_extensions,
             report_extensions,
             interfaces,
@@ -716,6 +727,7 @@ impl ResolveIndex {
             objects_by_name,
             table_extensions,
             untargeted_table_extensions,
+            guid_targeted_table_extensions,
             page_extensions,
             report_extensions,
             interfaces,
@@ -728,6 +740,10 @@ impl ResolveIndex {
             (
                 "untargeted_table_extensions",
                 Box::new(untargeted_table_extensions),
+            ),
+            (
+                "guid_targeted_table_extensions",
+                Box::new(guid_targeted_table_extensions),
             ),
             ("page_extensions", Box::new(page_extensions)),
             ("report_extensions", Box::new(report_extensions)),
@@ -1426,6 +1442,31 @@ impl ResolveIndex {
         crate::program::resolve::reads::probe();
         let closure = graph.topology.closure(from_app);
         self.untargeted_table_extensions
+            .iter()
+            .filter(move |ext_id| closure.contains(&ext_id.app))
+    }
+
+    /// The table extensions in `from_object`'s closure whose target is GUID-qualified
+    /// (`#<guid>#T`): not found by their table's name, so a proof that asks "may this
+    /// table have procedure X?" must read them for every table (ENG-492 sol r2).
+    pub fn guid_targeted_table_extensions_in<'a>(
+        &'a self,
+        graph: &ProgramGraph,
+        from_object: &ObjectNode,
+    ) -> impl Iterator<Item = &'a ObjectNodeId> {
+        self.guid_targeted_table_extensions_from(graph, from_object.id.app)
+    }
+
+    /// [`Self::guid_targeted_table_extensions_in`] from an app (all it reads of
+    /// `from_object`).
+    pub fn guid_targeted_table_extensions_from<'a>(
+        &'a self,
+        graph: &ProgramGraph,
+        from_app: AppRef,
+    ) -> impl Iterator<Item = &'a ObjectNodeId> + use<'a> {
+        crate::program::resolve::reads::probe();
+        let closure = graph.topology.closure(from_app);
+        self.guid_targeted_table_extensions
             .iter()
             .filter(move |ext_id| closure.contains(&ext_id.app))
     }
