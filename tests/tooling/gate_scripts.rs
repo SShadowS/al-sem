@@ -6619,6 +6619,11 @@ fn stub_perf(dir: &std::path::Path) -> String {
 /// assert in speed_with_stub): `instr_start`'s `perf.kill()` deleted from
 /// scripts/cdo-speed -> speed_reports_instructions_and_their_limit_is_advisory
 /// red (its STUB_PERF_NOACK run); restored, green.
+///
+/// TLS-287 (2026-12-10): a stub mid-exec (empty cmdline) was taken for an ended
+/// one; the driver's rule `alive` is asserted on hand-stated reads. `or not argv`
+/// dropped -> "liveness rule: alive('R', '', '/p/perf') is False, expected True"
+/// (red); restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn stub_perf_ends_with_its_parent() {
@@ -6643,14 +6648,28 @@ ZDRIVER = ("import ctypes, os, subprocess, sys\nctypes.CDLL(None).prctl(36, 1, 0
            "code = sys.argv[1].replace('@DRIVER@', str(os.getpid()))\n"
            "p = subprocess.Popen([sys.executable, '-c', code], stdin=subprocess.PIPE)\n"
            "print(p.pid, flush=True)\nsys.stdin.read()\n")
+def alive(state, argv, needle):
+    # Alive and still ours (not a zombie, not a reused pid); state None: gone.
+    # TLS-287: a live process in the middle of an exec (the stub's `env` starting
+    # python3) reads an empty cmdline: it still runs ("dead at start" checks that
+    # early; 6.5 % of reads during an exec chain were so). This never takes a real
+    # end for a run: a zombie reads Z until reaped, a reaped pid is gone. A pid
+    # reused by a process with an empty cmdline (a kernel thread) reads as running
+    # and fails loudly ("still runs 30 s"), never passes.
+    return state is not None and state not in ("Z", "X") and (needle in argv or not argv)
 def running(pid, needle):
-    # Alive and still ours (not a zombie, not a reused pid).
     try:
         state = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
         argv = open(f"/proc/{pid}/cmdline").read()
     except (OSError, IndexError):
-        return False
-    return state not in ("Z", "X") and needle in argv
+        return alive(None, "", needle)
+    return alive(state, argv, needle)
+# TLS-287: the rule, hand-stated (`ends` and the cleanup read every stub through it).
+for args, want in ((("R", "", "/p/perf"), True), (("R", "python3 /p/perf", "/p/perf"), True),
+                   (("R", "python3 other", "/p/perf"), False), (("Z", "", "/p/perf"), False),
+                   (("X", "python3 /p/perf", "/p/perf"), False), ((None, "", "/p/perf"), False)):
+    if alive(*args) != want:
+        sys.exit(f"liveness rule: alive{args} is {not want}, expected {want}")
 procs, ours, failed = [], [], []
 def stuck(*_):
     raise TimeoutError("the driver waited 300 s (a FIFO open or read, a file)")
