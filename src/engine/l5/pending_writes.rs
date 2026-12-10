@@ -105,7 +105,35 @@ where
 /// and the routines that may reach one ([`reach_back`]).
 pub(crate) struct UnknownCode<'a> {
     pub sites: &'a HashSet<String>,
-    pub reach: HashSet<&'a str>,
+    pub reach: Reach<'a>,
+    /// ENG-382 (sol rebase review P1b): the record operations that run code nobody read
+    /// ([`UnknownFacts::open_ops`]), may-clears of their own; `None` where the reader does not
+    /// take them ([`UnknownCode::build`], the transaction spans).
+    pub open_ops: Option<&'a HashSet<String>>,
+}
+
+/// The routines that may reach unknown code: built for one walk ([`UnknownCode::build`]), or
+/// the detector run's kept copy ([`UnknownCode::kept`]).
+#[derive(Debug)]
+pub(crate) enum Reach<'a> {
+    Built(HashSet<&'a str>),
+    Kept(&'a HashSet<String>),
+}
+
+impl Reach<'_> {
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        match self {
+            Reach::Built(s) => s.contains(id),
+            Reach::Kept(s) => s.contains(id),
+        }
+    }
+
+    pub(crate) fn iter(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        match self {
+            Reach::Built(s) => Box::new(s.iter().copied()),
+            Reach::Kept(s) => Box::new(s.iter().map(String::as_str)),
+        }
+    }
 }
 
 impl<'a> UnknownCode<'a> {
@@ -118,16 +146,18 @@ impl<'a> UnknownCode<'a> {
         rows: &'a [ModelRoutine],
         routines: &HashMap<&'a str, &'a ModelRoutine>,
     ) -> Self {
-        Self::build_counted(facts, fwd, rows, routines).0
+        Self::build_counted(facts, fwd, rows, routines, false).0
     }
 
     /// [`Self::build`], with the work its `fwd` pass did (call sites indexed plus edges looked
-    /// up; sol r3 S3: linear, each caller's sites indexed once, not scanned per edge).
+    /// up; sol r3 S3: linear, each caller's sites indexed once, not scanned per edge). With
+    /// `open_ops`, a row holding one of [`UnknownFacts::open_ops`] is unknown code too.
     fn build_counted(
         facts: &'a UnknownFacts,
         fwd: &ForwardSites<'a>,
         rows: &'a [ModelRoutine],
         routines: &HashMap<&'a str, &'a ModelRoutine>,
+        open_ops: bool,
     ) -> (Self, u64) {
         let mut seeds: HashSet<&'a str> = HashSet::new();
         let mut callers: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
@@ -187,6 +217,10 @@ impl<'a> UnknownCode<'a> {
             if r.call_sites
                 .iter()
                 .any(|c| facts.sites.contains(c.id.as_str()))
+                || (open_ops
+                    && r.record_operations
+                        .iter()
+                        .any(|o| facts.open_ops.contains(o.id.as_str())))
             {
                 seeds.insert(r.id.as_str());
             }
@@ -195,11 +229,96 @@ impl<'a> UnknownCode<'a> {
         (
             UnknownCode {
                 sites: &facts.sites,
-                reach,
+                reach: Reach::Built(reach),
+                open_ops: open_ops.then_some(&facts.open_ops),
             },
             work,
         )
     }
+
+    /// ENG-382: the model's unknown code over the combined graph's reverse edges (the
+    /// callers' pending writes read it as the transaction spans do). `facts` are the
+    /// relation's ([`crate::engine::l4::exec_relation::ExecRelation::unknown_facts`], ENG-464):
+    /// both halves of a cross-app split, so the dependency half's own calls are followed and
+    /// its sites are not read as edge-less. The reach is built on first read and kept with the
+    /// detector run (`det.unknown_reach`): `facts`, `model` and `det` are one view's, so the
+    /// copy lives exactly as long as they do (a refreshed revision builds a new `det`).
+    /// It takes [`UnknownFacts::open_ops`] too (sol rebase review P1b): a trigger nobody read
+    /// may commit, so its operation is a may-clear and its row unknown code.
+    pub(crate) fn kept(
+        facts: &'a UnknownFacts,
+        model: &'a crate::program::model::workspace::Model,
+        det: &'a crate::engine::l5::detector_context::DetectorArtifacts,
+    ) -> Self {
+        let reach = det.unknown_reach.get_or_init(|| {
+            let routines: HashMap<&str, &ModelRoutine> = model
+                .workspace
+                .routines
+                .iter()
+                .map(|r| (r.id.as_str(), r))
+                .collect();
+            let built = Self::build_counted(
+                facts,
+                &forward_sites(&det.reverse_call_graph),
+                &model.workspace.routines,
+                &routines,
+                true,
+            )
+            .0;
+            built.reach.iter().map(str::to_string).collect()
+        });
+        UnknownCode {
+            sites: &facts.sites,
+            reach: Reach::Kept(reach),
+            open_ops: Some(&facts.open_ops),
+        }
+    }
+}
+
+/// ENG-382: the sites of `r` that may run unknown code: its own unknown-code calls, and the
+/// sites (call sites, record operations) whose callee may reach unknown code, except a checked
+/// run. The may-clears of [`sites_before_may`].
+pub(crate) fn unknown_at(r: &ModelRoutine, cx: &PendingCtx<'_>) -> BTreeSet<String> {
+    let Some(u) = cx.unknown else {
+        return BTreeSet::new();
+    };
+    let mut out: BTreeSet<String> = r
+        .call_sites
+        .iter()
+        .filter(|c| u.sites.contains(c.id.as_str()))
+        .map(|c| c.id.clone())
+        .collect();
+    // Its own record operations whose trigger code nobody read (sol rebase review P1b), at the
+    // statement site the walk meets (ENG-479).
+    if let Some(ops) = u.open_ops {
+        out.extend(
+            r.record_operations
+                .iter()
+                .filter(|o| ops.contains(o.id.as_str()))
+                .map(|o| {
+                    crate::program::model::workspace::field_ref_op_call_site(&o.id)
+                        .unwrap_or(&o.id)
+                        .to_string()
+                }),
+        );
+    }
+    for &(site, to) in cx.fwd.get(r.id.as_str()).map_or(&[][..], Vec::as_slice) {
+        let Some(site) = site.filter(|_| u.reach.contains(to)) else {
+            continue;
+        };
+        if r.call_sites
+            .iter()
+            .find(|c| c.id == site)
+            .is_some_and(|cs| is_checked_run(cs, cx.routines.get(to).copied()))
+        {
+            continue;
+        }
+        // ENG-479: an operation on a call's result or a FieldRef is no statement site; it
+        // runs at its call site, which the walk meets ([`sites_before_may`]).
+        let at = crate::program::model::workspace::field_ref_op_call_site(site).unwrap_or(site);
+        out.insert(at.to_string());
+    }
+    out
 }
 
 /// ENG-464: the unknown-code facts of one call split, read from ONE edge set: every caller's
@@ -228,6 +347,12 @@ pub(crate) struct UnknownFacts {
     /// the row would see none of them (sol review6, a workspace wrapper). The site itself keeps
     /// master's reading. The narrowest answer until ENG-468 carries those writes.
     pub cone_gaps: Vec<u32>,
+    /// ENG-382 (sol rebase review P1b): the sites of the open trigger edges (an implicit
+    /// trigger that is an unknown alternative: a trigger-firing operation on a table whose
+    /// code is not loaded or not known, the adapter's `open_record_edge`), both halves. Keyed
+    /// by the operation, so [`unknown_code_sites`] (call sites only) never lists them. Read
+    /// only by [`UnknownCode::kept`] (the callers' pending writes).
+    pub open_ops: HashSet<String>,
 }
 
 impl UnknownFacts {
@@ -273,10 +398,20 @@ impl UnknownFacts {
             .collect();
         cone_gaps.sort_unstable();
         cone_gaps.dedup();
+        let open_ops = primary
+            .iter()
+            .chain(dependency)
+            .filter(|e| {
+                e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::ImplicitTrigger
+                    && is_unknown_alternative(e)
+            })
+            .map(|e| e.callsite_id.clone())
+            .collect();
         let mut out = UnknownFacts {
             sites,
             unread,
             cone_gaps,
+            open_ops,
             ..Default::default()
         };
         let mut work = 0u64;
@@ -377,7 +512,9 @@ pub(crate) fn unknown_code_sites<'a, 'e>(
         .flat_map(|r| r.call_sites.iter())
         .filter(|c| {
             // `is_checked_run` reads the resolver's `checked_run` too, which also covers a
-            // codeunit variable's `Ok := C.Run()` with no `OnRun` row (sol).
+            // codeunit variable's `Ok := C.Run()` with no `OnRun` row (sol). ENG-382: an
+            // undecided `Run` is no checked run, so it is unknown code: the walk makes it a
+            // member call (no `ObjectRun`), its one edge has no target, and it starts nothing.
             (unknown.get(c.id.as_str()).copied().unwrap_or(true)
                 || (dependency_builtin.contains(c.id.as_str()) && c.unmodelled_write_txn))
                 && !is_checked_run(c, None)
@@ -461,22 +598,6 @@ pub(crate) const PENDING_UNRESOLVED_WRITE: &str = "a write to a table that does 
 /// ENG-464 (sol review10): an IsolatedStorage write
 /// ([`crate::engine::l4::cone_derived::store_op_may_leave_write_pending`]).
 pub(crate) const PENDING_STORE_WRITE: &str = "an IsolatedStorage write";
-
-/// ENG-266: whether routine `id`'s cone holds a routine marked binding-undecided
-/// (its coverage carries the reason, folded up from the marked routine).
-pub(crate) fn cone_binding_undecided(
-    summaries: &HashMap<String, FullRoutineSummary>,
-    id: &str,
-) -> bool {
-    summaries
-        .get(id)
-        .and_then(|s| s.coverage.as_ref())
-        .is_some_and(|c| {
-            c.reasons
-                .iter()
-                .any(|r| &**r == crate::engine::l4::capability_cone::BINDING_UNDECIDED)
-        })
-}
 
 /// The sites of `r` that lead to a span member (`in_span`), and whether one of
 /// those edges has no site (then the whole body counts).
@@ -827,43 +948,6 @@ impl<'a> RunCleanCones<'a> {
     }
 }
 
-/// What `r` has pending when control reaches any of `targets`, and how it got
-/// there (agent-tasks design §6.3, the callers' context questions): the sites
-/// it counted, whether it fell back to the whole body, and whether a
-/// `Commit()` statement on the way cleared what came before. One reading of
-/// the order with the transaction spans: [`sites_before`], then
-/// [`pending_of`].
-#[derive(Debug, Default, Clone)]
-pub(crate) struct PendingReport {
-    pub pending: Pending,
-    /// The sites of `r` that may run before a target (a target itself
-    /// excluded).
-    pub sites: BTreeSet<String>,
-    /// No tree, or a target the tree does not hold: every site counted.
-    pub whole_body: bool,
-    /// A `Commit()` statement runs on the way to every target
-    /// ([`Before::committed`]): what ran before it is committed, so `r`'s
-    /// own callers have no write pending at the target through `r`.
-    pub committed: bool,
-}
-
-/// [`PendingReport`] for `r` at `targets`.
-pub(crate) fn pending_before_report(
-    r: &ModelRoutine,
-    targets: &[&str],
-    whole_body: bool,
-    cx: &PendingCtx<'_>,
-) -> PendingReport {
-    let before = sites_before(r, targets, whole_body);
-    let pending = pending_of(r, &before, targets, cx);
-    PendingReport {
-        pending,
-        sites: before.sites,
-        whole_body: before.all,
-        committed: before.committed,
-    }
-}
-
 /// The sites of a routine that may run, in the open transaction, before any of
 /// its targets ([`sites_before`]).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -883,6 +967,154 @@ pub(crate) struct Before {
     /// `sites` all the same; a reader that asks what is pending AT a target
     /// counts the target's own leftovers from that earlier pass.
     pub repeats: bool,
+    /// ENG-382 (design §4.1): the sites of `sites` that unknown code may have committed before
+    /// a target: they ran before a MAY-clear ([`sites_before_may`]'s `may`) on the way, or sit
+    /// in a statement that holds one in a branch or a loop body. Empty with no `may`.
+    pub open: BTreeSet<String>,
+    /// ENG-382: a may-clear runs on the way to EVERY target after the last `Commit()`: the
+    /// transaction open when the routine was entered may have ended.
+    pub may_cleared: bool,
+}
+
+/// ENG-382: the may-clears [`walk_list`] reads and what it found: `ids` are sites that may run
+/// unknown code (it may commit), `open` the sites collected before one, `cleared` whether one
+/// ran on the way (since the last commit).
+struct May<'m> {
+    ids: &'m BTreeSet<&'m str>,
+    open: BTreeSet<String>,
+    cleared: bool,
+}
+
+impl May<'_> {
+    /// Add statement `n`'s sites (it runs before the target) to `out`, in the order they run,
+    /// minding the may-clears. A may-clear that runs (a site, a condition or argument, inside a
+    /// container that always runs its children: a block, `with`, `asserterror`, a `repeat`
+    /// body) opens everything before it and itself (its callee's cone may write before the
+    /// unknown code it reaches). A `while` condition runs again after every pass, so one there
+    /// opens the body too. Of an `if` or `case`, a site is firm when some arm (or no arm, when
+    /// none must run) leaves it pending after the last may-clear; one on every path clears. A
+    /// loop body may not run and its passes' order is not read: one there opens the body's
+    /// sites and nothing before. A statement with none closes its sites again (it ran after
+    /// the last may-clear: a later pass of a loop).
+    fn add(&mut self, n: &PCFNNode, out: &mut BTreeSet<String>) {
+        if self.ids.is_empty() || !self.holds(n) {
+            let mut own = BTreeSet::new();
+            collect_reaching(n, &mut own);
+            for s in &own {
+                self.open.remove(s);
+            }
+            out.extend(own);
+            return;
+        }
+        let leaves = kids(&n.condition_leaves);
+        match n.kind.as_str() {
+            "repeat" => {
+                for c in kids(&n.children)
+                    .iter()
+                    .chain(kids(&n.else_children))
+                    .chain(leaves)
+                {
+                    self.add(c, out);
+                }
+                return;
+            }
+            "while" if leaves.iter().any(|l| self.holds(l)) => {
+                collect_reaching(n, out);
+                self.open = out.clone();
+                self.cleared = true;
+                return;
+            }
+            _ => {}
+        }
+        for l in leaves {
+            self.add(l, out);
+        }
+        for id in [&n.operation_id, &n.callsite_id].into_iter().flatten() {
+            out.insert(id.clone());
+            if self.ids.contains(id.as_str()) {
+                self.open = out.clone();
+                self.cleared = true;
+            } else {
+                self.open.remove(id);
+            }
+        }
+        match n.kind.as_str() {
+            "block" | "other" | "case-branch" => {
+                for c in kids(&n.children).iter().chain(kids(&n.else_children)) {
+                    self.add(c, out);
+                }
+            }
+            "if" => {
+                let otherwise = kids(&n.else_children);
+                self.paths(&[kids(&n.children), otherwise], !otherwise.is_empty(), out);
+            }
+            "case" => {
+                let arms: Vec<&[PCFNNode]> =
+                    kids(&n.children).iter().map(std::slice::from_ref).collect();
+                let exhaustive = kids(&n.children).iter().any(PCFNNode::is_case_else);
+                self.paths(&arms, exhaustive, out);
+            }
+            _ => {
+                let body = kids(&n.children).iter().chain(kids(&n.else_children));
+                let mut own = BTreeSet::new();
+                for c in body.clone() {
+                    collect_reaching(c, &mut own);
+                }
+                if body.clone().any(|c| self.holds(c)) {
+                    self.open.extend(own.iter().cloned());
+                } else {
+                    for s in &own {
+                        self.open.remove(s);
+                    }
+                }
+                out.extend(own);
+            }
+        }
+    }
+
+    /// One of `arms` runs (or none, unless `exhaustive`); an arm that always exits or raises
+    /// never reaches the target. Each path is walked from the same start: a site is firm when
+    /// it is pending and not open after some path, and `cleared` holds when it does after
+    /// every path.
+    fn paths(&mut self, arms: &[&[PCFNNode]], exhaustive: bool, out: &mut BTreeSet<String>) {
+        let (open0, cleared0, out0) = (self.open.clone(), self.cleared, out.clone());
+        let mut firm = BTreeSet::new();
+        let mut cleared = true;
+        let mut any = false;
+        let falls = arms.iter().copied().filter(|a| !a.iter().any(ends));
+        for arm in falls.chain((!exhaustive).then_some(&[][..])) {
+            self.open = open0.clone();
+            self.cleared = cleared0;
+            let mut o = out0.clone();
+            for c in arm {
+                self.add(c, &mut o);
+            }
+            firm.extend(o.difference(&self.open).cloned());
+            cleared &= self.cleared;
+            out.extend(o);
+            any = true;
+        }
+        if any {
+            self.open = out.difference(&firm).cloned().collect();
+            self.cleared = cleared;
+        } else {
+            self.open = open0;
+            self.cleared = cleared0;
+        }
+    }
+
+    /// `n`'s subtree holds a may-clear.
+    fn holds(&self, n: &PCFNNode) -> bool {
+        [&n.operation_id, &n.callsite_id]
+            .into_iter()
+            .flatten()
+            .any(|id| self.ids.contains(id.as_str()))
+            || kids(&n.condition_leaves)
+                .iter()
+                .chain(kids(&n.children))
+                .chain(kids(&n.else_children))
+                .any(|c| self.holds(c))
+    }
 }
 
 /// The sites of `r` that may run in the open transaction before control
@@ -903,7 +1135,23 @@ pub(crate) fn sites_before_where(
     whole_body: bool,
     commits_end: bool,
 ) -> Before {
+    sites_before_may(r, targets, whole_body, commits_end, &BTreeSet::new())
+}
+
+/// [`sites_before_where`], where the sites `may` may run unknown code, which may commit
+/// (ENG-382, design §4.1): a MAY-clear. What ran before one is [`Before::open`], and
+/// [`Before::may_cleared`] says one ran on the way to every target. With no `may`, the same
+/// answer as [`sites_before_where`] (its other readers see no change).
+pub(crate) fn sites_before_may(
+    r: &ModelRoutine,
+    targets: &[&str],
+    whole_body: bool,
+    commits_end: bool,
+    may: &BTreeSet<&str>,
+) -> Before {
     let mut sites: BTreeSet<String> = BTreeSet::new();
+    let mut open: BTreeSet<String> = BTreeSet::new();
+    let mut may_cleared = !targets.is_empty() && !may.is_empty();
     let mut all = whole_body || r.statement_tree.is_none();
     let mut committed = !targets.is_empty();
     // ENG-22: the platform's `IsInWriteTransaction()` calls join the commit
@@ -932,21 +1180,32 @@ pub(crate) fn sites_before_where(
             // ENG-479: an operation on a call's result or a FieldRef
             // (`<cs>/callresult`) is no statement site: it runs at its call site.
             let at = crate::program::model::workspace::field_ref_op_call_site(t).unwrap_or(t);
+            let mut m = May {
+                ids: may,
+                open: BTreeSet::new(),
+                cleared: false,
+            };
             if !walk_list(
                 std::slice::from_ref(tree),
                 at,
                 &commits,
                 &mut before,
                 &mut cleared,
+                &mut m,
             ) {
                 all = true;
                 break;
             }
             committed &= cleared;
+            may_cleared &= m.cleared;
             sites.extend(before);
+            open.extend(m.open);
         }
     }
     if all {
+        // The order is not read: every site may run before a may-clear.
+        may_cleared = false;
+        open.clear();
         committed = false;
         sites.clear();
         if let Some(tree) = &r.statement_tree {
@@ -963,11 +1222,14 @@ pub(crate) fn sites_before_where(
     for t in targets {
         repeats |= sites.remove(*t);
     }
+    open.retain(|s| sites.contains(s));
     Before {
         sites,
         all,
         committed,
         repeats,
+        open,
+        may_cleared,
     }
 }
 
@@ -1248,6 +1510,15 @@ fn collect_reaching(n: &PCFNNode, out: &mut BTreeSet<String>) {
     }
 }
 
+/// An arm that always exits or raises (a `case` branch by its body).
+fn ends(n: &PCFNNode) -> bool {
+    if n.kind == "case-branch" {
+        kids(&n.children).iter().any(ends)
+    } else {
+        terminates(branch_termination(n))
+    }
+}
+
 /// Whether `n` is a statement that always commits: a `Commit()` leaf.
 fn is_commit(n: &PCFNNode, commits: &BTreeSet<&str>) -> bool {
     n.operation_id
@@ -1298,13 +1569,15 @@ fn is_guarded_commit(n: &PCFNNode, commits: &BTreeSet<&str>) -> bool {
 /// `nodes`; `false` when `t` is not in it. A `Commit()` statement on the way
 /// ends the earlier transaction: everything collected so far (including what
 /// the enclosing levels added) is committed, so `out` restarts after it, and
-/// `cleared` is set.
+/// `cleared` is set. ENG-382: `may` tracks the may-clears ([`May::add`]); a
+/// `Commit()` ends what they opened too.
 fn walk_list(
     nodes: &[PCFNNode],
     t: &str,
     commits: &BTreeSet<&str>,
     out: &mut BTreeSet<String>,
     cleared: &mut bool,
+    may: &mut May<'_>,
 ) -> bool {
     let Some(k) = nodes.iter().position(|n| contains(n, t)) else {
         return false;
@@ -1313,11 +1586,13 @@ fn walk_list(
         if is_commit(n, commits) {
             out.clear();
             *cleared = true;
+            may.open.clear();
+            may.cleared = false;
             continue;
         }
-        collect_reaching(n, out);
+        may.add(n, out);
     }
-    walk_node(&nodes[k], t, commits, out, cleared);
+    walk_node(&nodes[k], t, commits, out, cleared, may);
     true
 }
 
@@ -1328,9 +1603,10 @@ fn walk_node(
     commits: &BTreeSet<&str>,
     out: &mut BTreeSet<String>,
     cleared: &mut bool,
+    may: &mut May<'_>,
 ) {
     let leaves = kids(&n.condition_leaves);
-    if walk_list(leaves, t, commits, out, cleared) {
+    if walk_list(leaves, t, commits, out, cleared, may) {
         // `t` is in the condition (or the arguments). A `while` condition
         // runs again after each pass of the body, and a `repeat` condition
         // after the body of the same pass: the body may run before `t`
@@ -1343,14 +1619,18 @@ fn walk_node(
                 .chain(kids(&n.else_children))
                 .chain(leaves)
             {
-                collect_reaching(c, out);
+                may.add(c, out);
             }
         }
         return;
     }
-    // A condition (or a call's arguments) runs before the body (or the call).
-    for l in leaves {
-        collect_reaching(l, out);
+    // A condition (or a call's arguments) runs before the body (or the call); a `repeat`
+    // condition only after it (below).
+    let repeat = n.kind == "repeat";
+    if !repeat {
+        for l in leaves {
+            may.add(l, out);
+        }
     }
     if is_site(n, t) {
         return;
@@ -1362,23 +1642,44 @@ fn walk_node(
         // (B7 review: CDO's `SendQueue` commits before its checked
         // `Codeunit.Run` inside a `repeat` loop).
         "for" | "foreach" | "while" | "repeat" => {
+            // sol r2 P1: the first pass of a `repeat` runs nothing of the loop before `t`.
+            let first = repeat.then(|| (may.open.clone(), may.cleared, out.clone()));
             for c in kids(&n.children).iter().chain(kids(&n.else_children)) {
-                collect_reaching(c, out);
+                may.add(c, out);
             }
-            if !walk_list(kids(&n.children), t, commits, out, cleared) {
-                walk_list(kids(&n.else_children), t, commits, out, cleared);
+            // ENG-382 (sol rebase review P1a): a `while` or `repeat` condition runs again
+            // after that pass, before this one, so a may-clear there opens the pass's writes.
+            // (With no may-clear its sites are already in `out`: no change.)
+            if matches!(n.kind.as_str(), "while" | "repeat") {
+                for l in leaves {
+                    may.add(l, out);
+                }
+            }
+            // A `repeat`: the first pass or a later one, as two arms ([`May::paths`]): a site
+            // is firm when either leaves it pending.
+            if let Some((open0, cleared0, out0)) = first {
+                let firm: BTreeSet<String> = out
+                    .difference(&may.open)
+                    .chain(out0.difference(&open0))
+                    .cloned()
+                    .collect();
+                may.open = out.difference(&firm).cloned().collect();
+                may.cleared &= cleared0;
+            }
+            if !walk_list(kids(&n.children), t, commits, out, cleared, may) {
+                walk_list(kids(&n.else_children), t, commits, out, cleared, may);
             }
         }
         // A `case` runs ONE branch: only the one that holds `t`.
         "case" => {
             if let Some(b) = kids(&n.children).iter().find(|b| contains(b, t)) {
-                walk_node(b, t, commits, out, cleared);
+                walk_node(b, t, commits, out, cleared, may);
             }
         }
         // Only the branch that holds `t` runs before it.
         _ => {
-            if !walk_list(kids(&n.children), t, commits, out, cleared) {
-                walk_list(kids(&n.else_children), t, commits, out, cleared);
+            if !walk_list(kids(&n.children), t, commits, out, cleared, may) {
+                walk_list(kids(&n.else_children), t, commits, out, cleared, may);
             }
         }
     }
@@ -1423,7 +1724,8 @@ mod tests {
             t,
             &BTreeSet::new(),
             &mut out,
-            &mut false
+            &mut false,
+            &mut no_may()
         ));
         out.into_iter().collect()
     }
@@ -1464,9 +1766,172 @@ mod tests {
             t,
             &commits,
             &mut out,
-            &mut cleared
+            &mut cleared,
+            &mut no_may()
         ));
         (out.into_iter().collect(), cleared)
+    }
+
+    static NONE: std::sync::LazyLock<BTreeSet<&'static str>> =
+        std::sync::LazyLock::new(BTreeSet::new);
+
+    fn no_may() -> May<'static> {
+        May {
+            ids: &NONE,
+            open: BTreeSet::new(),
+            cleared: false,
+        }
+    }
+
+    /// `(open sites before T, may-cleared)` with `U` the routine's one may-clear and `C` its
+    /// one Commit.
+    fn before_may(tree: &PCFNNode, t: &str) -> (Vec<String>, bool) {
+        let ids: BTreeSet<&str> = ["U"].into_iter().collect();
+        let commits: BTreeSet<&str> = ["C"].into_iter().collect();
+        let mut m = May {
+            ids: &ids,
+            open: BTreeSet::new(),
+            cleared: false,
+        };
+        let mut out = BTreeSet::new();
+        assert!(walk_list(
+            std::slice::from_ref(tree),
+            t,
+            &commits,
+            &mut out,
+            &mut false,
+            &mut m
+        ));
+        (m.open.into_iter().collect(), m.cleared)
+    }
+
+    /// ENG-382: a may-clear on the way opens what ran before it; one in a branch opens only
+    /// its own statement's sites; a write after it, also in a later loop pass, stays firm; a
+    /// Commit after it ends it.
+    #[test]
+    fn a_may_clear_opens_what_ran_before_it() {
+        let b = |v: Vec<PCFNNode>| with("block", v, None);
+        // The may-clear's own call is open too (step 5): its cone may write before its unknown code.
+        assert_eq!(
+            before_may(&b(vec![op("w"), op("U"), op("x"), op("T")]), "T"),
+            (vec!["U".to_string(), "w".to_string()], true)
+        );
+        // In a branch: `w` stays firm, the branch's own sites are open, nothing is cleared.
+        let branch = b(vec![
+            op("w"),
+            with("if", vec![b(vec![op("v"), op("U")])], None),
+            op("T"),
+        ]);
+        let (open, cleared) = before_may(&branch, "T");
+        assert!(!cleared && open.contains(&"v".to_string()) && !open.contains(&"w".to_string()));
+        // A loop around T: the earlier pass's `w` is open, this pass's `w` (after U) is firm.
+        let after = b(vec![with("while", vec![op("U"), op("w"), op("T")], None)]);
+        let (open, cleared) = before_may(&after, "T");
+        assert!(cleared && !open.contains(&"w".to_string()), "{open:?}");
+        let before = b(vec![with("while", vec![op("w"), op("U"), op("T")], None)]);
+        assert!(before_may(&before, "T").0.contains(&"w".to_string()));
+        // A Commit after the may-clear ends it.
+        assert_eq!(
+            before_may(&b(vec![op("w"), op("U"), op("C"), op("T")]), "T"),
+            (vec![], false)
+        );
+    }
+
+    /// ENG-382 (sol rebase review P1a): `while U do (T; w)` and `repeat (T; w) until U`: the
+    /// earlier pass's `w` ran before the condition that leads to this pass, so it is open.
+    /// DISCRIMINATION: drop the condition's second `may.add` in `walk_node`'s loop arm → `w`
+    /// stays firm; this fails.
+    #[test]
+    fn a_loop_condition_after_the_earlier_pass_opens_its_writes() {
+        // `a` runs before the loop. A `while` condition runs before the first pass too: `a` is
+        // open and the may-clear runs on every path. A `repeat` condition runs only after a
+        // pass (sol r2 P1): on the first pass `a` is pending, firm, and nothing cleared.
+        for (kind, first_pass_clears) in [("while", true), ("repeat", false)] {
+            let mut l = with(
+                kind,
+                vec![with("block", vec![op("T"), op("w")], None)],
+                None,
+            );
+            l.condition_leaves = Some(vec![op("U")]);
+            let (open, cleared) = before_may(&with("block", vec![op("a"), l], None), "T");
+            assert!(
+                cleared == first_pass_clears
+                    && open.contains(&"w".to_string())
+                    && open.contains(&"a".to_string()) == first_pass_clears,
+                "{kind}: {open:?} {cleared}"
+            );
+        }
+    }
+
+    /// ENG-382 review A, C, D: a may-clear inside a container that always runs (`with` /
+    /// `asserterror` = `other[block]`, a nested block, the undecided-Error `block{call,
+    /// case{error}}` shape, a `repeat` body) clears what ran before it; one in a `while` or
+    /// `repeat` condition opens the body too; one in every arm of an exhaustive `if` / `case`
+    /// clears, one in some arm does not; a write after it in its own arm stays firm.
+    #[test]
+    fn a_may_clear_that_surely_runs_clears_whatever_holds_it() {
+        let b = |v: Vec<PCFNNode>| with("block", v, None);
+        let opens_w = |tree: PCFNNode, what: &str| {
+            let (open, cleared) = before_may(&b(vec![op("w"), tree, op("T")]), "T");
+            assert!(
+                cleared && open.contains(&"w".to_string()),
+                "{what}: {open:?}"
+            );
+        };
+        opens_w(with("other", vec![b(vec![op("U")])], None), "with");
+        opens_w(b(vec![op("U")]), "nested block");
+        let raise = with(
+            "case",
+            vec![with("case-branch", vec![b(vec![node("error")])], None)],
+            None,
+        );
+        opens_w(b(vec![op("U"), raise]), "undecided Error");
+        opens_w(with("repeat", vec![b(vec![op("U")])], None), "repeat body");
+        let arms = |else_: bool| {
+            with(
+                "if",
+                vec![b(vec![op("U")])],
+                else_.then(|| vec![b(vec![op("U")])]),
+            )
+        };
+        opens_w(arms(true), "every if arm");
+        let mut otherwise = with("case-branch", vec![b(vec![op("U")])], None);
+        otherwise.rare_mut().is_case_else = true;
+        let case = |else_: Option<PCFNNode>| {
+            let mut v = vec![with("case-branch", vec![b(vec![op("U")])], None)];
+            v.extend(else_);
+            with("case", v, None)
+        };
+        opens_w(case(Some(otherwise)), "every case arm");
+        // Not every path: `w` stays firm and nothing is cleared.
+        for (what, tree) in [("if, no else", arms(false)), ("case, no else", case(None))] {
+            let (open, cleared) = before_may(&b(vec![op("w"), tree, op("T")]), "T");
+            assert!(
+                !cleared && !open.contains(&"w".to_string()),
+                "{what}: {open:?}"
+            );
+        }
+        // A condition that runs after the body opens it.
+        let mut wl = with("while", vec![b(vec![op("x")])], None);
+        wl.condition_leaves = Some(vec![op("U")]);
+        let mut rp = with("repeat", vec![b(vec![op("x")])], None);
+        rp.condition_leaves = Some(vec![op("U")]);
+        for (what, tree) in [("while", wl), ("repeat", rp)] {
+            let (open, cleared) = before_may(&b(vec![tree, op("T")]), "T");
+            assert!(
+                cleared && open.contains(&"x".to_string()),
+                "{what}: {open:?}"
+            );
+        }
+        // In an arm: a write after the may-clear in its own arm is firm.
+        let (open, _) = before_may(
+            &b(vec![
+                with("if", vec![b(vec![op("U"), op("v")])], None),
+                op("T"),
+            ]),
+            "T",
+        );
+        assert!(!open.contains(&"v".to_string()), "{open:?}");
     }
 
     /// A Commit statement on the way to T ends the open transaction (`cleared`)
@@ -1772,7 +2237,7 @@ mod tests {
             .or_default()
             .push((Some("helper/cs0"), "get"));
         let u = UnknownCode::build(&facts, &fwd, &rows, &by_id);
-        let reach: BTreeSet<&str> = u.reach.iter().copied().collect();
+        let reach: BTreeSet<&str> = u.reach.iter().collect();
         assert_eq!(reach, BTreeSet::from(["helper", "root"]));
     }
 
@@ -1878,7 +2343,7 @@ mod tests {
             .or_default()
             .extend(ids.iter().map(|s| (Some(s.as_str()), "t")));
         let facts = UnknownFacts::default();
-        let (_, work) = UnknownCode::build_counted(&facts, &fwd, &rows, &by_id);
+        let (_, work) = UnknownCode::build_counted(&facts, &fwd, &rows, &by_id, false);
         assert!(work >= N as u64, "precondition: every edge looked up");
         assert!(work <= 3 * N as u64, "work {work} for {N} calls");
     }

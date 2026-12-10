@@ -49,8 +49,9 @@ const WINDOW_CLOSING_OPS: &[&str] = &["Reset", "Copy", "TransferFields", "Init"]
 /// post-retrieval access window for that variable.
 fn is_clear_call_on(cs: &PCallSite, var_key: &str) -> bool {
     matches!(&cs.callee, PCallee::Bare { name } if name.eq_fold_identifier("Clear"))
-        // ENG-266: an own `Clear` procedure resets nothing.
-        && !cs.platform_declared()
+        // ENG-266: an own `Clear` procedure resets nothing. ENG-382: a reset is a kill, so
+        // an undecided `Clear` resets nothing either.
+        && cs.platform_firm()
         && cs.argument_texts.len() == 1
         && cs.argument_texts[0].trim().fold_identifier() == var_key
 }
@@ -646,4 +647,24 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
         diagnostics: vec![],
         d1_cohort_index: None,
     })
+}
+
+#[cfg(test)]
+mod eng382_tests {
+    use super::*;
+    use crate::program::body::features::PlatformBinding;
+
+    /// ENG-382 (design §3.2): only a firm `Clear(R)` closes R's access window (a reset is a
+    /// kill); an undecided one may be a user procedure that resets nothing.
+    #[test]
+    fn an_undecided_clear_closes_no_window() {
+        let clear = |p| {
+            let mut cs = crate::engine::l5::test_support::call_site("r/cs0", "Clear", Vec::new());
+            cs.argument_texts = vec!["R".into()];
+            cs.platform = p;
+            is_clear_call_on(&cs, "r")
+        };
+        assert!(clear(PlatformBinding::Platform), "precondition");
+        assert!(!clear(PlatformBinding::Undecided));
+    }
 }

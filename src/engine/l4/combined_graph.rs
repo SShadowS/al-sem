@@ -443,6 +443,16 @@ pub(crate) fn assemble(
             }
             continue;
         }
+        // ENG-382: an undecided site is unknown code of its own kind, keyed by the site.
+        if ce.resolution
+            == Resolution::Unknown(crate::program::model::calls::UnknownReason::BindingUndecided)
+        {
+            uncertainty_edges.push(UncertaintyEdge {
+                from: ce.from.clone(),
+                uncertainty: simple_uncertainty_cs(BINDING_UNDECIDED, &ce.callsite_id),
+            });
+            continue;
+        }
         if ce.dispatch_kind == DispatchKind::Interface {
             // Zero-impl interface dispatch → "interface-open-world". No
             // closed-site check here (#264): a to-less edge is an implementer
@@ -622,6 +632,13 @@ pub(crate) const UNREADABLE_SUBSCRIBER: &str = "unreadable-event-subscriber";
 /// run any table's triggers and table events, so every answer through it is
 /// `unknown`, never a definite `no`.
 pub(crate) const RECORD_TABLE_UNRESOLVED: &str = "record-table-unresolved";
+
+/// The uncertainty kind of a call site whose spelling names a platform call the
+/// resolver could not bind (ENG-382, `UnknownReason::BindingUndecided`): the
+/// platform call or an unknown user procedure, so unknown code at the site. Also
+/// the coverage reason (every uncertainty kind is a coverage hole) and the
+/// blocker and note readers print.
+pub const BINDING_UNDECIDED: &str = "binding-undecided";
 
 /// Engine limits B2: an uncertainty on each publisher routine, and each record
 /// operation (its table events), an `unreadable` subscription may be for

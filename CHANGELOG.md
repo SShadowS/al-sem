@@ -511,6 +511,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it checked only the refusal, and the unexpanded word, an unknown cargo subcommand, is refused under a
   timing too, so a broken brace expansion went unseen.
 
+### Fixed (ENG-382: an undecided call site is unknown code)
+
+- A call site whose binding the resolver cannot decide (a platform method or a user routine of the same
+  name, e.g. inside `with`) is now modelled once, where sites and edges are produced: its edge is one
+  `Unknown(BindingUndecided)` route and its code is unknown code. Every reader inherits that, so no reader
+  can take the site as a firm route, witness, frame or write. ENG-266 instead kept the site's platform
+  reading and marked the whole routine, and six review rounds found readers that read past the mark.
+  The routine mark and the per-reader checks it needed are removed. Unknown code may commit what a caller
+  has pending, so a write before it is an open candidate, never an established witness: those answers
+  move to `unknown`, each naming its cause (the `after-unknown-code` witness tier). A mark is judged only
+  on the part of the route a question covers.
+- The `binding-undecided` note (a finding's `cappedBy` and the run's coverage diagnostic, in `analyze` and
+  `policy check`) now reads the undecided sites of both halves of a cross-app model. Before, it read
+  `Model::calls`, which holds only the workspace callers' edges cross-app, so a finding whose path ran
+  through a dependency routine with an undecided site lost the note, and the coverage diagnostic did not
+  count that routine.
+- `alsem batch`: a `prove` callers-have-pending-writes job, or an `explain --callers-context` job, after
+  another job on the same workspace no longer panics ("rel cell not filled", "det cell not filled"). Both
+  read the execution relation's unknown-code facts and the detector run, and now declare them, so the
+  batch driver keeps them for the later job. The `explain` case after `prove` also panicked on master.
+- The set of routines that may reach unknown code, read by `prove` callers-have-pending-writes and
+  `explain --callers-context`, is built once per detector run and kept with it, instead of once per job.
+  A refreshed resident revision builds a new detector run, so the set never outlives an edit. In the same
+  questions, a callee's per-table write operations are read once per answer instead of once per witness,
+  and the routine names are built once per job instead of twice. Answers do not change.
+- `prove` callers-have-pending-writes and `explain --callers-context`, three holes in that rule (review of
+  the rebased branch): a `while` or `repeat` condition that runs unknown code reruns after the earlier
+  pass, so it may commit that pass's write (`while Missing.KeepGoing() do begin Target(); R.Insert(); end;`
+  was a firm `yes`, now `unknown`); a record operation whose trigger code nobody read (a `Validate` on a
+  symbol-only dependency table) is unknown code, in its own routine and for that routine's callers (a
+  caller's write before `Side()` was a firm `yes`, now `unknown`); and a candidate write in one arm of a
+  middle frame no longer stops the search for a firm write above it when the frames above stay firm on
+  some path (`A.Insert(); Middle(Flag);` over `if Flag then begin B.Insert(); Missing.DoIt(); end;` is a
+  firm `yes` again, as on master). A candidate still never searches past a `Commit()` or a may-clear on
+  every path.
+- The same questions give master's firm `yes` back in three shapes the rule above had made `unknown`
+  (second review): a `repeat ... until` condition runs after the body, so on the first pass it has not
+  committed a write made before the loop (`A.Insert(); repeat Target(); until Missing.Done();`); and the
+  target subscriber may run before a sibling subscriber that runs unknown code, with or without a write of
+  its own, so a write before the event call stays pending (`A.Insert(); OnSib();`). A `while` condition
+  still runs before the first pass, and unknown code below the target still makes every write above a
+  candidate.
+- Measured on the pinned CDO baseline and on DO (master b94c7711d -> 8daf14141, the final rule). `analyze`:
+  CDO 2138 -> 2138 findings at `--scope primary` and 31216 -> 31216 at `--scope all`, DO 2187 -> 2187 and
+  31189 -> 31189, 0 fingerprints added or removed, no detector moved (d45 included); call-graph unknown
+  0 -> 0. A CDO prove census of 832 questions (380 routines, 190 sampled uniformly and 190 near a commit):
+  callers-have-pending-writes moved 83 of 380 (yes -> unknown 81, no -> unknown 2) and 85 of 380 with
+  `--no-dependents` (yes -> unknown 81, no -> unknown 4), commit-between 1 of 12 (no -> unknown), the six
+  other questions 0. Every move goes to `unknown` (no yes <-> no), and every one names its cause
+  (`after-unknown-code` witnesses, `effects-incomplete`). cdo-speed PASS: instructions x1.0019 for the
+  model build, x1.0001 for the round total, peak memory x0.992. A batch of 60 callers-have-pending-writes
+  jobs ran in instructions x0.70 of master's (measured on the earlier head 54b8368f8 against 449ebcbd0,
+  two readings each side, within 0.03 %), with the same peak memory.
+
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
 - `scripts/claude-hooks/cdo-slot-guard` now matches a write through `${N:-w}` or `${N-w}` (w plain text) by

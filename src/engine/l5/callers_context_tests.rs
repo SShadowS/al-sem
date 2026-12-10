@@ -1330,3 +1330,61 @@ fn an_event_isolated_in_one_if_arm_is_isolated() {
     assert_eq!(answer(&v), "yes", "{v:#}");
     assert_eq!(kinds(&v), ["isolated-event"], "{v:#}");
 }
+
+/// ENG-382 (design §3.2): a GuiAllowed guard whose `GuiAllowed` reading is undecided (a
+/// called `GuiAllowed()` or a parens-less read) is no guard (no cut): dropped as a declared
+/// one is, but (review F) its line comes back, so the walk reads it as unrecognized; a
+/// declared one's does not. Hand-stated rows: one reading on the guard's line, at each binding.
+#[test]
+fn an_undecided_gui_allowed_reading_is_no_guard() {
+    use crate::engine::l5::test_support::{call_site, dummy_anchor, routine};
+    use crate::engine::resident::guards::Guard;
+    use crate::program::body::features::{PConditionReference, PlatformBinding};
+    let guard = || Guard {
+        kind: "if",
+        text: "GuiAllowed".to_string(),
+        line: 3,
+    };
+    let mut at3 = dummy_anchor();
+    at3.start_line = 3;
+    let called = |p: PlatformBinding| {
+        let mut r = routine("r", "procedure");
+        let mut cs = call_site("r/cs0", "GuiAllowed", Vec::new());
+        cs.source_anchor = at3.clone();
+        cs.platform = p;
+        r.call_sites.push(cs);
+        let (kept, undecided) = super::platform_gui_guards(&r, vec![guard()]);
+        (kept.len(), undecided)
+    };
+    let read = |p: PlatformBinding| {
+        let mut r = routine("r", "procedure");
+        r.condition_references.push(PConditionReference {
+            identifier: "guiallowed".to_string(),
+            condition_kind: "if".to_string(),
+            statement_anchor: at3.clone(),
+            reference_anchor: at3.clone(),
+            platform: p,
+        });
+        let (kept, undecided) = super::platform_gui_guards(&r, vec![guard()]);
+        (kept.len(), undecided)
+    };
+    for (what, f) in [
+        (
+            "called",
+            &called as &dyn Fn(PlatformBinding) -> (usize, Option<u32>),
+        ),
+        ("read", &read),
+    ] {
+        assert_eq!(
+            f(PlatformBinding::Platform),
+            (1, None),
+            "{what}: precondition"
+        );
+        assert_eq!(f(PlatformBinding::Declared), (0, None), "{what}: declared");
+        assert_eq!(
+            f(PlatformBinding::Undecided),
+            (0, Some(3)),
+            "{what}: undecided"
+        );
+    }
+}

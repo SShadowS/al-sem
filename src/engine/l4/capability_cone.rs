@@ -303,11 +303,12 @@ fn isolated_storage_op(method_lc: &str) -> Option<&'static str> {
 
 /// The capability op of call site `cs` when it is a platform `IsolatedStorage`
 /// call (the `isolated-storage` facts; the trap search reads it too, ENG-464).
+/// ENG-382: an undecided site is no platform call (`platform_firm`), so it is unknown code.
 pub(crate) fn isolated_storage_site_op(cs: &PCallSite) -> Option<&'static str> {
     let PCallee::Member { receiver, method } = &cs.callee else {
         return None;
     };
-    if receiver.fold_identifier() != "isolatedstorage" || cs.platform_declared() {
+    if receiver.fold_identifier() != "isolatedstorage" || !cs.platform_firm() {
         return None;
     }
     isolated_storage_op(&method.fold_identifier())
@@ -716,7 +717,7 @@ pub(crate) fn direct_facts_for_routine(
         .collect();
 
     let mut facts: Vec<CapabilityFact> = Vec::new();
-    let mut reasons: Vec<String> = Vec::new();
+    let reasons: Vec<String> = Vec::new();
 
     // `receiverTypeOf` — declared type of a named receiver, else "unknown"
     // (extractor.ts:147). Used by http / file-blob / ui-window-open families.
@@ -885,7 +886,7 @@ pub(crate) fn direct_facts_for_routine(
                 });
             }
             // ENG-266: a `Page.RunModal` a declaration takes is no run.
-            PCallee::Member { .. } if cs.platform_declared() => {}
+            PCallee::Member { .. } if !cs.platform_firm() => {}
             PCallee::Member { receiver, method } => {
                 let key = format!(
                     "{}|{}",
@@ -972,7 +973,7 @@ pub(crate) fn direct_facts_for_routine(
     // Session.LogMessage(...) member OR bare LogMessage(...).
     for cs in &call_sites {
         // ENG-266: a `LogMessage` a declaration takes logs nothing.
-        if cs.platform_declared() {
+        if !cs.platform_firm() {
             continue;
         }
         let matches = match &cs.callee {
@@ -1055,7 +1056,7 @@ pub(crate) fn direct_facts_for_routine(
         let PCallee::Bare { name } = &cs.callee else {
             continue;
         };
-        if name.fold_identifier() != "hyperlink" || cs.platform_declared() {
+        if name.fold_identifier() != "hyperlink" || !cs.platform_firm() {
             continue;
         }
         let url_source = match cs.argument_infos.first() {
@@ -1151,7 +1152,7 @@ pub(crate) fn direct_facts_for_routine(
         let PCallee::Bare { name } = &cs.callee else {
             continue;
         };
-        if cs.platform_declared() {
+        if !cs.platform_firm() {
             continue;
         }
         let op = match name.fold_identifier().as_str() {
@@ -1185,7 +1186,8 @@ pub(crate) fn direct_facts_for_routine(
         // ENG-266: a declaration that takes the name switches off only the keyword
         // readings (`StrMenu`, the `Page` / `Report` keyword); a declared receiver still
         // opens a window when its declared type is a page or report (`Page: Page X`).
-        let declared = cs.platform_declared();
+        // ENG-382: an undecided one switches them off too (no direct fact).
+        let declared = !cs.platform_firm();
         let matched = match &cs.callee {
             PCallee::Bare { name } => !declared && name.fold_identifier() == "strmenu",
             PCallee::ObjectRun { object_kind, .. } => {
@@ -1415,11 +1417,6 @@ pub(crate) fn direct_facts_for_routine(
         });
     }
 
-    // ENG-266: a routine with a platform call the resolver could not bind keeps its facts,
-    // but its coverage is partial, so every "no" over a cone holding it reads unknown.
-    if routine.binding_undecided() {
-        reasons.push(BINDING_UNDECIDED.to_string());
-    }
     let status = if reasons.is_empty() {
         "complete"
     } else {
@@ -1428,9 +1425,10 @@ pub(crate) fn direct_facts_for_routine(
     (facts, status.to_string(), reasons)
 }
 
-/// ENG-266: the coverage reason, blocker and note of a routine marked `binding-undecided`
-/// (`ModelRoutine::binding_undecided`): one spelling everywhere.
-pub const BINDING_UNDECIDED: &str = "binding-undecided";
+/// ENG-266/ENG-382: the coverage reason, blocker and note of an undecided call site: the
+/// combined graph's uncertainty kind of its `Unknown(BindingUndecided)` edge, read by
+/// `coverage_hole_reasons`. One spelling everywhere.
+pub use super::combined_graph::BINDING_UNDECIDED;
 
 // ===========================================================================
 // The CONE — ports capability-cone.ts. Internal ids throughout.
@@ -10955,21 +10953,60 @@ mod flow_field_fact_tests {
 mod eng266_coverage_tests {
     use super::*;
 
-    /// ENG-266 (design §3.1): a routine marked binding-undecided keeps its facts,
-    /// and its direct coverage is partial with the reason; an unmarked one is
-    /// complete. Hand-stated mark.
-    /// DISCRIMINATION: drop the `binding_undecided()` push in
-    /// `direct_facts_for_routine` → status `complete`, no reason; this fails.
+    /// ENG-382 (design §3.2): an undecided platform spelling makes no direct fact (it is
+    /// unknown code): `Page.RunModal`, `Session.LogMessage`, `IsolatedStorage.Set`,
+    /// `Hyperlink`, `Confirm` / `Message` / `Error`, `StrMenu`. Hand-stated: each site alone at
+    /// `Platform` gives a fact (review L: per site, so no site is empty by default).
     #[test]
-    fn a_marked_routine_is_partial_with_the_reason() {
-        let mut r = crate::engine::l5::test_support::routine("R", "procedure");
-        let (facts0, status0, reasons0) = direct_facts_for_routine(&r, &[]);
-        assert_eq!((status0.as_str(), reasons0.len()), ("complete", 0));
-        r.binding_undecided = true;
-        let (facts, status, reasons) = direct_facts_for_routine(&r, &[]);
-        assert_eq!(status, "partial");
-        assert_eq!(reasons, vec![BINDING_UNDECIDED.to_string()]);
-        assert_eq!(facts, facts0, "the mark keeps the facts");
+    fn an_undecided_site_makes_no_direct_fact() {
+        use crate::program::body::features::PlatformBinding;
+        let member = |i: usize, recv: &str, method: &str| {
+            let mut cs =
+                crate::engine::l5::test_support::call_site(&format!("R/cs{i}"), method, Vec::new());
+            cs.callee = PCallee::Member {
+                receiver: recv.into(),
+                method: method.into(),
+            };
+            cs
+        };
+        let bare = |i: usize, name: &str| {
+            crate::engine::l5::test_support::call_site(&format!("R/cs{i}"), name, Vec::new())
+        };
+        let sites = [
+            member(0, "Page", "RunModal"),
+            member(1, "Session", "LogMessage"),
+            member(2, "IsolatedStorage", "Set"),
+            bare(3, "Hyperlink"),
+            bare(4, "Confirm"),
+            bare(5, "Message"),
+            bare(6, "Error"),
+            bare(7, "StrMenu"),
+        ];
+        for site in sites {
+            let ops = |p: PlatformBinding| -> std::collections::BTreeSet<&'static str> {
+                let mut r = crate::engine::l5::test_support::routine("R", "procedure");
+                let mut cs = site.clone();
+                cs.platform = p;
+                r.call_sites = vec![cs];
+                direct_facts_for_routine(&r, &[])
+                    .0
+                    .iter()
+                    .map(|f| f.op)
+                    .collect()
+            };
+            let platform = ops(PlatformBinding::Platform);
+            assert!(
+                !platform.is_empty(),
+                "precondition: {} gives a fact at Platform",
+                site.callee_text
+            );
+            assert_eq!(
+                ops(PlatformBinding::Undecided),
+                std::collections::BTreeSet::new(),
+                "{}",
+                site.callee_text
+            );
+        }
     }
 }
 

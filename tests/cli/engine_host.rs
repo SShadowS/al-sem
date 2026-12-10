@@ -923,6 +923,155 @@ fn exit_three_is_preserved() {
     assert_eq!(front.status().unwrap().workspace_reads, 0);
 }
 
+/// ENG-382 (the batch census, 12-08): the pending-writes callers' answer reads the
+/// relation (`View::rel`) and the detector run. On one resident revision, prove's and
+/// `explain --callers-context`'s pending-writes answers follow other asks and each other,
+/// each the CLI's bytes, through one child that never dies. It does NOT guard the
+/// `rel`/`det` declarations: a resident request gets its own view, computed with
+/// `LaterReads::EVERYTHING` (nothing released mid-request), so it passes with or without
+/// them, and no resident mode frees a cell today. Their guard is
+/// `cli_eng382_unknown_code::batch_a_later_pending_writes_demand_keeps_the_relation`.
+#[test]
+fn pending_writes_answers_follow_other_asks_on_one_revision() {
+    let ws = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/r0-corpus/ws-d1-multi-caller");
+    let w = ws.to_str().unwrap();
+    let mut front = front(&ws);
+    let q = "callers-have-pending-writes";
+    let commands: [&[&str]; 4] = [
+        &["prove", w, "CallerA", "may-commit", "--deterministic"],
+        &[
+            "prove",
+            w,
+            "CallerA",
+            q,
+            "--format",
+            "json",
+            "--deterministic",
+        ],
+        &[
+            "explain",
+            w,
+            "--routine",
+            "CallerA",
+            "--callers-context",
+            "--format",
+            "json",
+        ],
+        &[
+            "prove",
+            w,
+            "CallerA",
+            q,
+            "--format",
+            "json",
+            "--deterministic",
+            "--no-dependents",
+        ],
+    ];
+    for argv in commands {
+        let expected = cli(argv);
+        assert_eq!(expected.2, 0, "{argv:?}: precondition: the CLI answers");
+        let answer = front.ask(ask(argv));
+        assert_eq!(cli_answer(answer.outcome), expected, "{argv:?}");
+    }
+    let stats = front.stats();
+    assert_eq!(
+        (stats.spawns, stats.deaths),
+        (1, 0),
+        "one child, never died"
+    );
+    assert!(front.shutdown().graceful);
+}
+
+/// ENG-382: the unknown-code reach a pending-writes ask builds is kept with the revision's
+/// detector run and never outlives it. A write, then a call into a routine that runs a codeunit
+/// the analysis did not load, then the target: `unknown` (the write may have been committed).
+/// A body edit removes that call; the refreshed revision answers `yes` (a firm witness), as the
+/// CLI does on the edited workspace.
+#[test]
+fn a_pending_writes_reach_does_not_outlive_its_revision() {
+    const SRC: &str = r#"table 54810 "R T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+codeunit 54811 "R Rows"
+{
+    procedure SideC()
+    var
+        R: Record "R T";
+    begin
+        R.Insert();
+        CallsMissing();
+        TSide();
+    end;
+
+    local procedure CallsMissing()
+    var
+        Missing: Codeunit "R Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+
+    local procedure TSide()
+    begin
+    end;
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"id":"38200000-0000-4000-8000-000000000010","name":"R382","publisher":"t","version":"1.0.0.0","runtime":"15.0","idRanges":[{"from":50000,"to":59999}]}"#,
+    )
+    .unwrap();
+    let file = dir.path().join("src/r.al");
+    std::fs::write(&file, SRC).unwrap();
+    let w = dir.path().to_str().unwrap();
+    let argv = [
+        "prove",
+        w,
+        "R Rows::TSide",
+        "callers-have-pending-writes",
+        "--no-dependents",
+        "--deterministic",
+    ];
+    let answer_word = |stdout: &[u8]| {
+        let v: serde_json::Value = serde_json::from_slice(stdout).expect("json");
+        v["payload"]["result"]["answer"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut front = front(dir.path());
+    let first = front.ask(ask(&argv));
+    let r1 = first.revision.clone().unwrap();
+    let first = cli_answer(first.outcome);
+    assert_eq!(first, cli(&argv));
+    assert_eq!(answer_word(&first.0), "unknown", "precondition");
+    let edited = SRC.replace("        Missing.DoIt();\n", "");
+    assert_ne!(edited, SRC, "precondition: the edit applies");
+    std::fs::write(&file, edited).unwrap();
+    let fresh = front.ask(ask(&argv));
+    let r2 = fresh.revision.clone().unwrap();
+    assert_ne!(r2.inputs_stamp, r1.inputs_stamp, "the edit is seen");
+    let fresh = cli_answer(fresh.outcome);
+    let cold = cli(&argv);
+    assert_eq!(
+        answer_word(&cold.0),
+        "yes",
+        "precondition: the CLI's answer moves"
+    );
+    assert_eq!(
+        answer_word(&fresh.0),
+        "yes",
+        "the refreshed revision's answer moves"
+    );
+    assert_eq!(fresh, cold, "refreshed equals cold");
+    assert!(front.shutdown().graceful);
+}
+
 /// The front end's decisions are mandatory when a command reads paths: an
 /// ask without them is refused `protocol` (the child never decides); with
 /// them and its diff file shipped as `requestFiles` (the child never reads

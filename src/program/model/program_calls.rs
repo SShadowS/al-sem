@@ -3925,6 +3925,7 @@ fn map_unknown(reason: PReason) -> Resolution {
         | P::IndexIntegrationGap
         | P::ObjectNotInGraph
         | P::AbiCollapsedOverload => Resolution::Unknown(ModelReason::CalleeUnknown),
+        P::BindingUndecided => Resolution::Unknown(ModelReason::BindingUndecided),
     }
 }
 

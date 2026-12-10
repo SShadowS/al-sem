@@ -3344,17 +3344,14 @@ fn header_lines(
             plural(capped, "resource", "resources")
         ));
     }
-    // ENG-266: rows through a routine with a platform call the resolver could not bind.
-    let undecided = entry
-        .effects
+    // ENG-382: a call in the cone whose platform binding the resolver could not decide (its
+    // `Unknown(BindingUndecided)` edge gives the coverage reason).
+    if entry
+        .coverage_reasons
         .iter()
-        .filter(|e| e.binding_undecided())
-        .count();
-    if undecided > 0 {
-        limits.push(format!(
-            "binding-undecided on {}",
-            plural(undecided, "effect row", "effect rows")
-        ));
+        .any(|r| r == crate::engine::l4::capability_cone::BINDING_UNDECIDED)
+    {
+        limits.push("binding-undecided in the cone".to_string());
     }
     limits.extend(extra_limits.iter().cloned());
     out.push(if limits.is_empty() {

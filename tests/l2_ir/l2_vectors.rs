@@ -76,13 +76,17 @@ fn all_l2_vector_families_match() {
 
         // ENG-266: a vector holds the serialized surface only, and this walk resolves its
         // file, so its listed sites carry the resolver's verdict (`PCallSite::platform`, in
-        // `PartialEq`, never serialized). Compare the surface, and require no
-        // `binding_undecided` mark: no vector has a `with` or a shadowed platform name.
+        // `PartialEq`, never serialized). Compare the surface, and require no undecided
+        // site: no vector has a `with` or a shadowed platform name.
         let expected_json = to_json(&vec.expected_features);
         let actual_json = to_json(&actual);
-        if actual.binding_undecided {
+        if actual
+            .call_sites
+            .iter()
+            .any(|c| c.platform() == al_sem::program::body::features::PlatformBinding::Undecided)
+        {
             failures.push(format!(
-                "[{}] {} (routine `{}`): marked binding_undecided",
+                "[{}] {} (routine `{}`): an undecided platform site",
                 vec.family, vec.name, vec.routine_name
             ));
         }

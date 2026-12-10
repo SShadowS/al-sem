@@ -200,10 +200,6 @@ pub struct IrSpine {
     /// comparison (`=`, `<>`, `in`) that is a literal or a label. The CFN
     /// builder reads it for [`super::features::ValueFact`].
     pub value_labels: HashMap<ExprId, ValueLabel>,
-    /// ENG-266: a listed platform spelling in this routine reads
-    /// [`PlatformBinding::Undecided`](super::features::PlatformBinding) with resolved
-    /// bindings (`PFeatures::binding_undecided`).
-    pub binding_undecided: bool,
     /// Where the numbering of the next declaration of the same routine id
     /// starts ([`SiteIdBase`]).
     pub next_base: SiteIdBase,
@@ -761,8 +757,6 @@ struct SpineCtx<'a> {
     /// ENG-266: the routine is a report's or report extension's (only there is `CurrReport`
     /// the platform's, AL0155).
     in_report: bool,
-    /// ENG-266: a listed platform spelling here reads `Undecided` ([`IrSpine::binding_undecided`]).
-    binding_undecided: bool,
     record_operations: Vec<PRecordOperation>,
     operation_sites: Vec<POperationSite>,
     /// asserterror nesting depth (only error-call operation_sites carry under_asserterror).
@@ -901,7 +895,8 @@ impl<'a> SpineCtx<'a> {
     /// upgrade (`Codeunit.Run(Database::"X")`). The implicit-frame member upgrade is
     /// not modelled here (rare; bare calls inside a non-record `with`).
     /// ENG-266: a keyword run whose receiver name a declaration takes (`platform` is
-    /// `Declared`) is the member call it is, never an `ObjectRun`.
+    /// `Declared`) is the member call it is, never an `ObjectRun`. ENG-382: nor is an
+    /// undecided one (the run's object is only a candidate).
     fn classify_callee(
         &self,
         function: ExprId,
@@ -918,7 +913,7 @@ impl<'a> SpineCtx<'a> {
             Member { object, member, .. } => {
                 let obj = self.file.ir.expr(*object);
                 if obj.origin.kind_text() == "keyword_identifier"
-                    && platform != PlatformBinding::Declared
+                    && platform.firm()
                     && let Some(okind) = object_run_kind(self.raw(&obj.origin))
                     && member.eq_fold_identifier("run")
                 {
@@ -1084,9 +1079,6 @@ impl<'a> SpineCtx<'a> {
         } else {
             PlatformBinding::NotAsked
         };
-        if platform == PlatformBinding::Undecided {
-            self.binding_undecided = true;
-        }
         self.condition_references.push(PConditionReference {
             identifier,
             condition_kind: kind.to_string(),
@@ -1348,10 +1340,11 @@ impl<'a> SpineCtx<'a> {
                     Member { object, member, .. } => {
                         // ENG-266: the resolver's verdict on the `CurrReport.Quit` site; a walk
                         // with no resolution keeps the same-object declaration check.
+                        // ENG-382: only the platform's `Quit` ends it; an undecided one may return.
                         let platform = if self.parenless_calls.resolved {
                             self.in_report
                                 && self.parenless_calls.member_verdict(*e)
-                                    != crate::program::resolve::full::PlatformVerdict::Declared
+                                    == crate::program::resolve::full::PlatformVerdict::Platform
                         } else {
                             self.currreport_is_platform
                         };
@@ -1702,21 +1695,17 @@ impl<'a> SpineCtx<'a> {
                 _ => None,
             };
             // ENG-266: the resolver's binding of a listed platform spelling. A declared one is an
-            // ordinary call (no commit, no error operation, no run); an undecided one keeps the
-            // platform reading and marks the routine.
+            // ordinary call (no commit, no error operation, no run). ENG-382: so is an undecided
+            // one (no op, no op index; a call to unknown code).
             let platform = if is_record_op {
                 PlatformBinding::NotAsked
             } else {
                 self.platform_binding(eid, function)
             };
-            if platform == PlatformBinding::Undecided {
-                self.binding_undecided = true;
-            }
             let is_commit = !is_record_op
-                && platform != PlatformBinding::Declared
+                && platform.firm()
                 && is_commit_callee(self.file, function, self.scope.database_shadowed);
-            let is_error =
-                fname.as_deref() == Some("error") && platform != PlatformBinding::Declared;
+            let is_error = fname.as_deref() == Some("error") && platform.firm();
             // #160 §4.2: the site's key in this file, the resolver's `site.expr`.
             let expr_ix = u32::try_from(eid.index()).expect("an expression index fits u32");
             if is_record_op || is_commit || is_error {
@@ -2155,7 +2144,6 @@ pub fn walk_spine(
             file.objects[object_idx].kind,
             ObjectKind::Report | ObjectKind::ReportExtension
         ),
-        binding_undecided: false,
         record_operations: Vec::new(),
         operation_sites: Vec::new(),
         assert_depth: 0,
@@ -2230,7 +2218,6 @@ pub fn walk_spine(
         cs_arg_exprs: ctx.cs_arg_exprs,
         cs_under_with: ctx.cs_under_with,
         value_labels: ctx.value_labels,
-        binding_undecided: ctx.binding_undecided,
         next_base,
     }
 }
@@ -3882,8 +3869,6 @@ pub struct IrPartialFeatures {
     pub call_sites: Vec<PCallSite>,
     /// #160 §4.2: each site's expression index (see [`IrSpine::site_exprs`]).
     pub site_exprs: crate::program::site_key::SiteExprs,
-    /// [`IrSpine::binding_undecided`].
-    pub binding_undecided: bool,
     /// [`IrSpine::next_base`].
     pub next_base: SiteIdBase,
 }
@@ -4116,7 +4101,6 @@ pub fn routine_features_partial(
         operation_sites: spine.operation_sites,
         call_sites,
         site_exprs: spine.site_exprs,
-        binding_undecided: spine.binding_undecided,
         next_base: spine.next_base,
     }
 }
@@ -4230,7 +4214,6 @@ pub fn project_routine_features_ir_with(
         condition_references: p.condition_references,
         statement_tree: p.statement_tree,
         scope_frames: Vec::new(),
-        binding_undecided: p.binding_undecided,
     };
     (
         features,
@@ -5506,12 +5489,12 @@ codeunit 50101 C
         );
     }
 
-    /// ENG-266: `routine`'s call sites' bindings and its mark, walked over `bindings`.
+    /// ENG-266: `routine`'s call sites' bindings, walked over `bindings`.
     fn platform_walk(
         src: &str,
         routine: &str,
         bindings: &crate::program::resolve::full::FileBindings,
-    ) -> (Vec<crate::program::body::features::PlatformBinding>, bool) {
+    ) -> Vec<crate::program::body::features::PlatformBinding> {
         let f = al_syntax::parse(src);
         let (oi, r) = f
             .objects
@@ -5536,22 +5519,19 @@ codeunit 50101 C
             super::SiteIdBase::default(),
         )
         .0;
-        (
-            feats.call_sites.iter().map(|c| c.platform()).collect(),
-            feats.binding_undecided,
-        )
+        feats.call_sites.iter().map(|c| c.platform()).collect()
     }
 
     /// ENG-266 W0 (r3 P3-3, the `resolved == false` path): a walk with no resolution
     /// (`FileBindings::default()`, as the L2 walk and the tests use) reads every call as before
     /// ENG-266: r2b's `UseAll` calls thirteen listed names, every one taken by the base table,
-    /// and no site is asked (`NotAsked`), nothing is undecided, the routine is not marked.
+    /// and no site is asked (`NotAsked`), nothing is undecided.
     ///
     /// Weaker than the design row: the body facts are not compared with a literal list of
-    /// HEAD's facts, only the platform half of each site and the mark.
+    /// HEAD's facts, only the platform half of each site.
     ///
     /// Red: "treat default bindings as resolved" (`platform_binding` without the `resolved`
-    /// check): every listed site reads `Undecided` and the routine is marked.
+    /// check): every listed site reads `Undecided`.
     #[test]
     fn an_unresolved_walk_asks_no_binding() {
         const R2B: &str = r#"table 50000 "B T"
@@ -5598,7 +5578,7 @@ tableextension 50002 "B TExt" extends "B T"
         use crate::program::body::features::PlatformBinding;
         let unresolved = crate::program::resolve::full::FileBindings::default();
         assert!(!unresolved.resolved, "precondition: no resolution");
-        let (sites, marked) = platform_walk(R2B, "UseAll", &unresolved);
+        let sites = platform_walk(R2B, "UseAll", &unresolved);
         assert!(
             sites.len() >= 10,
             "precondition: the listed calls are call sites: {sites:?}"
@@ -5607,12 +5587,11 @@ tableextension 50002 "B TExt" extends "B T"
             sites.iter().all(|p| *p == PlatformBinding::NotAsked),
             "{sites:?}"
         );
-        assert!(!marked, "no resolution marks nothing");
     }
 
     /// ENG-266 T16 (r3 P2-1): a resolved file keeps its `FileBindings` entry even with no
     /// listed call (`is_empty` is false for a resolved entry), and a listed site of a resolved
-    /// file with no verdict reads `Undecided` and marks its routine; with the entry dropped
+    /// file with no verdict reads `Undecided`; with the entry dropped
     /// (default bindings, as HEAD's `is_empty` rule did) the same site would read as no
     /// resolution. Hand-stated: the verdict is removed from the built program's entry.
     ///
@@ -5665,19 +5644,159 @@ tableextension 50002 "B TExt" extends "B T"
         );
         assert_eq!(
             platform_walk(SRC, "P", &b),
-            (vec![PlatformBinding::Platform], false),
+            vec![PlatformBinding::Platform],
             "precondition: with the verdict"
         );
         b.bare.remove(&call);
         assert!(b.resolved, "the entry stays resolved");
         assert_eq!(
             platform_walk(SRC, "P", &b),
-            (vec![PlatformBinding::Undecided], true)
+            vec![PlatformBinding::Undecided]
         );
         assert_eq!(
             platform_walk(SRC, "P", &FileBindings::default()),
-            (vec![PlatformBinding::NotAsked], false),
+            vec![PlatformBinding::NotAsked],
             "an entry dropped reads as no resolution"
+        );
+    }
+
+    /// ENG-382 (design §3.2): `routine`'s features walked with every call statement of the
+    /// file hand-stated at `verdict` (bare and member alike), in a resolved entry.
+    fn walk_at_verdict(
+        src: &str,
+        routine: &str,
+        verdict: crate::program::resolve::full::PlatformVerdict,
+    ) -> crate::program::body::features::PFeatures {
+        let f = al_syntax::parse(src);
+        let mut b = crate::program::resolve::full::FileBindings {
+            resolved: true,
+            ..Default::default()
+        };
+        for s in f.ir.iter_stmts() {
+            if let al_syntax::ir::StmtKind::Call(x) = s.kind {
+                b.bare.insert(x, verdict);
+                b.member.insert(x, verdict);
+            }
+        }
+        let (oi, r) = f
+            .objects
+            .iter()
+            .enumerate()
+            .find_map(|(oi, o)| {
+                o.routines
+                    .iter()
+                    .find(|r| r.name == routine)
+                    .map(|r| (oi, r))
+            })
+            .unwrap_or_else(|| panic!("precondition: {routine}"));
+        super::project_routine_features_ir_with(
+            &f,
+            oi,
+            r,
+            "id",
+            src,
+            "u",
+            None,
+            &b,
+            super::SiteIdBase::default(),
+        )
+        .0
+    }
+
+    /// ENG-382 (design §3.2): an undecided `Commit`, `Error` and keyword `Codeunit.Run` are
+    /// ordinary call sites: no commit or error operation (no op index), no `ObjectRun`
+    /// shape, no unreachable code after them (the `Error` keeps ENG-80's may-raise reading,
+    /// `Unproven::Binding`); an undecided `CurrReport.Quit` ends nothing. The same source at `Platform` gives the platform's
+    /// facts, so each row is stated against its decided form.
+    #[test]
+    fn undecided_sites_are_ordinary_calls_in_the_walk() {
+        const SRC: &str = r#"codeunit 50100 X
+{
+    trigger OnRun()
+    begin
+    end;
+}
+codeunit 50101 C
+{
+    procedure P()
+    begin
+        Commit();
+        Codeunit.Run(Codeunit::X);
+        Error('x');
+        Message('after');
+    end;
+}
+report 50102 R
+{
+    trigger OnPreReport()
+    begin
+        CurrReport.Quit();
+        Message('after');
+    end;
+}
+"#;
+        use crate::program::body::features::PCallee;
+        use crate::program::resolve::full::PlatformVerdict;
+        let ops = |f: &crate::program::body::features::PFeatures| -> Vec<String> {
+            f.operation_sites.iter().map(|o| o.kind.clone()).collect()
+        };
+        let object_runs = |f: &crate::program::body::features::PFeatures| {
+            f.call_sites
+                .iter()
+                .filter(|c| matches!(c.callee, PCallee::ObjectRun { .. }))
+                .count()
+        };
+
+        let p = walk_at_verdict(SRC, "P", PlatformVerdict::Platform);
+        assert_eq!(ops(&p), ["commit", "error-call"], "precondition: platform");
+        assert_eq!(object_runs(&p), 1, "precondition: platform run");
+        assert_eq!(
+            p.unreachable_statements.len(),
+            1,
+            "precondition: the platform's Error ends the block: {:?}",
+            p.unreachable_statements
+        );
+
+        let u = walk_at_verdict(SRC, "P", PlatformVerdict::Undecided);
+        assert_eq!(
+            ops(&u),
+            Vec::<String>::new(),
+            "undecided: no commit, no error op"
+        );
+        assert_eq!(object_runs(&u), 0, "undecided: no ObjectRun shape");
+        let callees: Vec<String> = u
+            .call_sites
+            .iter()
+            .map(|c| match &c.callee {
+                PCallee::Bare { name } => name.to_lowercase(),
+                PCallee::Member { receiver, method } => {
+                    format!("{receiver}.{method}").to_lowercase()
+                }
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            callees,
+            ["commit", "codeunit.run", "error", "message"],
+            "undecided: every one an ordinary call site"
+        );
+        assert!(
+            u.unreachable_statements.is_empty(),
+            "{:?}",
+            u.unreachable_statements
+        );
+
+        let rp = walk_at_verdict(SRC, "OnPreReport", PlatformVerdict::Platform);
+        assert_eq!(
+            rp.unreachable_statements.len(),
+            1,
+            "precondition: the platform's Quit ends the block"
+        );
+        let ru = walk_at_verdict(SRC, "OnPreReport", PlatformVerdict::Undecided);
+        assert!(
+            ru.unreachable_statements.is_empty(),
+            "undecided Quit may return: {:?}",
+            ru.unreachable_statements
         );
     }
 

@@ -598,12 +598,26 @@ fn from_summarize_diagnostic(
 /// through). Returns the run's coverage note (design §3.1): one diagnostic with the
 /// count of marked routines (by stable id) and the first [`COVERAGE_NOTE_MAX_IDS`]
 /// of them, sorted, `None` when there is none.
-pub(crate) fn note_binding_undecided(
+/// ENG-382: "marked" is read from the uncertainty edges: a routine of `routines` that is
+/// the `from` of a `binding-undecided` uncertainty in `uncertainty` (`(from, uncertainty)`
+/// pairs; [`uncertainty_of`] gives both halves of a cross-app split, whose dependency
+/// half `Model::calls` does not hold).
+pub(crate) fn note_binding_undecided<'u>(
     routines: &[crate::program::model::workspace::ModelRoutine],
+    uncertainty: impl IntoIterator<Item = (&'u str, &'u crate::engine::l4::combined_graph::Uncertainty)>,
     findings: &mut [Finding],
 ) -> Option<Diagnostic> {
     use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
-    let marked = crate::program::model::workspace::marked_routine_ids(routines);
+    let undecided: std::collections::HashSet<&str> = uncertainty
+        .into_iter()
+        .filter(|(_, u)| u.kind == BINDING_UNDECIDED)
+        .map(|(from, _)| from)
+        .collect();
+    let marked: std::collections::HashSet<&str> = routines
+        .iter()
+        .map(|r| r.id.as_str())
+        .filter(|id| undecided.contains(id))
+        .collect();
     if marked.is_empty() {
         return None;
     }
@@ -657,6 +671,17 @@ pub(crate) fn note_binding_undecided(
             shown.join(", ")
         ),
     })
+}
+
+/// ENG-382: every uncertainty edge of the run, both halves (the primary payload's and the
+/// dependency half's), as `(from, uncertainty)`: the one input of [`note_binding_undecided`].
+pub(crate) fn uncertainty_of(
+    art: &crate::engine::l5::detector_context::DetectorArtifacts,
+) -> impl Iterator<Item = (&str, &crate::engine::l4::combined_graph::Uncertainty)> {
+    art.uncertainty_edges_by_from
+        .iter()
+        .chain(&art.dependency_uncertainty_edges_by_from)
+        .flat_map(|(from, us)| us.iter().map(move |u| (from.as_str(), u)))
 }
 
 /// ENG-266: how many marked routines the coverage note names (the count is always whole).
@@ -738,7 +763,11 @@ pub(crate) fn finish_run(
         summarize.iter().map(from_summarize_diagnostic).collect();
     let (mut findings, mut diagnostics, detector_stats, d1_cohort_index) =
         run_each(resolved, ctx, detectors);
-    let binding_note = note_binding_undecided(&resolved.workspace.routines, &mut findings);
+    let binding_note = note_binding_undecided(
+        &resolved.workspace.routines,
+        uncertainty_of(ctx.art),
+        &mut findings,
+    );
     // ENG-28: the site ids this run's detectors fingerprinted as written (none on any fixture or on CDO).
     diagnostics.extend(ctx.fingerprint_index.unmapped().diagnostic());
     diagnostics.extend(binding_note);
@@ -1828,10 +1857,68 @@ mod tests {
         }
     }
 
+    /// An uncertainty of `kind` from `from`, as `(from, uncertainty)`, stated by assignment.
+    fn uncertainty(
+        from: &str,
+        kind: &str,
+    ) -> (String, crate::engine::l4::combined_graph::Uncertainty) {
+        (
+            from.to_string(),
+            crate::engine::l4::combined_graph::Uncertainty {
+                kind: kind.to_string(),
+                callsite_id: Some(format!("{from}/cs")),
+                operation_id: None,
+                routine_id: None,
+                interface_name: None,
+            },
+        )
+    }
+
+    /// ENG-382: the uncertainty edges that mark `ids`: one `binding-undecided` from each.
+    fn undecided_edges(
+        ids: &[&str],
+    ) -> Vec<(String, crate::engine::l4::combined_graph::Uncertainty)> {
+        ids.iter()
+            .map(|id| uncertainty(id, crate::engine::l4::capability_cone::BINDING_UNDECIDED))
+            .collect()
+    }
+
+    /// `edges` as [`note_binding_undecided`]'s input.
+    fn pairs(
+        edges: &[(String, crate::engine::l4::combined_graph::Uncertainty)],
+    ) -> impl Iterator<Item = (&str, &crate::engine::l4::combined_graph::Uncertainty)> {
+        edges.iter().map(|(f, u)| (f.as_str(), u))
+    }
+
+    /// ENG-382 (design §5): the note is read from the uncertainty edges (no routine carries a
+    /// mark). Hand-stated: `r0` has no edge; `r1` has a `binding-undecided` one; `r2` has an
+    /// `unresolved-call` one (other unknown code, no note); `r3` (not in `routines`) has an
+    /// undecided one.
+    /// DISCRIMINATION: drop the kind filter → `r2` is noted; this fails.
+    #[test]
+    fn eng382_the_note_reads_the_binding_undecided_edges() {
+        let routines = [
+            crate::engine::l5::test_support::routine("r0", "procedure"),
+            crate::engine::l5::test_support::routine("r1", "procedure"),
+            crate::engine::l5::test_support::routine("r2", "procedure"),
+        ];
+        let mut calls = undecided_edges(&["r1", "r3"]);
+        calls.push(uncertainty("r2", "unresolved-call"));
+        let note =
+            note_binding_undecided(&routines, pairs(&calls), &mut []).expect("a coverage note");
+        let m = &note.message;
+        assert!(m.starts_with("1 routine(s)"), "{m}");
+        assert!(m.contains("stable::r1"), "{m}");
+        for not in ["stable::r0", "stable::r2", "stable::r3"] {
+            assert!(!m.contains(not), "{not}: {m}");
+        }
+    }
+
     /// ENG-266 (design §3.1): a finding anchored in a marked routine carries the
     /// note in its confidence (`cappedBy` and one evidence note), outside its id,
     /// rootCauseKey and fingerprint; a finding elsewhere is unchanged. Hand-stated
-    /// mark on routine `r0` (stable id `stable::r0`, `test_support::routine`).
+    /// mark on routine `r0` (stable id `stable::r0`, `test_support::routine`): since
+    /// ENG-382 an undecided edge from it.
     /// DISCRIMINATION: make `note_binding_undecided` return before its loop → the
     /// marked finding keeps `capped_by: None`; this fails. Write the internal `{r}`
     /// into the note instead of `stable(r)` → the note reads `at r0`; this fails. Push
@@ -1839,8 +1926,7 @@ mod tests {
     #[test]
     fn eng266_a_finding_in_a_marked_routine_is_noted_outside_its_identity() {
         use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
-        let mut marked = crate::engine::l5::test_support::routine("r0", "procedure");
-        marked.binding_undecided = true;
+        let marked = crate::engine::l5::test_support::routine("r0", "procedure");
         let other = crate::engine::l5::test_support::routine("r1", "procedure");
         let mut elsewhere = test_finding("b");
         elsewhere.primary_location.enclosing_routine_id = "r1".to_string();
@@ -1852,7 +1938,11 @@ mod tests {
         // A fingerprint by assignment, so a note pushed into it shows.
         findings[0].fingerprint = Some("fp-a".to_string());
         let before = findings[0].clone();
-        let note = note_binding_undecided(&[marked, other], &mut findings);
+        let note = note_binding_undecided(
+            &[marked, other],
+            pairs(&undecided_edges(&["r0"])),
+            &mut findings,
+        );
         let f = &findings[0];
         assert_eq!(
             f.confidence.capped_by.as_deref(),
@@ -1883,12 +1973,11 @@ mod tests {
     /// [unresolved-edge, binding-undecided]; this fails.
     #[test]
     fn eng266_the_note_keeps_capped_by_sorted() {
-        let mut marked = crate::engine::l5::test_support::routine("r0", "procedure");
-        marked.binding_undecided = true;
+        let marked = crate::engine::l5::test_support::routine("r0", "procedure");
         let mut f = test_finding("a");
         f.confidence.capped_by = Some(vec!["unresolved-edge".to_string()]);
         let mut findings = vec![f];
-        let _ = note_binding_undecided(&[marked], &mut findings);
+        let _ = note_binding_undecided(&[marked], pairs(&undecided_edges(&["r0"])), &mut findings);
         assert_eq!(
             findings[0].confidence.capped_by.as_deref(),
             Some(
@@ -1910,18 +1999,14 @@ mod tests {
     #[test]
     fn eng266_the_coverage_note_caps_its_list_and_keeps_the_count() {
         let mut routines: Vec<_> = (0..25)
-            .map(|i| {
-                let mut r =
-                    crate::engine::l5::test_support::routine(&format!("r{i:02}"), "procedure");
-                r.binding_undecided = true;
-                r
-            })
+            .map(|i| crate::engine::l5::test_support::routine(&format!("r{i:02}"), "procedure"))
             .collect();
         let mut twin = crate::engine::l5::test_support::routine("zz", "procedure");
-        twin.binding_undecided = true;
         twin.stable_routine_id = "stable::r00".to_string();
         routines.push(twin);
-        let note = note_binding_undecided(&routines, &mut []).expect("a coverage note");
+        let ids: Vec<&str> = routines.iter().map(|r| r.id.as_str()).collect();
+        let note = note_binding_undecided(&routines, pairs(&undecided_edges(&ids)), &mut [])
+            .expect("a coverage note");
         let m = &note.message;
         assert!(m.starts_with("25 routine(s)"), "{m}");
         assert!(
@@ -1944,12 +2029,13 @@ mod tests {
             .iter()
             .map(|id| {
                 let mut r = crate::engine::l5::test_support::routine(id, "procedure");
-                r.binding_undecided = true;
                 r.stable_routine_id = "stable::same".to_string();
                 r
             })
             .collect();
-        let note = note_binding_undecided(&routines, &mut []).expect("a coverage note");
+        let note =
+            note_binding_undecided(&routines, pairs(&undecided_edges(&["ra", "rb"])), &mut [])
+                .expect("a coverage note");
         let m = &note.message;
         assert!(m.starts_with("1 routine(s)"), "{m}");
         assert_eq!(m.matches("stable::same").count(), 1, "{m}");
@@ -1961,7 +2047,7 @@ mod tests {
     fn eng266_no_marked_routine_no_coverage_note() {
         let r = crate::engine::l5::test_support::routine("r0", "procedure");
         let mut findings = vec![test_finding("a")];
-        assert!(note_binding_undecided(&[r], &mut findings).is_none());
+        assert!(note_binding_undecided(&[r], pairs(&[]), &mut findings).is_none());
     }
 
     fn ok_detector(
