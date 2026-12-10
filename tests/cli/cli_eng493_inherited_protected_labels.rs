@@ -35,6 +35,15 @@
 //!   `P493 Arg Hi`: `Kind`'s first arm binds, `Open` 0);
 //! - `same_type_text` reading a quoted comma as a separator: the unsure test fails (`PairArg`
 //!   drops `P493 Arg Hi`: `"A,B",Open` read as `A,B,Open`, the first arm binds, `Open` 1).
+//!
+//! sol r2 (2026-12-10), same command:
+//! - `build::dedup_objects` not merging the copies' protected vars: the unsure test fails
+//!   (`WholeArg` drops `P493 Arg Hi`: the first copy's `Open` 0 binds);
+//! - `project_ir` keeping the inherited vars when the signature varies: the unsure test fails
+//!   (`RetIf` drops `P493 Arg Lo`: the base's `Open` 2 binds, not the return's 0).
+//!
+//! The token rule (`"A""B"`, `"A temporary"`, a quoted `","`) is proven by
+//! `node_extract::tests::same_type_text_reads_types_as_al_does` (marker dropped: red).
 
 use std::path::Path;
 use std::process::Command;
@@ -140,6 +149,34 @@ tableextension 52962 "P493 Ext Ret" extends "P493 Base2"
 }
 // P3-4: an extension's own global of the base var's name comes first (alc 18.0.41 accepts the
 // declaration and binds the label to the own global: engine-notes/eng493/alc-p34*). Own Open is 0.
+// sol r2 P2-3: the return clause varies by `#if`. LEGACY is not defined, so the return is
+// `Status` and AL's `Status::Open` is 0; the lowerer reads the first arm (`Result`). The
+// binding refuses every inherited var here: both arms stay live, as on master.
+tableextension 52973 "P493 Ext RetIf" extends "P493 Base2"
+{
+    procedure RetIf()
+#if LEGACY
+        Result: Option Open,Closed
+#else
+        Status: Option Open,Closed
+#endif
+    begin
+        RetIfOnInt(Status::Open);
+    end;
+
+    local procedure RetIfOnInt(P: Integer)
+    var
+        A: Record "P493 Arg Lo";
+        B: Record "P493 Arg Hi";
+    begin
+        case P of
+            0:
+                A.Insert();
+            2:
+                B.Insert();
+        end;
+    end;
+}
 tableextension 52963 "P493 Ext Glob" extends "P493 Base2"
 {
     var
@@ -186,6 +223,45 @@ tableextension 52964 "P493 Ext Cond" extends "P493 Base3"
     end;
 
     local procedure CondOnInt(P: Integer)
+    var
+        A: Record "P493 Arg Lo";
+        B: Record "P493 Arg Hi";
+    begin
+        case P of
+            0:
+                A.Insert();
+            2:
+                B.Insert();
+        end;
+    end;
+}
+// sol r2 P2-1: the whole base object in two `#if` arms, the var's members in another order.
+// LEGACY is not defined, so AL's `Open` is 2; the first arm's is 0: the binding refuses.
+#if LEGACY
+table 52974 "P493 Base8"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    protected var
+        Whole: Option Open,A,B;
+}
+#else
+table 52974 "P493 Base8"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    protected var
+        Whole: Option A,B,Open;
+}
+#endif
+tableextension 52975 "P493 Ext Whole" extends "P493 Base8"
+{
+    procedure WholeArg()
+    begin
+        WholeOnInt(Whole::Open);
+    end;
+
+    local procedure WholeOnInt(P: Integer)
     var
         A: Record "P493 Arg Lo";
         B: Record "P493 Arg Hi";
@@ -502,6 +578,10 @@ fn an_unsure_inherited_type_proves_no_ordinal() {
         ("KindArg", "P493 Arg Hi", "yes"),
         ("PairArg", "P493 Arg Lo", "yes"),
         ("PairArg", "P493 Arg Hi", "yes"),
+        ("WholeArg", "P493 Arg Lo", "yes"),
+        ("WholeArg", "P493 Arg Hi", "yes"),
+        ("RetIf", "P493 Arg Lo", "yes"),
+        ("RetIf", "P493 Arg Hi", "yes"),
     ]);
 }
 

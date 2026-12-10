@@ -2716,7 +2716,13 @@ fn project_ir(
             // ENG-493 (Fable r1 P3-1): a named return value shadows a base protected var of its
             // name. The model's scope has no named returns yet (ENG-529), so that var is left
             // out: its label stays unresolved, as before ENG-493, never the base var's value.
+            // A signature that varies by `#if` (sol r2) may name another return or parameter
+            // in the build that runs: no inherited var at all.
+            let signature_complete = ir_routine
+                .body
+                .is_some_and(|b| ir_file.ir.signature_complete(b));
             let routine_inherited = match ir_routine.return_name().map(|n| n.fold_identifier()) {
+                _ if !signature_complete => Arc::default(),
                 Some(ret) if inherited.iter().any(|v| v.name == ret) => Arc::from(
                     inherited
                         .iter()

@@ -172,42 +172,49 @@ pub enum DatasetItemKind {
     QueryDataitem,
 }
 
-/// Whether two declared type texts name the same type as AL reads them: case folded, quotes
-/// dropped (`Record Customer` = `record "Customer"`), whitespace outside quotes ignored except
-/// between two words (`Record Atemporary` is not `Record A temporary`), and a comma inside quotes
-/// kept apart from a separator (`Option "A,B",M` is not `Option A,B,M`; Fable r3 on ENG-493).
-fn same_type_text(a: &str, b: &str) -> bool {
-    /// A quoted comma: no AL type text holds this character.
-    const QUOTED_COMMA: char = '\u{1}';
-    fn canon(s: &str) -> String {
-        let word = |c: char| c.is_alphanumeric() || c == '_' || c == QUOTED_COMMA;
-        let mut out = String::with_capacity(s.len());
-        let (mut in_quotes, mut space, mut prev_word) = (false, false, false);
-        for c in s.chars() {
+/// Whether two declared type texts name the same type as AL reads them, token by token: a word
+/// (letters, digits, `_`), a quoted name (its text, `""` read as `"`), or one other character;
+/// whitespace only separates. Words and names compare case-folded, so `Record Customer` =
+/// `record "Customer"`, but `Option "A,B",M` is not `Option A,B,M`, `Record "A temporary"` is
+/// not `Record A temporary`, and `"A""B"` is not `AB` (Fable r3, sol r2 on ENG-493).
+pub(crate) fn same_type_text(a: &str, b: &str) -> bool {
+    fn tokens(s: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut it = s.chars().peekable();
+        while let Some(c) = it.next() {
+            if c.is_whitespace() {
+                continue;
+            }
+            let mut t = String::new();
             if c == '"' {
-                in_quotes = !in_quotes;
-                continue;
-            }
-            if !in_quotes && c.is_whitespace() {
-                space = true;
-                continue;
-            }
-            let c = if in_quotes && c == ',' {
-                QUOTED_COMMA
+                while let Some(q) = it.next() {
+                    if q == '"' {
+                        if it.peek() == Some(&'"') {
+                            it.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    t.push(q);
+                }
+                // A quoted name that is not one plain word never equals a word or a sign.
+                if t.is_empty() || !t.chars().all(|w| w.is_alphanumeric() || w == '_') {
+                    t.insert(0, '"');
+                }
+            } else if c.is_alphanumeric() || c == '_' {
+                t.push(c);
+                while let Some(&w) = it.peek().filter(|w| w.is_alphanumeric() || **w == '_') {
+                    t.push(w);
+                    it.next();
+                }
             } else {
-                c
-            };
-            // A quoted name is one word, whatever it holds.
-            let is_word = in_quotes || word(c);
-            if space && is_word && prev_word {
-                out.push(' ');
+                t.push(c);
             }
-            (space, prev_word) = (false, is_word);
-            out.push(c);
+            out.push(t.fold_identifier());
         }
-        out.fold_identifier()
+        out
     }
-    canon(a) == canon(b)
+    tokens(a) == tokens(b)
 }
 
 /// The [`DatasetNode`] of a source object.
@@ -1603,6 +1610,9 @@ mod tests {
             ("Record Atemporary", "Record A temporary"),
             ("Option A,B", "Option AB"),
             ("Record \"A B\"", "Record AB"),
+            ("Option \"A\"\"B\",Mid,AB", "Option AB,Mid,\"A\"\"B\""),
+            ("Record \"A temporary\"", "Record A temporary"),
+            ("Option \",\",A", "Option ,,A"),
         ] {
             assert!(!same_type_text(a, b), "{a} != {b}");
         }

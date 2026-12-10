@@ -691,10 +691,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A base that declares the protected var in two `#if` arms with different types gives no type:
   the label stays unresolved and the resolver types such a receiver as unknown, never as the first
   arm's type. Names and types are compared as AL reads them: `Kind` and `KIND` are one variable;
-  case, quotes and spacing are folded (`Record Customer` = `record "Customer"`), but a quoted name
-  stays one token (`Option "A,B",Open` is not `Option A,B,Open`) and two words stay two
-  (`Record Atemporary` is not `Record A temporary`). Same-type arms still bind. A routine's own
-  variable with such arms still takes the first (ENG-567).
+  case, quotes and spacing are folded (`Record Customer` = `record "Customer"`), but the texts are
+  compared token by token: a quoted name stays one token (`Option "A,B",Open` is not
+  `Option A,B,Open`, `Record "A temporary"` is not `Record A temporary`, `"A""B"` is not `AB`) and
+  two words stay two (`Record Atemporary` is not `Record A temporary`). The same holds when the
+  whole base object is declared in two `#if` arms: the copies' protected vars are merged, and a
+  var whose type differs, or that one copy lacks, gets no type. Same-type arms still bind. A
+  routine's own variable with such arms still takes the first (ENG-567).
+- A routine whose signature varies by `#if` (its return clause or parameters) sees no base
+  protected var: another build may name a return or parameter that hides it (sol r2).
 - Also a fix to master's behaviour: a type text with a comment in it (`Option A, /* x, y */ B`) no
   longer gives member ordinals, nor an enum or interface name; a comma inside the comment shifted
   every ordinal after it. This holds for a routine's own variables too (sol r1).
