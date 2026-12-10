@@ -21,6 +21,14 @@
 //!   the named-return test fails (`RetF` drops `P493 Arg Lo`: the label took the base's `Open`);
 //! - `RoutineVariables::find` reading own, then inherited, then globals: the own-global test
 //!   fails (`GlobArg` drops `P493 Arg Lo` and reaches `P493 Arg Hi`).
+//!
+//! sol r1 (2026-12-10), same command:
+//! - `node_extract` keeping the first `#if` arm's type when the arms disagree: the unsure test
+//!   fails (`CondArg` drops `P493 Arg Hi`: the first arm's `Open` is 0);
+//! - `after_keyword` not refusing a type text with a comment: the unsure test fails (`NoteArg`
+//!   drops both arms: the comment's comma makes `Open` 3);
+//! - `same_type_text` comparing the raw texts: the two-spellings test fails (`ModeArg` keeps
+//!   `P493 Arg Lo`: one type read as two).
 
 use std::path::Path;
 use std::process::Command;
@@ -137,6 +145,104 @@ tableextension 52963 "P493 Ext Glob" extends "P493 Base2"
     end;
 
     local procedure GlobOnInt(P: Integer)
+    var
+        A: Record "P493 Arg Lo";
+        B: Record "P493 Arg Hi";
+    begin
+        case P of
+            0:
+                A.Insert();
+            2:
+                B.Insert();
+        end;
+    end;
+}
+// sol r1 P2-1: the base declares the var in both `#if` arms with other members. LEGACY is not
+// defined, so AL's `Open` is 2; the first arm's `Open` is 0. Which arm a build sees is unknown to
+// the binding, so it refuses: both arms stay live, as on master.
+table 52957 "P493 Base3"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+#if LEGACY
+    protected var
+        Cond: Option Open,A,B;
+#else
+    protected var
+        Cond: Option A,B,Open;
+#endif
+}
+tableextension 52964 "P493 Ext Cond" extends "P493 Base3"
+{
+    procedure CondArg()
+    begin
+        CondOnInt(Cond::Open);
+    end;
+
+    local procedure CondOnInt(P: Integer)
+    var
+        A: Record "P493 Arg Lo";
+        B: Record "P493 Arg Hi";
+    begin
+        case P of
+            0:
+                A.Insert();
+            2:
+                B.Insert();
+        end;
+    end;
+}
+// The same type in both arms, spelled otherwise (case, spaces): AL reads one type, so the
+// binding holds (`Open` is 2).
+table 52959 "P493 Base5"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+#if LEGACY
+    protected var
+        Mode: Option A,B,Open;
+#else
+    protected var
+        Mode: option a, b, OPEN;
+#endif
+}
+tableextension 52966 "P493 Ext Mode" extends "P493 Base5"
+{
+    procedure ModeArg()
+    begin
+        ModeOnInt(Mode::Open);
+    end;
+
+    local procedure ModeOnInt(P: Integer)
+    var
+        A: Record "P493 Arg Lo";
+        B: Record "P493 Arg Hi";
+    begin
+        case P of
+            0:
+                A.Insert();
+            2:
+                B.Insert();
+        end;
+    end;
+}
+// sol r1 P2-2: a comment with a comma among the members. AL's `Open` is 2; counting the comment's
+// comma gives 3. The binding refuses a type text with a comment: both arms stay live.
+table 52958 "P493 Base4"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    protected var
+        Note: Option A, /* note, not a member */ B,Open;
+}
+tableextension 52965 "P493 Ext Note" extends "P493 Base4"
+{
+    procedure NoteArg()
+    begin
+        NoteOnInt(Note::Open);
+    end;
+
+    local procedure NoteOnInt(P: Integer)
     var
         A: Record "P493 Arg Lo";
         B: Record "P493 Arg Hi";
@@ -304,6 +410,28 @@ fn an_own_global_of_the_same_name_comes_before_the_inherited_var() {
     expect(&[
         ("GlobArg", "P493 Arg Lo", "yes"),
         ("GlobArg", "P493 Arg Hi", "no"),
+    ]);
+}
+
+/// sol r1: no member ordinal is proven from a base var declared in two `#if` arms with other
+/// members (`CondArg`), nor from a type text with a comment in it (`NoteArg`): both arms live.
+#[test]
+fn an_unsure_inherited_type_proves_no_ordinal() {
+    expect(&[
+        ("CondArg", "P493 Arg Lo", "yes"),
+        ("CondArg", "P493 Arg Hi", "yes"),
+        ("NoteArg", "P493 Arg Lo", "yes"),
+        ("NoteArg", "P493 Arg Hi", "yes"),
+    ]);
+}
+
+/// Both `#if` arms declare the same type, spelled otherwise: AL reads one type, so the label
+/// binds its ordinal (`Open` is 2).
+#[test]
+fn one_type_spelled_two_ways_still_binds() {
+    expect(&[
+        ("ModeArg", "P493 Arg Lo", "no"),
+        ("ModeArg", "P493 Arg Hi", "yes"),
     ]);
 }
 

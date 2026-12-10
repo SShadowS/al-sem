@@ -172,6 +172,24 @@ pub enum DatasetItemKind {
     QueryDataitem,
 }
 
+/// Whether two declared type texts name the same type as AL reads them: case folded,
+/// quotes dropped, whitespace outside quotes ignored (`Record Customer` = `record "Customer"`).
+fn same_type_text(a: &str, b: &str) -> bool {
+    fn canon(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut in_quotes = false;
+        for c in s.chars() {
+            match c {
+                '"' => in_quotes = !in_quotes,
+                c if c.is_whitespace() && !in_quotes => {}
+                c => out.push(c),
+            }
+        }
+        out.fold_identifier()
+    }
+    canon(a) == canon(b)
+}
+
 /// The [`DatasetNode`] of a source object.
 fn dataset_of(obj: &al_syntax::ir::ObjectDecl) -> DatasetNode {
     use al_syntax::ir::DatasetItemKind as K;
@@ -1292,8 +1310,17 @@ pub fn extract_nodes(
                 .protected_globals
                 .iter()
                 .filter_map(|name| {
-                    let g = obj.globals.iter().find(|g| g.name == *name)?;
-                    Some((name.fold_identifier().into(), g.ty.as_deref()?.into()))
+                    let mut same = obj.globals.iter().filter(|g| g.name == *name);
+                    let ty = same.next()?.ty.as_deref()?;
+                    // Declared again in another `#if` arm with another type: which one a build
+                    // sees is unknown, so no type (every reader then refuses; sol r1 on ENG-493).
+                    let ty = if same.all(|g| g.ty.as_deref().is_some_and(|t| same_type_text(t, ty)))
+                    {
+                        ty
+                    } else {
+                        ""
+                    };
+                    Some((name.fold_identifier().into(), ty.into()))
                 })
                 .collect(),
             parse_incomplete,

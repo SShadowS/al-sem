@@ -287,8 +287,12 @@ fn split_outside_quotes(s: &str, sep: char) -> Vec<&str> {
 }
 
 /// The text after the type keyword `kw` (case-insensitive), when `t` starts
-/// with it as a whole word.
+/// with it as a whole word. `None` when the type text holds a comment (it is the raw
+/// declaration text): a comma in it would shift every ordinal after it (sol r1 on ENG-493).
 fn after_keyword<'t>(t: &'t str, kw: &str) -> Option<&'t str> {
+    if split_outside_quotes(t, '/').len() > 1 {
+        return None;
+    }
     let t = t.trim();
     let head = t.get(..kw.len())?;
     if !head.eq_fold_identifier(kw) {

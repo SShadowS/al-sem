@@ -688,6 +688,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every reader of the label binding gets it: the value frames behind `prove`, `digest` and
   `explain` (`case` arms, `if` tests), the value flow, literal arguments into a callee, and guard
   conditions.
+- A base that declares the protected var in two `#if` arms with different types (compared as AL
+  reads types: case, quotes and spacing folded) gives no type: the label stays unresolved and the
+  resolver types such a receiver as unknown, never as the first arm's type. Same-type arms still
+  bind. A routine's own variable with such arms still takes the first (ENG-567).
+- Also a fix to master's behaviour: a type text with a comment in it (`Option A, /* x, y */ B`) no
+  longer gives member ordinals, nor an enum or interface name; a comma inside the comment shifted
+  every ordinal after it. This holds for a routine's own variables too (sol r1).
 - CDO counts: to be measured.
 
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
