@@ -760,6 +760,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `detector_context::tests_11b::event_param_temp_refuses_an_event_that_is_also_a_subscriber` (break:
     `declares_event` there proves `Handle`'s parameter temporary).
 
+### Fixed (ENG-491: Business Foundation is implied from BC 24 only)
+
+- **A workspace on BC 23 read Business Foundation as a missing package.** `application` implied Application,
+  Base Application, Business Foundation and System Application for every version, but BC 23 has no Business
+  Foundation. Measured on Microsoft's own symbol packages (BC 23.5, 24.5, 25.5; alc 18.0.41): BC 23's Application
+  depends on System Application and Base Application only, and an app on `application` 23.0.0.0 compiles without
+  Business Foundation; from BC 24 the Application and Base Application depend on it, and alc refuses an app on
+  `application` 24.0.0.0 without it (AL1022). Each `MS_APPLICATION_TIER` row now carries its app's first release
+  (Business Foundation 24, the others every release); an unreadable `application` version still implies all four. On BC 23 there is no "dependency ... is missing" warning for it now, and the answers cautious about a
+  missing package (`query touches`' `field-list-incomplete`, ENG-163's `namespace-not-decided`) are no longer
+  cautious because of it. d17 (declared minimum version drift) keeps master's input: every application-tier row
+  `application` implied before ENG-491, in master's order (`program_calls`, its only reader), so a workspace on
+  `application` 23 or lower with BC 24+ packages that calls Business Foundation keeps its `d17/f3552374-...`
+  finding and fingerprint, as on master. A compatibility check for calls reached only through another package is
+  ENG-527. The pinned CDO workspace is on `application` 28: nothing moves there. Measured with `cdo-before-after`
+  (419fecdb1 -> 25242c6f0): no finding moves on CDO (2138 primary, 31216 all) or on DO (2187, 31189), no
+  fingerprint added or removed (d17's included), the call graph unchanged. `cdo-speed`: PASS, instructions x1.0001
+  (build) and x1.0030 (round total), peak memory x0.999.
+- **A dependency named by GUID in another case than the package's own did not bind** (`program::build`'s
+  dependency topology compared GUIDs with case; sol r1 on ENG-491). With Business Foundation now reached through
+  the Application package on BC 23 with BC 24+ packages, a manifest spelling its GUID in upper case would have
+  hidden it from the resolver while the dependency ledger, which folds case, called it present. GUIDs now compare
+  without case.
+- The `Application` umbrella app is in every release from BC 15 (the first built from AL apps) to 25, by each
+  release's own manifests, with the same dependencies up to BC 23; alc refuses an app on `application` 18.0.0.0
+  without it (AL1022).
+- Tests: `cli_eng491_application_tier` (BC 23 without Business Foundation: nothing missing; BC 24 without it: one
+  warning naming it; an unreadable `application` version: Business Foundation still implied). Discrimination:
+  Business Foundation's first release set back to 0 fails BC 23 with `[("Ref", "field-list-incomplete")]`; an
+  unreadable version implying nothing (`is_some_and`) fails `an_unreadable_application_version_implies_business_foundation`
+  with no warning. `business_foundation_through_the_application_package_binds_in_any_case` (`application` 23, BC
+  24.5 packages, the Application manifest naming Business Foundation's GUID in upper case at minimum 24.0.0.0): a
+  workspace call into a Business Foundation codeunit resolves; break: GUIDs compared with case leave it `unknown`.
+  The same test pins d17's finding on that call (break: d17's list built from `declared_deps` alone drops it).
+
 ### Added (ENG-490: bare dataitem reads pinned before d11/d21 step 7, tests only)
 
 - `gap_eng187_pin_today`'s `Pin Rep` and `Pin Rep Loaded` pin a BARE `TestField(V);` (the dataitem's own
@@ -838,7 +873,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names.
 - The guard that keeps a Microsoft app from depending on itself compares GUIDs in any case.
 - Not fixed here: the tiers do not depend on the BC version, so a release without an implied app (Business
-  Foundation before BC 25) still reads it as missing: ENG-491.
+  Foundation before BC 24) still reads it as missing: ENG-491.
 - Output: every report of a fixture with only `platform` and no packages lists one missing dependency
   (System) instead of two; the `cli-c-events`/`cli-c-policy` goldens and the batch `merged-streams` record
   (re-minted, noted in its `RECORD`) moved by exactly that. Test: `cli_eng241_platform_tier`.
