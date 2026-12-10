@@ -519,7 +519,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   middle frame no longer stops the search for a firm write above it when the frames above stay firm on
   some path (`A.Insert(); Middle(Flag);` over `if Flag then begin B.Insert(); Missing.DoIt(); end;` is a
   firm `yes` again, as on master). A candidate still never searches past a `Commit()` or a may-clear on
-  every path. Not yet measured on CDO.
+  every path.
 - The same questions give master's firm `yes` back in three shapes the rule above had made `unknown`
   (second review): a `repeat ... until` condition runs after the body, so on the first pass it has not
   committed a write made before the loop (`A.Insert(); repeat Target(); until Missing.Done();`); and the
@@ -527,15 +527,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its own, so a write before the event call stays pending (`A.Insert(); OnSib();`). A `while` condition
   still runs before the first pass, and unknown code below the target still makes every write above a
   candidate.
-- Measured on the pinned CDO baseline (master 449ebcbd0 -> 54b8368f8). `analyze`: 2138 -> 2138 findings
-  at `--scope primary` and 31216 -> 31216 at `--scope all`, 0 fingerprints added or removed, no detector
-  moved; call-graph unknown 0 -> 0. A prove census of 832 questions (380 routines, 190 sampled uniformly
-  and 190 near a commit): callers-have-pending-writes moved 86 of 380 (yes -> unknown 85, no -> unknown 1)
-  and 88 of 380 with `--no-dependents` (yes -> unknown 85, no -> unknown 3), commit-between 1 of 12
-  (no -> unknown), the six other questions 0. Every move goes to `unknown` (no yes <-> no), and every one
-  names its cause (`after-unknown-code` witnesses, `effects-incomplete`). A batch of 60
-  callers-have-pending-writes jobs runs in instructions x0.70 of master's (two readings each side, within
-  0.03 %), with the same peak memory.
+- Measured on the pinned CDO baseline and on DO (master b94c7711d -> 8daf14141, the final rule). `analyze`:
+  CDO 2138 -> 2138 findings at `--scope primary` and 31216 -> 31216 at `--scope all`, DO 2187 -> 2187 and
+  31189 -> 31189, 0 fingerprints added or removed, no detector moved (d45 included); call-graph unknown
+  0 -> 0. A CDO prove census of 832 questions (380 routines, 190 sampled uniformly and 190 near a commit):
+  callers-have-pending-writes moved 83 of 380 (yes -> unknown 81, no -> unknown 2) and 85 of 380 with
+  `--no-dependents` (yes -> unknown 81, no -> unknown 4), commit-between 1 of 12 (no -> unknown), the six
+  other questions 0. Every move goes to `unknown` (no yes <-> no), and every one names its cause
+  (`after-unknown-code` witnesses, `effects-incomplete`). cdo-speed PASS: instructions x1.0019 for the
+  model build, x1.0001 for the round total, peak memory x0.992. A batch of 60 callers-have-pending-writes
+  jobs ran in instructions x0.70 of master's (measured on the earlier head 54b8368f8 against 449ebcbd0,
+  two readings each side, within 0.03 %), with the same peak memory.
 
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
