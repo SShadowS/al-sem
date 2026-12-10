@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: build reason=it runs ci-steps test, and runs that step's suite locally when the laptop is unavailable
+# scripts/remote-gate — run `ci-steps test` on the owner's arm64 laptop (TLS-290),
+# and fall back to a local run when the laptop is unavailable.
+#
+#   scripts/remote-gate          the same as `ALSEM_REMOTE_GATE=1 scripts/ci-steps test`:
+#                                its verdict line, and the tested-tree stamp on a PASS
+#   scripts/remote-gate --in-run what ci-steps' test step runs under ALSEM_REMOTE_GATE=1
+#
+# `ci-steps task`, `all` and `test` take their test step here when ALSEM_REMOTE_GATE=1;
+# the stamp and its run claim (TLS-261, TLS-269) stay ci-steps' own, so a green remote
+# run stamps the tree through the same code a local run does.
+#
+# --in-run: the remote attempt alone.
+#   1. HEAD's tree must be the tree the stamp would name (scripts/tree-stamp; no
+#      uncommitted change to a tracked file), and the branch must not be a
+#      `landing/*` branch (land's test stays on server1). Otherwise exit 75 with one
+#      line saying why: ci-steps then runs the suite locally.
+#   2. Push HEAD to `refs/gate/<sha>` in the laptop's bare repo (only the repo's
+#      commit leaves; no CDO or DO data).
+#   3. `run-test <sha> <grammar sha>` over ssh, the output streamed through.
+#   4. Green only when ssh exits 0 AND the output's last line is `TESTED <sha>
+#      <tree>` naming this commit and its local `git rev-parse <sha>^{tree}`.
+#      A 0 without that line exits 1 (said why): no fallback, so no stamp.
+#   Exit 75 or 255 (laptop busy, no image for the toolchain, Docker down, the
+#   laptop unreachable, a session dropped mid-run: ServerAlive gives up with 255,
+#   the push's ssh too) prints `remote-gate: laptop unavailable (rc N), running
+#   locally` (with the laptop's reason when its output gives one) and exits N:
+#   ci-steps then runs the suite locally. Any other exit (a test failure, 64 for a
+#   refused request) is passed through, with no fallback.
+#
+# The laptop side (`gate-cmd`) is kraken's (images/laptop-gate/gate-cmd.sh).
+# test-hooks: ALSEM_REMOTE_GATE_HOST ALSEM_REMOTE_GATE_PORT ALSEM_REMOTE_GATE_SSH
+set -uo pipefail
+
+# The ssh program, then the card's options, exactly (ServerAlive: a laptop that
+# sleeps or drops off mid-run ends with 255 in about 2 min, not hours later).
+# HOST, PORT and SSH are overridden only by tests and the forced-fallback proof.
+ssh_cmd=("${ALSEM_REMOTE_GATE_SSH:-ssh}" -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes
+    -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts -o StrictHostKeyChecking=yes
+    -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+[[ -z "${ALSEM_REMOTE_GATE_PORT:-}" ]] || ssh_cmd+=(-p "$ALSEM_REMOTE_GATE_PORT")
+host="${ALSEM_REMOTE_GATE_HOST:-gate@192.168.2.164}"
+
+# `--ssh-rc <file> <ssh args>`: git push's ssh (GIT_SSH_COMMAND), its exit code
+# kept in <file>: git itself exits 128 for an unreachable host, ssh 255.
+if [[ "${1:-}" == --ssh-rc ]]; then
+    rc_file=$2
+    shift 2
+    rc=0
+    "${ssh_cmd[@]}" "$@" || rc=$?
+    echo "$rc" >"$rc_file"
+    exit "$rc"
+fi
+
+if [[ "${1:-}" != --in-run ]]; then
+    ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" test
+fi
+
+say() { echo "remote-gate: $*" >&2; }
+
+stamp="$("$(dirname "$0")/tree-stamp")" || stamp=""
+if ! sha="$(git rev-parse HEAD)" || ! tree="$(git rev-parse "$sha^{tree}")"; then
+    say "cannot read HEAD, running locally"
+    exit 75
+fi
+if [[ "$stamp" != "$tree" ]]; then
+    say "the tree has uncommitted changes (the laptop tests commits only), running locally"
+    exit 75
+fi
+branch="$(git symbolic-ref -q --short HEAD)" || branch=""
+if [[ "$branch" == landing/* ]]; then
+    say "on $branch: land's test stays on server1, running locally"
+    exit 75
+fi
+grammar="${TREE_SITTER_AL_PATH:-$(git rev-parse --show-toplevel)/tree-sitter-al}"
+if ! gsha="$(git -C "$grammar" rev-parse HEAD)" || [[ ! "$gsha" =~ ^[0-9a-f]{40}$ ]]; then
+    say "cannot read the grammar's commit in $grammar"
+    exit 1
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+unavailable() { # <rc> <the reason: the output line that gives it, or empty>
+    say "laptop unavailable (rc $1)${2:+ (${2:0:200})}, running locally"
+    exit "$1"
+}
+
+GIT_SSH_COMMAND="$(printf '%q --ssh-rc %q' "$0" "$tmp/push-rc")" \
+    git push --quiet "$host:/srv/alsem-gate/alsem.git" "$sha:refs/gate/$sha" 2>&1 | tee "$tmp/push"
+prc=${PIPESTATUS[0]}
+if ((prc != 0)); then
+    src="$(cat "$tmp/push-rc" 2>/dev/null)" || src=""
+    # ssh's own line comes first; git's "fatal: Could not read ..." after it.
+    [[ "$src" != 255 ]] || unavailable 255 "$(grep -m 1 -v '^[[:space:]]*$' "$tmp/push" | tr -d '\r')"
+    say "push of $sha failed (git exit $prc, ssh exit ${src:-none}); no fallback"
+    exit "${src:-$prc}"
+fi
+
+say "testing $sha (tree $tree, grammar $gsha) on $host"
+"${ssh_cmd[@]}" -n "$host" "run-test $sha $gsha" 2>&1 | tee "$tmp/out"
+rc=${PIPESTATUS[0]}
+last="$(grep -v '^[[:space:]]*$' "$tmp/out" | tail -n 1 | tr -d '\r')"
+# The reason on 75/255: the last line before any TESTED (gate-cmd's or ssh's own).
+((rc != 75 && rc != 255)) || unavailable "$rc" "$(grep -v -e '^[[:space:]]*$' -e '^TESTED ' "$tmp/out" | tail -n 1 | tr -d '\r')"
+((rc == 0)) || exit "$rc"
+if [[ "$last" != "TESTED $sha $tree" ]]; then
+    say "the run passed, but its last line is not 'TESTED $sha $tree' (it is '$last'): not green"
+    exit 1
+fi
+say "PASS on the laptop: $last"

@@ -28,6 +28,8 @@
 #   task-affected — `task` with only the tests the changed paths can reach (inner loop),
 #                   and only clippy-dev's all-features pass (clippy-dev-all)
 #   all    — the same steps as CI (ci.yml); with scripts/cdo-gate it is the branch gate
+# ALSEM_REMOTE_GATE=1: the `test` step (of test, task and all) runs on the owner's
+#   laptop through scripts/remote-gate, and here when the laptop is unavailable (TLS-290)
 #
 # Exit 66 (TLS-190) is VOID, not a pass and not a fail: a host suspend overlapped
 # `perf-bounds`' timing, or a failed step of `all`; the last line is then
@@ -380,6 +382,15 @@ run_locale() {
 # warm tree, 3430 tests on both runners: 46-50 s against 81-104 s for `cargo test`.
 run_test() {
     require_grammar || return 1
+    # ⟨TLS-290⟩ On the owner's arm64 laptop (scripts/remote-gate) when asked; on its
+    # 75 or 255 (laptop unavailable, a dirty tree, a landing branch: it says which)
+    # the suite runs here. Its green is this step's: the stamp is written as above.
+    if [[ "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
+        local r=0
+        check_tested_tree
+        "$(dirname "$0")/remote-gate" --in-run || r=$?
+        ((r == 75 || r == 255)) || { check_tested_tree; return "$r"; }
+    fi
     require_nextest || return 1
     require_rttime || return 1
     check_tested_tree # ⟨TLS-269⟩ the tree these tests see is the one claimed
