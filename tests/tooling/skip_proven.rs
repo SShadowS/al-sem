@@ -827,6 +827,32 @@ fn env_refusal_skips_and_records_nothing() {
     }
 }
 
+/// ⟨TLS-290⟩ ALSEM_REMOTE_GATE (ci-steps' test-step switch; no phase runs ci-steps)
+/// is harmless: a run with it set records, and a `--skip-proven` with it set skips.
+/// Its test hook ALSEM_REMOTE_GATE_TIMEOUT_S stays refused.
+#[test]
+fn remote_gate_switch_keeps_records_and_skips() {
+    let fx = Fx::new();
+    let on = [("ALSEM_REMOTE_GATE", "1")];
+    let r = fx.gate(&[], &on).ok();
+    assert!(r.text.contains(": 6 phase(s)"), "it records: {}", r.text);
+    let r = fx.skip(&on);
+    assert_eq!(r.skipped(), all(), "{}", r.text);
+    let out = crate::clean_env::command("bash")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cdo-gate"))
+        .args([
+            "--env-class",
+            "ALSEM_REMOTE_GATE",
+            "ALSEM_REMOTE_GATE_TIMEOUT_S",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "ALSEM_REMOTE_GATE other\nALSEM_REMOTE_GATE_TIMEOUT_S refused\n"
+    );
+}
+
 /// Section 10, the record's conditions: the record-time recheck (a phase
 /// changes the grammar commit, or the listing); the ctime walk's both halves
 /// (an edit restored with `cp -p`: no record; untouched: recorded); the probe

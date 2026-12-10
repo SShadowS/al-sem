@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-290: `scripts/remote-gate`, the test step on the owner's arm64 laptop)
+
+- `scripts/remote-gate` runs `ci-steps test` on the owner's laptop over its locked-down ssh
+  forced command (`gate-cmd`), with the card's ssh options after `-F /dev/null` (no
+  `~/.ssh/config` can move the destination) and no host, port or ssh override; a git URL
+  rewrite (`insteadOf`, `pushInsteadOf`) of the laptop's URL runs the suite locally. It tests the tree ci-steps claims (the one a pass stamps; tracked files with
+  every change staged, untracked files left out, as the stamp always did): HEAD when that is
+  HEAD's tree, else a commit of the tree on HEAD (`git commit-tree`), so a staged change is
+  tested there too. It pushes that commit to `refs/gate/<its sha>` in the laptop's bare repo
+  (that one ref, never a tag, no git hook run; the repo's tree only, no CDO or DO data), runs
+  `run-test <sha> <grammar sha>` and streams the output, the push and the run together
+  within one 3600 s deadline. A run is green only when ssh
+  exits 0, the output was saved whole, and its last line is exactly `TESTED <sha> <claimed
+  tree>` (no blank line or CR after it); the stamp names the tree, as a local green's does.
+  On 75 or 255 (the push's ssh included, a session dropped mid-run, which the ServerAlive
+  options end with 255, and the time cap) it prints `remote-gate: laptop unavailable (rc N)
+  (<the reason>), running locally` and runs the suite here; so it does, said why, when the
+  tree moved off the claim, the grammar clone has changes or is not its own repo, or there
+  is no temp folder. A test failure or a 64 never falls back (one `remote-gate:` line says
+  so), and a failed push never counts as green (its ssh can exit 0 while git fails).
+  Accepted as designed: a run that fails on the laptop and then loses its session ends with
+  255 and runs again locally, and the local verdict stands (a local green is a true green).
+  A session dropped mid-run is proven live (2026-12-10: kraken killed the run's sshd session
+  on the laptop 69 s in; ssh ended with 255 at once, remote-gate printed the one line and the
+  local run started). That drop closed the connection; a frozen link with no close, which
+  only the 30 s x 4 ServerAlive timeout ends, is proven against a stub ssh only (TLS-291).
+- `ci-steps task`, `all` and `test` take their test step there when `ALSEM_REMOTE_GATE=1`
+  (added to `scripts/gate-env`'s gate settings). A remote green writes the tested-tree stamp
+  through ci-steps' own path (the same claim and checks as a local run), so the pre-commit
+  hook and land see it unchanged; a run with the switch on writes no `gate-passed` record,
+  so merge-and-push never trusts a laptop green and runs its own local task gate. To stop
+  such a run, kill the ci-steps process group, never only its ssh (that reads as 255 and
+  starts a full local run). `land` and `merge-and-push` unset `ALSEM_REMOTE_GATE`, so a
+  landing's tests stay on server1; so do `cdo-gate` and every timing. `cdo-gate` treats the
+  switch as harmless: a run with it set still records passes and `--skip-proven` still
+  skips. New tests `remote_gate::*`, `land_script::land_never_passes_the_remote_switch_on`,
+  `skip_proven::remote_gate_switch_keeps_records_and_skips`.
+
+### Fixed (TLS-290: `scripts/tree-stamp` missed a same-size edit)
+
+- `scripts/tree-stamp` copied the index with a plain `cp`, so the copy was newer than every
+  file and git's racy-entry check never ran: an edit of the same size made in the second of
+  the last index write was missed, and the stamp (and a run's claim) named the old tree. It
+  copies with `cp --preserve=timestamps` now (timestamps only: the copy keeps its private
+  mode). Locally that stamped a tree that differed from the disk; with
+  `ALSEM_REMOTE_GATE=1` the laptop would have tested a tree that was not on disk. New test
+  `remote_gate::tree_stamp_sees_a_same_second_same_size_edit`.
+
 ### Fixed (TLS-284: the CDO slot tests' watchdog ends a hang, not a slow table)
 
 - `cdo_slot::cdo_slot_guard_reads_scripts` failed a loaded task gate (4-core pin, two long speed

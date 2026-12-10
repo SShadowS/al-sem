@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: build reason=it runs ci-steps test, and runs that step's suite locally when the laptop is unavailable
+# scripts/remote-gate — run `ci-steps test` on the owner's arm64 laptop (TLS-290),
+# and fall back to a local run when the laptop is unavailable.
+#
+#   scripts/remote-gate                 the same as `ALSEM_REMOTE_GATE=1 scripts/ci-steps test`:
+#                                       its verdict line, and the tested-tree stamp on a PASS
+#   scripts/remote-gate --in-run <tree> what ci-steps' test step runs under ALSEM_REMOTE_GATE=1
+#
+# `ci-steps task`, `all` and `test` take their test step here when ALSEM_REMOTE_GATE=1;
+# the stamp and its run claim (TLS-261, TLS-269) stay ci-steps' own, so a green remote
+# run stamps the tree through the same code a local run does. `land` and
+# `merge-and-push` unset ALSEM_REMOTE_GATE: a landing's tests stay on server1.
+#
+# --in-run <tree>: the remote attempt alone. <tree> is the tree ci-steps claims (the
+# one it will stamp; scripts/tree-stamp: the tracked files with every change staged,
+# untracked files left out, as the stamp always did).
+#   1. The tree now must be <tree>. The commit sent is HEAD when HEAD's tree is <tree>,
+#      else a commit of <tree> on HEAD (`git commit-tree`), so a staged or unstaged
+#      change is tested too. It goes to `refs/gate/<its sha>` in the laptop's bare
+#      repo, that ref only (no tags: only the repo's tree leaves; no CDO or DO data).
+#   2. `run-test <sha> <grammar sha>` over ssh, the output streamed through, all of
+#      it (push and run) within ALSEM_REMOTE_GATE_TIMEOUT_S (3600 s).
+#   3. Green only when ssh exits 0, the output was saved whole, and its last line is
+#      exactly `TESTED <sha> <tree>` (no blank line or CR after it).
+#   Anything that keeps the laptop from testing <tree> (the tree moved, no tree, a
+#   grammar clone that is not its own repo or has changes, no temp folder, the
+#   time cap, ssh's 255, gate-cmd's 75) exits 75 with one line saying why
+#   (`remote-gate: laptop unavailable (rc N) (<reason>), running locally` for the
+#   laptop's own): ci-steps then runs the suite locally. Any other exit (a test
+#   failure, 64 for a refused request, a green without its TESTED line) is passed
+#   through with one line and no fallback.
+#   Accepted (owner): a run that fails on the laptop and then loses its session
+#   ends with 255 and runs again locally; the local verdict then stands.
+#
+# The laptop side (`gate-cmd`) is kraken's (images/laptop-gate/gate-cmd.sh). There is
+# no host, port or ssh override: tests put a stub `ssh` first on PATH.
+# test-hooks: ALSEM_REMOTE_GATE_TIMEOUT_S
+set -uo pipefail
+
+# The card's options, exactly (ServerAlive: a laptop that sleeps or drops off
+# mid-run ends with 255 in about 2 min, not hours later), after `-F /dev/null`
+# (r2: no ~/.ssh/config HostName, HostKeyAlias or Port can move the destination).
+ssh_cmd=(ssh -F /dev/null -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes
+    -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts -o StrictHostKeyChecking=yes
+    -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+host=gate@192.168.2.164
+url="$host:/srv/alsem-gate/alsem.git"
+cap="${ALSEM_REMOTE_GATE_TIMEOUT_S:-3600}"
+
+usage() {
+    echo "usage: scripts/remote-gate   (ALSEM_REMOTE_GATE=1 scripts/ci-steps test)" >&2
+    exit 2
+}
+
+# `--ssh-rc <file> <ssh args>` (internal): git push's ssh (GIT_SSH_COMMAND), its
+# exit code kept in <file>: git itself exits 128 for an unreachable host, ssh 255.
+if [[ "${1:-}" == --ssh-rc && $# -ge 2 ]]; then
+    rc_file=$2
+    shift 2
+    rc=0
+    "${ssh_cmd[@]}" "$@" || rc=$?
+    echo "$rc" >"$rc_file"
+    exit "$rc"
+fi
+case "$#:${1:-}" in
+    0:) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" test ;;
+    2:--in-run) claim=$2 ;;
+    *) usage ;;
+esac
+[[ "$cap" =~ ^[1-9][0-9]*$ ]] || usage
+
+say() { echo "remote-gate: $*" >&2; }
+local_run() { # <why>
+    say "$1, running locally"
+    exit 75
+}
+unavailable() { # <rc> <the reason: the output line that gives it, or empty>
+    say "laptop unavailable (rc $1)${2:+ (${2:0:200})}, running locally"
+    exit 75
+}
+
+[[ "$claim" =~ ^[0-9a-f]{40}$ ]] || local_run "no tree to test (ci-steps could not read it)"
+now="$("$(dirname "$0")/tree-stamp")" || local_run "scripts/tree-stamp failed"
+[[ "$now" == "$claim" ]] || local_run "the tree is $now, not the claimed $claim"
+head="$(git rev-parse --verify HEAD)" || local_run "cannot read HEAD"
+if [[ "$(git rev-parse "$head^{tree}")" == "$claim" ]]; then
+    sha=$head
+else
+    sha="$(git commit-tree "$claim" -p "$head" -m "remote-gate: the tree under test on $head")" \
+        || local_run "git commit-tree failed"
+fi
+grammar="${TREE_SITTER_AL_PATH:-$(git rev-parse --show-toplevel)/tree-sitter-al}"
+gtop="$(git -C "$grammar" rev-parse --show-toplevel 2>/dev/null)" || gtop=""
+[[ -n "$gtop" && "$(realpath "$gtop")" == "$(realpath "$grammar")" ]] \
+    || local_run "the grammar folder $grammar is not a git clone of its own"
+gsha="$(git -C "$grammar" rev-parse --verify HEAD)" || local_run "cannot read the grammar's commit in $grammar"
+gst="$(git -C "$grammar" status --porcelain --untracked-files=no)" || local_run "git status failed in $grammar"
+[[ -z "$gst" ]] || local_run "the grammar clone $grammar has uncommitted changes"
+# r2: no git URL rewrite (insteadOf, pushInsteadOf) may send the push elsewhere.
+while read -r key val; do
+    [[ "$url" != "$val"* ]] || local_run "git config rewrites the laptop's URL ($key $val)"
+done < <(git config --get-regexp '^url\..*\.(push)?insteadof$' 2>/dev/null)
+
+tmp="$(mktemp -d)" || local_run "no temp folder (mktemp -d failed)"
+trap 'rm -rf "$tmp"' EXIT
+# One deadline for the push and the run together.
+deadline=$((SECONDS + cap))
+# <rc> of a command run under `timeout`: true when the deadline ended it.
+capped() { (($1 == 124 || $1 == 137)) && ((SECONDS >= deadline)); }
+
+# The one ref, never a tag (push.followTags off), no hook (a pre-push hook could
+# hold the lane). No pipe and no --foreground: on the deadline `timeout` ends its
+# whole process group (git, its ssh), and nothing waits on a pipe they hold.
+# Absolute: git may run the ssh command from the checkout's top, not from here.
+GIT_SSH_COMMAND="$(printf '%q --ssh-rc %q' "$(realpath "$0")" "$tmp/push-rc")" \
+    timeout -k 10 "$cap" git -c core.hooksPath=/dev/null -c push.followTags=false \
+    push --no-follow-tags --quiet "$url" "$sha:refs/gate/$sha" >"$tmp/push" 2>&1
+prc=$?
+cat "$tmp/push" >&2
+if ((prc != 0)); then
+    ! capped "$prc" || unavailable 75 "no end within $cap s (the push)"
+    src="$(cat "$tmp/push-rc" 2>/dev/null)" || src=""
+    # ssh's own line comes first; git's "fatal: Could not read ..." after it.
+    [[ "$src" != 75 && "$src" != 255 ]] || unavailable "$src" "$(grep -m 1 -v '^[[:space:]]*$' "$tmp/push" | tr -d '\r')"
+    say "push of $sha failed (git exit $prc, ssh exit ${src:-none}); no fallback"
+    # Never 0 (ssh can exit 0 while git's push fails) and never 75/255 (no fallback).
+    [[ "$src" =~ ^[1-9][0-9]*$ ]] && exit "$src"
+    exit "$prc"
+fi
+
+left=$((deadline - SECONDS))
+((left > 0)) || unavailable 75 "no end within $cap s (the push)"
+say "testing $sha (tree $claim, grammar $gsha) on $host"
+timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" -n "$host" "run-test $sha $gsha" 2>&1 | tee "$tmp/out"
+st=("${PIPESTATUS[@]}")
+rc=${st[0]}
+! capped "$rc" || unavailable 75 "no end within $cap s"
+# The reason on 75/255: the last line before any TESTED (gate-cmd's or ssh's own).
+((rc != 75 && rc != 255)) || unavailable "$rc" "$(grep -v -e '^[[:space:]]*$' -e '^TESTED ' "$tmp/out" | tail -n 1 | tr -d '\r')"
+if ((rc != 0)); then
+    say "the laptop's run failed (rc $rc); no fallback"
+    exit "$rc"
+fi
+if ((st[1] != 0)); then
+    say "the run's output could not be saved whole (tee exit ${st[1]}): not green"
+    exit 1
+fi
+last="$(tail -n 1 "$tmp/out")"
+if [[ "$last" != "TESTED $sha $claim" ]]; then
+    say "the run passed, but its last line is not 'TESTED $sha $claim' (it is '${last//$'\r'/\\r}'): not green"
+    exit 1
+fi
+say "PASS on the laptop: $last"

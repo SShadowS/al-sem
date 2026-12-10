@@ -28,6 +28,8 @@
 #   task-affected — `task` with only the tests the changed paths can reach (inner loop),
 #                   and only clippy-dev's all-features pass (clippy-dev-all)
 #   all    — the same steps as CI (ci.yml); with scripts/cdo-gate it is the branch gate
+# ALSEM_REMOTE_GATE=1: the `test` step (of test, task and all) runs on the owner's
+#   laptop through scripts/remote-gate, and here when the laptop is unavailable (TLS-290)
 #
 # Exit 66 (TLS-190) is VOID, not a pass and not a fail: a host suspend overlapped
 # `perf-bounds`' timing, or a failed step of `all`; the last line is then
@@ -207,7 +209,10 @@ finish() { # <steps run> [<failed step>...]
     ((rc == 0)) || return 0
     passed=1
     case "$step" in
-        task | all) [[ -z "$tree_before" ]] || record_gate_pass "$step" "$tree_before" ;;
+        # ⟨TLS-290 r2⟩ No gate-passed record (merge-and-push trusts it) from a run
+        # whose test step may have run on the laptop: a landing's chain then tests on
+        # server1. The tested-tree stamp below is still written.
+        task | all) [[ -z "$tree_before" || "${ALSEM_REMOTE_GATE:-}" == 1 ]] || record_gate_pass "$step" "$tree_before" ;;
         test) ;;
         *) return 0 ;;
     esac
@@ -380,6 +385,22 @@ run_locale() {
 # warm tree, 3430 tests on both runners: 46-50 s against 81-104 s for `cargo test`.
 run_test() {
     require_grammar || return 1
+    # ⟨TLS-290⟩ On the owner's arm64 laptop (scripts/remote-gate) when asked; on its
+    # 75 or 255 (the laptop unavailable, or the claimed tree not testable there: it
+    # says which) the suite runs here. Its green is this step's: the stamp is written
+    # as above. ⟨r1⟩ The laptop must attest the claimed tree (the one a pass stamps),
+    # else the tree now when there is no claim (then nothing is stamped).
+    if [[ "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
+        local r=0 f c=""
+        check_tested_tree
+        if f="$(claim_file)" && c="$(cat "$f" 2>/dev/null)"; then
+            c="${c#* }"
+        else
+            c="$("$(dirname "$0")/tree-stamp")" || c=""
+        fi
+        "$(dirname "$0")/remote-gate" --in-run "$c" || r=$?
+        ((r == 75 || r == 255)) || { check_tested_tree; return "$r"; }
+    fi
     require_nextest || return 1
     require_rttime || return 1
     check_tested_tree # ⟨TLS-269⟩ the tree these tests see is the one claimed
