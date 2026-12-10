@@ -246,6 +246,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing. Now only a push of a `v*` tag publishes: `github.event_name == 'push' &&
   startsWith(github.ref, 'refs/tags/v')` (sol r1).
 
+### Fixed (ENG-487: d49 says which UI calls BC refuses in a write transaction)
+
+- Measured on BC 28.4 (the kraken sidecar, through the test runner, with NO test handler; an
+  interactive client is not measured yet, ENG-515). Rows are in
+  `engine-notes/eng487/bc-probe/MEASURED.md`, "Round 2: no handler". After a write that is not
+  committed, BC refuses two calls at once, on the call's own line, with "An error occurred and the
+  transaction is stopped.": `Page.RunModal` (H4, as ENG-165 T18) and a report run that shows its
+  request page (H6, as ENG-188 P17). The runner does not refuse `Message`, `Confirm`, `StrMenu` or
+  `Page.Run` there (H1-H3, H5); it answers unhandled UI silently, so this says nothing about a real
+  client. `Report.RunModal(Id, false)` and `R.UseRequestPage(false); R.Run()` run (H7, H8). But
+  `UseRequestPage(false)` holds for ONE run: a second `Run` of the variable, or a loop's second pass,
+  shows the request page again and is refused (R1, R4). `ClearAll` did not reset it (R3). With
+  `Commit()` first, or no write, every call runs. Round 1's rows M1-M5 were masked by test handlers.
+  Round 3: a report run with the request page off does not commit the write. After `Insert;
+  Report.Run(Id, false)` or `Report.RunModal(Id, false)` a `Page.RunModal` still fails, and under
+  `asserterror` the inserted row is rolled back (S1, S2). After `UseRequestPage(false)`, a
+  `SaveAsXml` or `SaveAs` that returns true (U2b, U5b), `Execute` (U3) or `RunRequestPage` (U4)
+  marks the `Report` variable as run, so a later `Run` fails with "The object has been run". A
+  failed save differs by why it failed: on a report with no layout, `SaveAsPdf` returns false and
+  still marks it run (U1b); on a processing-only report, `SaveAsPdf`, `SaveAsXml` and `SaveAs`
+  return false, leave it unrun, and the later `Run` returns with the request page still off (U1, U2,
+  U5). A `SaveAsPdf` that succeeds was not measured; d49 reads any earlier save as a possible run
+  (may show). `R.RunRequestPage()` is itself refused in a write
+  transaction (U4); it is not a d49 sink, and this change does not add it.
+- d49 (an uncommitted write before a window-opening UI call) said BC throws "you cannot open a window
+  after modifying the database" for every UI call. That was never measured.
+- d49 now sets each finding's wording by the kind of call, and works the kind out
+  itself, from the sink's own call site (`l5::ui_call::window_call`, one function a later op split
+  can reuse). The capability facts and effects are unchanged: `StrMenu`, page runs and report runs
+  keep the one op `ui-window-open` and the type `UI_WINDOW_OPEN`.
+- Refused class (severity high, the measured error text, its own title):
+  - `Page.RunModal`, on the keyword or on a `Page` variable.
+  - A report run that shows its request page (the keyword's request-page argument left out or the
+    literal `true`: the text says "shows"), or that may show it (a variable, `Report.Run(Id,
+    SomeVar)`: the text says "may show").
+- A report run whose request page is provably off is unchanged from master: d49 gives it master's
+  finding, the whole of it (id, fingerprint, location, title, root cause, fix, evidence,
+  severity). BC runs such a report (H7, H8), but the run does not commit the write (S1, S2) and the
+  report's triggers run with the write still pending, so they may reach a call BC refuses.
+  Telling those runs apart (what the report's triggers reach) is ENG-553. Provably off decides
+  only which text a report run gets (master's, or the request-page text above). A window sink
+  whose call d49 cannot read keeps master's finding too, since it may be such a run: one with no
+  call site id, or one whose id two rows of a routine declared in two `#if` arms give to different
+  calls.
+  Provably off means exactly:
+  - the literal `false` as the request-page argument of `Report.Run` or `Report.RunModal` (each such
+    call is its own run); or
+  - the FIRST run of a `Report` variable that is a local of the routine, where the variable's only
+    `UseRequestPage` call in the routine takes the literal `false`, runs at the routine's top level
+    (no branch or loop around it) and comes before the run; no other call of the variable that runs
+    the report (`Run`, `RunModal`, `SaveAsPdf`, `SaveAsExcel`, `SaveAsWord`, `SaveAsHtml`,
+    `SaveAsXml`, `SaveAs`, `Execute`, `Print`, `RunRequestPage`) comes before it (after one, BC fails
+    the run with "The object has been run" (U rows); d49 keeps "may show" there, its wording follows
+    ENG-516); the run is in no loop; the variable is never passed to a call (such as
+    `Clear`) and never assigned. `ClearAll` is not read as a reset.
+- `Message`, `Confirm`, `StrMenu` and `Page.Run` stay d49 findings with the same severity. The text
+  now says only what was measured: "X is called while a write is pending. BC's test runner does not
+  refuse X here; an interactive client is not measured yet (ENG-515). If X waits for the user, the
+  write's locks stay held meanwhile." The fix advice is "Call Commit() before X, or make the call
+  before the first write."
+- A sink held by a called routine is named with its holder: "<root> reaches X (in <callee>)".
+- R1 (`UseRequestPage(false); R.Run(); R.Run()`): the first, off run keeps master's finding; the
+  ordering engine grades the second run's sink suppressed (the first run is a boundary it cannot
+  see past), as before this change. Not yet reported either: R4 (a run in a loop): that run is
+  never provably off, and the ordering engine grades its own sink suppressed (an earlier pass is a
+  boundary): ENG-516.
+- Deferred: splitting the op (`Page.RunModal` and request pages as their own ops and effect types)
+  waits for the one routine-fingerprint release: ENG-517.
+- No capability op, effect type, effect detail, routine fingerprint or finding fingerprint changes,
+  and no finding id: a d49 fingerprint hashes the detector, the object, the routine name and the key
+  `d49/<routine>`, never the text. `alsem fingerprint`, snapshot, digest, prove, explain, query and
+  impact output is as before; only d49 findings' title, root cause and fix text change, and not
+  for a provably-off report run. No d49 finding is added or removed.
+- CDO/DO counts (2026-12-10, master ca89a8c1b -> d1e8022cc, the final rule, `analyze --detector
+  d49-uncommitted-write-before-ui`): CDO 6 = 6 at `--scope primary` and 6 = 6 at `--scope all`;
+  DO 6 = 6 and 6 = 6. Ids, fingerprints, severity and titles are unchanged; all six are
+  runner-class sinks (5 Message, 1 Confirm), so only their rootCause and fix text change. No d49
+  finding is added or removed. `cdo-before-after` on CDO and DO: fingerprints byte-identical,
+  default analyze CDO 2138 = 2138 primary and 31216 = 31216 all, DO 2187 = 2187 and 31189 = 31189,
+  call graph unchanged. cdo-speed PASS: instructions x0.9987 for the model build, x0.9999 for the
+  round total, peak memory x1.000.
+
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
 - The stub `perf` that `tests/tooling/gate_scripts.rs` writes for cdo-speed waited for a SIGINT in a

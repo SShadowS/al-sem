@@ -143,6 +143,9 @@ pub struct OrderingFact {
     /// The IO effect's detail record (e.g. `{ "method": "Get" }`), insertion order.
     pub io_detail: Vec<(String, String)>,
     pub io_anchor: ProjectedEvidence,
+    /// ENG-487: the IO effect's evidence call site id (the sink's own call), so a
+    /// detector can read the call itself. Never projected.
+    pub io_callsite_id: Option<String>,
     pub write_anchor: Option<ProjectedEvidence>,
     pub commit_anchor: Option<ProjectedEvidence>,
 }
@@ -230,10 +233,12 @@ fn ordering_facts_of_entry(entry: &DigestEntryResult) -> Option<OrderingFacts> {
     let mut anchor_by_id: HashMap<&str, &ProjectedEvidence> = HashMap::new();
     let mut type_by_id: HashMap<&str, &str> = HashMap::new();
     let mut detail_by_id: HashMap<&str, &Vec<(String, String)>> = HashMap::new();
+    let mut callsite_by_id: HashMap<&str, &Option<String>> = HashMap::new();
     for eff in &entry.effects {
         anchor_by_id.insert(eff.fact_id.as_str(), &eff.evidence);
         type_by_id.insert(eff.fact_id.as_str(), eff.effect_type.as_str());
         detail_by_id.insert(eff.fact_id.as_str(), &eff.detail);
+        callsite_by_id.insert(eff.fact_id.as_str(), &eff.evidence_callsite_id);
     }
 
     let mut seen: HashSet<String> = HashSet::new();
@@ -295,6 +300,7 @@ fn ordering_facts_of_entry(entry: &DigestEntryResult) -> Option<OrderingFacts> {
                 io_type: io_type.to_string(),
                 io_detail,
                 io_anchor: io_anchor.clone(),
+                io_callsite_id: callsite_by_id.get(io_id).and_then(|c| (*c).clone()),
                 write_anchor,
                 commit_anchor,
             });

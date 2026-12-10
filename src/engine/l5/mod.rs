@@ -171,6 +171,8 @@ pub mod terminal_facts;
 pub mod selector_index;
 // #254 — `digest --tests`: which changed routines a `[Test]` procedure reaches.
 pub mod test_coverage;
+// ENG-487: what a window-opening UI sink's call is (d49's wording).
+pub(crate) mod ui_call;
 pub mod unresolved_cone;
 
 // cli-b/b2 — PROVE CLI (tristate existing-effects query + json/human formatters).
