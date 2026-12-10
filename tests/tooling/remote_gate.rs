@@ -212,6 +212,53 @@ fn last_line(text: &str) -> &str {
     text.lines().last().unwrap_or_default()
 }
 
+/// ⟨TLS-290 r1⟩ `scripts/tree-stamp` sees an edit git can only find by its racy-entry
+/// check: same size, and a file mtime equal to the index's (an edit in the second of
+/// the last index write). Hand-stated so no clock decides it: `core.checkStat=minimal`
+/// (mtime seconds and size only), the edited file's mtime put back to its old value,
+/// the index's mtime set to the file's, then a wait past that second. A copy of the
+/// index that drops its mtime (plain `cp`) is then a later second than the file, so
+/// git trusts the stale entry and the stamp names HEAD's tree while the disk holds
+/// another (with ALSEM_REMOTE_GATE=1 the laptop would test a tree that is not on disk).
+/// Without the wait a plain copy made in the same second is racy itself and hides it.
+#[test]
+fn tree_stamp_sees_a_same_second_same_size_edit() {
+    let f = Fixture::new();
+    f.git(&["config", "core.checkStat", "minimal"]);
+    f.git(&["config", "core.trustctime", "false"]);
+    let file = f.repo.join("file.txt");
+    let old_mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+    std::fs::write(&file, "two\n").unwrap(); // the size of "one\n"
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+    let index = f.repo.join(".git/index");
+    std::fs::File::options()
+        .write(true)
+        .open(&index)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let out = crate::clean_env::command("bash")
+        .arg(f.repo.join("scripts/tree-stamp"))
+        .current_dir(&f.repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stamp = text(out);
+    let blob = f.git(&["hash-object", "file.txt"]);
+    assert_ne!(
+        stamp,
+        f.git(&["rev-parse", "HEAD^{tree}"]),
+        "the stamp missed the edit"
+    );
+    assert_eq!(f.git(&["rev-parse", &format!("{stamp}:file.txt")]), blob);
+}
+
 const REMOTE: (&str, &str) = ("ALSEM_REMOTE_GATE", "1");
 
 #[test]
@@ -367,9 +414,8 @@ fn remote_gate_tests_an_uncommitted_tree_as_a_commit_of_it() {
     let head = f.git(&["rev-parse", "HEAD"]);
     std::fs::write(f.repo.join("staged.txt"), "s\n").unwrap();
     f.git(&["add", "staged.txt"]);
-    // Another size than "one\n": scripts/tree-stamp misses a same-size edit made in
-    // the second of the last index write (its index copy loses the mtime git's
-    // racy-entry check needs); reported for its own fix.
+    // Another size than "one\n", so this test is not about the racy same-size edit
+    // (tree_stamp_sees_a_same_second_same_size_edit pins that).
     std::fs::write(f.repo.join("file.txt"), "two two\n").unwrap();
     let r = f.run(&["ci-steps", "test"], &[]);
     assert_eq!(r.code, Some(0), "{}", r.text);

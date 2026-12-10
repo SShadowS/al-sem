@@ -39,6 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skips. New tests `remote_gate::*`, `land_script::land_never_passes_the_remote_switch_on`,
   `skip_proven::remote_gate_switch_keeps_records_and_skips`.
 
+### Fixed (TLS-290: `scripts/tree-stamp` missed a same-size edit)
+
+- `scripts/tree-stamp` copied the index with a plain `cp`, so the copy was newer than every
+  file and git's racy-entry check never ran: an edit of the same size made in the second of
+  the last index write was missed, and the stamp (and a run's claim) named the old tree. It
+  copies with `cp -p` now. Locally that stamped a tree that differed from the disk; with
+  `ALSEM_REMOTE_GATE=1` the laptop would have tested a tree that was not on disk. New test
+  `remote_gate::tree_stamp_sees_a_same_second_same_size_edit`.
+
 ### Fixed (TLS-284: the CDO slot tests' watchdog ends a hang, not a slow table)
 
 - `cdo_slot::cdo_slot_guard_reads_scripts` failed a loaded task gate (4-core pin, two long speed
