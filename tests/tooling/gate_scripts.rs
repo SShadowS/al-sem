@@ -2705,7 +2705,8 @@ fn listing(dir: &std::path::Path) -> Vec<String> {
 /// and the source tripwire (`sleep_log_isolation`) is their guard.
 ///
 /// Proof (2026-12-10, with Edit): `Throwaway::run` back to the incident's bare
-/// clear with the log alone -> red (see proofs.md for the outcome).
+/// clear with the log alone -> red in 3 s (an entry and a parked ticket in the
+/// host's folder; the warm waited on "a host timing"); restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_tests_see_no_host_timing() {

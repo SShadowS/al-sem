@@ -7490,7 +7490,8 @@ fn cdo_slot_timed_refuses_a_build_whose_child_queues_for_it() {
 /// build ends, well inside the drain's 10 s poll. The timing must start, not
 /// refuse a cycle.
 ///
-/// Proof (2026-12-10, with Edit): the refusal back on one sighting -> red.
+/// Proof (2026-12-10, with Edit): the refusal back on one sighting -> red
+/// (exit 6 at the first poll, the cycle named); restored, green.
 #[test]
 fn cdo_slot_timed_ignores_a_waiter_seen_once() {
     let s = Slot::new();
