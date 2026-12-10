@@ -1574,6 +1574,127 @@ codeunit 54970 "S Top"
     begin
     end;
 }
+
+codeunit 54972 "S Repeat"
+{
+    procedure Main()
+    var
+        A: Record "S T";
+        Missing: Codeunit "S Not Loaded";
+    begin
+        A.Insert();
+        repeat Target(); until Missing.Done();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+
+codeunit 54973 "S Sib"
+{
+    procedure Main()
+    var
+        A: Record "S T";
+    begin
+        A.Insert(); OnSib();
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnSib()
+    begin
+    end;
+}
+
+codeunit 54974 "S Sib Subs"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib", 'OnSib', '', false, false)]
+    local procedure Target()
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib", 'OnSib', '', false, false)]
+    local procedure SibWriter()
+    var
+        R: Record "S T";
+        Missing: Codeunit "S Not Loaded";
+    begin
+        R.Insert();
+        Missing.DoIt();
+    end;
+}
+
+codeunit 54975 "S Sib Run"
+{
+    procedure Main()
+    var
+        A: Record "S T";
+    begin
+        A.Insert(); OnSib();
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnSib()
+    begin
+    end;
+}
+
+codeunit 54976 "S Sib Run Subs"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib Run", 'OnSib', '', false, false)]
+    local procedure Target()
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib Run", 'OnSib', '', false, false)]
+    local procedure SibRunner()
+    var
+        Missing: Codeunit "S Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+}
+
+codeunit 54977 "S Sib Both"
+{
+    procedure Main()
+    var
+        A: Record "S T";
+    begin
+        A.Insert(); OnSib();
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnSib()
+    begin
+    end;
+}
+
+codeunit 54978 "S Sib Both Subs"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib Both", 'OnSib', '', false, false)]
+    local procedure Target()
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib Both", 'OnSib', '', false, false)]
+    local procedure SibRunner()
+    var
+        Missing: Codeunit "S Not Loaded";
+    begin
+        Missing.DoIt();
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"S Sib Both", 'OnSib', '', false, false)]
+    local procedure SibWriter()
+    var
+        R: Record "S T";
+        Missing: Codeunit "S Not Loaded";
+    begin
+        R.Insert();
+        Missing.DoIt();
+    end;
+}
 "#;
 
 /// Fixture S: the workspace, and a symbol-only dependency declaring table `S Dep T`.
@@ -1704,5 +1825,51 @@ fn s_commit_a_candidate_never_searches_past_a_commit_and_keeps_its_entries() {
             "{what}: the candidate's entry is counted: {}",
             p.raw
         );
+    }
+}
+
+/// sol r2 P1: `A.Insert(); repeat Target(); until Missing.Done();`. The `until` condition runs
+/// after the body, so on the first pass nothing may have committed `A.Insert()` before
+/// `Target`: a firm `yes` (master's answer).
+/// DISCRIMINATION: run the `repeat` condition before the body again in
+/// `pending_writes::walk_node` (the condition-first `may.add` for every loop kind) → `unknown`;
+/// this fails.
+#[test]
+fn s_repeat_an_until_condition_never_opens_the_first_pass() {
+    let p = s_pending(&s_fixture(), "S Repeat");
+    assert_eq!(p.answer(), "yes", "S-Repeat: {}", p.raw);
+}
+
+/// sol r2 P2: `A.Insert(); OnSib();` where a sibling subscriber writes and runs unknown code.
+/// `Target` may run first, with `A.Insert()` pending: a firm `yes` (master's answer). The
+/// sibling's write is a candidate and does not stop the search in the publisher's frames.
+/// DISCRIMINATION: give the sibling's candidate `PENDING | UNCERTAIN` again in
+/// `callers_context::eval_pending` → `unknown`; this fails.
+#[test]
+fn s_sib_a_sibling_candidate_keeps_the_search_above_the_publisher() {
+    let p = s_pending(&s_fixture(), "S Sib Subs");
+    assert_eq!(p.answer(), "yes", "S-Sib: {}", p.raw);
+    let (firm, cand) = witnesses(&p);
+    assert!(
+        firm >= 1 && cand >= 1,
+        "S-Sib: A firm, the sibling a candidate: {}",
+        p.raw
+    );
+}
+
+/// Fable r2fix P3: the same with a sibling that writes nothing and only runs unknown code,
+/// alone (`S Sib Run`) or beside the writing one (`S Sib Both`): `Target` may run first with
+/// `A.Insert()` pending: a firm `yes` (master's answer).
+/// DISCRIMINATION: the write-less sibling sets `UNCERTAIN` again whatever `u_in` →
+/// `unknown`; this fails.
+#[test]
+fn s_sib_run_a_sibling_running_unknown_code_keeps_the_search_above_the_publisher() {
+    let f = s_fixture();
+    for (object, what) in [
+        ("S Sib Run Subs", "S-Sib-Run"),
+        ("S Sib Both Subs", "S-Sib-Both"),
+    ] {
+        let p = s_pending(&f, object);
+        assert_eq!(p.answer(), "yes", "{what}: {}", p.raw);
     }
 }

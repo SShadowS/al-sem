@@ -1624,9 +1624,13 @@ fn walk_node(
         }
         return;
     }
-    // A condition (or a call's arguments) runs before the body (or the call).
-    for l in leaves {
-        may.add(l, out);
+    // A condition (or a call's arguments) runs before the body (or the call); a `repeat`
+    // condition only after it (below).
+    let repeat = n.kind == "repeat";
+    if !repeat {
+        for l in leaves {
+            may.add(l, out);
+        }
     }
     if is_site(n, t) {
         return;
@@ -1638,6 +1642,8 @@ fn walk_node(
         // (B7 review: CDO's `SendQueue` commits before its checked
         // `Codeunit.Run` inside a `repeat` loop).
         "for" | "foreach" | "while" | "repeat" => {
+            // sol r2 P1: the first pass of a `repeat` runs nothing of the loop before `t`.
+            let first = repeat.then(|| (may.open.clone(), may.cleared, out.clone()));
             for c in kids(&n.children).iter().chain(kids(&n.else_children)) {
                 may.add(c, out);
             }
@@ -1648,6 +1654,17 @@ fn walk_node(
                 for l in leaves {
                     may.add(l, out);
                 }
+            }
+            // A `repeat`: the first pass or a later one, as two arms ([`May::paths`]): a site
+            // is firm when either leaves it pending.
+            if let Some((open0, cleared0, out0)) = first {
+                let firm: BTreeSet<String> = out
+                    .difference(&may.open)
+                    .chain(out0.difference(&open0))
+                    .cloned()
+                    .collect();
+                may.open = out.difference(&firm).cloned().collect();
+                may.cleared &= cleared0;
             }
             if !walk_list(kids(&n.children), t, commits, out, cleared, may) {
                 walk_list(kids(&n.else_children), t, commits, out, cleared, may);
@@ -1826,17 +1843,22 @@ mod tests {
     /// stays firm; this fails.
     #[test]
     fn a_loop_condition_after_the_earlier_pass_opens_its_writes() {
-        for kind in ["while", "repeat"] {
+        // `a` runs before the loop. A `while` condition runs before the first pass too: `a` is
+        // open and the may-clear runs on every path. A `repeat` condition runs only after a
+        // pass (sol r2 P1): on the first pass `a` is pending, firm, and nothing cleared.
+        for (kind, first_pass_clears) in [("while", true), ("repeat", false)] {
             let mut l = with(
                 kind,
                 vec![with("block", vec![op("T"), op("w")], None)],
                 None,
             );
             l.condition_leaves = Some(vec![op("U")]);
-            let (open, cleared) = before_may(&with("block", vec![l], None), "T");
+            let (open, cleared) = before_may(&with("block", vec![op("a"), l], None), "T");
             assert!(
-                cleared && open.contains(&"w".to_string()),
-                "{kind}: {open:?}"
+                cleared == first_pass_clears
+                    && open.contains(&"w".to_string())
+                    && open.contains(&"a".to_string()) == first_pass_clears,
+                "{kind}: {open:?} {cleared}"
             );
         }
     }

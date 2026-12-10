@@ -520,6 +520,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   some path (`A.Insert(); Middle(Flag);` over `if Flag then begin B.Insert(); Missing.DoIt(); end;` is a
   firm `yes` again, as on master). A candidate still never searches past a `Commit()` or a may-clear on
   every path. Not yet measured on CDO.
+- The same questions give master's firm `yes` back in three shapes the rule above had made `unknown`
+  (second review): a `repeat ... until` condition runs after the body, so on the first pass it has not
+  committed a write made before the loop (`A.Insert(); repeat Target(); until Missing.Done();`); and the
+  target subscriber may run before a sibling subscriber that runs unknown code, with or without a write of
+  its own, so a write before the event call stays pending (`A.Insert(); OnSib();`). A `while` condition
+  still runs before the first pass, and unknown code below the target still makes every write above a
+  candidate.
 - Measured on the pinned CDO baseline (master 449ebcbd0 -> 54b8368f8). `analyze`: 2138 -> 2138 findings
   at `--scope primary` and 31216 -> 31216 at `--scope all`, 0 fingerprints added or removed, no detector
   moved; call-graph unknown 0 -> 0. A prove census of 832 questions (380 routines, 190 sampled uniformly

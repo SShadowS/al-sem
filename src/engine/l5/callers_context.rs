@@ -1378,12 +1378,19 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         ),
                         place,
                     );
-                    bits |= UNCERTAIN;
+                    // The target may run first, so the publisher's frames stay firm on some
+                    // path unless unknown code is below (sol r2 P2, Fable r2fix).
+                    bits |= if u_in { UNCERTAIN } else { CANDIDATE };
                 }
             }
             // A firm write is pending whatever else: the path counts its entries as firm.
+            // Only candidates, none uncertain for unknown code below or beside: the target may
+            // run first with the publisher's frames' writes pending, so keep looking above for
+            // a firm one, as master did (sol r2 P2).
             if firm {
                 bits &= !UNCERTAIN;
+            } else if bits & PENDING != 0 && !u_in && bits & UNCERTAIN == 0 {
+                bits = CANDIDATE;
             } else if bits & PENDING != 0 {
                 bits |= UNCERTAIN;
             }
