@@ -56,20 +56,18 @@ use crate::program::model::workspace::{Model, ModelEntities, ModelRecordOperatio
 #[cfg(test)]
 use crate::engine::l4::summary::Uncertainty;
 use crate::engine::l5::actionable_anchor::pick_actionable_anchor;
-#[cfg(test)]
-use crate::engine::l5::confidence::UncertaintyLite;
-use crate::engine::l5::confidence::to_confidence;
+use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
 use crate::engine::l5::d1_cohort::{
-    GroupBitmap, LoopSetId, LoopSetRegistry, reachable_verdicts_of,
+    GroupBitmap, LoopSetId, LoopSetRegistry, UncertaintyId, reachable_verdicts_of,
 };
 use crate::engine::l5::d1_graph::build_d1_graph;
 use crate::engine::l5::d1_reach::{D1CohortRun, DirectOp, search_loops_cohorts};
 #[cfg(test)]
 use crate::engine::l5::d1_reach::{LoopTerminalAgg, search_loops};
 use crate::engine::l5::d1_witness::StepInterner;
-use crate::engine::l5::detector_context::DetectorContext;
 #[cfg(test)]
 use crate::engine::l5::detector_context::OwnedUncertainties;
+use crate::engine::l5::detector_context::{DetectorContext, UncertaintyIndex};
 use crate::engine::l5::detectors::{
     anchor_of, is_known_temp, is_terminator_next, op_targets_virtual_system_table,
     unquoted_field_name,
@@ -421,6 +419,22 @@ pub(crate) fn severity_for(
 #[cfg(test)]
 fn uncertainty_lites(uncertainties: &[Uncertainty]) -> Vec<UncertaintyLite> {
     uncertainties.iter().map(UncertaintyLite::of).collect()
+}
+
+/// Convert a cohort's INTERNED uncertainty union to `UncertaintyLite`s, resolving
+/// each id through the context's `index`. Order is the id sequence's order, which
+/// is the de-duped, key-sorted order `UncertaintyIndex::dedupe` produced — the
+/// same sequence the owned-value form produced before the ids existed.
+///
+/// The clone is a pair of refcount bumps, not text: the index materialised each
+/// distinct uncertainty's `kind` and evidence note once, and every
+/// `Evidence` this produces shares those allocations (see
+/// [`crate::engine::l5::finding::Evidence`]).
+fn uncertainty_lites_of_ids(
+    ids: &[UncertaintyId],
+    index: &UncertaintyIndex,
+) -> Vec<UncertaintyLite> {
+    ids.iter().map(|&id| index.lite(id).clone()).collect()
 }
 
 /// `buildFinding(...)` — assemble the internal Finding for the OLD walker path.
@@ -1936,11 +1950,18 @@ fn assemble_cohort_findings(
             None => Vec::new(),
         };
 
-        // ENG-287: the loop routine's cone (every callee, on the path or not).
+        // The winner cohort's path set, then (ENG-287) the loop routine's cone
+        // (every callee, on the path or not).
         let lites = lites_by_loop.entry(loop_routine_id).or_insert_with(|| {
             crate::engine::l5::confidence::coverage_lites(ctx, [loop_routine_id])
         });
-        let confidence: FindingConfidence = to_confidence(lites, "likely");
+        let confidence: FindingConfidence = to_confidence(
+            &crate::engine::l5::confidence::with_walked(
+                uncertainty_lites_of_ids(&winner_rep.uncertainties, &ctx.uncertainties),
+                lites,
+            ),
+            "likely",
+        );
 
         // A refcount bump on one of the two hoisted options, not a fresh pair of
         // allocations per finding.
@@ -3912,16 +3933,20 @@ mod assembly_tests {
         summaries.insert("R".to_string(), summary("R", vec![], vec![], Some(cov)));
     }
 
-    /// **ENG-287: d1's confidence reads the loop routine's coverage record.**
-    /// The winner path is `A → X → Y → T`, and solver sets are stated on X and
-    /// Y; R's record holds three other reasons. The finding's confidence is
-    /// R's record EXACTLY — level, `cappedBy`, one evidence note per reason at
-    /// R in the record's order — and nothing of the path's solver sets.
+    /// **d1's confidence reads the winner cohort's path set, then (ENG-287) the
+    /// loop routine's coverage record.** The winner path is `A → X → Y → T`, and
+    /// solver sets are stated on X and Y; R's record holds three other reasons.
+    /// The finding's evidence is the path set first, resolved from its
+    /// interned ids, de-duped and in key order (the `unresolved-call at A/csX`
+    /// on both X and Y once; `dynamic-dispatch|Y` < `external-target|X/csY` <
+    /// `unresolved-call|A/csX`, not discovery order), then one note per reason
+    /// at R in the record's order. Breaks: drop the path set (sol r1) -> the
+    /// first three notes go; drop the record -> the last three go.
     ///
     /// `tests/r4-goldens/ws-d1-uncertain-path.r4.golden.json` covers the same
     /// read on real source.
     #[test]
-    fn cohort_confidence_reads_the_loop_routines_coverage_record() {
+    fn cohort_confidence_reads_the_path_set_then_the_loop_routines_record() {
         let (routines, edges, mut summaries) = uncertain_winner_fixture();
         with_loop_coverage(
             &mut summaries,
@@ -3971,11 +3996,14 @@ mod assembly_tests {
         assert_eq!(
             notes,
             vec![
+                "dynamic-dispatch at Y",
+                "external-target at X/csY",
+                "unresolved-call at A/csX",
                 "binding-undecided at R",
                 "dynamic-dispatch at R",
                 "opaque-dependency at R",
             ],
-            "R's record, not the path's solver sets"
+            "the path set in key order, then R's record"
         );
     }
 
@@ -4127,18 +4155,19 @@ mod assembly_tests {
 
     /// **Pins the SHARED-note representation at the use site.** Every
     /// `Finding.confidence.evidence` record is a `ConfidenceEvidence` whose
-    /// `note` is an `Arc<str>` cloned from the lites `assemble_cohort_findings`
-    /// builds once per loop routine (ENG-287; before, from the context's
-    /// `UncertaintyIndex`) — one allocation per DISTINCT note rather than one per
-    /// record. Equality alone cannot see it: a version that rebuilt the string
-    /// per finding would still produce equal notes and identical output, just
-    /// heavier (7,418,849 records over 3,073 distinct notes on Base App 8020
-    /// before ENG-287).
+    /// `note` is an `Arc<str>` cloned from the context's `UncertaintyIndex` (the
+    /// path set) or from the lites `assemble_cohort_findings` builds once per
+    /// loop routine (ENG-287's coverage record) — one allocation per DISTINCT
+    /// note rather than one per record. Equality alone cannot see it: a version
+    /// that rebuilt the string per finding would still produce equal notes and
+    /// identical output, just heavier (7,418,849 records over 3,073 distinct
+    /// notes on Base App 8020).
     ///
     /// So this asserts pointer identity, through the real
     /// `search_loops_cohorts` + `assemble_cohort_findings`, across TWO separate
-    /// findings that share the loop routine R. The `assert_eq!` on the note text
-    /// first keeps a failure legible. Y's solver set is stated and NOT read.
+    /// findings whose winner paths both cross Y and that share the loop routine
+    /// R, for both notes. The `assert_eq!` on the note text first keeps a
+    /// failure legible.
     #[test]
     fn cohort_evidence_notes_are_shared_across_findings() {
         let (routines, edges, mut summaries) = shared_uncertainty_two_terminals_fixture();
@@ -4153,27 +4182,31 @@ mod assembly_tests {
         let findings = cohort_findings(&ctx, &routines);
 
         assert_eq!(findings.len(), 2, "two terminals -> two findings");
-        let notes: Vec<&std::sync::Arc<str>> = findings
+        let notes: Vec<Vec<&std::sync::Arc<str>>> = findings
             .iter()
             .map(|f| {
-                assert_eq!(
-                    f.confidence.evidence.len(),
-                    1,
-                    "R's record holds one reason"
-                );
-                f.confidence.evidence[0]
-                    .note
-                    .as_ref()
-                    .expect("the reason produces a note")
+                f.confidence
+                    .evidence
+                    .iter()
+                    .map(|e| e.note.as_ref().expect("each entry produces a note"))
+                    .collect()
             })
             .collect();
-        assert_eq!(&**notes[0], "dynamic-dispatch at R");
-        assert_eq!(&**notes[1], "dynamic-dispatch at R");
-        assert!(
-            std::sync::Arc::ptr_eq(notes[0], notes[1]),
-            "both findings' evidence notes must be clones of ONE allocation per \
-             loop routine, not two independently formatted Strings"
-        );
+        for n in &notes {
+            let text: Vec<&str> = n.iter().map(|a| &***a).collect();
+            assert_eq!(
+                text,
+                vec!["dynamic-dispatch at Y", "dynamic-dispatch at R"],
+                "each winner path crosses Y once; R's record holds one reason"
+            );
+        }
+        for (i, (a, b)) in notes[0].iter().zip(&notes[1]).enumerate() {
+            assert!(
+                std::sync::Arc::ptr_eq(a, b),
+                "note {i}: both findings' evidence notes must be clones of ONE \
+                 allocation, not two independently formatted Strings"
+            );
+        }
     }
 
     /// A cohort-bearing finding no longer STORES `evidence_path`/

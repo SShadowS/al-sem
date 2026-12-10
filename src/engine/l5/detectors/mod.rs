@@ -2128,8 +2128,8 @@ pub fn default_detectors() -> Vec<Detector> {
             rule_name: "CommitInEventSubscriber",
             short_description: "Commit reachable, or not ruled out, from an event subscriber",
             concern: Concern::Behaviour,
-            // summaries (the unknown arm's `cappedBy` reads the coverage record,
-            // ENG-287) + CORE_SUMMARIES (the solver's `fixpoint-capped`).
+            // CORE_SUMMARIES: the unknown arm's `cappedBy` reads the uncertainty
+            // view (#148); summaries: and the coverage record (ENG-287).
             requires: substrate::SUMMARIES | substrate::CORE_SUMMARIES,
         },
         Detector {

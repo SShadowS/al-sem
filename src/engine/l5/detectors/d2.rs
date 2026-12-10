@@ -32,8 +32,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::engine::l4::combined_graph::CombinedEdge;
 use crate::engine::l4::cone_derived::ConeDerivedStore;
+use crate::engine::l4::summary::{Uncertainty, dedupe_uncertainties};
 use crate::engine::l5::capability_query::{EffectPresence, touches_physical_table_derived};
-use crate::engine::l5::confidence::to_confidence;
+use crate::engine::l5::confidence::{UncertaintyLite, coverage_lites, to_confidence, with_walked};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{
     anchor_of, is_known_temp, is_terminator_next, op_targets_virtual_system_table,
@@ -420,7 +421,9 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             let mut affected_objects: BTreeSet<String> = BTreeSet::new();
             affected_objects.insert(routine.object_id.clone());
             let mut affected_tables: BTreeSet<String> = BTreeSet::new();
-            // ENG-287: the counted subscribers, whose cones cap the confidence.
+            // The counted subscribers' solver sets and walks, then (ENG-287)
+            // their cones, cap the confidence.
+            let mut uncertainties: Vec<Uncertainty> = Vec::new();
             let mut counted: Vec<&str> = Vec::new();
             let mut any_db_subscriber = false;
             let mut all_resolved = true;
@@ -485,6 +488,9 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 any_db_subscriber = true;
                 counted.push(sub_routine.id.as_str());
                 affected_objects.insert(sub_routine.object_id.clone());
+                // The subscriber's own per-node set (core summary ∪ its to-less
+                // call-site edges), as before ENG-287.
+                uncertainties.extend(ctx.uncertainty_view().values_of(&sub_routine.id).cloned());
                 for t in ctx.cone_derived.writes_tables_of(&sub_summary.routine_id) {
                     affected_tables.insert(t);
                 }
@@ -529,6 +535,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 });
 
                 subscriber_steps.extend(complete.path.iter().cloned());
+                uncertainties.extend(complete.uncertainties.iter().cloned());
                 if let Some(term) = complete.path.last()
                     && let Some(op_id) = &term.operation_id
                     && let Some(term_routine) = ctx.routine_for_site(&term.routine_id, op_id)
@@ -548,7 +555,13 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
 
             let base_level = if all_resolved { "likely" } else { "possible" };
             let confidence: FindingConfidence = to_confidence(
-                &crate::engine::l5::confidence::coverage_lites(ctx, counted),
+                &with_walked(
+                    dedupe_uncertainties(uncertainties)
+                        .iter()
+                        .map(UncertaintyLite::of)
+                        .collect(),
+                    &coverage_lites(ctx, counted),
+                ),
                 base_level,
             );
 

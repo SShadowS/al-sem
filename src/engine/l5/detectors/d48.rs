@@ -29,7 +29,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::engine::l4::capability_cone::CapabilityExtra;
 use crate::engine::l4::combined_graph::CombinedEdge;
 use crate::engine::l4::cone_derived::{ConeDerivedStore, io_kind_bit};
-use crate::engine::l5::confidence::to_confidence;
+use crate::engine::l5::confidence::{UncertaintyLite, coverage_lites, to_confidence, with_walked};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::anchor_of;
 use crate::engine::l5::finding::{
@@ -584,9 +584,17 @@ pub fn detect_d48(
                         loop_info.loop_type, routine.name, io_method_note_s, terminal_routine_name
                     ),
                     severity: severity.to_string(),
-                    // ENG-287: the walk starts at the callee, so its cone.
+                    // ENG-287: the walk's set, then the callee's cone (the
+                    // walk starts there).
                     confidence: to_confidence(
-                        &crate::engine::l5::confidence::coverage_lites(ctx, [edge.to.as_str()]),
+                        &with_walked(
+                            result
+                                .uncertainties
+                                .iter()
+                                .map(UncertaintyLite::of)
+                                .collect(),
+                            &coverage_lites(ctx, [edge.to.as_str()]),
+                        ),
                         "likely",
                     ),
                     primary_location: matched.source_anchor.clone(),

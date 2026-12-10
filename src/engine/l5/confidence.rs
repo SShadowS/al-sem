@@ -21,14 +21,20 @@ use crate::engine::l5::finding::{ConfidenceEvidence, FindingConfidence};
 /// with no record as `coverage-unknown`: both cap with no label, as any kind
 /// [`to_capped_by_kind`] does not know. Deduped by note, in root order.
 ///
-/// d1, d2, d3, d35, d46 and d48 read it. Until ENG-287 they read the solver's
-/// uncertainty set along the walked path, which by design never lifts a
-/// callee's call-site-local kinds to its callers. d1's cohort key (`unc`) and
-/// witness choice still read the solver set (`d1_reach`); only confidence
-/// reads this. The detector must declare `substrate::SUMMARIES` (an undeclared
-/// one caps every finding as `coverage-unknown`; the full-vs-minimal substrate
-/// parity test catches it) and `CORE_SUMMARIES`, for the solver's
-/// `fixpoint-capped`, which is unioned in per root.
+/// d1, d2, d3, d35, d46 and d48 read it. Until ENG-287 they read only the
+/// solver's uncertainty set along the walked path, which by design never lifts
+/// a callee's call-site-local kinds to its callers. The walkers (d1, d2, d35,
+/// d46, d48) still read that set too, through [`with_walked`]: the walker
+/// follows edges the coverage cone does not carry (a `Maybe` method edge into a
+/// table procedure that shadows a platform method,
+/// [`crate::engine::l4::combined_graph::typed_cone_carries`]), and the solver
+/// gives an interface edge `opaque-callee` even when the dispatch is closed. So
+/// a finding never reads a higher level or fewer labels than the walk alone
+/// gave (sol r1). The detector must declare `substrate::SUMMARIES` (an
+/// undeclared one caps every finding as `coverage-unknown`; the
+/// full-vs-minimal substrate parity test catches it) and `CORE_SUMMARIES`,
+/// for the solver's `fixpoint-capped`, which is unioned in per root (d1's walk
+/// starts below its loop routine, so the walk's set misses the root's own).
 pub(crate) fn coverage_lites<'r>(
     ctx: &crate::engine::l5::detector_context::DetectorContext,
     roots: impl IntoIterator<Item = &'r str>,
@@ -58,6 +64,21 @@ pub(crate) fn coverage_lites<'r>(
         }
     }
     out
+}
+
+/// ENG-287 sol r1: a walker's confidence input: the walk's own solver lites
+/// first (the read before ENG-287, in its order), then each coverage lite not
+/// among them. Never fewer caps than either part.
+pub(crate) fn with_walked(
+    mut walked: Vec<UncertaintyLite>,
+    coverage: &[UncertaintyLite],
+) -> Vec<UncertaintyLite> {
+    for l in coverage {
+        if !walked.contains(l) {
+            walked.push(l.clone());
+        }
+    }
+    walked
 }
 
 /// The `Uncertainty` kinds that are also valid `cappedBy` values
@@ -393,18 +414,30 @@ interface "E287 IOpen"
 }
 "#;
 
-    /// One detector's findings over an inline app.
-    fn eng287_findings(src: &str, detector: &str) -> Vec<crate::engine::l5::finding::Finding> {
-        let model = crate::engine::l5::test_support::inline_model(&[
+    /// The inline app: the shared table and interface, plus `src`.
+    fn eng287_model(src: &str) -> crate::program::model::workspace::Model {
+        crate::engine::l5::test_support::inline_model(&[
             ("src/Tab.al", ENG287_TABLE),
             ("src/Code.al", src),
-        ]);
+        ])
+    }
+
+    /// One detector's findings over an inline app.
+    fn eng287_findings(src: &str, detector: &str) -> Vec<crate::engine::l5::finding::Finding> {
+        eng287_findings_of(&eng287_model(src), detector)
+    }
+
+    /// One detector's findings over `model`.
+    fn eng287_findings_of(
+        model: &crate::program::model::workspace::Model,
+        detector: &str,
+    ) -> Vec<crate::engine::l5::finding::Finding> {
         let selected: Vec<_> = crate::engine::l5::detectors::registered_detectors()
             .into_iter()
             .filter(|d| d.name == detector)
             .collect();
         assert_eq!(selected.len(), 1, "{detector} is registered");
-        crate::engine::l5::registry::run_detectors(&model, &selected)
+        crate::engine::l5::registry::run_detectors(model, &selected)
             .findings
             .into_iter()
             .filter(|f| f.detector == detector)
@@ -464,12 +497,17 @@ interface "E287 IOpen"
         assert_eq!(found.len(), 1, "one d1 finding");
         let f = &found[0];
         assert_eq!(f.id, control[0].id, "precondition: the same finding");
+        // d1 stores no `evidence_path`; its path is the winner cohort's witness
+        // (sol r1 P3: reading the stored field passed vacuously).
+        let path = crate::engine::l5::finding::evidence_path_of(f);
         assert!(
-            f.evidence_path
-                .iter()
+            path.iter().any(|s| s.note.contains("Touch")),
+            "precondition: the witness is read and reaches Touch: {path:#?}"
+        );
+        assert!(
+            path.iter()
                 .all(|s| !s.routine_id.contains("Side") && !s.note.contains("Side")),
-            "precondition: the reported path does not visit Side: {:#?}",
-            f.evidence_path
+            "precondition: the reported path does not visit Side: {path:#?}"
         );
         assert_eq!(f.confidence.level, "possible");
         assert_eq!(
@@ -578,5 +616,277 @@ interface "E287 IOpen"
                 "opaque-callee".to_string()
             ])
         );
+    }
+
+    /// The one routine of `model` named `name`.
+    fn eng287_routine<'m>(
+        model: &'m crate::program::model::workspace::Model,
+        name: &str,
+    ) -> &'m crate::program::model::workspace::ModelRoutine {
+        let hits: Vec<_> = model
+            .workspace
+            .routines
+            .iter()
+            .filter(|r| r.name == name)
+            .collect();
+        assert_eq!(hits.len(), 1, "one routine named {name}");
+        hits[0]
+    }
+
+    /// sol r1 finding 1, its input: the table's own `Find` shadows the
+    /// platform method, so `R.Find('-')` is a `Maybe` method edge.
+    const ENG287_SHADOW: &str = r#"
+table 50291 "E287 Target"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+        field(2; "Target ID"; Integer) { }
+    }
+    keys { key(PK; "No.") { } }
+
+    procedure Find(Which: Text): Boolean
+    begin
+        Codeunit.Run(Rec."Target ID");
+        Commit();
+        exit(false);
+    end;
+}
+
+codeunit 50292 "E287 Install"
+{
+    Subtype = Install;
+
+    trigger OnInstallAppPerCompany()
+    var
+        R: Record "E287 Target";
+    begin
+        R.Find('-');
+    end;
+}
+"#;
+
+    /// sol r1 finding 1: d46's walk follows the `Maybe` method edge to the
+    /// table's `Find`, which runs a codeunit by a runtime id and commits. The
+    /// typed cone does not carry that edge, so the trigger's coverage record
+    /// reads complete (both hand-checked below). The finding must keep the
+    /// walk's `dynamic-dispatch` cap, as on master. Break: d46 reads the
+    /// coverage record alone -> `likely`, no label.
+    #[test]
+    fn eng287_d46_keeps_the_walks_cap_behind_an_edge_the_cone_drops() {
+        let model = eng287_model(ENG287_SHADOW);
+        let trigger = eng287_routine(&model, "OnInstallAppPerCompany");
+        let find = eng287_routine(&model, "Find");
+        let edges: Vec<_> = model
+            .calls
+            .edges
+            .iter()
+            .filter(|e| e.from == trigger.id && e.to.as_deref() == Some(find.id.as_str()))
+            .collect();
+        assert_eq!(edges.len(), 1, "precondition: one edge to Find: {edges:#?}");
+        assert!(
+            !crate::engine::l4::combined_graph::typed_cone_carries(edges[0]),
+            "precondition: the typed cone does not carry the edge: {:#?}",
+            edges[0]
+        );
+        {
+            let owned = crate::engine::l5::detector_context::build_detector_context(
+                &model,
+                crate::engine::l5::registry::substrate::ALL,
+            );
+            let ctx = owned.ctx();
+            let cov = ctx
+                .summaries
+                .get(&trigger.id)
+                .and_then(|s| s.coverage.as_ref())
+                .expect("precondition: the trigger has a coverage record");
+            assert_eq!(
+                cov.inherited_status.as_str(),
+                "complete",
+                "precondition: the trigger's cone misses Find's hole: {cov:#?}"
+            );
+        }
+        let found = eng287_findings_of(&model, "d46-commit-in-lifecycle");
+        assert_eq!(found.len(), 1, "one d46 finding: {found:#?}");
+        let f = &found[0];
+        assert!(
+            f.evidence_path.iter().any(|s| s.routine_id == find.id),
+            "precondition: the walk passes Find: {:#?}",
+            f.evidence_path
+        );
+        assert_eq!(f.confidence.level, "possible");
+        assert!(
+            f.confidence
+                .capped_by
+                .as_ref()
+                .is_some_and(|c| c.iter().any(|l| l == "dynamic-dispatch")),
+            "the walk's dynamic-dispatch stays: {:#?}",
+            f.confidence
+        );
+    }
+
+    /// A closed dispatch: the enum has one value and `Extensible = false`, and
+    /// `Holder.Kind` binds an interface variable to it.
+    const ENG287_CLOSED_DECLS: &str = r#"
+interface "E287 IStrategy"
+{
+    procedure Ping();
+}
+
+codeunit 50294 "E287 Basic" implements "E287 IStrategy"
+{
+    procedure Ping()
+    begin
+    end;
+}
+
+enum 50293 "E287 Strategy" implements "E287 IStrategy"
+{
+    Extensible = false;
+
+    value(0; Basic)
+    {
+        Implementation = "E287 IStrategy" = "E287 Basic";
+    }
+}
+
+table 50296 "E287 Holder"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+        field(2; Kind; Enum "E287 Strategy") { }
+    }
+    keys { key(PK; "No.") { } }
+}
+"#;
+
+    /// sol r1 finding 2, its input: `Strategy` dispatches through the closed
+    /// enum, `Id` is a runtime integer.
+    const ENG287_CLOSED_INSTALL: &str = r#"
+codeunit 50295 "E287 Install Two"
+{
+    Subtype = Install;
+
+    trigger OnInstallAppPerCompany()
+    var
+        Holder: Record "E287 Holder";
+        Strategy: Interface "E287 IStrategy";
+        Id: Integer;
+    begin
+        Strategy := Holder.Kind;
+        Strategy.Ping();
+        Codeunit.Run(Id);
+        Commit();
+    end;
+}
+"#;
+
+    /// sol r1 finding 2: the closed interface call is no coverage reason, so
+    /// the trigger's record names only the dynamic run (hand-checked below).
+    /// The finding must keep both of master's labels: `opaque-callee` (the
+    /// solver's, for the interface edge) and `dynamic-dispatch`. Break: d46
+    /// reads the coverage record alone -> `["dynamic-dispatch"]`.
+    #[test]
+    fn eng287_d46_keeps_the_closed_interface_label_beside_another_cap() {
+        let model = eng287_model(&format!("{ENG287_CLOSED_DECLS}{ENG287_CLOSED_INSTALL}"));
+        let trigger = eng287_routine(&model, "OnInstallAppPerCompany");
+        let ping = eng287_routine(&model, "Ping");
+        assert!(
+            model.calls.edges.iter().any(|e| e.from == trigger.id
+                && e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::Interface
+                && e.to.as_deref() == Some(ping.id.as_str())),
+            "precondition: the interface call resolves to Ping"
+        );
+        {
+            let owned = crate::engine::l5::detector_context::build_detector_context(
+                &model,
+                crate::engine::l5::registry::substrate::ALL,
+            );
+            let ctx = owned.ctx();
+            let cov = ctx
+                .summaries
+                .get(&trigger.id)
+                .and_then(|s| s.coverage.as_ref())
+                .expect("precondition: the trigger has a coverage record");
+            let reasons: Vec<&str> = cov.reasons.iter().map(|r| r.as_str()).collect();
+            assert!(
+                reasons
+                    .iter()
+                    .all(|r| to_capped_by_kind(r).all(|l| l != "opaque-callee")),
+                "precondition: no coverage reason labels opaque-callee: {reasons:?}"
+            );
+        }
+        let found = eng287_findings_of(&model, "d46-commit-in-lifecycle");
+        assert_eq!(found.len(), 1, "one d46 finding: {found:#?}");
+        let c = &found[0].confidence;
+        assert_eq!(c.level, "possible");
+        assert_eq!(
+            c.capped_by,
+            Some(vec![
+                "dynamic-dispatch".to_string(),
+                "opaque-callee".to_string()
+            ])
+        );
+    }
+
+    /// The same class through d48: the loop's callee `Mid` makes a closed
+    /// interface call and the HTTP call. `Mid`'s record is complete
+    /// (hand-checked below), so the record alone would raise the finding to
+    /// `likely`; the walk's `opaque-callee` keeps master's `possible`. Break:
+    /// d48 reads the coverage record alone -> `likely`, no label.
+    #[test]
+    fn eng287_d48_keeps_the_walks_closed_interface_cap() {
+        let src = format!(
+            r#"{ENG287_CLOSED_DECLS}
+codeunit 50297 "E287 Io Loop"
+{{
+    local procedure Mid()
+    var
+        Holder: Record "E287 Holder";
+        Strategy: Interface "E287 IStrategy";
+        Client: HttpClient;
+        Req: HttpRequestMessage;
+        Resp: HttpResponseMessage;
+    begin
+        Strategy := Holder.Kind;
+        Strategy.Ping();
+        Client.Send(Req, Resp);
+    end;
+
+    procedure Loop()
+    var
+        I: Integer;
+    begin
+        for I := 1 to 3 do
+            Mid();
+    end;
+}}
+"#
+        );
+        let model = eng287_model(&src);
+        let mid = eng287_routine(&model, "Mid");
+        {
+            let owned = crate::engine::l5::detector_context::build_detector_context(
+                &model,
+                crate::engine::l5::registry::substrate::ALL,
+            );
+            let ctx = owned.ctx();
+            let cov = ctx
+                .summaries
+                .get(&mid.id)
+                .and_then(|s| s.coverage.as_ref())
+                .expect("precondition: Mid has a coverage record");
+            assert_eq!(
+                cov.inherited_status.as_str(),
+                "complete",
+                "precondition: a closed dispatch is no coverage hole: {cov:#?}"
+            );
+        }
+        let found = eng287_findings_of(&model, "d48-io-in-loop");
+        assert_eq!(found.len(), 1, "one d48 finding: {found:#?}");
+        let c = &found[0].confidence;
+        assert_eq!(c.level, "possible");
+        assert_eq!(c.capped_by, Some(vec!["opaque-callee".to_string()]));
     }
 }

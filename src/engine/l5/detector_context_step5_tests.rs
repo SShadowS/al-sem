@@ -509,7 +509,7 @@ fn step5_t5_both_cross_app_producers_fold_the_same() {
 /// ENG-440 (GitHub #227): the workspace's `Go` calls the dependency's `Inner`
 /// directly, so `Inner` is a Primary node solved as a leaf (no Primary
 /// out-edge), and its ambiguous call is a dependency-half edge. The path
-/// walker's per-node set (`uncertainties_by_node`, d1's cohort key) must
+/// walker's per-node set (`uncertainties_by_node`, read by d1/d2/d35/d46/d48) must
 /// hold `Inner`'s `ambiguous-overload`, as it does single-app. Break: drop the
 /// leaf fold in `build_cross_app_base` -> `Inner` carries no uncertainty.
 #[test]
