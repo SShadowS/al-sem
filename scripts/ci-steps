@@ -208,7 +208,9 @@ end_drop() {
 exit_verdict() { # [<status>]
     local code="${1:-$?}" where="before its first step"
     end_drop
-    [[ -z "$said_verdict" && "$in_run" != --in-run ]] || return 0
+    # ⟨TLS-294 r2⟩ `untimed` says its verdict under --in-run too (its arm does), so
+    # its stopped form does as well.
+    [[ -z "$said_verdict" && ("$in_run" != --in-run || "$step" == untimed) ]] || return 0
     [[ -z "$cur_step" ]] || where="during '$cur_step'"
     if ((code == 0)); then
         echo "ci-steps: FAILED (${run_tag}stopped ${where}: a signal, or an end with no verdict)"
@@ -383,10 +385,11 @@ run_locale() {
 }
 
 # ⟨TLS-290⟩ The laptop's attempt (scripts/remote-gate --in-run): `test`'s suite, or
-# with `untimed` the whole `ci-steps untimed` (TLS-294). Its exit: 75 or 255 = run
-# here; anything else is the run's own. The claimed tree is checked before and,
-# unless it falls back, after.
-remote_attempt() { # [untimed]
+# with `untimed <count file>` the whole `ci-steps untimed` (TLS-294; remote-gate
+# writes the step count of the laptop's PASS line to <count file>). Its exit: 75 or
+# 255 = run here; anything else is the run's own. The claimed tree is checked
+# before and, unless it falls back, after.
+remote_attempt() { # [untimed <count file>]
     local r=0 f c=""
     check_tested_tree
     if f="$(claim_file)" && c="$(cat "$f" 2>/dev/null)"; then
@@ -1080,6 +1083,8 @@ case "$step" in
             cur_step=remote
             echo "=== ci-steps: untimed, on the laptop ==="
             count_file="$(mktemp)" || count_file=""
+            # Removed on any end, a signal's included (bash runs EXIT then).
+            trap 'st=$?; rm -f "$count_file"; exit_verdict "$st"' EXIT
             if [[ -z "$count_file" ]]; then
                 rc=75
                 echo "ci-steps: no temp file for the laptop's step count (mktemp failed): running locally" >&2
@@ -1088,12 +1093,14 @@ case "$step" in
             fi
             m="$(cat "$count_file" 2>/dev/null)" || m=""
             [[ -z "$count_file" ]] || rm -f "$count_file"
-            if ((rc == 0)) && [[ "$m" =~ ^[1-9][0-9]*$ ]]; then
+            trap exit_verdict EXIT
+            want=$((${#pre[@]} + 2)) # + test and build
+            if ((rc == 0)) && [[ "$m" == "$want" ]]; then
                 finish "$m"
                 exit 0
             elif ((rc == 0)); then
                 said_verdict=1
-                echo "ci-steps: FAILED (untimed, on the laptop: no step count from its PASS line)"
+                echo "ci-steps: FAILED (untimed, on the laptop: its PASS line counts '${m}' steps, not ${want})"
                 exit 1
             elif ((rc != 75 && rc != 255)); then
                 said_verdict=1

@@ -95,7 +95,12 @@ fi
 tree=$(git rev-parse "$merged^{tree}") || die "cannot read the merged tree"
 pass="$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed/$tree"
 pass_step="" pass_when=""
-[ ! -f "$pass" ] || read -r pass_step pass_when _ <"$pass"
+# ⟨TLS-294 r2⟩ A record is one whole line (its writers end it with a newline): an
+# empty or cut-off one is not trusted.
+if [ -f "$pass" ] && ! read -r pass_step pass_when _ <"$pass"; then
+    echo "merge-and-push: the gate-passed record for ${tree:0:8} is not one whole line: not trusted"
+    pass_step=""
+fi
 # ⟨TLS-294⟩ Only the writers' own steps count: an `untimed` pass is never an `all`
 # pass, so any other step name (one ci-steps never records) runs the task gate.
 case "$pass_step" in task | all | gh-ci) ;; *)

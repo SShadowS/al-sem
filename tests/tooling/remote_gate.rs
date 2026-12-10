@@ -35,7 +35,7 @@ run-test\ *|run-task\ untimed\ *)
     set -- $cmd
     # TLS-294: gate-cmd runs `ci-steps untimed` for run-task, whose verdict comes last.
     verdict=""
-    [ "$1" = run-task ] && { shift; verdict="ci-steps: PASS (untimed, ${UNTIMED_STEPS:-8} steps)"; }
+    [ "$1" = run-task ] && { shift; verdict="${UNTIMED_VERDICT:-ci-steps: PASS (untimed, 8 steps)}"; }
     sha=$2
     git -C "$BARE" rev-parse -q --verify "refs/gate/$sha" >/dev/null || { echo "gate-cmd: $sha is not in the gate repo"; exit 64; }
     tree=$(git -C "$BARE" rev-parse "$sha^{tree}")
@@ -837,15 +837,38 @@ fn untimed_is_never_an_all_pass_and_runs_whole_on_the_laptop() {
     );
     assert!(r.stamp.is_some(), "{}", r.text);
     assert_eq!(records(), 0, "{}", r.text);
-    // ⟨r1⟩ The count is the laptop's own PASS line's, never made up here.
-    let r = f.run(&["remote-gate", "untimed"], &[("UNTIMED_STEPS", "7")]);
-    assert_eq!(r.code, Some(0), "{}", r.text);
-    assert_eq!(
-        last_line(&r.text),
-        "ci-steps: PASS (untimed, 7 steps)",
-        "{}",
-        r.text
-    );
+    // ⟨r1, r2⟩ The laptop's PASS line is matched exactly (`8 step` is not it), and its
+    // count must be server1's own (7 is not 8): FAILED, no stamp, no fallback.
+    for (verdict, why) in [
+        (
+            "ci-steps: PASS (untimed, 8 step)",
+            "the line before TESTED is not 'ci-steps: PASS (untimed, <m> steps)'",
+        ),
+        (
+            "ci-steps: PASS (untimed, 7 steps)",
+            "ci-steps: FAILED (untimed, on the laptop: its PASS line counts '7' steps, not 8)",
+        ),
+    ] {
+        let r = f.run(&["remote-gate", "untimed"], &[("UNTIMED_VERDICT", verdict)]);
+        assert_eq!(r.code, Some(1), "{verdict}: {}", r.text);
+        assert!(r.text.contains(why), "{verdict}: {}", r.text);
+        assert!(
+            r.text
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .starts_with("ci-steps: FAILED (untimed, on the laptop"),
+            "{verdict}: {}",
+            r.text
+        );
+        assert!(!r.local && r.stamp.is_none(), "{verdict}: {}", r.text);
+    }
+    // ⟨r2⟩ An untimed request with no count file is a usage error, sent nowhere.
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let r = f.run(&["remote-gate", "--in-run", &tree, "untimed", ""], &[]);
+    assert_eq!(r.code, Some(2), "{}", r.text);
+    assert!(r.text.contains("usage: scripts/remote-gate"), "{}", r.text);
+    assert!(r.ssh.is_empty(), "{}", r.ssh);
 
     // 75: the reason, then every step here (no second laptop request).
     let r = f.run(&["ci-steps", "untimed"], &[REMOTE, ("MODE", "busy")]);
@@ -890,6 +913,19 @@ fn untimed_is_never_an_all_pass_and_runs_whole_on_the_laptop() {
     assert_eq!(
         last_line(&r.text),
         "ci-steps: PASS (untimed, 8 steps)",
+        "{}",
+        r.text
+    );
+    // ⟨r2⟩ So does its stopped form (no build-entry: it stops before its first step).
+    let entry = f.repo.join("scripts/build-entry");
+    let away = f.root.join("build-entry.away");
+    std::fs::rename(&entry, &away).unwrap();
+    let r = f.run(&["ci-steps", "untimed", "--in-run"], &[]);
+    std::fs::rename(&away, &entry).unwrap();
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: FAILED (untimed, stopped before its first step, exit 1)",
         "{}",
         r.text
     );
@@ -975,28 +1011,56 @@ exit 0"#,
         text.contains("already passed 'ci-steps task'"),
         "the control: {text}"
     );
-    // ⟨r1⟩ The reader's own guard: a record naming `untimed` (hand-written, as no
-    // ci-steps writes one) is not trusted, and the task gate runs.
-    f.git(&["switch", "-q", "-c", "feat-forged"]);
-    std::fs::write(f.repo.join("feat-forged.txt"), "x\n").unwrap();
-    f.git(&["add", "."]);
-    f.git(&["commit", "-qm", "feat-forged"]);
-    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
-    std::fs::write(
-        passed_dir.join(&tree),
-        "untimed 2026-12-10T00:00:00+00:00\n",
-    )
-    .unwrap();
-    let r = f.run(&["merge-and-push", "feat-forged"], &[("TMPDIR", &tmp)]);
-    assert_eq!(r.code, Some(0), "{}", r.text);
-    assert!(
-        r.text.contains(&format!(
-            "the gate-passed record for {} names 'untimed', not task, all or gh-ci: not trusted",
-            &tree[..8]
-        )),
-        "{}",
-        r.text
-    );
-    assert!(r.text.contains("running the task gate"), "{}", r.text);
-    assert!(!r.text.contains("already passed"), "{}", r.text);
+    // ⟨r1, r2⟩ The reader's own guard, on hand-written records: `all` and `gh-ci`
+    // (the controls) are trusted; `untimed` (no ci-steps writes one), an empty record
+    // and one cut off before its newline are not, and the task gate runs.
+    let when = "2026-12-10T00:00:00+00:00";
+    let forged = |n: usize, record: &str| {
+        let branch = format!("feat-forged-{n}");
+        f.git(&["switch", "-q", "-c", &branch]);
+        std::fs::write(f.repo.join(format!("{branch}.txt")), "x\n").unwrap();
+        f.git(&["add", "."]);
+        f.git(&["commit", "-qm", &branch]);
+        let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+        std::fs::write(passed_dir.join(&tree), record).unwrap();
+        let r = f.run(&["merge-and-push", &branch], &[("TMPDIR", &tmp)]);
+        assert_eq!(r.code, Some(0), "{record:?}: {}", r.text);
+        (tree[..8].to_string(), r.text)
+    };
+    for (n, (record, already)) in [
+        (format!("all {when}\n"), "already passed 'ci-steps all'"),
+        (
+            format!("gh-ci {when}\n"),
+            "already passed GitHub CI (land --gh-ci)",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (_, text) = forged(n, record);
+        assert!(text.contains(already), "the control {record:?}: {text}");
+        assert!(
+            !text.contains("merge-and-push: running the task gate"),
+            "{record:?}: {text}"
+        );
+    }
+    for (n, (record, why)) in [
+        (
+            format!("untimed {when}\n"),
+            "names 'untimed', not task, all or gh-ci: not trusted",
+        ),
+        (String::new(), "is not one whole line: not trusted"),
+        (format!("all {when}"), "is not one whole line: not trusted"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (tree, text) = forged(n + 2, record);
+        assert!(
+            text.contains(&format!("the gate-passed record for {tree} {why}")),
+            "{record:?}: {text}"
+        );
+        assert!(text.contains("running the task gate"), "{record:?}: {text}");
+        assert!(!text.contains("already passed"), "{record:?}: {text}");
+    }
 }

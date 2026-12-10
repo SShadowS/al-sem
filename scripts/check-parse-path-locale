@@ -82,13 +82,16 @@ EM_NAMES = {62: "x86_64", 183: "aarch64"}
 
 
 def elf_machine(path):
-    """The ELF header's e_machine of the object at `path`, or None when not readable."""
+    """The ELF header's e_machine of the object at `path`, or None when the whole header
+    (52 bytes for ELFCLASS32, 64 for ELFCLASS64) cannot be read."""
     try:
         with open(path, "rb") as f:
-            h = f.read(20)
+            h = f.read(64)
     except OSError:
         return None
-    if len(h) < 20 or h[:4] != b"\x7fELF" or h[5] not in (1, 2):
+    if len(h) < 16 or h[:4] != b"\x7fELF" or h[4] not in (1, 2) or h[5] not in (1, 2):
+        return None
+    if len(h) < (52 if h[4] == 1 else 64):
         return None
     return int.from_bytes(h[18:20], "little" if h[5] == 1 else "big")
 

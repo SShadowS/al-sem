@@ -12557,7 +12557,8 @@ fn cdo_gate_runs_no_phase_under_a_rewrite_switch() {
 /// A made-up `__aarch64_foo`, a family name with a suffix added and `towlower` are
 /// refused in AArch64 objects; a family name is refused in x86_64 objects while the
 /// host says aarch64 (a stub `gcc -dumpmachine` and `uname` on PATH), in a mix of
-/// AArch64 and x86_64 objects, and beside an object with no ELF header. The call
+/// AArch64 and x86_64 objects, beside an object with no ELF header, and (r2) beside
+/// an AArch64 object whose header is cut short (the whole header is needed). The call
 /// graph and the objects' headers are hand-written (`--check-ci <x.ci>`, read with
 /// `<x>.o`), so no arm64 build is needed.
 ///
@@ -12568,6 +12569,8 @@ fn locale_check_allows_outlined_atomics_on_aarch64_only() {
     use std::os::unix::fs::PermissionsExt;
     const AARCH64: Option<u16> = Some(183);
     const X86_64: Option<u16> = Some(62);
+    // ⟨r2⟩ An AArch64 header cut to its first 20 bytes (e_machine readable, the rest gone).
+    const AARCH64_CUT: Option<u16> = Some(u16::MAX);
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -12588,11 +12591,13 @@ fn locale_check_allows_outlined_atomics_on_aarch64_only() {
         let Some(m) = machine else {
             return b"not an object".to_vec();
         };
+        let cut = machine == AARCH64_CUT;
+        let m = if cut { 183 } else { m };
         let mut h = vec![0x7f, b'E', b'L', b'F', 2, 1, 1];
         h.resize(16, 0);
         h.extend_from_slice(&1u16.to_le_bytes()); // e_type: ET_REL
         h.extend_from_slice(&m.to_le_bytes()); // e_machine
-        h.resize(64, 0);
+        h.resize(if cut { 20 } else { 64 }, 0);
         h
     };
     // The first .ci holds the scanner root calling <callee>; one object per entry.
@@ -12646,6 +12651,11 @@ fn locale_check_allows_outlined_atomics_on_aarch64_only() {
         ),
         ("mixed", &[AARCH64, X86_64], "__aarch64_ldadd4_acq_rel"),
         ("no ELF", &[AARCH64, None], "__aarch64_ldadd4_acq_rel"),
+        (
+            "cut header",
+            &[AARCH64, AARCH64_CUT, AARCH64],
+            "__aarch64_ldadd4_acq_rel",
+        ),
     ] {
         let (code, text) = check(objects, callee);
         assert_eq!(code, Some(1), "{what}: {text}");

@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `run-test`, with the same push, `TESTED <sha> <tree>` line, time cap and fallback rules; on
   75 or 255 every step runs here. A green also needs the line before TESTED to be the
   laptop's own `ci-steps: PASS (untimed, <m> steps)` (a green of another command is not
-  one), and the verdict here takes `<m>` from it. A failure there ends `ci-steps: FAILED
+  one), with `<m>` equal to this run's own step count (else `FAILED`). A failure there ends `ci-steps: FAILED
   (untimed, on the laptop: exit N)`. **Until kraken's `gate-cmd` has `run-task`, it refuses
   the request with 64: `ALSEM_REMOTE_GATE=1 ci-steps untimed` then ends `FAILED (untimed, on
   the laptop: exit 64)` with no local fallback; run `ci-steps untimed` without the switch.**
@@ -39,7 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   atomic_dec, atomic_inc` (gcc's default `-moutline-atomics` on tree-sitter's refcounts).
   Exact names only (`__aarch64_(cas|swp|ldadd|ldclr|ldeor|ldset)(1|2|4|8|16)_(relax|acq|rel|
   acq_rel|sync)`, matched whole), and only when every checked object's own ELF header says
-  AArch64 (e_machine 183; a mix or an unreadable header allows none); on x86 nothing changes.
+  AArch64 (e_machine 183; a mix, or a header that is unreadable or shorter than its class's
+  52 or 64 bytes, allows none); on x86 nothing changes.
   The run now names the objects' target, and a third self-test injects an
   `__aarch64_ldadd4_acq_rel` call that must be refused in non-AArch64 objects and allowed in
   AArch64 ones. A test hook, `--check-ci <x.ci>...` (each read with its `<x>.o`), runs the

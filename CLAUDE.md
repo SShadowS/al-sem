@@ -261,12 +261,13 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   '<step>' (untimed)`. With `ALSEM_REMOTE_GATE=1` (or as `scripts/remote-gate untimed`) the
   laptop runs it whole (`run-task untimed <sha> <grammar sha>`), with the `test` step's
   TESTED line and fallback rules, and the line before TESTED must be the laptop's own
-  `ci-steps: PASS (untimed, <m> steps)`; a fallback runs every step here. **Until kraken's
+  `ci-steps: PASS (untimed, <m> steps)` with `<m>` equal to server1's own count (else
+  FAILED); a fallback runs every step here. **Until kraken's
   gate-cmd has `run-task`, it refuses the request: `ALSEM_REMOTE_GATE=1 ci-steps untimed`
   then ends `ci-steps: FAILED (untimed, on the laptop: exit 64)`, with no local fallback;
   run `ci-steps untimed` without the switch.** **The rule: an `untimed` pass is never an
   `all` pass.** It writes no `gate-passed` record, and merge-and-push trusts only a `task`,
-  `all` or `gh-ci` record, so it never skips its task gate on it; it counts
+  `all` or `gh-ci` record that is one whole line, so it never skips its task gate on it; it counts
   toward a branch gate only together with passes of `perf-bounds` and `clippy-windows` on
   the SAME tree, on server1 or in GitHub's x86 CI. The rule exists because of its coverage:
   on arm64, `clippy` and `build` compile and lint only the aarch64 cfg paths, so x86-only
