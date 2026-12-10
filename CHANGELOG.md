@@ -319,12 +319,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `d49/<routine>`, never the text. `alsem fingerprint`, snapshot, digest, prove, explain, query and
   impact output is as before; only d49 findings' title, root cause and fix text change, and not
   for a provably-off report run. No d49 finding is added or removed.
-- CDO/DO counts (2026-12-09, c6015bdad -> d02d52234, `analyze --detector
+- CDO/DO counts (2026-12-10, master ca89a8c1b -> d1e8022cc, the final rule, `analyze --detector
   d49-uncommitted-write-before-ui`): CDO 6 = 6 at `--scope primary` and 6 = 6 at `--scope all`;
-  DO 6 = 6 and 6 = 6, the same six routines. Ids, fingerprints, severity and titles are
-  unchanged; all six are runner-class sinks (5 Message, 1 Confirm), so only their rootCause and
-  fix text change. No d49 finding is added or removed. `cdo-before-after`: routine fingerprints
-  byte-identical, default analyze 2138 = 2138 primary and 31216 = 31216 all, call graph unchanged.
+  DO 6 = 6 and 6 = 6. Ids, fingerprints, severity and titles are unchanged; all six are
+  runner-class sinks (5 Message, 1 Confirm), so only their rootCause and fix text change. No d49
+  finding is added or removed. `cdo-before-after` on CDO and DO: fingerprints byte-identical,
+  default analyze CDO 2138 = 2138 primary and 31216 = 31216 all, DO 2187 = 2187 and 31189 = 31189,
+  call graph unchanged. cdo-speed PASS: instructions x0.9987 for the model build, x0.9999 for the
+  round total, peak memory x1.000.
 
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
