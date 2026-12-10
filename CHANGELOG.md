@@ -1056,9 +1056,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a write after the routine may have put that record in another state, by source order: a load (`if
     Rec.Find() then Rec.Modify()`), `TransferFields` or `Copy`, a call that may load it (a bare table
     procedure on `Rec` included), or a whole-record assignment;
-  - a write that never runs (after `Error` or `exit`);
+  - a write that never runs (after `Error` or `exit`), and a call that never runs (sol r1);
   - a by-value argument;
-  - a call that is not `Resolved`.
+  - a call that is not `Resolved`;
+  - a firm `Clear` of the record before the write, as d11's own reset rule reads it (sol r1);
+  - a record handed to two `var` parameters of one call: the callee may load it through one name and write
+    it through the other (sol r1);
+  - a routine split by `#if` (one id over its arm rows): a write in one arm and a caller in another may never
+    run in one build (sol r1);
+  - a write by one validation stage while another stage (an `OnBeforeValidateEvent` subscriber, the trigger,
+    an `OnAfterValidateEvent` subscriber) may load the record (sol r1).
+- A `Validate` on a function's returned record (`GetLoaded().Validate(..)`) is not judged: no variable holds it
+  whose loads could be seen (sol r1).
+- A temporary record is judged as d11 judges a `Modify` on one today (card ENG-572: d11 on temporary records).
 - A `FieldRef.Validate` is not judged: its operation is named after the FieldRef, not after a record.
 - The title is "Validate writes a record never loaded", and the fix text names validating.
 - The witness is chosen in the model's own order, so the evidence path is the same on every run. The model's
@@ -1070,7 +1080,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     names the record counts as reloaded, because such a call "may load" it;
   - a bare call inside `with` (ENG-508).
 - New module: `src/engine/l5/detectors/validate_writes.rs`. It works out "may this routine persist this record
-  variable" for every routine at once, the way `record_loaded::param_loads` does for loads.
+  variable" for every routine at once, the way `record_loaded::param_loads` does for loads. Each (routine,
+  variable) is scanned once for its first reset (sol r1: a scan per candidate write was quadratic in a routine's
+  operations).
 - Measured with `cdo-before-after` from 14a94db41 to b1da9b139 (the reviewed head): 0 findings added or removed
   on CDO (2138 primary, 31216 all) and on DO (2187 primary, 31189 all). No detector moved, the call graph did
   not change, and `analyze` took as long as before (CDO 11.4 -> 11.3 s primary).

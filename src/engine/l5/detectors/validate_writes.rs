@@ -57,15 +57,21 @@ impl RecordPersists {
     /// is a stack, so of two witnesses for one pair the one queued last wins: a hop found while propagating beats
     /// the pair's own seeded operation (`TwoWitnessWrite` cites the helper's `Modify`).
     pub(super) fn build(model: &Model, ctx: &DetectorContext) -> Self {
-        let usable = |r: &ModelRoutine| r.body_available && !r.parse_incomplete;
+        // sol r1 (2): a routine split by `#if` keeps one id over its arm rows, so a write in one arm and a
+        // caller or trigger in another could join under one key though no build runs both: such a routine
+        // proves nothing.
+        let rows = crate::program::model::projection::RowsOfId::build(&model.workspace.routines);
+        let usable =
+            |r: &ModelRoutine| r.body_available && !r.parse_incomplete && !rows.is_collided(&r.id);
         let mut queue: Vec<(Key, Witness)> = Vec::new();
         // callee pair → the caller pairs (with the call site) that hand it their record.
         let mut callers: HashMap<Key, Vec<(Key, String)>> = HashMap::new();
+        let mut resets = Resets::default();
         for r in model.workspace.routines.iter().filter(|r| usable(r)) {
             for op in &r.record_operations {
                 let var = op.record_variable_name.fold_identifier();
                 if crate::engine::record_state::l4_role(&op.op) == "persistsCurrent"
-                    && !reloaded_before(ctx, r, &var, &op.source_anchor)
+                    && !resets.before(ctx, r, &var, &op.source_anchor)
                     && !op_never_runs(r, ctx, op)
                 {
                     queue.push((
@@ -78,6 +84,10 @@ impl RecordPersists {
                 }
             }
             for cs in &r.call_sites {
+                // sol r1 (1): a call no path reaches hands nothing on (`Error('x'); SaveMe();`).
+                if r.site_is_dead_marked(cs.control_context.as_deref()) {
+                    continue;
+                }
                 // A table procedure run on a record: `V.Proc()`, or a bare `Proc()` on the caller's own `Rec`.
                 let on = match &cs.callee {
                     PCallee::Member { receiver, .. } => {
@@ -96,7 +106,7 @@ impl RecordPersists {
                     && let Some(on) = on
                     && let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
                     && let Some(n) = receiver_name_lc(c)
-                    && !reloaded_before(ctx, r, &on, &cs.source_anchor)
+                    && !resets.before(ctx, r, &on, &cs.source_anchor)
                 {
                     callers
                         .entry((c.id.clone(), n))
@@ -113,14 +123,23 @@ impl RecordPersists {
                 else {
                     continue;
                 };
+                // sol r1 (4): one record handed to two `var` parameters is one record under two names; the
+                // callee may load it through one and write it through the other, which the per-parameter
+                // summary cannot see. Such a source is handed nothing.
+                let by_var: Vec<Option<String>> = cs
+                    .argument_bindings
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| takes_by_var(c, b).then(|| binding_source(cs, i)).flatten())
+                    .collect();
                 for (i, b) in cs.argument_bindings.iter().enumerate() {
-                    let Some(source) = binding_source(cs, i) else {
+                    let Some(source) = by_var[i].clone() else {
                         continue;
                     };
-                    if !takes_by_var(c, b) {
+                    if by_var.iter().flatten().filter(|s| **s == source).count() > 1 {
                         continue;
                     }
-                    if reloaded_before(ctx, r, &source, &cs.source_anchor) {
+                    if resets.before(ctx, r, &source, &cs.source_anchor) {
                         continue;
                     }
                     if let Some(p) =
@@ -205,32 +224,71 @@ impl RecordPersists {
     }
 }
 
-/// Whether `routine` may put record `var_lc` (lowercased) in another state before `at`, by source order: a
-/// `record_state` text load, `TransferFields` or `Copy` on it, a call that may load it (`call_site_loads`: a
-/// loading platform method, a helper that loads its `var` parameter, a table procedure that loads its `Rec`), or
-/// a whole-record assignment to it. A write after that saves another state than the record the routine was
-/// handed (`if Rec.Find() then Rec.Modify()` in an OnValidate), so it proves nothing. Source order, not paths
-/// (Fable r1): `if C then Rec.Find(); Rec.Modify()` counts as reloaded too, the silent direction.
-fn reloaded_before(
-    ctx: &DetectorContext,
-    routine: &ModelRoutine,
-    var_lc: &str,
-    at: &PAnchor,
-) -> bool {
-    // `walk_loads`: the text loads plus `TransferFields` and `Copy`.
-    routine.record_operations.iter().any(|o| {
+/// Where each (routine, record variable) is first put in another state, by source order: a `record_state` text
+/// load, `TransferFields` or `Copy` on it, a call that may load it (`call_site_loads`: a loading platform method,
+/// a helper that loads its `var` parameter, a table procedure that loads its `Rec`), a firm `Clear` of it (sol r1
+/// (5): a reset, as d11's own `record_loaded` reads it), or a whole-record assignment to it. A write after that
+/// saves another state than the record the routine was handed (`if Rec.Find() then Rec.Modify()` in an
+/// OnValidate), so it proves nothing. Source order, not paths (Fable r1): `if C then Rec.Find(); Rec.Modify()`
+/// counts as reloaded too, the silent direction. Each pair's routine is scanned once (sol r1 (8): a scan per
+/// candidate write was quadratic in a routine's operations).
+#[derive(Default)]
+struct Resets {
+    first: HashMap<Key, Option<PAnchor>>,
+}
+
+impl Resets {
+    fn before(
+        &mut self,
+        ctx: &DetectorContext,
+        routine: &ModelRoutine,
+        var_lc: &str,
+        at: &PAnchor,
+    ) -> bool {
+        self.first
+            .entry((routine.id.clone(), var_lc.to_string()))
+            .or_insert_with(|| first_reset(ctx, routine, var_lc))
+            .as_ref()
+            .is_some_and(|f| before_anchor(f, at))
+    }
+}
+
+/// The earliest anchor at which `routine` resets `var_lc` (see [`Resets`]).
+fn first_reset(ctx: &DetectorContext, routine: &ModelRoutine, var_lc: &str) -> Option<PAnchor> {
+    let ops = routine.record_operations.iter().filter(|o| {
+        // `walk_loads`: the text loads plus `TransferFields` and `Copy`.
         crate::engine::record_state::walk_loads(&o.op)
             && o.record_variable_name.eq_fold_identifier(var_lc)
-            && before_anchor(&o.source_anchor, at)
-    }) || routine.var_assignments.iter().any(|a| {
+    });
+    let assigns = routine.var_assignments.iter().filter(|a| {
         // A field write (`X.R := 1`, `lhs_name` then the member's name) is no whole-record assignment.
-        !a.lhs_is_member
-            && a.lhs_name.eq_fold_identifier(var_lc)
-            && before_anchor(&a.source_anchor, at)
-    }) || routine.call_sites.iter().any(|cs| {
-        before_anchor(&cs.source_anchor, at)
-            && (call_site_loads(ctx, cs, var_lc) || bare_call_loads_rec(ctx, routine, cs, var_lc))
-    })
+        !a.lhs_is_member && a.lhs_name.eq_fold_identifier(var_lc)
+    });
+    let calls = routine.call_sites.iter().filter(|cs| {
+        call_site_loads(ctx, cs, var_lc)
+            || bare_call_loads_rec(ctx, routine, cs, var_lc)
+            || firm_clear_of(cs, var_lc)
+    });
+    ops.map(|o| &o.source_anchor)
+        .chain(assigns.map(|a| &a.source_anchor))
+        .chain(calls.map(|cs| &cs.source_anchor))
+        .fold(None::<&PAnchor>, |first, a| match first {
+            Some(f) if !before_anchor(a, f) => Some(f),
+            _ => Some(a),
+        })
+        .cloned()
+}
+
+/// A firm `Clear(V)` of `var_lc` (the predicate of `record_loaded`'s reset rule, ENG-382).
+fn firm_clear_of(cs: &PCallSite, var_lc: &str) -> bool {
+    matches!(&cs.callee, PCallee::Bare { name } if name.eq_fold_identifier("clear"))
+        && cs.platform_firm()
+        && cs.argument_texts.iter().any(|t| {
+            crate::record_ops::receiver_key_text(t)
+                .trim_matches('"')
+                .fold_identifier()
+                == var_lc
+        })
 }
 
 /// A bare call in a table routine to a table procedure, which runs on the caller's own `Rec` (`var_lc` names
@@ -280,7 +338,7 @@ pub(super) fn validate_write_path(
     persists: &RecordPersists,
     routes: &[&CallEdge],
 ) -> Option<Vec<EvidenceStep>> {
-    routes.iter().find_map(|e| {
+    let target = |e: &&CallEdge| {
         let to = e.to.as_deref()?;
         let t = *ctx.routine_by_id.get(to)?;
         let var = match e.dispatch_kind {
@@ -292,6 +350,20 @@ pub(super) fn validate_write_path(
                 .name
                 .fold_identifier(),
         };
-        persists.path(ctx, &(to.to_string(), var))
+        Some((t, var))
+    };
+    // sol r1 (3): the stages run in turn on one record (OnBeforeValidate subscribers, the trigger, OnAfter
+    // subscribers), so another stage that may load it may change what the writing stage writes: then that stage
+    // proves nothing. The writing stage's own reloads are its witness walk's (`Resets`).
+    let stages: Vec<_> = routes.iter().filter_map(target).collect();
+    stages.iter().enumerate().find_map(|(i, (t, var))| {
+        let other_loads = stages
+            .iter()
+            .enumerate()
+            .any(|(j, (o, ov))| j != i && callee_loads_param(ctx, o, ov));
+        if other_loads {
+            return None;
+        }
+        persists.path(ctx, &(t.id.clone(), var.clone()))
     })
 }

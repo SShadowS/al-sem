@@ -69,7 +69,14 @@ pub fn detect_d11(
             if op.op == "Validate" {
                 // Fable r1: a `FieldRef.Validate` is named after the FieldRef, not a record: its record's load
                 // is not this variable's to judge.
-                if !op.receiver_is_record_ref && no_load_needed(routine, ctx, op).is_none() {
+                // sol r1 (6): nor is a function's returned record (`GetLoaded().Validate(..)`, a
+                // `{site}/callresult` operation): no variable holds it whose loads could be seen.
+                if !op.receiver_is_record_ref
+                    && !op
+                        .id
+                        .ends_with(crate::program::model::workspace::CALL_RESULT_OP_SUFFIX)
+                    && no_load_needed(routine, ctx, op).is_none()
+                {
                     validates.push((routine, op));
                 }
                 continue;

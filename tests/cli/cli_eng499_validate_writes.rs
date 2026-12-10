@@ -125,6 +125,77 @@ const SOURCE: &str = r#"table 50990 "V Entry"
                 H.SaveAfterFieldWrite(Rec);
             end;
         }
+        // sol r1 (1): the call that would write never runs.
+        field(19; DeadCall; Integer)
+        {
+            trigger OnValidate()
+            begin
+                Error('stop');
+                SaveMe();
+            end;
+        }
+        // sol r1 (2): the writing trigger and the caller are in opposite `#if` arms (SAFE is not defined).
+        field(20; ArmSplit; Integer)
+        {
+#if SAFE
+            trigger OnValidate()
+            begin
+            end;
+#else
+            trigger OnValidate()
+            begin
+                Rec.Modify();
+            end;
+#endif
+        }
+        // sol r1 (3): an OnBeforeValidateEvent subscriber loads Rec before the trigger writes it.
+        field(21; BeforeLoads; Integer)
+        {
+            trigger OnValidate()
+            begin
+                Modify();
+            end;
+        }
+        // sol r1 (4): one record under two `var` names; the helper loads one and writes the other.
+        field(22; AliasHand; Integer)
+        {
+            trigger OnValidate()
+            var
+                H: Codeunit "V Helper";
+            begin
+                H.LoadThenSave(Rec, Rec);
+            end;
+        }
+        // sol r1 (5): a firm Clear resets the record before the write.
+        field(23; ClearsFirst; Integer)
+        {
+            trigger OnValidate()
+            begin
+                Clear(Rec);
+                Rec.K := 2;
+                Rec.Modify();
+            end;
+        }
+        // sol r1 (T): a reload, then a write through a table procedure.
+        field(24; ReloadThenProc; Integer)
+        {
+            trigger OnValidate()
+            begin
+                Rec.Get(1);
+                SaveMe();
+            end;
+        }
+        // sol r1 (T): a reload, then a write through a helper's `var` parameter.
+        field(25; ReloadThenHelper; Integer)
+        {
+            trigger OnValidate()
+            var
+                H: Codeunit "V Helper";
+            begin
+                Rec.Get(1);
+                H.Save(Rec);
+            end;
+        }
     }
     keys { key(PK; K) { } }
 
@@ -172,6 +243,18 @@ codeunit 50991 "V Helper"
     procedure Look(R: Record "V Entry")
     begin
         R.Modify();
+    end;
+
+    procedure LoadThenSave(var X: Record "V Entry"; var Y: Record "V Entry")
+    begin
+        X.Get(2);
+        Y.Modify();
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"V Entry", 'OnBeforeValidateEvent', 'BeforeLoads', false, false)]
+    local procedure OnBeforeLoads(var Rec: Record "V Entry"; var xRec: Record "V Entry"; CurrFieldNo: Integer)
+    begin
+        Rec.Get(2);
     end;
 
     [EventSubscriber(ObjectType::Table, Database::"V Entry", 'OnAfterValidateEvent', 'BySubscriber', false, false)]
@@ -344,6 +427,77 @@ codeunit 50992 "V Mgt"
         A.Validate(Direct, 5);
     end;
 
+    // Silent (sol r1 (1)): the OnValidate's writing call comes after an Error.
+    procedure DeadCallField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(DeadCall, 5);
+    end;
+
+#if SAFE
+    // Silent (sol r1 (2)): no build compiles this caller and the writing trigger arm together.
+    procedure ArmSplitField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(ArmSplit, 5);
+    end;
+#endif
+
+    // Silent (sol r1 (3)): the before-validate subscriber loads Rec; the trigger writes the loaded row.
+    procedure BeforeLoadsField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(BeforeLoads, 5);
+    end;
+
+    // Silent (sol r1 (4)): the helper loads the record through one name before writing it through the other.
+    procedure AliasHandField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(AliasHand, 5);
+    end;
+
+    // Silent (sol r1 (5)): the OnValidate clears Rec before it writes.
+    procedure ClearsFirstField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(ClearsFirst, 5);
+    end;
+
+    // Silent (sol r1 (6)): the validated record is a function's result, loaded there.
+    procedure CallResultField()
+    begin
+        GetLoaded().Validate(Direct, 5);
+    end;
+
+    local procedure GetLoaded(): Record "V Entry"
+    var R: Record "V Entry";
+    begin
+        R.Get(1);
+        exit(R);
+    end;
+
+    // Silent (sol r1 (T)): the OnValidate reloads Rec, then writes it through a table procedure.
+    procedure ReloadThenProcField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(ReloadThenProc, 5);
+    end;
+
+    // Silent (sol r1 (T)): the OnValidate reloads Rec, then hands it by var to a helper that writes it.
+    procedure ReloadThenHelperField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(ReloadThenHelper, 5);
+    end;
+
     // Silent: built for an insert; the Validate's OnValidate writes nothing (ENG-185's shape).
     procedure BuildForInsert()
     var A: Record "V Entry";
@@ -464,6 +618,10 @@ fn reported_with(dir: &Path, extra: &[&str]) -> BTreeSet<String> {
 /// `op_never_runs` off reports `DeadWriteField`; the routines walked in `routine_by_id`'s hash order cites the
 /// trigger's own `Modify` instead of the helper's in 3 runs of 3 (`TwoWitnessWrite`'s evidence). Fable r2: a field
 /// write counted as a whole-record assignment (`!lhs_is_member` off) drops `FieldWriteThenWrite`; restored, green.
+/// sol r1 (2026-12-10), each off alone reports its row, restored green: the unreachable-site skip `DeadCallField`;
+/// `is_collided` `ArmSplitField`; another stage loading `BeforeLoadsField`; two `var` slots of one source
+/// `AliasHandField`; `firm_clear_of` `ClearsFirstField`; d11's call-result skip `CallResultField`; the reset check
+/// on a bare table-procedure call `ReloadThenProcField`; on a by-var hand-on `ReloadThenHelperField`.
 #[test]
 fn a_validate_whose_validation_writes_an_unloaded_record_is_reported() {
     let t = tempfile::tempdir().unwrap();
