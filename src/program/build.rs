@@ -668,8 +668,10 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
 
             if let Some(dep_ref) = dep_ref {
                 topology.add_dependency(from_ref, dep_ref);
+            } else {
+                // Not in the snapshot: no edge (open-world), but the closure is not complete.
+                topology.add_missing_dependency(from_ref);
             }
-            // Deps not present in the snapshot are silently skipped (open-world).
         }
     }
 

@@ -103,6 +103,47 @@ pub(crate) enum ArgClass {
     Unknown,
 }
 
+impl ArgClass {
+    /// The class of an argument as `arg_dispatch` typed it (`None`: not typed).
+    pub(crate) fn of(info: Option<&super::arg_dispatch::ArgDispatchInfo>) -> Self {
+        use super::arg_dispatch::CanonicalArgType;
+        use al_syntax::ir::ObjectKind;
+        match info.and_then(|i| i.canonical.as_ref()) {
+            Some(CanonicalArgType::Base(b)) if b == "recordref" => Self::RecordRef,
+            Some(CanonicalArgType::Base(b))
+                if matches!(
+                    b.as_str(),
+                    "integer"
+                        | "biginteger"
+                        | "decimal"
+                        | "text"
+                        | "code"
+                        | "boolean"
+                        | "date"
+                        | "time"
+                        | "datetime"
+                        | "guid"
+                        | "option"
+                        | "char"
+                        | "byte"
+                        | "duration"
+                        | "label"
+                        | "textconst"
+                ) =>
+            {
+                Self::Scalar
+            }
+            Some(CanonicalArgType::Object(id)) if id.kind == ObjectKind::Table => Self::Record,
+            // An enum value may go to an `AnyEnum` or a `Joker` parameter (sol on ENG-173):
+            // never a certain clash.
+            Some(CanonicalArgType::Object(id)) if id.kind == ObjectKind::Enum => Self::Unknown,
+            Some(CanonicalArgType::Object(_)) => Self::Object,
+            _ if info.is_some_and(|i| i.literal_kind.is_some()) => Self::Scalar,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// Whether the platform method can take a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fit {

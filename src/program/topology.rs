@@ -2,7 +2,7 @@
 //! closure (itself + transitively declared dependencies), never the whole world.
 
 use crate::program::node::AppRef;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// `Clone` (T3 Task 5, layered graph split): manifest-derived dependency
 /// topology is part of [`crate::program::build::DepLayer`] — cloned into
@@ -10,6 +10,8 @@ use std::collections::{BTreeSet, HashMap};
 #[derive(Default, Clone)]
 pub struct DependencyGraph {
     direct: HashMap<AppRef, Vec<AppRef>>,
+    /// ENG-492: the apps that declare a dependency the snapshot does not hold.
+    missing_dep: HashSet<AppRef>,
 }
 
 impl DependencyGraph {
@@ -18,6 +20,19 @@ impl DependencyGraph {
         if !deps.contains(&on) {
             deps.push(on);
         }
+    }
+
+    /// `from` declares a dependency the snapshot does not hold.
+    pub fn add_missing_dependency(&mut self, from: AppRef) {
+        self.missing_dep.insert(from);
+    }
+
+    /// Whether every app of `from`'s closure has each declared dependency loaded:
+    /// then no unloaded app can add a member `from` sees (a table extension's procedure).
+    pub fn closure_complete(&self, from: AppRef) -> bool {
+        self.closure(from)
+            .iter()
+            .all(|a| !self.missing_dep.contains(a))
     }
 
     /// `from` + all transitively reachable dependencies. Cycle-safe.

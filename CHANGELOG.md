@@ -405,11 +405,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed (ENG-492: a bare record call in table or page code binds to the implicit `Rec`)
 
 - A Record method called with no receiver in a table, a table extension, a page or page extension
-  with a source table (in the closure or not), or a report data item trigger bound to the global
-  catalog, which holds every platform type's method names. It got a builtin id with no type
-  (`readisolation`) instead of the `Record::readisolation` that `Rec.ReadIsolation()` gets.
+  with a source table, or a report data item trigger bound to the global catalog, which holds every
+  platform type's method names. It got a builtin id with no type (`readisolation`) instead of the
+  `Record::readisolation` that `Rec.ReadIsolation()` gets.
 - Now, when no table procedure takes the name, the resolver binds it to the implicit `Rec`, as the
-  `Rec.` form. This covers every Record method that is not a record operation, 45 names:
+  `Rec.` form, but only where that bind is certain. Otherwise the call keeps the global catalog's id:
+  - the table's whole procedure scope must have been searched: the table is in the closure, no
+    candidate was set aside but for access (ENG-266), every app of the closure has its declared
+    dependencies loaded (an unloaded app may extend the table with a procedure of the name; the
+    dependency topology now records the apps with a missing dependency), and no table extension
+    without a target (#264) declares the name;
+  - the platform method must be able to take the arguments (`platform_record_fit`, ENG-173): bare
+    `GetFilters(42)` is no platform call, since `GetFilters()` takes none.
+  This covers every Record method that is not a record operation, 45 names:
   `ReadIsolation`, `Consistent`, `GetFilter`, `GetFilters`, `FieldCaption`, `FieldNo`,
   `FieldError`, `FilterGroup`, `SetRecFilter`, `GetView`, `SetView`, `CurrentKey`, `GetRangeMin`,
   `GetRangeMax`, `Mark`, `MarkedOnly`, `ClearMarks`, `SetAutoCalcFields`, `ChangeCompany`,
@@ -426,7 +434,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bare calls was unknown code whatever its arguments, and is now judged as its `Rec.` form. Tested:
   the getter `ReadIsolation()` and `Consistent(true)` no longer give a d50 "unknown code behind ..."
   (the `Rec.` forms never did); `ReadIsolation(<level>)` stays unknown code in both forms (ENG-464).
-  No CDO/DO output changes (measured 2026-12-09, c6015bdad -> 5738772c4): d50
+  No CDO/DO output changes (measured 2026-12-09, c6015bdad -> 5738772c4, before sol r1's
+  certainty rules, which only take binds away): d50
   (`--detector d50-checked-run-implicit-commit`) counts equal, CDO 2 = 2 and DO 6 = 6 at both
   scopes, with byte-identical findings; default analyze CDO 2138 = 2138 / 31216 = 31216 and DO
   equal; routine fingerprints and `alsem graph` output byte-identical; call graph unchanged. The fix

@@ -147,6 +147,8 @@ pub trait GraphReads {
     ) -> Option<&ObjectNode>;
     /// `app`'s dependency closure, itself included.
     fn closure(&self, app: AppRef) -> BTreeSet<AppRef>;
+    /// [`crate::program::topology::DependencyGraph::closure_complete`].
+    fn closure_complete(&self, app: AppRef) -> bool;
     /// Whether `exposing` names `caller` an `internalsVisibleTo` friend.
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool;
     /// [`ProgramGraph::workspace_friendless`].
@@ -313,6 +315,9 @@ impl GraphReads for ProgramGraph {
     }
     fn closure(&self, app: AppRef) -> BTreeSet<AppRef> {
         self.topology.closure(app)
+    }
+    fn closure_complete(&self, app: AppRef) -> bool {
+        self.topology.closure_complete(app)
     }
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool {
         self.friends
@@ -551,6 +556,7 @@ pub enum Query {
     ResolveObject(AppRef, ObjectKind, String),
     ResolveObjectByNumber(AppRef, ObjectKind, i64),
     Closure(AppRef),
+    ClosureComplete(AppRef),
     IsFriend(AppRef, AppRef),
     WorkspaceFriendless,
     NoImplicitWith(AppRef),
@@ -668,6 +674,10 @@ impl GraphReads for Recorder<'_> {
     fn closure(&self, app: AppRef) -> BTreeSet<AppRef> {
         let _g = self.note(Query::Closure(app));
         GraphReads::closure(self.graph, app)
+    }
+    fn closure_complete(&self, app: AppRef) -> bool {
+        let _g = self.note(Query::ClosureComplete(app));
+        GraphReads::closure_complete(self.graph, app)
     }
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool {
         let _g = self.note(Query::IsFriend(exposing, caller));

@@ -24,8 +24,9 @@
 //!    are exactly this proven-never-bare case: real AL methods, but on
 //!    Page/Codeunit/Report/… INSTANCES, always reached through an explicit
 //!    receiver (`CurrPage.Update()`, `MyCodeunit.Run()`) — never a bare
-//!    unqualified call. When no table procedure takes the name, a platform
-//!    Record method binds to the implicit Rec (`Record::<name>`, ENG-492).
+//!    unqualified call. When the whole table scope was searched and no table
+//!    procedure takes the name, a platform Record method that can take the
+//!    arguments binds to the implicit Rec (`Record::<name>`, ENG-492).
 //! 4. **Global builtin** — `is_global_builtin(name_lc)` → `Catalog` route,
 //!    UNLESS `name_lc` is in [`INSTANCE_ONLY_NEVER_BARE`] (same grounding as
 //!    step 3 — a name with no bare form anywhere skips the catalog on this
@@ -1845,6 +1846,27 @@ fn is_bare_builtin_or_page_intrinsic(name_lc: &str) -> bool {
         )
 }
 
+/// ENG-492: whether the platform Record method `name_lc` can take a bare call of `arity`
+/// arguments typed `args` (`platform_record_fit::Fit::May`). A literal is never a field; any
+/// other argument may be one (no expression here).
+fn platform_takes_bare_call(name_lc: &str, arity: usize, args: &[ArgDispatchInfo]) -> bool {
+    use crate::program::resolve::platform_record_fit::{
+        ArgClass, ArgFacts, Fit, platform_can_take,
+    };
+    let facts: Vec<ArgFacts> = (0..arity)
+        .map(|k| {
+            let info = args.get(k);
+            ArgFacts {
+                field: info
+                    .is_some_and(|i| i.literal_kind.is_some())
+                    .then_some(false),
+                class: ArgClass::of(info),
+            }
+        })
+        .collect();
+    platform_can_take(name_lc, &facts) == Some(Fit::May)
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -2123,7 +2145,7 @@ pub(crate) fn resolve_bare_with_args(
             } else {
                 implicit_rec_table_id(from_object, graph, index)
             };
-            let has_implicit_rec = if let Some(table_id) = table_id {
+            let table_scope_searched = if let Some(table_id) = table_id {
                 // ENG-266: a symbol-only table (or extension of it) counts as searched;
                 // its symbols omit only `local` procedures, which never take this call.
                 // (3) Visibility-scoped table ∪ extensions search (Task 2):
@@ -2174,35 +2196,51 @@ pub(crate) fn resolve_bare_with_args(
                         if let Some(r) = access_excluded {
                             note_excluded(r, &mut reason, scope_complete);
                         }
+                        // ENG-266: an access-excluded candidate never takes the call (alc
+                        // binds the builtin); any other set-aside (`IndexIntegrationGap`) may.
+                        access_excluded.is_none_or(is_access_exclusion)
                     }
                 }
-                true
-            } else if implicit_with != ImplicitWith::Off
-                && !page_has_no_source_table(from_object, graph, index)
-            {
-                // No unique in-closure implicit-Rec table (ambiguous
-                // cross-app name, out-of-closure, or unresolved). A page with
-                // no `SourceTable` at all has no implicit Rec to miss, so it
-                // keeps `MemberNotFound` and reaches Step 4a (S9.0e).
-                reason = UnknownReason::ReceiverOutOfClosure;
-                *scope_complete = false;
-                true
             } else {
+                if implicit_with != ImplicitWith::Off
+                    && !page_has_no_source_table(from_object, graph, index)
+                {
+                    // No unique in-closure implicit-Rec table (ambiguous
+                    // cross-app name, out-of-closure, or unresolved). A page with
+                    // no `SourceTable` at all has no implicit Rec to miss, so it
+                    // keeps `MemberNotFound` and reaches Step 4a (S9.0e).
+                    reason = UnknownReason::ReceiverOutOfClosure;
+                    *scope_complete = false;
+                }
                 false
             };
             // ENG-492: no table procedure took the name, so a platform Record method binds
-            // to the implicit Rec, as `Rec.<name>` does (`resolve_member`'s Record arm, the
-            // table known or not). Step 4's global catalog is the union of every type's
-            // methods, so it gave a kindless id (`readisolation`) that the Record readers
+            // to the implicit Rec, as `Rec.<name>` does (`resolve_member`'s Record arm).
+            // Step 4's global catalog is the union of every type's methods, so it gave a
+            // kindless id (`readisolation`) that the Record readers
             // (`member_catalog::builtin_write_txn_class`) never see. No Record method
             // shares a name with a bare-callable kind or `PageInstance` (Step 4a), so no
-            // other binding moves. A record operation (`Modify`, `FindSet`, ...) keeps
-            // master's path: one that reaches here was not put on a receiver by the
-            // extractor (a reportextension `modify(<DataItem>)` trigger, ENG-520), and
-            // `Record::modify` would read its write as one the record op stands for.
-            if has_implicit_rec
+            // other binding moves. Only when the bind is certain; otherwise master's path:
+            // - the table's procedures were all searched: the table is in the closure, no
+            //   candidate set aside but for access (`is_access_exclusion`), every app of
+            //   the closure has its declared dependencies loaded (an unloaded one may extend
+            //   the table with a procedure of the name), and no untargeted table extension
+            //   declares the name;
+            // - the platform method can take the arguments (`platform_record_fit`; bare
+            //   `GetFilters(42)` is no platform call: `GetFilters()` takes none);
+            // - not a record operation (`Modify`, `FindSet`, ...): one that reaches here was
+            //   not put on a receiver by the extractor (a reportextension `modify(<DataItem>)`
+            //   trigger, ENG-520), and `Record::modify` would read its write as one the
+            //   record op stands for.
+            if table_scope_searched
                 && crate::record_ops::record_op_type(name_lc).is_none()
                 && let Some(bid) = member_builtin_id(MemberCatalogKind::Record, name_lc)
+                && platform_takes_bare_call(name_lc, arity, args)
+                && graph.closure_complete(from_object.id.app)
+                && !index
+                    .untargeted_table_extensions_in(graph, from_object)
+                    .into_iter()
+                    .any(|e| graph.routines_named(e, name_lc).next().is_some())
             {
                 return member_catalog_route(bid);
             }
@@ -15814,6 +15852,86 @@ codeunit 54041 "NoOnRunCaller"
             vec![],
             "Codeunit.Run() on a source codeunit with NO OnRun trigger reaches \
              no routine (and never synthesizes a Source route)"
+        );
+    }
+
+    /// ENG-492 (sol r1 P2): a bare Record method binds to the implicit Rec (`Record::<name>`)
+    /// only when the table's whole procedure scope was searched and the platform method can
+    /// take the call; otherwise Step 4's kindless id, as on master. Page `P` over `T`; each
+    /// precondition stated on the graph by hand:
+    /// - `UX` extends `T2`, not `T`, so its `Consistent(B)` is not in `T`'s scope: binds.
+    ///   With `UX`'s target removed (an untargeted extension, #264) it may extend `T`: kindless.
+    /// - `LX` extends `T` with a `local` `ClearMarks()`: access-excluded, never takes the call
+    ///   (ENG-266, alc binds the builtin): binds.
+    /// - `GetFilters()` takes no argument: one argument is kindless, none binds.
+    /// - An app of the closure declares a dependency not loaded: kindless.
+    #[test]
+    fn eng492_a_bare_record_bind_needs_the_whole_table_scope() {
+        let src: &'static str = r#"
+table 50100 "T"
+{
+    fields { field(1; Id; Integer) { } }
+}
+table 50101 "T2"
+{
+    fields { field(1; Id; Integer) { } }
+}
+page 50102 "P"
+{
+    SourceTable = "T";
+}
+tableextension 50103 "UX" extends "T2"
+{
+    procedure Consistent(B: Boolean)
+    begin
+    end;
+}
+tableextension 50104 "LX" extends "T"
+{
+    local procedure ClearMarks()
+    begin
+    end;
+}
+"#;
+        let units = [make_unit(make_app_id("TestApp"), "P.al", src)];
+        let bare = |graph: &ProgramGraph, name: &str, arity: usize| -> String {
+            let index = ResolveIndex::build(graph);
+            let surface = DeclSurface::build(graph, &units);
+            let (_, routes) = resolve_bare(
+                find_obj(graph, "P"),
+                name,
+                arity,
+                graph,
+                &index,
+                &surface,
+                WithState::NoWithProven,
+            );
+            match routes.as_slice() {
+                [r] => match &r.target {
+                    RouteTarget::Builtin(b) => b.0.clone(),
+                    other => format!("{other:?}"),
+                },
+                other => format!("{other:?}"),
+            }
+        };
+        let mut graph = build_graph(&units, None);
+        assert_eq!(bare(&graph, "consistent", 1), "Record::consistent");
+        assert_eq!(bare(&graph, "clearmarks", 0), "Record::clearmarks");
+        assert_eq!(bare(&graph, "getfilters", 0), "Record::getfilters");
+        assert_eq!(bare(&graph, "getfilters", 1), "getfilters");
+        for o in graph.objects.iter_mut() {
+            if o.name.eq_ignore_ascii_case("ux") {
+                o.extends_target = None;
+            }
+        }
+        assert_eq!(bare(&graph, "consistent", 1), "consistent", "untargeted UX");
+        let mut graph = build_graph(&units, None);
+        let app = find_obj(&graph, "P").id.app;
+        graph.topology.add_missing_dependency(app);
+        assert_eq!(
+            bare(&graph, "getfilters", 0),
+            "getfilters",
+            "a dependency not loaded"
         );
     }
 }
