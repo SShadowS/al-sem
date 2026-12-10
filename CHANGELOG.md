@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-282: actionlint and shellcheck in the kraken image)
+
+- `.kraken/Dockerfile` installs actionlint 1.7.12 and shellcheck 0.11.0 from their pinned GitHub
+  release archives, each checked against its sha256 before it is unpacked (a changed download fails
+  the image build). Both were installed live on 2026-12-09 for TLS-279's workflows and would have
+  been lost at the next rebuild. actionlint runs shellcheck on every workflow `run:` block; with both
+  present it finds nothing in `nightly.yml`, `build-binaries.yml` or `release.yml`. CLAUDE.md's
+  kraken section says to lint a workflow with it. The image change takes effect at the next kraken
+  redeploy.
+
 ### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)
 
 - `scripts/claude-hooks/cdo-slot-guard` read a command's values from its first word, but a
