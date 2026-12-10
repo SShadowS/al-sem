@@ -80,10 +80,10 @@ ARG SHELLCHECK_VERSION=0.11.0
 ARG SHELLCHECK_SHA256=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
 RUN curl -fsSL -o /tmp/actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz \
     && echo "$ACTIONLINT_SHA256  /tmp/actionlint.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint && rm /tmp/actionlint.tar.gz \
+    && tar -xzf /tmp/actionlint.tar.gz --no-same-owner -C /usr/local/bin actionlint && rm /tmp/actionlint.tar.gz \
     && curl -fsSL -o /tmp/shellcheck.tar.gz https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.gz \
     && echo "$SHELLCHECK_SHA256  /tmp/shellcheck.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/shellcheck.tar.gz -C /usr/local/bin --strip-components=1 shellcheck-v$SHELLCHECK_VERSION/shellcheck \
+    && tar -xzf /tmp/shellcheck.tar.gz --no-same-owner -C /usr/local/bin --strip-components=1 shellcheck-v$SHELLCHECK_VERSION/shellcheck \
     && rm /tmp/shellcheck.tar.gz && actionlint --version && shellcheck --version
 # perf: `perf stat -e instructions:u` counts retired instructions, which resolve a 0.1 % change where
 # server1's CPU seconds swing ±10 % (TLS-91; ENG-121's measurement). Counting needs perf_event_open,
