@@ -3084,12 +3084,13 @@ fn ci_yml_runs_every_step_of_ci_steps_all() {
             .collect()
     };
     let test_runs = runs("test");
-    // `all`'s loop is the first `for s in fmt` after its `all)` label (task modes have their own).
+    // `all`'s loop list is the first `pre=(fmt ...)` after its `all | untimed)` label
+    // (task modes have their own; TLS-294: `untimed` then takes a shorter list).
     let list = steps
         .lines()
-        .skip_while(|l| l.trim() != "all)")
-        .find_map(|l| l.trim().strip_prefix("for s in fmt "))
-        .and_then(|l| l.strip_suffix("; do"))
+        .skip_while(|l| l.trim() != "all | untimed)")
+        .find_map(|l| l.trim().strip_prefix("pre=(fmt "))
+        .and_then(|l| l.strip_suffix(")"))
         .expect("all's step loop");
     // The run block holding `scripts/ci-steps <step>` as a command line, if any.
     let block = |runs: &[Vec<String>], step: &str| -> Option<Vec<String>> {
@@ -12547,5 +12548,157 @@ fn cdo_gate_runs_no_phase_under_a_rewrite_switch() {
             .iter()
             .any(|c| c.starts_with("test --profile cdo --test program_resolve_harness ")),
         "the phase ran: {calls:?}"
+    );
+}
+
+/// ⟨TLS-294⟩ `check-parse-path-locale` allows libgcc's outlined atomics
+/// (`__aarch64_ldadd4_acq_rel`, ...) by exact name, and only when the checked
+/// objects' own ELF headers say AArch64 (review r1: not the host's or gcc's name).
+/// A made-up `__aarch64_foo`, a family name with a suffix added and `towlower` are
+/// refused in AArch64 objects; a family name is refused in x86_64 objects while the
+/// host says aarch64 (a stub `gcc -dumpmachine` and `uname` on PATH), in a mix of
+/// AArch64 and x86_64 objects, beside an object with no ELF header, and (r2) beside
+/// an AArch64 object whose header is cut short (the whole header is needed). The call
+/// graph and the objects' headers are hand-written (`--check-ci <x.ci>`, read with
+/// `<x>.o`), so no arm64 build is needed.
+///
+/// Proofs (with Edit, reverted): /work/.al-sem/tools-notes/tls294/proofs.md.
+#[cfg(unix)]
+#[test]
+fn locale_check_allows_outlined_atomics_on_aarch64_only() {
+    use std::os::unix::fs::PermissionsExt;
+    const AARCH64: Option<u16> = Some(183);
+    const X86_64: Option<u16> = Some(62);
+    // ⟨r2⟩ An AArch64 header cut to its first 20 bytes (e_machine readable, the rest gone).
+    const AARCH64_CUT: Option<u16> = Some(u16::MAX);
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (tool, body) in [
+        (
+            "gcc",
+            r#"[ "$1" = -dumpmachine ] && echo aarch64-linux-gnu; exit 0"#,
+        ),
+        ("uname", "echo aarch64"),
+    ] {
+        let p = bin.join(tool);
+        std::fs::write(&p, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    // An object file: a 64-bit little-endian ELF header with <machine>, or no ELF at all.
+    let object = |machine: Option<u16>| -> Vec<u8> {
+        let Some(m) = machine else {
+            return b"not an object".to_vec();
+        };
+        let cut = machine == AARCH64_CUT;
+        let m = if cut { 183 } else { m };
+        let mut h = vec![0x7f, b'E', b'L', b'F', 2, 1, 1];
+        h.resize(16, 0);
+        h.extend_from_slice(&1u16.to_le_bytes()); // e_type: ET_REL
+        h.extend_from_slice(&m.to_le_bytes()); // e_machine
+        h.resize(if cut { 20 } else { 64 }, 0);
+        h
+    };
+    // The first .ci holds the scanner root calling <callee>; one object per entry.
+    let check = |objects: &[Option<u16>], callee: &str| {
+        let root = "tree_sitter_al_external_scanner_create";
+        let mut cis = Vec::new();
+        for (i, m) in objects.iter().enumerate() {
+            let ci = dir.path().join(format!("o{i}.ci"));
+            let body = if i == 0 {
+                format!(
+                    "node: {{ title: \"{root}\" label: \"r\" }}\n\
+                     edge: {{ sourcename: \"{root}\" targetname: \"{callee}\" }}\n"
+                )
+            } else {
+                String::new()
+            };
+            std::fs::write(&ci, body).unwrap();
+            std::fs::write(dir.path().join(format!("o{i}.o")), object(*m)).unwrap();
+            cis.push(ci);
+        }
+        let out = crate::clean_env::command("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/scripts/check-parse-path-locale"
+            ))
+            .arg("--check-ci")
+            .args(&cis)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out.status.code(), text)
+    };
+    for callee in [
+        "__aarch64_ldadd4_acq_rel",
+        "__aarch64_cas16_sync",
+        "__aarch64_swp1_relax",
+    ] {
+        let (code, text) = check(&[AARCH64, AARCH64], callee);
+        assert_eq!(code, Some(0), "{callee}: {text}");
+        assert!(text.starts_with("target aarch64 "), "{text}");
+    }
+    for (what, objects, callee) in [
+        ("made-up", &[AARCH64][..], "__aarch64_foo"),
+        ("suffixed", &[AARCH64], "__aarch64_ldadd4_acq_relx"),
+        ("towlower", &[AARCH64], "towlower"),
+        (
+            "x86_64 objects",
+            &[X86_64, X86_64],
+            "__aarch64_ldadd4_acq_rel",
+        ),
+        ("mixed", &[AARCH64, X86_64], "__aarch64_ldadd4_acq_rel"),
+        ("no ELF", &[AARCH64, None], "__aarch64_ldadd4_acq_rel"),
+        (
+            "cut header",
+            &[AARCH64, AARCH64_CUT, AARCH64],
+            "__aarch64_ldadd4_acq_rel",
+        ),
+    ] {
+        let (code, text) = check(objects, callee);
+        assert_eq!(code, Some(1), "{what}: {text}");
+        assert!(
+            text.contains(&format!("NOT ALLOWED {callee}: from")),
+            "{what}: {text}"
+        );
+    }
+}
+
+/// ⟨TLS-294 r1⟩ The production wiring: the real check (gcc on the real tree-sitter
+/// and grammar sources, as the `locale` step runs it) takes its target from the
+/// objects it compiled. On an x86_64 host it names `x86_64` and refuses its own
+/// injected `__aarch64_ldadd4_acq_rel` call.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls294/proofs.md.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn locale_check_takes_its_target_from_the_objects_it_compiled() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let grammar =
+        std::env::var("TREE_SITTER_AL_PATH").unwrap_or_else(|_| format!("{root}/tree-sitter-al"));
+    let out = crate::clean_env::command("python3")
+        .arg(format!("{root}/scripts/check-parse-path-locale"))
+        .current_dir(root)
+        .env("TREE_SITTER_AL_PATH", &grammar)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l == "target x86_64 (the checked objects' ELF headers)"),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|l| l
+            == "check-parse-path-locale: an injected __aarch64_ldadd4_acq_rel call in \
+                x86_64 objects is refused (as it must be)"),
+        "{text}"
     );
 }
