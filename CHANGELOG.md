@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-284: the CDO slot tests' watchdog ends a hang, not a slow table)
+
+- `cdo_slot::cdo_slot_guard_reads_scripts` failed a loaded task gate (4-core pin, two long speed
+  tests beside it, no suspend) at its 600 s watchdog, and the guard call in flight read `None`
+  where `Some(2)` was expected. `None` was no guard decision: it is the exit of a guard process the
+  watchdog killed (the guard itself answers 0 or 2, and 2 when past its own 10 s deadline). No case
+  was slow: alone on 4 cores the table makes 1,779 guard calls, median 0.80 s, max 1.53 s, 185 s
+  in all, so a fixed 600 s for the whole test failed once load stretched it ~3.2x. The watchdog
+  now counts its 600 s from the test's last finished guard call (each bounded by the guard's own
+  deadline), not from the test's start; a test that makes no progress is still killed after 600 s.
+  New test `cdo_slot_watchdog_counts_from_the_last_progress`.
+
 ### Added (TLS-282: actionlint and shellcheck in the kraken image)
 
 - `.kraken/Dockerfile` installs actionlint 1.7.12 and shellcheck 0.11.0 from their pinned GitHub
