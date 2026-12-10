@@ -402,7 +402,7 @@
           "ruleId": "d49-uncommitted-write-before-ui",
           "level": "error",
           "message": {
-            "text": "Uncommitted write before window-opening UI — ModifyThenMessage opens a window-opening UI (UI_MESSAGE) while a database write is still pending (uncommitted). BC's runtime throws \"you cannot open a window after modifying the database\" — the write transaction must be committed or rolled back before opening a window."
+            "text": "Uncommitted write before window-opening UI — ModifyThenMessage calls Message (UI_MESSAGE) while a database write is still pending (uncommitted). BC's test runner does not refuse Message here; an interactive client is not measured yet (ENG-515). If Message waits for the user, the write's locks stay held meanwhile."
           },
           "fingerprints": {
             "al-sem/v2": "5cef0adaba0d4ea2"
