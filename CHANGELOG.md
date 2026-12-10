@@ -9,31 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 laptop)
 
-- `scripts/ci-steps untimed` runs `all`'s steps without `perf-bounds` (wall-time bounds that
-  depend on the host) and `clippy-windows` (an `x86_64-pc-windows-gnu` cross-lint): `fmt
-  clippy gen-syntax locale gate-env gate-inert`, then `test` with `build` beside it, as in
-  `all`. Its verdict names it: `ci-steps: PASS (untimed, 8 steps)`, `FAILED (untimed, ...)`,
-  `VOID at '<step>' (untimed)`, so neither a reader nor `land`'s anchored VOID match can take
-  it for `all`. It stamps the tested tree as `test` does. **An `untimed` pass is never an
-  `all` pass:** it never writes the `gate-passed` record (merge-and-push runs its own task
-  gate on such a tree), and it counts toward a branch gate only together with passes of
+- `scripts/ci-steps untimed`, the arm64 laptop's untimed subset of `all`: `all`'s step list
+  less `perf-bounds` (wall-time bounds that depend on the host) and `clippy-windows` (an
+  `x86_64-pc-windows-gnu` cross-lint), so `fmt clippy gen-syntax locale gate-env gate-inert`,
+  then `test` with `build` beside it, as in `all`. The list is derived from `all`'s, so a step
+  added there reaches it. Its verdict names it, `--in-run` included: `ci-steps: PASS
+  (untimed, 8 steps)`, `FAILED (untimed, ...)`, `VOID at '<step>' (untimed)`, so neither a
+  reader nor `land`'s anchored VOID match can take it for `all`. It stamps the tested tree as
+  `test` does. **An `untimed` pass is never an `all` pass:** it never writes the
+  `gate-passed` record, and `merge-and-push` now trusts only a `task`, `all` or `gh-ci`
+  record (any other step name runs its task gate, said in one line), and it counts toward a
+  branch gate only together with passes of
   `perf-bounds` and `clippy-windows` on the same tree, on server1 or in GitHub's x86 CI. On
   arm64 its `clippy` and `build` see only the aarch64 cfg paths; x86- and Windows-only code
   is checked only by those x86 parts.
 - `scripts/remote-gate untimed` (or `ALSEM_REMOTE_GATE=1 ci-steps untimed`) runs the whole
   `untimed` run on the laptop: it sends `run-task untimed <sha> <grammar sha>` in place of
   `run-test`, with the same push, `TESTED <sha> <tree>` line, time cap and fallback rules; on
-  75 or 255 every step runs here. A failure there ends `ci-steps: FAILED (untimed, on the
-  laptop: exit N)`. Proven with tooling tests and a stub `gate-cmd`; the live laptop run is a
-  follow-up (TLS-295) that kraken's `gate-cmd` change (the `run-task` request) triggers.
-- `scripts/check-parse-path-locale` (the `locale` step) allows libgcc's outlined atomics on an
-  aarch64 target: on the laptop it failed with `NOT ALLOWED __aarch64_ldadd4_acq_rel: from
+  75 or 255 every step runs here. A green also needs the line before TESTED to be the
+  laptop's own `ci-steps: PASS (untimed, <m> steps)` (a green of another command is not
+  one), and the verdict here takes `<m>` from it. A failure there ends `ci-steps: FAILED
+  (untimed, on the laptop: exit N)`. **Until kraken's `gate-cmd` has `run-task`, it refuses
+  the request with 64: `ALSEM_REMOTE_GATE=1 ci-steps untimed` then ends `FAILED (untimed, on
+  the laptop: exit 64)` with no local fallback; run `ci-steps untimed` without the switch.**
+  Proven with tooling tests and a stub `gate-cmd`; the live laptop run is a follow-up
+  (TLS-295) that kraken's `gate-cmd` change (the `run-task` request) triggers.
+- `scripts/check-parse-path-locale` (the `locale` step) allows libgcc's outlined atomics in
+  AArch64 objects: on the laptop it failed with `NOT ALLOWED __aarch64_ldadd4_acq_rel: from
   atomic_dec, atomic_inc` (gcc's default `-moutline-atomics` on tree-sitter's refcounts).
   Exact names only (`__aarch64_(cas|swp|ldadd|ldclr|ldeor|ldset)(1|2|4|8|16)_(relax|acq|rel|
-  acq_rel|sync)`, matched whole), and only when `gcc -dumpmachine` names an aarch64 target;
-  on x86 nothing changes. The run's first line now names the target. A test hook,
-  `--check-ci <target> <file.ci>...`, runs the check alone on a given call graph, so the
-  aarch64 rule is tested on x86.
+  acq_rel|sync)`, matched whole), and only when every checked object's own ELF header says
+  AArch64 (e_machine 183; a mix or an unreadable header allows none); on x86 nothing changes.
+  The run now names the objects' target, and a third self-test injects an
+  `__aarch64_ldadd4_acq_rel` call that must be refused in non-AArch64 objects and allowed in
+  AArch64 ones. A test hook, `--check-ci <x.ci>...` (each read with its `<x>.o`), runs the
+  check alone, so the aarch64 rule is tested on x86.
 
 ### Added (TLS-290: `scripts/remote-gate`, the test step on the owner's arm64 laptop)
 

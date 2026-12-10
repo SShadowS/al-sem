@@ -253,15 +253,20 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   "laptop unavailable" (255) and starts a full local run. Stays on server1: `land` and
   `merge-and-push` (both unset the switch), `cdo-gate`, every speed and timing step,
   anything that needs the CDO workspace.
-- **`ci-steps untimed` is `all` for the arm64 laptop (TLS-294).** It runs `all`'s steps
-  without its timed one (`perf-bounds`) and its x86 Windows cross-lint (`clippy-windows`):
-  `fmt clippy gen-syntax locale gate-env gate-inert`, then `test` with `build` beside it.
-  Its verdict names it: `ci-steps: PASS (untimed, 8 steps)`, `ci-steps: FAILED (untimed,
-  ...)`, `ci-steps: VOID at '<step>' (untimed)`. With `ALSEM_REMOTE_GATE=1` (or as
-  `scripts/remote-gate untimed`) the laptop runs it whole (`run-task untimed <sha>
-  <grammar sha>`), with the `test` step's TESTED line and fallback rules; a fallback runs
-  every step here. **The rule: an `untimed` pass is never an `all` pass.** It writes no
-  `gate-passed` record, so merge-and-push never skips its task gate on it, and it counts
+- **`ci-steps untimed`: the arm64 laptop's untimed subset of `all` (TLS-294).** It runs
+  `all`'s step list less its timed step (`perf-bounds`) and its x86 Windows cross-lint
+  (`clippy-windows`): `fmt clippy gen-syntax locale gate-env gate-inert`, then `test` with
+  `build` beside it (a step added to `all`'s list reaches it too). Its verdict names it:
+  `ci-steps: PASS (untimed, 8 steps)`, `ci-steps: FAILED (untimed, ...)`, `ci-steps: VOID at
+  '<step>' (untimed)`. With `ALSEM_REMOTE_GATE=1` (or as `scripts/remote-gate untimed`) the
+  laptop runs it whole (`run-task untimed <sha> <grammar sha>`), with the `test` step's
+  TESTED line and fallback rules, and the line before TESTED must be the laptop's own
+  `ci-steps: PASS (untimed, <m> steps)`; a fallback runs every step here. **Until kraken's
+  gate-cmd has `run-task`, it refuses the request: `ALSEM_REMOTE_GATE=1 ci-steps untimed`
+  then ends `ci-steps: FAILED (untimed, on the laptop: exit 64)`, with no local fallback;
+  run `ci-steps untimed` without the switch.** **The rule: an `untimed` pass is never an
+  `all` pass.** It writes no `gate-passed` record, and merge-and-push trusts only a `task`,
+  `all` or `gh-ci` record, so it never skips its task gate on it; it counts
   toward a branch gate only together with passes of `perf-bounds` and `clippy-windows` on
   the SAME tree, on server1 or in GitHub's x86 CI. The rule exists because of its coverage:
   on arm64, `clippy` and `build` compile and lint only the aarch64 cfg paths, so x86-only

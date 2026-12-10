@@ -33,14 +33,17 @@ git-receive-pack*)
     exec git receive-pack "$BARE" ;;
 run-test\ *|run-task\ untimed\ *)
     set -- $cmd
-    [ "$1" = run-task ] && shift
+    # TLS-294: gate-cmd runs `ci-steps untimed` for run-task, whose verdict comes last.
+    verdict=""
+    [ "$1" = run-task ] && { shift; verdict="ci-steps: PASS (untimed, ${UNTIMED_STEPS:-8} steps)"; }
     sha=$2
     git -C "$BARE" rev-parse -q --verify "refs/gate/$sha" >/dev/null || { echo "gate-cmd: $sha is not in the gate repo"; exit 64; }
     tree=$(git -C "$BARE" rev-parse "$sha^{tree}")
     other=0123456789abcdef0123456789abcdef01234567
     echo "Summary: 9 tests run: 9 passed"
     case "${MODE:-pass}" in
-        pass) echo "TESTED $sha $tree" ;;
+        pass) [ -z "$verdict" ] || echo "$verdict"; echo "TESTED $sha $tree" ;;
+        testpass) echo "ci-steps: PASS (1 step)"; echo "TESTED $sha $tree" ;;
         fail) echo "FAIL [1.0s] al-sem::tooling broken"; echo "TESTED $sha $tree"; exit 1 ;;
         busy) echo "gate-cmd: no image for rust-toolchain channel 1.97.0"; exit 75 ;;
         refused) echo "gate-cmd: refused"; exit 64 ;;
@@ -753,16 +756,27 @@ fn merge_and_push_never_passes_the_remote_switch_on() {
 #[test]
 fn untimed_is_never_an_all_pass_and_runs_whole_on_the_laptop() {
     let f = Fixture::new();
-    let steps = [
-        "=== ci-steps: fmt ===",
-        "=== ci-steps: clippy ===",
-        "=== ci-steps: gen-syntax ===",
-        "=== ci-steps: locale ===",
-        "=== ci-steps: gate-env ===",
-        "=== ci-steps: gate-inert ===",
-        "=== ci-steps: test (release build running alongside) ===",
-        "=== ci-steps: build ===",
-    ];
+    // ⟨r1⟩ untimed's steps are all's step list (the `pre=(...)` after the arm's label)
+    // less clippy-windows, then test and build: a step added to `all` must reach it.
+    let source = std::fs::read_to_string(f.repo.join("scripts/ci-steps")).unwrap();
+    let all_pre = source
+        .lines()
+        .skip_while(|l| l.trim() != "all | untimed)")
+        .find_map(|l| l.trim().strip_prefix("pre=("))
+        .and_then(|l| l.strip_suffix(")"))
+        .expect("all's step list");
+    let mut steps: Vec<String> = all_pre
+        .split_whitespace()
+        .filter(|s| *s != "clippy-windows")
+        .map(|s| format!("=== ci-steps: {s} ==="))
+        .collect();
+    assert!(
+        steps.len() >= 6 && all_pre.contains("clippy-windows"),
+        "{all_pre}"
+    );
+    steps.push("=== ci-steps: test (release build running alongside) ===".into());
+    steps.push("=== ci-steps: build ===".into());
+    assert_eq!(steps.len(), 8, "the verdicts below say 8 steps: {steps:?}");
     let headers = |text: &str| -> Vec<String> {
         text.lines()
             .filter(|l| l.starts_with("=== ci-steps: "))
@@ -823,6 +837,15 @@ fn untimed_is_never_an_all_pass_and_runs_whole_on_the_laptop() {
     );
     assert!(r.stamp.is_some(), "{}", r.text);
     assert_eq!(records(), 0, "{}", r.text);
+    // ⟨r1⟩ The count is the laptop's own PASS line's, never made up here.
+    let r = f.run(&["remote-gate", "untimed"], &[("UNTIMED_STEPS", "7")]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (untimed, 7 steps)",
+        "{}",
+        r.text
+    );
 
     // 75: the reason, then every step here (no second laptop request).
     let r = f.run(&["ci-steps", "untimed"], &[REMOTE, ("MODE", "busy")]);
@@ -838,9 +861,10 @@ fn untimed_is_never_an_all_pass_and_runs_whole_on_the_laptop() {
         r.text
     );
 
-    // A failure on the laptop, and a green without its TESTED line: no fallback,
-    // no stamp, the verdict names untimed.
-    for (mode, code) in [("fail", 1), ("notlast", 1)] {
+    // A failure on the laptop, a green without its TESTED line, and (r1) a green of
+    // another command (`PASS (1 step)` before TESTED): no fallback, no stamp, the
+    // verdict names untimed.
+    for (mode, code) in [("fail", 1), ("notlast", 1), ("testpass", 1)] {
         let r = f.run(&["ci-steps", "untimed"], &[REMOTE, ("MODE", mode)]);
         assert_eq!(r.code, Some(code), "{mode}: {}", r.text);
         assert!(!r.local, "{mode}: fell back: {}", r.text);
@@ -852,6 +876,68 @@ fn untimed_is_never_an_all_pass_and_runs_whole_on_the_laptop() {
             r.text
         );
     }
+    let r = f.run(&["ci-steps", "untimed"], &[REMOTE, ("MODE", "testpass")]);
+    assert!(
+        r.text
+            .contains("the line before TESTED is not 'ci-steps: PASS (untimed, <m> steps)'"),
+        "{}",
+        r.text
+    );
+
+    // ⟨r1⟩ `--in-run` keeps the tag (the arm prints its verdict there too).
+    let r = f.run(&["ci-steps", "untimed", "--in-run"], &[]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (untimed, 8 steps)",
+        "{}",
+        r.text
+    );
+
+    // ⟨r1⟩ A failed step in a window a suspend overlapped: VOID, with ` (untimed)`,
+    // which land's anchored VOID match (read from scripts/land) does not take; the
+    // same match takes `all`'s form (the control).
+    exe(
+        &f.repo.join("scripts/host-suspended"),
+        r#"case "$1" in
+--window-start) echo "1 0" ;;
+--window-check) [ -n "${VOID_ALL:-}" ] && { echo "VOID: host suspended 5 s (log: stub)"; exit 66; } ;;
+esac
+exit 0"#,
+    );
+    let r = f.run(
+        &["ci-steps", "untimed"],
+        &[("NEXTEST_RC", "1"), ("VOID_ALL", "1")],
+    );
+    assert_eq!(r.code, Some(66), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: VOID at 'test' (untimed)",
+        "{}",
+        r.text
+    );
+    let land =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/land")).unwrap();
+    let pattern = land
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("ci) grep -qE \""))
+        .and_then(|l| l.split("\" \"$run/ci.log\"").next())
+        .expect("land's ci VOID match");
+    let land_void = |line: &str| {
+        let log = f.root.join("void.log");
+        std::fs::write(&log, format!("{line}\n")).unwrap();
+        crate::clean_env::command("bash")
+            .args(["-c", &format!("grep -qE \"{pattern}\" \"$1\""), "bash"])
+            .arg(&log)
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(
+        land_void("ci-steps: VOID at 'test'"),
+        "the control: {pattern}"
+    );
+    assert!(!land_void(last_line(&r.text)), "{pattern}");
 
     // merge-and-push (the real one) does not take an untimed pass for its task
     // gate; a `task` pass on its own tree it does take.
@@ -889,4 +975,28 @@ fn untimed_is_never_an_all_pass_and_runs_whole_on_the_laptop() {
         text.contains("already passed 'ci-steps task'"),
         "the control: {text}"
     );
+    // ⟨r1⟩ The reader's own guard: a record naming `untimed` (hand-written, as no
+    // ci-steps writes one) is not trusted, and the task gate runs.
+    f.git(&["switch", "-q", "-c", "feat-forged"]);
+    std::fs::write(f.repo.join("feat-forged.txt"), "x\n").unwrap();
+    f.git(&["add", "."]);
+    f.git(&["commit", "-qm", "feat-forged"]);
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    std::fs::write(
+        passed_dir.join(&tree),
+        "untimed 2026-12-10T00:00:00+00:00\n",
+    )
+    .unwrap();
+    let r = f.run(&["merge-and-push", "feat-forged"], &[("TMPDIR", &tmp)]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        r.text.contains(&format!(
+            "the gate-passed record for {} names 'untimed', not task, all or gh-ci: not trusted",
+            &tree[..8]
+        )),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("running the task gate"), "{}", r.text);
+    assert!(!r.text.contains("already passed"), "{}", r.text);
 }

@@ -94,8 +94,15 @@ fi
 
 tree=$(git rev-parse "$merged^{tree}") || die "cannot read the merged tree"
 pass="$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed/$tree"
-if [ -f "$pass" ]; then
-    read -r pass_step pass_when _ <"$pass"
+pass_step="" pass_when=""
+[ ! -f "$pass" ] || read -r pass_step pass_when _ <"$pass"
+# ⟨TLS-294⟩ Only the writers' own steps count: an `untimed` pass is never an `all`
+# pass, so any other step name (one ci-steps never records) runs the task gate.
+case "$pass_step" in task | all | gh-ci) ;; *)
+    [ -z "$pass_step" ] || echo "merge-and-push: the gate-passed record for ${tree:0:8} names '${pass_step}', not task, all or gh-ci: not trusted"
+    pass_step="" ;;
+esac
+if [ -n "$pass_step" ]; then
     # ⟨TLS-228⟩ `scripts/land --gh-ci` records `gh-ci`: GitHub CI's jobs on
     # this exact tree, which are `ci-steps all`'s steps (TLS-230).
     what="'ci-steps ${pass_step}'"

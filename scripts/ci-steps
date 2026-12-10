@@ -37,7 +37,8 @@
 #
 # ⟨TLS-294⟩ An `untimed` pass is never an `all` pass. It writes no gate-passed record
 # (record_gate_pass; merge-and-push trusts one), its verdict names it (`ci-steps: PASS
-# (untimed, <m> steps)`), and it counts toward a branch gate only together with passes
+# (untimed, <m> steps)`, `ci-steps: FAILED (untimed, ...)`, and its VOID line is
+# `ci-steps: VOID at '<step>' (untimed)`), and it counts toward a branch gate only together with passes
 # of the steps it leaves out (perf-bounds, clippy-windows) on the SAME tree, on server1
 # or in GitHub's x86 CI. On arm64 its clippy and build see only the aarch64 cfg paths:
 # x86- or Windows-only code is checked only by those x86 parts.
@@ -97,7 +98,7 @@ verdict() { # <steps run> [<failed step>...]
 }
 # ⟨TLS-294⟩ An `untimed` run's every verdict (PASS, FAILED, stopped, VOID) names it.
 run_tag=""
-[[ "$step" != untimed || "$in_run" == --in-run ]] || run_tag="untimed, "
+[[ "$step" != untimed ]] || run_tag="untimed, "
 
 # ⟨TLS-261⟩ The gate stamp (scripts/tree-stamp; the pre-commit hook skips its
 # golden run on that exact tree), written only when the tree did not change
@@ -1064,17 +1065,36 @@ case "$step" in
     # cross-lint) and perf-bounds (wall-time bounds), for the arm64 laptop. Its VOID
     # line ends ` (untimed)`, so land's anchored match never takes it for `all`'s.
     # Under ALSEM_REMOTE_GATE=1 the laptop runs it whole (remote-gate's `run-task
-    # untimed`); on 75 or 255 every step runs here, the test step too.
+    # untimed`); on 75 or 255 every step runs here, the test step too. Its PASS
+    # counts the steps the laptop's own `ci-steps: PASS (untimed, <m> steps)` line
+    # names (remote-gate checks that line and writes <m> to the count file).
     all | untimed)
         pre=(fmt clippy clippy-windows gen-syntax locale gate-env gate-inert)
-        [[ "$step" == all ]] || pre=(fmt clippy gen-syntax locale gate-env gate-inert)
+        # untimed's list is all's, less the x86 Windows lint: one list to keep.
+        if [[ "$step" == untimed ]]; then
+            keep=()
+            for s in "${pre[@]}"; do [[ "$s" == clippy-windows ]] || keep+=("$s"); done
+            pre=("${keep[@]}")
+        fi
         if [[ "$step" == untimed && "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
             cur_step=remote
             echo "=== ci-steps: untimed, on the laptop ==="
-            remote_attempt untimed || rc=$?
-            if ((rc == 0)); then
-                finish $((${#pre[@]} + 2)) # + test and build
+            count_file="$(mktemp)" || count_file=""
+            if [[ -z "$count_file" ]]; then
+                rc=75
+                echo "ci-steps: no temp file for the laptop's step count (mktemp failed): running locally" >&2
+            else
+                remote_attempt untimed "$count_file" || rc=$?
+            fi
+            m="$(cat "$count_file" 2>/dev/null)" || m=""
+            [[ -z "$count_file" ]] || rm -f "$count_file"
+            if ((rc == 0)) && [[ "$m" =~ ^[1-9][0-9]*$ ]]; then
+                finish "$m"
                 exit 0
+            elif ((rc == 0)); then
+                said_verdict=1
+                echo "ci-steps: FAILED (untimed, on the laptop: no step count from its PASS line)"
+                exit 1
             elif ((rc != 75 && rc != 255)); then
                 said_verdict=1
                 echo "ci-steps: FAILED (untimed, on the laptop: exit $rc)"

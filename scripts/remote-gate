@@ -6,14 +6,16 @@
 #   scripts/remote-gate                 the same as `ALSEM_REMOTE_GATE=1 scripts/ci-steps test`:
 #                                       its verdict line, and the tested-tree stamp on a PASS
 #   scripts/remote-gate untimed         the same as `ALSEM_REMOTE_GATE=1 scripts/ci-steps untimed`
-#   scripts/remote-gate --in-run <tree> [untimed]
+#   scripts/remote-gate --in-run <tree> [untimed <count file>]
 #                                       what ci-steps' test step (or its `untimed` run) runs
 #                                       under ALSEM_REMOTE_GATE=1
 #
 # ⟨TLS-294⟩ `untimed` sends `run-task untimed <sha> <grammar sha>` instead of `run-test
 # <sha> <grammar sha>`: gate-cmd runs `scripts/ci-steps untimed` on that commit. Every
 # other rule (the push, the TESTED line, the time cap, 75/255 falls back, nothing else
-# does) is the same.
+# does) is the same, and one more (review r1): the line before TESTED must be exactly
+# `ci-steps: PASS (untimed, <m> steps)`, so a green of another command is no untimed
+# green; <m> goes to <count file> for ci-steps' own verdict.
 #
 # `ci-steps task`, `all` and `test` take their test step here when ALSEM_REMOTE_GATE=1;
 # the stamp and its run claim (TLS-261, TLS-269) stay ci-steps' own, so a green remote
@@ -71,12 +73,12 @@ if [[ "${1:-}" == --ssh-rc && $# -ge 2 ]]; then
     echo "$rc" >"$rc_file"
     exit "$rc"
 fi
-request=run-test
+request=run-test count_file=""
 case "$#:${1:-}:${3:-}" in
     0::) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" test ;;
     1:untimed:) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" untimed ;;
     2:--in-run:) claim=$2 ;;
-    3:--in-run:untimed) claim=$2 request="run-task untimed" ;;
+    4:--in-run:untimed) claim=$2 request="run-task untimed" count_file=$4 ;;
     *) usage ;;
 esac
 [[ "$cap" =~ ^[1-9][0-9]*$ ]] || usage
@@ -161,5 +163,13 @@ last="$(tail -n 1 "$tmp/out")"
 if [[ "$last" != "TESTED $sha $claim" ]]; then
     say "the run passed, but its last line is not 'TESTED $sha $claim' (it is '${last//$'\r'/\\r}'): not green"
     exit 1
+fi
+if [[ -n "$count_file" ]]; then
+    verdict="$(tail -n 2 "$tmp/out" | head -n 1)"
+    if [[ ! "$verdict" =~ ^ci-steps:\ PASS\ \(untimed,\ ([1-9][0-9]*)\ steps?\)$ ]]; then
+        say "the run passed, but the line before TESTED is not 'ci-steps: PASS (untimed, <m> steps)' (it is '${verdict//$'\r'/\\r}'): not green"
+        exit 1
+    fi
+    printf '%s\n' "${BASH_REMATCH[1]}" >"$count_file" || { say "cannot write the step count to $count_file: not green"; exit 1; }
 fi
 say "PASS on the laptop: $last"

@@ -29,10 +29,14 @@ with an added unlisted function must be refused for it.
 Without gcc: on Linux a failure (CI's ubuntu runner is the pin); elsewhere (Windows Git Bash) one
 loud skip line and exit 0.
 
-On an aarch64 target (gcc -dumpmachine) libgcc's outlined atomics are allowed too, by exact
-name (AARCH64_ATOMICS, TLS-294).
-Exit 0 when the real sources pass and both copies fail; 1 otherwise; 2 on a setup error.
-    check-parse-path-locale --check-ci <target> <file.ci>...   (tests: the check alone)
+When every checked object's own ELF header says AArch64 (e_machine 183), libgcc's outlined
+atomics are allowed too, by exact name (AARCH64_ATOMICS, TLS-294); a mix of machines or an
+unreadable header allows none. A third copy of scanner.c calls `__aarch64_ldadd4_acq_rel`: it
+must be refused on any other target and allowed on AArch64.
+Exit 0 when the real sources pass and every copy is judged as above; 1 otherwise; 2 on a setup
+error.
+    check-parse-path-locale --check-ci <file.ci>...   (tests: the check alone; each <x>.ci is
+                                                       read with the object <x>.o beside it)
 """
 
 import json
@@ -72,11 +76,39 @@ ALLOWED = BYTES | set(GUARDED) | {"__indirect_call"}
 # atomics, not locale-dependent parsing. Exact names, matched whole, never a prefix.
 AARCH64_ATOMICS = re.compile(
     r"__aarch64_(cas|swp|ldadd|ldclr|ldeor|ldset)(1|2|4|8|16)_(relax|acq|rel|acq_rel|sync)")
+ATOMICS_PROBE = "__aarch64_ldadd4_acq_rel"
+# ELF e_machine values (elf.h).
+EM_NAMES = {62: "x86_64", 183: "aarch64"}
+
+
+def elf_machine(path):
+    """The ELF header's e_machine of the object at `path`, or None when not readable."""
+    try:
+        with open(path, "rb") as f:
+            h = f.read(20)
+    except OSError:
+        return None
+    if len(h) < 20 or h[:4] != b"\x7fELF" or h[5] not in (1, 2):
+        return None
+    return int.from_bytes(h[18:20], "little" if h[5] == 1 else "big")
+
+
+def objects_target(objects):
+    """⟨TLS-294 r1⟩ The target the checked objects were compiled for, from their own ELF
+    headers (not the host's or gcc's name): 'aarch64', 'x86_64', 'e_machine <n>', or
+    'unknown (...)' when there are none, one is unreadable, or they disagree."""
+    machines = {o: elf_machine(o) for o in objects}
+    found = set(machines.values())
+    if not objects or None in found or len(found) != 1:
+        return "unknown (" + ", ".join(f"{os.path.basename(o)}: {m}"
+                                       for o, m in sorted(machines.items())) + ")"
+    m = found.pop()
+    return EM_NAMES.get(m, f"e_machine {m}")
 
 
 def allowed(name, target):
-    """Whether `name` may be called from the parse path when compiled for `target`."""
-    return name in ALLOWED or (target.startswith("aarch64")
+    """Whether `name` may be called from the parse path in objects built for `target`."""
+    return name in ALLOWED or (target == "aarch64"
                                and AARCH64_ATOMICS.fullmatch(name) is not None)
 
 
@@ -187,8 +219,16 @@ def short(t):
     return t.rsplit(":", 1)[-1] if t.startswith("/") else t
 
 
-def check(ci_files, target):
-    """(ok, report lines) over the .ci files, compiled for `target` (`gcc -dumpmachine`)."""
+def check(ci_files):
+    """(ok, report lines, target) over the .ci files; the target is their objects' own (each
+    <x>.ci beside its <x>.o, as callgraph() writes them)."""
+    target = objects_target([os.path.splitext(c)[0] + ".o" for c in ci_files])
+    ok, lines = check_for(ci_files, target)
+    return ok, [f"target {target} (the checked objects' ELF headers)"] + lines, target
+
+
+def check_for(ci_files, target):
+    """(ok, report lines) over the .ci files, built for `target`."""
     defined, edges = set(), defaultdict(list)
     for f in ci_files:
         for line in open(f):
@@ -247,10 +287,10 @@ def injected(scanner, dst_dir, edit):
 
 
 def main():
-    # ⟨TLS-294⟩ Test hook: `--check-ci <target> <file.ci>...` runs the check alone on
-    # given call graphs, so a test on any host can state an aarch64 target.
-    if len(sys.argv) >= 4 and sys.argv[1] == "--check-ci":
-        ok, lines = check(sys.argv[3:], sys.argv[2])
+    # ⟨TLS-294⟩ Test hook: `--check-ci <file.ci>...` runs the check alone on given call
+    # graphs (and the objects beside them), so a test on any host can state an aarch64 one.
+    if len(sys.argv) >= 3 and sys.argv[1] == "--check-ci":
+        ok, lines, _ = check(sys.argv[2:])
         print("\n".join(lines))
         print("check-parse-path-locale: " + ("PASS" if ok else "FAIL"))
         return 0 if ok else 1
@@ -274,18 +314,12 @@ def main():
         if not os.path.isfile(f):
             die(f"missing {f}")
     ts_inc = [ts_src, os.path.join(os.path.dirname(ts_src), "include")]
-    # The target the objects below are compiled for (gcc's), not the host's name.
-    dm = subprocess.run(["gcc", "-dumpmachine"], capture_output=True, text=True)
-    target = dm.stdout.strip()
-    if dm.returncode != 0 or not target:
-        die(f"gcc -dumpmachine failed: {dm.stderr.strip()}")
     with tempfile.TemporaryDirectory() as tmp:
         lib = callgraph(os.path.join(ts_src, "lib.c"), tmp, ts_inc)
         parser = callgraph(os.path.join(g_src, "parser.c"), tmp, [g_src])
         scanner = callgraph(os.path.join(g_src, "scanner.c"), tmp, [g_src])
-        ok, lines = check([lib, parser, scanner], target)
-        print(f"check-parse-path-locale: tree-sitter {ts_version}, grammar {grammar}, "
-              f"target {target}")
+        ok, lines, target = check([lib, parser, scanner])
+        print(f"check-parse-path-locale: tree-sitter {ts_version}, grammar {grammar}")
         print("\n".join(lines))
         # The discrimination proofs, every run.
         text = open(os.path.join(g_src, "scanner.c")).read()
@@ -299,17 +333,33 @@ def main():
         def unlisted(head, rest):
             return head + f"int {UNLISTED}(void) {{ return 0; }}\n" + INJECT_AT + rest
 
+        # ⟨TLS-294 r1⟩ A reachable outlined-atomics call: allowed only in AArch64 objects.
+        def atomics(head, rest):
+            brace = rest.index("{") + 1
+            return (f"extern int {ATOMICS_PROBE}(int, void *);\n" + head + INJECT_AT
+                    + rest[:brace] + f" volatile int tls294_probe = {ATOMICS_PROBE}(1, (void *)0);"
+                    + " (void)tls294_probe;" + rest[brace:])
+
         proofs = [("an injected reachable towlower", towlower, "NOT ALLOWED towlower"),
                   ("an added unlisted function", unlisted, f"UNACCOUNTED {UNLISTED}")]
         caught_all = True
         for i, (what, edit, want) in enumerate(proofs):
             d = os.path.join(tmp, f"proof{i}")
             src = injected(text, d, edit)
-            p_ok, p_lines = check([lib, parser, callgraph(src, d, [g_src])], target)
+            p_ok, p_lines, _ = check([lib, parser, callgraph(src, d, [g_src])])
             caught = not p_ok and any(want in l for l in p_lines)
             caught_all &= caught
             print(f"check-parse-path-locale: {what} is "
                   + ("refused (the check can fail)" if caught else "NOT refused: the check is broken"))
+        d = os.path.join(tmp, "proof-atomics")
+        a_ok, a_lines, a_target = check([lib, parser, callgraph(injected(text, d, atomics), d,
+                                                                 [g_src])])
+        refused = any(f"NOT ALLOWED {ATOMICS_PROBE}:" in l for l in a_lines)
+        right = (a_ok and not refused) if a_target == "aarch64" else (not a_ok and refused)
+        caught_all &= right
+        print(f"check-parse-path-locale: an injected {ATOMICS_PROBE} call in {a_target} objects is "
+              + ("allowed" if not refused else "refused")
+              + (" (as it must be)" if right else ": WRONG, the target rule is broken"))
     if ok and caught_all:
         print("check-parse-path-locale: PASS")
         return 0
