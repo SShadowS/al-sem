@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-287: the stub perf test no longer takes a stub mid-exec for an ended one)
+
+- `gate_scripts::stub_perf_ends_with_its_parent`'s "dead at start" case failed a task gate
+  (cores 8-11, no suspend) with "the stub ended without saying so in perf-orphaned". The stub
+  had not ended: the test's liveness check read it while its `env` was still starting python3,
+  and a live process in the middle of an exec shows an empty `/proc/<pid>/cmdline`, which the
+  check (the perf path must be in the cmdline) took as "ended". Measured: one pid exec'd 800
+  times through `/usr/bin/env python3`; of 182,435 reads of it, 11,872 (6.5 %) were a live
+  process (state R) with an empty cmdline. Only "dead at start" checks that early (every other
+  case first waits for the stub's `perfpid` file); unloaded, 200 runs of that case never hit
+  the window. The stub itself was not at fault: no run of it ended without writing
+  `perf-orphaned`.
+- The check is now one rule, `alive(state, argv, needle)`: a live process with an empty cmdline
+  still runs. It cannot take a real end for a run (a zombie reads Z until reaped, a reaped pid
+  is gone); a pid reused by a kernel thread would read as running and fail the test loudly,
+  never pass it. The test driver asserts the rule on hand-stated reads before its cases run.
+- Not run: the end-to-end repro under load. The orchestrator declined slot time (the slot
+  queue was full and the box near its heat line).
+
 ### Fixed (TLS-284: the CDO slot tests' watchdog ends a hang, not a slow table)
 
 - `cdo_slot::cdo_slot_guard_reads_scripts` failed a loaded task gate (4-core pin, two long speed
