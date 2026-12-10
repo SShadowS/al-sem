@@ -847,21 +847,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps `CORE_SUMMARIES`, for the walk's set and `fixpoint-capped`.
 - The now-unused `uncertainty_lites` helpers in d2, d46 and d48 and d2's `sub_summary_uncertainties` are
   removed (their callers map with `UncertaintyLite::of` and read the uncertainty view directly).
-- Measured on the pinned CDO baseline (master 14a94db41 -> e878c83e8, `analyze --detector` naming the six,
-  both scopes). Finding count / level moves (`likely` to `possible`) / `cappedBy` changed:
+- Measured on the final rules (master a6078cf1e -> 1b4027e6a, `analyze --detector` naming the six, both
+  scopes) on the pinned CDO baseline and on DO. Finding count / level moves (`likely` to `possible`) /
+  `cappedBy` changed:
 
-  | Detector | primary | all |
-  |---|---|---|
-  | d1 | 1148 / 167 / 176 | 3122 / 417 / 716 |
-  | d3 | 339 / 113 / 113 | 2181 / 457 / 457 |
-  | d35 | 52 / 0 / 37 (level fixed at `possible`) | 240 / 0 / 125 |
-  | d46 | 1 / 1 / 1 | 1 / 1 / 1 |
-  | d48 | 94 / 10 / 16 | 94 / 10 / 16 |
+  | Detector | CDO primary | CDO all | DO primary | DO all |
+  |---|---|---|---|---|
+  | d1 | 1148 / 167 / 176 | 3122 / 417 / 716 | 1191 / 154 / 163 | 3165 / 401 / 700 |
+  | d3 | 339 / 113 / 113 | 2181 / 457 / 457 | 340 / 112 / 112 | 2174 / 454 / 454 |
+  | d35 (level fixed at `possible`) | 52 / 0 / 37 | 240 / 0 / 125 | 52 / 0 / 37 | 240 / 0 / 125 |
+  | d46 | 1 / 1 / 1 | 1 / 1 / 1 | 1 / 1 / 1 | 1 / 1 / 1 |
+  | d48 | 94 / 10 / 16 | 94 / 10 / 16 | 94 / 10 / 16 | 94 / 10 / 16 |
 
-  No finding lost a `cappedBy` label, and no level went up at either scope. Finding ids, counts,
-  fingerprints and everything outside `confidence` are unchanged. The same check on a second real
-  workspace gave the same result (0 labels lost, 0 ups). d2 fires on neither workspace; its cover is the
-  `ws-d2-uncertain` fixture, whose level and `cappedBy` stay, and the unit tests.
+  No finding lost a `cappedBy` label, and no level went up, on either workspace at either scope. Finding
+  ids, counts, fingerprints and everything outside `confidence` are unchanged (`cdo-before-after`: 0
+  fingerprints added or removed, no detector moved, call graph unknown 0 -> 0). d2 fires on neither
+  workspace; its cover is the `ws-d2-uncertain` fixture, whose level and `cappedBy` stay, and the unit
+  tests. `cdo-speed`: instructions x1.0001 for the model build, x0.9980 for the round total.
 - Tests: `confidence::tests::eng287_*`:
   - the label map, one case per reason;
   - d1 caps from a hole in a callee off the reported path (the path read through `evidence_path_of`, the
