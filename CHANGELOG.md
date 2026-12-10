@@ -436,12 +436,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bare calls was unknown code whatever its arguments, and is now judged as its `Rec.` form. Tested:
   the getter `ReadIsolation()` and `Consistent(true)` no longer give a d50 "unknown code behind ..."
   (the `Rec.` forms never did); `ReadIsolation(<level>)` stays unknown code in both forms (ENG-464).
-  No CDO/DO output changes (measured 2026-12-09, c6015bdad -> 5738772c4, before sol r1's
-  certainty rules, which only take binds away): d50
-  (`--detector d50-checked-run-implicit-commit`) counts equal, CDO 2 = 2 and DO 6 = 6 at both
-  scopes, with byte-identical findings; default analyze CDO 2138 = 2138 / 31216 = 31216 and DO
-  equal; routine fingerprints and `alsem graph` output byte-identical; call graph unchanged. The fix
-  shows in the fixture rows only.
+  No CDO/DO output changes (measured 2026-12-10, master a6078cf1e -> 3a93c2243, the final rules):
+  `cdo-before-after` 0 fingerprints added or removed, no detector moved (default analyze CDO
+  2138 = 2138 / 31216 = 31216, DO 2187 = 2187 / 31189 = 31189), call graph unknown 0 -> 0 and
+  `realUnknownRate` 0.0 -> 0.0 (whole program and primary, both workspaces), no coverage note; d50
+  (`--detector d50-checked-run-implicit-commit`) CDO 2 = 2 and DO 6 = 6 at both scopes, findings
+  byte-identical. The fix shows in the fixture rows only. `cdo-speed`: instructions x1.0037 for the
+  model build, x0.9994 for the round total.
 - `aldump` graphify builtin node ids of these bare calls change, e.g. `al:builtin:getfilter` to
   `al:builtin:Record::getfilter`.
 
