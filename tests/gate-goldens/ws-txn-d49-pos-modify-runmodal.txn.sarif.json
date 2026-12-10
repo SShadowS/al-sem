@@ -402,7 +402,7 @@
           "ruleId": "d49-uncommitted-write-before-ui",
           "level": "error",
           "message": {
-            "text": "Uncommitted write before window-opening UI — ModifyThenRunModal opens a window-opening UI (UI_WINDOW_OPEN) while a database write is still pending (uncommitted). BC's runtime throws \"you cannot open a window after modifying the database\" — the write transaction must be committed or rolled back before opening a window."
+            "text": "Page.RunModal inside an open write transaction — ModifyThenRunModal calls Page.RunModal (UI_WINDOW_OPEN) while a database write is still pending (uncommitted). BC refuses Page.RunModal while a write transaction is open: the call fails at once with \"An error occurred and the transaction is stopped.\""
           },
           "fingerprints": {
             "al-sem/v2": "c850dd07d3bb8eed"
