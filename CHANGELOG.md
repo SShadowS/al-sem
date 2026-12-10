@@ -68,7 +68,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   logical name. The lib test `an_opaque_routine_knows_no_declaration_eng482` pinned a physical
   record in a `with` routine as "may", the rule sol's review called wrong; it is now
   `an_opaque_routine_knows_no_temporary_declaration_eng482` (a temporary one stays "may").
-- CDO counts: to be measured.
+- CDO and DO (71d2dcd3c -> b4c3a25ca): neither workspace, nor the source embedded in its
+  dependencies, calls `Truncate` on a record (the two `Truncate` calls there, System
+  Application's `Math.Truncate` on a DotNet value and `Headlines.Truncate` on a text, are no
+  record operation and are not in the demanded model), so every marker is 0 -> 0 and no new
+  `truncate-temporary` exists to triage. Before/after: no finding, fingerprint or detector
+  moved (CDO 2138 primary, 31216 all; DO 2187, 31189), unknown 0 -> 0. cdo-speed PASS:
+  instructions x0.9974 for the model build, x0.9969 for the round total.
 
 ### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)
 
