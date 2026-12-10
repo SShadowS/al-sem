@@ -80,11 +80,12 @@ pub fn detect_d57(
                 // "unknown" there. Read the raw single-argument text instead —
                 // the same structural pattern d3's `is_clear_call_on` uses for
                 // `Clear(<var>)` on a record variable.
-                // ENG-266: not an own `Clear` procedure.
+                // ENG-266: not an own `Clear` procedure. ENG-382: nor an undecided one (a
+                // reset is a kill: it needs the firm reading).
                 PCallee::Bare { name }
                     if name.eq_fold_identifier("Clear")
                         && cs.argument_texts.len() == 1
-                        && !cs.platform_declared() =>
+                        && cs.platform_firm() =>
                 {
                     set.insert(cs.argument_texts[0].trim().fold_identifier());
                 }

@@ -8,12 +8,13 @@
 //! the builtins) are the compiler's side of T15 and T15b: the same locals at the builtin's
 //! arity do not compile, so the rows call at the locals' arity.
 //!
-//! The `binding-undecided` mark (design §3): a routine with a listed platform spelling the
+//! ENG-382 replaced ENG-266's `binding-undecided` routine mark: a listed platform spelling the
 //! resolver could not bind (here: always inside `with`, or in an extension whose base is not
-//! loaded) keeps the platform reading, and every answer that could depend on it reads
-//! `unknown`. Where a row needs that, it asserts the answer and that the output names
-//! `binding-undecided` somewhere (prove's blocker kind, digest's notes, a finding's note):
-//! the exact field the note lands in is not pinned here.
+//! loaded) is unknown code, the platform call or an unknown user procedure, and it gives no
+//! platform fact. Where a row needs an answer that depends on it, it asserts `unknown` and that
+//! the answer rests on unknown code (an unknown-code blocker, or a candidate witness after
+//! unknown code: [`Proved::rests_on_unknown_code`]). A row whose answer moved says why in its
+//! doc ("ENG-382: ..."). The coverage note `binding-undecided` is kept (the registry's note).
 //!
 //! Each row's red proof is the break of design §7's red-proof table; the test doc names it.
 
@@ -98,9 +99,30 @@ impl Proved {
     }
 
     /// The answer's own payload names the mark; the run's `coverage` diagnostic lists every
-    /// marked routine of the workspace, so it is not read here.
+    /// marked routine of the workspace, so it is not read here. ENG-382: no answer names it any
+    /// more; kept so a decided row still proves it.
     fn marked(&self) -> bool {
         self.v["payload"].to_string().contains(MARK)
+    }
+
+    /// ENG-382: the answer rests on unknown code: a blocker of an unknown-code kind, or a
+    /// candidate witness after unknown code.
+    fn rests_on_unknown_code(&self) -> bool {
+        const KINDS: [&str; 6] = [
+            "only-open",
+            "unresolved-callsite",
+            "effects-incomplete",
+            "region-unresolved-call",
+            "cone-unresolved-call",
+            "unrecognized-guard",
+        ];
+        let b = self.blockers();
+        KINDS.iter().any(|k| b.contains(*k))
+            || self.v["payload"]["result"]["evidence"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|w| w["afterUnknownCode"] == true)
     }
 
     /// The text of `payload.result.stopped` (callers questions).
@@ -120,10 +142,14 @@ fn prove(ws: &Path, routine: &str, question: &str) -> Proved {
     prove_with(ws, routine, question, &[])
 }
 
-/// `answer` is "unknown" and the output names the mark.
+/// `answer` is "unknown" and rests on unknown code (ENG-382: no mark any more).
 fn assert_undecided(p: &Proved, what: &str) {
     assert_eq!(p.answer(), "unknown", "{what}: {}", p.raw);
-    assert!(p.marked(), "{what}: names {MARK}: {}", p.raw);
+    assert!(
+        p.rests_on_unknown_code(),
+        "{what}: rests on unknown code: {}",
+        p.raw
+    );
 }
 
 /// The same answer as the control, and no mark.
@@ -610,11 +636,7 @@ fn m1_prove_admits_no_witness_from_a_marked_routine() {
         assert_decided(&prove(&control, routine, q), want, &format!("control {q}"));
         let p = prove(&marked, routine, q);
         assert_undecided(&p, q);
-        assert!(
-            p.blockers().contains(MARK),
-            "{q}: blocked {MARK}: {}",
-            p.raw
-        );
+        assert!(p.rests_on_unknown_code(), "{q}: {}", p.raw);
     }
 }
 
@@ -630,7 +652,7 @@ fn m2_callers_with_an_undecided_commit_are_unknown() {
     assert_decided(&prove(&control, "M Rows::Helper2", q), "no", "control");
     let p = prove(&marked, "M Rows::Helper2", q);
     assert_undecided(&p, "marked");
-    assert!(p.blockers().contains(MARK), "{}", p.raw);
+    assert!(p.rests_on_unknown_code(), "{}", p.raw);
 }
 
 /// M3 (§3.2 up): `A3` inserts and calls `Mid3`, which is marked and calls `Helper3`. The
@@ -668,26 +690,23 @@ fn m4_a_marked_callee_reaches_its_root() {
     assert_undecided(&prove(&marked, "M Rows::R4", "may-commit"), "may-commit");
 }
 
-/// M6 (listing label): `digest` and `explain` of `R4` list the `UI_MESSAGE` row with the
-/// note `binding-undecided` (JSON), and digest's human text says "(binding-undecided)".
-/// Control: no note anywhere.
+/// M6 (listing label). ENG-382 (design §2): `Mid4`'s `Message` inside `with` is unknown code,
+/// so no `UI_MESSAGE` row is listed at all; `digest` and `explain` of `R4` name
+/// `binding-undecided` as the coverage reason instead. Control: the row, no reason.
 ///
-/// Weaker than the design row: the note's JSON field (`notes`) and the gaps line's count of
-/// `Mid4` are not pinned, only that the output names the mark beside a `UI_MESSAGE` row.
-///
-/// Red: "drop the label".
+/// Red: "drop the coverage reason".
 #[test]
 fn m6_digest_and_explain_label_the_marked_row() {
     let (_a, marked, _b, control) = m_pair();
     let d = digest(&marked, "M Rows::R4");
-    assert!(d.contains("UI_MESSAGE") && d.contains(MARK), "{d}");
+    assert!(!d.contains("UI_MESSAGE") && d.contains(MARK), "{d}");
     let c = digest(&control, "M Rows::R4");
     assert!(
         c.contains("UI_MESSAGE") && !c.contains(MARK),
         "control: {c}"
     );
     let h = human(&marked, "digest", "M Rows::R4");
-    assert!(h.contains(&format!("({MARK})")), "{h}");
+    assert!(h.contains(MARK), "{h}");
     assert!(!human(&control, "digest", "M Rows::R4").contains(MARK));
     let (e, _) = alsem(&[
         "explain",
@@ -709,8 +728,9 @@ fn m6_digest_and_explain_label_the_marked_row() {
     assert!(!e.contains(MARK), "explain control: {e}");
 }
 
-/// M7 (coverage): `fingerprint` of `R4` names the mark (its coverage is partial), and its
-/// facts equal the control's (the presence lines do not move). A `policy check` rule that
+/// M7 (coverage): `fingerprint` of `R4` names `binding-undecided` (its coverage is partial).
+/// ENG-382 (design §2): `Mid4`'s undecided `Message`/`Confirm` give no platform fact, so R4
+/// has no facts where the control has its UI facts. A `policy check` rule that
 /// R4 has no `Confirm`, under `requireCoverage: complete` and `onUnknown: fail-closed`, is
 /// not satisfied (a coverage finding); the control satisfies it (no finding).
 ///
@@ -724,8 +744,11 @@ fn m7_fingerprint_and_policy_read_the_coverage() {
     // `raw` is the payload: R4's own coverage, not the run's coverage diagnostic.
     assert!(raw.contains(MARK), "{raw}");
     assert!(!craw.contains(MARK), "control: {craw}");
-    assert!(!facts.is_empty(), "precondition: R4 has facts: {raw}");
-    assert_eq!(facts, cfacts, "the presence lines do not move");
+    assert!(
+        !cfacts.is_empty(),
+        "precondition: the control's facts: {craw}"
+    );
+    assert!(facts.is_empty(), "no platform fact: {raw}");
 
     const POLICY: &str = r#"version: 1
 defaults:
@@ -777,16 +800,16 @@ fn findings_of(ws: &Path, detector: &str, routine: &str) -> (Vec<Value>, String)
     (f, raw)
 }
 
-/// M8 (detector note, outside the ids): a `Commit` in a loop inside `with` (d34). The finding
-/// is reported, with the note `binding-undecided`, and its fingerprint and rootCauseKey equal
-/// the control's (the same code without `with`, no note). The run's coverage note (a
+/// M8 (the coverage note, outside the ids): a `Commit` in a loop inside `with` (d34).
+/// ENG-382 (design §2): that `Commit` is unknown code, no platform commit, so d34 reports no
+/// finding there (the control, without `with`, reports one). The run's coverage note (a
 /// `coverage` diagnostic) lists `LoopCommit` by its STABLE id (digest's `routine.stableId`),
-/// never by the internal id the finding's `primaryLocation.routineId` carries; the control has
+/// never by the internal id a finding's `primaryLocation.routineId` carries (read from the
+/// control's finding; both workspaces give `LoopCommit` the same stable id); the control has
 /// no such note.
 ///
-/// Red: "drop the note" (no note); "put the note into the fingerprint input" (the fingerprint
-/// differs from the control's); "`note_binding_undecided` returns `None`" (no coverage note);
-/// "list the internal ids" (the note holds the internal id, not the stable one).
+/// Red: "`note_binding_undecided` returns `None`" (no coverage note); "list the internal ids"
+/// (the note holds the internal id, not the stable one).
 #[test]
 fn m8_a_detector_finding_carries_the_note_outside_its_ids() {
     let (_a, marked, _b, control) = m_pair();
@@ -794,15 +817,7 @@ fn m8_a_detector_finding_carries_the_note_outside_its_ids() {
     let (c, craw) = findings_of(&control, d, "LoopCommit");
     let (m, raw) = findings_of(&marked, d, "LoopCommit");
     assert_eq!(c.len(), 1, "precondition: the control's finding: {c:?}");
-    assert_eq!(m.len(), 1, "the finding is reported: {raw}");
-    assert!(
-        !c[0].to_string().contains(MARK),
-        "control: no note: {}",
-        c[0]
-    );
-    assert!(m[0].to_string().contains(MARK), "the note: {}", m[0]);
-    assert_eq!(m[0]["fingerprint"], c[0]["fingerprint"], "fingerprint");
-    assert_eq!(m[0]["rootCauseKey"], c[0]["rootCauseKey"], "rootCauseKey");
+    assert!(m.is_empty(), "no platform commit, no finding: {raw}");
     assert!(
         coverage_notes(&craw).is_empty(),
         "control: no coverage note: {craw}"
@@ -811,9 +826,20 @@ fn m8_a_detector_finding_carries_the_note_outside_its_ids() {
     assert_eq!(notes.len(), 1, "one coverage note: {raw}");
     let (dv, draw) = json_of(&["digest", ws_str(&marked), "--routine", "M Rows::LoopCommit"]);
     let stable = routine_stable_id(&dv).unwrap_or_else(|| panic!("a stableId: {draw}"));
-    let internal = m[0]["primaryLocation"]["routineId"]
+    let (cv, _) = json_of(&[
+        "digest",
+        ws_str(&control),
+        "--routine",
+        "M Rows::LoopCommit",
+    ]);
+    assert_eq!(
+        routine_stable_id(&cv).as_deref(),
+        Some(stable.as_str()),
+        "precondition: one stable id in both workspaces"
+    );
+    let internal = c[0]["primaryLocation"]["routineId"]
         .as_str()
-        .unwrap_or_else(|| panic!("an internal routineId: {}", m[0]));
+        .unwrap_or_else(|| panic!("an internal routineId: {}", c[0]));
     assert_ne!(stable, internal, "precondition: the two ids differ");
     assert!(notes[0].contains(&stable), "lists LoopCommit: {}", notes[0]);
     assert!(!notes[0].contains(internal), "no internal id: {}", notes[0]);
@@ -870,11 +896,11 @@ fn m12_commit_between_reads_the_mark() {
     let b = format!("m.al:{}", line_of(M_SRC, "M12B"));
     let args = ["--after", a.as_str(), "--before", b.as_str()];
     let c = prove_with(&control, "M Rows::A12", "commit-between", &args);
-    assert!(!c.marked(), "control: {}", c.raw);
+    assert!(!c.rests_on_unknown_code(), "control: {}", c.raw);
     assert_ne!(c.answer(), "?", "precondition: answered: {}", c.raw);
     let m = prove_with(&marked, "M Rows::A12", "commit-between", &args);
-    assert!(m.marked(), "{}", m.raw);
-    assert_ne!(m.answer(), "yes", "a marked route is no witness: {}", m.raw);
+    // ENG-382: no mark; the undecided commit is unknown code in the region.
+    assert_undecided(&m, "marked");
 }
 
 /// M16 (`commit_between`, a marked callee in a region cone): `A16` inserts (A), calls `Mid16`,
@@ -894,26 +920,33 @@ fn m16_commit_between_reads_a_marked_callee_in_the_cone() {
     assert_decided(&c, "no", "control");
     let m = prove_with(&marked, "M Rows::A16", "commit-between", &args);
     assert_undecided(&m, "marked");
-    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    assert!(m.rests_on_unknown_code(), "{}", m.raw);
 }
 
-/// M13 (`eval`'s per-question branches): `Mid13` is marked and calls `Helper13` under
-/// `if GuiAllowed then` and under `asserterror`. `callers-intercept-errors` and
-/// `callers-may-run-noninteractive` are blocked binding-undecided; the control is not.
+/// M13 (`eval`'s per-question branches): `Mid13` runs `Clear` inside `with` (unknown code),
+/// then calls `Helper13` under `if GuiAllowed then` and under `asserterror`. ENG-382: the
+/// routine mark is gone; unknown code before the calls cannot undo an `asserterror` or a guard,
+/// so each answer is the control's. Blockers: `callers-intercept-errors` has the control's;
+/// `callers-may-run-noninteractive` swaps the control's `unresolved-background-target` (T3's
+/// start, unknown code here: see t3b) for `unrecognized-guard` (ENG-431: the `GuiAllowed`
+/// outside `with` reads undecided).
 ///
 /// Weaker than the design row: the control's answers are not pinned (HEAD's are read under
-/// "publication data not loaded" too), only that the mark is the block that appears.
-///
-/// Red: "no block for a marked caller".
+/// "publication data not loaded" too).
 #[test]
 fn m13_other_callers_questions_block_on_a_marked_caller() {
     let (_a, marked, _b, control) = m_pair();
     for q in ["callers-intercept-errors", "callers-may-run-noninteractive"] {
         let c = prove(&control, "M Rows::Helper13", q);
-        assert!(!c.blockers().contains(MARK), "control {q}: {}", c.raw);
         let m = prove(&marked, "M Rows::Helper13", q);
-        assert_eq!(m.answer(), "unknown", "{q}: {}", m.raw);
-        assert!(m.blockers().contains(MARK), "{q}: {}", m.raw);
+        assert_eq!(m.answer(), c.answer(), "{q}: {}\ncontrol: {}", m.raw, c.raw);
+        let mut want = c.blockers();
+        if q == "callers-may-run-noninteractive" {
+            assert!(want.remove("unresolved-background-target"), "{}", c.raw);
+            // ENG-431: a `with` in Mid13 makes its `GuiAllowed` undecided.
+            want.insert("unrecognized-guard".into());
+        }
+        assert_eq!(m.blockers(), want, "{q}: {}", m.raw);
     }
 }
 
@@ -946,7 +979,7 @@ fn m17_a_tentative_error_gives_no_no_over_a_marked_cone() {
     );
     let m = between(&marked, "M Rows::A17", "M17A", "M17B");
     assert_undecided(&m, "marked");
-    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    assert!(m.rests_on_unknown_code(), "{}", m.raw);
 }
 
 /// M18 (sol r3 P1-2): A is in `M Run18`'s `OnRun`, run checked by `R18`; B follows the run.
@@ -964,7 +997,7 @@ fn m18_an_undecided_checked_run_is_no_commit_of_a() {
     );
     let m = between(&marked, "M Rows::R18", "M18A", "M18B");
     assert_undecided(&m, "marked");
-    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    assert!(m.rests_on_unknown_code(), "{}", m.raw);
 }
 
 /// M19 (sol r3 P1-4): `SubA19` and `SubB19` subscribe to `OnEv19`; `SubA19` inserts and is
@@ -979,7 +1012,7 @@ fn m19_a_marked_sibling_subscriber_is_no_witness() {
     assert_decided(&prove(&control, "M Ev19::SubB19", q), "yes", "control");
     let m = prove(&marked, "M Ev19::SubB19", q);
     assert_undecided(&m, "marked");
-    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    assert!(m.rests_on_unknown_code(), "{}", m.raw);
 }
 
 /// M20 (sol r3 P3, M15's variant): the queried `Mid20` is marked and its caller `A20` inserts
@@ -992,9 +1025,9 @@ fn m20_a_marked_queried_routine_admits_no_witness() {
     let (_a, marked, _b, control) = m_pair();
     let q = "callers-have-pending-writes";
     assert_decided(&prove(&control, "M Rows::Mid20", q), "yes", "control");
-    let m = prove(&marked, "M Rows::Mid20", q);
-    assert_undecided(&m, "marked");
-    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    // ENG-382: `Mid20`'s unknown code runs after its entry, so the caller's Insert is still
+    // pending there in every variant: `yes`, as the control.
+    assert_decided(&prove(&marked, "M Rows::Mid20", q), "yes", "marked");
 }
 
 /// M15 (callers, the queried routine marked): `Mid15` is marked, and its one caller `A15`
@@ -1008,9 +1041,9 @@ fn m15_a_marked_queried_routine_blocks_the_callers_questions() {
     let (_a, marked, _b, control) = m_pair();
     let q = "callers-have-pending-writes";
     assert_decided(&prove(&control, "M Rows::Mid15", q), "no", "control");
-    let p = prove(&marked, "M Rows::Mid15", q);
-    assert_undecided(&p, "marked");
-    assert!(p.blockers().contains(MARK), "{}", p.raw);
+    // ENG-382: `Mid15`'s unknown code runs after its entry and cannot add a write before it:
+    // `no` in every variant, as the control.
+    assert_decided(&prove(&marked, "M Rows::Mid15", q), "no", "marked");
 }
 
 /// M14 (the truncated-path rule): `R14` reaches `Leaf14`'s `Message` over four paths, more
@@ -1032,13 +1065,20 @@ fn m14_a_truncated_witness_reads_the_roots_coverage() {
         "yes",
         "control",
     );
-    assert_undecided(&prove(&marked, "M Rows::R14", "reaches-ui"), "marked");
+    // ENG-382: `Off14`'s unknown code may add UI, never remove `Leaf14`'s Message: a MAY `yes`
+    // that holds in every variant, as the control.
+    assert_decided(
+        &prove(&marked, "M Rows::R14", "reaches-ui"),
+        "yes",
+        "marked",
+    );
 }
 
-/// T3(b) (6-undecided): a bare `StartSession` inside `with` keeps the platform reading: the
-/// unresolved-start blocker stays, and the routine is marked.
+/// T3(b) (6-undecided): a bare `StartSession` inside `with`. ENG-382 (design §3.1): the
+/// undecided start is unknown code, no start: the unresolved-start blocker goes, and the
+/// answer is still not `no` (a user procedure may start the session).
 ///
-/// Red: "treat Undecided as Declared" (the blocker goes).
+/// Red: "keep the platform reading" (the blocker comes back).
 #[test]
 fn t3b_an_undecided_start_keeps_its_blocker() {
     let (_a, marked, _b, control) = m_pair();
@@ -1051,11 +1091,11 @@ fn t3b_an_undecided_start_keeps_its_blocker() {
     );
     let m = prove(&marked, "M Rows::Target3", q);
     assert!(
-        m.blockers().contains("unresolved-background-target"),
-        "the blocker is kept: {}",
+        !m.blockers().contains("unresolved-background-target"),
+        "no platform start: {}",
         m.raw
     );
-    assert!(m.marked(), "{}", m.raw);
+    assert_ne!(m.answer(), "no", "{}", m.raw);
 }
 
 // ---------------------------------------------------------------------------
@@ -1156,24 +1196,31 @@ fn m5_an_undecided_checked_run_does_not_clean_the_cone() {
     let ws = u_ws(t.path());
     let p = prove(&ws, "U PExt::Helper5", "callers-have-pending-writes");
     assert_ne!(p.answer(), "no", "{}", p.raw);
-    assert!(p.marked(), "{}", p.raw);
+    // ENG-382: no mark; the undecided run is unknown code after the write.
+    assert!(p.rests_on_unknown_code(), "{}", p.raw);
 }
 
-/// M9 and T7's last row (lookup `Unsearchable`): `alsem graph` keeps the undecided run's edge
-/// as on HEAD (a `Run` edge to `U Run`), and the routine is binding-undecided.
+/// M9 and T7's last row (lookup `Unsearchable`). ENG-382 (design §3.1): the undecided run is
+/// one unresolved call, no run route: `alsem graph` has a `Run` edge from `Go5` to an open
+/// hub (`?`) and none to `U Run`; `may-commit` is unknown, resting on that unknown code.
 ///
-/// Red: lookup `Unsearchable` mapped to `NotDeclared` (no mark).
+/// Red: lookup `Unsearchable` mapped to `NotDeclared` (a decided run edge to `U Run`).
 #[test]
 fn m9_t7_an_undecided_run_keeps_its_edge() {
     let t = tempfile::tempdir().unwrap();
     let ws = u_ws(t.path());
     let g = graph(&ws);
+    let out: Vec<_> = edges_from(&g, "U PExt::Go5").collect();
     assert!(
-        edges_from(&g, "U PExt::Go5")
-            .any(|(_, callee, kind)| kind == "Run" && callee.starts_with("U Run")),
-        "the run edge: {g:?}"
+        out.iter()
+            .any(|(_, callee, kind)| kind == "Run" && callee == "?"),
+        "the open run edge: {g:?}"
     );
-    assert!(prove(&ws, "U PExt::Go5", "may-commit").marked());
+    assert!(
+        !out.iter().any(|(_, callee, _)| callee.starts_with("U Run")),
+        "no edge to U Run: {g:?}"
+    );
+    assert_undecided(&prove(&ws, "U PExt::Go5", "may-commit"), "Go5");
 }
 
 /// M11 (side cone, no direction): `A11` inserts, calls `Mid11` (marked, holding an undecided
@@ -1437,18 +1484,26 @@ fn t1_a_shadowed_start_is_an_ordinary_call() {
 }
 
 /// N1 (6 keeps the real ones): the four real start forms after an Insert. Each started
-/// `OnRun` has no pending write (a new session), stopped at a start.
+/// `OnRun` is stopped at its real start (a new session). ENG-382: `W Page::BareViaSourceTable`'s
+/// unresolved bare `StartSession` (the open-hub gap) is an open call that may reach an `OnRun`
+/// with its Insert pending, so the answer is `unknown` (`only-open`), not `no`.
 ///
-/// Red: "`platform()` always Declared" (no start, the write reaches the target: yes).
+/// Red: "`platform()` always Declared" (no start, the write reaches the target).
 #[test]
 fn n1_real_starts_still_stop() {
     let t = tempfile::tempdir().unwrap();
     let ws = ws1_ws(t.path());
+    let mut bad = Vec::new();
     for bg in ["N Bg1", "N Bg2", "N Bg3", "N Bg4"] {
         let p = prove(&ws, &format!("{bg}::OnRun"), "callers-have-pending-writes");
-        assert_eq!(p.answer(), "no", "{bg}: {}", p.raw);
-        assert!(p.stopped().contains("background-start"), "{bg}: {}", p.raw);
+        if p.answer() != "unknown"
+            || !p.blockers().contains("only-open")
+            || !p.stopped().contains("background-start")
+        {
+            bad.push(format!("{bg}: {}", p.raw));
+        }
     }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// T3(a) (7): a declared `CurrPage` "starting" a codeunit held in a variable is an ordinary
@@ -2884,7 +2939,7 @@ fn p1_2_commit_between_reads_the_regions_own_mark() {
         );
         let m = prove_with(&marked, routine, "commit-between", &args);
         assert_undecided(&m, routine);
-        assert!(m.blockers().contains(MARK), "{routine}: {}", m.raw);
+        assert!(m.rests_on_unknown_code(), "{routine}: {}", m.raw);
     }
 }
 
@@ -3045,8 +3100,9 @@ fn c4h_pair() -> (tempfile::TempDir, PathBuf, tempfile::TempDir, PathBuf) {
 }
 
 /// P1-4 (§1 item 1, row 3a): in a codeunit, `with L do IsolatedStorage.Contains('x')` may read
-/// `L`'s field: the lookup is Unsearchable, the routine marked, and its `ISOLATED_STORAGE`
-/// row noted. Control (no `with`: the platform's): the row, no note.
+/// `L`'s field: the lookup is Unsearchable. ENG-382 (design §2): the site is unknown code, so
+/// no `ISOLATED_STORAGE` row; the digest names `binding-undecided` as its coverage reason.
+/// Control (no `with`: the platform's): the row, no reason.
 ///
 /// Red: in `receiver.rs`'s `declared_value_steps`, the `Some(_)` (inside `with`) arm sets
 /// `unsearchable` only when `implicit_rec_kind` too (`&& atomic && implicit_rec_kind`): the
@@ -3060,16 +3116,16 @@ fn p1_4_a_member_call_inside_with_in_a_codeunit_is_undecided() {
         "control: {c}"
     );
     let m = digest(&marked, "H Store::ReadStore");
-    assert!(m.contains("ISOLATED_STORAGE") && m.contains(MARK), "{m}");
+    assert!(!m.contains("ISOLATED_STORAGE") && m.contains(MARK), "{m}");
 }
 
 /// P1-3, the `with` shape: in a codeunit, `with L do if GuiAllowed then Target()` may read
-/// `L`'s field: the read is undecided, `H Gui`'s trigger is marked, and
-/// `callers-may-run-noninteractive` on `Target` reads unknown, blocked binding-undecided, not
-/// stopped at a guard. Control: the platform's guard stops the path, no mark.
+/// `L`'s field: the read is undecided, and `callers-may-run-noninteractive` on `Target` reads
+/// unknown, not stopped at a guard. Control: the platform's guard stops the path.
+/// ENG-382: no mark; the evidence is the undecided guard read as unrecognized (review F).
 ///
 /// Red: in `ir_walk.rs`'s `cond_identifier`, never ask the binding (`platform` always
-/// `NotAsked`): the routine is not marked and the guard stops the path again.
+/// `NotAsked`): the guard stops the path again.
 #[test]
 fn p1_3_a_gui_allowed_read_inside_with_is_undecided() {
     let (_a, marked, _b, control) = c4h_pair();
@@ -3082,9 +3138,105 @@ fn p1_3_a_gui_allowed_read_inside_with_is_undecided() {
     );
     assert!(!c.marked(), "control: {}", c.raw);
     let m = prove(&marked, "H Gui::Target", q);
-    assert_undecided(&m, "marked");
-    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    assert_eq!(m.answer(), "unknown", "{}", m.raw);
+    assert!(m.blockers().contains("unrecognized-guard"), "{}", m.raw);
     assert!(!m.stopped().contains("gui-allowed"), "{}", m.raw);
+}
+
+const F_INSTALL: &str = r#"table 50780 "FI T" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+
+codeunit 50781 "FI Install"
+{
+    Subtype = Install;
+
+    trigger OnInstallAppPerCompany()
+    var
+        L: Record "FI T";
+    begin
+        with L do if GuiAllowed then
+            Target();
+    end;
+
+    local procedure Target()
+    begin
+    end;
+}
+"#;
+
+/// ENG-382 review F: an install codeunit (a non-interactive entry) reaches `Target` only behind
+/// an undecided `GuiAllowed` guard. The fix list reads it as an unrecognized guard: the
+/// existing rule for one is `yes` with the `unrecognized-guard` blocker and the witness noted
+/// "past a GuiAllowed condition not recognized" (real output, 2026-12-04). Control (no `with`):
+/// the platform's guard stops the path.
+/// DISCRIMINATION: in `callers_context::eval_gui`, ignore `platform_gui_guards`'s undecided
+/// line (`(_, Some(l))` arm) → no blocker, no note; this fails.
+#[test]
+fn f_an_undecided_gui_allowed_guard_on_an_install_path_is_unrecognized() {
+    let guid = "e2660000-0000-4000-8000-0000000002f1";
+    let a = tempfile::tempdir().unwrap();
+    let ws = write_ws(a.path(), guid, "FI382", &[("f.al", F_INSTALL)], "");
+    let b = tempfile::tempdir().unwrap();
+    let control = write_ws(
+        b.path(),
+        guid,
+        "FI382",
+        &[("f.al", without_with(F_INSTALL).as_str())],
+        "",
+    );
+    let q = "callers-may-run-noninteractive";
+    let c = prove(&control, "FI Install::Target", q);
+    assert!(c.stopped().contains("gui-allowed"), "control: {}", c.raw);
+    let m = prove(&ws, "FI Install::Target", q);
+    // ENG-382 F: an unrecognized guard's rule (yes + blocker), not a clean yes.
+    assert_eq!(m.answer(), "yes", "{}", m.raw);
+    assert!(m.blockers().contains("unrecognized-guard"), "{}", m.raw);
+    assert!(
+        m.raw.contains("past a GuiAllowed condition not recognized"),
+        "{}",
+        m.raw
+    );
+}
+
+const E_PARENLESS: &str = r#"table 50785 "EP T" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+
+codeunit 50786 "EP Rows"
+{
+    procedure P()
+    var
+        L: Record "EP T";
+        S: Text;
+    begin
+        with L do S := GetLastErrorText;
+    end;
+}
+"#;
+
+/// ENG-382 review E: a parens-less read of a listed name other than `GuiAllowed`
+/// (`with L do S := GetLastErrorText;`) whose binding is undecided may be a user procedure
+/// that commits: it is kept as a call (unknown code), so `may-commit` is `unknown`, not `no`.
+/// Control (no `with`): the platform read, `no`.
+/// DISCRIMINATION: in `full.rs`, read only `guiallowed` again (`listed` filter) → the read is
+/// dropped, `no`; this fails.
+#[test]
+fn e_an_undecided_parenless_read_is_unknown_code() {
+    let guid = "e2660000-0000-4000-8000-0000000002f2";
+    let a = tempfile::tempdir().unwrap();
+    let ws = write_ws(a.path(), guid, "EP382", &[("e.al", E_PARENLESS)], "");
+    let b = tempfile::tempdir().unwrap();
+    let control = write_ws(
+        b.path(),
+        guid,
+        "EP382",
+        &[("e.al", without_with(E_PARENLESS).as_str())],
+        "",
+    );
+    assert_decided(
+        &prove(&control, "EP Rows::P", "may-commit"),
+        "no",
+        "control",
+    );
+    let m = prove(&ws, "EP Rows::P", "may-commit");
+    assert_eq!(m.answer(), "unknown", "{}", m.raw);
 }
 
 /// The alc probe `c5f` (the control `c5fctl` is the same text without `with L do `).
@@ -3136,7 +3288,7 @@ fn p1_5_a_filtered_prove_answers_no_yes_from_a_marked_routine() {
     assert_undecided(&prove(&marked, "F Rows::R", "may-commit"), "unfiltered");
     let m = prove_with(&marked, "F Rows::R", "may-commit", &args);
     assert_undecided(&m, "--site");
-    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    assert!(m.rests_on_unknown_code(), "{}", m.raw);
 }
 
 /// The alc probe `c6u`: a codeunit variable named `File` with its own `Upload` and
@@ -3548,7 +3700,7 @@ fn r5_an_undecided_start_is_no_firm_background_entry() {
     assert_decided(&prove(&control, "T Job::OnRun", q), "yes", "control");
     let m = prove(&marked, "T Job::OnRun", q);
     assert_undecided(&m, "marked");
-    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    assert!(m.rests_on_unknown_code(), "{}", m.raw);
 }
 
 /// sol r4-confirm P1-2: `Cr2` does A, a clean `Commit()`, then calls `Helper2`, whose
@@ -3584,7 +3736,7 @@ fn r5_a_tentative_run_is_no_route_to_b() {
     assert_decided(&between(&control, &ca, &cb), "yes", "control");
     let m = between(&marked, &a, &b);
     assert_undecided(&m, "marked");
-    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    assert!(m.rests_on_unknown_code(), "{}", m.raw);
 }
 
 /// sol r5-confirm P1-1: `Cr3` is `Cr2` with the tentative run in the SECOND `#if` arm of
@@ -3619,7 +3771,7 @@ fn r6_a_marked_second_if_arm_is_no_route_to_b() {
     assert_decided(&between(&control, &ca, &cb), "yes", "control");
     let m = between(&marked, &a, &b);
     assert_undecided(&m, "marked");
-    assert!(m.blockers().contains(MARK), "{}", m.raw);
+    assert!(m.rests_on_unknown_code(), "{}", m.raw);
 }
 
 /// `S_SRC` with `CallW`'s undecided `Session.LogMessage` call removed, so `CallW` is not marked.
@@ -3636,11 +3788,12 @@ fn s_src_callw_unmarked() -> String {
 }
 
 /// sol r5-confirm P1-2: `Writer(var R)` writes whatever its caller passes; the only caller,
-/// `CallW`, passes a persistent record but is marked binding-undecided (its `Session.LogMessage`
-/// may be the codeunit's own). A marked caller is no firm frame, so `writes-table` is unknown,
-/// the write staying caller-dependent. Control (`CallW` without that call, unmarked): yes.
+/// `CallW`, passes a persistent record and also holds an undecided `Session.LogMessage` (it may
+/// be the codeunit's own). ENG-382: that call is unknown code, not a guard: `CallW` passes the
+/// persistent record in every returning variant, so its frame is climbed and `writes-table`
+/// is `yes`, as the control (`CallW` without that call).
 ///
-/// Red: "the caller climb admits a marked caller" gives yes.
+/// Red: "the caller climb refuses a frame with unknown code" gives unknown.
 #[test]
 fn r6_a_marked_caller_is_no_writes_table_witness() {
     let t = tempfile::tempdir().unwrap();
@@ -3655,11 +3808,5 @@ fn r6_a_marked_caller_is_no_writes_table_witness() {
     );
     let q = "writes-table:S T";
     assert_decided(&prove(&control, "S Use::Writer", q), "yes", "control");
-    let m = prove(&marked, "S Use::Writer", q);
-    assert_eq!(m.answer(), "unknown", "marked: {}", m.raw);
-    assert!(
-        m.blockers().contains("temp-state-depends-on-caller"),
-        "{}",
-        m.raw
-    );
+    assert_decided(&prove(&marked, "S Use::Writer", q), "yes", "marked");
 }

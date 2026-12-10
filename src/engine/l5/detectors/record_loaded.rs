@@ -127,9 +127,10 @@ pub(crate) fn global_loads<'a>(ctx: &'a DetectorContext) -> &'a GlobalLoads {
                 }
             }
             for c in &r.call_sites {
-                // ENG-266: an own `Clear` procedure is an ordinary call.
+                // ENG-266: an own `Clear` procedure is an ordinary call. ENG-382: so is an
+                // undecided one (it may load: the may side touches).
                 if matches!(&c.callee, PCallee::Bare { name } if name.eq_fold_identifier("clear"))
-                    && !c.platform_declared()
+                    && c.platform_firm()
                 {
                     continue;
                 }
@@ -194,7 +195,8 @@ fn own_evidence_before(routine: &ModelRoutine, v: &str, anchor: &PAnchor) -> boo
     }) || routine.call_sites.iter().any(|c| {
         before_anchor(&c.source_anchor, anchor)
             && matches!(&c.callee, PCallee::Bare { name } if name.eq_fold_identifier("clear"))
-            && !c.platform_declared()
+            // ENG-382: a reset is a kill: only a firm `Clear` (not an undecided one).
+            && c.platform_firm()
             && c.argument_texts.iter().any(|t| {
                 crate::record_ops::receiver_key_text(t)
                     .trim_matches('"')

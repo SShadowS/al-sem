@@ -807,11 +807,13 @@ fn bare_set_auto_calc_fields_is_on_its_implicit_record() {
         "no",
         "Rec's SetAutoCalcFields does not apply to Other",
     );
+    // ENG-382: inside `with X do` the bare `SetAutoCalcFields` may be X's own procedure, so it is
+    // unknown code (no platform load): the platform reading loads, a user procedure may not.
     assert_down(
         ws,
         "WithAuto",
-        "yes",
-        "inside `with X do`, the bare call is on X",
+        "unknown",
+        "inside `with X do`, the bare call is undecided",
     );
 }
 

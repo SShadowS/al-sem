@@ -103,12 +103,16 @@ pub fn starter_of_callee(receiver: Option<&str>, method: &str) -> Option<&'stati
 }
 
 /// ENG-266: the starter a body call site is, by its spelling ([`starter_of_callee`]),
-/// unless the resolver bound the call to a declaration (`PCallSite::platform_declared`:
-/// a local `CurrPage` of a codeunit type, a base table's `StartSession`, …).
+/// unless the resolver bound the call to a declaration (a local `CurrPage` of a codeunit
+/// type, a base table's `StartSession`, …). ENG-382: nor when the binding is undecided
+/// (design §3.1): the call may be a user procedure, so it is unknown code, and the
+/// codeunit it may start is only a candidate. Both: not [`PCallSite::platform_firm`].
+///
+/// [`PCallSite::platform_firm`]: crate::program::body::features::PCallSite::platform_firm
 #[must_use]
 pub fn starter_of_site(cs: &crate::program::body::features::PCallSite) -> Option<&'static Starter> {
     use crate::program::body::features::PCallee;
-    if cs.platform_declared() {
+    if !cs.platform_firm() {
         return None;
     }
     match &cs.callee {
@@ -287,5 +291,27 @@ mod tests {
         assert!(starter_of_callee(Some("SESSION"), "StartSession").is_some());
         assert!(starter_of_callee(Some("MyCodeunit"), "StartSession").is_none());
         assert!(starter_of_callee(None, "CreateTask").is_none());
+    }
+
+    /// ENG-382 (design §3.1): a body call site spelled `TaskScheduler.CreateTask` is a starter
+    /// when the platform binds it (or nothing was asked), and no starter when a declaration
+    /// takes it or the binding is undecided. The verdict is stated by assignment.
+    #[test]
+    fn an_undecided_start_is_no_starter() {
+        use crate::program::body::features::{PCallee, PlatformBinding};
+        let mut cs = crate::engine::l4::db_effect_solver::tests::pd_call_site("c1", "x", vec![]);
+        cs.callee = PCallee::Member {
+            receiver: "TaskScheduler".into(),
+            method: "CreateTask".into(),
+        };
+        for (platform, starts) in [
+            (PlatformBinding::NotAsked, true),
+            (PlatformBinding::Platform, true),
+            (PlatformBinding::Declared, false),
+            (PlatformBinding::Undecided, false),
+        ] {
+            cs.platform = platform;
+            assert_eq!(starter_of_site(&cs).is_some(), starts, "{platform:?}");
+        }
     }
 }

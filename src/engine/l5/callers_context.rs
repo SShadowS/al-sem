@@ -22,7 +22,7 @@
 //!
 //! # Pending writes (§6.3)
 //!
-//! At each edge the caller's [`pending_before_report`] (the same tree walk
+//! At each edge the caller's [`sites_before_may`] (the same tree walk
 //! the transaction spans use) gives the sites of C that may run before s:
 //! earlier statements, the conditions on the way down, only the branch that
 //! holds s, a loop's whole body (an earlier iteration). A physical write
@@ -92,11 +92,10 @@
 use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
 use crate::engine::l4::cone_derived::ConeDerivedStore;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::pending_writes::{
-    ForwardSites, PendingCtx, PendingReport, cone_binding_undecided, pending_before_report,
+    Before, ForwardSites, PendingCtx, UnknownCode, pending_of, sites_before_may, unknown_at,
 };
 use crate::engine::l5::prove::{BlockerAnchor, ProveAnswer, ProveBlocker};
 use crate::engine::l5::traps::{TrapCallee, TrapKind, call_trap, checked_run, is_try_function};
@@ -188,6 +187,12 @@ pub struct Witness {
     pub path: Vec<PathHop>,
     /// The witness holds only when a caller passes a physical record.
     pub caller_dependent: bool,
+    /// ENG-382: unknown code may have ended the transaction the write is in (the
+    /// [`UNCERTAIN`] path bit, or unknown code in the frame after it): a candidate.
+    pub after_unknown_code: bool,
+    /// ENG-382 (design §6): the conditions around the witness: its decisive write, its site
+    /// and each site of its path down to R, as `(file, guard)`. Not evaluated.
+    pub guards: Vec<(String, crate::engine::resident::guards::Guard)>,
 }
 
 /// One hop of a witness path.
@@ -218,6 +223,9 @@ pub struct CallersAnswer {
     /// Of [`Self::witness_count`], those whose path uses an open site (a
     /// hub): listed after the others, never a `yes` alone.
     pub open_witness_count: usize,
+    /// ENG-382: of [`Self::open_witness_count`], those after unknown code (it may have ended
+    /// the transaction).
+    pub uncertain_witness_count: usize,
     /// At most [`BLOCKER_SAMPLES`] per kind; [`Self::blocked_counts`] has
     /// every kind's full count.
     pub blocked_by: Vec<ProveBlocker>,
@@ -289,10 +297,29 @@ pub struct CallersCx<'a> {
     pub inputs: Option<&'a crate::program::inputs::WorkspaceInputs>,
     pub assume_no_dependents: bool,
     pub cancel: Option<&'a dyn Fn() -> bool>,
+    /// ENG-382: the model's unknown code ([`UnknownCode::kept`]), read by the pending
+    /// writes question (unknown code may commit); `None` reads none.
+    pub(crate) unknown: Option<&'a UnknownCode<'a>>,
+    /// The model's routine names with no app label (`RoutineNames::new(model, &[])`), built
+    /// once by the caller and shared by every answer it asks.
+    pub names: &'a crate::engine::l5::routine_rollup::RoutineNames<'a>,
 }
 
 /// The ext bit: a write is pending on this path (pending writes).
 const PENDING: u8 = 1;
+/// The ext bit (pending writes, ENG-382 design §4.1): unknown code ran on this path after
+/// its caller frames, so it may have ended the transaction they opened: a write found above
+/// is a candidate, never a firm witness.
+const UNCERTAIN: u8 = 2;
+/// The ext bit (pending writes, sol rebase review P2): a write found on this path is only a
+/// candidate (unknown code after it may have ended it), while the frames above are still firm
+/// on some path (no may-clear on every path, no Commit): the walk keeps looking above for a
+/// firm write. Its entries count as candidates ([`pending_any`]).
+const CANDIDATE: u8 = 4;
+/// Whether a write, firm or candidate, is pending on a path with `ext`.
+fn pending_any(ext: u8) -> bool {
+    ext & (PENDING | CANDIDATE) != 0
+}
 /// The ext bit: the path passed an unrecognized GuiAllowed guard.
 const UNRECOGNIZED: u8 = 1;
 
@@ -308,12 +335,18 @@ struct Index<'a> {
     fwd_off: Vec<u32>,
     fwd_sites: Vec<u32>,
     /// The one routine display (output validation V3, §2.1, §2.2).
-    names: crate::engine::l5::routine_rollup::RoutineNames<'a>,
+    names: &'a crate::engine::l5::routine_rollup::RoutineNames<'a>,
     model: &'a Model,
     /// The model's resolved calls by caller row id, built on first use
     /// (r3 H4: a pending write's own site deeper in a callee's cone).
     calls_from: std::cell::OnceCell<HashMap<&'a str, Vec<&'a str>>>,
+    /// Per routine id, its cone's physical write ops by table
+    /// ([`ConeDerivedStore::physical_table_write_ops_of`]), built on first read for this
+    /// answer: every witness asks it again for the same callees.
+    write_ops: std::cell::RefCell<HashMap<String, std::rc::Rc<WriteOps>>>,
 }
+
+type WriteOps = std::collections::BTreeMap<String, Vec<&'static str>>;
 
 /// How many routines [`Index::deep_write_site`] visits at most.
 const DEEP_SITE_VISITS: usize = 20_000;
@@ -336,6 +369,18 @@ fn own_write_site(r: &ModelRoutine, table: &str, op: &str) -> Option<(String, u3
 }
 
 impl<'a> Index<'a> {
+    /// `id`'s cone's physical write ops by table, from this answer's memo.
+    fn write_ops(&self, cone_derived: &ConeDerivedStore, id: &str) -> std::rc::Rc<WriteOps> {
+        if let Some(m) = self.write_ops.borrow().get(id) {
+            return m.clone();
+        }
+        let m = std::rc::Rc::new(cone_derived.physical_table_write_ops_of(id));
+        self.write_ops
+            .borrow_mut()
+            .insert(id.to_string(), m.clone());
+        m
+    }
+
     /// r3 H4 (c06): where a callee's cone performs `op` on `table`: the
     /// nearest routine (breadth first over the resolved calls, `callee`
     /// itself first) whose own physical record operation it is, and that
@@ -390,8 +435,7 @@ impl<'a> Index<'a> {
         // model row, an object or a hub, is passed through).
         let g = cx.g;
         let cone_writes = |r: &ModelRoutine| {
-            cx.cone_derived
-                .physical_table_write_ops_of(&r.id)
+            self.write_ops(cx.cone_derived, &r.id)
                 .get(table)
                 .is_some_and(|ops| ops.iter().any(|o| o.eq_fold_identifier(op)))
         };
@@ -428,7 +472,11 @@ impl<'a> Index<'a> {
         }
         None
     }
-    fn new(model: &'a Model, g: &SitedGraph) -> Index<'a> {
+    fn new(
+        model: &'a Model,
+        g: &SitedGraph,
+        names: &'a crate::engine::l5::routine_rollup::RoutineNames<'a>,
+    ) -> Index<'a> {
         let mut by_stable: HashMap<&str, Vec<&ModelRoutine>> = HashMap::new();
         let mut by_id: HashMap<&str, &ModelRoutine> = HashMap::new();
         let mut seen: HashSet<&str> = HashSet::new();
@@ -472,9 +520,10 @@ impl<'a> Index<'a> {
             rows: Default::default(),
             fwd_off: count,
             fwd_sites,
-            names: crate::engine::l5::routine_rollup::RoutineNames::new(model, &[]),
+            names,
             model,
             calls_from: std::cell::OnceCell::new(),
+            write_ops: Default::default(),
         }
     }
 
@@ -497,19 +546,6 @@ impl<'a> Index<'a> {
             .unwrap_or_default();
         self.rows.borrow_mut().insert(n, rows.clone());
         rows
-    }
-
-    /// ENG-266: whether a background start into `n` is made by a routine outside every one
-    /// marked binding-undecided (`n` is a background target, `reverse::entry_kinds`).
-    fn firm_background(&self, g: &SitedGraph, n: NodeIx) -> bool {
-        g.sites_into(n).iter().any(|&s| {
-            let st = &g.sites()[s as usize];
-            st.boundary == Boundary::Background
-                && !self
-                    .rows_of(g, st.from)
-                    .iter()
-                    .any(|r| r.binding_undecided())
-        })
     }
 
     /// The row of `n` that holds `unit` (the site's file), else its first.
@@ -591,7 +627,7 @@ fn pending_call_words(
 ) -> (String, String) {
     let display = ix.table(table);
     let name = display.strip_prefix("Table ").unwrap_or(&display);
-    let ops = cx.cone_derived.physical_table_write_ops_of(callee);
+    let ops = ix.write_ops(cx.cone_derived, callee);
     let op = ops
         .get(table)
         .and_then(|v| v.first())
@@ -892,47 +928,57 @@ pub(crate) fn classify_gui(guards: &[crate::engine::resident::guards::Guard]) ->
 /// rule is likely unreachable: a variable or a source-table field takes the name
 /// for the whole routine, so its reads are all Declared or none is, and the
 /// all-Declared rule decides (r2 P3-6). The per-line rule is for call sites.
+/// ENG-382 (design §3.2): an Undecided reading is dropped as a Declared one is (it may be a
+/// user procedure's): no guard, no cut. Review F: but a dropped guard with an Undecided
+/// reading may be the platform's (`GuiAllowed` false where no user is present), so its line
+/// is returned: the caller reads it as an unrecognized guard (a blocker), not as no guard.
 fn platform_gui_guards(
     r: &ModelRoutine,
     guards: Vec<crate::engine::resident::guards::Guard>,
-) -> Vec<crate::engine::resident::guards::Guard> {
+) -> (Vec<crate::engine::resident::guards::Guard>, Option<u32>) {
     use crate::program::body::features::PlatformBinding;
-    // (line, declared)
-    let readings: Vec<(u32, bool)> = r
+    let readings: Vec<(u32, PlatformBinding)> = r
         .call_sites
         .iter()
         .filter(|cs| matches!(&cs.callee, PCallee::Bare { name } if name.eq_fold_identifier("guiallowed")))
-        .map(|cs| (cs.source_anchor.start_line, cs.platform_declared()))
+        .map(|cs| (cs.source_anchor.start_line, cs.platform))
         .chain(
             r.condition_references
                 .iter()
                 .filter(|c| c.identifier == "guiallowed" && c.platform != PlatformBinding::NotAsked)
-                .map(|c| {
-                    (
-                        c.statement_anchor.start_line,
-                        c.platform == PlatformBinding::Declared,
-                    )
-                }),
+                .map(|c| (c.statement_anchor.start_line, c.platform)),
         )
         .collect();
-    if !readings.iter().any(|(_, d)| *d) {
-        return guards;
+    if readings.iter().all(|(_, p)| p.firm()) {
+        return (guards, None);
     }
-    let all_declared = readings.iter().all(|(_, d)| *d);
-    guards
+    let all_declared = readings.iter().all(|(_, p)| !p.firm());
+    let mut undecided = None;
+    let kept = guards
         .into_iter()
         .filter(|gd| {
             if !gd.text.fold_identifier().contains("guiallowed") {
                 return true;
             }
-            if all_declared {
-                return false;
+            let on_line: Vec<PlatformBinding> = readings
+                .iter()
+                .filter(|(l, _)| *l == gd.line)
+                .map(|(_, p)| *p)
+                .collect();
+            let dropped =
+                all_declared || (!on_line.is_empty() && on_line.iter().all(|p| !p.firm()));
+            let read = if on_line.is_empty() {
+                readings.iter().map(|(_, p)| *p).collect()
+            } else {
+                on_line
+            };
+            if dropped && read.contains(&PlatformBinding::Undecided) {
+                undecided.get_or_insert(gd.line);
             }
-            let mut on_line = readings.iter().filter(|(l, _)| *l == gd.line);
-            let declared_only = on_line.clone().any(|(_, d)| *d) && on_line.all(|(_, d)| *d);
-            !declared_only
+            !dropped
         })
-        .collect()
+        .collect();
+    (kept, undecided)
 }
 
 /// The 0-based line of the first guard [`classify_gui`] finds unrecognized:
@@ -961,14 +1007,22 @@ struct Visitor<'a, 'c> {
     /// Each reached state's hops and parent.
     hops: HashMap<WalkState, u32>,
     parent: HashMap<WalkState, (WalkState, SiteIx)>,
-    evals: HashMap<SiteIx, SiteEval>,
+    /// Per site and whether the path to it carries [`UNCERTAIN`] (ENG-382: one site met on a
+    /// firm and on an uncertain path is two evaluations).
+    evals: HashMap<(SiteIx, bool), SiteEval>,
     witnesses: Vec<Witness>,
-    /// Witnesses whose path uses an open site (a hub): listed, but they make
-    /// no `yes` alone.
+    /// Witnesses whose path uses an open site (a hub), or after unknown code: listed, but
+    /// they make no `yes` alone.
     open_witnesses: Vec<Witness>,
-    witness_keys: HashSet<(NodeIx, SiteIx, &'static str)>,
+    /// Keyed by whether the witness is after unknown code too (ENG-382).
+    witness_keys: HashSet<(NodeIx, SiteIx, &'static str, bool)>,
+    /// Of [`Self::open_witness_count`], those after unknown code (ENG-382).
+    uncertain_witness_count: usize,
     /// The human words of the next witness (r3 H4), taken by `witness`.
     next_words: Option<String>,
+    /// The decisive write of the next witness when it is not the witness's site (an own
+    /// write or a call before it), for its guards (ENG-382), taken by `witness`.
+    next_write: Option<crate::program::body::features::PAnchor>,
     witness_count: usize,
     open_witness_count: usize,
     blockers: BTreeMap<&'static str, Vec<ProveBlocker>>,
@@ -1075,10 +1129,12 @@ impl<'a, 'c> Visitor<'a, 'c> {
         detail: String,
         at: Option<(String, u32)>,
         caller_dependent: bool,
+        uncertain: bool,
     ) {
         // The human words set for this witness (r3 H4), if any.
         let words = self.next_words.take();
-        if !self.witness_keys.insert((caller, site, kind)) {
+        let write = self.next_write.take();
+        if !self.witness_keys.insert((caller, site, kind, uncertain)) {
             return;
         }
         let g = self.cx.g;
@@ -1092,15 +1148,19 @@ impl<'a, 'c> Visitor<'a, 'c> {
         } else {
             from.tier
         };
+        // ENG-382: a write unknown code may have ended is a candidate, at its own tier.
+        let open = tier == Tier::OnlyOpen || uncertain;
         self.witness_count += 1;
-        if tier == Tier::OnlyOpen {
+        if open {
             self.open_witness_count += 1;
+            self.uncertain_witness_count += usize::from(uncertain);
             if self.open_witnesses.len() >= OPEN_WITNESSES {
                 return;
             }
         } else if self.witnesses.len() >= MAX_WITNESSES {
             return;
         }
+        let guards = self.witness_guards(site, from, write.as_ref());
         let hops = self.hops.get(&from).copied().unwrap_or(0) + 1;
         let mut path = vec![PathHop {
             display: self.ix.display(g, caller),
@@ -1123,12 +1183,67 @@ impl<'a, 'c> Visitor<'a, 'c> {
             tier,
             path,
             caller_dependent,
+            after_unknown_code: uncertain,
+            guards,
         };
-        if tier == Tier::OnlyOpen {
+        if open {
             self.open_witnesses.push(w);
         } else {
             self.witnesses.push(w);
         }
+    }
+
+    /// ENG-382 (design §6): the guards of a witness at `site` reached from `from`: around its
+    /// decisive `write` (a site of the same routine, read from its own anchor), around
+    /// `site`, and around each site of the path down to R. None without the pinned read; a
+    /// site whose text cannot be read adds none (display only).
+    fn witness_guards(
+        &mut self,
+        site: SiteIx,
+        from: WalkState,
+        write: Option<&crate::program::body::features::PAnchor>,
+    ) -> Vec<(String, crate::engine::resident::guards::Guard)> {
+        use crate::engine::resident::guards::{anchor_guards_cached, site_guards_cached};
+        let Some(inputs) = self.cx.inputs else {
+            return Vec::new();
+        };
+        let g = self.cx.g;
+        let mut out = Vec::new();
+        let st = g.sites()[site as usize];
+        if let (Some(w), Some(a)) = (write, st.anchor) {
+            let at = crate::program::impact_graph::sited::Anchor {
+                unit: a.unit,
+                start_line: w.start_line,
+                start_col: w.start_column,
+                end_line: w.end_line,
+                end_col: w.end_column,
+            };
+            let file = anchor_place(g, st.from, &at).0;
+            for gd in
+                anchor_guards_cached(inputs, g, st.from, &at, &mut self.guards).unwrap_or_default()
+            {
+                out.push((file.clone(), gd));
+            }
+        }
+        let mut sites = vec![site];
+        let mut cur = from;
+        while let Some((child, s)) = self.parent.get(&cur) {
+            sites.push(*s);
+            cur = *child;
+            if sites.len() >= 64 {
+                break;
+            }
+        }
+        for s in sites {
+            let Some(a) = g.sites()[s as usize].anchor else {
+                continue;
+            };
+            let file = anchor_place(g, g.sites()[s as usize].from, &a).0;
+            for gd in site_guards_cached(inputs, g, s, &mut self.guards).unwrap_or_default() {
+                out.push((file.clone(), gd));
+            }
+        }
+        out
     }
 
     /// Evaluate edge `site` (caller `C` = its `from`) for the question.
@@ -1171,22 +1286,6 @@ impl<'a, 'c> Visitor<'a, 'c> {
             return SiteEval::default();
         };
         let at = st.anchor.map(|a| anchor_place(g, c, &a));
-        // ENG-266: a caller with a platform call the resolver could not bind (a
-        // declared procedure may shadow it) has facts that cannot be read either way.
-        if r.binding_undecided() {
-            let d = self.ix.display(g, c);
-            self.block(
-                BINDING_UNDECIDED,
-                d.clone(),
-                format!("{d}: a platform call whose binding the engine could not decide"),
-                at,
-            );
-            // Not followed above it either: what reaches its callers depends on that call.
-            return SiteEval {
-                stop: Some(BINDING_UNDECIDED),
-                bits: 0,
-            };
-        }
         let body = match (&st.anchor, &unit) {
             (Some(a), Some(u)) => body_site(r, u, a),
             _ => None,
@@ -1220,9 +1319,12 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let g = self.cx.g;
         let st = g.sites()[site as usize];
         let display = self.ix.display(g, c);
+        // ENG-382: unknown code below this frame may have ended its transaction.
+        let u_in = from.ext & UNCERTAIN != 0;
         // Above a publisher: the other subscribers of the event.
         if st.boundary == Boundary::EventDispatch {
             let mut bits = 0;
+            let mut firm = false;
             for &s2 in self.ix.sites_from(c) {
                 let o = g.sites()[s2 as usize];
                 if o.boundary != Boundary::EventDispatch || o.to == st.to {
@@ -1231,36 +1333,25 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 let Some(sub) = self.ix.row_for(g, o.to, None) else {
                     continue;
                 };
-                // ENG-266 (sol r3 P1-4): a sibling whose cone is marked binding-undecided
-                // may or may not write what its cone lists: no witness, the answer is unknown.
-                if cone_binding_undecided(self.cx.summaries, &sub.id) {
-                    let sd = self.ix.display(g, o.to);
-                    self.block(
-                        BINDING_UNDECIDED,
-                        format!("{display}~{sd}"),
-                        format!(
-                            "sibling subscriber {sd} of the same event calls a platform name \
-                             whose binding the engine could not decide"
-                        ),
-                        Some((
-                            sub.source_anchor.source_unit_id.to_string(),
-                            sub.source_anchor.start_line + 1,
-                        )),
-                    );
-                    continue;
-                }
                 let tables: BTreeSet<String> = self
                     .cx
                     .cone_derived
                     .physical_write_ids_of(&sub.id)
                     .map(|id| self.cx.cone_derived.resolve_res(id).to_string())
                     .collect();
+                // ENG-382 (design §4.1 (c)): a sibling whose cone may reach unknown code has
+                // every write open (it may commit them), and may end what is pending above.
+                let unknown = self
+                    .cx
+                    .unknown
+                    .is_some_and(|u| u.reach.contains(sub.id.as_str()));
+                let sd = self.ix.display(g, o.to);
+                let place = Some((
+                    sub.source_anchor.source_unit_id.to_string(),
+                    sub.source_anchor.start_line + 1,
+                ));
                 if let Some(t) = tables.iter().next() {
-                    let sd = self.ix.display(g, o.to);
-                    let place = Some((
-                        sub.source_anchor.source_unit_id.to_string(),
-                        sub.source_anchor.start_line + 1,
-                    ));
+                    let uncertain = u_in || unknown;
                     self.witness(
                         "pending-write",
                         o.to,
@@ -1273,9 +1364,35 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         ),
                         place,
                         false,
+                        uncertain,
                     );
-                    bits = PENDING;
+                    bits |= PENDING;
+                    firm |= !uncertain;
+                } else if unknown {
+                    self.block(
+                        "effects-incomplete",
+                        format!("{display}~{sd}"),
+                        format!(
+                            "sibling subscriber {sd} of the same event may run unknown code \
+                             (subscribers run in an unknown order)"
+                        ),
+                        place,
+                    );
+                    // The target may run first, so the publisher's frames stay firm on some
+                    // path unless unknown code is below (sol r2 P2, Fable r2fix).
+                    bits |= if u_in { UNCERTAIN } else { CANDIDATE };
                 }
+            }
+            // A firm write is pending whatever else: the path counts its entries as firm.
+            // Only candidates, none uncertain for unknown code below or beside: the target may
+            // run first with the publisher's frames' writes pending, so keep looking above for
+            // a firm one, as master did (sol r2 P2).
+            if firm {
+                bits &= !UNCERTAIN;
+            } else if bits & PENDING != 0 && !u_in && bits & UNCERTAIN == 0 {
+                bits = CANDIDATE;
+            } else if bits & PENDING != 0 {
+                bits |= UNCERTAIN;
             }
             return SiteEval { stop: None, bits };
         }
@@ -1333,6 +1450,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         format!("runs inside {} on {table}", ro.op),
                         at.clone(),
                         caller_dep,
+                        u_in,
                     );
                     bits = PENDING;
                 }
@@ -1357,11 +1475,22 @@ impl<'a, 'c> Visitor<'a, 'c> {
             cone_derived: self.cx.cone_derived,
             collided: &self.ix.collided,
             clean: None,
-            unknown: None,
+            unknown: self.cx.unknown,
         };
         let target = body.id().to_string();
-        let rep: PendingReport = pending_before_report(r, &[target.as_str()], false, &pcx);
-        if rep.whole_body {
+        // ENG-382 (design §4.1): the sites that may run unknown code (it may commit) are
+        // may-clears: what ran before one is open, a candidate only.
+        let mut may = unknown_at(r, &pcx);
+        // ENG-479: an operation on a call's result or a FieldRef runs at its call site, the
+        // statement site the walk meets (as `unknown_at` maps its own).
+        may.extend(facts.open.iter().map(|(_, id, _)| {
+            crate::program::model::workspace::field_ref_op_call_site(id)
+                .unwrap_or(id.as_str())
+                .to_string()
+        }));
+        let may_ids: BTreeSet<&str> = may.iter().map(String::as_str).collect();
+        let rep: Before = sites_before_may(r, &[target.as_str()], false, true, &may_ids);
+        if rep.all {
             self.block(
                 "order-unknown",
                 format!("{display}#{site}"),
@@ -1371,6 +1500,11 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 ),
                 at.clone(),
             );
+            // ENG-382 review: with no order read, unknown code in this frame may have ended
+            // what the frames above opened.
+            if !may.is_empty() {
+                bits |= UNCERTAIN;
+            }
             return SiteEval { stop: None, bits };
         }
         // An unresolved call before the site: its writes are not known.
@@ -1384,36 +1518,59 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 );
             }
         }
-        // ENG-266: a call before the site into a cone holding a routine marked
-        // binding-undecided: what that cone writes (or commits) is not known either way.
-        let mut side_marked = false;
-        for (s2, callee) in fwd_own {
-            if s2.as_ref().is_some_and(|s| rep.sites.contains(s))
-                && cone_binding_undecided(self.cx.summaries, callee)
-            {
-                side_marked = true;
-                self.block(
-                    BINDING_UNDECIDED,
-                    format!("{display}#{}", s2.as_deref().unwrap_or("")),
-                    format!(
-                        "{display}: a call before the site reaches a platform call whose binding \
-                         the engine could not decide"
-                    ),
-                    at.clone(),
-                );
+        // ENG-382: a call before the site that may reach unknown code: it may write (no
+        // `no`), with no witness of its own.
+        for id in may.intersection(&rep.sites) {
+            if facts.open.iter().any(|(_, o, _)| o == id) {
+                continue;
             }
+            let anchor = r
+                .call_sites
+                .iter()
+                .find(|c| c.id == *id)
+                .map(|c| &c.source_anchor)
+                .or_else(|| {
+                    r.record_operations
+                        .iter()
+                        .find(|o| o.id == *id)
+                        .map(|o| &o.source_anchor)
+                });
+            self.block(
+                "effects-incomplete",
+                format!("{display}#{id}"),
+                format!("{display}: a call before the site may run unknown code"),
+                anchor
+                    .map(|a| (a.source_unit_id.to_string(), a.start_line + 1))
+                    .or_else(|| at.clone()),
+            );
         }
-        // No witness and no stop is read past such a cone: it may commit a write made
-        // before it, or be the writer itself. The walk stops (the answer reads unknown).
-        // shortcut: an own write AFTER the marked call would still be a sound witness;
-        // order the sites if that precision is ever needed.
-        if side_marked {
-            return SiteEval {
-                stop: Some(BINDING_UNDECIDED),
-                bits: 0,
+        // ENG-382: the writes before the last may-clear are open; with unknown code below
+        // this frame (`u_in`) every write is.
+        let firm_rep;
+        let firm_part = if u_in {
+            None
+        } else if rep.open.is_empty() {
+            Some(&rep)
+        } else {
+            firm_rep = Before {
+                sites: rep.sites.difference(&rep.open).cloned().collect(),
+                ..rep.clone()
             };
-        }
-        if let Some(t) = rep.pending.tables.iter().next() {
+            Some(&firm_rep)
+        };
+        let target_ref = [target.as_str()];
+        let firm_pending = firm_part.map(|b| pending_of(r, b, &target_ref, &pcx));
+        let (src, uncertain) = match firm_pending {
+            Some(p) if !p.tables.is_empty() => (Some((firm_part.unwrap(), p)), false),
+            _ if u_in || !rep.open.is_empty() => {
+                let p = pending_of(r, &rep, &target_ref, &pcx);
+                ((!p.tables.is_empty()).then_some((&rep, p)), true)
+            }
+            _ => (None, false),
+        };
+        if let Some((wrep, pending)) = &src
+            && let Some(t) = pending.tables.iter().next()
+        {
             // The decisive write: the caller's own first write there, else
             // the first call whose cone writes.
             let own = r
@@ -1422,9 +1579,9 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 // ENG-479: an operation on a call's result sits at its call
                 // site; a write is the one class table's.
                 .filter(|o| {
-                    rep.sites.contains(&o.id)
+                    wrep.sites.contains(&o.id)
                         || crate::program::model::workspace::field_ref_op_call_site(&o.id)
-                            .is_some_and(|s| rep.sites.contains(s))
+                            .is_some_and(|s| wrep.sites.contains(s))
                 })
                 .filter(|o| {
                     crate::engine::l5::op_classification::is_db_write(&o.op)
@@ -1433,6 +1590,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         )
                 })
                 .min_by_key(|o| (o.source_anchor.start_line, o.source_anchor.start_column));
+            self.next_write = own.map(|o| o.source_anchor.clone());
             let (detail, place) = match own {
                 Some(o) => (
                     format!(
@@ -1451,7 +1609,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     let via = r
                         .call_sites
                         .iter()
-                        .filter(|cs| rep.sites.contains(&cs.id))
+                        .filter(|cs| wrep.sites.contains(&cs.id))
                         .find_map(|cs| {
                             fwd_own.iter().find_map(|(s, callee)| {
                                 (s.as_deref() == Some(cs.id.as_str())
@@ -1469,6 +1627,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                             let (detail, words) =
                                 pending_call_words(self.ix, self.cx, cs, callee, t, at.as_ref());
                             self.next_words = Some(words);
+                            self.next_write = Some(cs.source_anchor.clone());
                             (
                                 detail,
                                 Some((
@@ -1484,13 +1643,39 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     }
                 }
             };
-            self.witness("pending-write", c, site, from, detail, place, false);
-            bits = PENDING;
+            self.witness(
+                "pending-write",
+                c,
+                site,
+                from,
+                detail,
+                place,
+                false,
+                uncertain,
+            );
+            // An inside-write witness above is firm unless unknown code is below. A candidate
+            // write leaves the frames above firm on some path when no unknown code is below,
+            // no may-clear runs on every path and no Commit: keep looking above for a firm
+            // write (sol rebase review P2), else every write above is a candidate too.
+            bits = if !uncertain || (bits != 0 && !u_in) {
+                PENDING
+            } else if u_in || rep.committed || rep.may_cleared {
+                PENDING | UNCERTAIN
+            } else {
+                CANDIDATE
+            };
+        } else if bits & PENDING != 0 && u_in {
+            bits |= UNCERTAIN;
+        }
+        // ENG-382: unknown code on the way to the site may have ended what the frames above
+        // opened.
+        if bits & PENDING == 0 && rep.may_cleared {
+            bits |= UNCERTAIN;
         }
         // A Commit before the site: callers above have nothing pending at R
         // through this path (a write after the Commit, before the site, is
         // the witness above and keeps the path).
-        let stop = (rep.committed && bits == 0).then_some("commit");
+        let stop = (rep.committed && bits & PENDING == 0).then_some("commit");
         SiteEval { stop, bits }
     }
 
@@ -1521,6 +1706,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 ),
                 at.clone(),
                 false,
+                false,
             );
         }
         let Some(body) = body else {
@@ -1547,6 +1733,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 from,
                 "the call is under asserterror (a test expects the error)".into(),
                 at,
+                false,
                 false,
             );
             return SiteEval {
@@ -1577,6 +1764,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     cs.callee_text
                 ),
                 at,
+                false,
                 false,
             );
             return SiteEval {
@@ -1621,6 +1809,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 ),
                 at,
                 false,
+                false,
             );
             return SiteEval {
                 stop: Some("try-function"),
@@ -1659,6 +1848,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 ),
                 None,
                 false,
+                false,
             );
         }
         SiteEval::default()
@@ -1690,8 +1880,12 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     &mut self.guards,
                 ) {
                     Ok(gs) => {
-                        let gs = platform_gui_guards(r, gs);
-                        (classify_gui(&gs), unrecognized_gui_line(&gs))
+                        let (gs, undecided) = platform_gui_guards(r, gs);
+                        match (classify_gui(&gs), undecided) {
+                            (GuiGuard::Inside, _) => (GuiGuard::Inside, None),
+                            (_, Some(l)) => (GuiGuard::Unrecognized, Some(l)),
+                            (g, None) => (g, unrecognized_gui_line(&gs)),
+                        }
                     }
                     Err(_) => (GuiGuard::None, None),
                 }
@@ -1870,38 +2064,12 @@ impl ConeVisitor for Visitor<'_, '_> {
 
     fn entry(&mut self, _root: u32, n: NodeIx, kinds: &[EntryKind], s: WalkState, hops: u32) {
         use crate::engine::vocab;
-        // ENG-266 (sol r4-confirm P1-1): a background start is a firm entry only when a
-        // starter outside every marked routine makes it. A start from a marked routine may be
-        // a declared procedure's call (`TaskScheduler.CreateTask` beside an own
-        // `TaskScheduler()`), which starts nothing: no entry, and the answer is unknown.
-        let firm_kinds: Vec<EntryKind>;
-        let kinds = if kinds.contains(&EntryKind::BackgroundStart)
-            && !self.ix.firm_background(self.cx.g, n)
-        {
-            let d = self.ix.display(self.cx.g, n);
-            self.block(
-                BINDING_UNDECIDED,
-                format!("{d}#background-start"),
-                format!(
-                    "{d}: every background start of it is made in a routine that calls a \
-                     platform name whose binding the engine could not decide"
-                ),
-                None,
-            );
-            firm_kinds = kinds
-                .iter()
-                .copied()
-                .filter(|k| *k != EntryKind::BackgroundStart)
-                .collect();
-            &firm_kinds[..]
-        } else {
-            kinds
-        };
-        if kinds.is_empty() {
-            return;
-        }
-        let pending = s.ext & PENDING != 0;
-        let open = s.tier == Tier::OnlyOpen;
+        let pending = pending_any(s.ext);
+        // ENG-382: reached with a write unknown code may have ended: a candidate entry (also
+        // one reached with a candidate write only, sol rebase review P2).
+        let open = s.tier == Tier::OnlyOpen
+            || (self.q == CallersQuestion::PendingWrites
+                && (s.ext & UNCERTAIN != 0 || s.ext & PENDING == 0));
         // TLS-55: the entry's own kind word (`vocab::entry_word`), for a
         // witness line that names the entry by its context key.
         let word = vocab::entry_word(kinds.iter().copied());
@@ -1990,11 +2158,16 @@ impl ConeVisitor for Visitor<'_, '_> {
             // count the entries it reaches.
             return Some(from.ext);
         }
-        let e = match self.evals.get(&site) {
+        // sol rebase review P2: with only a candidate pending ([`CANDIDATE`]) the sites above
+        // are evaluated for a firm write; past a stop none can be, and the candidate stays
+        // pending there, so the path goes on as a settled candidate (its entries only).
+        let candidate = self.q == CallersQuestion::PendingWrites && from.ext & CANDIDATE != 0;
+        let key = (site, from.ext & UNCERTAIN != 0);
+        let e = match self.evals.get(&key) {
             Some(e) => e.clone(),
             None => {
                 let e = self.eval(from, site);
-                self.evals.insert(site, e.clone());
+                self.evals.insert(key, e.clone());
                 if let Some(why) = e.stop {
                     *self.stopped.entry(why).or_default() += 1;
                 }
@@ -2002,7 +2175,7 @@ impl ConeVisitor for Visitor<'_, '_> {
             }
         };
         if e.stop.is_some() {
-            return None;
+            return candidate.then_some(from.ext | PENDING | UNCERTAIN);
         }
         Some(from.ext | e.bits)
     }
@@ -2031,7 +2204,7 @@ impl Visitor<'_, '_> {
         }
         if g.is_action_run(site) {
             let counts = match self.q {
-                CallersQuestion::PendingWrites => from.ext & PENDING != 0,
+                CallersQuestion::PendingWrites => pending_any(from.ext),
                 CallersQuestion::InterceptErrors => true,
                 CallersQuestion::NonInteractive => false,
             };
@@ -2041,7 +2214,12 @@ impl Visitor<'_, '_> {
                     .or_default()
                     .insert(st.from);
                 self.entry_words
-                    .entry((from.tier == Tier::OnlyOpen, "page action"))
+                    .entry((
+                        from.tier == Tier::OnlyOpen
+                            || (self.q == CallersQuestion::PendingWrites
+                                && (from.ext & UNCERTAIN != 0 || from.ext & PENDING == 0)),
+                        "page action",
+                    ))
                     .or_default()
                     .insert(st.from);
             }
@@ -2059,7 +2237,7 @@ impl Visitor<'_, '_> {
         word: &'static str,
         display: String,
     ) {
-        let key = (s.node, u32::MAX, kind);
+        let key = (s.node, u32::MAX, kind, false);
         if !self.witness_keys.insert(key) {
             return;
         }
@@ -2074,19 +2252,12 @@ impl Visitor<'_, '_> {
         }
         let g = self.cx.g;
         // A background-start entry is the started codeunit's object node: its
-        // place is the first start site into it (the call, in the starter) that
-        // `Index::firm_background` admits, a start from an unmarked routine
-        // (ENG-266, sol r5-confirm P3: never the rejected, marked start).
+        // place is the first start site into it (the call, in the starter).
         let start = (kind == "background-start")
             .then(|| {
                 g.sites_into(s.node).iter().find_map(|&x| {
                     let st = g.sites()[x as usize];
-                    let firm = !self
-                        .ix
-                        .rows_of(g, st.from)
-                        .iter()
-                        .any(|r| r.binding_undecided());
-                    (st.boundary == Boundary::Background && firm)
+                    (st.boundary == Boundary::Background)
                         .then(|| st.anchor.map(|a| anchor_place(g, st.from, &a)))
                         .flatten()
                 })
@@ -2135,6 +2306,8 @@ impl Visitor<'_, '_> {
             tier: s.tier,
             path: self.path_of(s),
             caller_dependent: false,
+            after_unknown_code: false,
+            guards: Vec::new(),
         };
         if s.tier == Tier::OnlyOpen {
             self.open_witnesses.push(w);
@@ -2148,7 +2321,7 @@ impl Visitor<'_, '_> {
 /// `#if` arms).
 pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> CallersAnswer {
     let g = cx.g;
-    let ix = Index::new(cx.model, g);
+    let ix = Index::new(cx.model, g, cx.names);
     let unresolved_bg = unresolved_background_starts(cx.model);
     let config = config_entries(g, cx.model);
     let opts = WalkOptions {
@@ -2167,7 +2340,9 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
         witnesses: Vec::new(),
         open_witnesses: Vec::new(),
         witness_keys: HashSet::new(),
+        uncertain_witness_count: 0,
         next_words: None,
+        next_write: None,
         witness_count: 0,
         open_witness_count: 0,
         blockers: BTreeMap::new(),
@@ -2225,20 +2400,6 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
             );
         }
     }
-    // ENG-266: the queried routine itself marked: the first step reads its facts.
-    let mut root_marked = false;
-    for &n in roots {
-        if ix.rows_of(g, n).iter().any(|r| r.binding_undecided()) {
-            root_marked = true;
-            let d = ix.display(g, n);
-            v.block(
-                BINDING_UNDECIDED,
-                d.clone(),
-                format!("{d}: a platform call whose binding the engine could not decide"),
-                None,
-            );
-        }
-    }
     let mut scratch = WalkScratch::default();
     let stats = walk_multi(g, roots, &opts, &mut scratch, &mut v);
     let witness_count = v.witness_count;
@@ -2247,13 +2408,7 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
     // A witness only through an open site (a hub's stand-in for "any page
     // run", "any call of this name") makes no `yes`: the hub over-approximates.
     // It is listed, and the `only-open` blocker it came with keeps a `no` out.
-    // ENG-266 (sol r3 P3): a marked queried routine admits no witness (design §3.1, as
-    // `prove`'s `witness_admitted`): its blocker stands, the answer is unknown.
-    let firm = if root_marked {
-        0
-    } else {
-        witness_count - v.open_witness_count
-    };
+    let firm = witness_count - v.open_witness_count;
     let answer = if firm > 0 {
         ProveAnswer::Yes
     } else if v.blocked_counts.is_empty() && witness_count == 0 {
@@ -2288,6 +2443,7 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
         witnesses,
         witness_count,
         open_witness_count: v.open_witness_count,
+        uncertain_witness_count: v.uncertain_witness_count,
         blocked_by,
         blocked_counts: v.blocked_counts,
         entries: v.entries.into_iter().map(|(k, s)| (k, s.len())).collect(),
@@ -2337,6 +2493,23 @@ pub fn result_value(a: &CallersAnswer) -> serde_json::Value {
                 // §8.3: the §8.1 word in a new field beside the legacy one.
                 "pathTier": crate::engine::vocab::tier(w.tier),
                 "callerDependent": w.caller_dependent.then_some(true),
+                // ENG-382: unknown code may have ended the write's transaction.
+                "afterUnknownCode": w.after_unknown_code.then_some(true),
+                // ENG-382 (design §6): the conditions around the witness, not evaluated.
+                "guards": (!w.guards.is_empty()).then(|| {
+                    w.guards
+                        .iter()
+                        .map(|(file, g)| {
+                            json!({
+                                "kind": g.kind,
+                                "condition": g.text,
+                                "file": file,
+                                "line": g.line + 1,
+                                "evaluated": false,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                }),
                 "path": path,
             })
         })
@@ -2351,6 +2524,17 @@ pub fn result_value(a: &CallersAnswer) -> serde_json::Value {
         assumptions.push("assume-no-dependents");
     }
     let candidates = a.open_witness_count;
+    let mut by_tier = serde_json::Map::new();
+    let hub = candidates - a.uncertain_witness_count;
+    if hub > 0 {
+        by_tier.insert("via-hub".into(), hub.into());
+    }
+    if a.uncertain_witness_count > 0 {
+        by_tier.insert(
+            "after-unknown-code".into(),
+            a.uncertain_witness_count.into(),
+        );
+    }
     json!({
         "answer": a.answer.as_str(),
         "evidence": evidence,
@@ -2361,7 +2545,7 @@ pub fn result_value(a: &CallersAnswer) -> serde_json::Value {
         "establishedWitnesses": a.witness_count - candidates,
         "candidateWitnesses": {
             "count": candidates,
-            "byTier": if candidates > 0 { json!({"via-hub": candidates}) } else { json!({}) },
+            "byTier": by_tier,
         },
         "blockedBy": blocked,
         "blockedByCounts": a.blocked_counts,
@@ -2829,6 +3013,11 @@ fn plain_reading(a: &CallersAnswer) -> String {
         CallersQuestion::NonInteractive => {
             "every non-interactive route found passes a hub, which may lead anywhere"
         }
+        // ENG-382: or after unknown code, which may have ended the transaction.
+        CallersQuestion::PendingWrites if a.uncertain_witness_count > 0 => {
+            "every pending write found reaches it over a hub or after unknown code, which may \
+             have ended the transaction"
+        }
         CallersQuestion::PendingWrites => {
             "every pending write found reaches it over a hub, which may lead anywhere"
         }
@@ -2899,7 +3088,10 @@ pub fn section(cx: &CallersCx<'_>, root: &str, hcx: &HumanCx<'_>) -> Option<Call
     ] {
         let a = answer(q, &nodes, cx);
         short.push(short_answer(&a));
-        let first = a.witnesses.iter().find(|w| w.tier != Tier::OnlyOpen);
+        let first = a
+            .witnesses
+            .iter()
+            .find(|w| w.tier != Tier::OnlyOpen && !w.after_unknown_code);
         if a.answer == ProveAnswer::Yes
             && let Some(w) = first
         {
@@ -3013,7 +3205,13 @@ fn found_among_line(a: &CallersAnswer) -> String {
         "analyzed direct caller",
         "analyzed direct callers",
     );
-    let found = if a.open_witness_count > 0 {
+    let found = if a.uncertain_witness_count > 0 {
+        // ENG-382: candidates after unknown code (it may have ended the transaction).
+        format!(
+            "none established among {among} ({} over a hub or after unknown code)",
+            plural(a.open_witness_count, "candidate", "candidates")
+        )
+    } else if a.open_witness_count > 0 {
         format!(
             "none established among {among} ({} over a hub)",
             plural(a.open_witness_count, "candidate", "candidates")
@@ -3060,13 +3258,17 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
         // §3.1 (F10): only candidates over a hub were found; the answer
         // names the hub kinds on their paths, never presents them as
         // evidence.
-        ProveAnswer::Unknown if candidates > 0 => {
+        ProveAnswer::Unknown if candidates > a.uncertain_witness_count => {
             let hubs = candidate_hubs(a, 3);
             // ENG-251: the blocker (the hub) leads.
             format!(
                 "  answer:   unknown — blocked by: {} a hub{}; no {} without a hub was established in \
                  the analyzed graph",
-                plural(candidates, "candidate passes", "candidates pass"),
+                plural(
+                    candidates - a.uncertain_witness_count,
+                    "candidate passes",
+                    "candidates pass"
+                ),
                 if hubs.is_empty() {
                     String::new()
                 } else {
@@ -3124,6 +3326,24 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
             }
         }
     };
+    // ENG-382: a candidate after unknown code says so, and every witness's guards print as
+    // conditions not evaluated (design §6).
+    let witness_lines = |w: &Witness, lines: &mut Vec<String>| {
+        let mut l = witness_line(w);
+        if w.after_unknown_code {
+            l.push_str(" — unknown code may have ended the transaction");
+        }
+        lines.push(l);
+        lines.push(format!("      path: {}", path_text(&w.path)));
+        if !w.guards.is_empty() {
+            let conds: Vec<String> = w
+                .guards
+                .iter()
+                .map(|(f, g)| format!("{} {}: not evaluated ({f}:{})", g.kind, g.text, g.line + 1))
+                .collect();
+            lines.push(format!("      condition: {}", conds.join("; ")));
+        }
+    };
     // §3.1: established witnesses first (or `none`), then the candidates,
     // each labelled; every witness line starts with its tier.
     let witnesses_start = lines.len();
@@ -3131,12 +3351,12 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
         let firm: Vec<&Witness> = a
             .witnesses
             .iter()
-            .filter(|w| w.tier != Tier::OnlyOpen)
+            .filter(|w| w.tier != Tier::OnlyOpen && !w.after_unknown_code)
             .collect();
         let open: Vec<&Witness> = a
             .witnesses
             .iter()
-            .filter(|w| w.tier == Tier::OnlyOpen)
+            .filter(|w| w.tier == Tier::OnlyOpen || w.after_unknown_code)
             .collect();
         if established == 0 {
             lines.push("  established witnesses: none".into());
@@ -3153,8 +3373,7 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
             ));
             let shown = firm.len().min(shown_max);
             for w in &firm[..shown] {
-                lines.push(witness_line(w));
-                lines.push(format!("      path: {}", path_text(&w.path)));
+                witness_lines(w, &mut lines);
             }
             if established > shown {
                 lines.push(format!(
@@ -3166,8 +3385,18 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
         }
         if candidates > 0 {
             let by = entry_words_line(a, true);
+            let label = match a.uncertain_witness_count {
+                0 => "candidates over a hub".to_string(),
+                u if u == candidates => {
+                    "candidates after unknown code (it may have ended the transaction)".to_string()
+                }
+                u => format!(
+                    "candidates ({} over a hub, {u} after unknown code)",
+                    candidates - u
+                ),
+            };
             lines.push(format!(
-                "  candidates over a hub: {candidates}{}",
+                "  {label}: {candidates}{}",
                 if by.is_empty() || q != CallersQuestion::NonInteractive {
                     String::new()
                 } else {
@@ -3178,8 +3407,7 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
             // are on the line above); `detail` lists every kept one.
             let shown = open.len().min(if detail { usize::MAX } else { 1 });
             for w in &open[..shown] {
-                lines.push(witness_line(w));
-                lines.push(format!("      path: {}", path_text(&w.path)));
+                witness_lines(w, &mut lines);
             }
             if candidates > shown {
                 // Round-3 c02: say what `detail` adds, the kept candidates

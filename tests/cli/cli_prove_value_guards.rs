@@ -808,6 +808,8 @@ codeunit 50283 "EH Text"
         RuleWithCallee(false);
     end;
 
+    // ENG-382: the `Error` sits in a helper with no `with`: inside `with R do` a bare `Error`
+    // may be R's own procedure (undecided, unknown code, no ERROR_THROW); the rule stays opaque.
     local procedure RuleWithCallee(Flag: Boolean)
     var
         R: Record "EH Flag Rec";
@@ -815,7 +817,12 @@ codeunit 50283 "EH Text"
         R.FindFirst();
         with R do
             if Flag then
-                Error('RuleWithCallee: the record is flagged.');
+                FailFlagged();
+    end;
+
+    local procedure FailFlagged()
+    begin
+        Error('RuleWithCallee: the record is flagged.');
     end;
 
     // sol round 10 on ENG-30: `Tmp` is found temporary by its NAME, which an opaque routine

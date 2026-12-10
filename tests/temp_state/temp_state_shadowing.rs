@@ -151,7 +151,6 @@ fn make_routine_for_pass2b(variables: Vec<ModelVariable>) -> ModelRoutine {
         enclosing_member_range: None,
         entry_temp_guard_receiver: None,
         table_event_exits: Default::default(),
-        binding_undecided: false,
         recordref_bindings: Vec::new(),
         field_ref_operations: Vec::new(),
         rules: None,

@@ -476,6 +476,22 @@ impl<'a> Builder<'a> {
                     .and_then(|f| f.rare().start_method.as_deref()),
                 _ => None,
             };
+            // ENG-382 (design §3.1): an undecided site's facts hold no platform reading, so
+            // no run, start or dataset edge below comes from it.
+            if cfg!(debug_assertions)
+                && ce.obligation_kind() == ObligationKind::CallSite
+                && e.routes.iter().any(|r| {
+                    r.evidence
+                        == crate::program::resolve::edge::Evidence::Unknown(
+                            crate::program::resolve::edge::UnknownReason::BindingUndecided,
+                        )
+                })
+                && let Some(f) = inp.edges.site_facts.get(&ce.obligation_id())
+            {
+                let mut dropped = f.clone();
+                dropped.drop_platform_reading();
+                debug_assert_eq!(*f, dropped, "an undecided site keeps a platform fact");
+            }
             let mut unknown = false;
             // ENG-178: a record operation's call a table procedure of its name may take while the
             // platform operation may run instead keeps the operation's trigger edge; its call to

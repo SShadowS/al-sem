@@ -41,7 +41,7 @@
 //! the atoms under the parameter tables and globals one search state knows.
 
 use crate::engine::l5::snapshot::SnapshotGraphEdge;
-use crate::program::body::features::{PCFNNode, PCallSite, PCallee, TableCase};
+use crate::program::body::features::{PCFNNode, PCallSite, PCallee, PlatformBinding, TableCase};
 use crate::program::model::recref_alias::{BindSite, RecRefBind, bind_sites};
 use crate::program::model::workspace::ModelParameter;
 use crate::program::model::workspace::{Model, ModelRoutine};
@@ -2118,9 +2118,11 @@ fn writes_arguments(cs: &PCallSite) -> bool {
                     "record" | "read" | "readfrom" | "selecttoken" | "value" | "remove"
                 )
         }
-        // ENG-266: an own `Evaluate` / `CopyArray` procedure is an ordinary call.
+        // ENG-266: an own `Evaluate` / `CopyArray` procedure is an ordinary call. (An
+        // undecided site never gets here: it is an open site, which every caller reads first.)
         PCallee::Bare { name } => {
-            !cs.platform_declared() && matches!(lc(name).as_str(), "evaluate" | "copyarray")
+            cs.platform() != PlatformBinding::Declared
+                && matches!(lc(name).as_str(), "evaluate" | "copyarray")
         }
         _ => true,
     }
@@ -2141,9 +2143,13 @@ fn writes_arguments(cs: &PCallSite) -> bool {
 /// keep their own reading.)
 fn is_platform_run_site(cs: &PCallSite) -> bool {
     use al_syntax::ir::ObjectKind;
+    // ENG-382 (design §3.2): an undecided one may be a user procedure: it stays open.
     let PCallee::Member { receiver, method } = &cs.callee else {
         return false;
     };
+    if !cs.platform_firm() {
+        return false;
+    }
     let method = method.fold_identifier();
     let kind =
         crate::program::resolve::dataset::keyword_run_kind(&receiver.fold_identifier(), &method);
@@ -2160,6 +2166,8 @@ fn is_platform_run_site(cs: &PCallSite) -> bool {
 /// a method of a platform value (a record, a RecordRef, a FieldRef…) or an
 /// object's static run/save (`Report.SaveAs(…, RecRef)`), or `Format`.
 fn keeps_unresolved(r: &ModelRoutine, cs: &PCallSite) -> bool {
+    // An undecided site never gets here: its edge is unresolved, so it is an open site
+    // (ENG-382, design §3.2), which every caller reads first.
     match &cs.callee {
         PCallee::Member { receiver, method } => {
             let x = lc(receiver);
@@ -2214,7 +2222,7 @@ fn keeps_unresolved(r: &ModelRoutine, cs: &PCallSite) -> bool {
         // Text formatting and dialogs read their values (ENG-266: not an own
         // procedure of the name).
         PCallee::Bare { name } => {
-            !cs.platform_declared()
+            cs.platform() != PlatformBinding::Declared
                 && matches!(
                     lc(name).as_str(),
                     "format" | "strsubstno" | "error" | "message" | "confirm"
@@ -2710,9 +2718,10 @@ fn facts_of(
                 continue;
             }
         }
-        // ENG-266: an own `Clear` / `ClearAll` procedure resets nothing.
+        // ENG-266: an own `Clear` / `ClearAll` procedure resets nothing. ENG-382: nor an
+        // undecided one (a reset is a kill: it needs the firm reading).
         if let PCallee::Bare { name } = &cs.callee
-            && !cs.platform_declared()
+            && cs.platform_firm()
         {
             match lc(name).as_str() {
                 "clear" => {
@@ -2855,4 +2864,57 @@ fn keeps_by_value(_callee: &ModelRoutine, f: &Facts, p: &ModelParameter) -> bool
     !p.is_var
         && p.type_text.trim().eq_fold_identifier("variant")
         && !f.alias_shared.contains(&lc(&p.name))
+}
+
+#[cfg(test)]
+mod eng382_tests {
+    use super::*;
+    use crate::engine::l5::test_support::{call_site, routine};
+
+    fn site(callee: PCallee, p: PlatformBinding) -> PCallSite {
+        let mut cs = call_site("r/cs0", "x", Vec::new());
+        cs.callee = callee;
+        cs.platform = p;
+        cs
+    }
+
+    /// ENG-382 (design §3.2): an undecided `Report.SaveAs(…)` may be a user procedure: it
+    /// stays open (not re-read as a builtin). An undecided site never reaches
+    /// `keeps_unresolved` or `writes_arguments` (it is open); their platform and declared
+    /// readings are pinned here.
+    #[test]
+    fn an_undecided_save_stays_open() {
+        let r = routine("r", "procedure");
+        let format = |p| {
+            site(
+                PCallee::Bare {
+                    name: "Format".into(),
+                },
+                p,
+            )
+        };
+        let save = |p| {
+            site(
+                PCallee::Member {
+                    receiver: "Report".into(),
+                    method: "SaveAs".into(),
+                },
+                p,
+            )
+        };
+        let evaluate = |p| {
+            site(
+                PCallee::Bare {
+                    name: "Evaluate".into(),
+                },
+                p,
+            )
+        };
+        assert!(keeps_unresolved(&r, &format(PlatformBinding::Platform)));
+        assert!(keeps_unresolved(&r, &save(PlatformBinding::Platform)));
+        assert!(is_platform_run_site(&save(PlatformBinding::Platform)));
+        assert!(!is_platform_run_site(&save(PlatformBinding::Undecided)));
+        assert!(writes_arguments(&evaluate(PlatformBinding::Platform)));
+        assert!(!writes_arguments(&evaluate(PlatformBinding::Declared)));
+    }
 }

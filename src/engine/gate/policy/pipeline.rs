@@ -423,7 +423,15 @@ impl PolicyJob<'_> {
                 } else {
                     model
                 };
-                let out = run_policy_engine(&model, policy);
+                let mut out = run_policy_engine(&model, policy);
+                // ENG-266: a violation in a routine with an undecided call site says so
+                // (confidence); the site is read from the uncertainty edges of both halves
+                // (ENG-382), over every routine: a violation's path may cross dependency code.
+                crate::engine::l5::registry::note_binding_undecided(
+                    &ws.routines,
+                    crate::engine::l5::registry::uncertainty_of(det),
+                    &mut out.findings,
+                );
                 PolicyRunResult {
                     policy_source: source,
                     policy_version: policy.version,

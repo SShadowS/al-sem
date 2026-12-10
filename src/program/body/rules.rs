@@ -651,7 +651,8 @@ impl Walker<'_, '_> {
     }
 
     /// `Confirm(...)` / `Dialog.Confirm(...)`, unless a declaration takes it
-    /// (ENG-266: the resolver's verdict, never the spelling alone).
+    /// (ENG-266: the resolver's verdict, never the spelling alone). ENG-382: nor
+    /// when it is undecided (a user procedure may take it): only the platform's.
     fn is_confirm_call(&self, e: ExprId) -> bool {
         use crate::program::resolve::full::PlatformVerdict;
         let ExprKind::Call { function, .. } = &self.ir().expr(e).kind else {
@@ -661,14 +662,14 @@ impl Walker<'_, '_> {
         match &self.ir().expr(*function).kind {
             ExprKind::Identifier(n) | ExprKind::QuotedIdentifier(n) => {
                 unquote(n).eq_fold_identifier("Confirm")
-                    && b.bare_verdict(e) != PlatformVerdict::Declared
+                    && b.bare_verdict(e) == PlatformVerdict::Platform
             }
             ExprKind::Member { object, member, .. } => {
                 unquote(member).eq_fold_identifier("Confirm")
                     && self
                         .name_of(*object)
                         .is_some_and(|o| o.eq_fold_identifier("Dialog"))
-                    && b.member_verdict(e) != PlatformVerdict::Declared
+                    && b.member_verdict(e) == PlatformVerdict::Platform
             }
             _ => false,
         }
@@ -1611,5 +1612,71 @@ impl Walker<'_, '_> {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod eng382_tests {
+    use super::*;
+    use crate::program::resolve::full::{FileBindings, PlatformVerdict};
+
+    /// ENG-382 (design §3.2): `if not Confirm('q') then exit;` is a `ConfirmExit` rule only
+    /// when the resolver binds `Confirm` to the platform. Undecided (it may be a user
+    /// procedure): no confirm rule; the `exit` stays a plain exit.
+    #[test]
+    fn an_undecided_confirm_makes_no_confirm_rule() {
+        const SRC: &str = "codeunit 50100 C\n{\n    procedure P()\n    begin\n        if not Confirm('q') then\n            exit;\n    end;\n}\n";
+        let f = al_syntax::parse(SRC);
+        let confirm =
+            f.ir.iter_stmts()
+                .find_map(|s| match s.kind {
+                    StmtKind::If { cond, .. } => match f.ir.expr(cond).kind {
+                        ExprKind::Unary { operand, .. } => Some(operand),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .expect("precondition: the Confirm call");
+        let o = &f.objects[0];
+        let r = &o.routines[0];
+        let anchor = |_: &Origin| PAnchor {
+            source_unit_id: "u".into(),
+            start_line: 0,
+            start_column: 0,
+            end_line: 0,
+            end_column: 0,
+            syntax_kind: "t".into(),
+        };
+        let kinds = |v: PlatformVerdict| -> Vec<RuleKind> {
+            let mut b = FileBindings {
+                resolved: true,
+                ..Default::default()
+            };
+            b.bare.insert(confirm, v);
+            let readings = std::collections::HashMap::new();
+            build_rule_drafts(&RuleInputs {
+                file: &f,
+                object: o,
+                routine: r,
+                routine_id: "id",
+                source: SRC,
+                error_readings: &readings,
+                bindings: &b,
+                record_variables: &[],
+                implicit_rec: None,
+                anchor: &anchor,
+                rule_base: 0,
+            })
+            .into_iter()
+            .map(|d| d.kind)
+            .collect()
+        };
+        assert_eq!(
+            kinds(PlatformVerdict::Platform),
+            [RuleKind::ConfirmExit],
+            "precondition: the platform's Confirm"
+        );
+        assert_eq!(kinds(PlatformVerdict::Undecided), Vec::<RuleKind>::new());
+        assert_eq!(kinds(PlatformVerdict::Declared), Vec::<RuleKind>::new());
     }
 }

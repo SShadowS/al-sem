@@ -57,7 +57,6 @@
 //!   - `PCFNNode.rare`
 //!   - `PCFNNode.source_range`
 //!   - `PCFNNode.flow`
-//!   - `PFeatures.binding_undecided`
 
 use super::operation_order::{OperationOrder, ScopeFrame};
 use al_syntax::IdentifierFoldExt;
@@ -502,8 +501,10 @@ pub enum PlatformBinding {
     Platform,
     /// A declaration takes the call: an ordinary call, no platform fact.
     Declared,
-    /// The resolver could not search a scope that could declare the name. Readers keep the
-    /// platform reading; the routine is marked `binding_undecided`.
+    /// The resolver could not search a scope that could declare the name: the platform
+    /// call or an unknown user procedure. ENG-382: an ordinary call to unknown code; readers
+    /// drop the platform reading ([`PCallSite::platform_firm`]); its edge is a to-less
+    /// `Unknown(BindingUndecided)` call.
     Undecided,
 }
 
@@ -517,6 +518,13 @@ impl PlatformBinding {
             PlatformVerdict::Declared => Self::Declared,
             PlatformVerdict::Undecided => Self::Undecided,
         }
+    }
+
+    /// ENG-382: the platform reading is firm (`Platform | NotAsked`); see
+    /// [`PCallSite::platform_firm`].
+    #[must_use]
+    pub fn firm(self) -> bool {
+        matches!(self, Self::Platform | Self::NotAsked)
     }
 }
 
@@ -620,12 +628,14 @@ impl PCallSite {
         self.platform
     }
 
-    /// ENG-266: a declaration takes this call, whatever platform call its spelling names:
-    /// every reader that matches a platform spelling skips it (no fact, no stop, no rule).
-    /// `Platform`, `Undecided` and `NotAsked` keep the platform reading.
+    /// ENG-382 (design §3.2): the platform reading of this call's spelling is firm: the
+    /// resolver says the platform runs (`Platform`), or nothing asked (`NotAsked`). A reader
+    /// that matches a platform spelling reads it only then. `Declared` (a declaration takes
+    /// the call) and `Undecided` (the platform call or an unknown user procedure) drop it, so
+    /// a reader that does not ask drops an undecided reading: no fact, kill, cut or witness.
     #[must_use]
-    pub fn platform_declared(&self) -> bool {
-        self.platform == PlatformBinding::Declared
+    pub fn platform_firm(&self) -> bool {
+        self.platform.firm()
     }
 }
 
@@ -1497,16 +1507,6 @@ pub struct PFeatures {
     /// (`...(scopeFrames.length > 0 ? { scopeFrames } : {})`).
     #[serde(rename = "scopeFrames", default, skip_serializing_if = "Vec::is_empty")]
     pub scope_frames: Vec<ScopeFrame>,
-    /// ENG-266: the routine holds a call whose platform spelling the resolver could not
-    /// bind (`PlatformBinding::Undecided`: inside a `with`, an extension whose base is not
-    /// resolved, a source table not found). Its shapes and facts stay the platform's, and
-    /// every answer that takes a witness from it, passes through it or needs something to
-    /// be absent in it reads "unknown" (`binding-undecided`). Set only by a walk with
-    /// resolved bindings (`FileBindings::resolved`).
-    ///
-    /// INTERNAL-ONLY (`serde(skip)`), so the L2 goldens do not move; part of `PartialEq`.
-    #[serde(skip)]
-    pub binding_undecided: bool,
 }
 
 /// A projected routine envelope (for the golden files; metadata prerequisite).
@@ -1783,7 +1783,7 @@ mod tests {
                 pending = false;
             }
         }
-        assert_eq!(actual.len(), 31, "scanner found {actual:?}");
+        assert_eq!(actual.len(), 30, "scanner found {actual:?}");
         assert_eq!(documented, actual);
     }
 

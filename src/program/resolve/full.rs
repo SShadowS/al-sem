@@ -449,8 +449,9 @@ pub enum PlatformVerdict {
     Declared,
     /// Anything else: no route, several, an `Unresolved` one, a `Catalog` route after a
     /// scope that could not be searched (a `with`, an unresolved base, a table not
-    /// found), or a receiver name whose scope could not be searched. Readers keep the
-    /// platform reading, and the routine is marked `binding-undecided`.
+    /// found), or a receiver name whose scope could not be searched. ENG-382: the site's
+    /// edge is one `Unresolved(BindingUndecided)` route (unknown code); the platform reading
+    /// is only a candidate ([`RareSiteFacts::candidates`]).
     Undecided,
 }
 
@@ -565,6 +566,24 @@ impl SiteFacts {
         self.rare.is_some()
     }
 
+    /// ENG-382 (design §3.1): unset every fact the platform reading of a site gives, for a
+    /// site whose binding is undecided: the start and run facts, the dataset metadata, the
+    /// validate fields and the request page. The one place that unsets them; the sited
+    /// graph's projection asserts an undecided site's facts are in this form.
+    pub fn drop_platform_reading(&mut self) {
+        self.starts_object = crate::program::resolve::dataset::ObjectStart::No;
+        self.request_page_may_cancel = false;
+        if let Some(r) = self.rare.as_deref_mut() {
+            r.run_target = None;
+            r.run_trigger_excluded.clear();
+            r.dataset_run = None;
+            r.validate_field = None;
+            r.field_ref_validate = None;
+            r.start_method = None;
+        }
+        self.compact();
+    }
+
     /// Drop the box when every rare fact is empty (after a writer cleared them).
     pub fn compact(&mut self) {
         if self
@@ -648,6 +667,7 @@ impl std::fmt::Debug for SiteFacts {
             record_table_unresolved,
             table_procedure,
             platform_cannot,
+            candidates,
         } = self.rare();
         f.debug_struct("SiteFacts")
             .field("interface", interface)
@@ -676,6 +696,7 @@ impl std::fmt::Debug for SiteFacts {
             .field("record_table_unresolved", record_table_unresolved)
             .field("table_procedure", table_procedure)
             .field("platform_cannot", platform_cannot)
+            .field("candidates", candidates)
             .finish()
     }
 }
@@ -785,6 +806,49 @@ pub struct RareSiteFacts {
     /// ([`crate::program::resolve::platform_record_fit::Fit::Cannot`]), so only
     /// [`Self::table_procedure`] runs: no trigger, no table event, no database operation.
     pub platform_cannot: bool,
+    /// ENG-382 (design §3.1): what an undecided site may bind to, for listings only: the
+    /// platform reading's targets and each known user route. Never an edge, a route or a
+    /// fact; empty for any other site.
+    pub candidates: Vec<PlatformCandidate>,
+}
+
+/// ENG-382: one target an undecided site may bind to ([`RareSiteFacts::candidates`]).
+/// Candidates are taken from the routes the site resolved to before it was made undecided,
+/// plus a run's object with no entry trigger and a start's literal codeunits. So a site whose
+/// only route was unresolved (a bare name whose table procedure collides with the builtin,
+/// a run or start whose object is a run-time value) has no candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformCandidate {
+    pub target: CandidateTarget,
+    pub label: CandidateLabel,
+}
+
+/// What a [`PlatformCandidate`] names: a route's target (a catalog builtin, a run's trigger,
+/// a started codeunit's `OnRun`, a user routine), or the object a run starts when it
+/// declares no entry trigger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CandidateTarget {
+    Route(RouteTarget),
+    Object(ObjectNodeId),
+}
+
+/// Which reading of an undecided site a [`PlatformCandidate`] belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateLabel {
+    /// The platform call the spelling names.
+    PlatformBinding,
+    /// A user routine the resolver found for the name.
+    UserRoute,
+}
+
+impl CandidateLabel {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CandidateLabel::PlatformBinding => "platform-binding",
+            CandidateLabel::UserRoute => "user-route",
+        }
+    }
 }
 
 /// The per-site facts keyed by obligation, hashed with FxHash (TLS-66: one of
@@ -3043,6 +3107,7 @@ pub(crate) fn resolve_file_obligations(
                 let with_inherited = site.parenless
                     && matches!(site.shape, CalleeShape::Bare { .. })
                     && inside_inherited_with;
+                let mut parenless_undecided = false;
                 if site.parenless
                     && !parenless_record_op
                     && !with_inherited
@@ -3059,12 +3124,17 @@ pub(crate) fn resolve_file_obligations(
                     // guard reads its binding (`PConditionReference::platform`): a declared
                     // value of the name (a source-table field, a `with` record's field) takes
                     // it; else the platform's, when every scope before the catalog was
-                    // searched and no routine takes the read.
-                    if let CalleeShape::Bare { name } = &site.shape
-                        && name.eq_fold_identifier("guiallowed")
-                    {
+                    // searched and no routine takes the read. ENG-382 review E: every listed
+                    // name is read so (`with L do S := GetLastErrorText;`), so an undecided
+                    // one is kept below.
+                    let listed = match &site.shape {
+                        CalleeShape::Bare { name } => Some(name.fold_identifier())
+                            .filter(|n| BARE_VERDICT_NAMES.contains(&n.as_str())),
+                        _ => None,
+                    };
+                    if let Some(name_lc) = listed {
                         let verdict = match member_site_verdict(
-                            "guiallowed",
+                            &name_lc,
                             routine,
                             obj,
                             obj_node_opt,
@@ -3087,9 +3157,19 @@ pub(crate) fn resolve_file_obligations(
                             PlatformVerdict::Platform => PlatformVerdict::Undecided,
                             v => v,
                         };
-                        bare_verdicts.push((site.expr, verdict));
+                        // ENG-382 (design §3.1): an undecided read may be a user procedure's
+                        // call, so it is kept as a call (its edge and its parens-less entry).
+                        if verdict == PlatformVerdict::Undecided {
+                            parenless_undecided = true;
+                        }
+                        // Only the GuiAllowed guard reads a dropped read's verdict.
+                        if parenless_undecided || name_lc == "guiallowed" {
+                            bare_verdicts.push((site.expr, verdict));
+                        }
                     }
-                    continue;
+                    if !parenless_undecided {
+                        continue;
+                    }
                 }
                 // The `with` case above: whatever the bare name resolves to on
                 // its own, its receiver is not known here, so the site is one
@@ -3118,8 +3198,10 @@ pub(crate) fn resolve_file_obligations(
                     CalleeShape::Commit => true,
                     _ => false,
                 };
-                let mut bare_verdict: Option<PlatformVerdict> = None;
-                if bare_listed {
+                // The parens-less `GuiAllowed` above recorded its own verdict.
+                let mut bare_verdict: Option<PlatformVerdict> =
+                    parenless_undecided.then_some(PlatformVerdict::Undecided);
+                if bare_listed && !parenless_undecided {
                     // A target routine exists in every build of the call when some
                     // copy of it carries no build condition the call's own context
                     // does not already hold.
@@ -3139,6 +3221,36 @@ pub(crate) fn resolve_file_obligations(
                 if let Some(verdict) = member_verdict {
                     member_verdicts.push((site.expr, verdict));
                 }
+                // ENG-382 (design §3.1): an undecided site is the platform call or an unknown
+                // user procedure, so its edge is one unresolved call, the platform reading
+                // only a candidate: no `Builtin` or run route, no start, no platform facts.
+                let undecided = bare_verdict == Some(PlatformVerdict::Undecided)
+                    || member_verdict == Some(PlatformVerdict::Undecided);
+                let (kind, shape, completeness, routes, finding) = if undecided {
+                    undecided_site(
+                        site_shape,
+                        &site.callee_text,
+                        site.arity,
+                        &routes,
+                        &mut facts,
+                        &pf.file,
+                        &site.args,
+                        caller_app,
+                        graph,
+                        index,
+                        surface,
+                    );
+                    table_events.clear();
+                    (
+                        EdgeKind::Call,
+                        DispatchShape::Exact,
+                        completeness_for_shape(DispatchShape::Exact),
+                        vec![unknown_route(UnknownReason::BindingUndecided)],
+                        None,
+                    )
+                } else {
+                    (kind, shape, completeness, routes, finding)
+                };
                 if facts.rare().open.is_empty() {
                     let rule = |method_lc: &str| {
                         crate::program::resolve::applicability::TriggerSiteRule::of(
@@ -3219,8 +3331,9 @@ pub(crate) fn resolve_file_obligations(
                 // decide the member spelling, so a declared `Database` that
                 // shadows the platform's (a variable, a field) is no commit.
                 // ENG-266: a bare `Commit` a declared procedure takes is no commit.
+                // ENG-382: nor is an undecided one; only the platform's is.
                 let commit = (matches!(site.shape, CalleeShape::Commit)
-                    && bare_verdict != Some(PlatformVerdict::Declared))
+                    && bare_verdict == Some(PlatformVerdict::Platform))
                     || routes.iter().any(|r| {
                         matches!(&r.target, RouteTarget::Builtin(b)
                             if crate::program::resolve::member_catalog::is_commit_builtin(b))
@@ -3349,6 +3462,92 @@ fn member_site_verdict(
         Some((surface, with_state)),
         crate::program::resolve::receiver::ImplicitWith::of(graph, obj_node.id.app, obj),
     ))
+}
+
+/// ENG-382 (design §3.1): the site facts of an undecided site, whose edge is one
+/// `Unresolved(BindingUndecided)` route. `routes` are the ones the site resolved to before.
+/// The platform reading leaves the facts ([`SiteFacts::drop_platform_reading`]) and becomes
+/// candidates, with each known user route. Open bounds: the procedure NAME (a user procedure
+/// of that name may run) and, when the platform reading runs or starts an object, a run of
+/// that object KIND, so impact and test selection still reach the object through the run hub
+/// (never a site to the object itself, which some readers would take as firm).
+#[allow(clippy::too_many_arguments)]
+fn undecided_site(
+    site_shape: &CalleeShape,
+    callee_text: &str,
+    arity: usize,
+    routes: &[Route],
+    facts: &mut SiteFacts,
+    file: &al_syntax::ir::AlFile,
+    args: &[al_syntax::ir::ExprId],
+    caller_app: AppRef,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+) {
+    let method_lc = callee_text
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .trim_matches('"')
+        .fold_identifier();
+    let receiver_lc = match site_shape {
+        CalleeShape::ObjectRun { object_kind, .. } => Some(object_kind.fold_identifier()),
+        CalleeShape::Member { receiver_text, .. } => {
+            Some(receiver_text.trim_matches('"').fold_identifier())
+        }
+        _ => None,
+    };
+    let starter = background::starter_of_callee(receiver_lc.as_deref(), &method_lc);
+    let run_kind = receiver_lc
+        .as_deref()
+        .and_then(|r| crate::program::resolve::dataset::keyword_run_kind(r, &method_lc))
+        .or(starter.map(|_| ObjectKind::Codeunit));
+
+    let platform_run = matches!(site_shape, CalleeShape::ObjectRun { .. });
+    let mut candidates: Vec<PlatformCandidate> = routes
+        .iter()
+        .filter(|r| r.target != RouteTarget::Unresolved)
+        .map(|r| PlatformCandidate {
+            label: if platform_run || matches!(r.target, RouteTarget::Builtin(_)) {
+                CandidateLabel::PlatformBinding
+            } else {
+                CandidateLabel::UserRoute
+            },
+            target: CandidateTarget::Route(r.target.clone()),
+        })
+        .collect();
+    if let Some(o) = facts.rare().run_target.clone() {
+        candidates.push(PlatformCandidate {
+            target: CandidateTarget::Object(o),
+            label: CandidateLabel::PlatformBinding,
+        });
+    }
+    if let Some(s) = starter {
+        let (targets, _) = background::start_targets(s, file, args);
+        let (_, _, started) = background_routes(&targets, caller_app, graph, index, surface);
+        candidates.extend(
+            started
+                .into_iter()
+                .filter(|r| r.target != RouteTarget::Unresolved)
+                .map(|r| PlatformCandidate {
+                    target: CandidateTarget::Route(r.target),
+                    label: CandidateLabel::PlatformBinding,
+                }),
+        );
+    }
+    candidates.dedup();
+
+    facts.drop_platform_reading();
+    let mut open = vec![OpenBound::Name {
+        name_lc: method_lc,
+        arity,
+    }];
+    open.extend(run_kind.map(|kind| OpenBound::Run { kind: Some(kind) }));
+    open.sort();
+    let rare = facts.rare_mut();
+    rare.open = open;
+    rare.candidates = candidates;
 }
 
 /// The routes of a background start's edge (F3): each literal codeunit's run
@@ -6578,6 +6777,513 @@ mod tests {
             vec![],
             "a local named IsOn shadows the procedure"
         );
+    }
+
+    /// ENG-382: a workspace whose listed calls sit inside `with L do`, so each is undecided:
+    /// the platform call or a procedure of `L`'s table. `Amb` calls its own two `Message`
+    /// overloads with a `Variant` (two user routes: undecided too).
+    const ENG382_SRC: &str = r#"table 50800 "J T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+codeunit 50801 X
+{
+    trigger OnRun()
+    begin
+    end;
+}
+codeunit 50804 Other
+{
+    procedure Run(p: Integer)
+    begin
+    end;
+}
+codeunit 50802 Amb
+{
+    procedure Message(p: Integer)
+    begin
+    end;
+
+    procedure Message(p: Text)
+    begin
+    end;
+
+    procedure CallAmb(V: Variant)
+    begin
+        Message(V);
+    end;
+}
+codeunit 50803 C
+{
+    procedure MemberRun()
+    var
+        L: Record "J T";
+    begin
+        with L do Codeunit.Run(Codeunit::X);
+    end;
+
+    procedure BareMessage()
+    var
+        L: Record "J T";
+    begin
+        with L do Message('x');
+    end;
+
+    procedure BareCommit()
+    var
+        L: Record "J T";
+    begin
+        with L do Commit();
+    end;
+
+    procedure Parenless()
+    var
+        L: Record "J T";
+    begin
+        with L do if GuiAllowed then BareMessage();
+    end;
+
+    procedure DynamicRun(Id: Integer)
+    var
+        L: Record "J T";
+    begin
+        with L do Codeunit.Run(Id);
+    end;
+
+    procedure Start()
+    var
+        L: Record "J T";
+    begin
+        with L do TaskScheduler.CreateTask(Codeunit::X, 0);
+    end;
+
+    procedure ReportRun()
+    var
+        L: Record "J T";
+    begin
+        with L do Report.Run(Report::RX);
+    end;
+
+    procedure EmptyRun()
+    var
+        L: Record "J T";
+    begin
+        with L do Codeunit.Run(Codeunit::Y);
+    end;
+}
+codeunit 50806 Y
+{
+}
+report 50805 RX
+{
+    dataset
+    {
+        dataitem(D; "J T") { }
+    }
+}
+"#;
+
+    fn eng382_workspace() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_minimal_workspace(dir.path());
+        std::fs::write(dir.path().join("J.al"), ENG382_SRC).expect("write J.al");
+        dir
+    }
+
+    /// ENG-382 (design §3.1): every undecided input (a keyword run, a bare listed call, a bare
+    /// `Commit`, a parens-less `GuiAllowed`, a run of a run-time id, a background start, an
+    /// ambiguous pair of user overloads) is ONE call edge: shape `Exact`, a single
+    /// `Unresolved(BindingUndecided)` route, no `Builtin` and no run route, counted `unknown`
+    /// in the histogram. Its site facts hold no platform reading; the platform reading and the
+    /// user routes are candidates; its open bounds are the NAME and, for a run or start, the
+    /// run of that object KIND. No commit flag, no background edge; the parens-less read is
+    /// kept as a call.
+    #[test]
+    fn an_undecided_site_is_one_unresolved_call_with_candidates() {
+        let dir = eng382_workspace();
+        let report = resolve_full_program(dir.path()).expect("resolve_full_program");
+        let edge_of = |caller: &str, callee_text: &str| -> &ClassifiedEdge {
+            let fp = callee_fp(callee_text);
+            let found: Vec<&ClassifiedEdge> = report
+                .edges
+                .iter()
+                .filter(|ce| {
+                    ce.obligation == ObligationKind::CallSite
+                        && ce.edge.from.name_lc == caller
+                        && ce.edge.site.callee_fingerprint == fp
+                })
+                .collect();
+            assert_eq!(found.len(), 1, "{caller} -> {callee_text}: one call edge");
+            found[0]
+        };
+        let name = |n: &str, arity: usize| OpenBound::Name {
+            name_lc: n.into(),
+            arity,
+        };
+        let run_cu = OpenBound::Run {
+            kind: Some(ObjectKind::Codeunit),
+        };
+        type Pred = Box<dyn Fn(&CandidateTarget) -> bool>;
+        let is_builtin = |id: &str| -> Pred {
+            let id = id.to_string();
+            Box::new(
+                move |t: &CandidateTarget| matches!(t, CandidateTarget::Route(RouteTarget::Builtin(b)) if b.0 == id),
+            )
+        };
+        let is_routine = |n: &str| -> Pred {
+            let n = n.to_string();
+            Box::new(
+                move |t: &CandidateTarget| matches!(t, CandidateTarget::Route(RouteTarget::Routine(r)) if r.name_lc == n.as_str()),
+            )
+        };
+        type Case<'a> = (
+            &'a str,
+            &'a str,
+            Vec<OpenBound>,
+            Vec<(CandidateLabel, Pred)>,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "memberrun",
+                "Codeunit.Run",
+                vec![name("run", 1), run_cu.clone()],
+                vec![(CandidateLabel::PlatformBinding, is_routine("onrun"))],
+            ),
+            (
+                "baremessage",
+                "Message",
+                vec![name("message", 1)],
+                vec![(CandidateLabel::PlatformBinding, is_builtin("message"))],
+            ),
+            (
+                "barecommit",
+                "Commit",
+                vec![name("commit", 0)],
+                vec![(CandidateLabel::PlatformBinding, is_builtin("commit"))],
+            ),
+            (
+                "parenless",
+                "GuiAllowed",
+                vec![name("guiallowed", 0)],
+                vec![],
+            ),
+            (
+                "dynamicrun",
+                "Codeunit.Run",
+                vec![name("run", 1), run_cu.clone()],
+                vec![],
+            ),
+            (
+                "start",
+                "TaskScheduler.CreateTask",
+                vec![name("createtask", 2), run_cu.clone()],
+                vec![
+                    (
+                        CandidateLabel::PlatformBinding,
+                        is_builtin("TaskScheduler::createtask"),
+                    ),
+                    (CandidateLabel::PlatformBinding, is_routine("onrun")),
+                ],
+            ),
+            (
+                "callamb",
+                "Message",
+                vec![name("message", 1)],
+                vec![(CandidateLabel::UserRoute, is_routine("message"))],
+            ),
+            (
+                "emptyrun",
+                "Codeunit.Run",
+                vec![name("run", 1), run_cu.clone()],
+                vec![],
+            ),
+            (
+                "reportrun",
+                "Report.Run",
+                vec![
+                    name("run", 1),
+                    OpenBound::Run {
+                        kind: Some(ObjectKind::Report),
+                    },
+                ],
+                vec![],
+            ),
+        ];
+        for (caller, callee, open, want) in &cases {
+            let ce = edge_of(caller, callee);
+            let e = &ce.edge;
+            assert_eq!(e.kind, EdgeKind::Call, "{caller}: a call");
+            assert_eq!(e.shape, DispatchShape::Exact, "{caller}: shape");
+            assert_eq!(
+                e.routes,
+                vec![unknown_route(UnknownReason::BindingUndecided)],
+                "{caller}: one unresolved route"
+            );
+            assert_eq!(
+                Histogram::of_edges([e]).unknown,
+                1,
+                "{caller}: counted unknown"
+            );
+            assert_ne!(
+                ce.site.as_ref().map(|s| s.commit),
+                Some(true),
+                "{caller}: no commit"
+            );
+            let facts = report
+                .site_facts
+                .get(&ce.obligation_id())
+                .unwrap_or_else(|| panic!("{caller}: site facts"));
+            // Review L: each platform field against its stated empty value (the decided twin
+            // below shows the inputs fill them).
+            assert_eq!(
+                facts.starts_object,
+                crate::program::resolve::dataset::ObjectStart::No,
+                "{caller}: starts no object"
+            );
+            assert!(!facts.request_page_may_cancel, "{caller}: request page");
+            let rare = facts.rare();
+            assert_eq!(rare.run_target, None, "{caller}: run target");
+            assert!(
+                rare.run_trigger_excluded.is_empty(),
+                "{caller}: run triggers"
+            );
+            assert_eq!(rare.dataset_run, None, "{caller}: dataset run");
+            assert_eq!(rare.validate_field, None, "{caller}: validate");
+            assert_eq!(
+                rare.field_ref_validate, None,
+                "{caller}: field-ref validate"
+            );
+            assert_eq!(rare.start_method, None, "{caller}: start");
+            assert_eq!(&facts.rare().open, open, "{caller}: open bounds");
+            for (label, pred) in want {
+                assert!(
+                    facts
+                        .rare()
+                        .candidates
+                        .iter()
+                        .any(|c| c.label == *label && pred(&c.target)),
+                    "{caller}: a {} candidate in {:?}",
+                    label.as_str(),
+                    facts.rare().candidates
+                );
+            }
+            assert!(
+                !report
+                    .edges
+                    .iter()
+                    .any(|x| x.obligation == ObligationKind::Background
+                        && x.edge.from.name_lc == *caller),
+                "{caller}: no background start"
+            );
+        }
+        // The two user overloads are both candidates.
+        let amb = report
+            .site_facts
+            .get(&edge_of("callamb", "Message").obligation_id())
+            .expect("facts");
+        assert_eq!(
+            amb.rare()
+                .candidates
+                .iter()
+                .filter(|c| c.label == CandidateLabel::UserRoute)
+                .count(),
+            2,
+            "{:?}",
+            amb.rare().candidates
+        );
+        // The parens-less read is kept as a call.
+        let parenless: usize = report
+            .parenless_calls
+            .values()
+            .map(|b| b.parenless.len())
+            .sum();
+        assert_eq!(parenless, 1, "the parens-less GuiAllowed is a call");
+
+        // Review L, the precondition: decided (no `with`), the same calls fill the fields the
+        // undecided form must leave empty.
+        let twin = tempfile::tempdir().expect("tempdir");
+        write_minimal_workspace(twin.path());
+        std::fs::write(
+            twin.path().join("J.al"),
+            ENG382_SRC.replace("with L do ", ""),
+        )
+        .expect("write J.al");
+        let decided = resolve_full_program(twin.path()).expect("resolve_full_program");
+        let facts_of = |caller: &str, callee_text: &str| -> &SiteFacts {
+            let fp = callee_fp(callee_text);
+            let ce = decided
+                .edges
+                .iter()
+                .find(|ce| {
+                    ce.obligation == ObligationKind::CallSite
+                        && ce.edge.from.name_lc == caller
+                        && ce.edge.site.callee_fingerprint == fp
+                })
+                .unwrap_or_else(|| panic!("decided {caller}: an edge"));
+            decided
+                .site_facts
+                .get(&ce.obligation_id())
+                .unwrap_or_else(|| panic!("decided {caller}: site facts"))
+        };
+        // A run target is kept only for an object with no entry trigger (`Y`).
+        let run = facts_of("emptyrun", "Codeunit.Run");
+        assert!(
+            run.rare().run_target.is_some(),
+            "decided run: a run target: {run:?}"
+        );
+        let rep = facts_of("reportrun", "Report.Run");
+        assert!(
+            rep.rare().dataset_run.is_some()
+                && rep.rare().start_method.is_some()
+                && rep.starts_object != crate::program::resolve::dataset::ObjectStart::No,
+            "decided report run: a dataset run, a start method, an object start: {rep:?}"
+        );
+    }
+
+    /// ENG-382 (design §3.1, sol r6 P3): the sited graph of `with L do Codeunit.Run(Codeunit::X)`
+    /// has no edge from the caller to X (its object or its `OnRun`): the run is only a
+    /// candidate. The caller reaches X only through the open `h:run:codeunit` hub, beside the
+    /// open `h:name:run/1` hub (kept by pruning because `Other.Run(p)` is a workspace
+    /// procedure of that name and arity; an empty name hub is pruned).
+    #[test]
+    fn an_undecided_run_reaches_its_object_only_through_the_run_hub() {
+        let dir = eng382_workspace();
+        let inputs = crate::program::inputs::WorkspaceInputs::read(
+            dir.path(),
+            &crate::engine::resident::session::REVISION_READ,
+        );
+        let p = crate::program::resolved::ResolvedProgram::build(
+            &inputs,
+            crate::program::resolved::ProgramScope::CrossApp,
+        )
+        .expect("the fixture builds");
+        let export = crate::program::impact_graph::export_from_program(&p).expect("exported");
+        let node = |id: &str| export.nodes.iter().find(|n| n.id == id);
+        let caller = export
+            .nodes
+            .iter()
+            .find(|n| n.member_name.as_deref() == Some("MemberRun"))
+            .expect("the caller's node");
+        let out: Vec<(String, &str)> = export
+            .edges
+            .iter()
+            .filter(|e| e.caller == caller.id)
+            .map(|e| (e.callee.clone(), e.confidence))
+            .collect();
+        assert!(
+            !out.iter().any(|(callee, _)| {
+                node(callee).is_some_and(|n| n.object_name.as_deref() == Some("X"))
+            }),
+            "no edge to X: {out:?}"
+        );
+        for hub in ["h:run:codeunit", "h:name:run/1"] {
+            assert!(
+                out.iter()
+                    .any(|(c, conf)| c == hub && conf.eq_ignore_ascii_case("open")),
+                "an open edge to {hub}: {out:?}"
+            );
+        }
+    }
+
+    /// ENG-382 step 3 (design §3.1's list): each undecided input of the fixture reaches the
+    /// model as ONE to-less `CallEdge`, `Unknown(BindingUndecided)` (none `Builtin`, none to
+    /// X's `OnRun`, none `Ambiguous`, none `Dynamic`); the combined graph gives it the
+    /// `binding-undecided` uncertainty keyed by its site (never `unresolved-call`, so no
+    /// routine's coverage reasons hold `unresolved-call`); the snapshot ledger lists the site
+    /// as an unresolved item.
+    #[test]
+    fn an_undecided_site_is_unknown_code_in_the_model() {
+        use crate::engine::l4::combined_graph::BINDING_UNDECIDED;
+        use crate::program::model::{
+            calls::UnknownReason as M, taxonomy::DispatchKind, taxonomy::Resolution,
+        };
+        let dir = eng382_workspace();
+        let inputs = crate::program::inputs::WorkspaceInputs::read(dir.path(), &Default::default());
+        let m = crate::program::model::program_calls::assemble_and_resolve_workspace_program(
+            &inputs,
+            false,
+            crate::program::model::workspace::AssemblyNeeds::BASE,
+        )
+        .expect("the fixture builds");
+        let graph = crate::engine::l4::combined_graph::build_combined_graph(
+            &m.workspace,
+            &m.calls,
+            &m.events.graph,
+        );
+        let snap = crate::engine::l5::snapshot::compose_snapshot(&m);
+        for caller in [
+            "MemberRun",
+            "BareMessage",
+            "BareCommit",
+            "Parenless",
+            "DynamicRun",
+            "Start",
+            "CallAmb",
+        ] {
+            let r = m
+                .workspace
+                .routines
+                .iter()
+                .find(|r| r.name == caller)
+                .unwrap_or_else(|| panic!("{caller}: a routine"));
+            let undecided: Vec<_> = m
+                .calls
+                .edges
+                .iter()
+                .filter(|e| {
+                    e.from == r.id && e.resolution == Resolution::Unknown(M::BindingUndecided)
+                })
+                .collect();
+            assert_eq!(undecided.len(), 1, "{caller}: one undecided edge");
+            let e = undecided[0];
+            assert_eq!(e.to, None, "{caller}: to-less");
+            assert_ne!(
+                e.dispatch_kind,
+                DispatchKind::Dynamic,
+                "{caller}: not dynamic"
+            );
+            let site: Vec<_> = m
+                .calls
+                .edges
+                .iter()
+                .filter(|x| x.callsite_id == e.callsite_id)
+                .collect();
+            assert_eq!(
+                site.len(),
+                1,
+                "{caller}: the site has no other edge: {site:?}"
+            );
+            let kinds: Vec<&str> = graph
+                .primary
+                .uncertainty_edges
+                .iter()
+                .filter(|u| u.uncertainty.callsite_id.as_deref() == Some(e.callsite_id.as_str()))
+                .map(|u| u.uncertainty.kind.as_str())
+                .collect();
+            assert_eq!(kinds, vec![BINDING_UNDECIDED], "{caller}: its uncertainty");
+            let row = snap
+                .callsite_resolutions
+                .iter()
+                .find(|row| row.callsite_id == e.callsite_id)
+                .unwrap_or_else(|| panic!("{caller}: a ledger row"));
+            assert!(
+                crate::engine::l5::unresolved_cone::is_listed(row),
+                "{caller}: an unresolved item: {}",
+                row.status
+            );
+            assert_eq!(row.open_world, None, "{caller}: no world waives it");
+            let cov = snap
+                .coverage
+                .iter()
+                .find(|c| c.subject == r.stable_routine_id)
+                .unwrap_or_else(|| panic!("{caller}: a coverage record"));
+            let reasons: Vec<&str> = cov.reasons.iter().map(|s| &**s).collect();
+            assert!(
+                reasons.contains(&BINDING_UNDECIDED) && !reasons.contains(&"unresolved-call"),
+                "{caller}: coverage reasons {reasons:?}"
+            );
+        }
     }
 
     /// An object GLOBAL shadows a same-named procedure too: on a page whose source table
