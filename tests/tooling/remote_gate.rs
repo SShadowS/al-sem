@@ -1124,7 +1124,7 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
     };
     for step in ["test", "untimed"] {
         let _ = std::fs::remove_file(&pids);
-        let mut child = f
+        let child = f
             .command(&["ci-steps", step], &[REMOTE, ("MODE", "queue")])
             .env("QUEUE_PIDS", &pids)
             .stdout(std::process::Stdio::piped())
