@@ -746,7 +746,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `application` implied before ENG-491, in master's order (`program_calls`, its only reader), so a workspace on
   `application` 23 or lower with BC 24+ packages that calls Business Foundation keeps its `d17/f3552374-...`
   finding and fingerprint, as on master. A compatibility check for calls reached only through another package is
-  ENG-527. The pinned CDO workspace is on `application` 28: nothing moves there.
+  ENG-527. The pinned CDO workspace is on `application` 28: nothing moves there. Measured with `cdo-before-after`
+  (419fecdb1 -> 25242c6f0): no finding moves on CDO (2138 primary, 31216 all) or on DO (2187, 31189), no
+  fingerprint added or removed (d17's included), the call graph unchanged. `cdo-speed`: PASS, instructions x1.0001
+  (build) and x1.0030 (round total), peak memory x0.999.
 - **A dependency named by GUID in another case than the package's own did not bind** (`program::build`'s
   dependency topology compared GUIDs with case; sol r1 on ENG-491). With Business Foundation now reached through
   the Application package on BC 23 with BC 24+ packages, a manifest spelling its GUID in upper case would have
