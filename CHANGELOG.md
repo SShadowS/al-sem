@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-297: a lane's whole `task` on the laptop; `all` = laptop `untimed` + server1's x86 steps)
+
+- With `ALSEM_REMOTE_GATE=1`, `scripts/ci-steps task` runs whole on the owner's arm64
+  laptop in one request, `run-task task <sha> <grammar sha>` (it sent only the `test` step
+  before). The same TESTED line, time cap, 75/255 fallback and stamp rules as `test`, and the
+  line before TESTED must be exactly `ci-steps: PASS (<m> steps)` with server1's own count
+  (7). The verdict says where it ran: `ci-steps: PASS (on the laptop, 7 steps)`.
+- With `ALSEM_REMOTE_GATE=1`, `scripts/ci-steps all` runs `untimed` on the laptop, then on
+  server1, on the same claimed tree, only what `untimed` leaves out: `clippy-windows`,
+  `build` (perf-bounds' x86 binary) and `perf-bounds`, each followed by a reading of the
+  claimed tree. Verdict: `ci-steps: PASS (laptop untimed: 8 steps, here: 3 steps)`. A laptop
+  failure ends the run with no x86 step; a 75 or 255 runs all of `all` here, as before.
+- Both now write the `gate-passed` record a local run writes (`task`; `all` only when both
+  parts passed on that one tree). A run with the switch on wrote none before. `merge-and-push`
+  trusts the same three records as before (`task`, `all`, `gh-ci`), and its header now names
+  the steps each one proves.
+- Needs kraken's gate-cmd to accept `run-task task`; until it does, gate-cmd answers 64,
+  which fails the run (no fallback): unset `ALSEM_REMOTE_GATE` for `task` meanwhile.
+
+### Fixed (TLS-291 items 1 and 2, in TLS-297: remote and local gate soundness)
+
+- `ci-steps task` and `all` write `gate-passed` only for the tree the run's claim still names
+  at its end. A run that started on A, saw B at the test step's first reading and A again by
+  its end (A-B-A) passed both clean-tree readings and recorded A, which merge-and-push trusts;
+  it now records nothing.
+- `scripts/remote-gate` runs locally, saying why, when the checkout or the grammar clone has an
+  assume-unchanged or skip-worktree entry (`git ls-files -v`: a lowercase tag or `S`): git
+  cannot see such a file's edits, so the laptop could pass a tree that is not on disk.
+
 ### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 laptop)
 
 - `scripts/ci-steps untimed`, the arm64 laptop's untimed subset of `all`: `all`'s step list

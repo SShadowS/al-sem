@@ -16,6 +16,15 @@
 #     on a clean work tree with EXACTLY the merged tree (the record
 #     `ci-steps` writes under `<git common dir>/gate-passed/<tree hash>`), which
 #     is the usual case after the branch gate when master has not moved.
+#     What each trusted record proves, on exactly that tree (TLS-297):
+#       task   fmt, clippy-dev, gen-syntax, locale, gate-env, gate-inert, test: all
+#              on server1, or all on the owner's arm64 laptop (ALSEM_REMOTE_GATE=1)
+#       all    CI's steps: fmt, clippy, clippy-windows, gen-syntax, locale, gate-env,
+#              gate-inert, test, build, perf-bounds; all on server1, or `untimed`
+#              (all but clippy-windows and perf-bounds) on the laptop plus
+#              clippy-windows, build and perf-bounds on server1, in one run's claim
+#       gh-ci  GitHub CI's jobs (`ci-steps all`'s steps, TLS-230), from land --gh-ci
+#     Nothing weaker: an `untimed` pass, a `test` pass or a part of `all` writes none.
 # Then `git push origin master` (a plain fast-forward; never --force).
 #
 # It merges the branch's commit (refs/heads/<branch>, read once: a tag of the

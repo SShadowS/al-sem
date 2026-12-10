@@ -238,21 +238,34 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 | 2b. Pre-submit CDO subset | once per task, before `coord submit` (in a CDO slot) | `scripts/cdo-gate --only harness,l4[,lsp,lib,output] <CDO_WS>` | the named CDO phases only (`harness` = `program_resolve_harness`, `l4` = `l4_summary_differential`, `lsp` = `lsp`'s `program_graph::` and `snapshot_robustness::`, `lib` = `lib_cdo`, `output` = `output_cdo`), with `ENFORCE_CDO_WS=1` and the memory sampler; no speed check, no impact ratchets; its verdict says SUBSET, never a landing gate. `--dry-run` shows what it would run. `harness,l4` took 77 s warm on 2026-11-14 (harness 55 s, l4 22 s; a cold build of the two targets adds ~140 s) (TLS-58). **Checked, not remembered (TLS-87):** a passing run on a COMMITTED, clean tree, run from that checkout itself, records its phases under that tree in `<git common dir>/cdo-presubmit/<tree>`, best-effort (a dirty tree, a tracked file modified during the run, a failing run or a run from another folder records nothing; a `cp -p` restore is not caught; a rebase makes a new tree, so run it after the last rebase; a full gate's pass records too), and `scripts/land` checks every branch's head tree: product code (anything but docs, scripts, top-level Markdown, `.claude`/`.kraken`/`.github`/`.agent` and tests, test data under `tests/fixtures`/`tests/r0-corpus` included as product) needs `harness,l4,output` (output's rendering goldens are the only pre-landing check of explain/query/digest text; it adds ~160 s); the subset's own tests and goldens need their phases; other tests none. A missing record is a loud warning, said again if a landing step fails (a new gate starts advisory); `LAND_REQUIRE_PRESUBMIT=1` makes it a refusal. A passing subset also writes TLS-232's pass records (row 3), which a landing can skip on; the TLS-87 record alone never skips a phase |
 | 3. Branch gate | once, before a merge | `scripts/ci-steps all` + `scripts/cdo-gate <CDO_WS>` | CI's exact bar (release clippy, the `release-fast` build, `perf_bounds` on it), `gate-env` and `gate-inert`, plus the CDO suite and the CDO speed and memory check. `scripts/land --gh-ci` runs the `ci-steps all` part on GitHub (ci.yml's `test` and `release` jobs, dispatched on the landing commit) and nothing of it here. **Skipped as proven (TLS-232):** land runs `cdo-gate --skip-proven`, which skips a test phase when a pass record (`<git common dir>/cdo-pass/bins/<phase>/<key>`, written by any passing gate on a clean, committed checkout) shows the same phase passed with the same executables (sha256), the same tracked files (inert paths, such as docs, top-level Markdown, `.claude`, `.kraken`, `.github`, `.agent`, `.config`, `tests/tooling` and the scripts the phase does not run, by name only), the same grammar, toolchain, cargo configs, CDO workspace, keyed environment and command, within 30 days. An engine switch, test seam or build override in the environment means no skip and no record; inputs that move during a run void its record, and FAIL a run that skipped. The summary and land's PASS line name the skipped phases. **Accepted risks (owner, 2026-12-04):** the host is not keyed (the image, tools on PATH beyond rustc and cc, git's config files, cgroup limits, names built at run time, a flaky phase), nor an inert file a CDO test reaches through a path not written as a literal (`gate-inert` catches the literal ones). A skipped phase can then PASS where a fresh run would fail; `scripts/land --full-cdo` runs every phase |
 
-- **The test step can run on the owner's arm64 laptop (TLS-290).** With
-  `ALSEM_REMOTE_GATE=1` (the lanes set it), the `test` step of `ci-steps task`, `all` and
-  `test` goes through `scripts/remote-gate` (run alone, it is `ALSEM_REMOTE_GATE=1 ci-steps
-  test`): it pushes the tree the run claims (HEAD, or a `git commit-tree` of a staged tree on
-  HEAD) to `refs/gate/<sha>` on the laptop and runs the suite there. It is green only when
-  the run's last line is exactly `TESTED <sha> <claimed tree>`; it then writes the same
-  tested-tree stamp a local run writes. A laptop busy with another run is no 75: gate-cmd
+- **Lane gates run on the owner's arm64 laptop (TLS-290, TLS-297).** With
+  `ALSEM_REMOTE_GATE=1` (the lanes set it), `ci-steps test` runs its suite there (`run-test`;
+  run alone, `scripts/remote-gate` is `ALSEM_REMOTE_GATE=1 ci-steps test`), `ci-steps task`
+  runs there whole (`run-task task`, verdict `ci-steps: PASS (on the laptop, 7 steps)`), and
+  `ci-steps all` runs `untimed` there and then, here on server1 and on the same tree, only the
+  x86 steps untimed leaves out: `clippy-windows`, `build` and `perf-bounds` (verdict
+  `ci-steps: PASS (laptop untimed: 8 steps, here: 3 steps)`; a laptop failure runs no x86
+  step). Each pushes the tree the run claims (HEAD, or a `git commit-tree` of a staged tree on
+  HEAD) to `refs/gate/<sha>` on the laptop. It is green only when the run's last line is
+  exactly `TESTED <sha> <claimed tree>`, and for a `run-task` the line before it is exactly
+  that command's own PASS line with server1's step count; it then writes the same
+  tested-tree stamp a local run writes. **The `gate-passed` record (merge-and-push trusts it)
+  is the same as a local run's:** `task` from a laptop `task` pass, `all` only when the
+  laptop's `untimed` and the x86 steps both passed on the one tree the run claimed, and
+  only for a clean tree whose claim still holds at the end (a tree reading after every x86
+  step, and the test step's own, drop it: TLS-291 item 1's A-B-A switch records nothing).
+  merge-and-push's header names the steps each record proves. A checkout or grammar clone
+  with an assume-unchanged or skip-worktree entry (`git ls-files -v`: a lowercase tag or
+  `S`) runs locally, saying why: git cannot see such a file's edits, so the laptop could pass
+  a tree that is not on disk (TLS-291 item 2). A laptop busy with another run is no 75: gate-cmd
   queues the request, printing `gate-cmd: waiting for the run ahead`, for up to 20 min
   (TLS-291 item 5), all inside remote-gate's 3600 s cap. 20 min plus `untimed`'s ~13 min
   on the laptop (`test` alone ~7 min) fits; a run that does not end within the cap falls
   back to a local run like any other 75. On 75 (gate-cmd's queue wait ran out, no image for
   the toolchain, Docker down, the 3600 s cap) or 255 (laptop unreachable, a dropped session)
-  it says `remote-gate: laptop unavailable (rc N), running locally` and runs the suite here;
-  a test failure or a 64 (refused request) never falls back. A run with the switch on writes no
-  `gate-passed` record (merge-and-push then runs its own local task gate). **To stop such a
+  it says `remote-gate: laptop unavailable (rc N), running locally` and runs every step
+  here (a fallback `task` or `all` is a local run, record included); a test failure or a 64
+  (refused request) never falls back. **To stop such a
   run, kill the ci-steps process group, never only its `ssh` PID:** a lone ssh kill reads as
   "laptop unavailable" (255) and starts a full local run. A group kill, queued at gate-cmd or
   running, leaves no ssh or remote-gate behind and starts no local run (a tooling test). Stays on server1: `land` and
@@ -272,7 +285,8 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   `all` pass.** It writes no `gate-passed` record, and merge-and-push trusts only a `task`,
   `all` or `gh-ci` record that is one whole line, so it never skips its task gate on it; it counts
   toward a branch gate only together with passes of `perf-bounds` and `clippy-windows` on
-  the SAME tree, on server1 or in GitHub's x86 CI. The rule exists because of its coverage:
+  the SAME tree, on server1 or in GitHub's x86 CI (`ALSEM_REMOTE_GATE=1 ci-steps all` does
+  exactly that, in one run: TLS-297). The rule exists because of its coverage:
   on arm64, `clippy` and `build` compile and lint only the aarch64 cfg paths, so x86-only
   and Windows-only code (`#[cfg(windows)]`, `target_arch = "x86_64"`) is checked only by
   those x86 parts.

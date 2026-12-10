@@ -31,9 +31,11 @@
 #   untimed — `all` without its timed step (perf-bounds) and its x86 Windows cross-lint
 #             (clippy-windows), for the owner's arm64 laptop (TLS-294): fmt, clippy,
 #             gen-syntax, locale, gate-env, gate-inert, then test with build beside it
-# ALSEM_REMOTE_GATE=1: the `test` step (of test, task and all) runs on the owner's
-#   laptop through scripts/remote-gate, and here when the laptop is unavailable (TLS-290);
-#   `untimed` runs there whole (TLS-294), and here when the laptop is unavailable
+# ALSEM_REMOTE_GATE=1: `test` runs on the owner's laptop through scripts/remote-gate
+#   (TLS-290); `untimed` and `task` run there whole (TLS-294, TLS-297); `all` runs
+#   `untimed` there and only the steps untimed leaves out (clippy-windows, build,
+#   perf-bounds: x86) here, on the same tree (TLS-297). Each runs here whole when the
+#   laptop is unavailable (remote-gate's 75, or ssh's 255)
 #
 # ⟨TLS-294⟩ An `untimed` pass is never an `all` pass. It writes no gate-passed record
 # (record_gate_pass; merge-and-push trusts one), its verdict names it (`ci-steps: PASS
@@ -226,10 +228,11 @@ finish() { # <steps run> [<failed step>...]
     ((rc == 0)) || return 0
     passed=1
     case "$step" in
-        # ⟨TLS-290 r2⟩ No gate-passed record (merge-and-push trusts it) from a run
-        # whose test step may have run on the laptop: a landing's chain then tests on
-        # server1. The tested-tree stamp below is still written.
-        task | all) [[ -z "$tree_before" || "${ALSEM_REMOTE_GATE:-}" == 1 ]] || record_gate_pass "$step" "$tree_before" ;;
+        # ⟨TLS-297⟩ A run on the laptop records too: a `task` that ran there whole,
+        # and an `all` whose laptop `untimed` and x86 steps here both passed on the
+        # one claimed tree (record_gate_pass checks the claim). A run that fell back
+        # ran every step here.
+        task | all) [[ -z "$tree_before" ]] || record_gate_pass "$step" "$tree_before" ;;
         # ⟨TLS-294⟩ An `untimed` pass is never an `all` pass: no gate-passed record,
         # ever (see the header). The tested-tree stamp is written, as for `test`.
         test | untimed) ;;
@@ -385,11 +388,11 @@ run_locale() {
 }
 
 # ⟨TLS-290⟩ The laptop's attempt (scripts/remote-gate --in-run): `test`'s suite, or
-# with `untimed <count file>` the whole `ci-steps untimed` (TLS-294; remote-gate
-# writes the step count of the laptop's PASS line to <count file>). Its exit: 75 or
-# 255 = run here; anything else is the run's own. The claimed tree is checked
-# before and, unless it falls back, after.
-remote_attempt() { # [untimed <count file>]
+# with `untimed|task <count file>` the whole `ci-steps untimed` or `task` (TLS-294,
+# TLS-297; remote-gate writes the step count of the laptop's PASS line to <count
+# file>). Its exit: 75 or 255 = run here; anything else is the run's own. The
+# claimed tree is checked before and, unless it falls back, after.
+remote_attempt() { # [untimed|task <count file>]
     local r=0 f c=""
     check_tested_tree
     if f="$(claim_file)" && c="$(cat "$f" 2>/dev/null)"; then
@@ -400,6 +403,45 @@ remote_attempt() { # [untimed <count file>]
     "$(dirname "$0")/remote-gate" --in-run "$c" "$@" || r=$?
     ((r == 75 || r == 255)) || check_tested_tree
     return "$r"
+}
+
+# ⟨TLS-294, TLS-297⟩ `ci-steps <untimed|task>` whole on the laptop, for the arms
+# below. Sets rc (the attempt's exit) and m (the step count of the laptop's PASS line).
+laptop_run() { # <untimed|task>
+    cur_step=remote m="" rc=0
+    echo "=== ci-steps: $1, on the laptop ==="
+    laptop_count="$(mktemp)" || laptop_count=""
+    if [[ -z "$laptop_count" ]]; then
+        echo "ci-steps: no temp file for the laptop's step count (mktemp failed): running locally" >&2
+        rc=75
+        return 0
+    fi
+    # Removed on any end, a signal's included (bash runs EXIT then).
+    trap 'st=$?; rm -f "$laptop_count"; exit_verdict "$st"' EXIT
+    remote_attempt "$1" "$laptop_count" || rc=$?
+    m="$(cat "$laptop_count" 2>/dev/null)" || m=""
+    rm -f "$laptop_count"
+    trap exit_verdict EXIT
+}
+
+# laptop_run's answer: 0 for a PASS of exactly <want> steps (server1's own count);
+# 1 on 75 or 255, with the switch unset, so every step then runs here; anything else
+# ends the run FAILED with its code (no fallback).
+laptop_judged() { # <want> <where, for the verdict>
+    if ((rc == 0)) && [[ "$m" == "$1" ]]; then
+        return 0
+    elif ((rc == 0)); then
+        said_verdict=1
+        echo "ci-steps: FAILED ($2: its PASS line counts '${m}' steps, not $1)"
+        exit 1
+    elif ((rc != 75 && rc != 255)); then
+        said_verdict=1
+        echo "ci-steps: FAILED ($2: exit $rc)"
+        exit "$rc"
+    fi
+    rc=0
+    unset ALSEM_REMOTE_GATE
+    return 1
 }
 
 # The whole suite, ONCE, with the CDO workspace switched off. The CDO-gated tests
@@ -954,12 +996,29 @@ clean_tree_id() {
     git rev-parse 'HEAD^{tree}'
 }
 
+#
+# ⟨TLS-291 item 1, in TLS-297⟩ And only for the tree this run's claim still names
+# (claim_holds): two clean readings cannot see A-B-A (start on A, switch to B before
+# the test step, back to A while it runs: the test step dropped the claim, and
+# nothing else would stop the record). Read again after the write, as the stamp is.
 record_gate_pass() { # <step> <tree id taken before the run>
     local after dir
     after="$(clean_tree_id)" || return 0
     [ "$after" = "$2" ] || return 0
+    claim_holds "$2" || return 0
     dir="$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed"
     mkdir -p "$dir" && printf '%s %s\n' "$1" "$(date -Iseconds)" > "$dir/$2"
+    claim_holds "$2" || rm -f "$dir/$2"
+}
+
+# ⟨TLS-297⟩ This run's claim names <tree>, the tree it started on: every test-step
+# reading (check_tested_tree) saw <tree>, and no other run in this checkout replaced
+# or dropped the claim.
+claim_holds() { # <tree>
+    local f
+    [[ -n "$1" && "$1" == "$stamp_start" ]] || return 1
+    f="$(claim_file)" || return 1
+    [[ "$(cat "$f" 2>/dev/null)" == "$run_id $1" ]]
 }
 
 # ⟨TLS-135⟩ Never start beside a CDO timing, however this run was started (a
@@ -1033,6 +1092,17 @@ case "$step" in
         failed=() steps=(fmt clippy-dev gen-syntax locale gate-env gate-inert test)
         [[ "$step" == task ]] || steps=(fmt clippy-dev-all gen-syntax locale gate-env gate-inert task-affected-tests)
         tree_before="$(clean_tree_id)" || tree_before=""
+        # ⟨TLS-297⟩ Under ALSEM_REMOTE_GATE=1 the laptop runs `task` whole (`run-task
+        # task`); its PASS line must count server1's steps. A pass records `task`
+        # (finish), as a local run does.
+        if [[ "$step" == task && "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
+            laptop_run task
+            if laptop_judged "${#steps[@]}" "on the laptop"; then
+                run_tag="on the laptop, "
+                finish "$m"
+                exit 0
+            fi
+        fi
         for s in "${steps[@]}"; do
             cur_step="$s"
             echo "=== ci-steps: $s ==="
@@ -1071,44 +1141,30 @@ case "$step" in
     # untimed`); on 75 or 255 every step runs here, the test step too. Its PASS
     # counts the steps the laptop's own `ci-steps: PASS (untimed, <m> steps)` line
     # names (remote-gate checks that line and writes <m> to the count file).
+    #
+    # ⟨TLS-297⟩ `all` under ALSEM_REMOTE_GATE=1: the laptop runs `untimed` (as above),
+    # then this host runs only what untimed leaves out, the x86 steps: clippy-windows,
+    # build (perf-bounds' x86 binary) and perf-bounds, each followed by a reading of
+    # the claimed tree (check_tested_tree), so a step run on another tree drops the
+    # claim and the run records nothing. `all` is recorded only when both parts pass
+    # on that one tree. A laptop failure ends the run (no x86 steps); its 75 or 255
+    # runs every step here, as a local `all`.
     all | untimed)
         pre=(fmt clippy clippy-windows gen-syntax locale gate-env gate-inert)
         # untimed's list is all's, less the x86 Windows lint: one list to keep.
-        if [[ "$step" == untimed ]]; then
-            keep=()
-            for s in "${pre[@]}"; do [[ "$s" == clippy-windows ]] || keep+=("$s"); done
-            pre=("${keep[@]}")
-        fi
-        if [[ "$step" == untimed && "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
-            cur_step=remote
-            echo "=== ci-steps: untimed, on the laptop ==="
-            count_file="$(mktemp)" || count_file=""
-            # Removed on any end, a signal's included (bash runs EXIT then).
-            trap 'st=$?; rm -f "$count_file"; exit_verdict "$st"' EXIT
-            if [[ -z "$count_file" ]]; then
-                rc=75
-                echo "ci-steps: no temp file for the laptop's step count (mktemp failed): running locally" >&2
-            else
-                remote_attempt untimed "$count_file" || rc=$?
+        keep=()
+        for s in "${pre[@]}"; do [[ "$s" == clippy-windows ]] || keep+=("$s"); done
+        [[ "$step" != untimed ]] || pre=("${keep[@]}")
+        tree_before="$(clean_tree_id)" || tree_before=""
+        on_laptop=""
+        if [[ "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
+            laptop_run untimed
+            where="untimed, on the laptop"
+            [[ "$step" == untimed ]] || where="the laptop's untimed"
+            if laptop_judged $((${#keep[@]} + 2)) "$where"; then # + test and build
+                [[ "$step" == all ]] || { finish "$m"; exit 0; }
+                on_laptop=$m
             fi
-            m="$(cat "$count_file" 2>/dev/null)" || m=""
-            [[ -z "$count_file" ]] || rm -f "$count_file"
-            trap exit_verdict EXIT
-            want=$((${#pre[@]} + 2)) # + test and build
-            if ((rc == 0)) && [[ "$m" == "$want" ]]; then
-                finish "$m"
-                exit 0
-            elif ((rc == 0)); then
-                said_verdict=1
-                echo "ci-steps: FAILED (untimed, on the laptop: its PASS line counts '${m}' steps, not ${want})"
-                exit 1
-            elif ((rc != 75 && rc != 255)); then
-                said_verdict=1
-                echo "ci-steps: FAILED (untimed, on the laptop: exit $rc)"
-                exit "$rc"
-            fi
-            rc=0
-            unset ALSEM_REMOTE_GATE
         fi
         void_steps=() failed=() ran=0
         # all_step <step> <window token> <its exit>: FAILED, VOID or nothing.
@@ -1131,7 +1187,27 @@ case "$step" in
                 rc=1
             fi
         }
-        tree_before="$(clean_tree_id)" || tree_before=""
+        gate_release="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/gate-release"
+        if [[ -n "$on_laptop" ]]; then
+            for s in clippy-windows build perf-bounds; do
+                cur_step="$s"
+                echo "=== ci-steps: $s (here, x86) ==="
+                in_release=()
+                [[ "$s" == clippy-windows ]] || in_release=(env CARGO_TARGET_DIR="$gate_release")
+                win="$(suspend_window_start)" src=0
+                build_step ${in_release[@]+"${in_release[@]}"} "$0" "$s" --in-run || src=$?
+                all_step "$s" "$win" "$src"
+                check_tested_tree
+            done
+            if [[ "$rc" -eq 0 && ${#void_steps[@]} -gt 0 ]]; then
+                echo "ci-steps: VOID at '${void_steps[0]}'"
+                said_verdict=1
+                exit "$SUSPEND_VOID_EXIT"
+            fi
+            run_tag="laptop untimed: $on_laptop steps, here: "
+            finish "$ran" ${failed[@]+"${failed[@]}"}
+            exit "$rc"
+        fi
         for s in "${pre[@]}"; do
             cur_step="$s"
             echo "=== ci-steps: $s ==="
@@ -1139,7 +1215,6 @@ case "$step" in
             build_step "$0" "$s" --in-run || src=$?
             all_step "$s" "$win" "$src"
         done
-        gate_release="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/gate-release"
         build_log="$(mktemp)"
         build_win="$(suspend_window_start)"
         CARGO_TARGET_DIR="$gate_release" "$0" build --in-run > "$build_log" 2>&1 &
