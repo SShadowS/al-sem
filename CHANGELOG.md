@@ -13,28 +13,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   laptop in one request, `run-task task <sha> <grammar sha>` (it sent only the `test` step
   before). The same TESTED line, time cap, 75/255 fallback and stamp rules as `test`, and the
   line before TESTED must be exactly `ci-steps: PASS (<m> steps)` with server1's own count
-  (7). The verdict says where it ran: `ci-steps: PASS (on the laptop, 7 steps)`.
+  (7). The laptop output's step headers must be exactly `task`'s list too: `task-affected`
+  also prints `PASS (7 steps)` (remote-gate passes them to ci-steps after the count). The
+  verdict says where it ran: `ci-steps: PASS (on the laptop, 7 steps)`.
 - With `ALSEM_REMOTE_GATE=1`, `scripts/ci-steps all` runs `untimed` on the laptop, then on
   server1, on the same claimed tree, only what `untimed` leaves out: `clippy-windows`,
   `build` (perf-bounds' x86 binary) and `perf-bounds`, each followed by a reading of the
   claimed tree. Verdict: `ci-steps: PASS (laptop untimed: 8 steps, here: 3 steps)`. A laptop
   failure ends the run with no x86 step; a 75 or 255 runs all of `all` here, as before.
-- Both now write the `gate-passed` record a local run writes (`task`; `all` only when both
-  parts passed on that one tree). A run with the switch on wrote none before. `merge-and-push`
-  trusts the same three records as before (`task`, `all`, `gh-ci`), and its header now names
-  the steps each one proves.
-- Needs kraken's gate-cmd to accept `run-task task`; until it does, gate-cmd answers 64,
-  which fails the run (no fallback): unset `ALSEM_REMOTE_GATE` for `task` meanwhile.
+- Both now write the `gate-passed` record a local run writes, with where it ran as a third
+  word: `task <date> laptop`; `all <date> laptop+x86`, only when both parts passed on that
+  one tree. A run here still writes `task <date>` / `all <date>`. A run with the switch on
+  wrote none before. `merge-and-push` trusts the same three records as before (`task`,
+  `all`, `gh-ci`), names where one ran, and its header names the steps each one proves.
+- `merge-and-push` trusts a record only whole, in its writer's form: `task <date>[ laptop]`,
+  `all <date>[ laptop+x86]`, land's `gh-ci <date>[ run=N attempt=N sha=<sha> grammar=<x>]`.
+  A file holding only `task` no longer skips the task gate.
+- A 64 from gate-cmd (a request or commit it refuses) now also says what to do: check that
+  gate-cmd takes the request, or unset `ALSEM_REMOTE_GATE`. It still fails with no fallback.
+  Kraken's gate-cmd takes `run-task task` since 2026-12-10.
 
 ### Fixed (TLS-291 items 1 and 2, in TLS-297: remote and local gate soundness)
 
 - `ci-steps task` and `all` write `gate-passed` only for the tree the run's claim still names
   at its end. A run that started on A, saw B at the test step's first reading and A again by
   its end (A-B-A) passed both clean-tree readings and recorded A, which merge-and-push trusts;
-  it now records nothing.
-- `scripts/remote-gate` runs locally, saying why, when the checkout or the grammar clone has an
-  assume-unchanged or skip-worktree entry (`git ls-files -v`: a lowercase tag or `S`): git
-  cannot see such a file's edits, so the laptop could pass a tree that is not on disk.
+  it now records nothing. The record is written under a temporary name and moved into place
+  only after the claim is read again, so no reader sees a record whose claim went meanwhile.
+- `ci-steps` runs the laptop's part locally, saying why, when the checkout (scanned from its
+  top, not the current folder) or the grammar clone has an assume-unchanged or skip-worktree
+  entry (`git ls-files -v`: a lowercase tag or `S`): git cannot see such a file's edits, so the
+  laptop could pass a tree that is not on disk. A pass with such an entry, local or remote,
+  writes no `gate-passed` record and no tree stamp: the files tested on disk may not be the
+  tree git status and tree-stamp name.
 
 ### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 laptop)
 

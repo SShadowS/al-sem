@@ -248,16 +248,21 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   step). Each pushes the tree the run claims (HEAD, or a `git commit-tree` of a staged tree on
   HEAD) to `refs/gate/<sha>` on the laptop. It is green only when the run's last line is
   exactly `TESTED <sha> <claimed tree>`, and for a `run-task` the line before it is exactly
-  that command's own PASS line with server1's step count; it then writes the same
+  that command's own PASS line with server1's step count (for `task` also its step headers,
+  exactly `task`'s list: `task-affected` prints `PASS (7 steps)` too); it then writes the same
   tested-tree stamp a local run writes. **The `gate-passed` record (merge-and-push trusts it)
-  is the same as a local run's:** `task` from a laptop `task` pass, `all` only when the
-  laptop's `untimed` and the x86 steps both passed on the one tree the run claimed, and
-  only for a clean tree whose claim still holds at the end (a tree reading after every x86
-  step, and the test step's own, drop it: TLS-291 item 1's A-B-A switch records nothing).
-  merge-and-push's header names the steps each record proves. A checkout or grammar clone
-  with an assume-unchanged or skip-worktree entry (`git ls-files -v`: a lowercase tag or
-  `S`) runs locally, saying why: git cannot see such a file's edits, so the laptop could pass
-  a tree that is not on disk (TLS-291 item 2). A laptop busy with another run is no 75: gate-cmd
+  is the same as a local run's, plus where it ran:** `task <date> laptop` from a laptop `task`
+  pass, `all <date> laptop+x86` only when the laptop's `untimed` and the x86 steps both passed
+  on the one tree the run claimed (a run here writes `task <date>` / `all <date>`), and only
+  for a clean tree whose claim still holds when the record is moved into place (a tree reading
+  after every x86 step, and the test step's own, drop it: TLS-291 item 1's A-B-A switch
+  records nothing). merge-and-push trusts only a whole record in one of its writers' forms
+  (land's `gh-ci <date>[ run=...]` too), and its header names the steps each one proves. A
+  checkout (scanned from its top) or grammar clone with an assume-unchanged or skip-worktree
+  entry (`git ls-files -v`: a lowercase tag or `S`) runs locally, saying why, and its pass
+  writes no record and no tree stamp: git cannot see such a file's edits, so neither the
+  laptop nor git status can say which tree was tested (TLS-291 item 2). A 64 from gate-cmd
+  says to check that gate-cmd takes the request or to unset the switch. A laptop busy with another run is no 75: gate-cmd
   queues the request, printing `gate-cmd: waiting for the run ahead`, for up to 20 min
   (TLS-291 item 5), all inside remote-gate's 3600 s cap. 20 min plus `untimed`'s ~13 min
   on the laptop (`test` alone ~7 min) fits; a run that does not end within the cap falls

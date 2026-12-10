@@ -100,6 +100,9 @@ verdict() { # <steps run> [<failed step>...]
 }
 # ⟨TLS-294⟩ An `untimed` run's every verdict (PASS, FAILED, stopped, VOID) names it.
 run_tag=""
+# ⟨TLS-297 r1⟩ The gate-passed record's third word: `laptop` (a `task` run there whole),
+# `laptop+x86` (an `all` split between the two); none for a run here.
+record_where=""
 [[ "$step" != untimed ]] || run_tag="untimed, "
 
 # ⟨TLS-261⟩ The gate stamp (scripts/tree-stamp; the pre-commit hook skips its
@@ -224,21 +227,49 @@ exit_verdict() { # [<status>]
 # ⟨TLS-261⟩ A top-level run's end: the verdict, then (task, all, test alone) the
 # pass records, only on a whole PASS whose verdict line was written.
 finish() { # <steps run> [<failed step>...]
+    # ⟨TLS-297 r1⟩ With a hidden entry (hidden_flags) the files tested on disk may not
+    # be the tree a record or stamp names: a pass writes neither, said before the verdict.
+    local hidden=""
+    case "$step" in task | all | test | untimed) ((rc != 0)) || hidden="$(hidden_flags)" ;; esac
+    [[ -z "$hidden" ]] || echo "ci-steps: ${hidden}: git cannot see its edits, so this pass writes no gate-passed record and no tree stamp" >&2
     verdict "$@" || return 0
     ((rc == 0)) || return 0
     passed=1
+    [[ -z "$hidden" ]] || return 0
     case "$step" in
         # ⟨TLS-297⟩ A run on the laptop records too: a `task` that ran there whole,
         # and an `all` whose laptop `untimed` and x86 steps here both passed on the
         # one claimed tree (record_gate_pass checks the claim). A run that fell back
-        # ran every step here.
-        task | all) [[ -z "$tree_before" ]] || record_gate_pass "$step" "$tree_before" ;;
+        # ran every step here. The record's third word says where (record_where).
+        task | all) [[ -z "$tree_before" ]] || record_gate_pass "$step" "$tree_before" "$record_where" ;;
         # ⟨TLS-294⟩ An `untimed` pass is never an `all` pass: no gate-passed record,
         # ever (see the header). The tested-tree stamp is written, as for `test`.
         test | untimed) ;;
         *) return 0 ;;
     esac
     [[ -z "$stamp_start" ]] || write_gate_stamp "$stamp_start"
+}
+
+# ⟨TLS-291 item 2, in TLS-297; r1⟩ The first assume-unchanged (lowercase `git ls-files
+# -v` tag) or skip-worktree (`S`) entry of the checkout (from its top, not the current
+# folder) or the grammar clone, as `<folder> has ... (<path>)`; nothing when none. Git
+# cannot see such a file's edits, so tree-stamp and git status may name a tree that is
+# not on disk. A checkout git cannot list counts as a hit; a grammar folder in no git
+# repo has no index, so nothing in it can be hidden.
+hidden_flags() {
+    local d v h top
+    top="$(git rev-parse --show-toplevel 2>/dev/null)" || top="."
+    for d in "$top" "$(grammar_dir)"; do
+        if ! v="$(git -C "$d" ls-files -v 2>/dev/null)"; then
+            [[ "$d" != "$top" ]] && continue
+            echo "$d cannot be listed by git ls-files (assume-unchanged or skip-worktree entries not known)"
+            return 0
+        fi
+        if h="$(grep -m 1 -E '^([a-z]|S) ' <<<"$v")"; then
+            echo "$d has an assume-unchanged or skip-worktree entry (${h:2})"
+            return 0
+        fi
+    done
 }
 
 # Effective grammar dir: TREE_SITTER_AL_PATH if set (CI always sets it; a
@@ -390,10 +421,17 @@ run_locale() {
 # ⟨TLS-290⟩ The laptop's attempt (scripts/remote-gate --in-run): `test`'s suite, or
 # with `untimed|task <count file>` the whole `ci-steps untimed` or `task` (TLS-294,
 # TLS-297; remote-gate writes the step count of the laptop's PASS line to <count
-# file>). Its exit: 75 or 255 = run here; anything else is the run's own. The
-# claimed tree is checked before and, unless it falls back, after.
+# file>, then the laptop's `=== ci-steps: ... ===` step headers). Its exit: 75 or
+# 255 = run here; anything else is the run's own. The claimed tree is checked before
+# and, unless it falls back, after. A hidden entry (hidden_flags) runs here, said why
+# (TLS-291 item 2): the laptop could pass a tree that is not on disk.
 remote_attempt() { # [untimed|task <count file>]
-    local r=0 f c=""
+    local r=0 f c="" hidden
+    hidden="$(hidden_flags)"
+    if [[ -n "$hidden" ]]; then
+        echo "ci-steps: ${hidden}: its edits are invisible to git, so the laptop could pass a tree that is not on disk, running locally" >&2
+        return 75
+    fi
     check_tested_tree
     if f="$(claim_file)" && c="$(cat "$f" 2>/dev/null)"; then
         c="${c#* }"
@@ -406,9 +444,10 @@ remote_attempt() { # [untimed|task <count file>]
 }
 
 # ⟨TLS-294, TLS-297⟩ `ci-steps <untimed|task>` whole on the laptop, for the arms
-# below. Sets rc (the attempt's exit) and m (the step count of the laptop's PASS line).
+# below. Sets rc (the attempt's exit), m (the step count of the laptop's PASS line)
+# and laptop_headers (its step headers, one a line).
 laptop_run() { # <untimed|task>
-    cur_step=remote m="" rc=0
+    cur_step=remote m="" rc=0 laptop_headers=""
     echo "=== ci-steps: $1, on the laptop ==="
     laptop_count="$(mktemp)" || laptop_count=""
     if [[ -z "$laptop_count" ]]; then
@@ -419,17 +458,23 @@ laptop_run() { # <untimed|task>
     # Removed on any end, a signal's included (bash runs EXIT then).
     trap 'st=$?; rm -f "$laptop_count"; exit_verdict "$st"' EXIT
     remote_attempt "$1" "$laptop_count" || rc=$?
-    m="$(cat "$laptop_count" 2>/dev/null)" || m=""
+    m="$(head -n 1 "$laptop_count" 2>/dev/null)" || m=""
+    laptop_headers="$(tail -n +2 "$laptop_count" 2>/dev/null)" || laptop_headers=""
     rm -f "$laptop_count"
     trap exit_verdict EXIT
 }
 
-# laptop_run's answer: 0 for a PASS of exactly <want> steps (server1's own count);
-# 1 on 75 or 255, with the switch unset, so every step then runs here; anything else
-# ends the run FAILED with its code (no fallback).
-laptop_judged() { # <want> <where, for the verdict>
+# laptop_run's answer: 0 for a PASS of exactly <want> steps (server1's own count)
+# and, when <headers> is given, exactly those step headers (TLS-297 r1: `task` and
+# `task-affected` both print `PASS (7 steps)`); 1 on 75 or 255, with the switch unset,
+# so every step then runs here; anything else ends the run FAILED with its code (no
+# fallback).
+laptop_judged() { # <want> <where, for the verdict> [<headers, one a line>]
     if ((rc == 0)) && [[ "$m" == "$1" ]]; then
-        return 0
+        [[ $# -lt 3 || "$laptop_headers" == "$3" ]] && return 0
+        said_verdict=1
+        echo "ci-steps: FAILED ($2: its step headers are not this command's: '${laptop_headers//$'\n'/ | }')"
+        exit 1
     elif ((rc == 0)); then
         said_verdict=1
         echo "ci-steps: FAILED ($2: its PASS line counts '${m}' steps, not $1)"
@@ -1000,15 +1045,23 @@ clean_tree_id() {
 # ⟨TLS-291 item 1, in TLS-297⟩ And only for the tree this run's claim still names
 # (claim_holds): two clean readings cannot see A-B-A (start on A, switch to B before
 # the test step, back to A while it runs: the test step dropped the claim, and
-# nothing else would stop the record). Read again after the write, as the stamp is.
-record_gate_pass() { # <step> <tree id taken before the run>
-    local after dir
+# nothing else would stop the record). ⟨r1⟩ Read again after the record is written
+# under a temporary name, and only then moved into place, so no reader (merge-and-push
+# in another worktree) can see a record whose claim went in between.
+# The record: `<step> <date -Iseconds>[ <where>]` (record_where); merge-and-push reads
+# exactly that.
+record_gate_pass() { # <step> <tree id taken before the run> [<where>]
+    local after dir tmp
     after="$(clean_tree_id)" || return 0
     [ "$after" = "$2" ] || return 0
     claim_holds "$2" || return 0
     dir="$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed"
-    mkdir -p "$dir" && printf '%s %s\n' "$1" "$(date -Iseconds)" > "$dir/$2"
-    claim_holds "$2" || rm -f "$dir/$2"
+    tmp="$dir/.$2.$run_id"
+    mkdir -p "$dir" && printf '%s %s%s\n' "$1" "$(date -Iseconds)" "${3:+ $3}" > "$tmp" || {
+        rm -f "$tmp"
+        return 0
+    }
+    claim_holds "$2" && mv -f "$tmp" "$dir/$2" || rm -f "$tmp"
 }
 
 # ⟨TLS-297⟩ This run's claim names <tree>, the tree it started on: every test-step
@@ -1097,8 +1150,8 @@ case "$step" in
         # (finish), as a local run does.
         if [[ "$step" == task && "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
             laptop_run task
-            if laptop_judged "${#steps[@]}" "on the laptop"; then
-                run_tag="on the laptop, "
+            if laptop_judged "${#steps[@]}" "on the laptop" "$(printf '=== ci-steps: %s ===\n' "${steps[@]}")"; then
+                run_tag="on the laptop, " record_where=laptop
                 finish "$m"
                 exit 0
             fi
@@ -1204,7 +1257,7 @@ case "$step" in
                 said_verdict=1
                 exit "$SUSPEND_VOID_EXIT"
             fi
-            run_tag="laptop untimed: $on_laptop steps, here: "
+            run_tag="laptop untimed: $on_laptop steps, here: " record_where=laptop+x86
             finish "$ran" ${failed[@]+"${failed[@]}"}
             exit "$rc"
         fi
