@@ -17,7 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ssh included, and a session dropped mid-run, which the ServerAlive options end with 255) it
   prints `remote-gate: laptop unavailable (rc N) (<the laptop's reason>), running locally` and
   runs the suite here; a test failure or a 64 never falls back, and a failed push never
-  counts as green (its ssh can exit 0 while git fails). A tree with uncommitted
+  counts as green (its ssh can exit 0 while git fails). A session dropped mid-run is proven
+  against a stub ssh only (one that exits 255 mid-stream), not with a real frozen session:
+  the 30 s x 4 ServerAlive timeout itself is unchecked here. A tree with uncommitted
   changes and a `landing/*` branch run here, said why.
 - `ci-steps task`, `all` and `test` take their test step there when `ALSEM_REMOTE_GATE=1`
   (added to `scripts/gate-env`'s gate settings). A remote green writes the tested-tree stamp
