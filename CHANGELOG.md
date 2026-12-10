@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its earlier asserts do. Proof: with a forced delay (the run's command left a `setsid
   sleep 2` holding the lock past the kill), the old single read failed at that assert
   ("a killed run left the slot held") and `wait_free()` passed (4.8 s). TLS-150 recorded
-  this case on 2026-11-27 but landed only its case-3 fixes; the rest of TLS-150 stays open.
+  this case on 2026-11-27 but landed only its case-3 fixes; its other recorded cases are
+  not part of this change.
 
 ### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 laptop)
 
