@@ -1379,6 +1379,31 @@ pub fn is_entry_dispatch_builtin(id: &BuiltinId) -> bool {
 mod tests {
     use super::*;
 
+    /// ENG-492: `resolver::resolve_bare_with_args` binds a bare Record method in a table or a
+    /// page to the implicit Rec before the global catalog (Step 4) and the page's own methods
+    /// (Step 4a). That moves no other binding only while no Record method is also on a
+    /// bare-callable kind or on `PageInstance`, and while no Record method is a name the
+    /// resolver holds proven to have no bare form (`INSTANCE_ONLY_NEVER_BARE`,
+    /// `NO_BARE_GLOBAL_FORM`), which Step 3 would otherwise bind before Step 4 skips it.
+    #[test]
+    fn no_record_method_is_bare_callable_elsewhere() {
+        use crate::program::resolve::resolver::{INSTANCE_ONLY_NEVER_BARE, NO_BARE_GLOBAL_FORM};
+        for m in RECORD.iter() {
+            for set in [
+                &SYSTEM,
+                &DIALOG,
+                &DATABASE,
+                &TEXT,
+                &SESSION,
+                &PAGE_INSTANCE,
+                &INSTANCE_ONLY_NEVER_BARE,
+                &NO_BARE_GLOBAL_FORM,
+            ] {
+                assert!(!set.contains(m), "{m}");
+            }
+        }
+    }
+
     /// `QUERY_INSTANCE` membership, per MS Learn's Query data type reference.
     /// The wiring that routes a `Query` object here is pinned separately in
     /// `resolver.rs` — a correct set nothing routes to is the failure mode that

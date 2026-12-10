@@ -147,6 +147,8 @@ pub trait GraphReads {
     ) -> Option<&ObjectNode>;
     /// `app`'s dependency closure, itself included.
     fn closure(&self, app: AppRef) -> BTreeSet<AppRef>;
+    /// [`crate::program::topology::DependencyGraph::closure_complete`].
+    fn closure_complete(&self, app: AppRef) -> bool;
     /// Whether `exposing` names `caller` an `internalsVisibleTo` friend.
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool;
     /// [`ProgramGraph::workspace_friendless`].
@@ -248,6 +250,11 @@ pub trait IndexReads {
         graph: &dyn GraphReads,
         from_object: &ObjectNode,
     ) -> Vec<&ObjectNodeId>;
+    fn guid_targeted_table_extensions_in(
+        &self,
+        graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+    ) -> Vec<&ObjectNodeId>;
     fn object_extends(
         &self,
         graph: &dyn GraphReads,
@@ -313,6 +320,9 @@ impl GraphReads for ProgramGraph {
     }
     fn closure(&self, app: AppRef) -> BTreeSet<AppRef> {
         self.topology.closure(app)
+    }
+    fn closure_complete(&self, app: AppRef) -> bool {
+        self.topology.closure_complete(app)
     }
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool {
         self.friends
@@ -483,6 +493,14 @@ impl IndexReads for ResolveIndex {
         ResolveIndex::untargeted_table_extensions_in(self, graph.raw(Token(())), from_object)
             .collect()
     }
+    fn guid_targeted_table_extensions_in(
+        &self,
+        graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+    ) -> Vec<&ObjectNodeId> {
+        ResolveIndex::guid_targeted_table_extensions_in(self, graph.raw(Token(())), from_object)
+            .collect()
+    }
     fn object_extends(
         &self,
         graph: &dyn GraphReads,
@@ -551,6 +569,7 @@ pub enum Query {
     ResolveObject(AppRef, ObjectKind, String),
     ResolveObjectByNumber(AppRef, ObjectKind, i64),
     Closure(AppRef),
+    ClosureComplete(AppRef),
     IsFriend(AppRef, AppRef),
     WorkspaceFriendless,
     NoImplicitWith(AppRef),
@@ -575,6 +594,7 @@ pub enum Query {
     TableScopeHasRoutine(AppRef, ObjectNodeId, String),
     TableScopeMayHaveField(AppRef, ObjectNodeId, String),
     UntargetedTableExtensionsIn(AppRef),
+    GuidTargetedTableExtensionsIn(AppRef),
     ObjectExtends(ObjectNodeId, ObjectNodeId),
     SurfaceGet(RoutineNodeId),
 }
@@ -668,6 +688,10 @@ impl GraphReads for Recorder<'_> {
     fn closure(&self, app: AppRef) -> BTreeSet<AppRef> {
         let _g = self.note(Query::Closure(app));
         GraphReads::closure(self.graph, app)
+    }
+    fn closure_complete(&self, app: AppRef) -> bool {
+        let _g = self.note(Query::ClosureComplete(app));
+        GraphReads::closure_complete(self.graph, app)
     }
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool {
         let _g = self.note(Query::IsFriend(exposing, caller));
@@ -852,6 +876,14 @@ impl IndexReads for Recorder<'_> {
     ) -> Vec<&ObjectNodeId> {
         let _g = self.note(Query::UntargetedTableExtensionsIn(from_object.id.app));
         IndexReads::untargeted_table_extensions_in(self.index, self.graph, from_object)
+    }
+    fn guid_targeted_table_extensions_in(
+        &self,
+        _graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+    ) -> Vec<&ObjectNodeId> {
+        let _g = self.note(Query::GuidTargetedTableExtensionsIn(from_object.id.app));
+        IndexReads::guid_targeted_table_extensions_in(self.index, self.graph, from_object)
     }
     fn object_extends(
         &self,

@@ -159,6 +159,7 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
             let c: Vec<AppRef> = g.closure(*app).into_iter().collect();
             c.classify(&mut h);
         }
+        Query::ClosureComplete(app) => g.closure_complete(*app).classify(&mut h),
         Query::IsFriend(a, b) => g.is_friend(*a, *b).classify(&mut h),
         Query::WorkspaceFriendless => g.workspace_friendless().classify(&mut h),
         Query::NoImplicitWith(app) => g.no_implicit_with(*app).classify(&mut h),
@@ -215,6 +216,14 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
             let ids: Vec<_> = s
                 .index
                 .untargeted_table_extensions_from(s.graph, *app)
+                .cloned()
+                .collect();
+            ids.classify(&mut h);
+        }
+        Query::GuidTargetedTableExtensionsIn(app) => {
+            let ids: Vec<_> = s
+                .index
+                .guid_targeted_table_extensions_from(s.graph, *app)
                 .cloned()
                 .collect();
             ids.classify(&mut h);

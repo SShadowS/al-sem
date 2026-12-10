@@ -562,6 +562,16 @@ fn parse_version(version: &str) -> Vec<u64> {
         .collect()
 }
 
+/// Whether `actual` is below the MinVersion `min`, compared as four numbers (missing
+/// parts are 0, so an empty or `0.0.0.0` MinVersion admits every version).
+pub(crate) fn version_below(actual: &str, min: &str) -> bool {
+    let four = |v: &str| {
+        let p = parse_version(v);
+        std::array::from_fn::<u64, 4, _>(|i| p.get(i).copied().unwrap_or(0))
+    };
+    four(actual) < four(min)
+}
+
 /// Check if actual version is compatible with required version
 /// A version is compatible if it's >= the required version in major.minor
 fn is_version_compatible(required: &str, actual: &str) -> bool {
@@ -1199,6 +1209,23 @@ mod tests {
         assert_eq!(parse_version("26.0.0.0"), vec![26, 0, 0, 0]);
         assert_eq!(parse_version("26.0.30643.32100"), vec![26, 0, 30643, 32100]);
         assert_eq!(parse_version("1.2.3"), vec![1, 2, 3]);
+    }
+
+    /// ENG-492 sol r2: four numeric parts, never a string compare.
+    #[test]
+    fn version_below_compares_four_numbers() {
+        assert!(version_below("1.0.0.0", "2.0.0.0"));
+        assert!(!version_below("2.0.0.0", "2.0.0.0"));
+        assert!(!version_below("3.0.0.0", "2.0.0.0"));
+        assert!(version_below("9.0.0.0", "10.0.0.0"), "numeric, not string");
+        assert!(!version_below("10.0.0.0", "9.0.0.0"), "numeric, not string");
+        assert!(
+            version_below("2.0.0.4", "2.0.0.5"),
+            "the fourth part counts"
+        );
+        assert!(!version_below("2.0", "2.0.0.0"), "missing parts are 0");
+        assert!(!version_below("1.0.0.0", ""));
+        assert!(!version_below("1.0.0.0", "0.0.0.0"));
     }
 
     #[test]

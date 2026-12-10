@@ -445,6 +445,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call graph unchanged. cdo-speed PASS: instructions x0.9987 for the model build, x0.9999 for the
   round total, peak memory x1.000.
 
+### Fixed (ENG-492: a bare record call in table or page code binds to the implicit `Rec`)
+
+- A Record method called with no receiver in a table, a table extension, a page or page extension
+  with a source table, or a report data item trigger bound to the global catalog, which holds every
+  platform type's method names. It got a builtin id with no type (`readisolation`) instead of the
+  `Record::readisolation` that `Rec.ReadIsolation()` gets.
+- Now, when no table procedure takes the name, the resolver binds it to the implicit `Rec`, as the
+  `Rec.` form, but only where that bind is certain. Otherwise the call keeps the global catalog's id:
+  - the table's whole procedure scope must have been searched: the table is in the closure, no
+    candidate was set aside but for access (ENG-266), every app of the closure has its declared
+    dependencies loaded (an unloaded app may extend the table with a procedure of the name; the
+    dependency topology now records the apps with a missing dependency, and a loaded dependency
+    below the declared MinVersion, compared as four numbers, counts as missing too while keeping its
+    edge), and no table extension without a target (#264) or with a GUID-qualified target
+    (`#<guid>#T`, which the index files under that string, not under `T`) declares the name;
+  - the platform method must be able to take the arguments (`platform_record_fit`, ENG-173): bare
+    `GetFilters(42)` is no platform call, since `GetFilters()` takes none.
+  This covers every Record method that is not a record operation, 45 names:
+  `ReadIsolation`, `Consistent`, `GetFilter`, `GetFilters`, `FieldCaption`, `FieldNo`,
+  `FieldError`, `FilterGroup`, `SetRecFilter`, `GetView`, `SetView`, `CurrentKey`, `GetRangeMin`,
+  `GetRangeMax`, `Mark`, `MarkedOnly`, `ClearMarks`, `SetAutoCalcFields`, `ChangeCompany`,
+  `TableCaption`, `RecordId` and the rest of `member_catalog`'s `RECORD` set outside
+  `record_ops::record_op_type`.
+- A record operation (`Modify`, `Insert`, `FindSet`, `LockTable`, ...) written bare keeps its old
+  path. Where the body walk knows the implicit `Rec` it is a record operation already and never
+  reaches this step. In a report extension's `modify(<DataItem>)` trigger the body walk does not know
+  it (ENG-520), and binding `Modify()` there to `Record::modify` would have read its write as one the
+  record operation stands for; it keeps the global catalog's id (a unit test).
+- No Record method shares a name with a bare-callable platform type, a page's own methods or a name
+  the resolver holds to have no bare form (a unit test checks this), so no other binding moves.
+- In dependency code the write-transaction rule (ENG-464) reads only `Record::` ids, so each of these
+  bare calls was unknown code whatever its arguments, and is now judged as its `Rec.` form. Tested:
+  the getter `ReadIsolation()` and `Consistent(true)` no longer give a d50 "unknown code behind ..."
+  (the `Rec.` forms never did); `ReadIsolation(<level>)` stays unknown code in both forms (ENG-464).
+  No CDO/DO output changes (measured 2026-12-10, master a6078cf1e -> 3a93c2243, the final rules):
+  `cdo-before-after` 0 fingerprints added or removed, no detector moved (default analyze CDO
+  2138 = 2138 / 31216 = 31216, DO 2187 = 2187 / 31189 = 31189), call graph unknown 0 -> 0 and
+  `realUnknownRate` 0.0 -> 0.0 (whole program and primary, both workspaces), no coverage note; d50
+  (`--detector d50-checked-run-implicit-commit`) CDO 2 = 2 and DO 6 = 6 at both scopes, findings
+  byte-identical. The fix shows in the fixture rows only. `cdo-speed`: instructions x1.0037 for the
+  model build, x0.9994 for the round total.
+- `aldump` graphify builtin node ids of these bare calls change, e.g. `al:builtin:getfilter` to
+  `al:builtin:Record::getfilter`.
+
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
 - The stub `perf` that `tests/tooling/gate_scripts.rs` writes for cdo-speed waited for a SIGINT in a
