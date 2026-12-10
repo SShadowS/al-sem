@@ -825,8 +825,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps the whole set on the cut model's calls and shares it into the relation
   (`UnknownFacts::platform`), so a dependency routine's frame still sees its own builtin
   calls: the cone, the transaction spans and the cross-call rules all read it. Literal pruning
-  reads the builtin sites E1 and E2 already used. The class is kept beside the calls, never on
-  the per-file body rows, because it is a resolution result.
+  reads it too, for its guard frames and for E1 and E2 (whether a call may change an
+  argument); its own builtin sites (the cut model's builtin edges plus the tree's) kept a site
+  that also has a target, and are now read only to tell platform calls from unknown code. The
+  class is kept beside the calls, never on the per-file body rows, because it is a resolution
+  result.
 - **The cross-call rules' Variant test** kept a `Variant` passed to any call named `GetTable`
   with no target. It now keeps it only for the platform's `GetTable` (a platform site), so an
   interface's `GetTable(var V: Variant)` no longer decides the caller's type test.

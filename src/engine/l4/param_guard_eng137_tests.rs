@@ -20,6 +20,7 @@ use al_syntax::IdentifierFoldExt;
 const SOURCE: &str = r#"table 50900 "SC Log I" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50901 "SC Log U" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50902 "SC Log B" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
+table 50903 "SC Log A" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 interface "SC Updater"
 {
     procedure Update(var Done: Boolean);
@@ -194,6 +195,32 @@ codeunit 50904 "SC Work"
 interface "SC Getter"
 {
     procedure GetTable(var V: Variant);
+}
+codeunit 50905 "SC Arms"
+{
+    // Literal pruning, the guard frame alone: MidA is two `#if` rows and only the second
+    // holds the insert. E2's flow program is built for a routine's first row only, so the
+    // second row's insert is decided by the guard frame (B usable in both rows) or by nothing.
+    procedure RootA()
+    begin
+        MidA(false);
+    end;
+
+#if SC_ARM_ONE
+    local procedure MidA(B: Boolean)
+    begin
+        Message('%1', B);
+    end;
+#else
+    local procedure MidA(B: Boolean)
+    var
+        T: Record "SC Log A";
+    begin
+        Message('%1', B);
+        if B then
+            T.Insert();
+    end;
+#endif
 }
 "#;
 
@@ -434,13 +461,12 @@ fn cross_rules_variant_reads_a_targetless_gettable_as_unknown() {
     );
 }
 
-/// Literal pruning (`LiteralReach`'s frames): the inserts behind `if B` stay live from RootI
-/// and RootU; MidB's stays dead from RootB. Limit: that last one does not pin the guard frame's
-/// `Platform` class (a `Platform` read as unknown stays green: the flow frame, E2, also binds B
-/// across `Message` and proves the insert dead); the cone test pins it.
-#[test]
-fn literal_reach_reads_a_targetless_site_as_unknown() {
-    use crate::engine::l5::literal_reach::LiteralReach;
+/// The fixture as a workspace on disk: its cross-app base and digest's tree over it.
+fn literal_ws() -> (
+    tempfile::TempDir,
+    crate::engine::l4::capability_cone::R3a5CrossAppBase,
+    crate::engine::l5::snapshot::CapabilitySnapshot,
+) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(
@@ -453,35 +479,154 @@ fn literal_reach_reads_a_targetless_site_as_unknown() {
         dir.path(),
         crate::engine::l4::cone_derived::WitnessScope::All,
     );
+    (dir, base, tree)
+}
+
+/// Whether `owner`'s insert into `table` (in whichever of its rows holds it) is live from
+/// `root` under literal pruning.
+fn insert_live(
+    reach: &crate::engine::l5::literal_reach::LiteralReach<'_>,
+    m: &Model,
+    root: &str,
+    owner: &str,
+    table: &str,
+) -> bool {
+    let t = table_id(m, table);
+    let op = m
+        .workspace
+        .routines
+        .iter()
+        .filter(|r| r.name == owner)
+        .flat_map(|r| &r.record_operations)
+        .find(|o| o.op.eq_fold_identifier("insert") && o.table_id.as_deref() == Some(&*t))
+        .unwrap_or_else(|| panic!("precondition: {owner}'s insert into {table}"))
+        .id
+        .clone();
+    let root_row = m
+        .workspace
+        .routines
+        .iter()
+        .find(|r| r.name == root)
+        .unwrap_or_else(|| panic!("routine {root}"));
+    let tree = reach
+        .live_tree_of(&root_row.stable_routine_id)
+        .expect("a live tree");
+    reach.tree_witness(&tree, &[op]).is_some()
+}
+
+/// Literal pruning (`LiteralReach`'s frames): the inserts behind `if B` stay live from RootI
+/// and RootU; MidB's stays dead from RootB, and so does MidA's from RootA. RootB alone does
+/// not pin the guard frame's `Platform` class (read as unknown, the flow frame E2 binds B
+/// across `Message` and still proves the insert dead). RootA does: MidA's insert sits in its
+/// second `#if` row, and E2 builds a program for a routine's first row only, so only the
+/// guard frame (B usable in both rows) can prove it dead. Hand-stated by the source, checked
+/// below.
+#[test]
+fn literal_reach_reads_a_targetless_site_as_unknown() {
+    use crate::engine::l5::literal_reach::LiteralReach;
+    let (_dir, base, tree) = literal_ws();
     let m = &base.resolved;
     assert_preconditions(m);
+    let mid_a: Vec<_> = m
+        .workspace
+        .routines
+        .iter()
+        .filter(|r| r.name == "MidA")
+        .collect();
+    assert_eq!(mid_a.len(), 2, "precondition: MidA is two `#if` rows");
+    assert_eq!(
+        mid_a[0].stable_routine_id, mid_a[1].stable_routine_id,
+        "precondition: MidA's rows are one routine"
+    );
+    assert!(
+        mid_a[0].record_operations.is_empty() && !mid_a[1].record_operations.is_empty(),
+        "precondition: only MidA's second row (no flow program) holds the insert"
+    );
+    for row in &mid_a {
+        let message = row
+            .call_sites
+            .iter()
+            .find(|c| c.callee_text.eq_fold_identifier("Message"))
+            .expect("precondition: each MidA row calls Message");
+        assert!(
+            m.calls.platform_sites.contains(&message.id),
+            "precondition: each MidA row's Message is a platform site"
+        );
+    }
     let reach = LiteralReach::new(&tree, m);
-    let row = |name: &str| {
-        m.workspace
-            .routines
-            .iter()
-            .find(|r| r.name == name)
-            .unwrap()
-    };
-    let live = |root: &str, owner: &str, table: &str| {
-        let t = table_id(m, table);
-        let op = row(owner)
-            .record_operations
-            .iter()
-            .find(|o| o.op.eq_fold_identifier("insert") && o.table_id.as_deref() == Some(&*t))
-            .unwrap_or_else(|| panic!("precondition: {owner}'s insert into {table}"))
-            .id
-            .clone();
-        let tree = reach
-            .live_tree_of(&row(root).stable_routine_id)
-            .expect("a live tree");
-        reach.tree_witness(&tree, &[op]).is_some()
-    };
+    let live = |root: &str, owner: &str, table: &str| insert_live(&reach, m, root, owner, table);
     assert!(live("RootI", "MidI", "SC Log I"), "interface shape: live");
     assert!(live("RootU", "MidU", "SC Log U"), "unresolved shape: live");
     assert!(
         !live("RootB", "MidB", "SC Log B"),
         "builtin shape keeps its guard: dead"
+    );
+    assert!(
+        !live("RootA", "MidA", "SC Log A"),
+        "guard frame only: RootA's false keeps MidA's second-row insert dead"
+    );
+}
+
+/// sol r1 P3-2: literal pruning reads a platform method from the one shared set
+/// (`ResolvedCalls::platform_sites`), never from its own builtin sites. Hand-stated: MidB's
+/// `Message` site gets, in the set's input, a `Builtin` edge AND a targeted edge (to MidB;
+/// its parameters are never read, as no edge the pruning sees carries it), while the
+/// model's edges keep only the builtin one: a cross-app
+/// model's cut edges hold no dependency caller's edge, so its own reads see no target. The
+/// set drops the site, so the call may write B and RootB's `false` decides nothing, though
+/// the tree still marks the site builtin.
+#[test]
+fn literal_reach_reads_a_mixed_site_from_the_shared_platform_set() {
+    use crate::engine::l5::literal_reach::LiteralReach;
+    use crate::program::model::calls::PlatformSites;
+    use crate::program::model::taxonomy::Resolution;
+    let (_dir, mut base, tree) = literal_ws();
+    assert_preconditions(&base.resolved);
+    let site = base
+        .resolved
+        .workspace
+        .routines
+        .iter()
+        .find(|r| r.name == "MidB")
+        .unwrap()
+        .call_sites
+        .iter()
+        .find(|c| c.callee_text.eq_fold_identifier("Message"))
+        .expect("precondition: MidB's Message call")
+        .id
+        .clone();
+    let builtin = base
+        .resolved
+        .calls
+        .edges
+        .iter()
+        .find(|e| e.callsite_id == site && e.resolution == Resolution::Builtin)
+        .expect("precondition: MidB's Message has a builtin edge")
+        .clone();
+    let mut targeted = builtin.clone();
+    targeted.to = Some(routine_id(&base.resolved, "MidB"));
+    targeted.resolution = Resolution::Maybe;
+    let calls = std::sync::Arc::make_mut(&mut base.resolved.calls);
+    calls.platform_sites = std::sync::Arc::new(PlatformSites::of(
+        calls.edges.iter().chain(std::iter::once(&targeted)),
+    ));
+    let m = &base.resolved;
+    assert!(
+        !m.calls.platform_sites.contains(&site)
+            && m.calls
+                .edges
+                .iter()
+                .all(|e| e.callsite_id != site || e.to.is_none()),
+        "precondition: the shared set drops the site; the model's edges give it no target"
+    );
+    assert!(
+        tree.builtin_callsites().any(|s| s == site),
+        "precondition: the tree still marks MidB's Message builtin"
+    );
+    let reach = LiteralReach::new(&tree, m);
+    assert!(
+        insert_live(&reach, m, "RootB", "MidB", "SC Log B"),
+        "mixed site: RootB's false does not prune MidB's insert"
     );
 }
 
