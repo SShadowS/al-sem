@@ -1338,11 +1338,10 @@ fn cdo_slot_frees_itself() {
     // SAFETY: SIGKILL to the process group this test created.
     unsafe { libc::kill(-group, libc::SIGKILL) };
     run.wait().unwrap();
-    assert_eq!(
-        s.run("B", &["status"], &[]).0,
-        Some(0),
-        "a killed run left the slot held"
-    );
+    // `wait` reaps only `run`; the group's `sleep` may still hold the lock fd
+    // for a moment, so poll as the asserts above do (TLS-300: one read here
+    // failed ENG-480's landing on GitHub's loaded runner).
+    assert!(s.wait_free(), "a killed run left the slot held");
 
     let (code, text) = s.run(
         "A",
