@@ -1144,6 +1144,14 @@ def grammar_src_ignored(grammar):
         return True
 
 
+def hidden_index_flags(repo):
+    """⟨TLS-293 r1-r2, sol⟩ Whether the index of the clone at `repo` has an
+    assume-unchanged (lowercase tag) or skip-worktree (`S`) entry: either hides its
+    edits from `git status`, so the tree has no key (nothing kept or reused)."""
+    return any(line[:1].islower() or line[:1] == "S"
+               for line in git(repo, "ls-files", "-v").splitlines())
+
+
 def working_tree_key(repo, toolchain):
     """The build key of the working tree when it is clean (no tracked change and
     no untracked file outside .gitignore, as ci-steps' gate-pass record asks);
@@ -1155,14 +1163,12 @@ def working_tree_key(repo, toolchain):
     (`grammar_src_ignored`)."""
     if git(repo, "status", "--porcelain", "--untracked-files=normal"):
         return None
-    # ⟨TLS-293 r1, sol⟩ An assume-unchanged (lowercase tag) or skip-worktree (`S`)
-    # entry hides its edits from `git status`: no key, so nothing kept or reused.
-    if any(line[:1].islower() or line[:1] == "S"
-           for line in git(repo, "ls-files", "-v").splitlines()):
+    if hidden_index_flags(repo):
         return None
     grammar = grammar_dir(repo, archive=False)
     rev = grammar_rev(grammar)
-    if rev is not None and grammar_src_ignored(grammar):
+    # ⟨TLS-293 r2, sol⟩ The grammar clone's index too: the build reads it live.
+    if rev is not None and (grammar_src_ignored(grammar) or hidden_index_flags(grammar)):
         rev = None
     suffix = build_suffix(repo, rev, toolchain)
     return suffix and git(repo, "rev-parse", "HEAD^{tree}") + suffix
@@ -1198,7 +1204,8 @@ def record_tree_binary(repo, built, key_before):
     logs. It never fails the speed check, whose exit 1 means "slower" (review r1,
     Opus)."""
     if key_before is None:
-        log("the work tree has changes, a modified grammar, build overrides or a new "
+        log("the work tree has changes, a modified grammar, an assume-unchanged or "
+            "skip-worktree entry (here or in the grammar clone), build overrides or a new "
             "compilers stamp: its binary is not kept for a later base")
         return
     try:
@@ -1263,6 +1270,7 @@ def cached_tree_binary(repo, toolchain, dst):
     src = os.path.join(root, "trees", key, "alsem")
     if not os.path.exists(src):
         return None
+    tmp = None
     try:
         with open(os.path.join(root, "lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -1276,17 +1284,27 @@ def cached_tree_binary(repo, toolchain, dst):
             digest = file_sha256(tmp)
             os.replace(tmp, dst)
     except OSError as e:
+        # ⟨TLS-293 r2, Fable⟩ No binary-sized leftover in `--out`.
+        if tmp is not None and os.path.exists(tmp):
+            os.remove(tmp)
         log(f"the head's cached binary could not be copied ({e}): building it")
         return None
     if working_tree_key(repo, toolchain_id(repo)) != key:
         os.remove(dst)
         log("the sources changed while the head's cached binary was copied: building it")
         return None
-    write_json_atomic(os.path.join(os.path.dirname(dst), HEAD_CACHED),
-                      dict(key=key, path=src, sha256=digest))
-    # ⟨TLS-293 r1⟩ gate-release does not hold this head: a `--no-build` with no
-    # marker in its `--out` refuses. Any cdo-speed build there removes it.
-    write_json_atomic(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD), dict(key=key))
+    marker = os.path.join(os.path.dirname(dst), HEAD_CACHED)
+    try:
+        # ⟨TLS-293 r1-r2⟩ gate-release does not hold this head: a `--no-build` with
+        # no marker in its `--out` refuses; a successful cdo-speed build there removes
+        # it. Written before the marker, so a kill between the two fails closed.
+        write_json_atomic(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD), dict(key=key))
+        write_json_atomic(marker, dict(key=key, path=src, sha256=digest))
+    except OSError as e:
+        if os.path.exists(marker):
+            os.remove(marker)
+        log(f"the head's cache marks could not be written ({e}): building it")
+        return None
     log(f"head: the working tree's binary from the cache, {src} (key {key}): no build")
     return key, src, digest
 
@@ -1305,9 +1323,14 @@ def file_sha256(path):
 
 def write_json_atomic(path, value):
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
-    with os.fdopen(fd, "w") as f:
-        json.dump(value, f)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(value, f)
+        os.replace(tmp, path)
+    except OSError:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def archive_src(root):
@@ -2690,22 +2713,37 @@ def main():
                     # key now must still be the key it was taken under, and the
                     # copy in `--out` the bytes it copied (r1). Exit 2, never 1
                     # ("slower"), on any doubt.
+                    # ⟨TLS-293 r2, sol⟩ The bytes hashed are the bytes timed: a private
+                    # copy of head-alsem (a swap of head-alsem after this check cannot
+                    # reach the timing).
                     try:
                         with open(marker) as f:
                             m = json.load(f)
                         cached = (m["key"], m["path"], m["sha256"])
-                        copy_sha = file_sha256(head_exe)
+                        fd, private = tempfile.mkstemp(dir=outdir, prefix=".head-timed-")
+                        os.close(fd)
+                        shutil.copyfile(head_exe, private)
+                        os.chmod(private, 0o700)
+                        copy_sha = file_sha256(private)
                     except (OSError, ValueError, KeyError, TypeError) as e:
                         raise SystemExit(f"cdo-speed: {marker} or the head-alsem beside it "
                                          f"cannot be read ({e!r}); run --build-only again")
-                    if working_tree_key(repo, toolchain_id(repo)) != cached[0]:
+                    # ⟨TLS-293 r2, sol⟩ A real key on both sides: a marker key that is
+                    # not a string, or no key now, never matches.
+                    now = working_tree_key(repo, toolchain_id(repo))
+                    if not isinstance(cached[0], str) or not cached[0] or now is None:
+                        raise SystemExit("cdo-speed: the marker or the working tree has no build "
+                                         "key (a damaged marker, or a dirty tree); run "
+                                         "--build-only again")
+                    if now != cached[0]:
                         raise SystemExit("cdo-speed: the working tree changed since --build-only "
                                          "took its binary from the cache; run again")
                     if copy_sha != cached[2]:
                         raise SystemExit(f"cdo-speed: {head_exe} is not the binary --build-only "
                                          "copied from the cache (sha256 differs); run again")
+                    head_exe = private
                     log(f"head: the working tree's binary from the cache, {cached[1]} "
-                        f"(key {cached[0]}): no build")
+                        f"(key {cached[0]}): no build; timed from its checked copy {private}")
                 elif args.no_build:
                     # ⟨TLS-293 r1⟩ A cache hit left gate-release without this head.
                     if os.path.exists(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD)):
@@ -2723,15 +2761,16 @@ def main():
                     # ⟨TLS-293⟩ A binary kept for this exact key: no build.
                     cached = cached_tree_binary(repo, toolchain, head_exe)
                 if not cached and not args.no_build:
-                    # ⟨TLS-293 r1⟩ This build makes gate-release the head again.
-                    if os.path.exists(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD)):
-                        os.remove(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD))
                     stamped = gate_release_toolchain(repo, toolchain)
                     key_before = working_tree_key(repo, toolchain) if stamped else None
                     # No stamp while the folder is being built: a failed or killed
                     # build leaves none, so the next run cleans it (review r4, sol).
                     stamp_gate_release(repo, None)
                     built = build_working_tree(repo, logf)
+                    # ⟨TLS-293 r1-r2⟩ Only a successful build makes gate-release the
+                    # head again (a failed one raised above and keeps the mark).
+                    if os.path.exists(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD)):
+                        os.remove(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD))
                     if toolchain_id(repo) != toolchain:
                         log("the compilers changed during the working tree's build: its "
                             "binary is not kept, and the build folder gets no compilers "
