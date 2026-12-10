@@ -357,6 +357,44 @@ fn open_record_edge(
     e
 }
 
+/// ENG-482: mark each `Truncate` whose table has a loaded `OnBeforeDeleteEvent` /
+/// `OnAfterDeleteEvent` subscriber ([`ModelRecordOperation::delete_events_subscribed`]).
+/// "Loaded subscriber" as `Delete`'s table events read it: a platform publisher of the
+/// event on the table in the program graph (`build::inject_platform_event_publishers`).
+/// Measured on BC 28.4 (ENG-479 probe r1): BC refuses such a `Truncate` with an error.
+fn mark_delete_events_subscribed(ws: &mut ModelEntities, graph: &ProgramGraph) {
+    use crate::program::resolve::event::PublisherKind;
+    let subscribed: HashSet<String> = graph
+        .routines
+        .iter()
+        .filter(|r| {
+            r.publisher_kind == Some(PublisherKind::Platform)
+                && r.id.object.kind == al_syntax::ir::ObjectKind::Table
+                && matches!(
+                    r.id.name_lc.as_str(),
+                    "onbeforedeleteevent" | "onafterdeleteevent"
+                )
+        })
+        .filter_map(|r| match &r.id.object.key {
+            crate::program::node::ObjKey::Id(n) => Some(crate::engine::ids::encode_table_id(
+                &graph.apps.resolve(r.id.object.app).guid,
+                *n,
+            )),
+            crate::program::node::ObjKey::Name(_) => None,
+        })
+        .collect();
+    // Written for every operation, even with no subscriber: never a stale `true`.
+    for r in &mut ws.routines {
+        for op in &mut r.record_operations {
+            op.delete_events_subscribed = op.op == "Truncate"
+                && op
+                    .table_id
+                    .as_deref()
+                    .is_some_and(|t| subscribed.contains(t));
+        }
+    }
+}
+
 /// ENG-464 (sol review10): the Tenant Media insert a `Media` / `MediaSet` import at
 /// call site `cs` performs (`member_catalog::builtin_imports_media`), anchored at the
 /// site (id `{call site}/media`). Measured on BC 28.4 (`tests/bc-probes/eng232-p1`,
@@ -401,6 +439,8 @@ fn media_import_operation(cs: &PCallSite) -> ModelRecordOperation {
             "{} imports into table \"Tenant Media\"",
             cs.callee_text
         )),
+        delete_events_subscribed: false,
+        declared_temporary: None,
     }
 }
 
@@ -657,6 +697,8 @@ fn attach_program_calls_with(
         appended.entry(ri).or_insert(r.record_operations.len());
         r.record_operations.extend(ops);
     }
+    // ENG-482: after the append, so a call result's `Truncate` is marked too.
+    mark_delete_events_subscribed(&mut rows.workspace, program.body().ctx.graph());
     // ENG-218: each app's visibility; kept on the model for ENG-163's
     // declared references (sol r12).
     let table_scope = std::sync::Arc::new(crate::program::model::symbol_table::TableScope::of(
@@ -3314,6 +3356,8 @@ impl<'a> Converter<'a> {
                 // dataset columns are not read yet (engine limits L19, left 1).
                 flow_field_reads: Vec::new(),
                 dataset_reason: Some(reason),
+                delete_events_subscribed: false,
+                declared_temporary: None,
             };
             edges.extend(self.trigger_edges(ix, r, &op, &e.triggers, c));
             edges.extend(self.table_event_edges(
@@ -3401,6 +3445,8 @@ impl<'a> Converter<'a> {
             receiver_is_record_ref: true,
             flow_field_reads: Vec::new(),
             dataset_reason: None,
+            delete_events_subscribed: false,
+            declared_temporary: None,
         };
         let edges = match frv {
             FieldRefValidate::Decided {
@@ -3509,6 +3555,8 @@ impl<'a> Converter<'a> {
             receiver_is_record_ref: false,
             flow_field_reads: Vec::new(),
             dataset_reason: None,
+            delete_events_subscribed: false,
+            declared_temporary: None,
         };
         let mut edges = self.trigger_edges(ix, r, &op, &cr.triggers, c);
         edges.extend(self.table_event_edges(

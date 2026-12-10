@@ -35,6 +35,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nightly.yml and build-binaries.yml that every `scripts/nightly-*` call in a job on the picked
   tree goes through the workflow-commit checkout.
 
+### Fixed (ENG-482: `Truncate` can raise an error, and the engine now says so)
+
+- BC refuses a `Truncate` with a runtime error in two cases, measured on BC 28.4 (ENG-479's
+  probe, `RESULTS-r1.md`): the table has a loaded `OnBeforeDeleteEvent` or `OnAfterDeleteEvent`
+  subscriber ("Truncate is not supported when the OnBeforeDelete and/or OnAfterDelete event is
+  subscribed"; no row deletes, no event), and the record is temporary ("Temporary tables does
+  not support truncation", checked first). The engine modelled neither (P2, a missed error), so
+  `prove … throws-error` answered `no` and explain listed no error there.
+- Now a `Truncate` is an implicit error with a marker of its own (like the checked run's and
+  the try call's errors): `truncate-temporary` for a record DECLARED temporary (the
+  `temporary` modifier word on the variable, parameter or return value, a `TableType =
+  Temporary` table, a `SourceTableTemporary` page's `Rec`; not a table's trigger guard
+  `if not Rec.IsTemporary() then Error(..)`, a routine's entry guard, or "temporary" inside a
+  table's name, which the temporary-record state also counts),
+  `truncate-subscribed` when a loaded app subscribes the table's delete events (the same
+  "loaded subscriber" `Delete`'s table events read), and `truncate-may-be-temporary` when the
+  record's temporary state is not known there (a `var` parameter, a call's result, any receiver
+  the engine cannot bind, a `var` parameter only a guard calls temporary). Explain and prove
+  name each in words; the impact diff keys each as its cone row (summary schema 21, so a base
+  cached before is not reused). Behind a dependency crossing each marker's errors are a group of their own
+  (its own id, the marker in the group's `resourceId`, no `resources`), apart from the plain
+  implicit errors behind the same crossing, which keep their group and cone key. A record
+  declared physical (or known not temporary) on a table with no loaded delete-event subscriber
+  is unchanged.
+- sol r2: a physical declaration holds in a routine that uses `with` (a `with` record cannot
+  shadow a Record variable; only a temporary one is then not known), and a name declared
+  temporary in one `#if` arm and physical in another counts as physical (a subscribed table's
+  error only). A global's declaration is now read by its name too (the body walk leaves its
+  record variable unbound), so a physical global raises nothing, as before ENG-482, and a
+  temporary one `truncate-temporary`; a quoted receiver (`"My R".Truncate()`) is read by its
+  logical name. The lib test `an_opaque_routine_knows_no_declaration_eng482` pinned a physical
+  record in a `with` routine as "may", the rule sol's review called wrong; it is now
+  `an_opaque_routine_knows_no_temporary_declaration_eng482` (a temporary one stays "may").
+- CDO and DO (71d2dcd3c -> b4c3a25ca): neither workspace, nor the source embedded in its
+  dependencies, calls `Truncate` on a record (the two `Truncate` calls there, System
+  Application's `Math.Truncate` on a DotNet value and `Headlines.Truncate` on a text, are no
+  record operation and are not in the demanded model), so every marker is 0 -> 0 and no new
+  `truncate-temporary` exists to triage. Before/after: no finding, fingerprint or detector
+  moved (CDO 2138 primary, 31216 all; DO 2187, 31189), unknown 0 -> 0. cdo-speed PASS:
+  instructions x0.9974 for the model build, x0.9969 for the round total.
+
 ### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)
 
 - `scripts/claude-hooks/cdo-slot-guard` read a command's values from its first word, but a

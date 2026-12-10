@@ -225,3 +225,52 @@ codeunit 50390 "IK Try"
         .collect();
     assert_eq!(lines, vec![13], "at the try call's line");
 }
+
+/// ENG-482: a `Truncate` on a table with a delete-event subscriber keys as its
+/// cone row does (`error|error-implicit|truncate-subscribed`, paired by
+/// `delta::cone_twin`), not as a plain implicit error, at the operation's line.
+#[test]
+fn a_truncate_error_has_its_own_key() {
+    const SRC: &str = r#"
+table 50482 "IK Trunc"
+{
+    fields { field(1; "No."; Integer) { } }
+}
+
+codeunit 50482 "IK Trunc Subs"
+{
+    [EventSubscriber(ObjectType::Table, Database::"IK Trunc", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure AfterDelete(var Rec: Record "IK Trunc"; RunTrigger: Boolean)
+    begin
+    end;
+
+    procedure Caller()
+    var
+        T: Record "IK Trunc";
+    begin
+        T.Truncate();
+    end;
+}
+"#;
+    let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+        &[("src/T.al".to_string(), SRC.to_string())],
+        "22222222-0000-0000-0000-0000000e4820",
+    );
+    let caller = m
+        .workspace
+        .routines
+        .iter()
+        .find(|r| r.name == "Caller")
+        .expect("Caller");
+    let rcx = crate::engine::l5::routine_rollup::RollupCx::new(&m, &[]);
+    let names = Names::new(&m, &rcx);
+    let s = summarize(&names, &caller.stable_routine_id, None, None).expect("a summary");
+    let lines: Vec<u32> = s
+        .own
+        .get("error|error-implicit|truncate-subscribed")
+        .unwrap_or_else(|| panic!("the truncate key: {:?}", s.own.keys().collect::<Vec<_>>()))
+        .iter()
+        .map(|site| site.line)
+        .collect();
+    assert_eq!(lines, vec![18], "at the Truncate's line");
+}

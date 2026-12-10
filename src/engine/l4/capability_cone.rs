@@ -186,6 +186,71 @@ pub(crate) const RUN_COMMIT: &str = "checked-run";
 /// or event id.
 pub(crate) const WRITE_IN_TRY: &str = "write-in-try";
 
+/// ENG-482: the resources of the errors BC raises at a `Truncate` (measured on
+/// BC 28.4, ENG-479 probe r1), on an `error-implicit` fact witnessed by the
+/// operation. Markers, not table ids. A record declared temporary
+/// ([`ModelRecordOperation::declared_temporary`]): "Temporary tables does not
+/// support truncation" (checked before the subscribers).
+///
+/// [`ModelRecordOperation::declared_temporary`]: crate::program::model::workspace::ModelRecordOperation::declared_temporary
+pub(crate) const TRUNCATE_TEMPORARY: &str = "truncate-temporary";
+/// A table with a loaded `OnBeforeDeleteEvent` / `OnAfterDeleteEvent`
+/// subscriber: "Truncate is not supported when the OnBeforeDelete and/or
+/// OnAfterDelete event is subscribed" (no fallback to row deletes).
+pub(crate) const TRUNCATE_SUBSCRIBED: &str = "truncate-subscribed";
+/// A record whose temporary state is not known here (a `var` parameter, a
+/// call's result, one only a guard says is temporary): it raises the first
+/// error when it is temporary.
+pub(crate) const TRUNCATE_MAY_BE_TEMPORARY: &str = "truncate-may-be-temporary";
+
+/// ENG-482: whether `rid` is one of the `Truncate` error markers (a marker, no
+/// resource the fact touches: digest groups and impact keys keep it apart).
+pub(crate) fn is_truncate_error(rid: &str) -> bool {
+    matches!(
+        rid,
+        TRUNCATE_TEMPORARY | TRUNCATE_SUBSCRIBED | TRUNCATE_MAY_BE_TEMPORARY
+    )
+}
+
+/// ENG-482: the error a record operation of `routine` raises as a `Truncate`
+/// ([`TRUNCATE_TEMPORARY`], [`TRUNCATE_SUBSCRIBED`],
+/// [`TRUNCATE_MAY_BE_TEMPORARY`]); `None` for any other operation and for a
+/// `Truncate` of a record declared physical, or known not temporary, on a table
+/// no loaded app subscribes the delete events of.
+pub(crate) fn truncate_error(
+    op: &crate::program::model::workspace::ModelRecordOperation,
+    routine: &ModelRoutine,
+) -> Option<&'static str> {
+    if op.op != "Truncate" {
+        return None;
+    }
+    // An absent state is not known either: a "may" (a missed error is the
+    // risk here, not a false finding).
+    let temp = op
+        .temp_state
+        .get(routine)
+        .and_then(crate::program::body::features::PTempState::known_value);
+    // sol r1: "temporary" by declaration only. The temp state also takes a table's
+    // trigger guard and a routine's entry guard, which prove no record temporary;
+    // a declared physical record is one. In a routine opaque to names a name may
+    // be a `with` record's, so a temporary declaration is not known; a physical
+    // one holds (sol r2 W1: a `with` record cannot shadow a Record variable).
+    let declared = op
+        .declared_temporary
+        .filter(|&d| !d || !routine.names_opaque);
+    if declared == Some(true) {
+        Some(TRUNCATE_TEMPORARY)
+    } else if op.delete_events_subscribed {
+        Some(TRUNCATE_SUBSCRIBED)
+    } else if declared == Some(false) {
+        None
+    } else if temp != Some(false) {
+        Some(TRUNCATE_MAY_BE_TEMPORARY)
+    } else {
+        None
+    }
+}
+
 /// Map an object-run kind to the dispatch resourceKind (al-sem `dispatch.ts`).
 fn object_type_to_resource_kind(object_type: &str) -> &'static str {
     match object_type {
@@ -1283,6 +1348,14 @@ pub(crate) fn direct_facts_for_routine(
             if implicit_error_record_op(&op.op, op.in_statement_position).is_some() {
                 facts.push(implicit(Some(op.id.clone()), None));
             }
+            // ENG-482: BC refuses a `Truncate` of a temporary record, or on a
+            // table with a loaded delete-event subscriber (`truncate_error`).
+            if let Some(why) = truncate_error(op, routine) {
+                facts.push(CapabilityFact {
+                    resource_id: Some(why.to_string()),
+                    ..implicit(Some(op.id.clone()), None)
+                });
+            }
         }
         for cs in &call_sites {
             if implicit_error_call(cs, &receiver_type_of, &var_facts).is_some() {
@@ -1550,8 +1623,8 @@ fn build_typed_edge_graph(
 /// source` yields `static` / `userDynamic` / `configDynamic` / `unresolved`, and
 /// the r3a3 manifest records both `unresolved` and `configDynamic`. It is safe
 /// because **no one of those four values is a prefix of another, and
-/// `resource_id` is only ever a table id, an event id, [`RUN_COMMIT`] or [`WRITE_IN_TRY`], none of
-/// which can contain `|`.** Add a `dynamic` confidence alongside `dynamicX`, or a rid that
+/// `resource_id` is only ever a table id, an event id, [`RUN_COMMIT`], [`WRITE_IN_TRY`] or a
+/// `Truncate` error marker ([`truncate_error`]), none of which can contain `|`.** Add a `dynamic` confidence alongside `dynamicX`, or a rid that
 /// can carry a `|`, and this breaks.
 ///
 /// What this buys is CONSERVATIVE FOR THE PHYSICAL-WRITE AND PHYSICAL-READ SETS
@@ -10897,5 +10970,465 @@ mod eng266_coverage_tests {
         assert_eq!(status, "partial");
         assert_eq!(reasons, vec![BINDING_UNDECIDED.to_string()]);
         assert_eq!(facts, facts0, "the mark keeps the facts");
+    }
+}
+
+/// ENG-482: the errors BC raises at a `Truncate` (measured on BC 28.4, ENG-479
+/// probe r1), on a real model: the subscriber mark comes from attach
+/// (`program_calls::mark_delete_events_subscribed`), the temp state from the
+/// record types.
+#[cfg(test)]
+mod eng482_truncate_tests {
+    use super::*;
+
+    const SRC: &str = r#"
+table 50480 "T482 Sub"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+table 50481 "T482 Plain"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+table 50482 "T482 Before"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+codeunit 50483 "T482 Subs"
+{
+    [EventSubscriber(ObjectType::Table, Database::"T482 Sub", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure SubAfterDelete(var Rec: Record "T482 Sub"; RunTrigger: Boolean)
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"T482 Plain", 'OnAfterInsertEvent', '', false, false)]
+    local procedure PlainAfterInsert(var Rec: Record "T482 Plain"; RunTrigger: Boolean)
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"T482 Before", 'OnBeforeDeleteEvent', '', false, false)]
+    local procedure BeforeBeforeDelete(var Rec: Record "T482 Before"; RunTrigger: Boolean)
+    begin
+    end;
+}
+codeunit 50484 "T482 Ops"
+{
+    procedure SubscribedTruncate()
+    var
+        R: Record "T482 Sub";
+    begin
+        R.Truncate();
+    end;
+
+    procedure BeforeTruncate()
+    var
+        R: Record "T482 Before";
+    begin
+        R.Truncate();
+    end;
+
+    procedure PlainTruncate()
+    var
+        R: Record "T482 Plain";
+    begin
+        R.Truncate();
+    end;
+
+    procedure TempTruncate()
+    var
+        T: Record "T482 Plain" temporary;
+    begin
+        T.Truncate();
+    end;
+
+    procedure TempSubscribedTruncate()
+    var
+        T: Record "T482 Sub" temporary;
+    begin
+        T.Truncate();
+    end;
+
+    procedure ParamTruncate(var R: Record "T482 Plain")
+    begin
+        R.Truncate();
+    end;
+
+    procedure CallResultTruncate()
+    begin
+        GetSub().Truncate();
+    end;
+
+    local procedure GetSub() R: Record "T482 Sub"
+    begin
+    end;
+}
+table 50485 "T482 Guard"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    trigger OnInsert()
+    begin
+        if not Rec.IsTemporary() then
+            Error('temporary only');
+    end;
+}
+table 50486 "Temporary Orders"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+table 50487 "T482 TT"
+{
+    TableType = Temporary;
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+#if ALT
+table 50490 "T482 Alt"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+#else
+table 50490 "T482 Alt"
+{
+    TableType = Temporary;
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+#endif
+page 50488 "T482 Page"
+{
+    SourceTable = "T482 Plain";
+    SourceTableTemporary = true;
+    trigger OnOpenPage()
+    begin
+        Rec.Truncate();
+    end;
+}
+codeunit 50489 "T482 Decl"
+{
+    procedure GuardTruncate()
+    var
+        R: Record "T482 Guard";
+    begin
+        R.Truncate();
+    end;
+
+    procedure GuardParamTruncate(var R: Record "T482 Guard")
+    begin
+        R.Truncate();
+    end;
+
+    procedure NameTruncate(R: Record "Temporary Orders")
+    begin
+        R.Truncate();
+    end;
+
+    procedure NameTokenTruncate(R: Record "Temporary Orders" temporary)
+    begin
+        R.Truncate();
+    end;
+
+    procedure TableTypeTruncate()
+    var
+        R: Record "T482 TT";
+    begin
+        R.Truncate();
+    end;
+
+    procedure AltTruncate()
+    var
+        R: Record "T482 Alt";
+    begin
+        R.Truncate();
+    end;
+
+    procedure EntryGuardTruncate()
+    var
+        R: Record "T482 Plain";
+    begin
+        if not R.IsTemporary() then
+            Error('temporary only');
+        R.Truncate();
+    end;
+
+    procedure WithTruncate()
+    var
+        R: Record "T482 Plain";
+        S: Record "T482 Plain";
+    begin
+        with S do begin
+            K := 1;
+        end;
+        R.Truncate();
+    end;
+
+    procedure WithQuotedTruncate()
+    var
+        "My R": Record "T482 Plain";
+        S: Record "T482 Plain";
+    begin
+        with S do begin
+            K := 1;
+        end;
+        "My R".Truncate();
+    end;
+}
+codeunit 50492 "T482 IfQuoted"
+{
+    var
+#if TEMP
+        "G X": Record "T482 Plain" temporary;
+#else
+        "G X": Record "T482 Plain";
+#endif
+
+#if not TEMP
+    procedure WipeQuoted()
+    begin
+        "G X".Truncate();
+    end;
+#endif
+}
+codeunit 50493 "T482 TempGlobal"
+{
+    var
+        G: Record "T482 Plain" temporary;
+
+    procedure WipeTemp()
+    begin
+        G.Truncate();
+    end;
+}
+codeunit 50491 "T482 IfGlobal"
+{
+    var
+#if TEMP
+        G: Record "T482 Plain" temporary;
+#else
+        G: Record "T482 Plain";
+#endif
+
+#if not TEMP
+    procedure Wipe()
+    begin
+        G.Truncate();
+    end;
+#endif
+}
+"#;
+
+    /// Routine name -> its `error-implicit` facts: (resource, witness operation).
+    type Errors = BTreeMap<String, Vec<(Option<String>, Option<String>)>>;
+
+    fn errors() -> Errors {
+        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &[("src/a.al".to_string(), SRC.to_string())],
+            "48200000-0000-4000-8000-000000000482",
+        );
+        m.workspace
+            .routines
+            .iter()
+            .map(|r| {
+                let (facts, _, _) = direct_facts_for_routine(r, &[]);
+                let errs = facts
+                    .iter()
+                    .filter(|f| f.op == "error-implicit")
+                    .map(|f| (f.resource_id.clone(), f.witness_operation_id.clone()))
+                    .collect();
+                (r.name.clone(), errs)
+            })
+            .collect()
+    }
+
+    fn routine(name: &str) -> ModelRoutine {
+        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &[("src/a.al".to_string(), SRC.to_string())],
+            "48200000-0000-4000-8000-000000000482",
+        );
+        m.workspace
+            .routines
+            .iter()
+            .find(|r| r.name == name)
+            .expect(name)
+            .clone()
+    }
+
+    fn one(errs: &Errors, r: &str) -> String {
+        match errs[r].as_slice() {
+            [(Some(rid), Some(_))] => rid.clone(),
+            other => panic!("{r}: {other:?}"),
+        }
+    }
+
+    /// Hand-stated rows: a loaded delete-event subscriber on the record's own
+    /// table (after or before) -> subscribed; a temporary var -> temporary,
+    /// even on a subscribed table (BC checks it first); a `var` parameter ->
+    /// may be temporary; a call's result on a subscribed table -> subscribed;
+    /// a physical local of a table with only another table's delete
+    /// subscriber and its own insert subscriber -> no error at all.
+    #[test]
+    fn truncate_errors_eng482() {
+        let e = errors();
+        assert_eq!(one(&e, "SubscribedTruncate"), TRUNCATE_SUBSCRIBED);
+        assert_eq!(one(&e, "BeforeTruncate"), TRUNCATE_SUBSCRIBED);
+        assert_eq!(one(&e, "TempTruncate"), TRUNCATE_TEMPORARY);
+        assert_eq!(one(&e, "TempSubscribedTruncate"), TRUNCATE_TEMPORARY);
+        assert_eq!(one(&e, "ParamTruncate"), TRUNCATE_MAY_BE_TEMPORARY);
+        assert_eq!(one(&e, "CallResultTruncate"), TRUNCATE_SUBSCRIBED);
+        assert!(e["PlainTruncate"].is_empty(), "{:?}", e["PlainTruncate"]);
+    }
+
+    /// sol r1 P2 1+2: "temporary" for the error only by declaration. Hand-stated
+    /// rows (no subscriber on any of these tables): a physical local of a table
+    /// whose `OnInsert` guards `IsTemporary` -> nothing (the guard proves no
+    /// record temporary; the temp state says Known(true)); a `var` parameter of
+    /// it -> may; a by-value parameter of a table NAMED "Temporary Orders" ->
+    /// nothing, with the modifier token -> temporary; a `TableType = Temporary`
+    /// table's physical-looking local -> temporary; a `SourceTableTemporary`
+    /// page's `Rec` -> temporary; a physical local behind an entry guard ->
+    /// nothing (the guard raises first); a table `TableType = Temporary` in
+    /// one `#if` build only -> nothing (as its temp state).
+    #[test]
+    fn declared_temporariness_eng482() {
+        let e = errors();
+        assert!(e["GuardTruncate"].is_empty(), "{:?}", e["GuardTruncate"]);
+        assert_eq!(one(&e, "GuardParamTruncate"), TRUNCATE_MAY_BE_TEMPORARY);
+        assert!(e["NameTruncate"].is_empty(), "{:?}", e["NameTruncate"]);
+        assert_eq!(one(&e, "NameTokenTruncate"), TRUNCATE_TEMPORARY);
+        assert_eq!(one(&e, "TableTypeTruncate"), TRUNCATE_TEMPORARY);
+        assert_eq!(one(&e, "OnOpenPage"), TRUNCATE_TEMPORARY);
+        // `TableType = Temporary` in one `#if` build only: not a proof.
+        assert!(e["AltTruncate"].is_empty(), "{:?}", e["AltTruncate"]);
+        assert!(
+            e["EntryGuardTruncate"].is_empty(),
+            "{:?}",
+            e["EntryGuardTruncate"]
+        );
+    }
+
+    /// sol r2 P2 W1: an unrelated `with` (the routine is opaque to names) cannot
+    /// shadow a Record variable, so `R`'s physical declaration holds -> nothing.
+    #[test]
+    fn a_with_keeps_a_physical_declaration_eng482() {
+        assert!(routine("WithTruncate").names_opaque, "precondition");
+        let e = errors();
+        assert!(e["WithTruncate"].is_empty(), "{:?}", e["WithTruncate"]);
+    }
+
+    /// sol r2 P2 W2: a global declared `temporary` in one `#if` arm and physical in
+    /// the other is no proof of temporary -> nothing on an unsubscribed table.
+    #[test]
+    fn an_if_arm_declaration_disagreement_is_no_proof_eng482() {
+        // Precondition: the first-wins global row says temporary.
+        let r = routine("Wipe");
+        let op = r
+            .record_operations
+            .iter()
+            .find(|o| o.op == "Truncate")
+            .expect("the Truncate");
+        assert!(!op.delete_events_subscribed, "precondition");
+        assert_eq!(
+            op.temp_state
+                .get(&r)
+                .and_then(crate::program::body::features::PTempState::known_value),
+            Some(true),
+            "precondition"
+        );
+        let e = errors();
+        assert!(e["Wipe"].is_empty(), "{:?}", e["Wipe"]);
+    }
+
+    /// Fable r2fix P2-1: W1 and W2 with QUOTED receivers (`"My R"`, `"G X"`): the
+    /// op keeps the raw text, quotes included; the declaration is still found.
+    #[test]
+    fn quoted_receivers_keep_their_declaration_eng482() {
+        assert!(routine("WithQuotedTruncate").names_opaque, "precondition");
+        let r = routine("WipeQuoted");
+        let op = r
+            .record_operations
+            .iter()
+            .find(|o| o.op == "Truncate")
+            .expect("the Truncate");
+        assert_eq!(op.record_variable_name, "\"G X\"", "precondition");
+        assert!(!op.delete_events_subscribed, "precondition");
+        let e = errors();
+        assert!(
+            e["WithQuotedTruncate"].is_empty(),
+            "{:?}",
+            e["WithQuotedTruncate"]
+        );
+        assert!(e["WipeQuoted"].is_empty(), "{:?}", e["WipeQuoted"]);
+    }
+
+    /// Fable r2fix P3-1: a plain global declared `temporary` (no `#if`) on an
+    /// unsubscribed table -> temporary.
+    #[test]
+    fn a_temporary_global_is_temporary_eng482() {
+        assert_eq!(one(&errors(), "WipeTemp"), TRUNCATE_TEMPORARY);
+    }
+
+    /// A routine opaque to names (a `with` record may own a name) knows no
+    /// temporary declaration: `TempTruncate`'s temporary local becomes a may
+    /// (sol r2 W1: a physical one still holds, `a_with_keeps_...`). Hand-stated:
+    /// the row cloned with `names_opaque` set.
+    #[test]
+    fn an_opaque_routine_knows_no_temporary_declaration_eng482() {
+        let mut r = routine("TempTruncate");
+        let op = r
+            .record_operations
+            .iter()
+            .find(|o| o.op == "Truncate")
+            .expect("the Truncate");
+        assert_eq!(op.declared_temporary, Some(true), "precondition");
+        assert!(!op.delete_events_subscribed, "precondition");
+        r.names_opaque = true;
+        let (facts, _, _) = direct_facts_for_routine(&r, &[]);
+        let errs: Vec<Option<&str>> = facts
+            .iter()
+            .filter(|f| f.op == "error-implicit")
+            .map(|f| f.resource_id.as_deref())
+            .collect();
+        assert_eq!(errs, vec![Some(TRUNCATE_MAY_BE_TEMPORARY)]);
+    }
+
+    /// Fable r1 P3-1: an ABSENT temp state is not known, so a `Truncate` on a
+    /// table with no delete-event subscriber may raise (no production path
+    /// makes one today; the row states it by hand: `OpTemp::new(None)` on
+    /// `PlainTruncate`, whose table nobody subscribes the delete events of).
+    #[test]
+    fn an_absent_temp_state_is_a_may_eng482() {
+        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &[("src/a.al".to_string(), SRC.to_string())],
+            "48200000-0000-4000-8000-000000000482",
+        );
+        let mut r = m
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == "PlainTruncate")
+            .expect("PlainTruncate")
+            .clone();
+        assert!(!r.names_opaque);
+        let op = r
+            .record_operations
+            .iter_mut()
+            .find(|o| o.op == "Truncate")
+            .expect("the Truncate");
+        assert!(!op.delete_events_subscribed);
+        op.temp_state = crate::program::model::workspace::OpTemp::new(None);
+        // sol r1: and no declaration (as a call result's operation).
+        op.declared_temporary = None;
+        let (facts, _, _) = direct_facts_for_routine(&r, &[]);
+        let errs: Vec<Option<&str>> = facts
+            .iter()
+            .filter(|f| f.op == "error-implicit")
+            .map(|f| f.resource_id.as_deref())
+            .collect();
+        assert_eq!(errs, vec![Some(TRUNCATE_MAY_BE_TEMPORARY)]);
     }
 }

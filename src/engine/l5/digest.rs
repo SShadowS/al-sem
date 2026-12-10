@@ -5641,6 +5641,12 @@ fn digest_one_root<'i>(
                     == Some(crate::engine::l4::capability_cone::RUN_COMMIT)
                     && matches!(effect_type, "COMMIT" | "ERROR_IMPLICIT"))
                     || try_refusal;
+                // ENG-482: a `Truncate`'s error marker is no resource either:
+                // its group is its own, keyed and labelled by the marker.
+                let truncate_error = fact.resource_id().filter(|r| {
+                    effect_type == "ERROR_IMPLICIT"
+                        && crate::engine::l4::capability_cone::is_truncate_error(r)
+                });
                 let mut offers: Vec<PartOffer> = Vec::with_capacity(parts.len());
                 for (bnd, ix) in parts {
                     let split = match cb {
@@ -5793,16 +5799,20 @@ fn digest_one_root<'i>(
                         };
                     let key = match &bnd {
                         // (effect type with its temp class, boundary identity);
-                        // ENG-09: a checked run's commit is its own group.
+                        // ENG-09: a checked run's commit is its own group;
+                        // ENG-482: so is each `Truncate` error marker's.
                         Some(b) => format!(
-                            "B|{effect_type}{}|{}|{}",
+                            "B|{effect_type}{}{}|{}|{}",
                             if try_refusal {
                                 "|try"
                             } else if run_commit {
                                 "|run"
+                            } else if truncate_error.is_some() {
+                                "|"
                             } else {
                                 ""
                             },
+                            truncate_error.unwrap_or(""),
                             if is_known_temp_snap(fact) { "kt" } else { "nt" },
                             b.id
                         ),
@@ -5835,10 +5845,13 @@ fn digest_one_root<'i>(
                             acc.group_unresolved += 1;
                         }
                         // ENG-09: `checked-run` marks the commit's kind; it
-                        // is no resource the group touches.
-                        if let (Some((_, resources)), Some(r)) =
-                            (&mut acc.group, fact.resource_id().filter(|_| !run_commit))
-                        {
+                        // is no resource the group touches (nor, ENG-482, is
+                        // a `Truncate` error marker).
+                        if let (Some((_, resources)), Some(r)) = (
+                            &mut acc.group,
+                            fact.resource_id()
+                                .filter(|_| !run_commit && truncate_error.is_none()),
+                        ) {
                             resources.entry(r.to_string()).or_insert_with(|| {
                                 resource_display_of(fact, &idx.stable_id_to_display)
                                     .unwrap_or_else(|| r.to_string())
@@ -6017,7 +6030,8 @@ fn digest_one_root<'i>(
                                     || (k == "resourceId"
                                         && (v == crate::engine::l4::capability_cone::RUN_COMMIT
                                             || v
-                                                == crate::engine::l4::capability_cone::WRITE_IN_TRY))
+                                                == crate::engine::l4::capability_cone::WRITE_IN_TRY
+                                            || crate::engine::l4::capability_cone::is_truncate_error(v)))
                             })
                             .cloned(),
                     );
@@ -6069,6 +6083,15 @@ fn digest_one_root<'i>(
                 })
             {
                 key_effect_type = format!("{key_effect_type}|try");
+            }
+            // ENG-482: so does a `Truncate` error, per marker (a group of them
+            // and a plain error group share the crossing's terminal).
+            if acc.effect_type == "ERROR_IMPLICIT"
+                && let Some((_, m)) = detail.iter().find(|(k, v)| {
+                    k == "resourceId" && crate::engine::l4::capability_cone::is_truncate_error(v)
+                })
+            {
+                key_effect_type = format!("{key_effect_type}|{m}");
             }
             let (canonical_key, link_signature) = build_canonical_key(
                 rid,

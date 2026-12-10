@@ -73,6 +73,7 @@ fn make_table(name: &str, number: i64) -> ModelTable {
         fields: Vec::new(),
         keys: Vec::new(),
         is_temporary: false,
+        table_type_temporary: false,
         is_extension_stub: false,
         extends_table_id: None,
     }
@@ -102,6 +103,8 @@ fn make_routine_for_pass2b(variables: Vec<ModelVariable>) -> ModelRoutine {
         receiver_is_record_ref: false,
         flow_field_reads: Vec::new(),
         dataset_reason: None,
+        delete_events_subscribed: false,
+        declared_temporary: None,
     };
 
     ModelRoutine {
