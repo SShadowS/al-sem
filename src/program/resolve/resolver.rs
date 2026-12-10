@@ -2224,8 +2224,9 @@ pub(crate) fn resolve_bare_with_args(
             // - the table's procedures were all searched: the table is in the closure, no
             //   candidate set aside but for access (`is_access_exclusion`), every app of
             //   the closure has its declared dependencies loaded (an unloaded one may extend
-            //   the table with a procedure of the name), and no untargeted table extension
-            //   declares the name;
+            //   the table with a procedure of the name), and no untargeted or GUID-targeted
+            //   (`#<guid>#T`, indexed under that string, not `T`) table extension declares
+            //   the name;
             // - the platform method can take the arguments (`platform_record_fit`; bare
             //   `GetFilters(42)` is no platform call: `GetFilters()` takes none);
             // - not a record operation (`Modify`, `FindSet`, ...): one that reaches here was
@@ -2240,6 +2241,7 @@ pub(crate) fn resolve_bare_with_args(
                 && !index
                     .untargeted_table_extensions_in(graph, from_object)
                     .into_iter()
+                    .chain(index.guid_targeted_table_extensions_in(graph, from_object))
                     .any(|e| graph.routines_named(e, name_lc).next().is_some())
             {
                 return member_catalog_route(bid);
@@ -15925,6 +15927,20 @@ tableextension 50104 "LX" extends "T"
             }
         }
         assert_eq!(bare(&graph, "consistent", 1), "consistent", "untargeted UX");
+        // sol r2: a symbol-only `UX` extending `#<guid>#T` is indexed under that string,
+        // not `T`, so it too may extend `T`: kindless; another name still binds.
+        let mut graph = build_graph(&units, None);
+        for o in graph.objects.iter_mut() {
+            if al_syntax::eq_fold_identifier(&o.name, "ux") {
+                o.extends_target = Some("#49200000-0000-4000-8000-0000000000aa#T".into());
+            }
+        }
+        assert_eq!(bare(&graph, "consistent", 1), "consistent", "#guid#T UX");
+        assert_eq!(
+            bare(&graph, "getfilters", 0),
+            "Record::getfilters",
+            "#guid#T UX, another name"
+        );
         let mut graph = build_graph(&units, None);
         let app = find_obj(&graph, "P").id.app;
         graph.topology.add_missing_dependency(app);

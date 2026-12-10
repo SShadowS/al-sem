@@ -220,6 +220,14 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
                 .collect();
             ids.classify(&mut h);
         }
+        Query::GuidTargetedTableExtensionsIn(app) => {
+            let ids: Vec<_> = s
+                .index
+                .guid_targeted_table_extensions_from(s.graph, *app)
+                .cloned()
+                .collect();
+            ids.classify(&mut h);
+        }
         Query::ObjectExtends(from, target) => ix.object_extends(g, from, target).classify(&mut h),
         Query::SurfaceGet(rid) => match s.surface.get_local(rid) {
             Some(m) => {

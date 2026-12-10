@@ -250,6 +250,11 @@ pub trait IndexReads {
         graph: &dyn GraphReads,
         from_object: &ObjectNode,
     ) -> Vec<&ObjectNodeId>;
+    fn guid_targeted_table_extensions_in(
+        &self,
+        graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+    ) -> Vec<&ObjectNodeId>;
     fn object_extends(
         &self,
         graph: &dyn GraphReads,
@@ -488,6 +493,14 @@ impl IndexReads for ResolveIndex {
         ResolveIndex::untargeted_table_extensions_in(self, graph.raw(Token(())), from_object)
             .collect()
     }
+    fn guid_targeted_table_extensions_in(
+        &self,
+        graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+    ) -> Vec<&ObjectNodeId> {
+        ResolveIndex::guid_targeted_table_extensions_in(self, graph.raw(Token(())), from_object)
+            .collect()
+    }
     fn object_extends(
         &self,
         graph: &dyn GraphReads,
@@ -581,6 +594,7 @@ pub enum Query {
     TableScopeHasRoutine(AppRef, ObjectNodeId, String),
     TableScopeMayHaveField(AppRef, ObjectNodeId, String),
     UntargetedTableExtensionsIn(AppRef),
+    GuidTargetedTableExtensionsIn(AppRef),
     ObjectExtends(ObjectNodeId, ObjectNodeId),
     SurfaceGet(RoutineNodeId),
 }
@@ -862,6 +876,14 @@ impl IndexReads for Recorder<'_> {
     ) -> Vec<&ObjectNodeId> {
         let _g = self.note(Query::UntargetedTableExtensionsIn(from_object.id.app));
         IndexReads::untargeted_table_extensions_in(self.index, self.graph, from_object)
+    }
+    fn guid_targeted_table_extensions_in(
+        &self,
+        _graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+    ) -> Vec<&ObjectNodeId> {
+        let _g = self.note(Query::GuidTargetedTableExtensionsIn(from_object.id.app));
+        IndexReads::guid_targeted_table_extensions_in(self.index, self.graph, from_object)
     }
     fn object_extends(
         &self,

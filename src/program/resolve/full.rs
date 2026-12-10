@@ -8143,6 +8143,77 @@ page 50002 Pg
         );
     }
 
+    /// ENG-492 sol r2: a loaded dependency below the declared MinVersion keeps its edge but
+    /// leaves the closure incomplete (the required version may extend the table), so bare
+    /// `ReadIsolation()` keeps the kindless id. Versions compare as four numbers. Production
+    /// wiring: a source dependency (`al-sem.dependencies.json`) and the workspace's app.json.
+    #[test]
+    fn a_bare_record_method_keeps_the_catalog_id_below_a_dependency_min_version() {
+        let route = |have: &str, min: &str| -> Vec<String> {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path();
+            let write = |rel: &str, text: &str| {
+                let p = root.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            };
+            let dep = "49200000-0000-4000-8000-0000000000d2";
+            write(
+                "d/app.json",
+                &format!(r#"{{"id":"{dep}","name":"D","publisher":"P","version":"{have}"}}"#),
+            );
+            write(
+                "d/src/X.Codeunit.al",
+                "codeunit 50100 \"X\"\n{\n    procedure P()\n    begin\n    end;\n}\n",
+            );
+            write(
+                "ws/app.json",
+                &format!(
+                    r#"{{"id":"49200000-0000-4000-8000-0000000000a2","name":"Ws","publisher":"P","version":"1.0.0.0","dependencies":[{{"id":"{dep}","name":"D","publisher":"P","version":"{min}"}}]}}"#
+                ),
+            );
+            write("ws/al-sem.dependencies.json", r#"{"sources":["../d"]}"#);
+            write(
+                "ws/C.al",
+                "table 50001 T
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+    }
+}
+page 50002 Pg
+{
+    SourceTable = T;
+    trigger OnOpenPage()
+    begin
+        ReadIsolation();
+    end;
+}
+",
+            );
+            let report = resolve_full_program(&root.join("ws")).expect("resolve_full_program");
+            report
+                .edges
+                .iter()
+                .flat_map(|ce| ce.edge.routes.iter())
+                .map(|r| match &r.target {
+                    RouteTarget::Builtin(b) => b.0.clone(),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        };
+        let bound = vec!["Record::readisolation".to_string()];
+        let kindless = vec!["readisolation".to_string()];
+        assert_eq!(route("1.0.0.0", "2.0.0.0"), kindless, "below MinVersion");
+        assert_eq!(route("2.0.0.0", "2.0.0.0"), bound, "equal");
+        assert_eq!(route("3.0.0.0", "2.0.0.0"), bound, "higher");
+        assert_eq!(route("9.0.0.0", "10.0.0.0"), kindless, "9.0 below 10.0");
+        assert_eq!(route("10.0.0.0", "9.0.0.0"), bound, "10.0 above 9.0");
+        assert_eq!(route("1.0.0.0", ""), bound, "empty MinVersion");
+        assert_eq!(route("1.0.0.0", "0.0.0.0"), bound, "0.0.0.0 MinVersion");
+    }
+
     /// S9.0e: an extension reads its base object's `protected var` globals
     /// (untrackedReceiver before; e.g. Base Application's
     /// `AsmRequisitionLine.TableExt.al` on `Requisition Line`'s `Item`). A plain

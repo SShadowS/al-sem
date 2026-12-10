@@ -413,8 +413,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - the table's whole procedure scope must have been searched: the table is in the closure, no
     candidate was set aside but for access (ENG-266), every app of the closure has its declared
     dependencies loaded (an unloaded app may extend the table with a procedure of the name; the
-    dependency topology now records the apps with a missing dependency), and no table extension
-    without a target (#264) declares the name;
+    dependency topology now records the apps with a missing dependency, and a loaded dependency
+    below the declared MinVersion, compared as four numbers, counts as missing too while keeping its
+    edge), and no table extension without a target (#264) or with a GUID-qualified target
+    (`#<guid>#T`, which the index files under that string, not under `T`) declares the name;
   - the platform method must be able to take the arguments (`platform_record_fit`, ENG-173): bare
     `GetFilters(42)` is no platform call, since `GetFilters()` takes none.
   This covers every Record method that is not a record operation, 45 names:

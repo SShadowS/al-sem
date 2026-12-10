@@ -634,15 +634,11 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
             // and `dependencies::dedup_by_guid_keep_highest_version`'s doc).
             // So `.find(...)` below can match at most one candidate per GUID —
             // the prior "first match in a version-lexicographic-sorted list"
-            // stale-wins hazard is closed at the source. `dep.version` (the
-            // MinVersion this specific edge requires) is still NOT consulted
-            // here: if the one surviving version undercuts it, this still
-            // binds anyway rather than declining. Left as-is deliberately —
-            // enforcing it would mean FALLING BACK to "not in closure" for a
-            // real dependency purely because the newest AVAILABLE `.app`
-            // happens to be older than a MinVersion string, which is a
-            // distinct, unconfirmed-on-real-data soundness/coverage
-            // trade-off, not part of this fix's scope.
+            // stale-wins hazard is closed at the source. A surviving version
+            // below `dep.version` (the MinVersion this edge requires) keeps the
+            // edge (the closure stays as it was), but the app's closure is not
+            // complete: the required version may add what the loaded one lacks
+            // (ENG-492 sol r2).
             let by_guid = (!dep.app_id.is_empty())
                 .then(|| {
                     snap.apps
@@ -653,21 +649,19 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
                         .find(|(u, _)| {
                             !u.id.guid.is_empty() && u.id.guid.eq_ignore_ascii_case(&dep.app_id)
                         })
-                        .map(|(_, r)| *r)
                 })
                 .flatten();
-            let dep_ref = by_guid.or_else(|| {
-                snap.apps
-                    .iter()
-                    .zip(app_refs.iter())
-                    .find(|(u, _)| {
-                        u.id.name.eq_ignore_ascii_case(&dep.name) && u.id.version == dep.version
-                    })
-                    .map(|(_, r)| *r)
+            let dep_match = by_guid.or_else(|| {
+                snap.apps.iter().zip(app_refs.iter()).find(|(u, _)| {
+                    u.id.name.eq_ignore_ascii_case(&dep.name) && u.id.version == dep.version
+                })
             });
 
-            if let Some(dep_ref) = dep_ref {
-                topology.add_dependency(from_ref, dep_ref);
+            if let Some((dep_unit, dep_ref)) = dep_match {
+                topology.add_dependency(from_ref, *dep_ref);
+                if crate::dependencies::version_below(&dep_unit.id.version, &dep.version) {
+                    topology.add_missing_dependency(from_ref);
+                }
             } else {
                 // Not in the snapshot: no edge (open-world), but the closure is not complete.
                 topology.add_missing_dependency(from_ref);
