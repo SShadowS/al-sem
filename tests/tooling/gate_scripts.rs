@@ -5178,22 +5178,22 @@ for line in sys.stdin:
         with open(counter, "w") as f:
             f.write(str(done + int(1e9 * factor * work)))
         # STUB_PERF_EARLY (TLS-111 review r2): answer only once the stub perf
-        # attached to this call has ended (gone, or a zombie its parent has not
-        # reaped), so cdo-speed always finds it ended at the stop: deterministic.
-        if os.environ.get("STUB_PERF_EARLY"):
-            mark = os.path.join(os.environ["STUB_DIR"], f"perfpid.{os.getpid()}")
+        # attached to this call has ended its counting on its own
+        # (`perfdone.<pid>`), so cdo-speed always stops a perf whose end is under
+        # way: deterministic. TLS-286: never by its /proc state: its leader shows
+        # Z while its second thread still exits, and the stub then still runs.
+        attached = os.path.join(os.environ["STUB_DIR"], f"perfpid.{os.getpid()}")
+        if os.environ.get("STUB_PERF_EARLY") and os.path.exists(attached):
+            mark = os.path.join(os.environ["STUB_DIR"], f"perfdone.{os.getpid()}")
             # TLS-171: a wait limit, 300 s (was 10): past it the server answered
-            # with perf still alive, and the call was counted after all.
+            # with perf still counting (no count either way since TLS-286).
             end = time.monotonic() + 300
-            while time.monotonic() < end and os.path.exists(mark):
-                try:
-                    pid = open(mark).read().strip()
-                    state = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
-                except (OSError, IndexError):
-                    break
-                if state in ("Z", "X"):
-                    break
+            while time.monotonic() < end and not os.path.exists(mark):
                 time.sleep(0.01)
+            # Consumed: the next call's perf, if any, writes its own.
+            for f in (attached, mark):
+                if os.path.exists(f):
+                    os.remove(f)
         code = 3 if fail_call and str(calls) == fail_call else 0
         result = {"structuredContent": {"exitCode": code, "stdoutText": "ok", "stubSleptS": slept,
                                         "stubUserS": declared_user, "stubSysS": declared_sys,
@@ -5353,7 +5353,11 @@ def stop(*_):
             partial = os.path.exists(mark) and open(mark).read() == "1"
             f.write(lines(total(pids) - start, total(pids, "cycles") - cstart, max(ran, 1e6),
                           partial))
-    sys.exit(0)
+    if os.environ.get("STUB_PERF_EARLY"):
+        return
+    # TLS-286: as real `perf stat` stopped by SIGINT, it dies by SIGINT.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGINT)
 # Installed before the `ack` (review r1, sol): a fast call may SIGINT us at once.
 # STUB_PERF_NOSTOP: SIGINT does nothing (a perf hanging at its stop).
 signal.signal(signal.SIGINT, signal.SIG_IGN if os.environ.get("STUB_PERF_NOSTOP") else stop)
@@ -5368,9 +5372,16 @@ with open(ctl) as c:
     with open(ack, "w") as k:
         k.write("ack\n")
 # STUB_PERF_EARLY: it ends right after the `ack`, with valid output (a count of
-# only part of the call).
+# only part of the call). TLS-286: its end is still under way when cdo-speed
+# stops it, as a real perf exiting on its own is until its last thread is gone
+# (not yet reapable, so poll() says alive): the server answers once the output
+# is written (`perfdone.<server pid>`), and a SIGINT then changes nothing, it
+# exits 0. orphan_watch ends it if no SIGINT comes.
 if os.environ.get("STUB_PERF_EARLY"):
     stop()
+    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+    with open(os.path.join(os.environ["STUB_DIR"], f"perfdone.{pids[0]}"), "w") as f:
+        f.write(str(os.getpid()))
 while True:
     time.sleep(0.05)
 "#;
@@ -5561,7 +5572,11 @@ fn speed_with_stub(
 /// beside it (red); restored, green. Review r2 (sol): the STUB_PERF_EARLY case is
 /// deterministic (each stub server answers once its perf has ended) and checks
 /// every record; `instr_stop` reading an early-ended perf's output anyway ->
-/// "a perf that ended early was counted" (red); restored, green.
+/// "a perf that ended early was counted" (red); restored, green. TLS-286
+/// (2026-12-10): a perf whose end is under way at the stop (poll() alive, it
+/// exits 0) is not counted; the exit-status rule dropped (any reaped perf
+/// counted) -> "a perf that ended early was counted", 32 of 40 calls counted
+/// (red; speed_prints_each_uncounted_calls_refusal red too); restored, green.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_reports_instructions_and_their_limit_is_advisory() {
@@ -5840,7 +5855,8 @@ fn speed_reports_instructions_and_their_limit_is_advisory() {
     );
     assert_eq!(code, Some(0), "{text}");
     // TLS-111 review r2 (sol): deterministic now (each stub server answers only
-    // once its perf has ended), and checked per call: no record holds a count,
+    // once its perf has ended its counting; TLS-286: its exit still under way,
+    // as under load), and checked per call: no record holds a count,
     // not only no summary ratio (a count can make a CPU failure advisory).
     assert!(
         verdict(&text).contains("(instructions: no call fully counted; limit x1.02 judges CLOCK rows, advisory on other rows)"),

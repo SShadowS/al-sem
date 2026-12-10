@@ -2058,8 +2058,12 @@ class Server:
         perf, out, fds = started
         # A perf that ended before we stopped it counted only part of the call
         # (its output can still be valid CSV): no count (review r2, sol).
-        early = perf.poll() is not None
-        if not early:
+        # ⟨TLS-286⟩ poll() cannot tell: a perf already exiting on its own is not
+        # reapable until its last thread is gone, so poll() says alive, our
+        # SIGINT finds it in its exit and changes nothing. Only its exit status
+        # can: `perf stat` stopped by SIGINT dies by SIGINT (it re-raises it at
+        # exit); ended on its own it exits 0 (or by another signal).
+        if perf.poll() is None:
             perf.send_signal(signal.SIGINT)
         try:
             perf.wait(timeout=INSTR_STOP_S)
@@ -2078,7 +2082,7 @@ class Server:
             print(f"cdo-speed: {self.name}: perf did not stop within {INSTR_STOP_S:g} s; "
                   "this server's calls are not counted from here on", file=sys.stderr)
         else:
-            if early:
+            if perf.returncode != -signal.SIGINT:
                 total = None
                 self.last_refusal = "perf ended before the call did"
                 print(f"cdo-speed: {self.name}: perf ended before the call did; call not counted",
