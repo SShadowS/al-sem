@@ -2347,6 +2347,84 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
     assert!(text.contains("building alsem (once per commit)"), "{text}");
 }
 
+/// TLS-293: the working tree's head takes the binary a run kept for its exact
+/// key (`trees/<key>/alsem`) and builds nothing; another key, or no key (a
+/// dirty tree), builds. The stub cargo fails here after the first build, so a
+/// run that builds exits non-zero. `--build-only` leaves `head-cached.json`;
+/// the `--no-build` run after it (cdo-gate's two speed phases) times that copy
+/// only while the key is unchanged.
+///
+/// Discrimination proofs: /work/.al-sem/tools-notes/tls293/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_head_reuses_the_binary_kept_for_its_key() {
+    let t = Throwaway::new();
+    let cache = t.path("cache");
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let head_build = |more: &[&str]| {
+        let mut args = vec![
+            ws.to_str().unwrap(),
+            "--build-only",
+            "--base-exe",
+            base.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ];
+        args.extend_from_slice(more);
+        t.speed(&args, &cache, false, &[])
+    };
+    assert!(
+        t.build_keeps(&cache, &[]),
+        "precondition: a run kept its binary"
+    );
+    let kept = cache.join("trees").join(t.key()).join("alsem");
+    let marker = out.join("head-cached.json");
+    // 1. The same key: no build (the failing cargo is never run).
+    let (code, text) = head_build(&[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(&format!(
+            "from the cache, {} (key {}): no build",
+            kept.display(),
+            t.key()
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("building the working tree"), "{text}");
+    assert_eq!(std::fs::read(out.join("head-alsem")).unwrap(), b"built");
+    assert!(marker.exists(), "{text}");
+    // The `--no-build` run after it takes that copy ...
+    let (code, text) = head_build(&["--no-build"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("from the cache"), "{text}");
+    // ... but not once the tree moved since.
+    std::fs::write(t.path("repo/a.txt"), "two\n").unwrap();
+    let (code, text) = head_build(&["--no-build"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("changed since --build-only"), "{text}");
+    t.git("repo", &["checkout", "-q", "--", "a.txt"]);
+    // 3. No key: an untracked file, on the very tree whose binary is kept.
+    std::fs::write(t.path("repo/new.txt"), "x\n").unwrap();
+    let (code, text) = head_build(&[]);
+    assert_ne!(code, Some(0), "a dirty tree took the cached binary: {text}");
+    assert!(text.contains("building the working tree"), "{text}");
+    assert!(
+        !marker.exists(),
+        "a stale head-cached.json was left: {text}"
+    );
+    std::fs::remove_file(t.path("repo/new.txt")).unwrap();
+    // 2. Another key (a new commit), the old tree's binary still kept: built.
+    std::fs::write(t.path("repo/a.txt"), "next\n").unwrap();
+    t.commit("repo");
+    let (code, text) = head_build(&[]);
+    assert_ne!(code, Some(0), "another key took the cached binary: {text}");
+    assert!(text.contains("building the working tree"), "{text}");
+    assert!(
+        kept.exists(),
+        "precondition: the old key's binary is still kept"
+    );
+}
+
 /// TLS-198: the base binary cache (`bin/`) is keyed by the commit AND every other
 /// build input: the grammar clone's commit and the compilers (`rustc -vV`,
 /// `cargo -V`, `cc --version`; here stubs, the first and last printing

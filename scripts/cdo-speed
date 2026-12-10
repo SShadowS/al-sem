@@ -11,7 +11,13 @@ Usage:
 
 It compares two `alsem` binaries, both built with the `release-fast` profile, on
 a fixed set of CDO calls:
-  head: the working tree (built in place, like every other gate), or `--head REV`;
+  head: the working tree (built in place, like every other gate), or `--head REV`.
+    TLS-293: a clean working tree whose build key already has a binary kept in
+    `trees/` (an earlier run on the same tree, grammar and compilers) builds nothing:
+    that binary is copied and timed (the key read again after the copy must match;
+    no key, no reuse), and the log, the line before the verdict and speed.json's
+    `head_binary` say which binary the head used (path and key). `--build-only`
+    leaves `head-cached.json` in `--out` for the `--no-build` run after it;
   base: `--base REV`, by default the merge base of HEAD and `master`. When that
     is HEAD itself and the tree has no edits (a run on master), the default is
     HEAD's first parent instead, and the log says so: timing a tree against
@@ -1228,6 +1234,46 @@ def _keep_tree_binary(repo, built, key_before):
             os.replace(snapshot, dst)
     log(f"kept the working tree's binary for {key[:10]}…{key[-13:]} (a later base of that "
         f"tree and grammar builds nothing)")
+
+
+# ⟨TLS-293⟩ In `--out`: which cached binary `head-alsem` is, for `--no-build`.
+HEAD_CACHED = "head-cached.json"
+
+
+def cached_tree_binary(repo, toolchain, dst):
+    """⟨TLS-293⟩ The working tree's binary from `trees/`, when an earlier run kept one
+    under its key (`record_tree_binary`; a lane's speed run on the head a landing then
+    times), copied to `dst`; nothing is built. The TLS-34 rules for a kept binary hold
+    here too: no key (`working_tree_key`: a changed tree, a modified grammar, build
+    overrides; `toolchain` is the caller's one read) means no reuse; the copy is taken
+    under the cache lock (a prune cannot remove it midway); the key read again after the
+    copy must be the key before it, else the copy goes and the caller builds.
+    Returns (key, the cached path) or None."""
+    key = working_tree_key(repo, toolchain)
+    if key is None:
+        return None
+    root = cache_root()
+    src = os.path.join(root, "trees", key, "alsem")
+    if not os.path.exists(src):
+        return None
+    try:
+        with open(os.path.join(root, "lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not os.path.exists(src):
+                return None
+            shutil.copy2(src, dst + ".tmp")
+            os.replace(dst + ".tmp", dst)
+    except OSError as e:
+        log(f"the head's cached binary could not be copied ({e}): building it")
+        return None
+    if working_tree_key(repo, toolchain_id(repo)) != key:
+        os.remove(dst)
+        log("the sources changed while the head's cached binary was copied: building it")
+        return None
+    with open(os.path.join(os.path.dirname(dst), HEAD_CACHED), "w") as f:
+        json.dump(dict(key=key, path=src), f)
+    log(f"head: the working tree's binary from the cache, {src} (key {key}): no build")
+    return key, src
 
 
 def archive_src(root):
@@ -2580,25 +2626,47 @@ def main():
             base_exe, base_sha = cached_binary(repo, base_rev, logf)
         if args.head_exe:
             head_exe, head_label = args.head_exe, args.head_exe
+            head_binary = dict(source="given", path=head_exe, key=None)
         elif args.head:
             head_exe, head_sha = cached_binary(repo, args.head, logf)
             head_label = head_sha[:10]
+            head_binary = dict(source="commit", path=head_exe, key=None)
         else:
             # TLS-34: the sources' key before the build, checked again after it.
             # One cdo-speed at a time builds into this folder, snapshots what it
             # built and copies its timed head (review r3-r4, sol: two concurrent
             # runs could swap the binary between one's build and its copies).
             os.makedirs(gate_release_dir(repo), exist_ok=True)
+            # A copy: a later build into the target folder cannot swap it mid-run.
+            head_exe = os.path.join(outdir, "head-alsem")
+            marker = os.path.join(outdir, HEAD_CACHED)
+            cached = None
             with open(os.path.join(gate_release_dir(repo), ".cdo-speed-build.lock"),
                       "w") as build_lock:
                 fcntl.flock(build_lock, fcntl.LOCK_EX)
-                if args.no_build:
+                if args.no_build and os.path.exists(marker):
+                    # ⟨TLS-293⟩ `--build-only` took the head from the cache: the
+                    # key now must still be the key it was taken under.
+                    with open(marker) as f:
+                        cached = json.load(f)
+                    cached = (cached["key"], cached["path"])
+                    if working_tree_key(repo, toolchain_id(repo)) != cached[0]:
+                        raise SystemExit("cdo-speed: the working tree changed since --build-only "
+                                         "took its binary from the cache; run again")
+                    log(f"head: the working tree's binary from the cache, {cached[1]} "
+                        f"(key {cached[0]}): no build")
+                elif args.no_build:
                     key_before = None
                     built = os.path.join(gate_release_dir(repo), "release-fast", "alsem")
                 else:
+                    if os.path.exists(marker):
+                        os.remove(marker)
                     # ⟨TLS-198⟩ A folder built with other compilers: cleaned, not kept.
                     # One compilers read names the stamp and the key (review r3, sol).
                     toolchain = toolchain_id(repo)
+                    # ⟨TLS-293⟩ A binary kept for this exact key: no build.
+                    cached = cached_tree_binary(repo, toolchain, head_exe)
+                if not cached and not args.no_build:
                     stamped = gate_release_toolchain(repo, toolchain)
                     key_before = working_tree_key(repo, toolchain) if stamped else None
                     # No stamp while the folder is being built: a failed or killed
@@ -2612,15 +2680,17 @@ def main():
                         key_before = None
                     else:
                         stamp_gate_release(repo, toolchain)
-                if not os.path.exists(built):
-                    log(f"no binary at {built}")
-                    return 2
-                if not args.no_build:
-                    record_tree_binary(repo, built, key_before)
-                # A copy: a later build into the target folder cannot swap it mid-run.
-                head_exe = os.path.join(outdir, "head-alsem")
-                if not args.build_only:
-                    shutil.copy2(built, head_exe)
+                if cached:
+                    head_binary = dict(source="cache", path=cached[1], key=cached[0])
+                else:
+                    if not os.path.exists(built):
+                        log(f"no binary at {built}")
+                        return 2
+                    if not args.no_build:
+                        record_tree_binary(repo, built, key_before)
+                    if not args.build_only:
+                        shutil.copy2(built, head_exe)
+                    head_binary = dict(source="built", path=built, key=None)
             dirty = git(repo, "status", "--porcelain", "--untracked-files=no")
             head_label = git(repo, "rev-parse", "--short=10", "HEAD") + (" + edits" if dirty else "")
     t_built = time.monotonic()
@@ -2642,6 +2712,10 @@ def main():
         log(f"instructions: NOT counted, CPU and wall only: {INSTR_WHY}")
 
     log(f"base {base_sha[:10]} ({base_rev}) against head {head_label}; workspace {ws}")
+    # ⟨TLS-293⟩ Which binary the head is, said here and before the verdict.
+    head_text = (f"head binary: {head_binary['source']}, {head_binary['path']}"
+                 + (f" (key {head_binary['key']})" if head_binary["key"] else ""))
+    log(head_text)
     hooks = [f"{k}={os.environ[k]}" for k in TEST_HOOKS if k in os.environ]
     if hooks:
         log(f"test hooks set (a real gate sets none): {' '.join(hooks)}")
@@ -2958,7 +3032,8 @@ def main():
     verdict = ("VOID" if void_line else "HOST UNSTABLE" if unstable else "FAIL" if failed
                else "PASS")
     with open(os.path.join(outdir, "speed.json"), "w") as f:
-        json.dump(dict(verdict=verdict, base=base_sha, head=head_label, workspace=ws, rounds=rnd,
+        json.dump(dict(verdict=verdict, base=base_sha, head=head_label, head_binary=head_binary,
+                       workspace=ws, rounds=rnd,
                        limits=dict(cpu=CPU_LIMIT, wall=WALL_LIMIT, mem=MEM_LIMIT,
                                    warm_cpu=WARM_CPU_LIMIT, warm_wall=WARM_WALL_LIMIT,
                                    min_seconds=MIN_SECONDS, warm_min_seconds=WARM_MIN_SECONDS),
@@ -2990,6 +3065,7 @@ def main():
     log(f"build {t_built - t_start:.0f} s, timing {elapsed - (t_built - t_start):.0f} s, "
         f"load average {load0:.1f} at the start, {load_1min():.1f} at the end; "
         f"CPU stall share of this container: {shares_text(blocks)}")
+    log(head_text)
     # ⟨TLS-111⟩ Still contradicted after the extra pair: the host, not the
     # change, decided the timings. Cannot run (exit 2), never a PASS; no rounds ran.
     # Every failure is printed, a HOST UNSTABLE run's too (a memory failure stays one).
