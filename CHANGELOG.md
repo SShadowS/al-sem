@@ -30,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `__doc__ = """..."""`: `__doc__`, every `--help` and usage text is byte-identical, and
   `bash scripts/cdo-speed --help` prints the real help. So `bash scripts/cdo-speed <ws>` now
   really runs cdo-speed (before, it failed after running its docstring); its header still
-  makes the slot guard refuse it under a hold. Two side effects no caller uses:
+  makes the slot guard refuse it under another session's hold or a timing,
+  not under the caller's own untimed hold (review r2, sol). Two side effects no caller uses:
   `ast.get_docstring()` now sees the guard string, and `python3 -OO` keeps `__doc__` (an
   assignment, not a docstring). A form feed before a `#` comment (a comment to Python, a
   command to the shell) kept the docstring in place but is an invisible byte the edit tools
@@ -40,9 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shell is replaced; no docstring runs).
 - Tripwire: `tests/tooling/python_guard.rs` reads every file under `scripts/` as bytes. A
   Python file (a shebang naming python, or a `.py` name) fails when the guard is not on its
-  line 2 (line 1 with no shebang), when the first statement after the guard is any string
-  literal (any `rRuUbBfF` prefix, single or triple quotes, or inside `(`), when it is not
-  UTF-8, or when a file cannot be read. A fixture run checks that bash and sh find no
+  line 2 (line 1 with no shebang), when the first line after the guard that is not blank or
+  a comment opens a string literal (any `rRuUbBfF` prefix, single or triple quotes, or
+  after `(` on that line), when its text after the guard is not UTF-8, or when a file cannot
+  be read. It is a line check, not a Python parser: text after the guard on line 2, or a
+  `(` alone on its line, are not checked (review r2, sol). A fixture run checks that bash and sh find no
   sentinel file, and that `bash -O execfail` with no python3 on PATH exits 127 before its
   docstring's builtin `: >sentinel`. Proofs: `/work/.al-sem/tools-notes/tls306/proofs.md`.
 
