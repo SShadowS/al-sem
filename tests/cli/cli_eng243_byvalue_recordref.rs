@@ -18,6 +18,36 @@ codeunit 50244 "R Mgt"
 {
     var
         X: RecordRef;
+        G: RecordRef;
+
+    // Reported (sol r2 (2)): a helper may reopen the global after the load.
+    procedure GlobalHelperReopens()
+    begin
+        G.Open(50243);
+        Load(G);
+        Reopen();
+        G.Modify();
+    end;
+
+    // Reported (sol r2 (3)): the loading call never runs; the call that runs loads nothing.
+    procedure DeadCallText()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        if false then
+            Load(RR);
+        Touch(RR);
+        RR.Modify();
+    end;
+
+    // Reported (sol r2 (4)): the callee's fetch is a `case` label no path reaches.
+    procedure DeadCaseLabel()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        LoadCaseNever(RR);
+        RR.Modify();
+    end;
 
     // Reported (sol r1 (1)): `this.X` is the global RecordRef; the local `X` that shadows it is untouched.
     procedure ThisQualifiedArg()
@@ -267,6 +297,25 @@ codeunit 50244 "R Mgt"
             R.FindFirst();
     end;
 
+    local procedure LoadCaseNever(R: RecordRef)
+    begin
+        if false then
+            case true of
+                R.FindFirst():
+                    Message('found');
+            end;
+    end;
+
+    local procedure Reopen()
+    begin
+        G.Close();
+        G.Open(50243);
+    end;
+
+    local procedure Touch(R: RecordRef)
+    begin
+    end;
+
     local procedure OuterVar(R: RecordRef)
     begin
         ReplaceVar(R);
@@ -341,7 +390,10 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// `Close` arm matching any receiver reports `LoadClosesOther`; the `p.is_var` fast path off reports
 /// `VarRebinds` and `VarRecordRefLoaded` (the caller hands `RR` on by `var`, now a rebind). Fable narrow: the
 /// `this.` refusal made unconditional (no shadow check) reports `ThisUnshadowed`; its test made blind to a
-/// leading `(` again drops `ThisQualifiedParen`.
+/// leading `(` again drops `ThisQualifiedParen`. sol r2: `shares_argument` sharing a global by value drops
+/// `GlobalHelperReopens`; `record_loaded_by_call_before` crediting a call no path runs drops `DeadCallText`;
+/// `never_run_ids` keeping an operation outside the tree live in dead code drops `DeadCaseLabel`. (sol r2's
+/// named-return input has no row: neither d11 nor d21 judges a named return value, loaded or not.)
 #[test]
 fn a_by_value_record_ref_shares_the_callers_record() {
     let t = tempfile::tempdir().unwrap();
@@ -365,6 +417,9 @@ fn a_by_value_record_ref_shares_the_callers_record() {
             "CalleeReopens",
             "CalleeSystemClears",
             "CallerReopens",
+            "DeadCallText",
+            "DeadCaseLabel",
+            "GlobalHelperReopens",
             "NestedVarRebind",
             "OuterReassigns",
             "ThisQualifiedArg",

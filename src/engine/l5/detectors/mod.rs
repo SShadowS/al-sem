@@ -828,8 +828,14 @@ pub(crate) fn record_loaded_by_call_before(
     op_anchor: &PAnchor,
 ) -> bool {
     let var_lc = al_syntax::fold_identifier(record_variable_name);
+    // sol r2 (3): a call no path runs loads nothing. One walk per routine, only once a call would credit.
+    let dead = std::cell::OnceCell::new();
     routine.call_sites.iter().any(|cs| {
-        before_anchor(&cs.source_anchor, op_anchor) && call_site_loads(ctx, routine, cs, &var_lc)
+        before_anchor(&cs.source_anchor, op_anchor)
+            && call_site_loads(ctx, routine, cs, &var_lc)
+            && !dead
+                .get_or_init(|| may_load::never_run_ids(routine, ctx))
+                .contains(cs.id.as_str())
     })
 }
 
@@ -1050,12 +1056,7 @@ fn binding_source(routine: &ModelRoutine, cs: &PCallSite, i: usize) -> Option<St
     // ENG-243 (sol r1 (1), Fable narrow): `this.X` names the global `X`. Stripped to `X` it names a local or
     // parameter `X` of the routine when one shadows the global: then no source, so no credit (the answer that
     // keeps a finding). With no shadow, `this.X` and `X` are one variable, as on master.
-    let shadowed = || {
-        routine.variables.own().iter().any(|v| {
-            (v.is_parameter || v.scope.as_deref() == Some("local")) && v.name.fold_identifier() == t
-        })
-    };
-    (!(qualified && shadowed())).then_some(t)
+    (!(qualified && declares_own(routine, &t))).then_some(t)
 }
 
 /// Whether the resolved `callee`'s parameter for this argument works on the caller's own record:
@@ -1068,7 +1069,9 @@ fn binding_source(routine: &ModelRoutine, cs: &PCallSite, i: usize) -> Option<St
 /// `R := Other`, `R.Close()` or `Clear(R)` the callee's `R` is its own (P15f-h), so a callee that
 /// does any of them anywhere shares nothing ([`rebinds_record_ref`]). Nor does a caller that may
 /// rebind its own `source` anywhere (sol r1 (4): `Find(RR); RR.Close(); RR.Open(..); RR.Modify()`
-/// holds a fresh handle, not the one `Find` loaded).
+/// holds a fresh handle, not the one `Find` loaded). Only for a `source` the caller declares itself (a
+/// local or parameter): any routine of the object may rebind a global, so a global shares nothing by
+/// value (sol r2 (2): `Find(RR); Reopen(); RR.Modify()` with `Reopen` doing `RR.Close(); RR.Open(..)`).
 fn shares_argument(
     ctx: &DetectorContext,
     caller: &ModelRoutine,
@@ -1082,9 +1085,18 @@ fn shares_argument(
         .is_some_and(|p| {
             p.is_var
                 || (p.type_text.trim().eq_fold_identifier("recordref")
+                    && declares_own(caller, source)
                     && !rebinds_record_ref(ctx, callee, &p.name.fold_identifier())
                     && !rebinds_record_ref(ctx, caller, source))
         })
+}
+
+/// Whether `routine` declares `name_lc` itself, as a parameter or a local.
+fn declares_own(routine: &ModelRoutine, name_lc: &str) -> bool {
+    routine.variables.own().iter().any(|v| {
+        (v.is_parameter || v.scope.as_deref() == Some("local"))
+            && v.name.fold_identifier() == name_lc
+    })
 }
 
 /// Whether `routine` may replace the handle of its RecordRef `v` (lowercased): a whole assignment to

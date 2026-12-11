@@ -2510,6 +2510,10 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     nothing (ENG-511's summaries will read what the receiver does);
   - a caller that may rebind its own RecordRef anywhere (`Find(RR); RR.Close(); RR.Open(..)`) gets no credit
     from a by-value call either.
+- After sol r2: only a RecordRef the caller declares (a local or parameter) is shared by value. Any routine of
+  the object may reopen a global, so a global gets no credit. A call no path runs credits no load in the
+  source-order rule either, and an operation the statement tree holds no node for (a `case` label) counts
+  as never run when it sits in dead code.
 - `gap_eng187_pin_today`'s `ByValueRecordRef` row (design row ENG-243, step 4a's cell) loses its d11 marker:
   an intended removal of a false d11.
 - Tests: `tests/cli/cli_eng243_byvalue_recordref.rs` (d11 rows only: d21 judges `TestField` and `CalcFields`,

@@ -168,10 +168,34 @@ pub(crate) fn never_run_ids<'a>(
     routine: &'a ModelRoutine,
     ctx: &'a DetectorContext<'a>,
 ) -> HashSet<&'a str> {
-    match walk(routine, ctx, "", Vec::new(), Vec::new()) {
-        Some(w) if !w.gave_up => w.seen.difference(&w.live).copied().collect(),
-        _ => HashSet::new(),
-    }
+    let Some(w) = walk(routine, ctx, "", Vec::new(), Vec::new()).filter(|w| !w.gave_up) else {
+        return HashSet::new();
+    };
+    // An operation or call the tree holds no node for (a `case` label) never runs when it lies in a
+    // node no path reaches.
+    let in_dead = |a: &crate::program::body::features::PAnchor| {
+        let at = (a.start_line, a.start_column);
+        w.dead_ranges
+            .iter()
+            .any(|&(sl, sc, el, ec)| (sl, sc) <= at && at < (el, ec))
+    };
+    let unseen_dead = routine
+        .record_operations
+        .iter()
+        .map(|o| (o.id.as_str(), &o.source_anchor))
+        .chain(
+            routine
+                .call_sites
+                .iter()
+                .map(|c| (c.id.as_str(), &c.source_anchor)),
+        )
+        .filter(|(id, a)| !w.seen.contains(id) && in_dead(a))
+        .map(|(id, _)| id);
+    w.seen
+        .difference(&w.live)
+        .copied()
+        .chain(unseen_dead)
+        .collect()
 }
 
 /// The walk over `routine`'s tree from `entry` (one state per tracked variable in `vars`), stopping
@@ -211,6 +235,7 @@ fn walk<'a>(
         loops: Vec::new(),
         seen: HashSet::new(),
         live: HashSet::new(),
+        dead_ranges: Vec::new(),
         gave_up: false,
         branch: None,
     };
@@ -239,6 +264,8 @@ struct Walk<'a> {
     seen: HashSet<&'a str>,
     /// Those of [`Self::seen`] reached on a path that runs (ENG-243, sol r1 (2)).
     live: HashSet<&'a str>,
+    /// The source ranges of the nodes no path reaches (sol r2 (4): a `case` label is no node).
+    dead_ranges: Vec<(u32, u32, u32, u32)>,
     gave_up: bool,
     /// While a [`PathHint::CondOp`] condition is walked for one branch: `true` for
     /// `then`, `false` for `else`. A leaf missed on that branch loads nothing.
@@ -321,6 +348,7 @@ impl<'a> Walk<'a> {
 
     /// Code no path reaches loads nothing: its operations and calls count as seen.
     fn mark_seen(&mut self, n: &PCFNNode) {
+        self.dead_ranges.extend(n.source_range);
         for id in [&n.operation_id, &n.callsite_id].into_iter().flatten() {
             if let Some(o) = self.ops.get(id.as_str()) {
                 self.seen.insert(o.id.as_str());
