@@ -239,14 +239,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environment without setting `CDO_SLOT_DIR`, a spawn that sets its own log but no slot folder,
   and a removed `CDO_SLOT_DIR`. It counts a spawn as isolated only by a call of `clean_env` (or
   `scrubbed`), no longer by the word (naming `clean_env::NO_HOST_SLEEP_LOG` isolated it), and it
-  now sees a quoted absolute interpreter (`"/bin/bash"`) and a script named through a file
-  constant (`SLOT`). A runtime marker that makes cdo-slot refuse its default folder under a test
+  now sees a quoted absolute interpreter (`"/bin/bash"`), as the program or as a wrapper's
+  argument (`timeout 5 /bin/bash`), and a script named through a file constant (`SLOT`). A runtime marker that makes cdo-slot refuse its default folder under a test
   was not added: the hole was a cleared environment, which would drop the marker too.
 - The mutual wait: a timed drain counted a build (here `cargo-nextest`) whose descendant waited
   behind that same timing (`enter --wait`, or a queued `acquire --wait`), and the two waited on
   each other until the timing's 1800 s. The drain now refuses such a timing (exit 6) once it sees
   an ancestor build of a waiter blocked on this slot: the same ticket of the same waiter on two
-  polls in a row (a ticket seen once may be a waiter about to get in or leave). It names the build
+  polls in a row (a ticket seen once may be a waiter about to get in or leave). Every waiter of a
+  build is kept, not only the last one read, so a churning newer ticket under the same build
+  cannot hide a stable one. It names the build
   and the waiting descendant ("build processes and this timing wait on each other: PID ... whose
   descendant PID ... waits in this slot"). A parked `enter --wait` then goes on; a queued
   `acquire --wait` gets the slot when the refused acquire took the hold itself, and keeps waiting
@@ -255,10 +257,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the others.
 - New tests: `gate_scripts::speed_tests_see_no_host_timing` (the test's copies of cdo-speed and
   cdo-slot default to a throwaway folder, which a live, final timing holds as the host's real one
-  was; the incident's `--build-only` and `--warm` run while the test watches that folder, and no
-  ticket or entry may appear there), `cdo_slot::cdo_slot_timed_refuses_a_build_that_waits_for_it`,
-  `cdo_slot::cdo_slot_timed_refuses_a_build_whose_child_queues_for_it` and
-  `cdo_slot::cdo_slot_timed_ignores_a_waiter_seen_once`.
+  was; the incident's `--build-only` and `--warm` run, each under `timeout 120`, while the test
+  watches that folder, and no ticket or entry may appear there),
+  `cdo_slot::cdo_slot_timed_refuses_a_build_that_waits_for_it`,
+  `cdo_slot::cdo_slot_timed_refuses_a_build_whose_child_queues_for_it`,
+  `cdo_slot::cdo_slot_timed_ignores_a_waiter_seen_once`,
+  `cdo_slot::cdo_slot_timed_sees_a_stable_waiter_beside_a_churning_one` and
+  `cdo_slot::cdo_slot_timed_keys_a_cycle_on_its_waiter`.
 
 ### Fixed (TLS-284: the CDO slot tests' watchdog ends a hang, not a slow table)
 

@@ -2699,7 +2699,9 @@ fn listing(dir: &std::path::Path) -> Vec<String> {
 /// `queue/` or `entries/` (a waiter's ticket, a recorded entry) is red, and
 /// after the run its listing must be unchanged and the timing still final. A
 /// run that reached it waits at most `CDO_SLOT_ENTRY_WAIT_S` (2 s, given to
-/// cdo-speed by the test, the backstop), so red comes in seconds. Only the cdo-speed
+/// cdo-speed by the test, the backstop), so red comes in seconds; a step that
+/// lost that limit with its environment is ended by `timeout 120` (review r2,
+/// sol). Only the cdo-speed
 /// steps run here: the cdo-slot tests start the repository's own cdo-slot
 /// (its default is the host's real folder), each with its own slot folder,
 /// and the source tripwire (`sleep_log_isolation`) is their guard.
@@ -2751,12 +2753,36 @@ fn speed_tests_see_no_host_timing() {
 
     let cache = t.path("cache");
     let extra = [("CDO_SLOT_ENTRY_WAIT_S", "2"), ("CDO_SLOT_POLL_S", "1")];
+    // An independent watchdog (review r2, sol): a step whose child cleared its
+    // environment, and with it the 2 s entry wait, cannot wait out the 600 s
+    // timing; `timeout` ends the step's whole process group at 120 s.
+    let bounded = |args: &[&str], ok: bool| {
+        let mut cmd = crate::clean_env::command("timeout");
+        cmd.args(["120", "python3"])
+            .arg(t.path("repo/scripts/cdo-speed"))
+            .args(args);
+        t.run(cmd, &cache, ok, &extra)
+    };
     let mut touched: Vec<String> = Vec::new();
     let (kept, (code, text)) = std::thread::scope(|sc| {
         let run = sc.spawn(|| {
-            let kept = t.build_keeps(&cache, &extra);
+            // `build_keeps`' step, under the watchdog.
+            let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+            let (code, text) = bounded(
+                &[
+                    ws.to_str().unwrap(),
+                    "--build-only",
+                    "--base-exe",
+                    base.to_str().unwrap(),
+                    "--out",
+                    out.to_str().unwrap(),
+                ],
+                true,
+            );
+            assert_eq!(code, Some(0), "{text}");
+            let kept = text.contains("kept the working tree's binary");
             let head = t.git("repo", &["rev-parse", "HEAD"]);
-            (kept, t.speed(&["--warm", &head], &cache, false, &extra))
+            (kept, bounded(&["--warm", &head], false))
         });
         while !run.is_finished() {
             for p in listing(&host) {

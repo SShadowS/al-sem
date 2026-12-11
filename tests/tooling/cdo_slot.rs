@@ -7388,7 +7388,9 @@ fn ticket_of(s: &Slot, sub: &str, pid: u32) -> bool {
 ///
 /// Here the stand-in build runs `enter --wait` once the timing is published
 /// (only a timing blocks it), then stays. The test sees the waiter blocked
-/// (its ticket in `parked/`, its wait line) while the timing still drains.
+/// (its ticket in `parked/`, its wait line); the refusal naming the exact
+/// waiter PID shows the drain saw it on two polls (no "the timing still runs"
+/// assert: under load the refusal may come first; review r2, Fable m4).
 ///
 /// Proof (2026-12-10, with Edit): the drain's cycle refusal removed -> red (the
 /// timing waited its 60 s and refused as "still running"); restored, green.
@@ -7413,11 +7415,6 @@ fn cdo_slot_timed_refuses_a_build_that_waits_for_it() {
                 .is_ok_and(|l| l.contains("waiting for the CDO timing to end"))
     });
     let text = || std::fs::read_to_string(t.join("timing.log")).unwrap_or_default();
-    assert!(
-        timing.0.try_wait().unwrap().is_none(),
-        "the timing ended before its waiter was seen blocked: {}",
-        text()
-    );
     let code = timing.0.wait().unwrap().code();
     assert_eq!(code, Some(6), "{}", text());
     assert!(
@@ -7455,11 +7452,6 @@ fn cdo_slot_timed_refuses_a_build_whose_child_queues_for_it() {
     let wpid = pid_in(&s, "waiter");
     until("the waiter is queued", &|| ticket_of(&s, "queue", wpid));
     let text = || std::fs::read_to_string(t.join("timing.log")).unwrap_or_default();
-    assert!(
-        timing.0.try_wait().unwrap().is_none(),
-        "the timing ended before its waiter was seen queued: {}",
-        text()
-    );
     let code = timing.0.wait().unwrap().code();
     assert_eq!(code, Some(6), "{}", text());
     assert!(
@@ -7514,6 +7506,116 @@ fn cdo_slot_timed_ignores_a_waiter_seen_once() {
         text().contains("waiting for build processes to end") || !running(tid)
     });
     std::fs::remove_file(&ticket).unwrap();
+    drop(build);
+    let code = timing.0.wait().unwrap().code();
+    assert_eq!(code, Some(0), "{}", text());
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    drop(t1);
+}
+
+/// ⟨TLS-289 review r2⟩ A stand-in build with two children (`a`, `b`: sleepers
+/// that stand for waiters). Returns (build, its name, a's PID, b's PID).
+fn two_waiters(s: &Slot, kind: &str) -> (Reap, String, u32, u32) {
+    let t = s.0.path();
+    let body = format!(
+        "sleep 600 & echo $! >'{t}/a'; sleep 600 & echo $! >'{t}/b'; wait",
+        t = t.display()
+    );
+    let (build, name) = cycle_build(s, kind, &body);
+    std::fs::write(t.join("go"), "").unwrap();
+    (build, name, pid_in(s, "a"), pid_in(s, "b"))
+}
+
+/// Writes ticket number `n` of `pid` in the slot's `parked/`, stated by hand
+/// (its PID and start time, with the newline `read` needs). Returns its path.
+fn park(s: &Slot, n: u64, pid: u32) -> std::path::PathBuf {
+    let parked = s.dir().join("parked");
+    std::fs::create_dir_all(&parked).unwrap();
+    let ticket = parked.join(format!("{n:020}.{pid}"));
+    let start = live_start_of(pid).expect("the child runs");
+    std::fs::write(&ticket, format!("{pid} {start}\n")).unwrap();
+    ticket
+}
+
+/// ⟨TLS-289 review r2, sol blocker, Fable m1⟩ Every waiter of a build counts,
+/// not only the last one read: a stable parked waiter `a` beside a churning
+/// ticket of the same build (`b`'s, renamed to a newer number every 200 ms, so
+/// each 2 s poll reads another) is still seen on two polls in a row, and the
+/// timing is refused naming `a`.
+///
+/// Proof (2026-12-11, with Edit): `foreign_builds` back to one waiter per build
+/// (last wins) -> red (no cycle named: the timing waited its 60 s and refused
+/// as "still running"); restored, green.
+#[test]
+fn cdo_slot_timed_sees_a_stable_waiter_beside_a_churning_one() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let s = Slot::new();
+    let (build, name, a, b) = two_waiters(&s, "s");
+    let bpid = build.0.id();
+    park(&s, 1, a);
+    let mut churn = park(&s, 2, b);
+    let stop = AtomicBool::new(false);
+    let (code, text) = std::thread::scope(|sc| {
+        sc.spawn(|| {
+            for n in 3u64.. {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if stop.load(Relaxed) {
+                    break;
+                }
+                let next = churn.with_file_name(format!("{n:020}.{b}"));
+                std::fs::rename(&churn, &next).unwrap();
+                churn = next;
+            }
+        });
+        let (t1, mut timing) = cycle_timing(&s, &name, "2");
+        let code = timing.0.wait().unwrap().code();
+        stop.store(true, Relaxed);
+        drop(t1);
+        let text = std::fs::read_to_string(s.0.path().join("timing.log")).unwrap_or_default();
+        (code, text)
+    });
+    assert_eq!(code, Some(6), "{text}");
+    assert!(
+        text.contains(&format!(
+            "PID {bpid} ({name}), whose descendant PID {a} waits in this slot"
+        )),
+        "{text}"
+    );
+    drop(build);
+}
+
+/// ⟨TLS-289 review r2, Fable m2⟩ The two-poll key is the waiter and its
+/// ticket, not "a cycle line": waiter `a`'s ticket at one poll and `b`'s at
+/// the next (the same build) is no wait, and the timing starts once the build
+/// ends. The polls are told apart by the drain itself: the first prints its
+/// wait line, the second removes a dead waiter's parked ticket (the test's own
+/// PID with start time 1), written with the swap. A 5 s poll leaves the test
+/// that long to swap.
+///
+/// Proof (2026-12-11, with Edit): the key dropped (any cycle line on two polls
+/// in a row refuses) -> red (exit 6 at the second poll, `b` named); restored,
+/// green.
+#[test]
+fn cdo_slot_timed_keys_a_cycle_on_its_waiter() {
+    let s = Slot::new();
+    let t = s.0.path();
+    let (build, name, a, b) = two_waiters(&s, "k");
+    let first = park(&s, 1, a);
+    let (t1, mut timing) = cycle_timing(&s, &name, "5");
+    let tid = timing.0.id();
+    let text = || std::fs::read_to_string(t.join("timing.log")).unwrap_or_default();
+    until("the drain's first poll saw waiter a", &|| {
+        text().contains("waiting for build processes to end") || !running(tid)
+    });
+    let me = std::process::id();
+    let dead = s.dir().join("parked").join(format!("{:020}.{me}", 9));
+    std::fs::write(&dead, format!("{me} 1\n")).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    let second = park(&s, 2, b);
+    until("the drain's second poll saw waiter b", &|| {
+        !dead.exists() || !running(tid)
+    });
+    std::fs::remove_file(&second).unwrap();
     drop(build);
     let code = timing.0.wait().unwrap().code();
     assert_eq!(code, Some(0), "{}", text());

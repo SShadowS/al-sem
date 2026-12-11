@@ -1127,7 +1127,8 @@ script_builds() {
 # entry (`entries/`, "PID entry") that is not quiet (`quiet/`: it waits for a
 # step that counts by itself); "PID name" lines.
 # ⟨TLS-289⟩ A counted build that is an ancestor of a parked or queued waiter:
-# "PID name <waiter PID> <its start time> <its ticket>" (three more fields).
+# "PID name <waiter PID> <its start time> <its ticket>" (three more fields),
+# one line per waiter (review r2, sol).
 # The drain refuses it as a cycle once the same ticket of the same waiter is
 # seen on two polls in a row: an ancestor build of a waiter blocked on this
 # slot (a ticket seen once may be a waiter about to get in or leave). It still
@@ -1157,7 +1158,9 @@ foreign_builds() {
         w="$q $s ${t##*/}"
         while [[ "$q" =~ ^[1-9][0-9]*$ && "$q" != 1 ]]; do
             parked+="$q "
-            waiter_of[$q]=$w
+            # Every waiter of a build, not the last: a churning newer ticket
+            # must not hide a stable one from the two-poll rule (review r2, sol).
+            waiter_of[$q]+="$w"$'\n'
             q=$(ppid_of "$q")
         done
     done
@@ -1173,7 +1176,11 @@ foreign_builds() {
             [[ "$q" == "$root" ]] && continue 2
             q=$(ppid_of "$q")
         done
-        echo "$p $name${waiter_of[$p]:+ ${waiter_of[$p]}}"
+        if [[ -z "${waiter_of[$p]:-}" ]]; then
+            echo "$p $name"
+        else
+            while read -r w; do echo "$p $name $w"; done <<<"${waiter_of[$p]%$'\n'}"
+        fi
     done < <(
         for name in $build_names; do
             for p in $(pgrep -x -- "$name" || true); do echo "$p $name"; done
@@ -1819,7 +1826,8 @@ timed_start_now() {
             prev_cyc=$cyc
             list=$(awk 'NF >= 5 { printf "%sPID %s (%s), whose descendant PID %s waits in this slot (enter --wait or acquire --wait)", (n++ ? ", " : ""), $1, $2, $3 }' <<<"$seen")
             [[ -z "$list" ]] || { refuse "build processes and this timing wait on each other: $list"; return; }
-            list=$(awk '{ printf "%sPID %s (%s)", (NR > 1 ? ", " : ""), $1, $2 }' <<<"$b")
+            # A build once, however many waiters it has.
+            list=$(awk '!d[$1]++ { printf "%sPID %s (%s)", (n++ ? ", " : ""), $1, $2 }' <<<"$b")
             left_us=$((wait_us - now))
             # A build seen at (or past) the deadline refuses; the sleeps below
             # never pass the deadline, so a scan always lands on it.

@@ -53,6 +53,11 @@
 //! scripts instead: a cleared environment drops it, which is the very hole.
 //! Proof (2026-12-10): `Throwaway::run` back to its bare clear with the log
 //! alone -> `fn run` named (red); restored, green.
+//! Proofs (2026-12-11, review r2, each with Edit, restored, green): `isolates`
+//! matching the word `clean_env` -> self-check red on snippet `p`; the
+//! `quoted_interpreter` rule dropped -> red on `s`; `script_consts` left empty
+//! -> red on `u`; `quoted_interpreter` reading the first quoted string only
+//! (the program) -> red on `v`.
 
 use std::path::Path;
 
@@ -95,16 +100,15 @@ fn isolates(t: &str) -> bool {
 /// shell or interpreter: `"/bin/bash"`, `"/usr/bin/env"`; review r1, sol).
 const INTERPRETERS: [&str; 4] = ["bash", "sh", "python3", "env"];
 
-/// Whether `arg` (a `Command::new(` argument) is a quoted path to an
-/// [`INTERPRETERS`] program.
-fn quoted_interpreter(arg: &str) -> bool {
-    arg.strip_prefix('"')
-        .and_then(|r| r.split('"').next())
-        .is_some_and(|p| {
-            INTERPRETERS
-                .iter()
-                .any(|i| p.rsplit('/').next() == Some(*i))
-        })
+/// Whether a quoted string of `spawn` (a `Command::new(` statement from its
+/// call on) is a path to an [`INTERPRETERS`] program: the program, or an
+/// argument of a wrapper (`timeout 5 /bin/bash`; review r2, sol).
+fn quoted_interpreter(spawn: &str) -> bool {
+    spawn.split('"').skip(1).step_by(2).any(|p| {
+        INTERPRETERS
+            .iter()
+            .any(|i| p.rsplit('/').next() == Some(*i))
+    })
 }
 
 /// The names of `code`'s `const`s and `static`s whose value names a script
@@ -183,7 +187,7 @@ fn code_only(src: &str) -> String {
 /// - it starts a script when its statement names a [`SCRIPT_STARTS`] entry, or
 ///   passes a variable the `fn` bound to one (a wrapper such as `timeout` given
 ///   `&script`), or a file constant that names one ([`script_consts`]), or its
-///   program is a quoted interpreter path ([`quoted_interpreter`]), or its
+///   program or an argument is a quoted interpreter path ([`quoted_interpreter`]), or its
 ///   program is an identifier (a variable, constant or call)
 ///   that is not a binary by the command itself (its argument names one of
 ///   [`BINARIES`], or the `fn` bound that variable to such an expression), in a
@@ -245,7 +249,7 @@ fn unisolated_spawns(src: &str) -> Vec<String> {
                 .any(|(v, t)| has_word(spawn, v) && SCRIPT_STARTS.iter().any(|s| t.contains(s)));
             let script = SCRIPT_STARTS.iter().any(|s| spawn.contains(s))
                 || script_var
-                || quoted_interpreter(arg)
+                || quoted_interpreter(spawn)
                 || consts.iter().any(|c| has_word(spawn, c))
                 || (ident && !engine_file && !binary);
             if !script || isolates(stmt) {
@@ -400,6 +404,11 @@ fn the_sleep_log_tripwire_tells_good_from_bad() {
             "const SLOT: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/scripts/cdo-slot\");\n",
             "fn u() {\n    Command",
             "::new(\"timeout\").args([\"5\", SLOT]).output();\n}\n"
+        ),
+        // ⟨TLS-289 r2, sol⟩ An absolute interpreter as a wrapper's argument.
+        concat!(
+            "fn v() {\n    Command",
+            "::new(\"timeout\").args([\"5\", \"/bin/bash\", x]).output();\n}\n"
         ),
         concat!(
             "fn q() {\n    clean_env::command(\"bash\").env_remove(\"CDO_",
