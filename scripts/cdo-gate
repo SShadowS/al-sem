@@ -956,7 +956,8 @@ summarize() {
         passed="$(grep -hoE 'test result: [A-Za-z]+\. [0-9]+ passed' "$logs/$name.log" 2>/dev/null |
             grep -oE '[0-9]+ passed' | awk '{n += $1} END {print n + 0}')"
         if [[ "$name" == "speed" ]]; then
-            counts="$(grep -hE 'cdo-speed: (PASS|FAIL|HOST UNSTABLE|VOID|REFUSED)' "$logs/speed.log" 2>/dev/null |
+            # CANNOT RUN (TLS-311): a stop after a hot block, with its HOT label.
+            counts="$(grep -hE 'cdo-speed: (PASS|FAIL|HOST UNSTABLE|VOID|REFUSED|CANNOT RUN)' "$logs/speed.log" 2>/dev/null |
                 sed -E 's/^ *[0-9]+ cdo-speed: //' | paste -sd '|' -)"
         fi
         # ⟨TLS-190⟩ A failed phase with a stored VOID decision (`<name>.void`,

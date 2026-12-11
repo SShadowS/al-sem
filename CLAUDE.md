@@ -377,6 +377,9 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   "UNDER LOAD" with the shares; the same limits judge it (label, never hide; never weaken
   the gate). Shares and pressure are in `speed.json`; calibration in the CHANGELOG's
   TLS-76 entry. Two passes cost ~+3 min per check, and the wait holds the CDO slot.
+  **It waits for heat first (TLS-311):** before each timed block (pass or round) the ACPI zone
+  (type `acpitz`) must be below `CDO_SPEED_COOL_C` (80 C); after `CDO_SPEED_COOL_WAIT_S` (600 s)
+  it runs anyway, labelled `HOT` with the reading, as when a pass reads hot again as it starts.
   **A host suspend is labelled too (TLS-104):** server1 is a laptop that suspends when moved.
   `scripts/host-suspended` prints the host's suspended seconds (`CLOCK_BOOTTIME` minus
   `CLOCK_MONOTONIC`); a rise around a timed call adds ` SUSPENDED:` to the verdict (the call ran

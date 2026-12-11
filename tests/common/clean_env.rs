@@ -26,6 +26,10 @@ use std::process::Command;
 /// CI runner with no `/coord`.
 pub const NO_HOST_SLEEP_LOG: &str = "/dev/null/no-host-sleep-log.jsonl";
 
+/// ⟨TLS-311⟩ The thermal zone folder cdo-speed reads under [`clean_env`]: none
+/// can exist there, so it finds no zone and never waits for heat.
+pub const NO_HOST_THERMAL_DIR: &str = "/dev/null/no-host-thermal";
+
 /// Clear `cmd`'s environment down to the few variables every script needs.
 ///
 /// Host dependencies kept on purpose (TLS-115 review r1, sol), each because a
@@ -65,6 +69,10 @@ pub fn clean_env(cmd: &mut Command) -> &mut Command {
         // a real suspend there made a gate script's verdict VOID and failed a
         // task gate. A test that writes its own log sets its own path after this.
         .env("CDO_SLEEP_LOG", NO_HOST_SLEEP_LOG)
+        // ⟨TLS-311⟩ Never the host's thermal zones: a hot host made cdo-speed
+        // wait up to 600 s before each warm-up pass. No zone here, so no wait;
+        // a test with a stand-in zone folder sets its own after this.
+        .env("CDO_SPEED_THERMAL_DIR", NO_HOST_THERMAL_DIR)
         .env("LANG", "C.UTF-8")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
