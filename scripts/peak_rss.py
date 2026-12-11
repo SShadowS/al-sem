@@ -1,3 +1,4 @@
+''''exec python3 "$0" "$@" || exit 127 #''' # TLS-306: under bash or sh, run as Python
 # cdo-slot-guard: none wrapper
 import subprocess, sys, time
 import psutil

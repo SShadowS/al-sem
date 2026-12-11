@@ -620,9 +620,81 @@ GATE_PROFILE=release-fast
 # ⟨ENG-110⟩ Every binary that installs the IR cache (alsem, aldump, al-call-hierarchy)
 # must be a self-contained producer with the IR image marker (scripts/check-ir-image),
 # on Linux, where the cache is on.
+#
+# ⟨TLS-298⟩ cdo-speed keeps the binary it built in `<target>/gate-release` (TLS-34,
+# its `trees/` entries, which a landing's speed phase may time as the head since
+# TLS-293) only when nothing else built there between its key and its snapshot: it
+# holds `.cdo-speed-build.lock` in that folder for that span. `build` and
+# `perf-bounds` build there too (`all` sets CARGO_TARGET_DIR to it), so their cargo
+# holds the same lock. It never touches cdo-speed's `.cdo-speed-head-cached` mark
+# (sol r2: worktrees sharing a target would let one tree's build clear another
+# tree's guard; a mark left behind fails safe, as a refusal). Taken in the step's
+# target folder, whichever it is: cdo-speed only ever
+# builds in gate-release. This also keeps these builds out of cdo-speed's TLS-302
+# cleanup (which unlinks cargo's `.cargo-lock`; it runs under the lock). The wait
+# is bounded (CI_STEPS_BUILD_LOCK_WAIT_S, 900 s; cdo-speed's own wait has the same
+# bound), so a stopped holder never hangs a gate; past it, or when the lock cannot
+# be taken, the step fails and builds nothing (never a build without the lock). The
+# cargo does not inherit the lock (`{fd}>&-`): an orphaned cargo of a killed step
+# must not hold cdo-speed up forever. With no `flock` only a Windows shell (MINGW,
+# MSYS, Cygwin: cdo-speed is Linux only) builds unlocked, and says so; on any other
+# host the step fails.
+gate_build_lock_fd=""
+gate_build_lock() {
+    local dir="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}"
+    local wait_s="${CI_STEPS_BUILD_LOCK_WAIT_S:-900}"
+    if ! command -v flock >/dev/null 2>&1; then
+        case "$(uname -s)" in
+            MINGW* | MSYS* | CYGWIN*)
+                echo "ci-steps: no flock on this Windows host: building with no build lock (cdo-speed, Linux only, never builds here)"
+                return 0
+                ;;
+        esac
+        echo "ci-steps: no flock on this host: cdo-speed's build lock cannot be taken: not building" >&2
+        return 1
+    fi
+    if [[ ! "$wait_s" =~ ^[0-9]{1,9}$ ]]; then
+        echo "ci-steps: CI_STEPS_BUILD_LOCK_WAIT_S ('$wait_s') must be whole seconds: not building" >&2
+        return 1
+    fi
+    if ! mkdir -p "$dir" || ! exec {gate_build_lock_fd}>"$dir/.cdo-speed-build.lock"; then
+        gate_build_lock_fd=""
+        echo "ci-steps: cdo-speed's build lock $dir/.cdo-speed-build.lock cannot be opened: not building" >&2
+        return 1
+    fi
+    if ! flock -n "$gate_build_lock_fd"; then
+        echo "ci-steps: waiting for cdo-speed's build lock in $dir (a cdo-speed or another gate build is building there; up to ${wait_s} s)"
+        if ! flock -w "$wait_s" "$gate_build_lock_fd"; then
+            echo "ci-steps: cdo-speed's build lock in $dir was not taken within ${wait_s} s (or flock failed): not building" >&2
+            gate_build_unlock
+            return 1
+        fi
+    fi
+}
+# gate_build_done <cargo's exit>: let the lock go; 1 when cargo failed.
+gate_build_done() {
+    gate_build_unlock
+    (($1 == 0))
+}
+gate_build_unlock() {
+    [ -z "$gate_build_lock_fd" ] || exec {gate_build_lock_fd}>&-
+    gate_build_lock_fd=""
+}
+# gate_cargo <args>: cargo with the build lock closed (see gate_build_lock).
+gate_cargo() {
+    if [ -n "$gate_build_lock_fd" ]; then
+        cargo "$@" {gate_build_lock_fd}>&-
+    else
+        cargo "$@"
+    fi
+}
+
 run_build() {
     require_grammar || return 1
-    cargo build --profile "$GATE_PROFILE" || return 1
+    gate_build_lock || return 1
+    local brc=0
+    gate_cargo build --profile "$GATE_PROFILE" || brc=$?
+    gate_build_done "$brc" || return 1
     if [[ "$(uname -s)" == Linux ]]; then
         local top b rc=0
         top="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}"
@@ -852,10 +924,15 @@ run_perf_bounds() {
     if [ -z "$bin" ]; then
         require_grammar || return 1
         require_rttime || return 1
-        bin="$(cargo test --profile "$GATE_PROFILE" --test perf_bounds --no-run \
+        # ⟨TLS-298⟩ The build only: released before the timed hold below, which
+        # would otherwise keep a cdo-speed parked on the lock out of its build.
+        gate_build_lock || return 1
+        local brc=0
+        bin="$(gate_cargo test --profile "$GATE_PROFILE" --test perf_bounds --no-run \
             --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true and .target.name == "perf_bounds") | .executable' \
-            | tail -n 1)" || return 1
+            | tail -n 1)" || brc=$?
+        gate_build_done "$brc" || return 1
         if [ ! -x "$bin" ]; then
             echo "ci-steps: perf-bounds: the test binary was not built" >&2
             return 1

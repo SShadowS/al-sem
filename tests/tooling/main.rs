@@ -40,6 +40,8 @@ mod perf_probe;
 #[cfg(target_os = "linux")]
 mod prune_worktrees;
 #[cfg(unix)]
+mod python_guard;
+#[cfg(unix)]
 mod remote_gate;
 #[cfg(unix)]
 mod skip_proven;
