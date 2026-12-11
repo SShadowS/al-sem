@@ -74,6 +74,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ENG-578 item 7.
 - CopyFilter is left to ENG-577: the lowering does not say which record a field-access argument
   belongs to (`Src.CopyFilter(Src.F, Dst.F)` narrows `Dst`, not the receiver).
+- Measured 2026-12-11 against `760da4823`, pinned taskset -c 0-7: CDO and DO moved nothing
+  (findings 2138 / 31216 on CDO and 2187 / 31189 on DO at `--scope primary` / `all`, 0
+  fingerprints added or removed, unknown 0); no write site there follows one of the newly read
+  calls. cdo-speed PASS: instructions x0.9997 for the build and x1.0012 for the round total.
 - Tests: `tests/gap/gap_eng347_narrowing_calls.rs` (each method, each plus a later `Reset`,
   `MarkedOnly(false)`, source-side direction rows for `CopyFilters` and `Copy`,
   `SetSelectionFilter`, `FilterGroup`, one-hop helper and table method, d52; r1 adds
