@@ -86,17 +86,20 @@ pub(crate) fn record_may_be_loaded_at(
         .iter()
         .any(|o| !w.seen.contains(o.id.as_str()) && w.op_effect(o).is_some());
     // sol r1 (2) on ENG-508: a bare call loading the caller's own `Rec` counts here only before `op` (a `case`
-    // label call after the write is not in the tree either). Other calls keep master's unordered rule.
+    // label call after the write is not in the tree either), and only with no whole assignment of it between
+    // the call and `op` (Fable r3: `case true of LoadLater(): ...; end; Rec := N; Modify();` stays reported).
+    // Other calls keep master's unordered rule.
     let unseen_call = routine.call_sites.iter().any(|c| {
         !w.seen.contains(c.id.as_str())
             && w.vars.iter().any(|v| {
-                call_may_load_with(
-                    ctx,
-                    routine,
-                    c,
-                    v,
-                    super::before_anchor(&c.source_anchor, &op.source_anchor),
-                )
+                let bare_own = super::before_anchor(&c.source_anchor, &op.source_anchor)
+                    && !routine.var_assignments.iter().any(|a| {
+                        !a.lhs_is_member
+                            && a.lhs_name.eq_fold_identifier(v)
+                            && super::before_anchor(&c.source_anchor, &a.source_anchor)
+                            && super::before_anchor(&a.source_anchor, &op.source_anchor)
+                    });
+                call_may_load_with(ctx, routine, c, v, bare_own)
             })
     });
     if unseen_op || unseen_call {

@@ -2494,8 +2494,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   - the source-order rule (`call_site_loads`): `Rec := N; LoadMe(); Modify();` is no longer reported;
   - the path walk (`call_may_load`): a bare table-procedure call reloads `Rec` only when the procedure loads its
     own `Rec` (its load summary; sol r1: `Rec := N; NoLoad(); Modify();` stays reported). The walk's fallback
-    for calls its tree does not hold (a `case` label) counts such a bare call only before the operation (sol r1:
-    a reloading call after the write does not hide it). The member spelling `Rec.NoLoad()` keeps master's
+    for calls its tree does not hold (a `case` label) counts such a bare call only before the operation and with
+    no whole assignment of `Rec` in between (sol r1, Fable r3: a reloading call after the write, or one whose
+    load `Rec := N` discards, does not hide it). The member spelling `Rec.NoLoad()` keeps master's
     looser reading, carded ENG-575;
   - the per-run summary (`param_loads`): a table procedure that loads its `Rec` through a bare call loads
     its callers' record, so `X.Wrapper(); X.Modify();` is no longer reported. Not when the caller assigns its
@@ -2507,12 +2508,13 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   dependency code, where calls have no edges, no bare call counts: without an edge `Message` looks like a table
   procedure, and counting it would silence real findings. ENG-184 (b) gives dependency calls their edges; the
   rule then reads them with no change.
-- ENG-499's `validate_writes` drops its own copy of this rule and uses `call_site_loads` and `bare_call_record`.
-- A bare call inside `with X do` is not read as a call on `Rec` (ENG-509, folded in; sol r1): AL looks the
+- ENG-499's `validate_writes` drops its own copy of this rule and uses `call_site_loads` for loads.
+- A bare call inside `with X do` is never read as a LOAD of `Rec` (ENG-509, folded in; sol r1): AL looks the
   name up among `X`'s members first, so the call may run on `X`. The call site now records that it stands
   under a `with` (`PCallSite::under_with`, kept in its rare part: CDO and DO have no `with`). d11 then keeps
-  `with Other do LoadMe(); Rec.Modify();`, and ENG-499 follows no `with Other do SaveMe();` as a write of the
-  validated record.
+  `with Other do LoadMe(); Rec.Modify();`. As a WRITE it stays a maybe, as on master: ENG-499 follows a bare
+  call under `with` as a possible write of the validated record, so `with Rec do SaveMe();` in an OnValidate
+  stays reported (and `with Other do SaveMe();` too, until ENG-576 binds the name through the `with` target).
 - Not covered, carded:
   - pages (ENG-510): a page's bare call to a page procedure that loads the page's `Rec` is not read as a load.
 - Measured with `cdo-before-after` from eebc3002b to 012a7d76b (the reviewed head): 0 findings added or removed

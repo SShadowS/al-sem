@@ -21,8 +21,8 @@ use al_syntax::IdentifierFoldExt;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::may_load::op_never_runs;
 use crate::engine::l5::detectors::{
-    anchor_of, bare_call_record, before_anchor, binding_source, call_site_loads,
-    callee_loads_param, receiver_name_lc, receiver_procedure, takes_by_var,
+    anchor_of, before_anchor, binding_source, call_site_loads, callee_loads_param,
+    receiver_name_lc, receiver_procedure, takes_by_var,
 };
 use crate::engine::l5::finding::EvidenceStep;
 use crate::program::body::features::{PAnchor, PCallSite, PCallee};
@@ -93,7 +93,11 @@ impl RecordPersists {
                     PCallee::Member { receiver, .. } => {
                         Some(receiver.trim_matches('"').fold_identifier())
                     }
-                    PCallee::Bare { .. } => bare_call_record(r, cs),
+                    // A write is a "maybe": inside `with X do` the bare call may still run on `Rec` (`with Rec do
+                    // SaveMe();`), so it is followed as master does; `bare_call_record`'s `with` answer serves loads
+                    // only. shortcut: `with Other do SaveMe()` is followed too (a maybe-write), until ENG-576 binds
+                    // the name through the `with` target's members.
+                    PCallee::Bare { .. } => receiver_name_lc(r),
                     _ => None,
                 };
                 let Some(c) = ctx

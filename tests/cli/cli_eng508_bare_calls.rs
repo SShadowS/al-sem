@@ -165,6 +165,21 @@ const SOURCE: &str = r#"table 50508 "B Entry"
         end;
     end;
 
+    // Reported (Fable r3): the reloading `case` label call stands before the write, but `Rec := N` between
+    // them discards what it loaded; the walk's fallback must not count it.
+    procedure CaseLabelThenKill()
+    var
+        N: Record "B Entry";
+    begin
+        case true of
+            LoadLater():
+                Message('loaded');
+        end;
+        Rec := N;
+        K := 1;
+        Modify();
+    end;
+
     // Reported (sol r1 (4), ENG-509): inside `with Other do`, the bare `LoadMe()` runs on `Other`.
     procedure WithOtherLoads()
     var
@@ -212,7 +227,9 @@ table 50510 "B Valid"
                 Modify();
             end;
         }
-        // ENG-509: `SaveMe()` inside `with Other do` writes `Other`, not the validated record.
+        // ENG-509: `SaveMe()` inside `with Other do` binds to `Other`'s `SaveMe` and writes `Other`. The write path
+        // cannot tell the `with` target yet, so it reads a possible write of the validated record (master's
+        // reading; precise binding ENG-576).
         field(3; WithSave; Integer)
         {
             trigger OnValidate()
@@ -220,6 +237,15 @@ table 50510 "B Valid"
                 Other: Record "B Valid";
             begin
                 with Other do
+                    SaveMe();
+            end;
+        }
+        // `with Rec do SaveMe();` writes the validated record (orch ruling on ENG-508: under `with`, a write is a maybe).
+        field(4; WithRecSave; Integer)
+        {
+            trigger OnValidate()
+            begin
+                with Rec do
                     SaveMe();
             end;
         }
@@ -275,13 +301,23 @@ codeunit 50509 "B Mgt"
         A.Validate(Restored, 5);
     end;
 
-    // Silent (ENG-509): the OnValidate writes `Other`, not the validated record.
+    // Reported, as on master: a bare write under `with` is a possible write of the validated record (ENG-576 will
+    // bind it to `Other` and silence this one).
     procedure WithSaveField()
     var
         A: Record "B Valid";
     begin
         A.K := 1;
         A.Validate(WithSave, 5);
+    end;
+
+    // Reported: `with Rec do SaveMe();` writes the unloaded validated record.
+    procedure WithRecSaveInValidate()
+    var
+        A: Record "B Valid";
+    begin
+        A.K := 1;
+        A.Validate(WithRecSave, 5);
     end;
 }
 "#;
@@ -319,9 +355,12 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// alone, restored and green: the walk's old bare arm (no load summary) back drops `BareRunsOnRecInWalk` and d21's
 /// `BareNoLoadInWalkRead`; the unseen-call fallback counting a bare call after the op drops
 /// `CaseLabelAfterWrite`; the bare summary hop without its whole-`Rec`-assignment check drops `RestoredField`;
-/// `bare_call_record` ignoring `with` drops `WithOtherLoads` and reports `WithSaveField`; the bare tier's
+/// `bare_call_record` ignoring `with` drops `WithOtherLoads` (before the orchestrator's ruling it also reported
+/// the then-silent `WithSaveField`); ENG-499's write path using `bare_call_record` (no write under `with`)
+/// drops `WithRecSaveInValidate` and `WithSaveField`; the bare tier's
 /// identity guard (`== Some(var_lc)` as `.is_some()`) drops `BareLoadThenOtherModify`. `WalkOtherAfterBare` is a
-/// regression row only: the walk now asks that same tier, so no break of its own reaches it.
+/// regression row only: the walk now asks that same tier, so no break of its own reaches it. Fable r3: the
+/// fallback without its check for a whole `Rec` assignment between call and op drops `CaseLabelThenKill`.
 #[test]
 fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
     let t = tempfile::tempdir().unwrap();
@@ -347,11 +386,14 @@ fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
                 "BarePlatformCallInWalk",
                 "BareRunsOnRecInWalk",
                 "CaseLabelAfterWrite",
+                "CaseLabelThenKill",
                 "MemberCallOnOther",
                 "RestoredField",
                 "ViaWrapperNoLoad",
                 "WalkOtherAfterBare",
-                "WithOtherLoads"
+                "WithOtherLoads",
+                "WithRecSaveInValidate",
+                "WithSaveField"
             ]),
             set(&["BareNoLoadInWalkRead", "ReadAfterBareNoLoad"])
         )
