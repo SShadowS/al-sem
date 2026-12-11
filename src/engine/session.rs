@@ -954,7 +954,7 @@ pub(crate) fn compose_cone(
     // worker count.
     dc::compose_capabilities(
         model,
-        rel.cone(),
+        rel,
         dc::det_cone_inputs(model, rel),
         scope,
         crate::engine::l5::digest_cli::default_reach_workers().count(),
@@ -974,7 +974,7 @@ pub(crate) fn compose_cone_retained(
     let _s = pt::span("context", "context.capability_cones");
     dc::compose_capabilities_retained(
         model,
-        rel.cone(),
+        rel,
         dc::det_cone_inputs(model, rel),
         scope,
         pd,
@@ -1000,7 +1000,7 @@ pub(crate) fn emit_raw_ids(
         derived: false,
         raw: WitnessScope::Subjects(subjects),
     };
-    dc::compose_capabilities(model, rel.cone(), dc::det_cone_inputs(model, rel), scope, 1).1
+    dc::compose_capabilities(model, rel, dc::det_cone_inputs(model, rel), scope, 1).1
 }
 
 /// Rule B's app names and D9's source-less apps (#160 step 9) a tree reads;

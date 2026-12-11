@@ -59,7 +59,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::engine::l4::combined_graph::CombinedEdge;
 use crate::engine::l4::cone_derived::{ConeDerivedStore, ResBitset};
-use crate::engine::l4::param_guard::{FrameGuards, Req, across_edge, conjoin, frame_guards_over};
+use crate::engine::l4::param_guard::{
+    FrameGuards, PlatformSites, Req, SiteCallees, across_edge, conjoin, frame_guards_over,
+};
 use crate::engine::l5::capability_query::reachable_coverage;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::pending_writes::{
@@ -253,17 +255,11 @@ fn backward_cone(
                 frames
                     .entry(frame_key(r))
                     .or_insert_with(|| {
-                        let callees_at = |cs_id: &str| -> Vec<&str> {
-                            inputs
-                                .fwd
-                                .get(r.id.as_str())
-                                .map_or(&[][..], Vec::as_slice)
-                                .iter()
-                                .filter(|(site, _)| *site == Some(cs_id))
-                                .map(|(_, to)| *to)
-                                .collect()
-                        };
-                        frame_guards_over(r, callees_at, inputs.routine_by_id)
+                        frame_guards_over(
+                            r,
+                            |cs_id| site_callees(inputs, &r.id, cs_id),
+                            inputs.routine_by_id,
+                        )
                     })
                     .as_ref()
             });
@@ -557,6 +553,9 @@ struct SpanInputs<'a> {
     out_edges: &'a HashMap<&'a str, Vec<&'a CombinedEdge>>,
     /// [`pending_of`]'s lookups (the ones above, and the collided ids).
     pending: &'a PendingCtx<'a>,
+    /// ENG-137: the relation's platform-method sites (empty with no unknown-code facts: every
+    /// target-less site is then unknown).
+    platform: &'a PlatformSites,
 }
 
 /// ENG-24: an OnAfter table event's subscriber runs after its record
@@ -688,6 +687,23 @@ fn is_checked_codeunit_run(cs: &PCallSite) -> bool {
             && cs.object_run_return_used == Some(true))
 }
 
+/// What call site `cs_id` of routine `from` reaches, for its guard frame: the forward sites'
+/// targets, else a platform method when the relation's builtin sites hold it, else unknown
+/// (ENG-137).
+fn site_callees<'a>(inputs: &SpanInputs<'a>, from: &str, cs_id: &str) -> SiteCallees<'a> {
+    SiteCallees::of(
+        inputs
+            .fwd
+            .get(from)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter(|(s, _)| *s == Some(cs_id))
+            .map(|(_, to)| *to)
+            .collect(),
+        inputs.platform.contains(cs_id),
+    )
+}
+
 /// What the seed routine's parameters must be for `site` (a Commit, or a
 /// checked run) to run.
 fn seed_reqs(
@@ -697,17 +713,11 @@ fn seed_reqs(
     scratch: &mut SpanScratch,
 ) -> Vec<Req> {
     let compute = || {
-        let callees_at = |cs_id: &str| -> Vec<&str> {
-            inputs
-                .fwd
-                .get(r.id.as_str())
-                .map_or(&[][..], Vec::as_slice)
-                .iter()
-                .filter(|(s, _)| *s == Some(cs_id))
-                .map(|(_, to)| *to)
-                .collect()
-        };
-        frame_guards_over(r, callees_at, inputs.routine_by_id)
+        frame_guards_over(
+            r,
+            |cs_id| site_callees(inputs, &r.id, cs_id),
+            inputs.routine_by_id,
+        )
     };
     let reqs = |frame: &Option<FrameGuards>| {
         frame
@@ -909,6 +919,7 @@ pub(crate) fn compute_transaction_spans(
     for e in reverse.values().flatten() {
         out_edges.entry(e.from.as_str()).or_default().push(e);
     }
+    let no_platform = PlatformSites::default();
     let pending = PendingCtx {
         fwd: &fwd,
         routines: &routine_by_id,
@@ -928,6 +939,7 @@ pub(crate) fn compute_transaction_spans(
         arms: &arms,
         fwd: &fwd,
         pending: &pending,
+        platform: unknown_facts.map_or(&no_platform, |f| &*f.platform),
     };
     // The seed routine's own pending part, up to ONE Commit (or checked run),
     // joined with the template's, and the span's coverage.

@@ -329,6 +329,53 @@ pub struct ResolvedCalls {
     /// routine holds only within the loaded apps: prove states it in its
     /// assumptions (`prove::EventsRaised::any_table_ops`).
     pub loaded_only_tables: std::sync::Arc<std::collections::HashSet<String>>,
+    /// ENG-137: the call sites the resolver classified as platform methods, over EVERY edge of
+    /// the resolution (both halves: a cross-app model's `edges` keep the workspace callers'
+    /// only, this set keeps the dependency code's too). Shared, never recomputed per reader.
+    pub platform_sites: std::sync::Arc<PlatformSites>,
+}
+
+/// ENG-137: the call sites the resolver classified as platform methods: a
+/// `Resolution::Builtin` edge and no edge with a target (a site some edge
+/// gives a routine may run that routine, so its name decides nothing). The one
+/// source of `param_guard::SiteCallees::Platform`: a site is a platform method
+/// only when the resolver said so, never by its name. A resolution, so it is
+/// kept beside the calls, never on the per-file body rows.
+#[derive(Debug, Default)]
+pub struct PlatformSites(crate::fxhash::FxHashSet<Box<str>>);
+
+impl PlatformSites {
+    /// The platform-method sites among `edges`.
+    pub fn of<'e>(edges: impl IntoIterator<Item = &'e CallEdge> + Clone) -> Self {
+        let targeted: crate::fxhash::FxHashSet<&str> = edges
+            .clone()
+            .into_iter()
+            .filter(|e| e.to.is_some())
+            .map(|e| e.callsite_id.as_str())
+            .collect();
+        Self(
+            edges
+                .into_iter()
+                .filter(|e| {
+                    e.resolution == Resolution::Builtin
+                        && !targeted.contains(e.callsite_id.as_str())
+                })
+                .map(|e| Box::from(e.callsite_id.as_str()))
+                .collect(),
+        )
+    }
+
+    /// Whether `site` (a call site id) is a platform method.
+    pub fn contains(&self, site: &str) -> bool {
+        self.0.contains(site)
+    }
+
+    /// The sites, sorted (a model fingerprint's view).
+    pub fn sorted(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self.0.iter().map(|s| &**s).collect();
+        v.sort_unstable();
+        v
+    }
 }
 
 /// What a background start starts (`StartSession`, `Session.StartSession`,

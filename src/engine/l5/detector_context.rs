@@ -1633,13 +1633,14 @@ pub(crate) fn witness_non_primary_members(
 }
 
 /// The one composition (#160 step 6 D1, D2): `compose_cone_over_graph` over
-/// `typed` with `inputs` (from [`det_cone_inputs`]) and `scope`. Returns the
+/// `rel`'s Cone payload (and its platform-method sites, ENG-137) with `inputs` (from
+/// [`det_cone_inputs`]) and `scope`. Returns the
 /// analysis and the raw facts of the members `scope.raw` contains, and prints
 /// the `witness.*` census lines (what was materialized, by role). `workers`:
 /// the walk's threads when it may run in parallel (TLS-29; 1 is serial).
 pub(crate) fn compose_capabilities(
     model: &Model,
-    typed: &[crate::engine::l4::combined_graph::TypedEdge],
+    rel: &ExecRelation,
     inputs: DetConeInputs,
     scope: ConeScope,
     workers: usize,
@@ -1649,7 +1650,7 @@ pub(crate) fn compose_capabilities(
 ) {
     let (caps, raw, _) = compose_capabilities_retained(
         model,
-        typed,
+        rel,
         inputs,
         scope,
         crate::engine::l4::capability_cone::PdRetain::No,
@@ -1673,7 +1674,7 @@ pub(crate) struct PdRetained {
 /// as `pd` says (`capability_cone::PdRetain`).
 pub(crate) fn compose_capabilities_retained(
     model: &Model,
-    typed: &[crate::engine::l4::combined_graph::TypedEdge],
+    rel: &ExecRelation,
     inputs: DetConeInputs,
     scope: ConeScope,
     pd: crate::engine::l4::capability_cone::PdRetain<'_>,
@@ -1696,7 +1697,8 @@ pub(crate) fn compose_capabilities_retained(
     );
     let _t_walk = cones_census::start();
     let outcome = crate::engine::l4::capability_cone::compose_cone_over_graph_retained(
-        typed,
+        rel.cone(),
+        &rel.unknown_facts().platform,
         &nodes,
         &direct_full,
         &coverage_in,
@@ -1775,14 +1777,7 @@ pub(crate) fn compose_detector_artifacts(
             raw: WitnessScope::None,
         };
         let _s = pt::span("context", "context.capability_cones");
-        compose_capabilities(
-            resolved,
-            rel.cone(),
-            det_cone_inputs(resolved, rel),
-            scope,
-            1,
-        )
-        .0
+        compose_capabilities(resolved, rel, det_cone_inputs(resolved, rel), scope, 1).0
     });
     build_detector_artifacts(resolved, demanded, rel, l4, cross, caps)
 }
@@ -2659,6 +2654,7 @@ mod tests {
                 external_targets: Vec::new(),
                 background_starts: Default::default(),
                 loaded_only_tables: Default::default(),
+                platform_sites: Default::default(),
             }),
             events: Default::default(),
             page_ui_blocked: Default::default(),

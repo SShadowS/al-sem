@@ -204,6 +204,7 @@ fn compose_retained(
     TEST_SCHED.with(|c| c.set(sched));
     let out = compose_cone_over_graph_retained(
         &ws.typed,
+        &Default::default(),
         &ws.nodes,
         &ws.direct,
         &ws.coverage,
@@ -349,6 +350,7 @@ codeunit 50100 C
         TEST_SCHED.with(|c| c.set(sched));
         let out = compose_cone_over_graph_retained(
             rel.cone(),
+            &rel.unknown_facts().platform,
             &i.nodes,
             &i.direct_full,
             &i.coverage_in,

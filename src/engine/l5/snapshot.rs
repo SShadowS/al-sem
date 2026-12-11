@@ -4784,7 +4784,7 @@ mod step6_tree_tests {
             let rel = ExecRelation::single_app(&m);
             let (mut caps, raw) = compose_capabilities(
                 &m,
-                rel.cone(),
+                &rel,
                 det_cone_inputs(&m, &rel),
                 ConeScope {
                     derived: false,
@@ -5253,7 +5253,7 @@ mod step6_tree_tests {
         let rel = ExecRelation::single_app(&m);
         let (caps, mut raw) = compose_capabilities(
             &m,
-            rel.cone(),
+            &rel,
             det_cone_inputs(&m, &rel),
             ConeScope {
                 derived: true,
@@ -5885,6 +5885,7 @@ mod cone_memory_step2_tests {
             [("C".to_string(), vec![insert("C", "t/C")])].into();
         let out = compose_cone_over_graph(
             &typed,
+            &Default::default(),
             &["A".to_string(), "C".to_string()],
             &direct,
             &HashMap::new(),
@@ -6007,6 +6008,7 @@ mod cone_memory_step2_tests {
             [("C".to_string(), vec![insert("C", "t/C")])].into();
         let out = compose_cone_over_graph(
             &typed,
+            &Default::default(),
             &["A", "B", "C"].map(String::from),
             &direct,
             &HashMap::new(),
@@ -6043,6 +6045,7 @@ mod cone_memory_step2_tests {
             [("C".to_string(), vec![insert("C", "t/C")])].into();
         let out = compose_cone_over_graph(
             &typed,
+            &Default::default(),
             &["A", "B", "C"].map(String::from),
             &direct,
             &HashMap::new(),
@@ -6073,6 +6076,7 @@ mod cone_memory_step2_tests {
             [("C".to_string(), vec![insert("C", "t/C")])].into();
         let out = compose_cone_over_graph(
             &typed,
+            &Default::default(),
             &["A".to_string(), "C".to_string()],
             &direct,
             &HashMap::new(),

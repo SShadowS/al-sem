@@ -2160,6 +2160,8 @@ fn convert<'a>(
     }
     edges.extend(dataset_edges);
     let upgraded_bindings = super::projection::last_per_key_pairs(bindings_per_site);
+    // ENG-137: over every edge, before any cross-app split.
+    let platform_sites = std::sync::Arc::new(super::calls::PlatformSites::of(&edges));
     (
         ResolvedCalls {
             edges,
@@ -2168,6 +2170,7 @@ fn convert<'a>(
             external_targets: conv.targets.into_inner(),
             background_starts: std::sync::Arc::new(background_starts),
             loaded_only_tables: std::sync::Arc::new(loaded_only_tables),
+            platform_sites,
         },
         c,
         dataset_ops,

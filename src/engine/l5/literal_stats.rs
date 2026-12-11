@@ -297,7 +297,7 @@ pub fn literal_pruning_stats_json(ws: &std::path::Path) -> anyhow::Result<String
     let rel = base.rel();
     let (mut caps, raw) = compose_capabilities(
         model,
-        rel.cone(),
+        rel,
         det_cone_inputs(model, rel),
         ConeScope {
             derived: false,

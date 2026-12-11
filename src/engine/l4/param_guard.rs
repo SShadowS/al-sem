@@ -161,35 +161,67 @@ pub(crate) fn alias_error_ops<T: Clone>(r: &ModelRoutine, by_site: &mut HashMap<
     }
 }
 
-/// [`frame_guards`] over a call graph:`callees_at(callsite_id)` lists the
-/// routines a call site reaches. A parameter passed to a call stays usable when
-/// every reached callee takes it by value, or when the call reaches nothing (a
-/// platform method) and the compiler's table says that method takes the
-/// argument by value ([`platform_writes`](crate::program::resolve::platform_writes),
-/// ENG-135).
+/// ENG-137: what a call site reaches, as every frame reader hands it to [`frame_guards_over`].
+pub(crate) enum SiteCallees<'a> {
+    /// The routines the site reaches (ids).
+    Routines(Vec<&'a str>),
+    /// A platform method: the resolver gave the site a `Builtin` edge ([`PlatformSites`]).
+    Platform,
+    /// No target and no `Builtin` edge: an open interface, an unresolved call, a call whose
+    /// edges the reader does not hold. It may write every argument.
+    Unknown,
+}
+
+impl<'a> SiteCallees<'a> {
+    /// The site's class from the reader's targets there and whether the resolver classified
+    /// it as a platform method. A site with targets is read by its targets.
+    pub(crate) fn of(targets: Vec<&'a str>, platform: bool) -> Self {
+        if !targets.is_empty() {
+            Self::Routines(targets)
+        } else if platform {
+            Self::Platform
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+/// ENG-137: the one source of [`SiteCallees::Platform`], kept with the calls
+/// ([`crate::program::model::calls::ResolvedCalls::platform_sites`]).
+pub(crate) use crate::program::model::calls::PlatformSites;
+
+/// [`frame_guards`] over a call graph: `callees_at(callsite_id)` says what a call site reaches
+/// ([`SiteCallees`]). A parameter passed to a call stays usable when every reached callee takes
+/// it by value, or when the site is a platform method and the compiler's table says that method
+/// takes the argument by value ([`platform_writes`](crate::program::resolve::platform_writes),
+/// ENG-135). An `Unknown` site may write it (ENG-137: the table read by name alone took a user
+/// `Update(var B)` behind an open interface for the platform's).
 pub(crate) fn frame_guards_over<'a>(
     r: &ModelRoutine,
-    callees_at: impl Fn(&str) -> Vec<&'a str>,
+    callees_at: impl Fn(&str) -> SiteCallees<'a>,
     routines_by_id: &HashMap<&str, &ModelRoutine>,
 ) -> Option<FrameGuards> {
     use crate::program::body::features::PCallee;
     let passes_by_value = |cs_id: &str, arg: u32| -> bool {
-        let targets = callees_at(cs_id);
-        if targets.is_empty() {
-            let callee = r
-                .call_sites
-                .iter()
-                .find(|c| c.id == cs_id)
-                .map(|c| match &c.callee {
-                    PCallee::Bare { name } => name.as_str(),
-                    PCallee::Member { method, .. } => method.as_str(),
-                    _ => "",
-                })
-                .unwrap_or_default();
-            // The value view (ENG-139): a guard parameter is a by-value Boolean, copied into any
-            // non-`var` parameter.
-            return !crate::program::resolve::platform_writes::may_write_arg(callee, arg);
-        }
+        let targets = match callees_at(cs_id) {
+            SiteCallees::Unknown => return false,
+            SiteCallees::Routines(t) => t,
+            SiteCallees::Platform => {
+                let callee = r
+                    .call_sites
+                    .iter()
+                    .find(|c| c.id == cs_id)
+                    .map(|c| match &c.callee {
+                        PCallee::Bare { name } => name.as_str(),
+                        PCallee::Member { method, .. } => method.as_str(),
+                        _ => "",
+                    })
+                    .unwrap_or_default();
+                // The value view (ENG-139): a guard parameter is a by-value Boolean, copied into
+                // any non-`var` parameter.
+                return !crate::program::resolve::platform_writes::may_write_arg(callee, arg);
+            }
+        };
         targets.iter().all(|to| {
             routines_by_id
                 .get(to)
@@ -360,6 +392,10 @@ pub(crate) fn across_edge(
     }
     Some(out)
 }
+
+#[cfg(test)]
+#[path = "param_guard_eng137_tests.rs"]
+mod eng137_tests;
 
 #[cfg(test)]
 mod tests {

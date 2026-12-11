@@ -5510,7 +5510,7 @@ mod tests {
         let model = &b.resolved;
         let (mut caps, raw) = compose_capabilities(
             model,
-            b.rel().cone(),
+            b.rel(),
             det_cone_inputs(model, b.rel()),
             ConeScope {
                 derived: true,
@@ -5652,7 +5652,7 @@ mod tests {
         let model = &b.resolved;
         let (mut caps, raw) = compose_capabilities(
             model,
-            b.rel().cone(),
+            b.rel(),
             det_cone_inputs(model, b.rel()),
             ConeScope {
                 derived: true,

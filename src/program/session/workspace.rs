@@ -919,7 +919,9 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         external_targets,
         background_starts,
         loaded_only_tables,
+        platform_sites,
     } = &**calls;
+    let platform_sites = platform_sites.sorted();
     let ProgramEvents {
         graph,
         census,
@@ -956,6 +958,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         })),
         Part::Seq("calls.background_starts", Box::new(starts)),
         Part::Text(Box::new(move |w| writeln!(w, "{loaded_only:?}"))),
+        Part::Text(Box::new(move |w| writeln!(w, "{platform_sites:?}"))),
         Part::Seq("events.graph.events", Box::new(&event_symbols[..])),
         Part::Seq("events.graph.edges", Box::new(&event_edges[..])),
         Part::Text(Box::new(move |w| writeln!(w, "{census:#?}"))),
