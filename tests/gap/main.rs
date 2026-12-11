@@ -15,6 +15,7 @@ mod gap_d40_helper_loads;
 mod gap_d9_physical_span_gate;
 mod gap_detector_substrate_parity;
 mod gap_eng187_pin_today;
+mod gap_eng347_narrowing_calls;
 mod gap_g10_load_wrappers;
 mod gap_g11_d20_position;
 mod gap_g12_d3_refinements;

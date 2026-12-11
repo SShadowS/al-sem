@@ -2,8 +2,10 @@
 //! `src/detectors/d33-unfiltered-bulk-write.ts`.
 //!
 //! Flags `DeleteAll` / `ModifyAll` on a local record variable when no narrowing
-//! filter (`SetRange` / `SetFilter`) has been applied on the same variable since
-//! the last `Reset` (or the start of the routine).
+//! filter (`SetRange` / `SetFilter` / `Copy`, or a call to `CopyFilters`,
+//! `SetView`, `SetRecFilter` or `MarkedOnly(<not false>)`:
+//! `record_filter_applied_before`, ENG-347) has been applied on the same
+//! variable since the last `Reset` (or the start of the routine).
 //!
 //! Skipped:
 //!  - by-var parameter records (caller is responsible for filters).
@@ -99,7 +101,7 @@ pub fn detect_d33(
             // Check whether a narrowing filter was applied before this op —
             // inline (SetRange/SetFilter record op), or G-3: by a one-hop
             // helper call that takes the receiver by-`var` and filters it.
-            if record_filter_applied_before(&routine.record_operations, &var_key, op)
+            if record_filter_applied_before(routine, &var_key, op)
                 || record_filtered_by_call_before(
                     routine,
                     ctx,

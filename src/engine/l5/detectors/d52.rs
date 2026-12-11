@@ -90,7 +90,7 @@ pub fn detect_d52(
                 continue;
             }
             // A routine-local narrowing filter makes this a scoped cleanup.
-            if record_filter_applied_before(&routine.record_operations, &var_key, op)
+            if record_filter_applied_before(routine, &var_key, op)
                 || record_filtered_by_call_before(
                     routine,
                     ctx,

@@ -34,6 +34,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same tree takes the head from the cache). Proofs:
   `/work/.al-sem/tools-notes/tls302/proofs.md`.
 
+### Fixed (ENG-347: d33/d52 see CopyFilters, SetView, SetRecFilter, Copy and MarkedOnly as filters)
+
+- d33 (default; `DeleteAll` = critical) and d52 counted only `SetRange` and `SetFilter` as a
+  filter. `Dst.CopyFilters(Src)`, `Dst.SetView(V)`, `Dst.SetRecFilter()`,
+  `Dst.MarkedOnly(true)` and `Dst.Copy(Src)` all narrow the record, yet the finding said "no
+  filter". The first four are not record operations: they reach the model only as call sites,
+  which the rule never read.
+- The rule: one shared reading (`last_filter_event`, `src/engine/l5/detectors/mod.rs`) used by
+  the in-routine check and both one-hop helper checks (G-3 by-`var` argument, G-17(a) table
+  method). Record operations and call sites on the variable are ordered by source position; the
+  last one before the bulk write decides. `SetRange`, `SetFilter`, `Copy` and calls to
+  `CopyFilters`, `SetView`, `SetRecFilter` (any arguments) narrow; `MarkedOnly(x)` narrows
+  unless `x` is the literal `false`; `Reset` clears. `SetSelectionFilter` (G-17(b)) is unchanged.
+- CopyFilter is left to ENG-577: the lowering does not say which record a field-access argument
+  belongs to (`Src.CopyFilter(Src.F, Dst.F)` narrows `Dst`, not the receiver).
+- Tests: `tests/gap/gap_eng347_narrowing_calls.rs` (each method, each plus a later `Reset`,
+  `MarkedOnly(false)`, source-side direction rows for `CopyFilters` and `Copy`,
+  `SetSelectionFilter`, `FilterGroup`, one-hop helper and table method, d52). Proofs: reading
+  only implicit-self call sites turned 4 of 6 tests red; `MarkedOnly(false)` narrowing turned its
+  row red; `SetSelectionFilter` matching the receiver turned its row red. All green after revert.
+- CDO counts: to be measured.
+
 ### Fixed (TLS-300: `cdo_slot_frees_itself` raced its own kill)
 
 - `tests/tooling/cdo_slot.rs`'s `cdo_slot_frees_itself` read `status` once right after it
