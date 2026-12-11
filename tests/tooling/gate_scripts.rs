@@ -2145,12 +2145,12 @@ impl Throwaway {
 /// cache exits 1 (a speed failure) and `build_keeps`' exit assert fails.
 /// Planned (TLS-198 r2, next build turn): `working_tree_key` without
 /// `grammar_src_ignored` -> the ignored `src/scanner.cc` keeps one;
-/// `key_before` taken whatever the stamp -> the stamp rows keep one; the
-/// `rmtree` of `release-fast` dropped -> `old.o` stays; `stamp_gate_release`
+/// the `rmtree` of `release-fast` dropped -> `old.o` stays; `stamp_gate_release`
 /// not called -> the stamp assert fails. Review r3: the compilers' check after
 /// the build dropped (`if False:`) -> the cc-during rows leave a stamp. Review
 /// r4: the stamp's delete before the build dropped -> the failed-build row
-/// finds the stamp.
+/// finds the stamp. TLS-302 (the clean rebuild's binary is kept, where TLS-198
+/// kept none): /work/.al-sem/tools-notes/tls302/proofs.md.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
@@ -2297,9 +2297,12 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
     t.stamp();
     // ⟨TLS-198⟩ ci-steps' build folder stamped with other compilers (or not at
     // all): its release-fast folder is removed (cargo and cc-rs would keep the
-    // old C library), nothing is kept, and the stamp is written after the build.
-    for old in [Some("-rold\n"), None] {
-        let stale = t.path("target/gate-release/release-fast/old.o");
+    // old C library), and the stamp is written after the build. ⟨TLS-302⟩ That
+    // clean rebuild's binary is kept (a seeded worktree's first run has no
+    // stamp), and a landing-shaped run on the same tree then takes the head from
+    // the cache: the stub cargo fails, so a build would exit non-zero.
+    let stale = t.path("target/gate-release/release-fast/old.o");
+    for (old, name) in [(None, "stamp-missing"), (Some("-rold\n"), "stamp-old")] {
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
         std::fs::write(&stale, "x").unwrap();
         match old {
@@ -2307,8 +2310,8 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
             None => std::fs::remove_file(t.stamp_file()).unwrap(),
         }
         assert!(
-            !t.build_keeps(&cache("stamp"), &[]),
-            "a build in a folder of other compilers kept a binary ({old:?})"
+            t.build_keeps(&cache(name), &[]),
+            "the clean rebuild in a folder of other compilers kept no binary ({old:?})"
         );
         assert!(!stale.exists(), "release-fast was not cleaned ({old:?})");
         assert_eq!(
@@ -2316,7 +2319,67 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
             format!("{}\n", t.rid()),
             "the stamp was not written ({old:?})"
         );
+        let (code, text) = t.speed(
+            &[
+                ws.to_str().unwrap(),
+                "--build-only",
+                "--base-exe",
+                base.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ],
+            &cache(name),
+            false,
+            &[],
+        );
+        assert_eq!(
+            code,
+            Some(0),
+            "the landing-shaped run built ({old:?}): {text}"
+        );
+        assert!(
+            text.contains(&format!("(key {}): no build", t.key())),
+            "the landing-shaped run did not take the head from the cache ({old:?}): {text}"
+        );
     }
+    // ⟨TLS-302⟩ A release-fast that cannot be removed (a symlink: rmtree refuses
+    // it) may still hold older compilers' artifacts: nothing is kept, and the
+    // folder is left unstamped, so a second run on it keeps nothing either (r1,
+    // sol and Fable).
+    std::fs::write(t.stamp_file(), "-rold\n").unwrap();
+    let real = t.path("target/gate-release/release-fast-real");
+    std::fs::remove_dir_all(t.path("target/gate-release/release-fast")).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, t.path("target/gate-release/release-fast")).unwrap();
+    for run in ["first", "second"] {
+        assert!(
+            !t.build_keeps(&cache("uncleaned"), &[]),
+            "a build in a folder that could not be cleaned kept a binary ({run} run)"
+        );
+        assert!(
+            !t.stamp_file().exists(),
+            "a folder that could not be cleaned was stamped ({run} run)"
+        );
+    }
+    std::fs::remove_file(t.path("target/gate-release/release-fast")).unwrap();
+    std::fs::remove_dir_all(&real).unwrap();
+    // ⟨TLS-302⟩ Compilers that cannot be run (`toolchain_id` None): nothing is
+    // removed and nothing is kept.
+    std::fs::write(t.stamp_file(), "-rold\n").unwrap();
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, "x").unwrap();
+    let cc_txt = t.path("tools/cc.txt");
+    std::fs::remove_file(&cc_txt).unwrap();
+    assert!(
+        !t.build_keeps(&cache("no-compilers"), &[]),
+        "a build with compilers that cannot be run kept a binary"
+    );
+    assert!(
+        stale.exists(),
+        "release-fast was cleaned with no compilers read"
+    );
+    std::fs::write(&cc_txt, "cc (stub) 14\n").unwrap();
+    t.stamp();
     // Clean again (stamped by the row above): keeps.
     assert!(
         t.build_keeps(&cache("again"), &[]),

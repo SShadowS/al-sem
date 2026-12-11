@@ -899,32 +899,44 @@ TOOLCHAIN_STAMP = ".cdo-speed-toolchain"
 
 
 def gate_release_toolchain(repo, current):
-    """⟨TLS-198⟩ Whether ci-steps' build folder is stamped with `current` compilers
-    (`toolchain_id(repo)`, read once by the caller before the working tree's build and
-    also given to `working_tree_key`, so the stamp and the key name one identity;
-    review r3, sol). Cargo and cc-rs do not rebuild C code when `cc` changes (review
-    r2, sol), so the folder may hold a grammar library of older compilers. When the
-    stamp (`TOOLCHAIN_STAMP`) is missing or differs, `release-fast` there is removed, so
-    this build compiles everything with the current compilers (once per compiler
-    change, i.e. per image rebuild), and no binary of this run is kept in `trees/`.
+    """⟨TLS-198⟩ Whether the build that follows in ci-steps' build folder is made only
+    with `current` compilers (`toolchain_id(repo)`, read once by the caller before the
+    working tree's build and also given to `working_tree_key`, so the stamp and the key
+    name one identity; review r3, sol), so its binary may be kept in `trees/`. Cargo
+    and cc-rs do not rebuild C code when `cc` changes (review r2, sol), so the folder
+    may hold a grammar library of older compilers. True when the stamp
+    (`TOOLCHAIN_STAMP`) names `current`. When it is missing or differs, `release-fast`
+    there (every artifact the build reuses: cargo's `deps`, `build`, `.fingerprint`,
+    `incremental`) is removed, so this build compiles everything with the current
+    compilers (once per compiler change, i.e. per image rebuild); ⟨TLS-302⟩ True then
+    too, unless the folder could not be removed (False: nothing kept, and the caller
+    leaves the folder unstamped, so the next run cleans it again; r1, sol and Fable).
     The caller then deletes the stamp before building (a failed or killed build leaves
-    none; review r4, sol), and after the build reads the compilers again: unchanged,
-    it writes the stamp (`stamp_gate_release`); changed, it keeps nothing and leaves
-    no stamp (the next run cleans the folder). Compilers that cannot be run remove nothing
-    (nothing is kept then anyway). Called under `.cdo-speed-build.lock`."""
+    none; review r4, sol), and after the build reads the compilers again: unchanged, it
+    writes the stamp (`stamp_gate_release`); changed, it leaves no stamp (the next run
+    cleans the folder). A binary built while the compilers changed is kept out by
+    `_keep_tree_binary`'s second key read, which reads them again. Compilers that cannot
+    be run remove nothing and give False (the tree has no key then anyway). Called
+    under `.cdo-speed-build.lock`."""
     try:
         with open(os.path.join(gate_release_dir(repo), TOOLCHAIN_STAMP)) as f:
             stamped = f.read().strip()
     except OSError:
         stamped = None
-    if current is not None and stamped == current:
+    if current is None:
+        return False
+    if stamped == current:
         return True
-    if current is not None:
-        log(f"the build folder's compilers stamp is {stamped or 'missing'}, the compilers "
-            f"now {current}: removing its release-fast folder (a full rebuild, once per "
-            "compiler change); this run's binary is not kept for a later base")
-        shutil.rmtree(os.path.join(gate_release_dir(repo), "release-fast"), ignore_errors=True)
-    return False
+    log(f"the build folder's compilers stamp is {stamped or 'missing'}, the compilers "
+        f"now {current}: removing its release-fast folder (a full rebuild with these "
+        "compilers, once per compiler change)")
+    release_fast = os.path.join(gate_release_dir(repo), "release-fast")
+    shutil.rmtree(release_fast, ignore_errors=True)
+    if os.path.lexists(release_fast):
+        log(f"{release_fast} could not be removed: this run's binary is not kept for a "
+            "later base, and the folder gets no compilers stamp (the next run cleans it)")
+        return False
+    return True
 
 
 def stamp_gate_release(repo, current):
@@ -1195,18 +1207,21 @@ def record_tree_binary(repo, built, key_before):
     overrides and Cargo config files, rustup overrides, compilers, the grammar clone),
     so any input that appeared or changed during the build keeps the binary out. Not
     seen: a live grammar clone changed and changed back during the build (the build
-    reads the clone, not a snapshot); card TLS-241. No binary is kept either when
-    the build folder's compilers stamp did not match (`gate_release_toolchain`), or
-    when the compilers read once before the build differ after it (the caller then
-    leaves the folder unstamped).
+    reads the clone, not a snapshot); card TLS-241. ⟨TLS-302⟩ A build folder whose
+    compilers stamp did not match is cleaned first (`gate_release_toolchain`), so its
+    binary is kept like a stamped folder's; no binary is kept when that folder could
+    not be removed (the caller passes no key and leaves it unstamped). Compilers that
+    changed during the build change the key after it (above), so that binary is kept
+    out here; the caller's own check of them only leaves the folder unstamped.
 
     Keeping is an optimization: with no key it does nothing, and a file error only
     logs. It never fails the speed check, whose exit 1 means "slower" (review r1,
     Opus)."""
     if key_before is None:
         log("the work tree has changes, a modified grammar, an assume-unchanged or "
-            "skip-worktree entry (here or in the grammar clone), build overrides or a new "
-            "compilers stamp: its binary is not kept for a later base")
+            "skip-worktree entry (here or in the grammar clone), build overrides, compilers "
+            "that changed or cannot be run, or a build folder that could not be cleaned: "
+            "its binary is not kept for a later base")
         return
     try:
         _keep_tree_binary(repo, built, key_before)
@@ -2755,14 +2770,15 @@ def main():
                     key_before = None
                     built = os.path.join(gate_release_dir(repo), "release-fast", "alsem")
                 else:
-                    # ⟨TLS-198⟩ A folder built with other compilers: cleaned, not kept.
-                    # One compilers read names the stamp and the key (review r3, sol).
+                    # ⟨TLS-198⟩ A folder built with other compilers is cleaned first;
+                    # ⟨TLS-302⟩ the clean rebuild's binary is kept. One compilers read
+                    # names the stamp and the key (review r3, sol).
                     toolchain = toolchain_id(repo)
                     # ⟨TLS-293⟩ A binary kept for this exact key: no build.
                     cached = cached_tree_binary(repo, toolchain, head_exe)
                 if not cached and not args.no_build:
-                    stamped = gate_release_toolchain(repo, toolchain)
-                    key_before = working_tree_key(repo, toolchain) if stamped else None
+                    fresh = gate_release_toolchain(repo, toolchain)
+                    key_before = working_tree_key(repo, toolchain) if fresh else None
                     # No stamp while the folder is being built: a failed or killed
                     # build leaves none, so the next run cleans it (review r4, sol).
                     stamp_gate_release(repo, None)
@@ -2776,7 +2792,9 @@ def main():
                             "binary is not kept, and the build folder gets no compilers "
                             "stamp (the next run cleans it)")
                         key_before = None
-                    else:
+                    elif fresh:
+                        # ⟨TLS-302 r1, sol, Fable⟩ Not after a failed cleanup: the
+                        # folder stays unstamped, so the next run cleans it again.
                         stamp_gate_release(repo, toolchain)
                 if cached:
                     head_binary = dict(source="cache", path=cached[1], key=cached[0],
