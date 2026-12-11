@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-302: cdo-speed keeps the head binary after the clean rebuild a missing compilers stamp forces)
+
+- `scripts/seed-target` copies the main checkout's `target/` without
+  `gate-release/.cdo-speed-toolchain`, so a lane's first cdo-speed in a new worktree found no
+  stamp, removed `release-fast`, rebuilt, and kept no binary in `trees/`. TLS-293's landing
+  then found no head in the cache for most branches. That rebuild compiles everything with
+  the current compilers (`release-fast` holds every artifact the build reuses), so its binary
+  is now kept, under the same rule as a stamped folder's: only when the compilers read after
+  the build equal those before it. Nothing is kept when the compilers cannot be run (nothing
+  is removed then either), or when `release-fast` could not be removed (new check: the
+  removal ignored errors). Such a folder is also left without a compilers stamp, so the
+  next run tries the cleanup again (before, it was stamped, and the next run kept its
+  binary; review r1, sol and Fable). Test: `speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar`
+  (its stamp rows asserted "not kept"; they now assert "kept", and a landing-shaped run on
+  the same tree takes the head from the cache). Proofs:
+  `/work/.al-sem/tools-notes/tls302/proofs.md`.
+
 ### Fixed (TLS-300: `cdo_slot_frees_itself` raced its own kill)
 
 - `tests/tooling/cdo_slot.rs`'s `cdo_slot_frees_itself` read `status` once right after it
