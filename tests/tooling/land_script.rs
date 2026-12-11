@@ -2290,16 +2290,18 @@ fn flow_ends(r: &Repo, phase: &str) -> Vec<String> {
 ///
 /// Proof (2026-12-03): the record's `printf` skipped -> red (no record);
 /// cdo-gate started only once GitHub is green -> red (`left 1`: the run's queue
-/// was down to its last answer); each restored -> passed.
+/// was down to its last answer); each restored -> passed. (TLS-313 r2: the run
+/// now stays pending until cdo-gate starts, so that break times out instead.)
 #[test]
 fn land_gh_ci_green_pushes_dispatches_and_lands() {
     let r = repo();
     let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
-    let mut views = vec![GH_PENDING; 6];
-    views.push(GH_GREEN);
-    // cdo-gate logs how many run answers are left when it starts.
+    // ⟨TLS-313 r2⟩ The run stays pending (the last answer repeats) until cdo-gate
+    // starts: its hook logs how many answers are left, then queues the green one.
+    // A land that waited for green before cdo-gate would time out.
+    let views = vec![GH_PENDING];
     let hook = format!(
-        "echo \"left $(wc -l < '{}')\" >> \"$STUB_LOG\"",
+        "echo \"left $(wc -l < '{0}')\" >> \"$STUB_LOG\"; echo '{GH_GREEN}' >> '{0}'",
         r.gh_dir().join("views").display()
     );
     // merge-and-push logs the grammar its detached warm-up is to build with.
@@ -2316,11 +2318,8 @@ fn land_gh_ci_green_pushes_dispatches_and_lands() {
     assert_eq!(code, Some(0), "{text}");
     let calls = r.calls();
     assert_eq!(calls[0], "cdo-gate --skip-proven /cdo-ws", "{calls:?}");
-    let left: usize = calls[1].strip_prefix("left ").unwrap().parse().unwrap();
-    assert!(
-        left > 1,
-        "cdo-gate started only after GitHub finished: {calls:?}"
-    );
+    // Only the pending answer was queued when cdo-gate started.
+    assert_eq!(calls[1], "left 1", "{calls:?}");
     // sol code r1: the warm-up outlives the land lock, so it gets the shared
     // clone, never land's own checkout.
     assert_eq!(
@@ -2347,10 +2346,23 @@ fn land_gh_ci_green_pushes_dispatches_and_lands() {
     );
     let tree = r.git(&r.gate, &["rev-parse", "HEAD^{tree}"]);
     let record = std::fs::read_to_string(r.main.join(".git/gate-passed").join(&tree)).unwrap();
+    // ⟨TLS-313⟩ merge-and-push's own reader trusts it as gh-ci; no staging temp left.
+    let landed = r.git(&r.gate, &["rev-parse", "HEAD"]);
     assert!(
-        record.starts_with("gh-ci ") && record.contains(" run=7 attempt=1 "),
-        "{record}"
+        record.starts_with("gh-ci ")
+            && record.ends_with(&format!(" run=7 attempt=1 sha={landed} grammar={v2}\n")),
+        "{record:?}"
     );
+    assert_eq!(reader_step(&r.root, &record), "gh-ci", "{record:?}");
+    // The control: the same line cut before its newline is refused.
+    assert_eq!(reader_step(&r.root, record.trim_end()), "", "{record:?}");
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(r.main.join(".git/gate-passed").join(&tree))
+            .unwrap()
+            .permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o644);
+    assert_eq!(gate_passed_temps(&r), Vec::<String>::new());
     assert!(text.contains("deleted the remote landing/tls58"), "{text}");
     assert!(r.remote_branches().is_empty(), "{:?}", r.remote_branches());
     // The CPU seconds of the timed cdo step (4th column; `-` only without GNU time).
@@ -2366,6 +2378,163 @@ fn land_gh_ci_green_pushes_dispatches_and_lands() {
             .unwrap_or("");
         assert!(cpu.parse::<f64>().is_ok(), "{row:?}");
     }
+}
+
+/// ⟨TLS-313⟩ land's staging temps (`.gh-ci.*`) in the shared gate-passed folder.
+fn gate_passed_temps(r: &Repo) -> Vec<String> {
+    std::fs::read_dir(r.main.join(".git/gate-passed"))
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(".gh-ci."))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// ⟨TLS-313⟩ The step merge-and-push's own record reader (its code, cut from
+/// `scripts/merge-and-push`) trusts in a record holding `record`; "" for none.
+fn reader_step(scratch: &Path, record: &str) -> String {
+    let script = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/scripts/merge-and-push"
+    ))
+    .unwrap();
+    let start = script
+        .find("pass_step=\"\" pass_when=\"\"\n")
+        .expect("the reader's start");
+    let len = script[start..]
+        .find("\nif [ -n \"$pass_step\" ]; then\n")
+        .expect("the reader's end");
+    let path = scratch.join("reader-record");
+    std::fs::write(&path, record).unwrap();
+    let out = crate::clean_env::command("bash")
+        .args([
+            "-c",
+            &format!(
+                "set -u; pass=$1; tree=0123456789abcdef\n{}\necho \"step=$pass_step\"",
+                &script[start..start + len]
+            ),
+            "bash",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{text}");
+    text.lines()
+        .last()
+        .and_then(|l| l.strip_prefix("step="))
+        .expect("the reader's step")
+        .to_string()
+}
+
+/// ⟨TLS-313⟩ A green `--gh-ci` landing whose record write fails at `stub`
+/// (`bin/<stub>`, a shell body) keeps the record already there byte for byte.
+/// cdo-gate's hook first puts a valid record in place for the landing tree, as
+/// another checkout's ci-steps would, a stale land temp (`.gh-ci.stale`, which
+/// the run removes) and a ci-steps temp (`.<tree>.<run>`, which it keeps). The
+/// landing goes on, and land's output and verdict say `why`.
+fn assert_record_kept(stub: &str, body: &str, why: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repo();
+    let path = r.root.join("bin").join(stub);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let old = format!(
+        "gh-ci 2026-01-02T03:04:05+00:00 run=3 attempt=2 sha={} grammar={}\n",
+        "a".repeat(40),
+        "b".repeat(40)
+    );
+    let hook = format!(
+        "gp=$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed; \
+         t=$(git rev-parse HEAD^{{tree}}); mkdir -p \"$gp\" && printf '%s' '{old}' > \"$gp/$t\" \
+         && : > \"$gp/.gh-ci.stale\" && : > \"$gp/.$t.run1\""
+    );
+    let mut views = vec![GH_PENDING; 2];
+    views.push(GH_GREEN);
+    let (code, text) = r.gh_land(
+        &["--push", "tools/tls-58-x"],
+        GH_LIST,
+        &views,
+        &[("STUB_CDO_GATE_HOOK", &hook)],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let tree = r.git(&r.gate, &["rev-parse", "HEAD^{tree}"]);
+    let gp = r.main.join(".git/gate-passed");
+    assert_eq!(
+        std::fs::read_to_string(gp.join(&tree)).unwrap(),
+        old,
+        "{text}"
+    );
+    assert_eq!(gate_passed_temps(&r), Vec::<String>::new(), "{text}");
+    assert!(gp.join(format!(".{tree}.run1")).exists(), "{text}");
+    assert!(
+        text.contains(&format!("land: no gate-passed record written ({why}")),
+        "{text}"
+    );
+    assert!(
+        r.verdict().contains(&format!("\ngate-passed none: {why}")),
+        "{}",
+        r.verdict()
+    );
+}
+
+/// ⟨TLS-313⟩ A `date` that prints a valid timestamp but fails writes no record.
+///
+/// Proof: see /work/.al-sem/tools-notes/tls313/proofs.md (date's status ignored -> red;
+/// the stale-temp sweep dropped -> red).
+#[test]
+fn land_gh_ci_failing_date_keeps_the_existing_record() {
+    let body = "[ \"$1\" = -Iseconds ] || exec /usr/bin/date \"$@\"\n\
+                echo 2026-12-11T10:00:00+00:00\nexit 1";
+    assert_record_kept("date", body, "date failed");
+}
+
+/// ⟨TLS-313⟩ A `date` that succeeds with garbage writes no record: the form check.
+///
+/// Proof: see /work/.al-sem/tools-notes/tls313/proofs.md (form check removed -> red).
+#[test]
+fn land_gh_ci_garbage_date_keeps_the_existing_record() {
+    let body = "[ \"$1\" = -Iseconds ] || exec /usr/bin/date \"$@\"\necho not-a-date";
+    assert_record_kept(
+        "date",
+        body,
+        "the line is not merge-and-push's gh-ci form: gh-ci not-a-date run=7",
+    );
+}
+
+/// ⟨TLS-313⟩ A staged file that is not the line plus one newline (here a
+/// `chmod` that also cuts its newline, or appends a NUL) is never renamed onto
+/// the record.
+///
+/// Proof: see /work/.al-sem/tools-notes/tls313/proofs.md (read-back check removed -> red;
+/// r2: a `$(cat)` read-back -> red on the NUL case).
+#[test]
+fn land_gh_ci_bad_staged_bytes_keep_the_existing_record() {
+    for change in [
+        "l=$(cat \"$f\"); printf '%s' \"$l\" > \"$f\"",
+        "printf '\\000' >> \"$f\"",
+    ] {
+        let body = format!(
+            "case \"$*\" in *gate-passed*) f=$3; {change} ;; esac\nexec /usr/bin/chmod \"$@\""
+        );
+        assert_record_kept(
+            "chmod",
+            &body,
+            "the staged file is not the line plus one newline",
+        );
+    }
+}
+
+/// ⟨TLS-313⟩ A failing rename leaves the record already there intact and
+/// removes land's staging temp.
+///
+/// Proof: see /work/.al-sem/tools-notes/tls313/proofs.md (record written in place -> red;
+/// temp kept -> red).
+#[test]
+fn land_gh_ci_failing_mv_keeps_the_existing_record() {
+    let body = "case \"$*\" in *gate-passed*) exit 1 ;; esac\nexec /usr/bin/mv \"$@\"";
+    assert_record_kept("mv", body, "cannot rename");
 }
 
 /// ⟨TLS-232, Fable code review r1 P3-2⟩ The GitHub path copies cdo-gate's
