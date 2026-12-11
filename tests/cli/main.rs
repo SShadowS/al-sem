@@ -295,6 +295,7 @@ mod cli_eng382_join_harness;
 mod cli_eng382_undecided_sites;
 mod cli_eng382_unknown_code;
 mod cli_eng479_record_builtin_writes;
+mod cli_eng480_consistent;
 mod cli_eng482_truncate_errors;
 mod cli_eng491_application_tier;
 mod cli_eng494_dual_event_detectors;

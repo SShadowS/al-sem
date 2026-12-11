@@ -313,10 +313,12 @@ pub fn record_builtin_access(method_lc: &str) -> Option<DbAccess> {
 /// `FindSet(true)` opens one even on an empty table (Wtx02; a checked run after it fails,
 /// Run03); `ReadIsolation` `UpdLock` / `RepeatableRead` open one with no read (Wtx12, Wtx19;
 /// Run14, Run15), while `ReadCommitted` / `ReadUncommitted` reads open none (Wtx13, Wtx14).
-/// `Consistent(false)` makes a checked run after it fail (ENG-480). A Boolean is safe only as
-/// the literal keyword (`false` / `true`, the IR's `Literal::Bool`; `args`: the call site's
-/// `argument_infos`), which no declaration can shadow; an identifier, a call or a member may
-/// hold any value (sol review16). Any level set by `ReadIsolation` counts: a level label
+/// `Consistent` with a literal argument is modelled on its own ([`record_consistent_site`],
+/// ENG-480); with any other argument it reads as master did, a possible write transaction (ENG-480's
+/// d50 triage: `Consistent(<expr>)` clears whenever `<expr>` is true). A Boolean is safe
+/// only as the literal keyword (`false` / `true`, the IR's `Literal::Bool`; `args`: the call
+/// site's `argument_infos`), which no declaration can shadow; an identifier, a call or a member
+/// may hold any value (sol review16). Any level set by `ReadIsolation` counts: a level label
 /// `IsolationLevel::ReadCommitted` can name a declaration of the program (a local, a named
 /// return, a base's protected var: sol reviews 17-19), and the model has no one scope source
 /// to tell (ENG-493 brings the safe levels back). `LockTable` is [`DbAccess::Lock`], a fact
@@ -326,18 +328,59 @@ pub fn record_call_may_open_unmodelled_write_txn(
     method_lc: &str,
     args: &[crate::program::body::features::PExpressionInfo],
 ) -> bool {
-    let literal = |want: &str| {
-        args.first().is_some_and(|a| {
-            a.kind.as_str() == "boolean" && a.text.trim().eq_ignore_ascii_case(want)
-        })
-    };
     match method_lc {
         // `FindSet([ForUpdate [, UpdateKey]])`: no argument is `false`.
-        "findset" => !args.is_empty() && !literal("false"),
+        "findset" => !args.is_empty() && !first_arg_is_literal(args, "false"),
         // `ReadIsolation([Level])`: no argument only reads the level.
         "readisolation" => !args.is_empty(),
-        "consistent" => !literal("true"),
+        // `Consistent(<expr>)`: master's reading; a literal is a mark or a clear (below).
+        "consistent" => record_consistent_site(method_lc, args).is_none(),
         _ => false,
+    }
+}
+
+/// Whether the first argument is the Boolean literal keyword `want` (`true` / `false`).
+fn first_arg_is_literal(
+    args: &[crate::program::body::features::PExpressionInfo],
+    want: &str,
+) -> bool {
+    args.first()
+        .is_some_and(|a| a.kind.as_str() == "boolean" && a.text.trim().eq_ignore_ascii_case(want))
+}
+
+/// ENG-480: what a `Record` call does to its table's consistency mark in the transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConsistentSite {
+    /// `Consistent(false)`, the literal: marks the table inconsistent.
+    Mark,
+    /// `Consistent(true)`: clears a mark set through the SAME record variable.
+    Clear,
+}
+
+/// ENG-480: the mark/clear rule of `Record.Consistent`, measured on BC 28.4
+/// (`/work/.al-sem/engine-notes/eng480/probe/RESULTS.md`). `Consistent(false)` marks the
+/// record's table inconsistent in the transaction (a temporary record
+/// too, row G); it writes nothing and `IsInWriteTransaction()` stays false (row A). While
+/// marked, a checked `Codeunit.Run` raises "The transaction cannot be completed because it will
+/// cause inconsistencies in the <T> table." (A, C, G, H, N), and so does a checked run whose
+/// target ends with the mark set (I). Only `Consistent(true)` on the SAME variable clears it
+/// (B; C: another variable does not; H: nothing can once the variable is gone). `None` for a
+/// non-literal argument, which may hold either value (it reads as master did, a possible write
+/// transaction: [`record_call_may_open_unmodelled_write_txn`]; a labelled "may end marked" class
+/// is ENG-561), and for any other method. `method_lc` and `args` as for
+/// [`record_call_may_open_unmodelled_write_txn`].
+pub fn record_consistent_site(
+    method_lc: &str,
+    args: &[crate::program::body::features::PExpressionInfo],
+) -> Option<ConsistentSite> {
+    if method_lc != "consistent" {
+        None
+    } else if first_arg_is_literal(args, "true") {
+        Some(ConsistentSite::Clear)
+    } else if first_arg_is_literal(args, "false") {
+        Some(ConsistentSite::Mark)
+    } else {
+        None
     }
 }
 

@@ -4902,7 +4902,7 @@ pub fn compose_cone_over_graph_retained(
     let ComposedCones {
         coverage,
         raw,
-        derived,
+        mut derived,
         arena: pd_solution,
         stats: _stats,
         pd_report,
@@ -4923,6 +4923,52 @@ pub fn compose_cone_over_graph_retained(
         keep,
         workers,
     );
+    // ENG-480: the routines that may return with a table marked inconsistent, and every
+    // routine whose cone (these edges) reaches one: no fact stands for a mark, so the fold
+    // cannot carry it. A checked run is no path (Fable r1 P2-1): it runs its target in its
+    // own transaction, which the run ends, so a mark set there does not reach the caller (the
+    // pending readers skip it the same way, `pending_writes::is_checked_run`).
+    if !derived.is_empty() {
+        let seeds: Vec<&str> = routines
+            .iter()
+            .filter(|r| crate::engine::l5::pending_writes::mark_open_at(r, None, true))
+            .map(|r| r.id.as_str())
+            .collect();
+        let mut reach: std::collections::HashSet<&str> = seeds.iter().copied().collect();
+        if !seeds.is_empty() {
+            let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+            for (from, list) in &g.outgoing {
+                let sites = routines_by_id.get(from.as_str()).map(|r| &r.call_sites);
+                for e in list {
+                    let run = e
+                        .callsite
+                        .as_deref()
+                        .and_then(|s| sites.and_then(|cs| cs.iter().find(|c| c.id == s)))
+                        .is_some_and(|cs| {
+                            crate::engine::l5::pending_writes::is_checked_run(
+                                cs,
+                                routines_by_id.get(e.to.as_str()).copied(),
+                            )
+                        });
+                    if !run {
+                        callers
+                            .entry(e.to.as_str())
+                            .or_default()
+                            .push(from.as_str());
+                    }
+                }
+            }
+            let mut q = seeds;
+            while let Some(x) = q.pop() {
+                for &c in callers.get(x).map_or(&[][..], Vec::as_slice) {
+                    if reach.insert(c) {
+                        q.push(c);
+                    }
+                }
+            }
+        }
+        derived.set_reach_flag(super::cone_derived::MAY_PENDING_INCONSISTENT, &reach);
+    }
     // Plan 2026-11-03 L6: a kept store also keeps what a subject's raw
     // emission reads, the graph, its SCCs and the frames among them (their
     // last use was the walk).
@@ -8601,7 +8647,9 @@ mod scc_set_tests {
     use super::*;
     use crate::engine::l4::cone_derived::scope_of;
     use crate::engine::l4::cone_derived::test_facts::{call_edge, fact, temp_fact};
-    use crate::engine::l4::cone_derived::{MAY_COMMIT, TOUCHES_PHYSICAL_TABLE, TOUCHES_TABLE};
+    use crate::engine::l4::cone_derived::{
+        MAY_COMMIT, MAY_PENDING_INCONSISTENT, TOUCHES_PHYSICAL_TABLE, TOUCHES_TABLE,
+    };
     use crate::engine::l4::exec_relation::ExecRelation;
     use crate::engine::l5::detector_context::det_cone_inputs;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -8618,11 +8666,32 @@ mod scc_set_tests {
     /// The first field in which two stores' rows differ, compared by resolved
     /// content (never by `ResId`), or `None` when every row is equal.
     fn rows_diff(a: &ConeDerivedStore, b: &ConeDerivedStore) -> Option<String> {
+        rows_diff_reach(a, b, None)
+    }
+
+    /// [`rows_diff`], with `b`'s [`MAY_PENDING_INCONSISTENT`] bit read from `b_reach` when given
+    /// (the oracle's own reach, [`oracle_mark_reach`]: the fold never sets that bit).
+    fn rows_diff_reach(
+        a: &ConeDerivedStore,
+        b: &ConeDerivedStore,
+        b_reach: Option<&HashSet<String>>,
+    ) -> Option<String> {
         if a.row_ids() != b.row_ids() {
             return Some(format!("row ids: {:?} vs {:?}", a.row_ids(), b.row_ids()));
         }
+        let b_flags = |id: &str| match b_reach {
+            Some(reach) => {
+                let bit = if reach.contains(id) {
+                    MAY_PENDING_INCONSISTENT
+                } else {
+                    0
+                };
+                (b.flags_of(id) & !MAY_PENDING_INCONSISTENT) | bit
+            }
+            None => b.flags_of(id),
+        };
         for id in a.row_ids() {
-            let field = if a.flags_of(id) != b.flags_of(id) {
+            let field = if a.flags_of(id) != b_flags(id) {
                 "flags_of"
             } else if a.writes_tables_of(id) != b.writes_tables_of(id) {
                 "writes_tables_of"
@@ -8640,9 +8709,110 @@ mod scc_set_tests {
             } else {
                 continue;
             };
+            // The exact text `rows_comparator_sees_each_field` pins: no flag dump (it broke that test).
             return Some(format!("{id}: {field} differs"));
         }
         None
+    }
+
+    /// The oracle for [`MAY_PENDING_INCONSISTENT`]: the routines that may return with a table
+    /// marked (a literal `Consistent(false)` left open: `mark_open_at`, the seed's definition) and
+    /// every caller that reaches one, by a plain BFS of its own over the cone's raw typed edges.
+    /// It restates the edge rules instead of calling production's: every edge with a target is
+    /// followed, except one whose site is dead (every row holding that site marks it
+    /// unreachable) and one that is a checked `Codeunit.Run` (the run's own transaction ends the
+    /// mark). No SCC, no condensation, no shared reach code.
+    fn oracle_mark_reach(typed: &[TypedEdge], routines: &[ModelRoutine]) -> HashSet<String> {
+        // The edge kinds whose `callsite_id` names a call site of the caller's row.
+        const CALL_SITE_KINDS: [&str; 5] = [
+            "direct-call",
+            "variable-typed-call",
+            "interface-dispatch",
+            "object-run-resolved",
+            "dependency-export",
+        ];
+        let dead = |from: &str, site: &str| {
+            let mut holding = routines
+                .iter()
+                .filter(|r| r.id == from)
+                .filter_map(|r| {
+                    let cc = r
+                        .call_sites
+                        .iter()
+                        .find(|c| c.id == site || c.operation_id == site)
+                        .map(|c| c.control_context.as_deref())
+                        .or_else(|| {
+                            r.operation_sites
+                                .iter()
+                                .find(|o| o.id == site)
+                                .map(|o| o.control_context.as_deref())
+                        })?;
+                    Some(r.site_is_dead_marked(cc))
+                })
+                .peekable();
+            holding.peek().is_some() && holding.all(|d| d)
+        };
+        let checked_run = |from: &str, site: &str, to: &str| {
+            let callee = routines.iter().find(|r| r.id == to);
+            routines
+                .iter()
+                .filter(|r| r.id == from)
+                .flat_map(|r| r.call_sites.iter())
+                .filter(|c| c.id == site)
+                .any(|c| {
+                    c.checked_run
+                        || match &c.callee {
+                            PCallee::ObjectRun { object_kind, .. } => {
+                                object_kind == "Codeunit" && c.object_run_return_used == Some(true)
+                            }
+                            PCallee::Member { method, .. } => {
+                                method.eq_fold_identifier("run")
+                                    && !c.in_statement_position
+                                    && callee.is_some_and(|t| {
+                                        t.kind == "trigger" && t.name.eq_fold_identifier("onrun")
+                                    })
+                            }
+                            _ => false,
+                        }
+                })
+        };
+        let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+        for e in typed {
+            // An unresolved run names no target routine.
+            if e.kind == "object-run-unresolved" {
+                continue;
+            }
+            let Some(to) = e.to.as_deref() else { continue };
+            let site = e.callsite_id.as_deref().or(e.operation_id.as_deref());
+            if site.is_some_and(|s| dead(&e.from, s)) {
+                continue;
+            }
+            let call_site = e
+                .callsite_id
+                .as_deref()
+                .filter(|_| CALL_SITE_KINDS.contains(&e.kind.as_str()));
+            if call_site.is_some_and(|s| checked_run(&e.from, s, to)) {
+                continue;
+            }
+            callers.entry(to).or_default().push(e.from.as_str());
+        }
+        let mut reach: HashSet<String> = HashSet::new();
+        let mut queue: Vec<&str> = Vec::new();
+        for r in routines {
+            if crate::engine::l5::pending_writes::mark_open_at(r, None, true)
+                && reach.insert(r.id.clone())
+            {
+                queue.push(r.id.as_str());
+            }
+        }
+        while let Some(x) = queue.pop() {
+            for &c in callers.get(x).map_or(&[][..], Vec::as_slice) {
+                if reach.insert(c.to_string()) {
+                    queue.push(c);
+                }
+            }
+        }
+        reach
     }
 
     fn assert_rows_equal(label: &str, a: &ConeDerivedStore, b: &ConeDerivedStore) {
@@ -8788,7 +8958,7 @@ mod scc_set_tests {
         fact(subject, "insert", "table", Some(t))
     }
 
-    const TABLE_FLAGS: u8 = TOUCHES_TABLE | TOUCHES_PHYSICAL_TABLE;
+    const TABLE_FLAGS: u16 = TOUCHES_TABLE | TOUCHES_PHYSICAL_TABLE;
 
     /// T1's graph: A <-> B (one SCC), B -> C; A writes `t/A`, B publishes
     /// `e/B`, C writes `t/C`.
@@ -9232,7 +9402,8 @@ codeunit 50100 C
                 scope_of::raw_only(),
             )
         });
-        if let Some(d) = rows_diff(&new.derived, &oracle) {
+        let reach = oracle_mark_reach(rel.cone(), &m.workspace.routines);
+        if let Some(d) = rows_diff_reach(&new.derived, &oracle, Some(&reach)) {
             failures.push(format!("{where_}: {d}"));
         }
         classes.add(&new.stats, i.nodes.len());
@@ -9259,6 +9430,104 @@ codeunit 50100 C
                 None
             }
         }
+    }
+
+    /// ENG-480 (land failure on CDO's `lib_cdo`): the mark's reach bit through a cycle, hand
+    /// stated. `Seed` returns with `Cust` marked; `A` <-> `B` is a cycle and `B` calls `Seed`;
+    /// `Runner`'s `OnRun` calls `A`; `Unchecked` runs `Runner` in statement position (an unchecked
+    /// run: the mark reaches it), `Checked` with its result used (a checked run: its transaction
+    /// ends the mark). Production's bit and the oracle's own BFS ([`check_model`]) agree, and the
+    /// bit is where it is stated.
+    /// Proofs (2026-12-10, `cargo test -p al-sem --lib mark_reach_through_a_cycle`), each red,
+    /// then reverted and green: production's reach skipping `object-run-resolved` edges;
+    /// production's reach following checked runs; the oracle's BFS not following callers.
+    #[test]
+    fn mark_reach_through_a_cycle_hand_stated() {
+        let m = model(
+            r#"codeunit 50190 "Hand Mark"
+{
+    procedure Seed()
+    var
+        C: Record Cust;
+    begin
+        C.Consistent(false);
+    end;
+
+    procedure A()
+    begin
+        B();
+    end;
+
+    procedure B()
+    begin
+        A();
+        Seed();
+    end;
+}
+codeunit 50191 "Hand Runner"
+{
+    trigger OnRun()
+    var
+        H: Codeunit "Hand Mark";
+    begin
+        H.A();
+    end;
+}
+codeunit 50192 "Hand Callers"
+{
+    procedure Unchecked()
+    begin
+        Codeunit.Run(Codeunit::"Hand Runner");
+    end;
+
+    procedure Checked()
+    begin
+        if Codeunit.Run(Codeunit::"Hand Runner") then;
+    end;
+}
+"#,
+        );
+        let rel = ExecRelation::single_app(&m);
+        let mut failures = Vec::new();
+        let new = {
+            let i = det_cone_inputs(&m, &rel);
+            compose_cone_over_graph(
+                rel.cone(),
+                &i.nodes,
+                &i.direct_full,
+                &i.coverage_in,
+                &m.workspace.routines,
+                scope_of::derived_only(),
+            )
+        };
+        check_model(&m, &rel, "hand", &mut Classes::default(), &mut failures);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let id = |name: &str| {
+            m.workspace
+                .routines
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("precondition: routine {name}"))
+                .id
+                .clone()
+        };
+        let bit = |name: &str| new.derived.flags_of(&id(name)) & MAY_PENDING_INCONSISTENT != 0;
+        let oracle = oracle_mark_reach(rel.cone(), &m.workspace.routines);
+        for name in ["Seed", "A", "B", "OnRun", "Unchecked"] {
+            assert!(bit(name), "{name}: the mark reaches it (production)");
+            assert!(
+                oracle.contains(&id(name)),
+                "{name}: the mark reaches it (oracle)"
+            );
+        }
+        assert!(
+            !bit("Checked"),
+            "Checked: a checked run ends the mark (production)"
+        );
+        assert!(
+            !oracle.contains(&id("Checked")),
+            "Checked: a checked run ends the mark (oracle)"
+        );
     }
 
     /// 7b §4.7 T7' (was 7a §5.8 T7): the derived-row oracle

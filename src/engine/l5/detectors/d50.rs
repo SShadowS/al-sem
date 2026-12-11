@@ -24,6 +24,12 @@
 //! the span's callers are every caller in the transaction, not one route.
 //! `prove … throws-error` rules the same error per route
 //! (`LiteralReach::run_error_verdict`).
+//!
+//! **ENG-480.** A table marked inconsistent by `Consistent(false)` and not cleared is pending
+//! too (`pending_writes::PENDING_INCONSISTENT`, in `pending_other`). A checked run whose target
+//! may END with a table marked raises too (probe row I); not reported yet (ENG-562: the mark's
+//! reach is argument-insensitive, ENG-564). A `Commit()` while a table is marked raises the
+//! same error; that is not reported yet (ENG-524).
 
 use std::collections::HashSet;
 
@@ -34,7 +40,7 @@ use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FixOption, SourceAnchor, id_list,
 };
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::engine::l5::transaction_spans::SeedKind;
+use crate::engine::l5::transaction_spans::{SeedKind, TransactionSpan};
 use crate::program::model::workspace::{Model, ModelRoutine};
 
 pub(crate) const DETECTOR: &str = "d50-checked-run-implicit-commit";
@@ -42,6 +48,32 @@ pub(crate) const DETECTOR: &str = "d50-checked-run-implicit-commit";
 /// Build a `SourceAnchor` from a routine's `PAnchor`.
 fn routine_anchor(r: &ModelRoutine) -> SourceAnchor {
     anchor_of(&r.source_anchor, r)
+}
+
+/// Anchor: the run's call site when known, else the routine header.
+fn run_anchor(
+    ctx: &DetectorContext,
+    span: &TransactionSpan,
+    seed_routine: &ModelRoutine,
+) -> SourceAnchor {
+    span.seed_callsite_id
+        .as_deref()
+        .and_then(|cs_id| ctx.call_site_by_id.get(cs_id))
+        .map_or_else(
+            || routine_anchor(seed_routine),
+            |cs| SourceAnchor {
+                source_unit_id: cs.source_anchor.source_unit_id.to_string(),
+                start_line: cs.source_anchor.start_line,
+                start_column: cs.source_anchor.start_column,
+                end_line: cs.source_anchor.end_line,
+                end_column: cs.source_anchor.end_column,
+                enclosing_routine_id: seed_routine.id.clone(),
+                syntax_kind: cs.source_anchor.syntax_kind.to_string(),
+                normalized_text_hash: None,
+                leading_context_hash: None,
+                trailing_context_hash: None,
+            },
+        )
 }
 
 pub fn detect_d50(
@@ -68,26 +100,7 @@ pub fn detect_d50(
             continue;
         }
 
-        // Anchor: the run's call site when known, else the routine header.
-        let callsite_anchor: SourceAnchor = span
-            .seed_callsite_id
-            .as_deref()
-            .and_then(|cs_id| ctx.call_site_by_id.get(cs_id))
-            .map_or_else(
-                || routine_anchor(seed_routine),
-                |cs| SourceAnchor {
-                    source_unit_id: cs.source_anchor.source_unit_id.to_string(),
-                    start_line: cs.source_anchor.start_line,
-                    start_column: cs.source_anchor.start_column,
-                    end_line: cs.source_anchor.end_line,
-                    end_column: cs.source_anchor.end_column,
-                    enclosing_routine_id: seed_routine.id.clone(),
-                    syntax_kind: cs.source_anchor.syntax_kind.to_string(),
-                    normalized_text_hash: None,
-                    leading_context_hash: None,
-                    trailing_context_hash: None,
-                },
-            );
+        let callsite_anchor = run_anchor(ctx, span, seed_routine);
 
         // The writer: a span member that writes before its call toward the
         // run (the first by id), else the run's own routine.
@@ -143,15 +156,59 @@ pub fn detect_d50(
             ),
         });
 
-        let root_cause = format!(
-            "A Codeunit.Run whose Boolean result is used in {} runs while a database write may be \
-             pending ({tables}). A checked run needs a clean transaction: with a write pending, BC \
-             raises \"An error occurred and the transaction is stopped.\" at the run itself, the \
-             checked form does not catch it (the run does not return false), and nothing of the \
-             caller's is committed (measured on BC 28). Routine-level approximation: the writes \
-             may be pending on some callers' routes only.",
-            seed_routine.name
-        );
+        // ENG-480 (sol r1 P1-5): a mark is no write. Its run raises its own error (probe row A),
+        // and a Commit() while it is open raises too (row E): only clearing it helps.
+        let marked = span
+            .pending_other
+            .iter()
+            .any(|o| o == crate::engine::l5::pending_writes::PENDING_INCONSISTENT);
+        let mark_only =
+            marked && span.pending_physical_tables.is_empty() && span.pending_other.len() == 1;
+        const MARK_CAUSE: &str = "With a table marked inconsistent by Consistent(false), BC raises \
+             \"The transaction cannot be completed because it will cause inconsistencies in the \
+             <table> table.\" at the run itself, and a Commit() before the run raises it too \
+             (measured on BC 28.4).";
+        let root_cause = if mark_only {
+            format!(
+                "A Codeunit.Run whose Boolean result is used in {} runs while a mark may be open \
+                 ({tables}) and not cleared. {MARK_CAUSE} The checked form \
+                 does not catch it (the run does not return false). Routine-level approximation: \
+                 the mark may be open on some callers' routes only.",
+                seed_routine.name
+            )
+        } else {
+            let mut c = format!(
+                "A Codeunit.Run whose Boolean result is used in {} runs while a database write may \
+                 be pending ({tables}). A checked run needs a clean transaction: with a write \
+                 pending, BC raises \"An error occurred and the transaction is stopped.\" at the run \
+                 itself, the checked form does not catch it (the run does not return false), and \
+                 nothing of the caller's is committed (measured on BC 28). Routine-level \
+                 approximation: the writes may be pending on some callers' routes only.",
+                seed_routine.name
+            );
+            if marked {
+                c.push(' ');
+                c.push_str(MARK_CAUSE);
+            }
+            c
+        };
+        let mark_fix = FixOption {
+            description: "Clear the mark before the checked run: Consistent(true) on the same \
+                          record variable that called Consistent(false)."
+                .into(),
+            safety: "low".into(),
+        };
+        let write_fix = FixOption {
+            description: "Commit() before the checked run when the writes before it may be \
+                          committed, or move the writes after the run."
+                .into(),
+            safety: "low".into(),
+        };
+        let fix_options = match (mark_only, marked) {
+            (true, _) => vec![mark_fix],
+            (false, true) => vec![mark_fix, write_fix],
+            (false, false) => vec![write_fix],
+        };
 
         let mut affected_objects = vec![seed_routine.object_id.clone(), writer.object_id.clone()];
         affected_objects.sort();
@@ -163,7 +220,11 @@ pub fn detect_d50(
             id: id.clone(),
             root_cause_key: id,
             detector: DETECTOR.to_string(),
-            title: "Checked Codeunit.Run with a write pending raises an error".into(),
+            title: if mark_only {
+                "Checked Codeunit.Run with a table marked inconsistent raises an error".into()
+            } else {
+                "Checked Codeunit.Run with a write pending raises an error".into()
+            },
             root_cause,
             severity: "medium".into(),
             confidence: to_confidence(&[], "possible"),
@@ -172,12 +233,7 @@ pub fn detect_d50(
             additional_paths: None,
             affected_objects: id_list(affected_objects),
             affected_tables: id_list(span.pending_physical_tables.clone()),
-            fix_options: vec![FixOption {
-                description: "Commit() before the checked run when the writes before it may be \
-                              committed, or move the writes after the run."
-                    .into(),
-                safety: "low".into(),
-            }],
+            fix_options,
             provenance: vec![Evidence {
                 source: "tree-sitter",
                 note: None,

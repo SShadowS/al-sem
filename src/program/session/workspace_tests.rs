@@ -593,6 +593,69 @@ fn background_starts_and_loaded_only_tables_follow_edits(mode: MemoryMode) {
     assert_eq!(filled(&ws), (2, 2), "the second writer is loaded-only too");
 }
 
+const CS_ROW: &str =
+    "table 50170 \"CS Row\"\n{\n    fields\n    {\n        field(1; Id; Integer) { }\n    }\n}\n";
+const CS_USE: &str = "codeunit 50171 \"CS Use\"\n{\n    procedure Go()\n    var\n        R: Record \"CS Row\";\n    begin\n        R.Consistent(false);\n        R.Consistent(true);\n    end;\n}\n";
+const CS_OTHER: &str = "codeunit 50172 \"CS Other\"\n{\n    procedure Run()\n    begin\n        Message('a');\n    end;\n}\n";
+
+/// ENG-480: the `Consistent` mark/clear of a call site (`PCallSiteRare::consistent`) is outside
+/// `PCallSite`'s `PartialEq`, but inside the model text the session tests compare (`{:#?}` of
+/// each routine). So: the text sees one flipped mark; a refresh after an unrelated body edit
+/// (the marked routine's rows come from the cache) and after a body edit that turns the clear
+/// into a mark equals a cold build; and the cold build holds the expected kinds each time.
+fn consistent_marks_follow_edits(mode: MemoryMode) {
+    use crate::record_ops::ConsistentSite::{Clear, Mark};
+    let ws = Ws::new(&[
+        ("Row.Table.al", CS_ROW),
+        ("Use.Codeunit.al", CS_USE),
+        ("Other.Codeunit.al", CS_OTHER),
+    ]);
+    let kinds = |x: &CrossAppProgram| -> Vec<crate::record_ops::ConsistentSite> {
+        x.resolved
+            .workspace
+            .routines
+            .iter()
+            .flat_map(|r| r.call_sites.iter().filter_map(|c| c.consistent()))
+            .collect()
+    };
+    let cold = |ws: &Ws| {
+        assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+            .expect("cold model")
+    };
+    let mut a = cold(&ws);
+    assert_eq!(kinds(&a), [Mark, Clear], "precondition: a mark and a clear");
+    let before = model_text(&a);
+    for r in &mut a.resolved.workspace.routines {
+        for c in &mut r.call_sites {
+            if let Some(rare) = c.rare.as_deref_mut()
+                && rare.consistent == Some(Clear)
+            {
+                rare.consistent = Some(Mark);
+            }
+        }
+    }
+    assert_ne!(
+        before,
+        model_text(&a),
+        "the model text sees one flipped clear"
+    );
+
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.edit("Other.Codeunit.al", "Message('a')", "Message('b')");
+    let r = refresh_and_compare(&mut s, &ws, "an unrelated edit reuses the marked rows");
+    assert_eq!(r.class, ChangeClass::BodyOnly);
+    assert_eq!(kinds(&cold(&ws)), [Mark, Clear]);
+    ws.edit(
+        "Use.Codeunit.al",
+        "R.Consistent(true)",
+        "R.Consistent(false)",
+    );
+    let r = refresh_and_compare(&mut s, &ws, "the clear became a mark");
+    assert_eq!(r.class, ChangeClass::BodyOnly);
+    assert_eq!(kinds(&cold(&ws)), [Mark, Mark]);
+}
+
 /// The harness itself: two cold builds of one workspace give the same text
 /// (so a difference below is the session's, not the build's), and the first
 /// refresh is a cold build (P).
@@ -2467,6 +2530,7 @@ in_both_modes!(
     dependency_rows_keep_their_control_flow_trees,
     dependency_text_is_extracted_once_per_package,
     background_starts_and_loaded_only_tables_follow_edits,
+    consistent_marks_follow_edits,
     declared_refs_follow_column_and_relation_edits,
     declared_rows_stay_shared_across_refreshes,
     a_duplicate_object_is_refused_then_built_again,
