@@ -7,13 +7,14 @@ and decide each detector's tier. Use this after building a detector wave and
 before shipping detectors as DEFAULT (see CLAUDE.md "New advisory L5 detector").
 
 Arguments (`$ARGUMENTS`): the workspace to measure on (default: the pinned CDO
-baseline, `U:/Git/DO-cdo-baseline/Cloud`; do not set `CDO_WS` globally) and optionally an explicit
+baseline: `/work/src/cdo-baseline/Cloud` in the kraken container, `U:/Git/DO-cdo-baseline/Cloud`
+on Windows; do not set `CDO_WS` globally) and optionally an explicit
 list of detector ids. If none given, triage every detector that emits findings.
 
 Steps:
 
 1. **Measure.** `cargo build --release --bin alsem`, then run the detectors on the
-   workspace to JSON — `target/release/alsem.exe analyze <ws> --preset <preset>
+   workspace to JSON — `target/release/alsem analyze <ws> --preset <preset>
    --format json` (or `--detector d.. --detector d..`). Get per-detector counts
    from `.payload.summary.detectorStats` / `.byDetector`.
 2. **Build the worklist.** `python .claude/skills/triage-findings/scripts/worklist.py
