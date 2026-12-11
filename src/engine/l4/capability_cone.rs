@@ -8709,11 +8709,8 @@ mod scc_set_tests {
             } else {
                 continue;
             };
-            return Some(format!(
-                "{id}: {field} differs (flags {:#06x} vs {:#06x})",
-                a.flags_of(id),
-                b_flags(id)
-            ));
+            // The exact text `rows_comparator_sees_each_field` pins: no flag dump (it broke that test).
+            return Some(format!("{id}: {field} differs"));
         }
         None
     }
@@ -8769,10 +8766,10 @@ mod scc_set_tests {
                                 object_kind == "Codeunit" && c.object_run_return_used == Some(true)
                             }
                             PCallee::Member { method, .. } => {
-                                method.eq_ignore_ascii_case("run")
+                                method.eq_fold_identifier("run")
                                     && !c.in_statement_position
                                     && callee.is_some_and(|t| {
-                                        t.kind == "trigger" && t.name.eq_ignore_ascii_case("onrun")
+                                        t.kind == "trigger" && t.name.eq_fold_identifier("onrun")
                                     })
                             }
                             _ => false,
