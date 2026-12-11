@@ -703,7 +703,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Also a fix to master's behaviour: a type text with a comment in it (`Option A, /* x, y */ B`) no
   longer gives member ordinals, nor an enum or interface name; a comma inside the comment shifted
   every ordinal after it. This holds for a routine's own variables too (sol r1).
-- CDO counts: to be measured.
+- **Measured on the pinned CDO baseline and on DO** (master fafa17d0e -> ef6163049). `analyze` moves
+  no finding: CDO 2138 -> 2138 at `--scope primary` and 31216 -> 31216 at `--scope all`, DO
+  2187 -> 2187 and 31189 -> 31189, 0 fingerprints added or removed on both. The call graph does not
+  move: unknown 0 -> 0 and honestDynamic 26 -> 26, whole program and primary scope, on both. The
+  ENG14 untrusted census moves no line.
 
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
