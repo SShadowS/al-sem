@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-300: `cdo_slot_frees_itself` raced its own kill)
+
+- `tests/tooling/cdo_slot.rs`'s `cdo_slot_frees_itself` read `status` once right after it
+  killed a `run`'s process group. `run.wait()` reaps only `run`; another member of the group
+  can hold the lock a moment longer. Under GitHub's full suite that read saw the slot held
+  and failed ENG-480's landing (run 48651961006). The test now polls with `wait_free()`, as
+  its earlier asserts do. Proof: with a forced delay (the run's command left a `setsid
+  sleep 2` holding the lock past the kill), the old single read failed at that assert
+  ("a killed run left the slot held") and `wait_free()` passed (4.8 s). TLS-150 recorded
+  this case on 2026-11-27 but landed only its case-3 fixes; its other recorded cases are
+  not part of this change.
+
 ### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 laptop)
 
 - `scripts/ci-steps untimed`, the arm64 laptop's untimed subset of `all`: `all`'s step list
