@@ -1221,7 +1221,7 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
     // TLS-297: `task` and `all` queue on the laptop too.
     for step in ["test", "untimed", "task", "all"] {
         let _ = std::fs::remove_file(&pids);
-        let child = f
+        let mut child = f
             .command(&["ci-steps", step], &[REMOTE, ("MODE", "queue")])
             .env("QUEUE_PIDS", &pids)
             .stdout(std::process::Stdio::piped())
@@ -1229,11 +1229,37 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
             .spawn()
             .unwrap();
         let pgid = child.id();
+        // Kill only once the "waiting" line has reached OUR stdout: it passes through
+        // remote-gate's `ssh | tee`, so the stub's pid file alone does not order it
+        // (TLS-297 landing: a TERM caught `tee` before it forwarded the line).
+        let (seen, queued) = std::sync::mpsc::channel();
+        let mut stdout = child.stdout.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            use std::io::Read;
+            let (mut text, mut buf) = (Vec::new(), [0u8; 4096]);
+            let mut told = false;
+            while let Ok(n) = stdout.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                text.extend_from_slice(&buf[..n]);
+                if !told
+                    && String::from_utf8_lossy(&text)
+                        .contains("gate-cmd: waiting for the run ahead")
+                {
+                    told = seen.send(()).is_ok();
+                }
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        });
+        queued
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("{step}: never queued"));
         let start = Instant::now();
         while !std::fs::read_to_string(&pids).is_ok_and(|p| !p.is_empty()) {
             assert!(
                 start.elapsed() < Duration::from_secs(60),
-                "{step}: never queued"
+                "{step}: no pid kept"
             );
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -1242,8 +1268,8 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
             .status()
             .unwrap();
         assert!(killed.success(), "{step}");
-        let out = child.wait_with_output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        child.wait().unwrap();
+        let text = reader.join().unwrap();
         assert!(
             text.contains("gate-cmd: waiting for the run ahead"),
             "{step}: {text}"

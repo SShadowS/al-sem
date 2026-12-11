@@ -51,6 +51,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once, and every claim reading (the test step's two, each x86 step's) drops it when it sees
   one, so clearing the flag and restoring the
   file before the run ends still records nothing.
+- `a_gate_queued_on_the_laptop_dies_with_its_process_group` raced its own kill (TLS-297's first
+  landing failed on it on GitHub, run 48689580566): it killed the group as soon as the queued
+  stub wrote its pid file, but the stub's "waiting for the run ahead" line still had to pass
+  `ssh | tee` (`scripts/remote-gate`) to reach the test, and the kill could stop `tee` first.
+  The test now reads its stdout in a thread and kills only after that line has arrived (60 s
+  bound). Proof: with the stub writing its pid, sleeping 1 s, then printing the line, the new
+  order passed and the old kill-on-pid-file order failed at the "waiting" assert.
 
 ### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 laptop)
 
