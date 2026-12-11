@@ -35,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Readings: no readable zone (none, unreadable, malformed, or outside 0-150 C, which is a broken
   sensor, not a temperature): no wait, one note in the log and in speed.json (`heat_note`). A
   zone with such a reading beside a good one is skipped and noted.
+- Review r2 (sol): the admission sample is taken even when the heat wait read no zone; each
+  zone's last hot reading is kept until that zone reads cool, so losing the hottest zone beside a
+  cooler one keeps `HOT`; zone files are read only if regular (a FIFO or folder never hangs the
+  read) and as text (a `UnicodeDecodeError` skips the zone, noted); a "cannot run" stop after a
+  hot block prints `cdo-speed: CANNOT RUN HOT: ...`, which cdo-gate's summary now quotes on its
+  speed row; a dead MCP pipe or a reply that is not JSON is such a stop (exit 2, with the heat
+  record), no longer a traceback. A sysfs read that blocks has no deadline (a follow-up card).
 - The stand-in zone folder, `CDO_SPEED_THERMAL_DIR`, is a declared test hook (land refuses it),
   and cdo-speed refuses it too unless a live test mark (`CDO_SLOT_TEST_KEEPER_OWNER`) is set, so
   an older land cannot pass one through. `clean_env` points every test at a folder with no zone,

@@ -508,40 +508,68 @@ COOL_NOTE = None
 OUTDIR = None  # the run's output folder, once known (for a partial speed.json)
 
 
+# ⟨TLS-311 r2, sol⟩ zone -> its last reading at or above COOL_C, until that zone
+# reads cool: a hot zone that vanishes (or stops reading) keeps counting, even
+# beside a cooler one.
+HOT_ZONES = {}
+
+
+def read_regular(path):
+    """The text of `path` if it is a regular file, else OSError: opened
+    non-blocking, so a FIFO or a folder in its place never hangs the read."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd) as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        return f.read()
+
+
 def acpitz_c():
     """⟨TLS-311⟩ The ACPI thermal zone's temperature in C and a note, as (value,
     note or None), or (None, why) when none can be read. The zone is the one whose
-    `type` is acpitz (the hottest, if several), never a zone number; a zone whose
-    reading cannot be read, or is outside PLAUSIBLE_C, is skipped and noted.
-    CDO_SPEED_THERMAL_DIR: a test hook, a stand-in for /sys/class/thermal."""
+    `type` is acpitz (the hottest, if several, HOT_ZONES' kept readings included),
+    never a zone number; a zone whose type or reading cannot be read (not a regular
+    file, not text, not a number), or whose reading is outside PLAUSIBLE_C, is
+    skipped and noted. CDO_SPEED_THERMAL_DIR: a test hook, a stand-in for
+    /sys/class/thermal."""
     root = os.environ.get("CDO_SPEED_THERMAL_DIR") or THERMAL_ROOT
     try:
         zones = [os.path.join(root, n) for n in sorted(os.listdir(root))
                  if n.startswith("thermal_zone")]
     except OSError as e:
-        return None, f"{root}: {e.strerror}"
-    temps, skipped = [], []
+        zones, skipped = [], [f"{root}: {e.strerror}"]
+    else:
+        skipped = []
+    temps = {}
     for zone in zones:
         try:
-            with open(os.path.join(zone, "type")) as f:
-                if f.read().strip() != "acpitz":
-                    continue
-        except OSError:
+            if read_regular(os.path.join(zone, "type")).strip() != "acpitz":
+                continue
+        except (OSError, ValueError) as e:  # ValueError: UnicodeDecodeError
+            skipped.append(f"{zone}: type not readable ({type(e).__name__}: {e})")
             continue
         try:
-            with open(os.path.join(zone, "temp")) as f:
-                t = int(f.read().strip()) / 1000
-        except (OSError, ValueError, OverflowError):
-            skipped.append(f"{zone}: temp not readable")
+            t = int(read_regular(os.path.join(zone, "temp")).strip()) / 1000
+        except (OSError, ValueError, OverflowError) as e:
+            skipped.append(f"{zone}: temp not readable ({type(e).__name__}: {e})")
             continue
         if not PLAUSIBLE_C[0] < t <= PLAUSIBLE_C[1]:
             skipped.append(f"{zone}: {t:g} C is not a plausible reading")
             continue
-        temps.append(t)
+        temps[zone] = t
+    for zone, t in temps.items():
+        if t >= COOL_C:
+            HOT_ZONES[zone] = t
+        else:
+            HOT_ZONES.pop(zone, None)
+    for zone, t in HOT_ZONES.items():
+        if zone not in temps:
+            skipped.append(f"{zone} became unreadable at {t:.1f} C: that reading is kept")
+            temps[zone] = t
     note = "; ".join(skipped) or None
     if not temps:
         return None, note or f"no acpitz zone under {root}"
-    return max(temps), note
+    return max(temps.values()), note
 
 
 def note_heat(what, note):
@@ -589,11 +617,17 @@ def wait_cool(what):
 def recheck_heat(what):
     """⟨TLS-311⟩ Read the zone once more as `what`'s timing starts (after the
     pressure wait): at or above COOL_C the block is HOT with that reading. No new
-    wait, no new budget."""
-    rec = HEAT[-1][1] if HEAT else None
-    if rec is None:
+    wait, no new budget. Taken even when the wait read no zone (r2, sol: the
+    sensor may come back hot)."""
+    if not HEAT:
         return
     t, _ = acpitz_c()
+    rec = HEAT[-1][1]
+    if rec is None:
+        if t is None:
+            return
+        rec = dict(hot=False, hot_c=None)
+        HEAT[-1] = (HEAT[-1][0], rec)
     rec["admit_c"] = t
     if t is not None and t >= COOL_C:
         rec["hot"], rec["hot_c"] = True, max(rec["hot_c"] or t, t)
@@ -3525,24 +3559,28 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except SystemExit as e:
-        if isinstance(e.code, str):  # a "cannot run" message
-            print(e.code, file=sys.stderr, flush=True)
+    except (SystemExit, BrokenPipeError, json.JSONDecodeError) as e:
+        # ⟨TLS-311 r2, sol⟩ A dead MCP pipe or a malformed reply is a "cannot run"
+        # stop too (it was a traceback), so it keeps its heat record.
+        msg = (e.code if isinstance(e, SystemExit)
+               else f"cdo-speed: the MCP exchange broke ({type(e).__name__}: {e})")
+        if isinstance(msg, str):  # a "cannot run" message
+            print(msg, file=sys.stderr, flush=True)
             # ⟨TLS-104⟩ A run stopped after the timing began still says the
             # host slept (review, sol): a call that timed out across a suspend.
             if SUSPENDS is not None and SUSPENDS.seen:
                 print(f"cdo-speed:{SUSPENDS.label()}", file=sys.stderr, flush=True)
-            # ⟨TLS-311⟩ And that a block ran hot.
+            # ⟨TLS-311⟩ And that a block ran hot, on a line cdo-gate's summary quotes.
             if hot_label():
-                print(f"cdo-speed:{hot_label()}", file=sys.stderr, flush=True)
+                print(f"cdo-speed: CANNOT RUN{hot_label()}", file=sys.stderr, flush=True)
             # ⟨TLS-190⟩ VOID only when the suspend fell inside the timed calls: one
             # only in the slot wait leaves a setup error (exit 2) seen at once.
             if SUSPENDS is not None:
                 void_line, _ = SUSPENDS.void(calls_only=True)
                 if void_line:
-                    write_partial("VOID", [e.code, void_line])
+                    write_partial("VOID", [msg, void_line])
                     log(void_line + hot_label())
                     sys.exit(suspend_log.VOID_EXIT)
-            write_partial("CANNOT RUN", [e.code])
+            write_partial("CANNOT RUN", [msg])
             sys.exit(2)
         raise
