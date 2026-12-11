@@ -697,7 +697,10 @@ pub struct ModelRecordOperation {
     /// first argument as written: the record copied from. Read at assembly
     /// from the IR, as `modify_all_field` is (`TransferFields` is not in
     /// `FIELD_ARGS_OPS`, and its argument is a record, not a field). `None`
-    /// for every other operation. Never serialized.
+    /// for every other operation. Never serialized. ENG-347: also a
+    /// `Copy(From[, ShareTable])`'s first argument, the record whose filters
+    /// it copies (d33/d52's narrowing rule); readers of `TransferFields` check
+    /// the op first.
     pub transfer_fields_source: Option<String>,
     /// MCP output wave 3a (Q4): the receiver is a variable declared
     /// `RecordRef` (`PRecordOperation::receiver_is_record_ref`, forwarded), so
@@ -2112,7 +2115,7 @@ pub fn rows_population(
 /// The first argument of the `ModifyAll(..)` call whose expression index is
 /// `expr` (`SiteExprs::record_ops`), as written: the field it writes
 /// (`ModelRecordOperation::modify_all_field`). Also a `TransferFields(..)`'s
-/// first argument, the record it copies from
+/// (or a `Copy(..)`'s) first argument, the record it copies from
 /// (`ModelRecordOperation::transfer_fields_source`).
 fn modify_all_field(
     ir_file: &al_syntax::ir::AlFile,
@@ -2645,7 +2648,7 @@ fn project_ir(
                             modify_all_field(ir_file, source, site_exprs.record_ops.get(i).copied())
                         })
                         .flatten(),
-                    transfer_fields_source: (op.op == "TransferFields")
+                    transfer_fields_source: (op.op == "TransferFields" || op.op == "Copy")
                         .then(|| {
                             modify_all_field(ir_file, source, site_exprs.record_ops.get(i).copied())
                         })

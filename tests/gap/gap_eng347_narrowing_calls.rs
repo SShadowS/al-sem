@@ -5,10 +5,16 @@
 //! filter rule (`SetRange`/`SetFilter` record ops) never read. `Copy` is a
 //! record operation that was not in the set. So d33 (DEFAULT; `DeleteAll` =
 //! critical) and d52 said "no filter" after them. The one shared rule
-//! (`last_filter_event` in `src/engine/l5/detectors/mod.rs`) now reads them;
-//! a later `Reset` still clears, `MarkedOnly(false)` does not narrow.
-//! (`CopyFilter` is left to ENG-577: it narrows its SECOND argument's record,
-//! which the lowering does not name.)
+//! (`last_filter_event` in `src/engine/l5/detectors/mod.rs`) now reads them.
+//! A record has two filter states, its field filters and `MarkedOnly`; it is
+//! narrowed when either is on at the write. `Reset` clears both;
+//! `MarkedOnly(false)` clears the second, `SetView('')` the first.
+//! `CopyFilters(Src)`/`Copy(Src)` REPLACE the field filters with `Src`'s, so a
+//! local `Src` with no filter clears them. A call that resolves to a user
+//! procedure is not the builtin. A bare call in a table method counts for its
+//! own record with `SetRange`/`SetFilter`/`Reset` only (`with X do` may put it
+//! on `X`). (`CopyFilter` is left to ENG-577: it narrows its SECOND
+//! argument's record, which the lowering does not name.)
 //!
 //! Drives the REAL detectors over one inline workspace (mirrors
 //! `gap_g17_d33_filters.rs`).
@@ -18,7 +24,7 @@ use al_sem::engine::l5::finding::Finding;
 use al_sem::engine::l5::registry::run_detectors;
 use al_sem::program::body::features::PCallee;
 use al_sem::program::model::program_calls::assemble_and_resolve_inline_program_default;
-use al_sem::program::model::workspace::Model;
+use al_sem::program::model::workspace::{Model, ModelRoutine};
 
 const APP_GUID: &str = "11111111-0000-0000-0000-0000000e347a";
 const D33: &str = "d33-unfiltered-bulk-write";
@@ -36,7 +42,35 @@ table 50347 "E347 Line"
 
     procedure OnlyMine()
     begin
+        Rec.SetRecFilter();
+    end;
+
+    procedure OnlyMineBare()
+    begin
         SetRecFilter();
+    end;
+
+    procedure ScopeOther()
+    var Other: Record "E347 Line";
+    begin
+        with Other do
+            SetRecFilter();
+    end;
+}
+"#;
+
+/// A table whose own procedure shares a builtin's name (fix 4).
+const OWN_TABLE_SRC: &str = r#"
+table 50348 "E347 Own"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+    }
+    keys { key(PK; "No.") { } }
+
+    procedure SetRecFilter(Enable: Boolean)
+    begin
     end;
 }
 "#;
@@ -44,10 +78,10 @@ table 50347 "E347 Line"
 const CODEUNIT_SRC: &str = r#"
 codeunit 50347 "E347 Narrow"
 {
-    procedure ViaCopyFilters()
-    var Src: Record "E347 Line"; DstA: Record "E347 Line";
+    procedure ViaCopyFilters(SrcP: Record "E347 Line")
+    var DstA: Record "E347 Line";
     begin
-        DstA.CopyFilters(Src);
+        DstA.CopyFilters(SrcP);
         DstA.DeleteAll();
     end;
 
@@ -96,10 +130,10 @@ codeunit 50347 "E347 Narrow"
         DstG.DeleteAll();
     end;
 
-    procedure ViaCopy()
-    var Src: Record "E347 Line"; DstH: Record "E347 Line";
+    procedure ViaCopy(SrcQ: Record "E347 Line")
+    var DstH: Record "E347 Line";
     begin
-        DstH.Copy(Src);
+        DstH.Copy(SrcQ);
         DstH.DeleteAll();
     end;
 
@@ -147,6 +181,137 @@ codeunit 50347 "E347 Narrow"
         DstN.DeleteAll();
     end;
 
+    procedure MarkedOnlyOnThenOff()
+    var MkA: Record "E347 Line";
+    begin
+        MkA.MarkedOnly(true);
+        MkA.MarkedOnly(false);
+        MkA.DeleteAll();
+    end;
+
+    procedure SetRangeThenMarkedOnlyOff()
+    var MkB: Record "E347 Line";
+    begin
+        MkB.SetRange("No.", 'A');
+        MkB.MarkedOnly(false);
+        MkB.DeleteAll();
+    end;
+
+    procedure MarkedOnlyParenFalse()
+    var MkC: Record "E347 Line";
+    begin
+        MkC.MarkedOnly((false));
+        MkC.DeleteAll();
+    end;
+
+    procedure MarkedOnlyUpperFalse()
+    var MkD: Record "E347 Line";
+    begin
+        MkD.MarkedOnly(FALSE);
+        MkD.DeleteAll();
+    end;
+
+    procedure SetViewEmpty()
+    var VwA: Record "E347 Line";
+    begin
+        VwA.SetRange("No.", 'A');
+        VwA.SetView('');
+        VwA.DeleteAll();
+    end;
+
+    procedure SetViewParenReceiver()
+    var VwB: Record "E347 Line"; ViewText: Text;
+    begin
+        (VwB).SetView(ViewText);
+        VwB.DeleteAll();
+    end;
+
+    procedure CopyFiltersFreshLocal()
+    var SrcA: Record "E347 Line"; CfA: Record "E347 Line";
+    begin
+        CfA.CopyFilters(SrcA);
+        CfA.DeleteAll();
+    end;
+
+    procedure CopyFiltersResetLocal()
+    var SrcB: Record "E347 Line"; CfB: Record "E347 Line";
+    begin
+        SrcB.SetRange("No.", 'A');
+        SrcB.Reset();
+        CfB.CopyFilters(SrcB);
+        CfB.DeleteAll();
+    end;
+
+    procedure CopyFiltersFilteredLocal()
+    var SrcC2: Record "E347 Line"; CfC: Record "E347 Line";
+    begin
+        SrcC2.SetRange("No.", 'A');
+        CfC.CopyFilters(SrcC2);
+        CfC.DeleteAll();
+    end;
+
+    procedure CopyFiltersReplaces()
+    var SrcD: Record "E347 Line"; CfD: Record "E347 Line";
+    begin
+        CfD.SetRange("No.", 'A');
+        CfD.CopyFilters(SrcD);
+        CfD.DeleteAll();
+    end;
+
+    procedure CopyFreshLocal()
+    var SrcE: Record "E347 Line"; CpA: Record "E347 Line";
+    begin
+        CpA.Copy(SrcE);
+        CpA.DeleteAll();
+    end;
+
+    procedure CopyResetLocal()
+    var SrcF: Record "E347 Line"; CpB: Record "E347 Line";
+    begin
+        SrcF.SetRange("No.", 'A');
+        SrcF.Reset();
+        CpB.Copy(SrcF);
+        CpB.DeleteAll();
+    end;
+
+    procedure CopyFilteredLocal()
+    var SrcG: Record "E347 Line"; CpC: Record "E347 Line";
+    begin
+        SrcG.SetRange("No.", 'A');
+        CpC.Copy(SrcG);
+        CpC.DeleteAll();
+    end;
+
+    procedure CopyReplaces()
+    var SrcH: Record "E347 Line"; CpD: Record "E347 Line";
+    begin
+        CpD.SetRange("No.", 'A');
+        CpD.Copy(SrcH);
+        CpD.DeleteAll();
+    end;
+
+    procedure UserSetRecFilter()
+    var OwnA: Record "E347 Own";
+    begin
+        OwnA.SetRecFilter(true);
+        OwnA.DeleteAll();
+    end;
+
+    procedure NarrowAfterWrite()
+    var OrA: Record "E347 Line";
+    begin
+        OrA.DeleteAll();
+        OrA.SetRecFilter();
+    end;
+
+    procedure ResetThenNarrow()
+    var OrB: Record "E347 Line";
+    begin
+        OrB.Reset();
+        OrB.SetRecFilter();
+        OrB.DeleteAll();
+    end;
+
     procedure ViaFilterGroup()
     var DstO: Record "E347 Line";
     begin
@@ -173,6 +338,20 @@ codeunit 50347 "E347 Narrow"
     begin
         DstQ.OnlyMine();
         DstQ.DeleteAll();
+    end;
+
+    procedure ViaBareTableMethod()
+    var TmA: Record "E347 Line";
+    begin
+        TmA.OnlyMineBare();
+        TmA.DeleteAll();
+    end;
+
+    procedure ViaWithTableMethod()
+    var TmB: Record "E347 Line";
+    begin
+        TmB.ScopeOther();
+        TmB.DeleteAll();
     end;
 
     procedure ParamCopyFilters(var ParamR: Record "E347 Line"; Src: Record "E347 Line")
@@ -218,6 +397,7 @@ page 50347 "E347 Lines"
 fn model() -> Model {
     let files = [
         ("src/E347Line.al", TABLE_SRC),
+        ("src/E347Own.al", OWN_TABLE_SRC),
         ("src/E347Narrow.al", CODEUNIT_SRC),
         ("src/E347Lines.al", PAGE_SRC),
     ]
@@ -247,23 +427,50 @@ fn fires(findings: &[Finding], detector: &str, routine: &str, var: &str) -> bool
     })
 }
 
-/// Precondition: in `routine`, `method` on `receiver` is a member CALL SITE
-/// and no record operation (the shape the old rule never read).
-fn assert_call_site_only(model: &Model, routine: &str, receiver: &str, method: &str) {
-    let r = model
+fn routine<'m>(model: &'m Model, name: &str) -> &'m ModelRoutine {
+    model
         .workspace
         .routines
         .iter()
-        .find(|r| r.name == routine)
-        .unwrap_or_else(|| panic!("routine {routine} not in the model"));
+        .find(|r| r.name == name)
+        .unwrap_or_else(|| panic!("routine {name} not in the model"))
+}
+
+/// Precondition: in `routine`, `method` on `receiver` is a member CALL SITE
+/// and no record operation (the shape the old rule never read).
+fn assert_call_site_only(model: &Model, routine_name: &str, receiver: &str, method: &str) {
+    let r = routine(model, routine_name);
     assert!(
         r.call_sites.iter().any(|cs| matches!(&cs.callee,
             PCallee::Member { receiver: rc, method: m } if rc == receiver && m == method)),
-        "{routine}: {receiver}.{method} must be a member call site"
+        "{routine_name}: {receiver}.{method} must be a member call site"
     );
     assert!(
         !r.record_operations.iter().any(|op| op.op == method),
-        "{routine}: {method} must not be a record operation"
+        "{routine_name}: {method} must not be a record operation"
+    );
+}
+
+/// Precondition: in `routine`, `name` is a BARE call site.
+fn assert_bare_call_site(model: &Model, routine_name: &str, name: &str) {
+    let r = routine(model, routine_name);
+    assert!(
+        r.call_sites
+            .iter()
+            .any(|cs| matches!(&cs.callee, PCallee::Bare { name: n } if n == name)),
+        "{routine_name}: {name} must be a bare call site"
+    );
+}
+
+/// Precondition: in `routine`, `Copy` is a record operation on `receiver`
+/// whose source argument the model keeps as `src`.
+fn assert_copy_op(model: &Model, routine_name: &str, receiver: &str, src: &str) {
+    let r = routine(model, routine_name);
+    assert!(
+        r.record_operations.iter().any(|op| op.op == "Copy"
+            && op.record_variable_name == receiver
+            && op.transfer_fields_source.as_deref() == Some(src)),
+        "{routine_name}: {receiver}.Copy({src}) must be a record operation with its source"
     );
 }
 
@@ -274,16 +481,7 @@ fn narrowing_calls_suppress_d33_and_reset_clears_them() {
     assert_call_site_only(&m, "ViaSetView", "DstD", "SetView");
     assert_call_site_only(&m, "ViaSetRecFilter", "DstF", "SetRecFilter");
     assert_call_site_only(&m, "ViaMarkedOnlyTrue", "DstK", "MarkedOnly");
-    let r = m
-        .workspace
-        .routines
-        .iter()
-        .find(|r| r.name == "ViaCopy")
-        .unwrap();
-    assert!(
-        r.record_operations.iter().any(|op| op.op == "Copy"),
-        "precondition: Copy is a record operation"
-    );
+    assert_copy_op(&m, "ViaCopy", "DstH", "SrcQ");
 
     let f = findings(&m);
     // Control: d33 sees this workspace at all.
@@ -324,6 +522,109 @@ fn marked_only_false_does_not_narrow() {
     assert!(fires(&f, D33, "ViaMarkedOnlyFalse", "DstN"), "{f:#?}");
 }
 
+/// Fix 1: `MarkedOnly` is its own state; `MarkedOnly(false)` turns it off and
+/// leaves the field filters alone.
+#[test]
+fn marked_only_is_its_own_state() {
+    let m = model();
+    assert_call_site_only(&m, "MarkedOnlyOnThenOff", "MkA", "MarkedOnly");
+    let r = routine(&m, "MarkedOnlyParenFalse");
+    assert!(
+        r.call_sites
+            .iter()
+            .any(|cs| cs.argument_texts.first().map(String::as_str) == Some("(false)")),
+        "precondition: the argument text keeps its parentheses"
+    );
+    let f = findings(&m);
+    assert!(fires(&f, D33, "MarkedOnlyOnThenOff", "MkA"), "{f:#?}");
+    assert!(
+        !fires(&f, D33, "SetRangeThenMarkedOnlyOff", "MkB"),
+        "{f:#?}"
+    );
+    assert!(fires(&f, D33, "MarkedOnlyParenFalse", "MkC"), "{f:#?}");
+    assert!(fires(&f, D33, "MarkedOnlyUpperFalse", "MkD"), "{f:#?}");
+}
+
+/// Fix 2: `SetView('')` clears the field filters; `SetView(V)` narrows.
+#[test]
+fn empty_set_view_clears() {
+    let m = model();
+    let r = routine(&m, "SetViewEmpty");
+    assert!(
+        r.call_sites
+            .iter()
+            .any(|cs| cs.argument_texts.first().map(String::as_str) == Some("''")),
+        "precondition: SetView('') keeps its argument as ''"
+    );
+    let f = findings(&m);
+    assert!(fires(&f, D33, "SetViewEmpty", "VwA"), "{f:#?}");
+    assert!(!fires(&f, D33, "ViaSetView", "DstD"), "{f:#?}");
+}
+
+/// Also: a call-site receiver is keyed as record operations are.
+#[test]
+fn parenthesized_receiver_narrows() {
+    let m = model();
+    assert_call_site_only(&m, "SetViewParenReceiver", "(VwB)", "SetView");
+    let f = findings(&m);
+    assert!(
+        fires(&f, D33, "CopyFiltersFreshLocal", "CfA"),
+        "control: {f:#?}"
+    );
+    assert!(!fires(&f, D33, "SetViewParenReceiver", "VwB"), "{f:#?}");
+}
+
+/// Fix 3: `CopyFilters`/`Copy` from a local with no filter clears; from a
+/// filtered local or a parameter narrows.
+#[test]
+fn copy_from_an_unfiltered_local_clears() {
+    let m = model();
+    assert_call_site_only(&m, "CopyFiltersFreshLocal", "CfA", "CopyFilters");
+    assert_copy_op(&m, "CopyFreshLocal", "CpA", "SrcE");
+    let f = findings(&m);
+    for (routine, var) in [
+        ("CopyFiltersFreshLocal", "CfA"),
+        ("CopyFiltersResetLocal", "CfB"),
+        ("CopyFiltersReplaces", "CfD"),
+        ("CopyFreshLocal", "CpA"),
+        ("CopyResetLocal", "CpB"),
+        ("CopyReplaces", "CpD"),
+    ] {
+        assert!(
+            fires(&f, D33, routine, var),
+            "{routine}: the source has no filter; d33 must fire. {f:#?}"
+        );
+    }
+    for (routine, var) in [
+        ("CopyFiltersFilteredLocal", "CfC"),
+        ("CopyFilteredLocal", "CpC"),
+        ("ViaCopyFilters", "DstA"),
+        ("ViaCopy", "DstH"),
+    ] {
+        assert!(
+            !fires(&f, D33, routine, var),
+            "{routine}: the source may carry a filter; d33 must not fire. {f:#?}"
+        );
+    }
+}
+
+/// Fix 4: a user procedure with a builtin's name is not the builtin.
+#[test]
+fn user_procedure_named_like_a_builtin_does_not_narrow() {
+    let m = model();
+    assert_call_site_only(&m, "UserSetRecFilter", "OwnA", "SetRecFilter");
+    let f = findings(&m);
+    assert!(fires(&f, D33, "UserSetRecFilter", "OwnA"), "{f:#?}");
+}
+
+/// Also: only events BEFORE the write count, ordered together.
+#[test]
+fn order_decides() {
+    let f = findings(&model());
+    assert!(fires(&f, D33, "NarrowAfterWrite", "OrA"), "{f:#?}");
+    assert!(!fires(&f, D33, "ResetThenNarrow", "OrB"), "{f:#?}");
+}
+
 #[test]
 fn copy_narrows_the_receiver_not_the_source() {
     let f = findings(&model());
@@ -344,9 +645,22 @@ fn set_selection_filter_narrows_its_argument_only() {
 fn one_hop_narrowing_calls_suppress_d33() {
     let m = model();
     assert_call_site_only(&m, "Narrow", "R", "CopyFilters");
+    assert_call_site_only(&m, "OnlyMine", "Rec", "SetRecFilter");
     let f = findings(&m);
     assert!(!fires(&f, D33, "ViaHelper", "DstP"), "{f:#?}");
     assert!(!fires(&f, D33, "ViaTableMethod", "DstQ"), "{f:#?}");
+}
+
+/// Fix 5: a BARE new-name call in a table method does not count for its own
+/// record (under `with Other do` it is on `Other`).
+#[test]
+fn bare_new_names_in_a_table_method_do_not_narrow_self() {
+    let m = model();
+    assert_bare_call_site(&m, "ScopeOther", "SetRecFilter");
+    assert_bare_call_site(&m, "OnlyMineBare", "SetRecFilter");
+    let f = findings(&m);
+    assert!(fires(&f, D33, "ViaWithTableMethod", "TmB"), "{f:#?}");
+    assert!(fires(&f, D33, "ViaBareTableMethod", "TmA"), "{f:#?}");
 }
 
 #[test]

@@ -106,9 +106,9 @@ gate, sharing the same one-hop callee-summary join (extracted into
 `callee_applies_op_to_by_var_arg`: resolved call edge + resolved by-`var` binding via
 `resolved_call_edge_by_callsite` / `upgraded_bindings_by_callsite`, then a predicate over
 the callee's `record_operations` on the bound parameter). The predicate requires the
-callee's NET effect on the parameter to be filtered: its last `SetRange`/`SetFilter`/`Reset`
-op (by source position) on that parameter is a filter (`RECORD_FILTER_OPS`, the exact set
-d33 uses intraprocedurally, now shared), not a `Reset`. A caller-side `Reset` between the
+callee's NET effect on the parameter to be filtered by the rule d33 uses intraprocedurally
+(since ENG-347 the shared `last_filter_event`: record operations and narrowing calls, a
+`Reset` clears). A caller-side `Reset` between the
 helper call and the bulk op voids that call site. One hop only; suppression-direction safe:
 no filter call, non-filtering callee, by-value binding, unresolved callee, filter call
 after the bulk write, callee filter-then-Reset, and caller-side Reset all keep firing.
@@ -570,8 +570,9 @@ RESOLVED `table_id` (the same record-type resolution the bulk op's `table_id` us
 in-source table procedure(s) by name — object-id vs table-id compared case-insensitively
 (`guid/Table/n` vs `guid/table/n`), TableExtension ids never match (extension helpers stay
 unrecognized, conservative) — and require ALL same-name candidates to net-filter the implicit
-self (`callee_net_filters_implicit_self`: last `SetRange`/`SetFilter`/`Reset` event on the
-self — surfacing as bare call sites, since table PROCEDURES carry no implicit-Rec frame in
+self (`callee_net_filters_implicit_self`, the shared `last_filter_event` since ENG-347: the
+last filter event on the self — surfacing as bare call sites (`SetRange`/`SetFilter`/`Reset`
+only), since table PROCEDURES carry no implicit-Rec frame in
 L2, as `Rec.`-member call sites, or as `Rec` record ops — must be a filter, not a `Reset`);
 (b) `call_is_set_selection_filter_on`: a member call to `SetSelectionFilter` whose bound
 argument is the bulk-op record (the page builtin copies the page's row selection onto the
