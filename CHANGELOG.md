@@ -2572,6 +2572,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   the shape the unit tests state by hand (sol r1): an event declared in two `#if` arms reaches `alsem events
   fanout` as two publishers with one event id (break: the model keeping one symbol per id fails it; reverted,
   green).
+- Measured with `cdo-before-after` from 60dfd319a (ENG-499's code; its head 73dabbfe6 differs only in this file)
+  to 1f8929324: 0 findings added or removed on CDO (2138 primary, 31216 all) and on DO (2187 primary, 31189 all),
+  no detector moved, and unknown call edges stay 0, as the removal promises.
 
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
