@@ -1964,8 +1964,11 @@ pub fn default_detectors() -> Vec<Detector> {
             rule_name: "MissingSetLoadFields",
             short_description: "Missing SetLoadFields before record retrieval",
             concern: Concern::Performance,
-            // parameter_roles_by_routine + closed_world_temp_params.
-            requires: substrate::CORE_SUMMARIES | substrate::CLOSED_WORLD_TEMP,
+            // parameter_roles_by_routine + closed_world_temp_params + summaries
+            // (confidence reads the coverage record, ENG-287).
+            requires: substrate::SUMMARIES
+                | substrate::CORE_SUMMARIES
+                | substrate::CLOSED_WORLD_TEMP,
         },
         Detector {
             name: d4::DETECTOR.to_string(),
@@ -2125,7 +2128,8 @@ pub fn default_detectors() -> Vec<Detector> {
             rule_name: "CommitInEventSubscriber",
             short_description: "Commit reachable, or not ruled out, from an event subscriber",
             concern: Concern::Behaviour,
-            // CORE_SUMMARIES: the unknown arm's `cappedBy` reads the uncertainty view (#148).
+            // CORE_SUMMARIES: the unknown arm's `cappedBy` reads the uncertainty
+            // view (#148); summaries: and the coverage record (ENG-287).
             requires: substrate::SUMMARIES | substrate::CORE_SUMMARIES,
         },
         Detector {
@@ -2304,8 +2308,9 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             rule_name: "CommitInLifecycle",
             short_description: "Commit reachable from an Install/Upgrade codeunit trigger",
             concern: Concern::Behaviour,
-            // uncertainties_by_node (path walker).
-            requires: substrate::CORE_SUMMARIES,
+            // uncertainties_by_node (path walker) + summaries (confidence reads
+            // the coverage record, ENG-287).
+            requires: substrate::SUMMARIES | substrate::CORE_SUMMARIES,
         },
         // d47: OPT-IN (io-unsafe-txn, surfaced by transaction-integrity preset).
         Detector {

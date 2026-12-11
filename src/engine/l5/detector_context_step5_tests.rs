@@ -509,7 +509,7 @@ fn step5_t5_both_cross_app_producers_fold_the_same() {
 /// ENG-440 (GitHub #227): the workspace's `Go` calls the dependency's `Inner`
 /// directly, so `Inner` is a Primary node solved as a leaf (no Primary
 /// out-edge), and its ambiguous call is a dependency-half edge. The path
-/// walker's per-node set (`uncertainties_by_node`, read by d1/d2/d46/d48) must
+/// walker's per-node set (`uncertainties_by_node`, read by d1/d2/d35/d46/d48) must
 /// hold `Inner`'s `ambiguous-overload`, as it does single-app. Break: drop the
 /// leaf fold in `build_cross_app_base` -> `Inner` carries no uncertainty.
 #[test]
@@ -535,12 +535,13 @@ fn eng440_a_dependency_leaf_keeps_its_own_ambiguous_overload() {
         "Inner and its workspace caller Go are has_unresolved_calls"
     );
 
-    let d35 = registered_detectors()
+    // d46 declares CORE_SUMMARIES, the bit that builds the path-walker set.
+    let d46 = registered_detectors()
         .into_iter()
-        .find(|d| d.name == crate::engine::l5::detectors::d35::DETECTOR)
-        .expect("d35 is registered");
+        .find(|d| d.name == crate::engine::l5::detectors::d46::DETECTOR)
+        .expect("d46 is registered");
     let mut view = View::new(AnalysisTarget::CrossApp(Box::new(base)));
-    view.prepare(&analyze_plan(vec![d35], true));
+    view.prepare(&analyze_plan(vec![d46], true));
     let kinds: Vec<&str> = view
         .det()
         .uncertainty_view()
@@ -690,12 +691,13 @@ fn eng440_a_workspace_caller_inherits_a_dependency_leafs_dynamic_dispatch() {
                 .any(|e| e.to == dyn_),
         "precondition: Dyn is a leaf Go calls; the Primary half has no uncertainty edge"
     );
-    let d35 = registered_detectors()
+    // d46 declares CORE_SUMMARIES, the bit that builds the path-walker set.
+    let d46 = registered_detectors()
         .into_iter()
-        .find(|d| d.name == crate::engine::l5::detectors::d35::DETECTOR)
-        .expect("d35 is registered");
+        .find(|d| d.name == crate::engine::l5::detectors::d46::DETECTOR)
+        .expect("d46 is registered");
     let mut view = View::new(AnalysisTarget::CrossApp(Box::new(base)));
-    view.prepare(&analyze_plan(vec![d35], true));
+    view.prepare(&analyze_plan(vec![d46], true));
     let kinds = |id: &str| -> Vec<String> {
         view.det()
             .uncertainty_view()

@@ -16,8 +16,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::engine::l4::combined_graph::CombinedEdge;
-use crate::engine::l4::summary::Uncertainty;
-use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
+use crate::engine::l5::confidence::{UncertaintyLite, coverage_lites, to_confidence, with_walked};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, SourceAnchor};
 use crate::engine::l5::path_walker::{
@@ -49,13 +48,6 @@ fn anchor_from(a: &PAnchor, routine_id: &str) -> SourceAnchor {
         leading_context_hash: None,
         trailing_context_hash: None,
     }
-}
-
-/// Convert a walk's accumulated `Uncertainty` set to the `UncertaintyLite` shape
-/// `to_confidence` consumes (`UncertaintyLite::of` applies the shared
-/// callsiteId → operationId → routineId precedence).
-fn uncertainty_lites(uncertainties: &[Uncertainty]) -> Vec<UncertaintyLite> {
-    uncertainties.iter().map(UncertaintyLite::of).collect()
 }
 
 /// The D46 WalkPolicy — follows non-event-dispatch call edges, terminates at any
@@ -310,7 +302,14 @@ pub fn detect_d46(
                     routine.name, subtype_raw
                 ),
                 severity: "high".to_string(),
-                confidence: to_confidence(&uncertainty_lites(&result.uncertainties), "likely"),
+                // ENG-287: the walk's set, then the trigger's cone.
+                confidence: to_confidence(
+                    &with_walked(
+                        result.uncertainties.iter().map(UncertaintyLite::of).collect(),
+                        &coverage_lites(ctx, [routine.id.as_str()]),
+                    ),
+                    "likely",
+                ),
                 primary_location: anchor_from(&routine.source_anchor, &routine.id),
                 evidence_path: result.path.clone(),
                 additional_paths: None,

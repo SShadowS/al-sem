@@ -40,12 +40,10 @@
 //! `DetectorArtifacts::own_uncertainty_edges` (the Primary half, then the
 //! dependency half), so a dependency subscriber names its own sites and drops
 //! itself under the same rule as a primary one.
-//! Stated limit (#287): the unknown arm's confidence cap reads the core
-//! summaries and the Primary index, not the dependency index, so a dependency
-//! subscriber's dependency-half call-edge gaps (its own and its callees') do not
-//! cap its confidence. Core-summary uncertainties still do (e.g. a
-//! parse-incomplete row sharing its id); with none, as in #265's A6d fixture, the
-//! confidence is uncapped.
+//! The unknown arm's confidence cap reads the core summaries and the Primary
+//! index, then the subscriber's coverage record (ENG-287), which holds a
+//! dependency subscriber's dependency-half call-edge gaps (its own and its
+//! callees'), so those cap it too.
 //! Stated limit (#288 FC2): the unknown arm's confidence cap reads the L4
 //! summary's uncertainty set, which the db-effect solver still builds from
 //! every site, dead ones included (discovery D1); so a dropped dead gap can
@@ -192,14 +190,16 @@ pub fn detect_d35(
             // `summary_commits` is "unknown" here ("no" was skipped above).
             (None, _) => {
                 let reasons = coverage_reasons(summary, routine, &incomplete_ids, &dead, ctx);
-                // Capped by what kept the cone incomplete — the subscriber's own
-                // uncertainty set (CORE_SUMMARIES). It may be empty: a cone can be
-                // partial for a reason the summarize step does not record.
-                let lites: Vec<UncertaintyLite> = ctx
-                    .uncertainty_view()
-                    .values_of(&routine.id)
-                    .map(UncertaintyLite::of)
-                    .collect();
+                // Capped by what kept the cone incomplete: the subscriber's own
+                // uncertainty set (CORE_SUMMARIES), then its coverage record
+                // (ENG-287), so the labels also name the holes in `reasons` above.
+                let lites: Vec<UncertaintyLite> = crate::engine::l5::confidence::with_walked(
+                    ctx.uncertainty_view()
+                        .values_of(&routine.id)
+                        .map(UncertaintyLite::of)
+                        .collect(),
+                    &crate::engine::l5::confidence::coverage_lites(ctx, [routine.id.as_str()]),
+                );
                 (
                     "Commit may be reachable from event subscriber (incomplete call coverage)",
                     format!(
@@ -498,7 +498,14 @@ mod tests {
     fn no_summary_is_unknown_with_no_effect_summary() {
         let f = one_finding(HashMap::new());
         assert_unknown_with(&f, "no effect summary");
-        assert_eq!(f.confidence, to_confidence(&[], "possible"));
+        // ENG-287: no coverage record caps as `coverage-unknown` (no label).
+        assert_eq!(
+            f.confidence,
+            to_confidence(
+                &[UncertaintyLite::new("coverage-unknown", "sub")],
+                "possible"
+            )
+        );
     }
 
     #[test]
@@ -878,16 +885,26 @@ mod tests {
         );
     }
 
-    /// The unknown arm's confidence is the subscriber's own uncertainty set,
-    /// passed through `to_confidence` — `cappedBy` AND the per-uncertainty evidence.
+    /// ENG-287: the unknown arm's confidence is the subscriber's own solver
+    /// set, then its coverage record, passed through `to_confidence` —
+    /// `cappedBy` AND one evidence note per entry. Each part holds a kind the
+    /// other does not (hand-stated), so both labels show. Breaks: drop the
+    /// solver set (sol r1) -> no `opaque-callee`; drop the record -> no
+    /// `unresolved-call`.
     #[test]
-    fn unknown_confidence_reads_the_subscriber_uncertainties() {
+    fn unknown_confidence_reads_the_subscriber_set_and_coverage_record() {
         let routines = vec![routine("sub", "event-subscriber")];
-        let mut owned = minimal_ctx(&routines, HashMap::new(), HashMap::new());
+        let mut cov = coverage("partial");
+        cov.reasons = vec!["member-not-found".into()];
+        let summaries = HashMap::from([(
+            "sub".to_string(),
+            summary("sub", Vec::new(), Vec::new(), Some(cov)),
+        )]);
+        let mut owned = minimal_ctx(&routines, HashMap::new(), summaries);
         owned.art_mut().set_uncertainties_for_test(
             "sub",
             vec![Uncertainty {
-                kind: "unresolved-call".to_string(),
+                kind: "external-target".to_string(),
                 callsite_id: Some("cs1".to_string()),
                 operation_id: None,
                 routine_id: None,
@@ -899,11 +916,21 @@ mod tests {
         assert_eq!(out.len(), 1);
         let c = &out[0].confidence;
         assert_eq!(c.level, "possible");
-        assert_eq!(c.capped_by, Some(vec!["unresolved-call".to_string()]));
-        assert_eq!(c.evidence.len(), 1);
         assert_eq!(
-            c.evidence[0].note.as_deref(),
-            Some("unresolved-call at cs1")
+            c.capped_by,
+            Some(vec![
+                "opaque-callee".to_string(),
+                "unresolved-call".to_string()
+            ])
+        );
+        let notes: Vec<&str> = c
+            .evidence
+            .iter()
+            .filter_map(|e| e.note.as_deref())
+            .collect();
+        assert_eq!(
+            notes,
+            vec!["external-target at cs1", "member-not-found at sub"]
         );
     }
 }

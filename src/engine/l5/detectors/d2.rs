@@ -34,7 +34,7 @@ use crate::engine::l4::combined_graph::CombinedEdge;
 use crate::engine::l4::cone_derived::ConeDerivedStore;
 use crate::engine::l4::summary::{Uncertainty, dedupe_uncertainties};
 use crate::engine::l5::capability_query::{EffectPresence, touches_physical_table_derived};
-use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
+use crate::engine::l5::confidence::{UncertaintyLite, coverage_lites, to_confidence, with_walked};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{
     anchor_of, is_known_temp, is_terminator_next, op_targets_virtual_system_table,
@@ -73,13 +73,6 @@ fn table_note(
         op.op,
         describe_table(&describe, routine, table_by_id)
     )
-}
-
-/// Convert accumulated `Uncertainty` to `UncertaintyLite` for `to_confidence`
-/// (`UncertaintyLite::of` applies the shared callsiteId → operationId →
-/// routineId precedence).
-fn uncertainty_lites(uncertainties: &[Uncertainty]) -> Vec<UncertaintyLite> {
-    uncertainties.iter().map(UncertaintyLite::of).collect()
 }
 
 /// The D2 WalkPolicy — identical in shape to D1's (terminals = db-touching record
@@ -428,7 +421,10 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             let mut affected_objects: BTreeSet<String> = BTreeSet::new();
             affected_objects.insert(routine.object_id.clone());
             let mut affected_tables: BTreeSet<String> = BTreeSet::new();
+            // The counted subscribers' solver sets and walks, then (ENG-287)
+            // their cones, cap the confidence.
             let mut uncertainties: Vec<Uncertainty> = Vec::new();
+            let mut counted: Vec<&str> = Vec::new();
             let mut any_db_subscriber = false;
             let mut all_resolved = true;
 
@@ -490,10 +486,11 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 };
 
                 any_db_subscriber = true;
+                counted.push(sub_routine.id.as_str());
                 affected_objects.insert(sub_routine.object_id.clone());
-                for u in sub_summary_uncertainties(ctx, &sub_routine.id) {
-                    uncertainties.push(u.clone());
-                }
+                // The subscriber's own per-node set (core summary ∪ its to-less
+                // call-site edges), as before ENG-287.
+                uncertainties.extend(ctx.uncertainty_view().values_of(&sub_routine.id).cloned());
                 for t in ctx.cone_derived.writes_tables_of(&sub_summary.routine_id) {
                     affected_tables.insert(t);
                 }
@@ -538,9 +535,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 });
 
                 subscriber_steps.extend(complete.path.iter().cloned());
-                for u in &complete.uncertainties {
-                    uncertainties.push(u.clone());
-                }
+                uncertainties.extend(complete.uncertainties.iter().cloned());
                 if let Some(term) = complete.path.last()
                     && let Some(op_id) = &term.operation_id
                     && let Some(term_routine) = ctx.routine_for_site(&term.routine_id, op_id)
@@ -560,7 +555,13 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
 
             let base_level = if all_resolved { "likely" } else { "possible" };
             let confidence: FindingConfidence = to_confidence(
-                &uncertainty_lites(&dedupe_uncertainties(uncertainties)),
+                &with_walked(
+                    dedupe_uncertainties(uncertainties)
+                        .iter()
+                        .map(UncertaintyLite::of)
+                        .collect(),
+                    &coverage_lites(ctx, counted),
+                ),
                 base_level,
             );
 
@@ -642,28 +643,4 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
         diagnostics: vec![],
         d1_cohort_index: None,
     })
-}
-
-/// al-sem reads `subRoutine.summary.uncertainties` (the CORE RoutineSummary
-/// uncertainties), which the Rust `FullRoutineSummary` drops; the DetectorContext
-/// instead exposes `uncertainties_by_node = core.uncertainties ∪ uncertaintyEdgesByFrom`.
-/// This is PROVABLY EQUAL to al-sem's core set, not an over-approximation: the core
-/// `RoutineSummary.uncertainties` is itself built by folding in the routine's own
-/// to-less callsite edges (`uncertaintyEdgesByFrom[R]`) — al-sem `summary-runner.ts`
-/// composeRoutineCtx, mirrored in our `summary_runner.rs` (`graph.uncertainty_edges`
-/// where `ue.from == R`). So `core[R] ⊇ uncertaintyEdgesByFrom[R]` ⟹ `core[R] ∪
-/// edges[R] = core[R]`. Reading the per-node union therefore yields exactly al-sem's
-/// `subSummary.uncertainties`. (The supplementary walk then adds its own accumulated
-/// uncertainties, which al-sem's `walkEvidence` derives from the SAME union; deduped
-/// before to_confidence.)
-///
-/// Returns an ITERATOR of borrows, resolved from the node's interned set on
-/// demand. It used to `.cloned()` the whole `Vec` for its one caller to
-/// immediately re-clone element-by-element — a deep copy of a set that is read
-/// only, discarded immediately, and shared with every other node in the same SCC.
-fn sub_summary_uncertainties<'a>(
-    ctx: &'a DetectorContext,
-    routine_id: &str,
-) -> impl Iterator<Item = &'a Uncertainty> + 'a {
-    ctx.uncertainty_view().values_of(routine_id)
 }
