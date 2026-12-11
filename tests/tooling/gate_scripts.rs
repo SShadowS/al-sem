@@ -2779,7 +2779,7 @@ fn speed_refuses_without_its_build_lock() {
         )
     };
     let hold = || {
-        let child = std::process::Command::new("flock")
+        let child = crate::clean_env::command("flock")
             .arg("-o")
             .arg(&lock)
             .args(["-c", "sleep 60"])
@@ -2787,7 +2787,7 @@ fn speed_refuses_without_its_build_lock() {
             .expect("spawn flock");
         let held = (0..400).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(25));
-            !std::process::Command::new("flock")
+            !crate::clean_env::command("flock")
                 .arg("-n")
                 .arg(&lock)
                 .arg("true")

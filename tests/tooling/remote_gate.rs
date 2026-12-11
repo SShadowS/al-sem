@@ -1810,15 +1810,17 @@ fn a_hidden_entry_cleared_before_the_test_step_records_nothing() {
 
 /// ⟨TLS-298⟩ Another process holding cdo-speed's build lock (`flock -o`, so only
 /// `flock` itself holds it; killing it releases it) running `script`; returned once
-/// the lock is seen held.
-fn hold_build_lock(lock: &Path, script: &str) -> std::process::Child {
+/// the lock is seen held. Its `Reap` kills and waits on it when dropped, also on a panic.
+fn hold_build_lock(lock: &Path, script: &str) -> crate::cdo_slot::Reap {
     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
-    let child = std::process::Command::new("flock")
-        .arg("-o")
-        .arg(lock)
-        .args(["-c", script])
-        .spawn()
-        .expect("spawn flock");
+    let child = crate::cdo_slot::Reap(
+        std::process::Command::new("flock")
+            .arg("-o")
+            .arg(lock)
+            .args(["-c", script])
+            .spawn()
+            .expect("spawn flock"),
+    );
     for _ in 0..400 {
         let free = std::process::Command::new("flock")
             .arg("-n")
@@ -1835,9 +1837,8 @@ fn hold_build_lock(lock: &Path, script: &str) -> std::process::Child {
     panic!("the holder never took {}", lock.display());
 }
 
-fn end(mut child: std::process::Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+fn end(holder: crate::cdo_slot::Reap) {
+    drop(holder);
 }
 
 /// ⟨TLS-298⟩ `ci-steps build` runs cargo only while it holds cdo-speed's build lock
