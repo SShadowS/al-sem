@@ -977,7 +977,7 @@ fn callee_loads_shared_arg(
         return false;
     };
     cs.argument_bindings.iter().enumerate().any(|(i, b)| {
-        binding_source(cs, i).as_deref() == Some(var_lc)
+        binding_source(routine, cs, i).as_deref() == Some(var_lc)
             && shares_argument(ctx, routine, var_lc, callee, b)
             // Any parameter, a RecordRef included (ENG-179 (r1), ENG-243), as the summary maps it.
             && callee.variables.own().iter().any(|p| {
@@ -1032,26 +1032,30 @@ fn set_table_target(cs: &PCallSite) -> Option<String> {
 /// The caller variable (lowercased) that argument `i` of `cs` binds: the binding's own record
 /// variable, else (a RecordRef or other non-record local, which the body walk classes "unknown")
 /// the argument's text when it spells one variable (ENG-179 (r1)).
-fn binding_source(cs: &PCallSite, i: usize) -> Option<String> {
+fn binding_source(routine: &ModelRoutine, cs: &PCallSite, i: usize) -> Option<String> {
     if let Some(s) = cs.argument_bindings.get(i)?.source_variable_name.as_deref() {
         return Some(s.to_string());
     }
     let raw = cs.argument_texts.get(i)?;
-    // ENG-243 (sol r1 (1)): `this.X` names the global `X`; stripped to `X` it would name a local that shadows
-    // it. No source, so no credit (the answer that keeps a finding).
-    if raw
-        .trim_start()
+    let qualified = raw
+        .trim_start_matches(|c: char| c == '(' || c.is_whitespace())
         .get(..5)
-        .is_some_and(|p| p.eq_fold_identifier("this."))
-    {
-        return None;
-    }
+        .is_some_and(|p| p.eq_fold_identifier("this."));
     let t = crate::record_ops::receiver_key_text(raw);
     let t = t.trim_matches('"');
-    (!t.is_empty()
+    let t = (!t.is_empty()
         && t.chars()
             .all(|c| c.is_alphanumeric() || c == '_' || c == ' '))
-    .then(|| t.fold_identifier())
+    .then(|| t.fold_identifier())?;
+    // ENG-243 (sol r1 (1), Fable narrow): `this.X` names the global `X`. Stripped to `X` it names a local or
+    // parameter `X` of the routine when one shadows the global: then no source, so no credit (the answer that
+    // keeps a finding). With no shadow, `this.X` and `X` are one variable, as on master.
+    let shadowed = || {
+        routine.variables.own().iter().any(|v| {
+            (v.is_parameter || v.scope.as_deref() == Some("local")) && v.name.fold_identifier() == t
+        })
+    };
+    (!(qualified && shadowed())).then_some(t)
 }
 
 /// Whether the resolved `callee`'s parameter for this argument works on the caller's own record:
@@ -1246,7 +1250,7 @@ fn load_summary(
                 }
                 let Some(c) = callee else { continue };
                 for (i, b) in cs.argument_bindings.iter().enumerate() {
-                    let Some(source) = binding_source(cs, i) else {
+                    let Some(source) = binding_source(r, cs, i) else {
                         continue;
                     };
                     if !shares_argument(ctx, r, &source, c, b) || !held(&source) {

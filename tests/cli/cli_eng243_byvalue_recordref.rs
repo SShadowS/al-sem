@@ -27,6 +27,22 @@ codeunit 50244 "R Mgt"
         X.Modify();
     end;
 
+    // Reported (Fable narrow 2): the same in parentheses.
+    procedure ThisQualifiedParen()
+    var X: Record "R Entry";
+    begin
+        Load((this.X));
+        X.Modify();
+    end;
+
+    // Silent (Fable narrow): with no local `X`, `this.X` is `X`, and the `var` callee loads it, as on master.
+    procedure ThisUnshadowed()
+    begin
+        this.X.Open(50243);
+        LoadVar(this.X);
+        this.X.Modify();
+    end;
+
     // Reported (sol r1 (2)): the callee's fetch never runs.
     procedure UnreachableFetch()
     var RR: RecordRef;
@@ -323,7 +339,9 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// `rebinds_record_ref`'s `var` hand-off arm off drops `NestedVarRebind` (3); `shares_argument`'s caller-side
 /// rebind check off drops `CallerReopens` (4); the summary's own sharing gate off drops `OuterReassigns`; the
 /// `Close` arm matching any receiver reports `LoadClosesOther`; the `p.is_var` fast path off reports
-/// `VarRebinds` and `VarRecordRefLoaded` (the caller hands `RR` on by `var`, now a rebind).
+/// `VarRebinds` and `VarRecordRefLoaded` (the caller hands `RR` on by `var`, now a rebind). Fable narrow: the
+/// `this.` refusal made unconditional (no shadow check) reports `ThisUnshadowed`; its test made blind to a
+/// leading `(` again drops `ThisQualifiedParen`.
 #[test]
 fn a_by_value_record_ref_shares_the_callers_record() {
     let t = tempfile::tempdir().unwrap();
@@ -350,6 +368,7 @@ fn a_by_value_record_ref_shares_the_callers_record() {
             "NestedVarRebind",
             "OuterReassigns",
             "ThisQualifiedArg",
+            "ThisQualifiedParen",
             "UnreachableFetch"
         ])
     );
