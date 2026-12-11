@@ -88,6 +88,7 @@ codeunit 50347 "E347 Narrow"
     procedure ResetAfterCopyFilters()
     var Src: Record "E347 Line"; DstB: Record "E347 Line";
     begin
+        Src.SetRange("No.", 'A');
         DstB.CopyFilters(Src);
         DstB.Reset();
         DstB.DeleteAll();
@@ -140,6 +141,7 @@ codeunit 50347 "E347 Narrow"
     procedure ResetAfterCopy()
     var Src: Record "E347 Line"; DstI: Record "E347 Line";
     begin
+        Src.SetRange("No.", 'A');
         DstI.Copy(Src);
         DstI.Reset();
         DstI.DeleteAll();
@@ -364,6 +366,85 @@ codeunit 50347 "E347 Narrow"
     begin
         ParamS.DeleteAll();
     end;
+
+    procedure ParamCopyFiltersReset(var ParamT: Record "E347 Line"; Src: Record "E347 Line")
+    begin
+        ParamT.CopyFilters(Src);
+        ParamT.Reset();
+        ParamT.DeleteAll();
+    end;
+
+    procedure ThisShadow()
+    var G: Record "E347 Line";
+    begin
+        this.G.SetRecFilter();
+        G.DeleteAll();
+    end;
+
+    procedure CopyFromHelperScoped()
+    var SrcK: Record "E347 Line"; CpE: Record "E347 Line";
+    begin
+        Scope(SrcK);
+        CpE.SetRange("No.", 'B');
+        CpE.Copy(SrcK);
+        CpE.DeleteAll();
+    end;
+
+    local procedure Scope(var V: Record "E347 Line")
+    begin
+        V.SetRange("No.", 'A');
+    end;
+
+    procedure CopyQuotedSource()
+    var "My Source": Record "E347 Line"; CpF: Record "E347 Line";
+    begin
+        "My Source".SetRange("No.", 'A');
+        CpF.SetRange("No.", 'B');
+        CpF.Copy("My Source");
+        CpF.DeleteAll();
+    end;
+
+    procedure MarksViaHelper()
+    var MkE: Record "E347 Line";
+    begin
+        EnableMarks(MkE);
+        MkE.MarkedOnly(false);
+        MkE.DeleteAll();
+    end;
+
+    local procedure EnableMarks(var V: Record "E347 Line")
+    begin
+        V.MarkedOnly(true);
+    end;
+
+    procedure CopyFromTableMethodScoped()
+    var SrcL: Record "E347 Line"; CpG: Record "E347 Line";
+    begin
+        SrcL.OnlyMine();
+        CpG.SetRange("No.", 'B');
+        CpG.Copy(SrcL);
+        CpG.DeleteAll();
+    end;
+
+    procedure CopyFromThisGlobal()
+    var G: Record "E347 Line"; CpH: Record "E347 Line";
+    begin
+        CpH.SetRange("No.", 'B');
+        CpH.Copy(this.G);
+        CpH.DeleteAll();
+    end;
+
+    procedure CopyFromAssigned(ParamU: Record "E347 Line")
+    var SrcM: Record "E347 Line"; CpI: Record "E347 Line";
+    begin
+        SrcM := ParamU;
+        CpI.SetRange("No.", 'B');
+        CpI.Copy(SrcM);
+        CpI.DeleteAll();
+    end;
+
+    var
+        G: Record "E347 Line";
 }
 "#;
 
@@ -500,6 +581,8 @@ fn narrowing_calls_suppress_d33_and_reset_clears_them() {
             "{routine}: a narrowing call before the DeleteAll; d33 must not fire. {f:#?}"
         );
     }
+    // The copy rows copy from a FILTERED local, so without the Reset they
+    // would not fire: the Reset is what these rows test.
     for (routine, var) in [
         ("ResetAfterCopyFilters", "DstB"),
         ("ResetAfterSetView", "DstE"),
@@ -668,4 +751,107 @@ fn d52_reads_the_same_rule() {
     let f = findings(&model());
     assert!(fires(&f, D52, "ParamUnfiltered", "ParamS"), "{f:#?}");
     assert!(!fires(&f, D52, "ParamCopyFilters", "ParamR"), "{f:#?}");
+    // The source is a parameter (may filter), so only the Reset makes it fire.
+    assert!(fires(&f, D52, "ParamCopyFiltersReset", "ParamT"), "{f:#?}");
+}
+
+/// Review r2 (a): `this.G`'s filter is the global's, not a shadowing local `G`'s.
+#[test]
+fn this_receiver_is_not_a_shadowing_local() {
+    let m = model();
+    assert_call_site_only(&m, "ThisShadow", "this.G", "SetRecFilter");
+    let r = routine(&m, "ThisShadow");
+    assert!(
+        r.record_variables
+            .iter()
+            .any(|rv| rv.name == "G" && rv.scope.is_none() && !rv.is_parameter),
+        "precondition: a local G shadows the global G"
+    );
+    let f = findings(&m);
+    assert!(fires(&f, D33, "ThisShadow", "G"), "{f:#?}");
+}
+
+/// Review r2 (b): a local copy source passed to a helper before the copy may
+/// carry the helper's filter.
+#[test]
+fn copy_source_passed_to_a_helper_may_filter() {
+    let m = model();
+    assert_copy_op(&m, "CopyFromHelperScoped", "CpE", "SrcK");
+    let r = routine(&m, "CopyFromHelperScoped");
+    assert!(
+        r.call_sites.iter().any(|cs| matches!(&cs.callee,
+            PCallee::Bare { name } if name == "Scope")
+            && cs.argument_texts.iter().any(|a| a == "SrcK")),
+        "precondition: SrcK is an argument of Scope"
+    );
+    let f = findings(&m);
+    assert!(!fires(&f, D33, "CopyFromHelperScoped", "CpE"), "{f:#?}");
+}
+
+/// Review r2 (c): a quoted local source is the same record as its ops.
+#[test]
+fn quoted_copy_source_is_found() {
+    let m = model();
+    assert_copy_op(&m, "CopyQuotedSource", "CpF", "\"My Source\"");
+    let r = routine(&m, "CopyQuotedSource");
+    assert!(
+        r.record_operations
+            .iter()
+            .any(|op| op.op == "SetRange" && op.record_variable_name == "\"My Source\""),
+        "precondition: the source's SetRange is keyed with its quotes"
+    );
+    let f = findings(&m);
+    assert!(!fires(&f, D33, "CopyQuotedSource", "CpF"), "{f:#?}");
+}
+
+/// Fix f: a local copy source is unfiltered only when nothing before the copy
+/// may have filtered it: no call on it (f1), not `this.G` (f2, the global), no
+/// whole assignment to it (f3).
+#[test]
+fn copy_source_maybe_filtered_by_method_this_or_assignment() {
+    let m = model();
+    assert_copy_op(&m, "CopyFromTableMethodScoped", "CpG", "SrcL");
+    let r = routine(&m, "CopyFromTableMethodScoped");
+    assert!(
+        r.call_sites.iter().any(|cs| matches!(&cs.callee,
+            PCallee::Member { receiver, method } if receiver == "SrcL" && method == "OnlyMine")),
+        "precondition: SrcL.OnlyMine() is a member call site"
+    );
+    assert_copy_op(&m, "CopyFromThisGlobal", "CpH", "this.G");
+    let r = routine(&m, "CopyFromThisGlobal");
+    assert!(
+        r.record_variables
+            .iter()
+            .any(|rv| rv.name == "G" && rv.scope.is_none() && !rv.is_parameter),
+        "precondition: a local G shadows the global G"
+    );
+    assert_copy_op(&m, "CopyFromAssigned", "CpI", "SrcM");
+    let r = routine(&m, "CopyFromAssigned");
+    assert!(
+        r.var_assignments
+            .iter()
+            .any(|a| a.lhs_text == "SrcM" && !a.lhs_is_member),
+        "precondition: SrcM := ParamU is a whole-variable assignment row"
+    );
+    let f = findings(&m);
+    for (routine, var) in [
+        ("CopyFromTableMethodScoped", "CpG"),
+        ("CopyFromThisGlobal", "CpH"),
+        ("CopyFromAssigned", "CpI"),
+    ] {
+        assert!(
+            !fires(&f, D33, routine, var),
+            "{routine}: the source may carry a filter; d33 must not fire. {f:#?}"
+        );
+    }
+}
+
+/// Review r2 (d): a helper's `MarkedOnly` does not count across the call (as
+/// on master); the caller's `MarkedOnly(false)` leaves the record unfiltered.
+#[test]
+fn marks_do_not_cross_a_helper() {
+    let m = model();
+    assert_call_site_only(&m, "EnableMarks", "V", "MarkedOnly");
+    let f = findings(&m);
+    assert!(fires(&f, D33, "MarksViaHelper", "MkE"), "{f:#?}");
 }

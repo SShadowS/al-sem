@@ -62,6 +62,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review r1 (sol + Fable) fixed five new misses against master: `MarkedOnly(true)` then
   `MarkedOnly(false)`, `SetView('')`, a copy from a local with no filter, a user procedure named
   like a builtin, and a bare call under `with` in a table method.
+- Review r2 (sol) fixed four more: a call on `this.G` no longer narrows a local `G` that shadows
+  the global (call-site receivers drop outer parentheses only); a local copy source passed to any
+  call before the copy may carry a filter (a helper may set one); a quoted local source
+  (`"My Source"`) is matched against its own operations; a helper's `MarkedOnly` no longer counts
+  across the call (the one-hop summaries read field filters only, as on master).
+- Fable's confirm: a copy source narrowed by its own table method, `this.G`, or assigned before
+  the copy now counts as maybe filtered.
+- `SetView(V)` with a local `Text` never assigned still suppresses (master fires): ENG-578 item 6.
+- A copy from a local source passed by value to a call before the copy suppresses (master fires):
+  ENG-578 item 7.
 - CopyFilter is left to ENG-577: the lowering does not say which record a field-access argument
   belongs to (`Src.CopyFilter(Src.F, Dst.F)` narrows `Dst`, not the receiver).
 - Tests: `tests/gap/gap_eng347_narrowing_calls.rs` (each method, each plus a later `Reset`,
