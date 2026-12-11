@@ -13,7 +13,7 @@
 #
 # Run from the repository root, in Windows PowerShell 5.1 or pwsh 7, with the Windows build
 # settings (CLAUDE.md, "Windows build"): TREE_SITTER_AL_PATH at the commit CLAUDE.md names,
-# CMAKE_GENERATOR = "Visual Studio 17 2022", and a short CARGO_TARGET_DIR (e.g. C:/atw).
+# and a short CARGO_TARGET_DIR (e.g. C:/atw) if a build step fails on a long path.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 [-LspDir <dir>]... [-NoBuild]
 #

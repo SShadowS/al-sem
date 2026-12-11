@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (prompt audit: stale instructions)
+
+- CLAUDE.md's Windows build section no longer asks for `CMAKE_GENERATOR`: no cmake has been
+  needed since TLS-121 (zlib-rs), as its Prerequisites section already said; the same comment in
+  `scripts/install-windows.ps1` too. The worktree skills note names the kraken path beside the
+  Windows one, and the 2026-10-04 test tier timings moved to
+  `docs/superpowers/notes/2026-10-04-test-tier-timings.md`.
+- `/triage-wave` names the kraken CDO baseline path beside the Windows one, and runs
+  `target/release/alsem`, not the Windows-only `alsem.exe`.
+
 ### Changed (TLS-302: cdo-speed keeps the head binary after the clean rebuild a missing compilers stamp forces)
 
 - `scripts/seed-target` copies the main checkout's `target/` without
