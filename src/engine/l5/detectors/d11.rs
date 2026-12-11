@@ -71,7 +71,10 @@ pub fn detect_d11(
                 // is not this variable's to judge.
                 // sol r1 (6): nor is a function's returned record (`GetLoaded().Validate(..)`, a
                 // `{site}/callresult` operation): no variable holds it whose loads could be seen.
+                // sol r2: nor is a `Validate` in a routine split by `#if` (one id over its arm rows): its
+                // operation ids, and so its routes, may be shared with the other arm's `Validate`.
                 if !op.receiver_is_record_ref
+                    && !ctx.arm_rows.is_collided(&routine.id)
                     && !op
                         .id
                         .ends_with(crate::program::model::workspace::CALL_RESULT_OP_SUFFIX)

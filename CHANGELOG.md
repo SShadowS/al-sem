@@ -1069,6 +1069,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     included), `Copy`/`TransferFields`, a whole-record assignment, a `Clear` (sol r1, Fable r3).
 - A `Validate` on a function's returned record (`GetLoaded().Validate(..)`) is not judged: no variable holds it
   whose loads could be seen (sol r1).
+- A `Validate` in a routine split by `#if` is not judged: the arms share the routine's id and so its operation
+  ids, and one arm could take the other arm's writing route (sol r2; per-arm judgment carded ENG-574).
 - A temporary record is judged as d11 judges a `Modify` on one today (card ENG-572: d11 on temporary records).
 - A `FieldRef.Validate` is not judged: its operation is named after the FieldRef, not after a record.
 - The title is "Validate writes a record never loaded", and the fix text names validating.

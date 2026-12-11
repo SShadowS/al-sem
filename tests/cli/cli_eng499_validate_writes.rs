@@ -474,6 +474,22 @@ codeunit 50992 "V Mgt"
     end;
 #endif
 
+    // Silent (sol r2): a caller split by `#if`; one arm validates a quiet field, the other a writing one. The
+    // arms share the routine's id and so its operation ids: no route is read for either arm's `Validate`.
+#if SAFE
+    procedure CallerArms()
+    var A: Record "V Entry";
+    begin
+        A.Validate(K, 1);
+    end;
+#else
+    procedure CallerArms()
+    var A: Record "V Entry";
+    begin
+        A.Validate(Direct, 1);
+    end;
+#endif
+
     // Silent (sol r1 (3)): the before-validate subscriber loads Rec; the trigger writes the loaded row.
     procedure BeforeLoadsField()
     var A: Record "V Entry";
@@ -668,7 +684,8 @@ fn reported_with(dir: &Path, extra: &[&str]) -> BTreeSet<String> {
 /// `AliasHandField`; `firm_clear_of` `ClearsFirstField`; d11's call-result skip `CallResultField`; the reset check
 /// on a bare table-procedure call `ReloadThenProcField`; on a by-var hand-on `ReloadThenHelperField`. Fable r3
 /// (2026-12-10), each off alone reports its row, restored green: another stage's reset (`first_reset`) not
-/// counted `LaterStageReloadsField`; the receiver-and-`var` alias check `ReceiverAliasField`.
+/// counted `LaterStageReloadsField`; the receiver-and-`var` alias check `ReceiverAliasField`. sol r2
+/// (2026-12-11): d11's collided-routine skip for a `Validate` off reports `CallerArms`; restored, green.
 #[test]
 fn a_validate_whose_validation_writes_an_unloaded_record_is_reported() {
     let t = tempfile::tempdir().unwrap();
