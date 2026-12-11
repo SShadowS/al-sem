@@ -1688,6 +1688,10 @@ fn assemble_cohort_findings(
     // The same idea for the object/table ids: 563,126 entries over 2,042
     // distinct values on 8020 (276x duplication). See `affected_objects` below.
     let mut object_ids: HashMap<&str, Arc<str>> = HashMap::new();
+    // ENG-287: each loop routine's coverage lites, built once and shared (Arc
+    // clones) by every finding whose winner loop sits in that routine.
+    let mut lites_by_loop: HashMap<&str, Vec<crate::engine::l5::confidence::UncertaintyLite>> =
+        HashMap::new();
     // Catalog group -> its loop routine's OWNING OBJECT id, resolved ONCE per
     // distinct loop instead of once per (cohort, set bit). The `affected_objects`
     // loop below runs over every reaching loop of every cohort of every terminal
@@ -1946,8 +1950,16 @@ fn assemble_cohort_findings(
             None => Vec::new(),
         };
 
+        // The winner cohort's path set, then (ENG-287) the loop routine's cone
+        // (every callee, on the path or not).
+        let lites = lites_by_loop.entry(loop_routine_id).or_insert_with(|| {
+            crate::engine::l5::confidence::coverage_lites(ctx, [loop_routine_id])
+        });
         let confidence: FindingConfidence = to_confidence(
-            &uncertainty_lites_of_ids(&winner_rep.uncertainties, &ctx.uncertainties),
+            &crate::engine::l5::confidence::with_walked(
+                uncertainty_lites_of_ids(&winner_rep.uncertainties, &ctx.uncertainties),
+                lites,
+            ),
             "likely",
         );
 
@@ -3909,36 +3921,38 @@ mod assembly_tests {
         }
     }
 
-    /// **Pins the interned-uncertainty USE, end to end.** The cohort's uncertainty
-    /// union is stored in `CohortRep` as `UncertaintyId`s into the context's
-    /// `UncertaintyIndex`; `assemble_cohort_findings` resolves them back at
-    /// `to_confidence`. This asserts the resolved `Finding.confidence` EXACTLY —
-    /// level, `cappedBy`, and every evidence note in order — so a wrong id, a
-    /// wrong table, a lost dedupe or a lost sort all fail here.
+    /// R's summary with the given coverage record (R is the fixtures' loop
+    /// routine).
+    fn with_loop_coverage(
+        summaries: &mut HashMap<String, FullRoutineSummary>,
+        status: &str,
+        reasons: &[&str],
+    ) {
+        let mut cov = coverage(status);
+        cov.reasons = reasons.iter().map(|r| (*r).into()).collect();
+        summaries.insert("R".to_string(), summary("R", vec![], vec![], Some(cov)));
+    }
+
+    /// **d1's confidence reads the winner cohort's path set, then (ENG-287) the
+    /// loop routine's coverage record.** The winner path is `A → X → Y → T`, and
+    /// solver sets are stated on X and Y; R's record holds three other reasons.
+    /// The finding's evidence is the path set first, resolved from its
+    /// interned ids, de-duped and in key order (the `unresolved-call at A/csX`
+    /// on both X and Y once; `dynamic-dispatch|Y` < `external-target|X/csY` <
+    /// `unresolved-call|A/csX`, not discovery order), then one note per reason
+    /// at R in the record's order. Breaks: drop the path set (sol r1) -> the
+    /// first three notes go; drop the record -> the last three go.
     ///
-    /// The fixture is built so each of those is separately load-bearing:
-    /// - **Order** is not discovery order. The path is `A → X → Y → T`, so X's
-    ///   `external-target` is *discovered* before Y's `dynamic-dispatch`, but the
-    ///   emitted order must be key-sorted (`dynamic-dispatch|Y` <
-    ///   `external-target|X/csY` < `unresolved-call|A/csX`).
-    /// - **Dedup** is exercised: the same `unresolved-call at A/csX` sits on BOTH
-    ///   X and Y and must appear exactly once.
-    /// - **Resolution** is exercised: three DISTINCT table entries, so an
-    ///   off-by-one or a table mix-up changes a note.
-    ///
-    /// A golden now ALSO covers this — `tests/r4-goldens/ws-d1-uncertain-path.r4.golden.json`
-    /// (added at `fe8a018`, "test(d1): cover confidence.evidence with a golden") carries
-    /// one `d1-db-op-in-loop` finding with six non-empty `confidence.evidence` entries;
-    /// see `tests/r4/r4_differential.rs:693-704`, which documents it as the only golden
-    /// anywhere in this repository that covers `Finding.confidence.evidence` (every other
-    /// d1 golden's winner path is certain, so `to_confidence` takes its `is_empty()` fast
-    /// path there). This unit test stays as a second, independent guard: it asserts
-    /// against a hand-built fixture (`uncertain_winner_fixture`) rather than the golden's
-    /// fixed shape, so a change that happens to preserve the golden's exact bytes cannot
-    /// silently break ORDER, DEDUP or RESOLUTION in general.
+    /// `tests/r4-goldens/ws-d1-uncertain-path.r4.golden.json` covers the same
+    /// read on real source.
     #[test]
-    fn cohort_confidence_resolves_interned_uncertainties_in_key_order() {
-        let (routines, edges, summaries) = uncertain_winner_fixture();
+    fn cohort_confidence_reads_the_path_set_then_the_loop_routines_record() {
+        let (routines, edges, mut summaries) = uncertain_winner_fixture();
+        with_loop_coverage(
+            &mut summaries,
+            "partial",
+            &["binding-undecided", "dynamic-dispatch", "opaque-dependency"],
+        );
         let uncertainties: Vec<(String, Vec<Uncertainty>)> = [
             (
                 "X".to_string(),
@@ -3965,13 +3979,13 @@ mod assembly_tests {
         assert_eq!(findings.len(), 1, "one terminal -> one finding");
         let c = &findings[0].confidence;
 
-        assert_eq!(c.level, "possible", "any uncertainty caps the level");
+        assert_eq!(c.level, "possible", "a partial record caps the level");
         assert_eq!(
             c.capped_by,
             Some(vec![
                 "dynamic-dispatch".to_string(),
-                "opaque-callee".to_string(), // alias of external-target
-                "unresolved-call".to_string(),
+                "opaque-callee".to_string(),   // opaque-dependency
+                "unresolved-call".to_string(), // binding-undecided
             ]),
         );
         let notes: Vec<&str> = c
@@ -3985,9 +3999,11 @@ mod assembly_tests {
                 "dynamic-dispatch at Y",
                 "external-target at X/csY",
                 "unresolved-call at A/csX",
+                "binding-undecided at R",
+                "dynamic-dispatch at R",
+                "opaque-dependency at R",
             ],
-            "the winner cohort's interned ids must resolve to these three \
-             uncertainties, de-duped, in uncertainty_key order"
+            "the path set in key order, then R's record"
         );
     }
 
@@ -4139,22 +4155,23 @@ mod assembly_tests {
 
     /// **Pins the SHARED-note representation at the use site.** Every
     /// `Finding.confidence.evidence` record is a `ConfidenceEvidence` whose
-    /// `note` is an `Arc<str>` cloned from the context's `UncertaintyIndex` — one
-    /// allocation per DISTINCT uncertainty rather than one per record. That is the entire
-    /// memory claim of this change (7,418,849 records, 3,073 distinct notes on
-    /// Base App 8020), and equality alone cannot see it: a version that rebuilt
-    /// the string per record would still produce equal notes and identical
-    /// output, just a gigabyte heavier.
+    /// `note` is an `Arc<str>` cloned from the context's `UncertaintyIndex` (the
+    /// path set) or from the lites `assemble_cohort_findings` builds once per
+    /// loop routine (ENG-287's coverage record) — one allocation per DISTINCT
+    /// note rather than one per record. Equality alone cannot see it: a version
+    /// that rebuilt the string per finding would still produce equal notes and
+    /// identical output, just heavier (7,418,849 records over 3,073 distinct
+    /// notes on Base App 8020).
     ///
     /// So this asserts pointer identity, through the real
     /// `search_loops_cohorts` + `assemble_cohort_findings`, across TWO separate
-    /// findings — the strongest available statement that the sharing survives
-    /// finding assembly rather than being an artifact of one `to_confidence`
-    /// call. The `assert_eq!` on the note text first keeps a failure legible:
-    /// if the text diverges, that fires before the pointer check.
+    /// findings whose winner paths both cross Y and that share the loop routine
+    /// R, for both notes. The `assert_eq!` on the note text first keeps a
+    /// failure legible.
     #[test]
     fn cohort_evidence_notes_are_shared_across_findings() {
-        let (routines, edges, summaries) = shared_uncertainty_two_terminals_fixture();
+        let (routines, edges, mut summaries) = shared_uncertainty_two_terminals_fixture();
+        with_loop_coverage(&mut summaries, "partial", &["dynamic-dispatch"]);
         let uncertainties: Vec<(String, Vec<Uncertainty>)> = vec![(
             "Y".to_string(),
             vec![unc("dynamic-dispatch", None, Some("Y"))],
@@ -4165,27 +4182,31 @@ mod assembly_tests {
         let findings = cohort_findings(&ctx, &routines);
 
         assert_eq!(findings.len(), 2, "two terminals -> two findings");
-        let notes: Vec<&std::sync::Arc<str>> = findings
+        let notes: Vec<Vec<&std::sync::Arc<str>>> = findings
             .iter()
             .map(|f| {
-                assert_eq!(
-                    f.confidence.evidence.len(),
-                    1,
-                    "each winner path crosses Y exactly once"
-                );
-                f.confidence.evidence[0]
-                    .note
-                    .as_ref()
-                    .expect("the uncertainty produces a note")
+                f.confidence
+                    .evidence
+                    .iter()
+                    .map(|e| e.note.as_ref().expect("each entry produces a note"))
+                    .collect()
             })
             .collect();
-        assert_eq!(&**notes[0], "dynamic-dispatch at Y");
-        assert_eq!(&**notes[1], "dynamic-dispatch at Y");
-        assert!(
-            std::sync::Arc::ptr_eq(notes[0], notes[1]),
-            "both findings' evidence notes must be clones of ONE table allocation, \
-             not two independently formatted Strings"
-        );
+        for n in &notes {
+            let text: Vec<&str> = n.iter().map(|a| &***a).collect();
+            assert_eq!(
+                text,
+                vec!["dynamic-dispatch at Y", "dynamic-dispatch at R"],
+                "each winner path crosses Y once; R's record holds one reason"
+            );
+        }
+        for (i, (a, b)) in notes[0].iter().zip(&notes[1]).enumerate() {
+            assert!(
+                std::sync::Arc::ptr_eq(a, b),
+                "note {i}: both findings' evidence notes must be clones of ONE \
+                 allocation, not two independently formatted Strings"
+            );
+        }
     }
 
     /// A cohort-bearing finding no longer STORES `evidence_path`/
@@ -4270,13 +4291,41 @@ mod assembly_tests {
         );
     }
 
-    /// The same pipeline with NO uncertainties anywhere must leave the finding at
-    /// the base level with empty evidence — the negative half of the assertion
-    /// above, so a change that always emits (or never emits) evidence cannot pass
-    /// both.
+    /// ENG-287: the solver's `fixpoint-capped` is no coverage reason, so a
+    /// complete record alone would raise the level. It is unioned into the
+    /// read: R's record is complete, R's solver set holds the cap, and the
+    /// finding reads `possible` (unlabelled, as before).
+    #[test]
+    fn cohort_confidence_keeps_the_solvers_fixpoint_cap() {
+        let (routines, edges, mut summaries) = uncertain_winner_fixture();
+        with_loop_coverage(&mut summaries, "complete", &[]);
+        let uncertainties = vec![(
+            "R".to_string(),
+            vec![unc("fixpoint-capped", None, Some("R"))],
+        )];
+        let owned = minimal_ctx_with_uncertainties(&routines, edges, summaries, uncertainties);
+        let ctx = owned.ctx();
+        let findings = cohort_findings(&ctx, &routines);
+        assert_eq!(findings.len(), 1);
+        let c = &findings[0].confidence;
+        assert_eq!(c.level, "possible");
+        assert!(c.capped_by.is_none(), "fixpoint-capped has no label");
+        let notes: Vec<&str> = c
+            .evidence
+            .iter()
+            .filter_map(|e| e.note.as_deref())
+            .collect();
+        assert_eq!(notes, vec!["fixpoint-capped at R"]);
+    }
+
+    /// The same pipeline with a COMPLETE loop-routine record must leave the
+    /// finding at the base level with empty evidence — the negative half of the
+    /// assertion above, so a change that always emits (or never emits) evidence
+    /// cannot pass both.
     #[test]
     fn cohort_confidence_is_base_level_without_uncertainties() {
-        let (routines, edges, summaries) = uncertain_winner_fixture();
+        let (routines, edges, mut summaries) = uncertain_winner_fixture();
+        with_loop_coverage(&mut summaries, "complete", &[]);
         let findings = assemble_cohorts(&routines, edges, summaries);
         assert_eq!(findings.len(), 1);
         let c = &findings[0].confidence;

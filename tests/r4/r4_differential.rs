@@ -730,21 +730,21 @@ const WAVE_E2: &[Smoke] = &[
 ///
 /// **`ws-d1-uncertain-path` covers `Finding.confidence.evidence` for d1**, and
 /// `ws-d2-uncertain` (in `WAVE_D2` below) does the same for d2 — together they are
-/// the only goldens in this repository that cover the field at all. Until
-/// `ws-d2-uncertain` was added, d1's was the ONLY one, which left d2's half of the
-/// same substrate (`sub_summary_uncertainties` borrows straight out of
-/// `ctx.uncertainties_by_node`) with no coverage that could fail. Every other
-/// fixture's d1 winner path is
-/// certain, so `to_confidence` takes its `is_empty()` fast path and the field
+/// the only goldens in this repository that cover the field at all. Every other
+/// fixture's d1 winner path is certain and its loop routine's coverage record
+/// complete, so `to_confidence` takes its `is_empty()` fast path and the field
 /// serializes as `[]`; and no `alsem analyze` golden family can EVER cover it,
-/// because `FindingSummary` projects only `{level, cappedBy}`. Its workspace
-/// (`tests/r0-corpus/ws-d1-uncertain-path/src/chain.al`, which documents the shape
-/// in full) is built so the emitted evidence pins ORDER (byte-sorted key order
+/// because `FindingSummary` projects only `{level, cappedBy}`. The evidence is
+/// the path's solver set (d2: the counted subscribers' sets and walks), then,
+/// since ENG-287, one note per coverage reason at the finding's root (d1: the
+/// loop routine; d2: the counted subscribers). The workspace
+/// (`tests/r0-corpus/ws-d1-uncertain-path/src/chain.al`, which documents the
+/// shape in full) is built so the path part pins ORDER (byte-sorted key order
 /// differs from path-discovery order), DE-DUPLICATION (one uncertainty spans two
-/// nodes of the same path) and RESOLUTION (four distinct entries, so an off-by-one
-/// in the id → value mapping shows). Byte-comparing it here is what keeps
-/// the interned ids (`detector_context::UncertaintyIndex`) — and anything that later rewrites
-/// how `Evidence` is built from it — honest.
+/// nodes of the same path) and RESOLUTION (distinct entries, so an off-by-one in
+/// the id → value mapping shows); the root note pins the reason → note text on
+/// real source. Byte-comparing it here keeps the interned ids
+/// (`detector_context::UncertaintyIndex`) and the coverage read honest.
 const WAVE_D1: &[Smoke] = &[
     Smoke {
         fixture: "ws-d1",

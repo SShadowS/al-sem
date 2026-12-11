@@ -589,6 +589,12 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             };
 
             let base_level = if bailout { "possible" } else { "likely" };
+            // ENG-287: a hole anywhere in the routine's cone may read a field the
+            // advice leaves out, so it caps the confidence beside d3's own bail.
+            uncertainties.extend(crate::engine::l5::confidence::coverage_lites(
+                ctx,
+                [routine.id.as_str()],
+            ));
             let id = format!("d3/{}", state.retrieval_op.id);
 
             let mut finding = Finding {
