@@ -2,7 +2,7 @@
 //! `Rec.Proc()` would, so a procedure that loads its `Rec` loads the caller's. d11 (Modify without Get)
 //! reads it at the call (`Rec := N; LoadMe(); Modify();`), along the path walk, and through the per-run
 //! summary (`X.Wrapper(); X.Modify();` where `Wrapper` calls `LoadMe()` bare). A bare call that loads
-//! nothing stays a non-load.
+//! nothing stays a non-load, and so does one inside `with X do` (ENG-509, folded in: it may run on `X`).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -64,10 +64,9 @@ const SOURCE: &str = r#"table 50508 "B Entry"
         LoadMe();
     end;
 
-    // Silent: the path walk's may-rule reads a bare table-procedure call as run ON `Rec` (as it reads
-    // `Rec.NoLoad()`), so it may leave `Rec` loaded; the text-order rule has the `Get`. This pins the walk's
-    // rule, not the ideal verdict: `NoLoad` loads nothing, so the `Modify` writes N's state (Fable r1 F4).
-    // `Rec.NoLoad()` is silent today for the same reason.
+    // Reported (sol r1 (1)): the walk counts a bare table-procedure call as a reload only when the
+    // procedure loads its `Rec`; `NoLoad` does not, so the `Modify` writes N's state. (`Rec.NoLoad()`, the
+    // member spelling, is still silent: master behaviour, carded.)
     procedure BareRunsOnRecInWalk()
     var
         N: Record "B Entry";
@@ -132,6 +131,119 @@ const SOURCE: &str = r#"table 50508 "B Entry"
             LoadMe();
         Modify();
     end;
+
+    // d21 reported (sol r1 (1)): the d21 spelling of `BareRunsOnRecInWalk`.
+    procedure BareNoLoadInWalkRead()
+    var
+        N: Record "B Entry";
+    begin
+        Rec.Get(1);
+        Rec := N;
+        NoLoad();
+        TestField(V);
+    end;
+
+    procedure LoadLater(): Boolean
+    begin
+        Rec.Get(2);
+        exit(true);
+    end;
+
+    // Reported (sol r1 (2)): the reloading call stands in a `case` label AFTER the write; the statement tree
+    // holds no label calls, and the walk's fallback for unseen calls must not count a call after the write.
+    procedure CaseLabelAfterWrite()
+    var
+        N: Record "B Entry";
+    begin
+        Rec.Get(1);
+        Rec := N;
+        K := 1;
+        Modify();
+        case true of
+            LoadLater():
+                Message('loaded');
+        end;
+    end;
+
+    // Reported (sol r1 (4), ENG-509): inside `with Other do`, the bare `LoadMe()` runs on `Other`.
+    procedure WithOtherLoads()
+    var
+        N, Other: Record "B Entry";
+    begin
+        Rec := N;
+        K := 1;
+        with Other do
+            LoadMe();
+        Rec.Modify();
+    end;
+
+    // Reported (sol r1 (5)): the bare call loads `Rec`, not the local `X`.
+    procedure BareLoadThenOtherModify()
+    var
+        X: Record "B Entry";
+    begin
+        LoadMe();
+        X.Modify();
+    end;
+
+    // Reported (sol r1 (5)): the walk's bare rule is about `Rec`, never about another record.
+    procedure WalkOtherAfterBare()
+    var
+        N, X: Record "B Entry";
+    begin
+        X.Get(1);
+        X := N;
+        NoLoad();
+        X.Modify();
+    end;
+}
+
+table 50510 "B Valid"
+{
+    fields
+    {
+        field(1; K; Integer) { }
+        // sol r1 (3): the reload is undone (`Rec := Saved`), so the Modify writes the caller's partial record.
+        field(2; Restored; Integer)
+        {
+            trigger OnValidate()
+            begin
+                ReloadThenRestore();
+                Modify();
+            end;
+        }
+        // ENG-509: `SaveMe()` inside `with Other do` writes `Other`, not the validated record.
+        field(3; WithSave; Integer)
+        {
+            trigger OnValidate()
+            var
+                Other: Record "B Valid";
+            begin
+                with Other do
+                    SaveMe();
+            end;
+        }
+    }
+    keys { key(PK; K) { } }
+
+    procedure LoadMe()
+    begin
+        Rec.Get(2);
+    end;
+
+    procedure SaveMe()
+    begin
+        Rec.Modify();
+    end;
+
+    local procedure ReloadThenRestore()
+    var
+        Saved: Record "B Valid";
+    begin
+        Saved := Rec;
+        LoadMe();
+        Rec := Saved;
+    end;
 }
 
 codeunit 50509 "B Mgt"
@@ -152,6 +264,24 @@ codeunit 50509 "B Mgt"
     begin
         X.WrapperNoLoad();
         X.Modify();
+    end;
+
+    // Reported (ENG-499's Validate; sol r1 (3)): the OnValidate's reload is restored away before its Modify.
+    procedure RestoredField()
+    var
+        A: Record "B Valid";
+    begin
+        A.K := 1;
+        A.Validate(Restored, 5);
+    end;
+
+    // Silent (ENG-509): the OnValidate writes `Other`, not the validated record.
+    procedure WithSaveField()
+    var
+        A: Record "B Valid";
+    begin
+        A.K := 1;
+        A.Validate(WithSave, 5);
     end;
 }
 "#;
@@ -185,7 +315,13 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// its bare callers entry reports `ViaWrapper`. Fable r1 round (2026-12-08, each restored and green): the bare
 /// tier 3 off also reports d21's `ReadAfterBareReload`; `call_may_load`'s bare arm without its table-procedure
 /// check (`receiver_procedure`) drops `BarePlatformCallInWalk`. Fable r2 N1: `bare_call_record` answering for
-/// any callee shape (its `PCallee::Bare` test off) drops `MemberCallOnOther`.
+/// any callee shape (its `PCallee::Bare` test off) drops `MemberCallOnOther`. sol r1 (2026-12-11), each break
+/// alone, restored and green: the walk's old bare arm (no load summary) back drops `BareRunsOnRecInWalk` and d21's
+/// `BareNoLoadInWalkRead`; the unseen-call fallback counting a bare call after the op drops
+/// `CaseLabelAfterWrite`; the bare summary hop without its whole-`Rec`-assignment check drops `RestoredField`;
+/// `bare_call_record` ignoring `with` drops `WithOtherLoads` and reports `WithSaveField`; the bare tier's
+/// identity guard (`== Some(var_lc)` as `.is_some()`) drops `BareLoadThenOtherModify`. `WalkOtherAfterBare` is a
+/// regression row only: the walk now asks that same tier, so no break of its own reaches it.
 #[test]
 fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
     let t = tempfile::tempdir().unwrap();
@@ -207,11 +343,17 @@ fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
             set(&[
                 "BareCallAfter",
                 "BareCallNoLoad",
+                "BareLoadThenOtherModify",
                 "BarePlatformCallInWalk",
+                "BareRunsOnRecInWalk",
+                "CaseLabelAfterWrite",
                 "MemberCallOnOther",
-                "ViaWrapperNoLoad"
+                "RestoredField",
+                "ViaWrapperNoLoad",
+                "WalkOtherAfterBare",
+                "WithOtherLoads"
             ]),
-            set(&["ReadAfterBareNoLoad"])
+            set(&["BareNoLoadInWalkRead", "ReadAfterBareNoLoad"])
         )
     );
 }

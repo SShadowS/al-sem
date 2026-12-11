@@ -2492,9 +2492,15 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   spelling as a possible load. Now one helper, `detectors::bare_call_record`, gives the bare spelling the same
   answer in every reader:
   - the source-order rule (`call_site_loads`): `Rec := N; LoadMe(); Modify();` is no longer reported;
-  - the path walk (`call_may_load`): a bare table-procedure call may leave `Rec` loaded, as `Rec.Proc()` may;
+  - the path walk (`call_may_load`): a bare table-procedure call reloads `Rec` only when the procedure loads its
+    own `Rec` (its load summary; sol r1: `Rec := N; NoLoad(); Modify();` stays reported). The walk's fallback
+    for calls its tree does not hold (a `case` label) counts such a bare call only before the operation (sol r1:
+    a reloading call after the write does not hide it). The member spelling `Rec.NoLoad()` keeps master's
+    looser reading, carded ENG-575;
   - the per-run summary (`param_loads`): a table procedure that loads its `Rec` through a bare call loads
-    its callers' record, so `X.Wrapper(); X.Modify();` is no longer reported. This is ENG-186 (2), a false
+    its callers' record, so `X.Wrapper(); X.Modify();` is no longer reported. Not when the caller assigns its
+    whole `Rec` after that call (sol r1: `Saved := Rec; LoadMe(); Rec := Saved;` restores the unloaded record,
+    and ENG-499's `Validate` finding stays). This is ENG-186 (2), a false
     finding the d11/d21 design meant to fix in step 4a. Its row in `gap_eng187_pin_today` (`ReceiverBareCall`)
     loses its d11 marker: an intended removal of a false d11. ENG-186 keeps only its part (1).
 - Only a call that resolves to a table procedure counts. A bare platform call (`Message('x')`) is no load, and in
@@ -2502,9 +2508,12 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   procedure, and counting it would silence real findings. ENG-184 (b) gives dependency calls their edges; the
   rule then reads them with no change.
 - ENG-499's `validate_writes` drops its own copy of this rule and uses `call_site_loads` and `bare_call_record`.
+- A bare call inside `with X do` is not read as a call on `Rec` (ENG-509, folded in; sol r1): AL looks the
+  name up among `X`'s members first, so the call may run on `X`. The call site now records that it stands
+  under a `with` (`PCallSite::under_with`, kept in its rare part: CDO and DO have no `with`). d11 then keeps
+  `with Other do LoadMe(); Rec.Modify();`, and ENG-499 follows no `with Other do SaveMe();` as a write of the
+  validated record.
 - Not covered, carded:
-  - `with` (ENG-509): a bare call inside `with Other do` runs on `Other`, but the call site does not record that
-    it sits under `with`. A census found 0 `with` statements in the CDO and DO workspace sources.
   - pages (ENG-510): a page's bare call to a page procedure that loads the page's `Rec` is not read as a load.
 - Measured with `cdo-before-after` from eebc3002b to 012a7d76b (the reviewed head): 0 findings added or removed
   on CDO (2138 primary, 31216 all) and on DO (2187 primary, 31189 all). No detector moved and the call graph did
@@ -2557,7 +2566,6 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   - calls inside dependency code, which have no call edges in the detectors' model (ENG-184 (b)). A
     dependency OnValidate is seen through its own operations only, and a write after any call there that
     names the record counts as reloaded, because such a call "may load" it;
-  - a bare call inside `with` (ENG-509);
   - `#if` arms under different routine ids, a call dead only by a constant branch or `exit`, and a validate
     subscriber whose record parameter is not named `Rec` (ENG-573).
 - New module: `src/engine/l5/detectors/validate_writes.rs`. It works out "may this routine persist this record

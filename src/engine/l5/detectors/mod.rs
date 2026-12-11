@@ -836,9 +836,11 @@ pub(crate) fn record_loaded_by_call_before(
 /// ENG-508: the record a BARE call of `routine` runs on: in a routine with a receiver row (a table or table
 /// extension routine), a bare call to a table procedure runs on the caller's own `Rec`, so it is called ON
 /// that record as `Rec.Proc()` would be. The receiver row's name (lowercased); `None` for a member call or a
-/// routine with no receiver row.
+/// routine with no receiver row, and for a call inside `with X do` (ENG-509, sol r1 (4) on ENG-508: AL binds the
+/// bare name to `X`'s members first, so the call may run on `X`; `None` credits no load to `Rec`, the direction
+/// that keeps a finding).
 pub(crate) fn bare_call_record(routine: &ModelRoutine, cs: &PCallSite) -> Option<String> {
-    matches!(cs.callee, PCallee::Bare { .. })
+    (matches!(cs.callee, PCallee::Bare { .. }) && !cs.under_with())
         .then(|| receiver_name_lc(routine))
         .flatten()
 }
@@ -855,6 +857,18 @@ pub(crate) fn call_site_loads(
     cs: &PCallSite,
     var_lc: &str,
 ) -> bool {
+    call_site_loads_with(ctx, routine, cs, var_lc, true)
+}
+
+/// [`call_site_loads`], with the bare tier (ENG-508) counted only when `bare_own` holds (the path walk's
+/// unordered fallback asks without it for a call after the operation).
+pub(crate) fn call_site_loads_with(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    var_lc: &str,
+    bare_own: bool,
+) -> bool {
     // ENG-184 (a): inside dependency code "no edge" says nothing; the call may load what it is
     // handed or called on. Not a bare call's own `Rec` (ENG-508, Fable r1): with no edge, a bare
     // `Message(..)` or `Format(..)` looks the same as a table procedure. ENG-184 (b) gives
@@ -863,7 +877,8 @@ pub(crate) fn call_site_loads(
         return call_names(cs).any(|n| n == var_lc);
     }
     // ENG-508: a bare call to a table procedure that loads its `Rec` loads the caller's.
-    if bare_call_record(routine, cs).as_deref() == Some(var_lc)
+    if bare_own
+        && bare_call_record(routine, cs).as_deref() == Some(var_lc)
         && let Some(callee) = receiver_procedure(ctx, cs)
         && receiver_name_lc(callee).is_some_and(|n| callee_loads_param(ctx, callee, &n))
     {
@@ -1067,10 +1082,17 @@ fn param_loads<'a>(ctx: &'a DetectorContext) -> &'a HashSet<(String, String)> {
                             .push((r.id.clone(), recv));
                     }
                 }
-                // ENG-508: a bare call to a table procedure runs on the caller's own `Rec`.
+                // ENG-508: a bare call to a table procedure runs on the caller's own `Rec`. Not when the caller
+                // assigns its whole `Rec` after the call (sol r1 (3): `Saved := Rec; LoadMe(); Rec := Saved;`
+                // restores the unloaded record, so the caller does not load it).
                 if let Some(own) = bare_call_record(r, cs)
                     && let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
                     && let Some(n) = receiver_name_lc(c)
+                    && !r.var_assignments.iter().any(|a| {
+                        !a.lhs_is_member
+                            && a.lhs_name.eq_fold_identifier(&own)
+                            && before_anchor(&cs.source_anchor, &a.source_anchor)
+                    })
                 {
                     callers
                         .entry((c.id.clone(), n))

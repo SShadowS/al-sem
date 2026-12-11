@@ -1889,13 +1889,15 @@ impl<'a> SpineCtx<'a> {
                     .map(|leaf| self.raw(&self.file.ir.expr(leaf).origin).to_string())
                     .collect();
                 let rare =
-                    (implicit_receiver.is_some() || !ternary_holders.is_empty()).then(|| {
-                        Box::new(crate::program::body::features::PCallSiteRare {
-                            implicit_receiver,
-                            ternary_holders,
-                            consistent: None,
-                        })
-                    });
+                    (implicit_receiver.is_some() || !ternary_holders.is_empty() || under_with)
+                        .then(|| {
+                            Box::new(crate::program::body::features::PCallSiteRare {
+                                implicit_receiver,
+                                ternary_holders,
+                                consistent: None,
+                                under_with,
+                            })
+                        });
                 self.site_exprs.calls.push(expr_ix);
                 self.call_sites.push(PCallSite {
                     id: cs_id,

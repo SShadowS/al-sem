@@ -38,7 +38,6 @@ use std::collections::{HashMap, HashSet};
 use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::call_site_loads;
 use crate::engine::record_state;
 use crate::program::body::features::{
     FlowFact, PCFNNode, PCallSite, PCallee, PVarAssignment, PathHint,
@@ -86,10 +85,20 @@ pub(crate) fn record_may_be_loaded_at(
         .record_operations
         .iter()
         .any(|o| !w.seen.contains(o.id.as_str()) && w.op_effect(o).is_some());
-    let unseen_call = routine
-        .call_sites
-        .iter()
-        .any(|c| !w.seen.contains(c.id.as_str()) && w.vars.iter().any(|v| w.call_may_load(c, v)));
+    // sol r1 (2) on ENG-508: a bare call loading the caller's own `Rec` counts here only before `op` (a `case`
+    // label call after the write is not in the tree either). Other calls keep master's unordered rule.
+    let unseen_call = routine.call_sites.iter().any(|c| {
+        !w.seen.contains(c.id.as_str())
+            && w.vars.iter().any(|v| {
+                call_may_load_with(
+                    ctx,
+                    routine,
+                    c,
+                    v,
+                    super::before_anchor(&c.source_anchor, &op.source_anchor),
+                )
+            })
+    });
     if unseen_op || unseen_call {
         return true;
     }
@@ -531,18 +540,26 @@ impl<'a> Walk<'a> {
 /// a resolved by-value parameter (`Clear` leaves a well-defined state, as `Init`; a by-var out
 /// parameter, `GetCriterion(Edited)`, the callee's, unknown). Shared with the object-wide
 /// global rule ([`super::record_loaded::GlobalLoads`], ENG-179). A bare call of a table routine
-/// `routine` to a table procedure runs on its own `Rec`, as `Rec.Proc()` does (ENG-508).
+/// `routine` to a table procedure runs on its own `Rec`, as `Rec.Proc()` does (ENG-508), and loads it only when
+/// the procedure's summary loads its `Rec` (`call_site_loads`' bare tier; sol r1 (1): `NoLoad()` is no reload).
 pub(crate) fn call_may_load(
     ctx: &DetectorContext,
     routine: &ModelRoutine,
     cs: &PCallSite,
     v: &str,
 ) -> bool {
-    if super::bare_call_record(routine, cs).as_deref() == Some(v)
-        && super::receiver_procedure(ctx, cs).is_some()
-    {
-        return true;
-    }
+    call_may_load_with(ctx, routine, cs, v, true)
+}
+
+/// [`call_may_load`], with ENG-508's bare tier (a bare call loading the caller's own `Rec`) counted only when
+/// `bare_own` holds.
+fn call_may_load_with(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    v: &str,
+    bare_own: bool,
+) -> bool {
     let named = |t: &str| {
         crate::record_ops::receiver_key_text(t)
             .trim_matches('"')
@@ -575,5 +592,5 @@ pub(crate) fn call_may_load(
             return true;
         }
     }
-    call_site_loads(ctx, routine, cs, v)
+    super::call_site_loads_with(ctx, routine, cs, v, bare_own)
 }
