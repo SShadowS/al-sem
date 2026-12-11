@@ -2290,16 +2290,18 @@ fn flow_ends(r: &Repo, phase: &str) -> Vec<String> {
 ///
 /// Proof (2026-12-03): the record's `printf` skipped -> red (no record);
 /// cdo-gate started only once GitHub is green -> red (`left 1`: the run's queue
-/// was down to its last answer); each restored -> passed.
+/// was down to its last answer); each restored -> passed. (TLS-313 r2: the run
+/// now stays pending until cdo-gate starts, so that break times out instead.)
 #[test]
 fn land_gh_ci_green_pushes_dispatches_and_lands() {
     let r = repo();
     let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
-    let mut views = vec![GH_PENDING; 6];
-    views.push(GH_GREEN);
-    // cdo-gate logs how many run answers are left when it starts.
+    // ⟨TLS-313 r2⟩ The run stays pending (the last answer repeats) until cdo-gate
+    // starts: its hook logs how many answers are left, then queues the green one.
+    // A land that waited for green before cdo-gate would time out.
+    let views = vec![GH_PENDING];
     let hook = format!(
-        "echo \"left $(wc -l < '{}')\" >> \"$STUB_LOG\"",
+        "echo \"left $(wc -l < '{0}')\" >> \"$STUB_LOG\"; echo '{GH_GREEN}' >> '{0}'",
         r.gh_dir().join("views").display()
     );
     // merge-and-push logs the grammar its detached warm-up is to build with.
@@ -2316,11 +2318,8 @@ fn land_gh_ci_green_pushes_dispatches_and_lands() {
     assert_eq!(code, Some(0), "{text}");
     let calls = r.calls();
     assert_eq!(calls[0], "cdo-gate --skip-proven /cdo-ws", "{calls:?}");
-    let left: usize = calls[1].strip_prefix("left ").unwrap().parse().unwrap();
-    assert!(
-        left > 1,
-        "cdo-gate started only after GitHub finished: {calls:?}"
-    );
+    // Only the pending answer was queued when cdo-gate started.
+    assert_eq!(calls[1], "left 1", "{calls:?}");
     // sol code r1: the warm-up outlives the land lock, so it gets the shared
     // clone, never land's own checkout.
     assert_eq!(
@@ -2505,18 +2504,26 @@ fn land_gh_ci_garbage_date_keeps_the_existing_record() {
 }
 
 /// ⟨TLS-313⟩ A staged file that is not the line plus one newline (here a
-/// `chmod` that also cuts its newline) is never renamed onto the record.
+/// `chmod` that also cuts its newline, or appends a NUL) is never renamed onto
+/// the record.
 ///
-/// Proof: see /work/.al-sem/tools-notes/tls313/proofs.md (read-back check removed -> red).
+/// Proof: see /work/.al-sem/tools-notes/tls313/proofs.md (read-back check removed -> red;
+/// r2: a `$(cat)` read-back -> red on the NUL case).
 #[test]
 fn land_gh_ci_bad_staged_bytes_keep_the_existing_record() {
-    let body = "case \"$*\" in *gate-passed*) f=$3; l=$(cat \"$f\"); printf '%s' \"$l\" > \"$f\" ;; esac\n\
-                exec /usr/bin/chmod \"$@\"";
-    assert_record_kept(
-        "chmod",
-        body,
-        "the staged file is not the line plus one newline",
-    );
+    for change in [
+        "l=$(cat \"$f\"); printf '%s' \"$l\" > \"$f\"",
+        "printf '\\000' >> \"$f\"",
+    ] {
+        let body = format!(
+            "case \"$*\" in *gate-passed*) f=$3; {change} ;; esac\nexec /usr/bin/chmod \"$@\""
+        );
+        assert_record_kept(
+            "chmod",
+            &body,
+            "the staged file is not the line plus one newline",
+        );
+    }
 }
 
 /// ⟨TLS-313⟩ A failing rename leaves the record already there intact and

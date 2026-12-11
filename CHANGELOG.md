@@ -18,23 +18,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or write stopped the landing (errexit) before the push.
 - Now each producer is checked on its own (the clean-tree probe, the common-dir and tree
   lookups, `date`, `mkdir`, the write, `chmod`). The line is written to a fresh temp file in
-  the same folder (`mktemp`) and made 0644 like ci-steps' records. Its bytes are read back and
-  must be exactly the line plus one newline, and the line must have merge-and-push's `gh-ci`
-  form (with a 40-hex landed commit and grammar commit). Only then is it renamed onto the
-  record (`mv -T -f`, same folder, never into a directory). On any failure land removes only
+  the same folder (`mktemp`) and made 0644 like ci-steps' records. Its bytes are compared with
+  the line plus one newline (`cmp`, byte for byte, NULs included), and the line must have
+  merge-and-push's `gh-ci` form (with a 40-hex landed commit and grammar commit). Only then is
+  it renamed onto the record (`mv -T -f --no-copy`: same folder, a rename only, never into a
+  directory; an `mv` without `--no-copy` refuses, and no record is written). On any failure land removes only
   its temp (and says so if it cannot), leaves an existing record as it was, prints
   `land: no gate-passed record written (<why>)`, adds `gate-passed none: <why>` to the
   verdict and goes on: merge-and-push then judges whatever record is there (an older valid
   one for the tree is trusted; with none it runs its task gate). A failed verdict append no
   longer stops the run.
 - Temps: land's EXIT cleanup (HUP, INT, TERM too) removes a half-staged temp, and each record
-  write first removes `.gh-ci.*` temps an earlier, killed land left (under the land lock; no
-  other writer uses that name).
+  write first removes `.gh-ci.*` temps an earlier, killed land left (regular files only, never
+  a symlink; under the land lock; no other writer uses that name).
 - Tests (`land_script::`): a failing `date`, a `date` that prints garbage, a staged file cut
-  before its newline and a failing `mv` each leave a valid record byte for byte, remove a
+  before its newline or with a NUL appended, and a failing `mv` each leave a valid record byte for byte, remove a
   stale land temp, keep a ci-steps temp, and put `gate-passed none: <why>` in the verdict.
   The green `--gh-ci` landing's record is trusted as `gh-ci` by merge-and-push's own reader
-  code (cut from the script) and is mode 0644.
+  code (cut from the script) and is mode 0644. That test's GitHub run now stays pending until
+  cdo-gate starts, so a slow slot can no longer use up its pending answers (a flake).
 
 ### Fixed (TLS-311: cdo-speed waits for a cool machine before each timed pass)
 
