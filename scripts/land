@@ -1051,6 +1051,10 @@ if ((gh_ci)); then
         if ((acq_state == 1)) && [[ -n "$acq_pid" && ! -s "$run/slot.rc" ]]; then
             kill -TERM "$acq_pid" 2>/dev/null || true
         fi
+        # ⟨TLS-313⟩ A gate-passed temp a signal left half-staged.
+        if [[ -n "$gh_tmp" ]] && ! rm -f -- "$gh_tmp"; then
+            echo "land: could not remove the gate-passed temp $gh_tmp"
+        fi
         ((!dispatch_called || gh_green)) || gh_cancel
         ((!push_called || keep_remote)) || remote_delete
         # ⟨TLS-267, sol r2⟩ An unconfirmed release is said, with the holder.
@@ -1069,6 +1073,7 @@ if ((gh_ci)); then
         echo "fail $1: $2" >>"$run/verdict"
         die "FAIL at $1: $2; nothing pushed to master (the local $landing kept)"
     }
+    gh_tmp=""
     trap gh_cleanup EXIT
     trap 'stop_why="land got HUP"; exit 129' HUP
     trap 'stop_why="land got INT"; exit 130' INT
@@ -1310,32 +1315,50 @@ if ((gh_ci)); then
     # records (a clean tree only), so merge-and-push does not run its task gate.
     # ⟨TLS-313⟩ The record is shared by every checkout (git common dir), so it is
     # never written in place: each producer is checked, the line is staged in a
-    # sibling temp, checked against merge-and-push's gh-ci form and renamed over
-    # the record. Any failure removes only the temp and writes no record
-    # (merge-and-push then runs its task gate); the landing goes on.
+    # sibling temp (0644, as ci-steps' records), its bytes read back and checked
+    # against merge-and-push's gh-ci form, then renamed onto the record. Any
+    # failure removes only the temp and writes no record; merge-and-push then
+    # judges whatever record is there (an older valid one for this tree is
+    # trusted; with none it runs its task gate). The landing goes on.
+    gp_fail() { # <why>: drop this run's temp (gh_tmp), say why
+        gp_why=$1
+        if [[ -n "$gh_tmp" ]]; then
+            rm -f -- "$gh_tmp" || gp_why+="; and the temp $gh_tmp could not be removed"
+            gh_tmp=""
+        fi
+        return 1
+    }
     gh_ci_record() {
-        local gp tree when line tmp
+        local gp tree when line staged
         local iso='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)'
-        gp=$(G rev-parse --path-format=absolute --git-common-dir) || { gp_why="git cannot name the common dir"; return 1; }
+        gp=$(G rev-parse --path-format=absolute --git-common-dir) || gp_fail "git cannot name the common dir" || return 1
         gp+=/gate-passed
-        tree=$(G rev-parse "$landed^{tree}") || { gp_why="git cannot read the landed tree"; return 1; }
-        when=$(date -Iseconds) || { gp_why="date failed"; return 1; }
+        mkdir -p "$gp" || gp_fail "cannot create $gp" || return 1
+        # Temps an earlier land left (a SIGKILL runs no trap). Only land writes
+        # `.gh-ci.*` (ci-steps' are `.<tree>.<run>`), and the land lock is held.
+        rm -f -- "$gp"/.gh-ci.* || echo "land: could not remove old .gh-ci.* temps in $gp"
+        tree=$(G rev-parse "$landed^{tree}") || gp_fail "git cannot read the landed tree" || return 1
+        when=$(date -Iseconds) || gp_fail "date failed" || return 1
         line="gh-ci $when run=$gh_run attempt=$gh_attempt sha=$landed grammar=$grammar"
+        gh_tmp=$(mktemp "$gp/.gh-ci.XXXXXX") || gp_fail "cannot create a temp file in $gp" || return 1
+        printf '%s\n' "$line" >"$gh_tmp" || gp_fail "cannot write $gh_tmp" || return 1
+        chmod 0644 -- "$gh_tmp" || gp_fail "cannot chmod $gh_tmp" || return 1
+        staged=$(cat -- "$gh_tmp" && echo .) || gp_fail "cannot read back $gh_tmp" || return 1
+        [[ "$staged" == "$line"$'\n.' ]] || gp_fail "the staged file is not the line plus one newline" || return 1
         [[ "$line" =~ ^gh-ci\ $iso\ run=[0-9]+\ attempt=[0-9]+\ sha=[0-9a-f]{40}\ grammar=[0-9a-f]{40}$ ]] \
-            || { gp_why="the line is not merge-and-push's gh-ci form: $line"; return 1; }
-        mkdir -p "$gp" || { gp_why="cannot create $gp"; return 1; }
-        tmp=$(mktemp "$gp/.gh-ci.XXXXXX") || { gp_why="cannot create a temp file in $gp"; return 1; }
-        printf '%s\n' "$line" >"$tmp" || { rm -f -- "$tmp"; gp_why="cannot write $tmp"; return 1; }
-        mv -f -- "$tmp" "$gp/$tree" || { rm -f -- "$tmp"; gp_why="cannot rename $tmp to $gp/$tree"; return 1; }
+            || gp_fail "the line is not merge-and-push's gh-ci form: $line" || return 1
+        mv -T -f -- "$gh_tmp" "$gp/$tree" || gp_fail "cannot rename $gh_tmp to $gp/$tree" || return 1
+        gh_tmp=""
     }
     gp_why=""
     gp_status=$(G status --porcelain --untracked-files=normal) || gp_why="git status failed in the gate worktree"
     if [[ -z "$gp_why" && -n "$gp_status" ]]; then
         echo "land: the gate worktree has untracked files: no gate-passed record (merge-and-push runs its task gate)"
-        echo "gate-passed none: untracked files in the gate worktree (merge-and-push runs its task gate)" >>"$run/verdict"
+        echo "gate-passed none: untracked files in the gate worktree (merge-and-push runs its task gate)" >>"$run/verdict" \
+            || echo "land: could not append to $run/verdict"
     elif [[ -n "$gp_why" ]] || ! gh_ci_record; then
         echo "land: no gate-passed record written ($gp_why); an existing one is left as it was"
-        echo "gate-passed none: $gp_why" >>"$run/verdict"
+        echo "gate-passed none: $gp_why" >>"$run/verdict" || echo "land: could not append to $run/verdict"
     fi
     ci_note="; ci: GitHub run $gh_run attempt $gh_attempt"
 else
