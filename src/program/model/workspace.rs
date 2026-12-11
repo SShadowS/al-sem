@@ -828,9 +828,31 @@ pub struct RoutineVariables {
     /// the ascending order lets [`Self::iter`]'s own per-global membership test run
     /// as a `binary_search` (O(log shadowed)) rather than a linear scan.
     shadowed: Box<[u32]>,
+    /// ENG-493: an extension's base object's `protected var`s (empty otherwise), shared with
+    /// every sibling routine. Not part of [`Self::iter`] (the L2 list); [`Self::find`] reads
+    /// them after the own variables and the globals, as the resolver's scope does.
+    inherited: Arc<[ModelVariable]>,
 }
 
 impl RoutineVariables {
+    /// ENG-493: these variables plus the base object's `protected var`s an extension sees.
+    #[must_use]
+    pub fn with_inherited(mut self, inherited: Arc<[ModelVariable]>) -> Self {
+        self.inherited = inherited;
+        self
+    }
+
+    /// ENG-493: the first variable `is_name` accepts in the routine's scope: a parameter or
+    /// local, then an object global, then a base object's `protected var` (the resolver's
+    /// receiver Step 2 before Step 2c). alc 18.0.41 accepts an extension global named like a
+    /// base protected var and binds the label to the extension's own global (probe:
+    /// engine-notes/eng493/alc-p34*), so the own global comes first.
+    pub fn find(&self, is_name: impl Fn(&ModelVariable) -> bool) -> Option<&ModelVariable> {
+        self.iter()
+            .chain(self.inherited.iter())
+            .find(|v| is_name(v))
+    }
+
     /// A routine with no object globals in scope — dependency/ABI routines (whose
     /// globals are not modelled at all) and test fixtures.
     pub fn from_own(own: Vec<ModelVariable>) -> Self {
@@ -838,6 +860,7 @@ impl RoutineVariables {
             own,
             globals: Arc::default(),
             shadowed: Box::default(),
+            inherited: Arc::default(),
         }
     }
 
@@ -863,6 +886,7 @@ impl RoutineVariables {
             own,
             globals,
             shadowed,
+            inherited: Arc::default(),
         }
     }
 
@@ -2453,6 +2477,25 @@ fn project_ir(
                 })
                 .collect::<Vec<_>>(),
         );
+        // ENG-493: an extension's base `protected var`s, from the resolver's own read of them
+        // (`FileBindings::inherited_protected`), in the globals' shape.
+        let inherited: Arc<[ModelVariable]> = parenless_calls
+            .inherited_protected
+            .get(&oi)
+            .map(|vars| {
+                vars.iter()
+                    .map(|(name, ty)| ModelVariable {
+                        name: name.to_string(),
+                        declared_type: crate::program::body::scope::canonicalize_type_text(ty),
+                        is_parameter: false,
+                        parameter_index: None,
+                        initializer: None,
+                        scope: Some("global".to_string()),
+                        fixed_local: None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         for (rix, ir_routine) in routine_ixs.iter().map(|&ri| (ri, &o.routines[ri])) {
             let rname = ir_routine.name.clone();
@@ -2670,7 +2713,27 @@ fn project_ir(
             } else {
                 Arc::clone(&object_globals)
             };
-            let variables = RoutineVariables::new(own_variables, routine_globals);
+            // ENG-493 (Fable r1 P3-1): a named return value shadows a base protected var of its
+            // name. The model's scope has no named returns yet (ENG-529), so that var is left
+            // out: its label stays unresolved, as before ENG-493, never the base var's value.
+            // A signature that varies by `#if` (sol r2) may name another return or parameter
+            // in the build that runs: no inherited var at all.
+            let signature_complete = ir_routine
+                .body
+                .is_some_and(|b| ir_file.ir.signature_complete(b));
+            let routine_inherited = match ir_routine.return_name().map(|n| n.fold_identifier()) {
+                _ if !signature_complete => Arc::default(),
+                Some(ret) if inherited.iter().any(|v| v.name == ret) => Arc::from(
+                    inherited
+                        .iter()
+                        .filter(|v| v.name != ret)
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                ),
+                _ => Arc::clone(&inherited),
+            };
+            let variables = RoutineVariables::new(own_variables, routine_globals)
+                .with_inherited(routine_inherited);
             // The round trip that makes this a representation change and nothing more:
             // the shared form must re-yield the L2 list element-for-element, in order.
             // (`initializer` is excluded only because it is `None` for every global and

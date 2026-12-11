@@ -172,6 +172,51 @@ pub enum DatasetItemKind {
     QueryDataitem,
 }
 
+/// Whether two declared type texts name the same type as AL reads them, token by token: a word
+/// (letters, digits, `_`), a quoted name (its text, `""` read as `"`), or one other character;
+/// whitespace only separates. Words and names compare case-folded, so `Record Customer` =
+/// `record "Customer"`, but `Option "A,B",M` is not `Option A,B,M`, `Record "A temporary"` is
+/// not `Record A temporary`, and `"A""B"` is not `AB` (Fable r3, sol r2 on ENG-493).
+pub(crate) fn same_type_text(a: &str, b: &str) -> bool {
+    fn tokens(s: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut it = s.chars().peekable();
+        while let Some(c) = it.next() {
+            if c.is_whitespace() {
+                continue;
+            }
+            let mut t = String::new();
+            if c == '"' {
+                while let Some(q) = it.next() {
+                    if q == '"' {
+                        if it.peek() == Some(&'"') {
+                            it.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    t.push(q);
+                }
+                // A quoted name that is not one plain word never equals a word or a sign.
+                if t.is_empty() || !t.chars().all(|w| w.is_alphanumeric() || w == '_') {
+                    t.insert(0, '"');
+                }
+            } else if c.is_alphanumeric() || c == '_' {
+                t.push(c);
+                while let Some(&w) = it.peek().filter(|w| w.is_alphanumeric() || **w == '_') {
+                    t.push(w);
+                    it.next();
+                }
+            } else {
+                t.push(c);
+            }
+            out.push(t.fold_identifier());
+        }
+        out
+    }
+    tokens(a) == tokens(b)
+}
+
 /// The [`DatasetNode`] of a source object.
 fn dataset_of(obj: &al_syntax::ir::ObjectDecl) -> DatasetNode {
     use al_syntax::ir::DatasetItemKind as K;
@@ -1258,6 +1303,7 @@ pub fn extract_nodes(
 
         let parse_incomplete = file.parse_status != ParseStatus::Clean;
         let (closed_enum, enum_impls) = enum_closure(obj, parse_incomplete);
+        let mut seen_protected = std::collections::HashSet::new();
         objects.push(ObjectNode {
             id: obj_id.clone(),
             name: obj.name.as_str().into(),
@@ -1292,8 +1338,26 @@ pub fn extract_nodes(
                 .protected_globals
                 .iter()
                 .filter_map(|name| {
-                    let g = obj.globals.iter().find(|g| g.name == *name)?;
-                    Some((name.fold_identifier().into(), g.ty.as_deref()?.into()))
+                    // One entry per name as AL reads it: `Status` in one `#if` arm and `STATUS`
+                    // in the other are one variable (Fable r3 on ENG-493).
+                    let key = name.fold_identifier();
+                    if !seen_protected.insert(key.clone()) {
+                        return None;
+                    }
+                    let mut same = obj
+                        .globals
+                        .iter()
+                        .filter(|g| g.name.fold_identifier() == key);
+                    let ty = same.next()?.ty.as_deref()?;
+                    // Declared again in another `#if` arm with another type: which one a build
+                    // sees is unknown, so no type (every reader then refuses; sol r1 on ENG-493).
+                    let ty = if same.all(|g| g.ty.as_deref().is_some_and(|t| same_type_text(t, ty)))
+                    {
+                        ty
+                    } else {
+                        ""
+                    };
+                    Some((key.into(), ty.into()))
                 })
                 .collect(),
             parse_incomplete,
@@ -1524,6 +1588,35 @@ mod tests {
     use super::*;
     use crate::program::node::{AppRef, ObjKey};
     use crate::snapshot::TrustTier;
+
+    /// ENG-493: one type as AL reads it, spelled two ways, is one type; two types are never one.
+    /// Proofs (2026-12-10, `cargo test -p al-sem --lib same_type_text`), each red, then reverted
+    /// and green: a quoted comma read as a separator (the `"A,B"` row); whitespace dropped
+    /// between two words (the `Atemporary` row).
+    #[test]
+    fn same_type_text_reads_types_as_al_does() {
+        for (a, b) in [
+            ("Record Customer", "record \"Customer\""),
+            ("Option A,B,Open", "option a, b, OPEN"),
+            (
+                "Record \"Sales Header\" temporary",
+                "Record \"sales header\"  Temporary",
+            ),
+        ] {
+            assert!(same_type_text(a, b), "{a} = {b}");
+        }
+        for (a, b) in [
+            ("Option \"A,B\",Open", "Option A,B,Open"),
+            ("Record Atemporary", "Record A temporary"),
+            ("Option A,B", "Option AB"),
+            ("Record \"A B\"", "Record AB"),
+            ("Option \"A\"\"B\",Mid,AB", "Option AB,Mid,\"A\"\"B\""),
+            ("Record \"A temporary\"", "Record A temporary"),
+            ("Option \",\",A", "Option ,,A"),
+        ] {
+            assert!(!same_type_text(a, b), "{a} != {b}");
+        }
+    }
 
     #[test]
     fn routine_node_survives_a_json_round_trip_with_every_field_populated() {

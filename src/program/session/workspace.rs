@@ -820,7 +820,28 @@ pub fn write_program(p: &ResolvedProgram, w: &mut dyn std::fmt::Write) -> std::f
                 .map(|(e, only)| (e.index(), *only))
                 .collect();
             table_procedure.sort_unstable();
-            (k.clone(), ids, bare, member, table_procedure, v.resolved)
+            // ENG-493: so does each extension's list of its base's protected vars.
+            let mut inherited: Vec<(usize, Vec<(String, String)>)> = v
+                .inherited_protected
+                .iter()
+                .map(|(o, vars)| {
+                    let vars = vars
+                        .iter()
+                        .map(|(n, t)| (n.to_string(), t.to_string()))
+                        .collect();
+                    (*o, vars)
+                })
+                .collect();
+            inherited.sort_unstable();
+            (
+                k.clone(),
+                ids,
+                bare,
+                member,
+                table_procedure,
+                inherited,
+                v.resolved,
+            )
         })
         .collect();
     parenless.sort();
@@ -1087,7 +1108,10 @@ fn tally_resolution(t: &mut crate::engine::census::Tally, r: &FileResolution) {
     use crate::program::resolve::full::{ClassifiedEdge, ObligationId, SiteFacts};
     t.buf::<ClassifiedEdge>(r.edges.len())
         .buf::<(ObligationId, SiteFacts)>(r.site_facts.len())
-        .buf::<al_syntax::ir::ExprId>(r.parenless.len());
+        .buf::<al_syntax::ir::ExprId>(r.parenless.len())
+        // ENG-493: the extensions' inherited protected vars (names and types are pooled).
+        .buf::<(usize, crate::program::resolve::full::ProtectedVars)>(r.inherited_protected.len())
+        .bufs(r.inherited_protected.iter().map(|(_, v)| v));
     // ENG-91: each site's rare facts are a box (an allocation) of their own.
     for _ in r.site_facts.iter().filter(|(_, f)| f.has_rare()) {
         t.buf::<crate::program::resolve::full::RareSiteFacts>(1);
@@ -1124,6 +1148,11 @@ fn tally_parenless(t: &mut crate::engine::census::Tally, d: &DependencyBodyResol
             crate::program::resolve::full::PlatformVerdict,
         )>(ids.member.len());
         t.buf::<(al_syntax::ir::ExprId, bool)>(ids.table_procedure.len());
+        // ENG-493: the extensions' inherited protected vars (names and types are pooled).
+        t.buf::<(usize, crate::program::resolve::full::ProtectedVars)>(
+            ids.inherited_protected.len(),
+        )
+        .bufs(ids.inherited_protected.values());
     }
 }
 

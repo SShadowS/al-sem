@@ -425,6 +425,7 @@ impl Assembly {
             bare: r.bare_verdicts.into_iter().collect(),
             member: r.member_verdicts.into_iter().collect(),
             table_procedure: r.table_procedure.into_iter().collect(),
+            inherited_protected: r.inherited_protected.into_iter().collect(),
             resolved: true,
         };
         if !bindings.is_empty() {

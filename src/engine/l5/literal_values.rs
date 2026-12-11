@@ -287,8 +287,12 @@ fn split_outside_quotes(s: &str, sep: char) -> Vec<&str> {
 }
 
 /// The text after the type keyword `kw` (case-insensitive), when `t` starts
-/// with it as a whole word.
+/// with it as a whole word. `None` when the type text holds a comment (it is the raw
+/// declaration text): a comma in it would shift every ordinal after it (sol r1 on ENG-493).
 fn after_keyword<'t>(t: &'t str, kw: &str) -> Option<&'t str> {
+    if split_outside_quotes(t, '/').len() > 1 {
+        return None;
+    }
     let t = t.trim();
     let head = t.get(..kw.len())?;
     if !head.eq_fold_identifier(kw) {
@@ -422,9 +426,10 @@ fn typed_label(type_text: &str, member: &str) -> Option<Val> {
 /// - an integer literal is itself, a text literal its text ([`Val::Text`],
 ///   converted per domain by [`in_domain`]);
 /// - `Enum::"X"::M` is enum `X`'s value `M`;
-/// - `V::M`, `V` an Option- or Enum-typed parameter, local or global of `r`,
-///   is `M`'s ordinal (blank members counted) or the enum value; with no
-///   variable `V`, a field `V` of the implicit `Rec`, as below;
+/// - `V::M`, `V` an Option- or Enum-typed parameter, local or global of `r`
+///   (or, in an extension, a `protected var` of its base), is `M`'s ordinal
+///   (blank members counted) or the enum value; with no variable `V`, a field
+///   `V` of the implicit `Rec`, as below;
 /// - `R.F::M`, `R` a record variable of known table whose field `F` is an
 ///   Enum (or an Option whose members the model knows), likewise.
 ///
@@ -451,7 +456,9 @@ pub(super) fn resolve_label(
     };
     match path.as_slice() {
         [v] => {
-            if let Some(var) = r.variables.iter().find(|x| fold(&x.name) == *v) {
+            // ENG-493: an extension's base `protected var`s are in scope too, after the
+            // routine's own variables and its object's globals.
+            if let Some(var) = r.variables.find(|x| fold(&x.name) == *v) {
                 return typed_label(&var.declared_type, member);
             }
             // Round-4 literal routes: `"Enum Name"::Value` (no `Enum::`) names

@@ -1020,6 +1020,23 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
         // builds (two `#if` arms, or two files), so the dataset is what any
         // of them may run.
         kept.dataset.merge(std::mem::take(&mut dup.dataset));
+        // ENG-493 (sol r2): a protected var whose type differs between the copies, or that one
+        // copy lacks, has no type one build can be told by: no type (every reader refuses), as
+        // `node_extract` does for two `#if` arms inside one object.
+        let mut dup_vars = std::mem::take(&mut dup.protected_vars);
+        for (name, ty) in &mut kept.protected_vars {
+            match dup_vars.iter().position(|(n, _)| n == name) {
+                Some(i) => {
+                    let (_, other) = dup_vars.swap_remove(i);
+                    if !crate::program::node_extract::same_type_text(ty, &other) {
+                        *ty = "".into();
+                    }
+                }
+                None => *ty = "".into(),
+            }
+        }
+        kept.protected_vars
+            .extend(dup_vars.into_iter().map(|(name, _)| (name, "".into())));
         true
     });
 }
