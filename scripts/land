@@ -744,7 +744,9 @@ verdict() { # verdict <step> <exit> <start>
         # The failing step's own verdict lines, so nobody needs to open its log
         # (e.g. cdo-gate's "speed ... FAIL" summary line). At most the last 8.
         if [[ -f "$run/$1.log" ]]; then
-            grep -E 'FAIL|error[:[]' "$run/$1.log" | tail -n 8 | sed 's/^/land:   | /' || true
+            # ⟨TLS-298⟩ REFUSED too: cdo-gate's speed row when cdo-speed could not
+            # take gate-release's build lock (it timed nothing).
+            grep -E 'FAIL|REFUSED|error[:[]' "$run/$1.log" | tail -n 8 | sed 's/^/land:   | /' || true
             # ⟨TLS-149⟩ A failed perf-bounds verdict holds no FAIL ("timing: ...,
             # exit 101; UNDER LOAD: ..."): quoted on its own, load and all.
             grep -E '^ci-steps: perf-bounds timing: .*, exit [1-9][0-9]*;' "$run/$1.log" \

@@ -24,6 +24,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same tree takes the head from the cache). Proofs:
   `/work/.al-sem/tools-notes/tls302/proofs.md`.
 
+### Fixed (TLS-298: gate-release writers share cdo-speed's build lock, bounded both sides)
+
+- cdo-speed keeps the working tree's binary in `trees/` (TLS-34), and since TLS-293 a
+  landing's speed phase may time that kept binary as the head. It was kept only when no
+  other cdo-speed built in `<target>/gate-release` between its key and its snapshot: it
+  held `.cdo-speed-build.lock` there for that span. But `ci-steps build` and `perf-bounds`
+  (local `all`, and `all`'s x86 steps under ALSEM_REMOTE_GATE=1) build in the same folder
+  without that lock. A ci-steps build that relinked `alsem` in that span (with another
+  `CC`, say) was kept under the wrong key, and that key could then give a false landing
+  PASS.
+- `scripts/ci-steps`: `build` and `perf-bounds` now hold that lock (in the step's target
+  folder) for their cargo run only. They never touch cdo-speed's `.cdo-speed-head-cached`
+  mark, as on master: review r1's clearing was reverted after sol r2 (worktrees sharing a
+  target would let one tree's build clear another tree's guard). Cargo does not
+  inherit the lock, so an orphaned cargo cannot hold it. perf-bounds lets it go before
+  its timed slot acquire, so a cdo-speed parked on the lock is never held up by the
+  timing. A held lock is waited for, with one line saying why, up to
+  `CI_STEPS_BUILD_LOCK_WAIT_S` (900 s). Past that, or when the lock cannot be opened,
+  the step FAILS and builds nothing: it never builds without the lock. With no `flock`
+  only a Windows shell (MINGW, MSYS, Cygwin by `uname -s`; cdo-speed never runs there)
+  builds, and says so; on any other host the step fails (review r1, sol).
+- `scripts/cdo-speed`: its wait for the lock is now bounded too, by
+  `CDO_SPEED_BUILD_LOCK_WAIT_S` (900 s), so a stopped holder cannot hang it. When it
+  cannot take the lock (the bound, a bad bound, the lock file not openable, any `OSError`
+  from flock), it REFUSES in every mode (review r1, sol and Fable; the orchestrator's
+  yes): no cleanup, build, copy, stamp or cache read in gate-release, exit 2, its own last
+  line `cdo-speed: REFUSED: build lock busy after N s (<lock>), held by pid P (cwd C)` (the
+  holder from /proc/locks, else "unknown"), and speed.json `verdict: "REFUSED"` (written
+  only to a regular file or none, opened non-blocking; any error is logged and the exit
+  stays 2: sol r2). Exit 2
+  is "cannot run" as before (no reader maps it to HOST UNSTABLE, which is a verdict line);
+  cdo-gate's summary row says `REFUSED (rc)` with that line (never a speed failure or
+  HOST UNSTABLE; the gate still fails), and land quotes REFUSED lines with a failed step.
+  This also covers the TLS-302 residual: ci-steps' builds can no longer run while
+  cdo-speed's cleanup unlinks cargo's `.cargo-lock`, because that cleanup runs under the
+  lock.
+- Lock orders checked: a ci-steps step parked on the lock counts as a build to a timed
+  drain. Its holder (cdo-speed, or another ci-steps cargo) never waits for a timing while
+  holding the lock, because cdo-speed takes its timed hold only after its lock block. So a
+  timing waits for these builds as it always did, with no cycle. Not closed here (card
+  TLS-307): a cdo-speed that waited on the lock starts its cargo with no slot admission,
+  so it can start inside a timing that began meanwhile (review r1, sol 5 and Fable M4;
+  master's cdo-speed did not check either, but its cargo was already running and
+  counted). It can only slow that timing, never give a false PASS; the timing's stall
+  shares label such a run UNDER LOAD when the build's load passes their limit.
+- Both waits are added to `scripts/gate-env`'s GATE_ENV_NAMES (their prefixes already
+  classified them). land refuses neither: they are not test hooks. A small value only
+  fails closed (ci-steps' step fails; cdo-speed refuses), and a large one only waits as
+  master did. No value makes either script work in gate-release without the lock.
+- Limits (card TLS-307, with review r1's sol 4a and Fable M3): a hand-run cargo with gate-release as its target, or a
+  `CARGO_BUILD_TARGET_DIR` pointing there with `CARGO_TARGET_DIR` unset, takes no lock;
+  a `ci-steps build` with other compilers that ends cleanly under the lock leaves a binary
+  the next cdo-speed keeps under the current compilers' key (the lock closes the window,
+  not the sequence); the head-cached mark is not cleared by ci-steps, so a fresh
+  ci-steps build after a cache hit still makes `--no-build` refuse (fails safe). None
+  is worse than master.
+- Tests: `remote_gate::{gate_build_holds_cdo_speeds_build_lock,
+  gate_build_without_flock_fails_off_windows,
+  perf_bounds_releases_the_build_lock_before_its_timing, all_x86_build_takes_the_build_lock}`
+  and `gate_scripts::{speed_refuses_without_its_build_lock,
+  cdo_gate_summary_says_refused_for_a_refused_speed_run}`.
+  Proofs: /work/.al-sem/tools-notes/tls298/proofs.md.
+
 ### Fixed (TLS-300: `cdo_slot_frees_itself` raced its own kill)
 
 - `tests/tooling/cdo_slot.rs`'s `cdo_slot_frees_itself` read `status` once right after it

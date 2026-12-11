@@ -956,7 +956,7 @@ summarize() {
         passed="$(grep -hoE 'test result: [A-Za-z]+\. [0-9]+ passed' "$logs/$name.log" 2>/dev/null |
             grep -oE '[0-9]+ passed' | awk '{n += $1} END {print n + 0}')"
         if [[ "$name" == "speed" ]]; then
-            counts="$(grep -hE 'cdo-speed: (PASS|FAIL|HOST UNSTABLE|VOID)' "$logs/speed.log" 2>/dev/null |
+            counts="$(grep -hE 'cdo-speed: (PASS|FAIL|HOST UNSTABLE|VOID|REFUSED)' "$logs/speed.log" 2>/dev/null |
                 sed -E 's/^ *[0-9]+ cdo-speed: //' | paste -sd '|' -)"
         fi
         # ⟨TLS-190⟩ A failed phase with a stored VOID decision (`<name>.void`,
@@ -964,6 +964,12 @@ summarize() {
         if [[ "$rc" != "0" && "$rc" != missing && -s "$logs/$name.void" ]]; then
             word="VOID ($rc)"
             voided+=("$name")
+        # ⟨TLS-298⟩ cdo-speed could not take gate-release's build lock: it ran
+        # nothing (no build, no timing). Its own word, never a speed failure or
+        # HOST UNSTABLE (both also exit 2); still a failed phase.
+        elif [[ "$name" == speed && "$rc" != "0" ]] &&
+            grep -qE '^ *[0-9]+ cdo-speed: REFUSED: ' "$logs/speed.log" 2>/dev/null; then
+            word="REFUSED ($rc)"
         elif [[ "$rc" != "0" ]]; then
             word="FAILED ($rc)"
         elif [[ "$name" != "speed" && "$passed" -eq 0 ]]; then

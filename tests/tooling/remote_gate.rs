@@ -139,9 +139,20 @@ impl Fixture {
         // UNHIDE_FILE (a path in the checkout) has its assume-unchanged flag cleared and
         // HEAD's copy restored during the test step's `nextest run`; r3: or during the
         // cargo call whose first argument is UNHIDE_ON (e.g. `clippy`, an earlier step).
+        // TLS-298: with LOCK_DIR set, `cargo build` and `--no-run` log to BUILD_LOG
+        // their start (ns), whether cdo-speed's build lock in LOCK_DIR is held (by
+        // another open: `flock -n`), whether this cargo inherited the lock's
+        // descriptor, and whether the head-cached mark is still there. NO_RUN_EXE:
+        // `--no-run` names that test binary (perf-bounds' build).
         exe(
             &bin.join("cargo"),
-            r#"[ -n "${EDIT_B_ON:-}" ] && [[ " $* " == *" $EDIT_B_ON "* ]] && printf 'B\n' > "$EDIT_FILE"
+            r#"if [ -n "${LOCK_DIR:-}" ] && { [ "$1" = build ] || [[ " $* " == *" --no-run "* ]]; }; then
+{ echo "cargo $1 $(date +%s%N)"; flock -n -E 75 "$LOCK_DIR/.cdo-speed-build.lock" true; case $? in 0) echo lock-free ;; 75) echo lock-held ;; *) echo lock-error ;; esac
+ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo fd-inherited
+[ -e "$LOCK_DIR/.cdo-speed-head-cached" ] && echo mark-present; } >> "$BUILD_LOG"
+[ "$1" = build ] && [ -n "${BUILD_RC:-}" ] && exit "$BUILD_RC"; fi
+[ -n "${NO_RUN_EXE:-}" ] && [[ " $* " == *" --no-run "* ]] && { echo "{\"profile\":{\"test\":true},\"target\":{\"name\":\"perf_bounds\"},\"executable\":\"$NO_RUN_EXE\"}"; exit 0; }
+[ -n "${EDIT_B_ON:-}" ] && [[ " $* " == *" $EDIT_B_ON "* ]] && printf 'B\n' > "$EDIT_FILE"
 [ -n "${EDIT_A_ON:-}" ] && [[ " $* " == *" $EDIT_A_ON "* ]] && printf 'one\n' > "$EDIT_FILE"
 [ -n "${UNHIDE_FILE:-}" ] && { [ "$1 $2" = "nextest run" -a -z "${UNHIDE_ON:-}" ] || [ "$1" = "${UNHIDE_ON:-}" ]; } && git update-index --no-assume-unchanged "$UNHIDE_FILE" && git checkout -q -- "$UNHIDE_FILE"
 if [ "$1" = nextest ] && [ "$2" = run ]; then echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
@@ -153,6 +164,7 @@ if [ "$1" = nextest ] && [ "$2" = run ]; then echo "LOCAL nextest run"; echo ran
         exe(
             &root.join("perf-bounds-bin"),
             r#"if [ "$1" = --list ]; then case " $* " in *" --ignored "*) ;; *) echo "release_checks::t0: test" ;; esac; exit 0; fi
+[ -z "${LOCK_DIR:-}" ] || { flock -n -E 75 "$LOCK_DIR/.cdo-speed-build.lock" true; case $? in 0) echo "PERF lock-free" ;; 75) echo "PERF lock-held" ;; *) echo "PERF lock-error" ;; esac; }
 echo "PERF ran"; exit "${PERF_RC:-0}""#,
         );
         std::fs::create_dir_all(repo.join("tests")).unwrap();
@@ -1794,4 +1806,326 @@ fn a_hidden_entry_cleared_before_the_test_step_records_nothing() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
     assert_eq!(f.record(&tree), None, "{}", r.text);
     assert_eq!(r.stamp, None, "{}", r.text);
+}
+
+/// ⟨TLS-298⟩ Another process holding cdo-speed's build lock (`flock -o`, so only
+/// `flock` itself holds it; killing it releases it) running `script`; returned once
+/// the lock is seen held.
+fn hold_build_lock(lock: &Path, script: &str) -> std::process::Child {
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let child = std::process::Command::new("flock")
+        .arg("-o")
+        .arg(lock)
+        .args(["-c", script])
+        .spawn()
+        .expect("spawn flock");
+    for _ in 0..400 {
+        let free = std::process::Command::new("flock")
+            .arg("-n")
+            .arg(lock)
+            .arg("true")
+            .status()
+            .unwrap()
+            .success();
+        if !free {
+            return child;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("the holder never took {}", lock.display());
+}
+
+fn end(mut child: std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// ⟨TLS-298⟩ `ci-steps build` runs cargo only while it holds cdo-speed's build lock
+/// in its target folder, never passes the lock to cargo, and never touches
+/// cdo-speed's `.cdo-speed-head-cached` mark (sol r2). A holder makes it wait (one line says why; the holder lets go only
+/// after that line) and cargo starts only after the holder let go. The wait is bounded and
+/// fails closed: past CI_STEPS_BUILD_LOCK_WAIT_S, or with a lock it cannot open,
+/// the step fails, runs no cargo build and leaves the mark.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls298/proofs.md.
+#[test]
+fn gate_build_holds_cdo_speeds_build_lock() {
+    let f = Fixture::new();
+    let target = f.root.join("target");
+    let (lock, mark, log) = (
+        target.join(".cdo-speed-build.lock"),
+        target.join(".cdo-speed-head-cached"),
+        f.root.join("build.log"),
+    );
+    let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
+    let env = |extra: &[(&'static str, String)]| {
+        let mut v = vec![
+            ("LOCK_DIR", target.display().to_string()),
+            ("BUILD_LOG", log.display().to_string()),
+        ];
+        v.extend_from_slice(extra);
+        v
+    };
+    let run = |extra: &[(&'static str, String)]| {
+        let _ = std::fs::remove_file(&log);
+        let e = env(extra);
+        let e: Vec<(&str, &str)> = e.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        f.run(&["ci-steps", "build"], &e)
+    };
+
+    // A failed build: the step fails.
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(&mark, "{}").unwrap();
+    let r = run(&[("BUILD_RC", "1".into())]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        read_log().starts_with("cargo build "),
+        "precondition: cargo ran"
+    );
+
+    // Free: cargo runs under the lock, without its descriptor. ci-steps never
+    // touches cdo-speed's mark (sol r2: a shared target would let one tree's build
+    // clear another tree's guard).
+    let r = run(&[]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    let l = read_log();
+    assert!(l.starts_with("cargo build "), "{l}");
+    assert!(l.contains("lock-held"), "cargo ran without the lock: {l}");
+    assert!(!l.contains("fd-inherited"), "cargo got the lock: {l}");
+    assert!(mark.exists(), "ci-steps removed cdo-speed's mark: {l}");
+    assert!(!r.text.contains("waiting for"), "{}", r.text);
+
+    // Held: it waits and says why; the holder lets go only once that line is out
+    // (r1, sol 7: no race with a sleep), and cargo starts after that.
+    let (released, go, out) = (
+        f.root.join("released"),
+        f.root.join("go"),
+        f.root.join("held.out"),
+    );
+    let holder = hold_build_lock(
+        &lock,
+        &format!(
+            "timeout 120 sh -c 'until [ -e \"$0\" ]; do sleep 0.05; done' '{}'; date +%s%N > '{}'",
+            go.display(),
+            released.display()
+        ),
+    );
+    let _ = std::fs::remove_file(&log);
+    let e = env(&[]);
+    let e: Vec<(&str, &str)> = e.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut child = f
+        .command(&["ci-steps", "build"], &e)
+        .stdout(std::fs::File::create(&out).unwrap())
+        .spawn()
+        .expect("spawn ci-steps build");
+    let wait_line = format!(
+        "ci-steps: waiting for cdo-speed's build lock in {}",
+        target.display()
+    );
+    let seen = (0..2400).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::read_to_string(&out).is_ok_and(|t| t.contains(&wait_line))
+    });
+    std::fs::write(&go, "").unwrap();
+    let status = child.wait().unwrap();
+    end(holder);
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(seen, "no wait line: {text}");
+    assert_eq!(status.code(), Some(0), "{text}");
+    let l = read_log();
+    let start: u128 = l.lines().next().unwrap()["cargo build ".len()..]
+        .parse()
+        .unwrap();
+    let let_go: u128 = std::fs::read_to_string(&released)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        start > let_go,
+        "cargo started before the holder let go: {l}"
+    );
+
+    // Not free within the bound: FAILED, no cargo build, the mark kept.
+    std::fs::write(&mark, "{}").unwrap();
+    let holder = hold_build_lock(&lock, "sleep 30");
+    let r = run(&[("CI_STEPS_BUILD_LOCK_WAIT_S", "1".into())]);
+    end(holder);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        r.text
+            .contains("was not taken within 1 s (or flock failed): not building"),
+        "{}",
+        r.text
+    );
+    assert_eq!(read_log(), "", "cargo ran without the lock");
+    assert!(mark.exists(), "the mark went without the lock");
+
+    // A lock that cannot be opened (a folder): FAILED, no cargo build.
+    let other = f.root.join("other-target");
+    std::fs::create_dir_all(other.join(".cdo-speed-build.lock")).unwrap();
+    let r = run(&[("CARGO_TARGET_DIR", other.display().to_string())]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        r.text.contains("cannot be opened: not building"),
+        "{}",
+        r.text
+    );
+    assert_eq!(read_log(), "", "cargo ran without the lock");
+}
+
+/// ⟨TLS-298⟩ `perf-bounds` holds the lock for its `cargo test --no-run` and has let
+/// it go before its timing (the timed slot acquire and the test binary): a cdo-speed
+/// parked on the lock would otherwise build inside the timing, or keep it waiting.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls298/proofs.md.
+#[test]
+fn perf_bounds_releases_the_build_lock_before_its_timing() {
+    let f = Fixture::new();
+    let target = f.root.join("target");
+    let log = f.root.join("build.log");
+    let out = f
+        .command(
+            &["ci-steps", "perf-bounds"],
+            &[
+                ("LOCK_DIR", target.to_str().unwrap()),
+                ("BUILD_LOG", log.to_str().unwrap()),
+                (
+                    "NO_RUN_EXE",
+                    f.root.join("perf-bounds-bin").to_str().unwrap(),
+                ),
+            ],
+        )
+        .env_remove("CI_STEPS_PERF_BOUNDS_BIN")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let l = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(l.starts_with("cargo test "), "{l}");
+    assert!(
+        l.contains("lock-held"),
+        "--no-run ran without the lock: {l}"
+    );
+    assert!(!l.contains("fd-inherited"), "{l}");
+    assert!(
+        text.contains("PERF lock-free"),
+        "the timing ran under the lock: {text}"
+    );
+}
+
+/// ⟨TLS-298⟩ `all` under ALSEM_REMOTE_GATE=1: its x86 `build` here takes the lock in
+/// `<target>/gate-release` too; held past the bound, the step fails and builds nothing.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls298/proofs.md.
+#[test]
+fn all_x86_build_takes_the_build_lock() {
+    let f = Fixture::new();
+    let gate = f.root.join("target/gate-release");
+    let log = f.root.join("build.log");
+    let env = [
+        REMOTE,
+        ("LOCK_DIR", gate.to_str().unwrap()),
+        ("BUILD_LOG", log.to_str().unwrap()),
+    ];
+    let r = f.run(&["ci-steps", "all"], &env);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    let l = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        l.starts_with("cargo build ") && l.contains("lock-held"),
+        "{l}"
+    );
+
+    let _ = std::fs::remove_file(&log);
+    let holder = hold_build_lock(&gate.join(".cdo-speed-build.lock"), "sleep 30");
+    let mut env = env.to_vec();
+    env.push(("CI_STEPS_BUILD_LOCK_WAIT_S", "1"));
+    let r = f.run(&["ci-steps", "all"], &env);
+    end(holder);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains("ci-steps: FAILED at 'build'"), "{}", r.text);
+    assert!(
+        !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("cargo build")
+    );
+}
+
+/// ⟨TLS-298 r1, sol 4b⟩ No `flock` on PATH: only a Windows shell (MINGW, MSYS,
+/// Cygwin by `uname -s`) builds without the lock, and says so; on Linux the step
+/// fails and runs no cargo. PATH is the fixture's stubs plus a farm of links to
+/// every program on this process's PATH but `flock`.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls298/proofs.md.
+#[test]
+fn gate_build_without_flock_fails_off_windows() {
+    let f = Fixture::new();
+    let (farm, win, log) = (
+        f.root.join("farm"),
+        f.root.join("win"),
+        f.root.join("build.log"),
+    );
+    std::fs::create_dir_all(&farm).unwrap();
+    std::fs::create_dir_all(&win).unwrap();
+    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap()) {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let to = farm.join(&name);
+            if name != "flock" && !to.exists() && e.path().is_file() {
+                let _ = std::os::unix::fs::symlink(e.path(), &to);
+            }
+        }
+    }
+    assert!(!farm.join("flock").exists() && farm.join("git").exists());
+    exe(&win.join("uname"), "echo MINGW64_NT-10.0-19045");
+    let target = f.root.join("target");
+    let run = |path: String| {
+        let _ = std::fs::remove_file(&log);
+        let out = f
+            .command(
+                &["ci-steps", "build"],
+                &[
+                    ("LOCK_DIR", target.to_str().unwrap()),
+                    ("BUILD_LOG", log.to_str().unwrap()),
+                ],
+            )
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            std::fs::read_to_string(&log).unwrap_or_default(),
+        )
+    };
+    let bin = f.root.join("bin");
+    // Linux: refused, no cargo build.
+    let (code, text, l) = run(format!("{}:{}", bin.display(), farm.display()));
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(
+            "no flock on this host: cdo-speed's build lock cannot be taken: not building"
+        ),
+        "{text}"
+    );
+    assert!(
+        !l.contains("cargo build"),
+        "cargo ran without the lock: {l}"
+    );
+    // A Windows shell: built, and said.
+    let (code, text, l) = run(format!(
+        "{}:{}:{}",
+        bin.display(),
+        win.display(),
+        farm.display()
+    ));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("no flock on this Windows host: building with no build lock"),
+        "{text}"
+    );
+    assert!(l.starts_with("cargo build "), "{l}");
 }

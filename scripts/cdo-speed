@@ -169,7 +169,10 @@ suspend overlapped the timing, from before the slot wait to the verdict, by the 
 suspend log or the clocks; nothing is judged, re-run it; the last line is
 `cdo-speed: VOID: host suspended N s (...)...`; speed.json `verdict: "VOID"`, `void` and the
 line in `failed`). A run stopped as "cannot run" is VOID only when the suspend fell inside
-the timed calls. A run under load exits as any other, labelled. Linux only (/proc).
+the timed calls. ⟨TLS-298⟩ A run that cannot take gate-release's build lock within
+CDO_SPEED_BUILD_LOCK_WAIT_S (900 s), or whose lock fails, does nothing there and exits 2
+with its own last line `cdo-speed: REFUSED: <why, and the holder>` and speed.json
+`verdict: "REFUSED"` (cdo-gate's summary says REFUSED, never a speed failure). A run under load exits as any other, labelled. Linux only (/proc).
 """
 import argparse
 import errno
@@ -183,6 +186,7 @@ import statistics
 import subprocess
 import sys
 import signal
+import stat
 import tempfile
 import time
 
@@ -872,15 +876,104 @@ def gate_release_dir(repo):
     return os.path.join(target_dir(repo), "gate-release")
 
 
+# ⟨TLS-298⟩ The bound on the wait for `.cdo-speed-build.lock` (900 s; ci-steps'
+# CI_STEPS_BUILD_LOCK_WAIT_S has the same default).
+BUILD_LOCK_WAIT_S = "CDO_SPEED_BUILD_LOCK_WAIT_S"
+
+
+def lock_holder(path):
+    """⟨TLS-298⟩ Who holds the flock on `path`, from /proc/locks: "pid N (cwd X)",
+    or "unknown"."""
+    try:
+        st = os.stat(path)
+        with open("/proc/locks") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return "unknown"
+    for line in lines:
+        p = line.split()
+        # "1: FLOCK  ADVISORY  WRITE 123 00:2b:456 0 EOF"; a waiter's line has "->".
+        if len(p) < 6 or p[1] != "FLOCK" or "->" in p:
+            continue
+        try:
+            maj, mnr, ino = p[5].split(":")
+            if int(ino) != st.st_ino or os.makedev(int(maj, 16), int(mnr, 16)) != st.st_dev:
+                continue
+        except ValueError:
+            continue
+        try:
+            cwd = os.readlink(f"/proc/{p[4]}/cwd")
+        except OSError:
+            cwd = "unknown"
+        return f"pid {p[4]} (cwd {cwd})"
+    return "unknown"
+
+
+def refuse_unlocked(outdir, why):
+    """⟨TLS-298⟩ The build lock was not taken: nothing ran (no cleanup, build, copy,
+    stamp or cache read). Its own verdict line and speed.json `verdict: REFUSED`,
+    never PASS, FAIL or HOST UNSTABLE; exit 2 (cannot run)."""
+    line = f"REFUSED: {why}"
+    # sol r2: the report never crashes or blocks: only a regular file (or none) is
+    # written, opened non-blocking, and any error is logged; the exit stays 2.
+    path = os.path.join(outdir, "speed.json")
+    try:
+        if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK
+                     | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w") as f:
+            json.dump(dict(verdict="REFUSED", refused=why, failed=[line]), f, indent=1)
+    except OSError as e:
+        log(f"speed.json not written: {e}")
+    log(line)
+    sys.exit(2)
+
+
+def take_build_lock(f, path, outdir):
+    """⟨TLS-298⟩ `.cdo-speed-build.lock` (`path`, open as `f`), exclusive, within
+    BUILD_LOCK_WAIT_S seconds. ci-steps' `build` and `perf-bounds` hold it too, and a
+    stopped holder must not hang this run where master went on. On a timeout or a
+    lock error (any `OSError`: NFS's EBADF or ENOLCK too) the run refuses
+    (`refuse_unlocked`): it never works in gate-release without the lock."""
+    raw = os.environ.get(BUILD_LOCK_WAIT_S, "900")
+    try:
+        wait = float(raw)
+        if not 0 <= wait < float("inf"):
+            raise ValueError
+    except ValueError:
+        refuse_unlocked(outdir, f"{BUILD_LOCK_WAIT_S} ('{raw}') must be finite seconds, "
+                                "0 or more")
+    deadline = time.monotonic() + wait
+    said = False
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            pass
+        except OSError as e:
+            refuse_unlocked(outdir, f"build lock {path} cannot be taken ({e!r})")
+        left = deadline - time.monotonic()
+        if left <= 0:
+            refuse_unlocked(outdir, f"build lock busy after {raw} s ({path}), held by "
+                                    f"{lock_holder(path)}")
+        if not said:
+            log(f"waiting for the build lock {path} (a ci-steps build or another "
+                f"cdo-speed is building there; up to {raw} s)")
+            said = True
+        time.sleep(min(1.0, left))
+
+
 def build_working_tree(repo, logf):
     """Build the working tree's alsem (release-fast) in ci-steps' optimized build folder;
     return its path. ⟨TLS-33⟩ A landing gate runs `ci-steps all` first, which builds the
     same profile and features there, so cargo finds every artifact fresh and builds nothing
     (in the main target it rebuilt al-sem: 255 s on cdo-gate's critical path). An edit
     since is rebuilt by cargo's own freshness check; with no ci-steps build first (a
-    scheduled run) it builds as before, in that folder. ci-steps' build and this one never
-    run at once (`ci-steps all` ends before `cdo-gate` starts), and cargo's build-folder
-    lock would make the second wait if they did."""
+    scheduled run) it builds as before, in that folder. ⟨TLS-298⟩ ci-steps' builds there
+    and this one take `.cdo-speed-build.lock` (`take_build_lock`), so they never run at
+    once."""
     log("building the working tree (release-fast, alsem)")
     t0 = time.monotonic()
     env = dict(os.environ)
@@ -1199,9 +1292,15 @@ def record_tree_binary(repo, built, key_before):
     The binary is snapshotted first, as soon as cargo returns, before any check, and
     the caller holds `.cdo-speed-build.lock` in that folder from the first key through
     this snapshot, so no other cdo-speed builds there in between (review r2-r3, sol).
-    Limit: ci-steps' own build and perf-bounds also use `<target>/gate-release`
-    without that lock; a landing runs `ci-steps all` to its end before `cdo-gate`
-    starts, so they do not overlap there.
+    ⟨TLS-298⟩ ci-steps' `build` and `perf-bounds` hold the same lock for their cargo
+    runs there (they never touch `GATE_NOT_HEAD`: a mark they leave fails safe), so no
+    gate build relinks the binary in between either, and none runs during TLS-302's cleanup of
+    `release-fast` (which unlinks cargo's `.cargo-lock`; it runs under the lock). A run
+    that cannot take the lock within its bound refuses (`take_build_lock`). Limits: a
+    hand-run cargo with that folder as its target takes no lock; a ci-steps build with
+    other compilers that ends cleanly under the lock leaves a binary the next run keeps
+    under the current compilers' key (the lock closes the window, not the sequence;
+    card TLS-307).
 
     ⟨TLS-198⟩ The key after the build is read in full (`working_tree_key`: build
     overrides and Cargo config files, rustup overrides, compilers, the grammar clone),
@@ -2720,9 +2819,13 @@ def main():
             head_exe = os.path.join(outdir, "head-alsem")
             marker = os.path.join(outdir, HEAD_CACHED)
             cached = None
-            with open(os.path.join(gate_release_dir(repo), ".cdo-speed-build.lock"),
-                      "w") as build_lock:
-                fcntl.flock(build_lock, fcntl.LOCK_EX)
+            lock_path = os.path.join(gate_release_dir(repo), ".cdo-speed-build.lock")
+            try:
+                build_lock = open(lock_path, "w")
+            except OSError as e:
+                refuse_unlocked(outdir, f"build lock {lock_path} cannot be opened ({e!r})")
+            with build_lock:
+                take_build_lock(build_lock, lock_path, outdir)
                 if args.no_build and os.path.exists(marker):
                     # ⟨TLS-293⟩ `--build-only` took the head from the cache: the
                     # key now must still be the key it was taken under, and the
