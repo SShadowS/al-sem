@@ -707,7 +707,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no finding: CDO 2138 -> 2138 at `--scope primary` and 31216 -> 31216 at `--scope all`, DO
   2187 -> 2187 and 31189 -> 31189, 0 fingerprints added or removed on both. The call graph does not
   move: unknown 0 -> 0 and honestDynamic 26 -> 26, whole program and primary scope, on both. The
-  ENG14 untrusted census moves no line.
+  ENG14 untrusted census moves no line. `cdo-speed` (714e41ffc -> a6bec96e7): PASS, instructions
+  x1.0050 for the build and x1.0066 for the rounds, memory x1.009.
 
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
