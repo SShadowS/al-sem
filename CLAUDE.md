@@ -347,7 +347,12 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 - **`cdo-gate` checks speed and memory first (since 2026-11-09, engine limits L14).**
   Phase `speed` (`scripts/cdo-speed`, read its doc) builds the working tree's `alsem`
   with `release-fast` and compares it with the merge base's (built once per commit,
-  cached in `~/.cache/al-sem/cdo-speed/`): two resident `alsem mcp` servers on CDO, a
+  cached in `~/.cache/al-sem/cdo-speed/`). **A head already built is not built again
+  (TLS-293):** a clean working tree whose build key (tree, grammar, compilers, build
+  overrides) has a binary kept in the cache's `trees/` (a lane's own speed run on the
+  same tree) is timed with that binary; the log, the line before the verdict and
+  `speed.json`'s `head_binary` give its path and key. A dirty tree or another key
+  builds. The base was already free from the cache (TLS-34). Then: two resident `alsem mcp` servers on CDO, a
   warm-up, then 3 rounds of prove, explain, digest, query effects, tests and impact on a
   new routine each. It fails when the median CPU ratio passes 1.20 (wall 1.30), the
   model build or test universe passes 1.30 in CPU or 1.60 in wall time (they are the
