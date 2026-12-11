@@ -9523,6 +9523,7 @@ codeunit 50192 "Hand Callers"
             let i = det_cone_inputs(&m, &rel);
             compose_cone_over_graph(
                 rel.cone(),
+                &rel.unknown_facts().platform,
                 &i.nodes,
                 &i.direct_full,
                 &i.coverage_in,
