@@ -52,7 +52,9 @@
 //!
 //! [`param_guard`]: crate::engine::l4::param_guard
 
-use crate::engine::l4::param_guard::{FrameGuards, Req, frame_guards_over};
+use crate::engine::l4::param_guard::{
+    FrameGuards, PlatformSites, Req, SiteCallees, frame_guards_over,
+};
 use crate::engine::l5::commit_scope::CbGraph;
 use crate::engine::l5::digest::{Crossing, CrossingSite, DigestEffectResult};
 pub(crate) use crate::engine::l5::recref_flow::KeptElsewhere;
@@ -1189,13 +1191,14 @@ fn platform_may_write(r: &ModelRoutine, cs_id: &str, arg: u32) -> bool {
 /// resolver classified it as a platform method that the compiler's table says
 /// takes that argument by value for its kind ([`platform_may_write`]; ENG-135 replaced
 /// ENG-30's Text/Code read-only list and the `Evaluate`/`Clear` pair). A call the resolver did
-/// not resolve may write it.
+/// not resolve may write it. ENG-137: a platform method is a site of `platform_sites`, the set
+/// the guard frames read (a site with a `Builtin` edge and a targeted one is not).
 fn value_passes_by_value(
     r: &ModelRoutine,
     cs_id: &str,
     arg: u32,
     callees: &HashMap<&str, Vec<&str>>,
-    builtin_sites: &HashSet<&str>,
+    platform_sites: &PlatformSites,
     by_id: &HashMap<&str, &ModelRoutine>,
 ) -> bool {
     match callees.get(cs_id) {
@@ -1206,7 +1209,7 @@ fn value_passes_by_value(
                 .is_some_and(|p| !p.is_var)
         }),
         _ => {
-            if !builtin_sites.contains(cs_id) {
+            if !platform_sites.contains(cs_id) {
                 return false;
             }
             !platform_may_write(r, cs_id, arg)
@@ -1223,7 +1226,7 @@ fn build_flow<'a>(
     by_id: &HashMap<&str, &'a ModelRoutine>,
     by_stable: &HashMap<&'a str, &'a ModelRoutine>,
     callees: &HashMap<&str, Vec<&str>>,
-    builtin_sites: &HashSet<&str>,
+    platform_sites: &PlatformSites,
     frames: &FxHashMap<&'a str, FrameGuards>,
     value_frames: &FxHashMap<&'a str, ValueFrame>,
 ) -> (
@@ -1283,7 +1286,7 @@ fn build_flow<'a>(
         let mut writes_of = |cs: &str, j: u32| -> Option<ArgWrite> {
             let targets = callees.get(cs).map_or(&[][..], Vec::as_slice);
             if targets.is_empty() {
-                if !builtin_sites.contains(cs) {
+                if !platform_sites.contains(cs) {
                     return Some(ArgWrite::Havoc);
                 }
                 // ENG-135: the compiler's var-ness of this argument, in place of a hand
@@ -1316,7 +1319,7 @@ fn build_flow<'a>(
                         by_id,
                         &rows_by_id,
                         callees,
-                        builtin_sites,
+                        platform_sites,
                     )
                     .map(|mut k| {
                         k.publisher = display(c);
@@ -1457,7 +1460,7 @@ fn keep_verdict(
     by_id: &HashMap<&str, &ModelRoutine>,
     rows_by_id: &HashMap<&str, Vec<&ModelRoutine>>,
     callees: &HashMap<&str, Vec<&str>>,
-    builtin_sites: &HashSet<&str>,
+    platform_sites: &PlatformSites,
 ) -> Option<KeepInfo> {
     if c.kind != "event-publisher" || census_uncertain {
         return None;
@@ -1492,7 +1495,7 @@ fn keep_verdict(
                 return None;
             }
             let passes =
-                |cs: &str, a: u32| value_passes_by_value(s, cs, a, callees, builtin_sites, by_id);
+                |cs: &str, a: u32| value_passes_by_value(s, cs, a, callees, platform_sites, by_id);
             if names
                 .iter()
                 .any(|name| lflow::subscriber_changes(s, name, &passes))
@@ -2270,7 +2273,9 @@ impl<'a> LiteralReach<'a> {
         let by_id: HashMap<&str, &ModelRoutine> =
             routines.iter().map(|r| (r.id.as_str(), r)).collect();
         let mut callees: HashMap<&str, Vec<&str>> = HashMap::new();
-        // r3 E1: the call sites the resolver classified as platform methods.
+        // B7: the call sites with a builtin edge (no AL code runs there). Whether such a call
+        // may change an argument (the guard frames, E1, E2) reads `model.calls.platform_sites`
+        // instead (ENG-137): that set drops a site that also has a targeted edge.
         let mut builtin_sites: HashSet<&str> = HashSet::new();
         for e in &model.calls.edges {
             if let Some(to) = e.to.as_deref() {
@@ -2282,8 +2287,7 @@ impl<'a> LiteralReach<'a> {
         }
         // ENG-464: cross-app, `model.calls` holds the workspace callers' calls only; the
         // tree holds every caller's builtin sites. Without these, a platform call in dependency
-        // code (`Dictionary.Add`) read as unknown code (a write may be pending behind it) and as
-        // a call that may change its arguments.
+        // code (`Dictionary.Add`) read as unknown code (a write may be pending behind it).
         builtin_sites.extend(tree.builtin_callsites());
         let tables_by_id =
             crate::program::model::workspace::table_by_id_preferring_real(&model.workspace.tables);
@@ -2321,8 +2325,14 @@ impl<'a> LiteralReach<'a> {
                     site_rows.insert(o.id.as_str(), r);
                 }
             }
-            let callees_at =
-                |cs: &str| -> Vec<&str> { callees.get(cs).cloned().unwrap_or_default() };
+            // ENG-137: the platform class from the one set every frame reader shares (E1/E2
+            // read it too): `builtin_sites` would keep a site that also has a targeted edge.
+            let callees_at = |cs: &str| {
+                SiteCallees::of(
+                    callees.get(cs).cloned().unwrap_or_default(),
+                    model.calls.platform_sites.contains(cs),
+                )
+            };
             // A routine's frames take the parameters usable in EVERY row: a row with none
             // usable (no frame) merges as an empty frame, not as no row at all, or a
             // parameter another row writes would stay bound (sol, ENG-135). Frames left with
@@ -2361,7 +2371,7 @@ impl<'a> LiteralReach<'a> {
                 }
             }
             let passes_by_value = |cs_id: &str, arg: u32| {
-                value_passes_by_value(r, cs_id, arg, &callees, &builtin_sites, &by_id)
+                value_passes_by_value(r, cs_id, arg, &callees, &model.calls.platform_sites, &by_id)
             };
             let resolve = |l: &crate::program::body::features::ValueLabel| {
                 values::resolve_label(r, &tables_by_id, l)
@@ -2403,7 +2413,7 @@ impl<'a> LiteralReach<'a> {
             &by_id,
             &by_stable,
             &callees,
-            &builtin_sites,
+            &model.calls.platform_sites,
             &frames,
             &value_frames,
         );

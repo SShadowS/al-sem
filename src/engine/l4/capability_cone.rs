@@ -38,6 +38,7 @@ use super::cone_derived::{
     WitnessScope, fact_is_known_temp,
 };
 use super::inherited_facts::{InheritedBuilder, InheritedFacts, InheritedRef};
+use super::param_guard::PlatformSites;
 use super::scc::{Scc, SccInputGraph, SccResult, tarjan_scc};
 use crate::engine::ids::to_stable_object_id;
 use crate::program::body::capability::table_commit;
@@ -2949,11 +2950,13 @@ pub(crate) fn site_reqs<'f>(
 }
 
 /// Every routine's guard frame ([`super::param_guard`]), for the routines that
-/// have a usable guard parameter, over the typed graph's call edges.
+/// have a usable guard parameter, over the typed graph's call edges; a site with none is a
+/// platform method only when `platform` holds it (ENG-137).
 fn guard_frames(
     g: &TypedEdgeGraph,
     routines: &[ModelRoutine],
     routines_by_id: &HashMap<&str, &ModelRoutine>,
+    platform: &PlatformSites,
 ) -> HashMap<String, super::param_guard::FrameGuards> {
     let mut out = HashMap::new();
     let mut rows: HashMap<&str, usize> = HashMap::new();
@@ -2962,12 +2965,15 @@ fn guard_frames(
     }
     for r in routines {
         let edges: &[TypedOutEdge] = g.outgoing.get(&r.id).map_or(&[], Vec::as_slice);
-        let callees_at = |cs_id: &str| -> Vec<&str> {
-            edges
-                .iter()
-                .filter(|e| e.callsite.as_deref() == Some(cs_id))
-                .map(|e| e.to.as_str())
-                .collect()
+        let callees_at = |cs_id: &str| {
+            super::param_guard::SiteCallees::of(
+                edges
+                    .iter()
+                    .filter(|e| e.callsite.as_deref() == Some(cs_id))
+                    .map(|e| e.to.as_str())
+                    .collect(),
+                platform.contains(cs_id),
+            )
         };
         // A row with no usable parameter merges as an empty frame, not as no row, or a
         // parameter only that row writes would stay usable (sol, ENG-135).
@@ -4700,7 +4706,10 @@ pub struct ConeOutcome {
 /// [`crate::engine::l4::exec_relation::ExecRelation::cone`]): the cone reads
 /// nothing else of the graph, so it cannot read the Primary payload. The `nodes` list is
 /// the routine universe; `direct_in` maps routineId → its direct facts (ordered),
-/// `coverage_in` maps routineId → `(direct_status, reasons)`.
+/// `coverage_in` maps routineId → `(direct_status, reasons)`. `platform`: the call sites the
+/// resolver classified as platform methods, every caller's (ENG-137: the guard frames read a
+/// target-less site as a platform method only there; the relation's
+/// `UnknownFacts::platform`).
 ///
 /// This is the EXACT cone substrate `project_r3a3` / `project_r3a5_cross_app`
 /// build inline, factored out.
@@ -4709,8 +4718,9 @@ pub struct ConeOutcome {
 /// SELF half — it is the raw, un-deduped direct-fact Vec every caller also stores
 /// on `FullRoutineSummary.capability_facts_direct` (verified at all three call
 /// sites), which is exactly the self half of the reachable sequence.
-pub fn compose_cone_over_graph(
+pub(crate) fn compose_cone_over_graph(
     typed: &[TypedEdge],
+    platform: &PlatformSites,
     nodes: &[String],
     direct_in: &HashMap<String, Vec<CapabilityFact>>,
     coverage_in: &HashMap<String, (String, Vec<String>)>,
@@ -4719,6 +4729,7 @@ pub fn compose_cone_over_graph(
 ) -> ConeOutcome {
     compose_cone_over_graph_retained(
         typed,
+        platform,
         nodes,
         direct_in,
         coverage_in,
@@ -4797,8 +4808,9 @@ pub(crate) fn pd_input_digests(
 /// and emits no raw facts walks its SCCs in parallel (TLS-29, `par`); its
 /// outcome equals the serial walk's.
 #[allow(clippy::too_many_arguments)]
-pub fn compose_cone_over_graph_retained(
+pub(crate) fn compose_cone_over_graph_retained(
     typed: &[TypedEdge],
+    platform: &PlatformSites,
     nodes: &[String],
     direct_in: &HashMap<String, Vec<CapabilityFact>>,
     coverage_in: &HashMap<String, (String, Vec<String>)>,
@@ -4875,7 +4887,7 @@ pub fn compose_cone_over_graph_retained(
     let unions = crate::program::model::projection::merged_site_rows(routines);
     let routines_by_id =
         crate::program::model::projection::by_id_with_site_unions(routines, &unions);
-    let frames = guard_frames(&g, routines, &routines_by_id);
+    let frames = guard_frames(&g, routines, &routines_by_id, platform);
     drop(s_frames);
     let (pd_digests, seed, keep_cones) = match pd {
         PdRetain::No => (HashMap::new(), None, false),
@@ -5818,6 +5830,7 @@ pub(crate) fn cross_app_base_of(
         external_targets,
         background_starts,
         loaded_only_tables,
+        platform_sites,
     } = std::sync::Arc::try_unwrap(std::mem::take(&mut x.resolved.calls))
         .unwrap_or_else(|shared| (*shared).clone());
     let (dependency_calls, primary_calls): (
@@ -5833,7 +5846,9 @@ pub(crate) fn cross_app_base_of(
         &primary_calls,
         &dependency_calls,
         &x.resolved.events.graph,
+        std::sync::Arc::clone(&platform_sites),
     );
+    // ENG-137: the platform sites stay whole (both halves) across the split.
     let calls = crate::program::model::calls::ResolvedCalls {
         edges: primary_calls,
         upgraded_bindings,
@@ -5841,6 +5856,7 @@ pub(crate) fn cross_app_base_of(
         external_targets,
         background_starts,
         loaded_only_tables,
+        platform_sites,
     };
 
     let _s_index = crate::engine::perf_trace::span("crossapp", "crossapp.field_index");
@@ -6144,6 +6160,7 @@ pub fn project_r3a5_cross_app(
     // are untouched.
     let ConeOutcome { coverage, raw, .. } = compose_cone_over_graph(
         base.rel().cone(),
+        &base.rel().unknown_facts().platform,
         nodes,
         &base.direct_full,
         &base.direct_coverage,
@@ -6423,7 +6440,7 @@ pub fn project_r3a3(resolved: &Model) -> R3a3Projection {
     let unions = crate::program::model::projection::merged_site_rows(&ws.routines);
     let routines_by_id =
         crate::program::model::projection::by_id_with_site_unions(&ws.routines, &unions);
-    let frames = guard_frames(&g, &ws.routines, &routines_by_id);
+    let frames = guard_frames(&g, &ws.routines, &routines_by_id, &calls.platform_sites);
     let ComposedCones {
         coverage: cone_coverage,
         raw: cone_raw,
@@ -6663,6 +6680,8 @@ pub fn build_r3a3_source_only_base_over(resolved: &Model, graph: CombinedGraph) 
         ..
     } = compose_cone_over_graph(
         &graph.typed_edges,
+        // The resolution's whole set (both halves, cross-app).
+        &calls.platform_sites,
         &nodes,
         &direct_full,
         &direct_coverage,
@@ -8926,7 +8945,15 @@ mod scc_set_tests {
         direct_in: &Direct,
         mode: ConeScope,
     ) -> ConeOutcome {
-        compose_cone_over_graph(typed, nodes, direct_in, &HashMap::new(), &[], mode)
+        compose_cone_over_graph(
+            typed,
+            &PlatformSites::default(),
+            nodes,
+            direct_in,
+            &HashMap::new(),
+            &[],
+            mode,
+        )
     }
 
     /// The oracle store (7b §4.7): per routine, F(its raw-only inherited Vec
@@ -9065,6 +9092,7 @@ mod scc_set_tests {
         let i = det_cone_inputs(m, rel);
         compose_cone_over_graph(
             rel.cone(),
+            &rel.unknown_facts().platform,
             &i.nodes,
             &i.direct_full,
             &i.coverage_in,
@@ -9380,6 +9408,7 @@ codeunit 50100 C
         let i = det_cone_inputs(m, rel);
         let new = compose_cone_over_graph(
             rel.cone(),
+            &rel.unknown_facts().platform,
             &i.nodes,
             &i.direct_full,
             &i.coverage_in,
@@ -9395,6 +9424,7 @@ codeunit 50100 C
         let (_raw, oracle) = raw_fold_hook::fold(|| {
             compose_cone_over_graph(
                 rel.cone(),
+                &rel.unknown_facts().platform,
                 &i.nodes,
                 &i.direct_full,
                 &i.coverage_in,
@@ -9493,6 +9523,7 @@ codeunit 50192 "Hand Callers"
             let i = det_cone_inputs(&m, &rel);
             compose_cone_over_graph(
                 rel.cone(),
+                &rel.unknown_facts().platform,
                 &i.nodes,
                 &i.direct_full,
                 &i.coverage_in,
@@ -9923,7 +9954,15 @@ codeunit 50192 "Hand Callers"
     #[test]
     fn derived_only_runs_no_member_walk() {
         let run = |g: &(Vec<TypedEdge>, Vec<String>, Direct), mode| {
-            compose_cone_over_graph(&g.0, &g.1, &g.2, &HashMap::new(), &[], mode)
+            compose_cone_over_graph(
+                &g.0,
+                &PlatformSites::default(),
+                &g.1,
+                &g.2,
+                &HashMap::new(),
+                &[],
+                mode,
+            )
         };
         let t1 = t1_graph();
         let t5 = t5_graph();
@@ -10009,7 +10048,15 @@ codeunit 50192 "Hand Callers"
         direct: &Direct,
         mode: ConeScope,
     ) -> ConeOutcome {
-        compose_cone_over_graph(typed, nodes, direct, &HashMap::new(), &[], mode)
+        compose_cone_over_graph(
+            typed,
+            &PlatformSites::default(),
+            nodes,
+            direct,
+            &HashMap::new(),
+            &[],
+            mode,
+        )
     }
 
     /// #160 step 6 T2 (spec §5, D1): R calls M calls writer W; with subjects
@@ -10286,6 +10333,7 @@ mod cone_memory_step1_tests {
     fn compose(typed: &[TypedEdge], nodes: &[&str], direct: &Direct) -> ConeOutcome {
         compose_cone_over_graph(
             typed,
+            &PlatformSites::default(),
             &strs(nodes),
             direct,
             &HashMap::new(),

@@ -745,7 +745,7 @@ fn step6_t8_a_primary_witness_request_materializes_no_dependency_member() {
     );
     let (_, all) = compose_capabilities(
         view.model(),
-        view.rel().cone(),
+        view.rel(),
         det_cone_inputs(view.model(), view.rel()),
         ConeScope {
             derived: true,

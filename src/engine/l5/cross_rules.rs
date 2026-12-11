@@ -130,7 +130,7 @@ use std::rc::Rc;
 use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l4::combined_graph::TriggerFires;
-use crate::engine::l4::param_guard::frame_guards_over;
+use crate::engine::l4::param_guard::{SiteCallees, frame_guards_over};
 use crate::engine::l5::conditionality::{UNCONDITIONAL, context_to_conditionality};
 use crate::program::body::features::{
     FieldAccessKind, PAnchor, PCallSite, known_temp_suppresses, temp_state_suppresses,
@@ -701,11 +701,15 @@ impl<'m> CrossRules<'m> {
             .flatten()
             .map(|&t| (routines[t].id.as_str(), &routines[t]))
             .collect();
-        let callees_at = |cs: &str| -> Vec<&str> {
-            targets
-                .and_then(|m| m.get(cs))
-                .map(|tos| tos.iter().map(|&t| routines[t].id.as_str()).collect())
-                .unwrap_or_default()
+        let callees_at = |cs: &str| {
+            SiteCallees::of(
+                targets
+                    .and_then(|m| m.get(cs))
+                    .map(|tos| tos.iter().map(|&t| routines[t].id.as_str()).collect())
+                    .unwrap_or_default(),
+                // Both halves: a cross-app model's calls keep the whole set.
+                self.model.calls.platform_sites.contains(cs),
+            )
         };
         let u = frame_guards_over(r, callees_at, &by_id)
             .map(|f| f.usable)
@@ -816,8 +820,11 @@ impl<'m> CrossRules<'m> {
                         .is_some_and(|q| !q.is_var)
                 }),
                 _ => match &cs.callee {
+                    // ENG-137: only the platform's `GetTable` (the resolver's class), never a
+                    // target-less call of that name (an interface method, an unresolved one).
                     crate::program::body::features::PCallee::Member { method, .. } => {
                         method.eq_fold_identifier("gettable")
+                            && self.model.calls.platform_sites.contains(&cs.id)
                     }
                     // ENG-266: not an own `Format` procedure. ENG-382: nor an undecided one
                     // (no value passes through it: it needs the firm reading).
