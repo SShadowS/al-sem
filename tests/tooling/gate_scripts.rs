@@ -1867,6 +1867,12 @@ impl Throwaway {
         // TLS-190: cdo-speed imports the suspend reader from its own folder.
         // ⟨TLS-267⟩ `--warm` asks the cdo-slot beside it (`enter`; clean_env's
         // throwaway slot folder).
+        // ⟨TLS-289 r1⟩ The copies of cdo-speed and cdo-slot default to this
+        // checkout's `default-slot` folder, not the host's real slot: a run that
+        // loses its CDO_SLOT_DIR (the 2026-12-10 incident) lands there, where
+        // `speed_tests_see_no_host_timing` watches.
+        let real_default = "/work/.al-sem/cdo-slot";
+        let own_default = t.path("default-slot").display().to_string();
         for f in [
             "cdo-speed",
             "suspend_log.py",
@@ -1874,11 +1880,15 @@ impl Throwaway {
             "awake-clock",
             "host-suspended",
         ] {
-            std::fs::copy(
-                format!("{}/scripts/{f}", env!("CARGO_MANIFEST_DIR")),
-                t.path(&format!("repo/scripts/{f}")),
-            )
-            .unwrap();
+            let text =
+                std::fs::read_to_string(format!("{}/scripts/{f}", env!("CARGO_MANIFEST_DIR")))
+                    .unwrap();
+            if matches!(f, "cdo-speed" | "cdo-slot") {
+                assert!(text.contains(real_default), "{f} names no default slot");
+            }
+            let dest = t.path(&format!("repo/scripts/{f}"));
+            std::fs::write(&dest, text.replace(real_default, &own_default)).unwrap();
+            std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         // ⟨TLS-198⟩ The stub rustc prints the toolchain file of the folder it runs
         // in, as rustup resolves one: the key's probe folder must hold the commit's.
@@ -2013,12 +2023,11 @@ impl Throwaway {
         self.run(cmd, cache, ok, extra)
     }
 
-    /// `python3` with the host's suspend log kept out (sleep_log_isolation's
-    /// tripwire reads each function alone); `run` clears and sets the rest.
+    /// `python3` with the host's suspend log and slot kept out
+    /// (sleep_log_isolation's tripwire reads each function alone); `run` sets
+    /// the rest.
     fn python3() -> std::process::Command {
-        let mut cmd = std::process::Command::new("python3");
-        cmd.env("CDO_SLEEP_LOG", crate::clean_env::NO_HOST_SLEEP_LOG);
-        cmd
+        crate::clean_env::command("python3")
     }
 
     /// ⟨TLS-198⟩ `cached_binary(<repo>, "HEAD", extra=("aldump",))` called from
@@ -2058,12 +2067,18 @@ impl Throwaway {
         // A clean environment: an inherited build override (RUSTFLAGS, a
         // profile override, CFLAGS) would make every key `None` (review r2, sol).
         // Stricter than `crate::clean_env` (its own HOME, no toolchain homes).
+        // ⟨TLS-289⟩ Through clean_env, not a bare `env_clear()`: that one left no
+        // CDO_SLOT_DIR, so `--warm`'s `cdo-slot enter --wait` read the host's
+        // real slot and waited 16 min on the host's timing, which in turn
+        // waited on this test's `ci-steps test`.
+        crate::clean_env::clean_env(&mut cmd)
+            .env_remove("RUSTUP_HOME")
+            .env_remove("CARGO_HOME")
+            .env_remove("TMPDIR");
         cmd
             // From the throwaway folder: a relative `TREE_SITTER_AL_PATH` of
             // `grammar` then names a real clone for git (not for the build).
             .current_dir(self.dir.path())
-            .env_clear()
-            .env("CDO_SLEEP_LOG", crate::clean_env::NO_HOST_SLEEP_LOG)
             .env("HOME", self.path("home"))
             .env("ALSEM_SPEED_CACHE", cache)
             .env("CARGO_TARGET_DIR", self.path("target"))
@@ -2649,6 +2664,149 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
         text.contains("head binary: gate-release (not built by this run)"),
         "{text}"
     );
+}
+
+/// Every path under `dir`, relative, sorted (an absent folder: none).
+#[cfg(target_os = "linux")]
+fn listing(dir: &std::path::Path) -> Vec<String> {
+    fn walk(root: &std::path::Path, d: &std::path::Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            out.push(p.strip_prefix(root).unwrap().display().to_string());
+            if p.is_dir() {
+                walk(root, &p, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// ⟨TLS-289⟩ A tooling test never meets the host's CDO timing. On 2026-12-10
+/// `speed_warm_seeds_a_commit_from_its_trees_gate_binary`, run by a `ci-steps
+/// test`, waited 16 min in `cdo-slot enter --wait` on the host's real timing:
+/// `Throwaway::run` cleared the environment and set only the log, so cdo-slot
+/// took its DEFAULT folder, the host's slot, while that timing waited on the
+/// `ci-steps test` as a build.
+///
+/// Here the default is the host (review r1, sol and Fable): a Throwaway's
+/// copies of cdo-speed and cdo-slot default to its own `default-slot` folder,
+/// and a live, final timing holds that folder, as the host's real one was. The
+/// incident's steps then run (the gate's `--build-only`, then `--warm` of HEAD)
+/// while this test watches the folder (every 20 ms): any file in its `parked/`,
+/// `queue/` or `entries/` (a waiter's ticket, a recorded entry) is red, and
+/// after the run its listing must be unchanged and the timing still final. A
+/// run that reached it waits at most `CDO_SLOT_ENTRY_WAIT_S` (2 s, given to
+/// cdo-speed by the test, the backstop), so red comes in seconds; a step that
+/// lost that limit with its environment is ended by `timeout 120` (review r2,
+/// sol). Only the cdo-speed
+/// steps run here: the cdo-slot tests start the repository's own cdo-slot
+/// (its default is the host's real folder), each with its own slot folder,
+/// and the source tripwire (`sleep_log_isolation`) is their guard.
+///
+/// Proof (2026-12-10, with Edit): `Throwaway::run` back to the incident's bare
+/// clear with the log alone -> red in 3 s (an entry and a parked ticket in the
+/// host's folder; the warm waited on "a host timing"); restored, green.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_tests_see_no_host_timing() {
+    let t = Throwaway::new();
+    let host = t.path("default-slot");
+    let slot = t.path("repo/scripts/cdo-slot");
+    let timer = crate::cdo_slot::Reap(
+        crate::cdo_slot::owned(&mut std::process::Command::new("sleep"))
+            .arg("600")
+            .spawn()
+            .unwrap(),
+    );
+    let tpid = timer.0.id().to_string();
+    // The copies' default folder, named (a removed CDO_SLOT_DIR is the tripwire's).
+    let take = crate::clean_env::command("bash")
+        .arg(&slot)
+        .args([
+            "acquire",
+            "host",
+            "a host timing",
+            "--bind",
+            &tpid,
+            "--timed",
+        ])
+        .env("CDO_SLOT_DIR", &host)
+        .env("CDO_SLOT_TIMED_GRACE_S", "0")
+        .env("CLAUDE_CODE_SESSION_ID", "host")
+        .output()
+        .unwrap();
+    assert!(take.status.success(), "{take:?}");
+    let timed = || {
+        let out = crate::clean_env::command("bash")
+            .arg(&slot)
+            .arg("status")
+            .env("CDO_SLOT_DIR", &host)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains("timed by host since")
+    };
+    assert!(timed(), "precondition: the host timing runs in {host:?}");
+    let before = listing(&host);
+
+    let cache = t.path("cache");
+    let extra = [("CDO_SLOT_ENTRY_WAIT_S", "2"), ("CDO_SLOT_POLL_S", "1")];
+    // An independent watchdog (review r2, sol): a step whose child cleared its
+    // environment, and with it the 2 s entry wait, cannot wait out the 600 s
+    // timing; `timeout` ends the step's whole process group at 120 s.
+    let bounded = |args: &[&str], ok: bool| {
+        let mut cmd = crate::clean_env::command("timeout");
+        cmd.args(["120", "python3"])
+            .arg(t.path("repo/scripts/cdo-speed"))
+            .args(args);
+        t.run(cmd, &cache, ok, &extra)
+    };
+    let mut touched: Vec<String> = Vec::new();
+    let (kept, (code, text)) = std::thread::scope(|sc| {
+        let run = sc.spawn(|| {
+            // `build_keeps`' step, under the watchdog.
+            let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+            let (code, text) = bounded(
+                &[
+                    ws.to_str().unwrap(),
+                    "--build-only",
+                    "--base-exe",
+                    base.to_str().unwrap(),
+                    "--out",
+                    out.to_str().unwrap(),
+                ],
+                true,
+            );
+            assert_eq!(code, Some(0), "{text}");
+            let kept = text.contains("kept the working tree's binary");
+            let head = t.git("repo", &["rev-parse", "HEAD"]);
+            (kept, bounded(&["--warm", &head], false))
+        });
+        while !run.is_finished() {
+            for p in listing(&host) {
+                let waiting = ["parked/", "queue/", "entries/"]
+                    .iter()
+                    .any(|d| p.starts_with(d));
+                if waiting && !touched.contains(&p) {
+                    touched.push(p);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        run.join().unwrap()
+    });
+    assert!(
+        touched.is_empty(),
+        "a speed step reached the host's default slot: {touched:?}\n{text}"
+    );
+    assert_eq!(listing(&host), before, "the host's slot folder changed");
+    assert!(kept, "precondition: the gate kept its binary");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("seeded from a gate's build"), "{text}");
+    assert!(timed(), "the host timing ended under the test");
+    drop(timer);
 }
 
 /// TLS-198: the base binary cache (`bin/`) is keyed by the commit AND every other

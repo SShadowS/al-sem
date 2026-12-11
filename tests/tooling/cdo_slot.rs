@@ -7317,6 +7317,312 @@ fn cdo_slot_gate_entry_and_a_timing_never_miss_each_other() {
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
 }
 
+/// ⟨TLS-289⟩ The cycle tests' stand-in build: bash under the name
+/// `t289<kind><pid>` (counted through CDO_SLOT_BUILD_NAMES) that runs `body`
+/// once `<tmp>/go` exists. Returns (build, its name).
+fn cycle_build(s: &Slot, kind: &str, body: &str) -> (Reap, String) {
+    let t = s.0.path();
+    let name = format!("t289{kind}{}", std::process::id());
+    let fake = t.join(&name);
+    std::os::unix::fs::symlink("/bin/bash", &fake).unwrap();
+    let script = format!("{}; {body}", wait_for(&t.join("go").display().to_string()));
+    (stand_in(s, &fake, &["-c".as_ref(), script.as_ref()]), name)
+}
+
+/// ⟨TLS-289⟩ The timed acquire whose drain counts build `name` (bound to a
+/// sleeper, a `poll` s poll, a 60 s drain), its output in `<tmp>/timing.log`,
+/// once its timing is published. Returns (sleeper, timing).
+fn cycle_timing(s: &Slot, name: &str, poll: &str) -> (Reap, Reap) {
+    let t1 = sleeper();
+    let t1pid = t1.0.id().to_string();
+    let out = log_file(&s.0.path().join("timing.log"));
+    let timing = Reap(
+        s.cmd(
+            "A",
+            &["acquire", "lane", "first", "--bind", &t1pid, "--timed"],
+            &[
+                ("CDO_SLOT_BUILD_NAMES", name),
+                ("CDO_SLOT_TIMED_WAIT_S", "60"),
+                ("CDO_SLOT_POLL_S", poll),
+            ],
+        )
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap(),
+    );
+    until("the timing is published", &|| {
+        s.run("probe", &["status"], &[]).1.contains("(first)")
+    });
+    (t1, timing)
+}
+
+/// The PID a cycle fixture's body wrote to `<tmp>/<file>`.
+fn pid_in(s: &Slot, file: &str) -> u32 {
+    let p = s.0.path().join(file);
+    until("the build wrote its child's PID", &|| {
+        std::fs::read_to_string(&p).is_ok_and(|t| t.ends_with('\n'))
+    });
+    std::fs::read_to_string(&p).unwrap().trim().parse().unwrap()
+}
+
+/// Whether a ticket of `pid` is in the slot's `sub` folder (`parked`, `queue`).
+fn ticket_of(s: &Slot, sub: &str, pid: u32) -> bool {
+    std::fs::read_dir(s.dir().join(sub)).is_ok_and(|d| {
+        d.flatten().any(|e| {
+            std::fs::read_to_string(e.path())
+                .is_ok_and(|t| t.split(' ').next() == Some(&pid.to_string()))
+        })
+    })
+}
+
+/// ⟨TLS-289⟩ A build whose descendant waits behind a timing, and that timing's
+/// drain, wait on each other: the build cannot end before its descendant is let
+/// in, which waits for the timing to end. On 2026-12-10 a timed acquire waited
+/// its whole 1800 s for a `ci-steps test` (its `cargo-nextest`) one of whose
+/// tests sat in `cdo-slot enter --wait`. The drain now refuses such a timing
+/// (exit 6) once it sees the same waiter's ticket on two polls in a row,
+/// naming the build and the waiter, and the parked waiter goes on. The build
+/// still counts as a build (a `cargo nextest` with one test parked runs
+/// others), so the timing never starts beside it.
+///
+/// Here the stand-in build runs `enter --wait` once the timing is published
+/// (only a timing blocks it), then stays. The test sees the waiter blocked
+/// (its ticket in `parked/`, its wait line); the refusal naming the exact
+/// waiter PID shows the drain saw it on two polls (no "the timing still runs"
+/// assert: under load the refusal may come first; review r2, Fable m4).
+///
+/// Proof (2026-12-10, with Edit): the drain's cycle refusal removed -> red (the
+/// timing waited its 60 s and refused as "still running"); restored, green.
+#[test]
+fn cdo_slot_timed_refuses_a_build_that_waits_for_it() {
+    let s = Slot::new();
+    let t = s.0.path();
+    let body = format!(
+        "CDO_SLOT_POLL_S=1 bash '{SLOT}' enter --wait t289 >'{log}' 2>&1 & echo $! >'{t}/waiter'; \
+         wait $! && touch '{t}/admitted'; sleep 600; true",
+        log = t.join("enter.log").display(),
+        t = t.display(),
+    );
+    let (build, name) = cycle_build(&s, "c", &body);
+    let (t1, mut timing) = cycle_timing(&s, &name, "2");
+    let bpid = build.0.id();
+    std::fs::write(t.join("go"), "").unwrap();
+    let wpid = pid_in(&s, "waiter");
+    until("the waiter is blocked", &|| {
+        ticket_of(&s, "parked", wpid)
+            && std::fs::read_to_string(t.join("enter.log"))
+                .is_ok_and(|l| l.contains("waiting for the CDO timing to end"))
+    });
+    let text = || std::fs::read_to_string(t.join("timing.log")).unwrap_or_default();
+    let code = timing.0.wait().unwrap().code();
+    assert_eq!(code, Some(6), "{}", text());
+    assert!(
+        text().contains(&format!(
+            "build processes and this timing wait on each other: PID {bpid} ({name}), \
+             whose descendant PID {wpid} waits in this slot"
+        )),
+        "{}",
+        text()
+    );
+    until("the waiter is let in once the timing is refused", &|| {
+        t.join("admitted").exists()
+    });
+    drop(build);
+    drop(t1);
+}
+
+/// ⟨TLS-289 review r1, Fable M2⟩ The same cycle through the queue: the build's
+/// child asks `acquire --wait` for the slot the timed acquire holds. The drain
+/// refuses the timing, names both, and releases the hold it took itself; the
+/// queued waiter then gets the slot.
+#[test]
+fn cdo_slot_timed_refuses_a_build_whose_child_queues_for_it() {
+    let s = Slot::new();
+    let t = s.0.path();
+    let body = format!(
+        "CLAUDE_CODE_SESSION_ID=B CDO_SLOT_POLL_S=1 bash '{SLOT}' acquire queued second --wait \
+         >'{t}/acquire.log' 2>&1 & echo $! >'{t}/waiter'; wait $!; echo $? >'{t}/rc'; sleep 600; true",
+        t = t.display(),
+    );
+    let (build, name) = cycle_build(&s, "q", &body);
+    let (t1, mut timing) = cycle_timing(&s, &name, "2");
+    let bpid = build.0.id();
+    std::fs::write(t.join("go"), "").unwrap();
+    let wpid = pid_in(&s, "waiter");
+    until("the waiter is queued", &|| ticket_of(&s, "queue", wpid));
+    let text = || std::fs::read_to_string(t.join("timing.log")).unwrap_or_default();
+    let code = timing.0.wait().unwrap().code();
+    assert_eq!(code, Some(6), "{}", text());
+    assert!(
+        text().contains(&format!(
+            "build processes and this timing wait on each other: PID {bpid} ({name}), \
+             whose descendant PID {wpid} waits in this slot"
+        )),
+        "{}",
+        text()
+    );
+    until("the queued waiter gets the slot", &|| {
+        std::fs::read_to_string(t.join("rc")).is_ok_and(|r| r.trim() == "0")
+    });
+    assert!(
+        s.run("probe", &["status"], &[]).1.contains("(second)"),
+        "{}",
+        s.run("probe", &["status"], &[]).1
+    );
+    drop(build);
+    drop(t1);
+}
+
+/// ⟨TLS-289 review r1, sol⟩ A ticket seen once is no wait: a waiter may be
+/// about to get in or leave (under a shared hold, `acquire --wait` with the
+/// hold's token returns without waiting). Here a build's child holds a parked
+/// ticket (stated by hand: the child's PID and start time, written before the
+/// timing starts) for the drain's first poll only; the ticket then goes and the
+/// build ends, well inside the drain's 10 s poll. The timing must start, not
+/// refuse a cycle.
+///
+/// Proof (2026-12-10, with Edit): the refusal back on one sighting -> red
+/// (exit 6 at the first poll, the cycle named); restored, green.
+#[test]
+fn cdo_slot_timed_ignores_a_waiter_seen_once() {
+    let s = Slot::new();
+    let t = s.0.path();
+    let body = format!("sleep 600 & echo $! >'{t}/waiter'; wait", t = t.display());
+    let (build, name) = cycle_build(&s, "t", &body);
+    std::fs::write(t.join("go"), "").unwrap();
+    let wpid = pid_in(&s, "waiter");
+    let start = live_start_of(wpid).expect("the child runs");
+    let parked = s.dir().join("parked");
+    std::fs::create_dir_all(&parked).unwrap();
+    let ticket = parked.join(format!("{:020}.{wpid}", 1));
+    // With its newline: `read` skips a ticket without one (the first try of
+    // this test passed for that reason, under the break too).
+    std::fs::write(&ticket, format!("{wpid} {start}\n")).unwrap();
+    let (t1, mut timing) = cycle_timing(&s, &name, "10");
+    let tid = timing.0.id();
+    let text = || std::fs::read_to_string(t.join("timing.log")).unwrap_or_default();
+    until("the drain's first poll saw the build", &|| {
+        text().contains("waiting for build processes to end") || !running(tid)
+    });
+    std::fs::remove_file(&ticket).unwrap();
+    drop(build);
+    let code = timing.0.wait().unwrap().code();
+    assert_eq!(code, Some(0), "{}", text());
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    drop(t1);
+}
+
+/// ⟨TLS-289 review r2⟩ A stand-in build with two children (`a`, `b`: sleepers
+/// that stand for waiters). Returns (build, its name, a's PID, b's PID).
+fn two_waiters(s: &Slot, kind: &str) -> (Reap, String, u32, u32) {
+    let t = s.0.path();
+    let body = format!(
+        "sleep 600 & echo $! >'{t}/a'; sleep 600 & echo $! >'{t}/b'; wait",
+        t = t.display()
+    );
+    let (build, name) = cycle_build(s, kind, &body);
+    std::fs::write(t.join("go"), "").unwrap();
+    (build, name, pid_in(s, "a"), pid_in(s, "b"))
+}
+
+/// Writes ticket number `n` of `pid` in the slot's `parked/`, stated by hand
+/// (its PID and start time, with the newline `read` needs). Returns its path.
+fn park(s: &Slot, n: u64, pid: u32) -> std::path::PathBuf {
+    let parked = s.dir().join("parked");
+    std::fs::create_dir_all(&parked).unwrap();
+    let ticket = parked.join(format!("{n:020}.{pid}"));
+    let start = live_start_of(pid).expect("the child runs");
+    std::fs::write(&ticket, format!("{pid} {start}\n")).unwrap();
+    ticket
+}
+
+/// ⟨TLS-289 review r2, sol blocker, Fable m1⟩ Every waiter of a build counts,
+/// not only the last one read: a stable parked waiter `a` beside a churning
+/// ticket of the same build (`b`'s, renamed to a newer number every 200 ms, so
+/// each 2 s poll reads another) is still seen on two polls in a row, and the
+/// timing is refused naming `a`.
+///
+/// Proof (2026-12-11, with Edit): `foreign_builds` back to one waiter per build
+/// (last wins) -> red (no cycle named: the timing waited its 60 s and refused
+/// as "still running"); restored, green.
+#[test]
+fn cdo_slot_timed_sees_a_stable_waiter_beside_a_churning_one() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let s = Slot::new();
+    let (build, name, a, b) = two_waiters(&s, "s");
+    let bpid = build.0.id();
+    park(&s, 1, a);
+    let mut churn = park(&s, 2, b);
+    let stop = AtomicBool::new(false);
+    let (code, text) = std::thread::scope(|sc| {
+        sc.spawn(|| {
+            for n in 3u64.. {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if stop.load(Relaxed) {
+                    break;
+                }
+                let next = churn.with_file_name(format!("{n:020}.{b}"));
+                std::fs::rename(&churn, &next).unwrap();
+                churn = next;
+            }
+        });
+        let (t1, mut timing) = cycle_timing(&s, &name, "2");
+        let code = timing.0.wait().unwrap().code();
+        stop.store(true, Relaxed);
+        drop(t1);
+        let text = std::fs::read_to_string(s.0.path().join("timing.log")).unwrap_or_default();
+        (code, text)
+    });
+    assert_eq!(code, Some(6), "{text}");
+    assert!(
+        text.contains(&format!(
+            "PID {bpid} ({name}), whose descendant PID {a} waits in this slot"
+        )),
+        "{text}"
+    );
+    drop(build);
+}
+
+/// ⟨TLS-289 review r2, Fable m2⟩ The two-poll key is the waiter and its
+/// ticket, not "a cycle line": waiter `a`'s ticket at one poll and `b`'s at
+/// the next (the same build) is no wait, and the timing starts once the build
+/// ends. The polls are told apart by the drain itself: the first prints its
+/// wait line, the second removes a dead waiter's parked ticket (the test's own
+/// PID with start time 1), written with the swap. A 5 s poll leaves the test
+/// that long to swap.
+///
+/// Proof (2026-12-11, with Edit): the key dropped (any cycle line on two polls
+/// in a row refuses) -> red (exit 6 at the second poll, `b` named); restored,
+/// green.
+#[test]
+fn cdo_slot_timed_keys_a_cycle_on_its_waiter() {
+    let s = Slot::new();
+    let t = s.0.path();
+    let (build, name, a, b) = two_waiters(&s, "k");
+    let first = park(&s, 1, a);
+    let (t1, mut timing) = cycle_timing(&s, &name, "5");
+    let tid = timing.0.id();
+    let text = || std::fs::read_to_string(t.join("timing.log")).unwrap_or_default();
+    until("the drain's first poll saw waiter a", &|| {
+        text().contains("waiting for build processes to end") || !running(tid)
+    });
+    let me = std::process::id();
+    let dead = s.dir().join("parked").join(format!("{:020}.{me}", 9));
+    std::fs::write(&dead, format!("{me} 1\n")).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    let second = park(&s, 2, b);
+    until("the drain's second poll saw waiter b", &|| {
+        !dead.exists() || !running(tid)
+    });
+    std::fs::remove_file(&second).unwrap();
+    drop(build);
+    let code = timing.0.wait().unwrap().code();
+    assert_eq!(code, Some(0), "{}", text());
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    drop(t1);
+}
+
 /// ⟨TLS-135, the orchestrator's review of the first design⟩ A finished gate
 /// that left a child behind (an orphan with the gate's environment and open
 /// descriptors) holds no timing up: only the live entry process counts. The

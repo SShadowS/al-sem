@@ -125,7 +125,9 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # record `cdo-slot enter` keeps of each live entry; never a
                                # self-matching `pgrep -f`) until none is seen for CDO_SLOT_TIMED_GRACE_S (3 s)
                                # in a row, up to CDO_SLOT_TIMED_WAIT_S (1800 s), then refuses (exit 6) rather
-                               # than start beside one. The hook sees a command only as it starts, so ci-steps
+                               # than start beside one. A build whose descendant is blocked on this slot
+                               # (`enter --wait`, `acquire --wait`; seen on two polls) refuses it there, exit 6
+                               # (TLS-289): the two would wait on each other. The hook sees a command only as it starts, so ci-steps
                                # and check-goldens also check at their OWN start (TLS-135, scripts/build-entry):
                                # one queued behind a lock before a timing, or started where no hook is wired,
                                # waits for a timing that is not its own line's ("waiting for the CDO timing to
