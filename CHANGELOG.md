@@ -1148,6 +1148,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   jobs ran in instructions x0.70 of master's (measured on the earlier head 54b8368f8 against 449ebcbd0,
   two readings each side, within 0.03 %), with the same peak memory.
 
+### Fixed (ENG-499: d11 reports an unloaded `Validate` whose validation writes the record)
+
+- ENG-185 stopped d11 reporting `Validate`, because a `Validate` writes no row itself. But the field's
+  `OnValidate` runs on the caller's record in memory and can write it. If that record was never loaded, the
+  write saves a row built from defaults. d11 exempts the implicit `Rec` inside the trigger, so nobody reported
+  this case.
+- d11 now reports such a `Validate`, at the call site, when one of these may write the record (`Modify`,
+  `Insert` or `Rename`):
+  - the field's `OnValidate` (in the table or a table extension);
+  - a helper that the `OnValidate` hands `Rec` to by `var`;
+  - a table procedure that the `OnValidate` calls on `Rec`;
+  - an `OnBeforeValidateEvent` or `OnAfterValidateEvent` subscriber, through its `var Rec`.
+- The evidence path follows each step down to the write.
+- d11 keeps its usual exemptions for these findings (a parameter, a platform-loaded record, a load that reaches
+  the call, a record the caller owns).
+- These cases count as no write, so they give no finding:
+  - a write after the routine may have put that record in another state, by source order: a load (`if
+    Rec.Find() then Rec.Modify()`), `TransferFields` or `Copy`, a call that may load it (a bare table
+    procedure on `Rec` included), or a whole-record assignment;
+  - a write that never runs (after `Error` or `exit`), and a call that never runs (sol r1);
+  - a by-value argument;
+  - a call that is not `Resolved`;
+  - a firm `Clear` of the record before the write, as d11's own reset rule reads it (sol r1);
+  - a record handed to two `var` parameters of one call, or as a table procedure's receiver and one of its
+    `var` parameters: the callee may load it through one name and write it through the other (sol r1, Fable r3);
+  - a routine split by `#if` (one id over its arm rows): a write in one arm and a caller in another may never
+    run in one build (sol r1);
+  - a write by one validation stage while another stage (an `OnBeforeValidateEvent` subscriber, the trigger,
+    an `OnAfterValidateEvent` subscriber) may load or reset the record: a load, a reloading call (bare ones
+    included), `Copy`/`TransferFields`, a whole-record assignment, a `Clear` (sol r1, Fable r3).
+- A `Validate` on a function's returned record (`GetLoaded().Validate(..)`) is not judged: no variable holds it
+  whose loads could be seen (sol r1).
+- A `Validate` in a routine split by `#if` is not judged: the arms share the routine's id and so its operation
+  ids, and one arm could take the other arm's writing route (sol r2; per-arm judgment carded ENG-574).
+- A temporary record is judged as d11 judges a `Modify` on one today (card ENG-572: d11 on temporary records).
+- A `FieldRef.Validate` is not judged: its operation is named after the FieldRef, not after a record.
+- The title is "Validate writes a record never loaded", and the fix text names validating.
+- The witness is chosen in the model's own order, so the evidence path is the same on every run. The model's
+  `#if` arms are each read.
+- Not followed yet, carded:
+  - a write by a subscriber of an event that the OnValidate raises (ENG-507);
+  - calls inside dependency code, which have no call edges in the detectors' model (ENG-184 (b)). A
+    dependency OnValidate is seen through its own operations only, and a write after any call there that
+    names the record counts as reloaded, because such a call "may load" it;
+  - a bare call inside `with` (ENG-508);
+  - `#if` arms under different routine ids, a call dead only by a constant branch or `exit`, and a validate
+    subscriber whose record parameter is not named `Rec` (ENG-573).
+- New module: `src/engine/l5/detectors/validate_writes.rs`. It works out "may this routine persist this record
+  variable" for every routine at once, the way `record_loaded::param_loads` does for loads. Each (routine,
+  variable) is scanned once for its first reset (sol r1: a scan per candidate write was quadratic in a routine's
+  operations).
+- Measured with `cdo-before-after` from master 714e41ffc to 60dfd319a (the final head, after every review fix):
+  0 findings added or removed on CDO (2138 primary, 31216 all) and on DO (2187 primary, 31189 all). No detector
+  moved (d11: 0 primary, 1 all, on both sides of both workspaces), unknown call edges stay 0, and no d11
+  finding master reports is lost (the fingerprint lists match), so the `#if` skip silences nothing real here.
+  `cdo-speed` on the same pair passed: instructions x0.9998 for the model build and x1.0025 for the round total.
+- Neither workspace has this pattern, and ENG-185's triage of its 45 unloaded `Validate`s on CDO agrees. So the
+  tests in `tests/cli/cli_eng499_validate_writes.rs` are the only proof that the rule fires. They cover the
+  single-app shapes and a dependency table shipped with source (cross-app). The test's doc comments list each
+  discrimination proof.
+  - d11's exemptions are pinned by d11's own `Modify` tests: the same `no_load_needed`, and no separate proof
+    here.
+  - The `Resolved` filter and the body checks have no proof of their own.
+- No fingerprint changed. The new findings get new ids (`d11/<routine>/<Validate op>`).
+
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 
 - `scripts/claude-hooks/cdo-slot-guard` now matches a write through `${N:-w}` or `${N-w}` (w plain text) by
