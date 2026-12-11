@@ -2347,10 +2347,14 @@ fn land_gh_ci_green_pushes_dispatches_and_lands() {
     );
     let tree = r.git(&r.gate, &["rev-parse", "HEAD^{tree}"]);
     let record = std::fs::read_to_string(r.main.join(".git/gate-passed").join(&tree)).unwrap();
-    assert!(
-        record.starts_with("gh-ci ") && record.contains(" run=7 attempt=1 "),
-        "{record}"
-    );
+    // ⟨TLS-313⟩ merge-and-push's gh-ci form, one whole line; no staging temp left.
+    let landed = r.git(&r.gate, &["rev-parse", "HEAD"]);
+    let form = regex::Regex::new(&format!(
+        r"^gh-ci [0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}T[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}([+-][0-9]{{2}}:[0-9]{{2}}|Z) run=7 attempt=1 sha={landed} grammar={v2}\n$"
+    ))
+    .unwrap();
+    assert!(form.is_match(&record), "{record:?}");
+    assert_eq!(gate_passed_temps(&r), Vec::<String>::new());
     assert!(text.contains("deleted the remote landing/tls58"), "{text}");
     assert!(r.remote_branches().is_empty(), "{:?}", r.remote_branches());
     // The CPU seconds of the timed cdo step (4th column; `-` only without GNU time).
@@ -2366,6 +2370,85 @@ fn land_gh_ci_green_pushes_dispatches_and_lands() {
             .unwrap_or("");
         assert!(cpu.parse::<f64>().is_ok(), "{row:?}");
     }
+}
+
+/// ⟨TLS-313⟩ The files in the shared gate-passed folder other than records
+/// (land's staging temps).
+fn gate_passed_temps(r: &Repo) -> Vec<String> {
+    std::fs::read_dir(r.main.join(".git/gate-passed"))
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with('.'))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// ⟨TLS-313⟩ A green `--gh-ci` landing whose record write fails at `stub`
+/// (`bin/<stub>`, a shell body). cdo-gate's hook first puts a valid record in
+/// place for the landing tree, as another checkout's ci-steps would. Returns
+/// that record, the one on disk after the run, and land's exit and output.
+fn gh_ci_record_failure(stub: &str, body: &str) -> (String, String, Option<i32>, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repo();
+    let path = r.root.join("bin").join(stub);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let old = format!(
+        "gh-ci 2026-01-02T03:04:05+00:00 run=3 attempt=2 sha={} grammar={}\n",
+        "a".repeat(40),
+        "b".repeat(40)
+    );
+    let hook = format!(
+        "gp=$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed; \
+         mkdir -p \"$gp\" && printf '%s' '{old}' > \"$gp/$(git rev-parse HEAD^{{tree}})\""
+    );
+    let mut views = vec![GH_PENDING; 2];
+    views.push(GH_GREEN);
+    let (code, text) = r.gh_land(
+        &["--push", "tools/tls-58-x"],
+        GH_LIST,
+        &views,
+        &[("STUB_CDO_GATE_HOOK", &hook)],
+    );
+    let tree = r.git(&r.gate, &["rev-parse", "HEAD^{tree}"]);
+    let now = std::fs::read_to_string(r.main.join(".git/gate-passed").join(&tree)).unwrap();
+    assert_eq!(gate_passed_temps(&r), Vec::<String>::new(), "{text}");
+    (old, now, code, text)
+}
+
+/// ⟨TLS-313⟩ A `date` that prints a valid timestamp but fails writes no record:
+/// the valid record already there stays byte for byte, and the landing goes on
+/// (merge-and-push trusts or refuses what is there).
+///
+/// Proof: see /work/.al-sem/tools-notes/tls313/proofs.md (date's status ignored -> red).
+#[test]
+fn land_gh_ci_failing_date_keeps_the_existing_record() {
+    let body = "[ \"$1\" = -Iseconds ] || exec /usr/bin/date \"$@\"\n\
+                echo 2026-12-11T10:00:00+00:00\nexit 1";
+    let (old, now, code, text) = gh_ci_record_failure("date", body);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(now, old, "{text}");
+    assert!(
+        text.contains("land: no gate-passed record written (date failed)"),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-313⟩ A failing rename leaves the record already there intact and
+/// removes land's staging temp.
+///
+/// Proof: see /work/.al-sem/tools-notes/tls313/proofs.md (record written in place -> red).
+#[test]
+fn land_gh_ci_failing_mv_keeps_the_existing_record() {
+    let body = "case \"$*\" in *gate-passed*) exit 1 ;; esac\nexec /usr/bin/mv \"$@\"";
+    let (old, now, code, text) = gh_ci_record_failure("mv", body);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(now, old, "{text}");
+    assert!(
+        text.contains("land: no gate-passed record written (cannot rename"),
+        "{text}"
+    );
 }
 
 /// ⟨TLS-232, Fable code review r1 P3-2⟩ The GitHub path copies cdo-gate's

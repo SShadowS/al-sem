@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-313: land stages and checks its gh-ci gate record before replacing it)
+
+- `scripts/land --gh-ci` wrote its `gh-ci` gate-passed record in place (`printf ... > record`).
+  The shell empties the file before `printf` runs, and the record is shared by every checkout
+  (it lives in the git common dir), so a stop or a write error could leave another checkout's
+  valid record empty or cut off. The producers were not checked either: a failing `date` or
+  `mkdir` went unnoticed (a `date` that failed after printing still replaced a valid record),
+  and a failing `git status` counted as a clean tree. A failing common-dir lookup, tree lookup
+  or write stopped the landing (errexit) before the push.
+- Now each producer is checked on its own (the clean-tree probe, the common-dir and tree
+  lookups, `date`, `mkdir`, the write). The line is written to a fresh temp file in the same
+  folder (`mktemp`), checked against merge-and-push's `gh-ci` form (a 40-hex landed commit and
+  grammar commit), then renamed over the record (`mv -f`, same folder). On any failure land
+  removes only its temp, leaves an existing record as it was, prints
+  `land: no gate-passed record written (<why>)`, adds `gate-passed none: <why>` to the
+  verdict and goes on: merge-and-push then judges whatever record is there, as before.
+- Tests (`land_script::`): a failing `date` and a failing `mv` each leave a valid record byte
+  for byte and no temp behind; the green `--gh-ci` landing's record matches merge-and-push's
+  form in full.
+
 ### Fixed (TLS-311: cdo-speed waits for a cool machine before each timed pass)
 
 - In a land, cdo-speed's timing started straight after ~7 min of builds, with server1's ACPI
