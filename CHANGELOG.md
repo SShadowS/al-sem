@@ -2501,7 +2501,10 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   - the per-run summary (`param_loads`): a table procedure that loads its `Rec` through a bare call loads
     its callers' record, so `X.Wrapper(); X.Modify();` is no longer reported. Not when the caller assigns its
     whole `Rec` after that call (sol r1: `Saved := Rec; LoadMe(); Rec := Saved;` restores the unloaded record,
-    and ENG-499's `Validate` finding stays). This is ENG-186 (2), a false
+    and ENG-499's `Validate` finding stays). A bare call reads a second summary, `param_loads_at_exit`, which
+    keeps a load only when the routine does not assign the whole variable after it (sol r2: a bare call to
+    `Saved := Rec; Rec.Get(1); Rec := Saved;` loads nothing for its caller, as on master, and `X.Wrapper()`
+    over such a callee neither). This is ENG-186 (2), a false
     finding the d11/d21 design meant to fix in step 4a. Its row in `gap_eng187_pin_today` (`ReceiverBareCall`)
     loses its d11 marker: an intended removal of a false d11. ENG-186 keeps only its part (1).
 - Only a call that resolves to a table procedure counts. A bare platform call (`Message('x')`) is no load, and in

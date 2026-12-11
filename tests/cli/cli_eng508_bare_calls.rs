@@ -34,6 +34,31 @@ const SOURCE: &str = r#"table 50508 "B Entry"
         NoLoad();
     end;
 
+    // sol r2: loads `Rec`, then restores the record it was handed, so its caller's `Rec` ends unloaded.
+    procedure LoadThenRestore()
+    var
+        Saved: Record "B Entry";
+    begin
+        Saved := Rec;
+        Rec.Get(1);
+        Rec := Saved;
+    end;
+
+    procedure WrapperRestore()
+    begin
+        LoadThenRestore();
+    end;
+
+    // Reported (sol r2): the bare callee restores the record after its load.
+    procedure BareCalleeRestores()
+    var
+        N: Record "B Entry";
+    begin
+        Rec := N;
+        LoadThenRestore();
+        Modify();
+    end;
+
     // Silent: the copy unloads `Rec`, the bare call loads it again.
     procedure ReloadByBareCall()
     var
@@ -283,6 +308,15 @@ codeunit 50509 "B Mgt"
         X.Modify();
     end;
 
+    // Reported (sol r2): `WrapperRestore`'s bare callee ends with its `Rec` restored, as on master.
+    procedure ViaWrapperRestore()
+    var
+        X: Record "B Entry";
+    begin
+        X.WrapperRestore();
+        X.Modify();
+    end;
+
     // Reported: `WrapperNoLoad` loads nothing.
     procedure ViaWrapperNoLoad()
     var
@@ -360,7 +394,10 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// drops `WithRecSaveInValidate` and `WithSaveField`; the bare tier's
 /// identity guard (`== Some(var_lc)` as `.is_some()`) drops `BareLoadThenOtherModify`. `WalkOtherAfterBare` is a
 /// regression row only: the walk now asks that same tier, so no break of its own reaches it. Fable r3: the
-/// fallback without its check for a whole `Rec` assignment between call and op drops `CaseLabelThenKill`.
+/// fallback without its check for a whole `Rec` assignment between call and op drops `CaseLabelThenKill`. sol r2:
+/// the bare tier reading `param_loads` instead of the at-exit set drops `BareCalleeRestores`; the master set seeding
+/// a bare caller without the at-exit check drops `ViaWrapperRestore` (and `ViaWrapperNoLoad`); the at-exit set
+/// without its reassignment filter drops both new rows.
 #[test]
 fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
     let t = tempfile::tempdir().unwrap();
@@ -381,6 +418,7 @@ fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
         (
             set(&[
                 "BareCallAfter",
+                "BareCalleeRestores",
                 "BareCallNoLoad",
                 "BareLoadThenOtherModify",
                 "BarePlatformCallInWalk",
@@ -390,6 +428,7 @@ fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
                 "MemberCallOnOther",
                 "RestoredField",
                 "ViaWrapperNoLoad",
+                "ViaWrapperRestore",
                 "WalkOtherAfterBare",
                 "WithOtherLoads",
                 "WithRecSaveInValidate",
