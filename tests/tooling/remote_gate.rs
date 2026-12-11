@@ -31,18 +31,29 @@ git-receive-pack*)
     if [ -n "${PUSH_GARBAGE:-}" ]; then echo "not a pack line"; exit 0; fi
     if [ -n "${PUSH_HANG:-}" ]; then exec sleep 30; fi
     exec git receive-pack "$BARE" ;;
-run-test\ *|run-task\ untimed\ *)
+run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
     set -- $cmd
-    # TLS-294: gate-cmd runs `ci-steps untimed` for run-task, whose verdict comes last.
-    verdict=""
-    [ "$1" = run-task ] && { shift; verdict="${UNTIMED_VERDICT:-ci-steps: PASS (untimed, 8 steps)}"; }
+    # TLS-294, TLS-297: gate-cmd runs `ci-steps untimed` or `task` for run-task, whose
+    # verdict comes last.
+    verdict="" heads=""
+    if [ "$1" = run-task ]; then
+        shift
+        case "$1" in
+            untimed) verdict="${UNTIMED_VERDICT:-ci-steps: PASS (untimed, 8 steps)}" ;;
+            # TLS-297 r1: and its step headers (TASK_STEPS: task-affected's, say).
+            task) verdict="${TASK_VERDICT:-ci-steps: PASS (7 steps)}"
+                for s in ${TASK_STEPS:-fmt clippy-dev gen-syntax locale gate-env gate-inert test}; do
+                    heads+="=== ci-steps: $s ==="$'\n'
+                done ;;
+        esac
+    fi
     sha=$2
     git -C "$BARE" rev-parse -q --verify "refs/gate/$sha" >/dev/null || { echo "gate-cmd: $sha is not in the gate repo"; exit 64; }
     tree=$(git -C "$BARE" rev-parse "$sha^{tree}")
     other=0123456789abcdef0123456789abcdef01234567
     echo "Summary: 9 tests run: 9 passed"
     case "${MODE:-pass}" in
-        pass) [ -z "$verdict" ] || echo "$verdict"; echo "TESTED $sha $tree" ;;
+        pass) printf '%s' "$heads"; [ -z "$verdict" ] || echo "$verdict"; echo "TESTED $sha $tree" ;;
         testpass) echo "ci-steps: PASS (1 step)"; echo "TESTED $sha $tree" ;;
         fail) echo "FAIL [1.0s] al-sem::tooling broken"; echo "TESTED $sha $tree"; exit 1 ;;
         busy) echo "gate-cmd: no image for rust-toolchain channel 1.97.0"; exit 75 ;;
@@ -101,7 +112,14 @@ impl Fixture {
         for d in [repo.join("scripts"), bin.clone(), grammar.join("src")] {
             std::fs::create_dir_all(d).unwrap();
         }
-        for s in ["ci-steps", "build-entry", "remote-gate", "tree-stamp"] {
+        // TLS-297: `all`'s x86 part runs perf-bounds here, which sources awake-clock.
+        for s in [
+            "ci-steps",
+            "build-entry",
+            "remote-gate",
+            "tree-stamp",
+            "awake-clock",
+        ] {
             let to = repo.join("scripts").join(s);
             std::fs::copy(format!("{}/scripts/{s}", env!("CARGO_MANIFEST_DIR")), &to).unwrap();
         }
@@ -116,10 +134,33 @@ impl Fixture {
         ] {
             exe(&repo.join("scripts").join(s), "echo stub");
         }
+        // TLS-297: EDIT_B_ON / EDIT_A_ON (an argument of a cargo call) write B / the
+        // committed text to EDIT_FILE during that call: a tree switch mid-run. r2:
+        // UNHIDE_FILE (a path in the checkout) has its assume-unchanged flag cleared and
+        // HEAD's copy restored during the test step's `nextest run`; r3: or during the
+        // cargo call whose first argument is UNHIDE_ON (e.g. `clippy`, an earlier step).
         exe(
             &bin.join("cargo"),
-            r#"if [ "$1" = nextest ] && [ "$2" = run ]; then echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
+            r#"[ -n "${EDIT_B_ON:-}" ] && [[ " $* " == *" $EDIT_B_ON "* ]] && printf 'B\n' > "$EDIT_FILE"
+[ -n "${EDIT_A_ON:-}" ] && [[ " $* " == *" $EDIT_A_ON "* ]] && printf 'one\n' > "$EDIT_FILE"
+[ -n "${UNHIDE_FILE:-}" ] && { [ "$1 $2" = "nextest run" -a -z "${UNHIDE_ON:-}" ] || [ "$1" = "${UNHIDE_ON:-}" ]; } && git update-index --no-assume-unchanged "$UNHIDE_FILE" && git checkout -q -- "$UNHIDE_FILE"
+if [ "$1" = nextest ] && [ "$2" = run ]; then echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
         );
+        // TLS-297: clippy-windows' tool checks, and a perf_bounds stand-in that
+        // lists the one timing test the scratch tests/perf_bounds.rs declares.
+        exe(&bin.join("rustup"), "echo x86_64-pc-windows-gnu");
+        exe(&bin.join("x86_64-w64-mingw32-gcc"), "exit 0");
+        exe(
+            &root.join("perf-bounds-bin"),
+            r#"if [ "$1" = --list ]; then case " $* " in *" --ignored "*) ;; *) echo "release_checks::t0: test" ;; esac; exit 0; fi
+echo "PERF ran"; exit "${PERF_RC:-0}""#,
+        );
+        std::fs::create_dir_all(repo.join("tests")).unwrap();
+        std::fs::write(
+            repo.join("tests/perf_bounds.rs"),
+            "mod release_checks {\n    #[test]\n    fn t0() {}\n}\n",
+        )
+        .unwrap();
         exe(&bin.join("ssh"), SSH_STUB);
         exe(
             &bin.join("tee"),
@@ -174,7 +215,16 @@ impl Fixture {
     /// the exit, the text, the stamp (if any), the ssh stub's log, and whether
     /// the local suite ran. The stamp, the logs and the local mark start empty.
     fn run(&self, argv: &[&str], env: &[(&str, &str)]) -> Run {
-        let out = self.command(argv, env).output().expect("spawn bash");
+        self.run_in(&self.repo, argv, env)
+    }
+
+    /// `run`, started in <dir> (TLS-297 r1: a subfolder of the checkout).
+    fn run_in(&self, dir: &Path, argv: &[&str], env: &[(&str, &str)]) -> Run {
+        let out = self
+            .command(argv, env)
+            .current_dir(dir)
+            .output()
+            .expect("spawn bash");
         Run {
             code: out.status.code(),
             text: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -207,7 +257,14 @@ impl Fixture {
             .env("GIT_COMMITTER_EMAIL", "t@t")
             .env("BARE", &self.bare)
             .env("SSH_LOG", &ssh_log)
-            .env("LOCAL_LOG", &local_log);
+            .env("LOCAL_LOG", &local_log)
+            .env("EDIT_FILE", self.repo.join("file.txt"))
+            .env(
+                "CI_STEPS_PERF_BOUNDS_BIN",
+                self.root.join("perf-bounds-bin"),
+            )
+            .env("CI_STEPS_CPU_PRESSURE_FILE", "/dev/null")
+            .env("CDO_SPEED_HOST_PRESSURE_FILE", "/dev/null");
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -327,8 +384,8 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
     assert_eq!(r.stamp.as_deref(), Some(local_stamp.as_str()), "{}", r.text);
     assert_eq!(f.bare_refs(), format!("{sha} refs/gate/{sha}"));
 
-    // `ci-steps task` takes its test step there too: the stamp yes, but no
-    // gate-passed record (merge-and-push trusts it; r2). A local task writes one.
+    // ⟨TLS-297⟩ `ci-steps task` runs whole there (`run-task task`) and records its
+    // tree as a local task does (task_runs_whole_on_the_laptop pins the rest).
     let passed = f.repo.join(".git/gate-passed").join(&tree);
     let r = f.run(&["ci-steps", "task"], &[]);
     assert_eq!(r.code, Some(0), "{}", r.text);
@@ -336,12 +393,21 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
     std::fs::remove_file(&passed).unwrap();
     let r = f.run(&["ci-steps", "task"], &[REMOTE]);
     assert_eq!(r.code, Some(0), "{}", r.text);
-    assert_eq!(last_line(&r.text), "ci-steps: PASS (7 steps)", "{}", r.text);
-    assert!(!r.local && r.ssh.contains("run-test "), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (on the laptop, 7 steps)",
+        "{}",
+        r.text
+    );
+    assert!(
+        !r.local && r.ssh.contains("run-task task ") && !r.ssh.contains("run-test"),
+        "{}",
+        r.text
+    );
     assert_eq!(r.stamp.as_deref(), Some(local_stamp.as_str()), "{}", r.text);
     assert!(
-        !passed.exists(),
-        "a remote task wrote gate-passed: {}",
+        passed.exists(),
+        "a remote task records its pass: {}",
         r.text
     );
 
@@ -1034,10 +1100,24 @@ exit 0"#,
         assert_eq!(r.code, Some(0), "{record:?}: {}", r.text);
         (tree[..8].to_string(), r.text)
     };
+    const WHOLE: &str = "is not '<step> <date>[ <where>]' as its writer writes it: not trusted";
     for (n, (record, already)) in [
         (format!("all {when}\n"), "already passed 'ci-steps all'"),
+        // ⟨TLS-297 r1⟩ The writers' whole forms: where it ran, land's gh-ci details.
         (
-            format!("gh-ci {when}\n"),
+            format!("task {when} laptop\n"),
+            "already passed 'ci-steps task' on the laptop",
+        ),
+        (
+            format!("all {when} laptop+x86\n"),
+            "already passed 'ci-steps all' (untimed on the laptop",
+        ),
+        (
+            format!(
+                "gh-ci {when} run=7 attempt=1 sha={} grammar={}\n",
+                "a".repeat(40),
+                "b".repeat(40)
+            ),
             "already passed GitHub CI (land --gh-ci)",
         ),
     ]
@@ -1058,11 +1138,27 @@ exit 0"#,
         ),
         (String::new(), "is not one whole line: not trusted"),
         (format!("all {when}"), "is not one whole line: not trusted"),
+        // ⟨TLS-297 r1⟩ Only the whole record: a step name alone, another where, a
+        // where of the other step, no date.
+        ("task\n".to_string(), WHOLE),
+        (format!("task {when} elsewhere\n"), WHOLE),
+        (format!("all {when} laptop\n"), WHOLE),
+        ("task yesterday\n".to_string(), WHOLE),
+        // ⟨r2⟩ land always writes gh-ci's details; a valid line with more after it.
+        (format!("gh-ci {when}\n"), WHOLE),
+        (
+            format!("task {when}\nanything\n"),
+            "holds more than its one line: not trusted",
+        ),
+        (
+            format!("task {when}\n\n"),
+            "holds more than its one line: not trusted",
+        ),
     ]
     .iter()
     .enumerate()
     {
-        let (tree, text) = forged(n + 2, record);
+        let (tree, text) = forged(n + 5, record);
         assert!(
             text.contains(&format!("the gate-passed record for {tree} {why}")),
             "{record:?}: {text}"
@@ -1122,9 +1218,10 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
         }
         left
     };
-    for step in ["test", "untimed"] {
+    // TLS-297: `task` and `all` queue on the laptop too.
+    for step in ["test", "untimed", "task", "all"] {
         let _ = std::fs::remove_file(&pids);
-        let child = f
+        let mut child = f
             .command(&["ci-steps", step], &[REMOTE, ("MODE", "queue")])
             .env("QUEUE_PIDS", &pids)
             .stdout(std::process::Stdio::piped())
@@ -1132,11 +1229,37 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
             .spawn()
             .unwrap();
         let pgid = child.id();
+        // Kill only once the "waiting" line has reached OUR stdout: it passes through
+        // remote-gate's `ssh | tee`, so the stub's pid file alone does not order it
+        // (TLS-297 landing: a TERM caught `tee` before it forwarded the line).
+        let (seen, queued) = std::sync::mpsc::channel();
+        let mut stdout = child.stdout.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            use std::io::Read;
+            let (mut text, mut buf) = (Vec::new(), [0u8; 4096]);
+            let mut told = false;
+            while let Ok(n) = stdout.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                text.extend_from_slice(&buf[..n]);
+                if !told
+                    && String::from_utf8_lossy(&text)
+                        .contains("gate-cmd: waiting for the run ahead")
+                {
+                    told = seen.send(()).is_ok();
+                }
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        });
+        queued
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("{step}: never queued"));
         let start = Instant::now();
         while !std::fs::read_to_string(&pids).is_ok_and(|p| !p.is_empty()) {
             assert!(
                 start.elapsed() < Duration::from_secs(60),
-                "{step}: never queued"
+                "{step}: no pid kept"
             );
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -1145,8 +1268,8 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
             .status()
             .unwrap();
         assert!(killed.success(), "{step}");
-        let out = child.wait_with_output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        child.wait().unwrap();
+        let text = reader.join().unwrap();
         assert!(
             text.contains("gate-cmd: waiting for the run ahead"),
             "{step}: {text}"
@@ -1167,4 +1290,508 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
         assert!(!text.contains("running locally"), "{step}: {text}");
         assert!(!text.contains("ci-steps: PASS"), "{step}: {text}");
     }
+}
+
+/// The `=== ci-steps: ... ===` step headers of a run, in order.
+fn headers(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|l| l.starts_with("=== ci-steps: "))
+        .collect()
+}
+
+impl Fixture {
+    /// The gate-passed record of <tree>, if any.
+    fn record(&self, tree: &str) -> Option<String> {
+        std::fs::read_to_string(self.repo.join(".git/gate-passed").join(tree)).ok()
+    }
+
+    /// The real merge-and-push in the scratch repo, with `master` and an `origin`.
+    fn with_merge_and_push(&self) {
+        crate::git::run(&self.root, &["init", "-q", "--bare", "origin.git"]);
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/merge-and-push"),
+            self.repo.join("scripts/merge-and-push"),
+        )
+        .unwrap();
+        // merge-and-push starts `python3 scripts/cdo-speed --warm` in the background.
+        std::fs::write(self.repo.join("scripts/cdo-speed"), "pass\n").unwrap();
+        self.git(&["add", "scripts"]);
+        self.git(&["commit", "-qm", "merge-and-push"]);
+        self.git(&["branch", "master"]);
+        let origin = self.root.join("origin.git");
+        self.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        self.git(&["push", "-q", "origin", "master"]);
+    }
+
+    /// A new branch <name> off the current commit with one new file; its tree.
+    fn branch(&self, name: &str) -> String {
+        self.git(&["switch", "-q", "-c", name]);
+        std::fs::write(self.repo.join(format!("{name}.txt")), "x\n").unwrap();
+        self.git(&["add", "."]);
+        self.git(&["commit", "-qm", name]);
+        self.git(&["rev-parse", "HEAD^{tree}"])
+    }
+
+    /// merge-and-push <branch>; its text.
+    fn merge(&self, branch: &str) -> String {
+        let tmp = self.root.to_str().unwrap().to_string();
+        let r = self.run(&["merge-and-push", branch], &[("TMPDIR", &tmp)]);
+        assert_eq!(r.code, Some(0), "{branch}: {}", r.text);
+        r.text
+    }
+}
+
+/// ⟨TLS-297⟩ `ci-steps task` under ALSEM_REMOTE_GATE=1: one `run-task task <sha>
+/// <grammar>`, nothing run here, the verdict names the laptop, and the record is the
+/// same `task` record a local run writes, for that clean tree only. The laptop's PASS
+/// line must be `ci-steps: PASS (<m> steps)` with <m> server1's own count. A fallback
+/// runs every step here. merge-and-push takes the remote record for exactly that tree.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
+#[test]
+fn task_runs_whole_on_the_laptop_and_records_its_tree() {
+    let f = Fixture::new();
+    let sha = f.git(&["rev-parse", "HEAD"]);
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let grammar_sha = text(crate::git::run(
+        &f.root.join("grammar"),
+        &["rev-parse", "HEAD"],
+    ));
+    let r = f.run(&["ci-steps", "task"], &[REMOTE]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        r.ssh
+            .contains(&format!("-n {HOST} run-task task {sha} {grammar_sha}")),
+        "{}",
+        r.ssh
+    );
+    assert_eq!(r.ssh.lines().filter(|l| l.starts_with("run-")).count(), 1);
+    // The one header here, then the laptop's own (streamed through).
+    let task_steps = [
+        "fmt",
+        "clippy-dev",
+        "gen-syntax",
+        "locale",
+        "gate-env",
+        "gate-inert",
+        "test",
+    ];
+    let mut want = vec!["=== ci-steps: task, on the laptop ===".to_string()];
+    want.extend(task_steps.iter().map(|s| format!("=== ci-steps: {s} ===")));
+    assert_eq!(headers(&r.text), want, "{}", r.text);
+    assert!(!r.local, "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (on the laptop, 7 steps)",
+        "{}",
+        r.text
+    );
+    // ⟨r1⟩ The record says where it ran.
+    let rec = f.record(&tree).expect("a record");
+    assert!(
+        rec.starts_with("task ") && rec.ends_with(" laptop\n"),
+        "{rec:?}"
+    );
+    assert_eq!(r.stamp, Some(format!("{tree}\n")), "{}", r.text);
+
+    // ⟨r1⟩ A laptop that ran task-affected (7 steps too, `PASS (7 steps)`, the right
+    // TESTED line): its step headers are not task's: FAILED, no record, no stamp.
+    let _ = std::fs::remove_dir_all(f.repo.join(".git/gate-passed"));
+    let r = f.run(
+        &["ci-steps", "task"],
+        &[
+            REMOTE,
+            (
+                "TASK_STEPS",
+                "fmt clippy-dev-all gen-syntax locale gate-env gate-inert task-affected-tests",
+            ),
+        ],
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        last_line(&r.text).starts_with(
+            "ci-steps: FAILED (on the laptop: its step headers are not this command's"
+        ),
+        "{}",
+        r.text
+    );
+    assert!(!r.local && r.stamp.is_none(), "{}", r.text);
+    assert_eq!(f.record(&tree), None, "{}", r.text);
+
+    // ⟨r1⟩ 64 (gate-cmd refuses the request): FAILED, no fallback, no record, and the
+    // line says what to do.
+    let r = f.run(&["ci-steps", "task"], &[REMOTE, ("MODE", "refused")]);
+    assert_eq!(r.code, Some(64), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: FAILED (on the laptop: exit 64)",
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text.contains("gate-cmd refused 'run-task task ")
+            && r.text
+                .contains("or unset ALSEM_REMOTE_GATE to run it on server1"),
+        "{}",
+        r.text
+    );
+    assert!(!r.local && r.stamp.is_none(), "{}", r.text);
+    assert_eq!(f.record(&tree), None, "{}", r.text);
+
+    // Another count, and another command's PASS line: FAILED, no record, no stamp,
+    // no fallback.
+    for (verdict, why) in [
+        (
+            "ci-steps: PASS (6 steps)",
+            "ci-steps: FAILED (on the laptop: its PASS line counts '6' steps, not 7)",
+        ),
+        (
+            "ci-steps: PASS (untimed, 7 steps)",
+            "the line before TESTED is not 'ci-steps: PASS (<m> steps)'",
+        ),
+    ] {
+        let _ = std::fs::remove_dir_all(f.repo.join(".git/gate-passed"));
+        let r = f.run(&["ci-steps", "task"], &[REMOTE, ("TASK_VERDICT", verdict)]);
+        assert_eq!(r.code, Some(1), "{verdict}: {}", r.text);
+        assert!(r.text.contains(why), "{verdict}: {}", r.text);
+        assert!(
+            last_line(&r.text).starts_with("ci-steps: FAILED (on the laptop"),
+            "{}",
+            r.text
+        );
+        assert!(!r.local && r.stamp.is_none(), "{verdict}: {}", r.text);
+        assert_eq!(f.record(&tree), None, "{verdict}: {}", r.text);
+    }
+
+    // 75: every step here, the local verdict and record.
+    let r = f.run(&["ci-steps", "task"], &[REMOTE, ("MODE", "busy")]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(r.text.contains("laptop unavailable (rc 75)"), "{}", r.text);
+    assert_eq!(headers(&r.text).len(), 8, "{}", r.text);
+    assert!(r.local, "{}", r.text);
+    assert_eq!(last_line(&r.text), "ci-steps: PASS (7 steps)", "{}", r.text);
+    assert!(f.record(&tree).is_some(), "{}", r.text);
+
+    // A staged change: the laptop passes the claimed tree (stamped), but no record:
+    // that tree is not HEAD's, and a record names only a clean tree.
+    std::fs::write(f.repo.join("staged.txt"), "s\n").unwrap();
+    f.git(&["add", "staged.txt"]);
+    let staged_tree = f.git(&["write-tree"]);
+    let r = f.run(&["ci-steps", "task"], &[REMOTE]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(r.stamp, Some(format!("{staged_tree}\n")), "{}", r.text);
+    assert_eq!(f.record(&staged_tree), None, "{}", r.text);
+    f.git(&["rm", "-q", "--cached", "staged.txt"]);
+    std::fs::remove_file(f.repo.join("staged.txt")).unwrap();
+
+    // merge-and-push trusts the remote task record of exactly the merged tree.
+    f.with_merge_and_push();
+    let t = f.branch("feat-task");
+    let r = f.run(&["ci-steps", "task"], &[REMOTE]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(f.record(&t).is_some(), "{}", r.text);
+    let text = f.merge("feat-task");
+    assert!(
+        text.contains("already passed 'ci-steps task' on the laptop"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("merge-and-push: running the task gate"),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-297⟩ `ci-steps all` under ALSEM_REMOTE_GATE=1: the laptop runs `untimed`,
+/// then this host runs only clippy-windows, build and perf-bounds, on the same tree.
+/// `all` is recorded only when both parts pass on that one tree: (a) a failed
+/// perf-bounds here records nothing, and merge-and-push runs its own task gate (the
+/// control: a whole pass is taken); (b) an x86 step run on another tree (B during
+/// clippy-windows, A again by the build) records nothing; a laptop failure runs no
+/// x86 step; a fallback runs every step here.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
+#[test]
+fn all_is_the_laptops_untimed_plus_the_x86_steps_here_on_one_tree() {
+    let f = Fixture::new();
+    f.with_merge_and_push();
+    let x86 = [
+        "=== ci-steps: untimed, on the laptop ===",
+        "=== ci-steps: clippy-windows (here, x86) ===",
+        "=== ci-steps: build (here, x86) ===",
+        "=== ci-steps: perf-bounds (here, x86) ===",
+    ];
+
+    // Both parts pass: one `run-task untimed`, the x86 steps, the `all` record.
+    let t = f.branch("feat-all");
+    let r = f.run(&["ci-steps", "all"], &[REMOTE]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(headers(&r.text), x86, "{}", r.text);
+    assert!(r.ssh.contains("run-task untimed "), "{}", r.ssh);
+    assert_eq!(r.ssh.lines().filter(|l| l.starts_with("run-")).count(), 1);
+    assert!(!r.local && r.text.contains("PERF ran"), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (laptop untimed: 8 steps, here: 3 steps)",
+        "{}",
+        r.text
+    );
+    assert!(
+        f.record(&t)
+            .is_some_and(|s| s.starts_with("all ") && s.ends_with(" laptop+x86\n"))
+    );
+    assert_eq!(r.stamp, Some(format!("{t}\n")), "{}", r.text);
+    let text = f.merge("feat-all");
+    assert!(
+        text.contains("already passed 'ci-steps all' (untimed on the laptop"),
+        "{text}"
+    );
+
+    // (a) perf-bounds fails here: no record; merge-and-push runs its task gate.
+    let t = f.branch("feat-perf");
+    let r = f.run(&["ci-steps", "all"], &[REMOTE, ("PERF_RC", "1")]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: FAILED (laptop untimed: 8 steps, here: 1 of 3 steps: perf-bounds)",
+        "{}",
+        r.text
+    );
+    assert_eq!(f.record(&t), None, "{}", r.text);
+    assert_eq!(r.stamp, None, "{}", r.text);
+    let text = f.merge("feat-perf");
+    assert!(
+        text.contains("merge-and-push: running the task gate"),
+        "{text}"
+    );
+    assert!(!text.contains("already passed"), "{text}");
+
+    // (b) The x86 part on another tree: B during clippy-windows (its --target), A
+    // again during the build. Every step passes, the tree ends clean on A, and the
+    // claim reading after clippy-windows saw B: no record, no stamp.
+    let t = f.branch("feat-aba");
+    let r = f.run(
+        &["ci-steps", "all"],
+        &[
+            REMOTE,
+            ("EDIT_B_ON", "x86_64-pc-windows-gnu"),
+            ("EDIT_A_ON", "build"),
+        ],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(f.git(&["status", "--porcelain"]), "", "ends on A");
+    assert_eq!(f.record(&t), None, "{}", r.text);
+    assert_eq!(r.stamp, None, "{}", r.text);
+
+    // A failure on the laptop: no x86 step, no record.
+    let r = f.run(&["ci-steps", "all"], &[REMOTE, ("MODE", "fail")]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: FAILED (the laptop's untimed: exit 1)",
+        "{}",
+        r.text
+    );
+    assert_eq!(headers(&r.text), x86[..1], "{}", r.text);
+    assert_eq!(f.record(&t), None, "{}", r.text);
+
+    // 75: `all` whole here (the test step too), its own verdict and record.
+    let r = f.run(&["ci-steps", "all"], &[REMOTE, ("MODE", "busy")]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(r.local && r.text.contains("PERF ran"), "{}", r.text);
+    assert_eq!(headers(&r.text).len(), 11, "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (10 steps)",
+        "{}",
+        r.text
+    );
+    assert!(f.record(&t).is_some_and(|s| s.starts_with("all ")));
+}
+
+/// ⟨TLS-291 item 1, in TLS-297⟩ A-B-A: a local `task` starts on A, the tree is B
+/// before the test step (clippy-dev writes it), and A again while the tests run
+/// (`cargo nextest run --workspace`, after the step's first tree reading).
+/// Every step passes and the tree ends clean on A, but the test step saw B, so the
+/// run's claim is gone: no gate-passed record (and no stamp). The control, with no
+/// switch, records.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
+#[test]
+fn an_a_b_a_switch_records_nothing() {
+    let f = Fixture::new();
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let r = f.run(
+        &["ci-steps", "task"],
+        &[("EDIT_B_ON", "clippy"), ("EDIT_A_ON", "--workspace")],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(last_line(&r.text), "ci-steps: PASS (7 steps)", "{}", r.text);
+    assert_eq!(f.git(&["status", "--porcelain"]), "", "ends on A");
+    assert_eq!(f.record(&tree), None, "{}", r.text);
+    assert_eq!(r.stamp, None, "{}", r.text);
+    let r = f.run(&["ci-steps", "task"], &[]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(f.record(&tree).is_some(), "the control: {}", r.text);
+}
+
+/// ⟨TLS-291 item 2, in TLS-297; r1⟩ An assume-unchanged or skip-worktree entry, in the
+/// checkout (seen from its top, even when the run starts in a subfolder) or in the
+/// grammar clone, hides its file's edits from git: the laptop could pass a tree that
+/// is not on disk. The run says why and runs locally, sending nothing; and since git
+/// cannot see the file edited on disk here, its pass writes no gate-passed record and
+/// no tree stamp (status and tree-stamp still name HEAD's tree).
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
+#[test]
+fn a_hidden_entry_runs_locally() {
+    let grammar_file = "src/node-types.json";
+    for (in_grammar, flag, from_sub) in [
+        (false, "--assume-unchanged", false),
+        (false, "--skip-worktree", false),
+        (true, "--assume-unchanged", false),
+        (true, "--skip-worktree", false),
+        (false, "--assume-unchanged", true),
+    ] {
+        let f = Fixture::new();
+        let sub = f.repo.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("x.txt"), "x\n").unwrap();
+        f.git(&["add", "sub"]);
+        f.git(&["commit", "-qm", "sub"]);
+        let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+        let (dir, file) = if in_grammar {
+            (f.root.join("grammar"), grammar_file)
+        } else {
+            (f.repo.clone(), "file.txt")
+        };
+        crate::git::run(&dir, &["update-index", flag, file]);
+        // An edit git cannot see: the disk is not HEAD's tree.
+        std::fs::write(dir.join(file), "edited on disk\n").unwrap();
+        let case = format!("{flag} {file} from_sub={from_sub}");
+        let r = f.run_in(
+            if from_sub { &sub } else { &f.repo },
+            &["ci-steps", "task"],
+            &[REMOTE],
+        );
+        assert_eq!(r.code, Some(0), "{case}: {}", r.text);
+        assert!(
+            r.text.contains(&format!(
+                "has an assume-unchanged or skip-worktree entry ({file})"
+            )) && r.text.contains("running locally"),
+            "{case}: {}",
+            r.text
+        );
+        assert!(r.local && r.ssh.is_empty(), "{case}: {}", r.text);
+        assert!(f.bare_refs().is_empty(), "{case}");
+        assert_eq!(last_line(&r.text), "ci-steps: PASS (7 steps)", "{case}");
+        assert!(
+            r.text
+                .contains("this pass writes no gate-passed record and no tree stamp"),
+            "{case}: {}",
+            r.text
+        );
+        assert_eq!(f.record(&tree), None, "{case}: {}", r.text);
+        assert_eq!(r.stamp, None, "{case}: {}", r.text);
+    }
+}
+
+/// ⟨TLS-297 r1⟩ The gate-passed record is published only after its second claim
+/// read: a `date` stub (record_gate_pass calls `date -Iseconds` between the first
+/// read and the write) removes the claim, as a failing peer run in the checkout
+/// would. No record, and no temporary file left. The control, with the claim kept,
+/// records.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
+#[test]
+fn a_claim_dropped_before_publication_records_nothing() {
+    let f = Fixture::new();
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let stubs = f.root.join("date-bin");
+    std::fs::create_dir_all(&stubs).unwrap();
+    exe(
+        &stubs.join("date"),
+        &format!(
+            // ⟨r2⟩ Only on record_gate_pass's own call (`date -Iseconds`): a `date`
+            // call added earlier in ci-steps cannot drop it before the first read.
+            r#"[ -z "${{DROP_CLAIM:-}}" ] || [ "$*" != -Iseconds ] || rm -f "$DROP_CLAIM"; exec {:?} "$@""#,
+            real("date")
+        ),
+    );
+    let path = format!("{}:{}", stubs.display(), f.path);
+    let claim = f.repo.join(".git/gate-stamp.run");
+    let r = f.run(
+        &["ci-steps", "task"],
+        &[("PATH", &path), ("DROP_CLAIM", claim.to_str().unwrap())],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(f.record(&tree), None, "{}", r.text);
+    let left: Vec<_> = std::fs::read_dir(f.repo.join(".git/gate-passed"))
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "left behind: {left:?}");
+    let r = f.run(&["ci-steps", "task"], &[("PATH", &path)]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(f.record(&tree).is_some(), "the control: {}", r.text);
+}
+
+/// ⟨TLS-297 r2⟩ A hidden entry seen at any claim reading drops the claim: the test
+/// step's cargo stub clears the assume-unchanged flag and restores HEAD's copy during
+/// `nextest run`, so at the end nothing is hidden and the tree is clean. The run's
+/// tests saw the edited copy, so no record and no stamp, on the fallback and on a plain
+/// local run alike.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
+#[test]
+fn a_hidden_entry_cleared_mid_run_records_nothing() {
+    for remote in [true, false] {
+        let f = Fixture::new();
+        let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+        let file = f.repo.join("file.txt");
+        f.git(&["update-index", "--assume-unchanged", "file.txt"]);
+        std::fs::write(&file, "edited on disk\n").unwrap();
+        let unhide = ("UNHIDE_FILE", file.to_str().unwrap());
+        let env: &[(&str, &str)] = if remote { &[REMOTE, unhide] } else { &[unhide] };
+        let r = f.run(&["ci-steps", "task"], env);
+        let case = format!("remote={remote}");
+        assert_eq!(r.code, Some(0), "{case}: {}", r.text);
+        assert_eq!(last_line(&r.text), "ci-steps: PASS (7 steps)", "{case}");
+        assert_eq!(
+            f.git(&["ls-files", "-v", "file.txt"]),
+            "H file.txt",
+            "{case}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n", "{case}");
+        assert_eq!(f.record(&tree), None, "{case}: {}", r.text);
+        assert_eq!(r.stamp, None, "{case}: {}", r.text);
+    }
+}
+
+/// ⟨TLS-297 r3⟩ The fallback for a hidden entry drops the claim at once: here the
+/// flag is cleared and HEAD's copy restored during `cargo clippy` (clippy-dev, a step
+/// before the test step), so the test step's readings see a clean, unhidden tree.
+/// Earlier steps ran on the hidden copy, so still no record and no stamp.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
+#[test]
+fn a_hidden_entry_cleared_before_the_test_step_records_nothing() {
+    let f = Fixture::new();
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let file = f.repo.join("file.txt");
+    f.git(&["update-index", "--assume-unchanged", "file.txt"]);
+    std::fs::write(&file, "edited on disk\n").unwrap();
+    let r = f.run(
+        &["ci-steps", "task"],
+        &[
+            REMOTE,
+            ("UNHIDE_FILE", file.to_str().unwrap()),
+            ("UNHIDE_ON", "clippy"),
+        ],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(r.text.contains("running locally"), "{}", r.text);
+    assert_eq!(last_line(&r.text), "ci-steps: PASS (7 steps)");
+    assert_eq!(f.git(&["ls-files", "-v", "file.txt"]), "H file.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
+    assert_eq!(f.record(&tree), None, "{}", r.text);
+    assert_eq!(r.stamp, None, "{}", r.text);
 }
