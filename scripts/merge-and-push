@@ -16,6 +16,18 @@
 #     on a clean work tree with EXACTLY the merged tree (the record
 #     `ci-steps` writes under `<git common dir>/gate-passed/<tree hash>`), which
 #     is the usual case after the branch gate when master has not moved.
+#     What each trusted record proves, on exactly that tree (TLS-297):
+#       task   fmt, clippy-dev, gen-syntax, locale, gate-env, gate-inert, test: all
+#              on server1, or all on the owner's arm64 laptop (ALSEM_REMOTE_GATE=1)
+#       all    CI's steps: fmt, clippy, clippy-windows, gen-syntax, locale, gate-env,
+#              gate-inert, test, build, perf-bounds; all on server1, or `untimed`
+#              (all but clippy-windows and perf-bounds) on the laptop plus
+#              clippy-windows, build and perf-bounds on server1, in one run's claim
+#       gh-ci  GitHub CI's jobs (`ci-steps all`'s steps, TLS-230), from land --gh-ci
+#     Nothing weaker: an `untimed` pass, a `test` pass or a part of `all` writes none.
+#     A record is trusted only whole: `task <date>[ laptop]`, `all <date>[ laptop+x86]`
+#     (the third word: where it ran) or land's `gh-ci <date> run=N attempt=N sha=<sha>
+#     grammar=<x>`, as the file's one line.
 # Then `git push origin master` (a plain fast-forward; never --force).
 #
 # It merges the branch's commit (refs/heads/<branch>, read once: a tag of the
@@ -97,21 +109,46 @@ pass="$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed/$tree
 pass_step="" pass_when=""
 # ⟨TLS-294 r2⟩ A record is one whole line (its writers end it with a newline): an
 # empty or cut-off one is not trusted.
-if [ -f "$pass" ] && ! read -r pass_step pass_when _ <"$pass"; then
+pass_line=""
+if [ -f "$pass" ] && ! IFS= read -r pass_line <"$pass"; then
     echo "merge-and-push: the gate-passed record for ${tree:0:8} is not one whole line: not trusted"
-    pass_step=""
+    pass_line=""
 fi
+read -r pass_step pass_when pass_where _ <<<"$pass_line"
 # ⟨TLS-294⟩ Only the writers' own steps count: an `untimed` pass is never an `all`
 # pass, so any other step name (one ci-steps never records) runs the task gate.
 case "$pass_step" in task | all | gh-ci) ;; *)
     [ -z "$pass_step" ] || echo "merge-and-push: the gate-passed record for ${tree:0:8} names '${pass_step}', not task, all or gh-ci: not trusted"
     pass_step="" ;;
 esac
+# ⟨TLS-297 r1⟩ And only the whole record as its writer writes it (ci-steps'
+# record_gate_pass, land's gh-ci line): a step name alone is no record.
+iso='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)'
+case "$pass_step" in
+    task) form="^task $iso( laptop)?\$" ;;
+    all) form="^all $iso( laptop\\+x86)?\$" ;;
+    # ⟨r2⟩ land always writes the details.
+    gh-ci) form="^gh-ci $iso run=[0-9]+ attempt=[0-9]+ sha=[0-9a-f]{40} grammar=[^ ]+\$" ;;
+esac
+if [ -n "$pass_step" ] && [[ ! "$pass_line" =~ $form ]]; then
+    echo "merge-and-push: the gate-passed record for ${tree:0:8} is not '<step> <date>[ <where>]' as its writer writes it: not trusted"
+    pass_step=""
+fi
+# ⟨TLS-297 r2⟩ And that line is the whole file: no writer adds a second line.
+if [ -n "$pass_step" ] && [[ "$(cat "$pass"; echo .)" != "$pass_line"$'\n.' ]]; then
+    echo "merge-and-push: the gate-passed record for ${tree:0:8} holds more than its one line: not trusted"
+    pass_step=""
+fi
 if [ -n "$pass_step" ]; then
     # ⟨TLS-228⟩ `scripts/land --gh-ci` records `gh-ci`: GitHub CI's jobs on
     # this exact tree, which are `ci-steps all`'s steps (TLS-230).
     what="'ci-steps ${pass_step}'"
     [ "$pass_step" != gh-ci ] || what="GitHub CI (land --gh-ci)"
+    # ⟨TLS-297 r1⟩ Where it ran (see the header for what each proves).
+    case "$pass_where" in
+        laptop) what+=" on the laptop" ;;
+        laptop+x86) what+=" (untimed on the laptop, clippy-windows, build and perf-bounds on server1)" ;;
+    esac
     echo "merge-and-push: the merged tree ${tree:0:8} already passed ${what} (${pass_when}) on a clean work tree; not running the task gate again"
 else
     log=$(mktemp -t merge-and-push-gate.XXXXXX.log)

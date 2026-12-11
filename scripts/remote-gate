@@ -6,21 +6,26 @@
 #   scripts/remote-gate                 the same as `ALSEM_REMOTE_GATE=1 scripts/ci-steps test`:
 #                                       its verdict line, and the tested-tree stamp on a PASS
 #   scripts/remote-gate untimed         the same as `ALSEM_REMOTE_GATE=1 scripts/ci-steps untimed`
-#   scripts/remote-gate --in-run <tree> [untimed <count file>]   (the count file is required)
-#                                       what ci-steps' test step (or its `untimed` run) runs
-#                                       under ALSEM_REMOTE_GATE=1
+#   scripts/remote-gate --in-run <tree> [untimed|task <count file>]   (the count file is required)
+#                                       what ci-steps' test step (or its `untimed` or
+#                                       `task` run) runs under ALSEM_REMOTE_GATE=1
 #
-# ⟨TLS-294⟩ `untimed` sends `run-task untimed <sha> <grammar sha>` instead of `run-test
-# <sha> <grammar sha>`: gate-cmd runs `scripts/ci-steps untimed` on that commit. Every
-# other rule (the push, the TESTED line, the time cap, 75/255 falls back, nothing else
-# does) is the same, and one more (review r1): the line before TESTED must be exactly
-# `ci-steps: PASS (untimed, <m> steps)`, so a green of another command is no untimed
-# green; <m> goes to <count file> for ci-steps' own verdict.
+# ⟨TLS-294, TLS-297⟩ `untimed` and `task` send `run-task <untimed|task> <sha> <grammar
+# sha>` instead of `run-test <sha> <grammar sha>`: gate-cmd runs `scripts/ci-steps
+# untimed` (or `task`) on that commit. Every other rule (the push, the TESTED line, the
+# time cap, 75/255 falls back, nothing else does) is the same, and one more (review
+# r1): the line before TESTED must be exactly that command's PASS line, `ci-steps: PASS
+# (untimed, <m> steps)` or `ci-steps: PASS (<m> steps)`, so a green of another command
+# is no green of this one; <m> goes to <count file> for ci-steps' own verdict, and
+# after it the output's `=== ci-steps: ... ===` step headers, one a line (TLS-297 r1:
+# ci-steps checks `task`'s against its own list, since `task-affected` also prints
+# `PASS (7 steps)`). A 64 (a refused request) says what to do.
 #
-# `ci-steps task`, `all` and `test` take their test step here when ALSEM_REMOTE_GATE=1;
-# the stamp and its run claim (TLS-261, TLS-269) stay ci-steps' own, so a green remote
-# run stamps the tree through the same code a local run does. `land` and
-# `merge-and-push` unset ALSEM_REMOTE_GATE: a landing's tests stay on server1.
+# `ci-steps test` takes its suite here, `untimed` and `task` run here whole, and `all`
+# runs `untimed` here (its x86 steps stay on server1) when ALSEM_REMOTE_GATE=1; the
+# stamp, the gate-passed record and their run claim (TLS-261, TLS-269) stay ci-steps'
+# own, so a green remote run records the tree through the same code a local run does.
+# `land` and `merge-and-push` unset ALSEM_REMOTE_GATE: a landing's tests stay on server1.
 #
 # --in-run <tree>: the remote attempt alone. <tree> is the tree ci-steps claims (the
 # one it will stamp; scripts/tree-stamp: the tracked files with every change staged,
@@ -86,11 +91,11 @@ case "$#:${1:-}:${3:-}" in
     0::) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" test ;;
     1:untimed:) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" untimed ;;
     2:--in-run:) claim=$2 ;;
-    4:--in-run:untimed) claim=$2 request="run-task untimed" count_file=$4 ;;
+    4:--in-run:untimed | 4:--in-run:task) claim=$2 request="run-task $3" count_file=$4 ;;
     *) usage ;;
 esac
-# ⟨r2⟩ untimed's PASS-line check needs somewhere to put the count: none is a usage error.
-[[ "$request" != "run-task untimed" || -n "$count_file" ]] || usage
+# ⟨r2⟩ A run-task's PASS-line check needs somewhere to put the count: none is a usage error.
+[[ "$request" == run-test || -n "$count_file" ]] || usage
 [[ "$cap" =~ ^[1-9][0-9]*$ ]] || usage
 
 say() { echo "remote-gate: $*" >&2; }
@@ -120,6 +125,8 @@ gtop="$(git -C "$grammar" rev-parse --show-toplevel 2>/dev/null)" || gtop=""
 gsha="$(git -C "$grammar" rev-parse --verify HEAD)" || local_run "cannot read the grammar's commit in $grammar"
 gst="$(git -C "$grammar" status --porcelain --untracked-files=no)" || local_run "git status failed in $grammar"
 [[ -z "$gst" ]] || local_run "the grammar clone $grammar has uncommitted changes"
+# (An assume-unchanged or skip-worktree entry: ci-steps' remote_attempt runs locally
+# before it starts this, TLS-291 item 2; its hidden_flags is the one check.)
 # r2: no git URL rewrite (insteadOf, pushInsteadOf) may send the push elsewhere.
 while read -r key val; do
     [[ "$url" != "$val"* ]] || local_run "git config rewrites the laptop's URL ($key $val)"
@@ -165,6 +172,8 @@ rc=${st[0]}
 ((rc != 75 && rc != 255)) || unavailable "$rc" "$(grep -v -e '^[[:space:]]*$' -e '^TESTED ' "$tmp/out" | tail -n 1 | tr -d '\r')"
 if ((rc != 0)); then
     say "the laptop's run failed (rc $rc); no fallback"
+    # ⟨TLS-297 r1⟩ 64 is gate-cmd's refusal: a request or a commit it does not take.
+    ((rc != 64)) || say "gate-cmd refused '$request $sha': check that its gate-cmd takes '$request' (TLS-294, TLS-297), or unset ALSEM_REMOTE_GATE to run it on server1"
     exit "$rc"
 fi
 if ((st[1] != 0)); then
@@ -176,12 +185,15 @@ if [[ "$last" != "TESTED $sha $claim" ]]; then
     say "the run passed, but its last line is not 'TESTED $sha $claim' (it is '${last//$'\r'/\\r}'): not green"
     exit 1
 fi
-if [[ "$request" == "run-task untimed" ]]; then
+if [[ "$request" == run-task\ * ]]; then
     verdict="$(tail -n 2 "$tmp/out" | head -n 1)"
-    if [[ ! "$verdict" =~ ^ci-steps:\ PASS\ \(untimed,\ ([1-9][0-9]*)\ steps\)$ ]]; then
-        say "the run passed, but the line before TESTED is not 'ci-steps: PASS (untimed, <m> steps)' (it is '${verdict//$'\r'/\\r}'): not green"
+    tag="" # task's PASS line has no tag; untimed's names it
+    [[ "$request" != "run-task untimed" ]] || tag="untimed, "
+    if [[ ! "$verdict" =~ ^ci-steps:\ PASS\ \(${tag}([1-9][0-9]*)\ steps\)$ ]]; then
+        say "the run passed, but the line before TESTED is not 'ci-steps: PASS (${tag}<m> steps)' (it is '${verdict//$'\r'/\\r}'): not green"
         exit 1
     fi
-    printf '%s\n' "${BASH_REMATCH[1]}" >"$count_file" || { say "cannot write the step count to $count_file: not green"; exit 1; }
+    { printf '%s\n' "${BASH_REMATCH[1]}" && { grep -a '^=== ci-steps: ' "$tmp/out" || (($? == 1)); }; } >"$count_file" \
+        || { say "cannot write the step count and headers to $count_file: not green"; exit 1; }
 fi
 say "PASS on the laptop: $last"
