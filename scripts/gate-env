@@ -154,7 +154,11 @@ GATE_ENV_PREFIXES = ("ALSEM_IR_CACHE", "ALSEM_REMOTE_GATE", "ALSEM_SPEED_", "ALS
                      "INSTR_COUNT_", "LAND_", "MERGE_EXPECT_", "PERF_PROBE_", "PRUNE_WORKTREES_", "REGEN_",
                      "REMINT_") + script_tuple("cdo-speed", "BUILD_ENV_PREFIXES")
 # MERGE_WARM_GRAMMAR (TLS-228): the grammar clone scripts/land names for merge-and-push's background warm build.
-GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR",
+# CDO_SPEED_BUILD_LOCK_WAIT_S, CI_STEPS_BUILD_LOCK_WAIT_S (TLS-298): the bounded waits for cdo-speed's build
+# lock (their prefixes classify them too; named for the record). Not test hooks, so land refuses neither: a
+# small value only fails closed (ci-steps' step fails; cdo-speed keeps nothing and serves no cache hit).
+GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR", "CDO_SPEED_BUILD_LOCK_WAIT_S",
+                  "CI_STEPS_BUILD_LOCK_WAIT_S",
                   "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR", "RUSTDOCFLAGS",
                   "SWITCH_BASELINES", "TREE_SITTER_AL_PATH") + script_tuple("cdo-speed", "BUILD_ENV_EXACT")
 # Read by the scripts, but they say who runs them, not how a gate decides: kept.

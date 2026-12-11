@@ -2729,6 +2729,240 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     );
 }
 
+/// ⟨TLS-298⟩ cdo-speed's wait for its build lock is bounded
+/// (CDO_SPEED_BUILD_LOCK_WAIT_S): a holder that does not let go (here a `flock -o`
+/// holding gate-release's lock) never hangs it. Past the bound, in every mode, it
+/// REFUSES (r1, the orchestrator's yes): exit 2, its own last line `cdo-speed:
+/// REFUSED: ...` naming the holder, speed.json `verdict: REFUSED`, and nothing done
+/// in gate-release or the cache (no cache hit, build, copy, stamp change or kept
+/// binary). A bad bound and a lock that cannot be opened refuse too. The control:
+/// with the lock free the same run takes the cached binary.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls298/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_refuses_without_its_build_lock() {
+    let t = Throwaway::new();
+    let cache = t.path("cache");
+    assert!(t.build_keeps(&cache, &[]), "precondition: a kept binary");
+    let lock = t.path("target/gate-release/.cdo-speed-build.lock");
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let run = |mode: &str, cache: &std::path::Path, wait: &str| {
+        t.speed(
+            &[
+                ws.to_str().unwrap(),
+                mode,
+                "--base-exe",
+                base.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ],
+            cache,
+            true,
+            // The slot settings: a `--no-build` that went on to its timing (a
+            // broken refusal) fails at once on the placeholder base instead of
+            // waiting for the host's builds.
+            &[
+                ("CDO_SPEED_BUILD_LOCK_WAIT_S", wait),
+                ("CDO_SLOT_MEM_MIN_GB", "0"),
+                ("CDO_SLOT_BUILD_NAMES", "tls89-none"),
+                ("CDO_SLOT_BUILD_SCRIPTS", "tls89-none"),
+                (
+                    "CDO_SLOT_TEST_KEEPER_OWNER",
+                    crate::clean_env::test_process_mark(),
+                ),
+                ("CDO_SPEED_INSTR", "0"),
+                ("CDO_SPEED_CALM_WAIT_S", "0"),
+                ("CDO_SPEED_HOST_PRESSURE_FILE", "/dev/null"),
+                ("CDO_SPEED_PRESSURE_FILE", "/dev/null"),
+            ],
+        )
+    };
+    let hold = || {
+        let child = crate::clean_env::command("flock")
+            .arg("-o")
+            .arg(&lock)
+            .args(["-c", "sleep 60"])
+            .spawn()
+            .expect("spawn flock");
+        let held = (0..400).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            !crate::clean_env::command("flock")
+                .arg("-n")
+                .arg(&lock)
+                .arg("true")
+                .status()
+                .unwrap()
+                .success()
+        });
+        assert!(held, "the holder never took the lock");
+        child
+    };
+    let end = |mut c: std::process::Child| {
+        let _ = c.kill();
+        let _ = c.wait();
+    };
+
+    // cached_tree_binary's own line.
+    const HIT: &str = "head: the working tree's binary from the cache";
+    let verdict = || {
+        let j: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("speed.json")).unwrap())
+                .unwrap();
+        j["verdict"].as_str().unwrap_or_default().to_string()
+    };
+    // The control: the lock free, the cached binary, no build.
+    let (code, text) = run("--build-only", &cache, "1");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(HIT), "{text}");
+
+    // Held past the bound, every mode: REFUSED (its own last line, speed.json),
+    // exit 2; nothing read from the cache, built, kept, copied or unstamped.
+    let fresh = t.path("cache-fresh");
+    for (mode, cache) in [
+        ("--build-only", &cache),
+        ("--build-only", &fresh),
+        ("--no-build", &cache),
+    ] {
+        let _ = std::fs::remove_dir_all(&out);
+        let holder = hold();
+        let holder_pid = holder.id();
+        let (code, text) = run(mode, cache, "1");
+        end(holder);
+        assert_eq!(code, Some(2), "{mode}: {text}");
+        assert!(text.contains("waiting for the build lock"), "{text}");
+        let last = text.lines().last().unwrap_or_default();
+        assert!(
+            last.starts_with("cdo-speed: REFUSED: build lock busy after 1 s (")
+                && last.ends_with(&format!(
+                    "held by pid {holder_pid} (cwd {})",
+                    std::env::current_dir().unwrap().display()
+                )),
+            "{mode}: {text}"
+        );
+        assert!(
+            !text.contains("UNSTABLE") && !text.contains("FAIL"),
+            "{text}"
+        );
+        assert_eq!(verdict(), "REFUSED", "{mode}: {text}");
+        assert!(!text.contains(HIT), "a cache hit without the lock: {text}");
+        assert!(!text.contains("building the working tree"), "{text}");
+        assert!(!out.join("head-alsem").exists(), "copied unlocked: {text}");
+        assert!(t.stamp_file().exists(), "the stamp moved unlocked: {text}");
+        assert!(
+            !fresh.join("trees").join(t.key()).exists(),
+            "kept without the lock: {text}"
+        );
+    }
+
+    // `--no-build` with a head marker: refused too.
+    let _ = std::fs::remove_dir_all(&out);
+    let (code, text) = run("--build-only", &cache, "1");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        out.join("head-cached.json").exists(),
+        "precondition: {text}"
+    );
+    let holder = hold();
+    let (code, text) = run("--no-build", &cache, "1");
+    end(holder);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("cdo-speed: REFUSED: build lock busy"),
+        "{text}"
+    );
+    assert_eq!(verdict(), "REFUSED");
+
+    // A bound that is no number of seconds, or a lock that cannot be opened.
+    let (code, text) = run("--build-only", &cache, "soon");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("cdo-speed: REFUSED: CDO_SPEED_BUILD_LOCK_WAIT_S ('soon')"),
+        "{text}"
+    );
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let (code, text) = run("--build-only", &cache, "1");
+    std::fs::remove_dir(&lock).unwrap();
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("cannot be opened"), "{text}");
+    assert_eq!(verdict(), "REFUSED", "{text}");
+
+    // sol r2: a speed.json that is no regular file (a folder) never crashes the
+    // report: exit 2, the REFUSED line last, no traceback.
+    std::fs::remove_file(out.join("speed.json")).unwrap();
+    std::fs::create_dir(out.join("speed.json")).unwrap();
+    let holder = hold();
+    let (code, text) = run("--build-only", &cache, "1");
+    end(holder);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("speed.json not written"), "{text}");
+    assert!(!text.contains("Traceback"), "{text}");
+    assert!(
+        text.lines()
+            .last()
+            .unwrap_or_default()
+            .starts_with("cdo-speed: REFUSED: build lock busy"),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-298 r1⟩ `cdo-gate --summary=<run>` on a speed phase whose cdo-speed
+/// refused (it could not take gate-release's build lock): the row says REFUSED with
+/// cdo-speed's line, never HOST UNSTABLE or a speed failure; the gate still fails.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls298/proofs.md.
+#[cfg(unix)]
+#[test]
+fn cdo_gate_summary_says_refused_for_a_refused_speed_run() {
+    let run = tempfile::tempdir().unwrap();
+    let dir = run.path();
+    std::fs::write(dir.join("speed.status"), "2 5\n").unwrap();
+    std::fs::write(
+        dir.join("speed.log"),
+        "    3 cdo-speed: REFUSED: build lock busy after 900 s (/x/.cdo-speed-build.lock), held by pid 7 (cwd /w)\n",
+    )
+    .unwrap();
+    for p in [
+        "program_resolve_harness",
+        "lsp",
+        "l4_summary_differential",
+        "lib_cdo",
+        "output_cdo",
+    ] {
+        std::fs::write(dir.join(format!("{p}.status")), "0 1\n").unwrap();
+        std::fs::write(
+            dir.join(format!("{p}.log")),
+            "    1 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+        )
+        .unwrap();
+    }
+    let out = crate::clean_env::command("bash")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .arg(format!("--summary={}", dir.display()))
+        .output()
+        .expect("spawn bash scripts/cdo-gate --summary");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_ne!(out.status.code(), Some(0), "{text}");
+    let row = text
+        .lines()
+        .find(|l| l.starts_with("cdo-gate:   speed "))
+        .unwrap_or_else(|| panic!("no speed row: {text}"));
+    let row = row.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        row.starts_with("cdo-gate: speed REFUSED (2) 5 s REFUSED: build lock busy after 900 s"),
+        "{row}"
+    );
+    assert!(
+        !text.contains("UNSTABLE") && !row.contains("FAIL"),
+        "{text}"
+    );
+}
+
 /// Every path under `dir`, relative, sorted (an absent folder: none).
 #[cfg(target_os = "linux")]
 fn listing(dir: &std::path::Path) -> Vec<String> {
