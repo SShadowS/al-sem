@@ -196,11 +196,34 @@ const SOURCE: &str = r#"table 50990 "V Entry"
                 H.Save(Rec);
             end;
         }
+        // Fable r3 (P2-A): the trigger reloads Rec through a bare table procedure; an OnAfterValidateEvent
+        // subscriber writes the reloaded row.
+        field(26; LaterStageReloads; Integer)
+        {
+            trigger OnValidate()
+            begin
+                ReloadMe();
+            end;
+        }
+        // Fable r3 (P2-B): one record handed as a table procedure's receiver and as its `var` parameter.
+        field(27; ReceiverAlias; Integer)
+        {
+            trigger OnValidate()
+            begin
+                LoadAndSave(Rec);
+            end;
+        }
     }
     keys { key(PK; K) { } }
 
     procedure SaveMe()
     begin
+        Rec.Modify();
+    end;
+
+    procedure LoadAndSave(var O: Record "V Entry")
+    begin
+        O.Get(2);
         Rec.Modify();
     end;
 
@@ -259,6 +282,12 @@ codeunit 50991 "V Helper"
 
     [EventSubscriber(ObjectType::Table, Database::"V Entry", 'OnAfterValidateEvent', 'BySubscriber', false, false)]
     local procedure OnBySubscriber(var Rec: Record "V Entry"; var xRec: Record "V Entry"; CurrFieldNo: Integer)
+    begin
+        Rec.Modify();
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"V Entry", 'OnAfterValidateEvent', 'LaterStageReloads', false, false)]
+    local procedure OnLaterStageReloads(var Rec: Record "V Entry"; var xRec: Record "V Entry"; CurrFieldNo: Integer)
     begin
         Rec.Modify();
     end;
@@ -498,6 +527,22 @@ codeunit 50992 "V Mgt"
         A.Validate(ReloadThenHelper, 5);
     end;
 
+    // Silent (Fable r3 P2-A): the trigger reloads Rec by a bare table procedure before the subscriber writes it.
+    procedure LaterStageReloadsField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(LaterStageReloads, 5);
+    end;
+
+    // Silent (Fable r3 P2-B): `LoadAndSave(Rec)` loads the record through `O` and writes it as `Rec`.
+    procedure ReceiverAliasField()
+    var A: Record "V Entry";
+    begin
+        A.K := 1;
+        A.Validate(ReceiverAlias, 5);
+    end;
+
     // Silent: built for an insert; the Validate's OnValidate writes nothing (ENG-185's shape).
     procedure BuildForInsert()
     var A: Record "V Entry";
@@ -621,7 +666,9 @@ fn reported_with(dir: &Path, extra: &[&str]) -> BTreeSet<String> {
 /// sol r1 (2026-12-10), each off alone reports its row, restored green: the unreachable-site skip `DeadCallField`;
 /// `is_collided` `ArmSplitField`; another stage loading `BeforeLoadsField`; two `var` slots of one source
 /// `AliasHandField`; `firm_clear_of` `ClearsFirstField`; d11's call-result skip `CallResultField`; the reset check
-/// on a bare table-procedure call `ReloadThenProcField`; on a by-var hand-on `ReloadThenHelperField`.
+/// on a bare table-procedure call `ReloadThenProcField`; on a by-var hand-on `ReloadThenHelperField`. Fable r3
+/// (2026-12-10), each off alone reports its row, restored green: another stage's reset (`first_reset`) not
+/// counted `LaterStageReloadsField`; the receiver-and-`var` alias check `ReceiverAliasField`.
 #[test]
 fn a_validate_whose_validation_writes_an_unloaded_record_is_reported() {
     let t = tempfile::tempdir().unwrap();

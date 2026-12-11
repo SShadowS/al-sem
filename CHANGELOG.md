@@ -1060,12 +1060,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a by-value argument;
   - a call that is not `Resolved`;
   - a firm `Clear` of the record before the write, as d11's own reset rule reads it (sol r1);
-  - a record handed to two `var` parameters of one call: the callee may load it through one name and write
-    it through the other (sol r1);
+  - a record handed to two `var` parameters of one call, or as a table procedure's receiver and one of its
+    `var` parameters: the callee may load it through one name and write it through the other (sol r1, Fable r3);
   - a routine split by `#if` (one id over its arm rows): a write in one arm and a caller in another may never
     run in one build (sol r1);
   - a write by one validation stage while another stage (an `OnBeforeValidateEvent` subscriber, the trigger,
-    an `OnAfterValidateEvent` subscriber) may load the record (sol r1).
+    an `OnAfterValidateEvent` subscriber) may load or reset the record: a load, a reloading call (bare ones
+    included), `Copy`/`TransferFields`, a whole-record assignment, a `Clear` (sol r1, Fable r3).
 - A `Validate` on a function's returned record (`GetLoaded().Validate(..)`) is not judged: no variable holds it
   whose loads could be seen (sol r1).
 - A temporary record is judged as d11 judges a `Modify` on one today (card ENG-572: d11 on temporary records).
@@ -1078,7 +1079,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - calls inside dependency code, which have no call edges in the detectors' model (ENG-184 (b)). A
     dependency OnValidate is seen through its own operations only, and a write after any call there that
     names the record counts as reloaded, because such a call "may load" it;
-  - a bare call inside `with` (ENG-508).
+  - a bare call inside `with` (ENG-508);
+  - `#if` arms under different routine ids, a call dead only by a constant branch or `exit`, and a validate
+    subscriber whose record parameter is not named `Rec` (ENG-573).
 - New module: `src/engine/l5/detectors/validate_writes.rs`. It works out "may this routine persist this record
   variable" for every routine at once, the way `record_loaded::param_loads` does for loads. Each (routine,
   variable) is scanned once for its first reset (sol r1: a scan per candidate write was quadratic in a routine's

@@ -96,23 +96,6 @@ impl RecordPersists {
                     PCallee::Bare { .. } => receiver_name_lc(r),
                     _ => None,
                 };
-                let resolved = ctx
-                    .resolved_call_edge_by_callsite
-                    .get(&cs.id)
-                    .is_some_and(|e| e.resolution == Resolution::Resolved);
-                // The reload check last: it scans the routine's call sites (Fable r2: first, it ran for every
-                // resolved call, quadratic in a routine's call sites).
-                if resolved
-                    && let Some(on) = on
-                    && let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
-                    && let Some(n) = receiver_name_lc(c)
-                    && !resets.before(ctx, r, &on, &cs.source_anchor)
-                {
-                    callers
-                        .entry((c.id.clone(), n))
-                        .or_default()
-                        .push(((r.id.clone(), on), cs.id.clone()));
-                }
                 let Some(c) = ctx
                     .resolved_call_edge_by_callsite
                     .get(&cs.id)
@@ -125,18 +108,35 @@ impl RecordPersists {
                 };
                 // sol r1 (4): one record handed to two `var` parameters is one record under two names; the
                 // callee may load it through one and write it through the other, which the per-parameter
-                // summary cannot see. Such a source is handed nothing.
+                // summary cannot see. Such a source is handed nothing. Fable r3 (P2-B): the receiver of a
+                // table procedure is a name too (`LoadAndSave(Rec)` loads `O`, writes `Rec`).
                 let by_var: Vec<Option<String>> = cs
                     .argument_bindings
                     .iter()
                     .enumerate()
                     .map(|(i, b)| takes_by_var(c, b).then(|| binding_source(cs, i)).flatten())
                     .collect();
+                // A table procedure run on a record: `V.Proc()`, or a bare `Proc()` on the caller's own `Rec`.
+                let run_on = on.filter(|_| receiver_procedure(ctx, cs).is_some());
+                // The reload check last: it scans the routine's call sites (Fable r2: first, it ran for every
+                // resolved call, quadratic in a routine's call sites).
+                if let Some(on) = run_on.clone()
+                    && let Some(n) = receiver_name_lc(c)
+                    && !by_var.iter().flatten().any(|s| *s == on)
+                    && !resets.before(ctx, r, &on, &cs.source_anchor)
+                {
+                    callers
+                        .entry((c.id.clone(), n))
+                        .or_default()
+                        .push(((r.id.clone(), on), cs.id.clone()));
+                }
                 for (i, b) in cs.argument_bindings.iter().enumerate() {
                     let Some(source) = by_var[i].clone() else {
                         continue;
                     };
-                    if by_var.iter().flatten().filter(|s| **s == source).count() > 1 {
+                    if by_var.iter().flatten().filter(|s| **s == source).count() > 1
+                        || run_on.as_ref() == Some(&source)
+                    {
                         continue;
                     }
                     if resets.before(ctx, r, &source, &cs.source_anchor) {
@@ -354,13 +354,14 @@ pub(super) fn validate_write_path(
     };
     // sol r1 (3): the stages run in turn on one record (OnBeforeValidate subscribers, the trigger, OnAfter
     // subscribers), so another stage that may load it may change what the writing stage writes: then that stage
-    // proves nothing. The writing stage's own reloads are its witness walk's (`Resets`).
+    // proves nothing. The writing stage's own reloads are its witness walk's (`Resets`). Fable r3 (P2-A): "may
+    // load" is any reset `Resets` credits (a bare reloading call, `Copy`, a whole-record assignment), not only
+    // the load summary.
     let stages: Vec<_> = routes.iter().filter_map(target).collect();
     stages.iter().enumerate().find_map(|(i, (t, var))| {
-        let other_loads = stages
-            .iter()
-            .enumerate()
-            .any(|(j, (o, ov))| j != i && callee_loads_param(ctx, o, ov));
+        let other_loads = stages.iter().enumerate().any(|(j, (o, ov))| {
+            j != i && (callee_loads_param(ctx, o, ov) || first_reset(ctx, o, ov).is_some())
+        });
         if other_loads {
             return None;
         }
