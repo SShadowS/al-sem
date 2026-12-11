@@ -727,6 +727,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aldump` graphify builtin node ids of these bare calls change, e.g. `al:builtin:getfilter` to
   `al:builtin:Record::getfilter`.
 
+### Fixed (ENG-493: a label in a table or page extension sees the base object's `protected var`s)
+
+- In a table or page extension, a label such as `"MyOpt"::Member`, where `MyOpt` is a
+  `protected var` Option of the base object, did not bind to that variable. The model's label
+  scope (`literal_values::resolve_label`) held only the routine's own variables and its object's
+  globals. So the label fell through to "an enum named `MyOpt`": with an Integer or Option value it
+  stayed unresolved (every `case` arm kept live), and where a platform type has the same name it
+  could take that type's member instead.
+- Now the label binds to the member's ordinal. The base's protected vars come from the resolver's
+  own read of them (`ObjectNode::protected_vars`, through `FileBindings::inherited_protected`), so
+  the resolver and the model read one list. The order is the resolver's: a parameter or local
+  first, then the object's globals, then the base's protected vars. The compiler agrees where it
+  was probed: alc 18.0.41 accepts an extension global with the name of a base protected var, and
+  the label then binds to the extension's own global (table and page extension alike).
+- A named return value with the name of a base protected var hides that var. The model does not
+  hold named return values yet (ENG-529), so such a label stays unresolved, as before this change,
+  and never takes the base var's value.
+- Every reader of the label binding gets it: the value frames behind `prove`, `digest` and
+  `explain` (`case` arms, `if` tests), the value flow, literal arguments into a callee, and guard
+  conditions.
+- A base that declares the protected var in two `#if` arms with different types gives no type:
+  the label stays unresolved and the resolver types such a receiver as unknown, never as the first
+  arm's type. Names and types are compared as AL reads them: `Kind` and `KIND` are one variable;
+  case, quotes and spacing are folded (`Record Customer` = `record "Customer"`), but the texts are
+  compared token by token: a quoted name stays one token (`Option "A,B",Open` is not
+  `Option A,B,Open`, `Record "A temporary"` is not `Record A temporary`, `"A""B"` is not `AB`) and
+  two words stay two (`Record Atemporary` is not `Record A temporary`). The same holds when the
+  whole base object is declared in two `#if` arms: the copies' protected vars are merged, and a
+  var whose type differs, or that one copy lacks, gets no type. Same-type arms still bind. A
+  routine's own variable with such arms still takes the first (ENG-567).
+- A routine whose signature varies by `#if` (its return clause or parameters) sees no base
+  protected var: another build may name a return or parameter that hides it (sol r2).
+- Also a fix to master's behaviour: a type text with a comment in it (`Option A, /* x, y */ B`) no
+  longer gives member ordinals, nor an enum or interface name; a comma inside the comment shifted
+  every ordinal after it. This holds for a routine's own variables too (sol r1).
+- **Measured on the pinned CDO baseline and on DO** (master fafa17d0e -> ef6163049). `analyze` moves
+  no finding: CDO 2138 -> 2138 at `--scope primary` and 31216 -> 31216 at `--scope all`, DO
+  2187 -> 2187 and 31189 -> 31189, 0 fingerprints added or removed on both. The call graph does not
+  move: unknown 0 -> 0 and honestDynamic 26 -> 26, whole program and primary scope, on both. The
+  ENG14 untrusted census moves no line. `cdo-speed` (714e41ffc -> a6bec96e7): PASS, instructions
+  x1.0050 for the build and x1.0066 for the rounds, memory x1.009.
+
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
 
 - The stub `perf` that `tests/tooling/gate_scripts.rs` writes for cdo-speed waited for a SIGINT in a
