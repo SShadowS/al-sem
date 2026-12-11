@@ -719,6 +719,12 @@ fn attach_program_calls_with(
     for (ri, ci) in dataset_ops.unmodelled_write_txn_sites {
         rows.workspace.routines[ri].call_sites[ci].unmodelled_write_txn = true;
     }
+    for (ri, ci, mark) in dataset_ops.consistent_sites {
+        rows.workspace.routines[ri].call_sites[ci]
+            .rare
+            .get_or_insert_with(Default::default)
+            .consistent = Some(mark);
+    }
     for (ri, ci) in dataset_ops.checked_run_sites {
         rows.workspace.routines[ri].call_sites[ci].checked_run = true;
     }
@@ -2021,6 +2027,17 @@ fn convert<'a>(
             }) {
                 dataset_ops.unmodelled_write_txn_sites.push((ri, ci));
             }
+            // ENG-480: the platform's `Record.Consistent`, as the resolver bound it.
+            if let Some(mark) = program_edge.and_then(|ce| {
+                ce.edge.routes.iter().find_map(|r| match &r.target {
+                    RouteTarget::Builtin(b) => b.0.strip_prefix("Record::").and_then(|m| {
+                        crate::record_ops::record_consistent_site(m, &cs.argument_infos)
+                    }),
+                    _ => None,
+                })
+            }) {
+                dataset_ops.consistent_sites.push((ri, ci, mark));
+            }
             // ENG-10 (measured on BC 28 on premises): any use of a try
             // function's value makes the call a try call for the write
             // refusal; only a call statement is ordinary.
@@ -2176,6 +2193,9 @@ struct DatasetOps {
     /// ENG-464: the sites whose builtin may open a write transaction the engine
     /// does not model (`PCallSite::unmodelled_write_txn`).
     unmodelled_write_txn_sites: Vec<(usize, usize)>,
+    /// ENG-480: the `Record.Consistent` sites, each a mark or a clear
+    /// (`PCallSite::consistent`).
+    consistent_sites: Vec<(usize, usize, crate::record_ops::ConsistentSite)>,
     /// ENG-10: the sites that may start a `[TryFunction]` with the value used
     /// (`PCallSite::try_call`).
     try_call_sites: Vec<(usize, usize)>,

@@ -147,7 +147,7 @@ struct Seen {
 
 #[derive(Debug, PartialEq)]
 struct Row {
-    flags: u8,
+    flags: u16,
     writes: Vec<String>,
     physical_writes: BTreeMap<String, Vec<&'static str>>,
     physical_reads: Vec<String>,

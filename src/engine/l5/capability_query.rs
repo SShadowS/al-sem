@@ -335,7 +335,7 @@ mod issue100_physical_table_bit_tests {
     }
 
     /// The folded flags of a routine whose ONLY reachable fact is `f`.
-    fn flags_with_only(f: CapabilityFact) -> u8 {
+    fn flags_with_only(f: CapabilityFact) -> u16 {
         let mut m = HashMap::new();
         m.insert(
             "r".to_string(),

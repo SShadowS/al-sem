@@ -1853,6 +1853,13 @@ struct PendingWrites<'a> {
     /// with no row, or a callee that may, except through a checked run (its
     /// writes are committed or rolled back by the run).
     may_write: HashSet<&'a str>,
+    /// ENG-480: the routines that may return with a table marked inconsistent
+    /// ([`crate::engine::l5::pending_writes::mark_open_at`]): one that leaves a mark open, or
+    /// calls one, except through a checked run. A checked run of one raises (probe row I).
+    may_mark: HashSet<&'a str>,
+    /// ENG-480: whether any row of the program has a `Consistent` mark; without one the
+    /// mark pass ([`RunPoints::marked_at`]) is skipped.
+    has_marks: bool,
     /// Per routine, its in-edges as (caller, position in the caller's `out`).
     rev: HashMap<&'a str, Vec<(&'a str, u32)>>,
 }
@@ -1922,6 +1929,10 @@ pub(crate) struct RunPoints<'a> {
     soft: HashSet<(&'a str, Option<&'a str>)>,
     /// Those clean only because a `Commit()` before them ends the write.
     by_commit: HashSet<(&'a str, Option<&'a str>)>,
+    /// ENG-480 (sol r2): those at which a table may be marked inconsistent on some route from
+    /// the root. BC refuses the run before its target starts: the run's own error escapes, and
+    /// the target's errors never run, so they are not `soft` (which stays master's, writes only).
+    marked_at: HashSet<(&'a str, Option<&'a str>)>,
 }
 
 /// ENG-22: whether a write may be pending at a checked run, from one root.
@@ -3418,6 +3429,38 @@ impl<'a> LiteralReach<'a> {
             .is_some_and(|l| l.iter().any(|&(t, k)| t == j && k == TrapKind::CheckedRun))
     }
 
+    /// ENG-480: whether out-edge `j` of `f` is a checked run whatever trap it reports (an
+    /// `asserterror` around it reports that trap first): the run's transaction ends with it.
+    fn is_run_edge(&self, f: &str, j: u32) -> bool {
+        self.is_checked_run_edge(f, j)
+            || self.edge_site(f, j).is_some_and(|s| {
+                let to = self.out[f][j as usize].0;
+                self.row_at(f, s)
+                    .and_then(|r| r.call_sites.iter().find(|c| c.id == s))
+                    .is_some_and(|cs| {
+                        crate::engine::l5::pending_writes::is_checked_run(
+                            cs,
+                            self.by_stable.get(to).copied(),
+                        )
+                    })
+            })
+    }
+
+    /// ENG-480 (sol r1 P1-1): whether site `s` of `f` calls a routine that may return with a
+    /// table marked inconsistent ([`PendingWrites::may_mark`]), not through a checked run.
+    fn site_may_mark(&self, f: &'a str, s: &str, w: &PendingWrites<'a>) -> bool {
+        self.out
+            .get(f)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .any(|(j, &(to, site, _, _))| {
+                site.and_then(EdgeSite::guarded) == Some(s)
+                    && w.may_mark.contains(to)
+                    && !self.is_run_edge(f, u32::try_from(j).expect("an edge position fits u32"))
+            })
+    }
+
     /// B7 review: the snapshot's write facts ([`PendingWrites`]).
     /// ENG-10: [`TryRefusal`] over the whole snapshot.
     fn build_try_refusal(&self) -> TryRefusal<'a> {
@@ -3975,17 +4018,51 @@ impl<'a> LiteralReach<'a> {
             }
             // A checked run's writes end with it (committed, or rolled back on
             // an error). ENG-24: the closure d50's walk uses too.
-            let may_write = crate::engine::l5::pending_writes::reach_back(seeds, |x| {
+            let callers = |x: &'a str| {
                 rev.get(x)
                     .into_iter()
                     .flatten()
                     .filter(|&&(p, j)| !self.is_checked_run_edge(p, j))
                     .map(|&(p, _)| p)
+            };
+            // ENG-480: a routine that may return with a table marked inconsistent leaves a
+            // checked run's error pending as a write does (measured, probe rows A and H).
+            let mark_seeds: HashSet<&'a str> = self
+                .by_stable
+                .iter()
+                .filter(|&(&id, &r)| {
+                    let one = [r];
+                    let rows = self.arm_rows.get(id).map_or(&one[..], Vec::as_slice);
+                    rows.iter()
+                        .any(|row| crate::engine::l5::pending_writes::mark_open_at(row, None, true))
+                })
+                .map(|(&id, _)| id)
+                .collect();
+            // Marks stay out of `may_write` (sol r2): a mark refuses the run before its target
+            // starts, so it must not make the target's own errors escape ([`RunPoints::soft`]).
+            let may_write = crate::engine::l5::pending_writes::reach_back(seeds, callers);
+            let has_marks = self.by_stable.iter().any(|(&id, &r)| {
+                let one = [r];
+                let rows = self.arm_rows.get(id).map_or(&one[..], Vec::as_slice);
+                rows.iter()
+                    .any(|row| crate::engine::l5::pending_writes::has_mark_site(row))
             });
+            // A mark ends with a checked run's transaction whatever trap the edge reports (sol r1
+            // P2: `asserterror` takes the trap kind first), as the cone's reach pass cuts it.
+            let mark_callers = |x: &'a str| {
+                rev.get(x)
+                    .into_iter()
+                    .flatten()
+                    .filter(|&&(p, j)| !self.is_run_edge(p, j))
+                    .map(|&(p, _)| p)
+            };
+            let may_mark = crate::engine::l5::pending_writes::reach_back(mark_seeds, mark_callers);
             PendingWrites {
                 write_sites,
                 siteless_writers,
                 may_write,
+                may_mark,
+                has_marks,
                 rev,
             }
         }
@@ -4057,6 +4134,7 @@ impl<'a> LiteralReach<'a> {
     ///
     /// ENG-22: keyed by the site (`None`: an edge with no site), so a
     /// checked run with no edge (a dynamic `Codeunit.Run(Id)`) is read too.
+    #[allow(clippy::too_many_arguments)]
     fn local_pending(
         &self,
         root: &str,
@@ -4064,6 +4142,7 @@ impl<'a> LiteralReach<'a> {
         site: Option<&'a str>,
         w: &PendingWrites<'a>,
         commits: Commits,
+        marks: bool,
         memo: &mut HashMap<(&'a str, Option<&'a str>), (bool, bool)>,
     ) -> (bool, bool) {
         if let Some(&v) = memo.get(&(f, site)) {
@@ -4082,7 +4161,7 @@ impl<'a> LiteralReach<'a> {
         let v = if rows.is_empty() {
             (true, false)
         } else {
-            let mut dirty = w.siteless_writers.contains(f);
+            let mut dirty = !marks && w.siteless_writers.contains(f);
             let mut committed = true;
             for row in rows {
                 // B7 round 2: a `Commit()` of this row ends the write only
@@ -4102,15 +4181,47 @@ impl<'a> LiteralReach<'a> {
                     ),
                     None => crate::engine::l5::pending_writes::sites_before(row, &[], true),
                 };
-                dirty |= before.sites.iter().any(|s| self.site_may_write(f, s, w));
+                // ENG-480 (sol r2): the mark pass reads marks only, the write pass writes only.
+                let may = |x: &str| {
+                    if marks {
+                        self.site_may_mark(f, x, w)
+                    } else {
+                        self.site_may_write(f, x, w)
+                    }
+                };
+                if marks {
+                    // A mark of this row still open at the site (a clear of the same variable on
+                    // the way ends it; a guarded commit does not, probe N), or a callee's mark
+                    // that only a `Commit()` statement ends (sol r1 P1-1, rows H and N).
+                    dirty |= match site {
+                        Some(s) => {
+                            crate::engine::l5::pending_writes::mark_open_at(
+                                row,
+                                Some(s),
+                                commits_end,
+                            ) || crate::engine::l5::pending_writes::mark_sites_before(
+                                row,
+                                &[s],
+                                commits_end,
+                            )
+                            .iter()
+                            .any(|x| may(x))
+                        }
+                        None => {
+                            crate::engine::l5::pending_writes::has_mark_site(row)
+                                || before.sites.iter().any(|x| may(x))
+                        }
+                    };
+                } else {
+                    dirty |= before.sites.iter().any(|x| may(x));
+                }
                 // ENG-22 review: the site itself ran in an earlier pass of a
                 // loop that holds it, and what it left is pending now.
                 dirty |= before.repeats
                     && site.is_some_and(|s| {
                         // A checked run's own writes end with it (review round
                         // 2: a dynamic run has no edge to say so).
-                        !row.call_sites.iter().any(|c| c.id == s && c.checked_run)
-                            && self.site_may_write(f, s, w)
+                        !row.call_sites.iter().any(|c| c.id == s && c.checked_run) && may(s)
                     });
                 committed &= before.committed;
             }
@@ -4132,7 +4243,14 @@ impl<'a> LiteralReach<'a> {
     /// the engine), or (a table event or trigger) the record operation that
     /// fires it is itself a write. The second is conservative for `OnBefore…`
     /// events and `OnInsert`-style triggers, which run before the write.
-    fn event_entry_may_be_dirty(&self, p: &'a str, j: u32, w: &PendingWrites<'a>) -> bool {
+    /// ENG-480: with `marks`, a sibling that may return with a table marked inconsistent.
+    fn event_entry_may_be_dirty(
+        &self,
+        p: &'a str,
+        j: u32,
+        w: &PendingWrites<'a>,
+        marks: bool,
+    ) -> bool {
         let is_event =
             |kind: &str| matches!(kind, "event-dispatch" | "table-event" | "implicit-trigger");
         let out = &self.out[p];
@@ -4140,13 +4258,15 @@ impl<'a> LiteralReach<'a> {
         if !is_event(kind) || site.is_none() {
             return false;
         }
-        if let Some(EdgeSite::Guarded(op)) = site
+        if !marks
+            && let Some(EdgeSite::Guarded(op)) = site
             && w.write_sites.contains(op)
         {
             return true;
         }
+        let may = if marks { &w.may_mark } else { &w.may_write };
         out.iter().enumerate().any(|(k, &(to, s, _, kd))| {
-            k != j as usize && s == site && is_event(kd) && w.may_write.contains(to)
+            k != j as usize && s == site && is_event(kd) && may.contains(to)
         })
     }
 
@@ -4231,7 +4351,7 @@ impl<'a> LiteralReach<'a> {
         else {
             return RunPending::Unknown;
         };
-        if points.soft.contains(&(f, s)) {
+        if points.soft.contains(&(f, s)) || points.marked_at.contains(&(f, s)) {
             RunPending::MayBePending
         } else {
             RunPending::Clean {
@@ -4287,6 +4407,7 @@ impl<'a> LiteralReach<'a> {
             all: checked.iter().copied().collect(),
             soft: HashSet::new(),
             by_commit: HashSet::new(),
+            marked_at: HashSet::new(),
         };
         if checked.is_empty() {
             return Some(points);
@@ -4308,10 +4429,12 @@ impl<'a> LiteralReach<'a> {
         }
         // The soft runs under one reading of `Commit()`, and whether some
         // commit ended a write on the way to a site.
-        let soft_under = |commits: Commits| {
+        // ENG-480 (sol r2): with `marks`, a table marked inconsistent instead of a write.
+        let soft_under = |commits: Commits, marks: bool| {
             let mut memo: HashMap<(&'a str, Option<&'a str>), (bool, bool)> = HashMap::new();
             let mut pending_at = |p: &'a str, s: Option<&'a str>, dirty: &HashSet<&'a str>| {
-                let (local, committed) = self.local_pending(root, p, s, w, commits, &mut memo);
+                let (local, committed) =
+                    self.local_pending(root, p, s, w, commits, marks, &mut memo);
                 local || (dirty.contains(p) && !committed)
             };
             // Entered with a write pending (least fixpoint).
@@ -4328,10 +4451,16 @@ impl<'a> LiteralReach<'a> {
                             .map_or(none, Vec::as_slice)
                             .iter()
                             .any(|&(p, j)| {
+                                // A mark ends with a checked run under `asserterror` too.
+                                let run = if marks {
+                                    self.is_run_edge(p, j)
+                                } else {
+                                    self.is_checked_run_edge(p, j)
+                                };
                                 anc.contains(p)
-                                    && !self.is_checked_run_edge(p, j)
+                                    && !run
                                     && (pending_at(p, self.edge_site(p, j), &dirty)
-                                        || self.event_entry_may_be_dirty(p, j, w))
+                                        || self.event_entry_may_be_dirty(p, j, w, marks))
                             });
                     if entered_dirty {
                         dirty.insert(x);
@@ -4350,12 +4479,15 @@ impl<'a> LiteralReach<'a> {
             let cleared = memo.values().any(|&(_, committed)| committed);
             (soft, cleared)
         };
-        let (soft, cleared) = soft_under(Commits::End);
+        let (soft, cleared) = soft_under(Commits::End, false);
         // A run clean only because a commit ended the write: with no
         // commit ending anything, it is soft.
         if soft.len() < checked.len() && cleared {
-            let never = soft_under(Commits::Never).0;
+            let never = soft_under(Commits::Never, false).0;
             points.by_commit = never.difference(&soft).copied().collect();
+        }
+        if w.has_marks {
+            points.marked_at = soft_under(Commits::End, true).0;
         }
         points.soft = soft;
         Some(points)

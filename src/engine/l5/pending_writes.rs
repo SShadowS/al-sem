@@ -598,6 +598,10 @@ pub(crate) const PENDING_UNRESOLVED_WRITE: &str = "a write to a table that does 
 /// ENG-464 (sol review10): an IsolatedStorage write
 /// ([`crate::engine::l4::cone_derived::store_op_may_leave_write_pending`]).
 pub(crate) const PENDING_STORE_WRITE: &str = "an IsolatedStorage write";
+/// ENG-480: a table marked inconsistent by `Consistent(false)` and not cleared
+/// ([`mark_open_at`]): a checked `Codeunit.Run` raises while it is marked (measured on BC
+/// 28.4), though nothing is written.
+pub(crate) const PENDING_INCONSISTENT: &str = "a table marked inconsistent by Consistent(false)";
 
 /// The sites of `r` that lead to a span member (`in_span`), and whether one of
 /// those edges has no site (then the whole body counts).
@@ -679,14 +683,16 @@ struct Effects<'a> {
 }
 
 /// ENG-24: the [`Pending::other`] labels a cone's presence bits stand for.
-fn cone_other(flags: u8) -> impl Iterator<Item = &'static str> {
+fn cone_other(flags: u16) -> impl Iterator<Item = &'static str> {
     use crate::engine::l4::cone_derived::{
-        MAY_PENDING_LOCK, MAY_PENDING_STORE_WRITE, MAY_PENDING_UNRESOLVED_WRITE,
+        MAY_PENDING_INCONSISTENT, MAY_PENDING_LOCK, MAY_PENDING_STORE_WRITE,
+        MAY_PENDING_UNRESOLVED_WRITE,
     };
     [
         (MAY_PENDING_LOCK, PENDING_LOCK),
         (MAY_PENDING_UNRESOLVED_WRITE, PENDING_UNRESOLVED_WRITE),
         (MAY_PENDING_STORE_WRITE, PENDING_STORE_WRITE),
+        (MAY_PENDING_INCONSISTENT, PENDING_INCONSISTENT),
     ]
     .into_iter()
     .filter(move |(bit, _)| flags & bit != 0)
@@ -725,6 +731,14 @@ impl<'a> Effects<'a> {
 
     /// A routine's own physical writes and publishes.
     fn add_direct(&mut self, x: &'a str, cx: &PendingCtx<'a>) {
+        // ENG-480: a consistency mark it leaves open when it returns.
+        if cx
+            .routines
+            .get(x)
+            .is_some_and(|r| mark_open_at(r, None, true))
+        {
+            self.other.insert(PENDING_INCONSISTENT);
+        }
         let Some(s) = cx.summaries.get(x) else {
             return;
         };
@@ -983,6 +997,21 @@ struct May<'m> {
     ids: &'m BTreeSet<&'m str>,
     open: BTreeSet<String>,
     cleared: bool,
+}
+
+static NO_MAY_IDS: std::sync::LazyLock<BTreeSet<&'static str>> =
+    std::sync::LazyLock::new(BTreeSet::new);
+
+impl May<'static> {
+    /// ENG-480: no may-clears (a mark walk): [`May::add`] then adds a statement's sites as
+    /// `collect_reaching` does.
+    fn none() -> Self {
+        May {
+            ids: &NO_MAY_IDS,
+            open: BTreeSet::new(),
+            cleared: false,
+        }
+    }
 }
 
 impl May<'_> {
@@ -1295,8 +1324,75 @@ pub(crate) fn pending_of_written(
     written: &BTreeSet<&str>,
     cx: &PendingCtx<'_>,
 ) -> Pending {
+    // ENG-480: a consistency mark of `r` still open at a target (anywhere, when the order is
+    // not known) is pending there.
+    let marked = if before.all {
+        has_mark_site(r)
+    } else {
+        targets.iter().any(|t| mark_open_at(r, Some(t), true))
+    };
+    let target_list = targets;
     let targets: BTreeSet<&str> = targets.iter().copied().collect();
-    effects(r, &before.sites, &targets, written, cx)
+    let mut out = effects(r, &before.sites, &targets, written, cx);
+    if marked {
+        out.other.insert(PENDING_INCONSISTENT.to_string());
+    }
+    // ENG-480 (sol r1 P1-1): a guarded commit ends `before` but not a callee's mark (probe rows
+    // H and N): read the callees' marks again over the sites only a `Commit()` statement ends.
+    if !before.all
+        && !out.other.contains(PENDING_INCONSISTENT)
+        && r.call_sites.iter().any(|c| c.write_txn_query)
+    {
+        let sites = mark_sites_before(r, target_list, true);
+        if effects(r, &sites, &targets, written, cx)
+            .other
+            .contains(PENDING_INCONSISTENT)
+        {
+            out.other.insert(PENDING_INCONSISTENT.to_string());
+        }
+    }
+    out
+}
+
+/// ENG-480 (sol r1 P1-1): the sites of `r` that may run before one of `targets` with only a
+/// `Commit()` statement (with `commits_end`) ending what ran before it. A guarded commit
+/// (`if IsInWriteTransaction() then Commit()`) ends nothing here: with only a mark set it
+/// does not run (probe row N). Every site when a target is not in the tree.
+pub(crate) fn mark_sites_before(
+    r: &ModelRoutine,
+    targets: &[&str],
+    commits_end: bool,
+) -> BTreeSet<String> {
+    let commits: BTreeSet<&str> = r
+        .operation_sites
+        .iter()
+        .filter(|o| commits_end && o.kind == "commit")
+        .map(|o| o.id.as_str())
+        .collect();
+    let mut sites = BTreeSet::new();
+    let Some(tree) = &r.statement_tree else {
+        return sites_before(r, &[], true).sites;
+    };
+    for t in targets {
+        let ends = |n: &PCFNNode| is_commit(n, &commits);
+        let ends = Ends {
+            ends: &ends,
+            blocks: true,
+        };
+        let at = crate::program::model::workspace::field_ref_op_call_site(t).unwrap_or(t);
+        // A fresh set per target (sol r2 1): a commit on one target's route must not erase
+        // the sites found on another's.
+        let mut one = BTreeSet::new();
+        let tree: &[PCFNNode] = std::slice::from_ref(tree);
+        if !walk_list_by(tree, at, ends, &mut one, &mut false, &mut May::none()) {
+            return sites_before(r, &[], true).sites;
+        }
+        sites.extend(one);
+    }
+    for t in targets {
+        sites.remove(*t);
+    }
+    sites
 }
 
 /// ENG-24: the label of unknown code reached through a call, by its text.
@@ -1565,6 +1661,129 @@ fn is_guarded_commit(n: &PCFNNode, commits: &BTreeSet<&str>) -> bool {
     matches!(then, [stmt] if stmt.operation_id.as_deref().is_some_and(|id| commits.contains(id)))
 }
 
+/// ENG-480: whether `r` makes a literal `Consistent(false)` call (a mark site,
+/// [`crate::record_ops::record_consistent_site`]).
+pub(crate) fn has_mark_site(r: &ModelRoutine) -> bool {
+    r.call_sites
+        .iter()
+        .any(|c| c.consistent() == Some(crate::record_ops::ConsistentSite::Mark))
+}
+
+/// ENG-480: the record variable a `Consistent` call of `r` is made on, folded: the member
+/// receiver, or the implicit `Rec` of a bare call.
+fn consistent_receiver(r: &ModelRoutine, c: &crate::program::body::features::PCallSite) -> String {
+    match &c.callee {
+        crate::program::body::features::PCallee::Member { receiver, .. } => {
+            let key = al_syntax::fold_identifier(
+                crate::record_ops::receiver_key_text(receiver).trim_matches('"'),
+            );
+            // `receiver_key_text` makes `this.G` and `G` one key, which holds only where no
+            // record variable of `r` shadows the global `G`: then `r.record_variables` holds the
+            // global's row (`{object}/grv/{name}`, kept only when unshadowed). Otherwise
+            // `this.G` gets a key no name can spell (a quoted name holds no `"`), so neither a
+            // shadowing local `G` (Fable r1 P2-3) nor a local named `"this.G"` (sol r1 P1-2)
+            // clears its mark.
+            let bare = receiver.trim_start_matches(|c: char| c == '(' || c.is_whitespace());
+            let via_this = bare
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("this."));
+            let unshadowed = || {
+                r.record_variables
+                    .iter()
+                    .any(|v| v.id.contains("/grv/") && al_syntax::fold_identifier(&v.name) == key)
+            };
+            if via_this && !unshadowed() {
+                format!("this.\"{key}\"")
+            } else {
+                key
+            }
+        }
+        _ => "rec".to_string(),
+    }
+}
+
+/// ENG-480: whether a consistency mark `r` sets may still be open when control reaches site
+/// `at` (`None`: when `r` returns). Measured on BC 28.4 (probe/RESULTS.md): only
+/// `Consistent(true)` on the SAME variable clears a mark (rows B, C). Read off the control-flow
+/// tree as a `Commit()` is read ([`walk_list`]): a mark site of variable V is open at `at` when
+/// it may run before `at` and no clear of V (nor, with `commits_end`, a `Commit()` statement,
+/// which ends the transaction) is an earlier statement of a block on the way, after it. So a
+/// clear in a branch or in a loop that does not hold `at` clears nothing, and a loop where each
+/// may run before the other keeps the mark open. A guarded commit
+/// (`if IsInWriteTransaction() then Commit()`) does not run with only a mark set (row N), so it
+/// ends nothing here. With no tree, a site the tree does not hold, or (at the end) a routine
+/// that may `exit` early, any mark site counts.
+pub(crate) fn mark_open_at(r: &ModelRoutine, at: Option<&str>, commits_end: bool) -> bool {
+    use crate::record_ops::ConsistentSite;
+    if !has_mark_site(r) {
+        return false;
+    }
+    let Some(tree) = &r.statement_tree else {
+        return true;
+    };
+    if at.is_none() && crate::program::body::control_flow::may_exit(tree) {
+        return true;
+    }
+    let mut vars: std::collections::BTreeMap<String, (BTreeSet<&str>, BTreeSet<&str>)> =
+        std::collections::BTreeMap::new();
+    for c in &r.call_sites {
+        let Some(kind) = c.consistent() else { continue };
+        let (marks, clears) = vars.entry(consistent_receiver(r, c)).or_default();
+        match kind {
+            ConsistentSite::Mark => marks.insert(c.id.as_str()),
+            ConsistentSite::Clear => clears.insert(c.id.as_str()),
+        };
+    }
+    let commits: BTreeSet<&str> = r
+        .operation_sites
+        .iter()
+        .filter(|o| commits_end && o.kind == "commit")
+        .map(|o| o.id.as_str())
+        .collect();
+    let at = at.map(|t| crate::program::model::workspace::field_ref_op_call_site(t).unwrap_or(t));
+    vars.values()
+        .filter(|(marks, _)| !marks.is_empty())
+        .any(|(marks, clears)| {
+            let ends = |n: &PCFNNode| {
+                n.operation_id
+                    .as_deref()
+                    .is_some_and(|id| commits.contains(id))
+                    || n.callsite_id
+                        .as_deref()
+                        .is_some_and(|id| clears.contains(id))
+            };
+            let ends = Ends {
+                ends: &ends,
+                blocks: true,
+            };
+            let mut out = BTreeSet::new();
+            match at {
+                Some(t) => {
+                    let tree: &[PCFNNode] = std::slice::from_ref(tree);
+                    if !walk_list_by(tree, t, ends, &mut out, &mut false, &mut May::none()) {
+                        return true;
+                    }
+                }
+                None => walk_to_end(std::slice::from_ref(tree), ends, &mut out),
+            }
+            marks.iter().any(|m| out.contains(*m))
+        })
+}
+
+/// ENG-480: the sites of `nodes` that may run before the end of the list, restarting after each
+/// statement `ends` says ends what ran before it (a block's statements run in order).
+fn walk_to_end(nodes: &[PCFNNode], ends: Ends<'_>, out: &mut BTreeSet<String>) {
+    for n in nodes {
+        if (ends.ends)(n) {
+            out.clear();
+        } else if n.kind == "block" && n.condition_leaves.is_none() {
+            walk_to_end(kids(&n.children), ends, out);
+        } else {
+            collect_reaching(n, out);
+        }
+    }
+}
+
 /// Add to `out` the sites that may run before `t` in the statement list
 /// `nodes`; `false` when `t` is not in it. A `Commit()` statement on the way
 /// ends the earlier transaction: everything collected so far (including what
@@ -1579,20 +1798,52 @@ fn walk_list(
     cleared: &mut bool,
     may: &mut May<'_>,
 ) -> bool {
+    let ends = |n: &PCFNNode| is_commit(n, commits);
+    let ends = Ends {
+        ends: &ends,
+        blocks: false,
+    };
+    walk_list_by(nodes, t, ends, out, cleared, may)
+}
+
+/// [`walk_list`], where `ends.ends(n)` says whether statement `n` ends what ran before it (a
+/// `Commit()`; ENG-480: also a clear of a consistency mark, [`mark_open_at`]).
+#[derive(Clone, Copy)]
+struct Ends<'e> {
+    ends: &'e dyn Fn(&PCFNNode) -> bool,
+    /// ENG-480 (sol r1 P1-4): read the statements of an earlier plain `begin ... end` block in
+    /// order, so an ending statement inside it counts. Marks only: for a `Commit()` it would
+    /// move master's pending-write findings (ENG-554).
+    blocks: bool,
+}
+
+fn walk_list_by(
+    nodes: &[PCFNNode],
+    t: &str,
+    ends: Ends<'_>,
+    out: &mut BTreeSet<String>,
+    cleared: &mut bool,
+    may: &mut May<'_>,
+) -> bool {
     let Some(k) = nodes.iter().position(|n| contains(n, t)) else {
         return false;
     };
     for n in &nodes[..k] {
-        if is_commit(n, commits) {
+        if (ends.ends)(n) {
             out.clear();
             *cleared = true;
             may.open.clear();
             may.cleared = false;
             continue;
         }
+        // Marks only (`blocks`): their walks carry no may-clears.
+        if ends.blocks && n.kind == "block" && n.condition_leaves.is_none() {
+            walk_to_end(kids(&n.children), ends, out);
+            continue;
+        }
         may.add(n, out);
     }
-    walk_node(&nodes[k], t, commits, out, cleared, may);
+    walk_node(&nodes[k], t, ends, out, cleared, may);
     true
 }
 
@@ -1600,13 +1851,13 @@ fn walk_list(
 fn walk_node(
     n: &PCFNNode,
     t: &str,
-    commits: &BTreeSet<&str>,
+    commits: Ends<'_>,
     out: &mut BTreeSet<String>,
     cleared: &mut bool,
     may: &mut May<'_>,
 ) {
     let leaves = kids(&n.condition_leaves);
-    if walk_list(leaves, t, commits, out, cleared, may) {
+    if walk_list_by(leaves, t, commits, out, cleared, may) {
         // `t` is in the condition (or the arguments). A `while` condition
         // runs again after each pass of the body, and a `repeat` condition
         // after the body of the same pass: the body may run before `t`
@@ -1666,8 +1917,8 @@ fn walk_node(
                 may.open = out.difference(&firm).cloned().collect();
                 may.cleared &= cleared0;
             }
-            if !walk_list(kids(&n.children), t, commits, out, cleared, may) {
-                walk_list(kids(&n.else_children), t, commits, out, cleared, may);
+            if !walk_list_by(kids(&n.children), t, commits, out, cleared, may) {
+                walk_list_by(kids(&n.else_children), t, commits, out, cleared, may);
             }
         }
         // A `case` runs ONE branch: only the one that holds `t`.
@@ -1678,8 +1929,8 @@ fn walk_node(
         }
         // Only the branch that holds `t` runs before it.
         _ => {
-            if !walk_list(kids(&n.children), t, commits, out, cleared, may) {
-                walk_list(kids(&n.else_children), t, commits, out, cleared, may);
+            if !walk_list_by(kids(&n.children), t, commits, out, cleared, may) {
+                walk_list_by(kids(&n.else_children), t, commits, out, cleared, may);
             }
         }
     }

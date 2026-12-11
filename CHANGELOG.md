@@ -231,6 +231,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   moved (CDO 2138 primary, 31216 all; DO 2187, 31189), unknown 0 -> 0. cdo-speed PASS:
   instructions x0.9974 for the model build, x0.9969 for the round total.
 
+### Fixed (ENG-480: a table marked inconsistent by `Consistent(false)` makes a checked `Codeunit.Run` fail)
+
+- **A checked `Codeunit.Run` after `Rec.Consistent(false)` was ruled clean** in workspace code. Measured on
+  BC 28.4 (handler-free probe, 14 tests): `Consistent(false)` marks the record's
+  table inconsistent in the transaction (a temporary record too); it writes nothing and
+  `IsInWriteTransaction()` stays false. While a table is marked, a checked run raises "The transaction cannot
+  be completed because it will cause inconsistencies in the <T> table." at the run, and the checked form does
+  not catch it. Only `Consistent(true)` on the SAME record variable clears the mark (another variable of the
+  table does not, and nothing can once the variable is gone). An unchecked run is not refused. d50 and the
+  trap search (`prove … throws-error`) said nothing.
+- A `Consistent` call the resolver binds to the platform's `Record.Consistent` is now a mark or a clear
+  (`record_ops::record_consistent_site`): the bare literal `false` marks, the bare literal `true` clears (the
+  literal rule of ENG-464). Any other argument (`Consistent((true))`, a variable, an expression) may hold either
+  value and reads exactly as on master: a possible write transaction, which is "unknown code" in dependency
+  code and nothing in workspace code; never a mark nor a clear. A labelled "may end marked" class for it is
+  ENG-561. `this.G` and `G` are one variable
+  where no record variable of the routine shadows the global `G`; otherwise `this.G` is kept apart, so neither a
+  shadowing local `G` nor a local named `"this.G"` clears the global's mark. Array elements are keyed by their
+  text, as record operations are (ENG-555). A record passed to a `var` parameter is the same variable for
+  `Consistent` (measured on BC 28.4: a clear through it clears the caller's mark, a clear on a by-value copy does
+  not); the rule here reads one routine at a time, so it over-reports those calls (ENG-552). A bare `Consistent`
+  inside `with` is not read (ENG-556).
+- A mark is open at a point when it may run before it and no clear of the same variable (nor a `Commit()`
+  statement) is an earlier statement of a block on the way, after it (`pending_writes::mark_open_at`, read off
+  the control-flow tree as a `Commit()` is; the statements of a plain `begin ... end` block are read in order). A
+  clear counts only where it must run on the path: a clear in a branch, or in a loop that does not hold the
+  point, clears nothing. A routine that may `exit` early may end with any of its marks open (an exit before the
+  mark, or a mark before an unconditional `Error`, counts too: ENG-551 narrows that). A checked run is no path
+  for a mark: its target's transaction ends with the run (an `asserterror` around it included). A guarded commit (`if
+  IsInWriteTransaction() then Commit()`) does not run with only a mark set, so it ends nothing, neither a mark of
+  the routine nor one a callee returns with. A mark a caller passes in is still ended by such a guarded commit
+  in the routine it enters (a missed error: ENG-558). The same gap for a `Commit()` inside a plain block in the
+  pending-write walk is master's, ENG-554.
+- An open mark is pending at a checked run: d50 names it ("a table marked inconsistent by
+  Consistent(false)") and the trap search rules the run's own error `escapes-if-write-pending`. BC refuses
+  such a run before its target starts, so the errors the target raises stay caught, as before: the trap search
+  reads marks in a pass of its own (`RunPoints::marked_at`), and its pending-write pass is unchanged. A routine that
+  may return with a mark open sets a new cone flag, `MAY_PENDING_INCONSISTENT`, so its callers see it as they
+  see a `LockTable`. The cone's flag field widens from `u8` to `u16` (bits 0-7 were full); a row stays 36
+  bytes. The flag is set after the fold over the cone's own edges, as no capability fact stands for a mark
+  (no new fact kind: L4 summaries, explain and digest do not move).
+- **Not reported yet: a checked run whose target may END with a table marked** (the probe's row I; BC raises
+  at the run). It reads as on master. A rule for it gave 6 false findings on real code (CDO 2, DO 4). An
+  engine trace put every one at Base App Sequence No. Mgt.'s `StartPreviewMode` (`Consistent(false)`), reached
+  through Purch.-Post's `SequenceNoMgt.SetPreviewMode(PreviewMode)`, which marks only when `PreviewMode` is
+  true; normal posting passes false and clears, and a preview always ends in an error. The mark's reach does
+  not follow an argument's value into the callee's branch (ENG-564), nor see that a preview always raises
+  (ENG-560); ENG-562 brings row I back on top of them. The same over-reach reaches the caller-side mark above;
+  there it adds no finding master lacks (CDO and DO: d50's findings equal master's), as such a route also
+  writes.
+- A d50 finding with only a mark pending quotes the consistency error and suggests clearing the mark
+  (`Consistent(true)` on the same variable), not a `Commit()`, which raises too (row E). Its id and
+  fingerprint are unchanged.
+- Dependency code: `Consistent(false)` was "unknown code" there (ENG-464's rule); it is now a mark like
+  any other, so `cli_eng24`'s `ViaDepNotConsistent` names the mark instead of "unknown code behind
+  D.NotConsistent", and a dependency routine that clears its own mark leaves nothing pending.
+- **Not reported yet: a `Commit()` while a table is marked.** BC raises the same consistency error at the
+  commit itself (probe row E); the engine still reads that commit as ending what is pending. ENG-524.
+- Measured on CDO and DO with `cdo-before-after` (97cb0c0f7 -> 5a14aea7f): nothing moved. Fingerprints 0 added
+  and 0 removed on both (CDO 2,138 primary and 31,216 all kept, DO 2,187 and 31,189), no detector moved,
+  unknown calls 0 -> 0. d50, measured opt-in on its own: 0 moves on CDO and DO, both scopes (output
+  byte-identical to master; CDO 2 findings, DO 6). The caller-side mark's reader: `explain --callers-context`
+  over 21 CDO routines (19 on that route, from the trace) byte-identical, and `prove` (callers-have-pending-writes,
+  may-commit) on 5 equal but for its timestamp. Speed (`cdo-speed`, the `u16` flag field): PASS; instructions
+  x1.0015 build, x1.0024 rounds. Follow-ups: ENG-558, ENG-562 (row I), ENG-563 (a manual or conditional
+  subscriber's writes read as definite; found here, not on row I's traced chains), ENG-564.
+- The callers' context report (`pending_before`, shown by digest and explain) can name the new condition for
+  a routine that holds a mark; no fingerprint reads it.
+- Tests: new `cli_eng480_consistent` (the probe's rows A, B, C, G, H, K, M, N, a loop, a clear in a branch, and a
+  dependency row; from the reviews the `this.` shapes, a commit before the run, a callee's mark behind a guarded
+  commit, a clear in a plain block, the mark-only wording and d50's stats; rows I and J, a target that may exit
+  before its clear, a wrapper run, an `asserterror` wrapper and a target that marks then errors read as on
+  master; a non-literal argument in workspace and dependency code equals master's output, captured from master),
+  and `a_consistency_mark_reaches_and_leaves_reused_rows` (resident cone store: the bit on rows the fold reuses).
+- The cone's raw-fold oracle (`derived_only_matches_raw_fold_on_cdo` and its fixture twin) compared the new bit
+  against a store the fold builds, which never sets it, so the first landing failed `lib_cdo`. The oracle now
+  takes the bit from its own breadth-first reach over the raw typed edges, its edge rules (dead sites, checked
+  runs, unresolved runs) written out apart from production's; `mark_reach_through_a_cycle_hand_stated` pins
+  both through a cycle, an unchecked run (reached) and a checked one (not).
+
 ### Fixed (TLS-277: the CDO slot guard reads an assignment that is the first command of a group, a block or a function body)
 
 - `scripts/claude-hooks/cdo-slot-guard` read a command's values from its first word, but a
