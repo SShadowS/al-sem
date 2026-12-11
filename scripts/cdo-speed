@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-''''exec python3 "$0" "$@" #''' # TLS-306: under bash or sh, run as Python
+''''exec python3 "$0" "$@" || exit 127 #''' # TLS-306: under bash or sh, run as Python
 # cdo-slot-guard: build cdo info-any=-h,--help values=--warm,--base,--head,--base-exe,--head-exe,--rounds,--max-rounds,--out,--warm-samples
 __doc__ = """scripts/cdo-speed: the CDO speed and memory gate (docs/engine-limits.md L14).
 

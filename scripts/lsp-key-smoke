@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-''''exec python3 "$0" "$@" #''' # TLS-306: under bash or sh, run as Python
+''''exec python3 "$0" "$@" || exit 127 #''' # TLS-306: under bash or sh, run as Python
 # cdo-slot-guard: none
 __doc__ = """lsp-key-smoke: drive the LSP server through one real request (TLS-117).
 

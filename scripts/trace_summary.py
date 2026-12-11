@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-''''exec python3 "$0" "$@" #''' # TLS-306: under bash or sh, run as Python
+''''exec python3 "$0" "$@" || exit 127 #''' # TLS-306: under bash or sh, run as Python
 # cdo-slot-guard: none skip=cdo reason=reads an alsem trace file; runs nothing
 __doc__ = """Summarize an alsem Chrome-trace: SELF time first, inclusive second.
 

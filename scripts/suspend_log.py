@@ -1,5 +1,6 @@
+''''exec python3 "$0" "$@" || exit 127 #''' # TLS-306: under bash or sh, run as Python
 # cdo-slot-guard: none
-"""scripts/suspend_log.py: did the host suspend during a window? (TLS-190)
+__doc__ = """scripts/suspend_log.py: did the host suspend during a window? (TLS-190)
 
 The one place that knows the host's suspend log, its format, PAD and the clock
 arithmetic. cdo-speed and cdo-before-after import it; the bash tools reach it
