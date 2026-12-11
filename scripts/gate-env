@@ -158,8 +158,13 @@ GATE_ENV_PREFIXES = ("ALSEM_IR_CACHE", "ALSEM_REMOTE_GATE", "ALSEM_SPEED_", "ALS
 # CDO_SPEED_BUILD_LOCK_WAIT_S, CI_STEPS_BUILD_LOCK_WAIT_S (TLS-298): the bounded waits for cdo-speed's build
 # lock (their prefixes classify them too; named for the record). Not test hooks, so land refuses neither: a
 # small value only fails closed (ci-steps' step fails; cdo-speed keeps nothing and serves no cache hit).
+# CDO_SPEED_COOL_C, CDO_SPEED_COOL_WAIT_S (TLS-311): cdo-speed's heat bound and the cap on its wait (named for
+# the record; not test hooks: an operator may set them on a landing). They move when a timed block starts and
+# what counts as HOT, never the limits; cdo-speed refuses values outside 40-100 C and 0-3600 s and logs the
+# ones it uses. Its stand-in zone folder, CDO_SPEED_THERMAL_DIR, is a test hook (cdo-speed's TEST_HOOKS), which
+# cdo-speed itself also refuses outside a test.
 GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR", "CDO_SPEED_BUILD_LOCK_WAIT_S",
-                  "CI_STEPS_BUILD_LOCK_WAIT_S",
+                  "CDO_SPEED_COOL_C", "CDO_SPEED_COOL_WAIT_S", "CI_STEPS_BUILD_LOCK_WAIT_S",
                   "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR", "RUSTDOCFLAGS",
                   "SWITCH_BASELINES", "TREE_SITTER_AL_PATH") + script_tuple("cdo-speed", "BUILD_ENV_EXACT")
 # Read by the scripts, but they say who runs them, not how a gate decides: kept.

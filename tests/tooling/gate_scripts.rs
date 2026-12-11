@@ -11092,6 +11092,529 @@ fn speed_runs_under_load_and_says_so() {
     );
 }
 
+/// ⟨TLS-311⟩ Writes `text` to `path` whole: a temp file renamed in, so a
+/// reader never sees half of it.
+#[cfg(target_os = "linux")]
+fn write_whole(path: &std::path::Path, text: &str) {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
+}
+
+/// ⟨TLS-311⟩ A stand-in thermal zone `root/thermal_zone<n>` of `kind` whose
+/// `temp` reads `temp` (millidegrees, or any text), each file written whole.
+#[cfg(target_os = "linux")]
+fn thermal_zone(root: &std::path::Path, n: u32, kind: &str, temp: &str) {
+    let zone = root.join(format!("thermal_zone{n}"));
+    std::fs::create_dir_all(&zone).unwrap();
+    write_whole(&zone.join("type"), &format!("{kind}\n"));
+    write_whole(&zone.join("temp"), &format!("{temp}\n"));
+}
+
+/// ⟨TLS-311⟩ Steps a stand-in zone on cdo-speed's own reads, never on a clock:
+/// `step(n)` runs after the n-th read of `zone/temp` closes (inotify
+/// IN_CLOSE_NOWRITE, watched before this returns, so no read is missed), until
+/// it returns false or `stop` is set.
+#[cfg(target_os = "linux")]
+fn on_temp_reads(
+    zone: &std::path::Path,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    mut step: impl FnMut(usize) -> bool + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: plain inotify calls on a descriptor this function owns.
+    let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(fd >= 0, "inotify_init1");
+    let c = std::ffi::CString::new(zone.as_os_str().as_bytes()).unwrap();
+    assert!(
+        unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_CLOSE_NOWRITE) } >= 0,
+        "inotify_add_watch {zone:?}"
+    );
+    std::thread::spawn(move || {
+        let (mut n, mut buf) = (0, [0u8; 4096]);
+        'watch: while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let r = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if r <= 0 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
+            // Each event: wd, mask, cookie, len (4 bytes each), then `len` bytes of name.
+            let mut off = 0;
+            while off < r as usize {
+                let len = u32::from_ne_bytes(buf[off + 12..off + 16].try_into().unwrap()) as usize;
+                let name = &buf[off + 16..off + 16 + len];
+                off += 16 + len;
+                if name.split(|b| *b == 0).next() == Some(&b"temp"[..]) {
+                    n += 1;
+                    if !step(n) {
+                        break 'watch;
+                    }
+                }
+            }
+        }
+        unsafe { libc::close(fd) };
+    })
+}
+
+/// ⟨TLS-311⟩ cdo-speed waits before each timed block until the ACPI zone
+/// (picked by its `type`, acpitz) is below CDO_SPEED_COOL_C (80 C):
+/// 1. a zone at 95 C that cools to 70 C only once cdo-speed has read it: the
+///    first pass starts only after it read 70 C (its wait logged before
+///    `round 0`), with no HOT label;
+/// 2. the acpitz zone is thermal_zone3 at 70 C, thermal_zone0 another kind at
+///    99 C: no wait, no HOT.
+///
+/// Proofs in /work/.al-sem/tools-notes/tls311/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_waits_for_a_cool_machine() {
+    // 1. Hot, then cool after the first read.
+    let dir = tempfile::tempdir().unwrap();
+    let zones = dir.path().join("thermal");
+    thermal_zone(&zones, 0, "acpitz", "95000");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cooler = {
+        let temp = zones.join("thermal_zone0/temp");
+        on_temp_reads(&zones.join("thermal_zone0"), stop.clone(), move |_| {
+            write_whole(&temp, "70000\n");
+            false
+        })
+    };
+    let (_, text) = speed_with_stub(
+        dir.path(),
+        "1.0",
+        &[],
+        &[
+            ("CDO_SPEED_THERMAL_DIR", zones.to_str().unwrap()),
+            ("CDO_SPEED_COOL_WAIT_S", "600"),
+            ("CDO_SPEED_CALM_POLL_S", "0.2"),
+        ],
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    cooler.join().unwrap();
+    let waited = text
+        .find("warm-up 1: acpitz 95.0 C at the start, 70.0 C after ")
+        .unwrap_or_else(|| panic!("the wait for 70 C: {text}"));
+    let pass = text
+        .find("round 0, warm-up 1 of 2")
+        .unwrap_or_else(|| panic!("the first pass: {text}"));
+    assert!(
+        waited < pass,
+        "the pass started before the zone cooled: {text}"
+    );
+    assert!(!speed_verdict(&text).contains("HOT"), "{text}");
+    let json = speed_json(dir.path());
+    let first = &json["cool_waits"][0];
+    assert_eq!(first["block"], "warm-up 1", "{json}");
+    assert_eq!(first["end_c"], 70.0, "{json}");
+    assert_eq!(first["hot"], false, "{json}");
+    assert!(first["waited_s"].as_f64().unwrap() >= 0.2, "{json}");
+    assert_eq!(json["hot"], serde_json::json!([]), "{json}");
+
+    // 2. The acpitz zone is not zone 0.
+    let dir = tempfile::tempdir().unwrap();
+    let zones = dir.path().join("thermal");
+    thermal_zone(&zones, 0, "x86_pkg_temp", "99000");
+    thermal_zone(&zones, 3, "acpitz", "70000");
+    let (_, text) = speed_with_stub(
+        dir.path(),
+        "1.0",
+        &[],
+        &[
+            ("CDO_SPEED_THERMAL_DIR", zones.to_str().unwrap()),
+            ("CDO_SPEED_COOL_WAIT_S", "1"),
+            ("CDO_SPEED_CALM_POLL_S", "0.2"),
+        ],
+    );
+    assert!(
+        text.contains("warm-up 1: acpitz 70.0 C at the start, 70.0 C after 0 s\n"),
+        "{text}"
+    );
+    assert!(!text.contains("waiting (up to"), "{text}");
+    assert!(!speed_verdict(&text).contains("HOT"), "{text}");
+}
+
+/// ⟨TLS-311⟩ A zone that stays at 95 C past CDO_SPEED_COOL_WAIT_S (1 s): each
+/// timed block (both warm-up passes and the round) waits out the cap, runs
+/// anyway, and the verdict line and speed.json say HOT with the temperature
+/// reached; the limits judge it as ever.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_runs_hot_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let zones = dir.path().join("thermal");
+    thermal_zone(&zones, 0, "acpitz", "95000");
+    let (code, text) = speed_with_stub(
+        dir.path(),
+        "1.0",
+        &[],
+        &[
+            ("CDO_SPEED_THERMAL_DIR", zones.to_str().unwrap()),
+            ("CDO_SPEED_COOL_WAIT_S", "1"),
+            ("CDO_SPEED_CALM_POLL_S", "0.2"),
+        ],
+    );
+    assert!(code == Some(0) || code == Some(1), "{text}");
+    assert!(text.contains("round 0"), "the warm-up ran: {text}");
+    assert!(
+        speed_verdict(&text).contains(
+            "HOT: acpitz at or above 80.0 C before warm-up 1 (95.0 C), warm-up 2 (95.0 C), \
+             round 1 (95.0 C)"
+        ),
+        "{text}"
+    );
+    let json = speed_json(dir.path());
+    assert_eq!(
+        json["hot"],
+        serde_json::json!([
+            {"block": "warm-up 1", "acpitz_c": 95.0},
+            {"block": "warm-up 2", "acpitz_c": 95.0},
+            {"block": "round 1", "acpitz_c": 95.0},
+        ]),
+        "{json}"
+    );
+    // The cap elapsed before each block ran.
+    for w in json["cool_waits"].as_array().unwrap() {
+        assert!(w["waited_s"].as_f64().unwrap() >= 1.0, "{json}");
+    }
+}
+
+/// ⟨TLS-311⟩ The zone is read once more as a pass's timing starts, after the
+/// pressure wait: cool (70 C) for the heat wait, it reads 95 C when the host
+/// calms, so the pass is HOT with that reading. The steps follow cdo-speed's own
+/// reads: the host stays loaded until the zone has turned hot.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_rechecks_heat_as_the_timing_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let zones = dir.path().join("thermal");
+    thermal_zone(&zones, 0, "acpitz", "70000");
+    let host = dir.path().join("host");
+    write_whole(&host, "some avg10=80.00 avg60=70.00 avg300=60.00 total=0\n");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let heater = {
+        let (temp, host) = (zones.join("thermal_zone0/temp"), host.clone());
+        on_temp_reads(&zones.join("thermal_zone0"), stop.clone(), move |_| {
+            write_whole(&temp, "95000\n");
+            write_whole(&host, "some avg10=1.00 avg60=1.00 avg300=1.00 total=0\n");
+            false
+        })
+    };
+    let (_, text) = speed_with_stub(
+        dir.path(),
+        "1.0",
+        &[],
+        &[
+            ("CDO_SPEED_THERMAL_DIR", zones.to_str().unwrap()),
+            ("CDO_SPEED_HOST_PRESSURE_FILE", host.to_str().unwrap()),
+            ("CDO_SPEED_COOL_WAIT_S", "0.5"),
+            ("CDO_SPEED_CALM_WAIT_S", "600"),
+            ("CDO_SPEED_CALM_POLL_S", "0.2"),
+        ],
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    heater.join().unwrap();
+    let json = speed_json(dir.path());
+    let first = &json["cool_waits"][0];
+    assert_eq!(first["end_c"], 70.0, "{json}");
+    assert_eq!(first["admit_c"], 95.0, "{json}");
+    assert_eq!(first["hot"], true, "{json}");
+    assert!(
+        speed_verdict(&text).contains("HOT: acpitz at or above 80.0 C before warm-up 1 (95.0 C)"),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-311⟩ A zone lost mid-wait (removed after cdo-speed's first read, at
+/// 95 C): the wait ends, its last good reading is kept, and the block is HOT
+/// with it; a note says the zone went.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_keeps_the_last_reading_of_a_lost_zone() {
+    let dir = tempfile::tempdir().unwrap();
+    let zones = dir.path().join("thermal");
+    thermal_zone(&zones, 0, "acpitz", "95000");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let remover = {
+        let zone = zones.join("thermal_zone0");
+        on_temp_reads(&zone.clone(), stop.clone(), move |_| {
+            std::fs::remove_dir_all(&zone).unwrap();
+            false
+        })
+    };
+    let (_, text) = speed_with_stub(
+        dir.path(),
+        "1.0",
+        &[],
+        &[
+            ("CDO_SPEED_THERMAL_DIR", zones.to_str().unwrap()),
+            ("CDO_SPEED_COOL_WAIT_S", "600"),
+            ("CDO_SPEED_CALM_POLL_S", "0.2"),
+        ],
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    remover.join().unwrap();
+    let json = speed_json(dir.path());
+    let first = &json["cool_waits"][0];
+    assert_eq!(first["start_c"], 95.0, "{json}");
+    assert_eq!(first["end_c"], 95.0, "{json}");
+    assert_eq!(first["hot"], true, "{json}");
+    assert!(
+        json["heat_note"]
+            .as_str()
+            .is_some_and(|n| n.contains("became unreadable")),
+        "{json}"
+    );
+    assert!(
+        speed_verdict(&text).contains("HOT: acpitz at or above 80.0 C before warm-up 1 (95.0 C)"),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-311⟩ A call that fails after a hot pass: the FAIL line still says HOT,
+/// and a short speed.json records it (none was written on a failed call before).
+/// The real `alsem` on an empty workspace fails the first timed call.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_says_hot_on_a_failed_call() {
+    let ws = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let zones = out.path().join("thermal");
+    thermal_zone(&zones, 0, "acpitz", "95000");
+    let exe = env!("CARGO_BIN_EXE_alsem");
+    let run = private_slot(&mut crate::clean_env::command("python3"), out.path())
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .arg(ws.path())
+        .args(["--base-exe", exe, "--head-exe", exe, "--out"])
+        .arg(out.path().join("run"))
+        .env("ALSEM_SPEED_CACHE", out.path().join("cache"))
+        .env("CDO_SPEED_CALM_PRESSURE", "100")
+        .env("CDO_SPEED_HOST_PRESSURE_FILE", "/dev/null")
+        .env("CDO_SPEED_THERMAL_DIR", &zones)
+        .env("CDO_SPEED_COOL_WAIT_S", "0.5")
+        .env("CDO_SPEED_CALM_POLL_S", "0.2")
+        .output()
+        .expect("spawn python3 scripts/cdo-speed");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.status.code(), Some(1), "{text}");
+    assert!(
+        text.lines().any(|l| l.starts_with("cdo-speed: FAIL")
+            && l.contains("HOT: acpitz at or above 80.0 C before warm-up 1 (95.0 C)")),
+        "{text}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.path().join("run/speed.json")).unwrap())
+            .unwrap();
+    assert_eq!(json["verdict"], "FAIL", "{json}");
+    assert_eq!(
+        json["hot"],
+        serde_json::json!([{"block": "warm-up 1", "acpitz_c": 95.0}]),
+        "{json}"
+    );
+}
+
+/// ⟨TLS-311⟩ No readable zone: no wait, and one note in the log and in
+/// speed.json. A missing or broken sensor never blocks a gate. Cases:
+/// - no zone folder at all;
+/// - only acpitz zones that cannot be a reading: -5 C, a 400-digit number (an
+///   OverflowError in the division) and text;
+/// - `clean_env`'s own default (no override): its no-zone folder, so no test
+///   reads the host's zones (the tripwire for that line);
+/// - and a broken zone beside a good one (200 C and 70 C): the good one is read,
+///   the broken one noted, no wait.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_heat_not_readable_is_not_waited_for() {
+    let huge = "9".repeat(400);
+    let bad: [&[&str]; 3] = [&[], &["-5000", &huge, "hot"], &[]];
+    for (case, temps) in bad.iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("thermal");
+        for (n, t) in temps.iter().enumerate() {
+            thermal_zone(&zones, n as u32, "acpitz", t);
+        }
+        let mut env = vec![
+            ("CDO_SPEED_COOL_WAIT_S", "2"),
+            ("CDO_SPEED_CALM_POLL_S", "0.2"),
+        ];
+        if case < 2 {
+            env.push(("CDO_SPEED_THERMAL_DIR", zones.to_str().unwrap()));
+        }
+        let (_, text) = speed_with_stub(dir.path(), "1.0", &[], &env);
+        assert!(!text.contains("waiting (up to"), "case {case}: {text}");
+        assert!(!speed_verdict(&text).contains("HOT"), "case {case}: {text}");
+        assert_eq!(
+            text.matches("heat not checked").count(),
+            1,
+            "case {case}: {text}"
+        );
+        let json = speed_json(dir.path());
+        let note = json["heat_note"].as_str().unwrap_or_default();
+        assert!(note.contains("heat not checked"), "case {case}: {json}");
+        if case == 1 {
+            assert_eq!(note.matches("not a plausible reading").count(), 1, "{json}");
+            assert_eq!(note.matches("temp not readable").count(), 2, "{json}");
+        }
+        if case == 2 {
+            assert!(
+                note.contains(crate::clean_env::NO_HOST_THERMAL_DIR),
+                "not clean_env's no-zone folder: {json}"
+            );
+        }
+        assert_eq!(
+            json["cool_waits"],
+            serde_json::json!([
+                {"block": "warm-up 1"},
+                {"block": "warm-up 2"},
+                {"block": "round 1"},
+            ]),
+            "case {case}: {json}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let zones = dir.path().join("thermal");
+    thermal_zone(&zones, 0, "acpitz", "200000");
+    thermal_zone(&zones, 1, "acpitz", "70000");
+    let (_, text) = speed_with_stub(
+        dir.path(),
+        "1.0",
+        &[],
+        &[
+            ("CDO_SPEED_THERMAL_DIR", zones.to_str().unwrap()),
+            ("CDO_SPEED_COOL_WAIT_S", "2"),
+            ("CDO_SPEED_CALM_POLL_S", "0.2"),
+        ],
+    );
+    assert!(!text.contains("waiting (up to"), "{text}");
+    let json = speed_json(dir.path());
+    assert_eq!(json["cool_waits"][0]["end_c"], 70.0, "{json}");
+    assert!(
+        json["heat_note"]
+            .as_str()
+            .is_some_and(|n| n.contains("200 C is not a plausible reading")),
+        "{json}"
+    );
+}
+
+/// ⟨TLS-311⟩ The heat wait's settings are gate settings (GATE_ENV_NAMES), and
+/// its stand-in zone folder is a declared test hook, which land refuses.
+#[test]
+fn speed_cool_settings_are_gate_env_names() {
+    let src =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/gate-env")).unwrap();
+    let names = src
+        .split_once("\nGATE_ENV_NAMES = (")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .map(|(names, _)| names)
+        .expect("GATE_ENV_NAMES in scripts/gate-env");
+    for n in ["CDO_SPEED_COOL_C", "CDO_SPEED_COOL_WAIT_S"] {
+        assert!(names.contains(&format!("\"{n}\"")), "{n} not in {names}");
+    }
+    let out = crate::clean_env::command("python3")
+        .args([
+            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/gate-env"),
+            "--test-hooks",
+        ])
+        .output()
+        .unwrap();
+    let hooks = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        hooks
+            .split_whitespace()
+            .any(|w| w == "CDO_SPEED_THERMAL_DIR"),
+        "{hooks}"
+    );
+}
+
+/// ⟨TLS-311⟩ `cdo-speed` on a workspace that does not exist, with `env`;
+/// (exit code, stdout + stderr). Every refusal tested here comes first.
+#[cfg(target_os = "linux")]
+fn speed_refusal(env: &[(&str, &str)], remove: &[&str]) -> (Option<i32>, String) {
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .args(["/dev/null/no-workspace", "--build-only"]);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    for k in remove {
+        cmd.env_remove(k);
+    }
+    let out = cmd.output().expect("spawn python3 scripts/cdo-speed");
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.code(), text)
+}
+
+/// ⟨TLS-311⟩ The heat settings are checked on every run, `--build-only`
+/// included: a bound outside 40-100 C or a cap outside 0-3600 s, a non-number,
+/// nan or inf refuses with exit 2 and names the setting (nan once switched the
+/// wait and the label off; inf held the slot without end; text crashed). Values
+/// in range go on (to the missing workspace).
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_refuses_bad_heat_settings() {
+    for (name, value, range) in [
+        ("CDO_SPEED_COOL_C", "nan", "40 to 100"),
+        ("CDO_SPEED_COOL_C", "inf", "40 to 100"),
+        ("CDO_SPEED_COOL_C", "hot", "40 to 100"),
+        ("CDO_SPEED_COOL_C", "39.9", "40 to 100"),
+        ("CDO_SPEED_COOL_C", "101", "40 to 100"),
+        ("CDO_SPEED_COOL_WAIT_S", "inf", "0 to 3600"),
+        ("CDO_SPEED_COOL_WAIT_S", "-1", "0 to 3600"),
+        ("CDO_SPEED_COOL_WAIT_S", "3601", "0 to 3600"),
+        ("CDO_SPEED_COOL_WAIT_S", "", "0 to 3600"),
+    ] {
+        let (code, text) = speed_refusal(&[(name, value)], &[]);
+        assert_eq!(code, Some(2), "{name}={value}: {text}");
+        assert!(
+            text.contains(&format!(
+                "cdo-speed: REFUSED: {name} ('{value}') must be a number from {range}"
+            )),
+            "{name}={value}: {text}"
+        );
+        assert!(!text.contains("Traceback"), "{text}");
+    }
+    for (name, value) in [
+        ("CDO_SPEED_COOL_C", "40"),
+        ("CDO_SPEED_COOL_C", "100"),
+        ("CDO_SPEED_COOL_WAIT_S", "0"),
+        ("CDO_SPEED_COOL_WAIT_S", "3600"),
+    ] {
+        let (code, text) = speed_refusal(&[(name, value)], &[]);
+        assert_eq!(code, Some(2), "{name}={value}: {text}");
+        assert!(!text.contains("REFUSED"), "{name}={value}: {text}");
+        assert!(text.contains("no workspace at"), "{name}={value}: {text}");
+    }
+}
+
+/// ⟨TLS-311⟩ cdo-speed itself refuses a stand-in zone folder outside a test
+/// (defence in depth: an older land's hook list lacks it): with
+/// CDO_SPEED_THERMAL_DIR set and no live test mark (CDO_SLOT_TEST_KEEPER_OWNER,
+/// which `clean_env` sets), exit 2; with the mark, it goes on.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_refuses_a_thermal_hook_outside_a_test() {
+    let (code, text) = speed_refusal(&[], &["CDO_SLOT_TEST_KEEPER_OWNER"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("cdo-speed: REFUSED: CDO_SPEED_THERMAL_DIR is a test hook"),
+        "{text}"
+    );
+    // A mark naming no live process (a pid above Linux's highest) is no test.
+    let (code, text) = speed_refusal(&[("CDO_SLOT_TEST_KEEPER_OWNER", "4194305.1")], &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("REFUSED: CDO_SPEED_THERMAL_DIR"), "{text}");
+    let (code, text) = speed_refusal(&[], &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(!text.contains("REFUSED"), "{text}");
+    assert!(text.contains("no workspace at"), "{text}");
+}
+
 /// ⟨TLS-108⟩ `ci-steps perf-bounds` with a stand-in test binary (`body`, a bash
 /// script it runs instead of building `perf_bounds`) on a private slot, plus
 /// `extra` environment. Returns (exit code, stdout+stderr).

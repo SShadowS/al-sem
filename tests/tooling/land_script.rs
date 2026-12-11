@@ -195,6 +195,8 @@ impl Repo {
             // ⟨TLS-237⟩ So is clean_env's suspend log hook; land reads no log
             // itself and its gates here are stubs, which read none either.
             .env_remove("CDO_SLEEP_LOG")
+            // ⟨TLS-311⟩ And its thermal zone hook; the stub gates read no zone.
+            .env_remove("CDO_SPEED_THERMAL_DIR")
             // Stub scripts: a HOME of its own (TLS-115).
             .env("HOME", &self.root)
             .env("LAND_LOGS", self.root.join("logs"))

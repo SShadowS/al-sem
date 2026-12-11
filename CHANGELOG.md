@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-311: cdo-speed waits for a cool machine before each timed pass)
+
+- In a land, cdo-speed's timing started straight after ~7 min of builds, with server1's ACPI
+  thermal zone near 100 C, and the owner's heat rule voids a timed run once acpitz reaches 100 C
+  (ENG-495's landing was voided so at 20:16:54Z on 2026-12-11, and again later that evening).
+  Now, before each timed block (each warm-up pass, an extra pair's too, and each round, an extra
+  round's too), cdo-speed waits until the ACPI zone is below `CDO_SPEED_COOL_C` (80 C). A warm-up
+  pass then waits for a calm host as before (TLS-76), so the pressure average is read last, and
+  reads the zone once more as its timing starts. The zone is the one whose `type` is `acpitz`
+  (the hottest, if several), never a zone number (numbers can change after a reboot). Each wait
+  is logged: the start and end temperature and the seconds waited.
+- After `CDO_SPEED_COOL_WAIT_S` (600 s) the block runs anyway, labelled `HOT` with the
+  temperature reached, in the verdict line and in speed.json (`hot`, `cool_waits`); so is a pass
+  whose zone reads at or above the bound again as its timing starts (no second wait), and a
+  block whose zone vanished mid-wait while hot (its last good reading is kept). The same limits
+  judge it. `HOT` is also on a failed call's FAIL line, a VOID line and a "cannot run" stop, and
+  those write a short speed.json with the heat record (a failed call wrote none before).
+- The caps are nominal budgets per block, separate, plus a poll (10 s) and any suspend time:
+  with an extra pair and extra rounds, up to 4 x (600 + 600) s of waits before the passes and
+  600 s before each round, all inside the CDO slot hold (40 min of pressure waits before).
+  The wait between rounds is left out of the rounds' stall share.
+- Settings are checked on every run (`--build-only` and `--warm` too): `CDO_SPEED_COOL_C` must be
+  40-100, `CDO_SPEED_COOL_WAIT_S` 0-3600; a non-number, nan or inf refuses with exit 2. The
+  effective values are logged once. Both are in `scripts/gate-env`'s GATE_ENV_NAMES, so an
+  operator may set them on a landing.
+- Readings: no readable zone (none, unreadable, malformed, or outside 0-150 C, which is a broken
+  sensor, not a temperature): no wait, one note in the log and in speed.json (`heat_note`). A
+  zone with such a reading beside a good one is skipped and noted.
+- The stand-in zone folder, `CDO_SPEED_THERMAL_DIR`, is a declared test hook (land refuses it),
+  and cdo-speed refuses it too unless a live test mark (`CDO_SLOT_TEST_KEEPER_OWNER`) is set, so
+  an older land cannot pass one through. `clean_env` points every test at a folder with no zone,
+  so no test reads the host's zones or waits for its heat (pinned by a test case).
+- Tests (`gate_scripts::`): `speed_waits_for_a_cool_machine`, `speed_runs_hot_and_says_so`,
+  `speed_rechecks_heat_as_the_timing_starts`, `speed_keeps_the_last_reading_of_a_lost_zone`,
+  `speed_says_hot_on_a_failed_call`, `speed_heat_not_readable_is_not_waited_for`,
+  `speed_cool_settings_are_gate_env_names`, `speed_refuses_bad_heat_settings`,
+  `speed_refuses_a_thermal_hook_outside_a_test`. The fake zones step on cdo-speed's own reads
+  (inotify), never on a clock.
+
 ### Fixed (prompt audit: stale instructions)
 
 - CLAUDE.md's Windows build section no longer asks for `CMAKE_GENERATOR`: no cmake has been
