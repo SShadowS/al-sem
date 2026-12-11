@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
+''''exec python3 "$0" "$@" #''' # TLS-306: under bash or sh, run as Python
 # cdo-slot-guard: none skip=cdo reason=reads an alsem trace file; runs nothing
-"""Summarize an alsem Chrome-trace: SELF time first, inclusive second.
+__doc__ = """Summarize an alsem Chrome-trace: SELF time first, inclusive second.
 
 SELF time (a span's duration minus its nested children on the same tid) is the
 column that ranks work. Ranking by inclusive total hid 24.8% of an 8020 run --

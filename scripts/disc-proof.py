@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
+''''exec python3 "$0" "$@" #''' # TLS-306: under bash or sh, run as Python
 # cdo-slot-guard: build
-"""Run discrimination proofs: break the code, watch the test FAIL, revert, watch it PASS.
+__doc__ = """Run discrimination proofs: break the code, watch the test FAIL, revert, watch it PASS.
 
 A test that has never been seen to fail is not evidence. And a proof that comes
 back GREEN-WHEN-BROKEN is evidence about the TEST, not the code -- diagnose it,

@@ -17,6 +17,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/triage-wave` names the kraken CDO baseline path beside the Windows one, and runs
   `target/release/alsem`, not the Windows-only `alsem.exe`.
 
+### Fixed (TLS-306: Python scripts under bash or sh never run their docstrings)
+
+- `bash scripts/cdo-speed` read the Python file as shell, so every `` `...` `` in its
+  docstring ran as a command (twice on 2026-12-11; a bare `perf stat` hung ~25 min holding
+  the CDO slot). Every Python script under `scripts/` (14) now has, right after its
+  shebang, the line `''''exec python3 "$0" "$@" #'''`: bash and sh run it as `exec python3
+  <script> <args>`, before any docstring line; Python reads it as a string. That string
+  would take `__doc__`, so each docstring is now written `__doc__ = """..."""`: every
+  `--help` and usage text is byte-identical, and `bash scripts/cdo-speed --help` prints the
+  real help. A form feed before a `#` comment (a comment to Python, a command to the shell)
+  kept the docstring in place but is an invisible byte the edit tools drop; not taken.
+- Tripwire: `tests/tooling/python_guard.rs` fails for a script under `scripts/` whose
+  shebang names python and whose line 2 is not the guard, or whose docstring after it is
+  bare; a third test runs a guarded fixture under bash and sh and finds no sentinel file.
+  Proofs: `/work/.al-sem/tools-notes/tls306/proofs.md`.
+
 ### Changed (TLS-302: cdo-speed keeps the head binary after the clean rebuild a missing compilers stamp forces)
 
 - `scripts/seed-target` copies the main checkout's `target/` without

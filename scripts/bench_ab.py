@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
+''''exec python3 "$0" "$@" #''' # TLS-306: under bash or sh, run as Python
 # cdo-slot-guard: cdo info-any=-h,--help values=--out,--a,--b,--rounds,--cmd skip=build reason=names cargo only in its doc (no build may run beside it); it runs the two binaries its arguments name
-"""A/B bench of two alsem (or aldump) binaries in interleaved rounds.
+__doc__ = """A/B bench of two alsem (or aldump) binaries in interleaved rounds.
 
 Run:     scripts/bench_ab.py run --out DIR --a NAME=EXE --b NAME=EXE --rounds N
                              --cmd ID='ARGS' [--cmd ID='ARGS' ...]

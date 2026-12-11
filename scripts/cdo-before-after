@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
+''''exec python3 "$0" "$@" #''' # TLS-306: under bash or sh, run as Python
 # cdo-slot-guard: build cdo info-any=-h,--help,--dry-run values=--ws,--out,--pattern,--slot-timeout
-"""scripts/cdo-before-after: what a change moves on the pinned CDO workspace (TLS-61).
+__doc__ = """scripts/cdo-before-after: what a change moves on the pinned CDO workspace (TLS-61).
 
 Usage:
   scripts/cdo-before-after [--ws WS] [--out DIR] [--pattern RE]... [--census]
