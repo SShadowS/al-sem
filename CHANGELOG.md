@@ -129,6 +129,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cdo_gate_summary_says_refused_for_a_refused_speed_run}`.
   Proofs: /work/.al-sem/tools-notes/tls298/proofs.md.
 
+### Fixed (ENG-347: d33/d52 see CopyFilters, SetView, SetRecFilter, Copy and MarkedOnly as filters)
+
+- d33 (default; `DeleteAll` = critical) and d52 counted only `SetRange` and `SetFilter` as a
+  filter. `Dst.CopyFilters(Src)`, `Dst.SetView(V)`, `Dst.SetRecFilter()`,
+  `Dst.MarkedOnly(true)` and `Dst.Copy(Src)` all narrow the record, yet the finding said "no
+  filter". The first four are not record operations: they reach the model only as call sites,
+  which the rule never read.
+- The rule: one shared reading (`last_filter_event`, `src/engine/l5/detectors/mod.rs`) used by
+  the in-routine check and both one-hop helper checks (G-3 by-`var` argument, G-17(a) table
+  method). Record operations and call sites on the variable are ordered by source position;
+  only events before the bulk write count. A record has two filter states, and it is narrowed
+  when either is on at the write:
+  - its field filters: set by `SetRange`, `SetFilter`, `SetRecFilter` and `SetView(V)`;
+    cleared by `SetView('')` and `Reset`. `Copy(Src)` and `CopyFilters(Src)` replace them with
+    `Src`'s: a local `Src` (not a parameter, global or implicit record) that is not narrowed
+    just before the call clears them; any other `Src` sets them.
+  - `MarkedOnly`: on after `MarkedOnly(x)` unless `x` is the literal `false` (parentheses and
+    case ignored); off after `MarkedOnly(false)` or `Reset`.
+  - A call that resolves to a procedure of the model (a table's own `SetRecFilter(Enable)`) is
+    not the builtin. The call's receiver is keyed as record operations are (`(Dst).SetView(V)`).
+  - In a table method, a bare call counts for its own record with `SetRange`, `SetFilter` and
+    `Reset` only, as before; the new names count there only as `Rec.<name>(..)` (under
+    `with Other do` a bare call is on `Other`).
+  - `SetSelectionFilter` (G-17(b)) is unchanged. The model now keeps a `Copy` record
+    operation's source argument (`transfer_fields_source`, as for `TransferFields`).
+- Review r1 (sol + Fable) fixed five new misses against master: `MarkedOnly(true)` then
+  `MarkedOnly(false)`, `SetView('')`, a copy from a local with no filter, a user procedure named
+  like a builtin, and a bare call under `with` in a table method.
+- Review r2 (sol) fixed four more: a call on `this.G` no longer narrows a local `G` that shadows
+  the global (call-site receivers drop outer parentheses only); a local copy source passed to any
+  call before the copy may carry a filter (a helper may set one); a quoted local source
+  (`"My Source"`) is matched against its own operations; a helper's `MarkedOnly` no longer counts
+  across the call (the one-hop summaries read field filters only, as on master).
+- Fable's confirm: a copy source narrowed by its own table method, `this.G`, or assigned before
+  the copy now counts as maybe filtered.
+- `SetView(V)` with a local `Text` never assigned still suppresses (master fires): ENG-578 item 6.
+- A copy from a local source passed by value to a call before the copy suppresses (master fires):
+  ENG-578 item 7.
+- CopyFilter is left to ENG-577: the lowering does not say which record a field-access argument
+  belongs to (`Src.CopyFilter(Src.F, Dst.F)` narrows `Dst`, not the receiver).
+- Measured 2026-12-11 against `760da4823`, pinned taskset -c 0-7: CDO and DO moved nothing
+  (findings 2138 / 31216 on CDO and 2187 / 31189 on DO at `--scope primary` / `all`, 0
+  fingerprints added or removed, unknown 0); no write site there follows one of the newly read
+  calls. cdo-speed PASS: instructions x0.9997 for the build and x1.0012 for the round total.
+- Tests: `tests/gap/gap_eng347_narrowing_calls.rs` (each method, each plus a later `Reset`,
+  `MarkedOnly(false)`, source-side direction rows for `CopyFilters` and `Copy`,
+  `SetSelectionFilter`, `FilterGroup`, one-hop helper and table method, d52; r1 adds
+  `MarkedOnly` on then off, `SetRange` then `MarkedOnly(false)`, `MarkedOnly((false))` and
+  `FALSE`, `SetView('')`, `(Dst).SetView(V)`, copies from a fresh, reset, filtered local and
+  onto a filtered record, a user `SetRecFilter(Enable)`, a narrowing call after the write,
+  `Reset` then a narrowing call, a bare and a `with` table method). Each guard has a
+  discrimination proof (break, test red, revert, green): the in-routine, by-`var` and
+  implicit-self readers' call-site reads each alone, `Copy` as a record operation,
+  `MarkedOnly(false)` kept as a non-filter, `SetSelectionFilter`'s argument, the unfiltered
+  local source, `MarkedOnly(false)` as a no-op, `SetView('')` as a filter, the builtin check,
+  and new names on the bare arm.
+- CDO counts: to be measured.
+
 ### Fixed (TLS-300: `cdo_slot_frees_itself` raced its own kill)
 
 - `tests/tooling/cdo_slot.rs`'s `cdo_slot_frees_itself` read `status` once right after it
