@@ -454,12 +454,6 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   The hook skips its golden run only when the
   commit's tree is IDENTICAL to that stamp; partial staging or any later edit runs the
   goldens as before. `fmt` and the coverage check never skip.
-- Measured 2026-10-04 (dev machine, warm caches, no source edit between runs). Before,
-  every task ran `ci-steps all` (636 s) + `check-goldens` (299 s) + `cdo-gate` (384 s)
-  = **~22 min**. Now the task gate is **34 s** (65 s while `gen-syntax` still rewrote
-  its files and forced a full recompile — fixed the same day), and the branch gate is
-  `ci-steps all` (422 s) + `cdo-gate` (269 s) = **~11.5 min, once per branch**. A source
-  edit adds its debug rebuild on top; that part was not measured.
 - **`ci-steps test` and `check-goldens` run on cargo-nextest; `cdo-gate` does not.**
   Measured 2026-10-18 (warm, same test counts): the whole suite 46–50 s on nextest
   against 81–104 s on `cargo test`, the golden targets 27–31 s against 64–80 s. On
@@ -557,7 +551,8 @@ later run of the same binary is warm (~x0.53). Spec:
   - `.claude/` is gitignored EXCEPT `.claude/commands/` (project slash commands are
     versioned — they encode project doctrine, e.g. `/triage-wave`). Skills still exist
     only in the MAIN checkout — from a worktree, reference skill scripts by absolute
-    main-checkout path (e.g. `U:/Git/al-call-hierarchy/.claude/skills/...`).
+    main-checkout path (e.g. `U:/Git/al-call-hierarchy/.claude/skills/...` on Windows,
+    `/work/alsem/.claude/skills/...` in the kraken container).
   - `git config core.hooksPath scripts/git-hooks` (see "Testing Philosophy & Goldens"
     below) resolves to an ABSOLUTE path into the MAIN checkout, shared by every
     worktree — a commit made FROM a worktree therefore runs the MAIN checkout's
@@ -567,11 +562,10 @@ later run of the same binary is warm (~x0.53). Spec:
 
 ### Windows build and install
 
-Settings for a native Windows build (TLS-121 is writing this section up in full):
+Settings for a native Windows build:
 `TREE_SITTER_AL_PATH` at the commit named above (the build stops on a grammar hash mismatch),
-`CMAKE_GENERATOR = "Visual Studio 17 2022"` (libz-ng-sys's cmake otherwise picks a generator
-cmake 3.29 lacks) and a short `CARGO_TARGET_DIR` such as `C:/atw` (MSBuild's file tracking breaks
-on long paths). **Install with `scripts/install-windows.ps1`** (Windows PowerShell 5.1 or pwsh 7;
+and a short `CARGO_TARGET_DIR` such as `C:/atw` if a build step fails on a long path.
+**Install with `scripts/install-windows.ps1`** (Windows PowerShell 5.1 or pwsh 7;
 `-LspDir <dir>` for each LSP package folder): it builds `alsem`, `aldump` and `al-call-hierarchy`
 with `release-ship`, stamps them with `alsem-stamp` (TLS-117: an unstamped Windows binary gets no
 IR cache key), verifies each, and copies them to `~/.al-sem/bin/` and the LSP folders, refusing
