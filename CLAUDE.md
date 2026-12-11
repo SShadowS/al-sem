@@ -256,13 +256,13 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   on the one tree the run claimed (a run here writes `task <date>` / `all <date>`), and only
   for a clean tree whose claim still holds when the record is moved into place (a tree reading
   after every x86 step, and the test step's own, drop it: TLS-291 item 1's A-B-A switch
-  records nothing; a run that fails on a tree removes that tree's record). merge-and-push
+  records nothing). merge-and-push
   trusts only a one-line record in one of its writers' whole forms (land's `gh-ci <date>
   run=...` with its details), and its header names the steps each one proves. A
   checkout (scanned from its top) or grammar clone with an assume-unchanged or skip-worktree
   entry (`git ls-files -v`: a lowercase tag or `S`) runs locally, saying why, and its pass
-  writes no record and no tree stamp, even when the flag is cleared before the run ends (any
-  claim reading that sees one drops the claim): git cannot see such a file's edits, so neither
+  writes no record and no tree stamp, even when the flag is cleared before the run ends (the
+  fallback, and any claim reading that sees one, drops the claim): git cannot see such a file's edits, so neither
   the laptop nor git status can say which tree was tested (TLS-291 item 2). A 64 from gate-cmd
   says to check that gate-cmd takes the request or to unset the switch. A laptop busy with another run is no 75: gate-cmd
   queues the request, printing `gate-cmd: waiting for the run ahead`, for up to 20 min

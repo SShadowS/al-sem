@@ -137,12 +137,13 @@ impl Fixture {
         // TLS-297: EDIT_B_ON / EDIT_A_ON (an argument of a cargo call) write B / the
         // committed text to EDIT_FILE during that call: a tree switch mid-run. r2:
         // UNHIDE_FILE (a path in the checkout) has its assume-unchanged flag cleared and
-        // HEAD's copy restored during the test step's `nextest run`.
+        // HEAD's copy restored during the test step's `nextest run`; r3: or during the
+        // cargo call whose first argument is UNHIDE_ON (e.g. `clippy`, an earlier step).
         exe(
             &bin.join("cargo"),
             r#"[ -n "${EDIT_B_ON:-}" ] && [[ " $* " == *" $EDIT_B_ON "* ]] && printf 'B\n' > "$EDIT_FILE"
 [ -n "${EDIT_A_ON:-}" ] && [[ " $* " == *" $EDIT_A_ON "* ]] && printf 'one\n' > "$EDIT_FILE"
-[ -n "${UNHIDE_FILE:-}" ] && [ "$1 $2" = "nextest run" ] && git update-index --no-assume-unchanged "$UNHIDE_FILE" && git checkout -q -- "$UNHIDE_FILE"
+[ -n "${UNHIDE_FILE:-}" ] && { [ "$1 $2" = "nextest run" -a -z "${UNHIDE_ON:-}" ] || [ "$1" = "${UNHIDE_ON:-}" ]; } && git update-index --no-assume-unchanged "$UNHIDE_FILE" && git checkout -q -- "$UNHIDE_FILE"
 if [ "$1" = nextest ] && [ "$2" = run ]; then echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
         );
         // TLS-297: clippy-windows' tool checks, and a perf_bounds stand-in that
@@ -1739,20 +1740,32 @@ fn a_hidden_entry_cleared_mid_run_records_nothing() {
     }
 }
 
-/// ⟨TLS-297 r2⟩ A run that fails on a tree removes that tree's gate-passed record too,
-/// as it removes the stamp: a pass that published after the failing run's claim drop
-/// (its second claim read came first) leaves no record. Here the pass simply comes first.
+/// ⟨TLS-297 r3⟩ The fallback for a hidden entry drops the claim at once: here the
+/// flag is cleared and HEAD's copy restored during `cargo clippy` (clippy-dev, a step
+/// before the test step), so the test step's readings see a clean, unhidden tree.
+/// Earlier steps ran on the hidden copy, so still no record and no stamp.
 ///
 /// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
 #[test]
-fn a_failing_run_removes_its_trees_record() {
+fn a_hidden_entry_cleared_before_the_test_step_records_nothing() {
     let f = Fixture::new();
     let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
-    let r = f.run(&["ci-steps", "task"], &[]);
+    let file = f.repo.join("file.txt");
+    f.git(&["update-index", "--assume-unchanged", "file.txt"]);
+    std::fs::write(&file, "edited on disk\n").unwrap();
+    let r = f.run(
+        &["ci-steps", "task"],
+        &[
+            REMOTE,
+            ("UNHIDE_FILE", file.to_str().unwrap()),
+            ("UNHIDE_ON", "clippy"),
+        ],
+    );
     assert_eq!(r.code, Some(0), "{}", r.text);
-    assert!(f.record(&tree).is_some(), "the control: {}", r.text);
-    let r = f.run(&["ci-steps", "task"], &[("NEXTEST_RC", "1")]);
-    assert_ne!(r.code, Some(0), "{}", r.text);
+    assert!(r.text.contains("running locally"), "{}", r.text);
+    assert_eq!(last_line(&r.text), "ci-steps: PASS (7 steps)");
+    assert_eq!(f.git(&["ls-files", "-v", "file.txt"]), "H file.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
     assert_eq!(f.record(&tree), None, "{}", r.text);
     assert_eq!(r.stamp, None, "{}", r.text);
 }

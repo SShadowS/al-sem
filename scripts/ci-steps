@@ -203,14 +203,6 @@ end_drop() {
     # The claim first, then the stamp: see write_gate_stamp's second read.
     drop_claim "$stamp_start"
     drop_gate_stamp "$stamp_start" || true
-    # ⟨TLS-297 r2⟩ And the gate-passed record of the tree it failed on, as the stamp:
-    # a run that passed beside it and published after its second claim read (the claim
-    # went only after it) loses the record here. A record names a clean tree, whose
-    # tree-stamp is that tree (stamp_start); any worktree's record of it goes.
-    local common
-    [[ -n "$stamp_start" ]] && common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
-        && rm -f "$common/gate-passed/$stamp_start"
-    return 0
 }
 
 # ⟨TLS-261 r1, r2⟩ The EXIT trap of a top-level run: a run that ends with no
@@ -441,6 +433,9 @@ remote_attempt() { # [untimed|task <count file>]
     hidden="$(hidden_flags)"
     if [[ -n "$hidden" ]]; then
         echo "ci-steps: ${hidden}: its edits are invisible to git, so the laptop could pass a tree that is not on disk, running locally" >&2
+        # ⟨TLS-297 r3⟩ The claim goes now: steps before the test step run on the hidden
+        # copy, and a flag cleared before its first reading would not be seen.
+        f="$(claim_file)" && { remove_or_empty "$f" || true; }
         return 75
     fi
     check_tested_tree

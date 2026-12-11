@@ -42,15 +42,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its end (A-B-A) passed both clean-tree readings and recorded A, which merge-and-push trusts;
   it now records nothing. The record is written under a temporary name and moved into place
   only after the claim is read again, so no reader sees a record whose claim went meanwhile.
-  A run that fails on a tree now removes that tree's record as it removes the stamp, which
-  closes the window after that second read (a peer failing between it and the move).
 - `ci-steps` runs the laptop's part locally, saying why, when the checkout (scanned from its
   top, not the current folder) or the grammar clone has an assume-unchanged or skip-worktree
   entry (`git ls-files -v`: a lowercase tag or `S`): git cannot see such a file's edits, so the
   laptop could pass a tree that is not on disk. A pass with such an entry, local or remote,
   writes no `gate-passed` record and no tree stamp: the files tested on disk may not be the
-  tree git status and tree-stamp name. Every claim reading (the test step's two, each x86
-  step's) drops the claim when it sees such an entry, so clearing the flag and restoring the
+  tree git status and tree-stamp name. The fallback for such an entry drops the run's claim at
+  once, and every claim reading (the test step's two, each x86 step's) drops it when it sees
+  one, so clearing the flag and restoring the
   file before the run ends still records nothing.
 
 ### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 laptop)
