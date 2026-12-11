@@ -1242,10 +1242,207 @@ fn variable_proven_loaded_before(
     assigned_from_loaded_var_before(routine, ctx, var_lc, anchor, depth, owned)
 }
 
-/// The narrowing-filter op names d33 recognizes intraprocedurally. Shared so
-/// the G-3 one-hop callee summary (`record_filtered_by_call_before`) provably
-/// uses the SAME set d33 applies in-routine.
-pub(crate) const RECORD_FILTER_OPS: &[&str] = &["SetRange", "SetFilter"];
+/// ENG-347: what one record operation or call does to its record's filters.
+/// A record has two filter states: its field filters and `MarkedOnly`.
+#[derive(Clone, Copy)]
+enum FilterEvent<'a> {
+    /// The field filters are set (`true`: `SetRange`, `SetFilter`, `SetView(V)`,
+    /// `SetRecFilter`) or cleared (`false`: `SetView('')`).
+    Field(bool),
+    /// `MarkedOnly(x)`: on unless `x` is the literal `false`.
+    Marked(bool),
+    /// `Reset`: both states off.
+    Reset,
+    /// `Copy(Src)` / `CopyFilters(Src)`: the field filters are REPLACED by the
+    /// source's (the argument as written; `None` = not known).
+    CopyFrom(Option<&'a str>),
+}
+
+/// A record operation's [`FilterEvent`], `None` when it is not filter-relevant.
+fn record_op_filter_event(op: &ModelRecordOperation) -> Option<FilterEvent<'_>> {
+    Some(match op.op.as_str() {
+        "SetRange" | "SetFilter" => FilterEvent::Field(true),
+        "Reset" => FilterEvent::Reset,
+        "Copy" => FilterEvent::CopyFrom(op.transfer_fields_source.as_deref()),
+        _ => return None,
+    })
+}
+
+/// An argument or receiver text with its outer parentheses and blanks dropped
+/// (`(false)` is `false`).
+fn bare_argument(t: &str) -> &str {
+    t.trim_matches(|c: char| c == '(' || c == ')' || c.is_whitespace())
+}
+
+/// A call to `method` on a record: its [`FilterEvent`]. `MarkedOnly()` only
+/// reads the flag. `record_op_names`: the record-op names count too (a table
+/// method's implicit self reaches the model as call sites, G-17(a)); `new_names`:
+/// the names that are not record operations count (ENG-347; a BARE call in a
+/// table method keeps master's names only, since under `with X do` it may be on `X`).
+fn call_filter_event<'a>(
+    method: &str,
+    cs: &'a PCallSite,
+    record_op_names: bool,
+    new_names: bool,
+) -> Option<FilterEvent<'a>> {
+    let arg = cs.argument_texts.first().map(|a| bare_argument(a));
+    let name = method.fold_identifier();
+    if new_names {
+        match name.as_str() {
+            "copyfilters" => return Some(FilterEvent::CopyFrom(arg)),
+            "setview" => return Some(FilterEvent::Field(arg != Some("''"))),
+            "setrecfilter" => return Some(FilterEvent::Field(true)),
+            "markedonly" => return Some(FilterEvent::Marked(!arg?.eq_fold_identifier("false"))),
+            "copy" if record_op_names => return Some(FilterEvent::CopyFrom(arg)),
+            _ => {}
+        }
+    }
+    if !record_op_names {
+        return None;
+    }
+    match crate::record_ops::record_op_type(&name)? {
+        "SetRange" | "SetFilter" => Some(FilterEvent::Field(true)),
+        "Reset" => Some(FilterEvent::Reset),
+        _ => None,
+    }
+}
+
+/// ENG-347: the call resolved to a routine of the model (a user procedure that
+/// shares a builtin's name, as a table's `SetRecFilter(Enable: Boolean)`), so it
+/// is not the builtin.
+fn calls_a_model_routine(ctx: &DetectorContext, cs: &PCallSite) -> bool {
+    ctx.resolved_call_edge_by_callsite
+        .get(&cs.id)
+        .and_then(|e| e.to.as_deref())
+        .is_some_and(|to| ctx.routine_by_id.contains_key(to))
+}
+
+/// How deep [`copy_source_may_filter`] follows `Copy`/`CopyFilters` sources.
+const COPY_SOURCE_DEPTH: u32 = 4;
+
+/// ENG-347: the ONE narrowing rule. Is the record named by `is_var` (a
+/// record-op variable as its op keys it, or a member-call receiver without
+/// outer parentheses) narrowed after the filter-relevant events in `routine` (strictly before
+/// `cutoff`, when given), record operations and call sites ordered together by
+/// source position? Narrowed = the last field-filter event set them, or the
+/// last `MarkedOnly` event turned it on (only when `marks`; the one-hop helper
+/// summaries count field filters only, as on master). `implicit_self`: the
+/// record is a table method's implicit self, so a bare call is on it too
+/// (`SetRange(..)`), as G-17(a) reads it.
+fn last_filter_event(
+    routine: &ModelRoutine,
+    ctx: &DetectorContext,
+    is_var: impl Fn(&str) -> bool,
+    implicit_self: bool,
+    cutoff: Option<&PAnchor>,
+    marks: bool,
+) -> bool {
+    narrowed_at(
+        routine,
+        ctx,
+        &is_var,
+        implicit_self,
+        cutoff,
+        COPY_SOURCE_DEPTH,
+        marks,
+    )
+}
+
+fn narrowed_at(
+    routine: &ModelRoutine,
+    ctx: &DetectorContext,
+    is_var: &dyn Fn(&str) -> bool,
+    implicit_self: bool,
+    cutoff: Option<&PAnchor>,
+    depth: u32,
+    marks: bool,
+) -> bool {
+    let ops = routine.record_operations.iter().filter_map(|op| {
+        is_var(&op.record_variable_name)
+            .then(|| record_op_filter_event(op))
+            .flatten()
+            .map(|ev| (&op.source_anchor, ev))
+    });
+    let calls = routine.call_sites.iter().filter_map(|cs| {
+        let ev = match &cs.callee {
+            // Parentheses only: `this.G` stays apart from a local `G` that shadows it.
+            PCallee::Member { receiver, method } if is_var(bare_argument(receiver)) => {
+                call_filter_event(method, cs, implicit_self, true)
+            }
+            PCallee::Bare { name } if implicit_self => call_filter_event(name, cs, true, false),
+            _ => None,
+        }?;
+        (!calls_a_model_routine(ctx, cs)).then_some((&cs.source_anchor, ev))
+    });
+    let mut field: Option<(&PAnchor, FilterEvent)> = None;
+    let mut marked: Option<(&PAnchor, bool)> = None;
+    for (anchor, ev) in ops.chain(calls) {
+        if cutoff.is_some_and(|c| !before_anchor(anchor, c)) {
+            continue;
+        }
+        let later = |prev: Option<&PAnchor>| prev.is_none_or(|p| !before_anchor(anchor, p));
+        if !matches!(ev, FilterEvent::Marked(_)) && later(field.map(|f| f.0)) {
+            field = Some((anchor, ev));
+        }
+        match ev {
+            FilterEvent::Marked(on) if later(marked.map(|m| m.0)) => marked = Some((anchor, on)),
+            FilterEvent::Reset if later(marked.map(|m| m.0)) => marked = Some((anchor, false)),
+            _ => {}
+        }
+    }
+    let field_on = match field {
+        Some((_, FilterEvent::Field(on))) => on,
+        Some((anchor, FilterEvent::CopyFrom(src))) => {
+            copy_source_may_filter(routine, ctx, src, anchor, depth)
+        }
+        _ => false,
+    };
+    field_on || (marks && marked.is_some_and(|m| m.1))
+}
+
+/// ENG-347: may the source of a `Copy`/`CopyFilters` at `anchor` carry a
+/// filter? Not when it is a LOCAL record of `routine` (not a parameter, a
+/// global or the implicit record), before the copy the receiver or an argument
+/// of no call (a method or helper may filter it) and the target of no whole
+/// assignment (`Src := Other` may bring filters), and not narrowed just before
+/// the call: it has no filter to copy. Any other source (or one not known) may.
+/// Names keep `this.` (a global, not a local that shadows it) and compare
+/// quote-stripped.
+fn copy_source_may_filter(
+    routine: &ModelRoutine,
+    ctx: &DetectorContext,
+    src: Option<&str>,
+    anchor: &PAnchor,
+    depth: u32,
+) -> bool {
+    let Some(src) = src.map(bare_argument) else {
+        return true;
+    };
+    let src = src.trim_matches('"');
+    let same = |name: &str| name.trim_matches('"').eq_fold_identifier(src);
+    let local = routine.record_variables.iter().any(|rv| {
+        rv.name.eq_fold_identifier(src)
+            && !rv.is_parameter
+            && !rv.is_implicit_rec
+            && !rv.is_receiver
+            && rv.scope.is_none()
+    });
+    let used_by_a_call = routine.call_sites.iter().any(|cs| {
+        before_anchor(&cs.source_anchor, anchor)
+            && (matches!(&cs.callee,
+                    PCallee::Member { receiver, .. } if same(bare_argument(receiver)))
+                || cs.argument_texts.iter().any(|a| same(bare_argument(a))))
+    });
+    let assigned = routine.var_assignments.iter().any(|asg| {
+        !asg.lhs_is_member
+            && before_anchor(&asg.source_anchor, anchor)
+            && same(bare_argument(&asg.lhs_text))
+    });
+    if !local || used_by_a_call || assigned || depth == 0 {
+        return true;
+    }
+    narrowed_at(routine, ctx, &same, false, Some(anchor), depth - 1, true)
+}
 
 /// G-3 suppression signal: true iff a CALL SITE strictly before `op_anchor`
 /// in `routine` provably left a narrowing filter on the record variable
@@ -1254,9 +1451,8 @@ pub(crate) const RECORD_FILTER_OPS: &[&str] = &["SetRange", "SetFilter"];
 ///
 /// - By-`var` argument (G-3): the record variable is passed as an argument
 ///   whose binding RESOLVED to a by-`var` record parameter of a workspace
-///   callee, and that callee's NET effect on that parameter is "filtered" —
-///   its last filter-relevant op (`SetRange`/`SetFilter`/`Reset`) on the
-///   parameter is a filter, not a `Reset`.
+///   callee, and that callee's NET effect on that parameter is "filtered" by
+///   the shared narrowing rule ([`last_filter_event`]).
 /// - Receiver method (G-17a): the record variable is the RECEIVER of a member
 ///   call that RESOLVED to a procedure defined on the receiver's own table,
 ///   and that table method's NET effect on its implicit self record is
@@ -1310,7 +1506,9 @@ pub(crate) fn record_filtered_by_call_before(
             return true;
         }
         // G-3: by-`var` argument into a resolved callee that filters it.
-        if callee_applies_op_to_by_var_arg(ctx, cs, &var_lc, callee_net_filters_param) {
+        if callee_applies_op_to_by_var_arg(ctx, cs, &var_lc, |c, p| {
+            callee_net_filters_param(ctx, c, p)
+        }) {
             return true;
         }
     }
@@ -1376,7 +1574,7 @@ fn receiver_table_method_net_filters_self(
         if !callee.body_available || callee.parse_incomplete {
             return false;
         }
-        if !callee_net_filters_implicit_self(callee) {
+        if !callee_net_filters_implicit_self(ctx, callee) {
             return false;
         }
         found = true;
@@ -1390,103 +1588,53 @@ fn receiver_table_method_net_filters_self(
 /// table PROCEDURES carry no implicit-Rec frame, so the op is recorded as a
 /// bare call) and explicit-`Rec` shapes (`Rec.SetRange(...)` as a member call
 /// site, or a record operation on `Rec` where the walk recognized it). The
-/// LAST filter-relevant event (by source position) must be a filter
-/// (`RECORD_FILTER_OPS`), not a `Reset` — mirrors `callee_net_filters_param`.
+/// shared narrowing rule ([`last_filter_event`]) must leave it narrowed; a bare
+/// call counts with `SetRange`/`SetFilter`/`Reset` only (ENG-347).
 /// No filter-relevant event at all returns `false`.
-fn callee_net_filters_implicit_self(callee: &ModelRoutine) -> bool {
-    /// `Some(true)` = filter, `Some(false)` = Reset, `None` = not filter-relevant.
-    fn filter_event(name: &str) -> Option<bool> {
-        if RECORD_FILTER_OPS.iter().any(|m| m.eq_fold_identifier(name)) {
-            Some(true)
-        } else if name.eq_fold_identifier("Reset") {
-            Some(false)
-        } else {
-            None
-        }
-    }
-    fn keep_latest<'a>(
-        last: &mut Option<(&'a PAnchor, bool)>,
-        anchor: &'a PAnchor,
-        is_filter: bool,
-    ) {
-        match last {
-            Some((prev, _)) if !before_anchor(prev, anchor) => {}
-            _ => *last = Some((anchor, is_filter)),
-        }
-    }
-    let mut last: Option<(&PAnchor, bool)> = None;
-    for op in &callee.record_operations {
-        // ENG-246: the callee's implicit record by its row (a declared `Rec` there is another variable).
-        if !names_implicit_rec(callee, &op.record_variable_name) {
-            continue;
-        }
-        if let Some(is_filter) = filter_event(&op.op) {
-            keep_latest(&mut last, &op.source_anchor, is_filter);
-        }
-    }
-    for cs in &callee.call_sites {
-        let name = match &cs.callee {
-            PCallee::Bare { name } => Some(name.as_str()),
-            PCallee::Member { receiver, method } if names_implicit_rec(callee, receiver) => {
-                Some(method.as_str())
-            }
-            _ => None,
-        };
-        if let Some(is_filter) = name.and_then(filter_event) {
-            keep_latest(&mut last, &cs.source_anchor, is_filter);
-        }
-    }
-    last.is_some_and(|(_, is_filter)| is_filter)
+fn callee_net_filters_implicit_self(ctx: &DetectorContext, callee: &ModelRoutine) -> bool {
+    // ENG-246: the callee's implicit record by its row (a declared `Rec` there is another variable).
+    last_filter_event(
+        callee,
+        ctx,
+        |name| names_implicit_rec(callee, name),
+        true,
+        None,
+        false,
+    )
 }
 
-/// Returns true if a `SetRange` / `SetFilter` on `var_key` appears strictly BEFORE
-/// `bulk_op` in source order with no intervening `Reset` (which would wipe filters).
+/// Returns true if the shared narrowing rule ([`last_filter_event`]) leaves
+/// `var_key` narrowed strictly BEFORE `bulk_op` in source order.
 /// (Was d33's private `was_filtered_before`; shared with d52.)
 pub(crate) fn record_filter_applied_before(
-    ops: &[crate::program::model::workspace::ModelRecordOperation],
+    routine: &ModelRoutine,
+    ctx: &DetectorContext,
     var_key: &str,
-    bulk_op: &crate::program::model::workspace::ModelRecordOperation,
+    bulk_op: &ModelRecordOperation,
 ) -> bool {
-    let mut filtered = false;
-    for other in ops {
-        if std::ptr::eq(other, bulk_op) {
-            continue;
-        }
-        if other.record_variable_name.fold_identifier() != var_key {
-            continue;
-        }
-        if !before_anchor(&other.source_anchor, &bulk_op.source_anchor) {
-            continue;
-        }
-        if RECORD_FILTER_OPS.contains(&other.op.as_str()) {
-            filtered = true;
-        } else if other.op == "Reset" {
-            filtered = false;
-        }
-    }
-    filtered
+    last_filter_event(
+        routine,
+        ctx,
+        |name| name.eq_fold_identifier(var_key),
+        false,
+        Some(&bulk_op.source_anchor),
+        true,
+    )
 }
 
 /// G-3: is the callee's NET effect on its parameter `param_lc` (lowercased)
-/// "filtered"? Scans the callee body's filter-relevant ops (`SetRange` /
-/// `SetFilter` / `Reset`) on that parameter and checks the LAST one (by
-/// source position) is a filter — a trailing `Reset` un-filters the record.
-/// No filter-relevant op at all returns `false`.
-fn callee_net_filters_param(callee: &ModelRoutine, param_lc: &str) -> bool {
-    let mut last: Option<&ModelRecordOperation> = None;
-    for op in &callee.record_operations {
-        if op.record_variable_name.fold_identifier() != param_lc {
-            continue;
-        }
-        if !RECORD_FILTER_OPS.contains(&op.op.as_str()) && op.op != "Reset" {
-            continue;
-        }
-        match last {
-            Some(prev) if !before_anchor(&prev.source_anchor, &op.source_anchor) => {}
-            _ => last = Some(op),
-        }
-    }
-    last.is_some_and(|op| RECORD_FILTER_OPS.contains(&op.op.as_str()))
+/// "filtered"? The shared rule ([`last_filter_event`]) must leave it
+/// narrowed — a trailing `Reset` un-filters the record. No filter-relevant
+/// event at all returns `false`.
+fn callee_net_filters_param(ctx: &DetectorContext, callee: &ModelRoutine, param_lc: &str) -> bool {
+    last_filter_event(
+        callee,
+        ctx,
+        |name| name.eq_fold_identifier(param_lc),
+        false,
+        None,
+        false,
+    )
 }
 
 /// G-6: BC VIRTUAL/system tables with NO physical SQL backing (docs/engine-gaps.md
