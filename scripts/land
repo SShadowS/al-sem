@@ -176,7 +176,8 @@
 # Exit: 0 PASS (or a clean dry run); 1 refused or failed; 2 usage; 66 VOID
 # (TLS-190): the ci or cdo step exited 66 AND its log holds that script's own VOID
 # line (`ci-steps: VOID at '<step>'`, `cdo-gate: VOID`, matched anchored): a host
-# suspend overlapped a timed or failed step. Nothing is pushed; re-run land (the
+# suspend overlapped a timed or failed step, or (TLS-312) cdo-speed's heat rule
+# voided its timing. Nothing is pushed; re-run land (the
 # next run makes `landing/<name>-2`). A bare 66 is a FAIL. Its flow-timings line
 # has `rc: 66`: a tool that averages landing times skips it.
 set -euo pipefail
@@ -908,7 +909,9 @@ verdict() { # verdict <step> <exit> <start>
     if (($2 == 0)); then
         echo "land: [$1] ok ($secs s)"
     elif step_void "$1" "$2"; then
-        echo "land: [$1] VOID, exit $2 (re-run: a host suspend overlapped a timed step; log $run/$1.log)"
+        # ⟨TLS-312⟩ The reason is the step's own VOID line below (a host suspend,
+        # the heat rule, or both), never assumed here.
+        echo "land: [$1] VOID, exit $2 (re-run: see the step's VOID line below; log $run/$1.log)"
         grep -E 'VOID' "$run/$1.log" | tail -n 8 | sed 's/^/land:   | /' || true
     elif [[ "$1" == ci || "$1" == merge ]] && (($2 == 69)); then
         # ⟨TLS-325⟩ The CDO slot allowed no local build; nothing is red.

@@ -660,6 +660,40 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   code (cut from the script) and is mode 0644. That test's GitHub run now stays pending until
   cdo-gate starts, so a slow slot can no longer use up its pending answers (a flake).
 
+### Fixed (TLS-312: cdo-speed watches heat during each timed block; heat VOID, exit 66)
+
+- TLS-311 read the ACPI zone only before each timed block, so a block that heated up while it
+  ran still gave a verdict. Now a watch thread reads the `acpitz` and package (`x86_pkg_temp`)
+  zones during each timed block (each warm-up pass, an extra pair's, and each round), at nominal
+  1 s polling. The owner's heat rule then voids the run (exit 66, `cdo-speed: VOID: heat
+  (nominal 1 s polling): ...`, speed.json `verdict: "VOID"`, `heat_void`, a `void` entry of
+  source `heat`): acpitz at 100 C or more in the block's own admission read or in any reading
+  inside the block, or a package zone above 100 C for 10 s or more. That is sampled evidence,
+  not proof: a spell counts only from readings wholly inside the block, is broken by a reading
+  at or below 100 C, an unreadable one, or a gap between two readings over twice the period,
+  and its length is the last reading's start minus the first one's end. Short spikes void
+  nothing. A suspend and the heat rule share one VOID line. The rule applies on every path: the
+  verdict, a failed call, and a "cannot run" stop after a block that ran.
+- A watched block at or above `CDO_SPEED_COOL_C` labels the run `HOT` ("acpitz reached ... C
+  during ..."); a bound that is not 80 C is on the label. What the watch could not see is said
+  per kind, never hidden: `(heat not watched: package: no x86_pkg_temp zone readable)`, a block
+  with no reading of a kind, a watch read that did not return within 5 s (that thread stays the
+  one stuck thread; later blocks say they are not watched). Each block's watch record is in
+  speed.json (`cool_waits[].during`), with the watch's own CPU seconds (`watch_cpu_s`).
+- The hooks a test uses (`CDO_SPEED_HEAT_WATCH`, `CDO_SPEED_HEAT_SAMPLE_S`,
+  `CDO_SPEED_PKG_VOID_S`, `CDO_SPEED_THERMAL_READ_HANG`, `CDO_SPEED_TEST_BARRIERS`) are
+  refused outside a test and are declared test hooks, so land refuses them too.
+- `--aa-heat-watch on|off` runs the watch's A/A (one binary on both sides, fixed calls); it
+  judges nothing: `A/A (not a gate verdict): watch on, would be PASS ...`, exit 0.
+- cdo-gate's summary and land no longer say a VOID was a host suspend: they quote the step's
+  own VOID line.
+- The heat wait before each round, and the round watch's start and stop, are outside the
+  rounds' stall share (now pinned by a test). A dead MCP pipe after a hot block says
+  `CANNOT RUN HOT` (pinned).
+- A/A: pending (timed runs stopped).
+- Not in this change (TLS-314): a heat watch for `ci-steps perf-bounds`, a whole-sweep deadline,
+  waits for a lost sensor, ci-steps' VOID wording.
+
 ### Fixed (TLS-311: cdo-speed waits for a cool machine before each timed pass)
 
 - In a land, cdo-speed's timing started straight after ~7 min of builds, with server1's ACPI
