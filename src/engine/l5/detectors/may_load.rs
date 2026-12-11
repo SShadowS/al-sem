@@ -128,7 +128,7 @@ fn walk_to<'a>(
     ctx: &'a DetectorContext<'a>,
     op: &'a ModelRecordOperation,
 ) -> Option<Walk<'a>> {
-    let tree = routine.statement_tree.as_deref()?;
+    routine.statement_tree.as_deref()?;
     let target = op.record_variable_name.fold_identifier();
     // The tracked variables: the target, then (closing over whole-variable copies) every variable
     // copied into a tracked one.
@@ -157,6 +157,33 @@ fn walk_to<'a>(
             })
         })
         .collect();
+    walk(routine, ctx, &op.id, vars, entry)
+}
+
+/// ENG-243 (sol r1 (2)): the ids of `routine`'s operations and call sites that no path runs (after an `exit`, a
+/// terminating `Error`, a constant condition's other branch), as [`op_never_runs`] answers one operation. Empty
+/// with no tree, or when the walk gave up. One walk tracking no variable, so it asks no call summary: the
+/// summary's own builder may call it.
+pub(crate) fn never_run_ids<'a>(
+    routine: &'a ModelRoutine,
+    ctx: &'a DetectorContext<'a>,
+) -> HashSet<&'a str> {
+    match walk(routine, ctx, "", Vec::new(), Vec::new()) {
+        Some(w) if !w.gave_up => w.seen.difference(&w.live).copied().collect(),
+        _ => HashSet::new(),
+    }
+}
+
+/// The walk over `routine`'s tree from `entry` (one state per tracked variable in `vars`), stopping
+/// state at `target_id`. `None` with no tree.
+fn walk<'a>(
+    routine: &'a ModelRoutine,
+    ctx: &'a DetectorContext<'a>,
+    target_id: &'a str,
+    vars: Vec<String>,
+    entry: Vec<bool>,
+) -> Option<Walk<'a>> {
+    let tree = routine.statement_tree.as_deref()?;
     let mut rows: HashMap<(u32, u32), Vec<&PVarAssignment>> = HashMap::new();
     for a in &routine.var_assignments {
         if vars.contains(&a.lhs_name) {
@@ -168,7 +195,7 @@ fn walk_to<'a>(
         ctx,
         routine,
         vars,
-        target_id: &op.id,
+        target_id,
         ops: routine
             .record_operations
             .iter()
@@ -183,6 +210,7 @@ fn walk_to<'a>(
         at_target: None,
         loops: Vec::new(),
         seen: HashSet::new(),
+        live: HashSet::new(),
         gave_up: false,
         branch: None,
     };
@@ -209,6 +237,8 @@ struct Walk<'a> {
     loops: Vec<LoopFrame>,
     /// The operation and call-site ids the walk reached.
     seen: HashSet<&'a str>,
+    /// Those of [`Self::seen`] reached on a path that runs (ENG-243, sol r1 (2)).
+    live: HashSet<&'a str>,
     gave_up: bool,
     /// While a [`PathHint::CondOp`] condition is walked for one branch: `true` for
     /// `then`, `false` for `else`. A leaf missed on that branch loads nothing.
@@ -369,6 +399,7 @@ impl<'a> Walk<'a> {
                 // (Fable r2).
                 if let Some(cs) = n.callsite_id.as_deref().and_then(|id| self.calls.get(id)) {
                     self.seen.insert(cs.id.as_str());
+                    self.live.insert(cs.id.as_str());
                 }
                 self.leaves(n, st, depth);
                 None
@@ -384,6 +415,9 @@ impl<'a> Walk<'a> {
                     .and_then(|id| self.ops.get(id).copied())
                 {
                     self.seen.insert(op.id.as_str());
+                    if st.is_some() {
+                        self.live.insert(op.id.as_str());
+                    }
                     if op.id == self.target_id {
                         self.at_target = join(self.at_target.take(), &st);
                     }
@@ -420,6 +454,7 @@ impl<'a> Walk<'a> {
                 {
                     self.seen.insert(cs.id.as_str());
                     if let Some(s) = st.as_mut() {
+                        self.live.insert(cs.id.as_str());
                         for (i, v) in self.vars.iter().enumerate() {
                             if self.call_may_load(cs, v) {
                                 s[i] = true;

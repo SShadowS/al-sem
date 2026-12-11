@@ -16,6 +16,72 @@ const SOURCE: &str = r#"table 50243 "R Entry"
 
 codeunit 50244 "R Mgt"
 {
+    var
+        X: RecordRef;
+
+    // Reported (sol r1 (1)): `this.X` is the global RecordRef; the local `X` that shadows it is untouched.
+    procedure ThisQualifiedArg()
+    var X: Record "R Entry";
+    begin
+        Load(this.X);
+        X.Modify();
+    end;
+
+    // Reported (sol r1 (2)): the callee's fetch never runs.
+    procedure UnreachableFetch()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        LoadNever(RR);
+        RR.Modify();
+    end;
+
+    // Reported (sol r1 (3)): the callee hands its handle on by `var` to one that replaces it.
+    procedure NestedVarRebind()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        OuterVar(RR);
+        RR.Modify();
+    end;
+
+    // Reported (sol r1 (4)): the caller closes and reopens after the loading call.
+    procedure CallerReopens()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        Find(RR);
+        RR.Close();
+        RR.Open(50243);
+        RR.Modify();
+    end;
+
+    // Reported (sol r1 P2): two by-value hops, the inner one replacing its handle.
+    procedure OuterReassigns()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        OuterR(RR);
+        RR.Modify();
+    end;
+
+    // Silent (sol r1 P2): the callee closes another RecordRef, not its own.
+    procedure LoadClosesOther()
+    var RR: RecordRef;
+    begin
+        LoadOtherClose(RR);
+        RR.Modify();
+    end;
+
+    // Silent (sol r1 P2): a `var` RecordRef shares even when the callee reopens it.
+    procedure VarRebinds()
+    var RR: RecordRef;
+    begin
+        RR.Open(50243);
+        LoadVarRebind(RR);
+        RR.Modify();
+    end;
+
     // Silent: `Load` loads the RecordRef it shares with the caller.
     procedure ByValueRecordRefLoaded()
     var RR: RecordRef;
@@ -178,6 +244,45 @@ codeunit 50244 "R Mgt"
     begin
         R.Get(1);
     end;
+
+    local procedure LoadNever(R: RecordRef)
+    begin
+        if false then
+            R.FindFirst();
+    end;
+
+    local procedure OuterVar(R: RecordRef)
+    begin
+        ReplaceVar(R);
+    end;
+
+    local procedure ReplaceVar(var R: RecordRef)
+    begin
+        R.Close();
+        R.Open(50243);
+        R.FindFirst();
+    end;
+
+    local procedure OuterR(R: RecordRef)
+    begin
+        Reassign(R);
+    end;
+
+    local procedure LoadOtherClose(R: RecordRef)
+    var Other: RecordRef;
+    begin
+        Other.Open(50243);
+        Other.Close();
+        R.Open(50243);
+        R.FindFirst();
+    end;
+
+    local procedure LoadVarRebind(var R: RecordRef)
+    begin
+        R.Close();
+        R.Open(50243);
+        R.FindFirst();
+    end;
 }
 "#;
 
@@ -213,6 +318,12 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// predates `CalleeClears`.) A `Close` arm on record operations was dead (off with the call-site arm on: green;
 /// the call-site arm alone off: red) and was deleted. Fable r2: `Clear` limited to bare calls drops
 /// `CalleeSystemClears`; the `Close` arm off drops `CalleeReopens` and `CalleeClosesNoParens`.
+/// sol r1 (2026-12-11, each break restored and green): `binding_source`'s `this.` refusal off drops
+/// `ThisQualifiedArg` (1); the summary's `never_run_ids` replaced by an empty set drops `UnreachableFetch` (2);
+/// `rebinds_record_ref`'s `var` hand-off arm off drops `NestedVarRebind` (3); `shares_argument`'s caller-side
+/// rebind check off drops `CallerReopens` (4); the summary's own sharing gate off drops `OuterReassigns`; the
+/// `Close` arm matching any receiver reports `LoadClosesOther`; the `p.is_var` fast path off reports
+/// `VarRebinds` and `VarRecordRefLoaded` (the caller hands `RR` on by `var`, now a rebind).
 #[test]
 fn a_by_value_record_ref_shares_the_callers_record() {
     let t = tempfile::tempdir().unwrap();
@@ -234,7 +345,12 @@ fn a_by_value_record_ref_shares_the_callers_record() {
             "CalleeClosesNoParens",
             "CalleeReassigns",
             "CalleeReopens",
-            "CalleeSystemClears"
+            "CalleeSystemClears",
+            "CallerReopens",
+            "NestedVarRebind",
+            "OuterReassigns",
+            "ThisQualifiedArg",
+            "UnreachableFetch"
         ])
     );
 }

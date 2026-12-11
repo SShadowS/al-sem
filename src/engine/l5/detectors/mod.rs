@@ -904,7 +904,7 @@ pub(crate) fn call_site_loads_with(
             return true;
         }
     }
-    callee_loads_shared_arg(ctx, cs, var_lc)
+    callee_loads_shared_arg(ctx, routine, cs, var_lc)
 }
 
 /// ENG-184 (a), in ENG-179: a call site with no resolved edge inside a dependency routine. The
@@ -962,7 +962,12 @@ pub(crate) fn receiver_name_lc(routine: &ModelRoutine) -> Option<String> {
 /// `var_lc` (lowercased), where that parameter shares the caller's record ([`shares_argument`])?
 /// Every hop is the same resolved-binding join; how deep the load lands is the summary's business
 /// ([`callee_loads_param`]). Every uncertainty returns `false`.
-fn callee_loads_shared_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) -> bool {
+fn callee_loads_shared_arg(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    var_lc: &str,
+) -> bool {
     let Some(callee) = ctx
         .resolved_call_edge_by_callsite
         .get(&cs.id)
@@ -973,7 +978,7 @@ fn callee_loads_shared_arg(ctx: &DetectorContext, cs: &PCallSite, var_lc: &str) 
     };
     cs.argument_bindings.iter().enumerate().any(|(i, b)| {
         binding_source(cs, i).as_deref() == Some(var_lc)
-            && shares_argument(callee, b)
+            && shares_argument(ctx, routine, var_lc, callee, b)
             // Any parameter, a RecordRef included (ENG-179 (r1), ENG-243), as the summary maps it.
             && callee.variables.own().iter().any(|p| {
                 p.is_parameter
@@ -1031,7 +1036,17 @@ fn binding_source(cs: &PCallSite, i: usize) -> Option<String> {
     if let Some(s) = cs.argument_bindings.get(i)?.source_variable_name.as_deref() {
         return Some(s.to_string());
     }
-    let t = crate::record_ops::receiver_key_text(cs.argument_texts.get(i)?);
+    let raw = cs.argument_texts.get(i)?;
+    // ENG-243 (sol r1 (1)): `this.X` names the global `X`; stripped to `X` it would name a local that shadows
+    // it. No source, so no credit (the answer that keeps a finding).
+    if raw
+        .trim_start()
+        .get(..5)
+        .is_some_and(|p| p.eq_fold_identifier("this."))
+    {
+        return None;
+    }
+    let t = crate::record_ops::receiver_key_text(raw);
     let t = t.trim_matches('"');
     (!t.is_empty()
         && t.chars()
@@ -1047,8 +1062,13 @@ fn binding_source(cs: &PCallSite, i: usize) -> Option<String> {
 /// "non-record-arg"); the callee's parameter list says it for every argument (ENG-179 (r1)).
 /// The by-value RecordRef shares only while the callee keeps the handle it was given: after
 /// `R := Other`, `R.Close()` or `Clear(R)` the callee's `R` is its own (P15f-h), so a callee that
-/// does any of them anywhere shares nothing ([`rebinds_record_ref`]).
+/// does any of them anywhere shares nothing ([`rebinds_record_ref`]). Nor does a caller that may
+/// rebind its own `source` anywhere (sol r1 (4): `Find(RR); RR.Close(); RR.Open(..); RR.Modify()`
+/// holds a fresh handle, not the one `Find` loaded).
 fn shares_argument(
+    ctx: &DetectorContext,
+    caller: &ModelRoutine,
+    source: &str,
     callee: &ModelRoutine,
     b: &crate::program::body::features::PCallArgumentBinding,
 ) -> bool {
@@ -1058,7 +1078,8 @@ fn shares_argument(
         .is_some_and(|p| {
             p.is_var
                 || (p.type_text.trim().eq_fold_identifier("recordref")
-                    && !rebinds_record_ref(callee, &p.name.fold_identifier()))
+                    && !rebinds_record_ref(ctx, callee, &p.name.fold_identifier())
+                    && !rebinds_record_ref(ctx, caller, source))
         })
 }
 
@@ -1069,27 +1090,42 @@ fn shares_argument(
 /// RecordRef is as before the call. `R.Close()` is a call site, never a record operation. Earlier
 /// measurements agree: `Close` and `Clear` detach only their own variable
 /// (`docs/superpowers/notes/2026-11-20-eng145-recordref-aliasing.md`,
-/// `docs/superpowers/notes/2026-11-20-eng160-recordref-table-moves.md`).
-fn rebinds_record_ref(routine: &ModelRoutine, v: &str) -> bool {
+/// `docs/superpowers/notes/2026-11-20-eng160-recordref-table-moves.md`). sol r1 (3): handing `v` on
+/// to a resolved `var` parameter counts too, since the receiver may rebind it (`Replace(var R)` doing
+/// `R.Close(); R.Open(..)`); ENG-511's summaries replace this with what the receiver does.
+fn rebinds_record_ref(ctx: &DetectorContext, routine: &ModelRoutine, v: &str) -> bool {
     let names = |t: &str| {
         crate::record_ops::receiver_key_text(t)
             .trim_matches('"')
             .fold_identifier()
             == v
     };
+    let by_var = |c: &PCallSite, i: usize| {
+        let Some(b) = c.argument_bindings.get(i) else {
+            return false;
+        };
+        ctx.resolved_call_edge_by_callsite
+            .get(&c.id)
+            .and_then(|e| e.to.as_deref())
+            .and_then(|to| ctx.routine_by_id.get(to))
+            .and_then(|callee| callee.parameters.get(b.parameter_index as usize))
+            .is_some_and(|p| p.is_var)
+    };
     routine
         .var_assignments
         .iter()
         .any(|a| a.lhs_name == v && !a.lhs_is_member)
         || routine.call_sites.iter().any(|c| {
-            let (name, receiver) = match &c.callee {
-                PCallee::Member { receiver, method } => (method, Some(receiver)),
-                PCallee::Bare { name } => (name, None),
-                _ => return false,
-            };
-            // `Clear(R)` bare or qualified (`System.Clear(R)`, Fable r2 F1); `R.Close()`.
-            (name.eq_fold_identifier("clear") && c.argument_texts.iter().any(|a| names(a)))
-                || (name.eq_fold_identifier("close") && receiver.is_some_and(|r| names(r)))
+            (c.argument_texts.iter().enumerate()).any(|(i, a)| names(a) && by_var(c, i)) || {
+                let (name, receiver) = match &c.callee {
+                    PCallee::Member { receiver, method } => (method, Some(receiver)),
+                    PCallee::Bare { name } => (name, None),
+                    _ => return false,
+                };
+                // `Clear(R)` bare or qualified (`System.Clear(R)`, Fable r2 F1); `R.Close()`.
+                (name.eq_fold_identifier("clear") && c.argument_texts.iter().any(|a| names(a)))
+                    || (name.eq_fold_identifier("close") && receiver.is_some_and(|r| names(r)))
+            }
         })
 }
 
@@ -1129,15 +1165,23 @@ fn load_summary(
             at_exit.is_some() || !reassigned_after(r, anchor, v)
         };
         for r in ctx.routine_by_id.values().filter(|r| usable(r)) {
+            // ENG-243 (sol r1 (2)): a load, or a call, that no path runs proves nothing (`if false then
+            // R.FindFirst()`).
+            let dead = may_load::never_run_ids(r, ctx);
             for op in &r.record_operations {
                 let v = op.record_variable_name.fold_identifier();
                 if crate::engine::record_state::text_loads(&op.op)
                     && holds(r, &op.source_anchor, &v)
+                    && !dead.contains(op.id.as_str())
                 {
                     queue.push((r.id.clone(), v));
                 }
             }
-            for cs in &r.call_sites {
+            for cs in r
+                .call_sites
+                .iter()
+                .filter(|cs| !dead.contains(cs.id.as_str()))
+            {
                 // ENG-184 (a): a call in dependency code with no edge may load what it touches
                 // (not a bare call's own `Rec`: see `call_site_loads`).
                 if edge_unknown(ctx, cs) {
@@ -1205,7 +1249,7 @@ fn load_summary(
                     let Some(source) = binding_source(cs, i) else {
                         continue;
                     };
-                    if !shares_argument(c, b) || !held(&source) {
+                    if !shares_argument(ctx, r, &source, c, b) || !held(&source) {
                         continue;
                     }
                     // Any parameter, a RecordRef included: a CDO procedure taking `var RecordRef`

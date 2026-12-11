@@ -160,9 +160,7 @@ impl RecordPersists {
                         .iter()
                         .enumerate()
                         .map(|(i, b)| {
-                            shares_argument(c, b)
-                                .then(|| binding_source(cs, i))
-                                .flatten()
+                            binding_source(cs, i).filter(|s| shares_argument(ctx, r, s, c, b))
                         })
                         .collect();
                     // A table procedure run on a record: `V.Proc()`, or a bare `Proc()` on the caller's own `Rec`.

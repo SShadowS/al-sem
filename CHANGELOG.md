@@ -2501,6 +2501,15 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   The source-order rule and the per-run summary (`param_loads`) both read it, so a load two by-value hops deep
   counts too. ENG-499's `validate_writes` reads the same rule for its writes. No `Validate` finding can reach a
   RecordRef that way today, because d11 judges `Validate` on a `Record` only.
+- After sol r1, four narrow rules keep findings the first version silenced:
+  - an argument spelled `this.X` names the global `X`, so it credits no load to a local `X` that shadows it
+    (`binding_source`);
+  - a load or call that no path runs (`if false then R.FindFirst()`, after an `exit`) seeds nothing in the
+    per-run summary (`may_load::never_run_ids`, one walk per routine). This applies to `var` parameters too;
+  - a callee that hands its by-value RecordRef on to a `var` parameter may have it replaced there, so it shares
+    nothing (ENG-511's summaries will read what the receiver does);
+  - a caller that may rebind its own RecordRef anywhere (`Find(RR); RR.Close(); RR.Open(..)`) gets no credit
+    from a by-value call either.
 - `gap_eng187_pin_today`'s `ByValueRecordRef` row (design row ENG-243, step 4a's cell) loses its d11 marker:
   an intended removal of a false d11.
 - Tests: `tests/cli/cli_eng243_byvalue_recordref.rs` (d11 rows only: d21 judges `TestField` and `CalcFields`,
