@@ -911,7 +911,6 @@ def gate_release_toolchain(repo, current):
     compilers (once per compiler change, i.e. per image rebuild); ⟨TLS-302⟩ True then
     too, unless the folder could not be removed (False: nothing kept, and the caller
     leaves the folder unstamped, so the next run cleans it again; r1, sol and Fable).
-    A cargo still building there is waited for first (its `.cargo-lock`; r1, Fable).
     The caller then deletes the stamp before building (a failed or killed build leaves
     none; review r4, sol), and after the build reads the compilers again: unchanged, it
     writes the stamp (`stamp_gate_release`); changed, it leaves no stamp (the next run
@@ -932,23 +931,7 @@ def gate_release_toolchain(repo, current):
         f"now {current}: removing its release-fast folder (a full rebuild with these "
         "compilers, once per compiler change)")
     release_fast = os.path.join(gate_release_dir(repo), "release-fast")
-    # ⟨TLS-302 r1, Fable⟩ A cargo still building there (ci-steps' build, perf-bounds)
-    # holds `.cargo-lock`: wait for it, so the folder is not removed under that build.
-    try:
-        cargo_lock = open(os.path.join(release_fast, ".cargo-lock"), "rb")
-    except OSError:
-        cargo_lock = None
-    try:
-        if cargo_lock is not None:
-            try:
-                fcntl.flock(cargo_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                log(f"waiting for the cargo build in {release_fast} to end")
-                fcntl.flock(cargo_lock, fcntl.LOCK_EX)
-        shutil.rmtree(release_fast, ignore_errors=True)
-    finally:
-        if cargo_lock is not None:
-            cargo_lock.close()
+    shutil.rmtree(release_fast, ignore_errors=True)
     if os.path.lexists(release_fast):
         log(f"{release_fast} could not be removed: this run's binary is not kept for a "
             "later base, and the folder gets no compilers stamp (the next run cleans it)")

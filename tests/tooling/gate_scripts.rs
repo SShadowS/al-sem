@@ -2363,56 +2363,6 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
     }
     std::fs::remove_file(t.path("target/gate-release/release-fast")).unwrap();
     std::fs::remove_dir_all(&real).unwrap();
-    // ⟨TLS-302 r1, Fable⟩ A cargo still building in release-fast (it holds
-    // `.cargo-lock`, as ci-steps' build would) is waited for before the folder
-    // is removed.
-    std::fs::write(t.stamp_file(), "-rold\n").unwrap();
-    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
-    std::fs::write(&stale, "x").unwrap();
-    let cargo_lock = t.path("target/gate-release/release-fast/.cargo-lock");
-    std::fs::write(&cargo_lock, "").unwrap();
-    let ready = t.path("holder-ready");
-    let mut holder = std::process::Command::new("flock")
-        .arg("-x")
-        .arg(&cargo_lock)
-        .args(["sh", "-c", "touch \"$0\"; sleep 2"])
-        .arg(&ready)
-        .spawn()
-        .expect("spawn flock");
-    let t0 = std::time::Instant::now();
-    while !ready.exists() {
-        assert!(t0.elapsed().as_secs() < 30, "the lock holder never started");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let started = std::time::Instant::now();
-    let (code, text) = t.speed(
-        &[
-            ws.to_str().unwrap(),
-            "--build-only",
-            "--base-exe",
-            base.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-        ],
-        &cache("cargo-lock"),
-        true,
-        &[],
-    );
-    let waited = started.elapsed();
-    holder.wait().unwrap();
-    assert_eq!(code, Some(0), "{text}");
-    assert!(
-        text.contains("waiting for the cargo build in"),
-        "the cleanup did not wait for the cargo holding .cargo-lock: {text}"
-    );
-    assert!(
-        waited.as_millis() >= 1000,
-        "the run did not wait for the lock holder ({waited:?}): {text}"
-    );
-    assert!(
-        !stale.exists(),
-        "release-fast was not cleaned after the wait"
-    );
     // ⟨TLS-302⟩ Compilers that cannot be run (`toolchain_id` None): nothing is
     // removed and nothing is kept.
     std::fs::write(t.stamp_file(), "-rold\n").unwrap();

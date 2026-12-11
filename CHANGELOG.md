@@ -19,9 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is removed then either), or when `release-fast` could not be removed (new check: the
   removal ignored errors). Such a folder is also left without a compilers stamp, so the
   next run tries the cleanup again (before, it was stamped, and the next run kept its
-  binary; review r1, sol and Fable). The cleanup first waits for a cargo still building in
-  `release-fast` (it holds `release-fast/.cargo-lock`), so the folder is not removed under a
-  ci-steps build (review r1, Fable). Test: `speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar`
+  binary; review r1, sol and Fable). Test: `speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar`
   (its stamp rows asserted "not kept"; they now assert "kept", and a landing-shaped run on
   the same tree takes the head from the cache). Proofs:
   `/work/.al-sem/tools-notes/tls302/proofs.md`.
