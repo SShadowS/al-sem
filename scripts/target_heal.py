@@ -62,7 +62,8 @@ own that keeps the lock until the entry's shell ends or it is stopped. Its descr
 are close-on-exec, so no cargo, test binary or alsem the entry starts (or leaks)
 inherits them. The entry stops it before any wait for a timed slot.
 
-Under GITHUB_ACTIONS=true on Linux the boot rule is off (the other rules hold):
+On a GitHub-hosted Linux runner (GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted;
+GITHUB_ACTIONS alone is a local run, TLS-316) the boot rule is off (the other rules hold):
 ci.yml's rust-cache steps save only after a successful job (no `cache-on-failure`;
 the action's `post-if` is `success() || env.CACHE_ON_FAILURE == 'true'`), so a
 restored target never holds a crash-cut output. Windows and macOS, in CI too (the
@@ -196,11 +197,14 @@ def boot_id():
 
 
 def mode():
-    """full (Linux), ci (a Linux GitHub runner: no boot rule), off (TLS-315: Windows
+    """full (Linux), ci (a GitHub-hosted Linux runner: no boot rule; the same test as
+    build-entry's `cdo_slot_unavailable`, TLS-316), off (TLS-315: Windows
     and macOS, a macOS runner too, r2: the in-flight records need /proc)."""
     if fcntl is None or not sys.platform.startswith("linux"):
         return "off"
-    return "ci" if os.environ.get("GITHUB_ACTIONS") == "true" else "full"
+    hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
+              and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
+    return "ci" if hosted else "full"
 
 
 def config_files(cwd):

@@ -441,6 +441,8 @@ pass_phases=(program_resolve_harness lsp l4_summary_differential lib_cdo output_
 # engine's own switches and test seams, and the build overrides (land's list
 # joined with cdo-speed's BUILD_ENV_*). Harmless: CARGO_BUILD_JOBS, and
 # ALSEM_REMOTE_GATE (TLS-290: read only by ci-steps' test step, which no phase runs).
+# RUNNER_ENVIRONMENT is not listed: it decides something only with GITHUB_ACTIONS=true
+# (TLS-316), which is.
 pass_refused_re='^(ALSEM_|AL_SEM_|ALCH_|AL_CH_|REGEN_|REMINT_|L4_|R[0-9][A-Z]*_|PREPROC_|TRANSPILED_|TLS[0-9]+_|XDG_CACHE_HOME$|XDG_CONFIG_HOME$|CDO_APP$|DO_WS$|GITHUB_ACTIONS$)|^(CARGO_PROFILE_|CARGO_BUILD_|CARGO_TARGET_|CFLAGS_|CXXFLAGS_|CC_|CXX_|AR_|CARGO_ENCODED_RUSTFLAGS)|^(RUSTFLAGS|RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|AR|HOST_CC|HOST_CXX|HOST_CFLAGS|HOST_CXXFLAGS|HOST_AR|TARGET_CC|TARGET_CXX|TARGET_CFLAGS|TARGET_CXXFLAGS|TARGET_AR|CRATE_CC_NO_DEFAULTS|RUSTUP_TOOLCHAIN|CARGO_INCREMENTAL)$'
 pass_harmless_re='^(CARGO_BUILD_JOBS|ALSEM_REMOTE_GATE)$'
 # Keyed by value (unset is a value), with every LC_* and CLICOLOR* name. The
