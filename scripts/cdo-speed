@@ -1047,12 +1047,26 @@ def slot_enter(repo, name):
     return rc
 
 
+class SlotRefused(Exception):
+    """⟨TLS-307 r1⟩ A quiet state or a readmission the CDO slot refused. Stops the run
+    with a REFUSED verdict (`refuse`, at the entry point), except where the step is
+    optional (`record_tree_binary` only warns)."""
+
+
+def refuse(why):
+    """⟨TLS-307 r1⟩ Stop (exit 2) with a `REFUSED:` line, and speed.json `verdict:
+    REFUSED` in `--out` once there is one (`refuse_unlocked`'s shape)."""
+    if OUTDIR:
+        refuse_unlocked(OUTDIR, why)
+    log(f"REFUSED: {why}")
+    sys.exit(2)
+
+
 def quiet(repo, state, why):
-    """⟨TLS-307⟩ `cdo-slot quiet <state>` for an admitted run; a failure stops the run
-    (exit 2): it must never wait counted, nor work on uncounted."""
+    """⟨TLS-307⟩ `cdo-slot quiet <state>` for an admitted run; a failure raises
+    SlotRefused: it must never wait counted, nor work on uncounted."""
     if ADMITTED[0] and slot(repo, "quiet", state) != 0:
-        log(f"could not set the CDO slot's quiet state {state} {why}: stopping")
-        sys.exit(2)
+        raise SlotRefused(f"could not set the CDO slot's quiet state {state} {why}")
 
 
 def admitted_wait(repo, take, release):
@@ -1062,10 +1076,16 @@ def admitted_wait(repo, take, release):
     meanwhile gets the lock back first (`release()`), and the run waits for it in
     `enter --wait`, holding no lock, then takes the lock again. A run that is not
     admitted only takes it. Heal waits under a held lock stay counted (bounded; card
-    TLS-316)."""
+    TLS-316). A refusal raises SlotRefused."""
     while True:
         quiet(repo, "on", "before a lock wait")
-        take()
+        try:
+            take()
+        except BaseException:
+            # A lock error (or a refusal in `take`) never leaves the run quiet (r1, Fable M3).
+            if ADMITTED[0]:
+                slot(repo, "quiet", "off")
+            raise
         quiet(repo, "off", "after a lock wait")
         if not ADMITTED[0]:
             return
@@ -1076,9 +1096,8 @@ def admitted_wait(repo, take, release):
         if rc == 3:
             rc = slot(repo, "enter", "--wait", ADMITTED[0])
         if rc != 0:
-            log(f"not admitted again after a lock wait (scripts/cdo-slot enter, exit {rc}): "
-                "stopping")
-            sys.exit(2)
+            raise SlotRefused(f"not admitted again after a lock wait (scripts/cdo-slot "
+                              f"enter, exit {rc})")
 
 
 def take_cache_lock(repo, lock):
@@ -1336,9 +1355,10 @@ TOOLCHAIN_STAMP = ".cdo-speed-toolchain"
 
 def gate_release_toolchain(repo, current):
     """⟨TLS-198⟩ Whether the build that follows in ci-steps' build folder is made only
-    with `current` compilers (`toolchain_id(repo)`, read once by the caller before the
-    working tree's build and also given to `working_tree_key`, so the stamp and the key
-    name one identity; review r3, sol), so its binary may be kept in `trees/`; and the
+    with `current` compilers (`toolchain_id(repo)`, read once by the caller under the
+    build lock, after its wait and readmission (TLS-307 r1), before the working tree's
+    build, and also given to `working_tree_key`, so the stamp and the key name one
+    identity; review r3, sol), so its binary may be kept in `trees/`; and the
     folder's heal lock, held shared (TLS-308). Cargo and cc-rs do not rebuild C code when
     `cc` changes (review r2, sol), so the folder may hold a grammar library of older
     compilers. When the stamp (`TOOLCHAIN_STAMP`) is missing or differs, `release-fast`
@@ -1652,9 +1672,9 @@ def record_tree_binary(repo, built, key_before, digest):
     changed during the build change the key after it (above), so that binary is kept
     out here; the caller's own check of them only leaves the folder unstamped.
 
-    Keeping is an optimization: with no key it does nothing, and a file error only
-    logs. It never fails the speed check, whose exit 1 means "slower" (review r1,
-    Opus)."""
+    Keeping is an optimization: with no key it does nothing, and a file error, or a
+    cache-lock wait the CDO slot refused (SlotRefused, TLS-307 r1), only logs. It never
+    fails the speed check, whose exit 1 means "slower" (review r1, Opus)."""
     if key_before is None:
         log("the work tree has changes, a modified grammar, an assume-unchanged or "
             "skip-worktree entry (here or in the grammar clone), build overrides, compilers "
@@ -1663,7 +1683,7 @@ def record_tree_binary(repo, built, key_before, digest):
         return
     try:
         _keep_tree_binary(repo, built, key_before, digest)
-    except (OSError, subprocess.CalledProcessError) as e:
+    except (OSError, subprocess.CalledProcessError, SlotRefused) as e:
         log(f"the working tree's binary was not kept (it only saves a later build): {e}")
 
 
@@ -3307,9 +3327,8 @@ def main():
     # ⟨TLS-307⟩ A build entry before any lock (slot_enter's doc).
     rc = slot_enter(repo, "cdo-speed")
     if rc != 0:
-        log(f"not admitted: the CDO timing check refused this run (scripts/cdo-slot enter, "
-            f"exit {rc}): built and timed nothing")
-        return 2
+        refuse(f"not admitted: the CDO timing check refused this run (scripts/cdo-slot "
+               f"enter, exit {rc}): built and timed nothing")
 
     t_start = time.monotonic()
     with open(os.path.join(outdir, "build.log"), "a") as logf:
@@ -3382,14 +3401,11 @@ def main():
                     f"its checked copy {private}")
             else:
                 head_exe = os.path.join(tempfile.mkdtemp(dir=outdir, prefix=".head-"), "alsem")
-                # ⟨TLS-198⟩ A folder built with other compilers is reset first;
-                # ⟨TLS-302⟩ the clean rebuild's binary is kept. One compilers read
-                # names the stamp and the key (review r3, sol).
-                toolchain = toolchain_id(repo)
                 # ⟨TLS-293⟩ A binary kept for this exact key: no build. ⟨TLS-307⟩ Looked
                 # up (and, after a build, kept) outside the build lock: a wait for the
-                # cache lock never happens under it.
-                cached = cached_tree_binary(repo, toolchain, head_exe)
+                # cache lock never happens under it. This compilers read serves the
+                # lookup only (cached_tree_binary reads them again after its copy).
+                cached = cached_tree_binary(repo, toolchain_id(repo), head_exe)
                 if cached:
                     key, _, digest = cached
                     head_binary = dict(source="cache", path=cached[1], key=key,
@@ -3404,6 +3420,12 @@ def main():
                     with build_lock:
                         admitted_wait(repo, lambda: take_build_lock(build_lock, lock_path, outdir),
                                       lambda: fcntl.flock(build_lock, fcntl.LOCK_UN))
+                        # ⟨TLS-198⟩ A folder built with other compilers is reset first;
+                        # ⟨TLS-302⟩ the clean rebuild's binary is kept. One compilers
+                        # read names the stamp and the key (review r3, sol), taken under
+                        # the build lock after the wait (TLS-307 r1, sol, Fable: a read
+                        # from before a long lock wait could skip a needed reset).
+                        toolchain = toolchain_id(repo)
                         fresh, heal_fds = gate_release_toolchain(repo, toolchain)
                         try:
                             key_before = working_tree_key(repo, toolchain) if fresh else None
@@ -3846,7 +3868,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        try:
+            sys.exit(main())
+        except SlotRefused as e:
+            refuse(str(e))
     except (SystemExit, BrokenPipeError, json.JSONDecodeError) as e:
         # ⟨TLS-311 r2, sol⟩ A dead MCP pipe or a malformed reply is a "cannot run"
         # stop too (it was a traceback), so it keeps its heat record.

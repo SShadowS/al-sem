@@ -268,22 +268,33 @@ def profile_set(td, profiles, triple=None):
     ⟨TLS-307⟩ A symlink below the target root is refused (HealError 5): the build
     lock (`.cdo-speed-build.lock`) sits at the target root, so a profile aliased
     into another root (or onto another profile) would be built under two locks.
-    A symlink at the root itself is fine: every path goes through it."""
+    A symlink at the root itself is fine: every path goes through it. Checked before
+    any folder is made (a live link would make folders in the other root; a dangling
+    one would fail `makedirs`; r1, Fable M4), and again after."""
     rels = []
     for p in profiles:
         name = PROFILE_DIRS.get(p, p)
         if triple:
             rels.append(os.path.join(triple, name))
         rels.append(name)
+
+    def refuse(d, r):
+        raise HealError(5, f"{d} is a link to {r}: a profile folder must not be "
+                           "aliased below the target dir (one build lock per folder)")
+
     root = os.path.realpath(td)
     real = []
     for rel in rels:
+        parts = rel.split(os.sep)
+        for i in range(1, len(parts) + 1):
+            p = os.path.join(td, *parts[:i])
+            if os.path.islink(p):
+                refuse(p, os.path.realpath(p))
         d = os.path.join(td, rel)
         os.makedirs(d, exist_ok=True)
         r = os.path.realpath(d)
         if r != os.path.join(root, rel):
-            raise HealError(5, f"{d} is a link to {r}: a profile folder must not be "
-                               "aliased below the target dir (one build lock per folder)")
+            refuse(d, r)
         real.append(r)
     return sorted(dict.fromkeys(real))
 

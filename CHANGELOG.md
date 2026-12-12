@@ -20,21 +20,35 @@ Its reviews left these gaps:
   on`: a drain does not count it). After it gets the lock it checks in again; if a
   timing started meanwhile, it lets the lock go and waits for the timing. It goes quiet
   for good before its timed hold, so a holder's drain never refuses (exit 6) because
-  cdo-speed waits in the slot queue. A quiet or check-in call that fails stops the run
-  (exit 2). The head's cache lookup now runs before the build lock and the publish of a
-  built head after it, so no cache-lock wait happens under the build lock. A cache hit
-  therefore takes no build lock at all.
+  cdo-speed waits in the slot queue. Runs that build nothing (`--no-build`, or both
+  `--head-exe` and `--base-exe`) check in too, so they also wait in `enter --wait`
+  while another owner's timing runs. A refused check-in, quiet call or check-in after a
+  lock wait stops the run (exit 2) with a `REFUSED:` line, and speed.json `verdict:
+  REFUSED` when the run has an output folder. For `--warm` the first refusal skips the
+  warm build (exit 1). One exception: keeping a built binary in the cache is optional,
+  so a refusal there only warns. The head's cache lookup now runs before the build lock
+  and the publish of a built head after it, so no cache-lock wait happens under the
+  build lock. A cache hit therefore takes no build lock at all.
+- **The compilers that decide gate-release's reset are read under the build lock**,
+  after the wait (review r1, sol and Fable). A read from before a long lock wait could
+  miss a compiler change made meanwhile and skip a needed reset. The early read now
+  serves only the cache lookup.
 - Checking in AFTER taking the build lock was rejected: it deadlocks with a waiting
   ci-steps build and a draining timing.
 - **`--warm` lost its skips** for a missing `flock` program or slot folder: cdo-slot
-  alone decides, and refuses there. The GitHub runner skip stays (card TLS-316).
+  alone decides, and refuses there. The GitHub runner skip stays: on a GitHub runner
+  cdo-speed does not check in at all (card TLS-316).
 - **A relative `CARGO_TARGET_DIR`** named one folder for cdo-speed's lock and snapshot
   (the caller's cwd) and another for cargo (the repo). It is now the repo's.
 - **A profile folder aliased below its target root** (a symlink such as
   `A/gate-release/release-fast` -> `B/gate-release/release-fast`, or `target/cdo` ->
   `target/gate-release/release-fast`) was built under two build locks. target_heal
-  now refuses it (exit 5) for every caller: ci-steps' steps, cdo-speed, cdo-gate and
-  cdo-before-after. A symlink at the target root itself is still fine.
+  now refuses it (its own exit 5; ci-steps then exits 1, cdo-speed 2) for every
+  caller: ci-steps' steps, cdo-speed, cdo-gate and cdo-before-after. It checks every
+  profile, so a dev profile on a linked folder is refused too. A dangling link is
+  refused the same way, and the check runs before any folder is made. A symlink at the
+  target root itself is still fine. On a host where target_heal checks nothing (not
+  Linux: `unchecked`), aliases are not checked either.
 - ci-steps' comment and the remote-gate tests no longer mention cdo-speed's
   `.cdo-speed-head-cached` mark (ci-steps never touches it).
 

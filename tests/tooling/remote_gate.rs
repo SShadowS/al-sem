@@ -2129,7 +2129,10 @@ fn gate_build_locks_the_resolved_target() {
 /// `gate-release/release-fast` -> B's) would be built under A's lock while B's
 /// builds take B's: `ci-steps build` refuses it and runs no cargo build.
 ///
+/// Linux only: elsewhere target_heal checks nothing (`unchecked`, TLS-315).
+///
 /// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls307/proofs.md.
+#[cfg(target_os = "linux")]
 #[test]
 fn aliased_profile_is_refused() {
     let f = Fixture::new();

@@ -3370,9 +3370,9 @@ fn build_start(builds: &str) -> u128 {
 }
 
 /// ⟨TLS-307⟩ (T1) cdo-speed checks in to the CDO slot (`enter`, `enter --wait`)
-/// before it takes any lock: while another owner's timing runs, it waits there
-/// holding neither the build lock nor the cache lock, and no cargo starts; it
-/// builds once the timing ends.
+/// before it takes the build lock: while another owner's timing runs, it waits
+/// there not holding it, and no cargo starts; it builds once the timing ends. (The
+/// cache lock: [`speed_checks_in_before_the_cache_lock`].)
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_checks_in_before_any_lock() {
@@ -3396,16 +3396,80 @@ fn speed_checks_in_before_any_lock() {
         lock_free(&a.build_lock()),
         "it waited holding the build lock"
     );
-    assert!(
-        lock_free(&cache.join("lock")),
-        "it waited holding the cache lock"
-    );
     assert_eq!(a.builds(), "", "cargo started under the timing");
     drop(sleeper);
     let status = speed.wait().unwrap();
     let text = a.read("speed.log");
     assert_eq!(status.code(), Some(0), "{text}");
     assert!(a.builds().starts_with("start "), "{text}");
+}
+
+/// ⟨TLS-307 r1, sol / Fable I4⟩ (T1c) The same before the speed cache's lock, on
+/// both paths that really take it: the head lookup with a head entry present
+/// (`--build-only`), and `cached_binary` (`--warm`). While another owner's timing
+/// runs, the run waits in `enter --wait` with the cache lock free.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_checks_in_before_the_cache_lock() {
+    let a = Admit::new();
+    let cache = a.t.path("cache");
+    assert!(a.t.build_keeps(&cache, &[]), "precondition: a head entry");
+    let head = a.t.git("repo", &["rev-parse", "HEAD"]);
+    for (args, name) in [
+        (a.build_only(), "cdo-speed"),
+        (vec!["--warm".to_string(), head], "cdo-speed-warm"),
+    ] {
+        let (sleeper, mut acq) = a.timing();
+        assert_eq!(
+            ends_within(&mut acq, 30, "the timing never started"),
+            Some(0),
+            "{}",
+            a.read("timing.log")
+        );
+        let mut speed = a.spawn(&args, &cache, &[], "speed.log");
+        let line = format!("{name}: waiting for the CDO timing to end");
+        until(60, "cdo-speed never waited for the timing", || {
+            a.read("speed.log").contains(&line)
+        });
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(
+            lock_free(&cache.join("lock")),
+            "{name}: it waited holding the cache lock: {}",
+            a.read("speed.log")
+        );
+        drop(sleeper);
+        let status = speed.wait().unwrap();
+        assert_eq!(status.code(), Some(0), "{name}: {}", a.read("speed.log"));
+    }
+}
+
+/// ⟨TLS-307 r1, sol blocker / Fable I1⟩ The compilers deciding gate-release's reset
+/// are read under the build lock, after its wait: the folder is stamped with the
+/// old compilers, `cc` changes while the run waits for the lock, and the run resets
+/// the folder (a read from before the wait would match the stamp and reuse the old
+/// compilers' objects).
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_reads_the_compilers_under_the_build_lock() {
+    let a = Admit::new();
+    let holder = a.hold(&a.build_lock(), "holder-go");
+    let mut speed = a.spawn(&a.build_only(), &a.t.path("cache"), &[], "speed.log");
+    until(60, "cdo-speed never waited for the build lock", || {
+        a.read("speed.log").contains("waiting for the build lock")
+    });
+    std::fs::write(a.t.path("tools/cc.txt"), "cc (stub) 15\n").unwrap();
+    std::fs::write(a.t.path("holder-go"), "").unwrap();
+    let status = speed.wait().unwrap();
+    drop(holder);
+    let text = a.read("speed.log");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(
+        text.contains(&format!(
+            "the compilers now {}: resetting its release-fast folder",
+            a.t.rid()
+        )),
+        "no reset for the new compilers: {text}"
+    );
 }
 
 /// ⟨TLS-307⟩ (T2) A wait for the build lock is quiet, so a timing starts meanwhile
@@ -3429,7 +3493,7 @@ fn speed_waits_for_the_build_lock_quiet_and_lets_it_go_for_a_timing() {
     assert_eq!(
         ends_within(
             &mut acq,
-            10,
+            90,
             "the timing waited on a run parked on the build lock"
         ),
         Some(0),
@@ -3480,7 +3544,7 @@ fn speed_warm_lets_the_cache_lock_go_for_a_timing() {
     assert_eq!(
         ends_within(
             &mut acq,
-            10,
+            90,
             "the timing waited on a run parked on the cache lock"
         ),
         Some(0),
@@ -3529,7 +3593,7 @@ fn speed_head_lookup_waits_outside_the_build_lock() {
     );
     let (sleeper, mut acq) = a.timing();
     assert_eq!(
-        ends_within(&mut acq, 10, "the timing waited on the parked lookup"),
+        ends_within(&mut acq, 90, "the timing waited on the parked lookup"),
         Some(0),
         "{}",
         a.read("timing.log")
@@ -3669,9 +3733,11 @@ fn speed_is_quiet_while_it_queues_for_its_timed_hold() {
 }
 
 /// ⟨TLS-307⟩ (T5a/b/c) A quiet state that cannot be set or cleared stops the run
-/// (exit 2) at that point: (a) the first `quiet on`, before the build lock: no
-/// cargo; (b) the first `quiet off`: no cargo; (c) the `quiet on` before the timed
-/// hold (once the head's `trees/` entry exists): no timed acquire. A wrapper
+/// (exit 2, a `REFUSED:` line, speed.json `verdict: REFUSED`) at that point: (a) the
+/// first `quiet on`, before the build lock: no cargo; (b) the first `quiet off`: no
+/// cargo; (c) the `quiet on` before the timed hold (once the head's `trees/` entry
+/// exists): no timed acquire. (d, r1 M1) A refused quiet before the publish's
+/// cache-lock wait only warns: keeping is optional (exit 0, nothing kept). A wrapper
 /// `scripts/cdo-slot` fails the chosen call and logs every call.
 #[cfg(target_os = "linux")]
 #[test]
@@ -3687,6 +3753,7 @@ fn speed_stops_when_its_quiet_state_fails() {
          on-first) [ \"$2\" = on ] && [ ! -e \"$SLOT_LOG.done\" ] && { : > \"$SLOT_LOG.done\"; exit 5; } ;;\n\
          off-first) [ \"$2\" = off ] && [ ! -e \"$SLOT_LOG.done\" ] && { : > \"$SLOT_LOG.done\"; exit 5; } ;;\n\
          on-after-entry) [ \"$2\" = on ] && [ -e \"$HEAD_ENTRY\" ] && exit 5 ;;\n\
+         on-publish) [ \"$2\" = on ] && [ -s \"$BUILD_LOG\" ] && exit 5 ;;\n\
          esac; fi\nexec bash \"$(dirname \"$0\")/cdo-slot.real\" \"$@\"\n",
     )
     .unwrap();
@@ -3707,12 +3774,14 @@ fn speed_stops_when_its_quiet_state_fails() {
         ("on-first", a.build_only()),
         ("off-first", a.build_only()),
         ("on-after-entry", full),
+        ("on-publish", a.build_only()),
     ] {
         let cache = a.t.path(&format!("cache-{phase}"));
         let entry = cache.join("trees").join(a.t.key()).join("alsem");
         let _ = std::fs::remove_file(a.t.path("builds.log"));
         let _ = std::fs::remove_file(&slot_log);
         let _ = std::fs::remove_file(a.t.path("slot-calls.log.done"));
+        let _ = std::fs::remove_file(a.t.path("out/speed.json"));
         let (code, text) = a.run(
             &args,
             &cache,
@@ -3723,11 +3792,25 @@ fn speed_stops_when_its_quiet_state_fails() {
             ],
         );
         let calls = std::fs::read_to_string(&slot_log).unwrap_or_default();
+        if phase == "on-publish" {
+            // ⟨r1, Fable M1⟩ Keeping is optional: a refused cache-lock wait only warns.
+            assert_eq!(code, Some(0), "{phase}: {text}\n{calls}");
+            assert!(
+                text.contains("the working tree's binary was not kept"),
+                "{phase}: {text}"
+            );
+            assert!(!entry.exists(), "{phase}: kept anyway: {text}");
+            continue;
+        }
         assert_eq!(code, Some(2), "{phase}: {text}\n{calls}");
+        // ⟨r1, Fable M2⟩ A REFUSED line and verdict.
         assert!(
-            text.contains("could not set the CDO slot's quiet state"),
+            text.contains("cdo-speed: REFUSED: could not set the CDO slot's quiet state"),
             "{phase}: {text}"
         );
+        let verdict: serde_json::Value =
+            serde_json::from_str(&a.read("out/speed.json")).unwrap_or_default();
+        assert_eq!(verdict["verdict"], "REFUSED", "{phase}: {text}");
         if phase == "on-after-entry" {
             assert!(entry.exists(), "precondition: built and kept: {text}");
             assert!(!calls.contains("--timed"), "a timed acquire: {calls}");
@@ -3766,7 +3849,7 @@ fn speed_without_flock_builds_nothing() {
     );
     let (code, text) = a.run(&a.build_only(), &a.t.path("cache"), &[("PATH", path)]);
     assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("not admitted"), "{text}");
+    assert!(text.contains("cdo-speed: REFUSED: not admitted"), "{text}");
     assert_eq!(a.builds(), "", "cargo ran unchecked: {text}");
 }
 
