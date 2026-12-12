@@ -2594,6 +2594,114 @@ fn perf_bounds_releases_the_build_lock_before_its_timing() {
     );
 }
 
+/// ⟨TLS-316⟩ perf-bounds refuses when it cannot read the built test binary's key
+/// (`target_heal.py stat` fails): exit 1 there, and the live binary is never timed.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn perf_bounds_refuses_when_its_stat_fails() {
+    let f = Fixture::new();
+    exe(
+        &f.root.join("bin/python3"),
+        &format!(
+            r#"[ "$2" = stat ] && exit 4; exec {:?} "$@""#,
+            real("python3")
+        ),
+    );
+    let out = f
+        .command(
+            &["ci-steps", "perf-bounds"],
+            &[(
+                "NO_RUN_EXE",
+                f.root.join("perf-bounds-bin").to_str().unwrap(),
+            )],
+        )
+        .env_remove("CI_STEPS_PERF_BOUNDS_BIN")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("no private copy of the test binary: timed nothing"),
+        "{text}"
+    );
+    assert!(!text.contains("PERF ran"), "{text}");
+    // It stops there, not at a later check that happens to fail too.
+    assert!(!text.contains("the test binary was not built"), "{text}");
+}
+
+/// ⟨TLS-316⟩ A perf-bounds step killed during its timing (SIGKILL: no cleanup runs)
+/// leaves its private snapshot folder, named by its PID and start time; the next step
+/// removes it. A folder naming a live process (this test) and a name of another shape
+/// stay.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn perf_bounds_collects_a_killed_runs_snapshot() {
+    let f = Fixture::new();
+    let (tmp, bin, started) = (
+        f.root.join("tmp"),
+        f.root.join("blocking-bin"),
+        f.root.join("started"),
+    );
+    std::fs::create_dir_all(&tmp).unwrap();
+    exe(
+        &bin,
+        r#"if [ "$1" = --list ]; then case " $* " in *" --ignored "*) ;; *) echo "release_checks::t0: test" ;; esac; exit 0; fi
+[ -z "${BLOCK:-}" ] || { : > "$BLOCK"; exec sleep 300; }"#,
+    );
+    let folders = || -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&tmp)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("alsem-perf-bounds."))
+            .collect();
+        v.sort();
+        v
+    };
+    let step = |env: &[(&str, &str)]| {
+        let mut all = vec![
+            ("NO_RUN_EXE", bin.to_str().unwrap()),
+            ("TMPDIR", tmp.to_str().unwrap()),
+        ];
+        all.extend_from_slice(env);
+        let mut cmd = f.command(&["ci-steps", "perf-bounds"], &all);
+        cmd.env_remove("CI_STEPS_PERF_BOUNDS_BIN");
+        cmd
+    };
+
+    let mut cmd = step(&[("BLOCK", started.to_str().unwrap())]);
+    cmd.stdout(std::process::Stdio::null());
+    let mut killed = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    let t0 = std::time::Instant::now();
+    while !started.exists() {
+        assert!(t0.elapsed().as_secs() < 60, "the timing never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Not waited for: the `Reap` kills the blocked test binary (its group) at the end.
+    killed.kill().unwrap();
+    let left = folders();
+    assert!(
+        left.len() == 1 && left[0].starts_with(&format!("alsem-perf-bounds.{}.", killed.id())),
+        "precondition: the killed step's folder is left: {left:?}"
+    );
+
+    let live = format!(
+        "alsem-perf-bounds.{}.abcDEF",
+        crate::clean_env::test_process_mark()
+    );
+    let other = "alsem-perf-bounds.notes".to_string();
+    for d in [&live, &other] {
+        std::fs::create_dir(tmp.join(d)).unwrap();
+    }
+    let out = step(&[]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert_eq!(folders(), [live, other], "{text}");
+}
+
 /// ⟨TLS-298⟩ `all` under ALSEM_REMOTE_GATE=1: its x86 `build` here takes the lock in
 /// `<target>/gate-release` too; held past the bound, the step fails and builds nothing.
 ///

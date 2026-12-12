@@ -167,14 +167,17 @@ GATE_ENV_PREFIXES = ("ALSEM_IR_CACHE", "ALSEM_REMOTE_GATE", "ALSEM_SPEED_", "ALS
 # what counts as HOT, never the limits; cdo-speed refuses values outside 40-100 C and 0-3600 s and logs the
 # ones it uses. Its stand-in zone folder, CDO_SPEED_THERMAL_DIR, is a test hook (cdo-speed's TEST_HOOKS), which
 # cdo-speed itself also refuses outside a test.
+# RUNNER_ENVIRONMENT (TLS-316): `github-hosted` with GITHUB_ACTIONS=true selects the hosted-runner mode
+# (build-entry: no slot checks; target_heal.py: no boot rule); neither does alone.
 GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR", "CDO_SPEED_BUILD_LOCK_WAIT_S",
                   "CDO_SPEED_COOL_C", "CDO_SPEED_COOL_WAIT_S", "CI_STEPS_BUILD_LOCK_WAIT_S",
-                  "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR", "RUSTDOCFLAGS",
-                  "SWITCH_BASELINES", "TREE_SITTER_AL_PATH") + script_tuple("cdo-speed", "BUILD_ENV_EXACT")
+                  "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR",
+                  "RUNNER_ENVIRONMENT", "RUSTDOCFLAGS", "SWITCH_BASELINES", "TREE_SITTER_AL_PATH") + script_tuple("cdo-speed", "BUILD_ENV_EXACT")
 # Read by the scripts, but they say who runs them, not how a gate decides: kept.
 # CDPATH and PATH (TLS-256): the guard reads them to follow a `cd` and find a script by name.
+# TMPDIR (TLS-316): where ci-steps makes and collects perf-bounds' private snapshot folders.
 GATE_ENV_KEPT = ("CARGO_HOME", "CDPATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CLAUDE_PID",
-                 "CLAUDE_PROJECT_DIR", "HOME", "PATH", "USERPROFILE")
+                 "CLAUDE_PROJECT_DIR", "HOME", "PATH", "TMPDIR", "USERPROFILE")
 
 # Every file that reads the environment by computed key, and what it reads.
 COMPUTED_READS = {

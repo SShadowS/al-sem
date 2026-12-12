@@ -792,7 +792,7 @@ run_build() {
 # the slot itself, waiting its turn. Bound to this process: the mark ends with it.
 # The verdict is the test's; a suspend or CPU stall during the run is labelled
 # (SUSPENDED, UNDER LOAD), never hidden and never excused (the same bounds judge).
-# Where no slot can be held (GitHub CI runs this step on a hosted runner, which has
+# Where no slot can be held (GitHub CI runs this step on a GitHub-hosted runner, which has
 # no `/work`; the Windows machine has no `flock`), it runs with no hold and says
 # so: the slot exists to keep a shared host's other lanes away, and those hosts
 # have none (review r1, Fable and sol: holding it there failed or hung CI).
@@ -996,6 +996,18 @@ perf_bounds_stale() { # <variable>...
     echo "${out% }"
 }
 
+# ⟨TLS-316⟩ Remove the private snapshot folders (run_perf_bounds) a killed step left:
+# only this user's real folders of exactly that name, and only when the process the
+# name gives (PID and start time) is gone: a live one's binary may be in use.
+perf_bounds_collect() {
+    local d
+    for d in "${TMPDIR:-/tmp}"/alsem-perf-bounds.*; do
+        [[ "${d##*/}" =~ ^alsem-perf-bounds\.([0-9]+)\.([0-9]+)\.[A-Za-z0-9]{6}$ ]] || continue
+        [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue
+        heal_alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || rm -rf -- "$d"
+    done
+}
+
 run_perf_bounds() {
     local bin="${CI_STEPS_PERF_BOUNDS_BIN:-}"
     pb_private=""
@@ -1021,7 +1033,11 @@ run_perf_bounds() {
         # host whose folders are checked (a holder runs) a stat or copy that fails
         # refuses the step: the live binary is never timed.
         if ((brc == 0)) && [ -n "$heal_holder" ]; then
-            if ! at_exit="$(python3 "$heal_py" stat "$bin")" || ! pb_private="$(mktemp -d)" \
+            perf_bounds_collect
+            # $BASHPID read here: inside $(...) it would name the subshell.
+            local me=$BASHPID started
+            if ! at_exit="$(python3 "$heal_py" stat "$bin")" || ! started="$(heal_pstart "$me")" \
+                || ! pb_private="$(mktemp -d "${TMPDIR:-/tmp}/alsem-perf-bounds.$me.$started.XXXXXX")" \
                 || ! python3 "$heal_py" snapshot --stat "$at_exit" "$bin" "$pb_private/perf_bounds" >/dev/null; then
                 echo "ci-steps: perf-bounds: no private copy of the test binary: timed nothing" >&2
                 [ -z "$pb_private" ] || rm -rf "$pb_private"
