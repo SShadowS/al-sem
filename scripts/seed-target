@@ -17,7 +17,11 @@
 # files, markers, incremental/ or in-flight records, into a staging folder beside
 # the worktree, scanned again, given fresh markers, then published as target/
 # in one rename that never replaces a folder (renameat2 RENAME_NOREPLACE). A
-# crash leaves at most the staging folder, never a half-copied target/. A layout
+# crash leaves at most the staging folder (a later seed removes a dead run's
+# stage), never a half-copied target/. When no profile of the source qualifies
+# (none checked since this boot, say right after a reboot) nothing is seeded, it
+# says so, and it exits 0: the first build is simply cold. Cost: a 30 s wait at
+# most per busy source profile, then about 1 s for the copy. A layout
 # target_heal cannot lock as cargo does (a split build dir, an implicit
 # build.target) is refused. rust-analyzer's builds (flycheck0) and tmp/ are not
 # profiles and are left out. A filesystem without reflinks fails rather than copy
@@ -25,7 +29,8 @@
 #
 # Usage: scripts/seed-target <new-worktree> [--from <warm target folder>]
 #        (default source: the main checkout's target/)
-# Exit: 0 seeded; 1 refused or failed (cold build, nothing changed).
+# Exit: 0 seeded, or nothing to seed (cold build); 1 refused or failed (cold build,
+# nothing changed).
 set -uo pipefail
 
 die() {
@@ -51,4 +56,6 @@ dst="$wt/target"
 
 python3 "$(dirname "${BASH_SOURCE[0]}")/target_heal.py" seed "$src" "$dst" \
     || die "nothing seeded (above); the first build is cold"
+# No qualifying profile: target_heal said "nothing seeded"; nothing was published.
+[[ -e "$dst" ]] || exit 0
 echo "seed-target: $dst seeded from $src (copy-on-write)"

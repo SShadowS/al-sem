@@ -58,6 +58,8 @@ pub fn clean_env(cmd: &mut Command) -> &mut Command {
     // CI runner has ~7 GB; on CI such a test once found no slot at all). A
     // test's own CDO_SLOT_DIR or CDO_SLOT_MEM_MIN_GB, set after this, wins.
     cmd.env("CDO_SLOT_DIR", throwaway_slot())
+        // ⟨TLS-308⟩ Never a real target folder (throwaway_target).
+        .env("CARGO_TARGET_DIR", throwaway_target())
         .env("CDO_SLOT_MEM_MIN_GB", "0")
         // ⟨TLS-289⟩ Nor the host's builds: a timed drain of a test counts only
         // the build names or scripts the test gives (none of the host's cargo,
@@ -143,6 +145,39 @@ pub fn throwaway_slot() -> std::path::PathBuf {
         dir
     })
     .clone()
+}
+
+/// ⟨TLS-308⟩ This test process's throwaway cargo target folder, made like
+/// [`throwaway_slot`] (fresh, private, absolute, removed at exit): every script a
+/// test starts gets it as CARGO_TARGET_DIR, so a gate entry's build-folder check
+/// (scripts/target_heal.py) never resolves, checks or resets a real target (a
+/// helper run by hand reset a lane's `target/debug` 15 times, 2026-12-12). A test
+/// whose fixture needs its own target sets CARGO_TARGET_DIR after [`clean_env`].
+pub fn throwaway_target() -> std::path::PathBuf {
+    static TARGET: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    TARGET
+        .get_or_init(|| {
+            let mut b = tempfile::Builder::new();
+            b.prefix("alsem-test-target.");
+            #[cfg(unix)]
+            b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+            let tmp = b.tempdir().expect("make the throwaway target folder");
+            let dir =
+                std::fs::canonicalize(tmp.path()).expect("an absolute throwaway target folder");
+            let _ = tmp.keep();
+            #[cfg(unix)]
+            {
+                extern "C" fn remove() {
+                    if let Some(d) = TARGET.get() {
+                        let _ = std::fs::remove_dir_all(d);
+                    }
+                }
+                // SAFETY: registers a plain `extern "C"` function with no state.
+                unsafe { libc::atexit(remove) };
+            }
+            dir
+        })
+        .clone()
 }
 
 /// `Command::new(program)` with [`clean_env`] applied.

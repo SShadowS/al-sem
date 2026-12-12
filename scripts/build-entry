@@ -130,59 +130,80 @@ build_quiet_stop() {
     exit 1
 }
 
-# ⟨TLS-308⟩ heal_target <who> [--target T] <profile>...: before this entry builds,
-# check the profile folders it builds in (cargo's target dir, `--target`'s triple
-# profile and the host profile as one set) and reset any a crash may have damaged
-# (scripts/target_heal.py, read its doc): after a new boot, or when an output that
-# is never empty is. The heal locks stay held SHARED in this shell (heal_fds) for
-# the rest of the run, so no peer's heal resets the folder under it; heal_release
-# lets them go (before any wait for a timed slot). The wait for the locks runs
-# quiet (build_quiet_begin), so a timing never waits on an entry parked there.
-# A check that fails or times out stops the entry: never a build on suspect bytes.
-# heal_done after a successful run removes this entry's in-flight record.
-heal_fds=()
+# ⟨TLS-308⟩ heal_target [--build-lock] <who> [--target T] <profile>...: before this
+# entry builds, check the profile folders it builds in (cargo's target dir,
+# `--target`'s triple profile and the host profile as one set) and reset any a crash
+# may have damaged (scripts/target_heal.py, read its doc). Cargo's target dir is
+# resolved once per entry (`target_heal.py resolve`) and exported as
+# CARGO_TARGET_DIR, so the folder checked is the folder every later cargo of this
+# entry builds in. The check runs in `target_heal.py hold`, a process of its own
+# (heal_holder) that keeps the heal locks SHARED until this shell ends or
+# heal_release stops it: so no peer resets the folder under this run, and no cargo,
+# test binary or alsem this run starts inherits a lock (its descriptors are
+# close-on-exec). The wait for the locks runs quiet (build_quiet_begin), so a
+# timing never waits on an entry parked there. Before ANY wait for a timed slot
+# every target lock goes: the holder, and with `--build-lock` ci-steps' build lock
+# (gate_build_lock, taken here first: one order everywhere); after the admission all
+# are taken and checked again. A check that fails or times out stops the entry:
+# never a build on suspect bytes; no python3 refuses too. heal_done when the run
+# ends normally (any exit code) removes this entry's in-flight record; a killed
+# entry leaves it, and the next check resets the folders.
+heal_holder=""
+heal_td=""
 heal_args=()
 heal_py="$(dirname "${BASH_SOURCE[0]}")/target_heal.py"
 heal_target() {
-    local who=$1 paths p fd rc=0 list
+    # The owner is this shell: $BASHPID inside the process substitution below would
+    # name the holder itself.
+    local with_lock="" who line rfd owner=$BASHPID
+    if [ "${1:-}" = --build-lock ]; then
+        with_lock=1
+        shift
+    fi
+    who=$1
     shift
     heal_release
     heal_args=("$@")
     if ! command -v python3 >/dev/null 2>&1; then
-        echo "$who: no python3: build outputs not checked (TLS-308)"
-        return 0
-    fi
-    paths=$(python3 "$heal_py" lock-paths "$@") || {
-        echo "$who: the build folders cannot be resolved (target_heal.py lock-paths): not building" >&2
+        echo "$who: no python3, so the build folders cannot be checked (TLS-308): not building" >&2
         return 1
-    }
-    while :; do
-        while IFS= read -r p; do
-            [ -n "$p" ] || continue
-            if ! exec {fd}>>"$p"; then
-                echo "$who: cannot open the heal lock $p: not building" >&2
-                heal_release
-                return 1
-            fi
-            heal_fds+=("$fd")
-        done <<<"$paths"
-        # No lock: a host whose outputs are not checked; heal says so (TLS-315).
-        ((${#heal_fds[@]} > 0)) || { python3 "$heal_py" heal "$@"; return 0; }
-        list=$(IFS=,; echo "${heal_fds[*]}")
-        # Quiet while it may wait for a peer's check: a timing never waits on it.
-        build_quiet_begin "$who: build folder check"
-        rc=0
-        python3 "$heal_py" heal --fds "$list" --owner "$BASHPID" "$@" || rc=$?
-        if ((rc != 0)); then
-            build_quiet_end "$who: build folder check"
-            echo "$who: the build folders could not be checked or repaired (target_heal.py exit $rc): not building" >&2
-            heal_release
+    fi
+    if [ -z "$heal_td" ]; then
+        heal_td=$(python3 "$heal_py" resolve) || heal_td=""
+        if [ -z "$heal_td" ]; then
+            echo "$who: cargo's target dir cannot be resolved (target_heal.py resolve): not building" >&2
             return 1
         fi
+    fi
+    export CARGO_TARGET_DIR="$heal_td"
+    while :; do
+        if [ -n "$with_lock" ] && ! gate_build_lock; then
+            return 1
+        fi
+        build_quiet_begin "$who: build folder check"
+        exec {rfd}< <(exec python3 "$heal_py" hold --target-dir "$heal_td" --owner "$owner" "$@")
+        heal_holder=$!
+        line=""
+        IFS= read -r line <&"$rfd" || line=""
+        exec {rfd}<&-
+        case "$line" in
+            held) ;;
+            unchecked)
+                wait "$heal_holder" 2>/dev/null
+                heal_holder="" ;;
+            *)
+                # Every lock goes BEFORE the fresh admission, which may wait for a timing.
+                heal_release
+                [ -z "$with_lock" ] || gate_build_unlock
+                build_quiet_end "$who: build folder check"
+                echo "$who: the build folders could not be checked or repaired (target_heal.py: ${line:-no answer}): not building" >&2
+                return 1 ;;
+        esac
         heal_readmit && return 0
-        # A timing started while it was quiet: it waits for it holding no heal lock
-        # (a peer may reset the folders meanwhile), then checks them again.
+        # A timing started while it was quiet: every lock goes before the wait (a peer
+        # may reset the folders meanwhile), then all are taken and checked again.
         heal_release
+        [ -z "$with_lock" ] || gate_build_unlock
         build_entry_admitted=""
         build_entry "$build_entry_name" || {
             echo "$who: not admitted again after the build folder check; stopping" >&2
@@ -207,17 +228,16 @@ heal_readmit() {
            exit 1 ;;
     esac
 }
+# Stop the holder and wait for it: its locks are gone when this returns.
 heal_release() {
-    local fd
-    for fd in ${heal_fds[@]+"${heal_fds[@]}"}; do
-        exec {fd}>&-
-    done
-    heal_fds=()
+    [ -n "$heal_holder" ] || return 0
+    kill "$heal_holder" 2>/dev/null
+    wait "$heal_holder" 2>/dev/null
+    heal_holder=""
 }
 heal_done() {
-    ((${#heal_args[@]} > 0)) || return 0
-    command -v python3 >/dev/null 2>&1 || return 0
-    python3 "$heal_py" done --owner "$BASHPID" "${heal_args[@]}" || true
+    ((${#heal_args[@]} > 0)) && [ -n "$heal_td" ] || return 0
+    python3 "$heal_py" done --target-dir "$heal_td" --owner "$BASHPID" "${heal_args[@]}" || true
 }
 
 # ⟨TLS-199⟩ clear_rewrite_switches <name>: unset every rewrite switch in this

@@ -1945,6 +1945,7 @@ if [[ "$rc" == 0 ]]; then
         record_presubmit program_resolve_harness lsp l4_summary_differential lib_cdo output_cdo
         pass_record "${pass_phases[@]}"
     fi
-    heal_done
 fi
+# ⟨TLS-308⟩ Ended normally (any verdict): this entry's in-flight record goes.
+heal_done
 exit "$rc"

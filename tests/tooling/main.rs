@@ -26,6 +26,8 @@ mod before_after;
 mod cdo_slot;
 #[cfg(unix)]
 mod changelog_merge;
+#[cfg(target_os = "linux")]
+mod elf_stub;
 mod gate_scripts;
 #[cfg(target_os = "linux")]
 mod instr_count;

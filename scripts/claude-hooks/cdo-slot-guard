@@ -259,8 +259,19 @@ def build_hz(code):
 # ci-steps' `gate-release` and cdo-speed's cache (`~/.cache/al-sem/cdo-speed`: its
 # `build/target-r*` and `private-target`). Their writers cooperate (one build lock,
 # a check of the file cargo left before the copy); a cargo typed by hand into one
-# would relink a binary under them, so it is refused whatever the slot's state.
-PUBLISHING = re.compile(r"(?:^|[/=\s\"'])(?:gate-release|al-sem/cdo-speed)(?=$|[/\s\"';&|)])")
+# would relink a binary under them, so it is refused whatever the slot's state. Only
+# cargo's own target arguments are read (r1, sol and Fable): a `--target-dir` value
+# or a `CARGO_TARGET_DIR=` assignment on the line; a line that only names the folder
+# (`cargo build && ls target/gate-release`) builds elsewhere. This is a guard on
+# typed commands, not the exclusion: the copy itself is taken under cargo's
+# artifact lock (target_heal.snapshot).
+PUBLISHING = re.compile(r"(?:^|/)(?:gate-release|al-sem/cdo-speed)(?:$|/)")
+TARGET_DIR_VALUES = re.compile(
+    r"(?:(?:^|\s)--target-dir(?:=|\s+)|(?:^|[\s;&|(])CARGO_TARGET_DIR=)(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)")
+
+
+def publishing_target(line):
+    return any(PUBLISHING.search(m.group(1).strip("\"'")) for m in TARGET_DIR_VALUES.finditer(line))
 
 
 def cdo_hz(code):
@@ -1975,7 +1986,7 @@ def guarded_segment(words, line, stdin=(), sudo=True):
         if rest[j] in CARGO_SUBS:
             # A build naming CDO is both (sol r1: inside `run --` the cdo alone queues).
             return (build_hz("cargo") + (cdo_hz("cargo-cdo") if names_cdo(line) else [])
-                    + ([hz("publish", "cargo-publishing-target")] if PUBLISHING.search(line)
+                    + ([hz("publish", "cargo-publishing-target")] if publishing_target(line)
                        else []))
         # ⟨TLS-251⟩ An alias (`cargo --config 'alias.x="test"' x`, one in a
         # .cargo/config.toml) or a subcommand it does not know may build.

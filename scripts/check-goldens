@@ -231,7 +231,7 @@ if [[ "${1:-}" == "--regen" ]]; then
     build_entry check-goldens || exit 1
     # ⟨TLS-308⟩ The debug folder checked before the build; held for both runs.
     heal_target check-goldens debug || exit 1
-    REGEN_TEMP_GOLDENS=1 cargo nextest run --profile goldens "${targets[@]}" || exit 1
+    REGEN_TEMP_GOLDENS=1 cargo nextest run --profile goldens "${targets[@]}" || { heal_done; exit 1; }
     echo "check-goldens: re-running WITHOUT regen to confirm green"
 elif [[ "${CHECK_GOLDENS_FORCE:-}" != "1" ]]; then
     # ⟨2026-10-20⟩ The same skip the pre-commit hook makes: when the tracked working
@@ -251,5 +251,9 @@ elif [[ "${CHECK_GOLDENS_FORCE:-}" != "1" ]]; then
 fi
 
 build_entry check-goldens || exit 1
-((${#heal_fds[@]} > 0)) || heal_target check-goldens debug || exit 1
-cargo nextest run --profile goldens "${targets[@]}" && heal_done
+[ -n "$heal_holder" ] || heal_target check-goldens debug || exit 1
+# ⟨TLS-308⟩ Ended normally (any exit code): this entry's in-flight record goes.
+rc=0
+cargo nextest run --profile goldens "${targets[@]}" || rc=$?
+heal_done
+exit "$rc"

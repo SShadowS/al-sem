@@ -1262,9 +1262,9 @@ def heal_folder(target, cwd, repo, force=False):
 
 
 def heal_end(target):
-    """⟨TLS-308⟩ After a build in `target` ended well and its outputs were copied: this
-    run's in-flight record goes (a record left by a failed or killed run keeps
-    scripts/seed-target from copying the folder)."""
+    """⟨TLS-308⟩ After a build in `target` ended normally (cargo returned, whatever its
+    exit): this run's in-flight record goes. A killed run leaves it, and the next check
+    resets the folder (target_heal: an abandoned record)."""
     target_heal.inflight_end(target_heal.profile_set(target, ["release-fast"]), os.getpid())
 
 
@@ -1556,7 +1556,7 @@ def working_tree_key(repo, toolchain):
     return suffix and git(repo, "rev-parse", "HEAD^{tree}") + suffix
 
 
-def record_tree_binary(repo, built, key_before):
+def record_tree_binary(repo, built, key_before, digest):
     """⟨TLS-34⟩ Keep the working tree's release-fast binary in the cache under its
     build key, so `cached_binary` can seed a commit with that tree (and grammar)
     instead of building it. Only when the key taken before the build is the key
@@ -1601,12 +1601,12 @@ def record_tree_binary(repo, built, key_before):
             "its binary is not kept for a later base")
         return
     try:
-        _keep_tree_binary(repo, built, key_before)
+        _keep_tree_binary(repo, built, key_before, digest)
     except (OSError, subprocess.CalledProcessError) as e:
         log(f"the working tree's binary was not kept (it only saves a later build): {e}")
 
 
-def _keep_tree_binary(repo, built, key_before):
+def _keep_tree_binary(repo, built, key_before, digest):
     root = cache_root()
     trees = os.path.join(root, "trees")
     os.makedirs(trees, exist_ok=True)
@@ -1614,7 +1614,14 @@ def _keep_tree_binary(repo, built, key_before):
     fd, snapshot = tempfile.mkstemp(dir=trees, prefix=".incoming-")
     os.close(fd)
     shutil.copy2(built, snapshot)
-    digest = file_sha256(snapshot)
+    # ⟨TLS-308 r1⟩ The digest is the one taken under cargo's locks (snapshot); this
+    # copy must match it and be an ELF file, else nothing is kept (never a rehash
+    # that would certify whatever the path holds now).
+    if file_sha256(snapshot) != digest or not cache_shaped(snapshot):
+        os.remove(snapshot)
+        log("the working tree's binary changed since its snapshot, or is no ELF file: "
+            "not kept for a later base")
+        return
     key = working_tree_key(repo, toolchain_id(repo))
     if key != key_before:
         os.remove(snapshot)
@@ -1701,10 +1708,45 @@ def read_digest(entry):
     return text if DIGEST.fullmatch(text) else None
 
 
+def cache_shaped(path):
+    """⟨TLS-308 r1⟩ The shape every cached binary has: a regular, executable, non-empty
+    ELF file (a crash's zero-filled or cut-to-nothing file is not)."""
+    try:
+        st = os.lstat(path)
+        return (stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111) and st.st_size > 0
+                and target_heal.is_elf(path))
+    except OSError:
+        return False
+
+
+def publish_head(src, dst, digest):
+    """⟨TLS-308 r1⟩ `--build-only`'s hand-off: this run's private head copy `src`
+    published as `dst` (`head-alsem`): copied, checked against `digest` (taken under
+    cargo's locks or from the cache's digest), renamed in. Exit 2 on a mismatch."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".handoff-")
+    os.close(fd)
+    try:
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, 0o755)
+        if file_sha256(tmp) != digest:
+            log(f"the head copy {src} is not the binary snapshotted (sha256 differs): "
+                "nothing recorded")
+            sys.exit(2)
+        os.replace(tmp, dst)
+        tmp = None
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def publish_cached(staged, dst, digest):
     """⟨TLS-308⟩ Publish the staged file `staged` (its sha256 `digest`, taken from these
     bytes) as the cache entry `dst`: the old digest is removed, the binary replaced, the
-    new digest written atomically. Called under the cache lock."""
+    new digest written atomically. Called under the cache lock. ⟨r1⟩ Only an ELF file
+    (`cache_shaped`) is published (an OSError otherwise). An interrupted replacement
+    leaves an entry with no digest: a miss for every reader (`take_cached`)."""
+    if not cache_shaped(staged):
+        raise OSError(f"{staged} is not a non-empty executable ELF file: not cached")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     try:
         os.remove(dst + ".sha256")
@@ -1728,11 +1770,15 @@ def drop_cached(entry, why):
 
 def take_cached(entry, dst):
     """⟨TLS-308⟩ Copy the cache entry `entry` to `dst` (a folder of this run's own) and
-    check the copy: not empty, and its sha256 the entry's digest. Returns the digest, or
-    None (a miss: the entry is removed). Called under the cache lock."""
+    check the copy: not empty, and its sha256 the entry's digest. ⟨r1⟩ The entry itself
+    and the copy must be cache-shaped (`cache_shaped`). Returns the digest, or None (a
+    miss: the entry is removed). Called under the cache lock."""
     want = read_digest(entry)
     if want is None:
         drop_cached(entry, "no digest, or an unreadable one")
+        return None
+    if not cache_shaped(entry):
+        drop_cached(entry, "not a non-empty executable ELF file")
         return None
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(dst)), prefix=".take-")
@@ -1740,10 +1786,10 @@ def take_cached(entry, dst):
     try:
         shutil.copyfile(entry, tmp)
         os.chmod(tmp, 0o755)
-        got = file_sha256(tmp) if os.path.getsize(tmp) > 0 else None
+        got = file_sha256(tmp) if cache_shaped(tmp) else None
         if got != want:
             os.remove(tmp)
-            drop_cached(entry, "empty, or its bytes are not its digest's")
+            drop_cached(entry, "empty, no ELF file, or its bytes are not its digest's")
             return None
         os.replace(tmp, dst)
     except OSError:
@@ -2012,11 +2058,13 @@ def cached_binary(repo, rev, logf, extra=()):
             # with their digests (a keyed build whose inputs held).
             for b in missing:
                 built = os.path.join(target, "release-fast", b)
+                # Exit 2, never 1 ("slower"), when no trusted copy can be made (M4).
                 try:
                     digest = target_heal.snapshot(built, os.path.join(run_dir, b),
-                                                  at_exit.get(b))
+                                                  at_exit.get(b), elf=True)
                 except target_heal.HealError as e:
-                    raise SystemExit(f"cdo-speed: {rev} ({sha[:10]}): {e}")
+                    log(f"{rev} ({sha[:10]}): {e}")
+                    sys.exit(2)
                 if private or rejected:
                     continue
                 fd, staged = tempfile.mkstemp(dir=run_dir, prefix=".stage-")
@@ -2025,16 +2073,18 @@ def cached_binary(repo, rev, logf, extra=()):
                 os.chmod(staged, 0o755)
                 if file_sha256(staged) != digest:
                     os.remove(staged)
-                    raise SystemExit(f"cdo-speed: the copy of {b} for the cache changed; run again")
+                    log(f"the copy of {b} for the cache changed; run again")
+                    sys.exit(2)
                 publish_cached(staged, os.path.join(d, b), digest)
             if rejected:
                 log(f"the build's inputs changed during the build: not cached, kept for this "
                     f"run only in {run_dir}")
                 drop_target()
-            heal_end(target)
             log(f"  built in {time.monotonic() - t0:.0f} s")
             return exe, sha
         finally:
+            # Ended normally (cargo returned, or never started): the record goes.
+            heal_end(target)
             target_heal.release(heal_fds)
 
 
@@ -3222,7 +3272,11 @@ def main():
             # has the recorded sha256. It never reads the build folder (the TLS-293
             # fallback to gate-release, and its `.cdo-speed-head-cached` mark, are gone:
             # a crash or a hand-run cargo could leave anything there).
-            head_exe = os.path.join(outdir, "head-alsem")
+            # ⟨TLS-308 r1⟩ This run's copy lands in a folder of its own (two runs
+            # sharing `--out` never swap each other's head); `--build-only` then
+            # publishes it as `head-alsem` (`publish_head`), with its digest.
+            handoff = os.path.join(outdir, "head-alsem")
+            head_exe = handoff
             record = os.path.join(outdir, HEAD_CACHED)
             if args.no_build:
                 # Exit 2, never 1 ("slower"), on any doubt.
@@ -3266,6 +3320,7 @@ def main():
                     build_lock = open(lock_path, "w")
                 except OSError as e:
                     refuse_unlocked(outdir, f"build lock {lock_path} cannot be opened ({e!r})")
+                head_exe = os.path.join(tempfile.mkdtemp(dir=outdir, prefix=".head-"), "alsem")
                 with build_lock:
                     take_build_lock(build_lock, lock_path, outdir)
                     # ⟨TLS-198⟩ A folder built with other compilers is reset first;
@@ -3287,8 +3342,9 @@ def main():
                             # (review r4, sol).
                             stamp_gate_release(repo, None)
                             digest = build_working_tree(repo, logf, head_exe)
-                            heal_end(gate_release_dir(repo))
                         finally:
+                            # Ended normally (cargo returned): the record goes.
+                            heal_end(gate_release_dir(repo))
                             target_heal.release(heal_fds)
                         if toolchain_id(repo) != toolchain:
                             log("the compilers changed during the working tree's build: its "
@@ -3297,11 +3353,12 @@ def main():
                             key_before = None
                         elif fresh:
                             stamp_gate_release(repo, toolchain)
-                        record_tree_binary(repo, head_exe, key_before)
+                        record_tree_binary(repo, head_exe, key_before, digest)
                         key = key_before
                         head_binary = dict(source="built", path=head_exe, key=key,
                                            sha256=digest)
                 if args.build_only:
+                    publish_head(head_exe, handoff, digest)
                     write_json_atomic(record, dict(token=args.run_token, key=key,
                                                    source=head_binary["source"], sha256=digest))
             dirty = git(repo, "status", "--porcelain", "--untracked-files=no")

@@ -197,6 +197,9 @@ impl Repo {
             .env_remove("CDO_SLEEP_LOG")
             // ⟨TLS-311⟩ And its thermal zone hook; the stub gates read no zone.
             .env_remove("CDO_SPEED_THERMAL_DIR")
+            // ⟨TLS-308⟩ And clean_env's throwaway CARGO_TARGET_DIR, a build
+            // override land refuses; its gates here are stubs that build nothing.
+            .env_remove("CARGO_TARGET_DIR")
             // Stub scripts: a HOME of its own (TLS-115).
             .env("HOME", &self.root)
             .env("LAND_LOGS", self.root.join("logs"))
@@ -1108,6 +1111,9 @@ fn land_push_reclaims_the_landed_worktrees_target() {
         );
         std::fs::create_dir_all(wt.join("target/debug")).unwrap();
         std::fs::write(wt.join("target/debug/big"), "x").unwrap();
+        // ⟨TLS-308⟩ A cargo profile's shape: reclaim resets profiles only.
+        std::fs::create_dir_all(wt.join("target/debug/.fingerprint")).unwrap();
+        std::fs::write(wt.join("target/debug/.cargo-lock"), "").unwrap();
         wt
     };
     let wt58 = add_wt("wt58", "tools/tls-58-x");
@@ -1151,7 +1157,8 @@ fn land_push_reclaims_the_landed_worktrees_target() {
         "{text}\nreclaim.log:\n{reclaim}"
     );
     // ⟨TLS-308⟩ The output goes; target/ itself stays (a reset, never a delete).
-    assert!(!wt59.join("target/debug").exists(), "{text}");
+    assert!(!wt59.join("target/debug/big").exists(), "{text}");
+    assert!(wt59.join("target/debug/.cargo-lock").exists(), "{text}");
     assert!(wt59.join("f59.txt").exists(), "sources kept");
 
     r.branch("tools/tls-61-y", &[("f61.txt", b"61")]);

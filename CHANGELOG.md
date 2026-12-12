@@ -37,26 +37,56 @@ one of cargo's output folders (`target/debug`, `target/cdo`,
 - **At any time, on a zero-size output that is never legitimately empty.** These are:
   - `deps/*.rlib`, `deps/*.a`, `deps/*.so`;
   - a lib unit's `.rmeta`;
-  - an empty executable;
+  - an empty executable (top level, `deps/`, `build/`, `examples/`);
   - a build script's `out/**` object;
-  - any other `deps/*.o`;
-  - `incremental/**`, except `*.lock`.
+  - any other `deps/*.o` (rustc's `*.rcgu.o` link temporaries excepted);
+  - `incremental/**`, except `*.lock` and an unfinished session's files
+    (`s-*-working/**`: rustc never loads one and deletes it at its next session;
+    real-cargo probe of a SIGKILLed rustc, probes.md section 7).
+- **On a file or folder of it that cannot be read** (fail closed).
+- **On a reset of it that did not finish** (its `.heal-resetting` record), in every
+  mode, CI and an unreadable boot id included.
+- **On an abandoned in-flight record**: a gate entry that was killed or crashed while
+  it built there. Each entry writes `.heal-inflight/<pid>.<start>` after its check and
+  removes it (`done`) whenever it ends normally, with any exit code; no other record
+  is ever cleared but by a reset. Cargo marks a unit dirty before it compiles it, and
+  this rule covers kills, so only a crash in the middle of a write can leave a cut
+  file that looks fresh; the boot rule covers that.
 
-**How a reset works.** It runs under the folder's heal lock and cargo's own three
-lock files, so it never runs beside a cargo. In order:
-1. The markers are unlinked.
+**How a reset works.** It runs under the folder's heal lock taken exclusive and
+cargo's own three lock files, so it never runs beside a cargo. In order:
+1. In each folder of the set the `.heal-resetting` record is written, then the marker
+   is unlinked (both fsynced).
 2. `.fingerprint/` and every other child except cargo's lock files are moved aside.
    The lock files keep their inodes.
-3. The markers are written last.
+3. The markers are written, then the records removed.
 4. Only this reset's aside folders are deleted.
 
-A killed reset leaves no marker, so the next entry resets again. After the check, the
-entry keeps the heal lock shared for its whole run. It never holds the lock while it
-waits for a timed slot, and its wait for the lock is quiet, so a timing never waits
-on it. A check takes the lock exclusive first, so two gate entries on the same
-profile of one target folder (two ci-steps runs in one worktree) take turns: the
-second waits for the first to end (up to 900 s). Entries in different worktrees use
-different target folders and never wait on each other.
+A killed reset leaves its record or no marker, so the next entry resets again; the
+check also runs again after every reset (a peer's reset that died in between is
+seen). A check takes the heal lock SHARED: entries that find nothing to do never wait
+on each other. Only a reset takes it exclusive, and then waits for every entry that
+holds it shared (an entry holds it for its whole run). Any wait says what it waits
+on and for how long; past 900 s it refuses and names the holders (/proc/locks):
+target_heal exits 3, and the entry stops without building (ci-steps, check-goldens,
+cdo-gate and cdo-before-after exit 1; cdo-speed exits 2, never its "slower" 1). A
+missing python3 refuses too.
+
+**The entry's lock is held by a process of its own.** `target_heal.py hold` checks,
+prints `held` and keeps the heal locks shared until the entry's shell ends or
+heal_release stops it. Its descriptors are close-on-exec, so no cargo, nextest, test
+binary or alsem the entry starts, or leaks, inherits a heal lock. Before any wait for
+a timed slot the entry lets every target lock go (the holder, and ci-steps' build lock
+`.cdo-speed-build.lock` for `build` and `perf-bounds`), then takes them again and
+checks again.
+
+**One target dir per entry.** `target_heal.py resolve` names cargo's target dir once
+per entry: CARGO_TARGET_DIR when set, else `cargo metadata`'s (which honours
+CARGO_BUILD_TARGET_DIR, config files and the workspace the folder belongs to). The
+entry exports it as CARGO_TARGET_DIR, so its cargo builds in exactly the folder
+checked. `hold`, `heal` and `done` act only on a dir they are given (exit 2 without
+one). Under `TARGET_HEAL_TEST=1` `resolve` never falls back to cargo, and the test
+helper `clean_env` gives every script a test starts a throwaway CARGO_TARGET_DIR.
 
 **`--target T` (clippy-windows).** The triple's profile and the host profile are one
 set, because cargo locks both in one run.
@@ -74,10 +104,10 @@ legitimate. The scan was read-only; it changed nothing.
   - lane-engine: 11-23 ×3, 11-27 ×19, 11-28 ×2, 12-06 ×3;
   - eng-143: 12-11 ×6.
 
-  These are only reported, as are 25 empty `.dwo` files. With these rules the scan of
-  26 real profiles found 0 damage.
+  These are legitimate; 25 empty `.dwo` files are reported once per check and left.
+  With these rules the scan of 26 real profiles found 0 damage.
 
-**On a GitHub runner** only the zero-size check runs, with a reset on a hit. ci.yml's
+**On a GitHub runner** the boot rule is off (the other rules hold). ci.yml's
 rust-cache steps save only after a successful job: they have no `cache-on-failure`,
 and the action's `post-if` is `success() || env.CACHE_ON_FAILURE == 'true'`. A
 tripwire test pins this.
@@ -88,27 +118,42 @@ carded as TLS-315.
 **Gates copy out only the file cargo left.** ci-steps' `perf-bounds` times a private
 copy of its test binary. cdo-speed keeps and times a private copy of its head, and
 cdo-before-after copies its binaries the same way. Each copy (`target_heal.py
-snapshot`) is taken under cargo's locks. The file must have the same inode, mtime and
-size as when cargo returned, both before and after the copy. ci-steps reads that key
-with `target_heal.py stat`, in integer nanoseconds. coreutils' `stat -c %.9Y` loses
-the last digits, so every copy compared with it was refused. A relinked, changed or
-empty file stops the run (exit 2) instead of being timed. All locks are let go
-before the slot wait.
+snapshot`) is taken while holding cargo's own lock files of that profile exclusive
+(`.cargo-artifact-lock` and `.cargo-build-lock`, which cargo holds while it builds or
+relinks, and `.cargo-lock`), without waiting: a cargo there refuses the copy. The
+source must be a regular, executable, non-empty file with the same inode, mtime and
+size as when cargo returned, before and after the copy; the cache's copies must also
+be ELF files (and the copy too). The copy's sha256 is taken under those locks and
+carried on: nothing hashes the live path later. ci-steps reads the key with
+`target_heal.py stat`, in integer nanoseconds (coreutils' `stat -c %.9Y` loses the
+last digits, so every copy compared with it was refused). A relinked, changed, empty
+or non-executable file stops the run instead of being timed: perf-bounds refuses
+(exit 1; a failed stat refuses too, the live binary is never timed), cdo-speed exits
+2. All locks are let go before the slot wait.
 
 **cdo-speed's cache (`bin/`, `trees/`).**
 - Every entry carries a digest file, `<binary>.sha256`. It is taken from a staged copy
   and published under the cache lock: the old digest is removed first, then the
   binary is replaced, then the new digest is written.
 - Every reader copies the entry into its own run folder and checks the copy against
-  the digest. A missing, malformed or different digest is a miss: the entry is
-  removed and rebuilt, never timed.
+  the digest. A missing, malformed or different digest, an entry that is not a
+  regular, executable ELF file, or a copy that is no ELF file, is a miss: the entry is
+  removed and rebuilt, never timed. An interrupted replacement leaves no digest, so it
+  is a miss too. The tooling tests' stub binaries are ELF files for this
+  (`tests/tooling/elf_stub.rs`: a small C trampoline, built with `cc`, that runs the
+  shell script appended to it).
+- A tree binary is kept only when its cache copy matches the digest of the snapshot
+  taken under cargo's locks.
 - Entries made before this change have no digest, so they are rebuilt once.
 
 **cdo-speed's head handoff.**
 - cdo-gate passes one run token per run (`--run-token`) to cdo-speed's `--build-only`
   and its `--no-build`.
-- `--build-only` first removes any old head record and head copy in `--out`. It then
-  writes a record of `{token, key, source, sha256}` for a cached or a built head.
+- `--build-only` first removes any old head record and head copy in `--out`. Each run
+  snapshots its head into a folder of its own (`<out>/.head-*/alsem`), so two runs
+  sharing `--out` never swap heads. `--build-only` then publishes that copy as
+  `head-alsem` (checked against its digest) and writes a record of `{token, key,
+  source, sha256}` for a cached or a built head.
 - `--no-build` times only a head whose record has its token, whose key (if any; a
   cached head always has one) still matches, and whose private copy has the recorded
   sha256.
@@ -119,7 +164,12 @@ before the slot wait.
 waiting cargo:
 - TLS-302's compiler-change `rmtree` of gate-release's `release-fast`;
 - TLS-198's `drop_target` and its killed-build cleanup;
-- prune-worktrees' `reclaim` of `target/`. The folder itself now stays, emptied.
+- prune-worktrees' `reclaim` of `target/`. It now resets each profile folder (one
+  holding `.fingerprint/` or any cargo lock file, two levels deep) only when its heal
+  lock and cargo's locks are all free at once; a busy profile is skipped, never
+  waited for. Lock files keep their inodes, and nothing else in `target/` is touched
+  (no sweep: a top-level `.cdo-speed-build.lock`, logs, a folder made after it
+  looked all stay).
 
 A tripwire test fails if any script but target_heal.py deletes a cargo target whole.
 
@@ -127,16 +177,24 @@ A tripwire test fails if any script but target_heal.py deletes a cargo target wh
 empty output and no unfinished build (`.heal-inflight`). The source profile is held
 against builds while it is copied. The copy leaves out lock files, markers and
 `incremental/`, and is staged beside the worktree. It is published in one
-`renameat2(RENAME_NOREPLACE)` rename, which never replaces a folder.
+`renameat2(RENAME_NOREPLACE)` rename, which never replaces a folder. When no profile
+qualifies (right after a reboot) it says "nothing seeded: no current-boot clean
+source; the first build is cold" and exits 0. A stage a killed seed left is removed.
+Cost: up to 30 s of waiting per busy source profile, then about 1 s for the copy.
 
-**The guard hook is tightened.** cdo-slot-guard now refuses a cargo build typed into
+**The guard hook is tightened.** cdo-slot-guard now refuses a cargo build into
 `gate-release` or cdo-speed's cache (`al-sem/cdo-speed`), whatever the slot's state.
-Only ci-steps and cdo-speed build there.
+It reads only cargo's own target arguments: a `--target-dir` value or a
+`CARGO_TARGET_DIR=` assignment on the line (`cargo build && ls target/gate-release`
+passes). It is a guard on typed commands, not the exclusion: the artifact lock is.
 
-**Test hooks.** `TARGET_HEAL_BOOT_ID` is honoured only with `TARGET_HEAL_TEST=1`. Both
+**Test hooks.** `TARGET_HEAL_BOOT_ID` and `TARGET_HEAL_TEST_POINT` (a kill or a pause
+at a named step of a check) are honoured only with `TARGET_HEAL_TEST=1`. All three
 are declared test hooks, so land refuses them.
 
-**Cost (accepted).** After each boot, every profile a gate uses builds cold once.
+**Cost (accepted).** After each boot, every profile a gate uses builds cold once. A
+gate entry that is killed (stop-now) makes the next check of its folders reset them
+(a cold build); a killed rustc's unfinished incremental session alone does not.
 
 Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::*`,
 `seed_target_*` and `before_after::*` tests. Proofs:

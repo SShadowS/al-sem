@@ -169,8 +169,9 @@ def build_side(repo, side, logf, out):
                 fail(f"the working tree's build failed (log: {logf.name})")
             for b in ("alsem", "aldump"):
                 snapshot(os.path.join(built, b), os.path.join(kept, b), at_exit[b])
-            speed.target_heal.inflight_end(dirs, os.getpid())
         finally:
+            # Ended normally (cargo returned): this run's in-flight record goes.
+            speed.target_heal.inflight_end(dirs, os.getpid())
             speed.target_heal.release(fds)
     return kept
 
@@ -245,7 +246,13 @@ def build_census(name, src, repo, logf, out):
     log(f"{name}: building the census test in {src}")
     # Build and copy under one lock on the target (review r3, sol): another run
     # rebuilding it between this build and the copy would swap the executable.
-    target = env.get("CARGO_TARGET_DIR") or speed.target_dir(repo)
+    # ⟨TLS-308⟩ Cargo's own target dir from `src` (target_heal.resolve), resolved once
+    # and given to cargo, so the folder checked is the folder built.
+    try:
+        target = speed.target_heal.resolve(src, env.get("CARGO_TARGET_DIR"))
+    except speed.target_heal.HealError as e:
+        fail(f"{name}: cargo's target dir cannot be resolved ({e})")
+    env["CARGO_TARGET_DIR"] = target
     os.makedirs(target, exist_ok=True)
     with open(os.path.join(target, ".before-after-census.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -253,8 +260,9 @@ def build_census(name, src, repo, logf, out):
         dirs, fds = heal(target, "cdo", src)
         try:
             kept = _census_build(name, src, env, logf, out)
-            speed.target_heal.inflight_end(dirs, os.getpid())
         finally:
+            # Ended normally (cargo returned): this run's in-flight record goes.
+            speed.target_heal.inflight_end(dirs, os.getpid())
             speed.target_heal.release(fds)
     return kept
 

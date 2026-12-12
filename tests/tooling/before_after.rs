@@ -25,8 +25,10 @@ const SCRIPTS: [&str; 6] = [
 /// fails like a moved ratchet would. Every call is logged, but `-V` (TLS-198: the
 /// speed cache's key asks for the compilers' versions, a dry run too).
 const CARGO: &str = r#"#!/bin/sh
+__ELF_STUB_FN__
 [ "$1" = -V ] && { echo "cargo 1.96.0 (stub)"; exit 0; }
 echo "cargo $* | $CARGO_TARGET_DIR | $PWD" >> "$BA_LOG"
+for f in $BA_PLANT; do case "$f" in "$CARGO_TARGET_DIR"/*) [ -e "$f" ] && echo "PLANTED $f" >> "$BA_LOG" ;; esac; done
 for f in "$CARGO_TARGET_DIR"/.before-after*.lock; do
   [ -e "$f" ] || continue
   if flock -n "$f" true; then echo "lock $(basename "$f") free"; else echo "lock $(basename "$f") held"; fi >> "$BA_LOG"
@@ -39,8 +41,7 @@ build)
   prev=""
   for a in "$@"; do
     if [ "$prev" = --bin ]; then
-      printf '#!/bin/sh\nexec "%s" %s %s "$@"\n' "$BA_STUB" "$a" "$side" > "$CARGO_TARGET_DIR/release-fast/$a"
-      chmod +x "$CARGO_TARGET_DIR/release-fast/$a"
+      printf 'exec "%s" %s %s "$@"\n' "$BA_STUB" "$a" "$side" | elf_stub_to "$CARGO_TARGET_DIR/release-fast/$a"
     fi
     prev=$a
   done ;;
@@ -127,7 +128,12 @@ impl Ba {
             let to = p(&format!("repo/scripts/{s}"));
             std::fs::copy(format!("{}/scripts/{s}", env!("CARGO_MANIFEST_DIR")), &to).unwrap();
         }
-        std::fs::write(p("bin/cargo"), CARGO).unwrap();
+        // ⟨TLS-308⟩ Its binaries are ELF stubs (cdo-speed keeps only ELF files).
+        std::fs::write(
+            p("bin/cargo"),
+            CARGO.replace("__ELF_STUB_FN__", &crate::elf_stub::shell_fn()),
+        )
+        .unwrap();
         std::fs::write(p("stub"), STUB).unwrap();
         // ⟨TLS-198⟩ The key's other compilers and rustup: fixed stubs, never the
         // host's.
@@ -481,9 +487,30 @@ fn before_after_head_defaults_to_the_working_tree() {
     let t = Ba::new();
     std::fs::write(t.path("repo/side.txt"), "C\n").unwrap();
     std::fs::write(t.path("repo/census.txt"), "untrusted in app X: 7\n").unwrap();
+    // ⟨TLS-308⟩ Use pins: an empty rlib planted in the head build's profile and in
+    // the census build's is reset before each cargo call (the stub logs `PLANTED`
+    // otherwise). Proofs (Edit, reverted; proofs.md): `build_side`'s `heal` call
+    // removed -> red; `build_census`'s removed -> red.
+    let plant: Vec<String> = ["target/before-after-head/release-fast", "target/cdo"]
+        .iter()
+        .map(|p| {
+            let f = t.path(&format!("{p}/deps/libz-planted.rlib"));
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, b"").unwrap();
+            f.display().to_string()
+        })
+        .collect();
+    let plant = plant.join(" ");
     // A relative --out (the run's folder is the repo).
-    let (code, text) = t.run(&["--census", "--out", "out", &t.c2], &[]);
+    let (code, text) = t.run(
+        &["--census", "--out", "out", &t.c2],
+        &[("BA_PLANT", plant.as_str())],
+    );
     assert_eq!(code, Some(0), "{text}");
+    assert!(!t.log().contains("PLANTED"), "{}", t.log());
+    for f in plant.split(' ') {
+        assert!(!std::path::Path::new(f).exists(), "{f} left: {text}");
+    }
     std::fs::rename(t.path("repo/out"), t.path("out")).unwrap();
     assert_eq!(
         t.report("out")["census"]["added"],
