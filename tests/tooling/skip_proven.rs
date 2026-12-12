@@ -1054,6 +1054,42 @@ fn record_conditions() {
     assert_eq!(r.why("lsp").as_deref(), Some("no record"), "{}", r.text);
 }
 
+/// ⟨TLS-318⟩ T7: the pre-submit record's change check is not TLS-232's. A
+/// mixed run (lib_cdo runs, its executable changed; five phases skip) whose
+/// running phase creates and deletes an untracked file in a tracked folder:
+/// the change check refuses the pre-submit record, yet the run passes, the
+/// five stay skipped, nothing reads `inputs moved`, and lib_cdo's pass record
+/// is still written. Proofs: proofs.md "R1 separate", "R1 legacy state".
+#[test]
+fn presubmit_change_check_leaves_pass_records_alone() {
+    let fx = Fx::new();
+    let r = fx.gate(&[], &[]).ok();
+    assert!(r.text.contains(": 6 phase(s)"), "{}", r.text);
+    assert!(
+        r.text.contains("pre-submit record for tree"),
+        "precondition: a clean run here writes the pre-submit record: {}",
+        r.text
+    );
+    fx.set_exe("lib", "stub lib v2\n");
+    let f = fx.repo().join("src/scratch.rs");
+    let act = format!("echo x > '{0}'; rm '{0}'", f.display());
+    let r = fx.skip(&[("STUB_ON", "--exact"), ("STUB_DO", &act)]);
+    assert_eq!(r.skipped().len(), 5, "{}", r.text);
+    assert!(!r.skipped().contains(&"lib_cdo".to_string()), "{}", r.text);
+    assert!(!r.text.contains("inputs moved"), "{}", r.text);
+    assert!(!r.logs().join("inputs-moved").exists(), "{}", r.text);
+    assert!(
+        r.text
+            .contains("no pre-submit record: src changed during the run (ctime)"),
+        "{}",
+        r.text
+    );
+    let lib: Vec<_> = std::fs::read_dir(fx.pass().join("bins/lib_cdo"))
+        .unwrap()
+        .collect();
+    assert_eq!(lib.len(), 2, "lib_cdo's new key got its record: {}", r.text);
+}
+
 /// Section 10: after phases were skipped, a later phase (only lib_cdo runs:
 /// its executable changed) edits a tracked file, commits to the grammar, or
 /// changes the listing: the run FAILS with `inputs moved`, and `--summary=`

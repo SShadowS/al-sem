@@ -391,6 +391,560 @@ fn cdo_gate_only_runs_and_judges_just_its_subset() {
     );
 }
 
+/// Copies cdo-gate and the scripts it runs under `--only` into `<repo>/scripts`.
+#[cfg(unix)]
+fn copy_gate_scripts(repo: &std::path::Path) {
+    let scripts = repo.join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    for f in [
+        "cdo-gate",
+        "cdo-slot",
+        // cdo-slot sources it (TLS-105).
+        "awake-clock",
+        "require-rttime",
+        "cdo-speed",
+        "host-suspended",
+        // TLS-190: host-suspended's window modes run it.
+        "suspend_log.py",
+        "ir-cache-report-check",
+        // TLS-199: cdo-gate sources it for clear_rewrite_switches.
+        "build-entry",
+        // TLS-308: cdo-gate's heal_target and cdo-speed run it.
+        "target_heal.py",
+    ] {
+        let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scripts")
+            .join(f);
+        std::fs::copy(from, scripts.join(f)).unwrap();
+    }
+}
+
+/// `name` on PATH (the real tool a test's wrapper hands over to).
+#[cfg(unix)]
+fn real_tool(name: &str) -> std::path::PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("no {name} on PATH"))
+}
+
+/// ⟨TLS-318⟩ A throwaway checkout for the pre-submit record's change check
+/// (design /work/.al-sem/tools-notes/tls318/design.md): the gate scripts and
+/// `files` committed on `master`, a stub `cargo` whose first test phase runs
+/// `STUB_DO` (shell; `$OUT` is a scratch folder outside the checkout), and
+/// `wrap/` first on PATH for a test's own `git` or `find` wrapper. Each run
+/// is `--only harness,l4` with a record folder of its own.
+#[cfg(unix)]
+struct Psub {
+    _dir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    tree: String,
+}
+
+#[cfg(unix)]
+impl Drop for Psub {
+    fn drop(&mut self) {
+        crate::cdo_slot::teardown_slot(&self.root.join("slot"));
+    }
+}
+
+#[cfg(unix)]
+impl Psub {
+    fn new(files: &[(&str, &str)]) -> Psub {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        copy_gate_scripts(&repo);
+        for (f, text) in files {
+            let p = repo.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        crate::git::run(&repo, &["init", "-q", "-b", "master"]);
+        crate::git::run(&repo, &["add", "-A"]);
+        crate::git::run(&repo, &["commit", "-q", "-m", "a"]);
+        let tree = String::from_utf8(crate::git::run(&repo, &["rev-parse", "HEAD^{tree}"]).stdout)
+            .unwrap()
+            .trim()
+            .to_string();
+        for d in ["stub", "wrap", "out", "ws", "target"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let cargo = root.join("stub/cargo");
+        std::fs::write(
+            &cargo,
+            "#!/bin/sh\n\
+             case \" $* \" in *' --no-run '*) ;; *)\n\
+               if [ -n \"$STUB_DO\" ] && [ ! -e \"$OUT/done\" ]; then : > \"$OUT/done\"; eval \"$STUB_DO\"; fi ;;\n\
+             esac\n\
+             echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Psub {
+            _dir: dir,
+            root,
+            tree,
+        }
+    }
+    fn repo(&self) -> std::path::PathBuf {
+        self.root.join("repo")
+    }
+    fn out(&self) -> std::path::PathBuf {
+        self.root.join("out")
+    }
+    /// `wrap/<name>`: `body` after a shebang, with `REAL` the real tool's path.
+    fn wrap(&self, name: &str, shell: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let p = self.root.join("wrap").join(name);
+        let real = real_tool(name);
+        std::fs::write(
+            &p,
+            format!("#!/bin/{shell}\nREAL='{}'\n{body}", real.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    /// A commit on branch `name` off master: `files` written, then back on master.
+    fn side_branch(&self, name: &str, files: &[(&str, &str)]) {
+        let repo = self.repo();
+        crate::git::run(&repo, &["checkout", "-q", "-b", name]);
+        for (f, text) in files {
+            let p = repo.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        crate::git::run(&repo, &["add", "-A"]);
+        crate::git::run(&repo, &["commit", "-q", "-m", name]);
+        crate::git::run(&repo, &["checkout", "-q", "master"]);
+    }
+    /// One gate run, which must exit 0; its stdout and stderr.
+    fn gate(&self, env: &[(&str, &str)]) -> String {
+        let path = format!(
+            "{}:{}:{}",
+            self.root.join("wrap").display(),
+            self.root.join("stub").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.env("CDO_SLEEP_LOG", self.root.join("sleep.jsonl"))
+            .env("CARGO_TARGET_DIR", self.root.join("target"));
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = crate::cdo_slot::owned(&mut cmd)
+            .current_dir(self.repo())
+            .arg(self.repo().join("scripts/cdo-gate"))
+            .args(["--only", "harness,l4"])
+            .arg(self.root.join("ws"))
+            .env("PATH", path)
+            .env("HOME", self.root.join("stub"))
+            .env("OUT", self.out())
+            .env("CDO_SLOT_DIR", self.root.join("slot"))
+            .env("CDO_SLOT_MEM_MIN_GB", "0")
+            .env("CDO_PRESUBMIT_DIR", self.root.join("presubmit"))
+            .output()
+            .expect("spawn bash scripts/cdo-gate");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        text
+    }
+    /// The record for the committed tree, if any.
+    fn record(&self) -> Option<String> {
+        std::fs::read_to_string(self.root.join("presubmit").join(&self.tree)).ok()
+    }
+    fn status(&self) -> String {
+        String::from_utf8(crate::git::run(&self.repo(), &["status", "--porcelain"]).stdout).unwrap()
+    }
+}
+
+/// ⟨TLS-318⟩ T1 (E1): a tracked file edited and restored with `cp -p` (its
+/// mtime kept) during a phase: no record, and the message names the file.
+/// Proof: proofs.md "R1 ctime".
+#[cfg(unix)]
+#[test]
+fn presubmit_record_refuses_a_cp_p_restore() {
+    let fx = Psub::new(&[]);
+    let f = fx.repo().join("scripts/require-rttime");
+    let before = std::fs::metadata(&f).unwrap().modified().unwrap();
+    let act = format!(
+        "cp -p '{0}' \"$OUT/f.bak\"; echo x >> '{0}'; cp -p \"$OUT/f.bak\" '{0}'",
+        f.display()
+    );
+    let text = fx.gate(&[("STUB_DO", &act)]);
+    assert!(fx.out().join("done").exists(), "the stub ran: {text}");
+    assert_eq!(
+        std::fs::metadata(&f).unwrap().modified().unwrap(),
+        before,
+        "precondition: the mtime is kept"
+    );
+    assert_eq!(fx.status(), "", "precondition: clean at the end");
+    assert!(
+        text.contains(
+            "no pre-submit record: scripts/require-rttime changed during the run (ctime)"
+        ),
+        "{text}"
+    );
+    assert_eq!(fx.record(), None, "{text}");
+}
+
+/// ⟨TLS-318⟩ T2 (E2), the card's A-B-A: a phase checks out B (which only adds
+/// `tests/fixtures/b/x.al`), sees it, and checks out master again. Clean at
+/// both ends, same tree, no tracked file touched: no record. Control: a B that
+/// also edits a tracked file, no record either. Proof: proofs.md "R1 dirs".
+#[cfg(unix)]
+#[test]
+fn presubmit_record_refuses_an_a_b_a_checkout() {
+    let fx = Psub::new(&[("tests/fixtures/a.al", "a\n")]);
+    fx.side_branch("b", &[("tests/fixtures/b/x.al", "b\n")]);
+    fx.side_branch(
+        "b2",
+        &[
+            ("tests/fixtures/b/x.al", "b\n"),
+            ("tests/fixtures/a.al", "a2\n"),
+        ],
+    );
+    let repo = fx.repo();
+    for branch in ["b", "b2"] {
+        let _ = std::fs::remove_file(fx.out().join("done"));
+        let _ = std::fs::remove_file(fx.out().join("aba"));
+        let act = format!(
+            "git -C '{0}' checkout -q {branch}; [ -e '{0}/tests/fixtures/b/x.al' ] && echo 'saw B' >> \"$OUT/aba\"; git -C '{0}' checkout -q master",
+            repo.display()
+        );
+        let text = fx.gate(&[("STUB_DO", &act)]);
+        assert_eq!(
+            std::fs::read_to_string(fx.out().join("aba")).unwrap_or_default(),
+            "saw B\n",
+            "{branch}: the phase saw B: {text}"
+        );
+        assert_eq!(fx.status(), "", "{branch}: clean at the end");
+        let tree = String::from_utf8(crate::git::run(&repo, &["rev-parse", "HEAD^{tree}"]).stdout)
+            .unwrap();
+        assert_eq!(tree.trim(), fx.tree, "{branch}: A's tree at the end");
+        assert!(text.contains("no pre-submit record"), "{branch}: {text}");
+        assert_eq!(fx.record(), None, "{branch}: {text}");
+    }
+}
+
+/// ⟨TLS-318⟩ T2b (E2): an empty untracked `tests/fixtures/b/` before the run
+/// (git status never lists it); a phase adds and removes `b/x.al` and leaves
+/// `b/`, so only `b/`'s own ctime moves: no record. Review r1 (sol, Fable): the
+/// same beside a literally named, ignored `tests/fixtures/[ab]/`, whose prune
+/// must not read as the glob that matches `b/`. Proofs: proofs.md "R1
+/// untracked dirs", "r1 literal prune".
+#[cfg(unix)]
+#[test]
+fn presubmit_record_refuses_an_entry_added_and_removed_in_an_untracked_folder() {
+    for glob in [false, true] {
+        let mut files = vec![("tests/fixtures/a.al", "a\n")];
+        if glob {
+            files.push((".gitignore", "/tests/fixtures/\\[ab\\]/\n"));
+        }
+        let fx = Psub::new(&files);
+        if glob {
+            let ab = fx.repo().join("tests/fixtures/[ab]");
+            std::fs::create_dir(&ab).unwrap();
+            std::fs::write(ab.join("x"), "x\n").unwrap();
+            let ignored = String::from_utf8(
+                crate::git::run(
+                    &fx.repo(),
+                    &["ls-files", "-o", "-i", "--directory", "--exclude-standard"],
+                )
+                .stdout,
+            )
+            .unwrap();
+            assert_eq!(ignored, "tests/fixtures/[ab]/\n", "precondition: ignored");
+        }
+        presubmit_untracked_folder_case(&fx, glob);
+    }
+}
+
+#[cfg(unix)]
+fn presubmit_untracked_folder_case(fx: &Psub, glob: bool) {
+    let b = fx.repo().join("tests/fixtures/b");
+    std::fs::create_dir(&b).unwrap();
+    assert_eq!(
+        fx.status(),
+        "",
+        "precondition ({glob}): the empty folder reads clean"
+    );
+    let act = format!(
+        "echo b > '{0}/x.al'; [ -e '{0}/x.al' ] && echo 'saw B' >> \"$OUT/aba\"; rm '{0}/x.al'",
+        b.display()
+    );
+    let text = fx.gate(&[("STUB_DO", &act)]);
+    assert_eq!(
+        std::fs::read_to_string(fx.out().join("aba")).unwrap_or_default(),
+        "saw B\n",
+        "({glob}) {text}"
+    );
+    assert!(b.is_dir(), "b/ is left in place");
+    assert!(
+        text.contains("no pre-submit record: tests/fixtures/b changed during the run (ctime)"),
+        "({glob}) {text}"
+    );
+    assert_eq!(fx.record(), None, "({glob}) {text}");
+}
+
+/// ⟨TLS-318⟩ T3 (E3), flag-only on a byte-clean tracked file, so only the guard
+/// under test can refuse. Start: skip-worktree before the run, cleared during a
+/// phase: no record. End: set during a phase; a `git` wrapper clears it at the
+/// SECOND clean-status read (the end's), which the right order never reaches:
+/// no record and no wrapper log. Control: an edited, assume-unchanged file
+/// before the run: no record. Proofs: proofs.md "R2 start", "R2 end order".
+#[cfg(unix)]
+#[test]
+fn presubmit_record_refuses_a_hidden_entry_at_either_end() {
+    // A data file: the gate sources scripts/require-rttime, so the control's
+    // edit must not land in a script.
+    let rel = "tests/fixtures/a.al";
+    let files = [(rel, "a\n")];
+    // Start.
+    let fx = Psub::new(&files);
+    let repo = fx.repo();
+    crate::git::run(&repo, &["update-index", "--skip-worktree", rel]);
+    let v = String::from_utf8(crate::git::run(&repo, &["ls-files", "-v", rel]).stdout).unwrap();
+    assert_eq!(v, format!("S {rel}\n"), "precondition: flagged");
+    assert_eq!(fx.status(), "", "precondition: clean");
+    let act = format!(
+        "git -C '{}' update-index --no-skip-worktree {rel}",
+        repo.display()
+    );
+    let text = fx.gate(&[("STUB_DO", &act)]);
+    assert!(fx.out().join("done").exists(), "the stub ran: {text}");
+    assert!(
+        text.contains("no pre-submit record: the checkout at the run's start:"),
+        "{text}"
+    );
+    assert_eq!(fx.record(), None, "start: {text}");
+
+    // End.
+    let fx = Psub::new(&files);
+    let repo = fx.repo();
+    fx.wrap(
+        "git",
+        "sh",
+        &format!(
+            "case \" $* \" in *' status --porcelain --untracked-files=normal '*)\n\
+               n=$(cat \"$OUT/status-n\" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > \"$OUT/status-n\"\n\
+               if [ $n = 2 ]; then \"$REAL\" -C '{0}' update-index --no-skip-worktree {rel} && echo cleared >> \"$OUT/wrap.log\"; fi ;;\n\
+             esac\n\
+             exec \"$REAL\" \"$@\"\n",
+            repo.display()
+        ),
+    );
+    let act = format!(
+        "git -C '{}' update-index --skip-worktree {rel}",
+        repo.display()
+    );
+    let text = fx.gate(&[("STUB_DO", &act)]);
+    assert!(fx.out().join("done").exists(), "the stub ran: {text}");
+    assert!(
+        text.contains("no pre-submit record: the checkout at the run's end:"),
+        "{text}"
+    );
+    assert!(
+        !fx.out().join("wrap.log").exists(),
+        "the end's clean-status read ran before the hidden-entry check: {text}"
+    );
+    assert_eq!(fx.record(), None, "end: {text}");
+
+    // Control: an edited, hidden file.
+    let fx = Psub::new(&files);
+    let repo = fx.repo();
+    std::fs::write(repo.join(rel), "edited\n").unwrap();
+    crate::git::run(&repo, &["update-index", "--assume-unchanged", rel]);
+    assert_eq!(fx.status(), "", "precondition: reads clean");
+    let text = fx.gate(&[]);
+    assert!(text.contains("assume-unchanged or skip-worktree"), "{text}");
+    assert_eq!(fx.record(), None, "control: {text}");
+}
+
+/// ⟨TLS-318⟩ T4 (E4): a `git` wrapper edits and restores a tracked file with
+/// `cp -p` at the FIRST clean-status read (the start's): the change check's
+/// stamp is written before it, so it is caught. Proof: proofs.md "R3 order".
+#[cfg(unix)]
+#[test]
+fn presubmit_record_stamps_before_the_start_read() {
+    let fx = Psub::new(&[]);
+    let f = fx.repo().join("scripts/require-rttime");
+    fx.wrap(
+        "git",
+        "sh",
+        &format!(
+            "case \" $* \" in *' status --porcelain --untracked-files=normal '*)\n\
+               if [ ! -e \"$OUT/edited\" ]; then\n\
+                 cp -p '{0}' \"$OUT/f.bak\"; echo x >> '{0}'; cp -p \"$OUT/f.bak\" '{0}'; echo edited > \"$OUT/edited\"\n\
+               fi ;;\n\
+             esac\n\
+             exec \"$REAL\" \"$@\"\n",
+            f.display()
+        ),
+    );
+    let text = fx.gate(&[]);
+    assert!(fx.out().join("edited").exists(), "the wrapper ran: {text}");
+    assert!(
+        text.contains(
+            "no pre-submit record: scripts/require-rttime changed during the run (ctime)"
+        ),
+        "{text}"
+    );
+    assert_eq!(fx.record(), None, "{text}");
+}
+
+/// ⟨TLS-318⟩ T5, the green control: writes during a phase under an ignored
+/// `target/`, an ignored in-tree `CARGO_TARGET_DIR` (`target2/`, where the
+/// stamp lives), straight into `.claude/` (not wholly ignored: its tracked
+/// `commands/`), and an in-place rewrite of the ignored de-anonymization map:
+/// the record is written. Review r1 (Fable I1), the cold twin: no map before
+/// the run (a new worktree's first harness run creates it); cdo-gate makes
+/// `{}` before its stamp, so the phase's write is in place and the record is
+/// written. Proofs: proofs.md "R1 ignored pruned", "r1 deanon map".
+#[cfg(unix)]
+#[test]
+fn presubmit_record_ignores_build_output_and_local_state() {
+    for cold in [false, true] {
+        presubmit_local_state_case(cold);
+    }
+}
+
+#[cfg(unix)]
+fn presubmit_local_state_case(cold: bool) {
+    let fx = Psub::new(&[
+        (
+            ".gitignore",
+            "/target/\n/target2/\n/.claude/*\n!/.claude/commands/\n/tests/goldens/semantic-edges/cdo-deanon-map.json\n",
+        ),
+        (".claude/commands/x.md", "x\n"),
+        ("tests/goldens/semantic-edges/g.json", "{}\n"),
+    ]);
+    let repo = fx.repo();
+    for d in ["target", "target2", ".claude"] {
+        std::fs::create_dir_all(repo.join(d)).unwrap();
+    }
+    let map = repo.join("tests/goldens/semantic-edges/cdo-deanon-map.json");
+    if !cold {
+        std::fs::write(&map, "{}\n").unwrap();
+    }
+    assert_eq!(fx.status(), "", "precondition: clean");
+    let act = format!(
+        "echo y > '{0}/target/new'; echo y > '{0}/target2/new'; echo y > '{0}/.claude/new'; echo '{{\"a\":1}}' > '{1}'",
+        repo.display(),
+        map.display()
+    );
+    let target2 = repo.join("target2");
+    let text = fx.gate(&[
+        ("STUB_DO", &act),
+        ("CARGO_TARGET_DIR", target2.to_str().unwrap()),
+    ]);
+    assert!(repo.join(".claude/new").exists(), "the stub ran: {text}");
+    assert_eq!(
+        std::fs::read_to_string(&map).unwrap(),
+        "{\"a\":1}\n",
+        "(cold {cold}) the phase wrote the map"
+    );
+    assert!(
+        text.contains("pre-submit record for tree"),
+        "(cold {cold}) {text}"
+    );
+    assert_eq!(
+        fx.record().as_deref(),
+        Some("l4_summary_differential\nprogram_resolve_harness\n"),
+        "(cold {cold}) {text}"
+    );
+}
+
+/// ⟨TLS-318⟩ T6: the start's probe fails, (a) `find` never reports it newer,
+/// (b) `find` prints it (always, even in the stamp's own tick) but exits 1:
+/// the run passes and records nothing. Case (a) runs all 2,000 probe rounds
+/// (cdo-gate has no knob for the count, and a test hook would be a new seam).
+/// Proofs: proofs.md "R3 probe" (a), "R3 exit codes" (b).
+#[cfg(unix)]
+#[test]
+fn presubmit_record_needs_a_successful_probe() {
+    for (case, act) in [("a", "exit 0"), ("b", "echo \"$1\"; exit 1")] {
+        let fx = Psub::new(&[]);
+        fx.wrap(
+            "find",
+            "sh",
+            &format!(
+                "case \"$*\" in *'/psub/probe -cnewer'*) {act} ;; esac\nexec \"$REAL\" \"$@\"\n"
+            ),
+        );
+        let text = fx.gate(&[]);
+        assert!(
+            text.contains("no pre-submit record: the clock check at the run's start failed"),
+            "({case}) {text}"
+        );
+        assert_eq!(fx.record(), None, "({case}) {text}");
+    }
+}
+
+/// ⟨TLS-318⟩ Review r1 (sol, Fable M1): the walk's `find` runs succeed, then a
+/// wrapper removes the walk file (its stdout), so psub_walk cannot read it and
+/// fails with no output: no record. Proof: proofs.md "r1 walk status".
+#[cfg(target_os = "linux")]
+#[test]
+fn presubmit_record_refuses_an_unreadable_walk() {
+    let fx = Psub::new(&[]);
+    fx.wrap(
+        "find",
+        "sh",
+        "case \"$*\" in *'-type d'*'-printf N %D %p'*)\n\
+           \"$REAL\" \"$@\"; rc=$?; w=$(readlink /proc/$$/fd/1); rm -f \"$w\" && echo \"$w\" > \"$OUT/removed\"; exit $rc ;;\n\
+         esac\n\
+         exec \"$REAL\" \"$@\"\n",
+    );
+    let text = fx.gate(&[]);
+    let removed = std::fs::read_to_string(fx.out().join("removed")).unwrap_or_default();
+    assert!(
+        removed.trim_end().ends_with("/psub/walk"),
+        "the wrapper removed the walk file: {removed:?} {text}"
+    );
+    assert!(
+        text.contains("no pre-submit record: the ctime walk failed"),
+        "{text}"
+    );
+    assert_eq!(fx.record(), None, "{text}");
+}
+
+/// ⟨TLS-318⟩ T6b: a `find` wrapper reports another device for one tracked
+/// file in the walk: no record, "another filesystem". Proof: proofs.md "R3
+/// device".
+#[cfg(unix)]
+#[test]
+fn presubmit_record_refuses_another_filesystem() {
+    use std::os::unix::fs::MetadataExt;
+    let fx = Psub::new(&[]);
+    // A device number the checkout is not on.
+    let other = std::fs::metadata(fx.repo()).unwrap().dev() + 1;
+    fx.wrap(
+        "find",
+        "bash",
+        &format!(
+            "set -o pipefail\n\
+             case \"$*\" in *'-printf N %D %p'*)\n\
+               \"$REAL\" \"$@\" | sed -z 's#^\\([NO]\\) [0-9]* \\(scripts/require-rttime\\)$#\\1 {other} \\2#'; exit ;;\n\
+             esac\n\
+             exec \"$REAL\" \"$@\"\n"
+        ),
+    );
+    let text = fx.gate(&[]);
+    assert!(
+        text.contains(
+            "no pre-submit record: scripts/require-rttime is on another filesystem than the run's stamp"
+        ),
+        "{text}"
+    );
+    assert_eq!(fx.record(), None, "{text}");
+}
+
 /// ⟨TLS-87⟩ A passing `--only` run records its phases under the tree it ran on,
 /// in the shared git directory (`<common dir>/cdo-presubmit/<tree>`), so
 /// `scripts/land` can check a branch had its pre-submit subset. The gate runs
@@ -420,28 +974,7 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     let target = tempfile::tempdir().unwrap();
     let ws = tempfile::tempdir().unwrap();
     let scripts = repo.path().join("scripts");
-    std::fs::create_dir_all(&scripts).unwrap();
-    for f in [
-        "cdo-gate",
-        "cdo-slot",
-        // cdo-slot sources it (TLS-105).
-        "awake-clock",
-        "require-rttime",
-        "cdo-speed",
-        "host-suspended",
-        // TLS-190: host-suspended's window modes run it.
-        "suspend_log.py",
-        "ir-cache-report-check",
-        // TLS-199: cdo-gate sources it for clear_rewrite_switches.
-        "build-entry",
-        // TLS-308: cdo-gate's heal_target and cdo-speed run it.
-        "target_heal.py",
-    ] {
-        let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("scripts")
-            .join(f);
-        std::fs::copy(from, scripts.join(f)).unwrap();
-    }
+    copy_gate_scripts(repo.path());
     crate::git::run(repo.path(), &["init", "-q", "-b", "master"]);
     crate::git::run(repo.path(), &["add", "scripts"]);
     crate::git::run(repo.path(), &["commit", "-q", "-m", "scripts"]);
