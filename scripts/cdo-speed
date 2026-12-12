@@ -182,6 +182,7 @@ with its own last line `cdo-speed: REFUSED: <why, and the holder>` and speed.jso
 import argparse
 import errno
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -1020,7 +1021,7 @@ def git(repo, *args):
 
 
 # ⟨TLS-307⟩ The `cdo-slot enter` name this run was admitted under (`slot_enter`), or
-# None: not an entry (a GitHub runner, or cdo-before-after calling in as a module).
+# None: not an entry (cdo-before-after calling in as a module).
 ADMITTED = [None]
 
 
@@ -1034,11 +1035,9 @@ def slot_enter(repo, name):
     Python: `cdo-slot enter` records its caller, this process, which lives for the
     whole run) BEFORE any lock is taken: no cargo starts while another owner's CDO
     timing runs; it waits for it (`enter --wait`) holding no lock. Checking in after
-    taking the build lock deadlocks (card TLS-307 item 3). On a GitHub runner nothing
-    is checked (card TLS-316); elsewhere cdo-slot alone decides (no flock, no slot
-    folder: it refuses). The exit of the last `enter`; 0 admitted."""
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        return 0
+    taking the build lock deadlocks (card TLS-307 item 3). cdo-slot alone decides,
+    everywhere (no flock, no slot folder: it refuses; no exemption for a GitHub runner,
+    where no workflow runs this, TLS-316). The exit of the last `enter`; 0 admitted."""
     rc = slot(repo, "enter", name)
     if rc == 3:
         rc = slot(repo, "enter", "--wait", name)
@@ -1076,7 +1075,7 @@ def admitted_wait(repo, take, release):
     meanwhile gets the lock back first (`release()`), and the run waits for it in
     `enter --wait`, holding no lock, then takes the lock again. A run that is not
     admitted only takes it. Heal waits under a held lock stay counted (bounded; card
-    TLS-316). A refusal raises SlotRefused."""
+    TLS-320). A refusal raises SlotRefused."""
     while True:
         quiet(repo, "on", "before a lock wait")
         try:
@@ -1160,12 +1159,20 @@ def child_env(extra=None):
 # Binaries
 # ---------------------------------------------------------------------------
 
+@functools.lru_cache(maxsize=None)
 def target_dir(repo):
     """⟨TLS-307⟩ Cargo's target folder as cargo (run with cwd=repo) reads it: a
     relative CARGO_TARGET_DIR is the repo's, never this process's cwd's, so the
-    lock, the snapshot and cargo name one folder."""
+    lock, the snapshot and cargo name one folder. ⟨TLS-316⟩ Unset, it is the one cargo
+    resolves (`target_heal.resolve`, as ci-steps; it runs cargo, so once per process),
+    never a guess: unresolved, the run refuses (exit 2)."""
     t = os.environ.get("CARGO_TARGET_DIR")
-    return os.path.join(repo, t) if t else os.path.join(repo, "target")
+    if t:
+        return os.path.join(repo, t)
+    try:
+        return target_heal.resolve(repo)
+    except target_heal.HealError as e:
+        refuse(f"cargo's target dir cannot be resolved ({e}): not building")
 
 
 def gate_release_dir(repo):
@@ -1732,7 +1739,7 @@ def _keep_tree_binary(repo, built, key_before, digest):
 HEAD_CACHED = "head-cached.json"
 
 
-def cached_tree_binary(repo, toolchain, dst):
+def cached_tree_binary(repo, toolchain, dst, wait=True):
     """⟨TLS-293⟩ The working tree's binary from `trees/`, when an earlier run kept one
     under its key (`record_tree_binary`; a lane's speed run on the head a landing then
     times), copied to `dst`; nothing is built. The TLS-34 rules for a kept binary hold
@@ -1742,6 +1749,9 @@ def cached_tree_binary(repo, toolchain, dst):
     copy must be the key before it, else the copy goes and the caller builds.
     ⟨TLS-308⟩ The copy is verified against the digest kept with the entry
     (`take_cached`); an entry with none, or a bad one, is a miss and is removed.
+    ⟨TLS-316⟩ `wait=False` for a caller holding the build lock: the cache lock is tried
+    once, directly (not by `take_cache_lock`, which can wait in `enter --wait`); busy is
+    a miss.
     Returns (key, the cached path, the copy's sha256) or None; the caller writes the
     head record (`HEAD_CACHED`)."""
     key = working_tree_key(repo, toolchain)
@@ -1753,7 +1763,11 @@ def cached_tree_binary(repo, toolchain, dst):
         return None
     try:
         with open(os.path.join(root, "lock"), "w") as lock:
-            take_cache_lock(repo, lock)
+            if wait:
+                take_cache_lock(repo, lock)
+            else:
+                # Busy raises BlockingIOError, an OSError: the miss below.
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if not os.path.exists(src):
                 return None
             digest = take_cached(src, dst)
@@ -3407,11 +3421,7 @@ def main():
                 # cache lock never happens under it. This compilers read serves the
                 # lookup only (cached_tree_binary reads them again after its copy).
                 cached = cached_tree_binary(repo, toolchain_id(repo), head_exe)
-                if cached:
-                    key, _, digest = cached
-                    head_binary = dict(source="cache", path=cached[1], key=key,
-                                       sha256=digest)
-                else:
+                if not cached:
                     os.makedirs(gate_release_dir(repo), exist_ok=True)
                     lock_path = os.path.join(gate_release_dir(repo), ".cdo-speed-build.lock")
                     try:
@@ -3427,25 +3437,33 @@ def main():
                         # the build lock after the wait (TLS-307 r1, sol, Fable: a read
                         # from before a long lock wait could skip a needed reset).
                         toolchain = toolchain_id(repo)
-                        fresh, heal_fds = gate_release_toolchain(repo, toolchain)
-                        try:
-                            key_before = working_tree_key(repo, toolchain) if fresh else None
-                            # No stamp while the folder is being built: a failed or
-                            # killed build leaves none, so the next run resets it
-                            # (review r4, sol).
-                            stamp_gate_release(repo, None)
-                            digest = build_working_tree(repo, logf, head_exe)
-                        finally:
-                            # Ended normally (cargo returned): the record goes.
-                            heal_end(gate_release_dir(repo))
-                            target_heal.release(heal_fds)
-                        if toolchain_id(repo) != toolchain:
-                            log("the compilers changed during the working tree's build: its "
-                                "binary is not kept, and the build folder gets no compilers "
-                                "stamp (the next run resets it)")
-                            key_before = None
-                        elif fresh:
-                            stamp_gate_release(repo, toolchain)
+                        # ⟨TLS-316⟩ Looked up again: another run may have kept this tree's
+                        # binary during the wait. Never a wait for the cache lock here.
+                        cached = cached_tree_binary(repo, toolchain, head_exe, wait=False)
+                        if not cached:
+                            fresh, heal_fds = gate_release_toolchain(repo, toolchain)
+                            try:
+                                key_before = working_tree_key(repo, toolchain) if fresh else None
+                                # No stamp while the folder is being built: a failed or
+                                # killed build leaves none, so the next run resets it
+                                # (review r4, sol).
+                                stamp_gate_release(repo, None)
+                                digest = build_working_tree(repo, logf, head_exe)
+                            finally:
+                                # Ended normally (cargo returned): the record goes.
+                                heal_end(gate_release_dir(repo))
+                                target_heal.release(heal_fds)
+                            if toolchain_id(repo) != toolchain:
+                                log("the compilers changed during the working tree's build: its "
+                                    "binary is not kept, and the build folder gets no compilers "
+                                    "stamp (the next run resets it)")
+                                key_before = None
+                            elif fresh:
+                                stamp_gate_release(repo, toolchain)
+                if cached:
+                    key, src, digest = cached
+                    head_binary = dict(source="cache", path=src, key=key, sha256=digest)
+                else:
                     # Its private, digest-checked copy; the key is read again there.
                     record_tree_binary(repo, head_exe, key_before, digest)
                     key = key_before
