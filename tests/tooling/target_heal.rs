@@ -367,7 +367,48 @@ fn an_interrupted_reset_is_done_again() {
     assert_eq!(read(&d.join(".target-heal-boot")), format!("{BOOT}\n"));
 }
 
-/// On a GitHub runner only the zero-size check runs: no marker is needed (the
+/// The variables GitHub sets on its own runners (TLS-316: both are needed).
+const HOSTED: [(&str, &str); 2] = [
+    ("GITHUB_ACTIONS", "true"),
+    ("RUNNER_ENVIRONMENT", "github-hosted"),
+];
+
+/// ⟨TLS-316⟩ Only a GitHub-hosted runner skips the boot rule: a profile checked under
+/// another boot is kept there, and reset with either variable alone (an accidental
+/// export) or on a self-hosted runner.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[test]
+fn only_a_hosted_runner_drops_the_boot_rule() {
+    for (env, kept) in [
+        (&HOSTED[..], true),
+        (&HOSTED[..1], false),
+        (&HOSTED[1..], false),
+        (
+            &[HOSTED[0], ("RUNNER_ENVIRONMENT", "self-hosted")][..],
+            false,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("debug");
+        profile(&d);
+        marker(&d, BOOT);
+        let r = th(
+            &["heal", "--target-dir", dir.path().to_str().unwrap(), "dev"],
+            Some(NEXT_BOOT),
+            env,
+        );
+        assert_eq!(r.code, Some(0), "{env:?}: {}", r.text);
+        assert_eq!(
+            d.join("deps/liba-1.rlib").exists(),
+            kept,
+            "{env:?}: {}",
+            r.text
+        );
+    }
+}
+
+/// On a GitHub-hosted runner only the zero-size check runs: no marker is needed (the
 /// restored cache comes from a finished build), an empty output still resets.
 #[test]
 fn ci_checks_only_empty_outputs() {
@@ -375,13 +416,12 @@ fn ci_checks_only_empty_outputs() {
     let td = dir.path();
     let d = td.join("debug");
     profile(&d);
-    let ci = [("GITHUB_ACTIONS", "true")];
     let td_s = td.to_str().unwrap();
-    let r = th(&["heal", "--target-dir", td_s, "dev"], None, &ci);
+    let r = th(&["heal", "--target-dir", td_s, "dev"], None, &HOSTED);
     assert_eq!(r.code, Some(0), "{}", r.text);
     assert!(d.join("deps/liba-1.rlib").exists(), "{}", r.text);
     write(&d.join("deps/libz-1.rlib"), b"");
-    let r = th(&["heal", "--target-dir", td_s, "dev"], None, &ci);
+    let r = th(&["heal", "--target-dir", td_s, "dev"], None, &HOSTED);
     assert_eq!(r.code, Some(0), "{}", r.text);
     assert!(!d.join("deps").exists(), "{}", r.text);
 }
@@ -803,7 +843,7 @@ fn a_killed_reset_is_done_again_in_every_mode() {
         let die = format!("{point}:die");
         let mut env = vec![("TARGET_HEAL_TEST_POINT", die.as_str())];
         if ci {
-            env.push(("GITHUB_ACTIONS", "true"));
+            env.extend(HOSTED);
         }
         let r = th(&["heal", "--target-dir", td_s, "dev"], Some(BOOT), &env);
         assert_eq!(r.code, Some(9), "{point}: {}", r.text);
@@ -1223,7 +1263,7 @@ fn hold_ends_when_its_owner_ends_during_the_wait() {
     );
 }
 
-/// ⟨r2, sol⟩ macOS is report-only even on a GitHub runner (GITHUB_ACTIONS=true):
+/// ⟨r2, sol⟩ macOS is report-only even on a GitHub-hosted runner:
 /// `hold` answers `unchecked` and reads nothing under /proc (any /proc read fails
 /// loudly here). Run in-process with `sys.platform` set to darwin.
 ///
@@ -1249,7 +1289,7 @@ fn macos_ci_is_report_only_and_needs_no_proc() {
     );
     let out = crate::clean_env::command("python3")
         .args(["-c", &code])
-        .env("GITHUB_ACTIONS", "true")
+        .envs(HOSTED)
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);

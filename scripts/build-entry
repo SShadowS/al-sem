@@ -44,14 +44,18 @@
 # and decides again, and waits if another timing runs now) before it works on
 # in its own shell (review r3, sol). A run that cannot go quiet does not run the
 # step (review r4, sol). A timing's own line (its command's descendants,
-# perf-bounds' and cdo-speed's builds) passes. Where no slot can be held (GitHub
-# CI, no flock, no slot folder) nothing is checked. Where one can, a check that fails (no record made,
-# cdo-slot broken) refuses the run: it is never an admission.
+# perf-bounds' and cdo-speed's builds) passes. Where no slot can be held (a
+# GitHub-hosted runner, no flock, no slot folder) nothing is checked. Where one can, a
+# check that fails (no record made, cdo-slot broken) refuses the run: it is never an
+# admission.
 
-# Why no slot can be held here, or nothing when one can.
+# Why no slot can be held here, or nothing when one can. ⟨TLS-316⟩ A GitHub runner is
+# exempt only when GitHub hosts it (RUNNER_ENVIRONMENT, which GitHub sets: `github-hosted`,
+# or `self-hosted`): GITHUB_ACTIONS=true alone, exported by accident, is a local run. A
+# guard against that accident, not authentication: both exported by hand select it.
 cdo_slot_unavailable() {
-    if [ "${GITHUB_ACTIONS:-}" = true ]; then
-        echo "a GitHub Actions runner"
+    if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+        echo "a GitHub-hosted runner"
     elif ! command -v flock >/dev/null 2>&1; then
         echo "no flock on this host"
     elif ! mkdir -p "${CDO_SLOT_DIR:-/work/.al-sem/cdo-slot}" 2>/dev/null; then

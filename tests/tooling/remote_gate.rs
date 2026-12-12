@@ -111,7 +111,12 @@ impl Fixture {
             root.join("grammar"),
             root.join("bare.git"),
         );
-        for d in [repo.join("scripts"), bin.clone(), grammar.join("src")] {
+        for d in [
+            repo.join("scripts"),
+            bin.clone(),
+            grammar.join("src"),
+            root.join("tmp"),
+        ] {
             std::fs::create_dir_all(d).unwrap();
         }
         // TLS-297: `all`'s x86 part runs perf-bounds here, which sources awake-clock.
@@ -306,6 +311,8 @@ echo "PERF ran"; exit "${PERF_RC:-0}""#,
             .env("PATH", &self.path)
             .env("TREE_SITTER_AL_PATH", self.root.join("grammar"))
             .env("CARGO_TARGET_DIR", self.root.join("target"))
+            // ⟨TLS-316⟩ perf-bounds sweeps and fills it: never the host's.
+            .env("TMPDIR", self.root.join("tmp"))
             .env("CDO_SLOT_DIR", "/proc/no-slot-here")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -2592,6 +2599,302 @@ fn perf_bounds_releases_the_build_lock_before_its_timing() {
         text.contains("PERF lock-free"),
         "the timing ran under the lock: {text}"
     );
+}
+
+/// ⟨TLS-316⟩ perf-bounds refuses when it cannot read the built test binary's key
+/// (`target_heal.py stat` fails): exit 1 there, and the live binary is never timed.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn perf_bounds_refuses_when_its_stat_fails() {
+    let f = Fixture::new();
+    exe(
+        &f.root.join("bin/python3"),
+        &format!(
+            r#"[ "$2" = stat ] && exit 4; exec {:?} "$@""#,
+            real("python3")
+        ),
+    );
+    let out = f
+        .command(
+            &["ci-steps", "perf-bounds"],
+            &[(
+                "NO_RUN_EXE",
+                f.root.join("perf-bounds-bin").to_str().unwrap(),
+            )],
+        )
+        .env_remove("CI_STEPS_PERF_BOUNDS_BIN")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("no private copy of the test binary: timed nothing"),
+        "{text}"
+    );
+    assert!(!text.contains("PERF ran"), "{text}");
+    // It stops there, not at a later check that happens to fail too.
+    assert!(!text.contains("the test binary was not built"), "{text}");
+}
+
+/// ⟨TLS-316⟩ A perf-bounds step killed during its timing (SIGKILL: no cleanup runs)
+/// leaves its private snapshot folder. The next steps keep it while the step or its
+/// orphaned test binary lives (they hold its lock), then remove it, never under the
+/// build lock. A folder without a lock file (a step killed while making or removing it)
+/// goes at the next step. A symlink and a name of another shape always stay.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn perf_bounds_collects_a_killed_runs_snapshot() {
+    use crate::cdo_slot::{Reap, owned};
+    use crate::gate_scripts::{ends_within, lock_free, until};
+    let f = Fixture::new();
+    let (tmp, bin, started, go, removals) = (
+        f.root.join("tmp"),
+        f.root.join("blocking-bin"),
+        f.root.join("started"),
+        f.root.join("go"),
+        f.root.join("removals.log"),
+    );
+    exe(
+        &bin,
+        r#"if [ "$1" = --list ]; then case " $* " in *" --ignored "*) ;; *) echo "release_checks::t0: test" ;; esac; exit 0; fi
+[ -z "${BLOCK:-}" ] || { : > "$BLOCK"; timeout 300 sh -c 'until [ -e "$0" ]; do sleep 0.05; done' "$BLOCK_GO"; }"#,
+    );
+    // Each removal of a snapshot folder: was the build lock held, or inherited?
+    exe(
+        &f.root.join("bin/rm"),
+        &format!(
+            r#"case " $* " in *alsem-perf-bounds.*)
+lock="$CARGO_TARGET_DIR/.cdo-speed-build.lock"
+if [ ! -e "$lock" ] || flock -n "$lock" true; then echo free; else echo held; fi >> {removals:?}
+ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo inherited >> {removals:?} ;;
+esac; exec {:?} "$@""#,
+            real("rm")
+        ),
+    );
+    let folders = || -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&tmp)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("alsem-perf-bounds."))
+            .collect();
+        v.sort();
+        v
+    };
+    let step = |env: &[(&str, &str)], log: &str| {
+        let mut all = vec![("NO_RUN_EXE", bin.to_str().unwrap())];
+        all.extend_from_slice(env);
+        let mut cmd = f.command(&["ci-steps", "perf-bounds"], &all);
+        cmd.env_remove("CI_STEPS_PERF_BOUNDS_BIN")
+            .stdout(std::fs::File::create(f.root.join(log)).unwrap());
+        Reap(owned(&mut cmd).spawn().unwrap())
+    };
+    let whole_step = |what: &str| {
+        let code = ends_within(&mut step(&[], "step.log"), 120, "the step never ended");
+        let text = std::fs::read_to_string(f.root.join("step.log")).unwrap();
+        assert_eq!(code, Some(0), "{what}: {text}");
+    };
+
+    let mut first = step(
+        &[
+            ("BLOCK", started.to_str().unwrap()),
+            ("BLOCK_GO", go.to_str().unwrap()),
+        ],
+        "first.log",
+    );
+    until(60, "the timing never started", || started.exists());
+    let left = folders();
+    assert_eq!(left.len(), 1, "precondition: the first step's folder");
+    let lock = tmp.join(&left[0]).join("lock");
+    assert!(!lock_free(&lock), "precondition: its lock is held");
+
+    // Both with a free lock file, so only the name or the link keeps them.
+    let (link, other) = ("alsem-perf-bounds.symlnk", "alsem-perf-bounds.notes");
+    let no_lock = tmp.join("alsem-perf-bounds.nolock");
+    let elsewhere = f.root.join("elsewhere");
+    for d in [&elsewhere, &tmp.join(other), &no_lock] {
+        std::fs::create_dir(d).unwrap();
+    }
+    std::fs::write(no_lock.join("perf_bounds"), "").unwrap();
+    for d in [&elsewhere, &tmp.join(other)] {
+        std::fs::write(d.join("lock"), "").unwrap();
+    }
+    std::os::unix::fs::symlink(&elsewhere, tmp.join(link)).unwrap();
+    let mut planted = vec![link.to_string(), other.into()];
+    planted.sort();
+    let mut all = planted.clone();
+    all.extend(left);
+    all.sort();
+
+    whole_step("beside the live step");
+    assert_eq!(
+        folders(),
+        all,
+        "the live step's folder stays, the one without a lock goes"
+    );
+    first.kill().unwrap();
+    ends_within(&mut first, 30, "the killed step never ended");
+    whole_step("beside the orphan");
+    assert_eq!(folders(), all, "the orphaned binary's folder");
+    std::fs::write(&go, "").unwrap();
+    until(30, "the orphan never ended", || lock_free(&lock));
+    whole_step("after the orphan");
+    assert_eq!(folders(), planted, "the killed step's folder goes");
+    assert!(elsewhere.join("lock").exists(), "the link was followed");
+    // Each step's own folder (3) and the two swept ones.
+    assert_eq!(
+        std::fs::read_to_string(&removals).unwrap(),
+        "free\n".repeat(5)
+    );
+}
+
+/// ⟨TLS-316 r2⟩ perf-bounds sweeps old snapshot folders and makes its own under one
+/// lock of the spool. While the test holds it, the sweep removes nothing, and later no
+/// new folder appears; it is free again before the copy and while the binary runs. When
+/// it cannot be opened, the sweep is skipped and the step refuses.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn perf_bounds_makes_and_sweeps_folders_under_one_lock() {
+    use crate::cdo_slot::{Reap, owned};
+    use crate::gate_scripts::{ends_within, lock_free, until};
+    let f = Fixture::new();
+    let p = |n: &str| f.root.join(n);
+    // SAFETY: geteuid only reads this process's user.
+    let uid = unsafe { libc::geteuid() };
+    let spool = p(&format!("tmp/alsem-perf-bounds-{uid}.lock"));
+    let dead = p("tmp/alsem-perf-bounds.deadxx");
+    std::fs::create_dir(&dead).unwrap();
+    std::fs::write(dead.join("lock"), "").unwrap();
+    let pause = |go: &str| {
+        format!(
+            "timeout 300 sh -c 'until [ -e \"$0\" ]; do sleep 0.05; done' {:?}",
+            p(go)
+        )
+    };
+    exe(
+        &p("blocking-bin"),
+        &format!(
+            r#"if [ "$1" = --list ]; then case " $* " in *" --ignored "*) ;; *) echo "release_checks::t0: test" ;; esac; exit 0; fi
+: > {:?}; {}"#,
+            p("started"),
+            pause("bin-go")
+        ),
+    );
+    // The build waits for `cargo-go`: the sweep is past, no folder is made yet.
+    std::fs::rename(p("bin/cargo"), p("bin/cargo-stub")).unwrap();
+    exe(
+        &p("bin/cargo"),
+        &format!(
+            r#"[[ " $* " == *" --no-run "* ]] && {{ : > {:?}; {}; }}; exec {:?} "$@""#,
+            p("building"),
+            pause("cargo-go"),
+            p("bin/cargo-stub")
+        ),
+    );
+    // Each bounded wait for a lock, logged before it starts.
+    exe(
+        &p("bin/flock"),
+        &format!(
+            r#"[ "$1" = -w ] && echo wait >> {:?}; exec {:?} "$@""#,
+            p("waits"),
+            real("flock")
+        ),
+    );
+    // Whether the spool lock is free as the copy starts.
+    exe(
+        &p("bin/python3"),
+        &format!(
+            r#"[ "$2" = snapshot ] && {{ if {:?} -n {spool:?} true; then echo free; else echo held; fi >> {:?}; }}; exec {:?} "$@""#,
+            real("flock"),
+            p("at-copy"),
+            real("python3")
+        ),
+    );
+    let step = || {
+        let mut cmd = f.command(
+            &["ci-steps", "perf-bounds"],
+            &[("NO_RUN_EXE", p("blocking-bin").to_str().unwrap())],
+        );
+        cmd.env_remove("CI_STEPS_PERF_BOUNDS_BIN")
+            .stdout(std::fs::File::create(p("step.log")).unwrap());
+        Reap(owned(&mut cmd).spawn().unwrap())
+    };
+    let hold = |go: &str| {
+        let mut cmd = crate::clean_env::command("flock");
+        cmd.arg("-o").arg(&spool).args(["-c", &pause(go)]);
+        let h = Reap(owned(&mut cmd).spawn().unwrap());
+        until(10, "the test never took the lock", || !lock_free(&spool));
+        h
+    };
+    let read = |n: &str| std::fs::read_to_string(p(n)).unwrap_or_default();
+    let waits = || read("waits").lines().count();
+    let folders = || -> Vec<PathBuf> {
+        std::fs::read_dir(p("tmp"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|d| d.to_string_lossy().contains("/alsem-perf-bounds."))
+            .collect()
+    };
+    let a_second = || std::thread::sleep(std::time::Duration::from_secs(1));
+
+    let _sweep_holder = hold("sweep-go");
+    let mut run = step();
+    until(60, "the sweep neither waited nor removed", || {
+        waits() == 1 || !dead.exists() || p("building").exists()
+    });
+    a_second();
+    assert!(dead.exists(), "swept without the lock");
+    assert!(!p("building").exists(), "the sweep did not wait");
+    std::fs::write(p("sweep-go"), "").unwrap();
+    until(60, "the build never started", || p("building").exists());
+    assert!(
+        !dead.exists(),
+        "the dead folder stayed: {}",
+        read("step.log")
+    );
+
+    let _alloc_holder = hold("alloc-go");
+    std::fs::write(p("cargo-go"), "").unwrap();
+    until(60, "the step neither waited nor ran the binary", || {
+        waits() == 2 || p("started").exists()
+    });
+    a_second();
+    assert!(folders().is_empty(), "a folder made without the lock");
+    std::fs::write(p("alloc-go"), "").unwrap();
+    until(60, "the timing never started", || p("started").exists());
+    let own = folders();
+    assert!(
+        own.len() == 1 && !lock_free(&own[0].join("lock")),
+        "{own:?}"
+    );
+    assert_eq!(read("at-copy"), "free\n", "held during the copy");
+    assert!(lock_free(&spool), "the spool lock leaked into the timing");
+    std::fs::write(p("bin-go"), "").unwrap();
+    let code = ends_within(&mut run, 60, "the step never ended");
+    assert_eq!(code, Some(0), "{}", read("step.log"));
+    assert!(folders().is_empty() && spool.exists());
+
+    // A folder in the lock's place: it cannot be opened.
+    std::fs::remove_file(&spool).unwrap();
+    std::fs::create_dir(&spool).unwrap();
+    std::fs::create_dir(&dead).unwrap();
+    std::fs::write(dead.join("lock"), "").unwrap();
+    let code = ends_within(&mut step(), 60, "the step never ended");
+    let text = read("step.log");
+    assert_eq!(code, Some(1), "{text}");
+    for line in [
+        "was not taken: old snapshot folders not removed",
+        "was not taken: no snapshot folder made",
+        "no private copy of the test binary: timed nothing",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert_eq!(folders(), [dead], "{text}");
 }
 
 /// ⟨TLS-298⟩ `all` under ALSEM_REMOTE_GATE=1: its x86 `build` here takes the lock in

@@ -792,7 +792,7 @@ run_build() {
 # the slot itself, waiting its turn. Bound to this process: the mark ends with it.
 # The verdict is the test's; a suspend or CPU stall during the run is labelled
 # (SUSPENDED, UNDER LOAD), never hidden and never excused (the same bounds judge).
-# Where no slot can be held (GitHub CI runs this step on a hosted runner, which has
+# Where no slot can be held (GitHub CI runs this step on a GitHub-hosted runner, which has
 # no `/work`; the Windows machine has no `flock`), it runs with no hold and says
 # so: the slot exists to keep a shared host's other lanes away, and those hosts
 # have none (review r1, Fable and sol: holding it there failed or hung CI).
@@ -996,12 +996,63 @@ perf_bounds_stale() { # <variable>...
     echo "${out% }"
 }
 
+# ⟨TLS-316⟩ Remove the private snapshot folders (run_perf_bounds) killed steps left:
+# only this user's real folders of exactly that name, whose `lock` is free or missing.
+# The step and its children (the timed binary too) hold that lock by an inherited
+# descriptor, so the kernel says when the last of them is gone; a PID would not (review
+# r1, sol: another pid namespace can share TMPDIR). Anything in doubt stays. All of it
+# under the spool lock, so no folder is made meanwhile and the path rm gets is still the
+# folder checked (review r2, sol). Called in a subshell: its descriptors end with it.
+perf_bounds_collect() {
+    local d lock pb_spool
+    perf_bounds_spool_lock "old snapshot folders not removed" || return 0
+    for d in "${TMPDIR:-/tmp}"/alsem-perf-bounds.*; do
+        [[ "${d##*/}" =~ ^alsem-perf-bounds\.[A-Za-z0-9]{6}$ ]] || continue
+        [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue
+        # No lock file: its step was killed while making it, or while removing it. A live
+        # step makes both under the spool lock.
+        if [ ! -e "$d/lock" ] && [ ! -L "$d/lock" ]; then
+            rm -rf -- "$d"
+            continue
+        fi
+        [ -f "$d/lock" ] || continue
+        # Read-only: a missing lock is never made.
+        { exec {lock}<"$d/lock"; } 2>/dev/null || continue
+        ! flock -n "$lock" || rm -rf -- "$d"
+        exec {lock}<&-
+    done
+}
+
+# ⟨TLS-316 r2⟩ perf_bounds_spool_lock <what a failure means>: open the one lock of this
+# user's snapshot folders as $pb_spool and take it (at most 60 s); it is never removed.
+# perf_bounds_alloc waits for it holding the build and heal locks, so a holder of it
+# never waits for another lock (the folders' own are tried with -n).
+perf_bounds_spool_lock() {
+    local path="${TMPDIR:-/tmp}/alsem-perf-bounds-$EUID.lock"
+    { exec {pb_spool}<>"$path"; } 2>/dev/null && flock -w 60 "$pb_spool" && return
+    echo "ci-steps: perf-bounds: the lock $path was not taken: $1" >&2
+    return 1
+}
+
+# ⟨TLS-316 r2⟩ Make this step's snapshot folder ($pb_private) and take its `lock`
+# ($pb_lock) under the spool lock, which is closed before anything else starts.
+perf_bounds_alloc() {
+    local pb_spool="" rc=1
+    perf_bounds_spool_lock "no snapshot folder made" \
+        && pb_private="$(mktemp -d "${TMPDIR:-/tmp}/alsem-perf-bounds.XXXXXX")" \
+        && exec {pb_lock}>"$pb_private/lock" && flock -n "$pb_lock" && rc=0
+    [ -z "$pb_spool" ] || exec {pb_spool}>&-
+    return "$rc"
+}
+
 run_perf_bounds() {
     local bin="${CI_STEPS_PERF_BOUNDS_BIN:-}"
     pb_private=""
     if [ -z "$bin" ]; then
         require_grammar || return 1
         require_rttime || return 1
+        # Before the build lock: a slow removal delays no other build.
+        (perf_bounds_collect)
         # ⟨TLS-298⟩ The build only: released before the timed hold below, which
         # would otherwise keep a cdo-speed parked on the lock out of its build.
         heal_target --build-lock "ci-steps perf-bounds" "$GATE_PROFILE" || return 1
@@ -1021,7 +1072,11 @@ run_perf_bounds() {
         # host whose folders are checked (a holder runs) a stat or copy that fails
         # refuses the step: the live binary is never timed.
         if ((brc == 0)) && [ -n "$heal_holder" ]; then
-            if ! at_exit="$(python3 "$heal_py" stat "$bin")" || ! pb_private="$(mktemp -d)" \
+            # ⟨TLS-316⟩ The folder's lock ($pb_lock, perf_bounds_collect) stays open, here
+            # and in the timed binary, to their ends (cdo-slot's keeper closes what it
+            # inherits).
+            local pb_lock
+            if ! at_exit="$(python3 "$heal_py" stat "$bin")" || ! perf_bounds_alloc \
                 || ! python3 "$heal_py" snapshot --stat "$at_exit" "$bin" "$pb_private/perf_bounds" >/dev/null; then
                 echo "ci-steps: perf-bounds: no private copy of the test binary: timed nothing" >&2
                 [ -z "$pb_private" ] || rm -rf "$pb_private"

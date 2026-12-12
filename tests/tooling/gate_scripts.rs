@@ -2559,8 +2559,10 @@ impl Throwaway {
             // moving under a build). `SEEN`: where the build records the
             // grammar folder it was given. ⟨TLS-308⟩ The edit is a TOML comment:
             // a Cargo config it edits still parses for target_heal's layout check.
-            // ⟨TLS-307⟩ `BUILD_LOG`, `BUILD_GO`: [`CARGO_PROBE`].
-            format!("#!/bin/sh\n{CARGO_V}{CARGO_PROBE}[ -n \"$EDIT_DURING_BUILD\" ] && echo '# edit' >>\"$EDIT_DURING_BUILD\"\n[ -n \"$SEEN\" ] && echo \"$TREE_SITTER_AL_PATH\" >> \"$SEEN\"\n{}", build_built()),
+            // ⟨TLS-307⟩ `BUILD_LOG`, `BUILD_GO`: [`CARGO_PROBE`]. ⟨TLS-316⟩ `META_TD`:
+            // the target dir `cargo metadata` answers (unset or empty: no answer);
+            // `META_LOG` gets the folder each such call ran in.
+            format!("#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && {{ [ -z \"$META_LOG\" ] || pwd -P >> \"$META_LOG\"; [ -z \"$META_TD\" ] || echo \"{{\\\"target_directory\\\":\\\"$META_TD\\\"}}\"; exit 0; }}\n{CARGO_PROBE}[ -n \"$EDIT_DURING_BUILD\" ] && echo '# edit' >>\"$EDIT_DURING_BUILD\"\n[ -n \"$SEEN\" ] && echo \"$TREE_SITTER_AL_PATH\" >> \"$SEEN\"\n{}", build_built()),
         )
         .unwrap();
         std::fs::write(
@@ -3852,7 +3854,7 @@ impl Admit {
 
 /// Wait up to `secs` seconds for `f`, else fail with `what`.
 #[cfg(target_os = "linux")]
-fn until(secs: u64, what: &str, mut f: impl FnMut() -> bool) {
+pub(crate) fn until(secs: u64, what: &str, mut f: impl FnMut() -> bool) {
     let t0 = std::time::Instant::now();
     while !f() {
         assert!(t0.elapsed().as_secs() < secs, "{what}");
@@ -3862,7 +3864,7 @@ fn until(secs: u64, what: &str, mut f: impl FnMut() -> bool) {
 
 /// Whether another open can take `lock` now (`flock -n`).
 #[cfg(target_os = "linux")]
-fn lock_free(lock: &std::path::Path) -> bool {
+pub(crate) fn lock_free(lock: &std::path::Path) -> bool {
     crate::clean_env::command("flock")
         .arg("-n")
         .arg(lock)
@@ -3874,7 +3876,7 @@ fn lock_free(lock: &std::path::Path) -> bool {
 
 /// An acquire that ends within `secs` seconds; its exit.
 #[cfg(target_os = "linux")]
-fn ends_within(c: &mut crate::cdo_slot::Reap, secs: u64, what: &str) -> Option<i32> {
+pub(crate) fn ends_within(c: &mut crate::cdo_slot::Reap, secs: u64, what: &str) -> Option<i32> {
     let mut code = None;
     until(secs, what, || {
         code = c.try_wait().unwrap().map(|s| s.code());
@@ -4353,6 +4355,23 @@ fn speed_stops_when_its_quiet_state_fails() {
     }
 }
 
+/// `farm`: links to every program on this process's PATH but `without`.
+#[cfg(target_os = "linux")]
+fn link_farm(farm: &std::path::Path, without: &str) {
+    std::fs::create_dir_all(farm).unwrap();
+    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap()) {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let to = farm.join(e.file_name());
+            if e.file_name() != without && !to.exists() && e.path().is_file() {
+                let _ = std::os::unix::fs::symlink(e.path(), &to);
+            }
+        }
+    }
+}
+
 /// ⟨TLS-307⟩ (T6) With no `flock` on PATH cdo-slot cannot admit the run: exit 2,
 /// no cargo (no skip builds unchecked). PATH: the stubs, then links to every
 /// program on this process's PATH but `flock`.
@@ -4361,18 +4380,7 @@ fn speed_stops_when_its_quiet_state_fails() {
 fn speed_without_flock_builds_nothing() {
     let a = Admit::new();
     let farm = a.t.path("farm");
-    std::fs::create_dir_all(&farm).unwrap();
-    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap()) {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let to = farm.join(e.file_name());
-            if e.file_name() != "flock" && !to.exists() && e.path().is_file() {
-                let _ = std::os::unix::fs::symlink(e.path(), &to);
-            }
-        }
-    }
+    link_farm(&farm, "flock");
     assert!(!farm.join("flock").exists() && farm.join("python3").exists());
     let path = format!(
         "{}:{}:{}",
@@ -4446,6 +4454,237 @@ fn speed_relative_target_is_the_repos() {
     );
     assert!(b.contains("lock-held"), "{b}");
     assert!(!a.t.path("rel").exists(), "a folder under the cwd: {text}");
+}
+
+/// ⟨TLS-316⟩ With CARGO_TARGET_DIR unset, cdo-speed builds (and takes the build lock)
+/// under the target dir cargo resolves (here a configured one, answered by `cargo
+/// metadata`, asked once, in the repo), as ci-steps does, not under `<repo>/target`;
+/// when cargo gives none, it refuses (exit 2) and builds nothing.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_resolves_cargos_target() {
+    let a = Admit::new();
+    let td = a.t.path("configured-target");
+    let run = |meta: &str| {
+        let mut env = a.env();
+        env.push(("META_TD", meta.into()));
+        let asked = a.t.path("metadata.log");
+        let _ = std::fs::remove_file(&asked);
+        env.push(("META_LOG", asked.display().to_string()));
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let args = a.build_only();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out =
+            a.t.speed_cmd(&args, &a.t.path("cache"), true, &env)
+                .env_remove("CARGO_TARGET_DIR")
+                .output()
+                .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code(), text)
+    };
+    let (code, text) = run("");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("cdo-speed: REFUSED: cargo's target dir cannot be resolved"),
+        "{text}"
+    );
+    assert_eq!(a.builds(), "", "cargo built in a guessed folder: {text}");
+
+    let (code, text) = run(td.to_str().unwrap());
+    assert_eq!(code, Some(0), "{text}");
+    let b = a.builds();
+    assert!(
+        b.lines()
+            .next()
+            .is_some_and(|l| l.ends_with(&format!(" {}/gate-release", td.display()))),
+        "{b}\n{text}"
+    );
+    assert!(b.contains("lock-held"), "{b}");
+    assert!(!a.t.path("repo/target").exists(), "{text}");
+    let repo = a.t.path("repo").canonicalize().unwrap();
+    assert_eq!(
+        a.read("metadata.log"),
+        format!("{}\n", repo.display()),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-316⟩ With neither `--out` nor CARGO_TARGET_DIR, the default output folder needs
+/// cargo's target dir: during another owner's timing cdo-speed waits first and runs no
+/// cargo, `cargo metadata` included.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_asks_cargo_nothing_before_it_is_admitted() {
+    let a = Admit::new();
+    let (_sleeper, mut acq) = a.timing();
+    assert_eq!(
+        ends_within(&mut acq, 30, "the timing never started"),
+        Some(0),
+        "{}",
+        a.read("timing.log")
+    );
+    let asked = a.t.path("metadata.log");
+    let mut args = a.build_only();
+    let out = args.iter().position(|s| s == "--out").unwrap();
+    args.drain(out..out + 2);
+    let env = [
+        // Empty reads as unset.
+        ("CARGO_TARGET_DIR", String::new()),
+        (
+            "META_TD",
+            a.t.path("configured-target").display().to_string(),
+        ),
+        ("META_LOG", asked.display().to_string()),
+    ];
+    let _speed = a.spawn(&args, &a.t.path("cache"), &env, "speed.log");
+    until(60, "cdo-speed neither waited nor ran cargo", || {
+        asked.exists()
+            || a.read("speed.log")
+                .contains("cdo-speed: waiting for the CDO timing to end")
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(
+        a.read("metadata.log") + &a.builds(),
+        "",
+        "cargo ran under the timing: {}",
+        a.read("speed.log")
+    );
+}
+
+/// ⟨TLS-316⟩ The world of the two tests below: a binary kept for the working tree's key
+/// in another cache, a cdo-speed whose first head lookup in `cache` missed, parked on
+/// the build lock (held until `holder-go`), and only then the kept entry copied into
+/// `cache`. Returns (the cache, the lock's holder, the run; its output: `speed.log`).
+#[cfg(target_os = "linux")]
+fn kept_during_the_build_lock_wait(
+    a: &Admit,
+) -> (
+    std::path::PathBuf,
+    crate::cdo_slot::Reap,
+    crate::cdo_slot::Reap,
+) {
+    let (kept, cache) = (a.t.path("kept"), a.t.path("cache"));
+    assert!(a.t.build_keeps(&kept, &[]), "precondition: a kept binary");
+    let holder = a.hold(&a.build_lock(), "holder-go");
+    let speed = a.spawn(&a.build_only(), &cache, &[], "speed.log");
+    until(60, "cdo-speed never waited for the build lock", || {
+        a.read("speed.log").contains("waiting for the build lock")
+    });
+    let entry = std::path::Path::new("trees").join(a.t.key());
+    crate::copy_dir(&kept.join(&entry), &cache.join(&entry));
+    assert_eq!(a.builds(), "", "precondition: nothing built yet");
+    (cache, holder, speed)
+}
+
+/// ⟨TLS-316⟩ A binary kept for this tree while the run waited for the build lock is
+/// used: the cache is looked up again under the lock, and cargo never runs.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_looks_again_after_the_build_lock() {
+    let a = Admit::new();
+    let (_, _holder, mut speed) = kept_during_the_build_lock_wait(&a);
+    std::fs::write(a.t.path("holder-go"), "").unwrap();
+    let code = ends_within(&mut speed, 120, "cdo-speed never ended");
+    let text = a.read("speed.log");
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(a.builds(), "", "cargo ran for a kept binary: {text}");
+    assert!(
+        text.contains("head: the working tree's binary from the cache"),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-316⟩ That second lookup never waits for the cache lock (it runs under the build
+/// lock): with the cache lock held until cargo starts, it is a miss and cargo starts.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_never_waits_for_the_cache_under_the_build_lock() {
+    let a = Admit::new();
+    let (cache, _holder, mut speed) = kept_during_the_build_lock_wait(&a);
+    let _cache_holder = a.hold(&cache.join("lock"), "cache-go");
+    std::fs::write(a.t.path("holder-go"), "").unwrap();
+    until(
+        60,
+        "cdo-speed waited for the cache lock under the build lock",
+        || !a.builds().is_empty(),
+    );
+    std::fs::write(a.t.path("cache-go"), "").unwrap();
+    let code = ends_within(&mut speed, 120, "cdo-speed never ended");
+    let text = a.read("speed.log");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("the head cache is busy"), "{text}");
+}
+
+/// ⟨TLS-316⟩ The variables a GitHub runner sets, as this crate's tests give them to the
+/// scripts: GitHub's own machine, either variable alone (an accidental export), and a
+/// self-hosted runner. Only the first is exempt from a local run's checks.
+#[cfg(target_os = "linux")]
+const RUNNERS: [(&str, &[(&str, &str)]); 4] = [
+    (
+        "hosted",
+        &[
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+        ],
+    ),
+    ("alone", &[("GITHUB_ACTIONS", "true")]),
+    (
+        "no GITHUB_ACTIONS",
+        &[("RUNNER_ENVIRONMENT", "github-hosted")],
+    ),
+    (
+        "self-hosted",
+        &[
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "self-hosted"),
+        ],
+    ),
+];
+
+/// ⟨TLS-316⟩ cdo-speed checks in to the CDO slot whatever GitHub variables are set:
+/// during another owner's timing it waits and starts no cargo.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_checks_in_on_a_github_runner_too() {
+    let a = Admit::new();
+    let (_sleeper, mut acq) = a.timing();
+    assert_eq!(
+        ends_within(&mut acq, 30, "the timing never started"),
+        Some(0),
+        "{}",
+        a.read("timing.log")
+    );
+    for (name, env) in RUNNERS {
+        let env: Vec<(&'static str, String)> =
+            env.iter().map(|(k, v)| (*k, v.to_string())).collect();
+        let _speed = a.spawn(&a.build_only(), &a.t.path("cache"), &env, "speed.log");
+        until(60, "cdo-speed neither waited nor built", || {
+            !a.builds().is_empty()
+                || a.read("speed.log")
+                    .contains("cdo-speed: waiting for the CDO timing to end")
+        });
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(
+            a.builds(),
+            "",
+            "{name}: cargo started under the timing: {}",
+            a.read("speed.log")
+        );
+    }
 }
 
 /// ⟨TLS-298 r1⟩ `cdo-gate --summary=<run>` on a speed phase whose cdo-speed
@@ -5628,6 +5867,8 @@ esac"#,
             .env("HOME", dir.path())
             .env("TREE_SITTER_AL_PATH", &grammar)
             .env("CARGO_TARGET_DIR", dir.path().join("target"))
+            // ⟨TLS-316⟩ perf-bounds sweeps and fills it: never the host's.
+            .env("TMPDIR", dir.path())
             .env("GE_LOG", &log)
             .env("GE_RC", rc)
             .env("WIN_COUNT", &count)
@@ -13744,29 +13985,38 @@ fn perf_bounds_times_nothing_beside_a_build() {
     assert!(!ran.exists(), "the binary ran beside a build: {text}");
 }
 
-/// ⟨TLS-108⟩ Where no slot can be held (a GitHub Actions runner: CI runs this
+/// ⟨TLS-108⟩ Where no slot can be held (a GitHub-hosted runner: CI runs this
 /// step), the step runs the binary with no hold and says so (review r1, Fable and
-/// sol: holding it there failed or hung CI).
+/// sol: holding it there failed or hung CI). ⟨TLS-316⟩ With GITHUB_ACTIONS alone, or on
+/// a self-hosted runner, it takes its slot (a usable one is there) like any local run.
 ///
 /// Mutation (2026-11-20): `perf_bounds_no_slot` always empty -> the hold is
 /// taken on the runner ("taken by perf-bounds", red); restored, green.
+/// TLS-316's proof (with Edit, reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
 #[cfg(target_os = "linux")]
 #[test]
-fn perf_bounds_holds_no_slot_on_a_ci_runner() {
-    let dir = tempfile::tempdir().unwrap();
-    let ran = dir.path().join("ran");
-    let (code, text) = perf_bounds_step(
-        dir.path(),
-        &format!("touch '{}'", ran.display()),
-        &[("GITHUB_ACTIONS", "true".as_ref())],
-    );
-    assert_eq!(code, Some(0), "{text}");
-    assert!(ran.exists(), "{text}");
-    assert!(
-        text.contains("(no CDO slot held: a GitHub Actions runner)"),
-        "{text}"
-    );
-    assert!(!text.contains("taken by perf-bounds"), "{text}");
+fn perf_bounds_holds_no_slot_only_on_a_hosted_runner() {
+    for (name, env) in RUNNERS {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let env: Vec<(&str, &std::ffi::OsStr)> =
+            env.iter().map(|(k, v)| (*k, v.as_ref())).collect();
+        let (code, text) =
+            perf_bounds_step(dir.path(), &format!("touch '{}'", ran.display()), &env);
+        assert_eq!(code, Some(0), "{name}: {text}");
+        assert!(ran.exists(), "{name}: {text}");
+        let hosted = name == "hosted";
+        assert_eq!(
+            text.contains("(no CDO slot held: a GitHub-hosted runner)"),
+            hosted,
+            "{name}: {text}"
+        );
+        assert_eq!(
+            text.contains("taken by perf-bounds"),
+            !hosted,
+            "{name}: {text}"
+        );
+    }
 }
 
 /// ⟨TLS-108⟩ Inside a hold (land's token) the step shares it: it marks it timed
@@ -14294,10 +14544,11 @@ fn perf_bounds_waits_for_a_calm_host() {
     set_host("40.00");
     let mut ci = env("60", "0.2");
     ci.push(("GITHUB_ACTIONS", "true".as_ref()));
+    ci.push(("RUNNER_ENVIRONMENT", "github-hosted".as_ref()));
     let (code, text) = PerfBoundsRun::spawn(dir.path(), "true", &ci).finish(300);
     assert_eq!(code, Some(0), "{text}");
     assert!(
-        text.contains("no CDO slot held (a GitHub Actions runner): no calm wait"),
+        text.contains("no CDO slot held (a GitHub-hosted runner): no calm wait"),
         "{text}"
     );
     assert!(
@@ -15291,6 +15542,7 @@ impl T199CiSteps {
         let log = dir.path().join("cargo.log");
         t199_switch_logging_cargo(&dir.path().join("bin"), &log);
         crate::git::run(&repo, &["init", "-q"]);
+        std::fs::create_dir(dir.path().join("tmp")).unwrap();
         T199CiSteps { dir, repo, log }
     }
 
@@ -15329,6 +15581,8 @@ impl T199CiSteps {
             .env("PATH", path)
             .env("TREE_SITTER_AL_PATH", d.join("grammar"))
             .env("CARGO_TARGET_DIR", d.join("target"))
+            // ⟨TLS-316⟩ perf-bounds sweeps and fills it: never the host's.
+            .env("TMPDIR", d.join("tmp"))
             // No slot here: build_entry checks nothing.
             .env("CDO_SLOT_DIR", "/proc/no-slot-here");
         for s in T199_SWITCHES {
@@ -15370,6 +15624,29 @@ fn ci_steps_checks_its_build_folders_before_each_build() {
         let (_, text) = s.run_env(step, &s.repo, &[("T199_PLANT", plant.as_str())]);
         t199_healed(step, &plant, &s.log, &text);
     }
+}
+
+/// ⟨TLS-316⟩ With no `python3` on PATH the build folders cannot be checked: a building
+/// step refuses (exit 1) and runs no cargo. PATH: the stub cargo, then links to every
+/// program on this process's PATH but `python3`.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn ci_steps_refuses_without_python3() {
+    let s = T199CiSteps::new();
+    let farm = s.dir.path().join("farm");
+    link_farm(&farm, "python3");
+    assert!(!farm.join("python3").exists() && farm.join("flock").exists());
+    let path = format!("{}:{}", s.dir.path().join("bin").display(), farm.display());
+    let (code, text) = s.run_env("clippy-dev", &s.repo, &[("PATH", &path)]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("no python3, so the build folders cannot be checked"),
+        "{text}"
+    );
+    let calls = std::fs::read_to_string(&s.log).unwrap_or_default();
+    assert_eq!(calls, "", "cargo ran on unchecked folders: {text}");
 }
 
 /// ⟨TLS-308 fix check⟩ perf-bounds: a holder that dies during the build is
