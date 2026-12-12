@@ -291,9 +291,11 @@ fn repo() -> Repo {
     // ⟨TLS-299 r2⟩ A passing `ci-steps all` stub writes land's handoff file
     // (CI_STEPS_RESULT, with land's CI_STEPS_TOKEN and the tree), as the real one does,
     // unless STUB_CI_NO_OWN is set; STUB_CI_OWN_TOKEN / STUB_CI_OWN_TREE replace them.
+    // STUB_CI_OWN_TWICE writes the same good line twice (not one whole line).
     let ci_own = "if [ \"$1\" = all ] && [ \"${STUB_CI_STEPS_RC:-0}\" = 0 ] && [ -z \"$STUB_CI_NO_OWN\" ]; then \
-                  echo \"all $(date -Iseconds) local tree=${STUB_CI_OWN_TREE:-$(git rev-parse HEAD^{tree})} \
-                  token=${STUB_CI_OWN_TOKEN:-$CI_STEPS_TOKEN} run=stub\" > \"$CI_STEPS_RESULT\"; fi\n";
+                  l=\"all $(date -Iseconds) local tree=${STUB_CI_OWN_TREE:-$(git rev-parse HEAD^{tree})} \
+                  token=${STUB_CI_OWN_TOKEN:-$CI_STEPS_TOKEN} run=stub\"; printf '%s\\n' \"$l\" > \"$CI_STEPS_RESULT\"; \
+                  [ -z \"$STUB_CI_OWN_TWICE\" ] || printf '%s\\n' \"$l\" >> \"$CI_STEPS_RESULT\"; fi\n";
     for (stub, var, extra) in [
         ("ci-steps", "CI_STEPS", ci_own),
         ("cdo-gate", "CDO_GATE", ""),
@@ -2715,10 +2717,28 @@ fn land_publishes_only_what_ci_steps_itself_would_record() {
         "{}",
         r.verdict()
     );
-    // A handoff with another token, or another tree: no record either.
+    // A lost claim (ci-steps' write_claimed removes the file): no record, and no
+    // shell "No such file" noise.
+    r.reset_calls();
+    let (code, text) = r.land(
+        &["tools/tls-58-x"],
+        &[
+            ("STUB_CI_NO_OWN", "1"),
+            ("STUB_CI_STEPS_HOOK", "rm -f \"$CI_STEPS_RESULT\""),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(none) && !text.contains("No such file"),
+        "{text}"
+    );
+    assert!(records().is_empty(), "{text}");
+    // A handoff with another token, or another tree, or the good line twice (not one
+    // whole line): no record either.
     for (k, v) in [
         ("STUB_CI_OWN_TOKEN", "0".repeat(32)),
         ("STUB_CI_OWN_TREE", "0".repeat(40)),
+        ("STUB_CI_OWN_TWICE", "1".to_string()),
     ] {
         r.reset_calls();
         let (code, text) = r.land(&["tools/tls-58-x"], &[(k, v.as_str())]);

@@ -1498,7 +1498,8 @@ else
     # worktree with land's grammar: `ci-steps all` passed on exactly $landed's tree.
     # It proves that only (not cdo-gate, not the landing); merge-and-push trusts it.
     ci_line=""
-    if ! IFS= read -r ci_line <"$ci_own" || [[ "$(cat "$ci_own"; echo .)" != "$ci_line"$'\n.' ]]; then
+    # (A claim lost mid-run removes the file: no "No such file" noise, just no line.)
+    if ! { IFS= read -r ci_line <"$ci_own"; } 2>/dev/null || [[ "$(cat "$ci_own"; echo .)" != "$ci_line"$'\n.' ]]; then
         ci_line="" # not one whole line
     fi
     if [[ "$ci_line" =~ ^all\ $iso\ local\ tree=([0-9a-f]{40})\ token=([0-9a-f]{32})\ run=[^[:space:]]+$ ]] \

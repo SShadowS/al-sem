@@ -50,8 +50,13 @@
 # refuses unless master and the branch are exactly those, and unless the merge
 # gives the gated landing tree.
 #
+# Test hook: MERGE_AND_PUSH_TEST_AFTER_CAS (a shell step between the swap and the
+# symref re-read). Set, it prints a `TEST HOOK:` line, and the run REFUSES on the real
+# repository (common git folder /work/alsem/.git); scripts/land refuses to start with it.
+#
 # Usage: scripts/merge-and-push <branch>
 # Exit: 0 pushed; 1 refused or failed (the message says which step).
+# test-hooks: MERGE_AND_PUSH_TEST_AFTER_CAS
 set -uo pipefail
 
 die() {
@@ -66,6 +71,11 @@ branch=$1
 self=$(realpath -e -- "$0") || die "cannot resolve $0"
 root=$(git rev-parse --show-toplevel) || die "not in a git checkout"
 cd "$root" || die "cannot enter $root"
+if [ -n "${MERGE_AND_PUSH_TEST_AFTER_CAS+set}" ]; then
+    echo "merge-and-push: TEST HOOK: MERGE_AND_PUSH_TEST_AFTER_CAS=$MERGE_AND_PUSH_TEST_AFTER_CAS"
+    [ "$(realpath -m -- "$(git rev-parse --path-format=absolute --git-common-dir)")" != /work/alsem/.git ] \
+        || die "a test hook is set and this is the real repository: refused, nothing changed"
+fi
 
 # ⟨TLS-299⟩ The trust decision is the designated main checkout's code, run there.
 designation="$(git rev-parse --path-format=absolute --git-common-dir)/alsem-designated"
@@ -223,11 +233,12 @@ if [ "$merged" != "$before" ]; then
     # again right after the swap, and any failure from here on says how to recover and
     # pushes nothing.
     recover="git -C $main switch master && git -C $main read-tree -m -u ${before} ${merged}"
+    [ -z "${MERGE_AND_PUSH_TEST_AFTER_CAS:-}" ] || eval "$MERGE_AND_PUSH_TEST_AFTER_CAS"
     [ "$(git symbolic-ref -q HEAD)" = refs/heads/master ] \
         || die "LOCAL MASTER MOVED, CHECKOUT NOT UPDATED: master is now ${merged:0:8}, but the checkout left master meanwhile; nothing pushed. Recover: $recover (or undo: git -C $main update-ref refs/heads/master ${before} ${merged})"
     # The checkout's index and files from master's old tree to the merged one.
     git read-tree -m -u "$before" "$merged" \
-        || die "LOCAL MASTER MOVED, CHECKOUT NOT UPDATED: master is now ${merged:0:8}, but git read-tree failed (above: e.g. an untracked file in the way); nothing pushed. Move the obstruction, then: git -C $main read-tree -m -u ${before} ${merged} (or git -C $main reset --keep ${merged}), then push"
+        || die "LOCAL MASTER MOVED, CHECKOUT NOT UPDATED: master is now ${merged:0:8}, but git read-tree failed (above: e.g. an untracked file in the way); nothing pushed. Move the obstruction, then: git -C $main read-tree -m -u ${before} ${merged} (or git -C $main reset --keep ${merged}), then run $main/scripts/merge-and-push $branch again"
 fi
 
 # The exact merge commit, not whatever master is by now: a merge another process

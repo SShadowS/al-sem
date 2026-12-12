@@ -1047,6 +1047,49 @@ exit "$rc""#,
         ""
     );
     f.git(&["reset", "-q", "--keep", &m0]);
+    // ⟨TLS-299 fix check⟩ The checkout leaves master right AFTER the swap (the test
+    // hook between `update-ref` and the symref re-read): the run says so loudly,
+    // exits 1, pushes nothing, and leaves the other branch and its files alone.
+    f.git(&["branch", "-q", "other", &m0]);
+    let leave = format!(
+        "git -C '{}' symbolic-ref HEAD refs/heads/other",
+        f.repo.display()
+    );
+    let r = f.run(
+        &["merge-and-push", "feat"],
+        &[
+            ("TMPDIR", tmp.as_str()),
+            ("MERGE_AND_PUSH_TEST_AFTER_CAS", &leave),
+        ],
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        r.text.contains("TEST HOOK: MERGE_AND_PUSH_TEST_AFTER_CAS")
+            && r.text.contains("LOCAL MASTER MOVED, CHECKOUT NOT UPDATED")
+            && r.text.contains("the checkout left master meanwhile")
+            && r.text.contains("nothing pushed"),
+        "{}",
+        r.text
+    );
+    assert_eq!(f.git(&["rev-parse", "master^{tree}"]), merged_tree);
+    assert_eq!(f.git(&["rev-parse", "other"]), m0, "the other branch moved");
+    assert_eq!(
+        remote(),
+        o0,
+        "pushed after the checkout left master: {}",
+        r.text
+    );
+    assert!(!f.repo.join("feat.txt").exists(), "{}", r.text);
+    // The stated recovery works.
+    f.git(&["switch", "-q", "master"]);
+    f.git(&["read-tree", "-m", "-u", &m0, "master"]);
+    assert_eq!(
+        f.git(&["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+    assert!(f.repo.join("feat.txt").exists());
+    f.git(&["reset", "-q", "--keep", &m0]);
+    f.git(&["branch", "-q", "-D", "other"]);
 
     // The control: the laptop passes task on the merge commit; master moves to it and
     // it is pushed; the checkout is on it, its files with it.
@@ -2029,6 +2072,26 @@ fn all_is_the_laptops_untimed_plus_the_x86_steps_here_on_one_tree() {
             assert_eq!(got, "", "{step} {tok:?}");
         }
     }
+    // ⟨TLS-299 fix check⟩ A hidden entry (an edit git cannot see): the `all` pass
+    // writes no handoff either, so the write stays below finish's hidden-entry return.
+    f.git(&["update-index", "--assume-unchanged", "file.txt"]);
+    std::fs::write(f.repo.join("file.txt"), "edited on disk\n").unwrap();
+    std::fs::write(&result, "").unwrap();
+    let r = f.run(
+        &["ci-steps", "all"],
+        &[
+            ("CI_STEPS_RESULT", result.to_str().unwrap()),
+            ("CI_STEPS_TOKEN", token.as_str()),
+        ],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        r.text
+            .contains("this pass writes no gate-passed record and no tree stamp"),
+        "{}",
+        r.text
+    );
+    assert_eq!(std::fs::read_to_string(&result).unwrap(), "", "{}", r.text);
 }
 
 /// ⟨TLS-291 item 1, in TLS-297⟩ A-B-A: a local `task` starts on A, the tree is B

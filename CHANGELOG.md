@@ -87,8 +87,9 @@ or a stamp by hand (out of scope, design §0).
   HEAD of the clone the goldens' build would compile (`TREE_SITTER_AL_PATH`, else the
   committing checkout's `tree-sitter-al`). That path must be the clone's root, with no
   tracked change, no hidden entry, and no untracked or ignored file under `src/` (the
-  build compiles a stray `src/scanner.cc`). Otherwise it runs check-goldens with `CHECK_GOLDENS_FORCE=1`, so a
-  lane's older check-goldens runs them too.
+  build compiles a stray `src/scanner.cc`; a stray `src/parser.o` also counts, so
+  delete it). Otherwise it runs check-goldens with `CHECK_GOLDENS_FORCE=1`, so a lane's
+  older check-goldens runs them too.
 - **check-goldens** no longer skips on a tree stamp at all (it trusted a local run's
   bare-tree stamp): only the hook's laptop-stamp check may skip the goldens.
 - **merge-and-push** trusts a laptop `task` record, land's new `all <date> land sha=
@@ -105,7 +106,9 @@ or a stamp by hand (out of scope, design §0).
   -u`). The ref and the checkout are not one atomic step: if the checkout left master
   or `read-tree` fails after the swap (a file in the way), it says so loudly, prints
   the recovery command (`git -C <main> read-tree -m -u <old> <new>`, or `reset
-  --keep`), exits 1 and pushes nothing.
+  --keep`, then merge-and-push again), exits 1 and pushes nothing. A test hook
+  (`MERGE_AND_PUSH_TEST_AFTER_CAS`) pins the re-read; set on the real repository, the
+  run refuses.
 - **land** writes the `all ... land` record after `ci-steps all` passed and its
   recheck, in the designated gate worktree, and only on that run's own handoff: a
   fresh file in land's run folder (`CI_STEPS_RESULT`) that `ci-steps all` writes,
