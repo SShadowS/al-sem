@@ -1082,7 +1082,8 @@ def admitted_wait(repo, take, release):
         try:
             take()
         except BaseException:
-            # A lock error (or a refusal in `take`) never leaves the run quiet (r1, Fable M3).
+            # On a lock error (or a refusal in `take`), try to end quiet (r1, Fable M3); best
+            # effort, since a later build must readmit anyway, so no cargo runs unseen.
             if ADMITTED[0]:
                 slot(repo, "quiet", "off")
             raise
