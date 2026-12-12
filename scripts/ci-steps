@@ -628,10 +628,7 @@ GATE_PROFILE=release-fast
 # TLS-293) only when nothing else built there between its key and its snapshot: it
 # holds `.cdo-speed-build.lock` in that folder for that span. `build` and
 # `perf-bounds` build there too (`all` sets CARGO_TARGET_DIR to it), so their cargo
-# holds the same lock. It never touches cdo-speed's `.cdo-speed-head-cached` mark
-# (sol r2: worktrees sharing a target would let one tree's build clear another
-# tree's guard; a mark left behind fails safe, as a refusal). Taken in the step's
-# target folder, whichever it is: cdo-speed only ever
+# holds the same lock. Taken in the step's target folder, whichever it is: cdo-speed only ever
 # builds in gate-release. This also keeps these builds out of cdo-speed's TLS-302
 # cleanup (which unlinks cargo's `.cargo-lock`; it runs under the lock). The wait
 # is bounded (CI_STEPS_BUILD_LOCK_WAIT_S, 900 s; cdo-speed's own wait has the same
