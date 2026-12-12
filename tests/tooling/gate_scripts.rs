@@ -1923,7 +1923,7 @@ const CARGO_V: &str = "[ \"$1\" = -V ] && { echo 'cargo 1.96.0 (stub)'; exit 0; 
 /// another open (`lock-held`, `lock-free`); with `BUILD_GO` set it then waits for
 /// that file.
 #[cfg(target_os = "linux")]
-const CARGO_PROBE: &str = "[ -n \"$BUILD_LOG\" ] && { echo \"start $(date +%s%N) $CARGO_TARGET_DIR\"; flock -n -E 75 \"$CARGO_TARGET_DIR/.cdo-speed-build.lock\" true; case $? in 0) echo lock-free ;; 75) echo lock-held ;; *) echo lock-error ;; esac; } >> \"$BUILD_LOG\"\n[ -n \"$BUILD_GO\" ] && until [ -e \"$BUILD_GO\" ]; do sleep 0.05; done\n";
+const CARGO_PROBE: &str = "[ -n \"$BUILD_LOG\" ] && { echo \"start $(date +%s%N) $CARGO_TARGET_DIR\"; flock -n -E 75 \"$CARGO_TARGET_DIR/.cdo-speed-build.lock\" true; case $? in 0) echo lock-free ;; 75) echo lock-held ;; *) echo lock-error ;; esac; } >> \"$BUILD_LOG\"\n[ -n \"$BUILD_GO\" ] && timeout 300 sh -c 'until [ -e \"$0\" ]; do sleep 0.05; done' \"$BUILD_GO\"\n";
 /// ⟨TLS-198⟩ The throwaway repo's `rust-toolchain.toml`.
 #[cfg(target_os = "linux")]
 const TOOLCHAIN_FILE: &str = "[toolchain]\nchannel = \"1.96.0\"\n";
@@ -3302,7 +3302,10 @@ impl Admit {
         let mut cmd = crate::clean_env::command("flock");
         cmd.arg("-o").arg(lock).args([
             "-c",
-            &format!("until [ -e '{}' ]; do sleep 0.05; done", go.display()),
+            &format!(
+                "timeout 300 sh -c \"until [ -e '{}' ]; do sleep 0.05; done\"",
+                go.display()
+            ),
         ]);
         let h = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
         until(10, "the holder never took the lock", || !lock_free(lock));
