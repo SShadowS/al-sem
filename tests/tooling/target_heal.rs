@@ -1478,3 +1478,48 @@ fn no_script_deletes_a_cargo_target_whole() {
     }
     assert!(hits.is_empty(), "{}", hits.join("\n"));
 }
+
+/// ⟨TLS-307⟩ (T7r) A profile folder aliased below its target root is refused by
+/// `hold` (failed 5), as cdo-gate's heal of `cdo` runs it: `target/cdo` ->
+/// `target/gate-release/release-fast` (one profile under two build locks). A
+/// symlink at the target root itself is fine: every path goes through it.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls307/proofs.md.
+#[test]
+fn hold_refuses_an_aliased_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let td = dir.path().join("target");
+    std::fs::create_dir_all(td.join("gate-release/release-fast")).unwrap();
+    std::os::unix::fs::symlink(td.join("gate-release/release-fast"), td.join("cdo")).unwrap();
+    // `hold` keeps its locks while its owner lives: a short-lived one.
+    let mut sleeper = crate::clean_env::command("sleep").arg("2").spawn().unwrap();
+    let owner = sleeper.id().to_string();
+    let hold = |td: &Path, profile: &str| {
+        th(
+            &[
+                "hold",
+                "--target-dir",
+                td.to_str().unwrap(),
+                "--owner",
+                &owner,
+                profile,
+            ],
+            Some(BOOT),
+            &[],
+        )
+    };
+    let r = hold(&td, "cdo");
+    assert_eq!(r.code, Some(5), "{}", r.text);
+    assert!(r.text.contains("failed 5"), "{}", r.text);
+    assert!(
+        r.text.contains("aliased below the target dir"),
+        "{}",
+        r.text
+    );
+    // The control: the root a link (B's folders reached through A), no profile link.
+    let link: PathBuf = dir.path().join("A");
+    std::os::unix::fs::symlink(td.join("gate-release"), &link).unwrap();
+    let r = hold(&link, "release-fast");
+    let _ = sleeper.wait();
+    assert!(r.text.starts_with("held"), "{}", r.text);
+}

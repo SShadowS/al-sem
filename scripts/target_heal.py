@@ -264,17 +264,27 @@ def resolve(cwd, given=None):
 
 
 def profile_set(td, profiles, triple=None):
-    """The real (symlinks resolved) profile folders a build of `profiles` locks."""
-    dirs = []
+    """The real (symlinks resolved) profile folders a build of `profiles` locks.
+    ⟨TLS-307⟩ A symlink below the target root is refused (HealError 5): the build
+    lock (`.cdo-speed-build.lock`) sits at the target root, so a profile aliased
+    into another root (or onto another profile) would be built under two locks.
+    A symlink at the root itself is fine: every path goes through it."""
+    rels = []
     for p in profiles:
         name = PROFILE_DIRS.get(p, p)
         if triple:
-            dirs.append(os.path.join(td, triple, name))
-        dirs.append(os.path.join(td, name))
+            rels.append(os.path.join(triple, name))
+        rels.append(name)
+    root = os.path.realpath(td)
     real = []
-    for d in dirs:
+    for rel in rels:
+        d = os.path.join(td, rel)
         os.makedirs(d, exist_ok=True)
-        real.append(os.path.realpath(d))
+        r = os.path.realpath(d)
+        if r != os.path.join(root, rel):
+            raise HealError(5, f"{d} is a link to {r}: a profile folder must not be "
+                               "aliased below the target dir (one build lock per folder)")
+        real.append(r)
     return sorted(dict.fromkeys(real))
 
 
