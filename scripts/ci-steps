@@ -63,7 +63,19 @@
 # since bash re-raises it; 1 for an end with no verdict). A usage error (exit 2)
 # prints the usage and no verdict. The gate stamp is dropped before anything else
 # and written only after a PASS verdict line was written, by the run that still
-# holds the checkout's run claim (see write_gate_stamp, finish, TLS-269).
+# holds the checkout's run claim (see write_claimed, finish, TLS-269).
+#
+# ⟨TLS-299⟩ Only the laptop's evidence is trusted. A pass writes the stamp and (a whole
+# `task` on the laptop) the gate-passed record only from the receipt remote-gate wrote
+# for that run: the commit, tree and grammar it sent and the request, carried, never
+# read again. The stamp: `<tree> laptop repo=<url> sha=<sha> grammar=<gsha>
+# request=<run-test|task|untimed> run=<run id>`; the record: `task <date> laptop
+# repo=<url> sha=<sha> tree=<tree> grammar=<gsha> request=task run=<run id>`. A split
+# `all` stamps from its laptop `untimed` receipt and records nothing (its x86 steps ran
+# here). A pass with no receipt (ALSEM_REMOTE_GATE unset, or a 75/255 fallback) writes
+# only a diagnostic line `<step> <date> local run=<run id>` to `<git common
+# dir>/gate-local/<tree>`, which no consumer reads. The pre-commit hook and
+# merge-and-push decide what they trust (see their headers).
 set -uo pipefail
 
 # ⟨2026-11-05⟩ Drop a git hook's repository variables (`GIT_DIR`,
@@ -83,6 +95,9 @@ passed=""
 failed=()
 stamp_start=""
 run_id="$$.$RANDOM$RANDOM"
+# ⟨TLS-299⟩ This run's validated laptop receipt (remote_attempt), its fields, and the
+# temp file remote-gate writes it to (removed on every end).
+receipt="" r_repo="" r_sha="" r_tree="" r_grammar="" r_request="" receipt_file=""
 
 # ⟨TLS-261⟩ The run's verdict line (see the header). <failed...> in step order.
 # Its status is the echo's: a verdict that could not be written writes no stamp.
@@ -100,9 +115,6 @@ verdict() { # <steps run> [<failed step>...]
 }
 # ⟨TLS-294⟩ An `untimed` run's every verdict (PASS, FAILED, stopped, VOID) names it.
 run_tag=""
-# ⟨TLS-297 r1⟩ The gate-passed record's third word: `laptop` (a `task` run there whole),
-# `laptop+x86` (an `all` split between the two); none for a run here.
-record_where=""
 [[ "$step" != untimed ]] || run_tag="untimed, "
 
 # ⟨TLS-261⟩ The gate stamp (scripts/tree-stamp; the pre-commit hook skips its
@@ -117,15 +129,28 @@ record_where=""
 # a failing run that removed it between the first read and the write has its
 # stamp taken back here; one that removes it after the second read removes the
 # stamp itself (end_drop drops the claim first, then the stamp). No lock needed.
-write_gate_stamp() { # <stamp taken before the run>
-    local after claim file
+#
+# ⟨TLS-299⟩ The same rule writes the laptop stamp (<file> the stamp path) and a local
+# pass's diagnostic (<file> its gate-local file), <line> the whole line.
+write_claimed() { # <stamp taken before the run> <file> <line, @WHEN@ for the date>
+    local after claim when
     after="$("$(dirname "$0")/tree-stamp")" || return 0
     [[ "$1" == "$after" ]] || return 0
     claim="$(claim_file)" || return 0
     [[ "$(cat "$claim" 2>/dev/null)" == "$run_id $1" ]] || return 0
-    file="$("$(dirname "$0")/tree-stamp" --path)" || return 0
-    printf '%s\n' "$1" > "$file"
-    [[ "$(cat "$claim" 2>/dev/null)" == "$run_id $1" ]] || remove_or_empty "$file" || true
+    # The date is read between the claim's two reads (a fixed point a test holds at).
+    when="$(date -Iseconds)" || return 0
+    printf '%s\n' "${3//@WHEN@/$when}" 2>/dev/null > "$2" || return 0
+    [[ "$(cat "$claim" 2>/dev/null)" == "$run_id $1" ]] || remove_or_empty "$2" || true
+}
+
+# ⟨TLS-299⟩ A local pass's diagnostic file for <tree>: outside gate-passed, read by no
+# consumer, so it can never stand in for (or overwrite) a laptop receipt.
+local_file() { # <tree>
+    local d
+    d="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/gate-local" || return 1
+    mkdir -p "$d" 2>/dev/null || return 1
+    printf '%s/%s' "$d" "$1"
 }
 
 # ⟨TLS-269⟩ The run claim, `<stamp path>.run`: `<run id> <tree>`, written by a
@@ -181,11 +206,16 @@ check_tested_tree() {
 # read), so a run that then fails or is refused leaves no earlier pass stamp for
 # its tree (the grammar clone moved, a flaky test). 1 when it cannot be removed
 # or emptied (TLS-269: a stamp in a read-only folder is emptied).
+#
+# ⟨TLS-299⟩ The stamp names its tree first (a laptop stamp has more words after it);
+# the tree's gate-local diagnostic goes with it.
 drop_gate_stamp() { # <stamp of the tree now, or empty>
-    local file
+    local file first="" lf
     file="$("$(dirname "$0")/tree-stamp" --path)" || return 1
+    if [[ -n "$1" ]] && lf="$(local_file "$1")" && [[ -e "$lf" ]]; then remove_or_empty "$lf" || true; fi
     [[ -e "$file" ]] || return 0
-    if [[ -z "$1" || "$(cat "$file" 2>/dev/null)" == "$1" ]]; then remove_or_empty "$file" || return 1; fi
+    read -r first _ 2>/dev/null <"$file"
+    if [[ -z "$1" || "$first" == "$1" ]]; then remove_or_empty "$file" || return 1; fi
 }
 
 # ⟨TLS-269⟩ From the EXIT trap: a judging run that did not pass (failed,
@@ -200,7 +230,7 @@ end_drop() {
         task-affected) ((${#failed[@]} > 0)) || return 0 ;;
         *) return 0 ;;
     esac
-    # The claim first, then the stamp: see write_gate_stamp's second read.
+    # The claim first, then the stamp: see write_claimed's second read.
     drop_claim "$stamp_start"
     drop_gate_stamp "$stamp_start" || true
 }
@@ -215,6 +245,7 @@ end_drop() {
 # line and the exit code never disagree.
 exit_verdict() { # [<status>]
     local code="${1:-$?}" where="before its first step"
+    [[ -z "$receipt_file" ]] || rm -f "$receipt_file"
     end_drop
     # ⟨TLS-294 r2⟩ `untimed` says its verdict under --in-run too (its arm does), so
     # its stopped form does as well.
@@ -239,18 +270,32 @@ finish() { # <steps run> [<failed step>...]
     ((rc == 0)) || return 0
     passed=1
     [[ -z "$hidden" ]] || return 0
-    case "$step" in
-        # ⟨TLS-297⟩ A run on the laptop records too: a `task` that ran there whole,
-        # and an `all` whose laptop `untimed` and x86 steps here both passed on the
-        # one claimed tree (record_gate_pass checks the claim). A run that fell back
-        # ran every step here. The record's third word says where (record_where).
-        task | all) [[ -z "$tree_before" ]] || record_gate_pass "$step" "$tree_before" "$record_where" ;;
-        # ⟨TLS-294⟩ An `untimed` pass is never an `all` pass: no gate-passed record,
-        # ever (see the header). The tested-tree stamp is written, as for `test`.
-        test | untimed) ;;
-        *) return 0 ;;
-    esac
-    [[ -z "$stamp_start" ]] || write_gate_stamp "$stamp_start"
+    case "$step" in task | all | test | untimed) ;; *) return 0 ;; esac
+    [[ -n "$stamp_start" ]] || return 0
+    local f
+    # ⟨TLS-299⟩ No laptop receipt: a diagnostic only, never a stamp or record.
+    if [[ -z "$receipt" ]]; then
+        # ⟨TLS-299 r2⟩ scripts/land's handoff: a local `all` that passed whole also
+        # writes CI_STEPS_RESULT, a fresh file land made for this one run, naming the
+        # tree and land's token (CI_STEPS_TOKEN). land reads only that file, never the
+        # shared gate-local/ below, so another checkout's pass cannot stand in for it.
+        if [[ "$step" == all && -n "${CI_STEPS_RESULT:-}" && -n "${CI_STEPS_TOKEN:-}" ]]; then
+            write_claimed "$stamp_start" "$CI_STEPS_RESULT" \
+                "all @WHEN@ local tree=$stamp_start token=$CI_STEPS_TOKEN run=$run_id"
+        fi
+        f="$(local_file "$stamp_start")" || return 0
+        write_claimed "$stamp_start" "$f" "$step @WHEN@ local run=$run_id"
+        return 0
+    fi
+    [[ "$r_tree" == "$stamp_start" ]] || return 0
+    # ⟨TLS-297, TLS-299⟩ Only a `task` that ran on the laptop whole records (a split
+    # `all` ran its x86 steps here; an `untimed` pass is never an `all` pass, TLS-294).
+    if [[ "$step" == task && "$r_request" == task && -n "$tree_before" ]]; then
+        record_gate_pass "$tree_before"
+    fi
+    f="$("$(dirname "$0")/tree-stamp" --path)" || return 0
+    write_claimed "$stamp_start" "$f" \
+        "$r_tree laptop repo=$r_repo sha=$r_sha grammar=$r_grammar request=$r_request run=$run_id"
 }
 
 # ⟨TLS-291 item 2, in TLS-297; r1⟩ The first assume-unchanged (lowercase `git ls-files
@@ -409,9 +454,17 @@ run_clippy_dev_all() {
 # absent. Run it in the main checkout, or point TREE_SITTER_AL_PATH at an
 # already-checked-out grammar (e.g. the main checkout's) — see CLAUDE.md
 # Prerequisites.
+#
+# ⟨TLS-299⟩ Any change under the generated folder fails, a new untracked file too
+# (`git diff` sees only tracked ones): git status must succeed AND print nothing.
 run_gen_syntax() {
+    local st
     cargo run -p xtask -- gen-syntax || return 1
-    git diff --exit-code -- crates/al-syntax/src/raw/generated
+    st="$(git status --porcelain --untracked-files=all -- crates/al-syntax/src/raw/generated)" || return 1
+    [[ -z "$st" ]] && return 0
+    echo "ci-steps: gen-syntax changed the generated files:" >&2
+    printf '%s\n' "$st" >&2
+    return 1
 }
 
 # TLS-117: the parse path's C code (tree-sitter's lib.c, the grammar's parser.c and scanner.c)
@@ -444,9 +497,34 @@ remote_attempt() { # [untimed|task <count file>]
     else
         c="$("$(dirname "$0")/tree-stamp")" || c=""
     fi
-    "$(dirname "$0")/remote-gate" --in-run "$c" "$@" || r=$?
+    # ⟨TLS-299⟩ remote-gate's receipt goes here; it is read only after an exit 0, and
+    # the file goes on every end (exit_verdict too), so none reaches a local run.
+    receipt="" receipt_file="$(mktemp -t alsem-receipt.XXXXXX)" || receipt_file=""
+    if [[ -z "$receipt_file" ]]; then
+        echo "ci-steps: no temp file for the laptop's receipt (mktemp failed), running locally" >&2
+        return 75
+    fi
+    "$(dirname "$0")/remote-gate" --in-run "$c" "$receipt_file" "$@" || r=$?
+    ((r != 0)) || take_receipt "${1:-run-test}" "$c"
+    rm -f "$receipt_file"
+    receipt_file=""
     ((r == 75 || r == 255)) || check_tested_tree
     return "$r"
+}
+
+# ⟨TLS-299⟩ The receipt in receipt_file, kept (receipt and its r_* fields) only when it
+# is one whole line of remote-gate's form, for <request> on <tree>. Anything else: the
+# run still passed, but it publishes nothing a consumer trusts.
+take_receipt() { # <request: run-test|untimed|task> <claimed tree>
+    local line
+    line="$(cat "$receipt_file" 2>/dev/null)" || line=""
+    if [[ "$line" =~ ^repo=([^[:space:]]+)\ sha=([0-9a-f]{40})\ tree=([0-9a-f]{40})\ grammar=([0-9a-f]{40})\ request=(run-test|untimed|task)$ ]] \
+        && [[ "${BASH_REMATCH[3]}" == "$2" && "${BASH_REMATCH[5]}" == "$1" ]]; then
+        receipt=$line r_repo=${BASH_REMATCH[1]} r_sha=${BASH_REMATCH[2]} r_tree=${BASH_REMATCH[3]}
+        r_grammar=${BASH_REMATCH[4]} r_request=${BASH_REMATCH[5]}
+        return 0
+    fi
+    echo "ci-steps: the laptop passed, but its receipt is not remote-gate's for '$1' on ${2:-no tree} ('$line'): no stamp or record" >&2
 }
 
 # ⟨TLS-294, TLS-297⟩ `ci-steps <untimed|task>` whole on the laptop, for the arms
@@ -1157,20 +1235,22 @@ clean_tree_id() {
 # nothing else would stop the record). ⟨r1⟩ Read again after the record is written
 # under a temporary name, and only then moved into place, so no reader (merge-and-push
 # in another worktree) can see a record whose claim went in between.
-# The record: `<step> <date -Iseconds>[ <where>]` (record_where); merge-and-push reads
-# exactly that.
-record_gate_pass() { # <step> <tree id taken before the run> [<where>]
+# ⟨TLS-299⟩ Written only for a `task` the laptop ran whole, from its receipt (finish):
+# `task <date -Iseconds> laptop repo=<url> sha=<sha> tree=<tree> grammar=<gsha>
+# request=task run=<run id>`; merge-and-push reads exactly that.
+record_gate_pass() { # <tree id taken before the run>
     local after dir tmp
     after="$(clean_tree_id)" || return 0
-    [ "$after" = "$2" ] || return 0
-    claim_holds "$2" || return 0
+    [ "$after" = "$1" ] && [ "$r_tree" = "$1" ] || return 0
+    claim_holds "$1" || return 0
     dir="$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed"
-    tmp="$dir/.$2.$run_id"
-    mkdir -p "$dir" && printf '%s %s%s\n' "$1" "$(date -Iseconds)" "${3:+ $3}" > "$tmp" || {
+    tmp="$dir/.$1.$run_id"
+    mkdir -p "$dir" && printf 'task %s laptop repo=%s sha=%s tree=%s grammar=%s request=task run=%s\n' \
+        "$(date -Iseconds)" "$r_repo" "$r_sha" "$r_tree" "$r_grammar" "$run_id" > "$tmp" || {
         rm -f "$tmp"
         return 0
     }
-    claim_holds "$2" && mv -f "$tmp" "$dir/$2" || rm -f "$tmp"
+    claim_holds "$1" && mv -f "$tmp" "$dir/$1" || rm -f "$tmp"
 }
 
 # ⟨TLS-297⟩ This run's claim names <tree>, the tree it started on: every test-step
@@ -1272,7 +1352,7 @@ case "$step" in
         if [[ "$step" == task && "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
             laptop_run task
             if laptop_judged "${#steps[@]}" "on the laptop" "$(printf '=== ci-steps: %s ===\n' "${steps[@]}")"; then
-                run_tag="on the laptop, " record_where=laptop
+                run_tag="on the laptop, "
                 finish "$m"
                 exit 0
             fi
@@ -1320,8 +1400,8 @@ case "$step" in
     # then this host runs only what untimed leaves out, the x86 steps: clippy-windows,
     # build (perf-bounds' x86 binary) and perf-bounds, each followed by a reading of
     # the claimed tree (check_tested_tree), so a step run on another tree drops the
-    # claim and the run records nothing. `all` is recorded only when both parts pass
-    # on that one tree. A laptop failure ends the run (no x86 steps); its 75 or 255
+    # claim and the run stamps nothing. ⟨TLS-299⟩ A split `all` never writes a
+    # gate-passed record: its x86 steps ran here. A laptop failure ends the run (no x86 steps); its 75 or 255
     # runs every step here, as a local `all`.
     all | untimed)
         pre=(fmt clippy clippy-windows gen-syntax locale gate-env gate-inert)
@@ -1385,7 +1465,7 @@ case "$step" in
                 said_verdict=1
                 exit "$SUSPEND_VOID_EXIT"
             fi
-            run_tag="laptop untimed: $on_laptop steps, here: " record_where=laptop+x86
+            run_tag="laptop untimed: $on_laptop steps, here: "
             finish "$ran" ${failed[@]+"${failed[@]}"}
             exit "$rc"
         fi

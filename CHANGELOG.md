@@ -59,6 +59,98 @@ TLS-316, with the GitHub skip and the first-stat race). The build-inputs stamp a
 ci-steps build should leave in gate-release (item 2 of the card) moved to TLS-317.
 Discrimination proofs: /work/.al-sem/tools-notes/tls307/proofs.md.
 
+### Changed (TLS-299: gate records count only from an isolated runner)
+
+**The problem.** A local run's pass counted as gate evidence. A lane's own run, a
+fallback or split run, an old hook in a lane worktree or a stale copy of
+merge-and-push could all make "passed" evidence that the hook and merge-and-push then
+skipped their checks on, including after an accidental A-B-A edit no local run can
+see. The design (option B, `/work/.al-sem/tools-notes/tls299/design.md`, with the
+orchestrator's rulings) trusts only evidence an isolated runner made. This is not
+protection against forgery: any process with the same user can still write a record
+or a stamp by hand (out of scope, design §0).
+
+**What counts now.**
+- `scripts/remote-gate` writes a **receipt** of what it checked and sent: the origin
+  URL, the commit sent, its tree, the grammar commit and the request (`run-test`,
+  `untimed`, `task`). ci-steps reads it after a green laptop run and builds the stamp
+  (`<tree> laptop repo= sha= grammar= request= run=`) and, for a whole `task` on a
+  clean tree, the record (`task <date> laptop repo= sha= tree= grammar= request=task
+  run=`) from it. The receipt's fields are not read again after the call (ci-steps
+  still reads the tree and its run claim again, as before).
+- A **local** pass (no ALSEM_REMOTE_GATE, or a fallback after 75/255) writes only
+  `<git common dir>/gate-local/<tree>`, a diagnostic no consumer reads. A split `all`
+  writes no record, but it does write a laptop stamp (`request=untimed`, from its
+  laptop half) that the hook trusts for that exact staged tree.
+- **The hook** skips its goldens only on a laptop stamp whose tree is the staged tree,
+  whose commit is of that tree, whose repository is origin and whose grammar is the
+  HEAD of the clone the goldens' build would compile (`TREE_SITTER_AL_PATH`, else the
+  committing checkout's `tree-sitter-al`). That path must be the clone's root, with no
+  tracked change, no hidden entry, and no untracked or ignored file under `src/` (the
+  build compiles a stray `src/scanner.cc`; a stray `src/parser.o` also counts, so
+  delete it). Otherwise it runs check-goldens with `CHECK_GOLDENS_FORCE=1`, so a lane's
+  older check-goldens runs them too.
+- **check-goldens** no longer skips on a tree stamp at all (it trusted a local run's
+  bare-tree stamp): only the hook's laptop-stamp check may skip the goldens.
+- **merge-and-push** trusts a laptop `task` record, land's new `all <date> land sha=
+  tree= grammar=` record, or land's `gh-ci` record, each for exactly the merged tree
+  with the grammar of `<main>/tree-sitter-al` (`gh-ci` now too); only the `task`
+  record carries an origin to check (`all` and `gh-ci` do not). It computes the merge
+  with `git merge-tree` before any ref moves. With no trusted record it runs the
+  laptop's `task` on the merge commit itself (`remote-gate --commit`) and takes only
+  that run's receipt. If the laptop is unavailable it refuses and points to
+  `scripts/land`; master is unchanged. It never runs a gate on server1. It requires
+  the checkout to be on master already (it switches nothing), and moves
+  `refs/heads/master` by compare-and-swap from the master it read at the start, with
+  the checkout still on master; then the checkout's files follow (`git read-tree -m
+  -u`). The ref and the checkout are not one atomic step: if the checkout left master
+  or `read-tree` fails after the swap (a file in the way), it says so loudly, prints
+  the recovery command (`git -C <main> read-tree -m -u <old> <new>`, or `reset
+  --keep`, then merge-and-push again), exits 1 and pushes nothing. A test hook
+  (`MERGE_AND_PUSH_TEST_AFTER_CAS`) pins the re-read; set on the real repository, the
+  run refuses.
+- **land** writes the `all ... land` record after `ci-steps all` passed and its
+  recheck, in the designated gate worktree, and only on that run's own handoff: a
+  fresh file in land's run folder (`CI_STEPS_RESULT`) that `ci-steps all` writes,
+  naming the tree and a token land made (`CI_STEPS_TOKEN`), only when it would itself
+  record the pass (none on a hidden entry, a moved tree or a lost claim). The shared
+  `gate-local/` is never read for trust. With `--push` land also refuses at start
+  when the main checkout is off master, and right before the push when
+  `<main>/tree-sitter-al` moved during the gates.
+  It refuses an assume-unchanged or skip-worktree entry in the gate worktree or its
+  grammar checkout at the start, and fails its recheck on one before any record.
+- **Designation.** merge-and-push runs only as `<main>/scripts/merge-and-push` from
+  `<main>`, and land only with the worktree and grammar checkout the operator's
+  `<git common dir>/alsem-designated` names (`main=`, `land-worktree=`,
+  `land-grammar=`). Without the file the hook trusts no stamp and both scripts
+  refuse. Writing it, and setting the absolute `core.hooksPath`, are operator steps
+  (design §7a).
+- land runs only as the designated main checkout's own copy, and land and
+  merge-and-push refuse while `core.hooksPath` is not the absolute
+  `<main>/scripts/git-hooks`. land also refuses at start when its grammar is not
+  `<main>/tree-sitter-al`'s HEAD (the one merge-and-push requires).
+- land refuses to start while a process sits in the gate worktree or land's grammar
+  checkout, or a pid cannot be read (the main checkout's `prune-worktrees --busy`,
+  under the land lock, before anything is touched, and again after the slot wait).
+  Only land's own ancestors are exempt. A prune-worktrees with no `--busy` mode is
+  refused, not read as busy.
+- gen-syntax now also fails when it only creates a new file in the generated folder.
+
+**Cutover (accepted by the orchestrator; order in design §7a).**
+- Land TLS-299 with master's `scripts/land --gh-ci`, alone; never with its own land
+  first. The operator steps (absolute hooksPath, designation file, the CLAUDE.md
+  hooksPath edit) follow right after.
+- Old gate-passed records (except `gh-ci`) and old tree stamps stop counting for the
+  new hook and merge-and-push. Until the operator sets the absolute `core.hooksPath`,
+  a lane whose branch predates TLS-299 runs its own old hook, which still trusts its
+  old bare-tree stamps. After that step the first commits rerun the goldens.
+- Open branches need fresh laptop evidence (or a land).
+- land refuses paths the designation file does not name, and refuses to start while
+  processes sit in its folders.
+- With the laptop down, every lane commit that touches a golden path reruns the
+  goldens, and merge-and-push refuses (land instead).
+- cdo-presubmit records have the same weakness; that is card TLS-318.
+
 ### Fixed (TLS-308: a crash leaves zero-size build outputs that later builds trust)
 
 **The incident.** On 2026-12-11 server1 crashed. It left zero-size `.o` files in a
