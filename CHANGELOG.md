@@ -59,6 +59,59 @@ TLS-316, with the GitHub skip and the first-stat race). The build-inputs stamp a
 ci-steps build should leave in gate-release (item 2 of the card) moved to TLS-317.
 Discrimination proofs: /work/.al-sem/tools-notes/tls307/proofs.md.
 
+### Security (TLS-299: gate records count only from an isolated runner)
+
+**The problem.** Any process in the container could write a gate-passed record or a
+tree stamp, and the hook and merge-and-push then skipped their checks on it. A lane's
+own run, an old hook in a lane worktree or a stale copy of merge-and-push could all
+make "passed" evidence. The design (option B, `/work/.al-sem/tools-notes/tls299/
+design.md`, r3, with the orchestrator's rulings) trusts only evidence an isolated
+runner made.
+
+**What counts now.**
+- `scripts/remote-gate` writes a **receipt** of what it checked and sent: the origin
+  URL, the commit sent, its tree, the grammar commit and the request (`run-test`,
+  `untimed`, `task`). ci-steps reads it after a green laptop run and builds the stamp
+  (`<tree> laptop repo= sha= grammar= request= run=`) and, for a whole `task` on a
+  clean tree, the record (`task <date> laptop repo= sha= tree= grammar= request=task
+  run=`) from it. Nothing is read again from the live checkout after the call.
+- A **local** pass (no ALSEM_REMOTE_GATE, or a fallback after 75/255) writes only
+  `<git common dir>/gate-local/<tree>`, a diagnostic no consumer reads. A split `all`
+  writes no record.
+- **The hook** skips its goldens only on a laptop stamp whose tree is the staged tree,
+  whose commit is of that tree, whose repository is origin and whose grammar is the
+  HEAD of `TREE_SITTER_AL_PATH` (else the designated main checkout's
+  `tree-sitter-al`).
+- **merge-and-push** trusts a laptop `task` record, land's new `all <date> land sha=
+  tree= grammar=` record, or land's `gh-ci` record, each for exactly the merged tree
+  with the same grammar (and origin). It computes the merge with `git merge-tree`
+  before any ref moves. With no trusted record it runs the laptop's `task` on the
+  merge commit itself (`remote-gate --commit`) and takes only that run's receipt. If
+  the laptop is unavailable it refuses and points to `scripts/land`; master is
+  unchanged. It never runs a gate on server1.
+- **land** writes the `all ... land` record after `ci-steps all` passed and its
+  recheck, in the designated gate worktree.
+- **Designation.** merge-and-push runs only as `<main>/scripts/merge-and-push` from
+  `<main>`, and land only with the worktree and grammar checkout the operator's
+  `<git common dir>/alsem-designated` names (`main=`, `land-worktree=`,
+  `land-grammar=`). Without the file the hook trusts no stamp and both scripts
+  refuse. Writing it, and setting the absolute `core.hooksPath`, are operator steps
+  (design §7a).
+- land refuses to start while a process sits in the gate worktree or land's grammar
+  checkout, or a pid cannot be read (`prune-worktrees --busy`, under the land lock,
+  before anything is touched).
+- gen-syntax now also fails when it only creates a new file in the generated folder.
+
+**Cutover (accepted by the orchestrator).**
+- Old gate-passed records (except `gh-ci`) and old tree stamps stop counting. The
+  first commits after the cutover rerun the goldens.
+- Open branches need fresh laptop evidence (or a land).
+- land refuses paths the designation file does not name, and refuses to start while
+  processes sit in its folders.
+- With the laptop down, every lane commit that touches a golden path reruns the
+  goldens, and merge-and-push refuses (land instead).
+- cdo-presubmit records have the same weakness; that is card TLS-318.
+
 ### Fixed (TLS-308: a crash leaves zero-size build outputs that later builds trust)
 
 **The incident.** On 2026-12-11 server1 crashed. It left zero-size `.o` files in a
