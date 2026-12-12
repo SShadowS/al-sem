@@ -41,7 +41,10 @@ shellcheck archives have their own sha256 pins.
 **One memory rule** (`scripts/mem-floor`) for `land`, `cdo-slot` and `cdo-gate`'s parallel
 layout. Free memory is what the host AND the container have left; before, `land` and `cdo-slot`
 read only the host. The default floor is the smaller of 20 GB and the container's limit less 4
-(it was 35 GB); 20 when the limit cannot be read. `LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB`
+(it was 35 GB); 20 when the limit cannot be read. On the laptop the gate container gets 10 GB
+and the development container 17 GB, so the floor there is 13 GB. The floor decides only who may
+start; TLS-325 keeps lanes from building there while another session holds the slot.
+`LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB`
 still override it, and 0 asks for nothing.
 
 **`cdo-gate` runs `lib_cdo` at 2 threads** in every layout and in `--only lib` (4 before, 4 down
@@ -57,8 +60,17 @@ The parallel layout now needs 29,296 MiB free. A skip record no longer names the
 **`ci-steps all` and `untimed` build the tests before the release build starts**; that build then
 runs beside the tests as before. Each build peaks in single compiler processes, which no job
 limit can split, so the two must not overlap. Cold, each alone, 4 jobs, server1, one run each,
-sampled once a second: the tests' debug build 7.5 GiB, the release-fast build 6.2 GiB. When the
-tests' build fails, the run ends FAILED at `test`, no test runs, and the release build still
+sampled once a second: the tests' debug build 7.5 GiB, the release-fast build 6.2 GiB. A cold
+`untimed` in the laptop's gate container, one run each ("peak" is memory that cannot be freed):
+
+| Build order | Jobs | Peak | Time |
+|---|---|---|---|
+| both at once (an earlier commit, `056bdde43`) | 12 | 15.55 GiB | 15 min 4 s |
+| both at once (the same commit) | 4 | 11.37 GiB | 16 min 14 s |
+| the tests' build first | 4 | 7.87 GiB | 16 min 25 s |
+| the tests' build first, container limited to 10 GB | 4 | not measured; passed | 17 min 8 s |
+
+When the tests' build fails, the run ends FAILED at `test`, no test runs, and the release build still
 runs and reports. Step counts, headers and verdict lines are unchanged.
 
 **`cdo-gate` fails when a process was killed for memory** in its container during the run, also
