@@ -71,7 +71,9 @@ const EXES: [(&str, &str, &str); 8] = [
 /// a suspend line in `CDO_SLEEP_LOG` when `STUB_SLEEP_LINE` is set;
 /// `STUB_NOT_FRESH` lists the artifacts as not fresh; `STUB_CLI_NAME` names the
 /// listed `cli` executable (default `cli-old`). The IR folder a call is given
-/// is logged with its entry count, and the call adds an entry.
+/// is logged with its entry count, and the call adds an entry. `STUB_AT_BUILD` (shell)
+/// runs in the test build, `STUB_AT_RECHECK` in a fixture's second listing: its first
+/// run's end check, after every phase.
 const CARGO: &str = r#"#!/bin/sh
 fx="$STUB_FX"
 # TLS-308: the build folder check asks cargo for its target dir: the checkout's own.
@@ -79,6 +81,7 @@ case " $* " in *' metadata '*) printf '{"target_directory":"%s/target"}\n' "$PWD
 echo "$*" >> "$fx/calls"
 case " $* " in
 *' --message-format=json '*)
+  [ ! -e "$fx/listed" ] || eval "$STUB_AT_RECHECK"; : > "$fx/listed"
   d="$PWD/target/cdo/deps"; mkdir -p "$d"
   fresh=true; [ -z "$STUB_NOT_FRESH" ] || fresh=false
   for spec in __EXES__; do
@@ -90,7 +93,7 @@ case " $* " in
   printf '{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"dep"},"fresh":%s,"executable":null}\n' "$fresh"
   printf '{"reason":"build-finished","success":true}\n'
   exit 0 ;;
-*' --no-run '*) exit 0 ;;
+*' --no-run '*) eval "$STUB_AT_BUILD"; exit 0 ;;
 *' --list '*) exit 0 ;;
 esac
 if [ -n "$STUB_DO" ]; then case " $* " in *"$STUB_ON"*) eval "$STUB_DO" ;; esac; fi
@@ -1171,6 +1174,7 @@ fn command_is_keyed_at_its_phase() {
     let mem = fx.root.join("mem");
     write(&mem.join("meminfo"), "MemAvailable: 30720000 kB\n");
     write(&mem.join("memory.max"), "max\n");
+    write(&mem.join("memory.events"), "oom_kill 0\n");
     let r = fx.skip(&[
         ("CDO_GATE_LAYOUT", "parallel"),
         ("CDO_GATE_MEMINFO", mem.join("meminfo").to_str().unwrap()),
@@ -1211,6 +1215,106 @@ fn command_is_keyed_at_its_phase() {
     );
 }
 
+/// ⟨TLS-322⟩ A process killed for memory in the container during the run fails it, with
+/// every phase green: the count is first read before the build and last read after the
+/// end check (the run's last cargo call). A count that is gone or lower at the end fails
+/// it too, and one missing at the start stops it before the build. No record of either
+/// kind is written. The log file only serves `--summary=`: one that cannot be written
+/// hides nothing. On a failed build a kill beats the host suspend's VOID.
+#[test]
+fn a_memory_kill_fails_the_run() {
+    const KILLS: &str = "cdo-gate: FAIL: OUT OF MEMORY: 2 process(es) in this container were \
+        killed for memory during this run. Re-run it. This is not a test failure; never score \
+        it as one.";
+    const UNJUDGED: &str = "cdo-gate: FAIL: this container's count of memory kills can't be judged";
+    let run = |at: &str, act: &str| {
+        let fx = Fx::new();
+        let events = fx.root.join("cg/memory.events");
+        write(&events, "oom 9\noom_kill 3\n");
+        let act = act.replace("EVENTS", events.to_str().unwrap());
+        let sleep = fx.root.join("sleep.jsonl");
+        write(&sleep, "");
+        let r = fx.gate(
+            &[],
+            &[
+                (
+                    "CDO_GATE_CGROUP",
+                    events.parent().unwrap().to_str().unwrap(),
+                ),
+                ("CDO_SLEEP_LOG", sleep.to_str().unwrap()),
+                (at, &act),
+            ],
+        );
+        (fx, r)
+    };
+    let kill = "printf 'oom 9\\noom_kill 5\\n' > 'EVENTS'";
+    for (what, at, act, said) in [
+        ("a kill in the end check", "STUB_AT_RECHECK", kill, KILLS),
+        ("a kill in the build", "STUB_AT_BUILD", kill, KILLS),
+        (
+            "no count at the end",
+            "STUB_AT_RECHECK",
+            "rm 'EVENTS'",
+            UNJUDGED,
+        ),
+        (
+            "a lower count",
+            "STUB_AT_RECHECK",
+            "echo 'oom_kill 1' > 'EVENTS'",
+            UNJUDGED,
+        ),
+        (
+            "a log file that cannot be written",
+            "STUB_AT_RECHECK",
+            "for d in \"$PWD\"/target/cdo-gate-logs/*/; do mkdir \"$d/memory-kill\"; done; echo 'oom_kill 5' > 'EVENTS'",
+            KILLS,
+        ),
+    ] {
+        let (fx, r) = run(at, act);
+        assert_eq!(r.code, Some(1), "{what}: {}", r.text);
+        assert!(r.text.contains(said), "{what}: {}", r.text);
+        assert_eq!(
+            r.logs().join("memory-kill").is_file(),
+            !what.starts_with("a log file"),
+            "precondition, {what}"
+        );
+        assert!(
+            !r.text.contains(" FAILED "),
+            "{what}, no phase failed: {}",
+            r.text
+        );
+        assert_eq!(fx.records(), [], "{what}: {}", r.text);
+        assert!(!fx.root.join("presubmit").exists(), "{what}: {}", r.text);
+        if what == "a kill in the end check" {
+            let replay = crate::clean_env::command("bash")
+                .arg(fx.repo().join("scripts/cdo-gate"))
+                .arg(format!("--summary={}", r.logs().display()))
+                .output()
+                .unwrap();
+            let replayed = String::from_utf8_lossy(&replay.stdout);
+            assert_eq!(replay.status.code(), Some(1), "{replayed}");
+            assert!(replayed.contains(said), "{replayed}");
+        }
+    }
+    // A failed build in a window a host suspend overlapped: VOID, and with a kill FAIL.
+    let suspend = "t=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{\"suspended\":\"%s\",\"resumed\":\
+        \"%s\",\"seconds\":0,\"kind\":\"suspend\"}\\n' \"$t\" \"$t\" >> \"$CDO_SLEEP_LOG\"";
+    let (_fx, r) = run("STUB_AT_BUILD", &format!("{suspend}; exit 101"));
+    assert_eq!(r.code, Some(66), "precondition, a VOID: {}", r.text);
+    let (_fx, r) = run("STUB_AT_BUILD", &format!("{suspend}; {kill}; exit 101"));
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains(KILLS), "{}", r.text);
+    assert!(!r.text.contains("cdo-gate: VOID\n"), "{}", r.text);
+    // No count at the start: nothing is built.
+    if cfg!(target_os = "linux") {
+        let fx = Fx::new();
+        let r = fx.gate(&[], &[("CDO_GATE_CGROUP", fx.root.to_str().unwrap())]);
+        assert_eq!(r.code, Some(1), "{}", r.text);
+        assert!(r.text.contains("nothing was built"), "{}", r.text);
+        assert_eq!(fx.calls(), "", "{}", r.text);
+    }
+}
+
 /// ⟨TLS-322⟩ lib_cdo's two runs use 2 threads in every layout and in a subset.
 #[test]
 fn lib_cdo_runs_at_two_threads_in_every_layout() {
@@ -1218,6 +1322,7 @@ fn lib_cdo_runs_at_two_threads_in_every_layout() {
     let mem = fx.root.join("mem");
     write(&mem.join("meminfo"), "MemAvailable: 62914560 kB\n");
     write(&mem.join("memory.max"), "max\n");
+    write(&mem.join("memory.events"), "oom_kill 0\n");
     let (meminfo, cgroup) = (mem.join("meminfo"), mem.to_str().unwrap().to_string());
     let room = [
         ("CDO_GATE_MEMINFO", meminfo.to_str().unwrap()),

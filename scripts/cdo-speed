@@ -23,6 +23,9 @@ a fixed set of CDO calls:
     is HEAD itself and the tree has no edits (a run on master), the default is
     HEAD's first parent instead, and the log says so: timing a tree against
     itself checks nothing.
+Only the ratio of the two is judged. Absolute times and memory recorded before the dev
+container moved to the arm64 laptop (TLS-322) are server1's: never compare them with the
+laptop's.
 A base binary is built from `git archive REV` and cached by commit and build inputs
 under `${ALSEM_SPEED_CACHE:-~/.cache/al-sem/cdo-speed}/bin/<sha>-g<grammar commit>-r<compilers>/`
 (TLS-198: the compilers are `rustc -vV`, `cargo -V` and `cc --version` as the build

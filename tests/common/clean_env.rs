@@ -30,6 +30,10 @@ pub const NO_HOST_SLEEP_LOG: &str = "/dev/null/no-host-sleep-log.jsonl";
 /// can exist there, so it finds no zone and never waits for heat.
 pub const NO_HOST_THERMAL_DIR: &str = "/dev/null/no-host-thermal";
 
+/// ⟨TLS-322⟩ The cgroup folder cdo-gate reads under [`clean_env`]: no memory limit, and
+/// a kill count that never moves.
+pub const NO_HOST_CGROUP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/cgroup");
+
 /// Clear `cmd`'s environment down to the few variables every script needs.
 ///
 /// Host dependencies kept on purpose (TLS-115 review r1, sol), each because a
@@ -75,6 +79,9 @@ pub fn clean_env(cmd: &mut Command) -> &mut Command {
         // wait up to 600 s before each warm-up pass. No zone here, so no wait;
         // a test with a stand-in zone folder sets its own after this.
         .env("CDO_SPEED_THERMAL_DIR", NO_HOST_THERMAL_DIR)
+        // ⟨TLS-322⟩ Never the host's own count of memory kills: another agent's kill
+        // would fail a test's cdo-gate, and a GitHub runner has no count at all.
+        .env("CDO_GATE_CGROUP", NO_HOST_CGROUP)
         .env("LANG", "C.UTF-8")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")

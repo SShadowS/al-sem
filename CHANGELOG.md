@@ -7,6 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-322: the scripts are ready for the arm64 laptop)
+
+The development container moves from server1 (x86-64) to an arm64 laptop. The scripts now
+work on both. "Off x86-64" below means `uname -m` does not say `x86_64`. On server1 only the
+memory rules, the build order and the stricter remote answers change.
+
+**The image** (`.kraken/Dockerfile`) builds on arm64 as well: cargo-nextest, tree-sitter,
+actionlint and shellcheck pick their download by machine type, and the arm64 actionlint and
+shellcheck archives have their own sha256 pins.
+
+**`scripts/remote-gate`** reaches the laptop's gate container from the laptop itself:
+- When the push cannot connect to the usual address (ssh exit 255), it is tried once at
+  `172.17.0.1`, which inside a container means the machine it runs on. The run is requested
+  once, at the address whose push worked. Both addresses must show the same pinned host key;
+  the system-wide key file is no longer read.
+- Both addresses are checked for git URL rewrites first, and a git config that cannot be read
+  stops the run.
+- `run-test` needs its exact PASS line, as `run-task` did. A failure the gate did deliver is
+  red even when it arrives at the time limit. Exit 70, a process killed for memory, is red and
+  says to run again.
+
+**What refuses off x86-64**, before anything is built or taken:
+- `ci-steps all` and `ci-steps perf-bounds` (exit 2). `untimed`, `task` and `test` work.
+- `land` without `--gh-ci` (exit 2).
+- `land` with product code (exit 1): it needs a speed check. The merged tree is compared with
+  `origin/master`, read fresh, so a product commit that sits only on the local master counts
+  too. A landing that changes `ci.yml` goes through a GitHub pull request (TLS-324).
+- `cdo-slot --timed` (exit 6), and so `cdo-speed` and `cdo-before-after`, and a `cdo-gate` whose
+  speed phase would run (exit 1). TLS-323 brings timed runs, and with them product landings, to
+  the laptop.
+
+**One memory rule** (`scripts/mem-floor`) for `land`, `cdo-slot` and `cdo-gate`'s parallel
+layout. Free memory is what the host AND the container have left; before, `land` and `cdo-slot`
+read only the host. The default floor is the smaller of 20 GB and the container's limit less 4
+(it was 35 GB); 20 when the limit cannot be read. `LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB`
+still override it, and 0 asks for nothing.
+
+**`cdo-gate` runs `lib_cdo` at 2 threads** in every layout and in `--only lib` (4 before, 4 down
+to 1 beside the impact phase). One run each, five long tests, server1, cores 8-11:
+
+| Threads | Peak memory of the test program | Time |
+|---|---|---|
+| 2 | 8.2 GiB | 246 s |
+| 4 | 12.3 GiB | 234 s |
+
+The parallel layout now needs 29,296 MiB free. A skip record no longer names the thread count.
+
+**`ci-steps all` and `untimed` build the tests before the release build starts**; that build then
+runs beside the tests as before. Each build peaks in single compiler processes, which no job
+limit can split, so the two must not overlap. Cold, each alone, 4 jobs, server1, one run each,
+sampled once a second: the tests' debug build 7.5 GiB, the release-fast build 6.2 GiB. When the
+tests' build fails, the run ends FAILED at `test`, no test runs, and the release build still
+runs and reports. Step counts, headers and verdict lines are unchanged.
+
+**`cdo-gate` fails when a process was killed for memory** in its container during the run, also
+when every test passed: `FAIL: OUT OF MEMORY`, with no pass record and no pre-submit record. The
+kernel's count is first read before the build and last read after the gate's own last work; a
+count that is missing or lower at the end fails too, and one that cannot be read at the start
+stops the gate before it builds. It beats a host suspend's VOID. Run it again: it is not a test
+failure.
+
+Tests give their scripts a stand-in `uname` and a stand-in memory count, so the suite runs the
+same on both machines. One proof per rule: /work/.al-sem/tools-notes/tls322/proofs.md.
+
 ### Changed (TLS-318: what the CDO pre-submit record means, and when cdo-gate writes it)
 
 **The record's meaning.** `<git common dir>/cdo-presubmit/<tree>` says "a presubmit passed

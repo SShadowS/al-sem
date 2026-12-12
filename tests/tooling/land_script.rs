@@ -197,6 +197,8 @@ impl Repo {
             .env_remove("CDO_SLEEP_LOG")
             // ⟨TLS-311⟩ And its thermal zone hook; the stub gates read no zone.
             .env_remove("CDO_SPEED_THERMAL_DIR")
+            // ⟨TLS-322⟩ And its cgroup hook; the stub cdo-gate reads none.
+            .env_remove("CDO_GATE_CGROUP")
             // ⟨TLS-308⟩ And clean_env's throwaway CARGO_TARGET_DIR, a build
             // override land refuses; its gates here are stubs that build nothing.
             .env_remove("CARGO_TARGET_DIR")
