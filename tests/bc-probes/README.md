@@ -12,6 +12,7 @@ run on BC, `RESULTS.tsv` (the raw first line of every test's result). Nothing he
 | `eng232-currreport` | ENG-74 | none: compile-only, never published | alc 18.0.41 |
 | `eng494-subscriber-event` | ENG-494 | 71765 (3 tests, red by design) | BC 28.4, Linux sidecar |
 | `eng187-record-state` | ENG-187, ENG-188, ENG-181 (P8), ENG-243 (P15), ENG-240 (1) (P14), ENG-182 (3) (P16) | 71740 (33 tests) and 71750 (19 tests: pages, report, XMLport), all red by design | BC 28.4, Linux sidecar |
+| `eng559-run-tableno` | ENG-559 | 71776 (4 tests, red by design) | BC 28.4, Linux sidecar |
 
 ## Running an app on BC
 

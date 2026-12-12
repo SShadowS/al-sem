@@ -1,0 +1,5 @@
+codeunit	method	status	message
+71776	A_SameTableNo	failed	MEASURED a log=same ran Rec.K=7;
+71776	B_NoTableNo	failed	MEASURED b log=none ran;
+71776	C_OtherTableNo	failed	Record(71770) is not compatible with Codeunit.Run(Record(71771)).
+71776	D_NoRecordArgOnTableNo	failed	MEASURED d log=same ran Rec.K=0;
