@@ -3,8 +3,8 @@
 # scripts/git-hooks/pre-commit — block a commit that touches detectors, fixtures,
 # substrate, or goldens unless every byte-compared golden family still matches.
 #
-# Enabled repo-wide via `git config core.hooksPath scripts/git-hooks` (see
-# CLAUDE.md "Goldens"). Fires ONLY when a staged path can move a golden, so
+# Enabled repo-wide via the ABSOLUTE `git config core.hooksPath <main>/scripts/git-hooks`
+# (TLS-299: a relative path runs each worktree's own, maybe old, copy). Fires ONLY when a staged path can move a golden, so
 # ordinary commits are untouched. Bypass in a genuine emergency with
 # `git commit --no-verify` (do not make a habit of it — a stale golden shipping
 # green is exactly what this prevents).
@@ -178,11 +178,66 @@ fi
 # fmt step above and the coverage check never skip. ⟨TLS-269⟩ `-s`: ci-steps
 # empties a stamp it cannot remove, and an empty stamp must never match a
 # `write-tree` that failed and printed nothing.
-stamp_file="$(git rev-parse --git-path gate-stamp)"
-if [ -s "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$(git write-tree)" ]; then
-    echo "pre-commit: this exact tree passed 'scripts/ci-steps test' — goldens already verified"
+#
+# ⟨TLS-299⟩ And only a stamp from the laptop's receipt (scripts/ci-steps' header), one
+# whole line `<tree> laptop repo=<url> sha=<sha> grammar=<gsha>
+# request=<run-test|task|untimed> run=<id>`, with every one of these true: <tree> is
+# the staged tree; <sha>'s tree is <tree>; <url> is this repository's origin; <gsha>
+# is the HEAD of the effective grammar clone (TREE_SITTER_AL_PATH, else the designated
+# main checkout's tree-sitter-al). Anything else (a bare-tree stamp of a local run, a
+# gate-passed record copied here, no designation file) runs the goldens. This hook is
+# the main checkout's copy only when core.hooksPath is the absolute
+# `<main>/scripts/git-hooks` (an operator step); the designation file
+# `<git common dir>/alsem-designated` (`main=<path>`) is the operator's too.
+designated() { # <key>: its absolute, existing path from the designation file
+    local f v
+    f="$(git rev-parse --path-format=absolute --git-common-dir)/alsem-designated" || return 1
+    v="$(grep -m 1 "^$1=" "$f" 2>/dev/null)" || return 1
+    v=${v#*=}
+    [[ "$v" == /* ]] || return 1
+    realpath -e -- "$v"
+}
+stamp_why="" # why a stamp that is there is not trusted
+stamp_trusted() {
+    local f line main g
+    f="$(git rev-parse --git-path gate-stamp)" || return 1
+    [ -s "$f" ] || return 1
+    if ! IFS= read -r line <"$f" || [[ "$(cat "$f"; echo .)" != "$line"$'\n.' ]]; then
+        stamp_why="it is not one whole line"
+        return 1
+    fi
+    if [[ ! "$line" =~ ^([0-9a-f]{40})\ laptop\ repo=([^[:space:]]+)\ sha=([0-9a-f]{40})\ grammar=([0-9a-f]{40})\ request=(run-test|task|untimed)\ run=[^[:space:]]+$ ]]; then
+        stamp_why="it is not a laptop receipt's stamp"
+        return 1
+    fi
+    local tree=${BASH_REMATCH[1]} repo=${BASH_REMATCH[2]} sha=${BASH_REMATCH[3]} grammar=${BASH_REMATCH[4]}
+    if [[ "$tree" != "$(git write-tree)" ]]; then
+        stamp_why="it names another tree than the one staged"
+        return 1
+    fi
+    if [[ "$(git rev-parse --verify -q "$sha^{tree}")" != "$tree" ]]; then
+        stamp_why="its commit ${sha:0:8} is not of that tree"
+        return 1
+    fi
+    if [[ "$(git config --get remote.origin.url)" != "$repo" ]]; then
+        stamp_why="it names another repository ($repo)"
+        return 1
+    fi
+    if ! main="$(designated main)"; then
+        stamp_why="no designation file names the main checkout (<git common dir>/alsem-designated, main=)"
+        return 1
+    fi
+    g="${TREE_SITTER_AL_PATH:-$main/tree-sitter-al}"
+    if [[ "$(run_clean git -C "$g" rev-parse --verify -q HEAD)" != "$grammar" ]]; then
+        stamp_why="the grammar clone $g is not on its grammar ${grammar:0:8}"
+        return 1
+    fi
+}
+if stamp_trusted; then
+    echo "pre-commit: this exact tree passed the laptop's gate — goldens already verified"
     exit "$fmt_rc"
 fi
+[ -z "$stamp_why" ] || echo "pre-commit: the gate stamp is not trusted ($stamp_why)"
 
 echo "pre-commit: engine/fixture/golden change staged — verifying goldens..."
 if ! run_clean "$repo_root/scripts/check-goldens"; then

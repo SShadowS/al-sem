@@ -6,9 +6,22 @@
 #   scripts/remote-gate                 the same as `ALSEM_REMOTE_GATE=1 scripts/ci-steps test`:
 #                                       its verdict line, and the tested-tree stamp on a PASS
 #   scripts/remote-gate untimed         the same as `ALSEM_REMOTE_GATE=1 scripts/ci-steps untimed`
-#   scripts/remote-gate --in-run <tree> [untimed|task <count file>]   (the count file is required)
+#   scripts/remote-gate --in-run <tree> <receipt file> [untimed|task <count file>]
 #                                       what ci-steps' test step (or its `untimed` or
-#                                       `task` run) runs under ALSEM_REMOTE_GATE=1
+#                                       `task` run) runs under ALSEM_REMOTE_GATE=1 (the
+#                                       count file is required for untimed and task)
+#   scripts/remote-gate --commit <sha> <receipt file> <count file>
+#                                       ⟨TLS-299⟩ `run-task task` on that commit, with no
+#                                       working tree involved (merge-and-push's own gate
+#                                       on a merge commit no ref names yet)
+#
+# ⟨TLS-299⟩ The receipt: on a green run only, and as its last act, one line goes to
+# <receipt file>: `repo=<origin URL> sha=<the sha sent> tree=<the claimed tree>
+# grammar=<the grammar sha sent> request=<run-test|task|untimed>`. Every field is the
+# one this run checked and sent, read before the call, never again after it (a lane
+# that commits or moves its grammar clone during the call changes nothing in it).
+# Nothing is written on any other end. The receipt is the only evidence ci-steps and
+# merge-and-push trust: an exit 0 alone is none.
 #
 # ⟨TLS-294, TLS-297⟩ `untimed` and `task` send `run-task <untimed|task> <sha> <grammar
 # sha>` instead of `run-test <sha> <grammar sha>`: gate-cmd runs `scripts/ci-steps
@@ -25,7 +38,9 @@
 # runs `untimed` here (its x86 steps stay on server1) when ALSEM_REMOTE_GATE=1; the
 # stamp, the gate-passed record and their run claim (TLS-261, TLS-269) stay ci-steps'
 # own, so a green remote run records the tree through the same code a local run does.
-# `land` and `merge-and-push` unset ALSEM_REMOTE_GATE: a landing's tests stay on server1.
+# `land` unsets ALSEM_REMOTE_GATE: a landing's tests stay on server1. ⟨TLS-299⟩
+# merge-and-push runs no ci-steps: with no trusted record it sends its merge commit
+# here (`--commit`) and takes only that run's receipt.
 #
 # --in-run <tree>: the remote attempt alone. <tree> is the tree ci-steps claims (the
 # one it will stamp; scripts/tree-stamp: the tracked files with every change staged,
@@ -73,6 +88,8 @@ cap="${ALSEM_REMOTE_GATE_TIMEOUT_S:-3600}"
 
 usage() {
     echo "usage: scripts/remote-gate [untimed]   (ALSEM_REMOTE_GATE=1 scripts/ci-steps test|untimed)" >&2
+    echo "       scripts/remote-gate --in-run <tree> <receipt file> [untimed|task <count file>]" >&2
+    echo "       scripts/remote-gate --commit <sha> <receipt file> <count file>" >&2
     exit 2
 }
 
@@ -86,16 +103,19 @@ if [[ "${1:-}" == --ssh-rc && $# -ge 2 ]]; then
     echo "$rc" >"$rc_file"
     exit "$rc"
 fi
-request=run-test count_file=""
-case "$#:${1:-}:${3:-}" in
+request=run-test count_file="" commit="" receipt=""
+case "$#:${1:-}:${4:-}" in
     0::) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" test ;;
     1:untimed:) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" untimed ;;
-    2:--in-run:) claim=$2 ;;
-    4:--in-run:untimed | 4:--in-run:task) claim=$2 request="run-task $3" count_file=$4 ;;
+    3:--in-run:) claim=$2 receipt=$3 ;;
+    5:--in-run:untimed | 5:--in-run:task) claim=$2 receipt=$3 request="run-task $4" count_file=$5 ;;
+    4:--commit:*) commit=$2 receipt=$3 request="run-task task" count_file=$4 ;;
     *) usage ;;
 esac
 # ⟨r2⟩ A run-task's PASS-line check needs somewhere to put the count: none is a usage error.
 [[ "$request" == run-test || -n "$count_file" ]] || usage
+# ⟨TLS-299⟩ Nor is a run with nowhere to put its receipt.
+[[ -n "$receipt" ]] || usage
 [[ "$cap" =~ ^[1-9][0-9]*$ ]] || usage
 
 say() { echo "remote-gate: $*" >&2; }
@@ -108,16 +128,26 @@ unavailable() { # <rc> <the reason: the output line that gives it, or empty>
     exit 75
 }
 
-[[ "$claim" =~ ^[0-9a-f]{40}$ ]] || local_run "no tree to test (ci-steps could not read it)"
-now="$("$(dirname "$0")/tree-stamp")" || local_run "scripts/tree-stamp failed"
-[[ "$now" == "$claim" ]] || local_run "the tree is $now, not the claimed $claim"
-head="$(git rev-parse --verify HEAD)" || local_run "cannot read HEAD"
-if [[ "$(git rev-parse "$head^{tree}")" == "$claim" ]]; then
-    sha=$head
+if [[ -n "$commit" ]]; then
+    # ⟨TLS-299⟩ A commit object is immutable: its tree is the claim, no working tree read.
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || usage
+    sha=$commit
+    claim="$(git rev-parse --verify -q "$sha^{commit}^{tree}")" || local_run "no commit $sha here"
 else
-    sha="$(git commit-tree "$claim" -p "$head" -m "remote-gate: the tree under test on $head")" \
-        || local_run "git commit-tree failed"
+    [[ "$claim" =~ ^[0-9a-f]{40}$ ]] || local_run "no tree to test (ci-steps could not read it)"
+    now="$("$(dirname "$0")/tree-stamp")" || local_run "scripts/tree-stamp failed"
+    [[ "$now" == "$claim" ]] || local_run "the tree is $now, not the claimed $claim"
+    head="$(git rev-parse --verify HEAD)" || local_run "cannot read HEAD"
+    if [[ "$(git rev-parse "$head^{tree}")" == "$claim" ]]; then
+        sha=$head
+    else
+        sha="$(git commit-tree "$claim" -p "$head" -m "remote-gate: the tree under test on $head")" \
+            || local_run "git commit-tree failed"
+    fi
 fi
+# ⟨TLS-299⟩ The repository the receipt names (its consumers compare it with theirs).
+repo="$(git config --get remote.origin.url)" || repo=""
+[[ "$repo" =~ ^[^[:space:]]+$ ]] || local_run "no remote 'origin' URL (one word) to name this repository in the receipt"
 grammar="${TREE_SITTER_AL_PATH:-$(git rev-parse --show-toplevel)/tree-sitter-al}"
 gtop="$(git -C "$grammar" rev-parse --show-toplevel 2>/dev/null)" || gtop=""
 [[ -n "$gtop" && "$(realpath "$gtop")" == "$(realpath "$grammar")" ]] \
@@ -196,4 +226,8 @@ if [[ "$request" == run-task\ * ]]; then
     { printf '%s\n' "${BASH_REMATCH[1]}" && { grep -a '^=== ci-steps: ' "$tmp/out" || (($? == 1)); }; } >"$count_file" \
         || { say "cannot write the step count and headers to $count_file: not green"; exit 1; }
 fi
+# ⟨TLS-299⟩ The receipt, last: the fields checked and sent above, none read again.
+kind=${request#run-task }
+printf 'repo=%s sha=%s tree=%s grammar=%s request=%s\n' "$repo" "$sha" "$claim" "$gsha" "$kind" >"$receipt" \
+    || { say "cannot write the receipt to $receipt: not green"; exit 1; }
 say "PASS on the laptop: $last"
