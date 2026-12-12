@@ -6909,6 +6909,8 @@ fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
         // TLS-190: host-suspended's window modes (ci-steps perf-bounds, all).
         "suspend_log.py",
         "build-entry",
+        // TLS-308: build-entry's heal_target runs it.
+        "target_heal.py",
         "check-goldens",
         "require-rttime",
     ] {
@@ -6934,8 +6936,15 @@ fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
             format!("[ \"$1\" = --path ] && echo {t}/stamp || echo stamp"),
         ),
         ("nextest-priority-check", "exit 0".to_string()),
-        // host-suspended's reader (suspend_log.py) and the build check.
-        ("python3", "exit 0".to_string()),
+        // host-suspended's reader (suspend_log.py) and the build check. TLS-308:
+        // target_heal.py's `resolve` names clean_env's throwaway target and
+        // `hold` answers `unchecked` (it holds nothing), so no step builds
+        // unresolved and no real folder is ever checked.
+        (
+            "python3",
+            "case \"$2\" in resolve) echo \"$CARGO_TARGET_DIR\" ;; hold) echo unchecked ;; esac; exit 0"
+                .to_string(),
+        ),
         ("check-ir-image", "exit 0".to_string()),
         // `ci-steps task`'s locale step (TLS-141).
         ("check-parse-path-locale", "exit 0".to_string()),
@@ -10848,4 +10857,35 @@ fn cdo_slot_a_nested_timed_start_runs_under_its_runs_timing() {
         })
         .count();
     assert_eq!(second, 0, "a second timing was taken");
+}
+
+/// ⟨TLS-308⟩ A cargo build typed into a folder whose binaries the gates time or
+/// cache (`<target>/gate-release`, cdo-speed's cache `al-sem/cdo-speed`) is
+/// refused with the slot free; the same build elsewhere, and a line that only
+/// names the folder (r1: only cargo's `--target-dir` value or a `CARGO_TARGET_DIR=`
+/// assignment counts), pass. Only ci-steps and cdo-speed build there (their writers
+/// cooperate).
+#[test]
+fn cdo_slot_guard_refuses_a_build_into_a_publishing_target() {
+    let s = Slot::new();
+    for c in [
+        "CARGO_TARGET_DIR=target/gate-release cargo build --profile release-fast",
+        "cargo build --target-dir /home/x/.cache/al-sem/cdo-speed/build/target-r1",
+        "cargo build --target-dir=gate-release",
+        "cd /tmp && CARGO_TARGET_DIR=\"$HOME/.cache/al-sem/cdo-speed/private-target\" cargo test",
+    ] {
+        let (code, text) = s.guard("B", c);
+        assert_eq!(code, Some(2), "{c}: {text}");
+        assert!(text.contains("TLS-308"), "{c}: {text}");
+    }
+    for c in [
+        "cargo build",
+        "CARGO_TARGET_DIR=/tmp/gate-releases cargo build",
+        "ls target/gate-release",
+        "cargo build && ls target/gate-release",
+        "cargo build --target-dir /tmp/t && cat ~/.cache/al-sem/cdo-speed/bin/x",
+    ] {
+        let (code, text) = s.guard("B", c);
+        assert_eq!(code, Some(0), "{c}: {text}");
+    }
 }

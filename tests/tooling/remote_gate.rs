@@ -116,6 +116,8 @@ impl Fixture {
         for s in [
             "ci-steps",
             "build-entry",
+            // TLS-308: build-entry's heal_target runs it.
+            "target_heal.py",
             "remote-gate",
             "tree-stamp",
             "awake-clock",
@@ -146,7 +148,8 @@ impl Fixture {
         // `--no-run` names that test binary (perf-bounds' build).
         exe(
             &bin.join("cargo"),
-            r#"if [ -n "${LOCK_DIR:-}" ] && { [ "$1" = build ] || [[ " $* " == *" --no-run "* ]]; }; then
+            r#"[ "$1" = metadata ] && [ -n "${META_TD:-}" ] && { echo "{\"target_directory\":\"$META_TD\"}"; exit 0; }
+if [ -n "${LOCK_DIR:-}" ] && { [ "$1" = build ] || [[ " $* " == *" --no-run "* ]]; }; then
 { echo "cargo $1 $(date +%s%N)"; flock -n -E 75 "$LOCK_DIR/.cdo-speed-build.lock" true; case $? in 0) echo lock-free ;; 75) echo lock-held ;; *) echo lock-error ;; esac
 ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo fd-inherited
 [ -e "$LOCK_DIR/.cdo-speed-head-cached" ] && echo mark-present; } >> "$BUILD_LOG"
@@ -1887,8 +1890,18 @@ fn gate_build_holds_cdo_speeds_build_lock() {
     // Free: cargo runs under the lock, without its descriptor. ci-steps never
     // touches cdo-speed's mark (sol r2: a shared target would let one tree's build
     // clear another tree's guard).
+    // ⟨TLS-308⟩ A use pin: an empty rlib planted in the gate's profile is gone
+    // (the folder was reset by target_heal) before this cargo ran.
+    let planted = target.join("release-fast/deps/libz-1.rlib");
+    std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    std::fs::write(&planted, b"").unwrap();
     let r = run(&[]);
     assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        !planted.exists(),
+        "ci-steps build ran on an empty output: {}",
+        r.text
+    );
     let l = read_log();
     assert!(l.starts_with("cargo build "), "{l}");
     assert!(l.contains("lock-held"), "cargo ran without the lock: {l}");
@@ -2050,6 +2063,40 @@ fn all_x86_build_takes_the_build_lock() {
             .unwrap_or_default()
             .contains("cargo build")
     );
+}
+
+/// ⟨TLS-308 r2, sol⟩ `all`'s `gate-release` sits under cargo's resolved target dir
+/// (here a configured one, answered by `cargo metadata`), not the Git root's
+/// `target/`: the x86 build takes its lock there.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md.
+#[test]
+fn all_puts_gate_release_under_the_resolved_target() {
+    let f = Fixture::new();
+    let td = f.root.join("configured-target");
+    let gate = td.join("gate-release");
+    let log = f.root.join("build.log");
+    let r = f
+        .command(
+            &["ci-steps", "all"],
+            &[
+                REMOTE,
+                ("META_TD", td.to_str().unwrap()),
+                ("LOCK_DIR", gate.to_str().unwrap()),
+                ("BUILD_LOG", log.to_str().unwrap()),
+            ],
+        )
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&r.stdout);
+    assert_eq!(r.status.code(), Some(0), "{text}");
+    let l = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        l.starts_with("cargo build ") && l.contains("lock-held"),
+        "{l}"
+    );
+    assert!(!f.repo.join("target/gate-release").exists());
 }
 
 /// ⟨TLS-298 r1, sol 4b⟩ No `flock` on PATH: only a Windows shell (MINGW, MSYS,
